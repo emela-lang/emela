@@ -1,0 +1,669 @@
+/// CSE: the common subexpression elimination of a straight-line `let` chain.
+///
+/// Two occurrences of the same pure computation in one straight-line chain are one computation.
+/// The later occurrence reads the local the earlier one is bound to; when the earlier occurrence
+/// is a subexpression rather than the whole right-hand side of a `let`, the pass inserts a `let`
+/// for it at the earlier point and both occurrences read that local.
+///
+/// The rule is deliberately narrow. It numbers only the values of the `let` chain at the head of a
+/// body (`let x = v in let y = w in …`), and only the pure subexpressions of those values. It
+/// never looks through an `if`, `match`, `loop`, `with`, `escape`, lambda or call, so the earlier
+/// occurrence always dominates the later one on the only path it considers and no occurrence is
+/// moved across a binder or an edge. Every candidate is re-evaluated only through a local that was
+/// already bound, so nothing is evaluated later, earlier (except a pure subexpression hoisted
+/// within its own statement), or a second time.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: cse
+/// Theory: common subexpression elimination by local value numbering over a straight-line let
+///         chain
+/// Equation: let x = e in C[let y = e] → let x = e in C[let y = x]
+///           let x = f(e) in C[e] → let t = e in let x = f(t) in C[t]   (first occurrence unbound)
+/// Preconditions: e is a computation over literals, variables, constructors, tuples, fields and
+///                pure operators (`Add`, `Sub`, `Mul`, comparisons, `&&`, `||`, `Neg`, `Not`
+///                on Int, Int64, Float and Bool); no operand is a call, builtin, division,
+///                remainder or assertion; `analysis::effect::of_expr_in` gives e a summary with
+///                every "may" fact false (a missing callee summary deopts, it is not read as
+///                pure); e's type has no finalizer-bearing value (the set of `zeta`'s
+///                `has_finalizer`, inspected recursively through tuples, lists, arrays and enum
+///                fields); both occurrences are values of the same straight-line `let` chain,
+///                with no branch, loop, handler, escape, lambda or call between them; `e` fits
+///                the budget.
+/// Postconditions: the later occurrence is a read of the local the earlier occurrence was bound
+///                 to (or of an inserted `let` for an unbound earlier subexpression). The earlier
+///                 occurrence evaluates once and every later one reads its result. The module
+///                 stays well typed, and a second run removes nothing.
+/// Preserves: evaluation order, effects, failures, suspension points, the order and count of the
+///            releases of `with`, and drop points. A candidate is pure and defect-free, so
+///            removing its second evaluation removes no effect, failure or defect; its type has
+///            no finalizer, so merging its two values does not move a finalizer's last drop. A
+///            hoisted subexpression is pure and moved only within its own statement, before
+///            other expressions that have no effect, so no evaluation order changes observably;
+///            its allocation and deallocation may move, which plan §3.2 allows.
+/// Deopt: an occurrence whose summary has any "may" fact set, or which is a call, builtin,
+///        division, remainder, assertion or array access; an occurrence whose type carries a
+///        finalizer (a handler, evidence table, cell, fiber scope, `Any`, or an aggregate that
+///        contains one); an occurrence across an `if`, `match`, `loop`, `with`, `escape`, lambda
+///        or call boundary; an operand whose value is not a local that is unique and immutable;
+///        and a function body over the budget. Each repeated ineligible occurrence after the
+///        first counts in `RuleStats::deopt`.
+/// Budget: at most `MAX_CSE_NODES` keyable candidate nodes per function body. Going over leaves
+///         the whole body unchanged and counts one deopt; the counters never grow without a
+///         bound.
+/// Measures: `crate::opt::Stats::cse`.
+/// ```
+///
+/// # Why a straight-line chain is enough
+///
+/// Dominance is the whole precondition of CSE: the earlier occurrence must have been evaluated on
+/// every path that reaches the later one, and its operands must not have changed. Locals are
+/// bound once and immutable (`crate::ir`), and the `let` spine is a single path, so both hold
+/// without a dataflow analysis. A branch, loop, handler, escape or lambda introduces another path
+/// or another binder, so the pass restarts its numbering there: a chain inside an arm is
+/// optimised on its own, but nothing is merged across the arm.
+///
+/// # Finalizers
+///
+/// A value with a finalizer runs it at its last drop. Two values merged into one drop at one
+/// point, so an expression whose type owns a finalizer stays bound, as in ζ and β. The check is
+/// recursive through aggregates here, so a constructor holding a handler or an evidence table is
+/// a deopt too. A value whose finalizers are only deallocations (a tuple of integers, a string)
+/// may be shared: plan §3.2 allows memory use and deallocation to change.
+///
+/// # Status
+///
+/// A12/PR-041 implements the rule behind `Rules::cse`; it stays off in `Rules::default` until the
+/// M5 integration.
+///
+/// # The Blood port
+///
+/// The plan, the environment and the blocked keys are vectors searched in order, as in Rust; the
+/// effect summaries are only looked up. Nothing here iterates a hash map.
+namespace emela.core.opt.reduce.cse
+
+/// The candidate nodes one function body may contain before the rule deopts the whole body.
+///
+/// The pass only rewrites `let` chains, so this is generous for a real function and still bounds
+/// the work per body. It counts every expression the rule can key (a candidate or a call that it
+/// refuses), including nested ones.
+priv const MAX_CSE_NODES: u32 = 256
+
+/// The depth at which the finalizer check of a recursive type gives up and answers "finalizer".
+priv const MAX_TYPE_DEPTH: u32 = 32
+
+/// Merges pure common subexpressions of each straight-line `let` chain.
+///
+/// See the module documentation for the contract. The effect summaries are computed once for the
+/// module; the pass changes only pure expressions, so they stay valid for the whole run.
+pub fn cse(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
+    let summaries = emela.core.opt.analysis.effect.of_module(m)
+    let stats = emela.core.opt.RuleStats.new()
+    emela.core.opt.each_body(mut m) { m, body => rewrite(mut m, mut body, summaries, mut stats) }
+    stats
+}
+
+/// Rewrites `e`: a `let` chain at the head is numbered and merged, and every other node is
+/// descended into with a fresh numbering.
+priv fn rewrite(
+    mut m: emela.core.Module,
+    mut e: emela.core.Expr,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    if e is .Let { .. } {
+        rewrite_chain(mut m, mut e, summaries, mut stats)
+        return
+    }
+    e.for_each_child_mut { child => rewrite_child(mut m, mut child, summaries, mut stats) }
+}
+
+/// `rewrite` of a child; a closure may not call the function that passed it (`bad_callback`).
+priv fn rewrite_child(
+    mut m: emela.core.Module,
+    mut e: emela.core.Expr,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    rewrite(mut m, mut e, summaries, mut stats)
+}
+
+/// The numbers of one straight-line chain: how often each expression occurs and whether it may be
+/// reused.
+priv struct Plan {
+    entries: Vec<Entry>
+    /// The body has more candidate nodes than `MAX_CSE_NODES`.
+    overflow: bool
+}
+
+priv struct Entry {
+    key: Key
+    /// Occurrences of the key in the chain, in any position.
+    count: u32
+    /// Whether every occurrence can be reused (pure, finalizer-free, supported).
+    eligible: bool
+}
+
+/// Counts the keys of every value of the chain and of its tail, without changing anything.
+priv fn Plan.build(
+    mut m: emela.core.Module,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    stmts: [(emela.core.Local, emela.core.Expr)],
+    tail: emela.core.Expr,
+) -> Plan {
+    let plan = Plan { entries: [], overflow: false }
+    let nodes: u32 = 0
+    for stmt in stmts {
+        plan.count(mut m, summaries, stmt.1, mut nodes)
+        if plan.overflow {
+            break
+        }
+    }
+    if !plan.overflow {
+        plan.count(mut m, summaries, tail, mut nodes)
+    }
+    plan
+}
+
+/// Adds `e` and its candidate children to the plan.
+priv fn Plan.count(
+    mut plan: Plan,
+    mut m: emela.core.Module,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    e: emela.core.Expr,
+    mut nodes: u32,
+) {
+    let .Some(key) = key_of(e) else {
+        return
+    }
+    nodes += 1
+    if nodes > MAX_CSE_NODES {
+        plan.overflow = true
+        return
+    }
+    let eligible = is_candidate_node(e) && eligible_tree(mut m, summaries, e)
+    let found = for entry in mut plan.entries {
+        if entry.key == key {
+            entry.count += 1
+            // The same key is the same expression, so the eligibility cannot differ; keep the
+            // first answer rather than recomputing it.
+            break true
+        }
+    } else {
+        false
+    }
+    if !found {
+        plan.entries.push(Entry { key, count: 1, eligible })
+    }
+    if is_candidate_tree(e) {
+        e.for_each_child { child => count_child(mut plan, mut m, summaries, child, mut nodes) }
+    }
+}
+
+/// `Plan.count` of a child; a closure may not call the function that passed it (`bad_callback`).
+priv fn count_child(
+    mut plan: Plan,
+    mut m: emela.core.Module,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    e: emela.core.Expr,
+    mut nodes: u32,
+) {
+    plan.count(mut m, summaries, e, mut nodes)
+}
+
+/// The plan entry of `key`, as its count and eligibility.
+priv fn Plan.entry(plan: Plan, key: Key) -> Option<(u32, bool)> {
+    for entry in plan.entries {
+        if entry.key == key {
+            return .Some((entry.count, entry.eligible))
+        }
+    }
+    .None
+}
+
+/// Rewrites one straight-line chain.
+///
+/// The chain is taken apart, numbered, rewritten in order, and put back together with the `let`s
+/// the rewrites inserted. A chain inside a value is handled by `rewrite` before the value takes
+/// part in this chain.
+priv fn rewrite_chain(
+    mut m: emela.core.Module,
+    mut e: emela.core.Expr,
+    summaries: emela.core.opt.analysis.effect.EffectSummaries,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    let stmts: Vec<(emela.core.Local, emela.core.Expr)> = []
+    let current = e.take()
+    while current is .Let { .. } {
+        let old = current.take()
+        if old is .Let { var, value, body } {
+            rewrite(mut m, mut value, summaries, mut stats)
+            stmts.push((var, value))
+            current = body
+        }
+    }
+    let tail = current
+    rewrite(mut m, mut tail, summaries, mut stats)
+
+    let plan = Plan.build(mut m, summaries, stmts, tail)
+    if plan.overflow {
+        // The chain was not changed; put the parts back and report the refused body once.
+        e = rebuild(move stmts, [], move tail)
+        stats.deopt += 1
+        return
+    }
+
+    let env: Vec<(Key, emela.core.Local)> = []
+    let seen_blocked: Vec<Key> = []
+    let inserted: Vec<Vec<(emela.core.Local, emela.core.Expr)>> = Vec.with_capacity(stmts.len())
+    for stmt in mut stmts {
+        let var = stmt.0
+        let before: Vec<(emela.core.Local, emela.core.Expr)> = []
+        visit_value(mut m, mut stmt.1, var, plan, mut env, mut seen_blocked, mut before, mut stats)
+        inserted.push(before)
+    }
+    // The tail is part of the same straight-line path, so a later occurrence there reads the
+    // earlier local too. A `let` inserted for an unbound tail subexpression wraps the tail.
+    let tail_inserted: Vec<(emela.core.Local, emela.core.Expr)> = []
+    visit_child(mut m, mut tail, plan, mut env, mut seen_blocked, mut tail_inserted, mut stats)
+    let j = tail_inserted.len()
+    while j > 0 {
+        j -= 1
+        let value = tail_inserted[j].1.take()
+        tail = .Let { var: tail_inserted[j].0, value, body: tail }
+    }
+    e = rebuild(move stmts, move inserted, move tail)
+}
+
+/// Rewrites the value of one `let`, considering its root (which the `let` binds) and then its
+/// candidate subexpressions (which need an inserted `let` on their first occurrence).
+priv fn visit_value(
+    mut m: emela.core.Module,
+    mut value: emela.core.Expr,
+    var: emela.core.Local,
+    plan: Plan,
+    mut env: Vec<(Key, emela.core.Local)>,
+    mut seen_blocked: Vec<Key>,
+    mut inserted: Vec<(emela.core.Local, emela.core.Expr)>,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    let register: Option<Key> = .None
+    if key_of(value) is .Some(key) {
+        if plan.entry(key) is .Some(entry) {
+            if entry.0 >= 2 {
+                if entry.1 {
+                    if lookup(env, key) is .Some(previous) {
+                        value = .Var(previous)
+                        stats.applied += 1
+                        return
+                    }
+                    register = .Some(key)
+                } else {
+                    note_blocked(key, mut seen_blocked, mut stats)
+                }
+            }
+        }
+    }
+    if is_candidate_tree(value) {
+        value.for_each_child_mut { child =>
+            visit_child(mut m, mut child, plan, mut env, mut seen_blocked, mut inserted, mut stats)
+        }
+    }
+    if register is .Some(key) {
+        if lookup(env, key).is_none() {
+            // `let var = value` binds the expression itself; later occurrences read `var`.
+            env.push((key, var))
+        }
+    }
+}
+
+/// Rewrites one non-root candidate: a repeated expression becomes a read of the earlier local,
+/// and the first occurrence of a repeated expression that no local binds gets a `let` of its own.
+priv fn visit_child(
+    mut m: emela.core.Module,
+    mut child: emela.core.Expr,
+    plan: Plan,
+    mut env: Vec<(Key, emela.core.Local)>,
+    mut seen_blocked: Vec<Key>,
+    mut inserted: Vec<(emela.core.Local, emela.core.Expr)>,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    if key_of(child) is .Some(key) {
+        if plan.entry(key) is .Some(entry) {
+            if entry.0 >= 2 {
+                if entry.1 {
+                    if lookup(env, key) is .Some(previous) {
+                        child = .Var(previous)
+                        stats.applied += 1
+                        return
+                    }
+                    // The first occurrence is not bound. Hoist it into a `let` before the
+                    // statement; the expression is pure and finalizer-free, so only the timing of
+                    // memory use changes. The value is evaluated once, at the first occurrence.
+                    let ty = expr_type(mut m, child)
+                    let local = emela.core.opt.reduce.subst.fresh(mut m, "cse", ty)
+                    let original = std.mem.replace(mut child, .Var(local))
+                    inserted.push((local, original))
+                    env.push((key, local))
+                    return
+                }
+                note_blocked(key, mut seen_blocked, mut stats)
+            }
+        }
+    }
+    if is_candidate_tree(child) {
+        child.for_each_child_mut { inner =>
+            visit_inner(mut m, mut inner, plan, mut env, mut seen_blocked, mut inserted, mut stats)
+        }
+    }
+}
+
+/// `visit_child` of a child; a closure may not call the function that passed it
+/// (`bad_callback`).
+priv fn visit_inner(
+    mut m: emela.core.Module,
+    mut child: emela.core.Expr,
+    plan: Plan,
+    mut env: Vec<(Key, emela.core.Local)>,
+    mut seen_blocked: Vec<Key>,
+    mut inserted: Vec<(emela.core.Local, emela.core.Expr)>,
+    mut stats: emela.core.opt.RuleStats,
+) {
+    visit_child(mut m, mut child, plan, mut env, mut seen_blocked, mut inserted, mut stats)
+}
+
+/// Rebuilds a chain with the inserted `let`s in front of each statement.
+priv fn rebuild(
+    move stmts: Vec<(emela.core.Local, emela.core.Expr)>,
+    move inserted: Vec<Vec<(emela.core.Local, emela.core.Expr)>>,
+    move tail: emela.core.Expr,
+) -> emela.core.Expr {
+    if inserted.is_empty() {
+        for _ in 0..stmts.len() {
+            inserted.push([])
+        }
+    }
+    let i = stmts.len()
+    while i > 0 {
+        i -= 1
+        let value = stmts[i].1.take()
+        tail = .Let { var: stmts[i].0, value, body: tail }
+        let j = inserted[i].len()
+        while j > 0 {
+            j -= 1
+            let inserted_value = inserted[i][j].1.take()
+            tail = .Let { var: inserted[i][j].0, value: inserted_value, body: tail }
+        }
+    }
+    tail
+}
+
+/// The local `key` is bound to, if any.
+priv fn lookup(env: [(Key, emela.core.Local)], key: Key) -> Option<emela.core.Local> {
+    for bound in env {
+        if bound.0 == key {
+            return .Some(bound.1)
+        }
+    }
+    .None
+}
+
+/// Counts a repeated occurrence the plan refused, once for each occurrence after the first.
+priv fn note_blocked(key: Key, mut seen: Vec<Key>, mut stats: emela.core.opt.RuleStats) {
+    if seen.contains(key) {
+        stats.deopt += 1
+    } else {
+        seen.push(key.clone())
+    }
+}
+
+/// Whether `e` is a computation whose result CSE may reuse.
+///
+/// A literal, variable or function reference is a leaf, not a computation: it is not keyed as a
+/// candidate, though it can be an operand. A call or builtin is never a candidate, whatever the
+/// effect summary says; the summary is still read so that an unknown callee is a deopt rather than
+/// an assumption.
+priv fn is_candidate_node(e: emela.core.Expr) -> bool {
+    match e {
+        .Tuple(_) | .Ctor { .. } | .Field { .. } | .Binary { .. } | .Unary { .. } => is_candidate_tree(e)
+        _ => false
+    }
+}
+
+/// Whether `e` and every computation inside it may be reused as one value.
+///
+/// A leaf is free. A computation must be pure and finalizer-free, and so must each computation
+/// inside it: sharing `(e, 1).1` would still merge the two tuples that hold `e`, even though the
+/// field read itself yields a plain `Int`. This is the whole-expression check, not only the type
+/// of the result.
+priv fn eligible_tree(mut m: emela.core.Module, summaries: emela.core.opt.analysis.effect.EffectSummaries, e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } => return true
+        _ => {}
+    }
+    if !is_candidate_tree(e) {
+        return false
+    }
+    if !is_candidate_node(e) || !emela.core.opt.analysis.effect.of_expr_in(m, e, summaries).is_pure() {
+        return false
+    }
+    if !finalizer_free(mut m, e) {
+        return false
+    }
+    let children_ok = true
+    e.for_each_child { child =>
+        children_ok = children_ok && eligible_child(mut m, summaries, child)
+    }
+    children_ok
+}
+
+/// `eligible_tree` of a child; a closure may not call the function that passed it
+/// (`bad_callback`).
+priv fn eligible_child(mut m: emela.core.Module, summaries: emela.core.opt.analysis.effect.EffectSummaries, e: emela.core.Expr) -> bool {
+    eligible_tree(mut m, summaries, e)
+}
+
+/// Whether every node of `e` is a supported candidate or a leaf that cannot have an effect.
+///
+/// This is the boundary the pass will not cross: a call, builtin, assertion, `if`, `match`,
+/// lambda or other non-value form makes the whole tree ineligible, and the pass does not key or
+/// descend into it as a candidate.
+priv fn is_candidate_tree(e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } => true
+        .Tuple(es) | .Ctor { args: es, .. } => {
+            for x in es {
+                if !is_candidate_tree(x) {
+                    return false
+                }
+            }
+            true
+        }
+        .Field { base, .. } => is_candidate_tree(base)
+        .Binary { op, ty, lhs, rhs } => is_pure_operator(op, ty) && is_candidate_tree(lhs) && is_candidate_tree(rhs)
+        .Unary { ty, operand, .. } => {
+            match ty {
+                .Structural | .String => false
+                _ => is_candidate_tree(operand)
+            }
+        }
+        _ => false
+    }
+}
+
+/// Whether an operator and its operand type are total and pure.
+///
+/// A division or remainder may raise a defect on a zero divisor. `Structural` equality may become
+/// a call of an `Eq` impl in monomorphization. A String operation allocates a string whose
+/// contents the IR does not bound.
+priv fn is_pure_operator(op: emela.core.BinOp, ty: emela.core.OpTy) -> bool {
+    match op {
+        .Div | .Rem => return false
+        _ => {}
+    }
+    match ty {
+        .Structural | .String => false
+        _ => true
+    }
+}
+
+/// A canonical key: two expressions with equal keys are the same expression, with the same
+/// operands and the same types.
+///
+/// Floats are compared by their bits, not by `==`, so `-0.0` and `0.0` (equal as floats, different
+/// as values) are different keys. Locals and types are interned, so their IDs compare by value.
+@derive(Eq)
+priv enum Key {
+    LitInt(i32)
+    LitInt64(i64)
+    LitUInt8(u8)
+    LitUInt(u32)
+    LitUInt64(u64)
+    LitFloat(u64)
+    LitBool(bool)
+    LitString(str)
+    LitUnit
+    Var(emela.core.Local)
+    Fn(emela.core.FnId, Vec<emela.core.TypeId>)
+    Tuple(Vec<Key>)
+    Ctor(emela.core.CtorRef, Vec<emela.core.TypeId>, Vec<Key>)
+    Field(Key, emela.core.CtorRef, u64)
+    Binary(emela.core.BinOp, emela.core.OpTy, Key, Key)
+    Unary(emela.core.UnOp, emela.core.OpTy, Key)
+    CallDirect(emela.core.FnId, Vec<emela.core.TypeId>, Vec<Key>, bool, bool)
+    CallIndirect(Key, Vec<Key>, bool, bool)
+    CallOp(Key, emela.core.EffectId, u64, Vec<emela.core.TypeId>, Vec<Key>, bool, bool)
+    Builtin(emela.core.Builtin, Vec<emela.core.TypeId>, Vec<Key>)
+}
+
+/// The canonical key of `e`, if every part of it has one.
+priv fn key_of(e: emela.core.Expr) -> Option<Key> {
+    match e {
+        .Lit(.Int(v)) => .Some(.LitInt(v))
+        .Lit(.Int64(v)) => .Some(.LitInt64(v))
+        .Lit(.UInt8(v)) => .Some(.LitUInt8(v))
+        .Lit(.UInt(v)) => .Some(.LitUInt(v))
+        .Lit(.UInt64(v)) => .Some(.LitUInt64(v))
+        .Lit(.Float(v)) => .Some(.LitFloat(v.to_bits()))
+        .Lit(.Bool(v)) => .Some(.LitBool(v))
+        .Lit(.String(v)) => .Some(.LitString(v.clone()))
+        .Lit(.Unit) => .Some(.LitUnit)
+        .Var(local) => .Some(.Var(local))
+        .Fn { f, ty_args } => .Some(.Fn(f, ty_args.clone()))
+        .Tuple(es) => .Some(.Tuple(keys(es)?))
+        .Ctor { ctor, ty_args, args } => .Some(.Ctor(ctor, ty_args.clone(), keys(args)?))
+        .Field { base, ctor, index } => .Some(.Field(key_of(base)?, ctor, index))
+        .Binary { op, ty, lhs, rhs } => {
+            let l = key_of(lhs)?
+            let r = key_of(rhs)?
+            .Some(.Binary(op, ty, l, r))
+        }
+        .Unary { op, ty, operand } => .Some(.Unary(op, ty, key_of(operand)?))
+        .Call { callee, args, fails, suspends } => {
+            let arg_keys = keys(args)?
+            let key: Key = match callee {
+                .Direct { f, ty_args } => .CallDirect(f, ty_args.clone(), arg_keys, fails, suspends)
+                .Indirect(c) => .CallIndirect(key_of(c)?, arg_keys, fails, suspends)
+                .Op { handler, effect, op, ty_args } => .CallOp(key_of(handler)?, effect, op, ty_args.clone(), arg_keys, fails, suspends)
+            }
+            .Some(key)
+        }
+        .Builtin { op, ty_args, args } => .Some(.Builtin(op, ty_args.clone(), keys(args)?))
+        _ => .None
+    }
+}
+
+/// The keys of `es`, or `None` if one of them has none.
+priv fn keys(es: [emela.core.Expr]) -> Option<Vec<Key>> {
+    let out: Vec<Key> = Vec.with_capacity(es.len())
+    for e in es {
+        out.push(key_of(e)?)
+    }
+    .Some(out)
+}
+
+/// Whether a value of `ty` owns a finalizer, or an untracked representation.
+///
+/// The set is ζ's `has_finalizer` (`reduce/zeta.blood`), inspected recursively through the type's
+/// aggregates: a constructor or tuple that contains a handler or an evidence table is a deopt as
+/// well. A type parameter that cannot be resolved is conservatively finalizer-bearing, and so is
+/// a type deeper than `MAX_TYPE_DEPTH`.
+priv fn type_has_finalizer(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
+    framed_has_finalizer(m, ty, [], 0)
+}
+
+/// `frames` are the type arguments of the enclosing enum types, the innermost last (`&[&[TypeId]]`
+/// in Rust).
+priv fn framed_has_finalizer(m: emela.core.Module, ty: emela.core.TypeId, frames: [Vec<emela.core.TypeId>], depth: u32) -> bool {
+    if depth > MAX_TYPE_DEPTH {
+        return true
+    }
+    let resolved = resolve_param(m, ty, frames)
+    match m.ty(resolved) {
+        .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any => true
+        // An unresolved parameter has no known representation.
+        .Param(_) => true
+        .Tuple(ts) => {
+            for t in ts {
+                if framed_has_finalizer(m, t, frames, depth + 1) {
+                    return true
+                }
+            }
+            false
+        }
+        .List(t) | .Array(t) => framed_has_finalizer(m, t, frames, depth + 1)
+        .Enum(id, args) => {
+            let inner: Vec<Vec<emela.core.TypeId>> = frames.to_vec()
+            inner.push(args.clone())
+            for variant in m.enums[id.index()].variants {
+                for t in variant.tys {
+                    if framed_has_finalizer(m, t, inner, depth + 1) {
+                        return true
+                    }
+                }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+/// Resolves the type parameters of `ty` through the innermost frame first, then outward.
+priv fn resolve_param(m: emela.core.Module, ty: emela.core.TypeId, frames: [Vec<emela.core.TypeId>]) -> emela.core.TypeId {
+    let current = ty
+    // The frames not used yet are `frames[..rest]`.
+    let rest = frames.len()
+    for _ in 0..MAX_TYPE_DEPTH {
+        let .Param(index) = m.ty(current) else {
+            return current
+        }
+        if rest == 0 {
+            return current
+        }
+        let frame = frames[rest - 1]
+        if index >= frame.len() {
+            return current
+        }
+        current = frame[index]
+        rest -= 1
+    }
+    current
+}
+
+/// Whether the type of `e` has no finalizer-bearing value.
+priv fn finalizer_free(mut m: emela.core.Module, e: emela.core.Expr) -> bool {
+    let ty = expr_type(mut m, e)
+    !type_has_finalizer(m, ty)
+}
+
+/// The type of `e`, keeping the types the typer had to intern.
+priv fn expr_type(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
+    let typer = emela.core.Typer.new(m)
+    let ty = typer.type_of(e)
+    let added = typer.into_types()
+    if added is .Some(types) {
+        m.types = types
+    }
+    ty
+}
