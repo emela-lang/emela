@@ -98,6 +98,11 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
 
 /// The project whose `Pome.toml` is in `start` or its nearest ancestor.
 pub fn Project.find(start: str) -> Project needs { std.sys.Fs } fails { PomeError } {
+    // `resolve` folds a missing last component, where Rust's `canonicalize` fails.
+    let found = std.sys.Fs.stat(start) catch {
+        e => fail PomeError.Io("$start: ${emela.pome.fetch.io_error_text(e)}")
+    }
+    let _ = found
     let canonical = std.sys.Fs.resolve(start) catch {
         e => fail PomeError.Io("$start: ${emela.pome.fetch.io_error_text(e)}")
     }
