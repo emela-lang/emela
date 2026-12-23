@@ -12,14 +12,14 @@ pub const TextDocumentSyncKind.NONE: TextDocumentSyncKind = TextDocumentSyncKind
 pub const TextDocumentSyncKind.FULL: TextDocumentSyncKind = TextDocumentSyncKind { value: 1 }
 pub const TextDocumentSyncKind.INCREMENTAL: TextDocumentSyncKind = TextDocumentSyncKind { value: 2 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct SaveOptions {
     @std.Json(omit_empty: true) pub include_text: Option<bool> = .None
 }
 
 /// `save` in the sync options: a flag or the save options.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub enum TextDocumentSyncSaveOptions {
     Supported(bool)
     SaveOptions(SaveOptions)
@@ -49,7 +49,7 @@ impl std.Json for TextDocumentSyncSaveOptions {
     }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct TextDocumentSyncOptions {
     @std.Json(omit_empty: true) pub open_close: Option<bool> = .None
@@ -60,7 +60,7 @@ pub struct TextDocumentSyncOptions {
 }
 
 /// `textDocumentSync` in the server capabilities: a kind or the sync options.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub enum TextDocumentSyncCapability {
     Kind(TextDocumentSyncKind)
     Options(TextDocumentSyncOptions)
@@ -170,7 +170,7 @@ pub struct DidChangeConfigurationParams {
     pub settings: Any
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct DidChangeWatchedFilesClientCapabilities {
     @std.Json(omit_empty: true) pub dynamic_registration: Option<bool> = .None

@@ -441,7 +441,7 @@ pub struct FormattingOptions {
 }
 
 /// The predefined members of `FormattingOptions`; any others are read separately.
-@derive(std.Json)
+@derive(std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 priv struct FormattingOptionsKnown {
     tab_size: u32
@@ -559,7 +559,7 @@ priv struct RangeWithPlaceholderObject {
     placeholder: str
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 @std.Json(rename_all: "camelCase")
 priv struct DefaultBehaviorObject {
     default_behavior: bool

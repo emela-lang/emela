@@ -95,8 +95,8 @@ pub struct Request {
 }
 
 /// A request whose params are `params` encoded.
-pub fn Request.new<P: std.Json>(move id: RequestId, move method: str, params: P) -> Request {
-    Request { id, method, params: Any.from<P>(params) }
+pub fn Request.new<P: std.Json>(move id: RequestId, method: str, params: P) -> Request {
+    Request { id, method: method.clone(), params: Any.from<P>(params) }
 }
 
 /// Decodes the params as `P`, failing with an `InvalidParams` error.
@@ -155,8 +155,8 @@ pub struct Notification {
 }
 
 /// A notification whose params are `params` encoded.
-pub fn Notification.new<P: std.Json>(move method: str, params: P) -> Notification {
-    Notification { method, params: Any.from<P>(params) }
+pub fn Notification.new<P: std.Json>(method: str, params: P) -> Notification {
+    Notification { method: method.clone(), params: Any.from<P>(params) }
 }
 
 /// Decodes the params as `P`, failing with an `InvalidParams` error.

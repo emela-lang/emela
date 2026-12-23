@@ -37,7 +37,7 @@ pub struct ShowDocumentParams {
     @std.Json(omit_empty: true) pub selection: Option<Range> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 pub struct ShowDocumentResult {
     pub success: bool
 }
@@ -57,7 +57,7 @@ pub enum TraceValue {
 }
 
 /// The params of `$/setTrace`.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 pub struct SetTraceParams {
     pub value: TraceValue
 }

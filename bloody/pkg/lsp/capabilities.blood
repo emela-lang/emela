@@ -58,7 +58,7 @@ pub struct WorkspaceFoldersServerCapabilities {
 }
 
 /// `hoverProvider`: a flag or the hover options.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub enum HoverProviderCapability {
     Simple(bool)
     Options(WorkDoneProgressOptions)
@@ -280,7 +280,7 @@ impl std.Json for DeclarationCapability {
     }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct CompletionOptionsCompletionItem {
     @std.Json(omit_empty: true) pub label_details_support: Option<bool> = .None
@@ -311,7 +311,7 @@ pub struct DocumentSymbolOptions {
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct WorkspaceSymbolOptions {
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
@@ -370,14 +370,14 @@ pub struct DocumentOnTypeFormattingOptions {
     @std.Json(omit_empty: true) pub more_trigger_character: Option<Vec<str>> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct RenameOptions {
     @std.Json(omit_empty: true) pub prepare_provider: Option<bool> = .None
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct DocumentLinkOptions {
     @std.Json(omit_empty: true) pub resolve_provider: Option<bool> = .None
@@ -391,7 +391,7 @@ pub struct ExecuteCommandOptions {
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct InlayHintOptions {
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None
@@ -399,13 +399,13 @@ pub struct InlayHintOptions {
 }
 
 /// `full` in the semantic tokens options: a flag or `{ delta }`.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub enum SemanticTokensFullOptions {
     Bool(bool)
     Delta { delta: Option<bool> = .None }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct SemanticTokensDeltaObject {
     @std.Json(omit_empty: true) delta: Option<bool> = .None
 }

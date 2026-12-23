@@ -141,7 +141,7 @@ impl std.Json for ResourceOp {
     }
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct CreateFileOptions {
     @std.Json(omit_empty: true) pub overwrite: Option<bool> = .None
@@ -156,7 +156,7 @@ pub struct CreateFile {
     @std.Json(omit_empty: true) pub annotation_id: Option<str> = .None
 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct RenameFileOptions {
     @std.Json(omit_empty: true) pub overwrite: Option<bool> = .None

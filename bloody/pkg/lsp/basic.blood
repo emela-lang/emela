@@ -116,7 +116,7 @@ pub struct PartialResultParams {
 }
 
 /// The mixin of server options that can report work done progress.
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 @std.Json(rename_all: "camelCase")
 pub struct WorkDoneProgressOptions {
     @std.Json(omit_empty: true) pub work_done_progress: Option<bool> = .None

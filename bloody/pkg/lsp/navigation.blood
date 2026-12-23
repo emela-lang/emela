@@ -136,7 +136,7 @@ pub const DocumentHighlightKind.TEXT: DocumentHighlightKind = DocumentHighlightK
 pub const DocumentHighlightKind.READ: DocumentHighlightKind = DocumentHighlightKind { value: 2 }
 pub const DocumentHighlightKind.WRITE: DocumentHighlightKind = DocumentHighlightKind { value: 3 }
 
-@derive(std.Json, std.Eq, std.Show)
+@derive(std.Json, std.Eq, std.Show, Copy)
 pub struct DocumentHighlight {
     pub range: Range
     @std.Json(omit_empty: true) pub kind: Option<DocumentHighlightKind> = .None

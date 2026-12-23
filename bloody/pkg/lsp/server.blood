@@ -18,8 +18,8 @@
 ///   answered with `InvalidRequest` (-32600) and notifications other than `exit` are dropped.
 /// - `exit` is reported as `Event.Exit` with code 0 after `shutdown` and 1 otherwise.
 /// - `$/cancelRequest` for a request that has not been handed to the application yet makes that
-///   request be answered with `RequestCancelled` (-32800) instead. `Server.handle_all` applies a
-///   cancel to the requests before it in the same batch.
+///   request be answered with `RequestCancelled` (-32800) instead. `Server.note_cancels` applies
+///   the cancels of a batch to the requests before them in it.
 namespace lsp
 
 /// Where the server is in its lifecycle.
@@ -91,9 +91,10 @@ pub fn Server.handle(mut s: Server, move m: Message) -> Event {
     }
 }
 
-/// Handles a batch of messages that were all available at once. A `$/cancelRequest` in the batch
-/// also cancels a request before it in the same batch.
-pub fn Server.handle_all(mut s: Server, move messages: Vec<Message>) -> Vec<Event> {
+/// Applies the `$/cancelRequest` notifications in `messages`, a batch that was available at
+/// once, before any of them is handled: a request in the batch that a later message cancels is
+/// then answered with `RequestCancelled` when it is handled.
+pub fn Server.note_cancels(mut s: Server, messages: [Message]) {
     for m in messages {
         if m is .Notification(n) && n.method == lsp.method.CANCEL_REQUEST {
             if cancel_target(n) is .Some(id) {
@@ -101,11 +102,6 @@ pub fn Server.handle_all(mut s: Server, move messages: Vec<Message>) -> Vec<Even
             }
         }
     }
-    let events: Vec<Event> = []
-    for m in move messages {
-        events.push(s.handle(m))
-    }
-    events
 }
 
 priv fn cancel_target(n: Notification) -> Option<RequestId> {
@@ -186,20 +182,20 @@ pub fn Server.respond(mut s: Server, move r: Response) {
 
 /// Sends a notification whose params are `params` encoded.
 pub fn Server.notify<P: std.Json>(mut s: Server, method_name: str, params: P) {
-    s.outbox.push(.Notification(Notification.new<P>(method_name.clone(), params)))
+    s.outbox.push(.Notification(Notification.new<P>(method_name, params)))
 }
 
 /// Sends a request to the client with the next integer id and returns the id.
 pub fn Server.request<P: std.Json>(mut s: Server, method_name: str, params: P) -> RequestId {
     let id = RequestId.Int(s.next_id)
     s.next_id += 1
-    s.outbox.push(.Request(Request.new<P>(id.clone(), method_name.clone(), params)))
+    s.outbox.push(.Request(Request.new<P>(id.clone(), method_name, params)))
     id
 }
 
 /// Sends a request to the client with an id of the caller's choosing.
 pub fn Server.request_with_id<P: std.Json>(mut s: Server, move id: RequestId, method_name: str, params: P) {
-    s.outbox.push(.Request(Request.new<P>(id, method_name.clone(), params)))
+    s.outbox.push(.Request(Request.new<P>(id, method_name, params)))
 }
 
 /// Sends `textDocument/publishDiagnostics`.
@@ -241,7 +237,9 @@ pub fn serve_stdio(mut s: Server, on_event: (mut Server, move Event) -> ()) -> u
         }
         let batch: Vec<Message> = [first]
         batch.append_move(conn.recv_buffered()?)
-        for e in move s.handle_all(batch) {
+        s.note_cancels(batch)
+        for m in move batch {
+            let e: Event = s.handle(m)
             let exit_code: Option<u8> = if e is .Exit { code } { .Some(code) } else { .None }
             on_event(mut s, e)
             if exit_code is .Some(code) {
@@ -262,11 +260,13 @@ pub fn MemoryConnection.serve(mut c: MemoryConnection, mut s: Server, on_event: 
     while c.recv()? is .Some(m) {
         batch.push(m)
     }
+    s.note_cancels(batch)
     let result: Option<u8> = .None
-    for e in move s.handle_all(batch) {
+    for m in move batch {
         if result.is_some() {
             break
         }
+        let e: Event = s.handle(m)
         let exit_code: Option<u8> = if e is .Exit { code } { .Some(code) } else { .None }
         on_event(mut s, e)
         result = exit_code

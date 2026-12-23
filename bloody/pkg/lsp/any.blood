@@ -60,7 +60,7 @@ impl std.Json for Any {
 }
 
 /// One of two JSON shapes (`A | B`), as `lsp-types` spells `boolean | Options`.
-@derive(std.Eq, std.Show)
+@derive(std.Eq, std.Show, Copy)
 pub enum OneOf<A, B> {
     Left(A)
     Right(B)
