@@ -375,3 +375,37 @@ condition with an `if` before the `match`.
 but each arm's payload is a view of `cx`; to keep the arms readable they first classify the item
 into a small `@derive(Copy)` enum (`PathKind`, `CalleeKind`) with a read-only companion, then
 lower by that. The same for the pattern of a block statement (`BindingKind`).
+
+## Group lower-handler: `lower/{handler,with,member,builtin_handler}`
+
+What got in the way while porting `lower/handler.rs`, `with.rs`, `member.rs` and
+`builtin_handler.rs`. The port went through with few surprises; these are the ones worth knowing.
+
+### A leading-dot variant in a `match` arm needs the `let`'s type
+
+```blood
+let chosen = match in_with {
+    .Some(c) => .Some(c)          // dot_call: `.Some` has no expected type here
+    .None => cx.opened_cell
+}
+```
+
+Workaround: annotate the `let` (`let chosen: Option<(emela.core.Local, bool)> = ..`).
+
+### `fail` is a keyword; `$` in a constant string
+
+The Rust helper `fn fail(ctor)` is `fail_error` here. The hidden operation `"$cell"` is written
+`"$$cell"` (a bare `$cell` interpolates a variable named `cell`, and the functions around it have
+a local of that name).
+
+### No tuple type alias for map keys
+
+The Rust `type LayerKey = (usize, Vec<(DefId, usize)>)` keys three maps. Blood has no type alias;
+a `priv struct LayerKey { origin, path }` with `@derive(Eq, Hash)` stands in, which reads better
+than the tuple anyway.
+
+### HIR payloads must be copied before calling `mut cx`
+
+As in `friction/types.md` ("A view read through a `view` field borrows the whole struct"):
+`handler`, `open_inner` and `with` clone the `HandlerItem` (and `with`'s caller must pass a copy
+of the `WithItem`s) before lowering anything, since every step takes `mut cx`.

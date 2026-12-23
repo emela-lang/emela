@@ -158,3 +158,25 @@ candidates are the sections at the end.
 - `Lowerer.callee` returns `Result<Target, Expr>` where `.Err` is the substitute expression after
   a reported error; a `fails { Unsupported(Expr) }` row would replace the `match .. { .Err(e) =>
   return e }` at each caller (`call`, `wrap_in_lambda`).
+
+## Group lower-handler: `lower/{handler,with,member,builtin_handler}`
+
+- `Lowerer.with` saves `cx.ev`, `cx.bound.len()` and pushes onto `cx.with_cells` before lowering
+  the body, and restores all three after it by hand; `handler` and `handler_parts` set and reset
+  `cx.self_cap` and `cx.opened_cell` the same way. A scoped helper with `defer` (or a `linear`
+  token returned by the push and consumed by the pop) would make a missed restore on an early
+  `return` impossible. Today an early `return cx.unsupported(..)` in `handler` leaves `self_cap`
+  set, as the Rust code does.
+- `member_index`, `member_part`, `tuple_index` and `op_index` return positions into
+  `EffectDef.ops` or a handler's tuple, checked only by `assert false` fallbacks (the Rust
+  `.expect`). `ensures { r => r < tags.len() }` on `member_part` / `tuple_index` would state what
+  the callers index with.
+- `builtin_handler.blood` switches on the same three display strings three times
+  (`capability_display`, `builtin_of`, `cell_op`: `"<deferred>"` → `HandlerBuiltin.Deferred` →
+  `"Std.Deferred.Deferred"` → `FiberOp.Deferred`). One `const` table of
+  `(module, name, display, runtime name, FiberOp)` rows would state the fact once.
+- `handler` builds `Vec<Vec<Option<Expr>>>` tables and then checks that none is `.None` before
+  unwrapping each with a fallback. A table type whose `finish` returns `Option<Vec<Expr>>` (or a
+  refined "complete table") would carry the E4001 invariant in the type.
+- `Lowerer.opened_cell: Option<(Local, bool)>` and the `with_cells` entries pair a cell with
+  "may suspend"; an `OpenedCell { cell, suspends }` struct would name the `bool`.

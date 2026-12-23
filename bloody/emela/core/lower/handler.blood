@@ -1,0 +1,370 @@
+/// Handlers (`[effect.handler]`): the functions a handler definition becomes and the value of
+/// `resume`.
+namespace emela.core.lower
+
+/// Lowers a handler to IR functions (called from `define_fn`). Returns the parameters and body of
+/// the function that returns the handler value.
+///
+/// A stateless handler is a function returning the handler value (operations as lambdas in
+/// declaration order). If it has dependencies (the R of operation bodies, spec 8.4), it takes the
+/// evidence table at the `with` as its last argument.
+///
+/// A stateful handler (with fields, init or release, spec 8.4) becomes three functions. The init
+/// function (`name$init`) returns the state (self); the function returning the handler value
+/// takes the state as its first argument for the operation lambdas to capture; and the release
+/// function (`name$release`) takes the state and evaluates the release body. All three take the
+/// same evidence table as their last argument (dependencies(H) is the union of the R of init,
+/// release and operation bodies).
+pub fn Lowerer.handler(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (Vec<emela.core.Local>, emela.core.TypeId, emela.core.Expr) {
+    // A copy: the HIR is read through `cx`, which every step below changes.
+    let h: emela.resolve.hir.HandlerItem = match cx.hir.item(def) {
+        .Some(.Handler(h)) => h.clone()
+        _ => {
+            assert false
+            return ([], emela.core.TypeId.UNIT, emela.core.Expr.unit())
+        }
+    }
+    let span = cx.hir.def(def).span
+    // The effects in the order of `Ty.Cap`, which is the order of the operation tables of a
+    // handler of several effects (`[effect.handler]`).
+    let cap = emela.types.Ty.cap(cx.types.sigs.handler_effects(def), emela.types.Row.empty())
+    let tags: Vec<emela.types.Tag> = match cap {
+        .Cap(tags, _) if !tags.is_empty() => tags.clone()
+        _ => {
+            let unsupported = cx.unsupported_at("handler of an unknown effect", span)
+            return ([], emela.core.TypeId.UNIT, unsupported)
+        }
+    }
+    let effect_ids: Vec<emela.core.EffectId> = []
+    for t in tags {
+        let key = cx.key_here(t)
+        effect_ids.push(cx.effect_id(key))
+    }
+    let ret = if effect_ids.len() == 1 {
+        cx.module.handler(effect_ids[0])
+    } else {
+        let elems: Vec<emela.core.TypeId> = []
+        for e in effect_ids {
+            elems.push(cx.module.handler(e))
+        }
+        cx.module.tuple(elems)
+    }
+    let takes_ev = match cx.types.handler_uses.get_view(def) {
+        .Some(r) => cx.row_needs_ev(r)
+        .None => false
+    }
+    let stateful = is_stateful(h)
+    if stateful {
+        cx.handler_parts(def, h, takes_ev)
+    }
+
+    let params: Vec<emela.core.Local> = []
+    if stateful {
+        // Every operation's implicit self refers to this parameter.
+        let state_ty = cx.handler_state_ty(def, h)
+        let state = cx.module.local("self", state_ty)
+        for op in h.ops {
+            cx.locals.insert(op.self_local, state)
+        }
+        params.push(state)
+    }
+    cx.ev = .None
+    if takes_ev {
+        let ev = cx.ev_local()
+        params.push(ev)
+        cx.ev = .Some(ev)
+    }
+    let self_state: Option<emela.core.Local> = if stateful { .Some(params[0]) } else { .None }
+    let self_ev: Option<emela.core.Local> = if takes_ev { cx.ev } else { .None }
+    cx.self_cap = .Some((def, self_state, self_ev))
+    // One table per effect; an operation goes into the table of the effect that declares it.
+    let tables: Vec<Vec<Option<emela.core.Expr>>> = []
+    for e in effect_ids {
+        let table: Vec<Option<emela.core.Expr>> = []
+        for _ in 0..cx.module.effects[e.index()].ops.len() {
+            table.push(.None)
+        }
+        tables.push(table)
+    }
+    for op in h.ops {
+        let place: Option<(u64, u64)> = match op.op {
+            .Def(o) => match handler_table_of(cx.hir, tags, o) {
+                .Some(k) => match cx.op_index(tags[k].def, o) {
+                    .Some(index) => .Some((k, index))
+                    .None => .None
+                }
+                .None => .None
+            }
+            _ => .None
+        }
+        let .Some((k, index)) = place else {
+            continue
+        }
+        let .Some(body) = op.body else {
+            continue
+        }
+        // A suspend fn implementation takes the operation's parameters plus resume last (spec
+        // 8.4). resume is an ordinary function value; calling it neither suspends nor fails (its
+        // type is `fn(T) -> ()`).
+        let ps: Vec<emela.core.Local> = []
+        for p in op.params {
+            ps.push(cx.local(p.local))
+        }
+        let lowered = cx.expr(body)
+        // The runtime passes resume without the evidence table, but function values take it
+        // (`ty_takes_ev`), so the body sees resume through a lambda that takes the table and
+        // drops it.
+        if op.is_suspend {
+            if (try ps.pop()).ok() is .Some(user) {
+                lowered = cx.resume_value(mut ps, user, lowered)
+            }
+        }
+        // If the body may suspend (awaiting an `@external suspend fn`, say), the implementation is
+        // a generator too. Async that only calls resume later (spec 8.7) is not in the body's R,
+        // so it does not suspend.
+        let row_suspends = match cx.types.effects.get_view(body) {
+            .Some(r) => cx.row_suspends(r)
+            .None => false
+        }
+        // As in the type checker (E4303), an fn-operation implementation is not a generator
+        // unless its body's R is not Immediate and it contains a suspending call. With Clock in
+        // the body's R, calling only `clock.now()` does not suspend. When R is Immediate but a
+        // true call occurs (inside a `with` of an immediately resuming handler), the backend runs
+        // it on the spot, as in non-suspending function bodies.
+        let suspends = if op.is_suspend { row_suspends } else { row_suspends && has_suspending_call(lowered) }
+        // A failure in an operation body returns to the operation's caller (as with lambdas).
+        let body_ty = cx.expr_ty(body)
+        let op_ret = cx.ty(body_ty)
+        let param_tys: Vec<emela.core.TypeId> = [cx.module.locals[l.index()].ty for l in ps]
+        let fails = match cx.types.errors.get_view(body) {
+            .Some(r) => !r.is_empty()
+            .None => false
+        }
+        let ty = cx.module.func(emela.core.FnType {
+            params: param_tys
+            ret: op_ret
+            fails
+            suspends
+            ev: false
+            uses: false
+            sets: .None
+        })
+        tables[k][index] = .Some(.Lambda { params: ps, ty, body: lowered, suspends })
+    }
+    // Handler members are implemented by the inner handlers (`lower/member.blood`).
+    for inner in h.inner {
+        let member: Option<emela.resolve.hir.DefId> = match cx.hir.item(inner) {
+            .Some(.Handler(i)) => match i.member {
+                .Some(.Def(m)) => .Some(m)
+                _ => .None
+            }
+            _ => .None
+        }
+        let .Some(member) = member else {
+            continue
+        }
+        let .Some(k) = handler_table_of(cx.hir, tags, member) else {
+            continue
+        }
+        let .Some(index) = cx.member_index(tags[k].def, member) else {
+            continue
+        }
+        let op = cx.module.effects[effect_ids[k].index()].ops[index].clone()
+        let implementation = cx.member_impl(inner, op)
+        tables[k][index] = .Some(implementation)
+    }
+    if handler_tables_missing(tables) {
+        // Missing operations have already been reported by the type checker (E4001).
+        let unsupported = cx.unsupported_at("handler with missing operations", span)
+        return (params, ret, unsupported)
+    }
+    cx.self_cap = .None
+    let name = cx.hir.def(def).name.clone()
+    let values: Vec<emela.core.Expr> = []
+    let k: u64 = 0
+    for table in move tables {
+        let ops: Vec<emela.core.Expr> = []
+        for o in move table {
+            ops.push(o ?? emela.core.Expr.unit())
+        }
+        values.push(.Handler { name: name.clone(), effect: effect_ids[k], ops })
+        k += 1
+    }
+    // A handler of several effects returns the tuple of its tables, which share `self`.
+    let value: emela.core.Expr = if values.len() == 1 { values.pop() ?? emela.core.Expr.unit() } else { .Tuple(values) }
+    (params, ret, value)
+}
+
+/// The table an operation or handler member `o` goes into: the position among `tags` of the
+/// effect that declares it (the Rust local closure `table_of`).
+priv fn handler_table_of(hir: emela.resolve.hir.Program, tags: [emela.types.Tag], o: emela.resolve.hir.DefId) -> Option<u64> {
+    let .Some(parent) = hir.def(o).parent else {
+        return .None
+    }
+    for k in 0..tags.len() {
+        if tags[k].def == parent {
+            return .Some(k)
+        }
+    }
+    .None
+}
+
+/// Whether some operation of some table has no implementation.
+priv fn handler_tables_missing(tables: Vec<Vec<Option<emela.core.Expr>>>) -> bool {
+    for table in tables {
+        for o in table {
+            if o.is_none() {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Binds `user`, the resume parameter as the body of a suspend fn implementation sees it (a
+/// function value taking the evidence table), around `body` to a lambda that calls the resume the
+/// runtime passes, which is pushed onto `params` (`fn(T) -> ()` without the table).
+pub fn Lowerer.resume_value(mut cx: Lowerer, mut params: Vec<emela.core.Local>, user: emela.core.Local, move body: emela.core.Expr) -> emela.core.Expr {
+    let user_ty = cx.module.locals[user.index()].ty
+    let f: emela.core.FnType = match cx.module.ty(user_ty) {
+        .Fn(f) => f.clone()
+        _ => {
+            assert false
+            return body
+        }
+    }
+    let raw_ty = cx.module.func(emela.core.FnType.pure(f.params.clone(), f.ret))
+    let raw = cx.module.local("resume", raw_ty)
+    params.push(raw)
+    let xs: Vec<emela.core.Local> = []
+    for t in f.params {
+        xs.push(cx.module.local("x", t))
+    }
+    let lambda_params = xs.clone()
+    lambda_params.push(cx.module.local("ev", emela.core.TypeId.EVIDENCE))
+    let args: Vec<emela.core.Expr> = [.Var(x) for x in xs]
+    .Let {
+        var: user
+        value: .Lambda {
+            params: lambda_params
+            ty: user_ty
+            body: .Call { callee: .Indirect(.Var(raw)), args, fails: false, suspends: false }
+            suspends: false
+        }
+        body
+    }
+}
+
+/// Lowers the bodies of a stateful handler's init and release functions.
+pub fn Lowerer.handler_parts(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: emela.resolve.hir.HandlerItem, takes_ev: bool) {
+    let (init, release) = cx.handler_fns(def)
+    let state_ty = cx.handler_state_ty(def, h)
+
+    // init's value is the handler's state. For a handler without init (no fields), the state is
+    // its constructor's value if it has one (`ConsoleLogger`), otherwise `()`. init takes its own
+    // parameters (`[effect.handler]`) before the table.
+    let params: Vec<emela.core.Local> = []
+    for p in h.init_params {
+        params.push(cx.local(p.local))
+    }
+    // An init that opens handler members takes the cell that keeps their release
+    // (`lower/member.blood`).
+    let opens = cx.init_opens(def)
+    let cell: Option<(emela.core.Local, bool)> = match opens {
+        .Some(s) => {
+            let ty = cx.opened_cell_ty(s)
+            .Some((cx.module.local("opened", ty), s))
+        }
+        .None => .None
+    }
+    if cell is .Some((c, _)) {
+        params.push(c)
+    }
+    if cx.handler_ev_param(takes_ev) is .Some(ev) {
+        params.push(ev)
+    }
+    cx.opened_cell = cell
+    let ctor: Option<emela.core.CtorRef> = match h.ctor {
+        .Some(c) => cx.ctors.get(c)
+        .None => .None
+    }
+    let body: emela.core.Expr = match h.init {
+        .Some(b) => {
+            let lowered = cx.expr(b)
+            match cell {
+                .Some((c, s)) => {
+                    let name = cx.hir.def(def).name.clone()
+                    cx.guard_init(lowered, state_ty, c, s, name)
+                }
+                .None => lowered
+            }
+        }
+        .None => match ctor {
+            .Some(c) => .Ctor { ctor: c, ty_args: [], args: [] }
+            .None => emela.core.Expr.unit()
+        }
+    }
+    cx.opened_cell = .None
+    cx.module.define(init, params, state_ty, body)
+    let type_params = cx.handler_type_params(def)
+    cx.module.functions[init.index()].type_params = type_params
+
+    let .Some(f) = release else {
+        return
+    }
+    let .Some((self_local, release_body)) = h.release else {
+        return
+    }
+    // The state's type, which the type checker gives as the handler's type even when the state
+    // is `()` (no fields and no init).
+    let state = cx.local(self_local)
+    cx.module.locals[state.index()].ty = state_ty
+    let release_params: Vec<emela.core.Local> = [state]
+    if cx.handler_ev_param(takes_ev) is .Some(ev) {
+        release_params.push(ev)
+    }
+    cx.self_cap = .Some((def, .Some(state), cx.ev))
+    // The release block's value is discarded (spec 8.4), but the function returns it as is.
+    let body_ty = cx.expr_ty(release_body)
+    let ret = cx.ty(body_ty)
+    let lowered = cx.expr(release_body)
+    cx.self_cap = .None
+    cx.module.define(f, release_params, ret, lowered)
+    let type_params = cx.handler_type_params(def)
+    cx.module.functions[f.index()].type_params = type_params
+}
+
+/// The evidence table parameter of a stateful handler's init or release, if it takes one, made
+/// the current table (the Rust local closure `ev_param` of `handler_parts`).
+priv fn Lowerer.handler_ev_param(mut cx: Lowerer, takes_ev: bool) -> Option<emela.core.Local> {
+    cx.ev = .None
+    if !takes_ev {
+        return .None
+    }
+    let ev = cx.ev_local()
+    cx.ev = .Some(ev)
+    .Some(ev)
+}
+
+/// The type arguments of a provider of a `with` (`[effect.with]`), as IR types.
+pub fn Lowerer.bind_ty_args(mut cx: Lowerer, bind: emela.types.WithBind) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = []
+    for t in bind.ty_args {
+        out.push(cx.ty(t))
+    }
+    out
+}
+
+/// The effects of `handler` instantiated with the type arguments of an item, in the order written
+/// (provides(H), `[type.rules]`).
+pub fn Lowerer.handler_tags(cx: Lowerer, handler: emela.resolve.hir.DefId, ty_args: [emela.types.Ty]) -> Vec<emela.types.Tag> {
+    let own = cx.types.sigs.handler_effects(handler)
+    if ty_args.is_empty() {
+        return own
+    }
+    let out: Vec<emela.types.Tag> = []
+    for t in own {
+        out.push(t.map_args { a => emela.types.substitute_bound(a, ty_args) })
+    }
+    out
+}
