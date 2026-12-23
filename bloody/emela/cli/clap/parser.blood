@@ -123,12 +123,12 @@ priv fn parse(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u
                         continue
                     }
                     .NoMatchingArg(arg) => {
-                        let _ = try resolve_pending(cmd, mut matcher)
+                        resolve_pending_for_error(cmd, mut matcher)
                         let remaining: Vec<str> = raw.slice(cursor, raw.len())
                         fail did_you_mean_error(cmd, arg, mut matcher, remaining, trailing_values)
                     }
                     .UnneededAttachedValue(rest, used, arg) => {
-                        let _ = try resolve_pending(cmd, mut matcher)
+                        resolve_pending_for_error(cmd, mut matcher)
                         fail Error.too_many_values(cmd, rest, arg, .Some(create_usage_with_title(cmd, used, cmd.required_graph())))
                     }
                     .NoArg => {}
@@ -144,7 +144,7 @@ priv fn parse(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u
                         continue
                     }
                     .NoMatchingArg(arg) => {
-                        let _ = try resolve_pending(cmd, mut matcher)
+                        resolve_pending_for_error(cmd, mut matcher)
                         let suggested_trailing_arg = !trailing_values && cmd.has_positionals()
                         fail Error.unknown_argument(cmd, arg, .None, suggested_trailing_arg, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
                     }
@@ -163,7 +163,7 @@ priv fn parse(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u
         if cmd.find_position(pos_counter) is .Some(i) {
             let arg = cmd.args[i].clone()
             if arg.last && !trailing_values {
-                let _ = try resolve_pending(cmd, mut matcher)
+                resolve_pending_for_error(cmd, mut matcher)
                 fail Error.unknown_argument(cmd, arg_os, .None, false, .Some(create_usage_with_title(cmd, [], cmd.required_graph())))
             }
             if matcher.pending_arg_id() != .Some(arg.id.clone()) || !arg.is_multiple_values_set() {
@@ -178,7 +178,7 @@ priv fn parse(mut cmd: Command, mut matcher: ArgMatcher, raw: Vec<str>, start: u
             }
             valid_arg_found = true
         } else {
-            let _ = try resolve_pending(cmd, mut matcher)
+            resolve_pending_for_error(cmd, mut matcher)
             fail match_arg_error(cmd, arg_os, valid_arg_found, trailing_values)
         }
     }
@@ -334,6 +334,12 @@ priv fn parse_opt_value(cmd: Command, mut matcher: ArgMatcher, ident: Identifier
             .Opt(arg.id.clone())
         }
     }
+}
+
+/// clap's `let _ = self.resolve_pending(matcher)` before an error: the pending values are given
+/// to their argument if they can be, and a failure doing so is dropped for the error at hand.
+priv fn resolve_pending_for_error(cmd: Command, mut matcher: ArgMatcher) {
+    let _resolved: bool = (try resolve_pending(cmd, mut matcher)).is_ok()
 }
 
 /// clap's `resolve_pending`: gives the pending values to their argument.

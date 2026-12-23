@@ -292,9 +292,9 @@ priv fn no_opt_arg() -> emela.cli.clap.Arg {
     emela.cli.clap.Arg.new("no_opt").long("no-opt").value_name("NO_OPT").action(.SetTrue).hide(true).help(NO_OPT_HELP)
 }
 
-/// `#[arg(long)] <id>: bool`.
-priv fn flag_arg(id: str, long: str, value_name: str, help: str) -> emela.cli.clap.Arg {
-    emela.cli.clap.Arg.new(id).long(long).value_name(value_name).action(.SetTrue).help(help)
+/// `#[arg(long)] <id>: bool`: the long name is the id in kebab case, the value name in upper case.
+priv fn flag_arg(id: str, help: str) -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new(id).long(id.replace("_", "-")).value_name(std.text.upper(id)).action(.SetTrue).help(help)
 }
 
 /// `src: String` (a required positional without help).
@@ -307,7 +307,7 @@ pub fn cli_command() -> emela.cli.clap.Command {
     let new_cmd = variant("new", "Create a new Pome in a new directory")
         .group(fields_group("New", ["name", "lib"]))
         .arg(emela.cli.clap.Arg.new("name").value_name("NAME").required(true).value_parser(.String).action(.Set).help("A name (`hello`) or a source path (`github.com/alice/hello`, `github:alice/hello`)"))
-        .arg(flag_arg("lib", "lib", "LIB", "Create a library (`src/lib.emel`) instead of an application (`src/main.emel`)"))
+        .arg(flag_arg("lib", "Create a library (`src/lib.emel`) instead of an application (`src/main.emel`)"))
     let check_cmd = variant("check", "Report diagnostics without compiling")
         .group(fields_group("Check", ["path"]))
         .arg(path_arg(PATH_HELP))
@@ -335,11 +335,11 @@ pub fn cli_command() -> emela.cli.clap.Command {
     let fmt_cmd = variant("fmt", "Format the sources in place")
         .group(fields_group("Fmt", ["paths", "check"]))
         .arg(emela.cli.clap.Arg.new("paths").value_name("PATHS").num_args(emela.cli.clap.ValueRange.at_least(1)).value_parser(.PathBuf).action(.Append).help("Files or directories to format [default: `src` of the project at `.`]. `-` reads standard input and writes standard output"))
-        .arg(flag_arg("check", "check", "CHECK", "Do not write; list the files that need formatting on standard output and exit with 1 if any"))
+        .arg(flag_arg("check", "Do not write; list the files that need formatting on standard output and exit with 1 if any"))
     let doc_cmd = variant("doc", "Generate API documentation under `target/emela/doc`")
         .group(fields_group("Doc", ["path", "std", "format", "out_dir"]))
         .arg(path_arg(PATH_HELP))
-        .arg(flag_arg("std", "std", "STD", "Document the bundled core and std instead of the project").conflicts_with("path"))
+        .arg(flag_arg("std", "Document the bundled core and std instead of the project").conflicts_with("path"))
         .arg(emela.cli.clap.Arg.new("format").long("format").value_name("FORMAT").default_value("html").value_parser(.Enum(DocFormat.possible_values())).action(.Set).help("Output format"))
         .arg(out_dir_arg("Output directory [default: <project>/target/emela/doc]"))
     let pome_cmd = variant("pome", "Manage dependencies: Pome.toml and Pome.lock")
@@ -348,8 +348,8 @@ pub fn cli_command() -> emela.cli.clap.Command {
         .subcommand(variant("add", "Add a dependency: `<source path>[@<version>]`, or `github:owner/repo`. Without a version, the latest one")
             .group(fields_group("Add", ["src", "allow_external", "dev"]))
             .arg(src_arg())
-            .arg(flag_arg("allow_external", "allow-external", "ALLOW_EXTERNAL", "Allow it, and the Pomes it brings in, to use `@external` (`[external] allow`)"))
-            .arg(flag_arg("dev", "dev", "DEV", "Add it to `[dev-dependencies]`, for the tests under `test/` only")))
+            .arg(flag_arg("allow_external", "Allow it, and the Pomes it brings in, to use `@external` (`[external] allow`)"))
+            .arg(flag_arg("dev", "Add it to `[dev-dependencies]`, for the tests under `test/` only")))
         .subcommand(variant("remove", "Remove a dependency (from `[dependencies]` or `[dev-dependencies]`)")
             .group(fields_group("Remove", ["src"]))
             .arg(src_arg()))

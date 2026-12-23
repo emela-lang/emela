@@ -133,6 +133,11 @@ priv struct SortKey {
     name: str
 }
 
+priv struct Keyed {
+    key: SortKey
+    arg: Arg
+}
+
 priv fn sort_key(arg: Arg, positional: bool) -> SortKey {
     if positional {
         return SortKey { order: arg.index ?? 0, name: "" }
@@ -168,8 +173,7 @@ priv fn str_less(a: str, b: str) -> bool {
 /// clap's `HelpTemplate::write_args`: the arguments of a section in order, aligned.
 priv fn write_help_args(args: Vec<Arg>, positional: bool, use_long: bool) -> str {
     let longest: u64 = 2
-    let ord: Vec<Arg> = []
-    let keys: Vec<SortKey> = []
+    let ord: Vec<Keyed> = []
     for arg in args {
         if !should_show_arg(use_long, arg) {
             continue
@@ -177,17 +181,10 @@ priv fn write_help_args(args: Vec<Arg>, positional: bool, use_long: bool) -> str
         let width = display_width(arg.to_string())
         let actual_width = if arg.long.is_some() { width + SHORT_SIZE } else { width }
         longest = std.num.max(longest, actual_width)
-        let key = sort_key(arg, positional)
-        let at = keys.len()
-        for i in 0..keys.len() {
-            if key_less(key, keys[i]) {
-                at = i
-                break
-            }
-        }
-        keys.insert(at, key) catch { NotFound { .. } => {} }
-        ord.insert(at, arg.clone()) catch { NotFound { .. } => {} }
+        ord.push(Keyed { key: sort_key(arg, positional), arg: arg.clone() })
     }
+    // clap keeps them in a `BTreeMap` by key; the keys are distinct.
+    ord.sort_by { a, b => if key_less(a.key, b.key) { .Less } else if key_less(b.key, a.key) { .Greater } else { .Equal } }
     let next_line_help = will_args_wrap(args, longest, use_long)
     let out = ""
     for i in 0..ord.len() {
@@ -197,7 +194,7 @@ priv fn write_help_args(args: Vec<Arg>, positional: bool, use_long: bool) -> str
                 out.push("\n")
             }
         }
-        out.push(write_arg(ord[i], next_line_help, longest, use_long))
+        out.push(write_arg(ord[i].arg, next_line_help, longest, use_long))
     }
     out
 }
@@ -396,29 +393,23 @@ priv fn is_space_byte(b: u8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == 0x0b || b == 0x0c || b == '\r'
 }
 
+priv struct SubcommandKey {
+    key: SortKey
+    at: u64
+}
+
 /// clap's `write_subcommands`: one line per visible subcommand, in display order.
 priv fn write_subcommands(cmd: Command) -> str {
     let literal = Styles.styled().literal
     let longest: u64 = 2
-    let ord: Vec<u64> = []
-    let names: Vec<str> = []
-    let orders: Vec<u64> = []
+    let ord: Vec<SubcommandKey> = []
     for i in 0..cmd.subcommands.len() {
-        let sub = cmd.subcommands[i].clone()
-        let styled = literal.paint(sub.name)
+        let styled = literal.paint(cmd.subcommands[i].name)
         longest = std.num.max(longest, display_width(styled))
-        let order = sub.get_display_order()
-        let at = ord.len()
-        for k in 0..ord.len() {
-            if order < orders[k] || (order == orders[k] && str_less(styled, names[k])) {
-                at = k
-                break
-            }
-        }
-        ord.insert(at, i) catch { NotFound { .. } => {} }
-        names.insert(at, styled) catch { NotFound { .. } => {} }
-        orders.insert(at, order) catch { NotFound { .. } => {} }
+        ord.push(SubcommandKey { key: SortKey { order: cmd.subcommands[i].get_display_order(), name: styled }, at: i })
     }
+    // clap keeps them in a `BTreeMap` by display order and styled name.
+    ord.sort_by { a, b => if key_less(a.key, b.key) { .Less } else if key_less(b.key, a.key) { .Greater } else { .Equal } }
     let next_line_help = false
     for sub in cmd.subcommands {
         let about = first_of(sub.about, sub.long_about)
@@ -431,11 +422,11 @@ priv fn write_subcommands(cmd: Command) -> str {
         if 0 < k {
             out.push("\n")
         }
-        let sub = cmd.subcommands[ord[k]].clone()
+        let sub = cmd.subcommands[ord[k].at].clone()
         out.push(TAB)
-        out.push(names[k])
+        out.push(ord[k].key.name)
         if !next_line_help {
-            out.push(std.text.repeat(" ", longest + TAB_WIDTH - display_width(names[k])))
+            out.push(std.text.repeat(" ", longest + TAB_WIDTH - display_width(ord[k].key.name)))
         }
         let about = first_of(sub.about, sub.long_about)
         out.push(help(.None, about, "", next_line_help, longest, false))

@@ -68,24 +68,26 @@ pub fn jaro(a: str, b: str) -> f64 {
     (m / a_len.to_f64() + m / b_len.to_f64() + (matches - transpositions).to_f64() / m) / 3.0
 }
 
+priv struct Candidate {
+    confidence: f64
+    name: str
+}
+
 /// clap's `did_you_mean`: the values more than 0.7 similar to `v`, least similar first (so the
 /// best is last; among equals, the later one).
 pub fn did_you_mean(v: str, possible_values: Vec<str>) -> Vec<str> {
-    let confidences: Vec<f64> = []
-    let names: Vec<str> = []
+    let candidates: Vec<Candidate> = []
     for pv in possible_values {
         let confidence = jaro(v, pv)
         if confidence > 0.7 {
-            let pos = confidences.len()
-            for i in 0..confidences.len() {
-                if confidences[i] > confidence {
-                    pos = i
-                    break
-                }
-            }
-            confidences.insert(pos, confidence) catch { NotFound { .. } => {} }
-            names.insert(pos, pv.clone()) catch { NotFound { .. } => {} }
+            candidates.push(Candidate { confidence, name: pv.clone() })
         }
+    }
+    // clap inserts each after those at most as similar: a stable sort by similarity.
+    candidates.sort_by { a, b => if a.confidence < b.confidence { .Less } else if a.confidence > b.confidence { .Greater } else { .Equal } }
+    let names: Vec<str> = []
+    for c in candidates {
+        names.push(c.name.clone())
     }
     names
 }

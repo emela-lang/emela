@@ -133,9 +133,9 @@ pub fn ArgMatcher.contains(m: ArgMatcher, id: str) -> bool {
 /// clap's `remove`: whether the argument was there.
 pub fn ArgMatcher.remove(mut m: ArgMatcher, id: str) -> bool {
     let Option.Some(i) = m.matches.position(id) else { return false }
-    let _ = try m.matches.ids.remove(i)
-    let _ = try m.matches.args.remove(i)
-    true
+    let removed_id: bool = (try m.matches.ids.remove(i)).is_ok()
+    let removed_arg: bool = (try m.matches.args.remove(i)).is_ok()
+    removed_id && removed_arg
 }
 
 /// clap's `arg_ids`: the ids of the arguments and groups, in the order they were first seen.

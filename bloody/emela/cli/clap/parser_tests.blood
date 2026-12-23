@@ -1,0 +1,84 @@
+/// Tests of the engine on a small command of its own: parsing, matches, help, usage and errors.
+namespace emela.cli.clap
+
+priv fn tool() -> Command {
+    Command.new("tool")
+        .version("1.2.3")
+        .about("A tool")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(Command.new("go")
+            .about("Go somewhere")
+            .group(ArgGroup.new("Go").multiple(true).args(["to", "fast", "mode", "rest"]))
+            .arg(Arg.new("to").value_name("TO").required(true).value_parser(.String).action(.Set).help("Where to"))
+            .arg(Arg.new("fast").long("fast").action(.SetTrue).help("Go fast"))
+            .arg(Arg.new("mode").long("mode").value_name("MODE").value_parser(.Enum([PossibleValue.new("walk"), PossibleValue.new("run")])).default_value("walk").action(.Set))
+            .arg(Arg.new("rest").value_name("REST").num_args(ValueRange.at_least(1)).action(.Append).last(true)))
+}
+
+priv fn parse_tool(args: Vec<str>) -> Result<ArgMatches, Error> {
+    let cmd = tool()
+    try cmd.try_get_matches_from(args)
+}
+
+priv fn exit_of(args: Vec<str>) -> Exit {
+    match parse_tool(args) {
+        .Ok(_) => Exit { stdout: "", stderr: "parsed", code: 255 }
+        .Err(e) => e.exit(Colors.none())
+    }
+}
+
+test "values, flags, defaults and the arguments after --" {
+    let Result.Ok(m) = parse_tool(["/bin/tool", "go", "home", "--fast", "--", "a", "b"]) else {
+        assert false
+        return
+    }
+    assert m.subcommand_name() == .Some("go")
+    let Option.Some(sc) = m.remove_subcommand() else {
+        assert false
+        return
+    }
+    assert sc.matches.get_one("to") == .Some("home")
+    assert sc.matches.get_flag("fast")
+    assert sc.matches.get_one("mode") == .Some("walk")
+    assert sc.matches.get_many("rest") == ["a", "b"]
+}
+
+test "help, version and help on a missing subcommand" {
+    let help = exit_of(["tool", "-h"])
+    assert help == Exit { stdout: "A tool\n\nUsage: tool <COMMAND>\n\nCommands:\n  go    Go somewhere\n  help  Print this message or the help of the given subcommand(s)\n\nOptions:\n  -h, --help     Print help\n  -V, --version  Print version\n", stderr: "", code: 0 }
+    assert exit_of(["tool", "--version"]) == Exit { stdout: "tool 1.2.3\n", stderr: "", code: 0 }
+    let missing = exit_of(["tool"])
+    assert missing.stdout.is_empty() && missing.code == 2 && missing.stderr == help.stdout
+}
+
+test "the help of a subcommand" {
+    let go = exit_of(["./x/tool", "help", "go"])
+    assert go.stdout == "Go somewhere\n\nUsage: tool go [OPTIONS] <TO> [-- <REST>...]\n\nArguments:\n  <TO>       Where to\n  [REST]...  \n\nOptions:\n      --fast         Go fast\n      --mode <MODE>  [default: walk] [possible values: walk, run]\n  -h, --help         Print help\n"
+}
+
+test "errors" {
+    assert exit_of(["tool", "go"]).stderr == "error: the following required arguments were not provided:\n  <TO>\n\nUsage: tool go <TO> [-- <REST>...]\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "go", "x", "--mode", "ru"]).stderr == "error: invalid value 'ru' for '--mode <MODE>'\n  [possible values: walk, run]\n\n  tip: a similar value exists: 'run'\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "go", "x", "y"]).stderr == "error: unexpected argument 'y' found\n\nUsage: tool go [OPTIONS] <TO> [-- <REST>...]\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "go", "x", "--fast", "--fast=1"]).stderr == "error: unexpected value '1' for '--fast' found; no more were expected\n\nUsage: tool go <TO|--fast|--mode <MODE>|REST>\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "og"]).stderr == "error: unrecognized subcommand 'og'\n\nUsage: tool <COMMAND>\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "goo"]).stderr == "error: unrecognized subcommand 'goo'\n\n  tip: a similar subcommand exists: 'go'\n\nUsage: tool <COMMAND>\n\nFor more information, try '--help'.\n"
+    assert exit_of(["tool", "go", "x", "--mode", "run", "--mode", "walk"]).stderr == "error: the argument '--mode <MODE>' cannot be used multiple times\n\nUsage: tool go [OPTIONS] <TO> [-- <REST>...]\n\nFor more information, try '--help'.\n"
+}
+
+test "file_name takes the last component of argv[0]" {
+    assert file_name("/usr/bin/emela") == "emela"
+    assert file_name("emela") == "emela"
+    assert file_name("./bin/emela/") == "emela"
+    assert file_name("/a/b/.") == "b"
+    assert file_name("..") == ""
+}
+
+test "an argument is shown with its value placeholder" {
+    assert Arg.new("path").value_name("PATH").action(.Set).to_string() == "[PATH]"
+    assert Arg.new("out_dir").long("out-dir").value_name("OUT_DIR").action(.Set).to_string() == "--out-dir <OUT_DIR>"
+    assert Arg.new("lib").long("lib").action(.SetTrue).num_args(ValueRange.EMPTY).to_string() == "--lib"
+    assert Arg.new("paths").value_name("PATHS").num_args(ValueRange.at_least(1)).action(.Append).to_string() == "[PATHS]..."
+    assert Arg.new("name").value_name("NAME").required(true).action(.Set).to_string() == "<NAME>"
+}

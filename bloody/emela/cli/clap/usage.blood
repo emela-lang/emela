@@ -103,11 +103,19 @@ priv fn push_unique(mut set: Vec<str>, x: str) {
     }
 }
 
+/// Makes `positionals` long enough to hold `index` (clap's `resize(index + 1, None)`).
+priv fn grow_positionals(mut positionals: Vec<Option<str>>, index: u64) {
+    if positionals.len() < index + 1 {
+        positionals.reserve(index + 1 - positionals.len())
+        while positionals.len() < index + 1 {
+            positionals.push(.None)
+        }
+    }
+}
+
 /// Puts `styled` at `index` of `positionals`, growing it as needed.
 priv fn put_positional(mut positionals: Vec<Option<str>>, index: u64, move styled: Option<str>) {
-    while positionals.len() < index + 1 {
-        positionals.push(.None)
-    }
+    grow_positionals(mut positionals, index)
     positionals[index] = styled
 }
 
@@ -145,9 +153,7 @@ pub fn write_usage_args(cmd: Command, incls: Vec<str>, force_optional: bool, req
             continue
         }
         let index = pos.index ?? 0
-        while required_positionals.len() < index + 1 {
-            required_positionals.push(.None)
-        }
+        grow_positionals(mut required_positionals, index)
         if required_positionals[index] is .Some(existing) {
             if pos.last {
                 let replaced = "${styles.literal.paint("--")} $existing"

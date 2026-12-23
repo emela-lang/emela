@@ -1,0 +1,34 @@
+/// Tests of [[emela.cli.clap.jaro]] (strsim's tests) and [[emela.cli.clap.did_you_mean]] (clap's).
+namespace emela.cli.clap
+
+priv fn near(a: f64, b: f64, delta: f64) -> bool {
+    a - b < delta && b - a < delta
+}
+
+test "jaro matches strsim" {
+    assert jaro("", "") == 1.0
+    assert jaro("", "jaro") == 0.0
+    assert jaro("distance", "") == 0.0
+    assert jaro("a", "a") == 1.0
+    assert jaro("a", "b") == 0.0
+    assert near(jaro("a", "ab"), 0.83, 0.01)
+    assert near(jaro("ab", "a"), 0.83, 0.01)
+    assert near(jaro("dwayne", "duane"), 0.822, 0.001)
+    assert near(jaro("martha", "marhta"), 0.944, 0.001)
+    assert near(jaro("a jke", "jane a k"), 0.6, 0.001)
+    assert near(jaro("Friedrich Nietzsche", "Jean-Paul Sartre"), 0.392, 0.001)
+}
+
+test "did_you_mean keeps the values over 0.7, best last" {
+    assert did_you_mean("tst", ["test", "possible", "values"]) == ["test"]
+    assert did_you_mean("te", ["test", "temp", "possible", "values"]) == ["test", "temp"]
+    assert did_you_mean("hahaahahah", ["test", "possible", "values"]).is_empty()
+}
+
+test "did_you_mean_flag looks in the subcommands named later" {
+    let sub = Command.new("build").arg(Arg.new("target").long("target").action(.Set))
+    let found = did_you_mean_flag("targe", ["x", "build"], ["help"], [sub.clone()])
+    assert found == .Some(FlagSuggestion { flag: "target", subcommand: .Some("build") })
+    assert did_you_mean_flag("targe", ["x"], ["help"], [sub]).is_none()
+    assert did_you_mean_flag("hepl", [], ["help"], []) == .Some(FlagSuggestion { flag: "help", subcommand: .None })
+}
