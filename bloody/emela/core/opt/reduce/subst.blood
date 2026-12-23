@@ -1,0 +1,414 @@
+/// Substitution: replacing a local by a value expression, and copying a tree with fresh binders.
+///
+/// Substitution is shared by the let-level rules (`zeta`, `beta`, `iota`, `delta`). It is not a
+/// rule of its own: it has no counter and never walks a whole module by itself.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: subst (helper, not a rule)
+/// Theory: substitution in the let calculus, with capture avoidance and fresh locals
+/// Equation: e[x := v]
+/// Preconditions: v is trivial (a literal, a variable read, a function reference or a lambda) and
+///                binds no local.
+/// Postconditions: every free occurrence of x in e is v, and no other local changed.
+/// Preserves: evaluation order, effects, failures, suspension points, drop points.
+/// Deopt: v is not trivial, so replacing an occurrence could move, duplicate or drop its
+///        evaluation; or v binds a local, which a copy would bind a second time.
+/// Budget: the size of the expression substituted, so a rule can refuse an unbounded copy.
+/// Measures: none of its own; the calling rule counts what it rewrote.
+/// ```
+///
+/// # Capture avoidance
+///
+/// A `Local` is bound at most once in the whole module (`emela.core` (the IR)). A module-wide unique name
+/// cannot be shadowed, so replacing reads of `x` in `e` can never be captured by a binder inside
+/// `e`: such a binder would be a second binding site for a local that already has one. Substitution
+/// needs no alpha-renaming of `e` itself, and [[emela.core.opt.reduce.subst.Subst]] never allocates.
+///
+/// Copying a tree *into another context* (β, δ, the range fusion) is the other direction: the
+/// copy's binders must not be the same locals as the original's, or the module would again have two
+/// binding sites. [`freshen`] is that mechanism: one old→new map, because uniqueness means there is
+/// no shadowing to track. [`subst`] refuses a value that binds a local instead of duplicating it.
+///
+/// # Status
+///
+/// A1/PR-010 completes the engine: [`use_count`], [`size`], [`fresh`]/[`fresh_like`], [`rename`],
+/// [`freshen`] and the exact [`is_trivial`] boundaries. The rules that use it land one at a time
+/// (A2/PR-011 to A8/PR-017); nothing in the pipeline calls these helpers yet, so the output of the
+/// compiler is unchanged.
+namespace emela.core.opt.reduce.subst
+
+/// What one [[emela.core.opt.reduce.subst.subst]] call changed.
+@derive(Copy, Eq)
+pub struct Subst {
+    /// Occurrences of the variable replaced.
+    pub replaced: u32 = 0
+    /// Fresh locals allocated for copied binders. Always zero: `subst` allocates nothing, and a
+    /// caller that copies binders calls `freshen`.
+    pub fresh: u32 = 0
+    /// Whether the call was abandoned, leaving the expression unchanged.
+    pub deopt: bool = false
+}
+
+/// Whether `e` may be evaluated more than once without changing the observable behaviour.
+///
+/// A literal, a variable read, a function reference and making a lambda have no effect, cannot
+/// fail, cannot suspend and cannot raise a defect: at most they allocate. So may a tuple, list or
+/// constructor whose elements all are, a field read of such a base, and a string concatenation of
+/// literal text only.
+///
+/// Everything else is not trivial. A call, builtin, assertion, `fail`, `if`, `match`, `escape`,
+/// `with`, handler, `provide`, `use`, fiber operation, `loop` and `recur` can have an effect, fail,
+/// suspend or diverge. An operator can raise a defect (`Div` or `Rem` by zero) or short-circuit
+/// its right side, so every `Binary` and `Unary` stays non-trivial even when its operands are
+/// literals. Dropping or duplicating any of them changes what the program does, not only its
+/// memory use.
+pub fn is_trivial(e: emela.core.Expr) -> bool {
+    match e {
+        .Lit(_) | .Var(_) | .Fn { .. } | .Lambda { .. } => true
+        .Tuple(es) => all_trivial(es)
+        .Ctor { args, .. } => all_trivial(args)
+        .List { elems, tail, .. } => {
+            all_trivial(elems) && (match tail {
+                .Some(t) => is_trivial(t)
+                .None => true
+            })
+        }
+        .Field { base, .. } => is_trivial(base)
+        .Concat(parts) => {
+            for p in parts {
+                if !(p is .Lit(_)) {
+                    return false
+                }
+            }
+            true
+        }
+        _ => false
+    }
+}
+
+priv fn all_trivial(es: [emela.core.Expr]) -> bool {
+    for x in es {
+        if !is_trivial(x) {
+            return false
+        }
+    }
+    true
+}
+
+/// The number of expression nodes in `e` (patterns are not counted).
+///
+/// This is the size measure the β and δ budgets read, and the non-increase assertion of the rules
+/// that must not grow the program.
+pub fn size(e: emela.core.Expr) -> u32 {
+    let count: u32 = 1
+    e.for_each_child { c => count += size_child(c) }
+    count
+}
+
+priv fn size_child(e: emela.core.Expr) -> u32 { size(e) }
+
+/// The number of free occurrences of `var` in `e`.
+///
+/// Locals are unique in a module, so a binder of the same `Local` cannot occur inside `e`; every
+/// occurrence is free. Binder positions (`let`, `loop`, lambda parameters, pattern binds, `with`)
+/// are not `Expr.Var` nodes, so they are not counted. The count is the use analysis's
+/// ([[emela.core.opt.analysis.uses.of_expr]]), which the reductions build on.
+pub fn use_count(e: emela.core.Expr, var: emela.core.Local) -> u32 {
+    emela.core.opt.analysis.uses.of_expr(e, var)
+}
+
+/// A new local with the given hint and type.
+pub fn fresh(mut m: emela.core.Module, hint: str, ty: emela.core.TypeId) -> emela.core.Local {
+    m.local(hint, ty)
+}
+
+/// A new local with the hint and type of `old`.
+///
+/// A copy of a tree keeps the shape and the types; only the identity of its binders changes, so
+/// this is what `freshen` allocates for them.
+pub fn fresh_like(mut m: emela.core.Module, old: emela.core.Local) -> emela.core.Local {
+    let hint = m.locals[old.index()].hint.clone()
+    let ty = m.locals[old.index()].ty
+    m.local(hint, ty)
+}
+
+/// Renames the reads in `e` that the map lists; binders and unlisted locals are left alone.
+///
+/// This is the tree half of an alpha-renaming. `freshen` uses the same walk and renames the
+/// binder positions too; a caller that renames a range of locals (the range fusion) only has reads
+/// to change.
+pub fn rename(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    if e is .Var(l) {
+        if map.lookup(l) is .Some(new) {
+            e = .Var(new)
+        }
+        return
+    }
+    e.for_each_child_mut { c => rename_child(mut c, map) }
+}
+
+priv fn rename_child(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    rename(mut e, map)
+}
+
+/// Gives every binder in `e` a fresh local and renames every read of it, so that the result can be
+/// copied into another context without capturing or rebinding anything.
+///
+/// The binder forms are every one the Core IR has: `let`, lambda parameters, loop variables,
+/// `match` and `escape` arm patterns (including nested constructor, tuple and list patterns), and
+/// `with` bindings. Free locals (reads of a local not bound in `e`) stay as they are: they are
+/// still in scope wherever `e` is copied, and uniqueness means no binder at the destination is the
+/// same local.
+///
+/// Locals are globally unique, so there is nothing to shadow: one old→new map collected in a first
+/// walk is the whole renaming, and a local bound inside `e` cannot occur free outside it. The walk
+/// allocates one local per binder, in pre-order, and does not change a type. Returns the number of
+/// fresh locals allocated.
+pub fn freshen(mut m: emela.core.Module, mut e: emela.core.Expr) -> u32 {
+    let map: Map<emela.core.Local, emela.core.Local> = Map.new()
+    collect_binders(mut m, e, mut map)
+    if map.len() == 0 {
+        return 0
+    }
+    freshen_tree(mut e, map)
+    map.len().to_u32()
+}
+
+priv fn collect_binders(mut m: emela.core.Module, e: emela.core.Expr, mut map: Map<emela.core.Local, emela.core.Local>) {
+    match e {
+        .Let { var, .. } => bind(mut m, mut map, var)
+        .Lambda { params, .. } => {
+            for p in params {
+                bind(mut m, mut map, p)
+            }
+        }
+        .Loop { vars, .. } => {
+            for v in vars {
+                bind(mut m, mut map, v)
+            }
+        }
+        .With { binds, .. } => {
+            for b in binds {
+                bind(mut m, mut map, b.var)
+            }
+        }
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for arm in arms {
+                collect_pat_binders(mut m, arm.pat, mut map)
+            }
+        }
+        _ => {}
+    }
+    e.for_each_child { c => collect_binders_child(mut m, c, mut map) }
+}
+
+priv fn collect_binders_child(mut m: emela.core.Module, e: emela.core.Expr, mut map: Map<emela.core.Local, emela.core.Local>) {
+    collect_binders(mut m, e, mut map)
+}
+
+priv fn collect_pat_binders(mut m: emela.core.Module, p: emela.core.Pat, mut map: Map<emela.core.Local, emela.core.Local>) {
+    match p {
+        .Bind(l) => bind(mut m, mut map, l)
+        .Ctor { fields, .. } => {
+            for f in fields {
+                collect_pat_binders(mut m, f, mut map)
+            }
+        }
+        .Tuple(ps) => {
+            for x in ps {
+                collect_pat_binders(mut m, x, mut map)
+            }
+        }
+        .List { elems, rest } => {
+            for x in elems {
+                collect_pat_binders(mut m, x, mut map)
+            }
+            if rest is .Some(r) {
+                collect_pat_binders(mut m, r, mut map)
+            }
+        }
+        .Wild | .Lit(_) => {}
+    }
+}
+
+/// Records the fresh local of `old`.
+///
+/// A local is bound at most once in a module, so a second entry is a broken module rather than a
+/// shadowing that the renaming would have to resolve. (Rust checks that with a `debug_assert!`.)
+priv fn bind(mut m: emela.core.Module, mut map: Map<emela.core.Local, emela.core.Local>, old: emela.core.Local) {
+    let new = fresh_like(mut m, old)
+    map.insert(old, new)
+}
+
+priv fn freshen_tree(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    let old = e.take()
+    let renamed: emela.core.Expr = match move old {
+        .Var(l) => {
+            e = .Var(renamed_local(l, map))
+            return
+        }
+        .Let { var, value, body } => emela.core.Expr.Let { var: renamed_local(var, map), value, body }
+        .Lambda { params, ty, body, suspends } => emela.core.Expr.Lambda { params: renamed_locals(params, map), ty, body, suspends }
+        .Loop { vars, inits, body } => emela.core.Expr.Loop { vars: renamed_locals(vars, map), inits, body }
+        .With { binds, body } => {
+            for b in mut binds {
+                b.var = renamed_local(b.var, map)
+            }
+            emela.core.Expr.With { binds, body }
+        }
+        .Match { scrutinee, arms } => {
+            for arm in mut arms {
+                freshen_pat(mut arm.pat, map)
+            }
+            emela.core.Expr.Match { scrutinee, arms }
+        }
+        .Escape { body, arms } => {
+            for arm in mut arms {
+                freshen_pat(mut arm.pat, map)
+            }
+            emela.core.Expr.Escape { body, arms }
+        }
+        other => other
+    }
+    e = renamed
+    e.for_each_child_mut { c => freshen_tree_child(mut c, map) }
+}
+
+priv fn freshen_tree_child(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    freshen_tree(mut e, map)
+}
+
+priv fn renamed_local(l: emela.core.Local, map: Map<emela.core.Local, emela.core.Local>) -> emela.core.Local {
+    map.lookup(l) ?? l
+}
+
+priv fn renamed_locals(ls: [emela.core.Local], map: Map<emela.core.Local, emela.core.Local>) -> Vec<emela.core.Local> {
+    let out: Vec<emela.core.Local> = []
+    for l in ls {
+        out.push(renamed_local(l, map))
+    }
+    out
+}
+
+priv fn freshen_pat(mut p: emela.core.Pat, map: Map<emela.core.Local, emela.core.Local>) {
+    let old = std.mem.replace(mut p, emela.core.Pat.Wild)
+    p = match move old {
+        .Bind(l) => emela.core.Pat.Bind(renamed_local(l, map))
+        .Ctor { ctor, fields } => {
+            for f in mut fields {
+                freshen_pat(mut f, map)
+            }
+            emela.core.Pat.Ctor { ctor, fields }
+        }
+        .Tuple(ps) => {
+            for x in mut ps {
+                freshen_pat(mut x, map)
+            }
+            emela.core.Pat.Tuple(ps)
+        }
+        .List { elems, rest } => {
+            for x in mut elems {
+                freshen_pat(mut x, map)
+            }
+            let r: Option<emela.core.Pat> = match move rest {
+                .Some(x) => {
+                    freshen_pat(mut x, map)
+                    .Some(x)
+                }
+                .None => .None
+            }
+            emela.core.Pat.List { elems, rest: r }
+        }
+        other => other
+    }
+}
+
+/// Replaces every occurrence of `var` in `e` by `value`, when that is conservative and sound.
+///
+/// The module that owns the locals is taken but not changed: substitution allocates nothing
+/// (`Subst.fresh` stays zero), and a caller that copies a tree with binders calls `freshen` on the
+/// copy.
+///
+/// The call deopts (`Subst.deopt`, expression unchanged) when `value` is not `is_trivial`, and
+/// when it binds a local: copying it to a use would bind that `Local` a second time, which breaks
+/// the invariant that makes substitution capture-free. A trivial value is a literal, a variable
+/// read, a function reference or a lambda, so moving it to an occurrence never moves, duplicates
+/// or drops an evaluation. A variable with several uses is handled; with no occurrence the call
+/// changes nothing and does not deopt, because whether the binding may be removed (the dead-let
+/// half of ζ) is the calling rule's decision.
+pub fn subst(mut m: emela.core.Module, mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr) -> Subst {
+    if !is_trivial(value) {
+        return Subst { deopt: true }
+    }
+    if use_count(e, var) == 0 {
+        return Subst {}
+    }
+    if binds_local(value) {
+        return Subst { deopt: true }
+    }
+    let replaced: u32 = 0
+    replace(mut e, var, value, mut replaced)
+    Subst { replaced, fresh: 0, deopt: false }
+}
+
+priv fn replace(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr, mut replaced: u32) {
+    if e is .Var(v) && v == var {
+        e = value.clone()
+        replaced += 1
+        return
+    }
+    e.for_each_child_mut { c => replace_child(mut c, var, value, mut replaced) }
+}
+
+priv fn replace_child(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr, mut replaced: u32) {
+    replace(mut e, var, value, mut replaced)
+}
+
+/// Whether `e` binds a local anywhere, so a copy of it would bind that local twice.
+///
+/// Only a lambda can appear inside a trivial value, but every binder form is checked so that this
+/// stays correct if `is_trivial` grows.
+priv fn binds_local(e: emela.core.Expr) -> bool {
+    match e {
+        .Let { .. } | .Lambda { .. } | .Loop { .. } | .With { .. } => return true
+        .Match { arms, .. } | .Escape { arms, .. } => {
+            for a in arms {
+                if pat_binds(a.pat) {
+                    return true
+                }
+            }
+        }
+        _ => {}
+    }
+    let found = false
+    e.for_each_child { c => found = found || binds_local_child(c) }
+    found
+}
+
+priv fn binds_local_child(e: emela.core.Expr) -> bool { binds_local(e) }
+
+priv fn pat_binds(p: emela.core.Pat) -> bool {
+    match p {
+        .Bind(_) => true
+        .Ctor { fields, .. } => any_pat_binds(fields)
+        .Tuple(ps) => any_pat_binds(ps)
+        .List { elems, rest } => {
+            any_pat_binds(elems) || (match rest {
+                .Some(r) => pat_binds(r)
+                .None => false
+            })
+        }
+        .Wild | .Lit(_) => false
+    }
+}
+
+priv fn any_pat_binds(ps: [emela.core.Pat]) -> bool {
+    for x in ps {
+        if pat_binds(x) {
+            return true
+        }
+    }
+    false
+}
