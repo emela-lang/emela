@@ -129,8 +129,29 @@ static void em_stat_count(const em_desc *desc) {
  *
  * There is one bin per slot count from 0 to EM_BIN_MAX, so blocks of 16 to 256 bytes in steps of
  * 8. A bin is LIFO, and blocks are neither split nor merged. em_live counts objects, not blocks,
- * and does not change. */
+ * and does not change.
+ *
+ * A block in a bin is still allocated for the address sanitizer, so a read after the release would
+ * not be reported. Under the sanitizer the slots of such a block are therefore poisoned. The
+ * header is not: it links the bin, and the leak checker follows the link. */
 #define EM_BIN_MAX 30
+
+#if defined(__SANITIZE_ADDRESS__)
+#define EM_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EM_ASAN 1
+#endif
+#endif
+#ifdef EM_ASAN
+void __asan_poison_memory_region(void const volatile *addr, size_t size);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+#define EM_POISON(o, n) __asan_poison_memory_region((o)->slots, (n) * sizeof(em_word))
+#define EM_UNPOISON(o, n) __asan_unpoison_memory_region((o)->slots, (n) * sizeof(em_word))
+#else
+#define EM_POISON(o, n) ((void)0)
+#define EM_UNPOISON(o, n) ((void)0)
+#endif
 
 static em_ref em_bins[EM_BIN_MAX + 1];
 
@@ -140,6 +161,7 @@ static void em_release_block(em_ref x) {
   if (d->kind == EM_KIND_FIELDS && d->nfields <= EM_BIN_MAX) {
     x->hdr.u.next = em_bins[d->nfields];
     em_bins[d->nfields] = x;
+    EM_POISON(x, d->nfields);
   } else {
     free(x);
   }
@@ -163,6 +185,7 @@ em_ref em_alloc(const em_desc *desc, size_t nslots) {
   if (binned && em_bins[slots] != NULL) {
     o = em_bins[slots];
     em_bins[slots] = o->hdr.u.next;
+    EM_UNPOISON(o, slots);
   } else {
     o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
     if (o == NULL) em_out_of_memory();
