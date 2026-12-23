@@ -1,0 +1,108 @@
+/// The tests of `src/opt/analysis/mod.rs`.
+///
+/// The Rust cache tests store `u32` and `u64` values (a value of another type is a miss). The Blood
+/// cache keeps [[emela.lir.opt.analysis.Cached]] values, one variant per analysis, so the tests
+/// store escape sets whose size stands for the number (`escape_sets(7)` for `7u32`) and use the
+/// variant of another analysis for the value of another type.
+namespace emela.lir.opt.analysis
+
+priv fn module() -> emela.lir.Module {
+    emela.lir.Module.new(emela.core.Module.new())
+}
+
+/// A cached escape result whose sets map `n` functions, standing for the number `n`.
+priv fn escape_sets(n: u64) -> Cached {
+    let sets: Map<emela.lir.FnId, Set<emela.lir.VarId>> = Map.new()
+    for i in 0..n {
+        sets.insert(emela.lir.FnId.from_index(i), Set.new())
+    }
+    .Escape(.Known(sets))
+}
+
+/// The number a cached escape result stands for, if the cache holds one for `id`.
+priv fn cached_number(cache: Cache, id: AnalysisId) -> Option<u64> {
+    if cache.get(id) is .Some(.Escape(.Known(sets))) {
+        .Some(sets.len())
+    } else {
+        .None
+    }
+}
+
+/// The default of every fact is the top element, not a negative answer.
+test "the_default_fact_is_unknown" {
+    let fact: Fact<u32> = Fact.default()
+    assert fact.is_unknown()
+    assert !fact.is_known()
+    assert fact.known() == .None
+}
+
+/// Each analysis answers where it is defined; liveness and ownership are conservative before the
+/// Heap IR stage, and an empty module still has borrow facts.
+test "the_analyses_answer_where_they_are_defined" {
+    let m = module()
+    assert escape.analyze(m).is_known()
+    assert escape.parameter_summary(m).is_known()
+    // Liveness is defined from DefectsExplicit on.
+    assert liveness.analyze(m).is_unknown()
+    assert borrow.analyze(m).is_known()
+    // Ownership needs liveness.
+    assert ownership.analyze(m).is_unknown()
+}
+
+/// Borrow and ownership answer on a well-formed Heap IR module and are conservative on a module
+/// whose call graph does not resolve.
+test "borrow_and_ownership_are_unknown_only_on_a_malformed_module" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "f")
+    b.set_ret(emela.core.TypeId.INT)
+    let x = b.var("x", emela.core.TypeId.INT)
+    let _ = b.stmt(emela.lir.Stmt.Let { dst: .Some(x), value: .Const(.Int(1)), on_defect: .None, on_suspend: .None })
+    b.term(.Return(.Some(.Var(x))))
+    let f = b.finish()
+
+    let well_formed = emela.lir.Module.new(core)
+    let _ = well_formed.add(f)
+    well_formed.stage = .RefCounted
+    assert borrow.analyze(well_formed).is_known()
+    assert ownership.analyze(well_formed).is_known()
+
+    let malformed = emela.lir.Module.new(emela.core.Module.new())
+    let _ = malformed.declare("declared_but_never_defined")
+    malformed.stage = .RefCounted
+    assert borrow.analyze(malformed).is_unknown()
+    assert ownership.analyze(malformed).is_unknown()
+}
+
+/// A cached fact is returned until it is invalidated on its own.
+test "invalidating_one_analysis_drops_only_it" {
+    let cache = Cache.new()
+    cache.insert(.Escape, escape_sets(7))
+    cache.insert(.Liveness, escape_sets(11))
+    assert cached_number(cache, .Escape) == .Some(7)
+
+    cache.invalidate(.Escape)
+    assert cached_number(cache, .Escape) == .None
+    // An unrelated analysis stays cached.
+    assert cached_number(cache, .Liveness) == .Some(11)
+}
+
+/// Invalidating everything starts a new generation and drops every result.
+test "invalidating_all_drops_every_entry" {
+    let cache = Cache.new()
+    let generation = cache.generation()
+    cache.insert(.Ownership, escape_sets(3))
+    assert cached_number(cache, .Ownership) == .Some(3)
+
+    cache.invalidate_all()
+    assert cache.generation() != generation
+    assert cached_number(cache, .Ownership) == .None
+    assert cached_number(cache, .Escape) == .None
+}
+
+/// A getter of the wrong type is a miss, not a panic.
+test "a_value_of_another_type_is_a_miss" {
+    let cache = Cache.new()
+    cache.insert(.Borrow, escape_sets(1))
+    assert !(cache.get(.Borrow) is .Some(.Borrow(_)))
+    assert cached_number(cache, .Borrow) == .Some(1)
+}

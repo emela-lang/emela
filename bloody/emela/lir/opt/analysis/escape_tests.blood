@@ -1,0 +1,345 @@
+/// The tests of `src/opt/analysis/escape.rs`.
+namespace emela.lir.opt.analysis.escape
+
+priv fn int(n: i32) -> emela.lir.Operand { .Const(.Int(n)) }
+
+/// A call without a failure edge that does not suspend.
+priv fn call(callee: emela.lir.Callee, move args: Vec<emela.lir.Operand>) -> emela.lir.Value {
+    .Call { callee, args, suspends: false, on_fail: .None }
+}
+
+/// A Core module with the definitions the tests use, plus a builder that adds a function.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+    list_pair: emela.core.TypeId
+    thunk: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    let list_pair = core.list(pair)
+    let thunk = core.func(emela.core.FnType { params: [], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: false, uses: false, sets: .None })
+    Fixture { m: emela.lir.Module.new(core), pair, list_pair, thunk }
+}
+
+priv fn Fixture.build<R>(mut fx: Fixture, name: str, f: (mut emela.lir.FnBuilder) -> R) -> (emela.lir.FnId, R) {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    let function = b.finish()
+    (fx.m.add(function), r)
+}
+
+/// Reserves the id of a function that a function built earlier already calls (mutual recursion),
+/// to be defined with `Fixture.define`.
+priv fn Fixture.declare(mut fx: Fixture, name: str) -> emela.lir.FnId {
+    fx.m.declare(name)
+}
+
+priv fn Fixture.define<R>(mut fx: Fixture, id: emela.lir.FnId, f: (mut emela.lir.FnBuilder) -> R) -> R {
+    let name = fx.m.functions[id.index()].name.clone()
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    let r = f(mut b)
+    fx.m.define(id, b.finish())
+    r
+}
+
+priv fn Fixture.external(mut fx: Fixture, name: str, params: [emela.core.TypeId]) -> emela.lir.FnId {
+    let b = emela.lir.FnBuilder.new(fx.m.core, name)
+    for i in 0..params.len() {
+        let _ = b.param("p$i", params[i])
+    }
+    let function = b.finish_external(emela.core.External { bindings: [] })
+    fx.m.add(function)
+}
+
+priv fn Fixture.summary(fx: Fixture) -> Map<emela.lir.FnId, Vec<bool>> {
+    let summary = parameter_summary(fx.m).known()
+    // The fixture module has a summary.
+    assert summary.is_some()
+    summary ?? Map.new()
+}
+
+priv fn Fixture.params(fx: Fixture, id: emela.lir.FnId) -> Vec<bool> {
+    fx.summary().get_cloned(id) ?? []
+}
+
+test "a_returned_parameter_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("id") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_read_field_by_field_and_returned_as_a_scalar_does_not_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("first") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "a_parameter_stored_in_a_list_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let list = fx.list_pair
+    let (id, _) = fx.build("store") { b =>
+        b.set_ret(list)
+        let x = b.param("x", pair)
+        let xs = b.assign("xs", list, .List { elems: [.Var(x)], tail: .None })
+        b.term(.Return(.Some(.Var(xs))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_captured_by_a_closure_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (g, _) = fx.build("g") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, _) = fx.build("capture") { b =>
+        let x = b.param("x", pair)
+        let _ = b.assign("closure", thunk, .MakeClosure { function: g, captures: [x] })
+        b.term(.Return(.None))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_of_a_finalizer_type_escapes" {
+    let fx = Fixture.new()
+    let (id, _) = fx.build("any") { b =>
+        let _ = b.param("x", emela.core.TypeId.ANY)
+        b.term(.Return(.None))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_passed_to_an_escaping_callee_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("id") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let (caller, _) = fx.build("caller") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(id), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(caller) == [true]
+}
+
+test "a_parameter_passed_to_a_callee_that_ignores_it_does_not_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("ignore") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        let _ = b.param("x", pair)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (caller, _) = fx.build("caller") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(id), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(caller) == [false]
+}
+
+test "an_indirect_call_makes_every_argument_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let thunk = fx.thunk
+    let (id, _) = fx.build("apply") { b =>
+        let callee = b.param("callee", thunk)
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Indirect(callee), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(id) == [false, true]
+}
+
+test "an_external_function_summarises_every_parameter_as_escaping" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let host = fx.external("host", [pair, pair])
+    assert fx.params(host) == [true, true]
+
+    let (caller, _) = fx.build("caller") { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(host), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(caller) == [true]
+}
+
+test "mutual_recursion_reaches_the_sink" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let ping = fx.declare("ping")
+    let pong = fx.declare("pong")
+    fx.define(ping) { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        let r = b.assign("r", pair, call(.Direct(pong), [.Var(x)]))
+        b.term(.Return(.Some(.Var(r))))
+    }
+    fx.define(pong) { b =>
+        b.set_ret(pair)
+        let y = b.param("y", pair)
+        b.term(.Return(.Some(.Var(y))))
+    }
+    assert fx.params(ping) == [true]
+    assert fx.params(pong) == [true]
+}
+
+test "a_cycle_that_never_observes_a_value_keeps_it_local" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    // `a` calls `b` and `b` calls `a`; neither stores, returns or suspends with the value.
+    let a = fx.declare("a")
+    let b_id = fx.declare("b")
+    fx.define(a) { b =>
+        let x = b.param("x", pair)
+        b.let_(.None, call(.Direct(b_id), [.Var(x)]))
+        b.term(.Return(.None))
+    }
+    fx.define(b_id) { b =>
+        let y = b.param("y", pair)
+        b.let_(.None, call(.Direct(a), [.Var(y)]))
+        b.term(.Return(.None))
+    }
+    assert fx.params(a) == [false]
+    assert fx.params(b_id) == [false]
+}
+
+test "a_parameter_given_to_a_returned_if_result_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("choose") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        let y = b.var("y", pair)
+        b.if_(.Some(y), int(1), { b => b.term(.Yield(.Some(.Var(x)))) }, { b => b.term(.Yield(.Some(.Var(x)))) })
+        b.term(.Return(.Some(.Var(y))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_broken_out_of_a_returned_block_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("escape") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        let y = b.var("y", pair)
+        let _ = b.block(.Some(y), "done", { b, label => b.term(.Break { label, value: .Some(.Var(x)) }) })
+        b.term(.Return(.Some(.Var(y))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_carried_out_of_a_returned_loop_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, _) = fx.build("carry") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        let v = b.var("v", pair)
+        let y = b.var("y", pair)
+        b.loop_(.Some(y), [(v, .Var(x))], { b => b.term(.Yield(.Some(.Var(v)))) })
+        b.term(.Return(.Some(.Var(y))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_live_across_a_suspension_escapes" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (g, _) = fx.build("suspend_once") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, _) = fx.build("live") { b =>
+        b.set_suspends()
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.let_(.None, .Call { callee: .Direct(g), args: [], suspends: true, on_fail: .None })
+        b.term(.Return(.Some(.Var(x))))
+    }
+    assert fx.params(id) == [true]
+}
+
+test "a_parameter_read_before_a_suspension_does_not_escape" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (g, _) = fx.build("suspend_again") { b =>
+        b.set_ret(emela.core.TypeId.INT)
+        b.term(.Return(.Some(int(0))))
+    }
+    let (id, _) = fx.build("dead") { b =>
+        b.set_suspends()
+        b.set_ret(emela.core.TypeId.INT)
+        let x = b.param("x", pair)
+        let a = b.assign("a", emela.core.TypeId.INT, .TupleGet { base: x, index: 0 })
+        b.let_(.None, .Call { callee: .Direct(g), args: [], suspends: true, on_fail: .None })
+        b.term(.Return(.Some(.Var(a))))
+    }
+    assert fx.params(id) == [false]
+}
+
+test "the_summary_is_deterministic" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let _ = fx.build("id") { b =>
+        b.set_ret(pair)
+        let x = b.param("x", pair)
+        b.term(.Return(.Some(.Var(x))))
+    }
+    let first = fx.summary().into_entries()
+    let second = fx.summary().into_entries()
+    assert first == second
+}
+
+test "an_empty_module_has_an_empty_summary" {
+    let m = emela.lir.Module.new(emela.core.Module.new())
+    let summary = parameter_summary(m).known()
+    // An empty module has a summary.
+    assert summary.is_some()
+    assert (summary ?? Map.new()).is_empty()
+}
+
+test "a_module_with_a_function_that_is_not_defined_is_unknown" {
+    let m = emela.lir.Module.new(emela.core.Module.new())
+    let _ = m.declare("declared_but_never_defined")
+    assert parameter_summary(m).is_unknown()
+}
+
+test "the_escape_set_of_the_api_is_the_one_sra_reads" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let (id, t) = fx.build("ret") { b =>
+        b.set_ret(pair)
+        let t = b.assign("t", pair, .Tuple([int(1), int(2)]))
+        b.term(.Return(.Some(.Var(t))))
+        t
+    }
+    let sets = analyze(fx.m).known()
+    // The analysis answers.
+    assert sets.is_some()
+    let set = (sets ?? Map.new()).get_cloned(id) ?? Set.new()
+    assert set == escaping(fx.m, fx.m.functions[id.index()])
+    assert set.contains(t)
+}

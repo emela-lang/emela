@@ -1,0 +1,375 @@
+/// Borrow facts: which parameters a function may receive without taking ownership.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: AnalysisId.Borrow
+/// Domain / lattice: for each function, a Boolean per parameter: `true` when the parameter may be
+///                   borrowed. The lattice is pointwise implication; `Unknown` is the top element.
+/// Transfer: a parameter may be borrowed when every use of it reads the value without taking the
+///           reference and without making a second one. A read is `Value.Field`,
+///           `Value.TupleGet`, `Value.ListHead`, `Value.ListTail`, `Value.EnvGet`,
+///           `Value.EvLookup`, `Value.AsError`, `Value.Coerce`, `Value.Tag`,
+///           `Value.ListIsEmpty`, `Value.IsError`, a `Stmt.Switch` scrutinee, a
+///           `Value.Prim`, the index of `Array.set`, the array and the index of `Array.get`
+///           and `Array.get_or`, the array of `Array.size`, the string of `String.length`,
+///           `String.byte_size`, `String.code_points` and `String.chars`, both strings of
+///           `String.contains`, `String.starts_with` and `String.ends_with`, and the runtime
+///           operations that only read (`concat`, `show_string`, `debug_print`, `retire`). A
+///           position of a direct call is a read when the callee's parameter may be borrowed; the
+///           transfer crosses direct calls that way. Every other use may keep a reference, so a
+///           parameter with it is not borrowable: every other builtin argument (a builtin may
+///           store what it is given), the array and the value of `Array.set` (the array may be
+///           written in place; the value is stored in it), the default of `Array.get_or` (it may
+///           be the result), concurrency arguments, a defect message, `dup` and `drop`.
+/// Soundness: `Known(true)` means the callee neither takes the caller's reference nor makes a
+///           second one, so the caller may keep its reference and the value stays uniquely owned
+///           while the call runs. The analysis never marks a parameter borrowed when it may be
+///           stored, returned, failed with, turned into a defect, captured, put into a container,
+///           saved by a suspension frame, duplicated, dropped, passed to an indirect or operation
+///           call, passed to an external function, passed to a builtin other than at one of the
+///           read positions above (in neither runtime, C or WASM, does one of those builtins keep
+///           the argument or return it), used as the array or the value of `Array.set` or the
+///           default of `Array.get_or`, or passed to a direct callee at a position the callee
+///           does not borrow. A caller that reads a `Known(true)` position may therefore leave out
+///           the `dup` without letting the callee keep the caller's reference or a copy of it.
+/// Deopt (unknown): a consumer that gets `Unknown` leaves the `dup` and the ownership transfer as
+///                  they are. It must not read `Unknown` as "borrowed".
+/// Consumers: borrow inference (C2/PR-026), rc cleanup (C1/PR-025) and Perceus reuse (C4/PR-042).
+/// ```
+///
+/// # Direction of the fixpoint
+///
+/// The analysis starts from "no parameter is borrowable" (the bottom of the pointwise lattice) and
+/// adds facts until nothing changes: the least fixed point. The transfer is monotone in the
+/// callee's facts (a fact is only read to decide that an argument is borrowed, never that it is
+/// consumed), so every round can only turn a `false` into a `true`. Starting from "every parameter
+/// is borrowable" and removing with proof would need a proof that no path reaches a sink, which
+/// the transfer does not produce. Every intermediate result of the ascending iteration is sound,
+/// and the least fixed point is the smallest sound set: a cycle whose members only pass the value
+/// to each other stays `false`, because no member proves it is safe first.
+///
+/// # The signature cost model (C2)
+///
+/// The facts say when a borrow is safe; they do not say when it pays. Borrow inference
+/// (`opt.borrow_signature`) narrows them with its cost model; soundness does not depend on it,
+/// because it only clears `true` slots of the facts, and the owned convention that replaces a
+/// cleared position is what the balance check (`heap.rc_check`) already verifies on every path.
+/// The facts themselves keep `Unknown` for an owned parameter, so a consumer of the facts does not
+/// turn the narrower signature into a stale borrowed assumption.
+///
+/// # Stage and the calling convention
+///
+/// The facts describe the calling convention *before* reference counting. At `Stage.RefCounted`
+/// the explicit `Stmt.Drop` of a parameter is an ownership transfer, so a read-only parameter that
+/// the pass drops at the end is not borrowable at that stage. Borrow inference (C2/PR-026) reads
+/// these facts before `insert_rc`.
+///
+/// # Status
+///
+/// B6/PR-024: implemented behind the B0/PR-002 API.
+namespace emela.lir.opt.analysis.borrow
+
+/// For each function, one flag per parameter: whether it may be borrowed.
+@derive(Eq)
+pub struct BorrowFacts {
+    /// Parallel to `Function.params`. (An `FxHashMap` in Rust; only looked up.)
+    pub borrowed_params: Map<emela.lir.FnId, Vec<bool>>
+}
+
+/// No function keyed (`BorrowFacts::default()`).
+pub fn BorrowFacts.default() -> BorrowFacts { BorrowFacts { borrowed_params: Map.new() } }
+
+/// Whether parameter `index` of `f` may be borrowed.
+///
+/// A function or position the analysis did not key answers `Fact.Unknown`; a consumer must deopt
+/// on that, not read it as "not borrowable".
+pub fn BorrowFacts.borrowed(facts: BorrowFacts, f: emela.lir.FnId, index: u64) -> emela.lir.opt.analysis.Fact<bool> {
+    let .Some(params) = facts.borrowed_params.get_view(f) else { return .Unknown }
+    match params.get_cloned(index) {
+        .Some(b) => .Known(b)
+        .None => .Unknown
+    }
+}
+
+/// The borrow facts of `m`, or `Unknown` (see the module contract).
+pub fn analyze(m: emela.lir.Module) -> emela.lir.opt.analysis.Fact<BorrowFacts> {
+    borrow_facts(m)
+}
+
+/// The borrow facts of the module, or `Unknown` when a function is neither defined nor external
+/// (the call graph cannot be resolved): the same malformed module `verify` reports as
+/// `MissingBody`.
+///
+/// The functions are visited in arena order, as the Rust code does.
+priv fn borrow_facts(m: emela.lir.Module) -> emela.lir.opt.analysis.Fact<BorrowFacts> {
+    if m.functions.any({ f => f.body.is_none() && f.external.is_none() }) {
+        return .Unknown
+    }
+    // The bottom of the lattice: nothing is borrowable, and a host function has no body to prove
+    // anything about.
+    let facts = BorrowFacts.default()
+    let bound: u64 = 1
+    for i in 0..m.functions.len() {
+        let n = m.functions[i].params.len()
+        let flags: Vec<bool> = []
+        for _ in 0..n {
+            flags.push(false)
+        }
+        facts.borrowed_params.insert(emela.lir.FnId.from_index(i), flags)
+        bound += n
+    }
+    let rounds: u64 = 0
+    loop {
+        let changed = false
+        for i in 0..m.functions.len() {
+            let f = m.functions[i]
+            if f.external.is_some() {
+                continue
+            }
+            let id = emela.lir.FnId.from_index(i)
+            let next = borrowable(m, f, facts)
+            let current: Vec<bool> = facts.borrowed_params.get_cloned(id) ?? []
+            // The borrow analysis is monotone: no `true` turns back into `false`.
+            for j in 0..current.len() {
+                assert !current[j] || next[j]
+            }
+            if current != next {
+                facts.borrowed_params.insert(id, next)
+                changed = true
+            }
+        }
+        if !changed {
+            break
+        }
+        rounds += 1
+        // The borrow analysis converges.
+        assert rounds <= bound
+    }
+    .Known(facts)
+}
+
+/// One round of the fixpoint: which parameters of `f` are borrowable given the current facts of
+/// the functions it calls.
+priv fn borrowable(m: emela.lir.Module, f: emela.lir.Function, facts: BorrowFacts) -> Vec<bool> {
+    let w = Walk { m, f, facts }
+    let blocked: Set<emela.lir.VarId> = Set.new()
+    if f.body is .Some(body) {
+        w.seq(mut blocked, body)
+    }
+    let out: Vec<bool> = []
+    for p in f.params {
+        out.push(!blocked.contains(p))
+    }
+    out
+}
+
+/// What the walk reads. The set it writes (the parameters of `f` that some use may take ownership
+/// of, directly or through a callee) is passed apart as `mut blocked`, so that the views stay
+/// valid while it grows.
+@derive(Copy)
+priv struct Walk {
+    m: view emela.lir.Module
+    f: view emela.lir.Function
+    facts: view BorrowFacts
+}
+
+/// The variables among the operands, as values some use may keep.
+priv fn keep(mut blocked: Set<emela.lir.VarId>, os: [emela.lir.Operand]) {
+    for o in os {
+        if o is .Var(v) {
+            let _ = blocked.insert(v)
+        }
+    }
+}
+
+/// The variable of the operand, as a value some use may keep.
+priv fn keep_one(mut blocked: Set<emela.lir.VarId>, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        let _ = blocked.insert(v)
+    }
+}
+
+priv fn Walk.seq(w: Walk, mut blocked: Set<emela.lir.VarId>, id: emela.lir.SeqId) {
+    let seq = w.f.seqs[id.index()]
+    for s in seq.stmts {
+        w.stmt(mut blocked, s)
+    }
+    w.term(mut blocked, seq.term)
+}
+
+priv fn Walk.stmt(w: Walk, mut blocked: Set<emela.lir.VarId>, id: emela.lir.StmtId) {
+    match w.f.stmts[id.index()] {
+        .Let { value, on_defect, on_suspend, .. } => {
+            w.value(mut blocked, value)
+            if on_suspend is .Some(suspend) {
+                // The frame keeps the saved variables after the function returned suspended.
+                for v in suspend.saved {
+                    let _ = blocked.insert(v)
+                }
+            }
+            if on_defect is .Some(landing) {
+                w.seq(mut blocked, landing)
+            }
+        }
+        .If { then, else_, .. } => {
+            // A condition is a scalar read; the verifier rejects a reference in that position.
+            w.seq(mut blocked, then)
+            w.seq(mut blocked, else_)
+        }
+        .Switch { cases, default, .. } => {
+            // The scrutinee is read in place.
+            for case in cases {
+                w.seq(mut blocked, case.body)
+            }
+            if default is .Some(d) {
+                w.seq(mut blocked, d)
+            }
+        }
+        .Loop { inits, body, .. } => {
+            // A loop variable is rebound by `recur`; the initial values move into it.
+            keep(mut blocked, inits)
+            w.seq(mut blocked, body)
+        }
+        .Block { body, .. } => w.seq(mut blocked, body)
+        .Protect { body, cleanup, .. } => {
+            w.seq(mut blocked, body)
+            w.seq(mut blocked, cleanup)
+        }
+        // A `dup` makes a second reference, which may outlive the call, and a `drop` gives up a
+        // reference the callee would have to own.
+        .Dup(v) | .Drop(v) => {
+            let _ = blocked.insert(v)
+        }
+    }
+}
+
+priv fn Walk.term(w: Walk, mut blocked: Set<emela.lir.VarId>, t: emela.lir.Term) {
+    match t {
+        // A yielded, broken or recurring value moves to a compound statement's destination or a
+        // loop variable; the rules do not follow it there, so it is not provably a read.
+        .Yield(.Some(v)) | .Break { value: .Some(v), .. } => keep_one(mut blocked, v)
+        .Yield(.None) | .Break { value: .None, .. } => {}
+        .Recur(args) => keep(mut blocked, args)
+        .Return(.Some(v)) => keep_one(mut blocked, v)
+        .Return(.None) => {}
+        .Fail(v) | .Defect(v, _) => keep_one(mut blocked, v)
+        .Unwind | .Unreachable => {}
+    }
+}
+
+priv fn Walk.value(w: Walk, mut blocked: Set<emela.lir.VarId>, v: emela.lir.Value) {
+    match v {
+        .Const(_) | .FnRef(_) => {}
+        // A primitive operation reads its operands (the strings it compares included).
+        .Prim { .. } => {}
+        .Call { callee, args, on_fail, .. } => {
+            w.call(mut blocked, callee, args)
+            // A failure landing is part of the function.
+            if on_fail is .Some(.Handle { body, .. }) {
+                w.seq(mut blocked, body)
+            }
+        }
+        .Builtin { op, args } => {
+            // A builtin may store what it is given (the runtime dups what it keeps); the analysis
+            // does not know the shape of each one, except for the arguments `reads_argument`
+            // names.
+            for i in 0..args.len() {
+                if !reads_argument(op, i) && args[i] is .Var(x) {
+                    let _ = blocked.insert(x)
+                }
+            }
+        }
+        // Containers, closures, evidence tables and handlers keep what is given to them.
+        .Make { args, .. } | .Tuple(args) => keep(mut blocked, args)
+        .List { elems, tail } => {
+            keep(mut blocked, elems)
+            if tail is .Some(t) {
+                keep_one(mut blocked, t)
+            }
+        }
+        .Closure(c) => {
+            for x in c.captures {
+                let _ = blocked.insert(x)
+            }
+        }
+        .MakeClosure { captures, .. } => {
+            for x in captures {
+                let _ = blocked.insert(x)
+            }
+        }
+        .EvExtend { base, bindings } => {
+            if base is .Some(b) {
+                let _ = blocked.insert(b)
+            }
+            for (_, x) in bindings {
+                let _ = blocked.insert(x)
+            }
+        }
+        .Handler { ops, .. } => {
+            for x in ops {
+                let _ = blocked.insert(x)
+            }
+        }
+        // A concurrency operation stores its arguments in runtime objects.
+        .Fiber { args, .. } => keep(mut blocked, args)
+        .Runtime { op, args } => {
+            match op {
+                // It consumes the pending defect it is given, and a defect message is kept as the
+                // pending defect.
+                .DefectResume | .Defect | .DefectAt => keep(mut blocked, args)
+                // These read their arguments and keep no reference.
+                .ShowString | .Concat | .DebugPrint | .Retire | .DefectTake | .Hold | .Unhold | .Yield | .YieldPerform => {}
+            }
+        }
+        // Reads: the value stays in its variable.
+        .Field { .. } | .Tag(_) | .TupleGet { .. } | .ListIsEmpty(_) | .ListHead(_) | .ListTail(_) | .EnvGet { .. } | .EvLookup { .. } | .IsError { .. } | .AsError { .. } | .Coerce(_) => {}
+    }
+}
+
+/// Charges a call to its arguments: a direct call to a function the module defines borrows the
+/// positions its callee borrows; every other call may keep every argument.
+priv fn Walk.call(w: Walk, mut blocked: Set<emela.lir.VarId>, callee: emela.lir.Callee, args: [emela.lir.Operand]) {
+    match callee {
+        .Direct(g) => {
+            if w.m.functions[g.index()].external.is_some() {
+                // The host calling convention is not described by these facts.
+                keep(mut blocked, args)
+                return
+            }
+            let params = w.facts.borrowed_params.get_view(g)
+            for i in 0..args.len() {
+                let borrowed = match params {
+                    .Some(p) => p.get_cloned(i) ?? false
+                    .None => false
+                }
+                if !borrowed && args[i] is .Var(x) {
+                    let _ = blocked.insert(x)
+                }
+            }
+        }
+        // The callee is a value the module does not resolve (an indirect or operation call):
+        // nothing is known about what it keeps.
+        .Indirect(_) | .Op { .. } => keep(mut blocked, args)
+    }
+}
+
+/// Whether argument `index` of the builtin is only read: in every runtime (C, WASM) the builtin
+/// keeps no reference to it, and its result is never that argument itself. The results here are a
+/// scalar, a new list or `Option` cell, or an element read out of an array, which the runtime dups.
+///
+/// `Array.get_or` returns its default when the index is out of range, so the default (argument 2)
+/// is not a read. `Array.set` writes its array in place when the array's actual count is one, so
+/// the array would be mutated through the caller's reference, and it stores its value; only its
+/// index is read.
+priv fn reads_argument(op: emela.core.Builtin, index: u64) -> bool {
+    match op {
+        .ArraySet => index == 1
+        // The array and the index; the default of `get_or` is argument 2.
+        .ArrayGet | .ArrayGetOr => index <= 1
+        .ArraySize | .StringLength | .StringByteSize | .StringCodePoints | .StringChars => index == 0
+        // Both strings are compared in place; the result is a Boolean.
+        .StringContains | .StringStartsWith | .StringEndsWith => index <= 1
+        _ => false
+    }
+}
