@@ -1,0 +1,676 @@
+/// Bounds-check elimination on a fused `Array.get`.
+///
+/// The Option fusion turns `match Array.get(a, i) { Some(x) -> …; None -> … }` into a bounds test
+/// that guards the load (`fusion::option`, law `array_get_match`):
+///
+/// ```text
+/// if (i >= 0) && (i < Array.size(a)) {
+///   let x = ArrayLoadUnchecked(a, i)
+///   …
+/// } else {
+///   …
+/// }
+/// ```
+///
+/// When the index is provably in `0 .. Array.size(a)`, the test is redundant: this rule replaces
+/// the `if` by its then branch, the load, and the check is gone.
+///
+/// # What survives the other passes
+///
+/// The loop unswitch (`opt::loop`) moves a bounds test out of a loop only when the array and the
+/// index are invariant in the loop. A test whose index is the loop counter cannot leave the loop.
+/// The range fusion builds exactly that shape for a fold over a range, and the default pipeline
+/// leaves the test in the loop:
+///
+/// ```text
+/// let a: Array[Int] = Array.from_list([10, 20, 30])
+/// loop(i: Int = 0, acc: Int = 0) {
+///   if i < 3 {
+///     recur(i + 1, acc + if (i >= 0) && (i < Array.size(a)) {
+///       let x = ArrayLoadUnchecked(a, i)
+///       x
+///     } else {
+///       0
+///     })
+///   } else {
+///     acc
+///   }
+/// }
+/// ```
+///
+/// `i` is in `0 ..= 2` inside the guard and `a` has three elements, so the inner test always
+/// holds. The unswitch cannot remove it (the index changes each iteration) and the Option fusion
+/// has already done its part. That is this rule's residual case. The straight-line case is the same
+/// shape with a literal index: `match Array.get(Array.from_list([10, 20, 30]), 1) { … }` leaves a
+/// test the constant folder cannot settle, because `Array.size` is not a constant it folds.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: reduce.bounds
+/// Theory: interval analysis (B5) on the index and a statically known array length
+/// Equation: if (i >= 0) && (i < Array.size(a)) { let x = ArrayLoadUnchecked(a, i); e } else { d }
+///           → let x = ArrayLoadUnchecked(a, i); e      when [lo, hi](i) ⊆ [0, len(a))
+/// Preconditions: the test is the bounds test the Option fusion builds for one array and one
+///                index, the index is a variable or a scalar literal, and the then branch begins
+///                with the matching `ArrayLoadUnchecked`. The interval of the index, from the
+///                ranges of the enclosing loop's induction variable and of the `let` bindings on
+///                the path, is a subset of `0 .. len(a)`. `len(a)` is known because `a` is bound,
+///                possibly through copies, to `Array.from_list` of a list literal without a tail,
+///                or to `ArrayMapRange(lo, hi, f)` with constant `lo` and `hi`.
+/// Postconditions: the test and its else branch are gone; the load and the then branch stay in
+///                 place. The value of the expression is the then branch's value.
+/// Preserves: evaluation order, effects, failures, suspension points, and the order and count of
+///            the releases of `with`. The removed condition is a comparison, an `Array.size` and a
+///            conjunction of pure operations, so it has no effect and no defect to lose: it was
+///            evaluated before the then branch and only reads values the load also uses. The else
+///            branch did not run on an index the interval proves is in bounds. No drop point moves.
+/// Deopt: an index whose interval is `Top` or `Bottom` (an `Unknown` answer, a parameter, a value
+///        the transfer does not model), whose lower bound is below 0, or whose upper bound is
+///        `len(a)` or above; an array whose length is not known from its binding (`Array.size` of
+///        a parameter, a `let`-bound array produced by anything but the two shapes above, an array
+///        a loop carries); a test the `ArrayGetOr` fusion built, which has no unchecked form that
+///        keeps its default argument's evaluation.
+/// Budget: none: the rule only removes expressions.
+/// Measures: `Stats.bounds`; the array loops whose index is a loop counter over a known number of
+///           iterations and whose array is built from a literal list or a constant
+///           `ArrayMapRange`.
+/// ```
+///
+/// # Why the interval comes from the path, not from `ranges.FnRanges.ranges`
+///
+/// `ranges.FnRanges.ranges` is the hull of every interval the analysis recorded for a local,
+/// including the narrowed intervals of branch conditions on both sides. A local narrowed to
+/// `[0, 1]` under one guard and to `[2, 3]` under its negation has the hull `[0, 3]`, which is not
+/// what a consumer needs at a `let` binding outside the branch. This rule therefore walks the
+/// function with its own environment: a `let` binds the interval of its value, an `if` narrows a
+/// copy of the environment for each branch, and an enclosing loop binds its induction variable to
+/// the interval its trip count proves. The transfer itself is B5's (`ranges.of_expr`).
+///
+/// # Why the loop variable's interval covers the exit value
+///
+/// `Induction.iterations` counts the back edges the guard allows. The loop body still runs once
+/// with the counter at the value that fails the guard, so the interval bound from the induction is
+/// `init ..= init + iterations * step`, not `init ..= init + (iterations - 1) * step`. A body that
+/// reads the counter only inside the guard's then branch narrows it back to the smaller interval;
+/// a body that reads it in the else branch keeps the wider one and deopts.
+///
+/// A loop nested in another is visited once per round of the outer loop's fixed point. The
+/// analysis publishes only the entry from the last visit, whose environment is that fixed point; a
+/// variable it cannot bound there has no entry. This rule therefore reads Top rather than an
+/// interval from an early round that is narrower than the values the program can reach.
+///
+/// # The Blood port
+///
+/// The Rust `Context` struct carries the module, the array lengths and the induction entries;
+/// here they are parameters of `explore` (the lengths and entries as a
+/// [[emela.core.opt.reduce.bounds.Facts]]). The `let` bindings are kept as copies of their values
+/// (Rust borrows them). The Rust maps are `FxHashMap`s and `local_constant` / `local_length` are
+/// called in their key order; the results do not depend on that order (each memoises only a proven
+/// value, and the `visiting` set only cuts a cycle of copies, whose members are unproven whatever
+/// the order), so the Blood `Map` walks the bindings in body order. Interval bounds are `i64`s, as
+/// in [[emela.core.opt.analysis.ranges]], whose namespace documentation says why that is exact.
+namespace emela.core.opt.reduce.bounds
+
+/// Removes the bounds test of a fused `Array.get` when the index is provably in the array.
+///
+/// See the namespace documentation for the contract.
+pub fn bounds(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
+    let stats = emela.core.opt.RuleStats.new()
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        // The lengths of the array locals and the induction variables are facts about the body as
+        // it is now. The pass only removes `if`s, so the lengths stay the same while it walks.
+        let bindings = bindings_of(m.functions[i].body)
+        let lengths: Map<emela.core.Local, u64> = Map.new()
+        let constants: Map<emela.core.Local, i64> = Map.new()
+        let visiting: Set<emela.core.Local> = Set.new()
+        let vars = bindings.keys()
+        // Constants first: an `ArrayMapRange`'s length is read from its `lo` and `hi`, which
+        // the range fusion binds to fresh locals.
+        for var in vars {
+            let _ = local_constant(m, bindings, mut constants, mut visiting, var)
+        }
+        for var in vars {
+            let _ = local_length(m, bindings, mut lengths, constants, mut visiting, var)
+        }
+        let inductions = match emela.core.opt.analysis.ranges.inductions(m, id) {
+            .Known(found) => found
+            .Unknown => []
+        }
+        let facts = Facts { lengths, inductions }
+        let body = m.functions[i].body.take()
+        let env = emela.core.opt.analysis.ranges.Env.new()
+        explore(m, facts, mut body, mut env, mut stats)
+        m.functions[i].body = body
+    }
+    stats
+}
+
+/// The facts one function's walk needs.
+pub struct Facts {
+    /// The length of every array local the walk could prove, from its binding.
+    pub lengths: Map<emela.core.Local, u64>
+    /// The induction variables of the function, from `ranges.inductions`.
+    pub inductions: Vec<emela.core.opt.analysis.ranges.Induction>
+}
+
+/// The known length of the array a bounds test reads, or `None`.
+pub fn Facts.length(f: Facts, array: emela.core.Local) -> Option<u64> { f.lengths.lookup(array) }
+
+/// The interval of a loop variable over the whole body of its loop, from its induction entries.
+///
+/// `Top` when the loop has no recognised induction variable, or no fixed trip count. See the
+/// namespace documentation for why the interval includes the value that fails the guard.
+///
+/// `ranges` keeps only the entry from the last visit of a loop, so a nested loop's earlier rounds
+/// are not present. The join below is a defensive union: the current analysis publishes at most
+/// one entry per variable, and an entry without a trip count makes the variable Top.
+pub fn Facts.loop_interval(f: Facts, var: emela.core.Local) -> emela.core.opt.analysis.ranges.Interval {
+    let interval = emela.core.opt.analysis.ranges.Interval.Bottom
+    let found = false
+    for induction in f.inductions {
+        if induction.var != var {
+            continue
+        }
+        found = true
+        let .Some(entry) = entry_interval(induction) else {
+            return .Top
+        }
+        interval = interval.join(entry)
+    }
+    if found { interval } else { .Top }
+}
+
+/// Walks `e` with `env`, rewrites the sites it can prove, and counts both.
+priv fn explore(m: emela.core.Module, facts: Facts, mut e: emela.core.Expr, mut env: emela.core.opt.analysis.ranges.Env, mut stats: emela.core.opt.RuleStats) {
+    if e is .If { .. } {
+        if rewrite_if(m, facts, mut e, mut env, mut stats) {
+            return
+        }
+    }
+    let old = e.take()
+    e = match move old {
+        .Let { var, value, body } => {
+            let base = env.clone()
+            explore(m, facts, mut value, mut env, mut stats)
+            let interval = emela.core.opt.analysis.ranges.of_expr(m, value, env)
+            env.set(var, interval)
+            explore(m, facts, mut body, mut env, mut stats)
+            env = base
+            emela.core.Expr.Let { var, value, body }
+        }
+        .If { cond, then, else_ } => {
+            explore(m, facts, mut cond, mut env, mut stats)
+            let base = env.clone()
+            narrow(m, cond, true, mut env)
+            explore(m, facts, mut then, mut env, mut stats)
+            env = base.clone()
+            narrow(m, cond, false, mut env)
+            explore(m, facts, mut else_, mut env, mut stats)
+            env = base
+            emela.core.Expr.If { cond, then, else_ }
+        }
+        .Match { scrutinee, arms } => {
+            let base = env.clone()
+            explore(m, facts, mut scrutinee, mut env, mut stats)
+            explore_arms(m, facts, mut arms, base, mut env, mut stats)
+            emela.core.Expr.Match { scrutinee, arms }
+        }
+        .Escape { body, arms } => {
+            let base = env.clone()
+            explore(m, facts, mut body, mut env, mut stats)
+            explore_arms(m, facts, mut arms, base, mut env, mut stats)
+            emela.core.Expr.Escape { body, arms }
+        }
+        .Loop { vars, inits, body } => {
+            let base = env.clone()
+            for init in mut inits {
+                explore(m, facts, mut init, mut env, mut stats)
+            }
+            for var in vars {
+                env.set(var, facts.loop_interval(var))
+            }
+            explore(m, facts, mut body, mut env, mut stats)
+            env = base
+            emela.core.Expr.Loop { vars, inits, body }
+        }
+        .Lambda { params, ty, body, suspends } => {
+            let base = env.clone()
+            for param in params {
+                env.set(param, .Top)
+            }
+            explore(m, facts, mut body, mut env, mut stats)
+            env = base
+            emela.core.Expr.Lambda { params, ty, body, suspends }
+        }
+        .With { binds, body } => {
+            let base = env.clone()
+            for bind in mut binds {
+                explore(m, facts, mut bind.value, mut env, mut stats)
+                let interval = emela.core.opt.analysis.ranges.of_expr(m, bind.value, env)
+                env.set(bind.var, interval)
+                let taken: Option<emela.core.Release> = std.mem.replace(mut bind.release, .None)
+                let release: Option<emela.core.Release> = match move taken {
+                    .Some(r) => {
+                        explore(m, facts, mut r.body, mut env, mut stats)
+                        .Some(r)
+                    }
+                    .None => .None
+                }
+                bind.release = release
+            }
+            explore(m, facts, mut body, mut env, mut stats)
+            env = base
+            emela.core.Expr.With { binds, body }
+        }
+        // No other constructor binds a local. Its children are evaluated with the current
+        // environment, and a child that does not bind cannot narrow what its siblings see.
+        other => {
+            let rebuilt = other
+            rebuilt.for_each_child_mut { child => explore_child(m, facts, mut child, mut env, mut stats) }
+            rebuilt
+        }
+    }
+}
+
+priv fn explore_child(m: emela.core.Module, facts: Facts, mut e: emela.core.Expr, mut env: emela.core.opt.analysis.ranges.Env, mut stats: emela.core.opt.RuleStats) {
+    explore(m, facts, mut e, mut env, mut stats)
+}
+
+/// The arms of a `match` or an `escape`: each from `base`, with its pattern's locals bound.
+priv fn explore_arms(m: emela.core.Module, facts: Facts, mut arms: Vec<emela.core.Arm>, base: emela.core.opt.analysis.ranges.Env, mut env: emela.core.opt.analysis.ranges.Env, mut stats: emela.core.opt.RuleStats) {
+    for arm in mut arms {
+        env = base.clone()
+        bind_pattern(arm.pat, mut env)
+        let taken: Option<emela.core.Expr> = std.mem.replace(mut arm.guard, .None)
+        let guard: Option<emela.core.Expr> = match move taken {
+            .Some(g) => {
+                explore(m, facts, mut g, mut env, mut stats)
+                .Some(g)
+            }
+            .None => .None
+        }
+        arm.guard = guard
+        explore(m, facts, mut arm.body, mut env, mut stats)
+    }
+    env = base.clone()
+}
+
+/// Rewrites the `if` at `e` when it is a provable bounds test, and returns whether it did.
+///
+/// On a deopt the site is counted here and `e` is left for the caller to walk normally.
+priv fn rewrite_if(m: emela.core.Module, facts: Facts, mut e: emela.core.Expr, mut env: emela.core.opt.analysis.ranges.Env, mut stats: emela.core.opt.RuleStats) -> bool {
+    // The proof only reads the expression; the condition is copied before the `if` is replaced.
+    let .If { cond, then, .. } = e else {
+        return false
+    }
+    let .Some((index, array)) = checked_test(cond, then) else {
+        return false
+    }
+    let cond = cond.clone()
+    let provable = match facts.length(array) {
+        .Some(len) => in_bounds(emela.core.opt.analysis.ranges.of_expr(m, index, env), len)
+        .None => false
+    }
+    if !provable {
+        stats.deopt += 1
+        return false
+    }
+    let old = e.take()
+    e = match move old {
+        .If { then, .. } => then
+        other => other
+    }
+    stats.applied += 1
+    // The then branch runs only under the condition, so its nested sites may use its
+    // narrowing. The narrowing is not needed for the proof of this site.
+    let base = env.clone()
+    narrow(m, cond, true, mut env)
+    explore(m, facts, mut e, mut env, mut stats)
+    env = base
+    true
+}
+
+/// Binds the locals a pattern binds. Their intervals are `Top`: a field or element of a value
+/// the analysis does not split is not bounded by the scrutinee's interval.
+priv fn bind_pattern(pat: emela.core.Pat, mut env: emela.core.opt.analysis.ranges.Env) {
+    match pat {
+        .Wild | .Lit(_) => {}
+        .Bind(local) => env.set(local, .Top)
+        .Ctor { fields, .. } | .Tuple(fields) => {
+            for field in fields {
+                bind_pattern(field, mut env)
+            }
+        }
+        .List { elems, rest } => {
+            for elem in elems {
+                bind_pattern(elem, mut env)
+            }
+            if rest is .Some(r) {
+                bind_pattern(r, mut env)
+            }
+        }
+    }
+}
+
+/// A bound a narrowing restricts a local to (as in `ranges`): none, past the end of `i64` (the
+/// narrowed interval is Bottom), or a value.
+@derive(Copy, Eq)
+priv enum Edge {
+    Unbounded
+    Empty
+    At(i64)
+}
+
+priv fn Edge.of(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => .At(x)
+        .None => .Unbounded
+    }
+}
+
+priv fn Edge.below(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => if x == std.i64.MIN { .Empty } else { .At(x - 1) }
+        .None => .Unbounded
+    }
+}
+
+priv fn Edge.above(v: Option<i64>) -> Edge {
+    match v {
+        .Some(x) => if x == std.i64.MAX { .Empty } else { .At(x + 1) }
+        .None => .Unbounded
+    }
+}
+
+/// Narrows `env` with the comparison `cond` for the branch where it is `truth`.
+///
+/// This is the consumer's copy of the narrowing `ranges` does for an `if`: only a comparison on
+/// `Int` or `Int64`, only an operand that is a plain variable, and only when the other operand has
+/// a bound. A narrowing that is not provable does nothing.
+priv fn narrow(m: emela.core.Module, cond: emela.core.Expr, truth: bool, mut env: emela.core.opt.analysis.ranges.Env) {
+    let .Binary { op, ty, lhs, rhs } = cond else {
+        return
+    }
+    if !(op is .Eq | .Ne | .Lt | .Le | .Gt | .Ge) {
+        return
+    }
+    let (type_lo, type_hi) = match ty {
+        .Int => (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        .Int64 => (std.i64.MIN, std.i64.MAX)
+        .UInt8 | .UInt | .UInt64 | .Float | .Bool | .String | .Structural => return
+    }
+    let op = if truth { op } else { negate(op) }
+    let left = emela.core.opt.analysis.ranges.of_expr(m, lhs, env)
+    let right = emela.core.opt.analysis.ranges.of_expr(m, rhs, env)
+    match op {
+        .Lt => {
+            narrow_hi(mut env, lhs, Edge.below(right.hi()), type_lo, type_hi)
+            narrow_lo(mut env, rhs, Edge.above(left.lo()), type_lo, type_hi)
+        }
+        .Le => {
+            narrow_hi(mut env, lhs, Edge.of(right.hi()), type_lo, type_hi)
+            narrow_lo(mut env, rhs, Edge.of(left.lo()), type_lo, type_hi)
+        }
+        .Gt => {
+            narrow_lo(mut env, lhs, Edge.above(right.lo()), type_lo, type_hi)
+            narrow_hi(mut env, rhs, Edge.below(left.hi()), type_lo, type_hi)
+        }
+        .Ge => {
+            narrow_lo(mut env, lhs, Edge.of(right.lo()), type_lo, type_hi)
+            narrow_hi(mut env, rhs, Edge.of(left.hi()), type_lo, type_hi)
+        }
+        .Eq => {
+            narrow_meet(mut env, lhs, right, type_lo, type_hi)
+            narrow_meet(mut env, rhs, left, type_lo, type_hi)
+        }
+        .Ne | .And | .Or | .Add | .Sub | .Mul | .Div | .Rem => {}
+    }
+}
+
+/// Restricts `e` (a variable) to a largest value of `hi`.
+priv fn narrow_hi(mut env: emela.core.opt.analysis.ranges.Env, e: emela.core.Expr, hi: Edge, type_lo: i64, type_hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let value: emela.core.opt.analysis.ranges.Interval = match hi {
+        .Unbounded => return
+        .Empty => .Bottom
+        .At(h) => env.get(local).meet(emela.core.opt.analysis.ranges.Interval.range(type_lo, std.num.min(h, type_hi)))
+    }
+    env.set(local, value)
+}
+
+/// Restricts `e` (a variable) to a smallest value of `lo`.
+priv fn narrow_lo(mut env: emela.core.opt.analysis.ranges.Env, e: emela.core.Expr, lo: Edge, type_lo: i64, type_hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let value: emela.core.opt.analysis.ranges.Interval = match lo {
+        .Unbounded => return
+        .Empty => .Bottom
+        .At(l) => env.get(local).meet(emela.core.opt.analysis.ranges.Interval.range(std.num.max(l, type_lo), type_hi))
+    }
+    env.set(local, value)
+}
+
+/// Restricts `e` (a variable) to the intersection with `with`.
+priv fn narrow_meet(mut env: emela.core.opt.analysis.ranges.Env, e: emela.core.Expr, with: emela.core.opt.analysis.ranges.Interval, type_lo: i64, type_hi: i64) {
+    let .Var(local) = e else {
+        return
+    }
+    let value = env.get(local).meet(with).meet(emela.core.opt.analysis.ranges.Interval.range(type_lo, type_hi))
+    env.set(local, value)
+}
+
+/// The comparison that holds when `op` does not.
+priv fn negate(op: emela.core.BinOp) -> emela.core.BinOp {
+    match op {
+        .Lt => .Ge
+        .Le => .Gt
+        .Gt => .Le
+        .Ge => .Lt
+        .Eq => .Ne
+        .Ne => .Eq
+        .Add | .Sub | .Mul | .Div | .Rem | .And | .Or => op
+    }
+}
+
+/// The interval an induction entry covers over the loop body, or `None` when it proves no bound.
+///
+/// The body runs with the counter at `init` and after every back edge; `iterations` counts the
+/// back edges the guard allows, so the last value is `init + iterations * step`. The ranges
+/// analysis only proves a trip count whose last value fits the counter's width, so that value
+/// fits an `i64` (`Step.advance` answers `None` otherwise, which no entry reaches).
+priv fn entry_interval(induction: emela.core.opt.analysis.ranges.Induction) -> Option<emela.core.opt.analysis.ranges.Interval> {
+    let iterations = induction.iterations?
+    let start = induction.init.as_point()?
+    let end = induction.step.advance(start, iterations)?
+    .Some(emela.core.opt.analysis.ranges.Interval.range(std.num.min(start, end), std.num.max(start, end)))
+}
+
+/// Whether `interval` is a bounded range inside `0 .. len`.
+priv fn in_bounds(interval: emela.core.opt.analysis.ranges.Interval, len: u64) -> bool {
+    match interval {
+        .Range { lo, hi } => lo >= 0 && hi.to_u64() < len
+        .Bottom | .Top => false
+    }
+}
+
+/// The `(index, array)` of a checked access, when `cond` and `then` are the shape the Option
+/// fusion builds.
+///
+/// The condition must be exactly `(i >= 0) && (i < Array.size(a))`, and the then branch must start
+/// with `let x = ArrayLoadUnchecked(a, i)` for the same `a` and `i`. `a` is a variable: the length
+/// lookup is per local.
+priv fn checked_test(cond: emela.core.Expr, then: emela.core.Expr) -> Option<(emela.core.Expr, emela.core.Local)> {
+    let .Binary { op: .And, ty: .Bool, lhs, rhs } = cond else {
+        return .None
+    }
+    let .Binary { op: .Ge, ty: .Int, lhs: lower, rhs: zero } = lhs else {
+        return .None
+    }
+    if !(zero is .Lit(.Int(0))) {
+        return .None
+    }
+    let .Binary { op: .Lt, ty: .Int, lhs: upper, rhs: size } = rhs else {
+        return .None
+    }
+    if upper != lower {
+        return .None
+    }
+    // The index of the fused test is a variable the fusion bound (a copy ζ may have replaced by
+    // another variable or a scalar literal). Requiring that shape keeps the dropped condition
+    // free of effects and defects: only the comparison, the conjunction and the length read go.
+    if !(upper is .Var(_) | .Lit(_)) {
+        return .None
+    }
+    let .Builtin { op: .ArraySize, args: size_args, .. } = size else {
+        return .None
+    }
+    if size_args.len() != 1 {
+        return .None
+    }
+    let .Var(array) = size_args[0] else {
+        return .None
+    }
+    let .Let { value, .. } = then else {
+        return .None
+    }
+    let .Builtin { op: .ArrayLoadUnchecked, args: load_args, .. } = value else {
+        return .None
+    }
+    if load_args.len() != 2 {
+        return .None
+    }
+    let .Var(load_array) = load_args[0] else {
+        return .None
+    }
+    if load_array != array || load_args[1] != upper {
+        return .None
+    }
+    .Some((upper.clone(), array))
+}
+
+/// The `let` bindings of a function body, by the local they bind (copies of the values). A local
+/// is bound at most once in a module, so the map has one value per key.
+priv fn bindings_of(e: emela.core.Expr) -> Map<emela.core.Local, emela.core.Expr> {
+    let bindings: Map<emela.core.Local, emela.core.Expr> = Map.new()
+    collect_bindings(e, mut bindings)
+    bindings
+}
+
+/// Collects the `let` bindings in `e` into `bindings`.
+priv fn collect_bindings(e: emela.core.Expr, mut bindings: Map<emela.core.Local, emela.core.Expr>) {
+    if e is .Let { var, value, .. } {
+        bindings.insert(var, value.clone())
+    }
+    e.for_each_child { child => collect_bindings_in(child, mut bindings) }
+}
+
+priv fn collect_bindings_in(e: emela.core.Expr, mut bindings: Map<emela.core.Local, emela.core.Expr>) {
+    collect_bindings(e, mut bindings)
+}
+
+/// The length of the array `var` is bound to, through copies, or `None`.
+priv fn local_length(
+    m: emela.core.Module,
+    bindings: Map<emela.core.Local, emela.core.Expr>,
+    mut lengths: Map<emela.core.Local, u64>,
+    constants: Map<emela.core.Local, i64>,
+    mut visiting: Set<emela.core.Local>,
+    var: emela.core.Local,
+) -> Option<u64> {
+    if lengths.lookup(var) is .Some(len) {
+        return .Some(len)
+    }
+    if !visiting.insert(var) {
+        // A cycle of copies: no binding produces an array.
+        return .None
+    }
+    let length: Option<u64> = match bindings.get_view(var) {
+        .Some(value) => expr_length(m, bindings, mut lengths, constants, mut visiting, value)
+        .None => .None
+    }
+    let _ = visiting.remove(var)
+    if length is .Some(len) {
+        lengths.insert(var, len)
+    }
+    length
+}
+
+/// The constant value of the array's `lo` or `hi`, through copies, or `None`.
+priv fn local_constant(
+    m: emela.core.Module,
+    bindings: Map<emela.core.Local, emela.core.Expr>,
+    mut constants: Map<emela.core.Local, i64>,
+    mut visiting: Set<emela.core.Local>,
+    var: emela.core.Local,
+) -> Option<i64> {
+    if constants.lookup(var) is .Some(value) {
+        return .Some(value)
+    }
+    if !visiting.insert(var) {
+        return .None
+    }
+    let constant: Option<i64> = match bindings.get_view(var) {
+        .Some(.Var(inner)) => local_constant(m, bindings, mut constants, mut visiting, inner)
+        .Some(other) => emela.core.opt.analysis.ranges.of_expr(m, other, emela.core.opt.analysis.ranges.Env.new()).as_point()
+        .None => .None
+    }
+    let _ = visiting.remove(var)
+    if constant is .Some(value) {
+        constants.insert(var, value)
+    }
+    constant
+}
+
+/// The length of the array an expression makes, when its shape gives it.
+///
+/// Only the two shapes whose element count is written in the expression: `Array.from_list` of a
+/// list literal without a tail, and `ArrayMapRange(lo, hi, f)` with constant bounds (its length is
+/// `max(0, hi - lo)`).
+priv fn expr_length(
+    m: emela.core.Module,
+    bindings: Map<emela.core.Local, emela.core.Expr>,
+    mut lengths: Map<emela.core.Local, u64>,
+    constants: Map<emela.core.Local, i64>,
+    mut visiting: Set<emela.core.Local>,
+    e: emela.core.Expr,
+) -> Option<u64> {
+    match e {
+        .Var(var) => local_length(m, bindings, mut lengths, constants, mut visiting, var)
+        .Builtin { op: .ArrayFromList, args, .. } => {
+            if args.len() != 1 {
+                return .None
+            }
+            match args[0] {
+                .List { elems, tail: .None, .. } => .Some(elems.len())
+                _ => .None
+            }
+        }
+        .Builtin { op: .ArrayMapRange, args, .. } => {
+            if args.len() < 2 {
+                return .None
+            }
+            let lo = constant_of(m, constants, args[0])?
+            let hi = constant_of(m, constants, args[1])?
+            // `hi - lo` when positive, as an unsigned value: it always fits a `u64`.
+            if hi <= lo {
+                .Some(0)
+            } else {
+                .Some(std.i64.wrapping_sub(hi, lo).to_u64())
+            }
+        }
+        _ => .None
+    }
+}
+
+/// The constant value of `e`, when its `let` bindings resolve it, or B5's point interval.
+priv fn constant_of(m: emela.core.Module, constants: Map<emela.core.Local, i64>, e: emela.core.Expr) -> Option<i64> {
+    match e {
+        .Var(var) => constants.lookup(var)
+        other => emela.core.opt.analysis.ranges.of_expr(m, other, emela.core.opt.analysis.ranges.Env.new()).as_point()
+    }
+}
