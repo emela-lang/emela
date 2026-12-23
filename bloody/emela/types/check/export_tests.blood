@@ -1,0 +1,93 @@
+/// Tests of the parts of `check/export.blood` that need no declared types, on HIR built by hand.
+/// The Rust crate covers them only through whole programs, in its integration tests.
+/// `check/const_cycle_tests.blood` uses the helpers here.
+namespace emela.types
+
+priv fn hand_span(start: u32) -> emela.resolve.hir.Span {
+    emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.at(start, 1) }
+}
+
+/// A program with one source module named `segments`.
+priv fn hand_program(segments: Vec<str>) -> emela.resolve.hir.Program {
+    let program = emela.resolve.hir.Program.new()
+    program.modules.insert(emela.resolve.ModuleId.from_index(0), emela.resolve.hir.ModuleItems {
+        name: emela.resolve.ModuleName.new(segments.clone())
+        items: []
+        is_core: false
+        traits: []
+        option_error_operators: false
+        unsigned_int: false
+    })
+    program
+}
+
+priv fn hand_def(mut program: emela.resolve.hir.Program, name: str, kind: emela.resolve.hir.DefKind, module: emela.resolve.hir.DefModule) -> emela.resolve.hir.DefId {
+    program.defs.alloc(emela.resolve.hir.DefData {
+        name: name.clone()
+        kind
+        module: module.clone()
+        parent: .None
+        span: .Some(hand_span(0))
+        is_pub: false
+        is_opaque: false
+    })
+}
+
+priv fn hand_fn(params: Vec<emela.resolve.hir.Param>, exports: Vec<emela.resolve.hir.ExternalAttr>) -> emela.resolve.hir.Item {
+    .Fn(emela.resolve.hir.FnItem {
+        sig: emela.resolve.hir.FnSig { type_params: [], params: params.clone(), ret: .None, fails: .None, uses: .None, is_suspend: false }
+        body: .None
+        is_external: false
+        externals: []
+        is_intrinsic: false
+        exports: exports.clone()
+        entries: []
+    })
+}
+
+test "is_http_serve names serve of Std.Http only" {
+    let program = hand_program(["Std", "Http"])
+    let source: emela.resolve.hir.DefModule = .Source(emela.resolve.ModuleId.from_index(0))
+    let serve = hand_def(mut program, "serve", .Fn, source)
+    let other = hand_def(mut program, "listen", .Fn, source)
+    let prelude = hand_def(mut program, "serve", .Fn, .Prelude)
+    assert is_http_serve(program, serve)
+    assert !is_http_serve(program, other)
+    assert !is_http_serve(program, prelude)
+    assert !is_http_service(program)
+
+    let elsewhere = hand_program(["Http"])
+    let serve2 = hand_def(mut elsewhere, "serve", .Fn, .Source(emela.resolve.ModuleId.from_index(0)))
+    assert !is_http_serve(elsewhere, serve2)
+}
+
+test "an entry adapter exports a fn whose first parameter is a function type" {
+    let program = hand_program(["Main"])
+    let source: emela.resolve.hir.DefModule = .Source(emela.resolve.ModuleId.from_index(0))
+    let async_def = hand_def(mut program, "Async", .Effect, .Prelude)
+    let page = hand_def(mut program, "PageHost", .Effect, .Prelude)
+    let uses = emela.resolve.hir.EffectSet {
+        items: [
+            emela.resolve.hir.EffectRef { res: .Def(async_def), args: [], span: hand_span(1) },
+            emela.resolve.hir.EffectRef { res: .Def(page), args: [], span: hand_span(2) },
+        ]
+        span: hand_span(1)
+    }
+    let fn_ty = program.types.alloc(emela.resolve.hir.TypeRef { kind: .Fn { params: [], ret: .None, fails: .None, uses: .Some(uses) }, span: .None })
+    let unit_ty = program.types.alloc(emela.resolve.hir.TypeRef { kind: .Unit, span: .None })
+    let x = program.locals.alloc(emela.resolve.hir.LocalData { name: "f", kind: .Param, span: hand_span(3) })
+    let export = emela.resolve.hir.ExternalAttr { target: "js", args: ["run"], span: hand_span(4) }
+
+    let adapter = hand_def(mut program, "run", .Fn, source)
+    program.items.insert(adapter, hand_fn([emela.resolve.hir.Param { local: x, ty: .Some(fn_ty), borrowed: .None }], [export.clone()]))
+    let plain = hand_def(mut program, "plain", .Fn, source)
+    program.items.insert(plain, hand_fn([emela.resolve.hir.Param { local: x, ty: .Some(unit_ty), borrowed: .None }], [export.clone()]))
+    let unexported = hand_def(mut program, "unexported", .Fn, source)
+    program.items.insert(unexported, hand_fn([emela.resolve.hir.Param { local: x, ty: .Some(fn_ty), borrowed: .None }], []))
+
+    assert is_entry_adapter(program, adapter)
+    assert !is_entry_adapter(program, plain)
+    assert !is_entry_adapter(program, unexported)
+    assert adapter_hosts(program, adapter) == [page]
+    assert adapter_hosts(program, unexported).is_empty()
+}
