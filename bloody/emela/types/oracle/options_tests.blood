@@ -1,0 +1,143 @@
+/// The driver's collection of `@test` functions and the options of type checking.
+namespace emela.types.oracle
+
+/// A project read from memory: its module map, parses and HIR (name resolution without the
+/// bundled core; the diagnostics of resolution do not matter here).
+priv struct Project {
+    modules: emela.resolve.ModuleMap
+    parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>
+    texts: Map<str, str>
+    hir: emela.resolve.hir.Program
+}
+
+priv fn project(files: Vec<(str, str)>) -> Project {
+    let paths: Vec<str> = []
+    let texts: Map<str, str> = Map.new()
+    for (p, text) in files {
+        paths.push(p.clone())
+        texts.insert(p.clone(), text.clone())
+    }
+    let collected = provide { emela.resolve.SourceFs.Memory(emela.resolve.MemoryFs.new(paths)) } {
+        emela.resolve.collect_modules("src")
+    }
+    let modules = collected.map
+    let parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse> = emela.resolve.ArenaMap.new()
+    for id in modules.ids() {
+        parses.insert(id, emela.syntax.parse(texts.lookup(modules.file(id)) ?? ""))
+    }
+    let resolved = emela.resolve.resolve(modules, parses, emela.resolve.no_builtins())
+    Project { modules, parses, texts, hir: resolved.program }
+}
+
+priv fn module_of(p: Project, file: str) -> Option<emela.resolve.ModuleId> {
+    for id in p.modules.ids() {
+        if p.modules.file(id) == file {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// `path:line:col message` of a diagnostic, columns counted in characters.
+priv fn located(p: Project, d: Rendered) -> str {
+    let .Some(s) = d.span else {
+        return d.message.clone()
+    }
+    let file = p.modules.file(s.module)
+    let text = p.texts.lookup(file) ?? ""
+    let line: u64 = 1
+    let col: u64 = 1
+    for i in 0..s.range.start.to_u64() {
+        if text.byte(i) == '\n' {
+            line += 1
+            col = 1
+        } else if (text.byte(i) & 0xc0) != 0x80 {
+            col += 1
+        }
+    }
+    "$file:$line:$col ${d.message}"
+}
+
+priv fn source_tests() -> Vec<(str, str)> {
+    [
+        ("src/main.emel", "fn add(a: Int, b: Int) -> Int { a + b }\n\n@test\nfn adds() {\n  assert add(1, 2) == 3\n}\n\n@test\nfn takes(x: Int) {\n  assert x == 1\n}\n\n@test\ntype Item(x: Int)\n\n@test()\nfn with_args() {}\n"),
+        ("src/http/client.emel", "@test\nfn gets() {\n  assert True\n}\n\n@test\n@external(js, \"x\")\nfn foreign()\n"),
+    ]
+}
+
+/// From the driver's `collects_test_functions_from_source` (`tests/runtime/test_runner.rs`): the
+/// display names, and the E2203 diagnostics of its snapshot.
+test "collects_test_functions_from_source" {
+    let p = project(source_tests())
+    let entry = module_of(p, "src/main.emel")
+    let collected = collect_tests(p.modules, entry, p.parses)
+    let names: Vec<str> = []
+    for t in collected.tests {
+        names.push(t.display_name.clone())
+    }
+    // Just the function name in the entry module; other modules get the module name.
+    assert names == ["Http.Client.gets", "adds"]
+    let shown: Vec<str> = []
+    for d in collected.diagnostics {
+        assert d.has_code(INVALID_TEST)
+        shown.push(located(p, d))
+    }
+    shown.sort()
+    assert shown == [
+        "src/http/client.emel:8:4 test function `foreign` needs a body",
+        "src/main.emel:13:1 `@test` can only be used on top-level functions",
+        "src/main.emel:16:1 `@test` takes no arguments",
+        "src/main.emel:9:9 test function `takes` cannot take parameters",
+    ]
+    for d in collected.diagnostics {
+        if d.message.starts_with("`@test` can only") {
+            assert d.notes == ["a test is a function without parameters (13.1)"]
+        }
+    }
+    let defs = resolve_tests(p.hir, collected.tests)
+    assert defs.len() == 2
+    for d in defs {
+        assert p.hir.def(d.def).name == d.r#test.name
+    }
+}
+
+test "options_name_the_entry_main_unless_it_is_a_test" {
+    let p = project([
+        ("src/main.emel", "fn main() {}\n\n@test\nfn checks() {}\n"),
+        ("src/util.emel", "fn main() {}\n"),
+    ])
+    let entry = module_of(p, "src/main.emel")
+    let tests = resolve_tests(p.hir, collect_tests(p.modules, entry, p.parses).tests)
+    let options = check_options(p.hir, entry, false, tests)
+    assert options.entry == entry
+    assert options.tests.len() == 1
+    let .Some(main) = options.main else {
+        assert false
+        return
+    }
+    assert p.hir.def(main).name == "main"
+    let .Some(span) = p.hir.def(main).span else {
+        assert false
+        return
+    }
+    assert entry == .Some(span.module)
+    let library = check_options(p.hir, entry, true, resolve_tests(p.hir, collect_tests(p.modules, entry, p.parses).tests))
+    assert library.entry.is_none()
+    assert library.main.is_none()
+    assert library.tests == options.tests
+
+    let q = project([("src/main.emel", "@test\nfn main() {}\n")])
+    let q_entry = module_of(q, "src/main.emel")
+    let q_options = check_options(q.hir, q_entry, false, resolve_tests(q.hir, collect_tests(q.modules, q_entry, q.parses).tests))
+    assert q_options.main.is_none()
+    assert q_options.tests.len() == 1
+}
+
+test "tests_on_local_fns_and_repeated_annotations" {
+    let p = project([("src/main.emel", "fn outer() {\n  @test\n  fn inner() {}\n  inner()\n}\n\n@test\n@test\nfn twice() {}\n")])
+    let entry = module_of(p, "src/main.emel")
+    let collected = collect_tests(p.modules, entry, p.parses)
+    assert collected.diagnostics.is_empty()
+    assert collected.tests.len() == 1
+    assert collected.tests[0].display_name == "twice"
+}
