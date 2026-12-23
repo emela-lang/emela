@@ -9,6 +9,11 @@ priv const WIDTH: u64 = 8
 priv const EMPTY: u8 = 0xff
 priv const DELETED: u8 = 0x80
 
+/// The number of buckets minus one. The table size is a power of two, so this is a mask of low
+/// bits (every set bit has all lower bits set), which the probe sequence and `set_ctrl` use to
+/// wrap an index with `&`.
+priv type BucketMask = u64 where self & (self >> 1) == self >> 1
+
 /// `HashMap<K, V, FxBuildHasher>`. Iteration (`keys`, `values`, `entries`, `for_each`) visits the
 /// entries in the order Rust's map does: ascending bucket index.
 pub struct FxMap<K, V> {
@@ -21,7 +26,7 @@ pub struct FxMap<K, V> {
     priv vals: Vec<Option<V>>
     /// The hash of the key in each occupied bucket, as Rust recomputes it when it moves entries.
     priv hashes: Vec<u64>
-    priv bucket_mask: u64
+    priv bucket_mask: BucketMask
     priv items: u64
     priv growth_left: u64
     /// The smallest capacity of an allocated table: 3, or 7 for entries of at most one byte
@@ -31,13 +36,13 @@ pub struct FxMap<K, V> {
 
 /// An empty map that allocates nothing (`HashMap::default()`).
 pub fn FxMap.new<K, V>() -> FxMap<K, V> {
-    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: 0, items: 0, growth_left: 0, min_cap: 3 }
+    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: BucketMask(0), items: 0, growth_left: 0, min_cap: 3 }
 }
 
 /// An empty map for entries whose Rust type `(K, V)` takes at most one byte (`HashMap<u8, ()>`,
 /// `HashSet<bool>`): hashbrown gives those at least 8 buckets instead of 4.
 pub fn FxMap.new_tiny<K, V>() -> FxMap<K, V> {
-    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: 0, items: 0, growth_left: 0, min_cap: 7 }
+    FxMap<K, V> { ctrl: [], keys: [], vals: [], hashes: [], bucket_mask: BucketMask(0), items: 0, growth_left: 0, min_cap: 7 }
 }
 
 /// The number of entries.
@@ -194,7 +199,7 @@ priv fn fresh<K, V>(capacity: u64, min_cap: u64) -> FxMap<K, V> {
         keys
         vals
         hashes
-        bucket_mask: buckets - 1
+        bucket_mask: BucketMask(buckets - 1)
         items: 0
         growth_left: bucket_mask_to_capacity(buckets - 1)
         min_cap
