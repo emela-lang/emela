@@ -1,0 +1,467 @@
+/// Type checking of a whole program: collects declared types and infers definition bodies in
+/// call order.
+///
+/// Definitions (fns with bodies, consts and handlers) form a graph with edges to the definitions
+/// their bodies refer to. Strongly connected components (groups that refer to each other) are
+/// inferred callees first (Tarjan). Definitions without a declared type are generalized and added
+/// to the declared types once their group is inferred. Inside a group they are monomorphic, so
+/// recursion between definitions without declared types is not polymorphic.
+namespace emela.types
+
+/// Names the definitions whose R must be empty (`main` in spec 8.3, test functions in spec
+/// 13.3). The driver decides which is the entry's `main` and which are test functions.
+pub struct CheckOptions {
+    /// The entry module. Its exports are checked against the names `main.mjs` already exports
+    /// (`main`, `$start`, `[target.js.module]`). `None` when no `main.mjs` is produced, as in a
+    /// library-only build, so that there is no launcher name to collide with.
+    pub entry: Option<emela.resolve.ModuleId> = .None
+    /// The entry module's `main`.
+    pub main: Option<emela.resolve.hir.DefId> = .None
+    pub tests: Vec<emela.resolve.hir.DefId> = []
+}
+
+pub fn check_program(program: emela.resolve.hir.Program) -> ProgramTypes {
+    check_program_with(program, CheckOptions {})
+}
+
+pub fn check_program_with(program: emela.resolve.hir.Program, options: CheckOptions) -> ProgramTypes {
+    let closed = closed_contexts(program, options)
+    let ty_table = TyTable.new(program)
+    let builtins = Builtins.new(program)
+    let diags: Vec<Diagnostic> = []
+    let sigs = Signatures.collect_with_builtins(program, ty_table, builtins, mut diags)
+    let traits = traits_collect(program, ty_table, mut sigs, mut diags)
+    const_cycle_check(program, mut diags)
+
+    let types = ProgramTypes { ty_table, sigs: Signatures.new(), traits, diags }
+
+    for group in groups(program, sigs) {
+        let facts = HandlerFacts {
+            uses: types.handler_uses
+            fails: types.handler_fails
+            layer_ty_args: types.layer_ty_args
+            layer_members: types.layer_members
+            layer_cap_args: types.layer_cap_args
+        }
+        let infer = BodyInfer.new(program, types.ty_table, sigs, facts, closed, builtins, types.traits)
+        for def in group {
+            if sigs.get(def).is_none() {
+                infer.declare(def)
+            }
+        }
+        for def in group {
+            infer.infer_def(def)
+        }
+        let body = BodyInfer.finish(move infer)
+        let inferred = std.mem.replace(mut body.inferred, [])
+        for (def, sig) in move inferred {
+            sigs.insert(def, sig)
+        }
+        absorb(mut types, move body)
+    }
+
+    export_check(program, types.ty_table, sigs, options.entry, options.main, mut types.diags)
+    unused_derives(program, types.traits, mut types.diags)
+    entry_main_check(program, types.ty_table, sigs, options.main, mut types.diags)
+    unused_type_params_check(program, sigs, mut types.diags)
+    public_absence_check(program, sigs, types.ty_table.cons, mut types.diags)
+    types.layers = check_layers(program, sigs, types.ty_table, types.handler_uses, types.handler_fails, types.layer_ty_args, types.layer_members, types.layer_cap_args, mut types.diags)
+    types.sigs = sigs
+    types
+}
+
+/// The definitions whose R is closed, and how (`EffectContext`): the entry's `main`, the test
+/// functions, and every `@export` fn, entry adapters and fns made by `@entry` included.
+///
+/// The Rust map is an `FxHashMap` that is only looked up, so it is a `Map` here.
+priv fn closed_contexts(program: emela.resolve.hir.Program, options: CheckOptions) -> Map<emela.resolve.hir.DefId, EffectContext> {
+    let closed: Map<emela.resolve.hir.DefId, EffectContext> = Map.new()
+    if options.main is .Some(main) {
+        closed.insert(main, .Main)
+    }
+    for t in options.tests {
+        closed.insert(t, .Test { name: program.def(t).name.clone() })
+    }
+    // Every `@export` fn, entry adapters included, is given Async (`[ext.export]`), and an entry
+    // adapter also the host effects that the function type of its first parameter uses
+    // (`[ext.entry]`).
+    for def in program.items.ids() {
+        if program.item(def) is .Some(.Fn(f)) && !f.exports.is_empty() && f.body.is_some() {
+            let name = program.def(def).name.clone()
+            let hosts = host_names(program, adapter_hosts(program, def))
+            closed.insert(def, .Export { name, hosts })
+        }
+    }
+    // So is a fn made by `@entry`, given what its adapter declares; an error in it becomes E5105
+    // ([[emela.types.export_check]]).
+    for e in program.entry_exports {
+        let name = program.def(e.entry).name.clone()
+        let hosts = host_names(program, adapter_hosts(program, e.adapter))
+        closed.insert(e.def, .Export { name, hosts })
+    }
+    closed
+}
+
+priv fn host_names(program: emela.resolve.hir.Program, hosts: Vec<emela.resolve.hir.DefId>) -> Vec<str> {
+    let names: Vec<str> = []
+    for d in hosts {
+        names.push(program.def(d).name.clone())
+    }
+    names
+}
+
+/// Adds what one group's inference found to the program's tables.
+priv fn absorb(mut types: ProgramTypes, move body: BodyTypes) {
+    extend_sparse(mut types.exprs, body.exprs)
+    extend_sparse(mut types.pats, body.pats)
+    extend_sparse(mut types.locals, body.locals)
+    extend_sparse(mut types.local_owner, body.local_owner)
+    extend_sparse(mut types.fields, body.fields)
+    extend_sparse(mut types.calls, body.calls)
+    extend_sparse(mut types.type_args, body.type_args)
+    extend_sparse(mut types.type_rows, body.type_rows)
+    extend_pairs(mut types.generalized_rows, move body.generalized_rows)
+    extend_pairs(mut types.generalized_tys, move body.generalized_tys)
+    extend_sparse(mut types.pat_fields, body.pat_fields)
+    extend_sparse(mut types.errors, body.errors)
+    extend_sparse(mut types.effects, body.effects)
+    extend_sparse(mut types.ops, body.ops)
+    extend_sparse(mut types.members, body.members)
+    extend_sparse(mut types.member_open_withs, body.member_open_withs)
+    types.bound_item_redirects.append_move(move body.bound_item_redirects)
+    extend_sparse(mut types.methods, body.methods)
+    extend_pairs(mut types.handler_uses, move body.handler_uses)
+    extend_pairs(mut types.handler_fails, move body.handler_fails)
+    extend_sparse(mut types.with_handlers, body.with_handlers)
+    extend_sparse(mut types.with_args, body.with_args)
+    extend_sparse(mut types.narrowings, body.narrowings)
+    for id in body.self_caps.items_view() {
+        types.self_caps.insert(id)
+    }
+    extend_pairs(mut types.layer_args, move body.layer_args)
+    extend_sparse(mut types.with_ty_args, body.with_ty_args)
+    extend_pairs(mut types.layer_ty_args, move body.layer_ty_args)
+    extend_pairs(mut types.layer_members, move body.layer_members)
+    extend_pairs(mut types.layer_cap_args, move body.layer_cap_args)
+    types.diags.append_move(move body.diags)
+}
+
+/// Copies every entry of `from` into `into`, replacing what `into` has at the same id.
+priv fn extend_sparse<Id: std.arena.Ordinal, V: std.Clone>(mut into: emela.resolve.ArenaMap<Id, V>, from: SparseMap<Id, V>) {
+    for id in from.ids() {
+        if from.get(id) is .Some(v) {
+            into.insert(id, v)
+        }
+    }
+}
+
+/// Inserts every pair of `from` into `into`, in order, so that a later pair for the same id wins.
+priv fn extend_pairs<Id: std.arena.Ordinal, V>(mut into: emela.resolve.ArenaMap<Id, V>, move from: Vec<(Id, V)>) {
+    for (id, v) in move from {
+        into.insert(id, v)
+    }
+}
+
+/// Orders the definitions to infer (fns with bodies, consts, handlers, layers, trait default
+/// implementations and impl functions with signatures) into groups that refer to each other,
+/// callees first.
+///
+/// The Rust `is_node`, `methods` and `edges` are `FxHashMap`s that are only looked up, so they are
+/// a `Set` and `Map`s here.
+priv fn groups(program: emela.resolve.hir.Program, sigs: Signatures) -> Vec<Vec<emela.resolve.hir.DefId>> {
+    let nodes: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        if is_inferred(program, sigs, def) {
+            nodes.push(def)
+        }
+    }
+    let is_node: Set<emela.resolve.hir.DefId> = Set.new()
+    for def in nodes {
+        is_node.insert(def)
+    }
+
+    // A method call `x.f(...)` calls a fn found from the type of x (`[type.rules]`), which is
+    // known only during inference. A fn without a declared type has to be inferred before its
+    // callers, so a method call gets an edge to every such fn named f that can be called as a
+    // method (its first parameter is written as a named type of its own module). This can put
+    // definitions that do not call each other into one group, inferred together and not
+    // generalized between them: the cost of not knowing the callee before inference.
+    let methods: Map<str, Vec<emela.resolve.hir.DefId>> = Map.new()
+    for def in nodes {
+        if sigs.get(def).is_none() && may_be_method(program, def) {
+            methods.push_entry(program.def(def).name.clone(), def)
+        }
+    }
+
+    let edges: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>> = Map.new()
+    for def in nodes {
+        let body = body_refs_and_methods(program, def)
+        // A layer written in `with` becomes edges to the layer itself, its nested layers, and
+        // its handlers (spec 8.5).
+        let refs: Vec<emela.resolve.hir.DefId> = []
+        for (r, _) in body.defs {
+            if program.item(r) is .Some(.Layer(_)) {
+                refs.append_move(flatten_defs(program, r))
+            } else {
+                refs.push(r)
+            }
+        }
+        for name in body.methods {
+            if methods.get_view(name) is .Some(fns) {
+                for f in fns.view_of() {
+                    refs.push(f)
+                }
+            }
+        }
+        refs.retain { r => is_node.contains(r) }
+        refs.dedup()
+        edges.insert(def, refs)
+    }
+
+    strongly_connected(nodes, edges)
+}
+
+/// Whether `def` is inferred as a node of [[emela.types.groups]].
+priv fn is_inferred(program: emela.resolve.hir.Program, sigs: Signatures, def: emela.resolve.hir.DefId) -> bool {
+    match program.item(def) {
+        .Some(.Fn(item)) => item.body.is_some()
+        .Some(.TraitFn(item)) => item.body.is_some() && sigs.get(def).is_some()
+        .Some(.Const(_)) | .Some(.Handler(_)) => true
+        // The arguments of a layer's items are inferred, as the value of a const. Every layer is,
+        // since an item without arguments may need them (E4104).
+        .Some(.Layer(_)) => true
+        // An impl function without a signature (its impl or trait function has an error) is not
+        // inferred.
+        _ => {
+            match program.impl_fn(def) {
+                .Some((_, f)) => f.body.is_some() && sigs.get(def).is_some()
+                .None => false
+            }
+        }
+    }
+}
+
+/// A top-level fn whose first parameter is written as a named type (not a type parameter)
+/// defined by the fn's own module, so that a method call can find it. A method call looks only
+/// in the module that defines the type (`[type.rules]`): `fn get(url: String)` outside the core
+/// module String is never a method.
+priv fn may_be_method(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> bool {
+    let .Some(.Fn(item)) = program.item(def) else {
+        return false
+    }
+    let .Some(first) = item.sig.params.get_view(0) else {
+        return false
+    }
+    let .Some(ty) = first.ty else {
+        return false
+    }
+    let .Path { res: .Def(d), .. } = program.ty(ty).kind else {
+        return false
+    }
+    if program.def(d).kind == .TypeParam {
+        return false
+    }
+    let .Source(m) = program.def(def).module else {
+        return false
+    }
+    defining_module(program, d) == .Some(m)
+}
+
+/// The definitions referred to in a definition's body (fns with bodies, consts, handlers), with
+/// their spans, in source order. Empty for definitions without a body. Includes consts in
+/// patterns and handlers written in `with`. For handlers, looks at init, release and the
+/// operation bodies; for layers, at the arguments of their items.
+pub fn body_refs(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Vec<(emela.resolve.hir.DefId, emela.resolve.hir.Span)> {
+    body_refs_and_methods(program, def).defs
+}
+
+/// What a body refers to: the definitions of [[emela.types.body_refs]], and the names of the
+/// method calls (`x.f(...)`), whose callees are known only after type inference.
+priv struct Refs {
+    defs: Vec<(emela.resolve.hir.DefId, emela.resolve.hir.Span)> = []
+    methods: Vec<str> = []
+}
+
+priv fn body_refs_and_methods(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Refs {
+    let out = Refs {}
+    match program.item(def) {
+        .Some(.Fn(item)) | .Some(.TraitFn(item)) => {
+            if item.body is .Some(body) {
+                collect_expr_refs(program, body, mut out)
+            }
+        }
+        .Some(.Const(item)) => collect_expr_refs(program, item.value, mut out)
+        .Some(.Layer(item)) => {
+            for m in item.members {
+                if m.res is .Def(d) && program.item(d) is .Some(.Layer(_) | .Handler(_)) {
+                    out.defs.push((d, m.span))
+                }
+                if m.args is .Some(args) {
+                    for arg in args.args {
+                        collect_expr_refs(program, arg.value, mut out)
+                    }
+                }
+            }
+        }
+        .Some(.Handler(item)) => {
+            if item.init is .Some(init) {
+                collect_expr_refs(program, init, mut out)
+            }
+            if item.release is .Some((_, release)) {
+                collect_expr_refs(program, release, mut out)
+            }
+            for op in item.ops {
+                if op.body is .Some(body) {
+                    collect_expr_refs(program, body, mut out)
+                }
+            }
+            // The requirements of inner handlers are the outer handler's (`[effect.handler]`).
+            if program.def(def).span is .Some(span) {
+                for inner in item.inner {
+                    out.defs.push((inner, span))
+                }
+            }
+        }
+        _ => {
+            if program.impl_fn(def) is .Some((_, f)) && f.body is .Some(body) {
+                collect_expr_refs(program, body, mut out)
+            }
+        }
+    }
+    out
+}
+
+/// Collects the references of `expr` and the expressions inside it, in source order.
+///
+/// Recursive along the expression tree, as the Rust code is; the depth is the nesting depth of
+/// one body.
+priv fn collect_expr_refs(program: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, mut out: Refs) {
+    let e = program.expr(expr)
+    match e.kind {
+        .Path(.Def(def)) => out.defs.push((def, e.span))
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } => {}
+        .Interpolated(parts) => {
+            for part in parts {
+                if part is .Interp(inner) {
+                    collect_expr_refs(program, inner, mut out)
+                }
+            }
+        }
+        .Field { base, .. } => collect_expr_refs(program, base, mut out)
+        .Call { callee, args } => {
+            if program.expr(callee).kind is .Field { name, .. } {
+                out.methods.push(name.name.clone())
+            }
+            collect_expr_refs(program, callee, mut out)
+            for arg in args {
+                collect_expr_refs(program, arg.value, mut out)
+            }
+        }
+        .Unary { operand, .. } => collect_expr_refs(program, operand, mut out)
+        .Binary { lhs, rhs, .. } => {
+            collect_expr_refs(program, lhs, mut out)
+            collect_expr_refs(program, rhs, mut out)
+        }
+        .Tuple(elems) => {
+            for el in elems {
+                collect_expr_refs(program, el, mut out)
+            }
+        }
+        .List { elems, rest } => {
+            for el in elems {
+                collect_expr_refs(program, el, mut out)
+            }
+            if rest is .Some(r) {
+                collect_expr_refs(program, r, mut out)
+            }
+        }
+        .Block(block) => collect_block_refs(program, block, mut out)
+        .If { cond, then_branch, else_branch } => {
+            collect_expr_refs(program, cond, mut out)
+            collect_expr_refs(program, then_branch, mut out)
+            if else_branch is .Some(other) {
+                collect_expr_refs(program, other, mut out)
+            }
+        }
+        .Match { scrutinee, arms } => collect_arms_refs(program, scrutinee, arms, mut out)
+        .Escape { expr: scrutinee, arms } => collect_arms_refs(program, scrutinee, arms, mut out)
+        .Fail(inner) | .Assert(inner) | .Divert(inner) => collect_expr_refs(program, inner, mut out)
+        .Rejoin { expr: inner, .. } => collect_expr_refs(program, inner, mut out)
+        .Update { ctor, fields, base } => {
+            collect_expr_refs(program, ctor, mut out)
+            for field in fields {
+                collect_expr_refs(program, field.value, mut out)
+            }
+            collect_expr_refs(program, base, mut out)
+        }
+        .With { handlers, body } => {
+            for item in handlers {
+                if item.res is .Def(h) {
+                    out.defs.push((h, item.span))
+                }
+                if item.by is .Some((.Def(h), span)) {
+                    out.defs.push((h, span))
+                }
+                for arg in item_args(item) {
+                    collect_expr_refs(program, arg, mut out)
+                }
+            }
+            collect_expr_refs(program, body, mut out)
+        }
+        .Lambda { body, .. } => collect_expr_refs(program, body, mut out)
+    }
+}
+
+/// The scrutinee, then per arm its pattern, guard and body.
+priv fn collect_arms_refs(program: emela.resolve.hir.Program, scrutinee: emela.resolve.hir.ExprId, arms: Vec<emela.resolve.hir.Arm>, mut out: Refs) {
+    collect_expr_refs(program, scrutinee, mut out)
+    for arm in arms {
+        collect_pat_refs(program, arm.pat, mut out)
+        if arm.guard is .Some(guard) {
+            collect_expr_refs(program, guard, mut out)
+        }
+        collect_expr_refs(program, arm.body, mut out)
+    }
+}
+
+priv fn collect_block_refs(program: emela.resolve.hir.Program, block: emela.resolve.hir.Block, mut out: Refs) {
+    for stmt in block.stmts {
+        match stmt {
+            .Let { pat, value, .. } => {
+                collect_pat_refs(program, pat, mut out)
+                collect_expr_refs(program, value, mut out)
+            }
+            .LocalFn(f) => collect_expr_refs(program, f.body, mut out)
+            .Expr(e) => collect_expr_refs(program, e, mut out)
+        }
+    }
+    if block.tail is .Some(tail) {
+        collect_expr_refs(program, tail, mut out)
+    }
+}
+
+/// Collects the consts referred to in a pattern.
+priv fn collect_pat_refs(program: emela.resolve.hir.Program, pat: emela.resolve.hir.PatId, mut out: Refs) {
+    let p = program.pat(pat)
+    match p.kind {
+        .Const(.Def(def)) => out.defs.push((def, p.span))
+        .Ctor { args, .. } => {
+            if args is .Some(list) {
+                for arg in list {
+                    collect_pat_refs(program, arg.pat, mut out)
+                }
+            }
+        }
+        .Tuple(pats) => {
+            for q in pats {
+                collect_pat_refs(program, q, mut out)
+            }
+        }
+        .List { elems, .. } => {
+            for q in elems {
+                collect_pat_refs(program, q, mut out)
+            }
+        }
+        _ => {}
+    }
+}

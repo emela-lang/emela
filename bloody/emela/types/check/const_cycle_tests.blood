@@ -1,0 +1,25 @@
+/// Tests of `check/const_cycle.blood` on HIR built by hand (helpers in `check/export_tests.blood`).
+/// The Rust crate covers it only through whole programs, in its integration tests.
+namespace emela.types
+
+test "const_cycle_check reports the shortest cycle from the first const" {
+    let program = hand_program(["Main"])
+    let source: emela.resolve.hir.DefModule = .Source(emela.resolve.ModuleId.from_index(0))
+    let a = hand_def(mut program, "A", .Const, source)
+    let b = hand_def(mut program, "B", .Const, source)
+    let c = hand_def(mut program, "C", .Const, source)
+    let to_b = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Def(b)), span: hand_span(5) })
+    let to_a = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Def(a)), span: hand_span(6) })
+    let to_c = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Path(.Def(c)), span: hand_span(7) })
+    // `C` refers to itself only in a lambda body, which is not certainly evaluated.
+    let lambda = program.exprs.alloc(emela.resolve.hir.Expr { kind: .Lambda { params: [], body: to_c }, span: hand_span(8) })
+    program.items.insert(a, .Const(emela.resolve.hir.ConstItem { ty: .None, value: to_b }))
+    program.items.insert(b, .Const(emela.resolve.hir.ConstItem { ty: .None, value: to_a }))
+    program.items.insert(c, .Const(emela.resolve.hir.ConstItem { ty: .None, value: lambda }))
+
+    let diags: Vec<Diagnostic> = []
+    const_cycle_check(program, mut diags)
+    assert diags.len() == 1
+    let cycle: Vec<str> = ["A", "B", "A"]
+    assert diags[0] == Diagnostic { span: .Some(hand_span(0)), kind: .ConstCycle { cycle } }
+}
