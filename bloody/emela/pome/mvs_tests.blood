@@ -82,3 +82,64 @@ test "reaches_what_a_raised_version_requires" {
     }
     assert got == ["example.com/b", "example.com/d", "example.com/e", "example.com/f"]
 }
+
+/// A random graph of four Pomes (`m0` to `m3`) with four versions each (`v1.0.0` to `v1.3.0`),
+/// every version requiring some version of each other Pome now and then (cycles included).
+priv fn drawn_graph(mut random: std.Tape) -> Graph fails { emela.pome.SourcePathError, emela.pome.VersionError } {
+    let g = Graph { edges: Map.new() }
+    for i in 0..4 {
+        for j in 0..4 {
+            let reqs: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
+            for k in 0..4 {
+                if k != i && random.pick(3) == 0 {
+                    reqs.push(req("m$k", "v1.${random.pick(4)}.0")?)
+                }
+            }
+            put(mut g, "m$i", "v1.$j.0", reqs)
+        }
+    }
+    g
+}
+
+/// One to three root requirements on random versions of random Pomes of [[emela.pome.mvs.drawn_graph]].
+priv fn drawn_roots(mut random: std.Tape) -> Vec<(emela.pome.SourcePath, emela.pome.Version)> fails { emela.pome.SourcePathError, emela.pome.VersionError } {
+    let roots: Vec<(emela.pome.SourcePath, emela.pome.Version)> = []
+    for _ in 0..random.uint_span(1, 3) {
+        roots.push(req("m${random.pick(4)}", "v1.${random.pick(4)}.0")?)
+    }
+    roots
+}
+
+/// Not a Rust test: the build list does not depend on the order of the root requirements.
+test "the build list does not depend on the order of the roots" (seed: u64, mut random: std.Tape) {
+    let g = drawn_graph(mut random)?
+    let roots = drawn_roots(mut random)?
+    let shuffled = roots.clone()
+    let n = shuffled.len()
+    for i in 0..n {
+        let j = i + random.pick(n - i)
+        let a = shuffled[i].clone()
+        shuffled[i] = shuffled[j].clone()
+        shuffled[j] = a
+    }
+    let list = build_list(roots) { p, v => graph_requirements(g, p, v)? }?
+    let again = build_list(shuffled) { p, v => graph_requirements(g, p, v)? }?
+    assert names(list) == names(again)
+}
+
+/// Not a Rust test: every root requirement is met, and adding one more root requirement never
+/// drops a selected Pome or lowers its version.
+test "adding a root requirement never lowers a selected version" (seed: u64, mut random: std.Tape) {
+    let g = drawn_graph(mut random)?
+    let roots = drawn_roots(mut random)?
+    let list = build_list(roots) { p, v => graph_requirements(g, p, v)? }?
+    for r in roots {
+        assert selected_version(list, r.0) is .Some(v) && r.1 <= v
+    }
+    let more = roots.clone()
+    more.push(req("m${random.pick(4)}", "v1.${random.pick(4)}.0")?)
+    let raised = build_list(more) { p, v => graph_requirements(g, p, v)? }?
+    for entry in list {
+        assert selected_version(raised, entry.0) is .Some(v) && entry.1 <= v
+    }
+}
