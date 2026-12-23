@@ -58,7 +58,8 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
 ## Recording
 
 - Blood friction (a missing std function, a compiler bug, a rule that forced a workaround) goes into
-  `FRICTION.md` with a minimal example. Do not open issues on anomalyco/blood.
+  `friction/<area>.md` (one file per package or crate, so parallel work does not conflict) with a
+  minimal example and the workaround. Do not open issues on anomalyco/blood.
 - Decisions inside the port are rustdoc-style `///` comments in English where they are made.
 
 ## Commits

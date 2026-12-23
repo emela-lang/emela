@@ -1,4 +1,4 @@
-# Blood friction log
+# Blood friction: workspace
 
 What got in the way while porting Emela to Blood v0.0.19: missing pieces, compiler bugs and rules that
 forced a workaround. Each entry has a minimal example and the workaround used. Newest last.
