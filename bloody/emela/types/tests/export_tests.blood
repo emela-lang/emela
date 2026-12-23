@@ -1,0 +1,282 @@
+/// `@export` and `@entry` (spec 12.7, 12.8): boundary types and the effects of an exported fn.
+namespace emela.types.tests.export
+
+priv fn diagnostics(src: str) -> Vec<emela.types.DiagnosticKind> needs { std.sys.Fs } {
+    let (program, entry, _) = emela.types.tests.common.resolve_main(src)
+    emela.types.add_entry_exports(mut program, .Some(entry))
+    let options = emela.types.CheckOptions { entry: .Some(entry) }
+    let kinds: Vec<emela.types.DiagnosticKind> = []
+    for d in emela.types.check_program_with(program, options).diags {
+        kinds.push(d.kind.clone())
+    }
+    kinds
+}
+
+/// Whether `d` is E5101 for the type shown as `shown`.
+priv fn is_not_boundary(d: emela.types.DiagnosticKind, shown: str) -> bool {
+    match d {
+        .NotBoundary { ty, .. } => ty == shown
+        _ => false
+    }
+}
+
+/// Whether `d` is E5105.
+priv fn is_entry_mismatch(d: emela.types.DiagnosticKind) -> bool {
+    d is .EntryMismatch { .. }
+}
+
+/// Every parameter and the return value of an `@export` fn are boundary types (E5101).
+test "export_parameters_and_return_are_boundary_types" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@export(js, "f")
+pub fn f(a: Int, b: List[Int]) -> List[Int] { b }
+"#)
+        assert found.len() == 2
+        assert found.any { d => is_not_boundary(d, "List[Int]") }
+    }
+}
+
+/// Types made of boundary types (an `@external` type, a callback) are boundary types.
+test "boundary_types_include_external_types_and_callbacks" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@external
+type Handle
+
+@export(js, "f")
+pub fn f(a: Handle, g: fn(Handle) -> Handle fails {} uses {}) -> Handle { g(a) }
+"#)
+        assert found.is_empty()
+    }
+}
+
+/// The R of an `@export` fn is empty except for Async (E4301), with the export-specific context.
+test "export_effects_are_checked" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+@export(js, "f")
+pub fn f() { (use Logger).info("x") }
+"#)
+        assert found.any { d =>
+            match d {
+                .UnhandledEffects { context: .Export { name, .. }, .. } => name == "f"
+                _ => false
+            }
+        }
+    }
+}
+
+/// The E of an `@export` fn is empty, even when a `fails` clause declares it (E4301).
+test "export_errors_are_checked" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+error Timeout
+
+@export(js, "f")
+pub fn f() -> Int fails Timeout { fail Timeout }
+"#)
+        assert found.any { d =>
+            match d {
+                .ExportFails { function, errors } => function == "f" && errors == "Timeout"
+                _ => false
+            }
+        }
+    }
+}
+
+/// `@entry` requires the fn to fit the adapter's first parameter, including its E and R (E5105).
+test "entry_checks_the_effects_of_the_function" {
+    provide { std.sys.Host } {
+        let adapter = r#"
+error Timeout
+
+@export(js, "default", "serve")
+pub fn serve(app: fn(Int) -> Int fails {} uses {}) -> Int { app(1) }
+"#
+        let ok = diagnostics("$adapter\n@entry(serve)\npub fn app(n: Int) -> Int { n }\n")
+        assert ok.is_empty()
+
+        let found = diagnostics("$adapter\n@entry(serve)\npub fn app(n: Int) -> Int fails Timeout { fail Timeout }\n")
+        assert found.any { d => is_entry_mismatch(d) }
+    }
+}
+
+/// A type parameter is not a boundary type, and is shown by its name, not `'0`.
+test "export_boundary_types_show_type_parameter_names" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@export(js, "f")
+pub fn f[A](x: A) -> A { x }
+"#)
+        assert found.any { d => is_not_boundary(d, "A") }
+    }
+}
+
+/// An `@export` fn whose first parameter is a function type is an entry adapter: its first
+/// parameter need not be a boundary type, but the others and the return value are (E5101).
+test "entry_adapter_skips_the_first_parameter" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@export(js, "default", "serve")
+pub fn serve(app: fn(List[Int]) -> Int fails {} uses {}, n: List[Int]) -> Int { app(n) }
+"#)
+        // The first parameter's `List[Int]` is allowed; the second is not.
+        assert found.len() == 1
+        assert found.any { d => is_not_boundary(d, "List[Int]") }
+    }
+}
+
+/// An `@entry` whose adapter exports `main` twice gives two exports at the same place, the
+/// `@entry`. The duplicate between them is reported there once, by
+/// [[emela.types.add_entry_exports]], and taking `main` of the launcher (`[target.js.module]`) is
+/// not reported again for it.
+test "an_entry_that_takes_main_twice_is_reported_once" {
+    provide { std.sys.Host } {
+        let (program, entry, _) = emela.types.tests.common.resolve_main(r#"
+@export(js, "main")
+@export(js, "main")
+pub fn serve(app: fn(Int) -> Int fails {} uses {}) -> Int { app(1) }
+
+@entry(serve)
+pub fn app(n: Int) -> Int { n }
+
+fn main() { () }
+"#)
+        let found = emela.types.add_entry_exports(mut program, .Some(entry))
+        let main: Option<emela.resolve.hir.DefId> = .None
+        for def in program.defs.ids() {
+            let d = program.def(def)
+            if d.name == "main" && d.kind == .Fn {
+                main = .Some(def)
+                break
+            }
+        }
+        let options = emela.types.CheckOptions { entry: .Some(entry), main }
+        for d in emela.types.check_program_with(program, options).diags {
+            found.push(d.clone())
+        }
+        let kinds: Vec<emela.types.DiagnosticKind> = []
+        for d in found {
+            kinds.push(d.kind.clone())
+        }
+        let expected: Vec<emela.types.DiagnosticKind> = [.DuplicateExport { name: "main", target: "js" }]
+        assert kinds == expected
+    }
+}
+
+/// `ExitCode` of `Std.Process` is not a boundary type, so an `@export` fn cannot return it
+/// (E5101, `[ext.export]`, `[api.std.process]`).
+test "exit_code_is_not_a_boundary_type" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+import Std.Process.{EXIT_SUCCESS, ExitCode}
+
+@export(js, "f")
+pub fn f() -> ExitCode { EXIT_SUCCESS }
+"#)
+        assert found.len() == 1
+        assert found.any { d =>
+            match d {
+                .NotBoundary { ty, ret, .. } => ret && ty == "ExitCode"
+                _ => false
+            }
+        }
+    }
+}
+
+/// An `@export` fn that is not an entry adapter is given only Async (`[effect.host]`): a
+/// ProcessHost left in its R is E4301.
+test "export_is_not_given_process_host" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@external(js, "./fs.mjs", "readText")
+fn read_host(path: String) -> String uses { ProcessHost }
+
+effect Files {
+  fn read(path: String) -> String
+}
+
+handler SystemFiles: Files {
+  fn read(path) { read_host(path) }
+}
+
+@export(js, "f")
+pub fn f() -> String { with SystemFiles { (use Files).read("a") } }
+"#)
+        assert found.any { d =>
+            match d {
+                .UnhandledEffects { effects, context: .Export { name, .. }, .. } => {
+                    let want: Vec<str> = ["ProcessHost"]
+                    name == "f" && effects == want
+                }
+                _ => false
+            }
+        }
+    }
+}
+
+/// An entry adapter whose first parameter's function type uses a host effect other than Async may
+/// have it in its R, and the fn made by `@entry` is given it (`[ext.entry]`). A fn that needs a
+/// host effect the adapter does not declare does not fit it (E5105).
+test "entry_adapter_provides_its_host_effect" {
+    provide { std.sys.Host } {
+        let found = diagnostics(r#"
+@external(js, "./fs.mjs", "readText")
+fn read_host(path: String) -> String uses { ProcessHost }
+
+@external(js, "./dom.mjs", "title")
+fn title_host() -> String uses { PageHost }
+
+effect Files {
+  fn read(path: String) -> String
+}
+
+handler SystemFiles: Files {
+  fn read(path) { read_host(path) }
+}
+
+handler PageFiles: Files {
+  fn read(path) { title_host() }
+}
+
+@export(js, "default", "fetch")
+pub fn serve(app: fn(String) -> String fails {} uses { Async, ProcessHost }, req: String) -> String
+  uses { Async, ProcessHost } {
+  with SystemFiles { (use Files).read(req) }
+  app(req)
+}
+
+@entry(serve)
+pub fn app(req: String) -> String { with SystemFiles { (use Files).read(req) } }
+"#)
+        assert found.is_empty()
+
+        let found = diagnostics(r#"
+@external(js, "./dom.mjs", "title")
+fn title_host() -> String uses { PageHost }
+
+effect Files {
+  fn read(path: String) -> String
+}
+
+handler PageFiles: Files {
+  fn read(path) { title_host() }
+}
+
+@export(js, "default", "fetch")
+pub fn serve(app: fn(String) -> String fails {} uses { Async, ProcessHost }, req: String) -> String
+  uses { Async, ProcessHost } {
+  app(req)
+}
+
+@entry(serve)
+pub fn app(req: String) -> String { with PageFiles { (use Files).read(req) } }
+"#)
+        assert found.any { d => is_entry_mismatch(d) }
+    }
+}
