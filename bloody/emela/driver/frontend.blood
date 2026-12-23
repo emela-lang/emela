@@ -399,7 +399,7 @@ priv fn lower_check(mut f: Lower, analysis: Analysis) -> Checked<emela.core.Modu
     }
     let lowered = lower_typed(analysis, typed, .Exported, f.target, f.optimize, mut diagnostics)
     match lowered {
-        .Some(l) => Checked { program: .Some(l), diagnostics }
+        .Some(l) => Checked { program: .Some(l.module), diagnostics }
         .None => Checked { program: .None, diagnostics }
     }
 }
@@ -426,6 +426,14 @@ impl Frontend<emela.core.Module> for Lower {
     }
 }
 
+/// What lowering returns (the Rust `emela_core::Lowered`, without the optimiser's statistics).
+pub struct LoweredProgram {
+    pub module: emela.core.Module
+    /// The IR function for each test function of the typed program, in the same order. Filled
+    /// only with [[emela.driver.Roots.Tests]].
+    pub tests: Vec<emela.core.FnId>
+}
+
 /// Which functions lowering starts from (the Rust `emela_core::Roots`).
 @derive(Copy, Eq)
 pub enum Roots {
@@ -443,7 +451,7 @@ pub enum Roots {
 /// External functions are checked (spec 12.1) for `target`. Only build, run and test call
 /// lowering (check and the LSP do not).
 // pending: needs the port of `emela_core::lower_with` (emela.core lowering).
-pub fn lower_typed(analysis: Analysis, typed: TypedProgram, roots: Roots, target: Target, optimize: bool, mut diagnostics: Vec<Diagnostic>) -> Option<emela.core.Module> {
+pub fn lower_typed(analysis: Analysis, typed: TypedProgram, roots: Roots, target: Target, optimize: bool, mut diagnostics: Vec<Diagnostic>) -> Option<LoweredProgram> {
     if analysis.entry.is_none() && roots != .Tests {
         return .None
     }
