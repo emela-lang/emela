@@ -1,8 +1,516 @@
-/// Writing the collected docs as HTML.
+/// Writing the collected docs as HTML, in the manner of Gleam's docs: a sidebar of modules, the
+/// items of the page with their signatures and docs, and a table of contents.
+///
+/// Signatures and Emela code in docs are highlighted with the lexer when the pages are written,
+/// so the pages need no script. In signatures, type names link to the item that defines them.
+///
+/// Markdown is parsed and written by `cmark`, which gives the events and the HTML of
+/// `pulldown-cmark`, the Rust crate the Rust code uses.
 namespace emela.driver
 
-// pending: the port of `command/doc/html.rs` (stub: an index with the title only).
+/// `style.css` of the Rust crate (`include_str!("style.css")`), verbatim.
+priv const HTML_STYLE: str = r#"/* emela doc. Light and dark follow the system setting. */
+
+:root {
+  --bg: #fcfcfa;
+  --bg-side: #f3f3ee;
+  --bg-code: #f0f1ec;
+  --text: #1f2328;
+  --muted: #5d636b;
+  --border: #dcded6;
+  --accent: #2f6f4f;
+  --kw: #8a3ea8;
+  --ty: #1f5f99;
+  --str: #2f7a3a;
+  --num: #a35200;
+  --comment: #6e7781;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --sans: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #15171b;
+    --bg-side: #1b1e23;
+    --bg-code: #20242a;
+    --text: #e4e6e9;
+    --muted: #9aa1aa;
+    --border: #2e333a;
+    --accent: #8fd3a8;
+    --kw: #d6a2f0;
+    --ty: #8cc4ff;
+    --str: #9fd89f;
+    --num: #f0b070;
+    --comment: #8b949e;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.6 var(--sans);
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+.topbar {
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr) 200px;
+  gap: 32px;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+.sidebar,
+.toc {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  max-height: 100vh;
+  overflow-y: auto;
+  padding: 24px 0;
+  font-size: 14px;
+}
+
+.sidebar h2,
+.toc h2 {
+  margin: 16px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.sidebar ul,
+.toc ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sidebar li a,
+.toc li a {
+  display: block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.sidebar li a.current {
+  background: var(--bg-side);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.content {
+  min-width: 0;
+  padding: 24px 0 64px;
+}
+
+.content h1 {
+  margin: 8px 0 24px;
+  font-size: 32px;
+}
+
+.content > section > h2 {
+  margin: 40px 0 16px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 22px;
+}
+
+.module-list {
+  padding-left: 20px;
+}
+
+.item {
+  margin: 0 0 32px;
+  scroll-margin-top: 16px;
+}
+
+.item-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+
+.item-head h3 {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 18px;
+}
+
+.item-head h3 a {
+  color: var(--text);
+}
+
+.kind {
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+pre {
+  margin: 8px 0;
+  padding: 12px 16px;
+  overflow-x: auto;
+  border-radius: 6px;
+  background: var(--bg-code);
+  font: 14px/1.5 var(--mono);
+}
+
+code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+
+pre code {
+  font-size: inherit;
+}
+
+p code,
+li code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--bg-code);
+}
+
+.signature {
+  white-space: pre-wrap;
+}
+
+.doc > :first-child {
+  margin-top: 8px;
+}
+
+.children {
+  margin: 12px 0 0;
+  padding: 0 0 0 16px;
+  border-left: 2px solid var(--border);
+  list-style: none;
+}
+
+.children li {
+  margin: 0 0 12px;
+  scroll-margin-top: 16px;
+}
+
+.children .signature {
+  margin: 0;
+  padding: 6px 12px;
+}
+
+.kw {
+  color: var(--kw);
+}
+
+.ty {
+  color: var(--ty);
+}
+
+.str {
+  color: var(--str);
+}
+
+.num {
+  color: var(--num);
+}
+
+.comment {
+  color: var(--comment);
+  font-style: italic;
+}
+
+@media (max-width: 1000px) {
+  .layout {
+    grid-template-columns: 200px minmax(0, 1fr);
+  }
+
+  .toc {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .layout {
+    display: block;
+    padding: 0 16px;
+  }
+
+  .sidebar {
+    position: static;
+    max-height: none;
+    padding: 16px 0 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sidebar ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+}
+"#
+
+/// `index.html` listing the modules under `title`, one `<Module>.html` per module, and
+/// `style.css`.
 pub fn render_html(title: str, modules: [DocModule]) -> Vec<OutputFile> {
-    let _ = modules.len()
-    [OutputFile.of_text("index.html", title)]
+    let links = html_links(modules)
+    let index = "<h1>${html_escape(title)}</h1>\n<ul class=\"module-list\">\n"
+    for module in modules {
+        let name = html_escape(module.name)
+        index.push("<li><a href=\"$name.html\">$name</a></li>\n")
+    }
+    index.push("</ul>\n")
+    let files: Vec<OutputFile> = [
+        OutputFile.of_text("index.html", html_page(title, title, modules, .None, "", index)),
+        OutputFile.of_text("style.css", HTML_STYLE),
+    ]
+    for module in modules {
+        let page = html_module_page(module, links)
+        files.push(OutputFile.of_text("${module.name}.html", html_page(title, module.name, modules, .Some(module.name.clone()), page.1, page.0)))
+    }
+    files
+}
+
+/// The whole page: the sidebar of modules, `main`, and the table of contents.
+priv fn html_page(title: str, page_title: str, modules: [DocModule], current: Option<str>, toc: str, main: str) -> str {
+    let sidebar = ""
+    for module in modules {
+        let class = if current is .Some(c) && c == module.name { " class=\"current\"" } else { "" }
+        let name = html_escape(module.name)
+        sidebar.push("<li><a href=\"$name.html\"$class>$name</a></li>\n")
+    }
+    let escaped_title = html_escape(title)
+    let head_title = if page_title == title { escaped_title.clone() } else { "${html_escape(page_title)} · $escaped_title" }
+    let page = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n"
+    page.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    page.push("<title>$head_title</title>\n<link rel=\"stylesheet\" href=\"style.css\">\n</head>\n<body>\n")
+    page.push("<header class=\"topbar\"><a href=\"index.html\">$escaped_title</a></header>\n")
+    page.push("<div class=\"layout\">\n<nav class=\"sidebar\">\n<h2>Modules</h2>\n<ul>\n$sidebar</ul>\n</nav>\n")
+    page.push("<main class=\"content\">\n$main</main>\n<aside class=\"toc\">\n$toc</aside>\n</div>\n</body>\n</html>\n")
+    page
+}
+
+/// The module's items (types first, then values, each in source order) and the table of
+/// contents for them.
+priv fn html_module_page(module: DocModule, links: HtmlLinks) -> (str, str) {
+    let main = "<h1 class=\"module-name\">${html_escape(module.name)}</h1>\n"
+    let toc = ""
+    for section in [("Types", true), ("Values", false)] {
+        let any = for item in module.items {
+            if item.kind.is_type() == section.1 {
+                break true
+            }
+        } else {
+            false
+        }
+        if !any {
+            continue
+        }
+        main.push("<section>\n<h2>${section.0}</h2>\n")
+        toc.push("<h2>${section.0}</h2>\n<ul>\n")
+        for item in module.items {
+            if item.kind.is_type() != section.1 {
+                continue
+            }
+            html_write_item(mut main, item, module.name, links)
+            let name = html_escape(item.name)
+            toc.push("<li><a href=\"#$name\">$name</a></li>\n")
+        }
+        main.push("</section>\n")
+        toc.push("</ul>\n")
+    }
+    (main, toc)
+}
+
+/// One item: its name and kind, the signature, the doc, and the children. Children get ids like
+/// `Shape.Circle` so that they can be linked to.
+priv fn html_write_item(mut main: str, item: DocItem, module: str, links: HtmlLinks) {
+    let name = html_escape(item.name)
+    main.push("<article class=\"item\" id=\"$name\">\n")
+    main.push("<div class=\"item-head\"><h3><a href=\"#$name\">$name</a></h3>")
+    main.push("<span class=\"kind\">${html_kind_label(item.kind)}</span></div>\n")
+    main.push("<pre class=\"signature\"><code>${html_highlight(item.signature, links, module)}</code></pre>\n")
+    if !item.doc.is_empty() {
+        main.push("<div class=\"doc\">\n${html_markdown(item.doc)}</div>\n")
+    }
+    if !item.children.is_empty() {
+        main.push("<ul class=\"children\">\n")
+        for child in item.children {
+            main.push("<li id=\"$name.${html_escape(child.name)}\"><pre class=\"signature\"><code>${html_highlight(child.signature, links, module)}</code></pre>\n")
+            if !child.doc.is_empty() {
+                main.push("<div class=\"doc\">\n${html_markdown(child.doc)}</div>\n")
+            }
+            main.push("</li>\n")
+        }
+        main.push("</ul>\n")
+    }
+    main.push("</article>\n")
+}
+
+priv fn html_kind_label(kind: DocKind) -> str {
+    match kind {
+        .Type => "type"
+        .Enum => "enum"
+        .Error => "error"
+        .Effect => "effect"
+        .Handler => "handler"
+        .Layer => "layer"
+        .Trait => "trait"
+        .Const => "const"
+        .Fn => "fn"
+    }
+}
+
+/// Where each type name is documented: the modules defining a type-side item of that name.
+priv struct HtmlLinks {
+    by_name: Map<str, Vec<str>>
+}
+
+priv fn html_links(modules: [DocModule]) -> HtmlLinks {
+    let by_name: Map<str, Vec<str>> = Map.new()
+    for module in modules {
+        for item in module.items {
+            if !item.kind.is_type() {
+                continue
+            }
+            let defining = by_name.lookup(item.name) ?? []
+            defining.push(module.name.clone())
+            by_name.insert(item.name.clone(), defining)
+        }
+    }
+    HtmlLinks { by_name }
+}
+
+/// The link for `name` written on the page of `current`: the current module's item if it has
+/// one, otherwise the only module defining it. A name defined in several other modules is not
+/// linked, since the signature does not say which one it is.
+priv fn html_href(links: HtmlLinks, current: str, name: str) -> Option<str> {
+    let .Some(modules) = links.by_name.get_view(name) else {
+        return .None
+    }
+    if modules.contains(current) {
+        return .Some("#$name")
+    }
+    if modules.len() == 1 {
+        return .Some("${modules[0]}.html#$name")
+    }
+    .None
+}
+
+/// Emela code as HTML, with a `<span>` per highlighted token. Type names that `links` documents
+/// for the page of `current` become links; code in docs passes no links (the Rust `None`).
+priv fn html_highlight(code: str, links: HtmlLinks, current: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    for token in emela.syntax.lex(code).tokens {
+        let start = token.range.start.to_u64()
+        let end = token.range.end.to_u64()
+        if start > pos {
+            out.push(html_escape(code[pos..start]))
+        }
+        let text: str = code[start..end].clone()
+        let href: Option<str> = if token.kind is .TypeName | .UpperName { html_href(links, current, text) } else { .None }
+        match href {
+            .Some(h) => out.push("<a class=\"ty\" href=\"${html_escape(h)}\">${html_escape(text)}</a>")
+            .None => match html_token_class(token.kind, text) {
+                .Some(class) => out.push("<span class=\"$class\">${html_escape(text)}</span>")
+                .None => out.push(html_escape(text))
+            }
+        }
+        pos = end
+    }
+    if pos < code.len() {
+        out.push(html_escape(code[pos..]))
+    }
+    out
+}
+
+/// The CSS class of a token, or `.None` for punctuation, operators and plain names.
+priv fn html_token_class(kind: emela.syntax.SyntaxKind, text: str) -> Option<str> {
+    match kind {
+        .FnKw | .TypeKw | .EnumKw | .ErrorKw | .ConstKw | .TraitKw | .ImplKw | .EffectKw | .HandlerKw | .LayerKw | .ImportKw | .PubKw | .OpaqueKw | .SuspendKw | .IfKw | .ElseKw | .WhereKw | .MatchKw | .FailKw | .EscapeKw | .UseKw | .WithKw | .AssertKw | .LoopKw | .SelfKw | .SelfTypeKw | .AsKw | .ReservedKw => .Some("kw")
+        // Words that are keywords only by position (spec 3.2).
+        .LowerName if text == "fails" || text == "uses" || text == "derive" || text == "init" || text == "release" => .Some("kw")
+        .TypeName | .UpperName => .Some("ty")
+        .Int | .Float => .Some("num")
+        .StringQuote | .StringText => .Some("str")
+        .Comment | .DocComment => .Some("comment")
+        _ => .None
+    }
+}
+
+/// A doc comment (Markdown) as HTML. Indented code and ```` ```emela ```` blocks are
+/// highlighted. Raw HTML in the doc is shown as text, so that a dependency's docs cannot put
+/// scripts on the page.
+priv fn html_markdown(doc: str) -> str {
+    let events: Vec<cmark.Event> = []
+    // `.Some(is_emela)` inside a code block.
+    let code_block: Option<bool> = .None
+    let code = ""
+    for event in cmark.parse(doc) {
+        match event {
+            .Start(.CodeBlock(kind)) => {
+                let is_emela = match kind {
+                    .Indented => true
+                    .Fenced(lang) => lang == "emela" || lang == "emel"
+                }
+                code_block = .Some(is_emela)
+                code = ""
+            }
+            .Text(text) if code_block.is_some() => code.push(text)
+            .End(.CodeBlock) => {
+                let body = if code_block == .Some(true) { html_highlight(code, HtmlLinks { by_name: Map.new() }, "") } else { html_escape(code) }
+                events.push(.Html("<pre><code>$body</code></pre>\n"))
+                code_block = .None
+            }
+            .Html(html) | .InlineHtml(html) => events.push(.Text(html.clone()))
+            other => events.push(other.clone())
+        }
+    }
+    cmark.to_html(events)
+}
+
+/// `&`, `<`, `>`, `"` and `'` as entities.
+priv fn html_escape(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == '&' {
+            out.push_str("&amp;")
+        } else if c == '<' {
+            out.push_str("&lt;")
+        } else if c == '>' {
+            out.push_str("&gt;")
+        } else if c == '"' {
+            out.push_str("&quot;")
+        } else if c == '\'' {
+            out.push_str("&#39;")
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.to_str() ?? ""
 }
