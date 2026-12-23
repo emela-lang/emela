@@ -1,0 +1,609 @@
+/// Escape analysis, intra- and interprocedural: which values of a function may leave it, or reach
+/// a place that the function does not control, and which parameters a function may keep.
+///
+/// The scalar replacement of aggregates (SRA) may decompose a tuple, record or closure record
+/// only when the value stays inside the function: a value that escapes can be observed after the
+/// function's frame is gone (or at a point whose order against the frame is observable), so its
+/// allocation cannot be dropped.
+///
+/// A value escapes when one of these holds, directly or through an aggregate it is put into:
+///
+/// - it is a parameter (it comes from the caller), or its type has a finalizer or an untracked
+///   representation: `Any`, `FiberScope`, a handler value, an evidence table, a cell;
+/// - it is stored into a container (`List`, `Array` / `Map` through a builtin, a `Fiber`
+///   operation), a handler or an evidence table, or it is captured by a closure;
+/// - it is boxed or unboxed (`Value.Coerce`), which may cross `Any`;
+/// - it is returned (`Term.Return`), failed with (`Term.Fail`), or becomes a defect message;
+/// - it is passed to a call (direct, indirect or through a handler) or to a builtin, whose body
+///   the analysis does not see; a direct call is included because SRA does not yet inline;
+/// - it is live across a suspension point of a suspending function: the state machine moves it
+///   into the heap frame (`Suspend.saved`).
+///
+/// Everything else does not escape: a tuple or record built and consumed in the same function and
+/// read only through its fields, tags or a `switch`, and a closure record that is only called.
+///
+/// The analysis is deliberately conservative: it never says that a value does not escape when it
+/// might. SRA uses it as a deopt condition, so a wrong `true` loses an optimisation while a wrong
+/// `false` changes behaviour.
+///
+/// # Contract: the escaping variables
+///
+/// ```text
+/// Analysis ID: AnalysisId.Escape
+/// Domain / lattice: for each function, a set of its variables. The top element is `Unknown`; the
+///                   bottom is the empty set.
+/// Transfer: the rules above. A `tuple` / `make` keeps the fields that built it, so the fields of
+///           an escaping aggregate escape with it (a fixpoint over the aggregates of the body).
+///           This set does not follow a value through a compound statement's result: SRA deopts on
+///           a terminator use anyway, and the set is pinned to the answer it had before PR-022.
+///           The parameter summary follows the result, because a functional consumer needs it.
+/// Soundness: a variable in a `Known` set may escape; the analysis never omits a value that does.
+/// Deopt (unknown): a consumer that gets `Unknown` does not decompose or reuse the value. It must
+///                  not read `Unknown` as "does not escape".
+/// Consumers: SRA (`emela.lir.opt.sra`, C5/PR-043 for records and closures), reuse (C4/PR-042) and
+///            closure devirtualisation (E5/PR-037).
+/// ```
+///
+/// This analysis always answers `Known`: every function's body is walked on its own, so a function
+/// without a body contributes an empty set. It is the parameter summary that needs the whole call
+/// graph and can answer `Unknown`.
+///
+/// # Contract: the parameter summary
+///
+/// ```text
+/// Analysis ID: AnalysisId.ParameterEscape
+/// Domain / lattice: for each function, one boolean per parameter, in parameter order. `true`
+///                   means the value passed at that position may escape the callee. `Unknown` is
+///                   the top; the all-`false` vector is the bottom.
+/// Transfer: T_f(summaries) walks f's body with the rules above, except that a parameter is not
+///           escaping just because it comes from the caller: summary[f][i] is "the value of
+///           parameter i takes part in an escaping value". A direct call to g makes argument i
+///           escaping when summary[g][i] is true; an indirect call, an operation call and a call
+///           to a function the module does not define (an external host function) make every
+///           argument escaping. The result of a compound statement (`if`, `switch`, `block`,
+///           `loop`, `protect`) contains the values its arms yield, break or recur with, so a
+///           parameter that reaches an escaping result escapes.
+/// Soundness: the summary is the least fixed point of T over the call graph. T only adds escape
+///            facts (it never uses "does not escape" to conclude that something does not), so it
+///            is monotone and every intermediate summary is sound; the least fixed point is the
+///            most precise sound one. A parameter of a finalizer or untracked type escapes.
+/// Deopt (unknown): a consumer that gets `Unknown` (the module is malformed: a function that is
+///                  neither defined nor external, which `verify` reports as `MissingBody`) treats
+///                  every argument of every call as escaping, or does not apply its rule.
+/// Consumers: borrow inference (C2/PR-026), reuse (C4/PR-042) and SRA of records and closures
+///            (C5/PR-043). SRA's tuple replacement does not consult the summary yet: this
+///            analysis does not change any SRA decision (PR-022).
+/// ```
+///
+/// # Direction of the fixpoint
+///
+/// The summary starts from "nothing escapes" and adds parameters until nothing changes (the least
+/// fixed point). The transfer function is monotone: a callee's summary is only read to decide
+/// that an argument escapes, never to decide that it does not, so every round can only turn a
+/// `false` into a `true`. Starting from "everything escapes" and removing a parameter would
+/// instead need a proof that no path reaches a sink; this transfer does not produce such a
+/// proof. Recursion and mutual recursion are handled by the iteration: a parameter that reaches a
+/// sink through a cycle is marked once the cycle has been walked, and a cycle that never observes
+/// a value keeps `false` (which is sound: no such value leaves or is stored anywhere).
+///
+/// # Types
+///
+/// The Rust type aliases `Set` (`FxHashSet<VarId>`), `EscapeSets` (`FxHashMap<FnId, Set>`) and
+/// `ParameterSummary` (`FxHashMap<FnId, Vec<bool>>`) are written out at each use: Blood has no
+/// plain type aliases. Nothing iterates them in an order that is observable (the sets are
+/// compared and looked up, and the escaping variables only grow).
+namespace emela.lir.opt.analysis.escape
+
+/// The escaping variables of each function, or `Unknown` (see the module contract).
+pub fn analyze(m: emela.lir.Module) -> emela.lir.opt.analysis.Fact<Map<emela.lir.FnId, Set<emela.lir.VarId>>> {
+    let sets: Map<emela.lir.FnId, Set<emela.lir.VarId>> = Map.new()
+    for i in 0..m.functions.len() {
+        sets.insert(emela.lir.FnId.from_index(i), escaping(m, m.functions[i]))
+    }
+    .Known(sets)
+}
+
+/// For each function, which of its parameters may escape it, or `Unknown` (see the module
+/// contract).
+///
+/// The functions are visited in arena order, so the result does not depend on the iteration order
+/// of a hash map. A function that is neither defined nor external makes the summary `Unknown`.
+pub fn parameter_summary(m: emela.lir.Module) -> emela.lir.opt.analysis.Fact<Map<emela.lir.FnId, Vec<bool>>> {
+    if m.functions.any({ f => f.body.is_none() && f.external.is_none() }) {
+        return .Unknown
+    }
+    let summaries: Map<emela.lir.FnId, Vec<bool>> = Map.new()
+    let bound: u64 = 1
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        // A host function keeps what it is given: the analysis does not see its body.
+        let all = f.external.is_some()
+        let flags: Vec<bool> = []
+        for _ in 0..f.params.len() {
+            flags.push(all)
+        }
+        summaries.insert(emela.lir.FnId.from_index(i), flags)
+        bound += f.params.len()
+    }
+    let rounds: u64 = 0
+    loop {
+        let changed = false
+        for i in 0..m.functions.len() {
+            let f = m.functions[i]
+            if f.external.is_some() {
+                continue
+            }
+            let id = emela.lir.FnId.from_index(i)
+            let next = summarize(m, f, summaries)
+            let current: Vec<bool> = summaries.get_cloned(id) ?? []
+            if current != next {
+                summaries.insert(id, next)
+                changed = true
+            }
+        }
+        if !changed {
+            break
+        }
+        rounds += 1
+        // The parameter summary is monotone, so it converges.
+        assert rounds <= bound
+    }
+    .Known(summaries)
+}
+
+/// One round of the fixpoint: the parameters of `f` that escape, given the current summaries of
+/// the functions it calls.
+priv fn summarize(m: emela.lir.Module, f: emela.lir.Function, summaries: Map<emela.lir.FnId, Vec<bool>>) -> Vec<bool> {
+    let set = escape_set(m, f, .FromBody, .Summaries, summaries)
+    let out: Vec<bool> = []
+    for p in f.params {
+        out.push(set.contains(p))
+    }
+    out
+}
+
+/// The variables of `f` that may escape it.
+///
+/// This is the analysis SRA consumes: every parameter escapes because it comes from the caller.
+pub fn escaping(m: emela.lir.Module, f: emela.lir.Function) -> Set<emela.lir.VarId> {
+    let none: Map<emela.lir.FnId, Vec<bool>> = Map.new()
+    escape_set(m, f, .EveryParameter, .AllArguments, none)
+}
+
+/// Which parameters are escaping before the body is walked.
+@derive(Copy, Eq)
+priv enum Seed {
+    /// Every parameter escapes because it comes from the caller (the SRA rule).
+    EveryParameter
+    /// A parameter escapes only through what the body does with it (the summary rule).
+    FromBody
+}
+
+/// How a call is charged to its arguments.
+///
+/// The Rust `Calls::Summaries` holds a reference to the summaries; here the summaries are passed
+/// beside it (and are empty for `AllArguments`, which does not read them).
+@derive(Copy, Eq)
+priv enum Calls {
+    /// Every argument of every call escapes (the SRA rule: a direct call is included because SRA
+    /// does not inline).
+    AllArguments
+    /// A direct call uses the callee's summary; an indirect or operation call, and a function the
+    /// module does not define, makes every argument escape.
+    Summaries
+}
+
+priv fn escape_set(m: emela.lir.Module, f: emela.lir.Function, seed: Seed, calls: Calls, summaries: Map<emela.lir.FnId, Vec<bool>>) -> Set<emela.lir.VarId> {
+    let cx = Cx { f, summaries, calls, follow_results: calls == .Summaries }
+    let w = Walk { escaping: Set.new(), aggregates: [] }
+    if seed == .EveryParameter {
+        for p in f.params {
+            let _ = w.escaping.insert(p)
+        }
+    }
+    for i in 0..f.vars.len() {
+        if has_finalizer_or_untracked(m, f.vars[i].ty) {
+            let _ = w.escaping.insert(emela.lir.VarId.from_index(i))
+        }
+    }
+    if f.body is .Some(body) {
+        cx.seq(mut w, body)
+    }
+    cx.suspension_points(mut w)
+    w.aggregates_escaping_with_their_fields()
+    w.escaping
+}
+
+/// Whether `ty` names a value that SRA must not decompose: a runtime object with a finalizer
+/// (`fin`), an untracked `Any`, or a value whose lifetime the language does not keep in a variable.
+priv fn has_finalizer_or_untracked(m: emela.lir.Module, ty: emela.core.TypeId) -> bool {
+    m.core.ty(ty) is .Any | .FiberScope | .Handler(_) | .Evidence | .Cell(_)
+}
+
+/// What the walk reads: the function, the summaries a direct call reads, and the rules. What it
+/// writes is the [[emela.lir.opt.analysis.escape.Walk]] passed apart as `mut w`, so that the views
+/// stay valid while it grows.
+@derive(Copy)
+priv struct Cx {
+    f: view emela.lir.Function
+    summaries: view Map<emela.lir.FnId, Vec<bool>>
+    calls: Calls
+    /// Whether a value given to a compound statement's result is followed back to the value the
+    /// arm gives it. The summary needs it; SRA's set deliberately does not follow it, because SRA
+    /// deopts on a terminator use anyway, and that set must stay exactly what it was.
+    follow_results: bool
+}
+
+priv struct Walk {
+    escaping: Set<emela.lir.VarId>
+    /// `dst = tuple(..)` / `dst = make(..)`: the fields stay with the aggregate, so they escape
+    /// when it does.
+    aggregates: Vec<(emela.lir.VarId, Vec<emela.lir.VarId>)>
+}
+
+priv fn Walk.operands(mut w: Walk, os: [emela.lir.Operand]) {
+    for o in os {
+        if o is .Var(v) {
+            let _ = w.escaping.insert(v)
+        }
+    }
+}
+
+priv fn Walk.operand(mut w: Walk, o: emela.lir.Operand) {
+    if o is .Var(v) {
+        let _ = w.escaping.insert(v)
+    }
+}
+
+priv fn Walk.vars(mut w: Walk, vs: [emela.lir.VarId]) {
+    for v in vs {
+        let _ = w.escaping.insert(v)
+    }
+}
+
+priv fn Cx.seq(cx: Cx, mut w: Walk, id: emela.lir.SeqId) {
+    let seq = cx.f.seqs[id.index()]
+    for s in seq.stmts {
+        cx.stmt(mut w, s)
+    }
+    term(mut w, seq.term)
+}
+
+priv fn term(mut w: Walk, t: emela.lir.Term) {
+    match t {
+        // Only the ways that leave the function (or become observable) move a value out. `yield`,
+        // `break` and `recur` give values to a compound statement or a loop inside the same
+        // function, so those values stay local. The summary follows them separately, through the
+        // result of the compound statement (`Cx.results`).
+        .Return(v) => {
+            if v is .Some(o) {
+                w.operand(o)
+            }
+        }
+        .Fail(v) | .Defect(v, _) => w.operand(v)
+        .Yield(_) | .Break { .. } | .Recur(_) | .Unwind | .Unreachable => {}
+    }
+}
+
+priv fn Cx.stmt(cx: Cx, mut w: Walk, id: emela.lir.StmtId) {
+    let f = cx.f
+    match f.stmts[id.index()] {
+        .Let { dst, value, on_defect, on_suspend } => {
+            cx.value(mut w, dst, value)
+            if on_suspend is .Some(suspend) {
+                w.vars(suspend.saved)
+            }
+            if on_defect is .Some(landing) {
+                cx.seq(mut w, landing)
+            }
+        }
+        .If { dst, then, else_, .. } => {
+            // The condition is a scalar (an `i32`); reading it does not move a value.
+            cx.results(mut w, dst, [then, else_])
+            cx.seq(mut w, then)
+            cx.seq(mut w, else_)
+        }
+        .Switch { dst, cases, default, .. } => {
+            // The scrutinee is a tag or a scalar, read in place.
+            let arms: Vec<emela.lir.SeqId> = []
+            for case in cases {
+                arms.push(case.body)
+            }
+            if default is .Some(d) {
+                arms.push(d)
+            }
+            cx.results(mut w, dst, arms)
+            for case in cases {
+                cx.seq(mut w, case.body)
+            }
+            if default is .Some(d) {
+                cx.seq(mut w, d)
+            }
+        }
+        .Loop { dst, vars, inits, body } => {
+            // The loop variables are rebound by `recur`; their values stay local unless the loop
+            // hands them on.
+            if cx.follow_results {
+                if dst is .Some(d) {
+                    let fields: Vec<emela.lir.VarId> = []
+                    yielded(f, body, mut fields)
+                    if !fields.is_empty() {
+                        w.aggregates.push((d, fields))
+                    }
+                }
+                // A loop variable holds its initial value and every value a `recur` gives it, so
+                // an escaping loop variable takes those with it. Every variable is charged with
+                // every initial and recurring value: a superset of the positional relation, which
+                // is all soundness needs.
+                let kept = var_operands(inits)
+                recurred_values(f, body, mut kept)
+                if !kept.is_empty() {
+                    for var in vars {
+                        w.aggregates.push((var, kept.clone()))
+                    }
+                }
+            }
+            cx.seq(mut w, body)
+        }
+        .Block { dst, label, body } => {
+            cx.results(mut w, dst, [body])
+            if cx.follow_results && dst is .Some(d) {
+                let fields: Vec<emela.lir.VarId> = []
+                break_values(f, body, label, mut fields)
+                w.aggregates.push((d, fields))
+            }
+            cx.seq(mut w, body)
+        }
+        .Protect { dst, body, cleanup } => {
+            cx.results(mut w, dst, [body])
+            cx.seq(mut w, body)
+            cx.seq(mut w, cleanup)
+        }
+        .Dup(_) | .Drop(_) => {}
+    }
+}
+
+/// Adds the edges from a compound statement's result to the values its arms give it.
+priv fn Cx.results(cx: Cx, mut w: Walk, dst: Option<emela.lir.VarId>, arms: [emela.lir.SeqId]) {
+    let .Some(d) = dst else { return }
+    if !cx.follow_results {
+        return
+    }
+    let fields: Vec<emela.lir.VarId> = []
+    for arm in arms {
+        yielded(cx.f, arm, mut fields)
+    }
+    if !fields.is_empty() {
+        w.aggregates.push((d, fields))
+    }
+}
+
+priv fn Cx.value(cx: Cx, mut w: Walk, dst: Option<emela.lir.VarId>, value: emela.lir.Value) {
+    match value {
+        .Const(_) | .FnRef(_) => {}
+        // A primitive operation reads its operands; it neither stores nor returns them.
+        .Prim { .. } => {}
+        .Call { callee, args, on_fail, .. } => {
+            cx.call(mut w, callee, args)
+            // A failure landing is part of the function. It cannot occur before
+            // `Stage.DefectsExplicit`, where SRA no longer runs, so this does not change the set
+            // SRA sees; the summary may be asked for at any stage.
+            if on_fail is .Some(.Handle { body, .. }) {
+                cx.seq(mut w, body)
+            }
+        }
+        // A builtin may store its arguments (`Array.set`, `Cell.set`, `Map.insert`, …). SRA does
+        // not know the shape of each one, so every argument is treated as escaping.
+        .Builtin { args, .. } => w.operands(args)
+        .Make { args, .. } | .Tuple(args) => {
+            if dst is .Some(d) {
+                w.aggregates.push((d, var_operands(args)))
+            }
+        }
+        // Reads: the base stays in its variable and does not escape by being read.
+        .Field { .. } | .Tag(_) | .TupleGet { .. } | .ListIsEmpty(_) | .ListHead(_) | .ListTail(_) | .EvLookup { .. } | .IsError { .. } | .AsError { .. } | .EnvGet { .. } => {}
+        // A list is a container: its elements (and tail) are stored in cons cells.
+        .List { elems, tail } => {
+            w.operands(elems)
+            if tail is .Some(t) {
+                w.operand(t)
+            }
+        }
+        // A closure body is a function of its own; only its captures leave this function.
+        .Closure(closure) => w.vars(closure.captures)
+        .MakeClosure { captures, .. } => w.vars(captures)
+        // The base of an extension is read; the bindings are stored in the new table.
+        .EvExtend { base, bindings } => {
+            if base is .Some(b) {
+                let _ = w.escaping.insert(b)
+            }
+            for (_, x) in bindings {
+                let _ = w.escaping.insert(x)
+            }
+        }
+        // The handler keeps its operations.
+        .Handler { ops, .. } => w.vars(ops)
+        // A concurrency operation stores its arguments in runtime objects, and its value is a
+        // runtime object with a finalizer (`fin`).
+        .Fiber { args, .. } => {
+            w.operands(args)
+            if dst is .Some(d) {
+                let _ = w.escaping.insert(d)
+            }
+        }
+        // A runtime operation takes and returns references the runtime owns (a pending defect, a
+        // held value). They are not plain locals. `concat` is the exception: it reads its parts
+        // and its value is an ordinary String, which escapes only where any String does.
+        .Runtime { op, args } => {
+            w.operands(args)
+            if dst is .Some(d) && op != .Concat {
+                let _ = w.escaping.insert(d)
+            }
+        }
+        // Boxing or unboxing: the representation changes, so the value is not a plain local.
+        .Coerce(x) => {
+            let _ = w.escaping.insert(x)
+        }
+    }
+}
+
+/// Charges a call to its arguments: all of them, or the ones the callee's summary says may escape
+/// it.
+priv fn Cx.call(cx: Cx, mut w: Walk, callee: emela.lir.Callee, args: [emela.lir.Operand]) {
+    if cx.calls == .AllArguments {
+        w.operands(args)
+        return
+    }
+    match callee {
+        .Direct(g) => {
+            let params = cx.summaries.get_view(g)
+            for i in 0..args.len() {
+                let escapes = match params {
+                    .Some(p) => p.get_cloned(i) ?? true
+                    .None => true
+                }
+                if escapes {
+                    w.operand(args[i])
+                }
+            }
+        }
+        .Indirect(_) | .Op { .. } => w.operands(args)
+    }
+}
+
+/// Marks the values live across a suspension point: the state machine saves them into the heap
+/// frame.
+priv fn Cx.suspension_points(cx: Cx, mut w: Walk) {
+    let f = cx.f
+    if !f.suspends {
+        return
+    }
+    let live = emela.lir.heap.live.live_on_lets(f)
+    live.for_each({ id, after =>
+        if may_suspend(f.stmts[id.index()]) {
+            for v in after.items_view() {
+                let _ = w.escaping.insert(v)
+            }
+        }
+    })
+}
+
+/// A tuple or record that escapes keeps its fields alive, so the aggregates it holds escape too.
+/// Iterate to a fixpoint for nested aggregates.
+priv fn Walk.aggregates_escaping_with_their_fields(mut w: Walk) {
+    loop {
+        let changed = false
+        for i in 0..w.aggregates.len() {
+            if w.escaping.contains(w.aggregates[i].0) {
+                for j in 0..w.aggregates[i].1.len() {
+                    let field = w.aggregates[i].1[j]
+                    if w.escaping.insert(field) {
+                        changed = true
+                    }
+                }
+            }
+        }
+        if !changed {
+            break
+        }
+    }
+}
+
+priv fn var_operands(os: [emela.lir.Operand]) -> Vec<emela.lir.VarId> {
+    let out: Vec<emela.lir.VarId> = []
+    for o in os {
+        if o is .Var(v) {
+            out.push(v)
+        }
+    }
+    out
+}
+
+/// The variables a sequence gives to the compound statement it belongs to.
+priv fn yielded(f: emela.lir.Function, seq: emela.lir.SeqId, mut out: Vec<emela.lir.VarId>) {
+    if f.seqs[seq.index()].term is .Yield(.Some(.Var(v))) {
+        out.push(v)
+    }
+}
+
+/// The variables a `break` for `label` carries out of a sequence, at any depth below it.
+priv fn break_values(f: emela.lir.Function, seq: emela.lir.SeqId, label: emela.lir.LabelId, mut out: Vec<emela.lir.VarId>) {
+    let s = f.seqs[seq.index()]
+    if s.term is .Break { label: target, value: .Some(.Var(v)) } && target == label {
+        out.push(v)
+    }
+    for id in s.stmts {
+        match f.stmts[id.index()] {
+            .Let { value, on_defect, .. } => {
+                if value is .Call { on_fail: .Some(.Handle { body, .. }), .. } {
+                    break_values(f, body, label, mut out)
+                }
+                if on_defect is .Some(landing) {
+                    break_values(f, landing, label, mut out)
+                }
+            }
+            .If { then, else_, .. } => {
+                break_values(f, then, label, mut out)
+                break_values(f, else_, label, mut out)
+            }
+            .Switch { cases, default, .. } => {
+                for case in cases {
+                    break_values(f, case.body, label, mut out)
+                }
+                if default is .Some(d) {
+                    break_values(f, d, label, mut out)
+                }
+            }
+            // A `break` leaves the enclosing block, so it may cross these.
+            .Loop { body, .. } | .Block { body, .. } => break_values(f, body, label, mut out)
+            .Protect { body, cleanup, .. } => {
+                break_values(f, body, label, mut out)
+                break_values(f, cleanup, label, mut out)
+            }
+            .Dup(_) | .Drop(_) => {}
+        }
+    }
+}
+
+/// The variables a `recur` of the innermost loop carries, at any depth below its body. A `recur`
+/// cannot cross a `protect` or a closure, and a nested loop has its own.
+priv fn recurred_values(f: emela.lir.Function, seq: emela.lir.SeqId, mut out: Vec<emela.lir.VarId>) {
+    let s = f.seqs[seq.index()]
+    if s.term is .Recur(args) {
+        for o in args {
+            if o is .Var(v) {
+                out.push(v)
+            }
+        }
+    }
+    for id in s.stmts {
+        match f.stmts[id.index()] {
+            .If { then, else_, .. } => {
+                recurred_values(f, then, mut out)
+                recurred_values(f, else_, mut out)
+            }
+            .Switch { cases, default, .. } => {
+                for case in cases {
+                    recurred_values(f, case.body, mut out)
+                }
+                if default is .Some(d) {
+                    recurred_values(f, d, mut out)
+                }
+            }
+            .Block { body, .. } => recurred_values(f, body, mut out)
+            .Loop { .. } | .Protect { .. } | .Let { .. } | .Dup(_) | .Drop(_) => {}
+        }
+    }
+}
+
+/// Whether the value of a `let` may come back suspended (a suspension point of its function).
+priv fn may_suspend(stmt: emela.lir.Stmt) -> bool {
+    match stmt {
+        .Let { value, .. } => match value {
+            .Call { suspends, .. } => suspends
+            .Fiber { op, .. } => op.suspends()
+            _ => false
+        }
+        _ => false
+    }
+}

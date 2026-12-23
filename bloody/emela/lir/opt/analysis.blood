@@ -1,0 +1,185 @@
+/// Analyses of the LIR, shared by the passes that need them.
+///
+/// The analyses answer questions about the Flow, Closure or Heap IR without changing it. The
+/// escape analysis lives in `escape`, and `emela.lir.opt.escape` is the crate-internal façade SRA
+/// calls, so there is one implementation and not two.
+///
+/// # Contract
+///
+/// ```text
+/// Analysis ID: see AnalysisId
+/// Domain / lattice: each analysis documents its own; every fact has a top element `Unknown`
+/// Transfer: each analysis documents how one value, statement or function is summarised
+/// Soundness: a `Known` fact is true. `Unknown` means the analysis could not prove anything; it
+///            never means "does not escape", "not live" or "not owned".
+/// Deopt (unknown): a consumer that gets `Unknown` leaves the function or value alone and counts
+///                  the decision as a deopt. It must not read `Unknown` as a negative fact.
+/// Consumers: the passes named in the module documentation of each analysis
+/// ```
+///
+/// # Status
+///
+/// B0/PR-002 fixes the API. The escape analysis (`escape`) and its parameter summary are
+/// implemented (B3/PR-022), liveness (B4/PR-023) from `Stage.DefectsExplicit` on, and the borrow
+/// and ownership facts (B6/PR-024). Borrow facts need no liveness and answer at every stage;
+/// ownership facts use liveness and the borrow facts, so they are `Unknown` before
+/// `Stage.DefectsExplicit`. `emela.lir.opt.escape.escaping` is the same implementation behind the
+/// façade SRA calls.
+///
+/// # The API without `Any`
+///
+/// The Rust module has a trait `Analysis` (an associated `Output` type, an associated `ID` and an
+/// `analyze` method, implemented by one unit struct per analysis) and a `Cache` that keeps
+/// type-erased values (`Box<dyn Any>`) and gives them back with `get::<T>`, a miss when the type
+/// is not the stored one. Blood has neither associated types nor `Any`, and nothing outside the
+/// tests uses either, so the port keeps their behaviour with closed types:
+///
+/// - the analyses are the variants of [[emela.lir.opt.analysis.AnalysisId]], and
+///   [[emela.lir.opt.analysis.AnalysisId.analyze]] runs the one an ID names (the trait's
+///   `analyze`); each analysis module also has its own `analyze`, which the passes call;
+/// - a cached value is a [[emela.lir.opt.analysis.Cached]], one variant per analysis holding that
+///   analysis's output type. The typed `get::<T>` becomes a match on the variant the caller
+///   expects: a value of another analysis under the same ID is a miss, as a value of another type
+///   is in Rust.
+namespace emela.lir.opt.analysis
+
+/// A fact an analysis may or may not know.
+///
+/// `Unknown` is the top of every analysis's lattice and the default. It is not an "empty" or
+/// "negative" fact: a consumer must treat it as "no answer" and deopt.
+@derive(Copy, Eq)
+pub enum Fact<T> {
+    /// The analysis proved the value.
+    Known(T)
+    /// The analysis has no answer.
+    Unknown
+}
+
+/// Whether the fact is `Known`.
+pub fn Fact.is_known<T>(f: Fact<T>) -> bool { f is .Known(_) }
+
+/// Whether the fact is `Unknown`.
+pub fn Fact.is_unknown<T>(f: Fact<T>) -> bool { f is .Unknown }
+
+/// The value, if the analysis proved it.
+pub fn Fact.as_known<T>(f: Fact<T>) -> Option<view T> from { f } {
+    match f {
+        .Known(value) => .Some(value)
+        .Unknown => .None
+    }
+}
+
+/// The value, consuming the fact.
+pub fn Fact.known<T>(move f: Fact<T>) -> Option<T> {
+    match move f {
+        .Known(value) => .Some(value)
+        .Unknown => .None
+    }
+}
+
+/// The conservative default: no answer.
+pub fn Fact.default<T>() -> Fact<T> { .Unknown }
+
+/// The analyses of the LIR.
+@derive(Copy, Eq, Hash)
+pub enum AnalysisId {
+    /// Which values leave a function (`escape`).
+    Escape
+    /// Which parameters a function may keep (`escape.parameter_summary`).
+    ParameterEscape
+    /// Which variables are live after a statement (`liveness`).
+    Liveness
+    /// Which parameters a function may borrow (`borrow`).
+    Borrow
+    /// Which references are uniquely owned (`ownership`).
+    Ownership
+}
+
+/// Computes the analysis the ID names on `m` (the Rust trait's `Analysis::analyze`).
+pub fn AnalysisId.analyze(id: AnalysisId, m: emela.lir.Module) -> Cached {
+    match id {
+        .Escape => .Escape(escape.analyze(m))
+        .ParameterEscape => .ParameterEscape(escape.parameter_summary(m))
+        .Liveness => .Liveness(liveness.analyze(m))
+        .Borrow => .Borrow(borrow.analyze(m))
+        .Ownership => .Ownership(ownership.analyze(m))
+    }
+}
+
+/// A result kept by a [[emela.lir.opt.analysis.Cache]]: one variant per analysis, holding what
+/// that analysis computes (see the module documentation for why it is a closed enum).
+@derive(Eq)
+pub enum Cached {
+    /// `escape.analyze`: the escaping variables of each function.
+    Escape(Fact<Map<emela.lir.FnId, Set<emela.lir.VarId>>>)
+    /// `escape.parameter_summary`: the escaping parameters of each function.
+    ParameterEscape(Fact<Map<emela.lir.FnId, Vec<bool>>>)
+    /// `liveness.analyze`: the variables live after each `let` of each function.
+    Liveness(Fact<Map<emela.lir.FnId, Map<emela.lir.StmtId, Set<emela.lir.VarId>>>>)
+    /// `borrow.analyze`.
+    Borrow(Fact<borrow.BorrowFacts>)
+    /// `ownership.analyze`: the ownership facts after each `let` of each function.
+    Ownership(Fact<Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, Fact<bool>>>>>)
+}
+
+/// The analysis whose output the value is.
+pub fn Cached.id(c: Cached) -> AnalysisId {
+    match c {
+        .Escape(_) => .Escape
+        .ParameterEscape(_) => .ParameterEscape
+        .Liveness(_) => .Liveness
+        .Borrow(_) => .Borrow
+        .Ownership(_) => .Ownership
+    }
+}
+
+priv struct Entry {
+    /// The generation the value was computed in. A value from an older generation is stale even
+    /// if it is still in the map.
+    generation: u64
+    value: Cached
+}
+
+/// A cache of analysis results, keyed by [[emela.lir.opt.analysis.AnalysisId]].
+///
+/// [[emela.lir.opt.analysis.Cache.invalidate]] drops one analysis and
+/// [[emela.lir.opt.analysis.Cache.invalidate_all]] drops every result and starts a new generation,
+/// so no pass reads a fact that described a module before a rewrite.
+pub struct Cache {
+    generation: u64
+    entries: Map<AnalysisId, Entry>
+}
+
+/// An empty cache at generation zero.
+pub fn Cache.new() -> Cache { Cache { generation: 0, entries: Map.new() } }
+
+/// The current generation. It changes at every [[emela.lir.opt.analysis.Cache.invalidate_all]].
+pub fn Cache.generation(c: Cache) -> u64 { c.generation }
+
+/// The cached value of `id`, if it was computed in the current generation. Which analysis's
+/// output it is, the caller matches (`.Some(.Escape(sets))`): a value of another variant is a
+/// miss, as a value of another type is for the Rust `get::<T>`.
+pub fn Cache.get(c: Cache, id: AnalysisId) -> Option<view Cached> from { c } {
+    let .Some(entry) = c.entries.get_view(id) else { return .None }
+    if entry.generation != c.generation {
+        return .None
+    }
+    .Some(entry.value)
+}
+
+/// Stores the value of `id` for the current generation.
+pub fn Cache.insert(mut c: Cache, id: AnalysisId, move value: Cached) {
+    let generation = c.generation
+    c.entries.insert(id, Entry { generation, value })
+}
+
+/// Removes the cached value of `id`.
+pub fn Cache.invalidate(mut c: Cache, id: AnalysisId) {
+    let _ = c.entries.remove(id)
+}
+
+/// Removes every cached value and starts a new generation.
+pub fn Cache.invalidate_all(mut c: Cache) {
+    c.generation += 1
+    c.entries.clear()
+}
