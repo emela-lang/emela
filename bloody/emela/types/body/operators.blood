@@ -90,8 +90,9 @@ pub fn BodyInfer.infer_divert(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, 
 }
 
 /// Decides the postfix `!` whose operand's type was not known where they were inferred. An
-/// operand whose type is still not determined is E3204 (`[type.rules]`).
-pub fn BodyInfer.finish_diverts(mut s: BodyInfer) {
+/// operand whose type is still not determined is E3204 (`[type.rules]`). Called once the
+/// number literals have their types (`BodyInfer.check_numbers`): `0!` is an Int.
+pub fn BodyInfer.finish_diverts(mut s: BodyInfer) requires s.numbers.len() == 0 {
     for d in move std.mem.replace(mut s.pending_diverts, []) {
         let ty = s.exprs.get(d.operand) ?? Ty.Error
         let ty = s.ctx.shallow_resolve(ty)
