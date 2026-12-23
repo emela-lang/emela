@@ -1,5 +1,9 @@
 //! Monomorphizes hand-built modules with the Rust implementation and prints the result, for
 //! `mono_tests.blood` to compare against.
+//!
+//! Built as the `src/main.rs` of a binary crate outside the workspace, with
+//! `emela-core = { path = "<checkout>/crates/emela-core" }` at the reference commit (`cc709495`);
+//! its output is `mono_oracle.txt`.
 
 use emela_core::build::*;
 use emela_core::*;
