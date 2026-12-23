@@ -45,6 +45,23 @@ priv enum HandlerBuiltin {
     Semaphore
 }
 
+/// The effect of a built-in handler: the module and name it is declared with, and how `dbg` shows
+/// its capabilities (`EffectDef.display`), by which the later steps of lowering recognise it. Its
+/// runtime object is the opaque external type named `module.name` (`Lowerer.cell_op`).
+priv struct BuiltinEffect {
+    module: str
+    name: str
+    display: str
+    which: HandlerBuiltin
+}
+
+/// The effects of the built-in handlers, one row each.
+priv const BUILTIN_EFFECTS: [BuiltinEffect; 3] = [
+    BuiltinEffect { module: "Std.Deferred", name: "Deferred", display: "<deferred>", which: .Deferred },
+    BuiltinEffect { module: "Std.Queue", name: "Queue", display: "<queue>", which: .Queue },
+    BuiltinEffect { module: "Std.Semaphore", name: "Semaphore", display: "<semaphore>", which: .Semaphore },
+]
+
 /// How `dbg` shows a capability of `effect` (`EffectDef.display`): the built-in effects of the
 /// built-in handlers Deferred, Queue and Semaphore.
 pub fn Lowerer.capability_display(cx: Lowerer, effect: emela.resolve.hir.DefId) -> Option<str> {
@@ -56,14 +73,10 @@ pub fn Lowerer.capability_display(cx: Lowerer, effect: emela.resolve.hir.DefId) 
         return .None
     }
     let module = "${cx.modules.name(m)}"
-    if module == "Std.Deferred" && data.name == "Deferred" {
-        return .Some("<deferred>")
-    }
-    if module == "Std.Queue" && data.name == "Queue" {
-        return .Some("<queue>")
-    }
-    if module == "Std.Semaphore" && data.name == "Semaphore" {
-        return .Some("<semaphore>")
+    for b in BUILTIN_EFFECTS {
+        if b.module == module && b.name == data.name {
+            return .Some(b.display.clone())
+        }
     }
     .None
 }
@@ -81,14 +94,10 @@ priv fn Lowerer.builtin_of(cx: Lowerer, effect: emela.core.EffectId) -> Option<H
     let .Some(display) = cx.module.effects[effect.index()].display else {
         return .None
     }
-    if display == "<deferred>" {
-        return .Some(.Deferred)
-    }
-    if display == "<queue>" {
-        return .Some(.Queue)
-    }
-    if display == "<semaphore>" {
-        return .Some(.Semaphore)
+    for b in BUILTIN_EFFECTS {
+        if b.display == display {
+            return .Some(b.which)
+        }
     }
     .None
 }
@@ -100,15 +109,14 @@ pub fn Lowerer.cell_op(mut cx: Lowerer, display: Option<str>, args: [emela.core.
     let .Some(d) = display else {
         return .None
     }
-    let name: str = if d == "<deferred>" {
-        "Std.Deferred.Deferred"
-    } else if d == "<queue>" {
-        "Std.Queue.Queue"
-    } else if d == "<semaphore>" {
-        "Std.Semaphore.Semaphore"
-    } else {
-        return .None
+    let found: Option<str> = .None
+    for b in BUILTIN_EFFECTS {
+        if b.display == d {
+            found = .Some("${b.module}.${b.name}")
+            break
+        }
     }
+    let name = found?
     let ty = cx.runtime_cell(name, std.slice.to_vec(args))
     .Some(emela.core.OpDef.new(CELL_OP, [], ty))
 }
