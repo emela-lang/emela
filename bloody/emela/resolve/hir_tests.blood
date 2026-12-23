@@ -1,0 +1,31 @@
+namespace emela.resolve.hir
+
+test "整数リテラルの値" {
+    assert int_literal_value("42") == .Some(I128.from_i64(42))
+    assert int_literal_value("0xFF") == .Some(I128.from_i64(255))
+    assert int_literal_value("0b1010") == .Some(I128.from_i64(10))
+    assert int_literal_value("-0x10") == .Some(I128.from_i64(-16))
+    assert int_literal_value("-2147483648") == .Some(I128.from_i64(-2147483648))
+}
+
+test "i128_に収まらない整数リテラルは値がない" {
+    assert int_literal_value("0x${std.text.repeat("F", 33)}") == .None
+}
+
+/// Not a Rust test: the 128-bit arithmetic the two tests above rest on, at the edges of `i64`,
+/// `u64` and `i128`.
+test "I128 の境界" {
+    assert int_literal_value("18446744073709551615") == .Some(I128.from_u64(std.u64.MAX))
+    assert int_literal_value("18446744073709551616") == .Some(I128 { hi: 1, lo: 0 })
+    let max = int_literal_value("170141183460469231731687303715884105727") ?? I128.from_i64(0)
+    assert max == I128 { hi: std.i64.MAX, lo: std.u64.MAX }
+    assert "$max" == "170141183460469231731687303715884105727"
+    assert int_literal_value("170141183460469231731687303715884105728") == .None
+    let min = int_literal_value("-170141183460469231731687303715884105727") ?? I128.from_i64(0)
+    assert "$min" == "-170141183460469231731687303715884105727"
+    assert I128.from_i64(-1) < I128.from_i64(0)
+    assert I128.from_i64(std.i64.MIN) < I128.from_u64(std.u64.MAX)
+    assert I128.from_u64(std.u64.MAX).to_i64() == .None
+    assert I128.from_i64(-5).to_i64() == .Some(-5)
+    assert I128.from_i64(-5).to_u64() == .None
+}
