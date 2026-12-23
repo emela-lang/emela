@@ -1,0 +1,750 @@
+/// B7 analysis properties of the Core IR analyses: the lattice laws, monotonicity, determinism
+/// and a corpus smoke test for `effect`, `uses`, `callgraph` and `ranges`
+/// (`emela.core.opt.analysis.*`), from `crates/emela-core/tests/analysis/properties.rs`.
+///
+/// These tests are about the analyses themselves, not about a rule that consumes one. They pin
+/// the part of the contract a consumer may rely on:
+///
+/// - a "may" fact is monotone: adding a source adds facts and never clears one;
+/// - every lattice join is commutative, associative and idempotent, and has the documented bounds;
+/// - a well-formed module gets `Known` facts, so the analyses are green on their own;
+/// - two runs and two arena orders give the same facts.
+///
+/// The per-analysis edge cases (a divisor that may be zero, an unprovable loop bound, an external
+/// call, …) are in `effect_tests.blood` and `ranges_tests.blood`; this file does not repeat them.
+///
+/// The Rust tests compare `BTreeMap`s keyed by name; here those are vectors of pairs sorted by
+/// the key, which compare equal exactly when the maps do. The Rust assertion messages are
+/// comments above the assertions they belong to.
+namespace emela.core.tests.analysis.properties
+
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
+
+/// The function of `m` named `name`.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.FnId {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.core.FnId.from_index(i)
+        }
+    }
+    // no function `name` in the dump
+    let shown = emela.core.dump(m)
+    assert shown == "a function named $name"
+    emela.core.FnId.from_index(0)
+}
+
+/// Every one of the 32 effect summaries, one per set of "may" fields.
+priv fn every_summary() -> Vec<emela.core.opt.analysis.effect.EffectSummary> {
+    let out: Vec<emela.core.opt.analysis.effect.EffectSummary> = []
+    for bits in 0u32..32 {
+        out.push(emela.core.opt.analysis.effect.EffectSummary {
+            may_use_effect: bits & 1 != 0,
+            may_fail: bits & 2 != 0,
+            may_suspend: bits & 4 != 0,
+            may_defect: bits & 8 != 0,
+            may_diverge: bits & 16 != 0,
+        })
+    }
+    out
+}
+
+/// The pointwise order of a summary: `a <= b` when every "may" fact of `a` holds in `b`.
+priv fn effect_le(a: emela.core.opt.analysis.effect.EffectSummary, b: emela.core.opt.analysis.effect.EffectSummary) -> bool {
+    (!a.may_use_effect || b.may_use_effect)
+        && (!a.may_fail || b.may_fail)
+        && (!a.may_suspend || b.may_suspend)
+        && (!a.may_defect || b.may_defect)
+        && (!a.may_diverge || b.may_diverge)
+}
+
+/// A direct call of `f` with no arguments.
+priv fn call(f: emela.core.FnId) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args: [], fails: false, suspends: false }
+}
+
+/// `f` used as a function value.
+priv fn value(f: emela.core.FnId) -> emela.core.Expr { .Fn { f, ty_args: [] } }
+
+/// A read of `local`.
+priv fn var(local: emela.core.Local) -> emela.core.Expr { .Var(local) }
+
+/// `a + b` on `Int`.
+priv fn add(move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op: .Add, ty: .Int, lhs, rhs }
+}
+
+/// The names of the functions of `m`, in arena order.
+priv fn function_names(m: emela.core.Module) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in m.functions {
+        out.push(f.name.clone())
+    }
+    out
+}
+
+/// The effect summary of each function, keyed by name, so two modules can be compared even when
+/// their arenas were built in another order.
+priv fn summaries_by_name(m: emela.core.Module) -> Vec<(str, emela.core.opt.analysis.effect.EffectSummary)> {
+    let summaries = emela.core.opt.analysis.effect.of_module(m)
+    let by_name: Map<str, emela.core.opt.analysis.effect.EffectSummary> = Map.new()
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        let .Some(s) = summaries.get(id) else {
+            // `summaries[&id]`: every function has a summary
+            assert false
+            continue
+        }
+        by_name.insert(m.functions[i].name.clone(), s)
+    }
+    let out = by_name.entries()
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The use counts of a function, keyed by the local's hint.
+priv fn use_hints(m: emela.core.Module, f: emela.core.FnId) -> Vec<(str, u32)> {
+    let by_hint: Map<str, u32> = Map.new()
+    for (local, count) in emela.core.opt.analysis.uses.of_function(m, f).entries() {
+        by_hint.insert(m.locals[local.index()].hint.clone(), count)
+    }
+    let out = by_hint.entries()
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The callees of `f` in `g` (`g.callees[&f]`, which every function has).
+priv fn callees_of(g: emela.core.opt.analysis.callgraph.CallGraph, f: emela.core.FnId) -> Vec<emela.core.FnId> {
+    let .Some(targets) = g.callees.lookup(f) else {
+        // `callees[&f]`: every function is a node
+        assert false
+        return []
+    }
+    targets
+}
+
+/// The callers of `f` in `g` (`g.callers[&f]`).
+priv fn callers_of(g: emela.core.opt.analysis.callgraph.CallGraph, f: emela.core.FnId) -> Vec<emela.core.FnId> {
+    let .Some(sources) = g.callers.lookup(f) else {
+        // `callers[&f]`: a callee has an entry
+        assert false
+        return []
+    }
+    sources
+}
+
+// ---------------------------------------------------------------------------------------------
+// Effect: the summary lattice
+// ---------------------------------------------------------------------------------------------
+
+/// The join is a least upper bound: commutative, associative and idempotent, with `pure` as the
+/// identity and `unknown` as the absorbing top. The order is the pointwise implication of the
+/// "may" fields, so `pure <= every summary <= unknown`.
+test "the_effect_join_is_a_lattice" {
+    let summaries = every_summary()
+    let pure = emela.core.opt.analysis.effect.EffectSummary.pure()
+    let unknown = emela.core.opt.analysis.effect.EffectSummary.unknown()
+    for a in summaries {
+        // idempotent
+        assert a.join(a) == a
+        // pure is the identity
+        assert a.join(pure) == a
+        // unknown absorbs
+        assert a.join(unknown) == unknown
+        // pure is the bottom
+        assert effect_le(pure, a)
+        // unknown is the top
+        assert effect_le(a, unknown)
+        for b in summaries {
+            // commutative
+            assert a.join(b) == b.join(a)
+            let joined = a.join(b)
+            // a <= its join
+            assert effect_le(a, joined)
+            // b <= its join
+            assert effect_le(b, joined)
+            for c in summaries {
+                // associative
+                assert a.join(b.join(c)) == a.join(b).join(c)
+            }
+        }
+    }
+}
+
+/// A summary joins only by setting fields: a consumer that stores a `Known` summary never loses a
+/// fact by joining another one.
+test "joining_a_summary_never_clears_a_fact" {
+    for a in every_summary() {
+        for b in every_summary() {
+            let joined = a.join(b)
+            assert effect_le(a, joined)
+            assert effect_le(b, joined)
+        }
+    }
+}
+
+/// Adding an effect source to a module never removes a fact from the function that contains it or
+/// from a caller. Each pair changes one kind of source: an effect, a failure, a defect and a
+/// recursion (divergence).
+test "adding_an_effect_source_never_removes_a_fact" {
+    let pairs: Vec<(str, str, str)> = [
+        (
+            "effect",
+            """
+            fn g() -> Int { 1 }
+            fn h() -> Int { g() }
+            fn main() { dbg(h()) }
+
+            """,
+            """
+            fn g() -> Int {
+              dbg(1)
+              1
+            }
+            fn h() -> Int { g() }
+            fn main() { dbg(h()) }
+
+            """,
+        ),
+        (
+            "failure",
+            """
+            error NotFound(id: Int)
+            fn g() -> Int { 1 }
+            fn h() -> Int { g() }
+            fn main() { dbg(h()) }
+
+            """,
+            """
+            error NotFound(id: Int)
+            fn g() -> Int fails NotFound { fail NotFound(id: 0) }
+            fn h() -> Int fails NotFound { g() }
+            fn main() {
+              dbg(h() escape {
+                _ -> 0
+              })
+            }
+
+            """,
+        ),
+        (
+            "defect",
+            """
+            fn g(a: Int) -> Int { a }
+            fn h(a: Int) -> Int { g(a) }
+            fn main() { dbg(h(1)) }
+
+            """,
+            """
+            fn g(a: Int) -> Int { a / a }
+            fn h(a: Int) -> Int { g(a) }
+            fn main() { dbg(h(1)) }
+
+            """,
+        ),
+        (
+            "divergence",
+            """
+            fn g(n: Int) -> Int { n }
+            fn h(n: Int) -> Int { g(n) }
+            fn main() { dbg(h(1)) }
+
+            """,
+            """
+            fn g(n: Int) -> Int {
+              if n > 0 { g(n - 1) } else { n }
+            }
+            fn h(n: Int) -> Int { g(n) }
+            fn main() { dbg(h(1)) }
+
+            """,
+        ),
+    ]
+
+    for (kind, calm_src, loud_src) in pairs {
+        let calm = emela.core.tests.support.lower_files([("main.emel", calm_src.clone())])
+        let loud = emela.core.tests.support.lower_files([("main.emel", loud_src.clone())])
+        for name in ["g", "h"] {
+            let before = emela.core.opt.analysis.effect.of_function(calm, function(calm, name))
+            let after = emela.core.opt.analysis.effect.of_function(loud, function(loud, name))
+            // `kind`: `name` lost a fact
+            assert effect_le(before, after)
+            // `kind`: `name` is not monotone
+            assert before.join(after) == after
+        }
+        // `kind`: the test program did not add a source
+        assert emela.core.opt.analysis.effect.of_function(calm, function(calm, "g")) != emela.core.opt.analysis.effect.of_function(loud, function(loud, "g"))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Use counts
+// ---------------------------------------------------------------------------------------------
+
+/// A use is a read, so the count of a local is additive over the expression tree: concatenating
+/// two expressions adds their counts, and adding a read increases the count.
+test "use_counts_are_additive_and_never_decrease" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let once = var(x)
+    let twice: emela.core.Expr = .Tuple([var(x), var(x)])
+    assert emela.core.opt.analysis.uses.of_expr(once, x) == 1
+    assert emela.core.opt.analysis.uses.of_expr(twice, x) == 2
+    let both: emela.core.Expr = .Tuple([once.clone(), twice.clone()])
+    assert emela.core.opt.analysis.uses.of_expr(both, x) == emela.core.opt.analysis.uses.of_expr(once, x) + emela.core.opt.analysis.uses.of_expr(twice, x)
+    assert emela.core.opt.analysis.uses.of_expr(add(once.clone(), var(y)), x) == emela.core.opt.analysis.uses.of_expr(once, x)
+    // the other operand is counted on its own
+    assert emela.core.opt.analysis.uses.of_expr(add(once.clone(), var(y)), y) == 1
+    // adding a read never lowers the count
+    assert emela.core.opt.analysis.uses.of_expr(twice, x) >= emela.core.opt.analysis.uses.of_expr(once, x)
+    // A binder is not a read of the bound local.
+    let bound: emela.core.Expr = .Let { var: y, value: .Lit(.Int(1)), body: var(y) }
+    // only the body reads `y`
+    assert emela.core.opt.analysis.uses.of_expr(bound, y) == 1
+}
+
+/// The module-level count is the sum of the per-function counts; locals are unique in a module, so
+/// merging the maps loses nothing.
+test "the_module_use_counts_are_the_sum_of_the_functions" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let f = m.declare("f", false)
+    m.define(f, [], emela.core.TypeId.INT, .Let { var: x, value: .Lit(.Int(1)), body: add(var(x), var(x)) })
+    let g = m.declare("g", false)
+    m.define(g, [], emela.core.TypeId.INT, .Let { var: y, value: .Lit(.Int(2)), body: var(y) })
+
+    let .Known(all) = emela.core.opt.analysis.uses.analyze(m) else {
+        // use counts are total
+        assert false
+        return
+    }
+    assert all.lookup(x) == .Some(2)
+    assert all.lookup(y) == .Some(1)
+    let by_function = emela.core.opt.analysis.uses.of_module(m)
+    for (_, counts) in by_function.entries() {
+        for (local, count) in counts.entries() {
+            // the module count of a local of the function differs
+            assert all.lookup(local) == .Some(count)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Call graph
+// ---------------------------------------------------------------------------------------------
+
+/// Adding a call (or a function value) only adds edges: every adjacency list before is contained
+/// in the one after, on both the callee and the caller side. A cycle that existed stays a cycle.
+test "adding_a_call_never_removes_an_edge" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    let c = m.declare("c", false)
+    let d = m.declare("d", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, .Lit(.Unit))
+    m.define(c, [], emela.core.TypeId.UNIT, .Lit(.Unit))
+    m.define(d, [], emela.core.TypeId.UNIT, .Lit(.Unit))
+
+    let before = emela.core.opt.analysis.callgraph.CallGraph.of_module(m)
+    // Redefining `a` adds a direct call and a function value; nothing is removed.
+    m.define(a, [], emela.core.TypeId.UNIT, .Tuple([call(b), call(c), value(d), call(b)]))
+    let after = emela.core.opt.analysis.callgraph.CallGraph.of_module(m)
+
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        let old = callees_of(before, id)
+        let new = callees_of(after, id)
+        for callee in old {
+            // the function lost a callee
+            assert new.contains(callee)
+        }
+        for callee in old {
+            // the reverse edge disappeared
+            assert callers_of(after, callee).contains(id)
+        }
+        if before.is_recursive(id) {
+            // a cycle disappeared
+            assert after.is_recursive(id)
+        }
+    }
+    // sorted and deduplicated
+    assert callees_of(after, a) == [b, c, d]
+}
+
+/// The adjacency lists are sorted by `FnId` (`m.functions` order), so the graph and its components
+/// are the same on two runs and do not depend on the order the calls appear in a body.
+test "the_call_graph_is_sorted_deduplicated_and_deterministic" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    let c = m.declare("c", false)
+    let d = m.declare("d", false)
+    m.define(a, [], emela.core.TypeId.UNIT, .Tuple([call(d), call(b), call(d), value(c)]))
+    m.define(b, [], emela.core.TypeId.UNIT, call(c))
+    m.define(c, [], emela.core.TypeId.UNIT, .Lit(.Unit))
+    m.define(d, [], emela.core.TypeId.UNIT, .Lit(.Unit))
+
+    let first = emela.core.opt.analysis.callgraph.CallGraph.of_module(m)
+    let second = emela.core.opt.analysis.callgraph.CallGraph.of_module(m)
+    assert first == second
+    assert first.sccs() == second.sccs()
+    assert callees_of(first, a) == [b, c, d]
+    assert first.sccs() == [[c], [b], [d], [a]]
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ranges: the interval lattice and monotone transfer
+// ---------------------------------------------------------------------------------------------
+
+priv fn point(v: i64) -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.point(v) }
+
+priv fn span(lo: i64, hi: i64) -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.range(lo, hi) }
+
+priv fn bottom() -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.Bottom }
+
+priv fn top() -> emela.core.opt.analysis.ranges.Interval { emela.core.opt.analysis.ranges.Interval.Top }
+
+/// The sample intervals of the join/meet laws: both ends, a point and overlapping and nested
+/// bounded intervals.
+priv fn sample_intervals() -> Vec<emela.core.opt.analysis.ranges.Interval> {
+    [bottom(), top(), point(0), span(1, 3), span(2, 8), span(-5, 5), span(0, 100), span(-100, 0), span(1, 3)]
+}
+
+/// The join is the hull and a least upper bound; the meet is the intersection and a greatest
+/// lower bound. Both are commutative, associative and idempotent, with the documented bounds:
+/// `Bottom <= every interval <= Top`.
+test "the_interval_join_and_meet_are_lattices" {
+    let intervals = sample_intervals()
+    for a in intervals {
+        // the ends of the order
+        assert bottom().le(a) && a.le(top())
+        // join idempotent
+        assert a.join(a) == a
+        // meet idempotent
+        assert a.meet(a) == a
+        // Bottom is the join identity
+        assert a.join(bottom()) == a
+        // Top is the meet identity
+        assert a.meet(top()) == a
+        // Top absorbs a join
+        assert a.join(top()) == top()
+        // Bottom absorbs a meet
+        assert a.meet(bottom()) == bottom()
+        for b in intervals {
+            // join commutative
+            assert a.join(b) == b.join(a)
+            // meet commutative
+            assert a.meet(b) == b.meet(a)
+            let joined = a.join(b)
+            // the join is an upper bound
+            assert a.le(joined) && b.le(joined)
+            let met = a.meet(b)
+            // the meet is a lower bound
+            assert met.le(a) && met.le(b)
+            for c in intervals {
+                // join associative
+                assert a.join(b.join(c)) == a.join(b).join(c)
+                // meet associative
+                assert a.meet(b.meet(c)) == a.meet(b).meet(c)
+                if a.le(c) && b.le(c) {
+                    // the join is the least upper bound
+                    assert joined.le(c)
+                }
+                if c.le(a) && c.le(b) {
+                    // the meet is the greatest lower bound
+                    assert c.le(met)
+                }
+            }
+        }
+    }
+}
+
+/// The join of two bounded intervals is exactly the smallest interval that contains both values,
+/// and two overlapping intervals that are not nested stay incomparable.
+test "the_join_is_the_hull_and_the_order_is_partial" {
+    assert span(1, 3).join(span(2, 8)) == span(1, 8)
+    assert span(-4, 0).join(span(0, 9)) == span(-4, 9)
+    // overlapping but not nested
+    assert span(0, 2).partial_cmp(span(1, 3)).is_none()
+    assert span(0, 2).lt(span(0, 3))
+    assert span(0, 3).lt(top())
+    assert bottom().lt(span(0, 3))
+}
+
+/// The range of `expr` with `x` in `left` and `y` in `right` (the Rust test's closure `eval`).
+priv fn eval(m: emela.core.Module, expr: emela.core.Expr, x: emela.core.Local, y: emela.core.Local, left: emela.core.opt.analysis.ranges.Interval, right: emela.core.opt.analysis.ranges.Interval) -> emela.core.opt.analysis.ranges.Interval {
+    let env = emela.core.opt.analysis.ranges.Env.new()
+    env.set(x, left)
+    env.set(y, right)
+    emela.core.opt.analysis.ranges.of_expr(m, expr, env)
+}
+
+/// The arithmetic transfer is monotone: widening an operand interval never narrows the result.
+/// The samples stay inside `Int`, and a divisor that may be zero or a result that may wrap is
+/// `Top`, which is above every result.
+test "the_range_transfer_is_monotone_in_its_operands" {
+    let m = emela.core.Module.new()
+    let x = m.local("x", emela.core.TypeId.INT)
+    let y = m.local("y", emela.core.TypeId.INT)
+    let operations: Vec<emela.core.BinOp> = [.Add, .Sub, .Mul, .Div, .Rem]
+    let samples = [span(-10, -5), point(0), span(1, 3), span(2, 8), span(-2, 3), span(4, 5), span(1, 100)]
+
+    for op in operations {
+        let expr: emela.core.Expr = .Binary { op, ty: .Int, lhs: var(x), rhs: var(y) }
+        for a in samples {
+            for wider_a in samples {
+                if !(a.partial_cmp(wider_a) is .Some(.Less) | .Some(.Equal)) {
+                    continue
+                }
+                for b in samples {
+                    for wider_b in samples {
+                        if !(b.partial_cmp(wider_b) is .Some(.Less) | .Some(.Equal)) {
+                            continue
+                        }
+                        // Division and remainder by a range containing 0 are Top; skip them so
+                        // that the test compares results rather than two deopts.
+                        if (op is .Div | .Rem) && (b.contains(0) || wider_b.contains(0)) {
+                            continue
+                        }
+                        let narrow = eval(m, expr, x, y, a, b)
+                        let wide = eval(m, expr, x, y, wider_a, wider_b)
+                        // `op`: `a` `b` -> `narrow` is not below `wider_a` `wider_b` -> `wide`
+                        assert narrow.le(wide)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Determinism and module order
+// ---------------------------------------------------------------------------------------------
+
+/// The function declared at `index` of `ids` (`ids[index].expect(name)`).
+priv fn declared(ids: Vec<Option<emela.core.FnId>>, index: u64) -> emela.core.FnId {
+    let .Some(.Some(id)) = ids.get_cloned(index) else {
+        // every one of the three names is declared
+        assert false
+        return emela.core.FnId.from_index(0)
+    }
+    id
+}
+
+/// Builds one module with `one`, `two` and `three` declared in `order` (`0` is `one`), then
+/// defines the same bodies. The only difference is the arena order of the three functions.
+priv fn module_in_order(order: [u64; 3]) -> emela.core.Module {
+    let names = ["one", "two", "three"]
+    let m = emela.core.Module.new()
+    let ids: Vec<Option<emela.core.FnId>> = [.None, .None, .None]
+    for index in order {
+        ids[index] = .Some(m.declare(names[index], false))
+    }
+    let one = declared(ids, 0)
+    let two = declared(ids, 1)
+    let three = declared(ids, 2)
+
+    m.define(one, [], emela.core.TypeId.INT, .Lit(.Int(1)))
+    m.define(two, [], emela.core.TypeId.INT, add(call(one), .Lit(.Int(2))))
+    m.define(three, [], emela.core.TypeId.INT, .Binary { op: .Div, ty: .Int, lhs: .Lit(.Int(1)), rhs: .Lit(.Int(2)) })
+    m
+}
+
+/// The call graph's edges by name (the Rust test's closure `edges`).
+priv fn edges(m: emela.core.Module, graph: emela.core.opt.analysis.callgraph.CallGraph) -> Vec<(str, Vec<str>)> {
+    let by_name: Map<str, Vec<str>> = Map.new()
+    for i in 0..m.functions.len() {
+        let targets: Vec<str> = []
+        for t in callees_of(graph, emela.core.FnId.from_index(i)) {
+            targets.push(m.functions[t.index()].name.clone())
+        }
+        by_name.insert(m.functions[i].name.clone(), targets)
+    }
+    let out = by_name.entries()
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// Each analysis gives the same fact twice, and the facts follow the functions in arena order: a
+/// module built with a different declaration order has the same per-name facts, and reading the
+/// output in `m.functions` order visits every function exactly once.
+test "the_core_analyses_are_deterministic_and_follow_arena_order" {
+    let first = module_in_order([0, 1, 2])
+    let second = module_in_order([2, 1, 0])
+    assert function_names(first) == ["one", "two", "three"]
+    assert function_names(second) == ["three", "two", "one"]
+    assert function_names(first) != function_names(second)
+
+    // Each analysis on one module is the same on the second run.
+    assert emela.core.opt.analysis.effect.analyze(first) == emela.core.opt.analysis.effect.analyze(first)
+    assert emela.core.opt.analysis.uses.analyze(first) == emela.core.opt.analysis.uses.analyze(first)
+    // the call graph is deterministic
+    assert emela.core.opt.analysis.callgraph.analyze(first) == emela.core.opt.analysis.callgraph.analyze(first)
+    assert emela.core.opt.analysis.ranges.analyze(first) == emela.core.opt.analysis.ranges.analyze(first)
+
+    // The per-name facts do not depend on the arena order.
+    assert summaries_by_name(first) == summaries_by_name(second)
+    for name in ["one", "two", "three"] {
+        // use counts of `name`
+        assert use_hints(first, function(first, name)) == use_hints(second, function(second, name))
+    }
+
+    let graph_first = emela.core.opt.analysis.callgraph.CallGraph.of_module(first)
+    let graph_second = emela.core.opt.analysis.callgraph.CallGraph.of_module(second)
+    assert edges(first, graph_first) == edges(second, graph_second)
+
+    // Reading every output in arena order visits every function once: the order is the module's,
+    // not a hash map's.
+    let summaries = emela.core.opt.analysis.effect.of_module(first)
+    let counts = emela.core.opt.analysis.uses.of_module(first)
+    let graph = emela.core.opt.analysis.callgraph.CallGraph.of_module(first)
+    let .Some(all_ranges) = emela.core.opt.analysis.ranges.analyze(first).known() else {
+        // ranges are total
+        assert false
+        return
+    }
+    for i in 0..first.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        assert summaries.get(id).is_some()
+        assert counts.contains(id)
+        assert graph.callees.contains(id)
+        assert all_ranges.get(id).is_some()
+    }
+    assert summaries.len() == first.functions.len()
+    assert all_ranges.len() == first.functions.len()
+}
+
+/// On a well-formed module every analysis answers `Known` with one entry per function (or per
+/// local), and `Unknown` stays the default of a fact, not a value any of them returns.
+test "the_core_analyses_are_known_on_a_well_formed_module" {
+    let m = module_in_order([0, 1, 2])
+    assert emela.core.opt.analysis.effect.analyze(m).is_known()
+    assert emela.core.opt.analysis.uses.analyze(m).is_known()
+    assert emela.core.opt.analysis.callgraph.analyze(m).is_known()
+    assert emela.core.opt.analysis.ranges.analyze(m).is_known()
+
+    let empty = emela.core.Module.new()
+    let no_summaries: emela.core.opt.analysis.Fact<emela.core.opt.analysis.effect.EffectSummaries> = .Known(emela.core.opt.analysis.effect.EffectSummaries.new())
+    assert emela.core.opt.analysis.effect.analyze(empty) == no_summaries
+    let no_counts: emela.core.opt.analysis.Fact<Map<emela.core.Local, u32>> = .Known(Map.new())
+    assert emela.core.opt.analysis.uses.analyze(empty) == no_counts
+    let no_graph: emela.core.opt.analysis.Fact<emela.core.opt.analysis.callgraph.CallGraph> = .Known(emela.core.opt.analysis.callgraph.CallGraph.new())
+    assert emela.core.opt.analysis.callgraph.analyze(empty) == no_graph
+    let no_ranges: emela.core.opt.analysis.Fact<emela.core.opt.analysis.ranges.ModuleRanges> = .Known(emela.core.opt.analysis.ranges.ModuleRanges.new())
+    assert emela.core.opt.analysis.ranges.analyze(empty) == no_ranges
+
+    // `Unknown` is the top and the default, not an empty value.
+    let unknown = emela.core.opt.analysis.Fact.new<u32>()
+    assert unknown.is_unknown()
+    assert unknown.known().is_none()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Corpus smoke
+// ---------------------------------------------------------------------------------------------
+
+/// A handful of lowered codegen programs, by name (the Rust `CORPUS`, which `include_str!`s them).
+/// Read from `crates/emela-codegen-c/tests/programs/`.
+priv fn corpus() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<(str, str)> = []
+    for name in ["array", "closures", "data", "string_concat"] {
+        out.push((name.clone(), std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/$name.emel")?))
+    }
+    out
+}
+
+/// Runs every Core analysis on the corpus and checks that the maps are well formed: each key names
+/// a function or a local of the module, the call graph is closed over the module, and no analysis
+/// panics.
+test "the_core_analyses_smoke_the_codegen_corpus" {
+    let programs = provide { std.sys.Host } { corpus()? }
+    for (name, source) in programs {
+        let m = emela.core.tests.support.lower_files([("main.emel", source.clone())])
+
+        // `name`: the effect analysis is not total
+        let .Some(summaries) = emela.core.opt.analysis.effect.analyze(m).known() else {
+            assert false
+            return
+        }
+        // `name`: every function has a summary
+        assert summaries.len() == m.functions.len()
+        for i in 0..m.functions.len() {
+            // `name`: a function is missing
+            assert summaries.get(emela.core.FnId.from_index(i)).is_some()
+        }
+
+        // `name`: the use analysis is not total
+        let .Some(counts) = emela.core.opt.analysis.uses.analyze(m).known() else {
+            assert false
+            return
+        }
+        for (local, count) in counts.entries() {
+            // `name`: a use count names a local outside the module
+            assert local.index() < m.locals.len()
+            // `name`: a counted local has no use
+            assert count > 0
+        }
+
+        // `name`: the call graph is not total
+        let .Some(graph) = emela.core.opt.analysis.callgraph.analyze(m).known() else {
+            assert false
+            return
+        }
+        // `name`: every function is a node
+        assert graph.callees.len() == m.functions.len()
+        for (caller, callees) in graph.callees.entries() {
+            assert caller.index() < m.functions.len()
+            for callee in callees {
+                // `name`: an edge names a function outside the module
+                assert callee.index() < m.functions.len()
+            }
+        }
+        for (callee, callers) in graph.callers.entries() {
+            for caller in callers {
+                // `name`: a reverse edge has no forward edge
+                assert callees_of(graph, caller).contains(callee)
+            }
+        }
+
+        // `name`: the range analysis is not total
+        let .Some(all_ranges) = emela.core.opt.analysis.ranges.analyze(m).known() else {
+            assert false
+            return
+        }
+        // `name`: every function has ranges
+        assert all_ranges.len() == m.functions.len()
+        for (id, ranges) in all_ranges.map.entries() {
+            assert id.index() < m.functions.len()
+            for local in ranges.ranges.keys() {
+                // `name`: a range names a local outside the module
+                assert local.index() < m.locals.len()
+            }
+        }
+    }
+}
+
+/// The union of two analyses over disjoint modules is not a fact about either one: this pins that
+/// the maps are keyed by the arena ids of their own module, so a test cannot confuse a `FnId` of
+/// one with another.
+test "a_fact_map_is_keyed_by_the_ids_of_its_own_module" {
+    let a = module_in_order([0, 1, 2])
+    let b = emela.core.Module.new()
+    for name in ["other_one", "other_two"] {
+        let f = b.declare(name, false)
+        b.define(f, [], emela.core.TypeId.INT, .Lit(.Int(1)))
+    }
+    let summaries = emela.core.opt.analysis.effect.of_module(a)
+    for i in 0..b.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        // A `FnId` is an index into the module's arena, so an id beyond `a`'s arena is not one of
+        // `a`'s functions even if the numeric value exists in the map's type.
+        if id.index() < a.functions.len() {
+            assert summaries.get(id).is_some()
+        }
+    }
+    assert summaries.len() == a.functions.len()
+}
