@@ -508,14 +508,12 @@ test "reporter_is_detected_from_the_environment" {
     assert emela.driver.Reporter.detect(emela.driver.ReporterContext { in_agent: false, stdout_is_terminal: false }) == .Plain
 }
 
-/// The Rust `env(vars)` closure: the value of `name` among `vars`.
-priv fn env_of(vars: [(str, str)], name: str) -> Option<str> {
-    for v in vars {
-        if v.0 == name {
-            return .Some(v.1.clone())
-        }
+/// [[emela.driver.runs_in_agent]] in the environment `vars` (the Rust `env(vars)` closure).
+priv fn in_agent(vars: [(str, str)]) -> bool fails { std.Malformed } {
+    let env = std.sys.EnvMap.from(vars)?
+    provide { std.sys.Env.Fixed(move env) } {
+        emela.driver.runs_in_agent()
     }
-    .None
 }
 
 /// `[cmd.test.reporter]`: the command runs inside a coding agent when `AI_AGENT` is set and not
@@ -528,15 +526,16 @@ test "ai_agent_means_a_coding_agent" {
         }
     }
     assert listed
-    assert emela.driver.runs_in_agent { name => env_of([("AI_AGENT", "1")], name) }
-    assert emela.driver.runs_in_agent { name => env_of([("AI_AGENT", "some-agent")], name) }
-    assert !emela.driver.runs_in_agent { name => env_of([("AI_AGENT", "")], name) }
-    assert !emela.driver.runs_in_agent { name => env_of([], name) }
-    assert !emela.driver.runs_in_agent { name => env_of([("PATH", "/bin")], name) }
+    assert in_agent([("AI_AGENT", "1")])?
+    assert in_agent([("AI_AGENT", "some-agent")])?
+    assert !in_agent([("AI_AGENT", "")])?
+    let none: Vec<(str, str)> = []
+    assert !in_agent(none)?
+    assert !in_agent([("PATH", "/bin")])?
     // Each of the other variables means the same.
     for var in emela.driver.AGENT_ENV_VARS {
-        assert emela.driver.runs_in_agent { name => if name == var { .Some("1") } else { .None } }
-        assert !emela.driver.runs_in_agent { name => if name == var { .Some("") } else { .None } }
+        assert in_agent([(var.clone(), "1")])?
+        assert !in_agent([(var.clone(), "")])?
     }
 }
 

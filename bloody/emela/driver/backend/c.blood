@@ -26,23 +26,21 @@ pub fn cc_flags() -> Vec<str> {
 }
 
 /// The C compiler and the flags of `EMELA_CC_ARGS` (`[target.native.cc]`): `EMELA_CC` if it is
-/// not only whitespace, as one program, otherwise `cc`. `env` reads one environment variable.
-pub fn cc_command_in(env: str -> Option<str>) -> (str, Vec<str>) {
+/// not only whitespace, as one program, otherwise `cc`.
+///
+/// Rust has two functions, `cc_command_in(env)` taking the lookup as a closure for the tests and
+/// `cc_command()` reading the process; here the environment is the service [[std.sys.Env]], which
+/// a test provides as `std.sys.Env.Fixed(..)`, so one function does both.
+pub fn cc_command() -> (str, Vec<str>) needs { std.sys.Env } {
     let program: str = "cc"
-    if env(CC_ENV) is .Some(v) && !rsfmt.trim(v).is_empty() {
+    if std.sys.Env.var(CC_ENV) is .Some(v) && !rsfmt.trim(v).is_empty() {
         program = v
     }
-    let args: Vec<str> = match env(CC_ARGS_ENV) {
+    let args: Vec<str> = match std.sys.Env.var(CC_ARGS_ENV) {
         .Some(v) => rsfmt.split_whitespace(v)
         .None => []
     }
     (program, args)
-}
-
-/// The C compiler and the flags of `EMELA_CC_ARGS`, from the environment of this process
-/// ([[emela.driver.cc_command_in]]).
-pub fn cc_command() -> (str, Vec<str>) needs { std.sys.Env } {
-    cc_command_in { k => std.sys.Env.var(k) }
 }
 
 /// The command that compiles and links `sources` (relative to `dir`, or absolute) into the

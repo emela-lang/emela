@@ -74,57 +74,63 @@ priv fn fake(dir: str, name: str, script: str, mode: str) -> str needs { std.sys
     path
 }
 
-/// An environment with exactly the variables `pairs`.
-priv fn vars(pairs: [(str, str)]) -> Map<str, str> {
-    let m: Map<str, str> = Map.new()
-    for p in pairs {
-        if !m.contains(p.0) {
-            m.insert(p.0.clone(), p.1.clone())
-        }
-    }
-    m
+/// An environment with exactly the variables `pairs` (the first of two with the same name wins).
+priv fn vars(pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } {
+    std.sys.EnvMap.from(pairs)?
 }
 
 /// An environment whose only variable is `PATH`, made of `dirs` in order.
-priv fn path_env(dirs: [str]) -> Map<str, str> {
+priv fn path_env(dirs: [str]) -> std.sys.EnvMap fails { std.Malformed } {
     let all: Vec<str> = []
     for d in dirs {
         all.push(d.clone())
     }
-    vars([("PATH", std.text.join(all, ":"))])
+    vars([("PATH", std.text.join(all, ":"))])?
 }
 
 /// `vars` with `PATH` set to `dir`.
-priv fn on_path(dir: str, pairs: [(str, str)]) -> Map<str, str> {
+priv fn on_path(dir: str, pairs: [(str, str)]) -> std.sys.EnvMap fails { std.Malformed } {
     let all: Vec<(str, str)> = [("PATH", dir.clone())]
     for p in pairs {
         all.push(p.clone())
     }
-    vars(all)
+    vars(all)?
 }
 
-priv fn find(program: str, env: Map<str, str>) -> Option<str> needs { std.sys.Fs } {
-    emela.driver.doctor_find_executable(program) { k => env.lookup(k) }
+priv fn find(program: str, env: std.sys.EnvMap) -> Option<str> needs { std.sys.Fs } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.doctor_find_executable(program)
+    }
 }
 
-priv fn js_spec(env: Map<str, str>) -> emela.driver.DoctorSpec {
-    emela.driver.js_host_spec { k => env.lookup(k) }
+priv fn js_spec(env: std.sys.EnvMap) -> emela.driver.DoctorSpec {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.js_host_spec()
+    }
 }
 
-priv fn wasm_spec(env: Map<str, str>) -> emela.driver.DoctorSpec {
-    emela.driver.wasmtime_spec { k => env.lookup(k) }
+priv fn wasm_spec(env: std.sys.EnvMap) -> emela.driver.DoctorSpec {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.wasmtime_spec()
+    }
 }
 
-priv fn check(spec: emela.driver.DoctorSpec, env: Map<str, str>) -> emela.driver.ProgramCheck needs { std.sys.Process, std.sys.Fs } {
-    emela.driver.doctor_check(spec) { k => env.lookup(k) }
+priv fn check(spec: emela.driver.DoctorSpec, env: std.sys.EnvMap) -> emela.driver.ProgramCheck needs { std.sys.Process, std.sys.Fs } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.doctor_check(spec)
+    }
 }
 
-priv fn pome(env: Map<str, str>) -> emela.driver.PomeReport needs { std.sys.Process, std.sys.Fs } {
-    emela.driver.pome_report { k => env.lookup(k) }
+priv fn pome(env: std.sys.EnvMap) -> emela.driver.PomeReport needs { std.sys.Process, std.sys.Fs } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.pome_report()
+    }
 }
 
-priv fn report(required: Option<emela.driver.Target>, env: Map<str, str>) -> emela.driver.DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    emela.driver.doctor_report(required) { k => env.lookup(k) }
+priv fn report(required: Option<emela.driver.Target>, env: std.sys.EnvMap) -> emela.driver.DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        emela.driver.doctor_report(required)
+    }
 }
 
 // find_executable
@@ -134,7 +140,7 @@ test "finds_a_program_on_path" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let node = fake(dir.path(), "node", "#!/bin/sh\n", "755")?
-        assert find("node", path_env([dir.path()])) == .Some(node)
+        assert find("node", path_env([dir.path()])?) == .Some(node)
     }
 }
 
@@ -146,7 +152,7 @@ test "the_first_directory_on_path_wins" {
         defer std.r#test.TempDir.close_quiet(move second)
         let node = fake(first.path(), "node", "#!/bin/sh\n", "755")?
         let _ = fake(second.path(), "node", "#!/bin/sh\n", "755")?
-        assert find("node", path_env([first.path(), second.path()])) == .Some(node)
+        assert find("node", path_env([first.path(), second.path()])?) == .Some(node)
     }
 }
 
@@ -161,7 +167,7 @@ test "skips_files_that_are_not_executable_and_directories" {
         let _ = fake(plain.path(), "node", "#!/bin/sh\n", "644")?
         std.sys.Fs.create_dir(emela.resolve.path.join(nested.path(), "node"))?
         let node = fake(real.path(), "node", "#!/bin/sh\n", "755")?
-        let env = path_env([plain.path(), nested.path(), real.path()])
+        let env = path_env([plain.path(), nested.path(), real.path()])?
         assert find("node", env) == .Some(node)
     }
 }
@@ -170,8 +176,8 @@ test "a_program_not_on_path_is_missing" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        assert find("node", path_env([empty.path()])).is_none()
-        assert emela.driver.doctor_find_executable("node") { _ => .None }.is_none()
+        assert find("node", path_env([empty.path()])?).is_none()
+        assert provide { std.sys.Env.Empty } { emela.driver.doctor_find_executable("node") }.is_none()
     }
 }
 
@@ -183,7 +189,7 @@ test "a_path_with_a_directory_is_not_looked_up_on_path" {
         defer std.r#test.TempDir.close_quiet(move other)
         let node = fake(dir.path(), "node", "#!/bin/sh\n", "755")?
         let _ = fake(other.path(), "node", "#!/bin/sh\n", "755")?
-        let env = path_env([other.path()])
+        let env = path_env([other.path()])?
         assert find(node, env) == .Some(node.clone())
         assert find(emela.resolve.path.join(dir.path(), "missing"), env).is_none()
     }
@@ -199,7 +205,7 @@ test "a_relative_path_with_a_directory_is_not_looked_up_on_path" {
         let _ = fake(bin, "node", "#!/bin/sh\n", "755")?
         let program = "bin/node"
         assert !(std.sys.Fs.exists(program) ?? true)
-        assert find(program, path_env([other.path()])).is_none()
+        assert find(program, path_env([other.path()])?).is_none()
     }
 }
 
@@ -290,29 +296,33 @@ test "programs_are_resolved_from_the_environment" {
         ("EMELA_WASMTIME", "/opt/wasmtime/wasmtime"),
         ("EMELA_CC", "/opt/my tools/clang"),
         ("EMELA_CC_ARGS", " -std=c23  -lsqlite3 "),
-    ])
-    assert emela.driver.js_host_in({ k => env.lookup(k) }).program == "/opt/bun/bin/bun"
-    assert emela.driver.wasmtime_program_in({ k => env.lookup(k) }) == "/opt/wasmtime/wasmtime"
-    // `[target.native.cc]`: `EMELA_CC` is one program, not split at whitespace;
-    // `EMELA_CC_ARGS` is split.
-    let cc = emela.driver.cc_command_in { k => env.lookup(k) }
-    let args: Vec<str> = ["-std=c23", "-lsqlite3"]
-    assert cc.0 == "/opt/my tools/clang"
-    assert cc.1 == args
+    ])?
+    provide { std.sys.Env.Fixed(move env) } {
+        assert emela.driver.js_host().program == "/opt/bun/bin/bun"
+        assert emela.driver.wasmtime_program() == "/opt/wasmtime/wasmtime"
+        // `[target.native.cc]`: `EMELA_CC` is one program, not split at whitespace;
+        // `EMELA_CC_ARGS` is split.
+        let cc = emela.driver.cc_command()
+        let args: Vec<str> = ["-std=c23", "-lsqlite3"]
+        assert cc.0 == "/opt/my tools/clang"
+        assert cc.1 == args
+    }
 }
 
 test "programs_have_defaults_when_the_variables_are_unset_or_blank" {
     let unset: Vec<(str, str)> = []
-    let envs: Vec<Map<str, str>> = [
-        vars(unset),
-        vars([("EMELA_JS_HOST", ""), ("EMELA_WASMTIME", ""), ("EMELA_CC", "  ")]),
+    let envs: Vec<std.sys.EnvMap> = [
+        vars(unset)?,
+        vars([("EMELA_JS_HOST", ""), ("EMELA_WASMTIME", ""), ("EMELA_CC", "  ")])?,
     ]
     for env in envs {
-        assert emela.driver.js_host_in({ k => env.lookup(k) }).program == "node"
-        assert emela.driver.wasmtime_program_in({ k => env.lookup(k) }) == "wasmtime"
-        let cc = emela.driver.cc_command_in { k => env.lookup(k) }
-        assert cc.0 == "cc"
-        assert cc.1.is_empty()
+        provide { std.sys.Env.Fixed(env.clone()) } {
+            assert emela.driver.js_host().program == "node"
+            assert emela.driver.wasmtime_program() == "wasmtime"
+            let cc = emela.driver.cc_command()
+            assert cc.0 == "cc"
+            assert cc.1.is_empty()
+        }
     }
 }
 
@@ -323,7 +333,7 @@ test "a_node_that_is_new_enough" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let node = fake(dir.path(), "node", "#!/bin/sh\necho node 24.11.0\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         let c = check(js_spec(env), env)
         assert c.name == "node"
         assert c.status == .Ok
@@ -339,7 +349,7 @@ test "a_node_that_is_too_old" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let node = fake(dir.path(), "node", "#!/bin/sh\necho node 20.1.0\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         let c = check(js_spec(env), env)
         assert c.status == .TooOld
         assert c.version == .Some("20.1.0")
@@ -354,7 +364,7 @@ test "a_bun_is_named_and_compared_with_the_minimum_of_bun" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let bun = fake(dir.path(), "bun", "#!/bin/sh\necho bun 1.4.4\n", "755")?
-        let env = on_path(dir.path(), [("EMELA_JS_HOST", "bun")])
+        let env = on_path(dir.path(), [("EMELA_JS_HOST", "bun")])?
         let ok = check(js_spec(env), env)
         assert ok.name == "bun"
         assert ok.status == .Ok
@@ -375,7 +385,7 @@ test "the_js_host_is_started_with_the_probe_module" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "node", "#!/bin/sh\nif [ \"$$1\" = --version ]; then echo v20.1.0; fi\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         let c = check(js_spec(env), env)
         assert c.status == .Ok
         assert c.version.is_none()
@@ -386,7 +396,7 @@ test "a_missing_js_host_is_named_by_its_command" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_JS_HOST", "bun")])
+        let env = on_path(empty.path(), [("EMELA_JS_HOST", "bun")])?
         let c = check(js_spec(env), env)
         assert c.name == "bun"
         assert c.status == .Missing
@@ -400,7 +410,7 @@ test "a_missing_wasmtime" {
         // The example of `[cmd.doctor]`.
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [])
+        let env = on_path(empty.path(), [])?
         let c = check(wasm_spec(env), env)
         assert c.name == "wasmtime"
         assert c.status == .Missing
@@ -415,7 +425,7 @@ test "a_missing_program_named_by_a_path" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_WASMTIME", "/nonexistent/wasmtime")])
+        let env = on_path(empty.path(), [("EMELA_WASMTIME", "/nonexistent/wasmtime")])?
         let c = check(wasm_spec(env), env)
         assert c.status == .Missing
         assert c.executable == "/nonexistent/wasmtime"
@@ -428,7 +438,7 @@ test "a_wasmtime_whose_version_cannot_be_read_passes" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "wasmtime", "#!/bin/sh\necho hello\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         let c = check(wasm_spec(env), env)
         assert c.status == .Ok
         assert c.version.is_none()
@@ -442,7 +452,7 @@ test "a_node_that_cannot_start" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let node = fake(dir.path(), "node", "#!/nonexistent/sh\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         let c = check(js_spec(env), env)
         assert c.status == .Failed
         assert c.executable == node
@@ -462,10 +472,12 @@ priv fn fake_cc(dir: str, compile: str) -> str needs { std.sys.Fs, std.sys.Proce
 }
 
 /// The check of the native target: the first step, and then `check_cc_links`.
-priv fn check_native(env: Map<str, str>) -> emela.driver.ProgramCheck needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
-    let p = check(emela.driver.cc_spec({ k => env.lookup(k) }), env)
-    emela.driver.check_cc_links(mut p) { k => env.lookup(k) }
-    p
+priv fn check_native(env: std.sys.EnvMap) -> emela.driver.ProgramCheck needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        let p = emela.driver.doctor_check(emela.driver.cc_spec())
+        emela.driver.check_cc_links(mut p)
+        p
+    }
 }
 
 test "a_c_compiler_from_emela_cc" {
@@ -475,7 +487,7 @@ test "a_c_compiler_from_emela_cc" {
         let cc = fake_cc(dir.path(), "touch main")?
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_CC", cc.clone())])
+        let env = on_path(empty.path(), [("EMELA_CC", cc.clone())])?
         let c = check_native(env)
         assert c.name == "cc"
         assert c.status == .Ok
@@ -497,7 +509,7 @@ test "the_c_compiler_compiles_and_links_a_program" {
         let cc = fake_cc(dir.path(), "cp probe.c '$copy'; pwd > '$pwd'")?
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_CC", cc.clone()), ("EMELA_CC_ARGS", "-std=c23 -lsqlite3")])
+        let env = on_path(empty.path(), [("EMELA_CC", cc.clone()), ("EMELA_CC_ARGS", "-std=c23 -lsqlite3")])?
         let c = check_native(env)
         assert c.status == .Ok
         assert c.args == .Some("-std=c23 -lsqlite3")
@@ -522,7 +534,7 @@ test "a_c_compiler_that_cannot_compile_against_the_c_library" {
         let cc = fake_cc(dir.path(), "echo 'In file included from probe.c:5:' >&2; echo \"probe.c:5:10: fatal error: 'stdio.h' file not found\" >&2; echo '1 error generated.' >&2; exit 1")?
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_CC", cc.clone())])
+        let env = on_path(empty.path(), [("EMELA_CC", cc.clone())])?
         let c = check_native(env)
         assert c.status == .Failed
         assert c.message == .Some("target `native` needs a C compiler that compiles and links against the C library, but `$cc` failed: probe.c:5:10: fatal error: 'stdio.h' file not found")
@@ -536,7 +548,7 @@ test "a_c_compiler_with_flags_in_emela_cc" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_CC", "clang -fsanitize=address")])
+        let env = on_path(empty.path(), [("EMELA_CC", "clang -fsanitize=address")])?
         let c = check_native(env)
         assert c.status == .Missing
         assert c.help == .Some("EMELA_CC names only the compiler; pass flags in EMELA_CC_ARGS")
@@ -547,7 +559,7 @@ test "a_missing_c_compiler" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [])
+        let env = on_path(empty.path(), [])?
         let c = check_native(env)
         assert c.status == .Missing
         assert c.executable == "cc"
@@ -573,7 +585,7 @@ test "the_default_pome_settings" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let p = pome(on_path(empty.path(), []))
+        let p = pome(on_path(empty.path(), [])?)
         let .Ok(settings) = p.settings else {
             assert false
             return
@@ -590,7 +602,7 @@ test "pome_settings_that_are_off" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "off"), ("EMELA_POMESUMDB", "off")])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "off"), ("EMELA_POMESUMDB", "off")])?
         let p = pome(env)
         let .Ok(settings) = p.settings else {
             assert false
@@ -609,7 +621,7 @@ test "pome_urls_are_masked" {
         let sumdb = "$key https://user:token@sum.example/"
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "https://user:token@p.example/,direct"), ("EMELA_POMESUMDB", sumdb)])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "https://user:token@p.example/,direct"), ("EMELA_POMESUMDB", sumdb)])?
         let .Ok(settings) = pome(env).settings else {
             assert false
             return
@@ -624,7 +636,7 @@ test "private_prefixes_are_counted_and_need_git" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPRIVATE", "github.com/acme, git.corp.example")])
+        let env = on_path(empty.path(), [("EMELA_POMEPRIVATE", "github.com/acme, git.corp.example")])?
         let p = pome(env)
         let .Ok(settings) = p.settings else {
             assert false
@@ -639,7 +651,7 @@ test "direct_alone_needs_git" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "direct")])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "direct")])?
         assert pome(env).git_required
     }
 }
@@ -648,7 +660,7 @@ test "invalid_pome_settings_are_reported" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])?
         let p = pome(env)
         let .Err(error) = p.settings else {
             assert false
@@ -664,7 +676,7 @@ test "pome_settings_do_not_need_a_home_directory" {
         // The cache directory is not reported, so a missing home is not an error.
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let p = pome(on_path(empty.path(), []))
+        let p = pome(on_path(empty.path(), [])?)
         assert p.settings.is_ok()
     }
 }
@@ -674,7 +686,7 @@ test "git_is_checked" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let git = fake(dir.path(), "git", "#!/bin/sh\necho 'git version 2.51.0'\n", "755")?
-        let p = pome(on_path(dir.path(), []))
+        let p = pome(on_path(dir.path(), [])?)
         assert p.git.name == "git"
         assert p.git.status == .Ok
         assert p.git.executable == git
@@ -686,7 +698,7 @@ test "a_missing_git" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let p = pome(on_path(empty.path(), []))
+        let p = pome(on_path(empty.path(), [])?)
         assert p.git.status == .Missing
         assert p.git.message == .Some("fetching Pomes needs git, but `git` is not on PATH")
         // No command reports a diagnostic with help for git.
@@ -708,7 +720,7 @@ test "no_target_is_required_by_default" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let r = report(.None, on_path(empty.path(), []))
+        let r = report(.None, on_path(empty.path(), [])?)
         let want: Vec<(emela.driver.Target, bool)> = [(.Js, false), (.Native, false), (.Wasm, false)]
         assert targets(r) == want
     }
@@ -718,7 +730,7 @@ test "the_required_target_is_marked" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let r = report(.Some(.Wasm), on_path(empty.path(), []))
+        let r = report(.Some(.Wasm), on_path(empty.path(), [])?)
         let want: Vec<(emela.driver.Target, bool)> = [(.Js, false), (.Native, false), (.Wasm, true)]
         assert targets(r) == want
         let names: Vec<str> = []
@@ -734,7 +746,7 @@ test "a_missing_program_of_a_required_target_fails" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [])
+        let env = on_path(empty.path(), [])?
         assert emela.driver.doctor_exit_code(report(.Some(.Wasm), env)) == 1
     }
 }
@@ -744,7 +756,7 @@ test "missing_programs_of_other_targets_pass" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "node", "#!/bin/sh\necho node 24.11.0\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         // cc, wasmtime and git are missing, but only js is required.
         assert emela.driver.doctor_exit_code(report(.Some(.Js), env)) == 0
         assert emela.driver.doctor_exit_code(report(.None, env)) == 0
@@ -756,7 +768,7 @@ test "a_too_old_program_of_a_required_target_fails" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "node", "#!/bin/sh\necho node 20.1.0\n", "755")?
-        let env = on_path(dir.path(), [])
+        let env = on_path(dir.path(), [])?
         assert emela.driver.doctor_exit_code(report(.Some(.Js), env)) == 1
     }
 }
@@ -765,15 +777,15 @@ test "a_missing_git_fails_only_when_it_is_required" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let not_required = on_path(empty.path(), [])
+        let not_required = on_path(empty.path(), [])?
         assert emela.driver.doctor_exit_code(report(.None, not_required)) == 0
-        let required = on_path(empty.path(), [("EMELA_POMEPRIVATE", "github.com/acme")])
+        let required = on_path(empty.path(), [("EMELA_POMEPRIVATE", "github.com/acme")])?
         assert emela.driver.doctor_exit_code(report(.None, required)) == 1
 
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "git", "#!/bin/sh\necho 'git version 2.51.0'\n", "755")?
-        let present = on_path(dir.path(), [("EMELA_POMEPRIVATE", "github.com/acme")])
+        let present = on_path(dir.path(), [("EMELA_POMEPRIVATE", "github.com/acme")])?
         assert emela.driver.doctor_exit_code(report(.None, present)) == 0
     }
 }
@@ -783,7 +795,7 @@ test "invalid_pome_settings_do_not_change_the_exit_code" {
         // `[cmd.doctor]` sets the exit code from the required programs and git alone.
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])?
         assert emela.driver.doctor_exit_code(report(.None, env)) == 0
     }
 }
@@ -793,32 +805,32 @@ test "invalid_pome_settings_do_not_change_the_exit_code" {
 const EMELA: str = "0.28.0+4e84642"
 
 /// Every program is missing, `wasm` is required, and the Pome settings are the defaults.
-priv fn nothing_installed() -> emela.driver.DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn nothing_installed() -> emela.driver.DoctorReport needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let empty = tempdir()?
     defer std.r#test.TempDir.close_quiet(move empty)
-    report(.Some(.Wasm), on_path(empty.path(), []))
+    report(.Some(.Wasm), on_path(empty.path(), [])?)
 }
 
 /// node and cc pass, wasmtime is too old, git passes and is required by a private prefix, and
 /// the proxy and the checksum database are off. Rust renders inside; here the report comes back
 /// with the directory, whose paths the caller shows as `[DIR]` (rendering reads no files).
-priv fn some_installed() -> (emela.driver.DoctorReport, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn some_installed() -> (emela.driver.DoctorReport, str) needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let dir = tempdir()?
     defer std.r#test.TempDir.close_quiet(move dir)
     let _ = fake(dir.path(), "node", "#!/bin/sh\necho node 24.11.0\n", "755")?
     let _ = fake(dir.path(), "cc", "#!/bin/sh\necho 'Apple clang version 17.0.0 (clang-1700)'\necho 'Target: arm64'\n", "755")?
     let _ = fake(dir.path(), "wasmtime", "#!/bin/sh\necho 'wasmtime 20.0.0'\n", "755")?
     let _ = fake(dir.path(), "git", "#!/bin/sh\necho 'git version 2.51.0'\n", "755")?
-    let env = on_path(dir.path(), [("EMELA_POMEPROXY", "off"), ("EMELA_POMESUMDB", "off"), ("EMELA_POMEPRIVATE", "github.com/acme")])
+    let env = on_path(dir.path(), [("EMELA_POMEPROXY", "off"), ("EMELA_POMESUMDB", "off"), ("EMELA_POMEPRIVATE", "github.com/acme")])?
     (report(.Some(.Js), env), dir.path().clone())
 }
 
-priv fn some_installed_text(color: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn some_installed_text(color: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let (r, dir) = some_installed()?
     emela.driver.doctor_render_text(r, EMELA, color).replace(dir, "[DIR]")
 }
 
-priv fn some_installed_json() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+priv fn some_installed_json() -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let (r, dir) = some_installed()?
     emela.driver.doctor_render_json(r, EMELA).replace(dir, "[DIR]")
 }
@@ -895,7 +907,7 @@ test "text_of_a_program_without_a_version" {
         let dir = tempdir()?
         defer std.r#test.TempDir.close_quiet(move dir)
         let _ = fake(dir.path(), "wasmtime", "#!/bin/sh\necho hello\n", "755")?
-        let r = report(.None, on_path(dir.path(), []))
+        let r = report(.None, on_path(dir.path(), [])?)
         let text = emela.driver.doctor_render_text(r, EMELA, false).replace(dir.path(), "[DIR]")
         assert text.contains("\nwasm\n  ok       wasmtime ([DIR]/wasmtime)\n")
     }
@@ -905,7 +917,7 @@ test "text_of_invalid_pome_settings" {
     provide { std.sys.Host } {
         let empty = tempdir()?
         defer std.r#test.TempDir.close_quiet(move empty)
-        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])
+        let env = on_path(empty.path(), [("EMELA_POMEPROXY", "ftp://p.example")])?
         let text = emela.driver.doctor_render_text(report(.None, env), EMELA, false)
         assert text.ends_with("\npome\n  failed   EMELA_POMEPROXY: `ftp://p.example` is neither a URL nor `direct`\n  missing  fetching Pomes needs git, but `git` is not on PATH\n")
     }

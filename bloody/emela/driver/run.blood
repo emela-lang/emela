@@ -113,17 +113,16 @@ pub fn exit_code(status: std.sys.Exit) -> i32 {
 /// An environment variable overriding the `wasmtime` executable; `wasmtime` on PATH otherwise.
 pub const WASMTIME_ENV: str = "EMELA_WASMTIME"
 
-/// `EMELA_WASMTIME` if it is set and not empty, otherwise `wasmtime`. `env` looks a variable up.
-pub fn wasmtime_program_in(env: str -> Option<str>) -> str {
-    match env(WASMTIME_ENV) {
+/// `EMELA_WASMTIME` if it is set and not empty, otherwise `wasmtime`.
+///
+/// Rust has `wasmtime_program_in(env)`, taking the lookup as a closure for the tests, beside
+/// `wasmtime_program()`; here the environment is the service [[std.sys.Env]], which a test
+/// provides as `std.sys.Env.Fixed(..)`, so one function does both.
+pub fn wasmtime_program() -> str needs { std.sys.Env } {
+    match std.sys.Env.var(WASMTIME_ENV) {
         .Some(v) if !v.is_empty() => v
         _ => "wasmtime"
     }
-}
-
-/// `EMELA_WASMTIME` if set, otherwise `wasmtime`.
-pub fn wasmtime_program() -> str needs { std.sys.Env } {
-    wasmtime_program_in { key => std.sys.Env.var(key) }
 }
 
 /// The oldest wasmtime major version that runs WASI 0.3 components with `-S p3=y`.

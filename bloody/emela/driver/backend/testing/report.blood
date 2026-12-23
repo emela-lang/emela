@@ -126,11 +126,12 @@ pub const AGENT_ENV_VARS: [str; 12] = [
     "CURSOR_AGENT",
 ]
 
-/// Whether the command runs inside a coding agent, reading the environment through `var`
-/// ([[std.sys.Env]]'s `var` in the CLI).
-pub fn runs_in_agent(var: str -> Option<str>) -> bool {
+/// Whether the command runs inside a coding agent: one of [[emela.driver.AGENT_ENV_VARS]] is set
+/// and not empty. Rust takes the lookup as a closure; here it is the service [[std.sys.Env]],
+/// which a test provides as `std.sys.Env.Fixed(..)`.
+pub fn runs_in_agent() -> bool needs { std.sys.Env } {
     for name in AGENT_ENV_VARS {
-        if var(name) is .Some(value) && !value.is_empty() {
+        if std.sys.Env.var(name) is .Some(value) && !value.is_empty() {
             return true
         }
     }
