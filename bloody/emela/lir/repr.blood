@@ -1,0 +1,79 @@
+/// Representation types: how a value of a Core type is held by the backends.
+namespace emela.lir
+
+/// How a value is held. Memory layout (field offsets, pointer width) is not decided here; that is
+/// the backend's.
+@derive(Copy, Eq, Hash)
+pub enum Repr {
+    /// A 32-bit integer: Int, Bool, and the tag of an enum whose constructors take no arguments.
+    I32
+    I64
+    F64
+    /// A reference to a heap value or a host value.
+    Ref
+    /// No value: `()` and `Never`. No variable has it; a function returning it returns nothing.
+    Void
+}
+
+pub fn Repr.name(r: Repr) -> str {
+    match r {
+        .I32 => "i32"
+        .I64 => "i64"
+        .F64 => "f64"
+        .Ref => "ref"
+        .Void => "void"
+    }
+}
+
+impl std.Show for Repr {
+    fn show(r: Self, mut s: str) { s.push(r.name()) }
+}
+
+/// The representation of a value of the Core type.
+///
+/// - Int, UInt8, UInt, Bool → `i32`; Int64, UInt64 → `i64`; Float → `f64`; `()`, Never → none.
+///   An unsigned value is held as its bits (UInt 4294967295 is the `i32` -1); the operations of
+///   `PrimTy.U8`, `PrimTy.U32` and `PrimTy.U64` read them as unsigned
+/// - String, Bytes, List, Array, tuples, functions, handlers, evidence tables, cells, fiber
+///   scopes, Any → `ref`
+/// - An enum whose constructors all take no arguments → `i32` (the tag); other enums → `ref`.
+///   Error enums are always `ref` (errors of different enums must be told apart at run time), and
+///   so are `@external type`s (host handles, `EnumDef.external`) and other enums without
+///   constructors.
+///
+/// A type parameter is not expected after monomorphisation; it is treated as `ref` (boxed).
+pub fn repr_of(core: emela.core.Module, ty: emela.core.TypeId) -> Repr {
+    repr_of_type(core, core.ty(ty))
+}
+
+/// The representation of a value of the Core type with the structure ([[emela.lir.repr_of]]).
+pub fn repr_of_type(core: emela.core.Module, t: emela.core.Type) -> Repr {
+    match t {
+        .Int | .UInt8 | .UInt | .Bool => .I32
+        .Int64 | .UInt64 => .I64
+        .Float => .F64
+        // A set type argument (`Type.Set`) is not the type of a value.
+        .Unit | .Never | .Set(_) => .Void
+        .Enum(id, _) => enum_repr(core, id)
+        .String | .Bytes | .Array(_) | .Tuple(_) | .List(_) | .Fn(_) | .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any | .Param(_) => .Ref
+    }
+}
+
+/// The representation of the values of an enum (see [[emela.lir.repr_of]]).
+pub fn enum_repr(core: emela.core.Module, id: emela.core.EnumId) -> Repr {
+    let def = core.enums[id.index()]
+    if !def.error && !def.external && !def.variants.is_empty() && def.variants.all({ v => v.fields.is_empty() }) {
+        .I32
+    } else {
+        .Ref
+    }
+}
+
+/// The representation of `ty` with `Type.Param(i)` replaced by `args[i]`, without interning the
+/// substituted type: only the outermost constructor decides the representation.
+pub fn repr_of_subst(core: emela.core.Module, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> Repr {
+    match core.ty(ty) {
+        .Param(i) if i < args.len() => repr_of(core, args[i])
+        _ => repr_of(core, ty)
+    }
+}

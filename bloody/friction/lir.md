@@ -1,0 +1,44 @@
+# Blood friction: emela/lir
+
+What got in the way while porting `crates/emela-lir` to Blood v0.0.19. Each entry has a minimal
+example and the workaround used. Newest last.
+
+## A struct that holds a view taints what goes into it
+
+```blood
+pub struct B { core: view emela.core.Module, f: Vec<str> }
+pub fn B.new(core: emela.core.Module) -> B from { core } { B { core, f: [] } }
+pub fn B.finish(move b: B) -> Vec<str> { b.f }            // caller: view_escapes
+pub fn B.seq(mut b: B, build: (mut B) -> ()) { build(mut b) }
+
+let i = VarId { raw: 3 }
+b.seq() { b => b.seq() { b => b.push(.Var(i)) } }         // view_escapes: `b` borrows `i`
+```
+
+Moving an owned field out of such a struct is refused at the caller (`from {}` on the result does
+not help; `std.mem.take(mut b.f)` with `mut b` does), and a closure passed to one of its methods
+from inside another closure is taken to escape into it, even when it only captures a `Copy`
+value. The same struct without the view field accepts both. The Rust `FnBuilder` borrows the Core
+module, and the tests nest builder closures three deep. Workaround: `FnBuilder` keeps
+`repr_of` of every type the Core module has when it is made (`reprs: Vec<Repr>`); while the Rust
+builder borrows the module nothing can add a type to it, so the answers are the same.
+
+## A view of a struct's view field dies when the struct is written
+
+```blood
+priv struct Printer { f: view Function, out: str }
+priv fn Printer.seq(mut p: Printer, id: SeqId) {
+    let seq = p.f.seqs[id.index()]
+    p.out.push("{")            // LenderKilled: lender was overwritten while a loan was live
+    for s in seq.stmts { .. }
+}
+```
+
+Workaround: the dump's `Printer` holds only the views (`@derive(Copy)`), and the text being
+written is a separate `Writer` passed as `mut w`.
+
+## A function cannot return a `mut` view
+
+`pub fn FnBuilder.function_mut(mut b: FnBuilder) -> mut Function from { b } { mut b.f }` is a
+syntax error ("mutability goes before the parameter name"). Workaround: no such accessor; the
+fields that callers need to change are reached through methods of the owner.

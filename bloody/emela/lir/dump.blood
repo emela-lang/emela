@@ -1,0 +1,551 @@
+/// Renders LIR as readable text, for test snapshots and investigation.
+///
+/// In the manner of the Core IR dump (`emela.core.dump`): `%n` for variables, with their
+/// representation and Core types where defined (`x%3: i32 (Int)`), `'l%n` for labels, `[i32]` on
+/// primitive operations, `!` after suspending calls and `on_fail 'l%n` / `on_fail fail` after
+/// fallible ones. Each statement is on its own line, as `dst = value` or just `value` without a
+/// destination; a sequence ends with its terminator, except that a `yield` without value is not
+/// written. The keywords are those of the LIR design (`call`, `call_indirect`, `call_op`,
+/// `builtin`, `make`, `field`, `tag`, `closure`, `ev_lookup`, `ev_extend`, `handler`, `fiber`,
+/// `block`, `break`, `loop`, `recur`, `protect`, `cleanup`), plus `is_error`, `as_error`,
+/// `runtime` and `coerce`, and those of the Heap IR (`make_closure f[captures]`, `env_get e#i`,
+/// `env[types]` after the signature of a lifted function, and `on_suspend #state [saved]` after a
+/// value with a suspension edge); the placeholder of `()` in a container is `()`. Functions are
+/// printed in ID order. The output is deterministic and not meant to be parsed back.
+///
+/// ```text
+/// export fn fact(n%0: i32 (Int)) -> i32 (Int) {
+///   r%3: i32 (Int) = loop(i%1: i32 (Int) = n%0, acc%2: i32 (Int) = 1) {
+///     z%4: i32 (Bool) = i%1 ==[i32] 0
+///     v%5: i32 (Int) = if z%4 {
+///       yield acc%2
+///     } else {
+///       j%6: i32 (Int) = i%1 -[i32] 1
+///       a%7: i32 (Int) = acc%2 *[i32] i%1
+///       recur(j%6, a%7)
+///     }
+///     yield v%5
+///   }
+///   return r%3
+/// }
+/// ```
+namespace emela.lir.dump
+
+/// Every function, in ID order.
+pub fn dump(m: emela.lir.Module) -> str {
+    let out = ""
+    for f in m.functions {
+        if !out.is_empty() {
+            out.push("\n")
+        }
+        out.push(dump_function(m, f))
+    }
+    out
+}
+
+/// One function. `f` need not be in the module yet; direct calls name the module's functions.
+pub fn dump_function(m: emela.lir.Module, f: emela.lir.Function) -> str {
+    let p = Printer { m, f }
+    let w = Writer { out: "", indent: 0 }
+    p.function(mut w)
+    w.out
+}
+
+/// What the dump reads. The text being written is apart ([[emela.lir.dump.Writer]]), so that
+/// views into the function stay valid while it grows.
+@derive(Copy)
+priv struct Printer {
+    m: view emela.lir.Module
+    f: view emela.lir.Function
+}
+
+/// The text written so far and the current indentation.
+priv struct Writer {
+    out: str
+    indent: u64
+}
+
+priv fn Printer.function(p: Printer, mut w: Writer) {
+    let f = p.f
+    if f.exported {
+        w.out.push("export ")
+    }
+    if f.suspends {
+        w.out.push("suspend ")
+    }
+    if f.constant {
+        w.out.push("const ")
+    }
+    if f.external.is_some() {
+        w.out.push("external ")
+    }
+    let params: Vec<str> = []
+    for v in f.params {
+        params.push(p.binder(v))
+    }
+    let ret_repr = emela.lir.repr_of(p.m.core, f.ret)
+    w.out.push("fn ${f.name}(${std.text.join(params, ", ")}) -> ${ret_repr.name()} (${core_ty(p.m.core, f.ret)})")
+    if f.fails {
+        w.out.push(" fails")
+    }
+    if p.m.stage >= .DefectsExplicit && f.defects {
+        w.out.push(" defects")
+    }
+    if f.env is .Some(env) {
+        let tys: Vec<str> = []
+        for t in env {
+            tys.push(core_ty(p.m.core, t))
+        }
+        w.out.push(" env[${std.text.join(tys, ", ")}]")
+    }
+    if f.external is .Some(ext) {
+        let bindings: Vec<str> = []
+        for b in ext.bindings {
+            bindings.push("${b.target}[${host_ref(b.host)}]")
+        }
+        w.out.push(" = ${std.text.join(bindings, " ")}\n")
+        return
+    }
+    w.out.push(" ")
+    match f.body {
+        .Some(body) => p.seq(mut w, body)
+        .None => w.out.push("<no body>")
+    }
+    w.out.push("\n")
+}
+
+priv fn Printer.var(p: Printer, v: emela.lir.VarId) -> str {
+    "${p.f.vars[v.index()].hint}%${v.raw}"
+}
+
+/// A variable where it is defined, with its types.
+priv fn Printer.binder(p: Printer, v: emela.lir.VarId) -> str {
+    let data = p.f.vars[v.index()]
+    "${p.var(v)}: ${data.repr.name()} (${core_ty(p.m.core, data.ty)})"
+}
+
+priv fn Printer.label(p: Printer, l: emela.lir.LabelId) -> str {
+    "'${p.f.labels[l.index()].hint}%${l.raw}"
+}
+
+priv fn Printer.operand(p: Printer, o: emela.lir.Operand) -> str {
+    match o {
+        .Var(v) => p.var(v)
+        .Const(c) => const_text(c)
+    }
+}
+
+priv fn Printer.operands(p: Printer, os: [emela.lir.Operand]) -> str {
+    let parts: Vec<str> = []
+    for o in os {
+        parts.push(p.operand(o))
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn Printer.vars(p: Printer, vs: [emela.lir.VarId]) -> str {
+    let parts: Vec<str> = []
+    for v in vs {
+        parts.push(p.var(v))
+    }
+    std.text.join(parts, ", ")
+}
+
+priv fn Printer.ctor_name(p: Printer, c: emela.core.CtorRef) -> str {
+    "${p.m.core.enums[c.enum_id.index()].name}.${p.m.core.variant(c).name}"
+}
+
+priv fn Printer.effect_name(p: Printer, e: emela.core.EffectId) -> str {
+    p.m.core.effects[e.index()].name.clone()
+}
+
+priv fn Writer.newline(mut w: Writer) {
+    w.out.push("\n")
+    for _ in 0..w.indent {
+        w.out.push("  ")
+    }
+}
+
+/// A sequence in `{` and `}`.
+priv fn Printer.seq(p: Printer, mut w: Writer, id: emela.lir.SeqId) {
+    let seq = p.f.seqs[id.index()]
+    if seq.stmts.is_empty() && seq.term.is_bare_yield() {
+        w.out.push("{}")
+        return
+    }
+    w.out.push("{")
+    w.indent += 1
+    for s in seq.stmts {
+        w.newline()
+        p.stmt(mut w, s)
+    }
+    if !seq.term.is_bare_yield() {
+        w.newline()
+        p.term(mut w, seq.term)
+    }
+    w.indent -= 1
+    w.newline()
+    w.out.push("}")
+}
+
+priv fn Printer.with_value(p: Printer, kw: str, v: Option<emela.lir.Operand>) -> str {
+    match v {
+        .Some(x) => "$kw ${p.operand(x)}"
+        .None => kw.clone()
+    }
+}
+
+priv fn Printer.term(p: Printer, mut w: Writer, t: emela.lir.Term) {
+    let text: str = match t {
+        .Yield(v) => p.with_value("yield", v)
+        .Return(v) => p.with_value("return", v)
+        .Fail(v) => "fail ${p.operand(v)}"
+        .Break { label, value } => match value {
+            .Some(v) => "break ${p.label(label)}(${p.operand(v)})"
+            .None => "break ${p.label(label)}"
+        }
+        .Recur(args) => "recur(${p.operands(args)})"
+        .Defect(msg, at) => match at {
+            .None => "defect(${p.operand(msg)})"
+            .Some(loc) => "defect(${p.operand(msg)}) at ${rsfmt.debug_str(loc)}"
+        }
+        .Unwind => "unwind"
+        .Unreachable => "unreachable"
+    }
+    w.out.push(text)
+}
+
+priv fn Printer.stmt(p: Printer, mut w: Writer, id: emela.lir.StmtId) {
+    let s = p.f.stmts[id.index()]
+    if s.dst() is .Some(dst) {
+        w.out.push("${p.binder(dst)} = ")
+    }
+    match s {
+        .Let { value, on_defect, on_suspend, .. } => {
+            p.value(mut w, value)
+            if on_suspend is .Some(edge) {
+                w.out.push(" on_suspend #${edge.state} [${p.vars(edge.saved)}]")
+            }
+            match value {
+                .Call { on_fail: .Some(.Handle { body, .. }), .. } | .Fiber { on_fail: .Some(.Handle { body, .. }), .. } => {
+                    w.out.push(" ")
+                    p.landing(mut w, body)
+                }
+                _ => {}
+            }
+            if on_defect is .Some(l) {
+                w.out.push(" on_defect ")
+                p.landing(mut w, l)
+            }
+        }
+        .If { cond, then, else_, .. } => {
+            w.out.push("if ${p.operand(cond)} ")
+            p.seq(mut w, then)
+            w.out.push(" else ")
+            p.seq(mut w, else_)
+        }
+        .Switch { on, cases, default, .. } => {
+            match on {
+                .Tag(v) => w.out.push("switch tag(${p.var(v)}) {")
+                .Lit(v) => w.out.push("switch ${p.var(v)} {")
+            }
+            w.indent += 1
+            for case in cases {
+                w.newline()
+                let keys: Vec<str> = []
+                for key in case.keys {
+                    keys.push(p.case_key(key, on))
+                }
+                w.out.push("case ${std.text.join(keys, ", ")} ")
+                p.seq(mut w, case.body)
+            }
+            if default is .Some(d) {
+                w.newline()
+                w.out.push("default ")
+                p.seq(mut w, d)
+            }
+            w.indent -= 1
+            w.newline()
+            w.out.push("}")
+        }
+        .Loop { vars, inits, body, .. } => {
+            let bindings: Vec<str> = []
+            for i in 0..std.num.min(vars.len(), inits.len()) {
+                bindings.push("${p.binder(vars[i])} = ${p.operand(inits[i])}")
+            }
+            w.out.push("loop(${std.text.join(bindings, ", ")}) ")
+            p.seq(mut w, body)
+        }
+        .Block { label, body, .. } => {
+            w.out.push("block ${p.label(label)} ")
+            p.seq(mut w, body)
+        }
+        .Dup(v) => w.out.push("dup ${p.var(v)}")
+        .Drop(v) => w.out.push("drop ${p.var(v)}")
+        .Protect { body, cleanup, .. } => {
+            w.out.push("protect ")
+            p.seq(mut w, body)
+            w.out.push(" cleanup ")
+            p.seq(mut w, cleanup)
+        }
+    }
+}
+
+priv fn Printer.case_key(p: Printer, key: emela.lir.CaseKey, on: emela.lir.SwitchOn) -> str {
+    match key {
+        .Variant(i) => match on {
+            .Tag(v) => match p.m.core.ty(p.f.vars[v.index()].ty) {
+                .Enum(id, _) => p.ctor_name(emela.core.CtorRef { enum_id: id, variant: i })
+                _ => "#$i"
+            }
+            .Lit(_) => "#$i"
+        }
+        .Lit(c) => const_text(c)
+    }
+}
+
+priv fn Printer.on_fail(p: Printer, on_fail: Option<emela.lir.OnFail>) -> str {
+    match on_fail {
+        .None => ""
+        .Some(.Break(l)) => " on_fail ${p.label(l)}"
+        .Some(.Propagate) => " on_fail fail"
+        .Some(.Handle { error, .. }) => " on_fail(${p.binder(error)})"
+    }
+}
+
+/// A landing (`on_fail(e) { … }`, `on_defect { … }`): on one line if it is just its terminator.
+priv fn Printer.landing(p: Printer, mut w: Writer, id: emela.lir.SeqId) {
+    let seq = p.f.seqs[id.index()]
+    if seq.stmts.is_empty() {
+        w.out.push("{ ")
+        p.term(mut w, seq.term)
+        w.out.push(" }")
+    } else {
+        p.seq(mut w, id)
+    }
+}
+
+/// The name of operation `op` of the effect, or `?` past its operations.
+priv fn op_name(def: emela.core.EffectDef, op: u64) -> str {
+    match def.ops.get_view(op) {
+        .Some(o) => o.name.clone()
+        .None => "?"
+    }
+}
+
+priv fn Printer.value(p: Printer, mut w: Writer, v: emela.lir.Value) {
+    let text: str = match v {
+        .Const(c) => const_text(c)
+        .Prim { op, ty, args } => {
+            if args.len() == 1 {
+                "${op.symbol()}[${ty.name()}] ${p.operand(args[0])}"
+            } else if args.len() == 2 {
+                "${p.operand(args[0])} ${op.symbol()}[${ty.name()}] ${p.operand(args[1])}"
+            } else {
+                "${op.symbol()}[${ty.name()}](${p.operands(args)})"
+            }
+        }
+        .Call { callee, args, suspends, on_fail } => {
+            let c: str = match callee {
+                .Direct(f) => "call ${p.m.functions[f.index()].name}"
+                .Indirect(x) => "call_indirect ${p.var(x)}"
+                .Op { handler, effect, op } => {
+                    let def = p.m.core.effects[effect.index()]
+                    "call_op ${p.var(handler)}.${def.name}#${op_name(def, op)}"
+                }
+            }
+            let bang: str = if suspends { "!" } else { "" }
+            "$c(${p.operands(args)})$bang${p.on_fail(on_fail)}"
+        }
+        .Builtin { op, args } => "builtin ${op.info().path()}(${p.operands(args)})"
+        .Make { ctor, args } => {
+            if args.is_empty() {
+                "make ${p.ctor_name(ctor)}"
+            } else {
+                "make ${p.ctor_name(ctor)}(${p.operands(args)})"
+            }
+        }
+        .Field { base, ctor, index } => {
+            // The index is what the IR holds; the name is added for readability if present.
+            let name: str = match p.m.core.variant(ctor).fields {
+                .Named(names) if index < names.len() => ".${names[index]}"
+                _ => ""
+            }
+            "field ${p.var(base)} ${p.ctor_name(ctor)}$name#$index"
+        }
+        .Tag(x) => "tag ${p.var(x)}"
+        .Tuple(es) => "tuple(${p.operands(es)})"
+        .TupleGet { base, index } => "tuple_get ${p.var(base)}#$index"
+        .List { elems, tail } => {
+            let parts: Vec<str> = []
+            for e in elems {
+                parts.push(p.operand(e))
+            }
+            if tail is .Some(t) {
+                parts.push("..${p.operand(t)}")
+            }
+            "list[${std.text.join(parts, ", ")}]"
+        }
+        .ListIsEmpty(x) => "list_is_empty ${p.var(x)}"
+        .ListHead(x) => "list_head ${p.var(x)}"
+        .ListTail(x) => "list_tail ${p.var(x)}"
+        .FnRef(f) => "fn_ref ${p.m.functions[f.index()].name}"
+        .Closure(c) => {
+            let params: Vec<str> = []
+            for x in c.params {
+                params.push(p.binder(x))
+            }
+            let kw: str = if c.suspends { "suspend " } else { "" }
+            w.out.push("${kw}closure(${std.text.join(params, ", ")}) [${p.vars(c.captures)}] ")
+            p.seq(mut w, c.body)
+            return
+        }
+        .MakeClosure { function, captures } => "make_closure ${p.m.functions[function.index()].name}[${p.vars(captures)}]"
+        .EnvGet { env, index } => "env_get ${p.var(env)}#$index"
+        .EvLookup { ev, effect } => "ev_lookup(${p.var(ev)}, ${p.effect_name(effect)})"
+        .EvExtend { base, bindings } => {
+            let parts: Vec<str> = []
+            for (e, h) in bindings {
+                parts.push("${p.effect_name(e)}: ${p.var(h)}")
+            }
+            match base {
+                .Some(b) => "ev_extend(${p.var(b)}, [${std.text.join(parts, ", ")}])"
+                .None => "ev_extend([${std.text.join(parts, ", ")}])"
+            }
+        }
+        .Handler { name, effect, ops } => {
+            let def = p.m.core.effects[effect.index()]
+            let parts: Vec<str> = []
+            for i in 0..ops.len() {
+                parts.push("${op_name(def, i)}: ${p.var(ops[i])}")
+            }
+            "handler $name: ${def.name} { ${std.text.join(parts, ", ")} }"
+        }
+        .Fiber { op, args, on_fail } => {
+            let bang: str = if op.suspends() { "!" } else { "" }
+            "fiber ${op.name()}(${p.operands(args)})$bang${p.on_fail(on_fail)}"
+        }
+        .IsError { error, enum_id } => "is_error ${p.var(error)} ${p.m.core.enums[enum_id.index()].name}"
+        .AsError { error, enum_id } => "as_error ${p.var(error)} ${p.m.core.enums[enum_id.index()].name}"
+        .Runtime { op, args } => "runtime ${op.name()}(${p.operands(args)})"
+        .Coerce(x) => "coerce ${p.var(x)}"
+    }
+    w.out.push(text)
+}
+
+/// The Core types, written by [[emela.lir.dump.core_ty]] and joined with `, `.
+priv fn core_tys(core: emela.core.Module, ts: [emela.core.TypeId]) -> str {
+    let parts: Vec<str> = []
+    for t in ts {
+        parts.push(core_ty(core, t))
+    }
+    std.text.join(parts, ", ")
+}
+
+/// A Core type, written as the Core dump writes it (a copy: the Core dump's own function is
+/// private in Rust).
+pub fn core_ty(core: emela.core.Module, ty: emela.core.TypeId) -> str {
+    match core.ty(ty) {
+        .Int => "Int"
+        .Int64 => "Int64"
+        .UInt8 => "UInt8"
+        .UInt => "UInt"
+        .UInt64 => "UInt64"
+        .Float => "Float"
+        .Bool => "Bool"
+        .String => "String"
+        .Bytes => "Bytes"
+        .Array(t) => "Array[${core_ty(core, t)}]"
+        .Unit => "()"
+        .Never => "Never"
+        .Tuple(ts) => "(${core_tys(core, ts)})"
+        .List(t) => "List[${core_ty(core, t)}]"
+        .Enum(id, ts) => {
+            if ts.is_empty() {
+                core.enums[id.index()].name.clone()
+            } else {
+                "${core.enums[id.index()].name}[${core_tys(core, ts)}]"
+            }
+        }
+        .Param(i) => {
+            let b: u8 = 'A'
+            std.text.from_utf8([b + i.to_u8()]) ?? "?"
+        }
+        .Fn(f) => {
+            let s = "fn(${core_tys(core, f.params)}) -> ${core_ty(core, f.ret)}"
+            if f.fails {
+                s.push(" fails")
+            }
+            if f.suspends {
+                s.push(" suspends")
+            }
+            if f.ev {
+                s.push(" ev")
+            }
+            s
+        }
+        .Handler(e) => "handler ${core.effects[e.index()].name}"
+        .Evidence => "evidence"
+        .Cell(t) => "cell ${core_ty(core, t)}"
+        .FiberScope => "fiber_scope"
+        .Any => "any"
+        .Set(set) => {
+            let parts: Vec<str> = []
+            if set.fails {
+                parts.push("fails")
+            }
+            if set.suspends {
+                parts.push("suspends")
+            }
+            if set.ev {
+                parts.push("ev")
+            }
+            for q in set.params {
+                parts.push(core_ty(core, q))
+            }
+            "{${std.text.join(parts, ", ")}}"
+        }
+    }
+}
+
+/// Int64 gets an `i64` suffix, and Float always has a decimal point or exponent.
+pub fn const_text(c: emela.lir.Const) -> str {
+    match c {
+        .Int(n) => "$n"
+        .Int64(n) => "${n}i64"
+        .Float(x) => {
+            let s = ""
+            s.push_f64_shortest(x)
+            s
+        }
+        .Bool(b) => if b { "true" } else { "false" }
+        .String(s) => rsfmt.debug_str(s)
+        .Unit => "()"
+    }
+}
+
+/// `"console.log"`, `"env", "sin"`, `bundled "std/clock.mjs", "now"`, `file "/app/x.mjs", "f"`.
+priv fn host_ref(host: emela.core.HostRef) -> str {
+    match host {
+        .Global(name) => rsfmt.debug_str(name)
+        .Import { module, name } => {
+            let m: str = match module {
+                .Named(x) => rsfmt.debug_str(x)
+                .File(path) => "file ${rsfmt.debug_str(path)}"
+                .Bundled(path) => "bundled ${rsfmt.debug_str(path)}"
+            }
+            "$m, ${rsfmt.debug_str(name)}"
+        }
+    }
+}
+
+namespace emela.lir
+
+/// Every function, in ID order ([[emela.lir.dump.dump]]).
+pub fn dump(m: Module) -> str { emela.lir.dump.dump(m) }
+
+/// One function ([[emela.lir.dump.dump_function]]).
+pub fn dump_function(m: Module, f: Function) -> str { emela.lir.dump.dump_function(m, f) }
+
+/// A Core type as the dump writes it ([[emela.lir.dump.core_ty]]).
+pub fn core_ty(core: emela.core.Module, ty: emela.core.TypeId) -> str { emela.lir.dump.core_ty(core, ty) }

@@ -1,0 +1,1041 @@
+/// The Flow IR data types.
+///
+/// A function is a flat store: its variables, statements, statement sequences and labels live in
+/// per-function arenas and refer to each other by ID, so analyses can keep their results in side
+/// tables keyed by those IDs. The tree shape (which sequence a statement belongs to, which
+/// sequences a statement holds) is given by the IDs in `Seq.stmts` and in the compound
+/// statements.
+///
+/// The Rust IR keeps the arenas in `la_arena::Arena`s indexed by `Idx<T>`; here each arena is a
+/// `Vec` and each ID a `Copy` struct holding the raw index (`f.vars[v.index()]`, or the
+/// accessors [[emela.lir.Function.var]], [[emela.lir.Function.stmt]], ...). Since a `match`
+/// copies payloads, a pass that rewrites a statement in place takes it out
+/// ([[emela.lir.Function.take_stmt]]), matches it by `move` and puts the rebuilt statement back.
+namespace emela.lir
+
+/// A function, by its index in [[emela.lir.Module]]'s `functions`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct FnId {
+    pub raw: u32
+}
+
+/// A variable, by its index in [[emela.lir.Function]]'s `vars`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct VarId {
+    pub raw: u32
+}
+
+/// A statement, by its index in [[emela.lir.Function]]'s `stmts`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct StmtId {
+    pub raw: u32
+}
+
+/// A sequence, by its index in [[emela.lir.Function]]'s `seqs`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct SeqId {
+    pub raw: u32
+}
+
+/// A label, by its index in [[emela.lir.Function]]'s `labels`.
+@derive(Copy, Eq, Hash, Ord)
+pub struct LabelId {
+    pub raw: u32
+}
+
+pub fn FnId.from_index(i: u64) -> FnId { FnId { raw: i.to_u32() } }
+pub fn FnId.index(f: FnId) -> u64 { f.raw.to_u64() }
+pub fn VarId.from_index(i: u64) -> VarId { VarId { raw: i.to_u32() } }
+pub fn VarId.index(v: VarId) -> u64 { v.raw.to_u64() }
+pub fn StmtId.from_index(i: u64) -> StmtId { StmtId { raw: i.to_u32() } }
+pub fn StmtId.index(s: StmtId) -> u64 { s.raw.to_u64() }
+pub fn SeqId.from_index(i: u64) -> SeqId { SeqId { raw: i.to_u32() } }
+pub fn SeqId.index(s: SeqId) -> u64 { s.raw.to_u64() }
+pub fn LabelId.from_index(i: u64) -> LabelId { LabelId { raw: i.to_u32() } }
+pub fn LabelId.index(l: LabelId) -> u64 { l.raw.to_u64() }
+
+/// A LIR module. It owns the Core module it was made from: variables' Core types are IDs of its
+/// type table, and constructors, enums and effects are those of its definitions. The Core
+/// functions are not used (the LIR functions replace them).
+pub struct Module {
+    pub core: emela.core.Module
+    pub functions: Vec<Function>
+    /// Which passes have run, and so which constructs the functions may hold.
+    pub stage: Stage
+    /// The generated show function of each error enum, made by `from_core` for every error enum
+    /// without type parameters that the functions construct, called or not: the error's display
+    /// (`emela.core.Module.error_display`) decides between the structural `show$$E`, the function
+    /// of its Show impl, and `name$$E` (the name only) for an error that does not satisfy Show.
+    /// Backends show a failure that reaches the entry with it (`error: NotFound(id: 1)`,
+    /// `error: Retry`, `[dyn.error]`); which enum arrives is only known at run time.
+    pub error_shows: Vec<(emela.core.EnumId, FnId)>
+}
+
+/// The stage of a LIR module. The Flow IR and the Heap IR share the data types; each pass of the
+/// Heap IR forbids some constructs and allows new ones, and the verifier checks the invariants of
+/// the module's stage. Later stages include the earlier ones' invariants (the derived `Ord`
+/// follows the declaration order).
+@derive(Copy, Eq, Ord, Hash)
+pub enum Stage {
+    /// Made by `from_core`: closures nested in their functions, `defect` and `protect` with
+    /// implicit unwinding, no reference counting.
+    Flow
+    /// Closures lifted to functions taking their record as the environment (`Value.MakeClosure`,
+    /// `Value.EnvGet`); no `Value.Closure` or `Value.FnRef`.
+    ClosuresConverted
+    /// Defects and cleanups made explicit control: calls that may raise a defect have a landing
+    /// (`on_defect`), failure edges have landings (`OnFail.Handle`), `Term.Unwind` leaves a
+    /// function with the pending defect, and the cleanups of `protect` are copied onto every way
+    /// out of its body. No `Stmt.Protect`, `Term.Defect`, `OnFail.Break` or `OnFail.Propagate`.
+    DefectsExplicit
+    /// Suspending functions made resumable state machines: every value of a suspending function
+    /// that may come back suspended has an `on_suspend` edge ([[emela.lir.Suspend]]) that saves
+    /// the variables still needed into a heap frame, and fairness yields (`RuntimeOp.Yield`,
+    /// `RuntimeOp.YieldPerform`) come before suspending calls.
+    StateMachines
+    /// Reference counts explicit: `Stmt.Dup` and `Stmt.Drop` make every owned reference be
+    /// consumed exactly once on every path (see `heap.rc` for who owns what).
+    RefCounted
+}
+
+pub fn Module.new(move core: emela.core.Module) -> Module {
+    Module { core, functions: [], stage: .Flow, error_shows: [] }
+}
+
+/// The function with the ID.
+pub fn Module.function(m: Module, id: FnId) -> view Function from { m } {
+    m.functions[id.index()]
+}
+
+/// An empty function, defined later with [[emela.lir.Module.define]] (for mutual recursion).
+/// `name` must be unique in the module.
+pub fn Module.declare(mut m: Module, name: str) -> FnId {
+    let id = FnId.from_index(m.functions.len())
+    m.functions.push(Function.new(name))
+    id
+}
+
+/// Replaces the declared function. The names must agree.
+pub fn Module.define(mut m: Module, id: FnId, move f: Function) {
+    m.functions[id.index()] = f
+}
+
+/// Declares and defines in one step.
+pub fn Module.add(mut m: Module, move f: Function) -> FnId {
+    let id = FnId.from_index(m.functions.len())
+    m.functions.push(f)
+    id
+}
+
+/// A function, with its own arenas.
+pub struct Function {
+    /// Unique in the module.
+    pub name: str
+    pub exported: bool
+    /// Only parameters with a representation: a parameter of type `()` or `Never` has no variable
+    /// and no argument. The evidence table, if taken, is an ordinary last parameter (`ref`, Core
+    /// type `Evidence`).
+    pub params: Vec<VarId>
+    /// Which parameters are borrowed rather than owned, parallel to `params`. An empty vector (or
+    /// a missing entry) means that no parameter is borrowed: the owned calling convention every
+    /// function had before borrow inference. A `true` says that the caller keeps its reference for
+    /// the call: the callee only reads that parameter and never drops it, so the caller need not
+    /// `dup` the argument.
+    ///
+    /// This is a calling-convention fact, not a use: it is written by `insert_borrow_signature`
+    /// from the borrow facts after the state machines are made, and read by reference counting
+    /// and its balance check. A function that is exported, whose value is taken (an indirect
+    /// caller passes owned arguments), or that the runtime calls itself (an error `show` function
+    /// of `Module.error_shows`) keeps the owned convention, and the environment parameter of a
+    /// lifted function stays outside this vector (it is borrowed according to `env`).
+    pub borrowed: Vec<bool>
+    /// The Core type of the return value. The function returns nothing if its representation is
+    /// `Repr.Void`.
+    pub ret: emela.core.TypeId
+    /// Whether it may fail: `fail` and the `on_fail fail` edge are allowed only then, and direct
+    /// calls to it must have a failure edge.
+    pub fails: bool
+    /// Whether it may suspend (`emela.core.Function.suspends`).
+    pub suspends: bool
+    /// A const's value (`emela.core.Function.constant`).
+    pub constant: bool
+    /// For an external function, the host function; `body` is then `.None`.
+    pub external: Option<emela.core.External>
+    /// For a function lifted from a closure (Heap IR), the Core types of the captured values, in
+    /// the order of `Value.MakeClosure`'s `captures`. Its first parameter is then the environment:
+    /// the closure record itself (`ref`, with the closure's function type as its Core type),
+    /// borrowed for the call. `Value.EnvGet` reads the captures from it.
+    pub env: Option<Vec<emela.core.TypeId>>
+    /// Heap IR: how the `Stmt.Drop` statements release their value, written by `opt.drop_spec`.
+    /// A missing entry means `DropKind.Generic`, so a module the pass did not run on (the
+    /// default) is unchanged.
+    ///
+    /// The keys are the statements of this function. A copy that renumbers its statements does
+    /// not keep the map: `heap.copy.compact` clears it, and the pass runs last. (An `FxHashMap`
+    /// in Rust; nothing iterates it.)
+    pub drop_kinds: Map<StmtId, DropKind>
+    /// Heap IR, from `opt.reuse`: for each `let` whose value is a `Value.Make` that reuses a
+    /// block, the variable whose block it reuses. The `drop` that released that variable is gone;
+    /// the `Make` consumes it, and the backends give the destination the old block, release the
+    /// references its fields held, and write the new fields into it, instead of allocating.
+    ///
+    /// A missing entry means an ordinary allocation. Like `drop_kinds` the keys are statements of
+    /// this function, and a copy that renumbers statements (`heap.copy.compact`) clears it.
+    pub reuse: Map<StmtId, VarId>
+    /// Heap IR, from `opt.rc`'s local-base rule (`LirRules.rc_borrow`): the view variables whose
+    /// `dup`/`drop` pair the rule removed because the base chain ends at a local root that owns a
+    /// reference for the whole region. The balance check accepts a borrowed use of such a view
+    /// without a reference of its own; a view that is not in the set needs one.
+    ///
+    /// The entries are variable IDs, so a copy that renumbers variables (`heap.copy.compact`)
+    /// remaps them; `heap.copy.empty_like` copies the set for a copy that keeps the numbering.
+    pub rc_local_bases: Set<VarId>
+    /// Heap IR, from `Stage.DefectsExplicit`: whether a call may come back with a pending
+    /// defect, so that calls to it need a defect landing. External functions may (a host
+    /// exception is a defect, spec 12.5).
+    pub defects: bool
+    /// The body. Every path ends in a terminator other than `Term.Yield`.
+    pub body: Option<SeqId>
+    pub vars: Vec<VarData>
+    pub stmts: Vec<Stmt>
+    pub seqs: Vec<Seq>
+    pub labels: Vec<LabelData>
+}
+
+/// How a `Stmt.Drop` releases its value.
+///
+/// The classification is written per drop in `Function.drop_kinds`; a drop without an entry is
+/// `Generic`. The classification is made by `opt.drop_spec`.
+@derive(Copy, Eq, Hash)
+pub enum DropKind {
+    /// The runtime reads the object's descriptor, releases the slots it marks as references,
+    /// runs its finalizer, and frees the block (the drop every module had before drop
+    /// specialisation).
+    Generic
+    /// The value's type proves that its payload holds no reference and has no finalizer: check
+    /// the count, give the block back, and walk nothing.
+    Block
+}
+
+/// A function without parameters returning `()`, with no body yet.
+pub fn Function.new(name: str) -> Function {
+    Function {
+        name: name.clone()
+        exported: false
+        params: []
+        borrowed: []
+        ret: emela.core.TypeId.UNIT
+        fails: false
+        suspends: false
+        constant: false
+        external: .None
+        env: .None
+        drop_kinds: Map.new()
+        reuse: Map.new()
+        rc_local_bases: Set.new()
+        defects: false
+        body: .None
+        vars: []
+        stmts: []
+        seqs: []
+        labels: []
+    }
+}
+
+/// The variable's data.
+pub fn Function.var(f: Function, v: VarId) -> view VarData from { f } { f.vars[v.index()] }
+
+/// The statement.
+pub fn Function.stmt(f: Function, s: StmtId) -> view Stmt from { f } { f.stmts[s.index()] }
+
+/// The sequence.
+pub fn Function.seq(f: Function, s: SeqId) -> view Seq from { f } { f.seqs[s.index()] }
+
+/// The label's data.
+pub fn Function.label(f: Function, l: LabelId) -> view LabelData from { f } { f.labels[l.index()] }
+
+/// Appends a variable to the arena (`f.vars.alloc(data)`).
+pub fn Function.alloc_var(mut f: Function, move data: VarData) -> VarId {
+    let id = VarId.from_index(f.vars.len())
+    f.vars.push(data)
+    id
+}
+
+/// Appends a statement to the arena (`f.stmts.alloc(stmt)`).
+pub fn Function.alloc_stmt(mut f: Function, move stmt: Stmt) -> StmtId {
+    let id = StmtId.from_index(f.stmts.len())
+    f.stmts.push(stmt)
+    id
+}
+
+/// Appends a sequence to the arena (`f.seqs.alloc(seq)`).
+pub fn Function.alloc_seq(mut f: Function, move seq: Seq) -> SeqId {
+    let id = SeqId.from_index(f.seqs.len())
+    f.seqs.push(seq)
+    id
+}
+
+/// Appends a label to the arena (`f.labels.alloc(data)`).
+pub fn Function.alloc_label(mut f: Function, move data: LabelData) -> LabelId {
+    let id = LabelId.from_index(f.labels.len())
+    f.labels.push(data)
+    id
+}
+
+/// Takes the statement out, leaving a placeholder (`Stmt.Drop` of variable 0) until
+/// [[emela.lir.Function.set_stmt]] puts the rebuilt one back.
+pub fn Function.take_stmt(mut f: Function, s: StmtId) -> Stmt {
+    std.mem.replace(mut f.stmts[s.index()], Stmt.Drop(VarId.from_index(0)))
+}
+
+/// Replaces the statement.
+pub fn Function.set_stmt(mut f: Function, s: StmtId, move stmt: Stmt) {
+    f.stmts[s.index()] = stmt
+}
+
+/// Takes the sequence out, leaving an empty one until it is put back.
+pub fn Function.take_seq(mut f: Function, s: SeqId) -> Seq {
+    std.mem.replace(mut f.seqs[s.index()], Seq { stmts: [], term: .Unreachable })
+}
+
+/// Replaces the sequence.
+pub fn Function.set_seq(mut f: Function, s: SeqId, move seq: Seq) {
+    f.seqs[s.index()] = seq
+}
+
+/// A variable. Defined exactly once (as a parameter, a statement's destination, a loop variable or
+/// a closure parameter) and never assigned again.
+@derive(Eq)
+pub struct VarData {
+    /// A naming hint for output; need not be unique.
+    pub hint: str
+    /// How the value is held. Never `Repr.Void`: values without a representation get no variable.
+    pub repr: Repr
+    /// The Core type, an ID of the module's Core type table. `repr` is `repr_of` this type.
+    pub ty: emela.core.TypeId
+}
+
+/// A label of a `Stmt.Block`, the target of `Term.Break` and `OnFail.Break`.
+@derive(Eq)
+pub struct LabelData {
+    pub hint: str
+}
+
+/// A sequence of statements run in order, then its terminator.
+@derive(Eq)
+pub struct Seq {
+    pub stmts: Vec<StmtId>
+    pub term: Term
+}
+
+/// How a sequence ends.
+@derive(Eq)
+pub enum Term {
+    /// Leaves the sequence normally, giving the value of the enclosing compound statement: the
+    /// arm's value for `if` and `switch`, the block's value, the loop's value (leaving the loop),
+    /// the protected body's value. Without a value when the statement has no destination. Not
+    /// allowed at the end of a function or closure body, and a cleanup ends with it without value.
+    Yield(Option<Operand>)
+    /// Returns from the enclosing function or closure. Without a value when it returns nothing.
+    Return(Option<Operand>)
+    /// Fails the enclosing function or closure with the error value (`ref`).
+    Fail(Operand)
+    /// Leaves the enclosing block with the label, giving its value.
+    Break { label: LabelId, value: Option<Operand> }
+    /// Starts the next iteration of the innermost enclosing loop with new values for its
+    /// variables. It cannot cross a `protect` or a closure: in Core the body of `with` is not in
+    /// tail position either, and a closure is another body.
+    Recur(Vec<Operand>)
+    /// Raises a defect with the message (a string operand, since some messages, such as those of
+    /// `assert`, are built at run time), unwinding through the cleanups to the caller. The
+    /// second field is the location of a failed assert (`<path>:<line>:<column>`,
+    /// `[test.assert]`), kept outside the message. Flow IR only: the Heap IR makes the unwinding
+    /// explicit with `RuntimeOp.Defect` (or `RuntimeOp.DefectAt`) and `Term.Unwind`.
+    Defect(Operand, Option<str>)
+    /// Heap IR: returns from the function with the pending defect (the caller's defect landing
+    /// runs). The function's result is not given (backends return any value).
+    Unwind
+    /// Control never gets here (after a call that does not return, such as `panic`).
+    Unreachable
+}
+
+/// Whether the terminator is `yield` without a value (what a sequence ends with by default, and
+/// what the dump leaves out).
+pub fn Term.is_bare_yield(t: Term) -> bool {
+    t is .Yield(.None)
+}
+
+/// A statement. Each optional `dst` is the variable defined by the statement, visible to the
+/// statements after it in the same sequence (and the sequences nested in those). `.None` when the
+/// value has no representation or is unused.
+///
+/// A compound statement that gives a value (`if`, `switch`, `block`, `loop`, `protect`) has its
+/// result variable as `dst`, and its arms end with `yield v`, rather than declaring the variable
+/// first and assigning it in each arm. So every variable is defined exactly once: the verifier
+/// checks definition before use by scope alone, and liveness and reference counting stay simple.
+/// WASM maps it to the result of `block` and `if`, C to an assignment of a declared variable.
+@derive(Eq)
+pub enum Stmt {
+    /// `dst = value`. `on_defect` (Heap IR) is the landing run instead of the rest of the sequence
+    /// when the value (a call, builtin or concurrency operation that may raise a defect) comes
+    /// back with a pending defect. It does not see `dst` and cannot yield. `on_suspend` (Heap IR,
+    /// from `Stage.StateMachines`, in suspending functions) is what happens when the value comes
+    /// back suspended.
+    Let { dst: Option<VarId>, value: Value, on_defect: Option<SeqId>, on_suspend: Option<Suspend> }
+    /// Runs `then` if `cond` (an `i32`) is not zero, else `else_`.
+    If { dst: Option<VarId>, cond: Operand, then: SeqId, else_: SeqId }
+    /// Runs the case matching the scrutinee, or `default`. Without a default, a tag switch must
+    /// cover every constructor; a literal switch always has a default.
+    Switch { dst: Option<VarId>, on: SwitchOn, cases: Vec<Case>, default: Option<SeqId> }
+    /// Binds `vars` to `inits` and runs `body`; `Term.Recur` rebinds them and runs it again, and
+    /// `Term.Yield` leaves the loop with its value. Made from `emela.core.Expr.Loop`.
+    Loop { dst: Option<VarId>, vars: Vec<VarId>, inits: Vec<Operand>, body: SeqId }
+    /// Runs `body`; `Term.Break` with `label` from inside leaves it early. The receiver of
+    /// `escape` and the target of failure edges.
+    Block { dst: Option<VarId>, label: LabelId, body: SeqId }
+    /// Runs `body`, then `cleanup` however `body` is left (value, break, return, failure, defect,
+    /// unwinding while suspended). `cleanup` cannot leave by any other way than its end. Made from
+    /// the releases of `with` (spec 14.2).
+    Protect { dst: Option<VarId>, body: SeqId, cleanup: SeqId }
+    /// Heap IR: adds a reference to the `ref` variable's value. Backends expand it to a call of
+    /// the runtime (or an inline increment); static data is marked so that it is never counted.
+    Dup(VarId)
+    /// Heap IR: gives up a reference to the `ref` variable's value, freeing it (and dropping what
+    /// it holds) when it was the last one.
+    Drop(VarId)
+}
+
+/// The variable the statement defines.
+pub fn Stmt.dst(s: Stmt) -> Option<VarId> {
+    match s {
+        .Let { dst, .. } | .If { dst, .. } | .Switch { dst, .. } | .Loop { dst, .. } | .Block { dst, .. } | .Protect { dst, .. } => dst
+        .Dup(_) | .Drop(_) => .None
+    }
+}
+
+/// The suspension edge of a value in a suspending function (Heap IR, from
+/// `Stage.StateMachines`): a resume point of the function's state machine.
+///
+/// The value (a suspending call, a waiting concurrency operation or a fairness yield) either comes
+/// back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
+/// suspended. Then a frame of the function is allocated with `state` and the `saved` variables
+/// (moved into it), pushed onto the continuation being captured, and the function returns
+/// (suspended) to its caller, which does the same up to the runtime's driver loop. When the
+/// runtime resumes the frame, the function is entered again with the frame: the saved variables
+/// are restored and control continues right after the value as if it had come back with the
+/// resumed input (its value in `dst`, or a pending failure or defect for the landings).
+@derive(Eq)
+pub struct Suspend {
+    /// The resume point, unique in the function (numbered from 0).
+    pub state: u32
+    /// The variables saved in the frame, in slot order: every variable live after the value (on
+    /// any way on, the landings included) and the references the value borrows, so that the
+    /// resumed function owns exactly what the uninterrupted one owns after the value.
+    pub saved: Vec<VarId>
+}
+
+/// What a switch looks at.
+@derive(Copy, Eq)
+pub enum SwitchOn {
+    /// The constructor of an enum value; cases are `CaseKey.Variant`.
+    Tag(VarId)
+    /// An `i32` or `i64` value; cases are `CaseKey.Lit` of the same representation.
+    Lit(VarId)
+}
+
+/// A case of a `Stmt.Switch`: one body for one or more keys.
+///
+/// The canonical form a module has after `opt.switch` is: the keys of a case are sorted and
+/// distinct, the cases are ordered by their least key, and no key appears in two cases. Several
+/// keys share a body when their bodies are the same sequence (`body`), so a backend emits one
+/// body with several labels instead of the same code once per key.
+@derive(Eq)
+pub struct Case {
+    /// The keys that select this body. Never empty, and without duplicates.
+    pub keys: Vec<CaseKey>
+    pub body: SeqId
+}
+
+/// The first key, the one the canonical order of the cases is by.
+pub fn Case.first_key(c: Case) -> view CaseKey from { c } { c.keys[0] }
+
+@derive(Eq)
+pub enum CaseKey {
+    /// An index into the enum's `variants`.
+    Variant(u64)
+    Lit(Const)
+}
+
+/// An argument: a variable or a constant (ANF).
+@derive(Eq)
+pub enum Operand {
+    Var(VarId)
+    Const(Const)
+}
+
+/// A constant.
+///
+/// Equality is structural and bitwise for a `Float`: `-0.0` and `0.0` are different constants (a
+/// program can tell them apart with a division), and two NaNs are equal only when their bits
+/// are. This is what the LIR passes compare bodies with; it is not the language's `==`.
+pub enum Const {
+    Int(i32)
+    Int64(i64)
+    Float(f64)
+    Bool(bool)
+    String(str)
+    /// The placeholder for `()` in a slot of a container: a constructor field, a tuple element, a
+    /// list element, a cell's contents or a concurrency operation's argument whose type has no
+    /// representation. It keeps the slot (so `List[()]` keeps its length and field indices stay
+    /// Core's); backends store any word there. Its representation is `Repr.Void`, so it is
+    /// accepted only in such slots.
+    Unit
+}
+
+impl std.Eq for Const {
+    fn eq(a: Self, b: Self) -> bool {
+        match (a, b) {
+            (.Int(x), .Int(y)) => x == y
+            (.Int64(x), .Int64(y)) => x == y
+            (.Float(x), .Float(y)) => x.to_bits() == y.to_bits()
+            (.Bool(x), .Bool(y)) => x == y
+            (.String(x), .String(y)) => x == y
+            (.Unit, .Unit) => true
+            _ => false
+        }
+    }
+}
+
+pub fn Const.repr(c: Const) -> Repr {
+    match c {
+        .Int(_) | .Bool(_) => .I32
+        .Int64(_) => .I64
+        .Float(_) => .F64
+        .String(_) => .Ref
+        .Unit => .Void
+    }
+}
+
+/// The right-hand side of `Stmt.Let`. Arguments are operands, and values that must be variables
+/// (bases, callees, closures' captures) are `VarId`s.
+@derive(Eq)
+pub enum Value {
+    Const(Const)
+    /// A numeric operation or comparison.
+    Prim { op: PrimOp, ty: PrimTy, args: Vec<Operand> }
+    /// A call. Arguments are the callee's parameters that have a representation, with the
+    /// evidence table last if it takes one. `on_fail` is the failure edge, present exactly when
+    /// the callee may fail. `suspends` means the same as `emela.core.Expr.Call`'s `suspends`.
+    Call { callee: Callee, args: Vec<Operand>, suspends: bool, on_fail: Option<OnFail> }
+    /// A builtin. After monomorphisation, so without type arguments. Builtins do not fail.
+    Builtin { op: emela.core.Builtin, args: Vec<Operand> }
+    /// An enum value. Arguments are the constructor's fields in field order; a field without
+    /// representation gets `Const.Unit`.
+    Make { ctor: emela.core.CtorRef, args: Vec<Operand> }
+    /// Field `index` (in field definition order) of `base`, which must be a value of `ctor`. A
+    /// field without representation has nothing to read (no destination).
+    Field { base: VarId, ctor: emela.core.CtorRef, index: u64 }
+    /// The constructor index of an enum value (`i32`).
+    Tag(VarId)
+    /// A tuple. An element without representation gets `Const.Unit`.
+    Tuple(Vec<Operand>)
+    /// Element `index` of a tuple.
+    TupleGet { base: VarId, index: u64 }
+    /// `[a, b]` or `[a, b, ..tail]`. Elements without representation are `Const.Unit`.
+    List { elems: Vec<Operand>, tail: Option<Operand> }
+    /// Whether the list is empty (`i32`).
+    ListIsEmpty(VarId)
+    /// The first element of a non-empty list (nothing to read, so no destination, for elements
+    /// without representation).
+    ListHead(VarId)
+    /// The rest of a non-empty list.
+    ListTail(VarId)
+    /// A top-level function used as a value. Flow IR only (closure conversion makes it a
+    /// `Value.MakeClosure` of a wrapper).
+    FnRef(FnId)
+    /// A closure. Its body is nested here. Flow IR only (closure conversion lifts it).
+    Closure(Closure)
+    /// Heap IR: a closure record `{function, captures…}`. `function` is a lifted function (its
+    /// `env` lists the captures' Core types); calling the record (`call_indirect`, or `call_op`
+    /// through a handler) calls `function` with the record itself as the first argument (the
+    /// environment), then the call's arguments. The record is the environment: captures live in
+    /// it directly, so making a closure is one allocation.
+    MakeClosure { function: FnId, captures: Vec<VarId> }
+    /// Heap IR: capture `index` of the environment `env`, the first parameter of a lifted
+    /// function.
+    EnvGet { env: VarId, index: u64 }
+    /// The current handler of the effect in the evidence table (`emela.core.Expr.Use`).
+    EvLookup { ev: VarId, effect: emela.core.EffectId }
+    /// A new evidence table: `base` (or an empty table) plus `bindings`, later bindings winning
+    /// (`emela.core.Expr.Provide`). The empty table (no `base`, no `bindings`) is the null
+    /// reference on WASM and C: it allocates nothing, and looking an effect up in it never
+    /// happens, because the type checker has checked R.
+    EvExtend { base: Option<VarId>, bindings: Vec<(emela.core.EffectId, VarId)> }
+    /// A handler value (`emela.core.Expr.Handler`): one closure per operation of the effect, in
+    /// declaration order.
+    Handler { name: str, effect: emela.core.EffectId, ops: Vec<VarId> }
+    /// A concurrency operation (spec chapter 11), done by the runtime. Arguments are as for
+    /// `emela.core.Expr.Fiber`, with `Const.Unit` for one without representation. `on_fail` is
+    /// present exactly when the operation may fail (`FiberOp.fails`).
+    Fiber { op: emela.core.FiberOp, args: Vec<Operand>, on_fail: Option<OnFail> }
+    /// Whether the caught failure `error` (`ref`) is a value of the error enum (`i32`). Used by the
+    /// arms of `escape`, where failures of different error enums arrive at the same block.
+    IsError { error: VarId, enum_id: emela.core.EnumId }
+    /// The caught failure `error` seen as a value of the error enum, after `Value.IsError` said it
+    /// is one. Defines a variable of that enum type.
+    AsError { error: VarId, enum_id: emela.core.EnumId }
+    /// An operation of the runtime that the language has no builtin for.
+    Runtime { op: RuntimeOp, args: Vec<Operand> }
+    /// The variable's value at the destination's Core type, which differs from the variable's:
+    /// a function value used at a function type with other `fails` / `suspends` flags (a smaller
+    /// E or R used where a larger one is expected, spec 9.2), or a value entering or leaving
+    /// `Any`. The representations must agree unless one side is `Any` (then the value is boxed or
+    /// unboxed). Made where a `let` binds a value to a local of another type: the failure edge
+    /// and `suspends` of a call through a function value follow the called variable's type, so
+    /// the local must have its own type or the verifier disagrees. Backends whose calling
+    /// conventions depend on those flags adapt the value here.
+    Coerce(VarId)
+}
+
+/// Applies `f` to every variable of the operands, in order.
+priv fn operand_vars(os: [Operand], f: VarId -> ()) {
+    for o in os {
+        if o is .Var(v) {
+            f(v)
+        }
+    }
+}
+
+/// Applies `f` to every variable the value uses, in operand order. A closure uses its captures
+/// (not the variables of its body).
+pub fn Value.for_each_var(v: Value, f: VarId -> ()) {
+    match v {
+        .Const(_) | .FnRef(_) => {}
+        .Prim { args, .. } | .Builtin { args, .. } | .Make { args, .. } | .Tuple(args) | .Fiber { args, .. } | .Runtime { args, .. } => operand_vars(args, f)
+        .Call { callee, args, .. } => {
+            match callee {
+                .Direct(_) => {}
+                .Indirect(c) => f(c)
+                .Op { handler, .. } => f(handler)
+            }
+            operand_vars(args, f)
+        }
+        .Field { base, .. } | .TupleGet { base, .. } => f(base)
+        .Tag(x) | .ListIsEmpty(x) | .ListHead(x) | .ListTail(x) | .Coerce(x) => f(x)
+        .EvLookup { ev, .. } => f(ev)
+        .IsError { error, .. } | .AsError { error, .. } => f(error)
+        .List { elems, tail } => {
+            operand_vars(elems, f)
+            if tail is .Some(.Var(t)) {
+                f(t)
+            }
+        }
+        .Closure(c) => {
+            for x in c.captures {
+                f(x)
+            }
+        }
+        .MakeClosure { captures, .. } => {
+            for x in captures {
+                f(x)
+            }
+        }
+        .EnvGet { env, .. } => f(env)
+        .EvExtend { base, bindings } => {
+            if base is .Some(b) {
+                f(b)
+            }
+            for (_, h) in bindings {
+                f(h)
+            }
+        }
+        .Handler { ops, .. } => {
+            for h in ops {
+                f(h)
+            }
+        }
+    }
+}
+
+/// Applies `f` to every variable of the operands, in order, letting it replace them.
+priv fn operand_vars_mut(mut os: Vec<Operand>, f: (mut VarId) -> ()) {
+    for o in mut os {
+        if o is .Var(v) {
+            let x = v
+            f(mut x)
+            o = .Var(x)
+        }
+    }
+}
+
+/// Applies `f` to every variable the value uses, in operand order, letting it replace them (the
+/// same variables as [[emela.lir.Value.for_each_var]]).
+///
+/// The value is taken out, matched by `move`, and rebuilt with the variables `f` changed.
+pub fn Value.for_each_var_mut(mut v: Value, f: (mut VarId) -> ()) {
+    let old = std.mem.replace(mut v, Value.Const(.Unit))
+    v = match move old {
+        .Prim { op, ty, args } => {
+            operand_vars_mut(mut args, f)
+            Value.Prim { op, ty, args }
+        }
+        .Builtin { op, args } => {
+            operand_vars_mut(mut args, f)
+            Value.Builtin { op, args }
+        }
+        .Make { ctor, args } => {
+            operand_vars_mut(mut args, f)
+            Value.Make { ctor, args }
+        }
+        .Tuple(args) => {
+            operand_vars_mut(mut args, f)
+            Value.Tuple(args)
+        }
+        .Fiber { op, args, on_fail } => {
+            operand_vars_mut(mut args, f)
+            Value.Fiber { op, args, on_fail }
+        }
+        .Runtime { op, args } => {
+            operand_vars_mut(mut args, f)
+            Value.Runtime { op, args }
+        }
+        .Call { callee, args, suspends, on_fail } => {
+            let callee: Callee = match callee {
+                .Direct(d) => Callee.Direct(d)
+                .Indirect(c) => {
+                    let x = c
+                    f(mut x)
+                    Callee.Indirect(x)
+                }
+                .Op { handler, effect, op } => {
+                    let x = handler
+                    f(mut x)
+                    Callee.Op { handler: x, effect, op }
+                }
+            }
+            operand_vars_mut(mut args, f)
+            Value.Call { callee, args, suspends, on_fail }
+        }
+        .Field { base, ctor, index } => {
+            let x = base
+            f(mut x)
+            Value.Field { base: x, ctor, index }
+        }
+        .Tag(x) => {
+            let y = x
+            f(mut y)
+            Value.Tag(y)
+        }
+        .TupleGet { base, index } => {
+            let x = base
+            f(mut x)
+            Value.TupleGet { base: x, index }
+        }
+        .ListIsEmpty(x) => {
+            let y = x
+            f(mut y)
+            Value.ListIsEmpty(y)
+        }
+        .ListHead(x) => {
+            let y = x
+            f(mut y)
+            Value.ListHead(y)
+        }
+        .ListTail(x) => {
+            let y = x
+            f(mut y)
+            Value.ListTail(y)
+        }
+        .EvLookup { ev, effect } => {
+            let x = ev
+            f(mut x)
+            Value.EvLookup { ev: x, effect }
+        }
+        .IsError { error, enum_id } => {
+            let x = error
+            f(mut x)
+            Value.IsError { error: x, enum_id }
+        }
+        .AsError { error, enum_id } => {
+            let x = error
+            f(mut x)
+            Value.AsError { error: x, enum_id }
+        }
+        .Coerce(x) => {
+            let y = x
+            f(mut y)
+            Value.Coerce(y)
+        }
+        .List { elems, tail } => {
+            operand_vars_mut(mut elems, f)
+            let t: Option<Operand> = match move tail {
+                .Some(.Var(x)) => {
+                    let y = x
+                    f(mut y)
+                    Option.Some(Operand.Var(y))
+                }
+                other => other
+            }
+            Value.List { elems, tail: t }
+        }
+        .Closure(c) => {
+            for x in mut c.captures {
+                f(mut x)
+            }
+            Value.Closure(c)
+        }
+        .MakeClosure { function, captures } => {
+            for x in mut captures {
+                f(mut x)
+            }
+            Value.MakeClosure { function, captures }
+        }
+        .EnvGet { env, index } => {
+            let x = env
+            f(mut x)
+            Value.EnvGet { env: x, index }
+        }
+        .EvExtend { base, bindings } => {
+            let b: Option<VarId> = match base {
+                .Some(x) => {
+                    let y = x
+                    f(mut y)
+                    Option.Some(y)
+                }
+                .None => .None
+            }
+            for binding in mut bindings {
+                let y = binding.1
+                f(mut y)
+                binding.1 = y
+            }
+            Value.EvExtend { base: b, bindings }
+        }
+        .Handler { name, effect, ops } => {
+            for x in mut ops {
+                f(mut x)
+            }
+            Value.Handler { name, effect, ops }
+        }
+        other => other
+    }
+}
+
+/// Runtime operations that Core has no builtin for, made by the conversion from Core.
+///
+/// They live here rather than as Core builtins because a Core builtin also needs an `@intrinsic`
+/// declaration in the bundled sources and an implementation in the JS backend.
+@derive(Copy, Eq)
+pub enum RuntimeOp {
+    /// `(String) -> String`: a string shown inside a value or by `dbg` (spec 10.6), in `"` with
+    /// the escapes of `$$showString` in the JS runtime.
+    ShowString
+    /// `(String, …) -> String`: the bytes of the parts, in order, in one allocation. Made from a
+    /// string built of more than two pieces (`from_core`'s `concat`), where a chain of
+    /// `String.append` would copy the same bytes once per append. It reads its arguments (at least
+    /// two) and returns a new String; it does not store them.
+    Concat
+    /// `(String) -> ()`: writes the line to stderr (`dbg`).
+    DebugPrint
+    /// `(handler, String) -> ()`: marks the handler value released, so that each of its operations
+    /// is the defect `handler <name> was used after release` from then on (spec 8.6). The string
+    /// is the handler's name.
+    Retire
+    /// `(String) -> ()`: makes the message the pending defect. If a defect is already pending (a
+    /// release failing while unwinding, spec 14.4), the message becomes a note of it instead.
+    /// Heap IR; a `Term.Unwind` (through the cleanups) follows.
+    Defect
+    /// `(String, String) -> ()`: `RuntimeOp.Defect` for a failed assert, whose defect carries the
+    /// location (the second string, a constant) outside its message (`[test.assert]`). The
+    /// location stays with the defect when a note is added to its message. Heap IR.
+    DefectAt
+    /// `() -> ref`: takes the pending defect out, so that a cleanup runs with no defect pending.
+    /// Heap IR.
+    DefectTake
+    /// `(ref) -> ()`: puts back a defect taken by `RuntimeOp.DefectTake` as the pending one. A
+    /// defect raised meanwhile (by the cleanup) becomes a note of it (spec 14.4: the first defect
+    /// is the result). Consumes the argument. Heap IR.
+    DefectResume
+    /// `() -> ()`: marks the start of a release that may suspend: the current fiber is not
+    /// interrupted until `RuntimeOp.Unhold` (spec 11.4).
+    Hold
+    /// `() -> ()`: the end of a release started with `RuntimeOp.Hold`.
+    Unhold
+    /// `() -> ()`: a fairness yield before a suspending call (spec 11.1). Spends one unit of the
+    /// running fiber's budget; when it runs out, the fiber suspends and goes to the end of the
+    /// queue (and a pending interruption is delivered instead, as a defect). Heap IR, in
+    /// suspending functions only.
+    Yield
+    /// `() -> ()`: `RuntimeOp.Yield` before a call of a `suspend fn` operation, which also
+    /// delivers a pending interruption (spec 11.4: the call is a suspension point). Heap IR.
+    YieldPerform
+}
+
+pub fn RuntimeOp.name(op: RuntimeOp) -> str {
+    match op {
+        .ShowString => "show_string"
+        .Concat => "concat"
+        .DebugPrint => "debug_print"
+        .Retire => "retire"
+        .Defect => "defect"
+        .DefectAt => "defect_at"
+        .DefectTake => "defect_take"
+        .DefectResume => "defect_resume"
+        .Hold => "hold"
+        .Unhold => "unhold"
+        .Yield => "yield"
+        .YieldPerform => "yield_perform"
+    }
+}
+
+/// The representations of the arguments and of a result of a runtime operation
+/// ([[emela.lir.RuntimeOp.sig]]).
+@derive(Eq)
+pub struct RuntimeSig {
+    pub params: Vec<Repr>
+    pub ret: Repr
+}
+
+/// The representations of the arguments and of the result. `.None` for `RuntimeOp.Concat`, whose
+/// arguments are any number (at least two) of `ref`s.
+pub fn RuntimeOp.sig(op: RuntimeOp) -> Option<RuntimeSig> {
+    match op {
+        .ShowString => .Some(RuntimeSig { params: [.Ref], ret: .Ref })
+        .Concat => .None
+        .DebugPrint => .Some(RuntimeSig { params: [.Ref], ret: .Void })
+        .Retire | .DefectAt => .Some(RuntimeSig { params: [.Ref, .Ref], ret: .Void })
+        .Defect | .DefectResume => .Some(RuntimeSig { params: [.Ref], ret: .Void })
+        .DefectTake => .Some(RuntimeSig { params: [], ret: .Ref })
+        .Hold | .Unhold | .Yield | .YieldPerform => .Some(RuntimeSig { params: [], ret: .Void })
+    }
+}
+
+/// A closure value. It shares the function's arenas. Its body may use the variables of the
+/// enclosing bodies only if they are listed in `captures`. Its Core type is that of the
+/// statement's destination, which gives its parameters, `suspends` and `fails`.
+@derive(Eq)
+pub struct Closure {
+    /// With the evidence table last if it takes one (the closure's Core type says).
+    pub params: Vec<VarId>
+    /// The variables of the enclosing bodies the body uses, each once, in first-use order.
+    pub captures: Vec<VarId>
+    pub body: SeqId
+    pub suspends: bool
+}
+
+@derive(Copy, Eq)
+pub enum Callee {
+    /// A top-level function.
+    Direct(FnId)
+    /// A function value (`ref`).
+    Indirect(VarId)
+    /// Operation `op` (an index into `EffectDef.ops`) of the handler value `handler`.
+    Op { handler: VarId, effect: emela.core.EffectId, op: u64 }
+}
+
+/// Where a failing call goes. The error value (`ref`) goes with it.
+@derive(Copy, Eq)
+pub enum OnFail {
+    /// Leaves the enclosing block with the label, giving the error as its value. Flow IR only.
+    Break(LabelId)
+    /// Fails the enclosing function or closure (as `Term.Fail`). Flow IR only.
+    Propagate
+    /// Heap IR: binds the error to `error` and runs the landing `body`, which cannot yield (it
+    /// breaks, fails, returns or unwinds). Each failing call has its own landing, so the
+    /// reference counting pass can release what differs between them.
+    Handle { error: VarId, body: SeqId }
+}
+
+/// Numeric operations and comparisons. Comparisons give an `i32` (0 or 1); the others give the
+/// operand type.
+@derive(Copy, Eq)
+pub enum PrimOp {
+    Add
+    Sub
+    Mul
+    /// For `i32` and `i64`, Int's division (spec 16.1): a defect when dividing by zero.
+    Div
+    Rem
+    /// Unary.
+    Neg
+    /// Unary; the logical not of an `i32` truth value (Bool).
+    Not
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+}
+
+pub fn PrimOp.arity(op: PrimOp) -> u64 {
+    match op {
+        .Neg | .Not => 1
+        _ => 2
+    }
+}
+
+pub fn PrimOp.is_comparison(op: PrimOp) -> bool {
+    op is .Eq | .Ne | .Lt | .Le | .Gt | .Ge
+}
+
+pub fn PrimOp.symbol(op: PrimOp) -> str {
+    match op {
+        .Add => "+"
+        .Sub => "-"
+        .Mul => "*"
+        .Div => "/"
+        .Rem => "%"
+        .Neg => "-"
+        .Not => "!"
+        .Eq => "=="
+        .Ne => "!="
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+    }
+}
+
+/// The operand type of a `PrimOp`: a representation, plus strings, which are compared by contents
+/// (only comparisons).
+///
+/// Structural equality is not a primitive: like showing, it becomes calls of functions generated
+/// per type (`eq$$Point`).
+@derive(Copy, Eq)
+pub enum PrimTy {
+    I32
+    I64
+    /// UInt8: a value from 0 to 255 in an `i32`. `+`, `-` and `*` keep the low 8 bits; `/`, `%`
+    /// and the comparisons are those of `i32`, which agree on these values (`[fn.operator]`).
+    U8
+    /// UInt: the 32 bits of the value in an `i32`. `+`, `-` and `*` are those of `i32`; `/`, `%`
+    /// and the comparisons are unsigned.
+    U32
+    /// UInt64: the 64 bits of the value in an `i64`. `+`, `-` and `*` are those of `i64`; `/`,
+    /// `%` and the comparisons are unsigned.
+    U64
+    F64
+    String
+}
+
+pub fn PrimTy.repr(t: PrimTy) -> Repr {
+    match t {
+        .I32 | .U8 | .U32 => .I32
+        .I64 | .U64 => .I64
+        .F64 => .F64
+        .String => .Ref
+    }
+}
+
+pub fn PrimTy.name(t: PrimTy) -> str {
+    match t {
+        .I32 => "i32"
+        .I64 => "i64"
+        .U8 => "u8"
+        .U32 => "u32"
+        .U64 => "u64"
+        .F64 => "f64"
+        .String => "string"
+    }
+}
