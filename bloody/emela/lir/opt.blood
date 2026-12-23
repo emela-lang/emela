@@ -358,3 +358,190 @@ pub struct Options {
 }
 
 pub fn Options.default() -> Options { Options { rules: LirRules.default() } }
+
+/// Runs the Flow IR optimisation passes on `m` if `optimize`, and returns what they changed.
+///
+/// Preconditions: `m` is at `Stage.Flow`, before closure conversion.
+///
+/// Postconditions: `m` is still at `Stage.Flow`.
+///
+/// Preserves: evaluation order, effects, failure edges, drop points and the evidence tables.
+///
+/// Deopt: a pass gives up on a function whose values it cannot place in the Flow IR.
+pub fn run_flow(mut m: emela.lir.Module, optimize: bool) -> Stats {
+    let _ = m.stage
+    let _ = optimize
+    Stats.default()
+}
+
+/// Runs the optimisation passes that need closure conversion but not the state machines.
+///
+/// Preconditions: `m` is at `Stage.ClosuresConverted`: a closure is a lifted function and a
+/// `MakeClosure` record, and there is no `Closure` or `FnRef` value.
+///
+/// Postconditions: `m` is still at `Stage.ClosuresConverted`. No `Suspend` has been made, so a
+/// pass may rewrite a value without changing a frame.
+///
+/// Preserves: evaluation order, effects, failure edges, drop points and the evidence tables.
+///
+/// Deopt: an aggregate or closure record whose value escapes (`escape.escaping`) is left alone.
+/// So are values with a finalizer (`Any`, a handler, an evidence table, a cell, a runtime object),
+/// values stored in a container, a handler or an evidence table, captured values, and values live
+/// across a suspension point. `devirt` also leaves a closure record alone when a use other than a
+/// call through it remains; `closure_sra` leaves a record alone when a capture is a reference,
+/// when its function fails or suspends, or when its function's environment is used beyond the
+/// capture reads; and `sra` leaves a tuple alone when a field, a read or a use does not fit its
+/// rule (each lists its own).
+///
+/// `sra` replaces non-escaping scalar tuples here, and scalar records when `LirRules.sra_records`
+/// is set; `devirt` makes the call of a closure record that is created and only called in the same
+/// function direct, and `closure_sra` then replaces such a record by its scalar captures when
+/// `LirRules.sra_closures` is set; `rc_cleanup` and `dce` run later, in `run_heap`.
+///
+/// This stage is the only one where SRA, closure devirtualisation and closure scalar replacement
+/// are sound: running them after `state_machines` would also have to rewrite `Suspend.saved`,
+/// which this stage fixes.
+///
+/// This is [[emela.lir.opt.run_mid_with]] with `Options.default` (SRA, closure devirtualisation
+/// and closure SRA on; the Heap IR passes are not here).
+pub fn run_mid(mut m: emela.lir.Module, optimize: bool) -> Stats {
+    run_mid_observed(mut m, optimize) { _ => }
+}
+
+/// [[emela.lir.opt.run_mid]], calling `observe` with the module where the stage runs (before any
+/// pass of it). The Rust tests register a thread-local observer for this; here the pipeline passes
+/// the observer down ([[emela.lir.to_heap_with_options_observed]]), and every other caller passes
+/// one that does nothing.
+pub fn run_mid_observed(mut m: emela.lir.Module, optimize: bool, observe: emela.lir.Module -> ()) -> Stats {
+    if !optimize {
+        // The closure optimisations run after closure conversion and before the state machines.
+        assert m.stage == .ClosuresConverted
+        observe(m)
+        return Stats.default()
+    }
+    run_mid_with_observed(mut m, Options.default(), observe)
+}
+
+/// Runs the closure-level passes selected by `options`.
+///
+/// The preconditions, postconditions, preserved behaviour and deopt are those of
+/// [[emela.lir.opt.run_mid]]; a pass whose flag is off does not run and leaves its counter zero.
+pub fn run_mid_with(mut m: emela.lir.Module, options: Options) -> Stats {
+    run_mid_with_observed(mut m, options) { _ => }
+}
+
+/// [[emela.lir.opt.run_mid_with]], calling `observe` as [[emela.lir.opt.run_mid_observed]] does.
+pub fn run_mid_with_observed(mut m: emela.lir.Module, options: Options, observe: emela.lir.Module -> ()) -> Stats {
+    // The closure optimisations run after closure conversion and before the state machines.
+    assert m.stage == .ClosuresConverted
+    observe(m)
+    let stats = Stats.default()
+    if options.rules.sra {
+        stats.merge(emela.lir.opt.sra.run(mut m, options.rules.sra_records))
+        check(m)
+    }
+    if options.rules.devirt {
+        stats.merge(emela.lir.opt.devirt.run(mut m))
+        check(m)
+    }
+    // Closure SRA runs after E5, which leaves the record as the first argument of a direct call.
+    // Without E5 every candidate has an indirect callee and is left alone.
+    if options.rules.sra_closures {
+        stats.merge(emela.lir.opt.closure_sra.run(mut m))
+        check(m)
+    }
+    stats
+}
+
+/// Runs the Heap IR optimisation passes on `m` if `optimize`, and returns what they changed.
+///
+/// Preconditions: `m` is at `Stage.RefCounted`: `insert_rc` has run and `dup` and `drop` are
+/// explicit.
+///
+/// Postconditions: `m` is still at `Stage.RefCounted`.
+///
+/// Preserves: evaluation order, effects, failure edges, the order and count of the releases of
+/// `with`, and drop points. A pass may remove a `dup` and its matching `drop` together, and make
+/// the last use of a reference a move, but never change when a value is released.
+///
+/// Deopt: `rc` leaves a `dup`/`drop` pair alone when the reference it takes may be the only thing
+/// keeping the value alive (a view whose base is not the borrowed environment of the call, or,
+/// with `LirRules.rc_borrow`, a local base whose uniqueness or liveness is not known), when the
+/// variable is consumed between the two, or when the `drop` is not reached on every path. `dce`
+/// leaves a `let` alone when its value is not known to be pure, when its destination is a
+/// reference, when it has a defect landing or a suspension edge, or when liveness answers
+/// `Unknown`. `switch` leaves cases with different bodies, landings or suspension edges unmerged.
+/// `drop_spec` leaves a `drop` generic when the value's payload may hold a reference or the type
+/// has a finalizer. `reuse` leaves a `drop` and its `Make` alone unless the value is read only by
+/// that drop, both are references of the same type, and the constructor has no error, host handle
+/// or finalizer; a reference field is released before it is overwritten (see `reuse`).
+///
+/// This is [[emela.lir.opt.run_heap_with]] with `Options.default` (the `rc` cleanup with the
+/// local-base borrow elision, DCE and switch normalisation on; drop specialisation and reuse are
+/// opt-in).
+pub fn run_heap(mut m: emela.lir.Module, optimize: bool) -> Stats {
+    if !optimize {
+        // The Heap IR optimisations run after reference counting.
+        assert m.stage == .RefCounted
+        return Stats.default()
+    }
+    run_heap_with(mut m, Options.default())
+}
+
+/// Runs the Heap IR passes selected by `options`.
+///
+/// The preconditions, postconditions, preserved behaviour and deopt are those of
+/// [[emela.lir.opt.run_heap]]; a pass whose flag is off does not run and leaves its counter zero.
+pub fn run_heap_with(mut m: emela.lir.Module, options: Options) -> Stats {
+    // The Heap IR optimisations run after reference counting.
+    assert m.stage == .RefCounted
+    let stats = Stats.default()
+    if options.rules.rc_cleanup {
+        stats.merge(emela.lir.opt.rc.run(mut m, options.rules.rc_borrow))
+        check(m)
+    }
+    if options.rules.dce {
+        stats.merge(emela.lir.opt.dce.run(mut m))
+        check(m)
+    }
+    // Switch normalisation runs after DCE, which is the last point at which two arms can become
+    // the same body, and before the passes keyed by statement IDs: it compacts a function it
+    // changed, and drop specialisation and reuse must see the final numbering (E4, `switch`).
+    if options.rules.switch {
+        stats.merge(emela.lir.opt.switch.run(mut m))
+        check(m)
+    }
+    // Drop specialisation runs last: the `rc` cleanup and DCE have cut statements and renumbered
+    // the ones that remain, so this is the final set of `Drop`s and the statement IDs the backends
+    // see (C3/PR-027, `drop_spec`).
+    if options.rules.drop_spec {
+        stats.merge(emela.lir.opt.drop_spec.run(mut m))
+        check(m)
+    }
+    // Reuse runs after drop specialisation (C4/PR-042, `reuse`): it removes a `drop` and must not
+    // leave the classification of a drop that no longer exists, and the counter of the pass that
+    // saw the pair first is already written. Nothing after it renumbers statements, so the map it
+    // writes is the final statement numbering.
+    if options.rules.reuse {
+        stats.merge(emela.lir.opt.reuse.run(mut m))
+        check(m)
+    }
+    stats
+}
+
+/// Checks that a pass left the module well typed. A failure is a compiler bug: the pass broke its
+/// postcondition, not the program.
+///
+/// The Rust check runs only with debug assertions, which the Rust tests have; Blood has no such
+/// switch, so the check always runs.
+priv fn check(m: emela.lir.Module) {
+    if emela.lir.verify.verify(m) is .Err(errors) {
+        // A LIR optimisation pass produced ill-typed IR (a compiler bug).
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        dbg("a LIR optimisation pass produced ill-typed IR (a compiler bug):\n${std.text.join(lines, "\n")}")
+        assert false
+    }
+}

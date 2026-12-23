@@ -42,3 +42,26 @@ written is a separate `Writer` passed as `mut w`.
 `pub fn FnBuilder.function_mut(mut b: FnBuilder) -> mut Function from { b } { mut b.f }` is a
 syntax error ("mutability goes before the parameter name"). Workaround: no such accessor; the
 fields that callers need to change are reached through methods of the owner.
+
+## A test that expects a trap needs FFI in the manifest
+
+```blood
+test "mid_rejects_a_flow_module" {
+    provide { std.test.TrapChild } {
+        std.test.expect_trap_kind(.AssertionFailed, || { let _ = run_mid(mut m, true) })
+    }
+}
+```
+
+`expect_trap_kind` forks a child through `std.test.TrapChild`, an `extern service`; without the
+`provide` the call is `service_wiring`, and with it "package does not declare capability `.Ffi`"
+(`test_caps` accepts no `Ffi`; only an `ffi: Ffi { .. }` manifest field would). The Rust test is
+`#[should_panic]`. Workaround: the test keeps its body and is skipped.
+
+## No thread-local state for a test hook
+
+`opt::observe_mid` registers a closure in a `thread_local!` that `run_mid` calls, so a test can
+look at the module where the stage runs without changing the pipeline's signature. Blood has no
+global mutable state and cannot store a closure. Workaround: `to_heap_with_options_observed` and
+`run_mid_observed` take the observer as a closure parameter; the ordinary entry points pass
+`{ _ => }`.
