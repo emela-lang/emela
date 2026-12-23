@@ -1,0 +1,637 @@
+@@@ markdown
+Plain text.
+@@@ html
+<p>Plain text.</p>
+@@@ end
+@@@ markdown
+Two
+lines
+@@@ html
+<p>Two
+lines</p>
+@@@ end
+@@@ markdown
+Hard  
+break and\
+backslash break
+@@@ html
+<p>Hard<br />
+break and<br />
+backslash break</p>
+@@@ end
+@@@ markdown
+Quotes "double" and 'single' & ampersand < > escaped.
+@@@ html
+<p>Quotes "double" and 'single' &amp; ampersand &lt; &gt; escaped.</p>
+@@@ end
+@@@ markdown
+`code` and `` a ` b `` and ` x `
+@@@ html
+<p><code>code</code> and <code>a ` b</code> and <code>x</code></p>
+@@@ end
+@@@ markdown
+*em* _em_ **strong** __strong__ ***both***
+@@@ html
+<p><em>em</em> <em>em</em> <strong>strong</strong> <strong>strong</strong> <em><strong>both</strong></em></p>
+@@@ end
+@@@ markdown
+Unclosed *star and _under
+@@@ html
+<p>Unclosed *star and _under</p>
+@@@ end
+@@@ markdown
+snake_case_name and 2*3*4
+@@@ html
+<p>snake_case_name and 2<em>3</em>4</p>
+@@@ end
+@@@ markdown
+Escapes: \* \_ \` \[ \\ \#
+@@@ html
+<p>Escapes: * _ ` [ \ #</p>
+@@@ end
+@@@ markdown
+Entities: &amp; &lt; &copy; &#35; &#x41; &nbsp;x &bogus;
+@@@ html
+<p>Entities: &amp; &lt; © # A  x &amp;bogus;</p>
+@@@ end
+@@@ markdown
+# H1
+## H2 ##
+###### H6
+####### not
+@@@ html
+<h1>H1</h1>
+<h2>H2</h2>
+<h6>H6</h6>
+<p>####### not</p>
+@@@ end
+@@@ markdown
+Setext
+======
+
+Other
+---
+@@@ html
+<h1>Setext</h1>
+<h2>Other</h2>
+@@@ end
+@@@ markdown
+---
+***
+___
+@@@ html
+<hr />
+<hr />
+<hr />
+@@@ end
+@@@ markdown
+Para
+
+---
+
+After
+@@@ html
+<p>Para</p>
+<hr />
+<p>After</p>
+@@@ end
+@@@ markdown
+- a
+- b
+- c
+@@@ html
+<ul>
+<li>a</li>
+<li>b</li>
+<li>c</li>
+</ul>
+@@@ end
+@@@ markdown
+- a
+
+- b
+@@@ html
+<ul>
+<li>
+<p>a</p>
+</li>
+<li>
+<p>b</p>
+</li>
+</ul>
+@@@ end
+@@@ markdown
+* star
++ plus
+- dash
+@@@ html
+<ul>
+<li>star</li>
+</ul>
+<ul>
+<li>plus</li>
+</ul>
+<ul>
+<li>dash</li>
+</ul>
+@@@ end
+@@@ markdown
+1. one
+2. two
+@@@ html
+<ol>
+<li>one</li>
+<li>two</li>
+</ol>
+@@@ end
+@@@ markdown
+3. three
+4. four
+@@@ html
+<ol start="3">
+<li>three</li>
+<li>four</li>
+</ol>
+@@@ end
+@@@ markdown
+1) paren
+@@@ html
+<ol>
+<li>paren</li>
+</ol>
+@@@ end
+@@@ markdown
+- outer
+  - inner
+  - inner2
+- outer2
+@@@ html
+<ul>
+<li>outer
+<ul>
+<li>inner</li>
+<li>inner2</li>
+</ul>
+</li>
+<li>outer2</li>
+</ul>
+@@@ end
+@@@ markdown
+- item
+
+  second paragraph
+
+- next
+@@@ html
+<ul>
+<li>
+<p>item</p>
+<p>second paragraph</p>
+</li>
+<li>
+<p>next</p>
+</li>
+</ul>
+@@@ end
+@@@ markdown
+- item
+
+      code in item
+@@@ html
+<ul>
+<li>
+<p>item</p>
+<pre><code>code in item</code></pre>
+</li>
+</ul>
+@@@ end
+@@@ markdown
+> quote
+> more
+@@@ html
+<blockquote>
+<p>quote
+more</p>
+</blockquote>
+@@@ end
+@@@ markdown
+> outer
+>> inner
+@@@ html
+<blockquote>
+<p>outer</p>
+<blockquote>
+<p>inner</p>
+</blockquote>
+</blockquote>
+@@@ end
+@@@ markdown
+> - list in quote
+@@@ html
+<blockquote>
+<ul>
+<li>list in quote</li>
+</ul>
+</blockquote>
+@@@ end
+@@@ markdown
+    indented code
+    more
+@@@ html
+<pre><code>indented code
+more</code></pre>
+@@@ end
+@@@ markdown
+    a
+
+    b
+@@@ html
+<pre><code>a
+
+b</code></pre>
+@@@ end
+@@@ markdown
+```
+plain fence
+```
+@@@ html
+<pre><code>plain fence
+</code></pre>
+@@@ end
+@@@ markdown
+```emela
+fn f() { 1 }
+```
+@@@ html
+<pre><code class="language-emela">fn f() { 1 }
+</code></pre>
+@@@ end
+@@@ markdown
+```rust ignore
+let x = 1;
+```
+@@@ html
+<pre><code class="language-rust">let x = 1;
+</code></pre>
+@@@ end
+@@@ markdown
+~~~
+tilde
+~~~
+@@@ html
+<pre><code>tilde
+</code></pre>
+@@@ end
+@@@ markdown
+````
+```
+nested
+```
+````
+@@@ html
+<pre><code>```
+nested
+```
+</code></pre>
+@@@ end
+@@@ markdown
+```
+unclosed
+@@@ html
+<pre><code>unclosed</code></pre>
+@@@ end
+@@@ markdown
+Text
+```
+fence after text
+```
+@@@ html
+<p>Text</p>
+<pre><code>fence after text
+</code></pre>
+@@@ end
+@@@ markdown
+<div>
+block html
+</div>
+@@@ html
+<div>
+block html
+</div>@@@ end
+@@@ markdown
+<!-- comment -->
+@@@ html
+<!-- comment -->@@@ end
+@@@ markdown
+Inline <span>html</span> here.
+@@@ html
+<p>Inline <span>html</span> here.</p>
+@@@ end
+@@@ markdown
+<script>alert(1)</script>
+@@@ html
+<script>alert(1)</script>@@@ end
+@@@ markdown
+[link](http://example.com)
+@@@ html
+<p><a href="http://example.com">link</a></p>
+@@@ end
+@@@ markdown
+[link](http://example.com "title")
+@@@ html
+<p><a href="http://example.com" title="title">link</a></p>
+@@@ end
+@@@ markdown
+[link](</with space>)
+@@@ html
+<p><a href="/with%20space">link</a></p>
+@@@ end
+@@@ markdown
+[ref]
+
+[ref]: http://example.com/ref
+@@@ html
+<p><a href="http://example.com/ref">ref</a></p>
+@@@ end
+@@@ markdown
+[ref][]
+
+[ref]: /url 'Title'
+@@@ html
+<p><a href="/url" title="Title">ref</a></p>
+@@@ end
+@@@ markdown
+[undefined] brackets stay
+@@@ html
+<p>[undefined] brackets stay</p>
+@@@ end
+@@@ markdown
+`[effect.handler]` and [effect.handler]
+@@@ html
+<p><code>[effect.handler]</code> and [effect.handler]</p>
+@@@ end
+@@@ markdown
+![image](img.png "t")
+@@@ html
+<p><img src="img.png" alt="image" title="t" /></p>
+@@@ end
+@@@ markdown
+![alt *em*](a.png)
+@@@ html
+<p><img src="a.png" alt="alt em" /></p>
+@@@ end
+@@@ markdown
+<http://example.com/a?b=c&d=e>
+@@@ html
+<p><a href="http://example.com/a?b=c&amp;d=e">http://example.com/a?b=c&amp;d=e</a></p>
+@@@ end
+@@@ markdown
+<someone@example.com>
+@@@ html
+<p><a href="mailto:someone@example.com">someone@example.com</a></p>
+@@@ end
+@@@ markdown
+http://not.autolinked.example.com
+@@@ html
+<p>http://not.autolinked.example.com</p>
+@@@ end
+@@@ markdown
+[link with `code` and *em*](/u)
+@@@ html
+<p><a href="/u">link with <code>code</code> and <em>em</em></a></p>
+@@@ end
+@@@ markdown
+URL chars [x](/a b) [y](/ä?q=1&r='2')
+@@@ html
+<p>URL chars [x](/a b) <a href="/%C3%A4?q=1&amp;r=&#x27;2&#x27;">y</a></p>
+@@@ end
+@@@ markdown
+Line ending with two spaces  
+@@@ html
+<p>Line ending with two spaces</p>
+@@@ end
+@@@ markdown
+Trailing backslash\
+@@@ html
+<p>Trailing backslash\</p>
+@@@ end
+@@@ markdown
+  Leading spaces kept? no
+@@@ html
+<p>Leading spaces kept? no</p>
+@@@ end
+@@@ markdown
+a
+
+
+
+b
+@@@ html
+<p>a</p>
+<p>b</p>
+@@@ end
+@@@ markdown
+Tab	here
+@@@ html
+<p>Tab	here</p>
+@@@ end
+@@@ markdown
+Non-ASCII: µs μs 東京 → ✓
+@@@ html
+<p>Non-ASCII: µs μs 東京 → ✓</p>
+@@@ end
+@@@ markdown
+10 * 3 = 30 and 2 < 3 > 1
+@@@ html
+<p>10 * 3 = 30 and 2 &lt; 3 &gt; 1</p>
+@@@ end
+@@@ markdown
+- [ ] task
+- [x] done
+@@@ html
+<ul>
+<li>[ ] task</li>
+<li>[x] done</li>
+</ul>
+@@@ end
+@@@ markdown
+| a | b |
+|---|---|
+| 1 | 2 |
+@@@ html
+<p>| a | b |
+|---|---|
+| 1 | 2 |</p>
+@@@ end
+@@@ markdown
+~~strike~~
+@@@ html
+<p>~~strike~~</p>
+@@@ end
+@@@ markdown
+Footnote[^1]
+
+[^1]: note
+@@@ html
+<p>Footnote<a href="note">^1</a></p>
+@@@ end
+@@@ markdown
+1. a
+
+   para
+2. b
+@@@ html
+<ol>
+<li>
+<p>a</p>
+<p>para</p>
+</li>
+<li>
+<p>b</p>
+</li>
+</ol>
+@@@ end
+@@@ markdown
+- a
+-
+- c
+@@@ html
+<ul>
+<li>a</li>
+<li></li>
+<li>c</li>
+</ul>
+@@@ end
+@@@ markdown
+para
+- list right after
+@@@ html
+<p>para</p>
+<ul>
+<li>list right after</li>
+</ul>
+@@@ end
+@@@ markdown
+para
+1. not a list? yes in commonmark
+@@@ html
+<p>para</p>
+<ol>
+<li>not a list? yes in commonmark</li>
+</ol>
+@@@ end
+@@@ markdown
+para
+2. not a list
+@@@ html
+<p>para
+2. not a list</p>
+@@@ end
+@@@ markdown
+*a **b** c*
+@@@ html
+<p><em>a <strong>b</strong> c</em></p>
+@@@ end
+@@@ markdown
+**a *b* c**
+@@@ html
+<p><strong>a <em>b</em> c</strong></p>
+@@@ end
+@@@ markdown
+foo*bar*baz
+@@@ html
+<p>foo<em>bar</em>baz</p>
+@@@ end
+@@@ markdown
+_foo_bar
+@@@ html
+<p>_foo_bar</p>
+@@@ end
+@@@ markdown
+a `` ` `` b
+@@@ html
+<p>a <code>`</code> b</p>
+@@@ end
+@@@ markdown
+`unclosed code
+@@@ html
+<p>`unclosed code</p>
+@@@ end
+@@@ markdown
+\<not html\>
+@@@ html
+<p>&lt;not html&gt;</p>
+@@@ end
+@@@ markdown
+x <y> z
+@@@ html
+<p>x <y> z</p>
+@@@ end
+@@@ markdown
+Rule after list
+- a
+
+***
+@@@ html
+<p>Rule after list</p>
+<ul>
+<li>a</li>
+</ul>
+<hr />
+@@@ end
+@@@ markdown
+- a
+  ```
+  code
+  ```
+- b
+@@@ html
+<ul>
+<li>a
+<pre><code>code
+</code></pre>
+</li>
+<li>b</li>
+</ul>
+@@@ end
+@@@ markdown
+> ```
+> code in quote
+> ```
+@@@ html
+<blockquote>
+<pre><code>code in quote
+</code></pre>
+</blockquote>
+@@@ end
+@@@ markdown
+Heading with `code`
+===
+@@@ html
+<h1>Heading with <code>code</code></h1>
+@@@ end
+@@@ markdown
+# Heading *em*
+@@@ html
+<h1>Heading <em>em</em></h1>
+@@@ end
+@@@ markdown
+Text with &quot;entities&quot; in "quotes"
+@@@ html
+<p>Text with "entities" in "quotes"</p>
+@@@ end
+@@@ markdown
+[a](b) [c](d)
+@@@ html
+<p><a href="b">a</a> <a href="d">c</a></p>
+@@@ end
+@@@ markdown
+Ends with newline
+
+@@@ html
+<p>Ends with newline</p>
+@@@ end
+@@@ markdown
+
+@@@ html
+@@@ end
