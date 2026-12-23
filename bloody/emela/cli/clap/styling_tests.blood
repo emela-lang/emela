@@ -1,0 +1,60 @@
+/// Tests of [[emela.cli.clap.Colors.detect]] (anstream's rules) and [[emela.cli.clap.strip_ansi]].
+namespace emela.cli.clap
+
+/// Standard output is a terminal, standard error is not.
+priv layer StdoutTerminal: std.sys.Stdio needs { std.sys.Stdio } {
+    fn is_tty(fd: i32) -> bool {
+        fd == 1
+    }
+    ..
+}
+
+/// What [[emela.cli.clap.Colors.detect]] answers with only `vars` set, and standard output a
+/// terminal or not (standard error never is).
+priv fn detect_with(vars: [(str, str)], stdout_tty: bool) -> Colors needs { std.sys.Stdio } fails { std.Malformed } {
+    let map = std.sys.EnvMap.from(vars)?
+    provide { std.sys.Env.Fixed(move map) } {
+        if stdout_tty {
+            provide { StdoutTerminal } {
+                Colors.detect()
+            }
+        } else {
+            Colors.detect()
+        }
+    }
+}
+
+test "a terminal with TERM gets styling" {
+    provide { std.sys.Stdio.Null } {
+        assert detect_with([("TERM", "xterm-256color")], true)? == Colors { stdout: true, stderr: false }
+        assert detect_with([("TERM", "xterm-256color")], false)? == Colors.none()
+    }
+}
+
+test "TERM unset or dumb turns styling off unless CLICOLOR or CI says otherwise" {
+    provide { std.sys.Stdio.Null } {
+        assert detect_with([], true)? == Colors.none()
+        assert detect_with([("TERM", "dumb")], true)? == Colors.none()
+        assert detect_with([("CLICOLOR", "1")], true)? == Colors { stdout: true, stderr: false }
+        assert detect_with([("CI", "")], true)? == Colors { stdout: true, stderr: false }
+    }
+}
+
+test "NO_COLOR, CLICOLOR_FORCE and CLICOLOR=0" {
+    provide { std.sys.Stdio.Null } {
+        assert detect_with([("TERM", "xterm"), ("NO_COLOR", "1")], true)? == Colors.none()
+        assert detect_with([("CLICOLOR_FORCE", "1")], false)? == Colors { stdout: true, stderr: true }
+        assert detect_with([("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")], false)? == Colors.none()
+        assert detect_with([("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")], false)? == Colors { stdout: true, stderr: true }
+        assert detect_with([("TERM", "xterm"), ("CLICOLOR", "0")], true)? == Colors.none()
+        assert detect_with([("CLICOLOR_FORCE", ""), ("TERM", "xterm")], true)? == Colors { stdout: true, stderr: false }
+    }
+}
+
+test "strip_ansi removes escape codes and control characters" {
+    assert strip_ansi("\u{1b}[1m\u{1b}[4mUsage:\u{1b}[0m emela") == "Usage: emela"
+    assert strip_ansi("a\tb\nc\r\u{7}d\u{7f}") == "a\tb\nc\rd"
+    assert strip_ansi("é\u{1b}[31m") == "é"
+    assert Styles.styled().placeholder.paint("<X>") == "<X>"
+    assert Styles.styled().literal.paint("x") == "\u{1b}[1mx\u{1b}[0m"
+}

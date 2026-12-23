@@ -1,0 +1,245 @@
+/// What the parser found (clap_builder `parser/arg_matcher.rs`, `parser/matches/arg_matches.rs`
+/// and `matched_arg.rs`): the values of each argument and group in the order they were first
+/// seen, where they came from, the values still pending for an option, and the subcommand.
+namespace emela.cli.clap
+
+/// Where values came from (clap's `ValueSource`).
+@derive(Copy, Eq, Show)
+pub enum ValueSource {
+    DefaultValue
+    CommandLine
+}
+
+/// clap's `ValueSource::is_explicit`.
+pub fn ValueSource.is_explicit(s: ValueSource) -> bool {
+    s != .DefaultValue
+}
+
+/// How an argument was written (clap's `Identifier`).
+@derive(Copy, Eq, Show)
+pub enum Identifier {
+    Short
+    Long
+    Index
+}
+
+/// The values of one argument or group (clap's `MatchedArg`): one list per occurrence.
+@derive(Eq)
+pub struct MatchedArg {
+    pub source: Option<ValueSource> = .None
+    pub vals: Vec<Vec<str>> = []
+}
+
+/// clap's `MatchedArg::check_explicit` for `ArgPredicate::IsPresent`.
+pub fn MatchedArg.check_explicit(m: MatchedArg) -> bool {
+    !(m.source is .Some(s) && !s.is_explicit())
+}
+
+/// The matches of a subcommand (clap's `SubCommand`).
+pub struct SubCommand {
+    pub name: str
+    pub matches: ArgMatches
+}
+
+/// The result of parsing (clap's `ArgMatches`).
+pub struct ArgMatches {
+    priv ids: Vec<str> = []
+    priv args: Vec<MatchedArg> = []
+    /// The subcommand, when there is one (at most one entry).
+    priv subcommand: Vec<SubCommand> = []
+}
+
+pub fn ArgMatches.new() -> ArgMatches {
+    ArgMatches {}
+}
+
+priv fn ArgMatches.position(m: ArgMatches, id: str) -> Option<u64> {
+    for i in 0..m.ids.len() {
+        if m.ids[i] == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// clap's `get_one`: the first value of the argument.
+pub fn ArgMatches.get_one(m: ArgMatches, id: str) -> Option<str> {
+    let Option.Some(i) = m.position(id) else { return .None }
+    for group in m.args[i].vals {
+        for v in group {
+            return .Some(v.clone())
+        }
+    }
+    .None
+}
+
+/// clap's `get_flag`: whether a flag is `true`.
+pub fn ArgMatches.get_flag(m: ArgMatches, id: str) -> bool {
+    m.get_one(id) == .Some("true")
+}
+
+/// clap's `get_many`: every value of the argument, in order.
+pub fn ArgMatches.get_many(m: ArgMatches, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let Option.Some(i) = m.position(id) else { return out }
+    for group in m.args[i].vals {
+        for v in group {
+            out.push(v.clone())
+        }
+    }
+    out
+}
+
+/// clap's `subcommand_name`.
+pub fn ArgMatches.subcommand_name(m: ArgMatches) -> Option<str> {
+    match m.subcommand.get_view(0) {
+        .Some(sc) => .Some(sc.name.clone())
+        .None => .None
+    }
+}
+
+/// clap's `remove_subcommand`: the subcommand's name and matches.
+pub fn ArgMatches.remove_subcommand(mut m: ArgMatches) -> Option<SubCommand> {
+    (try m.subcommand.pop()).ok()
+}
+
+/// A value of an option or positional not yet given to its argument (clap's `PendingArg`).
+pub struct PendingArg {
+    pub id: str
+    pub ident: Option<Identifier>
+    pub raw_vals: Vec<str>
+    pub trailing_idx: Option<u64>
+}
+
+/// clap's `ArgMatcher`.
+pub struct ArgMatcher {
+    priv matches: ArgMatches
+    priv pending: Option<PendingArg> = .None
+}
+
+pub fn ArgMatcher.new() -> ArgMatcher {
+    ArgMatcher { matches: ArgMatches.new() }
+}
+
+pub fn ArgMatcher.into_inner(move m: ArgMatcher) -> ArgMatches {
+    m.matches
+}
+
+/// clap's `contains`.
+pub fn ArgMatcher.contains(m: ArgMatcher, id: str) -> bool {
+    m.matches.position(id).is_some()
+}
+
+/// clap's `remove`: whether the argument was there.
+pub fn ArgMatcher.remove(mut m: ArgMatcher, id: str) -> bool {
+    let Option.Some(i) = m.matches.position(id) else { return false }
+    let removed_id: bool = (try m.matches.ids.remove(i)).is_ok()
+    let removed_arg: bool = (try m.matches.args.remove(i)).is_ok()
+    removed_id && removed_arg
+}
+
+/// The ids given explicitly (clap's `args().filter(check_explicit(IsPresent))`).
+pub fn ArgMatcher.explicit_ids(m: ArgMatcher) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..m.matches.ids.len() {
+        if m.matches.args[i].check_explicit() {
+            out.push(m.matches.ids[i].clone())
+        }
+    }
+    out
+}
+
+/// clap's `check_explicit(id, IsPresent)`.
+pub fn ArgMatcher.check_explicit(m: ArgMatcher, id: str) -> bool {
+    match m.matches.position(id) {
+        .Some(i) => m.matches.args[i].check_explicit()
+        .None => false
+    }
+}
+
+/// clap's `start_custom_arg` and `start_custom_group`: the entry (new or not) gets the source
+/// and a new occurrence.
+pub fn ArgMatcher.start_custom(mut m: ArgMatcher, id: str, source: ValueSource) {
+    let i = match m.matches.position(id) {
+        .Some(i) => i
+        .None => {
+            m.matches.ids.push(id.clone())
+            m.matches.args.push(MatchedArg {})
+            m.matches.ids.len() - 1
+        }
+    }
+    m.matches.args[i].source = .Some(source)
+    m.matches.args[i].vals.push([])
+}
+
+/// clap's `add_val_to`: a value for the current occurrence.
+pub fn ArgMatcher.add_val_to(mut m: ArgMatcher, id: str, val: str) {
+    let Option.Some(i) = m.matches.position(id) else { return }
+    let n = m.matches.args[i].vals.len()
+    if n == 0 {
+        m.matches.args[i].vals.push([val.clone()])
+    } else {
+        m.matches.args[i].vals[n - 1].push(val.clone())
+    }
+}
+
+/// clap's `subcommand`.
+pub fn ArgMatcher.subcommand(mut m: ArgMatcher, move sc: SubCommand) {
+    m.matches.subcommand = [sc]
+}
+
+/// clap's `subcommand_name`.
+pub fn ArgMatcher.subcommand_name(m: ArgMatcher) -> Option<str> {
+    m.matches.subcommand_name()
+}
+
+/// clap's `needs_more_vals`: the option's pending values are fewer than it takes.
+pub fn ArgMatcher.needs_more_vals(m: ArgMatcher, o: Arg) -> bool {
+    let num_pending: u64 = match m.pending {
+        .Some(p) => if p.id == o.id { p.raw_vals.len() } else { 0 }
+        .None => 0
+    }
+    o.get_num_args().accepts_more(num_pending)
+}
+
+/// clap's `pending_arg_id`.
+pub fn ArgMatcher.pending_arg_id(m: ArgMatcher) -> Option<str> {
+    match m.pending {
+        .Some(p) => .Some(p.id.clone())
+        .None => .None
+    }
+}
+
+/// clap's `pending_values_mut` without a value: starts the pending values of `id`.
+pub fn ArgMatcher.start_pending(mut m: ArgMatcher, id: str, ident: Option<Identifier>, trailing_values: bool) {
+    if m.pending.is_none() {
+        m.pending = .Some(PendingArg { id: id.clone(), ident, raw_vals: [], trailing_idx: .None })
+    }
+    if trailing_values && m.pending is .Some(p) && p.trailing_idx.is_none() {
+        let n = p.raw_vals.len()
+        m.pending = .Some(PendingArg { trailing_idx: .Some(n), ..p.clone() })
+    }
+}
+
+/// clap's `pending_values_mut(..).push(value)`.
+pub fn ArgMatcher.push_pending(mut m: ArgMatcher, id: str, ident: Option<Identifier>, trailing_values: bool, value: str) {
+    m.start_pending(id, ident, trailing_values)
+    let Option.Some(p) = m.pending.clone() else { return }
+    let vals = p.raw_vals.clone()
+    vals.push(value.clone())
+    m.pending = .Some(PendingArg { raw_vals: vals, ..p })
+}
+
+/// clap's `start_trailing`.
+pub fn ArgMatcher.start_trailing(mut m: ArgMatcher) {
+    let Option.Some(p) = m.pending.clone() else { return }
+    if p.trailing_idx.is_none() {
+        let n = p.raw_vals.len()
+        m.pending = .Some(PendingArg { trailing_idx: .Some(n), ..p })
+    }
+}
+
+/// clap's `take_pending`.
+pub fn ArgMatcher.take_pending(mut m: ArgMatcher) -> Option<PendingArg> {
+    std.mem.take(mut m.pending)
+}

@@ -1,0 +1,551 @@
+/// Errors (clap_builder `error/mod.rs`, `error/kind.rs`, `error/context.rs` and `error/format.rs`'s
+/// `RichFormatter`): what went wrong with its context, formatted as clap prints it, and what the
+/// process writes and exits with ([[emela.cli.clap.Exit]]). Help and version are errors too, as in
+/// clap: they go to stdout and exit with 0.
+namespace emela.cli.clap
+
+/// clap's `ErrorKind` (the kinds emela's command line can produce, and the help and version
+/// "errors").
+@derive(Copy, Eq, Show)
+pub enum ErrorKind {
+    InvalidValue
+    UnknownArgument
+    InvalidSubcommand
+    TooManyValues
+    TooFewValues
+    WrongNumberOfValues
+    ArgumentConflict
+    MissingRequiredArgument
+    MissingSubcommand
+    DisplayHelp
+    DisplayHelpOnMissingArgumentOrSubcommand
+    DisplayVersion
+}
+
+/// clap's `ErrorKind::as_str`: the message when there is no context to write.
+pub fn ErrorKind.as_str(k: ErrorKind) -> Option<str> {
+    match k {
+        .InvalidValue => .Some("one of the values isn't valid for an argument")
+        .UnknownArgument => .Some("unexpected argument found")
+        .InvalidSubcommand => .Some("unrecognized subcommand")
+        .TooManyValues => .Some("unexpected value for an argument found")
+        .TooFewValues => .Some("more values required for an argument")
+        .WrongNumberOfValues => .Some("too many or too few values for an argument")
+        .ArgumentConflict => .Some("an argument cannot be used with one or more of the other specified arguments")
+        .MissingRequiredArgument => .Some("one or more required arguments were not provided")
+        .MissingSubcommand => .Some("a subcommand is required but one was not provided")
+        .DisplayHelp | .DisplayHelpOnMissingArgumentOrSubcommand | .DisplayVersion => .None
+    }
+}
+
+/// clap's `ContextKind`.
+@derive(Copy, Eq, Show)
+pub enum ContextKind {
+    InvalidSubcommand
+    InvalidArg
+    PriorArg
+    ValidSubcommand
+    ValidValue
+    InvalidValue
+    ActualNumValues
+    ExpectedNumValues
+    MinValues
+    SuggestedSubcommand
+    SuggestedArg
+    SuggestedValue
+    Suggested
+    Usage
+}
+
+/// clap's `ContextValue`.
+@derive(Eq)
+pub enum ContextValue {
+    None
+    String(str)
+    Strings(Vec<str>)
+    StyledStr(str)
+    StyledStrs(Vec<str>)
+    Number(i64)
+}
+
+@derive(Eq)
+priv struct ContextEntry {
+    kind: ContextKind
+    value: ContextValue
+}
+
+/// A message given whole: help, a version, or the text of [[emela.cli.clap.Command.error]].
+@derive(Eq)
+priv enum Message {
+    /// Text still to be formatted as an error.
+    Raw(str)
+    /// Text written as it is.
+    Formatted(str)
+}
+
+/// A parse error, or help or a version to print (clap's `Error`).
+@derive(Eq)
+pub struct Error {
+    pub kind: ErrorKind
+    priv context: Vec<ContextEntry> = []
+    priv message: Option<Message> = .None
+    priv help_flag: Option<str> = .None
+}
+
+/// What the process writes and the status it exits with.
+@derive(Eq, Show)
+pub struct Exit {
+    pub stdout: str
+    pub stderr: str
+    pub code: u8
+}
+
+/// clap's `USAGE_CODE`.
+pub const USAGE_CODE: u8 = 2
+
+pub fn Error.new(kind: ErrorKind) -> Error {
+    Error { kind }
+}
+
+/// clap's `Error::raw`: an error with a message to format.
+pub fn Error.raw(kind: ErrorKind, message: str) -> Error {
+    Error { kind, message: .Some(.Raw(message.clone())) }
+}
+
+/// clap's `Error::format`: formats a raw message with the usage and the `--help` hint of `cmd`.
+pub fn Error.format(move e: Error, cmd: Command, usage: str) -> Error {
+    if e.message is .Some(.Raw(text)) {
+        let formatted = format_error_message(text, true, get_help_flag(cmd), .Some(usage.clone()))
+        e.message = .Some(.Formatted(formatted))
+    }
+    e.with_cmd(cmd)
+}
+
+/// clap's `Error::with_cmd`: the flag the hint names.
+priv fn Error.with_cmd(move e: Error, cmd: Command) -> Error {
+    Error { help_flag: get_help_flag(cmd), ..e }
+}
+
+priv fn Error.insert(move e: Error, kind: ContextKind, move value: ContextValue) -> Error {
+    e.context.push(ContextEntry { kind, value })
+    e
+}
+
+/// clap's `Error::get`.
+pub fn Error.get(e: Error, kind: ContextKind) -> Option<ContextValue> {
+    for c in e.context {
+        if c.kind == kind {
+            return .Some(c.value.clone())
+        }
+    }
+    .None
+}
+
+/// clap's `get_help_flag`: `--help` unless the command has no help flag, then `help` when it has
+/// subcommands.
+priv fn get_help_flag(cmd: Command) -> Option<str> {
+    if !cmd.disable_help_flag {
+        .Some("--help")
+    } else if cmd.has_subcommands() && !cmd.disable_help_subcommand {
+        .Some("help")
+    } else {
+        .None
+    }
+}
+
+/// Help or long help to print (clap's `display_help`).
+pub fn Error.display_help(cmd: Command, styled: str) -> Error {
+    Error { kind: .DisplayHelp, message: .Some(.Formatted(styled.clone())) }.with_cmd(cmd)
+}
+
+/// Help printed because a required argument or subcommand is missing, on stderr with status 2.
+pub fn Error.display_help_error(cmd: Command, styled: str) -> Error {
+    Error { kind: .DisplayHelpOnMissingArgumentOrSubcommand, message: .Some(.Formatted(styled.clone())) }.with_cmd(cmd)
+}
+
+pub fn Error.display_version(cmd: Command, styled: str) -> Error {
+    Error { kind: .DisplayVersion, message: .Some(.Formatted(styled.clone())) }.with_cmd(cmd)
+}
+
+/// clap's `argument_conflict`: `arg` with the arguments in `others`, or `arg` twice.
+pub fn Error.argument_conflict(cmd: Command, arg: str, others: Vec<str>, usage: Option<str>) -> Error {
+    let prior: ContextValue = if others.is_empty() {
+        .None
+    } else if others.len() == 1 {
+        .String(others[0].clone())
+    } else {
+        .Strings(others.clone())
+    }
+    let e = Error.new(.ArgumentConflict).with_cmd(cmd).insert(.InvalidArg, .String(arg.clone())).insert(.PriorArg, prior)
+    with_usage(e, usage)
+}
+
+priv fn with_usage(move e: Error, usage: Option<str>) -> Error {
+    match usage {
+        .Some(u) => e.insert(.Usage, .StyledStr(u.clone()))
+        .None => e
+    }
+}
+
+/// clap's `empty_value`: the option was given no value.
+pub fn Error.empty_value(cmd: Command, good_vals: Vec<str>, arg: str) -> Error {
+    Error.invalid_value(cmd, "", good_vals, arg)
+}
+
+/// clap's `invalid_value`, with the most similar possible value as a suggestion.
+pub fn Error.invalid_value(cmd: Command, bad_val: str, good_vals: Vec<str>, arg: str) -> Error {
+    let candidates = did_you_mean(bad_val, good_vals)
+    let suggestion = (try candidates.pop()).ok()
+    let e = Error.new(.InvalidValue).with_cmd(cmd)
+        .insert(.InvalidArg, .String(arg.clone()))
+        .insert(.InvalidValue, .String(bad_val.clone()))
+        .insert(.ValidValue, .Strings(good_vals.clone()))
+    match suggestion {
+        .Some(s) => e.insert(.SuggestedValue, .String(s))
+        .None => e
+    }
+}
+
+/// clap's `invalid_subcommand`: an unknown subcommand like known ones.
+pub fn Error.invalid_subcommand(cmd: Command, subcmd: str, did_you_mean: Vec<str>, name: str, suggested_trailing_arg: bool, usage: Option<str>) -> Error {
+    let styles = Styles.styled()
+    let suggestions: Vec<str> = []
+    if suggested_trailing_arg {
+        suggestions.push("to pass '${styles.invalid.paint(subcmd)}' as a value, use '${styles.valid.paint("$name -- $subcmd")}'")
+    }
+    let e = Error.new(.InvalidSubcommand).with_cmd(cmd)
+        .insert(.InvalidSubcommand, .String(subcmd.clone()))
+        .insert(.SuggestedSubcommand, .Strings(did_you_mean.clone()))
+        .insert(.Suggested, .StyledStrs(suggestions))
+    with_usage(e, usage)
+}
+
+/// clap's `unrecognized_subcommand`.
+pub fn Error.unrecognized_subcommand(cmd: Command, subcmd: str, usage: Option<str>) -> Error {
+    let e = Error.new(.InvalidSubcommand).with_cmd(cmd).insert(.InvalidSubcommand, .String(subcmd.clone()))
+    with_usage(e, usage)
+}
+
+/// clap's `missing_required_argument`.
+pub fn Error.missing_required_argument(cmd: Command, required: Vec<str>, usage: Option<str>) -> Error {
+    let e = Error.new(.MissingRequiredArgument).with_cmd(cmd).insert(.InvalidArg, .Strings(required.clone()))
+    with_usage(e, usage)
+}
+
+/// clap's `missing_subcommand`.
+pub fn Error.missing_subcommand(cmd: Command, parent: str, available: Vec<str>, usage: Option<str>) -> Error {
+    let e = Error.new(.MissingSubcommand).with_cmd(cmd)
+        .insert(.InvalidSubcommand, .String(parent.clone()))
+        .insert(.ValidSubcommand, .Strings(available.clone()))
+    with_usage(e, usage)
+}
+
+/// clap's `too_many_values`: a value for an argument that takes no more.
+pub fn Error.too_many_values(cmd: Command, val: str, arg: str, usage: Option<str>) -> Error {
+    let e = Error.new(.TooManyValues).with_cmd(cmd)
+        .insert(.InvalidArg, .String(arg.clone()))
+        .insert(.InvalidValue, .String(val.clone()))
+    with_usage(e, usage)
+}
+
+/// clap's `too_few_values`.
+pub fn Error.too_few_values(cmd: Command, arg: str, min_vals: u64, curr_vals: u64, usage: Option<str>) -> Error {
+    let e = Error.new(.TooFewValues).with_cmd(cmd)
+        .insert(.InvalidArg, .String(arg.clone()))
+        .insert(.MinValues, .Number(min_vals.to_i64()))
+        .insert(.ActualNumValues, .Number(curr_vals.to_i64()))
+    with_usage(e, usage)
+}
+
+/// clap's `wrong_number_of_values`.
+pub fn Error.wrong_number_of_values(cmd: Command, arg: str, num_vals: u64, curr_vals: u64, usage: Option<str>) -> Error {
+    let e = Error.new(.WrongNumberOfValues).with_cmd(cmd)
+        .insert(.InvalidArg, .String(arg.clone()))
+        .insert(.ExpectedNumValues, .Number(num_vals.to_i64()))
+        .insert(.ActualNumValues, .Number(curr_vals.to_i64()))
+    with_usage(e, usage)
+}
+
+/// A flag the user meant instead (clap's `did_you_mean` of `unknown_argument`): `--flag`, and
+/// the subcommand that has it when it is not this command's.
+@derive(Eq)
+pub struct FlagSuggestion {
+    pub flag: str
+    pub subcommand: Option<str>
+}
+
+/// clap's `unknown_argument`, with the tip to put it after `--` and the similar flag.
+pub fn Error.unknown_argument(cmd: Command, arg: str, did_you_mean: Option<FlagSuggestion>, suggested_trailing_arg: bool, usage: Option<str>) -> Error {
+    let styles = Styles.styled()
+    let suggestions: Vec<str> = []
+    if suggested_trailing_arg {
+        suggestions.push("to pass '${styles.invalid.paint(arg)}' as a value, use '${styles.valid.paint("-- $arg")}'")
+    }
+    let e = with_usage(Error.new(.UnknownArgument).with_cmd(cmd).insert(.InvalidArg, .String(arg.clone())), usage)
+    match did_you_mean {
+        .Some(FlagSuggestion { flag, subcommand: .Some(sub) }) => {
+            suggestions.push("'${styles.valid.paint("$sub $flag")}' exists")
+        }
+        .Some(FlagSuggestion { flag, subcommand: .None }) => {
+            e = e.insert(.SuggestedArg, .String(flag.clone()))
+        }
+        .None => {}
+    }
+    if !suggestions.is_empty() {
+        e = e.insert(.Suggested, .StyledStrs(suggestions))
+    }
+    e
+}
+
+/// clap's `unnecessary_double_dash`: a subcommand's name after `--`.
+pub fn Error.unnecessary_double_dash(cmd: Command, arg: str, usage: Option<str>) -> Error {
+    let styles = Styles.styled()
+    let suggestion = "subcommand '${styles.valid.paint(arg)}' exists; to use it, remove the '${styles.invalid.paint("--")}' before it"
+    let e = Error.new(.UnknownArgument).with_cmd(cmd)
+        .insert(.InvalidArg, .String(arg.clone()))
+        .insert(.Suggested, .StyledStrs([suggestion]))
+    with_usage(e, usage)
+}
+
+/// clap's `use_stderr`: everything but help and the version goes to stderr.
+pub fn Error.use_stderr(e: Error) -> bool {
+    !(e.kind == .DisplayHelp || e.kind == .DisplayVersion)
+}
+
+/// clap's `exit_code`: 2 for stderr, 0 for help and the version.
+pub fn Error.exit_code(e: Error) -> u8 {
+    if e.use_stderr() { USAGE_CODE } else { 0 }
+}
+
+/// clap's `Error::render`: the styled text.
+pub fn Error.render(e: Error) -> str {
+    match e.message {
+        .Some(.Formatted(text)) => text.clone()
+        .Some(.Raw(text)) => format_error_message(text, false, .None, .None)
+        .None => format_error(e)
+    }
+}
+
+/// clap's `Error::exit` without exiting: what it writes, styled when the stream is, and the
+/// status.
+pub fn Error.exit(e: Error, colors: Colors) -> Exit {
+    let styled = e.render()
+    if e.use_stderr() {
+        Exit { stdout: "", stderr: if colors.stderr { styled } else { strip_ansi(styled) }, code: e.exit_code() }
+    } else {
+        Exit { stdout: if colors.stdout { styled } else { strip_ansi(styled) }, stderr: "", code: e.exit_code() }
+    }
+}
+
+/// clap's `format_error_message`: `error: <message>`, the usage and, when there is a command
+/// (`with_cmd`), the hint to try its help flag.
+priv fn format_error_message(message: str, with_cmd: bool, help_flag: Option<str>, usage: Option<str>) -> str {
+    let styled = start_error()
+    styled.push(message)
+    if usage is .Some(u) {
+        put_usage(mut styled, u)
+    }
+    if with_cmd {
+        try_help(mut styled, help_flag)
+    }
+    styled
+}
+
+priv fn start_error() -> str {
+    "${Styles.styled().error.paint("error:")} "
+}
+
+priv fn put_usage(mut styled: str, usage: str) {
+    styled.push("\n\n")
+    styled.push(usage)
+}
+
+priv fn try_help(mut styled: str, help: Option<str>) {
+    match help {
+        .Some(h) => styled.push("\n\nFor more information, try '${Styles.styled().literal.paint(h)}'.\n")
+        .None => styled.push("\n")
+    }
+}
+
+/// clap's `RichFormatter::format_error`.
+priv fn format_error(e: Error) -> str {
+    let styles = Styles.styled()
+    let styled = start_error()
+    if !write_dynamic_context(e, mut styled) {
+        styled.push(e.kind.as_str() ?? "unknown cause")
+    }
+    let suggested = false
+    if e.get(.SuggestedSubcommand) is .Some(valid) {
+        styled.push("\n")
+        if !suggested {
+            styled.push("\n")
+            suggested = true
+        }
+        did_you_mean_tip(mut styled, "subcommand", valid)
+    }
+    if e.get(.SuggestedArg) is .Some(valid) {
+        styled.push("\n")
+        if !suggested {
+            styled.push("\n")
+            suggested = true
+        }
+        did_you_mean_tip(mut styled, "argument", valid)
+    }
+    if e.get(.SuggestedValue) is .Some(valid) {
+        styled.push("\n")
+        if !suggested {
+            styled.push("\n")
+            suggested = true
+        }
+        did_you_mean_tip(mut styled, "value", valid)
+    }
+    if e.get(.Suggested) is .Some(.StyledStrs(suggestions)) {
+        if !suggested {
+            styled.push("\n")
+        }
+        for s in suggestions {
+            styled.push("\n$TAB${styles.valid.paint("tip:")} $s")
+        }
+    }
+    if e.get(.Usage) is .Some(.StyledStr(usage)) {
+        put_usage(mut styled, usage)
+    }
+    try_help(mut styled, e.help_flag)
+    styled
+}
+
+/// clap's `write_dynamic_context`: the sentence for the kind, with its arguments and values.
+priv fn write_dynamic_context(e: Error, mut styled: str) -> bool {
+    let styles = Styles.styled()
+    let valid = styles.valid
+    let invalid = styles.invalid
+    let literal = styles.literal
+    match e.kind {
+        .ArgumentConflict => {
+            let prior_arg = e.get(.PriorArg)
+            if e.get(.InvalidArg) is .Some(.String(invalid_arg)) {
+                if prior_arg == .Some(.String(invalid_arg.clone())) {
+                    prior_arg = .None
+                    styled.push("the argument '${invalid.paint(invalid_arg)}' cannot be used multiple times")
+                } else {
+                    styled.push("the argument '${invalid.paint(invalid_arg)}' cannot be used with")
+                }
+            } else if e.get(.InvalidSubcommand) is .Some(.String(invalid_sub)) {
+                styled.push("the subcommand '${invalid.paint(invalid_sub)}' cannot be used with")
+            } else {
+                styled.push(e.kind.as_str() ?? "")
+            }
+            match prior_arg {
+                .Some(.Strings(values)) => {
+                    styled.push(":")
+                    for v in values {
+                        styled.push("\n$TAB${invalid.paint(v)}")
+                    }
+                }
+                .Some(.String(value)) => styled.push(" '${invalid.paint(value)}'")
+                .Some(_) => styled.push(" one or more of the other specified arguments")
+                .None => {}
+            }
+            true
+        }
+        .InvalidValue => {
+            let Option.Some(.String(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            let Option.Some(.String(invalid_value)) = e.get(.InvalidValue) else { return false }
+            if invalid_value.is_empty() {
+                styled.push("a value is required for '${invalid.paint(invalid_arg)}' but none was supplied")
+            } else {
+                styled.push("invalid value '${invalid.paint(invalid_value)}' for '${literal.paint(invalid_arg)}'")
+            }
+            write_values_list("possible values", mut styled, valid, e.get(.ValidValue))
+            true
+        }
+        .InvalidSubcommand => {
+            let Option.Some(.String(invalid_sub)) = e.get(.InvalidSubcommand) else { return false }
+            styled.push("unrecognized subcommand '${invalid.paint(invalid_sub)}'")
+            true
+        }
+        .MissingRequiredArgument => {
+            let Option.Some(.Strings(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            styled.push("the following required arguments were not provided:")
+            for v in invalid_arg {
+                styled.push("\n$TAB${valid.paint(v)}")
+            }
+            true
+        }
+        .MissingSubcommand => {
+            let Option.Some(.String(invalid_sub)) = e.get(.InvalidSubcommand) else { return false }
+            styled.push("'${invalid.paint(invalid_sub)}' requires a subcommand but one was not provided")
+            write_values_list("subcommands", mut styled, valid, e.get(.ValidSubcommand))
+            true
+        }
+        .TooManyValues => {
+            let Option.Some(.String(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            let Option.Some(.String(invalid_value)) = e.get(.InvalidValue) else { return false }
+            styled.push("unexpected value '${invalid.paint(invalid_value)}' for '${literal.paint(invalid_arg)}' found; no more were expected")
+            true
+        }
+        .TooFewValues => {
+            let Option.Some(.String(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            let Option.Some(.Number(actual)) = e.get(.ActualNumValues) else { return false }
+            let Option.Some(.Number(min_values)) = e.get(.MinValues) else { return false }
+            styled.push("${valid.paint("$min_values")} values required by '${literal.paint(invalid_arg)}'; only ${invalid.paint("$actual")}${singular_or_plural(actual)}")
+            true
+        }
+        .WrongNumberOfValues => {
+            let Option.Some(.String(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            let Option.Some(.Number(actual)) = e.get(.ActualNumValues) else { return false }
+            let Option.Some(.Number(num_values)) = e.get(.ExpectedNumValues) else { return false }
+            styled.push("${valid.paint("$num_values")} values required for '${literal.paint(invalid_arg)}' but ${invalid.paint("$actual")}${singular_or_plural(actual)}")
+            true
+        }
+        .UnknownArgument => {
+            let Option.Some(.String(invalid_arg)) = e.get(.InvalidArg) else { return false }
+            styled.push("unexpected argument '${invalid.paint(invalid_arg)}' found")
+            true
+        }
+        .DisplayHelp | .DisplayHelpOnMissingArgumentOrSubcommand | .DisplayVersion => false
+    }
+}
+
+priv fn singular_or_plural(n: i64) -> str {
+    if n > 1 { " were provided" } else { " was provided" }
+}
+
+/// clap's `write_values_list`: `\n  [possible values: a, b]`.
+priv fn write_values_list(list_name: str, mut styled: str, valid: Style, values: Option<ContextValue>) {
+    let Option.Some(.Strings(possible_values)) = values else { return }
+    if possible_values.is_empty() {
+        return
+    }
+    styled.push("\n$TAB[$list_name: ")
+    for i in 0..possible_values.len() {
+        if i > 0 {
+            styled.push(", ")
+        }
+        styled.push(valid.paint(escape(possible_values[i])))
+    }
+    styled.push("]")
+}
+
+/// clap's `did_you_mean` tip of the formatter.
+priv fn did_you_mean_tip(mut styled: str, context: str, possibles: ContextValue) {
+    let valid = Styles.styled().valid
+    styled.push("$TAB${valid.paint("tip:")}")
+    match possibles {
+        .String(possible) => styled.push(" a similar $context exists: '${valid.paint(possible)}'")
+        .Strings(list) => {
+            if list.len() == 1 {
+                styled.push(" a similar $context exists: ")
+            } else {
+                styled.push(" some similar ${context}s exist: ")
+            }
+            for i in 0..list.len() {
+                if i != 0 {
+                    styled.push(", ")
+                }
+                styled.push("'${valid.paint(list[i])}'")
+            }
+        }
+        _ => {}
+    }
+}

@@ -1,28 +1,50 @@
-/// TEMPORARY stub of the command-line definition, replaced by the clap port (`args.blood` and
-/// `clap/`) when it is merged. It parses only well-formed command lines.
+/// The command line of `emela` (the clap derive of `Cli`, `Command` and their value enums in
+/// `crates/emela-cli/src/main.rs`, and `PomeCommand` in `pome.rs`), built on the clap-compatible
+/// engine in [[emela.cli.clap]].
+///
+/// [[emela.cli.cli_command]] builds what `#[derive(Parser)]` builds: the same arguments, help
+/// texts (the doc comments, joined the way the derive joins them), display orders and argument
+/// groups, so help, usage and errors match byte for byte. [[emela.cli.parse]] is what `main`
+/// does with the command line before running a command.
 namespace emela.cli
 
+/// The version `--version` prints: the workspace version, then `+<short hash>` of the commit the
+/// oracle was built from.
 pub const VERSION: str = "0.29.2+cc70949"
 
-pub const EXPERIMENTAL_COMMANDS: [str; 4] = ["check", "build", "run", "test"]
+/// The about line of `emela --help`.
+pub const ABOUT: str = "Compile, run, test, and format Emela programs"
 
+/// The parsed command line (the Rust `Cli`).
 pub struct Cli {
     pub command: Command
 }
 
+/// A command and its arguments (the Rust `Command`). Paths are kept as given.
 pub enum Command {
+    /// Create a new Pome in a new directory
     New { name: str, lib: bool }
+    /// Report diagnostics without compiling
     Check { path: Option<str> }
+    /// Compile to the output of `--target`
     Build { path: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, no_opt: bool }
+    /// Compile and run
     Run { path: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, args: Vec<str>, no_opt: bool }
+    /// Run the functions marked `@test`
     Test { path: Option<str>, filter: Option<str>, out_dir: Option<str>, target: Option<TargetArg>, reporter: Option<ReporterArg>, no_opt: bool }
+    /// Format the sources in place
     Fmt { paths: Vec<str>, check: bool }
+    /// Generate API documentation
     Doc { path: Option<str>, std: bool, format: DocFormat, out_dir: Option<str> }
+    /// Manage dependencies
     Pome(PomeCommand)
+    /// Start the language server
     Lsp
+    /// Report on the programs each build target uses
     Doctor { path: Option<str>, target: Option<TargetArg>, format: DoctorFormatArg }
 }
 
+/// `emela pome <command>` (the Rust `PomeCommand`).
 pub enum PomeCommand {
     Add { src: str, allow_external: bool, dev: bool }
     Remove { src: str }
@@ -32,7 +54,8 @@ pub enum PomeCommand {
     Verify
 }
 
-@derive(Copy, Eq)
+/// A build target (spec chapter 16).
+@derive(Copy, Eq, Show)
 pub enum TargetArg {
     Js
     Native
@@ -47,13 +70,36 @@ pub fn TargetArg.select(t: TargetArg) -> emela.driver.Target {
     }
 }
 
-@derive(Copy, Eq)
+/// The `ValueEnum` names and help.
+pub fn TargetArg.possible_values() -> Vec<emela.cli.clap.PossibleValue> {
+    [
+        emela.cli.clap.PossibleValue.new("js").help("JavaScript run on Node.js"),
+        emela.cli.clap.PossibleValue.new("native").help("An executable for this machine, built with its C compiler (`EMELA_CC`, `EMELA_CC_ARGS`)"),
+        emela.cli.clap.PossibleValue.new("wasm").help("WebAssembly (WASI) run with `wasmtime` (`EMELA_WASMTIME`)"),
+    ]
+}
+
+pub fn TargetArg.from_name(name: str) -> Option<TargetArg> {
+    if name == "js" {
+        .Some(.Js)
+    } else if name == "native" {
+        .Some(.Native)
+    } else if name == "wasm" {
+        .Some(.Wasm)
+    } else {
+        .None
+    }
+}
+
+/// How `emela test` shows its results (`[cmd.test.reporter]`).
+@derive(Copy, Eq, Show)
 pub enum ReporterArg {
     Pretty
     Plain
     Agent
 }
 
+/// The Rust `From<ReporterArg> for Reporter`.
 pub fn ReporterArg.reporter(r: ReporterArg) -> emela.driver.Reporter {
     match r {
         .Pretty => .Pretty
@@ -62,18 +108,58 @@ pub fn ReporterArg.reporter(r: ReporterArg) -> emela.driver.Reporter {
     }
 }
 
-@derive(Copy, Eq)
+pub fn ReporterArg.possible_values() -> Vec<emela.cli.clap.PossibleValue> {
+    [
+        emela.cli.clap.PossibleValue.new("pretty").help("For a person at a terminal: marks, color and elapsed time"),
+        emela.cli.clap.PossibleValue.new("plain").help("One line per test and the failures at the end; the same input gives the same output"),
+        emela.cli.clap.PossibleValue.new("agent").help("Only the failures and the summary line, for a coding agent"),
+    ]
+}
+
+pub fn ReporterArg.from_name(name: str) -> Option<ReporterArg> {
+    if name == "pretty" {
+        .Some(.Pretty)
+    } else if name == "plain" {
+        .Some(.Plain)
+    } else if name == "agent" {
+        .Some(.Agent)
+    } else {
+        .None
+    }
+}
+
+/// The output of `emela doc`.
+@derive(Copy, Eq, Show)
 pub enum DocFormat {
     Html
     Md
 }
 
-@derive(Copy, Eq)
+pub fn DocFormat.possible_values() -> Vec<emela.cli.clap.PossibleValue> {
+    [
+        emela.cli.clap.PossibleValue.new("html").help("Pages with a sidebar of modules, highlighted signatures and links between types"),
+        emela.cli.clap.PossibleValue.new("md").help("`index.md` and one Markdown file per module"),
+    ]
+}
+
+pub fn DocFormat.from_name(name: str) -> Option<DocFormat> {
+    if name == "html" {
+        .Some(.Html)
+    } else if name == "md" {
+        .Some(.Md)
+    } else {
+        .None
+    }
+}
+
+/// The output of `emela doctor`.
+@derive(Copy, Eq, Show)
 pub enum DoctorFormatArg {
     Text
     Json
 }
 
+/// The Rust `From<DoctorFormatArg> for DoctorFormat`.
 pub fn DoctorFormatArg.format(f: DoctorFormatArg) -> emela.driver.DoctorFormat {
     match f {
         .Text => .Text
@@ -81,104 +167,310 @@ pub fn DoctorFormatArg.format(f: DoctorFormatArg) -> emela.driver.DoctorFormat {
     }
 }
 
+pub fn DoctorFormatArg.possible_values() -> Vec<emela.cli.clap.PossibleValue> {
+    [
+        emela.cli.clap.PossibleValue.new("text").help("Lines for a person, grouped by target"),
+        emela.cli.clap.PossibleValue.new("json").help("One JSON object"),
+    ]
+}
+
+pub fn DoctorFormatArg.from_name(name: str) -> Option<DoctorFormatArg> {
+    if name == "text" {
+        .Some(.Text)
+    } else if name == "json" {
+        .Some(.Json)
+    } else {
+        .None
+    }
+}
+
+/// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.test]`).
+pub const EXPERIMENTAL_COMMANDS: [str; 4] = ["check", "build", "run", "test"]
+
+/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `build`, `run` and
+/// `test`, and returns the rest with the names. The names are taken before clap sees them, so
+/// that a flag of a feature this compiler does not know is the warning W2304 instead of an
+/// unknown-argument error (`[cmd.build]`); the pipeline reports it. Arguments after `--` belong
+/// to the program, and the other commands do not take the flags.
+pub fn take_experimental_flags(args: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let command: Option<u64> = .None
+    for i in 1..args.len() {
+        if !args[i].starts_with("-") {
+            command = .Some(i)
+            break
+        }
+    }
+    let Option.Some(at) = command else { return (args.clone(), []) }
+    let is_experimental = false
+    for c in EXPERIMENTAL_COMMANDS {
+        if args[at] == c {
+            is_experimental = true
+        }
+    }
+    if !is_experimental {
+        return (args.clone(), [])
+    }
+    let rest: Vec<str> = []
+    let names: Vec<str> = []
+    let program_args = false
+    for i in 0..args.len() {
+        let arg = args[i].clone()
+        if i > at && !program_args {
+            if arg == "--" {
+                program_args = true
+            } else if arg.starts_with(emela.driver.FLAG_PREFIX) {
+                names.push(arg[emela.driver.FLAG_PREFIX.len()..].clone())
+                continue
+            }
+        }
+        rest.push(arg)
+    }
+    (rest, names)
+}
+
+/// Adds a flag `--experimental-<name>` to `check`, `build`, `run` and `test` for each feature, so
+/// that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
+/// by [[emela.cli.take_experimental_flags]] before parsing.
+pub fn with_experimental_flags(move command: emela.cli.clap.Command, features: [emela.driver.Feature]) -> emela.cli.clap.Command {
+    let out = command
+    for name in EXPERIMENTAL_COMMANDS {
+        out = out.mut_subcommand(name) { move sub => add_experimental_flags(move sub, features) }
+    }
+    out
+}
+
+priv fn add_experimental_flags(move sub: emela.cli.clap.Command, features: [emela.driver.Feature]) -> emela.cli.clap.Command {
+    let out = sub
+    for feature in features {
+        out = out.arg(
+            emela.cli.clap.Arg.new("experimental-${feature.name}")
+                .long("experimental-${feature.name}")
+                .action(.SetTrue)
+                .help("Enable the experimental feature `${feature.name}` (since ${feature.since}): ${feature.summary}")
+        )
+    }
+    out
+}
+
+/// The help of `path` in `check`, `build`, `run`, `test` and `doc`.
+priv const PATH_HELP: str = "Entry file or project directory [default: .]"
+
+priv const OUT_DIR_HELP: str = "Output directory [default: <project>/target/emela/<target>]"
+
+priv const TARGET_HELP: str = "The target [default: `[build].target` of Pome.toml, or js]"
+
+priv const NO_OPT_HELP: str = "Compile without the IR optimisation passes (for differential testing)"
+
+/// A subcommand of the derive: `subcommand_required` stays off, and a variant with fields gets
+/// the group of its arguments, named after the variant.
+priv fn variant(name: str, about: str) -> emela.cli.clap.Command {
+    emela.cli.clap.Command.new(name).about(about)
+}
+
+/// The derive's group of a variant's fields (`multiple(true)`).
+priv fn fields_group(variant_name: str, ids: Vec<str>) -> emela.cli.clap.ArgGroup {
+    emela.cli.clap.ArgGroup.new(variant_name).multiple(true).args(ids)
+}
+
+/// `path: Option<PathBuf>` (a positional).
+priv fn path_arg(help: str) -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new("path").value_name("PATH").value_parser(.PathBuf).action(.Set).help(help)
+}
+
+/// `#[arg(long)] out_dir: Option<PathBuf>`.
+priv fn out_dir_arg(help: str) -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new("out_dir").long("out-dir").value_name("OUT_DIR").value_parser(.PathBuf).action(.Set).help(help)
+}
+
+/// `#[arg(long, value_enum)] target: Option<TargetArg>`.
+priv fn target_arg(help: str) -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new("target").long("target").value_name("TARGET").value_parser(.Enum(TargetArg.possible_values())).action(.Set).help(help)
+}
+
+/// `#[arg(long, hide = true)] no_opt: bool`.
+priv fn no_opt_arg() -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new("no_opt").long("no-opt").value_name("NO_OPT").action(.SetTrue).hide(true).help(NO_OPT_HELP)
+}
+
+/// `#[arg(long)] <id>: bool`: the long name is the id in kebab case, the value name in upper case.
+priv fn flag_arg(id: str, help: str) -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new(id).long(id.replace("_", "-")).value_name(std.text.upper(id)).action(.SetTrue).help(help)
+}
+
+/// `src: String` (a required positional without help).
+priv fn src_arg() -> emela.cli.clap.Arg {
+    emela.cli.clap.Arg.new("src").value_name("SRC").required(true).value_parser(.String).action(.Set)
+}
+
+/// `Cli::command()`: the command line of `emela`, without the experimental flags.
+pub fn cli_command() -> emela.cli.clap.Command {
+    let new_cmd = variant("new", "Create a new Pome in a new directory")
+        .group(fields_group("New", ["name", "lib"]))
+        .arg(emela.cli.clap.Arg.new("name").value_name("NAME").required(true).value_parser(.String).action(.Set).help("A name (`hello`) or a source path (`github.com/alice/hello`, `github:alice/hello`)"))
+        .arg(flag_arg("lib", "Create a library (`src/lib.emel`) instead of an application (`src/main.emel`)"))
+    let check_cmd = variant("check", "Report diagnostics without compiling")
+        .group(fields_group("Check", ["path"]))
+        .arg(path_arg(PATH_HELP))
+    let build_cmd = variant("build", "Compile to the output of `--target` (`target/emela/js` for JS; an executable for native; `main.wasm` for WASM)")
+        .group(fields_group("Build", ["path", "out_dir", "target", "no_opt"]))
+        .arg(path_arg(PATH_HELP))
+        .arg(out_dir_arg(OUT_DIR_HELP))
+        .arg(target_arg(TARGET_HELP))
+        .arg(no_opt_arg())
+    let run_cmd = variant("run", "Compile and run: on Node.js, as a native executable (`--target native`), or with wasmtime (`--target wasm`)")
+        .group(fields_group("Run", ["path", "out_dir", "target", "args", "no_opt"]))
+        .arg(path_arg(PATH_HELP))
+        .arg(out_dir_arg(OUT_DIR_HELP))
+        .arg(target_arg(TARGET_HELP))
+        .arg(emela.cli.clap.Arg.new("args").value_name("ARGS").num_args(emela.cli.clap.ValueRange.at_least(1)).value_parser(.OsString).action(.Append).last(true).help("Arguments passed to the program (write them after `--`)"))
+        .arg(no_opt_arg())
+    let test_cmd = variant("test", "Run the functions marked `@test`")
+        .group(fields_group("Test", ["path", "filter", "out_dir", "target", "reporter", "no_opt"]))
+        .arg(path_arg(PATH_HELP))
+        .arg(emela.cli.clap.Arg.new("filter").value_name("FILTER").value_parser(.String).action(.Set).help("Run only the tests whose name contains this string"))
+        .arg(out_dir_arg("Output directory [default: <project>/target/emela/test, or test-native for `--target native`]"))
+        .arg(target_arg(TARGET_HELP))
+        .arg(emela.cli.clap.Arg.new("reporter").long("reporter").value_name("REPORTER").value_parser(.Enum(ReporterArg.possible_values())).action(.Set).help("How results are shown [default: agent inside a coding agent, pretty at a terminal, plain otherwise]"))
+        .arg(no_opt_arg())
+    let fmt_cmd = variant("fmt", "Format the sources in place")
+        .group(fields_group("Fmt", ["paths", "check"]))
+        .arg(emela.cli.clap.Arg.new("paths").value_name("PATHS").num_args(emela.cli.clap.ValueRange.at_least(1)).value_parser(.PathBuf).action(.Append).help("Files or directories to format [default: `src` of the project at `.`]. `-` reads standard input and writes standard output"))
+        .arg(flag_arg("check", "Do not write; list the files that need formatting on standard output and exit with 1 if any"))
+    let doc_cmd = variant("doc", "Generate API documentation under `target/emela/doc`")
+        .group(fields_group("Doc", ["path", "std", "format", "out_dir"]))
+        .arg(path_arg(PATH_HELP))
+        .arg(flag_arg("std", "Document the bundled core and std instead of the project").conflicts_with("path"))
+        .arg(emela.cli.clap.Arg.new("format").long("format").value_name("FORMAT").default_value("html").value_parser(.Enum(DocFormat.possible_values())).action(.Set).help("Output format"))
+        .arg(out_dir_arg("Output directory [default: <project>/target/emela/doc]"))
+    let pome_cmd = variant("pome", "Manage dependencies: Pome.toml and Pome.lock")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(variant("add", "Add a dependency: `<source path>[@<version>]`, or `github:owner/repo`. Without a version, the latest one")
+            .group(fields_group("Add", ["src", "allow_external", "dev"]))
+            .arg(src_arg())
+            .arg(flag_arg("allow_external", "Allow it, and the Pomes it brings in, to use `@external` (`[external] allow`)"))
+            .arg(flag_arg("dev", "Add it to `[dev-dependencies]`, for the tests under `test/` only")))
+        .subcommand(variant("remove", "Remove a dependency (from `[dependencies]` or `[dev-dependencies]`)")
+            .group(fields_group("Remove", ["src"]))
+            .arg(src_arg()))
+        .subcommand(variant("install", "Make Pome.lock match Pome.toml and get the dependencies"))
+        .subcommand(variant("update", "Raise requirements to the latest version (all of them when none is given)")
+            .group(fields_group("Update", ["src"]))
+            .arg(emela.cli.clap.Arg.new("src").value_name("SRC").value_parser(.String).action(.Set)))
+        .subcommand(variant("list", "Print the resolved dependency tree"))
+        .subcommand(variant("verify", "Check the cached dependencies against the hashes in Pome.lock"))
+    let lsp_cmd = variant("lsp", "Start the language server over standard input and output")
+    let doctor_cmd = variant("doctor", "Report whether the programs each build target uses can be found and are new enough")
+        .group(fields_group("Doctor", ["path", "target", "format"]))
+        .arg(path_arg("A path in the project [default: .]"))
+        .arg(target_arg("Require this target instead of the build target of the project"))
+        .arg(emela.cli.clap.Arg.new("format").long("format").value_name("FORMAT").default_value("text").value_parser(.Enum(DoctorFormatArg.possible_values())).action(.Set).help("Output format"))
+    emela.cli.clap.Command.new("emela")
+        .version(VERSION)
+        .about(ABOUT)
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .group(fields_group("Cli", []))
+        .subcommand(new_cmd)
+        .subcommand(check_cmd)
+        .subcommand(build_cmd)
+        .subcommand(run_cmd)
+        .subcommand(test_cmd)
+        .subcommand(fmt_cmd)
+        .subcommand(doc_cmd)
+        .subcommand(pome_cmd)
+        .subcommand(lsp_cmd)
+        .subcommand(doctor_cmd)
+}
+
+/// What `main` does with the command line: a command to run (with the names of the
+/// `--experimental-<name>` flags), or what clap prints and the exit status.
 pub enum Parsed {
     Run { cli: Cli, experimental: Vec<str> }
     Exit(emela.cli.clap.Exit)
 }
 
+/// The start of the Rust `main`: takes the experimental flags out, parses the rest with the
+/// flags of the known features in the help, and builds the [[emela.cli.Cli]]. `args[0]` is
+/// argv[0] (the program path), as in Rust's `std::env::args_os()`.
 pub fn parse(args: Vec<str>, colors: emela.cli.clap.Colors) -> Parsed {
-    let words: Vec<str> = []
-    let experimental: Vec<str> = []
-    let program: Vec<str> = []
-    let after = false
-    for i in 1..args.len() {
-        let a = args[i].clone()
-        if after {
-            program.push(a)
-        } else if a == "--" {
-            after = true
-        } else if a.starts_with("--experimental-") {
-            experimental.push(a["--experimental-".len()..].clone())
-        } else {
-            words.push(a)
-        }
+    let (rest, experimental) = take_experimental_flags(args)
+    let features = emela.driver.experimental_features()
+    let command = with_experimental_flags(cli_command(), features)
+    let matches = command.try_get_matches_from(rest) catch {
+        e => return .Exit(e.exit(colors))
     }
-    let .Some(name) = words.get_cloned(0) else {
-        return .Exit(emela.cli.clap.Exit { stdout: "", stderr: "usage\n", code: 2 })
-    }
-    let path: Option<str> = .None
-    let rest: Vec<str> = []
-    let out_dir: Option<str> = .None
-    let target: Option<TargetArg> = .None
-    let reporter: Option<ReporterArg> = .None
-    let flags: Vec<str> = []
-    let format: Option<str> = .None
-    let i: u64 = 1
-    while i < words.len() {
-        let w = words[i].clone()
-        if w == "--out-dir" {
-            out_dir = words.get_cloned(i + 1)
-            i += 2
-        } else if w == "--target" {
-            let v = words.get_cloned(i + 1) ?? ""
-            target = if v == "js" { .Some(.Js) } else if v == "native" { .Some(.Native) } else { .Some(.Wasm) }
-            i += 2
-        } else if w == "--reporter" {
-            let v = words.get_cloned(i + 1) ?? ""
-            reporter = if v == "pretty" { .Some(.Pretty) } else if v == "agent" { .Some(.Agent) } else { .Some(.Plain) }
-            i += 2
-        } else if w == "--format" {
-            format = words.get_cloned(i + 1)
-            i += 2
-        } else if w.starts_with("--") {
-            flags.push(w)
-            i += 1
-        } else {
-            rest.push(w)
-            i += 1
-        }
-    }
-    path = rest.get_cloned(0)
-    let command: Command = if name == "new" {
-        .New { name: rest.get_cloned(0) ?? "", lib: flags.contains("--lib") }
-    } else if name == "check" {
-        .Check { path }
-    } else if name == "build" {
-        .Build { path, out_dir, target, no_opt: flags.contains("--no-opt") }
-    } else if name == "run" {
-        .Run { path, out_dir, target, args: program, no_opt: flags.contains("--no-opt") }
-    } else if name == "test" {
-        .Test { path, filter: rest.get_cloned(1), out_dir, target, reporter, no_opt: flags.contains("--no-opt") }
-    } else if name == "fmt" {
-        .Fmt { paths: rest, check: flags.contains("--check") }
-    } else if name == "doc" {
-        .Doc { path, std: flags.contains("--std"), format: if (format ?? "") == "md" { .Md } else { .Html }, out_dir }
-    } else if name == "lsp" {
-        .Lsp
-    } else if name == "doctor" {
-        .Doctor { path, target, format: if (format ?? "") == "json" { .Json } else { .Text } }
-    } else if name == "pome" {
-        let sub = rest.get_cloned(0) ?? ""
-        let src = rest.get_cloned(1)
-        .Pome(if sub == "add" {
-            .Add { src: src ?? "", allow_external: flags.contains("--allow-external"), dev: flags.contains("--dev") }
-        } else if sub == "remove" {
-            .Remove { src: src ?? "" }
-        } else if sub == "install" {
-            .Install
-        } else if sub == "update" {
-            .Update { src }
-        } else if sub == "list" {
-            .List
-        } else {
-            .Verify
-        })
-    } else {
-        return .Exit(emela.cli.clap.Exit { stdout: "", stderr: "error: unrecognized subcommand '$name'\n", code: 2 })
-    }
-    .Run { cli: Cli { command }, experimental }
+    .Run { cli: Cli { command: command_from_matches(move matches) }, experimental }
 }
 
+/// The `fmt` error for `-` combined with other paths (exit status 2): the error the Rust `fmt`
+/// builds with `command.error(ErrorKind::ArgumentConflict, ..)` on a fresh `Cli::command()`.
 pub fn fmt_stdin_conflict(colors: emela.cli.clap.Colors) -> emela.cli.clap.Exit {
-    emela.cli.clap.Exit { stdout: "", stderr: "error: `-` (standard input) cannot be combined with other paths\n\nUsage: emela fmt [OPTIONS] [PATHS]...\n\nFor more information, try '--help'.\n", code: 2 }
+    let command = cli_command()
+    command.build()
+    let Option.Some(i) = command.subcommand_position("fmt") else {
+        return emela.cli.clap.Exit { stdout: "", stderr: "", code: emela.cli.clap.USAGE_CODE }
+    }
+    let error = command.subcommands[i].error(.ArgumentConflict, "`-` (standard input) cannot be combined with other paths")
+    error.exit(colors)
+}
+
+/// The Rust `Cli::from_arg_matches`, for matches the parser accepted (a subcommand is always
+/// there, and every value has passed its value parser).
+priv fn command_from_matches(move matches: emela.cli.clap.ArgMatches) -> Command {
+    let Option.Some(sc) = matches.remove_subcommand() else { return .Lsp }
+    let m = sc.matches
+    let target = target_of(m)
+    if sc.name == "new" {
+        .New { name: m.get_one("name") ?? "", lib: m.get_flag("lib") }
+    } else if sc.name == "check" {
+        .Check { path: m.get_one("path") }
+    } else if sc.name == "build" {
+        .Build { path: m.get_one("path"), out_dir: m.get_one("out_dir"), target, no_opt: m.get_flag("no_opt") }
+    } else if sc.name == "run" {
+        .Run { path: m.get_one("path"), out_dir: m.get_one("out_dir"), target, args: m.get_many("args"), no_opt: m.get_flag("no_opt") }
+    } else if sc.name == "test" {
+        let reporter: Option<ReporterArg> = match m.get_one("reporter") {
+            .Some(r) => ReporterArg.from_name(r)
+            .None => .None
+        }
+        .Test { path: m.get_one("path"), filter: m.get_one("filter"), out_dir: m.get_one("out_dir"), target, reporter, no_opt: m.get_flag("no_opt") }
+    } else if sc.name == "fmt" {
+        .Fmt { paths: m.get_many("paths"), check: m.get_flag("check") }
+    } else if sc.name == "doc" {
+        let format = DocFormat.from_name(m.get_one("format") ?? "") ?? .Html
+        .Doc { path: m.get_one("path"), std: m.get_flag("std"), format, out_dir: m.get_one("out_dir") }
+    } else if sc.name == "pome" {
+        .Pome(pome_command_from_matches(move m))
+    } else if sc.name == "doctor" {
+        let format = DoctorFormatArg.from_name(m.get_one("format") ?? "") ?? .Text
+        .Doctor { path: m.get_one("path"), target, format }
+    } else {
+        .Lsp
+    }
+}
+
+priv fn target_of(m: emela.cli.clap.ArgMatches) -> Option<TargetArg> {
+    match m.get_one("target") {
+        .Some(t) => TargetArg.from_name(t)
+        .None => .None
+    }
+}
+
+priv fn pome_command_from_matches(move matches: emela.cli.clap.ArgMatches) -> PomeCommand {
+    let Option.Some(sc) = matches.remove_subcommand() else { return .List }
+    let m = sc.matches
+    if sc.name == "add" {
+        .Add { src: m.get_one("src") ?? "", allow_external: m.get_flag("allow_external"), dev: m.get_flag("dev") }
+    } else if sc.name == "remove" {
+        .Remove { src: m.get_one("src") ?? "" }
+    } else if sc.name == "install" {
+        .Install
+    } else if sc.name == "update" {
+        .Update { src: m.get_one("src") }
+    } else if sc.name == "verify" {
+        .Verify
+    } else {
+        .List
+    }
 }

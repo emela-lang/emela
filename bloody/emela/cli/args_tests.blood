@@ -1,0 +1,172 @@
+/// The tests of `crates/emela-cli/src/main.rs` (`mod tests`) on [[emela.cli.take_experimental_flags]]
+/// and [[emela.cli.with_experimental_flags]], and tests of what [[emela.cli.parse]] builds for
+/// command lines that run a command (the oracle comparison covers only those that do not).
+namespace emela.cli
+
+priv fn take(args: Vec<str>) -> (Vec<str>, Vec<str>) {
+    take_experimental_flags(args)
+}
+
+/// `[cmd.build]`: the flags of `check`, `build`, `run` and `test` are taken out wherever they
+/// are, except after `--`; other commands keep them, so clap rejects them.
+test "takes_the_flags_of_the_four_commands" {
+    let all = take(["emela", "run", "--experimental-a", "x.emel", "--experimental-b", "--", "--experimental-c"])
+    assert all.0 == ["emela", "run", "x.emel", "--", "--experimental-c"]
+    assert all.1 == ["a", "b"]
+    for command in EXPERIMENTAL_COMMANDS {
+        assert take(["emela", command.clone(), "--experimental-a"]).1 == ["a"]
+    }
+    let fmt = take(["emela", "fmt", "--experimental-a"])
+    assert fmt.0 == ["emela", "fmt", "--experimental-a"]
+    assert fmt.1.is_empty()
+    // Before the command, it is not a flag of the command.
+    assert take(["emela", "--experimental-a", "check"]).1.is_empty()
+}
+
+/// `[cmd.build]`: `--help` of `check`, `build`, `run` and `test` lists a flag for each
+/// experimental feature; other commands do not.
+test "help_lists_the_flags_of_the_features" {
+    let features = [emela.driver.Feature { name: "some-feature", since: "0.29.0", stage: .Experimental, summary: "what it changes" }]
+    let command = with_experimental_flags(cli_command(), features)
+    for name in EXPERIMENTAL_COMMANDS {
+        let i = command.subcommand_position(name) ?? 0
+        let help = command.subcommands[i].render_help()
+        assert help.contains("--experimental-some-feature") && help.contains("Enable the experimental feature `some-feature` (since 0.29.0): what it changes")
+    }
+    let i = command.subcommand_position("fmt") ?? 0
+    let help = command.subcommands[i].render_help()
+    assert !help.contains("--experimental-")
+}
+
+priv fn run_command(args: Vec<str>) -> Option<(Command, Vec<str>)> {
+    match parse(args, emela.cli.clap.Colors.none()) {
+        .Run { cli, experimental } => .Some((cli.command, experimental))
+        .Exit(_) => .None
+    }
+}
+
+test "run takes its path, options and the program's arguments after --" {
+    let Option.Some((command, experimental)) = run_command(["emela", "run", "x.emel", "--target=wasm", "--experimental-unsigned-int", "--", "a", "--b", ""]) else {
+        assert false
+        return
+    }
+    assert experimental == ["unsigned-int"]
+    let .Run { path, out_dir, target, args, no_opt } = command else {
+        assert false
+        return
+    }
+    assert path == .Some("x.emel")
+    assert out_dir.is_none()
+    assert target == .Some(TargetArg.Wasm)
+    assert args == ["a", "--b", ""]
+    assert !no_opt
+}
+
+test "test takes a path, a filter and a reporter" {
+    let Option.Some((command, _)) = run_command(["emela", "test", "dir", "name", "--reporter", "agent", "--no-opt", "--out-dir", "o"]) else {
+        assert false
+        return
+    }
+    let .Test { path, filter, out_dir, target, reporter, no_opt } = command else {
+        assert false
+        return
+    }
+    assert path == .Some("dir") && filter == .Some("name") && out_dir == .Some("o")
+    assert target.is_none() && reporter == .Some(ReporterArg.Agent) && no_opt
+}
+
+test "doc and doctor default their formats" {
+    let Option.Some((doc, _)) = run_command(["emela", "doc", "--std"]) else {
+        assert false
+        return
+    }
+    let .Doc { path, std, format, out_dir } = doc else {
+        assert false
+        return
+    }
+    assert path.is_none() && std && format == DocFormat.Html && out_dir.is_none()
+    let Option.Some((doctor, _)) = run_command(["emela", "doctor", "--format=json", "--target", "native"]) else {
+        assert false
+        return
+    }
+    let .Doctor { path, target, format } = doctor else {
+        assert false
+        return
+    }
+    assert path.is_none() && target == .Some(TargetArg.Native) && format == DoctorFormatArg.Json
+}
+
+test "fmt, new and the pome commands" {
+    let Option.Some((fmt, _)) = run_command(["emela", "fmt", "--check", "a", "-", "b"]) else {
+        assert false
+        return
+    }
+    let .Fmt { paths, check } = fmt else {
+        assert false
+        return
+    }
+    assert paths == ["a", "-", "b"] && check
+    let Option.Some((new, _)) = run_command(["emela", "new", "github:alice/hello", "--lib"]) else {
+        assert false
+        return
+    }
+    let .New { name, lib } = new else {
+        assert false
+        return
+    }
+    assert name == "github:alice/hello" && lib
+    let Option.Some((add, _)) = run_command(["emela", "pome", "add", "--dev", "x@1.0"]) else {
+        assert false
+        return
+    }
+    let .Pome(.Add { src, allow_external, dev }) = add else {
+        assert false
+        return
+    }
+    assert src == "x@1.0" && !allow_external && dev
+    let Option.Some((update, _)) = run_command(["emela", "pome", "update"]) else {
+        assert false
+        return
+    }
+    let .Pome(.Update { src }) = update else {
+        assert false
+        return
+    }
+    assert src.is_none()
+    let Option.Some((lsp, _)) = run_command(["emela", "lsp"]) else {
+        assert false
+        return
+    }
+    assert lsp is .Lsp
+}
+
+test "help and errors are exits" {
+    let .Exit(help) = parse(["/usr/local/bin/emela", "--help"], emela.cli.clap.Colors.none()) else {
+        assert false
+        return
+    }
+    assert help.code == 0 && help.stderr.is_empty() && help.stdout.starts_with("$ABOUT\n\nUsage: emela <COMMAND>\n")
+    let .Exit(error) = parse(["emela", "build", "--target", "c"], emela.cli.clap.Colors { stdout: false, stderr: true }) else {
+        assert false
+        return
+    }
+    assert error.code == 2 && error.stdout.is_empty()
+    assert error.stderr.starts_with("\u{1b}[1m\u{1b}[31merror:\u{1b}[0m invalid value '\u{1b}[33mc\u{1b}[0m' for '\u{1b}[1m--target <TARGET>\u{1b}[0m'")
+    let conflict = fmt_stdin_conflict(emela.cli.clap.Colors.none())
+    assert conflict == emela.cli.clap.Exit {
+        stdout: ""
+        stderr: "error: `-` (standard input) cannot be combined with other paths\n\nUsage: emela fmt [OPTIONS] [PATHS]...\n\nFor more information, try '--help'.\n"
+        code: 2
+    }
+}
+
+test "the value enums convert to the driver's types" {
+    assert TargetArg.Js.select() == emela.driver.Target.Js
+    assert TargetArg.Native.select() == emela.driver.Target.Native
+    assert TargetArg.Wasm.select() == emela.driver.Target.Wasm
+    assert ReporterArg.Pretty.reporter() == emela.driver.Reporter.Pretty
+    assert ReporterArg.Plain.reporter() == emela.driver.Reporter.Plain
+    assert ReporterArg.Agent.reporter() == emela.driver.Reporter.Agent
+    assert DoctorFormatArg.Text.format() == emela.driver.DoctorFormat.Text
+    assert DoctorFormatArg.Json.format() == emela.driver.DoctorFormat.Json
+}

@@ -1,0 +1,249 @@
+/// Usage lines (clap_builder `output/usage.rs`): `Usage: emela build [OPTIONS] [PATH]` for help
+/// and errors, the "smart" usage that lists the arguments an error is about, and the required
+/// arguments a missing-argument error names.
+///
+/// `required` is clap's required graph (`ChildGraph<Id>`): the ids of the required arguments and
+/// groups. Without `requires` between arguments it is a list, each id once.
+namespace emela.cli.clap
+
+/// clap's `Usage::create_usage_with_title`: `Usage: ` and the usage, trimmed at the end.
+pub fn create_usage_with_title(cmd: Command, used: Vec<str>, required: Vec<str>) -> str {
+    let styles = Styles.styled()
+    let styled = "${styles.usage.paint("Usage:")} "
+    styled.push(write_usage_no_title(cmd, used, required))
+    std.text.trim_end(styled)
+}
+
+/// clap's `Usage::create_usage_no_title`.
+pub fn create_usage_no_title(cmd: Command, used: Vec<str>, required: Vec<str>) -> str {
+    std.text.trim_end(write_usage_no_title(cmd, used, required))
+}
+
+/// The usage of help (nothing `used`) or the smart usage of an error.
+priv fn write_usage_no_title(cmd: Command, used: Vec<str>, required: Vec<str>) -> str {
+    if used.is_empty() {
+        let styled = write_arg_usage(cmd, [], true, required)
+        styled.push(write_subcommand_usage(cmd))
+        styled
+    } else {
+        let styled = write_arg_usage(cmd, used, true, required)
+        if cmd.subcommand_required {
+            styled.push(Styles.styled().placeholder.paint("<COMMAND>"))
+        }
+        styled
+    }
+}
+
+/// clap's `write_arg_usage`: the name, `[OPTIONS]` and the arguments.
+priv fn write_arg_usage(cmd: Command, used: Vec<str>, incl_reqs: bool, required: Vec<str>) -> str {
+    let styles = Styles.styled()
+    let styled = ""
+    let bin_name = cmd.get_usage_name_fallback()
+    if !bin_name.is_empty() {
+        styled.push("${styles.literal.paint(bin_name)} ")
+    }
+    if used.is_empty() && needs_options_tag(cmd) {
+        styled.push("${styles.placeholder.paint("[OPTIONS]")} ")
+    }
+    styled.push(write_usage_args(cmd, used, !incl_reqs, required))
+    styled
+}
+
+/// clap's `write_subcommand_usage`: `<COMMAND>` when a subcommand is required, else `[COMMAND]`.
+priv fn write_subcommand_usage(cmd: Command) -> str {
+    if !cmd.has_visible_subcommands() {
+        return ""
+    }
+    let placeholder = Styles.styled().placeholder
+    if cmd.subcommand_required { placeholder.paint("<COMMAND>") } else { placeholder.paint("[COMMAND]") }
+}
+
+/// clap's `needs_options_tag`: a visible flag or option besides `--help` and `--version` that is
+/// not required.
+priv fn needs_options_tag(cmd: Command) -> bool {
+    for f in cmd.args {
+        if f.is_positional() {
+            continue
+        }
+        if f.long == .Some("help") || f.long == .Some("version") {
+            continue
+        }
+        if f.get_action() == .Help || f.get_action() == .Version {
+            continue
+        }
+        if f.hide || f.required {
+            continue
+        }
+        let in_required_group = false
+        for g in cmd.groups_for_arg(f.id) {
+            if cmd.find_group(g) is .Some(gi) && cmd.groups[gi].required {
+                in_required_group = true
+            }
+        }
+        if in_required_group {
+            continue
+        }
+        return true
+    }
+    false
+}
+
+/// `v` and `extra` one after the other.
+priv fn chain(v: Vec<str>, extra: Vec<str>) -> Vec<str> {
+    let out = v.clone()
+    for x in extra {
+        out.push(x.clone())
+    }
+    out
+}
+
+priv fn push_unique(mut set: Vec<str>, x: str) {
+    if !set.contains(x) {
+        set.push(x.clone())
+    }
+}
+
+/// Makes `positionals` long enough to hold `index` (clap's `resize(index + 1, None)`).
+priv fn grow_positionals(mut positionals: Vec<Option<str>>, index: u64) {
+    if positionals.len() < index + 1 {
+        positionals.reserve(index + 1 - positionals.len())
+        while positionals.len() < index + 1 {
+            positionals.push(.None)
+        }
+    }
+}
+
+/// Puts `styled` at `index` of `positionals`, growing it as needed.
+priv fn put_positional(mut positionals: Vec<Option<str>>, index: u64, move styled: Option<str>) {
+    grow_positionals(mut positionals, index)
+    positionals[index] = styled
+}
+
+/// clap's `Usage::write_args`: the required options and groups (unless `force_optional`), then
+/// every positional in order, `[--` `<LAST>...]` for one after `--`.
+pub fn write_usage_args(cmd: Command, incls: Vec<str>, force_optional: bool, required: Vec<str>) -> str {
+    let styles = Styles.styled()
+    let reqs = chain(required, incls)
+    let required_groups_members: Vec<str> = []
+    let required_groups: Vec<str> = []
+    for req in reqs {
+        if cmd.find_group(req).is_some() {
+            push_unique(mut required_groups, cmd.format_group(req))
+            for m in cmd.unroll_args_in_group(req) {
+                push_unique(mut required_groups_members, m)
+            }
+        }
+    }
+    let required_opts: Vec<str> = []
+    let required_positionals: Vec<Option<str>> = []
+    for req in reqs {
+        let Option.Some(i) = cmd.find(req) else { continue }
+        let arg = cmd.args[i].clone()
+        if required_groups_members.contains(arg.id) {
+            continue
+        }
+        let stylized = arg.stylized(styles, .Some(!force_optional))
+        match arg.index {
+            .Some(index) => put_positional(mut required_positionals, index, .Some(stylized))
+            .None => push_unique(mut required_opts, stylized)
+        }
+    }
+    for pos in cmd.args {
+        if !pos.is_positional() || pos.hide || required_groups_members.contains(pos.id) {
+            continue
+        }
+        let index = pos.index ?? 0
+        grow_positionals(mut required_positionals, index)
+        if required_positionals[index] is .Some(existing) {
+            if pos.last {
+                let replaced = "${styles.literal.paint("--")} $existing"
+                required_positionals[index] = .Some(replaced)
+            }
+        } else {
+            let styled = if pos.last {
+                "${styles.literal.paint("[--")} ${pos.stylized(styles, .Some(true))}${styles.literal.paint("]")}"
+            } else {
+                pos.stylized(styles, .Some(false))
+            }
+            required_positionals[index] = .Some(styled)
+        }
+        if pos.last && force_optional {
+            required_positionals[index] = .None
+        }
+    }
+    let styled = ""
+    if !force_optional {
+        for a in required_opts {
+            styled.push("$a ")
+        }
+        for g in required_groups {
+            styled.push("$g ")
+        }
+    }
+    for p in required_positionals {
+        if p is .Some(s) {
+            styled.push("$s ")
+        }
+    }
+    styled
+}
+
+/// clap's `Usage::get_required_usage_from`: how the required arguments in `required` and `incls`
+/// are written, leaving out those in `present` (the ids given explicitly, when a matcher is
+/// known) and, unless `incl_last`, a positional that comes after `--`.
+pub fn get_required_usage_from(cmd: Command, incls: Vec<str>, present: Option<Vec<str>>, incl_last: bool, required: Vec<str>) -> Vec<str> {
+    let styles = Styles.styled()
+    let is_present = present ?? []
+    let reqs = chain(required, incls)
+    let required_groups_members: Vec<str> = []
+    let required_groups: Vec<str> = []
+    for req in reqs {
+        if cmd.find_group(req).is_some() {
+            let members = cmd.unroll_args_in_group(req)
+            let any_present = false
+            for m in members {
+                if is_present.contains(m) {
+                    any_present = true
+                }
+            }
+            if any_present {
+                continue
+            }
+            push_unique(mut required_groups, cmd.format_group(req))
+            for m in members {
+                push_unique(mut required_groups_members, m)
+            }
+        }
+    }
+    let required_opts: Vec<str> = []
+    let required_positionals: Vec<Option<str>> = []
+    for req in reqs {
+        let Option.Some(i) = cmd.find(req) else { continue }
+        let arg = cmd.args[i].clone()
+        if required_groups_members.contains(arg.id) || is_present.contains(req) {
+            continue
+        }
+        let stylized = arg.stylized(styles, .Some(true))
+        match arg.index {
+            .Some(index) => {
+                if !arg.last || incl_last {
+                    put_positional(mut required_positionals, index, .Some(stylized))
+                }
+            }
+            .None => push_unique(mut required_opts, stylized)
+        }
+    }
+    let out: Vec<str> = []
+    for a in required_opts {
+        out.push(a.clone())
+    }
+    for g in required_groups {
+        out.push(g.clone())
+    }
+    for p in required_positionals {
+        if p is .Some(s) {
+            out.push(s.clone())
+        }
+    }
+    out
+}

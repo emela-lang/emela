@@ -1,0 +1,153 @@
+/// Terminal styling: clap's `Styles` (clap_builder `builder/styling.rs`) over `anstyle`'s ANSI
+/// codes, whether a stream gets them (`anstream`'s `ColorChoice::Auto`), and the stripping that
+/// `anstream` applies to a stream that does not.
+///
+/// As in clap, help and errors are always rendered with the escape codes of
+/// [[emela.cli.clap.Styles.styled]], and the codes are removed when the stream is not styled
+/// ([[emela.cli.clap.strip_ansi]]), so the plain text is the styled text without its codes.
+namespace emela.cli.clap
+
+/// anstyle's reset code, written after a styled piece unless the style is plain.
+pub const RESET: str = "\u{1b}[0m"
+
+/// One style: the escape codes that start it, empty for the plain style (anstyle's `Style`).
+@derive(Eq)
+pub struct Style {
+    pub start: str
+}
+
+/// `{style}` in clap's `write!`: the codes that start the style.
+pub fn Style.render(s: Style) -> str {
+    s.start.clone()
+}
+
+/// `{style:#}` in clap's `write!`: the reset code, or nothing for the plain style.
+pub fn Style.render_reset(s: Style) -> str {
+    if s.start.is_empty() { "" } else { RESET }
+}
+
+/// `text` between the style's start and its reset.
+pub fn Style.paint(s: Style, text: str) -> str {
+    "${s.render()}$text${s.render_reset()}"
+}
+
+/// The styles of help and errors (clap's `Styles`).
+pub struct Styles {
+    pub header: Style
+    pub error: Style
+    pub usage: Style
+    pub literal: Style
+    pub placeholder: Style
+    pub valid: Style
+    pub invalid: Style
+    pub context: Style
+}
+
+/// clap's default `Styles::styled()`: bold and underlined headers, bold literals, a red bold
+/// `error:`, green for what is valid and yellow for what is not.
+pub fn Styles.styled() -> Styles {
+    Styles {
+        header: Style { start: "\u{1b}[1m\u{1b}[4m" }
+        error: Style { start: "\u{1b}[1m\u{1b}[31m" }
+        usage: Style { start: "\u{1b}[1m\u{1b}[4m" }
+        literal: Style { start: "\u{1b}[1m" }
+        placeholder: Style { start: "" }
+        valid: Style { start: "\u{1b}[32m" }
+        invalid: Style { start: "\u{1b}[33m" }
+        context: Style { start: "" }
+    }
+}
+
+/// clap's `get_context_value`: the context style, as the default styles set no other.
+pub fn Styles.context_value(s: Styles) -> Style {
+    s.context.clone()
+}
+
+/// Whether stdout and stderr get clap's styling (escape codes) or plain text.
+@derive(Copy, Eq, Show)
+pub struct Colors {
+    pub stdout: bool
+    pub stderr: bool
+}
+
+/// No styling on either stream.
+pub fn Colors.none() -> Colors {
+    Colors { stdout: false, stderr: false }
+}
+
+/// What clap's `ColorChoice::Auto` decides for each stream, by `anstream`'s rules (`auto.rs`
+/// `choice` and `anstyle-query`): a non-empty `NO_COLOR` turns styling off; otherwise a non-empty
+/// `CLICOLOR_FORCE` turns it on; otherwise `CLICOLOR=0` turns it off; otherwise the stream must be
+/// a terminal and `TERM` must be set and not `dumb`, or `CLICOLOR` set (to anything but `0`), or
+/// `CI` set.
+pub fn Colors.detect() -> Colors needs { std.sys.Stdio, std.sys.Env } {
+    Colors { stdout: stream_is_styled(1), stderr: stream_is_styled(2) }
+}
+
+priv fn stream_is_styled(fd: i32) -> bool needs { std.sys.Stdio, std.sys.Env } {
+    let clicolor = std.sys.Env.var("CLICOLOR")
+    let clicolor_enabled = clicolor is .Some(v) && v != "0"
+    let clicolor_disabled = clicolor is .Some(v) && v == "0"
+    if non_empty(std.sys.Env.var("NO_COLOR")) {
+        false
+    } else if non_empty(std.sys.Env.var("CLICOLOR_FORCE")) {
+        true
+    } else if clicolor_disabled {
+        false
+    } else {
+        std.sys.Stdio.is_tty(fd) && (term_supports_color() || clicolor_enabled || std.sys.Env.var("CI").is_some())
+    }
+}
+
+priv fn non_empty(v: Option<str>) -> bool {
+    v is .Some(value) && !value.is_empty()
+}
+
+/// `anstyle_query::term_supports_color` off Windows: `TERM` is set and is not `dumb`.
+priv fn term_supports_color() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("TERM") {
+        .Some(term) => term != "dumb"
+        .None => false
+    }
+}
+
+/// `text` as `anstream` writes it to a stream without styling: escape sequences (`ESC [` up to
+/// the final byte in `@`..`~`) and control characters other than ASCII whitespace are removed.
+/// This covers the codes clap writes; it is not `anstream`'s whole VT parser.
+pub fn strip_ansi(text: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 0x1b {
+            out.push(text[start..i])
+            i += 1
+            if i < text.len() && text.byte(i) == '[' {
+                i += 1
+                while i < text.len() && !(text.byte(i) >= 0x40 && text.byte(i) <= 0x7e) {
+                    i += 1
+                }
+                if i < text.len() {
+                    i += 1
+                }
+            }
+            start = i
+        } else if (b < 0x20 && !is_ascii_whitespace(b)) || b == 0x7f {
+            out.push(text[start..i])
+            i += 1
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..])
+    }
+    out
+}
+
+/// Rust's `u8::is_ascii_whitespace`: space, tab, line feed, form feed and carriage return.
+priv fn is_ascii_whitespace(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == 0x0c || b == '\r'
+}

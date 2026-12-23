@@ -1,0 +1,181 @@
+/// The checks after parsing (clap_builder `parser/validator.rs`): help when a required subcommand
+/// or any argument is missing (`arg_required_else_help`), a missing subcommand, conflicts, and
+/// missing required arguments.
+namespace emela.cli.clap
+
+/// clap's `Validator::validate`.
+pub fn validate(cmd: Command, mut matcher: ArgMatcher) fails { Error } {
+    let required = cmd.required_graph()
+    let has_subcmd = matcher.subcommand_name().is_some()
+    if !has_subcmd && cmd.arg_required_else_help && matcher.explicit_ids().is_empty() {
+        fail Error.display_help_error(cmd, cmd.write_help_err(false))
+    }
+    if !has_subcmd && cmd.subcommand_required {
+        fail Error.missing_subcommand(cmd, cmd.get_bin_name_fallback(), cmd.all_subcommand_names(), .Some(create_usage_with_title(cmd, [], required)))
+    }
+    validate_conflicts(cmd, matcher, required)?
+    validate_required(cmd, matcher, required)?
+}
+
+/// The conflicts declared directly on an argument or group (clap's `gather_direct_conflicts`):
+/// `conflicts_with`, and the other members of a group that does not allow several.
+priv fn gather_direct_conflicts(cmd: Command, id: str) -> Vec<str> {
+    match cmd.find(id) {
+        .Some(i) => {
+            let conf = cmd.args[i].conflicts.clone()
+            for g in cmd.groups_for_arg(id) {
+                let Option.Some(gi) = cmd.find_group(g) else { continue }
+                for c in cmd.groups[gi].conflicts {
+                    conf.push(c.clone())
+                }
+                if !cmd.groups[gi].multiple {
+                    for m in cmd.groups[gi].args {
+                        if m != id {
+                            conf.push(m.clone())
+                        }
+                    }
+                }
+            }
+            conf
+        }
+        .None => match cmd.find_group(id) {
+            .Some(gi) => cmd.groups[gi].conflicts.clone()
+            .None => []
+        }
+    }
+}
+
+/// clap's `Conflicts::gather_conflicts`: the present arguments and groups `id` conflicts with,
+/// either way.
+priv fn gather_conflicts(cmd: Command, present: Vec<str>, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let own = gather_direct_conflicts(cmd, id)
+    for other in present {
+        if other == id {
+            continue
+        }
+        if own.contains(other) {
+            out.push(other.clone())
+        }
+        if gather_direct_conflicts(cmd, other).contains(id) {
+            out.push(other.clone())
+        }
+    }
+    out
+}
+
+/// clap's `validate_conflicts`: the first present argument with a conflict is the error.
+priv fn validate_conflicts(cmd: Command, matcher: ArgMatcher, required: Vec<str>) fails { Error } {
+    let present = matcher.explicit_ids()
+    for id in present {
+        if cmd.find(id).is_none() {
+            continue
+        }
+        let conflicts = gather_conflicts(cmd, present, id)
+        if conflicts.is_empty() {
+            continue
+        }
+        fail build_conflict_err(cmd, id, conflicts, matcher, required)
+    }
+}
+
+/// clap's `build_conflict_err`.
+priv fn build_conflict_err(cmd: Command, name: str, conflict_ids: Vec<str>, matcher: ArgMatcher, required: Vec<str>) -> Error {
+    let ids: Vec<str> = []
+    for c in conflict_ids {
+        if cmd.find_group(c).is_some() {
+            for m in cmd.unroll_args_in_group(c) {
+                if !ids.contains(m) {
+                    ids.push(m.clone())
+                }
+            }
+        } else if !ids.contains(c) {
+            ids.push(c.clone())
+        }
+    }
+    let conflicts: Vec<str> = []
+    for c in ids {
+        if cmd.find(c) is .Some(i) {
+            conflicts.push(cmd.args[i].to_string())
+        }
+    }
+    let former = match cmd.find(name) {
+        .Some(i) => cmd.args[i].to_string()
+        .None => name.clone()
+    }
+    let used: Vec<str> = []
+    for n in matcher.explicit_ids() {
+        if cmd.find(n) is .Some(i) && !cmd.args[i].hide && !ids.contains(n) {
+            used.push(n.clone())
+        }
+    }
+    Error.argument_conflict(cmd, former, conflicts, .Some(create_usage_with_title(cmd, used, required)))
+}
+
+/// clap's `validate_required`: the required arguments not given (and the positionals before
+/// them, for the display), unless they conflict with one that was.
+priv fn validate_required(cmd: Command, matcher: ArgMatcher, required: Vec<str>) fails { Error } {
+    let present = matcher.explicit_ids()
+    let missing_required: Vec<str> = []
+    let highest_index: u64 = 0
+    for id in required {
+        if matcher.check_explicit(id) {
+            continue
+        }
+        if cmd.find(id) is .Some(i) {
+            if gather_conflicts(cmd, present, id).is_empty() && !group_conflicts(cmd, present, id) {
+                missing_required.push(id.clone())
+                if !cmd.args[i].last {
+                    highest_index = std.num.max(highest_index, cmd.args[i].index ?? 0)
+                }
+            }
+        } else if cmd.find_group(id).is_some() {
+            let any = false
+            for m in cmd.unroll_args_in_group(id) {
+                if matcher.check_explicit(m) {
+                    any = true
+                }
+            }
+            if !any {
+                missing_required.push(id.clone())
+            }
+        }
+    }
+    for p in cmd.positional_positions() {
+        let pos = cmd.args[p].clone()
+        if !matcher.check_explicit(pos.id) && (pos.index ?? 0) < highest_index {
+            missing_required.push(pos.id.clone())
+        }
+    }
+    if !missing_required.is_empty() {
+        fail missing_required_error(cmd, matcher, missing_required, required)
+    }
+}
+
+/// clap's `is_missing_required_ok` for groups: a group of the argument conflicts with one given.
+priv fn group_conflicts(cmd: Command, present: Vec<str>, id: str) -> bool {
+    for g in cmd.groups_for_arg(id) {
+        if !gather_conflicts(cmd, present, g).is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// clap's `missing_required_error`.
+priv fn missing_required_error(cmd: Command, matcher: ArgMatcher, raw_req_args: Vec<str>, required: Vec<str>) -> Error {
+    let req_args: Vec<str> = []
+    for s in get_required_usage_from(cmd, raw_req_args, .Some(matcher.explicit_ids()), true, required) {
+        req_args.push(strip_ansi(s))
+    }
+    let used: Vec<str> = []
+    for n in matcher.explicit_ids() {
+        if cmd.find(n) is .Some(i) && !cmd.args[i].hide {
+            used.push(n.clone())
+        }
+    }
+    for r in raw_req_args {
+        used.push(r.clone())
+    }
+    Error.missing_required_argument(cmd, req_args, .Some(create_usage_with_title(cmd, used, required)))
+}
