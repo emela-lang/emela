@@ -1,0 +1,448 @@
+/// Tests for the conversion from monomorphized Core IR to the Flow IR (`emela.lir.from_core`):
+/// programs are lowered, monomorphized and converted, and the result must pass the Flow IR
+/// verifier (`tests/from_core.rs`).
+namespace emela.lir.tests.from_core
+
+/// Lowers (from `roots`), monomorphizes, converts and verifies.
+///
+/// The Core IR optimisations are off: these snapshots pin the shape of lowering, which the
+/// optimisations may not disturb (plan §4.4). The optimised pipeline is covered by the tests of
+/// the passes and of the backends.
+priv fn convert(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    if emela.lir.verify(lir) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        // Flow IR verifier errors.
+        assert lines == []
+    }
+    lir
+}
+
+/// Converts one file from its exported functions.
+priv fn program(src: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    convert([("main.emel", src.clone())], .Exported)
+}
+
+/// The dumps of the functions whose names start with one of `prefixes`, in module order.
+priv fn parts(m: emela.lir.Module, prefixes: [str]) -> str {
+    let out: Vec<str> = []
+    for f in m.functions {
+        let picked = false
+        for p in prefixes {
+            if f.name.starts_with(p) {
+                picked = true
+            }
+        }
+        if picked {
+            out.push(emela.lir.dump_function(m, f))
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn snap(name: str) -> str {
+    "../crates/emela-lir/tests/snapshots/tests__from_core__$name.snap"
+}
+
+/// The `.emel` files of an example project's `src` directory, the entry (`main.emel`) first and
+/// the rest by name.
+priv fn example_files(src: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(src)? {
+        if entry.name.ends_with(".emel") {
+            files.push((entry.name.clone(), std.sys.Fs.read_text("$src/${entry.name}")?))
+        }
+    }
+    // The entry first.
+    files.sort_by { a, b =>
+        let a_entry = a.0 == "main.emel"
+        let b_entry = b.0 == "main.emel"
+        if a_entry != b_entry {
+            if a_entry { Ordering.Less } else { Ordering.Greater }
+        } else {
+            a.0.cmp(b.0)
+        }
+    }
+    files
+}
+
+/// The example projects (`examples/*` with a `src/main.emel`) as their name and `src` directory,
+/// sorted.
+priv fn example_projects(root: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let projects: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(root)? {
+        let src = "$root/${entry.name}/src"
+        if std.sys.Fs.exists("$src/main.emel")? {
+            projects.push((entry.name.clone(), src))
+        }
+    }
+    projects.sort_by { a, b => a.1.cmp(b.1) }
+    projects
+}
+
+/// Every function of the bundled core and std converts to Flow IR the verifier accepts.
+test "every_core_function_converts" {
+    let m = convert([("main.emel", "fn main() { 0 }\n")], .All)
+    assert m.functions.len() > 100
+    provide { std.sys.Host } {
+        if std.sys.Env.var("EMELA_FLOW_DUMP") is .Some(path) {
+            std.sys.write_text(path, emela.lir.dump(m))?
+        }
+    }
+}
+
+/// Every function of each example project (`examples/*/src`) converts.
+test "every_example_converts" {
+    provide { std.sys.Host } {
+        let projects = example_projects("../examples")?
+        assert !projects.is_empty()
+        for (name, src) in projects {
+            let files = example_files(src)?
+            let m = convert(files, .All)
+            if std.sys.Env.var("EMELA_FLOW_DUMP_DIR") is .Some(dir) {
+                std.sys.write_text("$dir/$name.flow", emela.lir.dump(m))?
+            }
+        }
+    }
+}
+
+test "arithmetic_and_lets" {
+    let m = program("""
+        fn calc(a: Int, b: Int) -> Int {
+          x = a + b * 2
+          y = x / 3
+          if y > 10 && a != b { y - 1 } else { -y }
+        }
+
+        fn floats(x: Float, n: Int64) -> Float {
+          m = n * 2
+          x * 1.5 - Float.from_int(Int64.to_int(m))
+        }
+
+        fn main() {
+          dbg(calc(1, 2))
+          dbg(floats(1.0, 3))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("arithmetic_and_lets"), parts(m, ["calc", "floats"]))
+    }
+}
+
+test "match_with_nested_patterns_and_guards" {
+    let m = program("""
+        enum Shape {
+          Circle(radius: Float),
+          Rect(Float, Float),
+          Group(List[Shape]),
+        }
+
+        fn describe(s: Shape, n: Int) -> String {
+          (s, n) match {
+            (Circle(radius:), _) where radius > 10.0 -> "big circle"
+            (Circle(_), 0) -> "circle zero"
+            (Group([Rect(w, _), ..rest]), k) where k > 1 -> "group of rect"
+            (Group([]), _) -> "empty group"
+            (_, 1) -> "one"
+            _ -> "other"
+          }
+        }
+
+        fn word(s: String) -> Int {
+          s match {
+            "a" -> 1
+            "b" -> 2
+            _ -> 0
+          }
+        }
+
+        fn units(xs: List[()]) -> Int {
+          xs match {
+            [(), ..rest] -> List.length(rest)
+            [] -> 0
+          }
+        }
+
+        fn main() {
+          dbg(describe(Circle(radius: 1.0), 0))
+          dbg(word("a"))
+          dbg(units([(), ()]))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("match_with_nested_patterns_and_guards"), parts(m, ["describe", "word", "units"]))
+    }
+}
+
+test "escape_and_fail" {
+    let m = program("""
+        error NotFound(id: Int)
+        error Invalid(reason: String)
+
+        fn find(id: Int) -> String fails NotFound | Invalid {
+          if id < 0 { fail Invalid(reason: "negative") }
+          if id == 0 { fail NotFound(id:) }
+          "user"
+        }
+
+        fn lookup(id: Int) -> String fails Invalid {
+          find(id) escape {
+            NotFound(id: 7) -> "seven"
+            NotFound(_) -> "guest"
+          }
+        }
+
+        fn main() {
+          dbg(lookup(1)) escape {
+            Invalid(reason:) -> reason
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("escape_and_fail"), parts(m, ["find", "lookup", "main"]))
+    }
+}
+
+test "with_and_release" {
+    let m = program("""
+        effect Pool {
+          fn get() -> Int
+        }
+
+        handler Counted(n: Int): Pool {
+          init { Self(n: 1) }
+          release { dbg(self.n) }
+          fn get() { self.n }
+        }
+
+        fn work() -> Int uses { Pool } {
+          (use Pool).get() + 1
+        }
+
+        fn main() {
+          with Counted {
+            dbg(work())
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
+    }
+}
+
+test "effects_and_handlers" {
+    let m = program("""
+        effect Log {
+          fn info(msg: String) -> ()
+          fn count() -> Int
+        }
+
+        handler Quiet: Log {
+          fn info(msg) { () }
+          fn count() { 0 }
+        }
+
+        fn report(x: Int) -> Int uses { Log } {
+          log = use Log
+          log.info("x")
+          x + log.count()
+        }
+
+        fn main() {
+          with Quiet {
+            dbg(report(1))
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Quiet"]))
+    }
+}
+
+test "suspend_marks" {
+    let m = program("""
+        effect Clock {
+          suspend fn sleep(ms: Int) -> Int
+        }
+
+        handler InstantClock: Clock {
+          suspend fn sleep(ms, resume) { resume(ms) }
+        }
+
+        fn nap(ms: Int) -> Int uses { Clock } {
+          (use Clock).sleep(ms) + 1
+        }
+
+        fn main() {
+          with InstantClock { dbg(nap(1)) }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("suspend_marks"), parts(m, ["main", "nap", "InstantClock"]))
+    }
+}
+
+test "tasks" {
+    let m = program("""
+        import Std.Task.{Task}
+        import Std.Exit.{Exit}
+        import Std.Deferred.{Deferred}
+
+        fn main() -> Int uses { Async } {
+          with d = Deferred {
+            with s = Task.Group {
+              a = s.start(|| [1])
+              d.complete(())
+              e = Exit.attempt(|| 3)
+              List.length(a.join())
+            }
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("tasks"), parts(m, ["main"]))
+    }
+}
+
+/// start's type parameter is boxed (`any`): a task whose value is not a reference is wrapped in a
+/// closure that boxes it. A release that may suspend is held (spec 11.4).
+test "start_boxes_and_suspending_releases_hold" {
+    let m = program("""
+        import Std.Task.{Task}
+
+        effect Wait {
+          suspend fn wait() -> ()
+        }
+
+        handler Later: Wait {
+          init { Self }
+          release { (use Wait).wait() }
+          suspend fn wait(resume) { resume(()) }
+        }
+
+        fn main() -> Int uses { Async, Wait } {
+          with Later { () }
+          with s = Task.Group {
+            a = s.start(|| 1)
+            a.join()
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("start_boxes_and_suspending_releases_hold"), parts(m, ["main"]))
+    }
+}
+
+test "closures_with_captures" {
+    let m = program("""
+        fn adder(base: Int) -> fn(Int) -> (fn(Int) -> Int) {
+          |x| {
+            y = x * 2
+            |z| base + y + z
+          }
+        }
+
+        fn main() {
+          f = adder(1)
+          g = f(2)
+          dbg(g(3))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("closures_with_captures"), parts(m, ["adder", "main"]))
+    }
+}
+
+test "interpolation_with_nested_show" {
+    let m = program("""
+        enum Shape {
+          Circle(radius: Float),
+          Named(String, List[Option[Int]]),
+          Empty,
+        }
+          derive Show
+
+        fn main() {
+          s = Named("a\\\"b", [Some(1), None])
+          t = (True, 2.5, "x")
+          dbg("shape #{s} and #{t} and #{[(), ()]}: #{"top"} #{3}")
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("interpolation_with_nested_show"), parts(m, ["main", "show$$"]))
+    }
+}
+
+test "structural_equality" {
+    let m = program("""
+        pub type Point(x: Int, y: Int)
+          derive Eq, Show
+
+        enum Tree {
+          Leaf,
+          Node(Tree, Point, Tree),
+        }
+          derive Eq
+
+        fn same(a: Tree, b: Tree) -> Bool {
+          a == b
+        }
+
+        fn main() {
+          t = Node(Leaf, Point(x: 1, y: 2), Leaf)
+          dbg(same(t, t))
+          dbg([(1, "a")] != [(1, "b")])
+          assert Point(x: 1, y: 2) == Point(x: 1, y: 3)
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("structural_equality"), parts(m, ["same", "main", "eq$$", "show$$"]))
+    }
+}

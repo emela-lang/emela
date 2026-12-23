@@ -1,0 +1,336 @@
+/// Suspension frame pruning (C7/PR-028): the corpus has no stale frame slot, so the pass has no
+/// candidates and is not implemented (see `emela.lir.opt.frame_prune`).
+///
+/// The tests lower every program of the local corpus to the Heap IR with the default LIR passes,
+/// scan the suspension frames and assert the documented result. The zero is not "the analysis found
+/// nothing to look at": hand-built modules of the shapes that produce a stale slot (a saved scalar
+/// nothing reads after the value, which `dce` can leave behind by removing a dead pure `let`, and a
+/// saved reference) are scanned as controls, together with the two reasons a stale reference stays
+/// saved (a finalizer and a kept view of it).
+namespace emela.lir.tests.opt.frame_prune
+
+/// Lowers, monomorphizes, converts to the Flow IR and runs the Heap IR with the default options.
+priv fn heap(files: [(str, str)], roots: emela.core.Roots) -> (emela.lir.Module, emela.lir.opt.Stats) {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // not monomorphic
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // conversion errors
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    let stats = emela.lir.to_heap_with_options(mut lir, true, emela.lir.opt.Options.default())
+    assert verifier_errors(lir) == []
+    (lir, stats)
+}
+
+/// The verifier's errors, as their `Display` text (Rust panics with them joined by newlines).
+priv fn verifier_errors(m: emela.lir.Module) -> Vec<str> {
+    let lines: Vec<str> = []
+    if emela.lir.verify(m) is .Err(errors) {
+        for e in errors {
+            lines.push("$e")
+        }
+    }
+    lines
+}
+
+/// `report` as Rust's derived `Debug` prints it.
+priv fn report_debug(r: emela.lir.opt.frame_prune.Report) -> str {
+    "Report { edges: ${r.edges}, unknown_functions: ${r.unknown_functions}, slots: ${r.slots}, stale: ${r.stale}, stale_scalars: ${r.stale_scalars}, stale_refs: ${r.stale_refs}, kept_finalizers: ${r.kept_finalizers}, kept_views: ${r.kept_views} }"
+}
+
+/// The totals the scan found, plus what the passes that run before it changed.
+@derive(Copy)
+priv struct Totals {
+    report: emela.lir.opt.frame_prune.Report
+    programs: u32
+    /// Programs on which the scan would prune a slot.
+    candidates: u32
+    /// Statements `dce` removed: the only pass that can make a saved slot stale.
+    dce: u32
+    /// `dup`/`drop` pairs `rc_cleanup` removed.
+    rc_pairs: u32
+}
+
+priv fn Totals.default() -> Totals {
+    Totals { report: emela.lir.opt.frame_prune.Report.default(), programs: 0, candidates: 0, dce: 0, rc_pairs: 0 }
+}
+
+priv fn Totals.add(mut t: Totals, program: str, report: emela.lir.opt.frame_prune.Report, stats: emela.lir.opt.Stats) needs { std.sys.Stdio } {
+    t.programs += 1
+    let before = report.stale_scalars + report.stale_refs
+    t.report.edges += report.edges
+    t.report.unknown_functions += report.unknown_functions
+    t.report.slots += report.slots
+    t.report.stale += report.stale
+    t.report.stale_scalars += report.stale_scalars
+    t.report.stale_refs += report.stale_refs
+    t.report.kept_finalizers += report.kept_finalizers
+    t.report.kept_views += report.kept_views
+    t.dce += stats.dce
+    t.rc_pairs += stats.rc_pairs
+    if before > 0 {
+        t.candidates += 1
+        std.sys.Stdio.eprintln("$program: ${report_debug(report)} has a stale slot")
+    }
+}
+
+priv fn Totals.show(t: Totals, label: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$label: ${t.programs} programs, ${report_debug(t.report)}, ${t.candidates} with a stale slot; dce removed ${t.dce}, rc_cleanup removed ${t.rc_pairs} pairs")
+}
+
+/// Every C codegen test program goes through the default Heap IR; the scan finds no stale frame
+/// slot in any of them.
+/// Slow in Blood (127 programs through lowering, monomorphization and the Heap IR): about 95 s
+/// alone, more under load.
+@timeout(ms: 600000)
+test "stale_frame_slots_on_the_c_corpus" {
+    provide { std.sys.Host } {
+        let dir = "../crates/emela-codegen-c/tests/programs"
+        let programs: Vec<str> = []
+        for entry in std.sys.Fs.list(dir)? {
+            if entry.name.ends_with(".emel") {
+                programs.push(entry.name.clone())
+            }
+        }
+        programs.sort()
+        assert !programs.is_empty()
+        let total = Totals.default()
+        for file in programs {
+            let name = file[0..file.len() - 5].clone()
+            let src = std.sys.Fs.read_text("$dir/$file")?
+            let (m, stats) = heap([("main.emel", src)], .Exported)
+            total.add(name, emela.lir.opt.frame_prune.scan(m), stats)
+        }
+        total.show("the C corpus")
+        // 803 suspension edges, 1,344 saved slots, none stale (2026-11-19). The obstacle is the
+        // pipeline, not the rule: the saved set is fixed before reference counting, `rc_cleanup`
+        // refuses a pair whose variable a frame saves, and `dce` removes none of these programs'
+        // statements, so no saved entry can lose its last use after the value.
+        // the corpus has no suspension edge
+        assert total.report.edges > 0
+        // a stale saved slot appeared; frame pruning now has a candidate
+        assert total.report.stale == 0
+        assert total.candidates == 0
+    }
+}
+
+/// Every example project goes through the default Heap IR; the scan finds no stale frame slot.
+test "stale_frame_slots_on_the_examples" {
+    provide { std.sys.Host } {
+        let root = "../examples"
+        let projects: Vec<str> = []
+        for entry in std.sys.Fs.list(root)? {
+            let name = entry.name.clone()
+            if std.sys.Fs.exists("$root/$name/src/main.emel")? {
+                projects.push(name)
+            }
+        }
+        projects.sort()
+        assert !projects.is_empty()
+        let total = Totals.default()
+        for project in projects {
+            let src = "$root/$project/src"
+            let names: Vec<str> = []
+            for entry in std.sys.Fs.list(src)? {
+                if entry.name.ends_with(".emel") {
+                    names.push(entry.name.clone())
+                }
+            }
+            // `main.emel` first, then by name.
+            names.sort()
+            let files: Vec<(str, str)> = []
+            if names.contains("main.emel") {
+                files.push(("main.emel", std.sys.Fs.read_text("$src/main.emel")?))
+            }
+            for name in names {
+                if name != "main.emel" {
+                    files.push((name.clone(), std.sys.Fs.read_text("$src/$name")?))
+                }
+            }
+            let (m, stats) = heap(files, .All)
+            total.add(project, emela.lir.opt.frame_prune.scan(m), stats)
+        }
+        total.show("the examples")
+        // the examples have no suspension edge
+        assert total.report.edges > 0
+        assert total.report.stale == 0
+    }
+}
+
+/// A `yield` with a defect landing that owns nothing, saving `saved`.
+priv fn suspend(mut b: emela.lir.FnBuilder, move saved: Vec<emela.lir.VarId>) -> emela.lir.Stmt {
+    let landing = b.seq() { b => b.term(.Unwind) }
+    .Let {
+        dst: .None,
+        value: .Runtime { op: .Yield, args: [] },
+        on_defect: .Some(landing),
+        on_suspend: .Some(emela.lir.Suspend { state: 0, saved }),
+    }
+}
+
+/// A hand-built module with one suspending function, at `stage`.
+priv fn module(move core: emela.core.Module, move function: emela.lir.Function, stage: emela.lir.Stage) -> emela.lir.Module {
+    // A yield may raise a defect, so its landing ends in `unwind`.
+    function.defects = true
+    let m = emela.lir.Module.new(core)
+    let _ = m.add(function)
+    m.stage = stage
+    m
+}
+
+/// The scan is not vacuous: a saved scalar that nothing reads after the value is a stale slot. The
+/// verifier accepts the module, so `saved_errors` does not require the entry: the frame may drop it.
+test "the_scan_finds_the_only_shape_that_makes_a_slot_stale" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "stale_scalar")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let v = b.assign("v", emela.core.TypeId.INT, .Const(.Int(1)))
+    let stmt = suspend(mut b, [v])
+    let _ = b.stmt(stmt)
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let function = b.finish()
+    let m = module(core, function, .RefCounted)
+
+    let report = emela.lir.opt.frame_prune.scan(m)
+    assert report.edges == 1
+    assert report.stale == 1
+    assert report.stale_scalars == 1
+    assert report.stale_refs == 0
+    assert report.has_candidates()
+    assert verifier_errors(m) == []
+}
+
+/// A stale reference is a different kind of candidate: it owns a reference, so pruning it would need
+/// a `drop` before the value. The scan separates it from a scalar.
+test "the_scan_separates_a_stale_reference_from_a_scalar" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "stale_ref")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let s = b.assign("s", emela.core.TypeId.STRING, .Const(.String("dead")))
+    let stmt = suspend(mut b, [s])
+    let _ = b.stmt(stmt)
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    // The state machines, so the hand-built edge is the only reference fact that matters; the
+    // balance of the Heap IR is not what this test is about.
+    let function = b.finish()
+    let m = module(core, function, .StateMachines)
+
+    let report = emela.lir.opt.frame_prune.scan(m)
+    assert report.stale == 1
+    assert report.stale_scalars == 0
+    assert report.stale_refs == 1
+    assert report.kept_finalizers == 0
+    assert verifier_errors(m) == []
+}
+
+/// A stale reference with a finalizer is kept: a `drop` before the suspension would run the
+/// finalizer earlier than the frame's release does.
+test "the_scan_keeps_a_stale_reference_with_a_finalizer" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "finalizer")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let a = b.param("a", emela.core.TypeId.ANY)
+    let stmt = suspend(mut b, [a])
+    let _ = b.stmt(stmt)
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let function = b.finish()
+    let m = module(core, function, .StateMachines)
+
+    let report = emela.lir.opt.frame_prune.scan(m)
+    assert report.stale == 1
+    assert report.kept_finalizers == 1
+    assert report.stale_refs == 0
+    assert !report.has_candidates()
+    assert verifier_errors(m) == []
+}
+
+/// A stale base that a kept variable still reads out of is kept: dropping the base would leave the
+/// kept view of it dangling.
+test "the_scan_keeps_a_stale_base_of_a_kept_view" {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.STRING])
+    let b = emela.lir.FnBuilder.new(core, "kept_view")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let t = b.param("t", pair)
+    // `s` is a view of `t` and is read after the suspension, so it stays live and stays saved.
+    let s = b.assign("s", emela.core.TypeId.STRING, .TupleGet { base: t, index: 1 })
+    let stmt = suspend(mut b, [t, s])
+    let _ = b.stmt(stmt)
+    let n = b.assign("n", emela.core.TypeId.INT, .Builtin { op: .StringLength, args: [.Var(s)] })
+    b.term(.Return(.Some(.Var(n))))
+    let function = b.finish()
+    let m = module(core, function, .StateMachines)
+
+    let report = emela.lir.opt.frame_prune.scan(m)
+    assert report.stale == 1
+    assert report.kept_views == 1
+    assert report.stale_refs == 0
+    assert verifier_errors(m) == []
+}
+
+/// `dce` is what makes a saved scalar stale, and the scan follows it. The dead pure `let` reads the
+/// saved scalar; removing it takes the scalar's last use after the value away.
+test "dce_makes_a_saved_scalar_stale" {
+    let core = emela.core.Module.new()
+    let b = emela.lir.FnBuilder.new(core, "dce_then_scan")
+    b.set_ret(emela.core.TypeId.INT)
+    b.set_suspends()
+    let v = b.assign("v", emela.core.TypeId.INT, .Const(.Int(1)))
+    let stmt = suspend(mut b, [v])
+    let _ = b.stmt(stmt)
+    // `w = v + 1` is dead, pure and scalar: `dce` removes it.
+    let w = b.var("w", emela.core.TypeId.INT)
+    let _ = b.stmt(.Let {
+        dst: .Some(w),
+        value: .Prim { op: .Add, ty: .I32, args: [.Var(v), .Const(.Int(1))] },
+        on_defect: .None,
+        on_suspend: .None,
+    })
+    b.term(.Return(.Some(.Const(.Int(0)))))
+    let function = b.finish()
+    let m = module(core, function, .RefCounted)
+
+    // Before `dce`, `v` is live after the suspension and the slot is needed.
+    let before = emela.lir.opt.frame_prune.scan(m)
+    assert before.stale == 0
+    // After it, the slot is stale: the only thing between the suspension and the end that read `v`
+    // is gone.
+    let stats = emela.lir.opt.dce.run(mut m)
+    assert stats.dce == 1
+    let after = emela.lir.opt.frame_prune.scan(m)
+    assert after.stale_scalars == 1
+    assert after.has_candidates()
+    assert verifier_errors(m) == []
+}

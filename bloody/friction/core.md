@@ -687,3 +687,78 @@ refused with `service_wiring` ("only a program root grants it"). The Rust tests 
 the driver's programs, so there is no I/O at all. Workaround: the helper declares
 `needs { std.sys.Fs }` and every test that uses it writes
 `let all_cases = provide { std.sys.Host } { cases()? }` itself.
+
+## Group tests-a: `emela-lir` integration tests (`from_core`, `heap`, `analysis/{consistency,escape,ownership,reach_program}`)
+
+What got in the way while porting these LIR integration tests. Newest last.
+
+### No type aliases for the analysis results
+
+The Rust tests name `EscapeSets`, `ParameterSummary`, `LiveSets` and `UniqueRefs`
+(`type UniqueRefs = FxHashMap<FnId, FxHashMap<StmtId, FxHashMap<VarId, Fact<bool>>>>`). The skill
+docs name no plain alias (`type T = U where ..` makes a refined type). Workaround: every helper signature
+spells out the map, e.g. `Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId,
+emela.lir.opt.analysis.Fact<bool>>>>`, which makes the signatures of `consistency_tests.blood`
+hard to read.
+
+### No `&mut` into a statement's field
+
+`heap.rs` edits a suspension edge through `fn edge(f: &mut Function, s: StmtId) -> &mut
+Option<Suspend>` and closures such as `|f, s| *edge(f, s) = None`. Blood returns no mutable
+reference into a field. Workaround: `edit_edge(mut f, s) { e => .. }` takes the statement out
+(`Function.take_stmt`), matches it by `move`, runs the closure on a local copy of the edge and puts
+the rebuilt `let` back (`Function.set_stmt`); each Rust closure became a named helper
+(`remove_edge`, `reset_state`, ...) that calls it.
+
+### `emela.core.Builtin` has no `Show`
+
+`assert!(..., "{op:?} by {by}")` prints the variant. Workaround: the message prints the qualified
+source name from `Builtin.info()` (`Int.shift_left by -1`); only the message differs.
+
+## Group tests-b: `emela-lir` `tests/opt/{borrow_call,closure_sra,dce,devirt,drop_spec,frame_prune,rc_borrow,sra,sra_records}`
+
+What got in the way while porting these LIR integration tests to Blood v0.0.19. Newest last.
+
+### A block string drops the newline before its closing line
+
+```blood
+let s = """
+    fn main() {}
+    """          // "fn main() {}", without the "\n" that Rust's "\
+                 // fn main() {}\n" ends with
+```
+
+Workaround: every Emela program ends with an empty line before the closing `"""`, so the text
+is the same bytes as the Rust literal (`"fn main() {}\n"`).
+
+### `try f() catch { .. }` is refused as an unreachable arm
+
+```blood
+let at = try s.find(pat) catch { NotFound => .None }   // unreachable_catch_arm
+```
+
+`try` already turns the call into a `Result`, so the `catch` sees nothing to catch. Workaround:
+`(try s.find(pat)).ok()` for Rust's `str::find`, or `s.find(pat) catch { NotFound => break }`
+without `try`.
+
+### No derived `Debug` text
+
+Rust prints `frame_prune::Report` with `{report:?}` (the totals of the corpus scan). The Blood
+struct derives `Copy, Eq` only. Workaround: a `report_debug` helper in the test that writes the same
+`Report { edges: .., .. }` text. Where Rust compares two `Debug` texts (`Stats` in
+`the_default_options_match_to_heap_with`), the port compares the values with the derived `Eq`,
+which checks the same fields.
+
+### Writing one field of an enum payload in place
+
+Rust edits a call's `suspends` with `let Stmt::Let { value: Value::Call { suspends, .. }, .. } =
+&mut f.stmts[call] else { unreachable!() }; *suspends = true`. Blood has no `mut` pattern binding.
+Workaround: `Function.take_stmt`, a `match move` that rebuilds the statement with the field
+changed, and `Function.set_stmt`.
+
+### A stub can live in another package's namespace
+
+The Core API these tests need (`emela.core.monomorphize_from`) is ported on another branch. A file
+of the `emela.lir` package can declare `namespace emela.core` and define the function there, so the
+tests call it by its final name and the stub file (`emela/lir/tests/zz_stubs_b.blood`) is deleted
+without touching a call site. Not a defect; noted because it was not obvious that Blood allows it.

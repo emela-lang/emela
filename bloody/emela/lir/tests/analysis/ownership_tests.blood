@@ -1,0 +1,407 @@
+/// Tests for the ownership analysis (`opt.analysis.ownership`): which references are provably
+/// uniquely owned after a `let`, so that Perceus reuse (C4/PR-042) may reuse them
+/// (`tests/analysis/ownership.rs`).
+///
+/// The first group lowers real programs to the Heap IR stage before reference counting; the second
+/// builds functions by hand for the shapes lowering does not produce on demand (a suspension frame,
+/// a second binding, a parameter).
+namespace emela.lir.tests.analysis.ownership
+
+/// Lowers a program to the Heap IR stage before reference counting: explicit defects and
+/// suspension frames, no `dup`/`drop` yet.
+priv fn heap(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", source.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    emela.lir.convert_closures(mut lir)
+    emela.lir.explicit_defects(mut lir)
+    emela.lir.state_machines(mut lir)
+    lir
+}
+
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no function `$name`")
+    emela.lir.FnId.from_index(0)
+}
+
+priv fn facts(m: emela.lir.Module) -> Map<emela.lir.FnId, Map<emela.lir.StmtId, Map<emela.lir.VarId, emela.lir.opt.analysis.Fact<bool>>>> needs { std.r#test.Asserts } {
+    let refs = emela.lir.opt.analysis.ownership.analyze(m).known()
+    std.r#test.assert_msg(refs.is_some(), "a well-formed module at the Heap IR stage has ownership facts")
+    refs ?? Map.new()
+}
+
+priv fn variable(m: emela.lir.Module, name: str, hint: str) -> emela.lir.VarId needs { std.r#test.Asserts } {
+    let id = function(m, name)
+    let f = m.functions[id.index()]
+    for v in 0..f.vars.len() {
+        if f.vars[v].hint == hint {
+            return emela.lir.VarId.from_index(v)
+        }
+    }
+    std.r#test.assert_msg(false, "no variable `$hint` in `$name`")
+    emela.lir.VarId.from_index(0)
+}
+
+/// The `let` whose destination is the variable named `hint`.
+priv fn defining_let(m: emela.lir.Module, name: str, hint: str) -> emela.lir.StmtId needs { std.r#test.Asserts } {
+    let f = m.functions[function(m, name).index()]
+    let v = variable(m, name, hint)
+    let_stmt(f, v)
+}
+
+priv fn let_stmt(f: emela.lir.Function, v: emela.lir.VarId) -> emela.lir.StmtId needs { std.r#test.Asserts } {
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(d), .. } && d == v {
+            return emela.lir.StmtId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no let defines `${f.vars[v.index()].hint}`")
+    emela.lir.StmtId.from_index(0)
+}
+
+priv fn unique_after(m: emela.lir.Module, name: str, stmt: str, var: str) -> emela.lir.opt.analysis.Fact<bool> needs { std.r#test.Asserts } {
+    let refs = facts(m)
+    let f = function(m, name)
+    let s = defining_let(m, name, stmt)
+    let v = variable(m, name, var)
+    emela.lir.opt.analysis.ownership.unique_after(refs, f, s, v)
+}
+
+/// A module with the types the hand-built tests use.
+priv struct Fixture {
+    m: emela.lir.Module
+    pair: emela.core.TypeId
+}
+
+priv fn Fixture.new() -> Fixture {
+    let core = emela.core.Module.new()
+    let pair = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.INT])
+    Fixture { m: emela.lir.Module.new(core), pair }
+}
+
+/// A module holding `f`, with the fixture's Core types.
+priv fn Fixture.module(fx: Fixture, move f: emela.lir.Function, stage: emela.lir.Stage) -> (emela.lir.Module, emela.lir.FnId) {
+    let m = fx.m.clone()
+    let id = m.add(f)
+    m.stage = stage
+    (m, id)
+}
+
+priv fn tuple() -> emela.lir.Value {
+    .Tuple([.Const(.Int(1)), .Const(.Int(2))])
+}
+
+test "a_fresh_tuple_is_unique_until_a_consuming_call" {
+    let m = heap("""
+        fn first(t: (Int, Int)) -> Int {
+          (a, _) = t
+          a
+        }
+
+        fn take(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          n = first(t)
+          u = take(t)
+          dbg(n)
+          dbg(u)
+        }
+
+        """)
+    assert unique_after(m, "main", "t", "t") == .Known(true)
+    // `first` only reads its parameter, so the caller keeps its reference.
+    assert unique_after(m, "main", "n", "t") == .Known(true)
+    // `take` returns its parameter, so the call consumes the value.
+    assert unique_after(m, "main", "u", "t") == .Known(false)
+}
+
+test "a_fresh_value_stored_in_a_list_loses_its_uniqueness" {
+    let m = heap("""
+        fn main() {
+          t = (1, 2)
+          xs = [t]
+          dbg(xs)
+        }
+
+        """)
+    assert unique_after(m, "main", "t", "t") == .Known(true)
+    // The list holds a reference to the tuple.
+    assert unique_after(m, "main", "xs", "t") == .Known(false)
+    // The list itself is a fresh value.
+    assert unique_after(m, "main", "xs", "xs") == .Known(true)
+}
+
+test "a_captured_value_loses_its_uniqueness" {
+    let m = heap("""
+        fn main() {
+          t = (1, 2)
+          f = || {
+            (a, b) = t
+            a + b
+          }
+          dbg(f())
+        }
+
+        """)
+    assert unique_after(m, "main", "t", "t") == .Known(true)
+    // The closure record holds the capture.
+    assert unique_after(m, "main", "f", "t") == .Known(false)
+    // The closure record itself is a fresh value.
+    assert unique_after(m, "main", "f", "f") == .Known(true)
+}
+
+test "a_view_of_a_local_is_not_unique" {
+    let m = heap("""
+        fn main() {
+          t = ("x", 1)
+          (s, n) = t
+          dbg(s)
+          dbg(n)
+        }
+
+        """)
+    let fid = function(m, "main")
+    let f = m.functions[fid.index()]
+    let refs = facts(m)
+    // The `TupleGet` that reads the String is a view; the one that reads the Int is not counted.
+    let found: Option<(emela.lir.StmtId, emela.lir.VarId)> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(d), value: .TupleGet { .. }, .. } && f.vars[d.index()].repr == .Ref {
+            found = .Some((emela.lir.StmtId.from_index(i), d))
+            break
+        }
+    }
+    std.r#test.assert_msg(found.is_some(), "a String view")
+    let (view, d) = found ?? (emela.lir.StmtId.from_index(0), emela.lir.VarId.from_index(0))
+    // A view shares its value with the base.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, view, d) == .Known(false)
+    let t = variable(m, "main", "t")
+    let s_t = let_stmt(f, t)
+    // The tuple itself is still uniquely owned.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, fid, s_t, t) == .Known(true)
+}
+
+test "an_env_view_is_borrowed" {
+    let m = heap("""
+        fn main() {
+          t = (1, 2)
+          f = || {
+            (a, b) = t
+            a + b
+          }
+          dbg(f())
+        }
+
+        """)
+    let refs = facts(m)
+    let closure: Option<emela.lir.FnId> = .None
+    for i in 0..m.functions.len() {
+        if m.functions[i].name.starts_with("main$$") {
+            closure = .Some(emela.lir.FnId.from_index(i))
+            break
+        }
+    }
+    std.r#test.assert_msg(closure.is_some(), "the lifted closure")
+    let id = closure ?? emela.lir.FnId.from_index(0)
+    let f = m.functions[id.index()]
+    let found: Option<(emela.lir.StmtId, emela.lir.VarId)> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(d), value: .EnvGet { .. }, .. } {
+            found = .Some((emela.lir.StmtId.from_index(i), d))
+            break
+        }
+    }
+    std.r#test.assert_msg(found.is_some(), "the environment view")
+    let (env_get, dst) = found ?? (emela.lir.StmtId.from_index(0), emela.lir.VarId.from_index(0))
+    // The capture lives in the closure record the caller keeps alive.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, env_get, dst) == .Known(false)
+}
+
+test "a_branch_join_keeps_uniqueness_only_if_every_arm_does" {
+    let m = heap("""
+        fn main(c: Bool) {
+          t = (1, 2)
+          if c {
+            xs = [t]
+            dbg(xs)
+            ()
+          } else {
+            dbg(t)
+            ()
+          }
+          dbg(t)
+        }
+
+        """)
+    assert unique_after(m, "main", "t", "t") == .Known(true)
+    // The last keyed `let` is after the branch (`t` is defined before it in the arena and the
+    // statements of both arms are allocated before the `if` statement).
+    let f = m.functions[function(m, "main").index()]
+    let next: Option<emela.lir.StmtId> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { dst: .Some(_), .. } {
+            next = .Some(emela.lir.StmtId.from_index(i))
+        }
+    }
+    std.r#test.assert_msg(next.is_some(), "a later let")
+    let next = next ?? emela.lir.StmtId.from_index(0)
+    let refs = facts(m)
+    // One arm stores the tuple, so the join does not prove uniqueness.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, function(m, "main"), next, variable(m, "main", "t")) == .Known(false)
+}
+
+test "a_parameter_and_a_call_result_are_unknown" {
+    let m = heap("""
+        fn make() -> (Int, Int) { (1, 2) }
+
+        fn main() {
+          t = make()
+          dbg(t)
+        }
+
+        """)
+    // A call result is owned but its uniqueness is not proven.
+    assert unique_after(m, "main", "t", "t") == .Unknown
+    let f = m.functions[function(m, "main").index()]
+    let refs = facts(m)
+    let s_t = let_stmt(f, variable(m, "main", "t"))
+    let after = emela.lir.opt.analysis.ownership.facts_after(refs, function(m, "main"), s_t)
+    let empty = if after is .Some(facts) { facts.is_empty() } else { true }
+    // No entry for the call result.
+    assert empty
+}
+
+test "a_parameter_is_unknown_in_the_callee" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let b = emela.lir.FnBuilder.new(fx.m.core, "callee")
+    b.set_ret(pair)
+    let p = b.param("p", pair)
+    let marker = b.var("marker", emela.core.TypeId.INT)
+    let marker_stmt = b.stmt(.Let { dst: .Some(marker), value: .Const(.Int(0)), on_defect: .None, on_suspend: .None })
+    b.term(.Return(.Some(.Var(p))))
+    let (m, id) = fx.module(b.finish(), .StateMachines)
+
+    let refs = facts(m)
+    // An owned parameter may or may not have been duplicated at the call site.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, marker_stmt, p) == .Unknown
+}
+
+test "a_value_saved_by_a_frame_is_not_unique" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let b = emela.lir.FnBuilder.new(fx.m.core, "suspender")
+    b.set_suspends()
+    b.set_ret(pair)
+    let v = b.assign("v", pair, tuple())
+    let s_v = let_stmt(b.function(), v)
+    let suspend_stmt = b.stmt(.Let {
+        dst: .None
+        value: .Runtime { op: .Yield, args: [] }
+        on_defect: .None
+        on_suspend: .Some(emela.lir.Suspend { state: 0, saved: [v] })
+    })
+    b.term(.Return(.Some(.Var(v))))
+    let (m, id) = fx.module(b.finish(), .StateMachines)
+
+    let refs = facts(m)
+    // The tuple is fresh before the suspension point.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, s_v, v) == .Known(true)
+    // The frame may keep the value after the function returned suspended.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, suspend_stmt, v) == .Known(false)
+}
+
+test "a_value_aliased_by_a_second_binding_is_not_unique" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let b = emela.lir.FnBuilder.new(fx.m.core, "alias")
+    b.set_ret(pair)
+    let t = b.assign("t", pair, tuple())
+    let s_t = let_stmt(b.function(), t)
+    let y = b.assign("y", pair, .Coerce(t))
+    let s_y = let_stmt(b.function(), y)
+    b.term(.Return(.Some(.Var(y))))
+    let (m, id) = fx.module(b.finish(), .StateMachines)
+
+    let refs = facts(m)
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, s_t, t) == .Known(true)
+    // The second binding shares the reference.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, s_y, t) == .Known(false)
+    // A view owns nothing of its own.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, s_y, y) == .Known(false)
+}
+
+test "an_unkeyed_statement_is_unknown_not_not_unique" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let b = emela.lir.FnBuilder.new(fx.m.core, "f")
+    b.set_ret(pair)
+    let t = b.assign("t", pair, tuple())
+    let marker = b.stmt(.Dup(t))
+    b.term(.Return(.Some(.Var(t))))
+    let (m, id) = fx.module(b.finish(), .StateMachines)
+
+    let refs = facts(m)
+    // A statement without a destination is not keyed.
+    assert emela.lir.opt.analysis.ownership.unique_after(refs, id, marker, t) == .Unknown
+}
+
+test "the_facts_are_deterministic" {
+    let m = heap("""
+        fn main() {
+          t = (1, 2)
+          xs = [t]
+          dbg(xs)
+        }
+
+        """)
+    assert emela.lir.opt.analysis.ownership.analyze(m) == emela.lir.opt.analysis.ownership.analyze(m)
+}
+
+test "a_module_before_defects_are_explicit_has_no_facts" {
+    let fx = Fixture.new()
+    let pair = fx.pair
+    let b = emela.lir.FnBuilder.new(fx.m.core, "f")
+    b.set_ret(pair)
+    let t = b.assign("t", pair, tuple())
+    b.term(.Return(.Some(.Var(t))))
+    let (m, _) = fx.module(b.finish(), .Flow)
+    assert emela.lir.opt.analysis.ownership.analyze(m).is_unknown()
+}

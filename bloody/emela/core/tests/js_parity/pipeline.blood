@@ -25,6 +25,12 @@ priv struct Build {
     base: str
     entry: Option<emela.resolve.ModuleId>
     library_only: bool
+    /// The source root whose host files go to `emela_project/` in the output: the file's
+    /// directory, or the project's `src` (`output/host_files.rs`).
+    host_root: str
+    /// Whether every file under `host_root` other than `.emel` is copied (a project), or only the
+    /// files `@external` points to (a single file).
+    copy_all: bool
 }
 
 priv fn exists(path: str) -> bool needs { std.sys.Fs } {
@@ -117,7 +123,7 @@ priv fn build_single(entry: str, dir: str) -> Result<Vec<OutFile>, Vec<str>> nee
     let collected = provide { emela.resolve.SourceFs.Memory(emela.resolve.MemoryFs.new(files)) } {
         emela.resolve.collect_modules(dir)
     }
-    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false }
+    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false, host_root: dir.clone(), copy_all: false }
     add_core(mut b)
     let entry_id: Option<emela.resolve.ModuleId> = .None
     for id in b.modules.ids() {
@@ -174,7 +180,7 @@ priv fn build_project(dir: str) -> Result<Vec<OutFile>, Vec<str>> needs { std.sy
     let collected = provide { emela.resolve.SourceFs.Os } {
         emela.resolve.collect_modules("$dir/src")
     }
-    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false }
+    let b = Build { modules: collected.map, texts: Map.new(), base: dir.clone(), entry: .None, library_only: false, host_root: "$dir/src", copy_all: true }
     if exists("$dir/test") {
         let _ = provide { emela.resolve.SourceFs.Os } {
             b.modules.add_test_root("$dir/test")
@@ -216,7 +222,7 @@ priv fn build_project(dir: str) -> Result<Vec<OutFile>, Vec<str>> needs { std.sy
 }
 
 /// Resolution, type checking, lowering and the JS backend.
-priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>>, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Result<Vec<OutFile>, Vec<str>> {
+priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId, Vec<emela.resolve.Import>>, parses: emela.resolve.ArenaMap<emela.resolve.ModuleId, emela.syntax.Parse>) -> Result<Vec<OutFile>, Vec<str>> needs { std.sys.Fs } {
     let graph = emela.resolve.build_import_graph(b.modules, imports)
     if graph.graph.order().is_none() {
         return .Err(["import cycle"])
@@ -275,6 +281,8 @@ priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId,
             return .Err(out)
         }
     }
+    // Files `@external` points to are copied into the output and imported relatively.
+    let host_files = place(mut module, b.host_root, b.copy_all)
     let files: Vec<OutFile> = [
         OutFile { path: "main.mjs", contents: emela.codegen_js.emit_program(module, emela.codegen_js.Options { runtime: .Import(.None) }) },
         OutFile { path: emela.codegen_js.RUNTIME_FILE, contents: emela.codegen_js.RUNTIME },
@@ -287,6 +295,7 @@ priv fn finish(b: Build, imports: emela.resolve.ArenaMap<emela.resolve.ModuleId,
             files.push(OutFile { path: "${emela.codegen_js.BUNDLED_DIR}/${f.path}", contents: f.contents.clone() })
         }
     }
+    files.append_move(move host_files)
     .Ok(files)
 }
 
@@ -299,4 +308,85 @@ priv fn describe(e: emela.core.LowerError) -> str {
         .WasmExport { name, .. } => "wasm export $name"
         .HttpServiceOnC { .. } => "HTTP service on c"
     }
+}
+
+/// The driver's `output::host_files::place` for the source root only: every
+/// `@external(js, "./file", ...)` under `root` points to its copy `./emela_project/<path>`, and
+/// the copies are returned (every file under `root` but `.emel` and hidden ones with `copy_all`,
+/// sorted; else only the files pointed to).
+priv fn place(mut m: emela.core.Module, root: str, copy_all: bool) -> Vec<OutFile> needs { std.sys.Fs } {
+    let prefix = "$root/"
+    let single: Vec<str> = []
+    let used = false
+    for f in mut m.functions {
+        let .Some(ext) = f.external.clone() else {
+            continue
+        }
+        let changed = ext.clone()
+        for b in mut changed.bindings {
+            if b.target != "js" {
+                continue
+            }
+            if b.host is .Import { module: .File(path), name } && path.starts_with(prefix) {
+                let rel: str = path[prefix.len()..].clone()
+                b.host = .Import { module: .Named("./emela_project/${url_path(rel)}"), name: name.clone() }
+                if copy_all {
+                    used = true
+                } else if !single.contains(rel) {
+                    single.push(rel)
+                }
+            }
+        }
+        f.external = .Some(changed)
+    }
+    let out: Vec<OutFile> = []
+    if used {
+        let found: Vec<str> = []
+        files_under(root, "", mut found)
+        found.sort()
+        for rel in found {
+            out.push(OutFile { path: "emela_project/$rel", contents: std.sys.Fs.read_text("$root/$rel") ?? "" })
+        }
+    }
+    single.sort()
+    for rel in single {
+        out.push(OutFile { path: "emela_project/$rel", contents: std.sys.Fs.read_text("$root/$rel") ?? "" })
+    }
+    out
+}
+
+/// The files under `root/dir` other than `.emel` and hidden ones, relative to `root`.
+priv fn files_under(root: str, dir: str, mut out: Vec<str>) needs { std.sys.Fs } {
+    let full = if dir.is_empty() { root.clone() } else { "$root/$dir" }
+    for e in std.sys.Fs.list(full) ?? [] {
+        if e.name.starts_with(".") {
+            continue
+        }
+        let rel = if dir.is_empty() { e.name.clone() } else { "$dir/${e.name}" }
+        if e.kind is .Dir {
+            files_under(root, rel, mut out)
+        } else if !rel.ends_with(".emel") {
+            out.push(rel)
+        }
+    }
+}
+
+/// A relative URL path: unreserved characters, `/` and `@` as they are, others percent-encoded.
+priv fn url_path(path: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '.' || c == '_' || c == '~' || c == '@'
+        let b = std.bytes.Bytes.new()
+        if plain {
+            b.push_byte(c)
+        } else {
+            b.push_byte('%')
+            b.push_byte(hex.byte((c >> 4).to_u64()))
+            b.push_byte(hex.byte((c & 15).to_u64()))
+        }
+        out.push(b.to_str() ?? "")
+    }
+    out
 }

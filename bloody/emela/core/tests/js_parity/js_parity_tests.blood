@@ -32,6 +32,7 @@ priv fn fixed_set() -> Vec<(str, str, str)> {
         ("exit_code", "file", "$c/exit_code.emel"),
         ("unsigned", "file", "$c/unsigned.emel"),
         ("option_error_operators", "file", "$c/option_error_operators.emel"),
+        ("suspend_external", "file", "$c/suspend_external.emel"),
         ("beta_fused", "file", "$o/beta_fused.emel"),
         ("array_map_map_fused", "file", "$o/array_map_map_fused.emel"),
     ]
@@ -52,6 +53,8 @@ priv fn main_mjs(project: bool, path: str) -> str needs { std.sys.Fs } {
     }
 }
 
+/// Builds 18 programs through the whole pipeline: about 70 s.
+@timeout(ms: 300000)
 test "js_parity_fixed_set" {
     provide { std.sys.Host } {
         let differ: Vec<str> = []
@@ -67,6 +70,7 @@ test "js_parity_fixed_set" {
     }
 }
 
+@timeout(ms: 7200000)
 test "js_parity_corpus" {
     provide { std.sys.Host } {
         let inputs = std.sys.Env.var("EMELA_JS_PARITY_INPUTS") ?? ""
