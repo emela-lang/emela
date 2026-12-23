@@ -145,6 +145,13 @@ priv fn build_definitions() -> Vec<u8> {
     e.export("ünïcödé ✓", .Func, 2)
     m.section(e)
     m.section(StartSection { function_index: 1 })
+    let c = CodeSection.new()
+    for _ in 0..3 {
+        let f = Function.new([])
+        f.sink.end()
+        c.function(f)
+    }
+    m.section(c)
     m.finish()
 }
 
@@ -180,7 +187,7 @@ test "element section matches wasm-encoder" {
 /// The module of the `data` case.
 priv fn build_data() -> Vec<u8> {
     let m = Module.new()
-    m.section(DataCountSection { count: 5 })
+    m.section(DataCountSection { count: 6 })
     let d = DataSection.new()
     d.active(0, ConstExpr.i32_const(1024), std.bytes.of_str("hello"))
     d.active(3, ConstExpr.i64_const(8), [0, 1, 2, 255])
@@ -209,7 +216,7 @@ priv fn build_custom() -> Vec<u8> {
         nines.push(9)
     }
     m.section(CustomSection { name: "", data: nines })
-    m.section(RawCustomSection { data: [0x03, 'a', 'b', 'c', 0xff] })
+    m.section(RawCustomSection { data: [0x05, 0x03, 'a', 'b', 'c', 0xff] })
     m.section(RawSection { id: 99, data: [1, 2] })
     m.finish()
 }
@@ -221,6 +228,11 @@ test "custom and raw sections match wasm-encoder" {
 /// The module of the `locals` case.
 priv fn build_locals() -> Vec<u8> {
     let m = Module.new()
+    let fs = FunctionSection.new()
+    for _ in 0..5 {
+        fs.function(0)
+    }
+    m.section(fs)
     let c = CodeSection.new()
     let f = Function.new([])
     f.sink.end()
@@ -456,6 +468,9 @@ priv fn all_instructions(mut s: Sink) {
 /// The module of the `instructions` case.
 priv fn build_instructions() -> Vec<u8> {
     let m = Module.new()
+    let fs = FunctionSection.new()
+    fs.function(0)
+    m.section(fs)
     let c = CodeSection.new()
     let f = Function.new([(2, .I32)])
     all_instructions(mut f.sink)
@@ -472,6 +487,9 @@ test "every instruction matches wasm-encoder" {
 /// The module of the `leb` case.
 priv fn build_leb() -> Vec<u8> {
     let m = Module.new()
+    let fs = FunctionSection.new()
+    fs.function(0)
+    m.section(fs)
     let c = CodeSection.new()
     let f = Function.new([])
     let i32s: Vec<i32> = [0, -1, 1, 63, 64, -64, -65, 127, 128, -128, -129, 8191, 8192, -8192, -8193, std.i32.MAX, std.i32.MIN]
