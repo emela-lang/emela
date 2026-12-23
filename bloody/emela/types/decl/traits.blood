@@ -1,0 +1,825 @@
+/// Traits and impls (spec 10.1–10.3): supertraits, the table of impls, the signatures of impl
+/// functions, and whether a type satisfies a trait.
+///
+/// An impl is keyed by its trait and the definition of its type (`impl Pair[A: Eq]: Eq` is
+/// `(Eq, Pair)`). The head has only distinct type parameters (E3303), so one key has one impl and
+/// impls never overlap (spec 10.2).
+namespace emela.types
+
+/// The traits of the Prelude (spec 10.6) whose implementations for the primitive types and tuples
+/// the compiler provides (see [[Traits.satisfies]]).
+priv const BUILTIN_TRAITS: [str; 3] = ["Eq", "Ord", "Show"]
+
+/// The built-in traits determined automatically from the type, which no impl may implement
+/// (`[trait.builtin]`, E3312). Immediate is a constraint on effect sets (spec 9.5); Capability is
+/// satisfied by capability types ([[is_capability_type]]).
+priv const AUTO_TRAITS: [str; 2] = ["Immediate", "Capability"]
+
+/// Whether `name` is one of `names`.
+priv fn names_contain(names: [str], name: str) -> bool {
+    for n in names {
+        if n == name {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `trait_def` is one of the Prelude's [[AUTO_TRAITS]].
+priv fn is_auto_trait(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> bool {
+    let data = program.def(trait_def)
+    data.module == .Prelude && names_contain(AUTO_TRAITS, data.name)
+}
+
+/// Whether `ty` is a capability type, the types that satisfy Capability (`[trait.builtin]`,
+/// `[effect.use]`): the type of a capability value, `use E`. A type that contains one
+/// (`List[use Db]`, `(use Db, Int)`) and a function type are not.
+///
+/// A capability of several effects (`use E1 + ... + En`) is a capability value as well and counts
+/// as one. Every decision about which types are capability types is made here.
+pub fn is_capability_type(ty: Ty) -> bool {
+    ty is .Cap(_, _)
+}
+
+/// The traits a `derive` may list (spec 10.5), by the module that defines them and their name.
+/// They are recognized only there, so a user trait of the same name is not derivable (E3302).
+priv const DERIVABLE: [(str, str); 7] = [
+    ("Prelude", "Eq"),
+    ("Prelude", "Ord"),
+    ("Prelude", "Show"),
+    ("Std.Dynamic", "Encode"),
+    ("Std.Dynamic", "Decode"),
+    ("Std.Dynamic", "ObjectKey"),
+    ("Std.Shape", "Shaped"),
+]
+
+/// The trait `trait_def` as the compiler derives it ([[DERIVABLE]]), by its name (`"Encode"`), or
+/// `.None` if it cannot be derived.
+pub fn derivable(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> Option<str> {
+    let data = program.def(trait_def)
+    let module: str = match data.module {
+        .Prelude => "Prelude"
+        .Source(m) => {
+            let .Some(items) = program.modules.get_view(m) else {
+                return .None
+            }
+            if !items.is_core {
+                return .None
+            }
+            "${items.name}"
+        }
+        .Builtin(_) => return .None
+    }
+    for entry in DERIVABLE {
+        if entry.0 == module && entry.1 == data.name {
+            return .Some(entry.1.clone())
+        }
+    }
+    .None
+}
+
+/// The key of an impl: its trait and the definition of its type (the Rust `(DefId, DefId)`).
+@derive(Copy, Eq, Hash)
+pub struct ImplKey {
+    pub trait_def: emela.resolve.hir.DefId
+    pub ty_def: emela.resolve.hir.DefId
+}
+
+/// What the type checker knows about traits and impls.
+///
+/// The Rust struct keeps the uses of derived impls in a `RefCell` so that [[Traits.satisfies]]
+/// can record them through `&self`. Blood has no `RefCell` for application code: each derived
+/// impl has a `std.cell.Cell<bool>` in `used`, created when the impl is registered, so the set
+/// of keys never changes after [[collect]] and `satisfies` still takes `Traits` by read borrow.
+pub struct Traits {
+    /// Trait → its direct supertraits (`trait Ord: Eq`). The Prelude's Ord has Eq.
+    priv supers: Map<emela.resolve.hir.DefId, Vec<emela.resolve.hir.DefId>>
+    /// (trait, the definition of the type) → the impl.
+    priv impls: Map<ImplKey, emela.resolve.hir.DefId>
+    /// Registered impls → their heads.
+    priv heads: emela.resolve.ArenaMap<emela.resolve.hir.DefId, ImplHead>
+    /// (trait, the definition of the type) → the impl a `derive` generates (spec 10.5): every
+    /// type parameter constrained by the trait.
+    priv derived: Map<ImplKey, Derived>
+    /// Whether each derived impl was required (W3301, spec 10.5): every success of
+    /// [[Traits.satisfies]] that went through one, except from `exempt`.
+    priv used: Map<ImplKey, std.cell.Cell<bool>>
+    /// A type whose derived impls do not count as used while its own derive is checked: a
+    /// recursive type's field is no use of it.
+    priv exempt: std.cell.Cell<Option<emela.resolve.hir.DefId>>
+    /// Always empty: what [[Traits.supertraits]] lends for a trait it does not know.
+    priv no_supers: Vec<emela.resolve.hir.DefId>
+}
+
+/// An impl generated by `derive` (spec 10.5).
+pub struct Derived {
+    pub head: ImplHead
+    /// The trait's name in the `derive` clause.
+    pub span: emela.resolve.hir.Span
+}
+
+/// The head of an impl: `impl Pair[A: Eq, B: Eq]: Eq`.
+pub struct ImplHead {
+    pub trait_def: emela.resolve.hir.DefId
+    /// The definition of the type (`Pair`). A built-in type is the Prelude's definition (`Int`).
+    pub ty_def: emela.resolve.hir.DefId
+    /// The type applied to the impl's type parameters (`Pair[Bound(0), Bound(1)]`).
+    pub self_ty: Ty
+    /// The impl's type parameters with their constraints.
+    pub params: Vec<TyParam>
+}
+
+/// A type and a trait it does not satisfy (E3302). Within a type, the innermost part that fails:
+/// for `Pair[User, Int]: Eq` with `impl Pair[A: Eq, B: Eq]: Eq`, it is `User: Eq`.
+@derive(Eq)
+pub struct Unsatisfied {
+    pub ty: Ty
+    pub trait_def: emela.resolve.hir.DefId
+}
+
+/// No traits and no impls (the Rust `Traits::default()`).
+pub fn Traits.new() -> Traits {
+    Traits {
+        supers: Map.new(),
+        impls: Map.new(),
+        heads: emela.resolve.ArenaMap.new(),
+        derived: Map.new(),
+        used: Map.new(),
+        exempt: std.cell.Cell.new(Option<emela.resolve.hir.DefId>.None),
+        no_supers: [],
+    }
+}
+
+/// The impl of `trait_def` for the type defined by `ty_def`.
+pub fn Traits.impl_of(t: Traits, trait_def: emela.resolve.hir.DefId, ty_def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    t.impls.lookup(ImplKey { trait_def, ty_def })
+}
+
+/// The registered impls of a trait, in definition order.
+pub fn Traits.impls_of(t: Traits, trait_def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for key in t.impls.keys_view() {
+        if key.trait_def == trait_def && t.impls.lookup(key) is .Some(i) {
+            out.push(i)
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The impl `derive` generates for the type defined by `ty_def`.
+pub fn Traits.derived(t: Traits, trait_def: emela.resolve.hir.DefId, ty_def: emela.resolve.hir.DefId) -> Option<view Derived> from { t } {
+    t.derived.get_view(ImplKey { trait_def, ty_def })
+}
+
+/// The types deriving a trait, in definition order.
+pub fn Traits.derived_of(t: Traits, trait_def: emela.resolve.hir.DefId) -> Vec<emela.resolve.hir.DefId> {
+    let out: Vec<emela.resolve.hir.DefId> = []
+    for key in t.derived.keys_view() {
+        if key.trait_def == trait_def {
+            out.push(key.ty_def)
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The head of an impl of `trait_def` for the type `ty_def`, written or derived.
+priv fn Traits.head_for(t: Traits, trait_def: emela.resolve.hir.DefId, ty_def: emela.resolve.hir.DefId) -> Option<view ImplHead> from { t } {
+    match t.impl_of(trait_def, ty_def) {
+        .Some(i) => t.head(i)
+        .None => {
+            let .Some(d) = t.derived(trait_def, ty_def) else {
+                return .None
+            }
+            .Some(d.head)
+        }
+    }
+}
+
+/// The head of a registered impl. Impls with errors in their heads are not registered.
+pub fn Traits.head(t: Traits, impl_def: emela.resolve.hir.DefId) -> Option<view ImplHead> from { t } {
+    t.heads.get_view(impl_def)
+}
+
+/// The direct supertraits of a trait.
+pub fn Traits.supertraits(t: Traits, trait_def: emela.resolve.hir.DefId) -> [emela.resolve.hir.DefId] from { t } {
+    let .Some(supers) = t.supers.get_view(trait_def) else {
+        return t.no_supers.view_of()
+    }
+    supers.view_of()
+}
+
+/// Whether the constraint `trait_def` gives `target`: it is `target`, or `target` is one of
+/// its supertraits, transitively (spec 10.3: `[A: Ord]` allows `==`).
+pub fn Traits.implies(t: Traits, trait_def: emela.resolve.hir.DefId, target: emela.resolve.hir.DefId) -> bool {
+    let seen: Set<emela.resolve.hir.DefId> = Set.new()
+    let stack: Vec<emela.resolve.hir.DefId> = [trait_def]
+    while (try stack.pop()).ok() is .Some(tr) {
+        if tr == target {
+            return true
+        }
+        if seen.insert(tr) {
+            for s in t.supertraits(tr) {
+                stack.push(s)
+            }
+        }
+    }
+    false
+}
+
+/// Whether `ty` satisfies `trait_def`. `env` are the type parameters `Ty.Bound(i)` stands
+/// for, with their constraints. On failure, the part of the type that does not satisfy which
+/// trait.
+///
+/// - A type parameter satisfies the traits its constraints imply.
+/// - A type with an impl satisfies it if its type arguments satisfy the impl's constraints.
+///   A `derive` is the impl it generates, with the same constraint on every type parameter
+///   (spec 10.5).
+/// - The primitive types and tuples satisfy the Prelude's Eq, Ord and Show when their
+///   elements do, except Float, which is not Ord (spec 10.6). The compiler provides these
+///   impls. `List` and `Option` have theirs in core (`impl List[A: Eq]: Eq`).
+/// - Undetermined types (type variables) and broken types are not reported.
+pub fn Traits.satisfies(t: Traits, program: emela.resolve.hir.Program, ty_table: TyTable, ty: Ty, trait_def: emela.resolve.hir.DefId, env: [TyParam]) -> Result<(), Unsatisfied> {
+    match ty {
+        .Error | .Never | .Var(_) | .Set(_, _) => return .Ok(())
+        .Bound(i) => {
+            if i.to_u64() < env.len() {
+                for given in env[i.to_u64()].traits {
+                    if t.implies(given, trait_def) {
+                        return .Ok(())
+                    }
+                }
+            }
+            return .Err(Unsatisfied { ty: ty.clone(), trait_def })
+        }
+        _ => {}
+    }
+    // Capability is decided by the form of the type alone; no impl can add to it
+    // (`[trait.builtin]`).
+    if program.prelude_def(CAPABILITY) == .Some(trait_def) {
+        if is_capability_type(ty) {
+            return .Ok(())
+        }
+        return .Err(Unsatisfied { ty: ty.clone(), trait_def })
+    }
+    // A capability satisfies no trait other than Capability (`[effect.use]`).
+    if ty is .Fn(_) | .Cap(_, _) {
+        return .Err(Unsatisfied { ty: ty.clone(), trait_def })
+    }
+    let args: Vec<Ty> = match ty {
+        .Named(_, a) | .Tuple(a) => a.clone()
+        .List(elem) => [elem.get()]
+        _ => []
+    }
+    if head_def(program, ty_table, ty) is .Some(def) && t.head_for(trait_def, def) is .Some(head) {
+        if t.impl_of(trait_def, def).is_none() && t.exempt.get() != .Some(def) && t.used.get_view(ImplKey { trait_def, ty_def: def }) is .Some(used) {
+            used.set(true)
+        }
+        for i in 0..args.len() {
+            let .Some(p) = head.params.get_view(i) else {
+                continue
+            }
+            for tr in p.traits {
+                t.satisfies(program, ty_table, args[i], tr, env)?
+            }
+        }
+        return .Ok(())
+    }
+    let trait_data = program.def(trait_def)
+    let builtin_trait = trait_data.module == .Prelude && names_contain(BUILTIN_TRAITS, trait_data.name)
+    let builtin_ty = match ty {
+        .Prim(.Float) => trait_data.name != "Ord"
+        .Prim(_) | .Tuple(_) => true
+        _ => false
+    }
+    if builtin_trait && builtin_ty {
+        for arg in args {
+            t.satisfies(program, ty_table, arg, trait_def, env)?
+        }
+        return .Ok(())
+    }
+    .Err(Unsatisfied { ty: ty.clone(), trait_def })
+}
+
+/// The definition naming a type's head, the key of impls: the type's definition, or the
+/// Prelude's definition of a built-in type. `.None` for tuples, functions, `()` and types that are
+/// not values.
+pub fn head_def(program: emela.resolve.hir.Program, ty_table: TyTable, ty: Ty) -> Option<emela.resolve.hir.DefId> {
+    match ty {
+        .Named(id, _) => .Some(ty_table.def(id))
+        .Prim(.Unit) => .None
+        .Prim(p) => program.prelude_def(p.name())
+        .List(_) => program.prelude_def("List")
+        _ => .None
+    }
+}
+
+/// Whether a definition of `module` belongs to the bundled core (the Prelude, the built-in modules
+/// and the core sources).
+priv fn in_core(program: emela.resolve.hir.Program, module: emela.resolve.hir.DefModule) -> bool {
+    match module {
+        .Source(m) => program.modules.get_view(m) is .Some(items) && items.is_core
+        .Prelude | .Builtin(_) => true
+    }
+}
+
+/// Collects supertraits and impls, adds the signatures of impl functions to `sigs`, and checks
+/// supertrait cycles (E3304), impl heads (one impl per type and trait, E3305; the orphan rule,
+/// E3306), impl function parameter counts (E3101) and supertrait impls (E3302).
+pub fn collect(program: emela.resolve.hir.Program, ty_table: TyTable, mut sigs: Signatures, mut diags: Vec<Diagnostic>) -> Traits {
+    let traits = Traits.new()
+    for def in program.defs.ids() {
+        if program.def(def).kind != .Trait {
+            continue
+        }
+        let supers: Vec<emela.resolve.hir.DefId> = []
+        if program.item(def) is .Some(.Trait(item)) {
+            for bound in item.supertraits {
+                if bound.0 is .Def(s) && program.def(s).kind == .Trait {
+                    supers.push(s)
+                }
+            }
+        }
+        traits.supers.insert(def, supers)
+    }
+    // The Prelude's traits are built in (`emela.resolve.builtins`): only Ord has a supertrait.
+    if program.prelude_def("Ord") is .Some(ord) && program.prelude_def("Eq") is .Some(eq) && traits.supertraits(ord).is_empty() {
+        traits.supers.insert(ord, [eq])
+    }
+    check_cycles(program, mut traits, mut diags)
+
+    let impls: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        if program.item(def) is .Some(.Impl(_)) {
+            impls.push(def)
+        }
+    }
+    for def in impls {
+        let .Some(.Impl(item)) = program.item(def) else {
+            continue
+        }
+        register(program, ty_table, mut traits, mut sigs, def, item, mut diags)
+    }
+    // After the written impls, so that a `derive` next to an impl is the second one.
+    register_derives(program, ty_table, mut traits, mut diags)
+    // Supertraits are checked once every impl is known.
+    for def in impls {
+        let .Some(.Impl(item)) = program.item(def) else {
+            continue
+        }
+        let .Some(head) = traits.head(def) else {
+            continue
+        }
+        for s in traits.supertraits(head.trait_def) {
+            if traits.satisfies(program, ty_table, head.self_ty, s, head.params) is .Err(e) {
+                diags.push(Diagnostic {
+                    span: head_span(program, def, item),
+                    kind: not_implemented(program, ty_table, e, head.params),
+                })
+            }
+        }
+    }
+    check_derives(program, ty_table, sigs, traits, mut diags)
+    traits
+}
+
+/// Registers the impls `derive` generates (spec 10.5): `derive Eq` on `Tree[A]` is
+/// `impl Tree[A: Eq]: Eq`. A trait that cannot be derived is E3302; a pair of type and trait that
+/// already has an impl (written or derived) is E3305.
+priv fn register_derives(program: emela.resolve.hir.Program, ty_table: TyTable, mut traits: Traits, mut diags: Vec<Diagnostic>) {
+    for ty_def in program.defs.ids() {
+        let derives: Vec<(emela.resolve.hir.Res, emela.resolve.hir.Span)> = match program.item(ty_def) {
+            .Some(.Type(t)) => t.derives.clone()
+            .Some(.Enum(e)) => e.derives.clone()
+            .Some(.Error(e)) => e.derives.clone()
+            _ => continue
+        }
+        if derives.is_empty() {
+            continue
+        }
+        let .Some(self_ty) = ty_table.self_ty(ty_def) else {
+            continue
+        }
+        let .Some(con) = ty_table.con(ty_def) else {
+            continue
+        }
+        for derive in derives {
+            let span = derive.1
+            let .Def(trait_def) = derive.0 else {
+                continue
+            }
+            if program.def(trait_def).kind != .Trait {
+                continue
+            }
+            let trait_name = program.def(trait_def).name.clone()
+            let .Some(derivable) = derivable(program, trait_def) else {
+                diags.push(Diagnostic { span: .Some(span), kind: .NotDerivable { trait_name } })
+                continue
+            }
+            // Registered all the same, so that its uses are not E3302 as well.
+            if derive_form_error(program, ty_def, derivable) is .Some(kind) {
+                diags.push(Diagnostic { span: .Some(span), kind })
+            }
+            // Every ordinary type parameter gets the trait; sets cannot have trait constraints.
+            let params: Vec<TyParam> = []
+            for p in ty_table.cons.data(con).params {
+                let param = p.clone()
+                if param.kind == .Type {
+                    param.traits = [trait_def]
+                }
+                params.push(param)
+            }
+            if traits.impl_of(trait_def, ty_def).is_some() || traits.derived(trait_def, ty_def).is_some() {
+                diags.push(Diagnostic {
+                    span: .Some(span),
+                    kind: .DuplicateImpl { ty: self_ty.display_with(ty_table.cons, params), trait_name },
+                })
+                continue
+            }
+            let key = ImplKey { trait_def, ty_def }
+            traits.derived.insert(key, Derived { head: ImplHead { trait_def, ty_def, self_ty: self_ty.clone(), params }, span })
+            traits.used.insert(key, std.cell.Cell.new(false))
+        }
+    }
+}
+
+/// The number of fields of a constructor.
+priv fn field_count(fields: emela.resolve.hir.Fields) -> u64 {
+    match fields {
+        .None => 0
+        .Named(fs) => fs.len()
+        .Positional(ts) => ts.len()
+    }
+}
+
+/// Why `trait_name` cannot be derived for `ty_def` whatever its fields (spec 10.5): Decode and
+/// ObjectKey on an opaque type (E3308), and ObjectKey on anything but an enum whose variants have no
+/// contents or a type with one field (E3311).
+priv fn derive_form_error(program: emela.resolve.hir.Program, ty_def: emela.resolve.hir.DefId, trait_name: str) -> Option<DiagnosticKind> {
+    let ty = program.def(ty_def).name.clone()
+    let host = trait_name == "Encode" || trait_name == "Decode" || trait_name == "ObjectKey" || trait_name == "Shaped"
+    if host && program.item(ty_def) is .Some(.Type(t)) && t.ctor.is_none() {
+        return .Some(.HostDerive { trait_name: trait_name.clone(), ty })
+    }
+    if (trait_name == "Decode" || trait_name == "ObjectKey") && program.def(ty_def).is_opaque {
+        return .Some(.OpaqueDerive { trait_name: trait_name.clone(), ty })
+    }
+    if trait_name != "ObjectKey" {
+        return .None
+    }
+    let .Some(item) = program.item(ty_def) else {
+        return .None
+    }
+    let reason: str = match item {
+        .Enum(e) => {
+            let found: Option<str> = .None
+            for v in e.variants {
+                if program.item(v) is .Some(.Ctor(c)) && field_count(c.fields) > 0 {
+                    found = .Some("variant `${program.def(v).name}` has contents")
+                    break
+                }
+            }
+            let .Some(r) = found else {
+                return .None
+            }
+            r
+        }
+        .Type(t) => {
+            let n = field_count(t.fields)
+            if n == 1 {
+                return .None
+            }
+            fields_reason(n)
+        }
+        .Error(e) => {
+            let n = field_count(e.fields)
+            if n == 1 {
+                return .None
+            }
+            fields_reason(n)
+        }
+        _ => return .None
+    }
+    .Some(.ObjectKeyForm { ty, reason })
+}
+
+priv fn fields_reason(n: u64) -> str {
+    if n == 0 {
+        return "it has no fields"
+    }
+    "it has $n fields"
+}
+
+/// Derived impls sorted by their type's definition, then by where the `derive` names the trait.
+priv fn sorted_derived(traits: Traits) -> Vec<ImplKey> {
+    let keys: Vec<ImplKey> = []
+    for key in traits.derived.keys_view() {
+        keys.push(key)
+    }
+    keys.sort_by { a, b => compare_derived(traits, a, b) }
+    keys
+}
+
+priv fn compare_derived(traits: Traits, a: ImplKey, b: ImplKey) -> Ordering {
+    let by_ty = a.ty_def.cmp(b.ty_def)
+    if by_ty != .Equal {
+        return by_ty
+    }
+    derive_start(traits, a).cmp(derive_start(traits, b))
+}
+
+/// Where the `derive` clause names the trait of a derived impl.
+priv fn derive_start(traits: Traits, key: ImplKey) -> u32 {
+    let .Some(d) = traits.derived.get_view(key) else {
+        return 0
+    }
+    d.span.range.start
+}
+
+/// Checks that each derived impl can be generated (E3302, spec 10.5): the type satisfies the
+/// trait's supertraits (a derive does not derive them), and every field's type satisfies the
+/// trait, under the impl's constraints. Reported at the trait's name in the `derive` clause.
+priv fn check_derives(program: emela.resolve.hir.Program, ty_table: TyTable, sigs: Signatures, traits: Traits, mut diags: Vec<Diagnostic>) {
+    for key in sorted_derived(traits) {
+        let .Some(d) = traits.derived.get_view(key) else {
+            continue
+        }
+        let head = d.head
+        let failures: Vec<Unsatisfied> = []
+        for s in traits.supertraits(head.trait_def) {
+            if traits.satisfies(program, ty_table, head.self_ty, s, head.params) is .Err(e) {
+                failures.push(e)
+            }
+        }
+        traits.exempt.set(.Some(head.ty_def))
+        // A form that cannot be derived (E3308, E3311) is reported already.
+        let malformed = derivable(program, head.trait_def) is .Some(name) && derive_form_error(program, head.ty_def, name).is_some()
+        let fields: Vec<Ty> = if malformed { [] } else { field_tys(program, sigs, head.ty_def) }
+        for field in fields {
+            if traits.satisfies(program, ty_table, field, head.trait_def, head.params) is .Err(e) && !failures.contains(e) {
+                failures.push(e)
+            }
+        }
+        traits.exempt.set(.None)
+        for e in failures {
+            diags.push(Diagnostic { span: .Some(d.span), kind: not_implemented(program, ty_table, e, head.params) })
+        }
+    }
+}
+
+/// W3301 (spec 10.5): a derived impl of a type that is not `pub`, which nothing required. Called
+/// once every body is checked.
+///
+/// An error's Show is not reported: it is the display of the error when it reaches `main` or a
+/// test (spec 14.3), which does not require Show but shows only the name without it.
+pub fn unused_derives(program: emela.resolve.hir.Program, traits: Traits, mut diags: Vec<Diagnostic>) {
+    let show = program.prelude_def("Show")
+    for key in sorted_derived(traits) {
+        let .Some(d) = traits.derived.get_view(key) else {
+            continue
+        }
+        let ty = program.def(d.head.ty_def)
+        let error_show = Option<emela.resolve.hir.DefId>.Some(d.head.trait_def) == show && program.item(d.head.ty_def) is .Some(.Error(_))
+        let used = traits.used.get_view(key) is .Some(cell) && cell.get()
+        if ty.is_pub || !(ty.module is .Source(_)) || used || error_show {
+            continue
+        }
+        diags.push(Diagnostic {
+            span: .Some(d.span),
+            kind: .UnusedDerive { trait_name: program.def(d.head.trait_def).name.clone(), ty: ty.name.clone() },
+        })
+    }
+}
+
+/// The types of the fields of every constructor of a type, with its type parameters as
+/// `Bound(i)`.
+pub fn field_tys(program: emela.resolve.hir.Program, sigs: Signatures, ty_def: emela.resolve.hir.DefId) -> Vec<Ty> {
+    let ctors: Vec<emela.resolve.hir.DefId> = match program.item(ty_def) {
+        .Some(.Type(t)) => if t.ctor is .Some(c) { [c] } else { [] }
+        .Some(.Enum(e)) => e.variants.clone()
+        // An error is its own constructor (spec 7.1).
+        .Some(.Error(_)) => [ty_def]
+        _ => []
+    }
+    let out: Vec<Ty> = []
+    for c in ctors {
+        if sigs.get(c) is .Some(sig) && sig.scheme.ty is .Fn(f) {
+            for p in f.view().params {
+                out.push(p.clone())
+            }
+        }
+    }
+    out
+}
+
+/// E3302 for `e`, with `Bound(i)` named after `params`.
+pub fn not_implemented(program: emela.resolve.hir.Program, ty_table: TyTable, e: Unsatisfied, params: [TyParam]) -> DiagnosticKind {
+    .NotImplemented { ty: e.ty.display_with(ty_table.cons, params), trait_name: program.def(e.trait_def).name.clone() }
+}
+
+/// The type before `:`, or the whole impl.
+priv fn head_span(program: emela.resolve.hir.Program, def: emela.resolve.hir.DefId, item: emela.resolve.hir.ImplItem) -> Option<emela.resolve.hir.Span> {
+    if item.self_ty is .Some(t) && program.ty(t).span is .Some(span) {
+        return .Some(span)
+    }
+    program.def(def).span
+}
+
+/// Reports each cycle of supertraits once, at the trait of the cycle defined first (E3304).
+priv fn check_cycles(program: emela.resolve.hir.Program, mut traits: Traits, mut diags: Vec<Diagnostic>) {
+    let order: Vec<emela.resolve.hir.DefId> = []
+    for t in traits.supers.keys_view() {
+        order.push(t)
+    }
+    order.sort()
+    let index: Map<emela.resolve.hir.DefId, u64> = Map.new()
+    for i in 0..order.len() {
+        index.insert(order[i], i)
+    }
+    let reported: Set<emela.resolve.hir.DefId> = Set.new()
+    for start in order {
+        if reported.contains(start) {
+            continue
+        }
+        let .Some(cycle) = cycle_through(traits, start) else {
+            continue
+        }
+        for t in cycle {
+            reported.insert(t)
+        }
+        // Start at the trait defined first, so the same cycle reads the same from every trait.
+        let first: u64 = 0
+        let least: u64 = std.u64.MAX
+        for i in 0..cycle.len() {
+            let at = index.lookup(cycle[i]) ?? std.u64.MAX
+            if at < least {
+                least = at
+                first = i
+            }
+        }
+        let names: Vec<str> = []
+        for i in first..cycle.len() {
+            names.push(program.def(cycle[i]).name.clone())
+        }
+        for i in 0..first {
+            names.push(program.def(cycle[i]).name.clone())
+        }
+        names.push(names[0].clone())
+        diags.push(Diagnostic { span: program.def(cycle[first]).span, kind: .SupertraitCycle { cycle: names } })
+    }
+    // Break the cycles so following supertraits always ends.
+    for t in reported.items_view() {
+        if traits.supers.contains(t) {
+            traits.supers.insert(t, [])
+        }
+    }
+}
+
+/// A path of supertraits from `start` back to itself, if any (`start` first, once).
+priv fn cycle_through(traits: Traits, start: emela.resolve.hir.DefId) -> Option<Vec<emela.resolve.hir.DefId>> {
+    let path: Vec<emela.resolve.hir.DefId> = [start]
+    let seen: Set<emela.resolve.hir.DefId> = Set.new()
+    if cycle_search(traits, start, start, mut path, mut seen) {
+        return .Some(path)
+    }
+    .None
+}
+
+/// Extends `path` along the supertraits of `t` until it reaches `start` again (the Rust `go`).
+priv fn cycle_search(traits: Traits, t: emela.resolve.hir.DefId, start: emela.resolve.hir.DefId, mut path: Vec<emela.resolve.hir.DefId>, mut seen: Set<emela.resolve.hir.DefId>) -> bool {
+    for s in traits.supertraits(t) {
+        if s == start {
+            return true
+        }
+        if seen.insert(s) {
+            path.push(s)
+            if cycle_search(traits, s, start, mut path, mut seen) {
+                return true
+            }
+            path.pop() ?? start
+        }
+    }
+    false
+}
+
+/// Registers an impl and gives its functions their signatures: the trait function's type with
+/// `Self` replaced by the impl's type. The impl's type parameters come first, then the trait
+/// function's own.
+///
+/// An orphan impl (E3306) is still registered, so its uses report nothing more. The second impl
+/// of a pair (E3305) is not: its functions get no type and are not inferred.
+priv fn register(program: emela.resolve.hir.Program, ty_table: TyTable, mut traits: Traits, mut sigs: Signatures, def: emela.resolve.hir.DefId, item: emela.resolve.hir.ImplItem, mut diags: Vec<Diagnostic>) {
+    if item.malformed_head {
+        return
+    }
+    let .Def(trait_def) = item.trait_ref else {
+        return
+    }
+    if program.def(trait_def).kind != .Trait {
+        return
+    }
+    if is_auto_trait(program, trait_def) {
+        diags.push(Diagnostic {
+            span: head_span(program, def, item),
+            kind: .AutoTraitImpl { trait_name: program.def(trait_def).name.clone() },
+        })
+        return
+    }
+    let .Some(self_ref) = item.self_ty else {
+        return
+    }
+    let ty_def = match program.ty(self_ref).kind {
+        .Path { res: .Def(d), .. } => d
+        _ => return
+    }
+    let span = head_span(program, def, item)
+    let param_defs: Vec<emela.resolve.hir.DefId> = []
+    for tp in item.type_params {
+        param_defs.push(tp.def)
+    }
+    let self_ty = ty_table.lower(program, param_defs, self_ref, mut diags)
+    if self_ty is .Error {
+        return
+    }
+    let params: Vec<TyParam> = []
+    for tp in item.type_params {
+        let p = TyParam.new(program.def(tp.def).name)
+        with_traits(program, mut p, tp)
+        params.push(p)
+    }
+    let trait_name = program.def(trait_def).name.clone()
+
+    // An impl belongs with its type or its trait (spec 10.2).
+    // The bundled core counts as one module: `impl List[A: Eq]: Eq` in `List` (spec 10.6).
+    let module = program.def(def).module
+    let core = in_core(program, module) && in_core(program, program.def(ty_def).module) && in_core(program, program.def(trait_def).module)
+    if module != program.def(ty_def).module && module != program.def(trait_def).module && !core {
+        diags.push(Diagnostic {
+            span,
+            kind: .OrphanImpl { ty: program.def(ty_def).name.clone(), trait_name: trait_name.clone() },
+        })
+    }
+    if traits.impl_of(trait_def, ty_def).is_some() {
+        diags.push(Diagnostic {
+            span,
+            kind: .DuplicateImpl { ty: self_ty.display_with(ty_table.cons, params), trait_name },
+        })
+        return
+    }
+    traits.impls.insert(ImplKey { trait_def, ty_def }, def)
+
+    let n = params.len().to_u32()
+    for f in item.fns {
+        let .Def(trait_fn) = f.trait_fn else {
+            continue
+        }
+        let .Some(scheme) = impl_fn_scheme(sigs, trait_fn, self_ty, params, n) else {
+            continue
+        }
+        if scheme.expected != f.params.len() {
+            diags.push(Diagnostic {
+                span: .Some(f.name.span),
+                kind: .ImplFnParamCount { name: f.name.name.clone(), trait_name: program.def(trait_def).name.clone(), expected: scheme.expected, found: f.params.len() },
+            })
+        }
+        sigs.insert(f.def, Signature { scheme: scheme.scheme, labels: param_labels(program, f.params) })
+    }
+    traits.heads.insert(def, ImplHead { trait_def, ty_def, self_ty, params })
+}
+
+/// The type scheme of an impl function and the number of parameters its trait function has.
+priv struct ImplFnScheme {
+    scheme: Scheme
+    expected: u64
+}
+
+/// The type of the trait function `trait_fn` with `Self` (its `Bound(0)`) replaced by the impl's
+/// type; the trait function's own type parameters move after the impl's `n`. `.None` if the trait
+/// function has no function type.
+priv fn impl_fn_scheme(sigs: Signatures, trait_fn: emela.resolve.hir.DefId, self_ty: Ty, params: [TyParam], n: u32) -> Option<ImplFnScheme> {
+    let .Some(sig) = sigs.get(trait_fn) else {
+        return .None
+    }
+    let .Fn(fn_ty) = sig.scheme.ty else {
+        return .None
+    }
+    let expected = fn_ty.view().params.len()
+    let count = sig.scheme.params.len()
+    let own: u32 = if count > 0 { (count - 1).to_u32() } else { 0 }
+    let tys: Vec<Ty> = [self_ty.clone()]
+    let rows: Vec<Row> = [Row.empty()]
+    for k in 0..own {
+        tys.push(Ty.Bound(n + k))
+        rows.push(Row.from_elems([RowElem.Bound(n + k)]))
+    }
+    let ty = substitute(sig.scheme.ty, tys, rows)
+    let scheme_params: Vec<TyParam> = []
+    for p in params {
+        scheme_params.push(p.clone())
+    }
+    for i in 1..count {
+        scheme_params.push(sig.scheme.params[i].clone())
+    }
+    .Some(ImplFnScheme { scheme: Scheme.new(scheme_params, ty), expected })
+}
