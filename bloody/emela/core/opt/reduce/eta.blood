@@ -1,0 +1,239 @@
+/// η reduction: removing a lambda that only forwards its parameters to a call.
+///
+/// A lambda `fn(x…) { f(x…) }` is the identity on `f` as far as a caller can tell: it passes its
+/// arguments to `f` in the same order and returns what `f` returns. Replacing the lambda by the
+/// function value `f` removes a closure, one indirect call per call of it, and the capture of every
+/// local the wrapper would otherwise hold. The reduction applies only when the body is exactly the
+/// call and the arguments are the lambda's parameters, in order, so no argument is dropped,
+/// reordered, added or captured.
+///
+/// A lambda is a value, so making one has no effect; the call inside it happens only when the value
+/// is called, and the value substituted for it calls the same function with the same arguments.
+/// The wrapper's type must be exactly the value's type: `emela.core.verify` accepts a function type
+/// that is compatible (a narrower parameter, a wider result), but the call still has to follow the
+/// calling convention of the value's type (whether it takes the evidence table, whether it may
+/// fail or suspend). A type that only matches up to compatibility is left alone.
+///
+/// Function values of the language take the evidence table as their last parameter (#717). The
+/// wrapper `fn(x…, ev) { f(x…, ev) }` forwards it, and `fn(x…, ev) { f(x…) }` drops it for an `f`
+/// that does not take it; both are the function value `f`, which as a value takes the table and
+/// drops it when `f` does not (monomorphization's entry, `Mono::ev_entry`).
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: eta
+/// Theory: η conversion of the lambda calculus
+/// Equation: λx. f x → f
+/// Preconditions: the body is exactly a call whose arguments are the lambda's parameters, in
+///                order (nothing dropped, reordered, added or captured, except the evidence
+///                table, dropped for a direct callee that does not take it); the lambda's
+///                function type has no set type parameters; the
+///                lambda does not suspend; the call is direct to a non-external, non-const,
+///                non-suspending function whose instantiated type is exactly the lambda's, or
+///                indirect through a local of exactly the lambda's type that does not suspend.
+/// Postconditions: the lambda is the function value (`Expr.Fn`) or the local (`Expr.Var`); a
+///                 second run of the pipeline changes nothing.
+/// Preserves: evaluation order, effects, failures, suspension points, and the order and count of
+///            the releases of `with`. Reference-count drop points and memory use may change
+///            (`[dyn.memory]`).
+/// Deopt: a lambda that has set type parameters, suspends, drops,
+///        reorders, adds or captures an argument (partial application included), whose body is
+///        not the call, or whose type is not exactly the callee's; an external, const or
+///        suspending callee; a call through anything but a local of exactly the lambda's type.
+/// Budget: strictly decreasing; the lambda and its call become one function value, which the
+///         debug build checks against the size measure.
+/// Measures: `Stats.eta`, and `RuleStats.deopt` for a forwarding
+///           candidate the rule leaves alone; the allocation counts of the programs that pass a
+///           call wrapper to a higher-order function (`List.map(xs, |x| f(x))`).
+/// ```
+///
+/// A deopt is counted only for a lambda whose body is a call: that is the shape of a wrapper, so
+/// its failure says something about the rule. A lambda with any other body (`|x| x + 1`) is not a
+/// candidate and is not counted.
+///
+/// η runs after every shrinking pass: the fusions, inlining, ι and the algebraic laws. Only δ may
+/// follow it (`run_with` keeps δ last because it is the one rule that may grow the program). The
+/// range fusion copies a lambda into the loop it makes, and that is only possible while the lambda
+/// is still a lambda: η would turn it into a function value, and the copied body (straight-line
+/// code in the loop) is what the LIR and the target compiler can look through. The algebraic laws
+/// remove forwarding bodies and so leave more wrapper lambdas for η to see.
+namespace emela.core.opt.reduce.eta
+
+/// Replaces a call wrapper `λx…. f(x…)` by the function value `f`.
+///
+/// See the namespace docs for the contract.
+pub fn eta(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
+    let stats = emela.core.opt.RuleStats.new()
+    emela.core.opt.each_body(mut m) { m, e => rewrite(mut m, mut e, mut stats) }
+    stats
+}
+
+/// Rewrites the call wrappers in `e`, children first, and then `e` itself.
+priv fn rewrite(mut m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    e.for_each_child_mut { c => rewrite_child(mut m, mut c, mut stats) }
+    if reduction(mut m, e, mut stats) is .Some(value) {
+        // Rust checks this with a `debug_assert!`; the port always checks it, as it runs the
+        // verifier after every pass.
+        assert size(value) < size(e)
+        e = value
+        stats.applied += 1
+    }
+}
+
+priv fn rewrite_child(mut m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    rewrite(mut m, mut e, mut stats)
+}
+
+/// Whether `args` are exactly `params[0..n]`, in order (the `forwards` closure of the Rust
+/// function).
+priv fn forwards(args: Vec<emela.core.Expr>, params: Vec<emela.core.Local>, n: u64) -> bool {
+    if args.len() != n || params.len() < n {
+        return false
+    }
+    for i in 0..n {
+        if !(args[i] is .Var(l) && l == params[i]) {
+            return false
+        }
+    }
+    true
+}
+
+/// What `e` reduces to, if it is a call wrapper whose type lets it.
+///
+/// A lambda whose body is a call is a forwarding candidate; when the rest of the preconditions
+/// fails, the site is counted in `stats.deopt`.
+priv fn reduction(mut m: emela.core.Module, e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) -> Option<emela.core.Expr> {
+    let .Lambda { params, ty, body, suspends } = e else {
+        return .None
+    }
+    let .Call { callee, args, .. } = body else {
+        return .None
+    }
+    // From here the body is a call, so the lambda is a wrapper that η must decide about.
+    if suspends {
+        stats.deopt += 1
+        return .None
+    }
+    let ft: emela.core.FnType = match m.ty(ty) {
+        .Fn(ft) => ft.clone()
+        _ => {
+            stats.deopt += 1
+            return .None
+        }
+    }
+    // A set type parameter makes the flags an over-approximation of every instantiation (the
+    // evidence table would be passed where the instantiation does not need it).
+    if ft.sets.is_some() {
+        stats.deopt += 1
+        return .None
+    }
+    // A wrapper that takes the evidence table (every function value of the language does) has it
+    // as its last parameter, which the call passes on last or, to a function that does not take
+    // it, drops.
+    let ev_count: u64 = if ft.ev { 1 } else { 0 }
+    let declared: u64 = if params.len() >= ev_count { params.len() - ev_count } else { 0 }
+    if ft.params.len() != declared {
+        stats.deopt += 1
+        return .None
+    }
+    let value: Option<emela.core.Expr> = match callee {
+        // Every argument is the matching parameter, in order: the wrapper is the identity on
+        // them. A function value takes the table whether or not the function does, so a call
+        // that drops the wrapper's table forwards it as well.
+        .Direct { f, ty_args } => {
+            let ev = m.takes_ev(f)
+            let all = forwards(args, params, params.len())
+            if ft.ev && (all && ev || forwards(args, params, declared) && !ev) || !ft.ev && all {
+                reduction_direct(mut m, f, ty_args, ft)
+            } else {
+                .None
+            }
+        }
+        .Indirect(callee) => {
+            let .Var(g) = callee else {
+                stats.deopt += 1
+                return .None
+            }
+            if !forwards(args, params, params.len()) {
+                stats.deopt += 1
+                return .None
+            }
+            // The local replaces the lambda as a value, so it must have the lambda's type. Its
+            // type decides how a call passes arguments, including the evidence table.
+            let g_ty = m.locals[g.index()].ty
+            if g_ty != ty {
+                stats.deopt += 1
+                return .None
+            }
+            let g_ok: bool = match m.ty(g_ty) {
+                .Fn(g_ft) => !g_ft.suspends && g_ft.sets.is_none()
+                _ => false
+            }
+            if !g_ok {
+                stats.deopt += 1
+                return .None
+            }
+            .Some(.Var(g))
+        }
+        .Op { .. } => .None
+    }
+    if value.is_none() {
+        stats.deopt += 1
+    }
+    value
+}
+
+/// The function value for a direct call to `f`, if the instantiated function has exactly the
+/// lambda's type `ft` as a value: the same parameters, result and flags, taking the evidence table
+/// exactly when `ft` does. As a value, `f` takes the table whether or not `f` itself does
+/// (`Typer.fn_value`); whether its R needs one is not part of how it is called, so it is not
+/// compared.
+priv fn reduction_direct(mut m: emela.core.Module, f: emela.core.FnId, ty_args: Vec<emela.core.TypeId>, ft: emela.core.FnType) -> Option<emela.core.Expr> {
+    let func = m.functions[f.index()]
+    let params = func.params.clone()
+    let ret = func.ret
+    let fails = func.fails
+    let suspends = func.suspends
+    let type_params = func.type_params
+    let external = func.external.is_some()
+    let constant = func.constant
+    let sets = func.sets.is_some()
+    let ev = m.takes_ev(f)
+    // A const has its own evaluation rule, an external function is the host's, and `suspends`
+    // covers both the wrapper's `suspends: false` and the value's non-suspending type. `sets`
+    // makes the flags over-approximate the instantiation, as in `reduction`. A wrapper without
+    // the table cannot become a function value, which takes it.
+    if external || constant || suspends || sets || !ft.ev || ty_args.len() != type_params {
+        return .None
+    }
+    let ev_count: u64 = if ev { 1 } else { 0 }
+    let value_params: Vec<emela.core.TypeId> = []
+    for i in 0..params.len() - ev_count {
+        let t = m.locals[params[i].index()].ty
+        value_params.push(m.types.subst(t, ty_args))
+    }
+    let value_ret = m.types.subst(ret, ty_args)
+    let value = emela.core.FnType {
+        params: value_params
+        ret: value_ret
+        fails
+        suspends
+        ev: true
+        uses: ft.uses
+        sets: .None
+    }
+    if value != ft {
+        return .None
+    }
+    .Some(.Fn { f, ty_args: ty_args.clone() })
+}
+
+/// The number of nodes in `e`, for the size check of the contract.
+priv fn size(e: emela.core.Expr) -> u64 {
+    let count: u64 = 1
+    e.for_each_child { c => count += size_child(c) }
+    count
+}
+
+priv fn size_child(e: emela.core.Expr) -> u64 { size(e) }
