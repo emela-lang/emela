@@ -13,3 +13,25 @@ test "iterates_in_index_order_like_arena_map" {
     assert map.get(emela.resolve.hir.ExprId.from_index(70000)) == .Some(70000)
     assert map.get(emela.resolve.hir.ExprId.from_index(4)) == .None
 }
+
+test "insert and ids agree with a map in any order" (seed: u64) {
+    let rng = TestRng.new(seed)
+    let map: SparseMap<emela.resolve.hir.ExprId, u64> = SparseMap.new()
+    let model: Map<u64, u64> = Map.new()
+    for step in 0..200 {
+        // Small indices collide often; a few are far apart, as across a program's arenas.
+        let raw = if rng.next() % 8 == 0 { rng.next() % 1000000 } else { rng.next() % 32 }
+        let replaced = map.insert(emela.resolve.hir.ExprId.from_index(raw), step)
+        assert replaced == model.lookup(raw)
+        model.insert(raw, step)
+    }
+    assert map.len() == model.len()
+    let ids = map.ids()
+    assert ids.len() == model.len()
+    for i in 0..ids.len() {
+        if i > 0 {
+            assert ids[i - 1].index() < ids[i].index()
+        }
+        assert map.get(ids[i]) == model.lookup(ids[i].index())
+    }
+}

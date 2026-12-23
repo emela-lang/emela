@@ -122,24 +122,10 @@ test "item_initialized counts handlers and not effects" {
     assert !item_initialized(entries, 2)
 }
 
-/// A xorshift generator for the property tests.
-@derive(Copy)
-priv struct LayerTestRng {
-    x: u64
-}
-
-priv fn LayerTestRng.next(mut r: LayerTestRng) -> u64 {
-    r.x = r.x ^ (r.x << 13)
-    r.x = r.x ^ (r.x >> 7)
-    r.x = r.x ^ (r.x << 17)
-    r.x
-}
-
 /// A random directed graph on at most 8 vertices, as adjacency lists, from `seed`. Self-loops
 /// and repeated edges are allowed.
-@overflow(wrap)
 priv fn layer_test_graph(seed: u64) -> Vec<Vec<u64>> {
-    let rng = LayerTestRng { x: seed * 2654435761 + 1 }
+    let rng = TestRng.new(seed)
     let n = rng.next() % 9
     let adj: Vec<Vec<u64>> = []
     for _ in 0..n {
