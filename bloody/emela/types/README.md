@@ -54,8 +54,9 @@ Everything below is `pub` in `emela.types`; ids are `emela.resolve.hir.*`.
   Option<view Signature>`, `insert`, `init_params`, `layer_params`, `handler_effects`,
   `label_base`, `base_of`, `default_labels`), `InitParams`, `ImplHead`, `Traits` (`satisfies(...)
   -> Result<(), Unsatisfied>`, `impl_of`, `impls_of`, `head`, `supertraits`, `implies`, ...),
-  `Unsatisfied`, `derivable(program, trait_def) -> Option<str>`, `head_def(program, ty_table, ty)`,
-  `is_capability_type(ty)`.
+  `Unsatisfied`, `Derivable` (`name()`, `module()`), `derivable_trait(program, trait_def) ->
+  Option<Derivable>`, `derivable(program, trait_def) -> Option<str>` (its name),
+  `head_def(program, ty_table, ty)`, `is_capability_type(ty)`.
 - Diagnostics: `Diagnostic { span, kind }`, `DiagnosticKind` (every Rust variant with its field
   names; `is_warning()`), `BoundItem`, `EffectContext` (`provided_hosts()`), `HandlerArgsReason`,
   `ImmediateSource`, `InnerHandlerMismatch`, `LabelBaseReason`, `LayerArg`, `LeakFrom`,

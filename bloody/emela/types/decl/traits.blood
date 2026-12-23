@@ -41,21 +41,55 @@ pub fn is_capability_type(ty: Ty) -> bool {
     ty is .Cap(_, _)
 }
 
-/// The traits a `derive` may list (spec 10.5), by the module that defines them and their name.
-/// They are recognized only there, so a user trait of the same name is not derivable (E3302).
-priv const DERIVABLE: [(str, str); 7] = [
-    ("Prelude", "Eq"),
-    ("Prelude", "Ord"),
-    ("Prelude", "Show"),
-    ("Std.Dynamic", "Encode"),
-    ("Std.Dynamic", "Decode"),
-    ("Std.Dynamic", "ObjectKey"),
-    ("Std.Shape", "Shaped"),
-]
+/// A trait a `derive` may list (spec 10.5). It is recognized only in the module that defines it
+/// ([[Derivable.module]]), so a user trait of the same name is not derivable (E3302).
+@derive(Copy, Eq)
+pub enum Derivable {
+    Eq
+    Ord
+    Show
+    Encode
+    Decode
+    ObjectKey
+    Shaped
+}
 
-/// The trait `trait_def` as the compiler derives it ([[DERIVABLE]]), by its name (`"Encode"`), or
-/// `.None` if it cannot be derived.
-pub fn derivable(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> Option<str> {
+/// Every [[Derivable]].
+priv const DERIVABLE: [Derivable; 7] = [.Eq, .Ord, .Show, .Encode, .Decode, .ObjectKey, .Shaped]
+
+/// The name of the trait, as diagnostics print it.
+pub fn Derivable.name(d: Derivable) -> str {
+    match d {
+        .Eq => "Eq"
+        .Ord => "Ord"
+        .Show => "Show"
+        .Encode => "Encode"
+        .Decode => "Decode"
+        .ObjectKey => "ObjectKey"
+        .Shaped => "Shaped"
+    }
+}
+
+/// The module that defines the trait.
+pub fn Derivable.module(d: Derivable) -> str {
+    match d {
+        .Eq | .Ord | .Show => "Prelude"
+        .Encode | .Decode | .ObjectKey => "Std.Dynamic"
+        .Shaped => "Std.Shape"
+    }
+}
+
+/// Whether the derived impl writes, reads or describes the fields of the type, which an
+/// `@external type` without fields does not have (E3308).
+priv fn Derivable.is_host(d: Derivable) -> bool {
+    match d {
+        .Encode | .Decode | .ObjectKey | .Shaped => true
+        .Eq | .Ord | .Show => false
+    }
+}
+
+/// The trait `trait_def` as the compiler derives it, or `.None` if it cannot be derived.
+pub fn derivable_trait(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> Option<Derivable> {
     let data = program.def(trait_def)
     let module: str = match data.module {
         .Prelude => "Prelude"
@@ -70,12 +104,19 @@ pub fn derivable(program: emela.resolve.hir.Program, trait_def: emela.resolve.hi
         }
         .Builtin(_) => return .None
     }
-    for entry in DERIVABLE {
-        if entry.0 == module && entry.1 == data.name {
-            return .Some(entry.1.clone())
+    for d in DERIVABLE {
+        if d.module() == module && d.name() == data.name {
+            return .Some(d)
         }
     }
     .None
+}
+
+/// The name of the trait `trait_def` as the compiler derives it ([[derivable_trait]]), such as
+/// `"Encode"`, or `.None` if it cannot be derived.
+pub fn derivable(program: emela.resolve.hir.Program, trait_def: emela.resolve.hir.DefId) -> Option<str> {
+    let d = derivable_trait(program, trait_def)?
+    .Some(d.name())
 }
 
 /// The key of an impl: its trait and the definition of its type (the Rust `(DefId, DefId)`).
@@ -413,7 +454,7 @@ priv fn register_derives(program: emela.resolve.hir.Program, ty_table: TyTable, 
                 continue
             }
             let trait_name = program.def(trait_def).name.clone()
-            let .Some(derivable) = derivable(program, trait_def) else {
+            let .Some(derivable) = derivable_trait(program, trait_def) else {
                 diags.push(Diagnostic { span: .Some(span), kind: .NotDerivable { trait_name } })
                 continue
             }
@@ -453,19 +494,23 @@ priv fn field_count(fields: emela.resolve.hir.Fields) -> u64 {
     }
 }
 
-/// Why `trait_name` cannot be derived for `ty_def` whatever its fields (spec 10.5): Decode and
+/// Why `derived` cannot be derived for `ty_def` whatever its fields (spec 10.5): Decode and
 /// ObjectKey on an opaque type (E3308), and ObjectKey on anything but an enum whose variants have no
 /// contents or a type with one field (E3311).
-priv fn derive_form_error(program: emela.resolve.hir.Program, ty_def: emela.resolve.hir.DefId, trait_name: str) -> Option<DiagnosticKind> {
+priv fn derive_form_error(program: emela.resolve.hir.Program, ty_def: emela.resolve.hir.DefId, derived: Derivable) -> Option<DiagnosticKind> {
     let ty = program.def(ty_def).name.clone()
-    let host = trait_name == "Encode" || trait_name == "Decode" || trait_name == "ObjectKey" || trait_name == "Shaped"
-    if host && program.item(ty_def) is .Some(.Type(t)) && t.ctor.is_none() {
-        return .Some(.HostDerive { trait_name: trait_name.clone(), ty })
+    if derived.is_host() && program.item(ty_def) is .Some(.Type(t)) && t.ctor.is_none() {
+        return .Some(.HostDerive { trait_name: derived.name(), ty })
     }
-    if (trait_name == "Decode" || trait_name == "ObjectKey") && program.def(ty_def).is_opaque {
-        return .Some(.OpaqueDerive { trait_name: trait_name.clone(), ty })
+    match derived {
+        .Decode | .ObjectKey => {
+            if program.def(ty_def).is_opaque {
+                return .Some(.OpaqueDerive { trait_name: derived.name(), ty })
+            }
+        }
+        .Eq | .Ord | .Show | .Encode | .Shaped => {}
     }
-    if trait_name != "ObjectKey" {
+    if derived != .ObjectKey {
         return .None
     }
     let .Some(item) = program.item(ty_def) else {
@@ -554,7 +599,7 @@ priv fn check_derives(program: emela.resolve.hir.Program, ty_table: TyTable, sig
         }
         traits.exempt.set(.Some(head.ty_def))
         // A form that cannot be derived (E3308, E3311) is reported already.
-        let malformed = derivable(program, head.trait_def) is .Some(name) && derive_form_error(program, head.ty_def, name).is_some()
+        let malformed = derivable_trait(program, head.trait_def) is .Some(d) && derive_form_error(program, head.ty_def, d).is_some()
         let fields: Vec<Ty> = if malformed { [] } else { field_tys(program, sigs, head.ty_def) }
         for field in fields {
             if traits.satisfies(program, ty_table, field, head.trait_def, head.params) is .Err(e) && !failures.contains(e) {
