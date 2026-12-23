@@ -1,0 +1,848 @@
+/// Tests for the Heap IR passes (`emela.lir.to_heap`): programs are lowered, monomorphized,
+/// converted to the Flow IR and taken to the Heap IR, and the result must pass the verifier at
+/// the Heap IR's stage (`tests/heap.rs`).
+namespace emela.lir.tests.heap
+
+/// Lowers (from `roots`), monomorphizes and converts to the Flow IR (before the Heap IR passes).
+///
+/// The Core IR optimisations are off: the snapshots of this file pin the shape of lowering and of
+/// the Heap IR passes, which the Core optimisations may not disturb (plan §4.4).
+priv fn flow(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_with_opt(files, roots, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let fn_roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if roots == .All || m.functions[i].exported {
+            fn_roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, fn_roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// The verifier's errors, as their `Display` text (none when the module verifies).
+priv fn verifier_errors(m: emela.lir.Module) -> Vec<str> {
+    let lines: Vec<str> = []
+    if emela.lir.verify(m) is .Err(errors) {
+        for e in errors {
+            lines.push("$e")
+        }
+    }
+    lines
+}
+
+/// Lowers (from `roots`), monomorphizes, converts, runs the Heap IR passes and verifies.
+priv fn convert(files: [(str, str)], roots: emela.core.Roots) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let lir = flow(files, roots)
+    emela.lir.to_heap(mut lir)
+    assert lir.stage > .Flow
+    // Heap IR verifier errors.
+    assert verifier_errors(lir) == []
+    lir
+}
+
+/// Converts one file from its exported functions.
+priv fn program(src: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    convert([("main.emel", src.clone())], .Exported)
+}
+
+/// The dumps of the functions whose names start with one of `prefixes`, in module order.
+priv fn parts(m: emela.lir.Module, prefixes: [str]) -> str {
+    let out: Vec<str> = []
+    for f in m.functions {
+        let picked = false
+        for p in prefixes {
+            if f.name.starts_with(p) {
+                picked = true
+            }
+        }
+        if picked {
+            out.push(emela.lir.dump_function(m, f))
+        }
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn snap(name: str) -> str {
+    "../crates/emela-lir/tests/snapshots/tests__heap__$name.snap"
+}
+
+/// The function named `name`.
+priv fn named(m: emela.lir.Module, name: str) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no function $name")
+    emela.lir.FnId.from_index(0)
+}
+
+/// The `.emel` files of an example project's `src` directory, the entry (`main.emel`) first and
+/// the rest by name.
+priv fn example_files(src: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(src)? {
+        if entry.name.ends_with(".emel") {
+            files.push((entry.name.clone(), std.sys.Fs.read_text("$src/${entry.name}")?))
+        }
+    }
+    // The entry first.
+    files.sort_by { a, b =>
+        let a_entry = a.0 == "main.emel"
+        let b_entry = b.0 == "main.emel"
+        if a_entry != b_entry {
+            if a_entry { Ordering.Less } else { Ordering.Greater }
+        } else {
+            a.0.cmp(b.0)
+        }
+    }
+    files
+}
+
+/// The example projects (`examples/*` with a `src/main.emel`) as their name and `src` directory,
+/// sorted.
+priv fn example_projects(root: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let projects: Vec<(str, str)> = []
+    for entry in std.sys.Fs.list(root)? {
+        let src = "$root/${entry.name}/src"
+        if std.sys.Fs.exists("$src/main.emel")? {
+            projects.push((entry.name.clone(), src))
+        }
+    }
+    projects.sort_by { a, b => a.1.cmp(b.1) }
+    projects
+}
+
+/// Every function of the bundled core and std goes through the passes.
+test "every_core_function_converts" {
+    let m = convert([("main.emel", "fn main() { 0 }\n")], .All)
+    assert m.functions.len() > 100
+    provide { std.sys.Host } {
+        if std.sys.Env.var("EMELA_HEAP_DUMP") is .Some(path) {
+            std.sys.write_text(path, emela.lir.dump(m))?
+        }
+    }
+}
+
+/// Every function of each example project (`examples/*/src`) goes through the passes, the
+/// suspending ones (fibers, clocks) included.
+test "every_example_converts" {
+    provide { std.sys.Host } {
+        let projects = example_projects("../examples")?
+        assert !projects.is_empty()
+        for (name, src) in projects {
+            let files = example_files(src)?
+            let m = convert(files, .All)
+            if std.sys.Env.var("EMELA_HEAP_DUMP_DIR") is .Some(dir) {
+                std.sys.write_text("$dir/$name.heap", emela.lir.dump(m))?
+            }
+        }
+    }
+}
+
+/// The dump without its reference counting statements (`dup` and `drop` lines).
+priv fn without_refs(m: emela.lir.Module) -> str {
+    let kept: Vec<str> = []
+    for l in emela.lir.dump(m).lines() {
+        let t = l.trim_start()
+        if !t.starts_with("dup ") && !t.starts_with("drop ") {
+            kept.push(l.clone())
+        }
+    }
+    std.text.join(kept, "\n")
+}
+
+/// The optimisation switch reaches the LIR passes (`to_heap_with`): with them switched off, the
+/// Heap IR differs from the default only where a pass changed it.
+///
+/// `List.map`'s closure reads a capture out of its environment and passes it on, and reference
+/// counting gives that view a reference of its own; `rc_cleanup` takes the reference back, so the
+/// two dumps differ only in `dup`/`drop` statements. SRA (the other pass) has nothing to replace
+/// here, so the rest of the Heap IR is identical.
+test "the_optimize_switch_reaches_the_heap_passes" {
+    let files: Vec<(str, str)> = [("main.emel", """
+        fn main() {
+          dbg(List.map([1, 2, 3], |x| x * 2))
+        }
+
+        """)]
+    let off = flow(files, .Exported)
+    let on = flow(files, .Exported)
+    let none = emela.lir.to_heap_with(mut off, false)
+    let stats = emela.lir.to_heap_with(mut on, true)
+    assert none.rc_pairs == 0
+    assert none.sra_tuples == 0
+    assert stats.rc_pairs > 0
+    // The passes off leave every reference counting statement of the default in place.
+    assert emela.lir.dump(off) != emela.lir.dump(on)
+    assert without_refs(off) == without_refs(on)
+}
+
+test "closures_with_captures" {
+    let m = program("""
+        fn adder(base: Int) -> fn(Int) -> (fn(Int) -> Int) {
+          |x| {
+            y = x * 2
+            |z| base + y + z
+          }
+        }
+
+        fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
+
+        fn inc(x: Int) -> Int { x + 1 }
+
+        fn main() {
+          f = adder(1)
+          g = f(2)
+          dbg(g(3))
+          dbg(twice(inc, 1))
+          dbg(List.map([1, 2], |x| x * 10))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("closures_with_captures"), parts(m, ["adder", "main", "inc"]))
+    }
+}
+
+test "matching_lists_and_enums" {
+    let m = program("""
+        enum Shape {
+          Circle(radius: Float),
+          Rect(Float, Float),
+          Group(List[Shape]),
+        }
+
+        fn count(s: Shape) -> Int {
+          s match {
+            Circle(_) -> 1
+            Rect(_, _) -> 1
+            Group(items) -> sum(items, 0)
+          }
+        }
+
+        fn sum(items: List[Shape], acc: Int) -> Int {
+          items match {
+            [] -> acc
+            [first, ..rest] -> sum(rest, acc + count(first))
+          }
+        }
+
+        fn main() {
+          dbg(count(Group([Circle(radius: 1.0), Rect(1.0, 2.0)])))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("matching_lists_and_enums"), parts(m, ["count", "sum"]))
+    }
+}
+
+test "errors_with_escape" {
+    let m = program("""
+        error NotFound(id: Int)
+        error Invalid(reason: String)
+
+        fn find(id: Int) -> String fails NotFound | Invalid {
+          if id < 0 { fail Invalid(reason: "negative") }
+          if id == 0 { fail NotFound(id:) }
+          "user"
+        }
+
+        fn lookup(id: Int, fallback: String) -> String fails Invalid {
+          find(id) escape {
+            NotFound(_) -> fallback
+          }
+        }
+
+        fn ratio(a: Int, b: Int) -> Int { a / b + a % 2 }
+
+        fn main() {
+          dbg(ratio(4, 2))
+          dbg(lookup(1, "guest")) escape {
+            Invalid(reason:) -> reason
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("errors_with_escape"), parts(m, ["find", "lookup", "ratio"]))
+    }
+}
+
+test "with_and_release" {
+    let m = program("""
+        effect Pool {
+          fn get() -> Int
+        }
+
+        handler Counted(n: Int): Pool {
+          init { Self(n: 1) }
+          release { dbg(self.n) }
+          fn get() { self.n }
+        }
+
+        error Empty
+
+        fn work(k: Int) -> Int fails Empty uses { Pool } {
+          if k == 0 { fail Empty }
+          (use Pool).get() + k
+        }
+
+        fn main() {
+          with Counted {
+            dbg(work(1)) escape { Empty -> 0 }
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("with_and_release"), parts(m, ["main", "work", "Counted"]))
+    }
+}
+
+test "defects_through_releases" {
+    let m = program("""
+        effect Pool {
+          fn get() -> Int
+        }
+
+        handler Strict: Pool {
+          release { panic("release failed") }
+          fn get() { 1 }
+        }
+
+        fn pick(xs: List[Int]) -> Int uses { Pool } {
+          xs match {
+            [] -> panic("empty")
+            [x, ..] -> x / (use Pool).get()
+          }
+        }
+
+        fn main() -> Int {
+          with Strict {
+            pick([1])
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("defects_through_releases"), parts(m, ["main", "pick", "Strict$$release"]))
+    }
+}
+
+/// `Cause.raise` of a `Cause[{}]` cannot fail, so a body that cannot fail may call it (spec
+/// 11.5): the raise has no failure edge there.
+test "raising_a_cause_that_cannot_fail" {
+    let m = program("""
+        import Std.Exit.{Success, Failure}
+        import Std.Cause.{Cause}
+
+        fn again() -> Int {
+          Exit.attempt(|| panic("bad")) match {
+            Success(v) -> v
+            Failure(c) -> Cause.raise(c)
+          }
+        }
+
+        fn main() -> Int { again() }
+
+        """)
+    let f = m.functions[named(m, "again").index()]
+    assert !f.fails
+}
+
+test "effects_and_handlers" {
+    let m = program("""
+        effect Log {
+          fn info(msg: String) -> ()
+          fn count() -> Int
+        }
+
+        handler Prefixed(prefix: String): Log {
+          init { Self(prefix: "> ") }
+          fn info(msg) {
+            dbg("#{self.prefix}#{msg}")
+            ()
+          }
+          fn count() { 0 }
+        }
+
+        fn report(x: Int) -> Int uses { Log } {
+          log = use Log
+          log.info("x")
+          x + log.count()
+        }
+
+        fn main() {
+          with Prefixed {
+            dbg(report(1))
+          }
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("effects_and_handlers"), parts(m, ["main", "report", "Prefixed"]))
+    }
+}
+
+/// Suspending functions become state machines: a fairness yield before each suspending call, and
+/// a suspension edge on each value that may suspend, saving what is needed after it (in a loop,
+/// across a release that may suspend, and in a lifted closure, which owns its environment).
+test "suspending_functions_become_state_machines" {
+    let m = program("""
+        effect Clock {
+          suspend fn sleep(ms: Int) -> Int
+        }
+
+        handler InstantClock: Clock {
+          suspend fn sleep(ms, resume) { resume(ms) }
+        }
+
+        handler Napper: Clock {
+          init { Self }
+          release { (use Clock).sleep(0) }
+          suspend fn sleep(ms, resume) { resume(ms) }
+        }
+
+        fn nap(ms: Int, label: String) -> Int uses { Clock } {
+          with Napper { dbg(label) }
+          (use Clock).sleep(ms) + 1
+        }
+
+        fn count(i: Int, acc: Int) -> Int uses { Clock } {
+          if i == 0 { acc } else { count(i - 1, acc + (use Clock).sleep(i)) }
+        }
+
+        fn twice(f: fn() -> Int uses { Clock }) -> Int uses { Clock } {
+          f() + f()
+        }
+
+        fn main() {
+          label = "a"
+          with InstantClock { dbg(twice(|| nap(count(2, 0), label))) }
+        }
+
+        """)
+    let any_suspends = false
+    for f in m.functions {
+        if f.suspends {
+            any_suspends = true
+        }
+    }
+    assert any_suspends
+    provide { std.sys.Host } {
+        snapshot.check(snap("suspending_functions_become_state_machines"), parts(m, ["nap", "count", "main$$closure0"]))
+    }
+}
+
+test "interpolation" {
+    let m = program("""
+        enum Shape {
+          Circle(radius: Float),
+          Named(String, List[Option[Int]]),
+        }
+          derive Show
+
+        fn label(s: Shape, n: Int) -> String {
+          "shape #{s} number #{n}"
+        }
+
+        fn main() {
+          dbg(label(Named("a", [Some(1), None]), 2))
+        }
+
+        """)
+    provide { std.sys.Host } {
+        snapshot.check(snap("interpolation"), parts(m, ["label", "show$$Shape", "show$$List"]))
+    }
+}
+
+priv const NAPS: str = """
+    effect Clock {
+      suspend fn sleep(ms: Int) -> Int
+    }
+
+    handler InstantClock: Clock {
+      suspend fn sleep(ms, resume) { resume(ms) }
+    }
+
+    fn nap(ms: Int, label: String) -> String uses { Clock } {
+      n = (use Clock).sleep(ms)
+      "#{label} #{ms} #{n}"
+    }
+
+    fn main() {
+      with InstantClock { dbg(nap(1, "a")) }
+    }
+
+    """
+
+/// The error kinds the verifier finds in `nap` of [[emela.lir.tests.heap.NAPS]] after `tamper`
+/// changes the suspension edge of its operation call.
+priv fn tampered(tamper: (mut emela.lir.Function, emela.lir.StmtId) -> ()) -> Vec<emela.lir.verify.ErrorKind> needs { std.r#test.Asserts } {
+    let m = program(NAPS)
+    let id = named(m, "nap")
+    let f = m.functions[id.index()]
+    let call: Option<emela.lir.StmtId> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { value: .Call { callee: .Op { .. }, .. }, .. } {
+            call = .Some(emela.lir.StmtId.from_index(i))
+            break
+        }
+    }
+    std.r#test.assert_msg(call.is_some(), "the operation call")
+    let call = call ?? emela.lir.StmtId.from_index(0)
+    tamper(mut m.functions[id.index()], call)
+    let kinds: Vec<emela.lir.verify.ErrorKind> = []
+    match emela.lir.verify(m) {
+        .Ok(()) => std.r#test.assert_msg(false, "the tampered module must fail")
+        .Err(errors) => {
+            for e in errors {
+                kinds.push(e.kind)
+            }
+        }
+    }
+    kinds
+}
+
+/// Changes the suspension edge of the `let` statement `s` of `f` with `edit`.
+priv fn edit_edge(mut f: emela.lir.Function, s: emela.lir.StmtId, edit: (mut Option<emela.lir.Suspend>) -> ()) {
+    let stmt = f.take_stmt(s)
+    let rebuilt: emela.lir.Stmt = match move stmt {
+        .Let { dst, value, on_defect, on_suspend } => {
+            let edge = on_suspend
+            edit(mut edge)
+            .Let { dst, value, on_defect, on_suspend: edge }
+        }
+        other => {
+            // The statement is a `let`.
+            assert false
+            other
+        }
+    }
+    f.set_stmt(s, rebuilt)
+}
+
+/// Removes the suspension edge.
+priv fn remove_edge(mut f: emela.lir.Function, s: emela.lir.StmtId) {
+    edit_edge(mut f, s) { e => e = .None }
+}
+
+/// Gives the suspension edge the state 0.
+priv fn reset_state(mut f: emela.lir.Function, s: emela.lir.StmtId) {
+    edit_edge(mut f, s) { e =>
+        let .Some(edge) = e else {
+            assert false
+            return
+        }
+        e = .Some(emela.lir.Suspend { state: 0, saved: edge.saved.clone() })
+    }
+}
+
+/// Stops saving the first parameter.
+priv fn forget_first_param(mut f: emela.lir.Function, s: emela.lir.StmtId) {
+    let ms = f.params[0]
+    edit_edge(mut f, s) { e =>
+        let .Some(edge) = e else {
+            assert false
+            return
+        }
+        let saved: Vec<emela.lir.VarId> = []
+        for v in edge.saved {
+            if v != ms {
+                saved.push(v)
+            }
+        }
+        e = .Some(emela.lir.Suspend { state: edge.state, saved })
+    }
+}
+
+/// Saves the second saved variable twice.
+priv fn save_twice(mut f: emela.lir.Function, s: emela.lir.StmtId) {
+    edit_edge(mut f, s) { e =>
+        let .Some(edge) = e else {
+            assert false
+            return
+        }
+        let saved = edge.saved.clone()
+        let label = saved[1]
+        saved.push(label)
+        e = .Some(emela.lir.Suspend { state: edge.state, saved })
+    }
+}
+
+/// The verifier checks the suspension edges: present exactly on the values that may suspend in a
+/// suspending function, with distinct states, saving every variable needed after the value, and
+/// (with reference counting) exactly the references owned there.
+test "the_verifier_checks_suspension_edges" {
+    assert tampered { f, s => remove_edge(mut f, s) } == [.SuspendEdge]
+    // The state of the fairness yield before the call.
+    assert tampered { f, s => reset_state(mut f, s) } == [.SuspendEdge]
+    // `ms` (an `i32`) is needed after the call.
+    assert tampered { f, s => forget_first_param(mut f, s) } == [.SuspendEdge]
+    // Saving a reference twice moves two references into the frame.
+    assert tampered { f, s => save_twice(mut f, s) } == [.RcImbalance]
+    // A non-suspending function has no suspension edges.
+    let m = program(NAPS)
+    let id = named(m, "main")
+    let f = m.functions[id.index()]
+    let call: Option<emela.lir.StmtId> = .None
+    for i in 0..f.stmts.len() {
+        if f.stmts[i] is .Let { value: .Call { suspends: true, .. }, .. } {
+            call = .Some(emela.lir.StmtId.from_index(i))
+            break
+        }
+    }
+    std.r#test.assert_msg(call.is_some(), "the call of nap")
+    let call = call ?? emela.lir.StmtId.from_index(0)
+    edit_edge(mut m.functions[id.index()], call) { e => e = .Some(emela.lir.Suspend { state: 0, saved: [] }) }
+    let kinds: Vec<emela.lir.verify.ErrorKind> = []
+    if emela.lir.verify(m) is .Err(errors) {
+        for e in errors {
+            kinds.push(e.kind)
+        }
+    }
+    assert kinds == [.SuspendEdge]
+}
+
+/// Whether the array argument of each `Array.set` in the function named `name` is still owned by
+/// the function after the call: a `dup` right before the call gives `set` a reference of its own
+/// while the function keeps one, so the array is shared and `set` copies.
+priv fn set_keeps_array(m: emela.lir.Module, name: str) -> Vec<bool> needs { std.r#test.Asserts } {
+    let f = m.functions[named(m, name).index()]
+    let out: Vec<bool> = []
+    for seq in f.seqs {
+        for i in 0..seq.stmts.len() {
+            let s = seq.stmts[i]
+            let .Let { value: .Builtin { op: .ArraySet, args }, .. } = f.stmts[s.index()] else {
+                continue
+            }
+            let .Some(.Var(a)) = args.get_cloned(0) else {
+                std.r#test.assert_msg(false, "the array of `set` is a variable")
+                continue
+            }
+            let dup = i > 0 && f.stmts[seq.stmts[i - 1].index()] == .Dup(a)
+            out.push(dup)
+        }
+    }
+    out
+}
+
+/// `[api.std.array]`: `set` consumes its array argument, so when the argument is a variable not
+/// used after the call (a parameter or a local binding), the reference counting pass moves the last
+/// reference into the call and the runtime sees a count of 1 (in place, O(1)). When the variable is
+/// used after the call, `set` gets a second reference and copies. (When another value holds the
+/// array, the count is above 1 at run time; the parity program `array` checks that case.)
+test "array_set_takes_the_last_reference" {
+    let m = program("""
+        import Std.Array.{Array}
+
+        fn histogram(bytes: List[Int], counts: Array[Int]) -> Array[Int] {
+          bytes match {
+            [] -> counts
+            [b, ..rest] -> {
+              n = Array.get(counts, b) |> Option.or(0)
+              histogram(rest, Array.set(counts, b, n + 1))
+            }
+          }
+        }
+
+        fn bump_twice(counts: Array[Int], b: Int) -> (Array[Int], Array[Int]) {
+          (Array.set(counts, b, 1), counts)
+        }
+
+        fn local(n: Int) -> Array[Int] {
+          a = Array.repeat(0, n)
+          b = Array.set(a, 0, 1)
+          Array.set(b, 1, 2)
+        }
+
+        fn main() {
+          dbg(histogram([1, 2, 1], Array.repeat(0, 3)))
+          dbg(bump_twice(Array.repeat(0, 3), 1))
+          dbg(local(2))
+        }
+
+        """)
+    assert set_keeps_array(m, "histogram") == [false]
+    assert set_keeps_array(m, "local") == [false, false]
+    assert set_keeps_array(m, "bump_twice") == [true]
+}
+
+/// `rc_cleanup` removes the reference that reference counting gives a view of a closure's capture
+/// (the shape of the matrix benchmark: a fold whose closure reads a captured array).
+///
+/// The reference of a row read out of the array stays: it is what the runtime hands back, not a
+/// view of the environment.
+test "rc_cleanup_takes_back_the_reference_of_a_captured_view" {
+    let files: Vec<(str, str)> = [("main.emel", """
+        import Std.Array.{Array}
+
+        fn sum(m: Array[Array[Int]], n: Int) -> Int {
+          List.fold(List.range(0, n), from: 0, f: |acc, i| {
+            row = Array.get(m, i) |> Option.or(Array.repeat(0, 1))
+            acc + Array.size(row)
+          })
+        }
+
+        fn main() {
+          m = Array.from_list(List.map(List.range(0, 3), |i| Array.from_list(List.range(0, 3))))
+          dbg(sum(m, 3))
+        }
+
+        """)]
+    let off = flow(files, .Exported)
+    let kept = emela.lir.to_heap_with(mut off, false)
+    assert kept.rc_pairs == 0
+    let before = parts(off, ["sum$$closure"])
+    std.r#test.assert_msg(before.contains("dup"), before)
+
+    let on = flow(files, .Exported)
+    let stats = emela.lir.to_heap_with(mut on, true)
+    assert stats.rc_pairs > 0
+    let after = parts(on, ["sum$$closure"])
+    std.r#test.assert_msg(!after.contains("dup"), after)
+    // The row read out of the array is still given back.
+    std.r#test.assert_msg(after.contains("drop"), after)
+    // The Heap IR verifies.
+    assert verifier_errors(on) == []
+}
+
+/// Orders the shift landings: the constant amount (a variable first), then the landing.
+priv fn landing_order(a: (Option<i32>, bool), b: (Option<i32>, bool)) -> Ordering {
+    let by = match (a.0, b.0) {
+        (.None, .None) => Ordering.Equal
+        (.None, .Some(_)) => Ordering.Less
+        (.Some(_), .None) => Ordering.Greater
+        (.Some(x), .Some(y)) => x.cmp(y)
+    }
+    if by != Ordering.Equal {
+        return by
+    }
+    if a.1 == b.1 {
+        Ordering.Equal
+    } else if b.1 {
+        Ordering.Less
+    } else {
+        Ordering.Greater
+    }
+}
+
+/// Whether `op` is one of the shifts of `Int` and `Int64`.
+priv fn is_shift(op: emela.core.Builtin) -> bool {
+    op is .IntShiftLeft | .IntShiftRight | .IntShiftRightUnsigned | .Int64ShiftLeft | .Int64ShiftRight | .Int64ShiftRightUnsigned
+}
+
+/// For each shift in the function named `name`: the constant amount (`None` for a variable) and
+/// whether the call has a defect landing, sorted.
+priv fn shift_landings(m: emela.lir.Module, name: str) -> Vec<(Option<i32>, bool)> needs { std.r#test.Asserts } {
+    let f = m.functions[named(m, name).index()]
+    let out: Vec<(Option<i32>, bool)> = []
+    for stmt in f.stmts {
+        let .Let { value: .Builtin { op, args }, on_defect, .. } = stmt else {
+            continue
+        }
+        if !is_shift(op) {
+            continue
+        }
+        let by: Option<i32> = if args.get_cloned(1) is .Some(.Const(.Int(by))) { .Some(by) } else { .None }
+        out.push((by, on_defect.is_some()))
+    }
+    out.sort_by { a, b => landing_order(a, b) }
+    out
+}
+
+/// `[api.int]`: a shift raises a defect only for a negative amount, so a shift by a constant
+/// amount that is not negative (one at or above the width included) has no defect landing, while
+/// a negative amount and a variable amount keep theirs. (Without the Core optimisations, `-1`
+/// reaches the Heap IR as the negation of a literal, a variable.)
+test "a_shift_by_a_constant_amount_that_is_not_negative_has_no_defect_landing" {
+    let m = program("""
+        fn shifts(x: Int, y: Int64, by: Int) -> Int {
+          a = Int.shift_right(x, 24)
+          b = Int.shift_left(x, 0)
+          c = Int.shift_right_unsigned(x, 40)
+          d = Int64.to_int(Int64.shift_left(y, 63))
+          e = Int.shift_left(x, -1)
+          f = Int.shift_right(x, by)
+          a + b + c + d + e + f
+        }
+
+        fn main() -> Int {
+          shifts(1, Int64.from_int(2), 3)
+        }
+
+        """)
+    let expected: Vec<(Option<i32>, bool)> = [
+        (.None, true),
+        (.None, true),
+        (.Some(0), false),
+        (.Some(24), false),
+        (.Some(40), false),
+        (.Some(63), false),
+    ]
+    assert shift_landings(m, "shifts") == expected
+}
+
+/// The arguments of a shift of 7 by the constant `by`.
+priv fn shift_args(by: i32) -> Vec<emela.lir.Operand> {
+    [.Const(.Int(7)), .Const(.Int(by))]
+}
+
+/// `[api.int]`: the classification itself, on constant amounts the programs above cannot reach
+/// without the Core optimisations (a negative literal), at the bounds of the widths.
+test "a_shift_may_defect_only_for_an_amount_that_may_be_negative" {
+    let ops: Vec<emela.core.Builtin> = [
+        .IntShiftLeft,
+        .IntShiftRight,
+        .IntShiftRightUnsigned,
+        .Int64ShiftLeft,
+        .Int64ShiftRight,
+        .Int64ShiftRightUnsigned,
+    ]
+    let not_negative: Vec<i32> = [0, 1, 31, 32, 63, 64, std.i32.MAX]
+    let negative: Vec<i32> = [-1, std.i32.MIN]
+    for op in ops {
+        // The Rust message prints the variant (`{op:?}`); `Builtin` has no `Show`, so this one
+        // prints the qualified source name.
+        let info = op.info()
+        let name = if info.module is .Some(module) { "$module.${info.name}" } else { info.name.clone() }
+        for by in not_negative {
+            std.r#test.assert_msg(!emela.lir.builtin_call_may_defect(op, shift_args(by)), "$name by $by")
+        }
+        for by in negative {
+            std.r#test.assert_msg(emela.lir.builtin_call_may_defect(op, shift_args(by)), "$name by $by")
+        }
+        let var: Vec<emela.lir.Operand> = [.Const(.Int(7)), .Var(emela.lir.VarId.from_index(0))]
+        std.r#test.assert_msg(emela.lir.builtin_call_may_defect(op, var), "$name by a variable")
+    }
+    // Other builtins keep their classification whatever their arguments.
+    assert emela.lir.builtin_call_may_defect(.Panic, shift_args(0))
+    assert !emela.lir.builtin_call_may_defect(.IntBitAnd, shift_args(0))
+}

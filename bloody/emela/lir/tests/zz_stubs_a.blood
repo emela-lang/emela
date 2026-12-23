@@ -1,0 +1,11 @@
+/// Stubs of the Core API that the LIR tests of group a call and that another branch ports; the
+/// coordinator deletes this file when that branch is merged.
+namespace emela.core
+
+/// Stub of `emela_core::monomorphize_from` (`crates/emela-core/src/mono.rs`): monomorphizes `m`
+/// from `roots` and returns the new module and, per root, its function in it.
+pub fn monomorphize_from(m: emela.core.Module, roots: [emela.core.FnId]) -> (emela.core.Module, Vec<Option<emela.core.FnId>>) {
+    assert false
+    let none: Vec<Option<emela.core.FnId>> = []
+    (m.clone(), none)
+}
