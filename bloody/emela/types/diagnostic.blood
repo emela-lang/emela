@@ -1,0 +1,1116 @@
+/// Type inference diagnostics. Unification failures ([[emela.types.TypeError]]) get a span and
+/// land here.
+///
+/// The driver decides the wording and error codes; this module only holds the contents. Each
+/// type has a `debug` function that renders it as the Rust derived `Debug` does, since the tests
+/// print diagnostics with `{:?}` (`debug.blood`).
+namespace emela.types
+
+@derive(Eq)
+pub struct Diagnostic {
+    /// `.None` for types inside Prelude declarations, which have no source.
+    pub span: Option<emela.resolve.hir.Span>
+    pub kind: DiagnosticKind
+}
+
+pub fn Diagnostic.debug(d: Diagnostic) -> str {
+    let span = match d.span {
+        .Some(s) => "Some(${debug_span(s)})"
+        .None => "None"
+    }
+    debug_struct("Diagnostic", [("span", span), ("kind", d.kind.debug())])
+}
+
+@derive(Eq)
+pub enum DiagnosticKind {
+    /// E5102. An `@export` fn that is not an entry adapter, or an `@entry`, outside the entry
+    /// module (`[ext.export]`, `[ext.entry]`). `attr` is `export` or `entry`.
+    ExportOutsideEntry { attr: str }
+    /// E5104. The argument of `@entry` does not name an entry adapter (`[ext.entry]`). `name` is
+    /// the fn it names, `None` when it does not name a fn.
+    NotEntryAdapter { name: Option<str> }
+    /// E5103. Two exports with the same name for the same target (`[ext.export]`).
+    DuplicateExport { name: str, target: str }
+    /// E5101. A parameter (`ret` false) or the return value of an `@export` fn is not a boundary
+    /// type (`[ext.export]`, `[ext.boundary]`).
+    NotBoundary { function: str, ty: str, ret: bool }
+    /// E4301. An `@export` fn whose E is not empty (`[ext.export]`).
+    ExportFails { function: str, errors: str }
+    /// E5105. The fn with `@entry` cannot be passed as the first argument of the entry adapter
+    /// (`[ext.entry]`).
+    EntryMismatch { entry: str, adapter: str }
+    /// A type does not satisfy a trait (E3302, spec 10.1–10.3): a constraint at a call, or a
+    /// supertrait at an impl. `ty` is displayed.
+    NotImplemented { ty: str, trait_name: str }
+    /// A `derive` of a trait the compiler has no derivation for (E3302, spec 10.5).
+    NotDerivable { trait_name: str }
+    /// `derive Decode` or `derive ObjectKey` on an opaque type (E3308, spec 10.5): the derived
+    /// impl would construct the value without the functions of its module that check it.
+    OpaqueDerive { trait_name: str, ty: str }
+    /// `derive Encode`, `Decode`, `ObjectKey` or `Shaped` on an `@external type` without fields
+    /// (E3308, spec 10.5): its values are host objects, with no fields to write, read or describe.
+    HostDerive { trait_name: str, ty: str }
+    /// `derive ObjectKey` on a type that is neither an enum whose variants have no contents nor a
+    /// type with one field (E3311, spec 10.5). `reason` is `variant `Circle` has contents` or
+    /// `it has 2 fields`.
+    ObjectKeyForm { ty: str, reason: str }
+    /// A derived impl of a type that is not `pub`, which nothing requires (W3301, spec 10.5). A
+    /// warning.
+    UnusedDerive { trait_name: str, ty: str }
+    /// The entry's `main` returns `ty`, which is none of `()`, `ExitCode` and Never (W3001,
+    /// `[dyn.error]`). A warning: the value is discarded.
+    MainValueDiscarded { ty: str }
+    /// A type parameter `param` of the fn `function` does not appear in the type of the fn
+    /// (W3002, `[fn.decl]`). A warning: no call can determine it.
+    UnusedTypeParam { param: str, function: str }
+    /// A trait is its own supertrait (E3304, spec 10.1). `cycle` starts and ends with the same
+    /// trait.
+    SupertraitCycle { cycle: Vec<str> }
+    /// A second impl of the same trait for the same type (E3305, spec 10.2). `ty` is the second
+    /// impl's head.
+    DuplicateImpl { ty: str, trait_name: str }
+    /// An impl outside the modules of its type and its trait (E3306, spec 10.2).
+    OrphanImpl { ty: str, trait_name: str }
+    /// The `Self` of a trait function that only its result type determines (`Parse.parse(s)`)
+    /// is left undetermined in the function (E3307, spec 10.3).
+    AmbiguousSelf { trait_name: str }
+    /// An impl function whose parameter count differs from the trait's declaration (E3101).
+    ImplFnParamCount { name: str, trait_name: str, expected: u64, found: u64 }
+    /// E3101. `List[Int, Int]`, or `Option` with no type arguments.
+    WrongTypeArgCount { name: str, expected: u64, found: u64 }
+    /// Syntax not supported yet. `what` names the syntax (`Self`, ...).
+    Unsupported { what: str }
+    /// A unification failure (E3001 type mismatch, E3002 infinite type).
+    Mismatch(TypeError)
+    /// E3001 at the right operand of `&&` or `||` that is the scrutinee of a `match`, when the
+    /// right operand is not Bool (`a && k match { ... }`, `[fn.operator]`). `match` binds more
+    /// loosely than the operator, so the scrutinee is the whole operator expression; the driver
+    /// adds a note naming it and a help that encloses the right operand and the `match` in
+    /// parentheses. `op` is `&&` or `||`, and `scrutinee` is the span of the whole operator
+    /// expression.
+    MatchOnLogical(MatchOnLogical)
+    /// E3101. `callee` is the name of the function or constructor called, or `None` when calling
+    /// a value not referred to by name (a local variable, a lambda).
+    WrongArgCount { callee: Option<str>, expected: u64, found: u64 }
+    /// E3103.
+    UnknownLabel { callee: str, label: str }
+    /// E3104. Includes naming the same parameter by position and by label.
+    DuplicateArg { label: str }
+    /// A named argument in a call of a value without labels (a local variable, a lambda) (E3103).
+    LabelOnUnnamedCallee { label: str }
+    /// E3101. Too many fields (`Rect(w, h, d)`), or too few without `..` for a constructor with
+    /// positional fields (`Rect(w)`).
+    PatternFieldCount { ctor: str, expected: u64, found: u64 }
+    /// Fields omitted without `..` in a pattern of a constructor with named fields (E3105, spec
+    /// 6.5). `fields` lists all omitted fields in declaration order.
+    MissingPatternFields { ctor: str, fields: Vec<str> }
+    /// E3003. With `integer`, an integer type is required (integer literals); otherwise an
+    /// integer type or Float (arithmetic operators, unary minus, `[fn.operator]`).
+    NotNumeric { found: Ty, integer: bool }
+    /// E3003: unary minus on UInt8, UInt or UInt64 (`[fn.operator]`).
+    NegateUnsigned { ty: Ty }
+    /// E3004, spec 2.4.
+    IntLiteralOutOfRange { literal: str, ty: Ty }
+    /// A field the constructor does not have in an update (E3106, spec 5.3).
+    NoField { ty: Ty, field: str }
+    /// No field or function `name` for a field access or a method call (E3106, `[type.rules]`).
+    NoFieldOrFunction { ty: Ty, name: str }
+    /// A function found by a method lookup, written without a call (E3106, `[type.rules]`).
+    /// `receiver` is the name of x in `x.f`, when it is a variable.
+    MethodNotCalled { ty: Ty, name: str, receiver: Option<str> }
+    /// A field access or a method call on a type without fields, where no function is found:
+    /// enums, primitives, tuples, ... (E3107).
+    NoFields { ty: Ty, field: str }
+    /// A field access, or a method call when `call`, on a value whose type is not known yet
+    /// (E3005). Needs a type annotation.
+    FieldOnUnknownType { field: str, call: bool }
+    /// More than one candidate for a method call (E3110, `[type.rules]`): a field when `field`,
+    /// and the functions `qualified` (`User.show`, `Show.show`). `receiver` is the name of x in
+    /// `x.f`, when it is a variable.
+    AmbiguousMethod { ty: Ty, name: str, field: bool, qualified: Vec<str>, receiver: Option<str> }
+    /// Field access on an opaque type outside its defining module (E2105, spec 4.4).
+    OpaqueField { ty: Ty, field: str }
+    /// A top-level fn parameter without a type (E3006, spec 6.1).
+    MissingParamType { param: str }
+    /// A local fn parameter without a type (E3006, `[fn.local]`).
+    MissingLocalFnParamType { param: str }
+    /// A parameter of a handler's init without a type (E3006, `[effect.handler]`).
+    MissingInitParamType { handler: str, param: str }
+    /// A parameter of a layer without a type (E3006, `[effect.layer]`).
+    MissingLayerParamType { layer: str, param: str }
+    /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
+    NonExhaustiveMatch { missing: Vec<str> }
+    /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
+    /// do not match.
+    RefutableBinding { missing: Vec<str> }
+    /// An arm fully covered by the arms above it (W3101, spec 6.5). A warning.
+    UnreachableArm
+    /// Errors of the body not in the declared E (E3201, spec 7.4). `errors` lists them (tags or
+    /// names of set type parameters). `declared` tells whether a `fails` clause was written; if
+    /// not, the declaration has no errors and these are unhandled. A const's value cannot fail
+    /// either (spec 5.6; `declared` is false).
+    /// `layer_arg`: In the arguments of a layer item, which MUST be pure (`[effect.layer]`).
+    UnhandledErrors { errors: Vec<str>, declared: bool, layer_arg: Option<LayerArg> }
+    /// A non-error value passed to `fail`, or a single-error type parameter instantiated with a
+    /// non-error type (E3202, spec 7.2).
+    NotAnError { found: Ty }
+    /// An `escape` arm pattern that is neither an error constructor nor `_`: a variable (E3203,
+    /// `[error.escape]`).
+    EscapeArmNotError
+    /// An `escape` arm `_` with a guard (E3203, `[error.escape]`). Reported at the guard.
+    EscapeWildcardGuard
+    /// A function value's E not contained in the expected function type's E (E3201, spec 7.4,
+    /// 9.2). `expected` and `found` are displayed sets (`Timeout | E`, or `{}` if empty).
+    ErrorSetMismatch { expected: str, found: str }
+    /// An `escape` arm catching an error the expression cannot raise (W3201, spec 7.3). A warning.
+    UnraisedError { error: str }
+    /// An `escape` arm `_` on an expression whose E is empty (W3201, `[diag.list]`). A warning.
+    NoErrorRaised
+    /// The operand of postfix `!` is not an Option, a Result or Never, or its type is
+    /// not determined when inference of the definition finishes (E3204, Experimental
+    /// `option-error-operators`, `[type.rules]`).
+    DivertOperand { found: Ty }
+    /// The E of the operand of postfix `?` does not have `Option.Missing` as a concrete tag
+    /// (E3205, Experimental `option-error-operators`). `errors` are its concrete tags, for the
+    /// message and the help that suggests `?T?`.
+    RejoinNothing { errors: Vec<str> }
+    /// `?T?` on an operand that never raises `T` (W3201, Experimental `option-error-operators`).
+    /// A warning.
+    RejoinUnraised { error: str }
+    /// The second type argument of `Result` is not a single error type (E3202, Experimental
+    /// `option-error-operators`, `[api.result]`).
+    ResultNotError { found: Ty }
+    /// `Option.Missing` (`error`) in the E of a public declaration `decl` (W3203,
+    /// Experimental `option-error-operators`, `[error.fails]`). A warning.
+    PublicAbsence { error: str, decl: str }
+    /// A label item of `with` (`with L`, `L by P`) whose provided effect the body never uses
+    /// (W4201, issue #255). `label` is the label written. Only when the body's R is fully known
+    /// (no sets with unknown contents).
+    UnusedLabelProvider { label: str }
+    /// The capability's effect has no operation of that name (E4401, spec 8.2).
+    UnknownOperation { effect: str, op: str }
+    /// The body's R not contained in the R allowed by the declaration or context (E4301, spec
+    /// 8.3, 9.3, 13.3). `effects` lists the effects not contained (tags or names of set type
+    /// parameters). `in_task` is true when the effects are required by a task started in a group
+    /// or a background, at whose `start` it points; those must be provided outside the `with` of
+    /// the group (`[task.group]`).
+    /// `hosts` lists the host effects among `effects` (`[effect.host]`), which only the entry
+    /// provides. `process` is true when one of `effects` is provided by the layer `Process` of
+    /// `Std.Process` and not by `Platform`, and a with on the way to it lists `Platform`.
+    /// `bound`: A bound item of one of `effects` in a `with` on the way to where it is required
+    /// `bound`: (`[effect.with]`): it provides nothing by name.
+    /// `external`: The module whose External is one of `effects` (`[effect.external]`): only the
+    /// `external`: handlers of that module remove it. Boxed to keep the diagnostic small.
+    UnhandledEffects { effects: Vec<str>, context: EffectContext, in_task: bool, hosts: Vec<str>, process: bool, bound: Option<BoundItem>, external: Option<str> }
+    /// A function value's R not contained in the expected function type's R (E4301, spec 9.2).
+    /// `expected` and `found` are displayed effect sets (`{ Logger, Clock }`, or `{}` if empty).
+    /// `widened`: Whether a capability in `found` does not fit only because its effect is expected: a
+    /// `widened`: capability is not widened to its effect (`[effect.use]`).
+    /// `external`: The module whose External is in `found` (`[effect.external]`): only the handlers of
+    /// `external`: that module remove it.
+    EffectSetMismatch { expected: str, found: str, widened: bool, external: Option<str> }
+    /// E4001, spec 8.4. `ops` lists the missing operations and `members` the missing handler
+    /// members (`[effect.handler]`), each in declaration order.
+    MissingHandlerOps { handler: str, ops: Vec<str>, members: Vec<str> }
+    /// A handler member whose init takes parameters, written as an item of `with` or on the
+    /// right of `by` without arguments (E4104, `[effect.with]`, `[effect.label]`). `effect` is
+    /// the effect as written: the label for `Audit.Open`. `params` are the parameters' names.
+    MissingMemberArgs { member: str, effect: str, params: Vec<str> }
+    /// A layer bound to a name in `with` (E4105, `[effect.with]`): it provides more than one
+    /// effect.
+    BoundLayer { layer: str }
+    /// A label item that makes no handler (`L`, `L by P` where P is an effect) bound to a name
+    /// (E4105, `[effect.with]`). `item` is the item as written without its name, `name` the name
+    /// it is bound to, and `effect` the effect it provides when it has no name.
+    BoundLabelItem { item: str, name: str, effect: str }
+    /// A handler member opened outside a `with` item and an init (E4106, `[effect.use]`,
+    /// `[effect.handler]`).
+    MemberOutsideInit { member: str, effect: str }
+    /// Two effects listed after the `:` of a handler or a handler member have an operation (or
+    /// handler member) of the same name (E4012, `[effect.handler]`, `[effect.decl]`).
+    SharedOperationName { handler: str, op: str, first: str, second: str, is_member: bool }
+    /// The same effect listed twice after the `:` of a handler or a handler member (E4012,
+    /// `[effect.handler]`, `[effect.decl]`).
+    RepeatedHandlerEffect { handler: str, effect: str, is_member: bool }
+    /// A capability passed as the type of effects it does not have (E4403, `[effect.use]`).
+    /// `expected` and `found` are the types as displayed; `missing` the effects it lacks.
+    MissingCapabilityEffects { expected: str, found: str, missing: Vec<str> }
+    /// An inner handler that does not fit the handler member it implements (E4011,
+    /// `[effect.handler]`).
+    InnerHandlerMismatch { handler: str, member: str, effect: str, reason: InnerHandlerMismatch }
+    /// E4002, spec 8.4.
+    DuplicateHandlerOp { op: str }
+    /// A handler operation's parameter count differs from the effect's declaration (E3101,
+    /// spec 8.4).
+    HandlerOpArgCount { op: str, expected: u64, found: u64 }
+    /// Handlers in the same `with` or layer depend on each other's effects in a cycle (E4101,
+    /// spec 8.3, 8.5, 14.2). `cycle` names the handlers along the cycle, repeating the first one
+    /// at the end.
+    HandlerCycle { cycle: Vec<str> }
+    /// Consts whose values certainly evaluate each other (E2113, spec 5.6). `cycle` names the
+    /// consts along the cycle, repeating the first one at the end.
+    ConstCycle { cycle: Vec<str> }
+    /// A handler value's constructor used outside that handler's `init` (E4005, spec 8.4).
+    HandlerCtorOutsideInit { handler: str }
+    /// A handler with fields but no `init` (E4006, spec 8.4).
+    MissingInit { handler: str }
+    /// A handler whose init takes parameters, written without arguments (E4104,
+    /// `[effect.handler]`). `params` are the parameters' names.
+    MissingInitArgs { handler: str, params: Vec<str> }
+    /// A layer with parameters, written without arguments as an item of a `with` or of another
+    /// `layer` (E4104, `[effect.layer]`). `params` are the parameters' names.
+    MissingLayerArgs { layer: str, params: Vec<str> }
+    /// Arguments written for something that takes none (E4104, `[effect.handler]`): a handler
+    /// whose init takes no parameters (`with H()` included), a layer, or a label. `kind` names
+    /// what it is (`handler`, `layer`, `label`).
+    UnexpectedInitArgs { name: str, kind: str }
+    /// E4007, spec 8.4. `errors` lists the errors the release can raise.
+    ReleaseFails { handler: str, errors: Vec<str> }
+    /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
+    /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
+    /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
+    DuplicateLayerEffect { layer: str, effect: str, first: str, second: str, is_member: bool }
+    /// Layers include each other in a cycle (E4103, spec 8.5). `cycle` names the layers along the
+    /// cycle, repeating the first one at the end.
+    LayerCycle { cycle: Vec<str> }
+    /// The base of a label cannot be used (E4201, issue #255): another label, or a built-in
+    /// effect (Async, TaskGroup).
+    LabelBase { label: str, base: str, reason: LabelBaseReason }
+    /// An effect that is not a label written where one is needed (E4202, issue #255): listed in
+    /// `with` (`with Console`), or left of `by` (`Console by H`).
+    NotALabel { name: str, by: bool }
+    /// The provider plugged into a label provides another effect (E4203, issue #255).
+    /// `provided` is what `provider` provides.
+    LabelMismatch { label: str, base: str, provider: str, provided: str }
+    /// The same label is given a provider twice in one `with` (E4204, issue #255).
+    LabelProvidedTwice { label: str }
+    /// A handler or a handler member written for a label (E4003, `[effect.label]`,
+    /// `[effect.decl]`). A label takes a handler of its base with `by`. `owner` is `Some` with the
+    /// enclosing effect's name for a handler member declaration.
+    HandlerOfLabel { handler: str, label: str, base: str, owner: Option<str> }
+    /// A handler or a handler member written for a host effect, a host kind or External (E4003,
+    /// `[effect.host]`, `[effect.external]`, `[effect.decl]`).
+    HostEffectHandler { handler: str, effect: str, is_member: bool }
+    /// A handler or a handler member written for a built-in effect such as TaskGroup (E4003,
+    /// `[task.group]`, `[effect.decl]`). `provider` names the handler that provides it
+    /// (`Task.Group`).
+    IntrinsicHandler { handler: str, effect: str, provider: str, is_member: bool }
+    /// Type parameters on an operation of a user effect (E1213, spec 8.1). Only built-in effects
+    /// may have them.
+    OpTypeParams { op: str }
+    /// `use` of a host effect or of External (E4402, `[effect.host]`, `[effect.external]`). Neither
+    /// has operations; only the host provides them. `external` tells External apart.
+    UseHostEffect { effect: str, external: bool }
+    /// An effect other than ProcessHost and PageHost in the uses clause of an external function
+    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `external`
+    /// is true when the effect is External, which is added without being written
+    /// (`[effect.external]`).
+    ExternalUses { function: str, external: bool }
+    /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
+    EffectWithoutOps { effect: str }
+    /// A handler operation's `suspend` differs from the effect's declaration (E4004, spec 8.1,
+    /// 8.4). `suspend` is whether the effect declares it as `suspend fn`.
+    SuspendMismatch { op: str, effect: str, suspend: bool }
+    /// The body of an implementation of a non-suspend operation contains a call that may suspend
+    /// (E4303, spec 8.1). `op` names the implementation; `call` says why the call may suspend.
+    /// Reported once per call.
+    SuspendingFnOp { op: str, call: SuspendingCall }
+    /// The init or the release of an inner handler that implements a handler member without
+    /// `suspend` contains a call that may suspend, and its R is not Immediate (E4303,
+    /// `[effect.decl]`). Reported once per call.
+    SuspendingMemberPart { member: str, effect: str, call: SuspendingCall }
+    /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
+    /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
+    /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
+    /// fiber call it (`[effect.async]`). Reported once per call.
+    SuspendAfterResume { call: SuspendingCall, resume: emela.resolve.hir.Span, passed: bool }
+    /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
+    /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
+    /// (those with a suspend fn, or Async); `sets` names set type parameters without an
+    /// `Immediate` bound; `required` says what required it.
+    NotImmediate { effects: Vec<str>, sets: Vec<str>, required: ImmediateSource }
+    /// The R of a callback passed to or returned from an external function contains effects
+    /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
+    /// function, `None` at the declaration. `bound_item` is false when a bound item would not
+    /// help: the body of the `with` that provides one of the effects also uses it by name outside
+    /// the callback, and a bound item provides nothing by name (`[effect.with]`). `externals`
+    /// names the modules whose External is among `effects` (`Log` for `Log.External`): only a
+    /// handler of that module can give the callback to the host (`[effect.external]`).
+    CallbackEffects { effects: Vec<str>, callee: Option<str>, bound_item: bool, externals: Vec<str> }
+    /// The R of a callback passed to an external function contains capabilities, and the
+    /// parameter is not `@borrowed` (E5003, `[ext.boundary]`): the host may call it after their
+    /// withs have ended.
+    CallbackCapabilities { caps: Vec<str>, callee: str }
+    /// E3002. The solution of the set variable `var` contains the set itself, in a type argument
+    /// of one of its elements: `A = fn() -> Bool uses { Sink[A] }` has no finite type. `set` is
+    /// the solution, with the inner occurrence left as `var`; `effects` is whether it is an
+    /// effect set.
+    InfiniteSet { var: RowVar, set: Row, effects: bool }
+    /// `@borrowed` on something other than a parameter of function type of an external function
+    /// (E5004, `[ext.boundary]`).
+    BorrowedPosition
+    /// A capability leaves what made it (E4405, `[effect.escape]`): the value or the error type
+    /// of a `with` body, or the R of the `with`, contains it, or it goes into a type fixed
+    /// outside. `cap` is how the language server names it; `made_at` is where it is made.
+    CapabilityLeak { cap: str, from: LeakFrom, made_at: Option<emela.resolve.hir.Span> }
+    /// The capability set of a capability type does not fit the set expected there, for a
+    /// reason other than a leak (`[type.rules]`): a name of an effect or the set of a parameter
+    /// where the result type of a function records other parameters (E3001).
+    CapabilitySetMismatch { expected: str, found: str }
+    /// The result type of an operation contains a capability type, or a capability-bound type of
+    /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
+    /// written there (`use Conn`).
+    CapabilityInOpResult { op: str, ty: str }
+    /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
+    /// `[type.rules]`).
+    BoundTypeOutsideHandler { ty: str, effect: str }
+    /// `Immediate` on a type parameter that is not an effect set (E4304, spec 9.5).
+    ImmediateOnNonEffect { param: str }
+    /// `Capability` on an error set or effect set type parameter (E4408, `[trait.builtin]`).
+    /// `set` is the clause the parameter is used in.
+    CapabilityOnSet { param: str, set: SetKind }
+    /// An impl of a built-in trait that is determined automatically, Immediate or Capability
+    /// (E3312, `[trait.builtin]`).
+    AutoTraitImpl { trait_name: str }
+    /// A set (`{ Db }`, `A | B`) in a non-set type argument position (E3008, spec 9.2).
+    SetAsType
+    /// An effect name in a non-set type argument position (E2110, spec 8.2). Name resolution lets
+    /// effect names through in type argument positions, so type inference checks this.
+    EffectAsType { name: str }
+    /// Missing type arguments of an effect with type parameters (E4008, spec 8.1): `use State`
+    /// and `handler H: State`. `handler` names the handler in the handler case; `params`
+    /// names the effect's type parameters.
+    MissingEffectTypeArgs { effect: str, params: Vec<str>, handler: Option<str> }
+    /// An effect type parameter used as a set (E4009, spec 8.1). Effect type parameters are
+    /// ordinary types only.
+    EffectParamNotType { effect: str, param: str }
+    /// A handler type parameter used as a set (E4009, `[effect.handler]`). At the type
+    /// parameter.
+    HandlerParamNotType { handler: str, param: str }
+    /// A handler type parameter that appears neither in the effects after its colon, nor in the
+    /// type of a field, nor in the type of a parameter of its init (E4013, `[effect.handler]`).
+    /// At the type parameter.
+    UnusedHandlerParam { handler: str, param: str }
+    /// Type parameters on an inner handler (E1213, `[effect.handler]`). At the first one.
+    InnerHandlerTypeParams { handler: str }
+    /// The type arguments of a handler with type parameters at an item of a `with`, of a layer
+    /// or on the right of `by` are not determined (E4107, `[effect.with]`, `[effect.layer]`,
+    /// `[effect.label]`). `handler` is shown with its type parameters (`Memory[S]`).
+    HandlerArgsUnknown { handler: str, reason: HandlerArgsReason }
+    /// Something other than a tag of the right kind or a set type parameter in a set type
+    /// argument of a named type (the `E` of `Handler[E, R]`) (E3007, spec 9.2). `effects` is
+    /// whether it is an effect-set position; `found` describes what was written.
+    SetArgMismatch { param: str, ty: str, effects: bool, found: str }
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn DiagnosticKind.debug(k: DiagnosticKind) -> str {
+    match k {
+        .ExportOutsideEntry { attr } => {
+            let fields: Vec<(str, str)> = [("attr", rsfmt.debug_str(attr))]
+            debug_struct("ExportOutsideEntry", fields)
+        }
+        .NotEntryAdapter { name } => {
+            let fields: Vec<(str, str)> = [("name", debug_opt_str(name))]
+            debug_struct("NotEntryAdapter", fields)
+        }
+        .DuplicateExport { name, target } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("target", rsfmt.debug_str(target))]
+            debug_struct("DuplicateExport", fields)
+        }
+        .NotBoundary { function, ty, ret } => {
+            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("ty", rsfmt.debug_str(ty)), ("ret", "${ret}")]
+            debug_struct("NotBoundary", fields)
+        }
+        .ExportFails { function, errors } => {
+            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("errors", rsfmt.debug_str(errors))]
+            debug_struct("ExportFails", fields)
+        }
+        .EntryMismatch { entry, adapter } => {
+            let fields: Vec<(str, str)> = [("entry", rsfmt.debug_str(entry)), ("adapter", rsfmt.debug_str(adapter))]
+            debug_struct("EntryMismatch", fields)
+        }
+        .NotImplemented { ty, trait_name } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("NotImplemented", fields)
+        }
+        .NotDerivable { trait_name } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("NotDerivable", fields)
+        }
+        .OpaqueDerive { trait_name, ty } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            debug_struct("OpaqueDerive", fields)
+        }
+        .HostDerive { trait_name, ty } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            debug_struct("HostDerive", fields)
+        }
+        .ObjectKeyForm { ty, reason } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("reason", rsfmt.debug_str(reason))]
+            debug_struct("ObjectKeyForm", fields)
+        }
+        .UnusedDerive { trait_name, ty } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name)), ("ty", rsfmt.debug_str(ty))]
+            debug_struct("UnusedDerive", fields)
+        }
+        .MainValueDiscarded { ty } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty))]
+            debug_struct("MainValueDiscarded", fields)
+        }
+        .UnusedTypeParam { param, function } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("function", rsfmt.debug_str(function))]
+            debug_struct("UnusedTypeParam", fields)
+        }
+        .SupertraitCycle { cycle } => {
+            let fields: Vec<(str, str)> = [("cycle", debug_strs(cycle))]
+            debug_struct("SupertraitCycle", fields)
+        }
+        .DuplicateImpl { ty, trait_name } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("DuplicateImpl", fields)
+        }
+        .OrphanImpl { ty, trait_name } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("OrphanImpl", fields)
+        }
+        .AmbiguousSelf { trait_name } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("AmbiguousSelf", fields)
+        }
+        .ImplFnParamCount { name, trait_name, expected, found } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("trait_name", rsfmt.debug_str(trait_name)), ("expected", "${expected}"), ("found", "${found}")]
+            debug_struct("ImplFnParamCount", fields)
+        }
+        .WrongTypeArgCount { name, expected, found } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("expected", "${expected}"), ("found", "${found}")]
+            debug_struct("WrongTypeArgCount", fields)
+        }
+        .Unsupported { what } => {
+            let fields: Vec<(str, str)> = [("what", rsfmt.debug_str(what))]
+            debug_struct("Unsupported", fields)
+        }
+        .Mismatch(x0) => "Mismatch(${x0.debug()})"
+        .MatchOnLogical(x0) => "MatchOnLogical(${x0.debug()})"
+        .WrongArgCount { callee, expected, found } => {
+            let fields: Vec<(str, str)> = [("callee", debug_opt_str(callee)), ("expected", "${expected}"), ("found", "${found}")]
+            debug_struct("WrongArgCount", fields)
+        }
+        .UnknownLabel { callee, label } => {
+            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee)), ("label", rsfmt.debug_str(label))]
+            debug_struct("UnknownLabel", fields)
+        }
+        .DuplicateArg { label } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            debug_struct("DuplicateArg", fields)
+        }
+        .LabelOnUnnamedCallee { label } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            debug_struct("LabelOnUnnamedCallee", fields)
+        }
+        .PatternFieldCount { ctor, expected, found } => {
+            let fields: Vec<(str, str)> = [("ctor", rsfmt.debug_str(ctor)), ("expected", "${expected}"), ("found", "${found}")]
+            debug_struct("PatternFieldCount", fields)
+        }
+        .MissingPatternFields { ctor, fields } => {
+            let fields: Vec<(str, str)> = [("ctor", rsfmt.debug_str(ctor)), ("fields", debug_strs(fields))]
+            debug_struct("MissingPatternFields", fields)
+        }
+        .NotNumeric { found, integer } => {
+            let fields: Vec<(str, str)> = [("found", found.debug()), ("integer", "${integer}")]
+            debug_struct("NotNumeric", fields)
+        }
+        .NegateUnsigned { ty } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug())]
+            debug_struct("NegateUnsigned", fields)
+        }
+        .IntLiteralOutOfRange { literal, ty } => {
+            let fields: Vec<(str, str)> = [("literal", rsfmt.debug_str(literal)), ("ty", ty.debug())]
+            debug_struct("IntLiteralOutOfRange", fields)
+        }
+        .NoField { ty, field } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            debug_struct("NoField", fields)
+        }
+        .NoFieldOrFunction { ty, name } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name))]
+            debug_struct("NoFieldOrFunction", fields)
+        }
+        .MethodNotCalled { ty, name, receiver } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name)), ("receiver", debug_opt_str(receiver))]
+            debug_struct("MethodNotCalled", fields)
+        }
+        .NoFields { ty, field } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            debug_struct("NoFields", fields)
+        }
+        .FieldOnUnknownType { field, call } => {
+            let fields: Vec<(str, str)> = [("field", rsfmt.debug_str(field)), ("call", "${call}")]
+            debug_struct("FieldOnUnknownType", fields)
+        }
+        .AmbiguousMethod { ty, name, field, qualified, receiver } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("name", rsfmt.debug_str(name)), ("field", "${field}"), ("qualified", debug_strs(qualified)), ("receiver", debug_opt_str(receiver))]
+            debug_struct("AmbiguousMethod", fields)
+        }
+        .OpaqueField { ty, field } => {
+            let fields: Vec<(str, str)> = [("ty", ty.debug()), ("field", rsfmt.debug_str(field))]
+            debug_struct("OpaqueField", fields)
+        }
+        .MissingParamType { param } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            debug_struct("MissingParamType", fields)
+        }
+        .MissingLocalFnParamType { param } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            debug_struct("MissingLocalFnParamType", fields)
+        }
+        .MissingInitParamType { handler, param } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            debug_struct("MissingInitParamType", fields)
+        }
+        .MissingLayerParamType { layer, param } => {
+            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("param", rsfmt.debug_str(param))]
+            debug_struct("MissingLayerParamType", fields)
+        }
+        .NonExhaustiveMatch { missing } => {
+            let fields: Vec<(str, str)> = [("missing", debug_strs(missing))]
+            debug_struct("NonExhaustiveMatch", fields)
+        }
+        .RefutableBinding { missing } => {
+            let fields: Vec<(str, str)> = [("missing", debug_strs(missing))]
+            debug_struct("RefutableBinding", fields)
+        }
+        .UnreachableArm => "UnreachableArm"
+        .UnhandledErrors { errors, declared, layer_arg } => {
+            let fields: Vec<(str, str)> = [("errors", debug_strs(errors)), ("declared", "${declared}"), ("layer_arg", debug_opt_layer_arg(layer_arg))]
+            debug_struct("UnhandledErrors", fields)
+        }
+        .NotAnError { found } => {
+            let fields: Vec<(str, str)> = [("found", found.debug())]
+            debug_struct("NotAnError", fields)
+        }
+        .EscapeArmNotError => "EscapeArmNotError"
+        .EscapeWildcardGuard => "EscapeWildcardGuard"
+        .ErrorSetMismatch { expected, found } => {
+            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            debug_struct("ErrorSetMismatch", fields)
+        }
+        .UnraisedError { error } => {
+            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error))]
+            debug_struct("UnraisedError", fields)
+        }
+        .NoErrorRaised => "NoErrorRaised"
+        .DivertOperand { found } => {
+            let fields: Vec<(str, str)> = [("found", found.debug())]
+            debug_struct("DivertOperand", fields)
+        }
+        .RejoinNothing { errors } => {
+            let fields: Vec<(str, str)> = [("errors", debug_strs(errors))]
+            debug_struct("RejoinNothing", fields)
+        }
+        .RejoinUnraised { error } => {
+            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error))]
+            debug_struct("RejoinUnraised", fields)
+        }
+        .ResultNotError { found } => {
+            let fields: Vec<(str, str)> = [("found", found.debug())]
+            debug_struct("ResultNotError", fields)
+        }
+        .PublicAbsence { error, decl } => {
+            let fields: Vec<(str, str)> = [("error", rsfmt.debug_str(error)), ("decl", rsfmt.debug_str(decl))]
+            debug_struct("PublicAbsence", fields)
+        }
+        .UnusedLabelProvider { label } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            debug_struct("UnusedLabelProvider", fields)
+        }
+        .UnknownOperation { effect, op } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("op", rsfmt.debug_str(op))]
+            debug_struct("UnknownOperation", fields)
+        }
+        .UnhandledEffects { effects, context, in_task, hosts, process, bound, external } => {
+            let fields: Vec<(str, str)> = [("effects", debug_strs(effects)), ("context", context.debug()), ("in_task", "${in_task}"), ("hosts", debug_strs(hosts)), ("process", "${process}"), ("bound", debug_opt_bound(bound)), ("external", debug_opt_str(external))]
+            debug_struct("UnhandledEffects", fields)
+        }
+        .EffectSetMismatch { expected, found, widened, external } => {
+            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found)), ("widened", "${widened}"), ("external", debug_opt_str(external))]
+            debug_struct("EffectSetMismatch", fields)
+        }
+        .MissingHandlerOps { handler, ops, members } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("ops", debug_strs(ops)), ("members", debug_strs(members))]
+            debug_struct("MissingHandlerOps", fields)
+        }
+        .MissingMemberArgs { member, effect, params } => {
+            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("params", debug_strs(params))]
+            debug_struct("MissingMemberArgs", fields)
+        }
+        .BoundLayer { layer } => {
+            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer))]
+            debug_struct("BoundLayer", fields)
+        }
+        .BoundLabelItem { item, name, effect } => {
+            let fields: Vec<(str, str)> = [("item", rsfmt.debug_str(item)), ("name", rsfmt.debug_str(name)), ("effect", rsfmt.debug_str(effect))]
+            debug_struct("BoundLabelItem", fields)
+        }
+        .MemberOutsideInit { member, effect } => {
+            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect))]
+            debug_struct("MemberOutsideInit", fields)
+        }
+        .SharedOperationName { handler, op, first, second, is_member } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("op", rsfmt.debug_str(op)), ("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second)), ("is_member", "${is_member}")]
+            debug_struct("SharedOperationName", fields)
+        }
+        .RepeatedHandlerEffect { handler, effect, is_member } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("is_member", "${is_member}")]
+            debug_struct("RepeatedHandlerEffect", fields)
+        }
+        .MissingCapabilityEffects { expected, found, missing } => {
+            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found)), ("missing", debug_strs(missing))]
+            debug_struct("MissingCapabilityEffects", fields)
+        }
+        .InnerHandlerMismatch { handler, member, effect, reason } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("reason", reason.debug())]
+            debug_struct("InnerHandlerMismatch", fields)
+        }
+        .DuplicateHandlerOp { op } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op))]
+            debug_struct("DuplicateHandlerOp", fields)
+        }
+        .HandlerOpArgCount { op, expected, found } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("expected", "${expected}"), ("found", "${found}")]
+            debug_struct("HandlerOpArgCount", fields)
+        }
+        .HandlerCycle { cycle } => {
+            let fields: Vec<(str, str)> = [("cycle", debug_strs(cycle))]
+            debug_struct("HandlerCycle", fields)
+        }
+        .ConstCycle { cycle } => {
+            let fields: Vec<(str, str)> = [("cycle", debug_strs(cycle))]
+            debug_struct("ConstCycle", fields)
+        }
+        .HandlerCtorOutsideInit { handler } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            debug_struct("HandlerCtorOutsideInit", fields)
+        }
+        .MissingInit { handler } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            debug_struct("MissingInit", fields)
+        }
+        .MissingInitArgs { handler, params } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("params", debug_strs(params))]
+            debug_struct("MissingInitArgs", fields)
+        }
+        .MissingLayerArgs { layer, params } => {
+            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("params", debug_strs(params))]
+            debug_struct("MissingLayerArgs", fields)
+        }
+        .UnexpectedInitArgs { name, kind } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("kind", rsfmt.debug_str(kind))]
+            debug_struct("UnexpectedInitArgs", fields)
+        }
+        .ReleaseFails { handler, errors } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("errors", debug_strs(errors))]
+            debug_struct("ReleaseFails", fields)
+        }
+        .DuplicateLayerEffect { layer, effect, first, second, is_member } => {
+            let fields: Vec<(str, str)> = [("layer", rsfmt.debug_str(layer)), ("effect", rsfmt.debug_str(effect)), ("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second)), ("is_member", "${is_member}")]
+            debug_struct("DuplicateLayerEffect", fields)
+        }
+        .LayerCycle { cycle } => {
+            let fields: Vec<(str, str)> = [("cycle", debug_strs(cycle))]
+            debug_struct("LayerCycle", fields)
+        }
+        .LabelBase { label, base, reason } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("reason", reason.debug())]
+            debug_struct("LabelBase", fields)
+        }
+        .NotALabel { name, by } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("by", "${by}")]
+            debug_struct("NotALabel", fields)
+        }
+        .LabelMismatch { label, base, provider, provided } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("provider", rsfmt.debug_str(provider)), ("provided", rsfmt.debug_str(provided))]
+            debug_struct("LabelMismatch", fields)
+        }
+        .LabelProvidedTwice { label } => {
+            let fields: Vec<(str, str)> = [("label", rsfmt.debug_str(label))]
+            debug_struct("LabelProvidedTwice", fields)
+        }
+        .HandlerOfLabel { handler, label, base, owner } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("label", rsfmt.debug_str(label)), ("base", rsfmt.debug_str(base)), ("owner", debug_opt_str(owner))]
+            debug_struct("HandlerOfLabel", fields)
+        }
+        .HostEffectHandler { handler, effect, is_member } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("is_member", "${is_member}")]
+            debug_struct("HostEffectHandler", fields)
+        }
+        .IntrinsicHandler { handler, effect, provider, is_member } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("effect", rsfmt.debug_str(effect)), ("provider", rsfmt.debug_str(provider)), ("is_member", "${is_member}")]
+            debug_struct("IntrinsicHandler", fields)
+        }
+        .OpTypeParams { op } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op))]
+            debug_struct("OpTypeParams", fields)
+        }
+        .UseHostEffect { effect, external } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("external", "${external}")]
+            debug_struct("UseHostEffect", fields)
+        }
+        .ExternalUses { function, external } => {
+            let fields: Vec<(str, str)> = [("function", rsfmt.debug_str(function)), ("external", "${external}")]
+            debug_struct("ExternalUses", fields)
+        }
+        .EffectWithoutOps { effect } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect))]
+            debug_struct("EffectWithoutOps", fields)
+        }
+        .SuspendMismatch { op, effect, suspend } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("effect", rsfmt.debug_str(effect)), ("suspend", "${suspend}")]
+            debug_struct("SuspendMismatch", fields)
+        }
+        .SuspendingFnOp { op, call } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("call", call.debug())]
+            debug_struct("SuspendingFnOp", fields)
+        }
+        .SuspendingMemberPart { member, effect, call } => {
+            let fields: Vec<(str, str)> = [("member", rsfmt.debug_str(member)), ("effect", rsfmt.debug_str(effect)), ("call", call.debug())]
+            debug_struct("SuspendingMemberPart", fields)
+        }
+        .SuspendAfterResume { call, resume, passed } => {
+            let fields: Vec<(str, str)> = [("call", call.debug()), ("resume", debug_span(resume)), ("passed", "${passed}")]
+            debug_struct("SuspendAfterResume", fields)
+        }
+        .NotImmediate { effects, sets, required } => {
+            let fields: Vec<(str, str)> = [("effects", debug_strs(effects)), ("sets", debug_strs(sets)), ("required", required.debug())]
+            debug_struct("NotImmediate", fields)
+        }
+        .CallbackEffects { effects, callee, bound_item, externals } => {
+            let fields: Vec<(str, str)> = [("effects", debug_strs(effects)), ("callee", debug_opt_str(callee)), ("bound_item", "${bound_item}"), ("externals", debug_strs(externals))]
+            debug_struct("CallbackEffects", fields)
+        }
+        .CallbackCapabilities { caps, callee } => {
+            let fields: Vec<(str, str)> = [("caps", debug_strs(caps)), ("callee", rsfmt.debug_str(callee))]
+            debug_struct("CallbackCapabilities", fields)
+        }
+        .InfiniteSet { var, set, effects } => {
+            let fields: Vec<(str, str)> = [("var", var.debug()), ("set", set.debug()), ("effects", "${effects}")]
+            debug_struct("InfiniteSet", fields)
+        }
+        .BorrowedPosition => "BorrowedPosition"
+        .CapabilityLeak { cap, from, made_at } => {
+            let fields: Vec<(str, str)> = [("cap", rsfmt.debug_str(cap)), ("from", from.debug()), ("made_at", debug_opt_span(made_at))]
+            debug_struct("CapabilityLeak", fields)
+        }
+        .CapabilitySetMismatch { expected, found } => {
+            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            debug_struct("CapabilitySetMismatch", fields)
+        }
+        .CapabilityInOpResult { op, ty } => {
+            let fields: Vec<(str, str)> = [("op", rsfmt.debug_str(op)), ("ty", rsfmt.debug_str(ty))]
+            debug_struct("CapabilityInOpResult", fields)
+        }
+        .BoundTypeOutsideHandler { ty, effect } => {
+            let fields: Vec<(str, str)> = [("ty", rsfmt.debug_str(ty)), ("effect", rsfmt.debug_str(effect))]
+            debug_struct("BoundTypeOutsideHandler", fields)
+        }
+        .ImmediateOnNonEffect { param } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param))]
+            debug_struct("ImmediateOnNonEffect", fields)
+        }
+        .CapabilityOnSet { param, set } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("set", set.debug())]
+            debug_struct("CapabilityOnSet", fields)
+        }
+        .AutoTraitImpl { trait_name } => {
+            let fields: Vec<(str, str)> = [("trait_name", rsfmt.debug_str(trait_name))]
+            debug_struct("AutoTraitImpl", fields)
+        }
+        .SetAsType => "SetAsType"
+        .EffectAsType { name } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name))]
+            debug_struct("EffectAsType", fields)
+        }
+        .MissingEffectTypeArgs { effect, params, handler } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("params", debug_strs(params)), ("handler", debug_opt_str(handler))]
+            debug_struct("MissingEffectTypeArgs", fields)
+        }
+        .EffectParamNotType { effect, param } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("param", rsfmt.debug_str(param))]
+            debug_struct("EffectParamNotType", fields)
+        }
+        .HandlerParamNotType { handler, param } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            debug_struct("HandlerParamNotType", fields)
+        }
+        .UnusedHandlerParam { handler, param } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("param", rsfmt.debug_str(param))]
+            debug_struct("UnusedHandlerParam", fields)
+        }
+        .InnerHandlerTypeParams { handler } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler))]
+            debug_struct("InnerHandlerTypeParams", fields)
+        }
+        .HandlerArgsUnknown { handler, reason } => {
+            let fields: Vec<(str, str)> = [("handler", rsfmt.debug_str(handler)), ("reason", reason.debug())]
+            debug_struct("HandlerArgsUnknown", fields)
+        }
+        .SetArgMismatch { param, ty, effects, found } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("ty", rsfmt.debug_str(ty)), ("effects", "${effects}"), ("found", rsfmt.debug_str(found))]
+            debug_struct("SetArgMismatch", fields)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum HandlerArgsReason {
+    /// Nothing determines them, at an item of a `with` or on the right of `by`.
+    Unknown
+    /// Nothing determines them at an item of a layer, which infers them only from the arguments
+    /// of init (`[effect.layer]`).
+    Layer
+    /// Two or more effects of the body, or of the requirements of the other items, fit. The
+    /// first two, displayed.
+    Several { first: str, second: str }
+    /// The item may override an effect of another item of the same `with`: the effect, that
+    /// item's handler, and where that item is written.
+    Overrides { effect: str, other: str, at: emela.resolve.hir.Span }
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn HandlerArgsReason.debug(k: HandlerArgsReason) -> str {
+    match k {
+        .Unknown => "Unknown"
+        .Layer => "Layer"
+        .Several { first, second } => {
+            let fields: Vec<(str, str)> = [("first", rsfmt.debug_str(first)), ("second", rsfmt.debug_str(second))]
+            debug_struct("Several", fields)
+        }
+        .Overrides { effect, other, at } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("other", rsfmt.debug_str(other)), ("at", debug_span(at))]
+            debug_struct("Overrides", fields)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum SuspendingCall {
+    /// A call of a suspend fn operation.
+    Op { effect: str, op: str }
+    /// A call of an `@external suspend fn`.
+    External { callee: str }
+    /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
+    /// (`[effect.decl]`).
+    Member { effect: str, member: str }
+    /// A call of a function or function value whose R is not Immediate. `callee` is the name of
+    /// the function or local variable called; `effects` lists the effects in R that may suspend
+    /// (those with a suspend fn, or Async).
+    Fn { callee: Option<str>, effects: Vec<str> }
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn SuspendingCall.debug(k: SuspendingCall) -> str {
+    match k {
+        .Op { effect, op } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("op", rsfmt.debug_str(op))]
+            debug_struct("Op", fields)
+        }
+        .External { callee } => {
+            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee))]
+            debug_struct("External", fields)
+        }
+        .Member { effect, member } => {
+            let fields: Vec<(str, str)> = [("effect", rsfmt.debug_str(effect)), ("member", rsfmt.debug_str(member))]
+            debug_struct("Member", fields)
+        }
+        .Fn { callee, effects } => {
+            let fields: Vec<(str, str)> = [("callee", debug_opt_str(callee)), ("effects", debug_strs(effects))]
+            debug_struct("Fn", fields)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum LabelBaseReason {
+    /// The base is a label itself, of the effect named. A label's base is always an effect with
+    /// operations.
+    Label(str)
+    /// The base is a built-in effect that only the runtime or a scope function provides.
+    BuiltIn
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn LabelBaseReason.debug(k: LabelBaseReason) -> str {
+    match k {
+        .Label(x0) => "Label(${rsfmt.debug_str(x0)})"
+        .BuiltIn => "BuiltIn"
+    }
+}
+
+@derive(Eq)
+pub enum ImmediateSource {
+    /// A bound `R: Immediate` on type parameter `param` of `callee`.
+    Bound { param: str, callee: str }
+    /// A callback passed to an external function (spec 9.5).
+    ExternalCallback { callee: str }
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn ImmediateSource.debug(k: ImmediateSource) -> str {
+    match k {
+        .Bound { param, callee } => {
+            let fields: Vec<(str, str)> = [("param", rsfmt.debug_str(param)), ("callee", rsfmt.debug_str(callee))]
+            debug_struct("Bound", fields)
+        }
+        .ExternalCallback { callee } => {
+            let fields: Vec<(str, str)> = [("callee", rsfmt.debug_str(callee))]
+            debug_struct("ExternalCallback", fields)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum InnerHandlerMismatch {
+    /// Its init does not take the parameters of the member (`params` as declared, displayed);
+    /// `found` is what the init takes, or `None` without an init.
+    Params { params: str, found: Option<str> }
+    /// It implements another effect than the member declares.
+    Effect { expected: str, found: str }
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn InnerHandlerMismatch.debug(k: InnerHandlerMismatch) -> str {
+    match k {
+        .Params { params, found } => {
+            let fields: Vec<(str, str)> = [("params", rsfmt.debug_str(params)), ("found", debug_opt_str(found))]
+            debug_struct("Params", fields)
+        }
+        .Effect { expected, found } => {
+            let fields: Vec<(str, str)> = [("expected", rsfmt.debug_str(expected)), ("found", rsfmt.debug_str(found))]
+            debug_struct("Effect", fields)
+        }
+    }
+}
+
+@derive(Eq)
+pub enum EffectContext {
+    /// A `uses` clause written on the fn (spec 9.3).
+    Declared
+    /// A const's value, which cannot have effects (spec 5.6).
+    Const
+    /// `main`, whose R must be empty except for Async and ProcessHost (spec 8.3,
+    /// `[effect.host]`).
+    Main
+    /// A test function, whose R must be empty except for Async and ProcessHost (spec 13.3).
+    Test { name: str }
+    /// An `@export` fn, whose R must be empty except for Async (`[ext.export]`) and, for an entry
+    /// adapter and a fn made by `@entry`, the host effects that the adapter declares
+    /// (`[ext.entry]`). `hosts` lists the host effects other than Async.
+    Export { name: str, hosts: Vec<str> }
+    /// The arguments of a layer item, which MUST be pure (`[effect.layer]`).
+    LayerArg(LayerArg)
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn EffectContext.debug(k: EffectContext) -> str {
+    match k {
+        .Declared => "Declared"
+        .Const => "Const"
+        .Main => "Main"
+        .Test { name } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name))]
+            debug_struct("Test", fields)
+        }
+        .Export { name, hosts } => {
+            let fields: Vec<(str, str)> = [("name", rsfmt.debug_str(name)), ("hosts", debug_strs(hosts))]
+            debug_struct("Export", fields)
+        }
+        .LayerArg(x0) => "LayerArg(${x0.debug()})"
+    }
+}
+
+@derive(Eq)
+pub enum LeakFrom {
+    /// The `with` that made it.
+    With
+    /// A function that provides its effect, or the capability, to the function passed to it
+    /// (`Task.Group`).
+    Call(str)
+    /// An operation, the init or the release of the handler whose `self` it is.
+    Handler(str)
+    /// A function placed at a quantified function type, which receives the capability.
+    Quantified
+}
+
+/// The Rust derived `Debug` (`{:?}`), which the tests print.
+pub fn LeakFrom.debug(k: LeakFrom) -> str {
+    match k {
+        .With => "With"
+        .Call(x0) => "Call(${rsfmt.debug_str(x0)})"
+        .Handler(x0) => "Handler(${rsfmt.debug_str(x0)})"
+        .Quantified => "Quantified"
+    }
+}
+
+/// A bound item that provides an effect only through its capability
+/// (`DiagnosticKind.UnhandledEffects`).
+@derive(Eq)
+pub struct BoundItem {
+    /// The item, as written in the `with`.
+    pub span: emela.resolve.hir.Span
+    /// The name it is bound to.
+    pub name: str
+    /// The effect it would provide by name without the name.
+    pub effect: str
+}
+
+pub fn BoundItem.debug(b: BoundItem) -> str {
+    debug_struct("BoundItem", [("span", debug_span(b.span)), ("name", rsfmt.debug_str(b.name)), ("effect", rsfmt.debug_str(b.effect))])
+}
+
+/// The host effects that the entry of this context provides (`[effect.host]`), Async first.
+/// Empty for a context that is not an entry.
+pub fn EffectContext.provided_hosts(c: EffectContext) -> Vec<str> {
+    match c {
+        .Main => ["Async", "ProcessHost"]
+        .Test { .. } => ["Async", "ProcessHost"]
+        .Export { hosts, .. } => {
+            let all: Vec<str> = ["Async"]
+            for h in hosts {
+                all.push(h.clone())
+            }
+            all
+        }
+        _ => []
+    }
+}
+
+/// An item of a layer with arguments (`WorkerKv(binding: "KV")` in `layer AppLive`), where E and
+/// R MUST be empty (`[effect.layer]`).
+@derive(Eq)
+pub struct LayerArg {
+    pub layer: str
+    pub handler: str
+}
+
+pub fn LayerArg.debug(a: LayerArg) -> str {
+    debug_struct("LayerArg", [("layer", rsfmt.debug_str(a.layer)), ("handler", rsfmt.debug_str(a.handler))])
+}
+
+/// Otherwise an error.
+pub fn DiagnosticKind.is_warning(k: DiagnosticKind) -> bool {
+    k is .UnreachableArm | .UnraisedError { .. } | .NoErrorRaised | .RejoinUnraised { .. } | .PublicAbsence { .. } | .UnusedLabelProvider { .. } | .UnusedDerive { .. } | .MainValueDiscarded { .. } | .UnusedTypeParam { .. }
+}
+
+/// The contents of `DiagnosticKind.MatchOnLogical`.
+@derive(Eq)
+pub struct MatchOnLogical {
+    pub error: TypeError
+    /// `&&` or `||`.
+    pub op: str
+    /// The whole operator expression.
+    pub scrutinee: emela.resolve.hir.Span
+}
+
+pub fn MatchOnLogical.debug(m: MatchOnLogical) -> str {
+    debug_struct("MatchOnLogical", [("error", m.error.debug()), ("op", rsfmt.debug_str(m.op)), ("scrutinee", debug_span(m.scrutinee))])
+}

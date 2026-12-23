@@ -1,0 +1,14 @@
+/// Checks the rendering of the Rust `Debug` against lines of the Rust snapshots.
+namespace emela.types.debug_tests
+
+test "debug_matches_rust_derive" {
+    let span = emela.resolve.hir.Span { module: emela.resolve.ModuleId.from_index(0), range: cst.TextRange.new(709, 715) }
+    let leak = emela.types.DiagnosticKind.CapabilityLeak { cap: "x", from: .With, made_at: .Some(span) }
+    assert leak.debug() == "CapabilityLeak { cap: \"x\", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 709..715 }) }"
+    let call = emela.types.DiagnosticKind.CapabilityLeak { cap: "s", from: .Call("Main.apply"), made_at: .None }
+    assert call.debug() == "CapabilityLeak { cap: \"s\", from: Call(\"Main.apply\"), made_at: None }"
+    let divert = emela.types.DiagnosticKind.DivertOperand { found: .Var(emela.types.TyVar.from_index(1)) }
+    assert divert.debug() == "DivertOperand { found: Var(TyVar(1)) }"
+    assert emela.types.DiagnosticKind.ResultNotError { found: emela.types.UNIT }.debug() == "ResultNotError { found: Prim(Unit) }"
+    assert emela.types.DiagnosticKind.SetAsType.debug() == "SetAsType"
+}
