@@ -1,0 +1,8 @@
+namespace emela.driver.run_tests
+
+test "shell_words" {
+    assert emela.driver.shell_word("main.wasm") == "main.wasm"
+    assert emela.driver.shell_word("p3=y") == "p3=y"
+    assert emela.driver.shell_word("") == "''"
+    assert emela.driver.shell_word("$$HOME") == "'$$HOME'"
+}
