@@ -232,19 +232,21 @@ priv fn Verifier.all_compatible(v: Verifier, xs: [TypeId], ys: [TypeId]) -> bool
 }
 
 /// Visits `e` with `seg` on the path and returns its type.
+///
+/// Every push onto `Verifier.path` is followed by `defer v.pop_path()`, so the step leaves the
+/// path on every exit of its block.
 priv fn Verifier.sub(mut v: Verifier, move seg: Seg, e: Expr) -> TypeId {
     v.path.push(seg)
-    let t = v.expr(e)
-    let _ = v.path.pop() ?? Seg.Name("")
-    t
+    defer v.pop_path()
+    v.expr(e)
 }
 
 /// Visits `e` with `seg` on the path and checks it against `expected`.
 priv fn Verifier.sub_expect(mut v: Verifier, move seg: Seg, e: Expr, expected: TypeId) {
     v.path.push(seg)
+    defer v.pop_path()
     let t = v.expr(e)
     v.expect(t, expected, "value")
-    v.pop_path()
 }
 
 priv fn Verifier.pop_path(mut v: Verifier) {
@@ -272,15 +274,16 @@ priv fn Verifier.expr(mut v: Verifier, e: Expr) -> TypeId {
         match cur {
             .Let { var, value, body } => {
                 v.path.push(.Local(var))
+                defer v.pop_path()
                 let t = v.expr(value)
                 let want = v.t.m.locals[var.index()].ty
                 v.expect(t, want, "value")
-                v.pop_path()
                 continue(body)
             }
             .With { binds, body } => {
                 for b in binds {
                     v.path.push(.Local(b.var))
+                    defer v.pop_path()
                     let t = v.expr(b.value)
                     let want = v.t.m.locals[b.var.index()].ty
                     v.expect(t, want, "value")
@@ -288,7 +291,6 @@ priv fn Verifier.expr(mut v: Verifier, e: Expr) -> TypeId {
                     if b.release is .Some(r) {
                         let _ = v.sub(.Name("release"), r.body)
                     }
-                    v.pop_path()
                 }
                 continue(body)
             }
@@ -382,10 +384,9 @@ priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
             let tys: Vec<TypeId> = []
             for i in 0..arms.len() {
                 v.path.push(.Index("arm", i))
+                defer v.pop_path()
                 v.pat(arms[i].pat, s)
-                let t = v.arm(arms[i])
-                v.pop_path()
-                tys.push(t)
+                tys.push(v.arm(arms[i]))
             }
             v.join(TypeId.NEVER, tys)
         }
@@ -394,6 +395,7 @@ priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
             let tys: Vec<TypeId> = []
             for i in 0..arms.len() {
                 v.path.push(.Index("arm", i))
+                defer v.pop_path()
                 let arm = arms[i]
                 match arm.pat {
                     .Ctor { ctor, .. } if v.t.m.enums[ctor.enum_id.index()].error => {
@@ -404,9 +406,7 @@ priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
                     .Wild => v.error("an escape arm `_` with a guard")
                     _ => v.error("an escape arm not matching an error")
                 }
-                let t = v.arm(arm)
-                v.pop_path()
-                tys.push(t)
+                tys.push(v.arm(arm))
             }
             v.join(b, tys)
         }
@@ -488,8 +488,8 @@ priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
                     tys.push(v.t.m.locals[x.index()].ty)
                 }
                 v.path.push(.Name("recur"))
+                defer v.pop_path()
                 v.args(args, tys)
-                v.pop_path()
             }
             TypeId.NEVER
         }
@@ -549,11 +549,11 @@ priv fn Verifier.node(mut v: Verifier, e: Expr) -> TypeId {
             }
             for i in 0..ops.len() {
                 v.path.push(.Index("op", i))
+                defer v.pop_path()
                 let t = v.expr(ops[i])
                 if i < def_ops.len() {
                     v.implementation(def_ops[i], t)
                 }
-                v.pop_path()
             }
             v.t.intern(Type.Handler(effect))
         }
@@ -769,11 +769,11 @@ priv fn Verifier.lambda(mut v: Verifier, params: [Local], ty: TypeId, body: Expr
         v.error("a lambda whose type takes evidence without an evidence parameter")
     }
     let loops = std.mem.replace(mut v.loops, [])
+    defer v.loops = loops
     v.path.push(.Name("lambda"))
+    defer v.pop_path()
     let t = v.expr(body)
     v.expect(t, f.ret, "body")
-    v.pop_path()
-    v.loops = loops
 }
 
 /// Checks a pattern against the type of the value it matches.
