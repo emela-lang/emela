@@ -224,13 +224,13 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
     match which {
         .Deferred => {
             if name == "complete" {
-                return .Some(fiber(.Complete, [.Var(cell), .Var(params[0])]))
+                return .Some(builtin_fiber(.Complete, [.Var(cell), .Var(params[0])]))
             }
             if name == "await" {
-                return .Some(fiber(.DeferredAwait, [.Var(cell)]))
+                return .Some(builtin_fiber(.DeferredAwait, [.Var(cell)]))
             }
             if name == "poll" {
-                return .Some(fiber(.Poll, [.Var(cell)]))
+                return .Some(builtin_fiber(.Poll, [.Var(cell)]))
             }
             .None
         }
@@ -238,7 +238,7 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
             if name == "offer" {
                 let closed = cx.std_error("Std.Queue", "QueueClosed")?
                 return .Some(.If {
-                    cond: fiber(.Offer, [.Var(cell), .Var(params[0])])
+                    cond: builtin_fiber(.Offer, [.Var(cell), .Var(params[0])])
                     then: emela.core.Expr.unit()
                     else_: fail_error(closed)
                 })
@@ -248,7 +248,7 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
                 let some = cx.module.some_ctor()
                 let x = cx.module.local("x", op.ret)
                 return .Some(.Match {
-                    scrutinee: fiber(.Take, [.Var(cell)])
+                    scrutinee: builtin_fiber(.Take, [.Var(cell)])
                     arms: [
                         emela.core.Arm { pat: .Ctor { ctor: some, fields: [.Bind(x)] }, guard: .None, body: .Var(x) },
                         emela.core.Arm { pat: .Wild, guard: .None, body: fail_error(closed) },
@@ -256,29 +256,29 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
                 })
             }
             if name == "try_offer" {
-                return .Some(fiber(.TryOffer, [.Var(cell), .Var(params[0])]))
+                return .Some(builtin_fiber(.TryOffer, [.Var(cell), .Var(params[0])]))
             }
             if name == "poll" {
-                return .Some(fiber(.QueuePoll, [.Var(cell)]))
+                return .Some(builtin_fiber(.QueuePoll, [.Var(cell)]))
             }
             if name == "size" {
-                return .Some(fiber(.Size, [.Var(cell)]))
+                return .Some(builtin_fiber(.Size, [.Var(cell)]))
             }
             if name == "close" {
-                return .Some(fiber(.Close, [.Var(cell)]))
+                return .Some(builtin_fiber(.Close, [.Var(cell)]))
             }
             .None
         }
         .Semaphore => {
             if name == "available" {
-                return .Some(fiber(.Available, [.Var(cell)]))
+                return .Some(builtin_fiber(.Available, [.Var(cell)]))
             }
             if name == "Permits" {
                 let opened = cx.permits(op.ret, cell, params[0], op.suspend)?
                 let ignored = cx.module.local("_", emela.core.TypeId.UNIT)
                 return .Some(.Let {
                     var: ignored
-                    value: fiber(.Acquire, [.Var(cell), .Var(params[0])])
+                    value: builtin_fiber(.Acquire, [.Var(cell), .Var(params[0])])
                     body: opened
                 })
             }
@@ -286,7 +286,7 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
                 let none = cx.std_error("Std.Semaphore", "NoPermits")?
                 let opened = cx.permits(op.ret, cell, params[0], op.suspend)?
                 return .Some(.If {
-                    cond: fiber(.TryAcquire, [.Var(cell), .Var(params[0])])
+                    cond: builtin_fiber(.TryAcquire, [.Var(cell), .Var(params[0])])
                     then: opened
                     else_: fail_error(none)
                 })
@@ -297,7 +297,7 @@ priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: eme
 }
 
 /// A concurrency operation of the Core IR (the Rust local closure `fiber`).
-priv fn fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+priv fn builtin_fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
     .Fiber { op, args }
 }
 

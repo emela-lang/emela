@@ -250,7 +250,7 @@ priv fn Lowerer.open_inner(mut cx: Lowerer, inner: emela.resolve.hir.DefId, move
     let release_ty = cx.release_fn_ty(suspend)
     if !is_stateful(item) {
         let value = generic_call(direct(f, ev, false), ty_args)
-        return (.Tuple([value, unit_release(release_ty)]), false)
+        return (.Tuple([value, member_unit_release(release_ty)]), false)
     }
     let (init, release) = cx.handler_fns(inner)
     let state_ty = cx.handler_state_ty(inner, item)
@@ -318,7 +318,7 @@ priv fn Lowerer.open_inner(mut cx: Lowerer, inner: emela.resolve.hir.DefId, move
 }
 
 /// The lambda `fn() { () }` of type `release_ty`: the release of an inner handler without state.
-priv fn unit_release(release_ty: emela.core.TypeId) -> emela.core.Expr {
+priv fn member_unit_release(release_ty: emela.core.TypeId) -> emela.core.Expr {
     .Lambda { params: [], ty: release_ty, body: emela.core.Expr.unit(), suspends: false }
 }
 
