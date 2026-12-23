@@ -374,11 +374,13 @@ pub fn plan(m: emela.lir.Module, f: emela.lir.Function, escaping: Set<emela.lir.
                     if !is_record(m, f, record, ctor, args) {
                         continue
                     }
-                    if on_defect.is_some() || on_suspend.is_some() {
-                        plan.deopts += 1
-                        continue
+                    let planned = try {
+                        if on_defect.is_some() || on_suspend.is_some() {
+                            fail Deopt.Landing
+                        }
+                        plan_record(f, record_escape, uses, id, record, ctor, args, mut plan)?
                     }
-                    if !plan_record(f, record_escape, uses, id, record, ctor, args, mut plan) {
+                    if planned.is_err() {
                         plan.deopts += 1
                     }
                 }
@@ -487,6 +489,33 @@ priv fn Plan.add(mut p: Plan, construction: emela.lir.StmtId, move reads: Vec<em
     }
 }
 
+/// Why a record is left alone: the "Deopt" list of the record contract, one variant per reason.
+/// [[emela.lir.opt.sra.plan]] counts every one in `Plan.deopts`.
+@derive(Copy, Eq)
+priv enum Deopt {
+    /// The construction has a defect landing or a suspension edge.
+    Landing
+    /// The escape analysis has no answer (`Unknown`), which is never read as "does not escape".
+    UnknownEscape
+    /// The record escapes (returned, failed with, stored, captured, passed on, boxed, live across
+    /// a suspension).
+    Escapes
+    /// The record has no field read and no tag switch.
+    Unused
+    /// A use is not a field read of the record's constructor or a tag switch.
+    OtherUse
+    /// A field is a reference (a nested record included), which this rule leaves to reference
+    /// counting.
+    ReferenceField
+    /// A tag switch has no arm for the record's variant.
+    NoArm
+    /// A field read has no destination, a defect landing or a suspension edge.
+    ReadNotPlain
+    /// A variable field has no read whose destination is used: its definition (which may have
+    /// effects) would be dropped with the reads.
+    UnreadVariableField
+}
+
 /// Whether `ctor` with `args` makes a record this rule may decompose: a single-variant enum that
 /// is neither an error enum nor `@external`, held as a reference, with at least one field.
 priv fn is_record(m: emela.lir.Module, f: emela.lir.Function, record: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.lir.Operand]) -> bool {
@@ -494,41 +523,41 @@ priv fn is_record(m: emela.lir.Module, f: emela.lir.Function, record: emela.lir.
     !def.error && !def.external && def.variants.len() == 1 && ctor.variant == 0 && !args.is_empty() && f.var(record).repr == .Ref
 }
 
-/// Adds the plan for one record to `plan`, or answers `false` when the record must be left alone.
+/// Adds the plan for one record to `plan`, or fails with the reason the record must be left alone.
 ///
 /// The Rust function takes the construction (`id`, `record`, `ctor`, `args`) as one
 /// `Construction<'a>` struct that borrows the arguments; a Blood struct with a `view [Operand]`
 /// field built from a `match` binding is refused (`type_mismatch`), so they are parameters here.
-priv fn plan_record(f: emela.lir.Function, record_escape: Option<view Set<emela.lir.VarId>>, uses: Map<emela.lir.VarId, Uses>, id: emela.lir.StmtId, record: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.lir.Operand], mut plan: Plan) -> bool {
+priv fn plan_record(f: emela.lir.Function, record_escape: Option<view Set<emela.lir.VarId>>, uses: Map<emela.lir.VarId, Uses>, id: emela.lir.StmtId, record: emela.lir.VarId, ctor: emela.core.CtorRef, args: [emela.lir.Operand], mut plan: Plan) fails { Deopt } {
     // A missing answer is `Unknown`: the pass must not read it as "does not escape".
     let .Some(escaping) = record_escape else {
-        return false
+        fail .UnknownEscape
     }
     if escaping.contains(record) {
-        return false
+        fail .Escapes
     }
     let .Some(used) = uses.get_view(record) else {
-        return false
+        fail .Unused
     }
     if used.other > 0 || !used.tuple_reads.is_empty() {
-        return false
+        fail .OtherUse
     }
     if used.field_reads.is_empty() && used.tag_switches.is_empty() {
-        return false
+        fail .Unused
     }
     // A reference field (a nested record included) would move an owned reference, which this rule
     // leaves to reference counting.
     if !all_scalar(f, args) {
-        return false
+        fail .ReferenceField
     }
     let switches: Vec<(emela.lir.StmtId, emela.lir.SeqId)> = []
     for switch in used.tag_switches {
         let .Switch { cases, default, .. } = f.stmt(switch) else {
-            return false
+            fail .OtherUse
         }
         // The arm of the only variant: its case, or the default when the switch has no case.
         let .Some(arm) = known_arm(cases, default, ctor.variant) else {
-            return false
+            fail .NoArm
         }
         switches.push((switch, arm))
     }
@@ -540,14 +569,14 @@ priv fn plan_record(f: emela.lir.Function, record_escape: Option<view Set<emela.
     let constants: Vec<(emela.lir.StmtId, emela.lir.Const)> = []
     for (read, index, read_ctor) in used.field_reads {
         if read_ctor != ctor || index >= args.len() {
-            return false
+            fail .OtherUse
         }
         let read_stmt = f.stmt(read)
         let .Some(dst) = read_stmt.dst() else {
-            return false
+            fail .ReadNotPlain
         }
         if !is_plain_let(read_stmt) {
-            return false
+            fail .ReadNotPlain
         }
         if is_used(uses, dst) {
             read_used[index] = true
@@ -561,11 +590,10 @@ priv fn plan_record(f: emela.lir.Function, record_escape: Option<view Set<emela.
         }
     }
     if has_unread_variable_field(args, read_used) {
-        return false
+        fail .UnreadVariableField
     }
     plan.add(id, move reads, move substitution, move constants, move switches)
     plan.records += 1
-    true
 }
 
 /// The arm a tag switch takes on the variant: the first case with its key, else the default.
