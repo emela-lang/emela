@@ -8,9 +8,14 @@ formatter ported from Rust prints byte for byte what the original printed.
 ```blood
 let a: pretty.Arena<pretty.Static> = pretty.Arena.new()
 let open = a.text("call(")
-let args = a.intersperse([a.text("first"), a.text("second")], a.concat([a.text(","), a.line()]))
+let first = a.text("first")
+let second = a.text("second")
+let comma = a.text(",")
+let sep = a.append(comma, a.line())
+let args = a.intersperse([first, second], sep)
 let body = a.nest(a.append(a.line_(), args), 4)
-let doc = a.group(a.concat([open, body, a.line_(), a.text(")")]))
+let close = a.text(")")
+let doc = a.group(a.concat([open, body, a.line_(), close]))
 pretty.render(mut a, doc, 80)   // "call(first, second)"
 pretty.render(mut a, doc, 10)   // "call(\n    first,\n    second\n)"
 ```

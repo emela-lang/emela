@@ -392,3 +392,18 @@ test "text_width counts display columns" {
     assert text_width("宽字") == 4
     assert text_width("\u{1f1ef}\u{1f1f5}") == 2
 }
+
+test "the README example" {
+    let a: Arena<Static> = Arena.new()
+    let open = a.text("call(")
+    let first = a.text("first")
+    let second = a.text("second")
+    let comma = a.text(",")
+    let sep = a.append(comma, a.line())
+    let args = a.intersperse([first, second], sep)
+    let body = a.nest(a.append(a.line_(), args), 4)
+    let close = a.text(")")
+    let doc = a.group(a.concat([open, body, a.line_(), close]))
+    assert render(mut a, doc, 80) == "call(first, second)"
+    assert render(mut a, doc, 10) == "call(\n    first,\n    second\n)"
+}
