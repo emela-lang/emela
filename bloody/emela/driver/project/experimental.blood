@@ -8,6 +8,70 @@
 /// belongs to.
 namespace emela.driver
 
+/// The prefix of the flag that enables a feature for one run: `--experimental-<name>`.
+pub const FLAG_PREFIX: str = "--experimental-"
+
+/// Where a feature is in its life (`[intro.experimental]`).
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// Enabled by `[experimental]` or by a flag.
+    Experimental
+    /// Always on. Its name is still accepted, with W2304, for at least one minor version.
+    Stable
+    /// Gone. Its name is accepted with W2304.
+    Removed
+}
+
+/// A feature in the table of `[intro.experimental]`, or one that has left it.
+@derive(Eq, Show)
+pub struct Feature {
+    /// Lower-case English words joined by `-` (`[intro.experimental]`).
+    pub name: str
+    /// The version that introduced it.
+    pub since: str
+    pub stage: Stage
+    /// What it changes, as in the table of `[intro.experimental]`. `--help` shows it.
+    pub summary: str
+}
+
+/// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.
+pub const CAPTURE_CHECKING: str = "capture-checking"
+
+/// Every feature the compiler knows, in the order of the table of `[intro.experimental]`. A
+/// feature that becomes stable or is removed stays here with its [[emela.driver.Stage]], so that
+/// its name is still accepted with W2304.
+pub const FEATURES: [Feature; 3] = [
+    Feature {
+        name: CAPTURE_CHECKING
+        since: "0.28.0"
+        stage: .Removed
+        summary: "Removed in 0.29: the types tell capabilities apart, and a capability that leaves the with that made it is E4405"
+    },
+    Feature {
+        name: emela.resolve.OPTION_ERROR_OPERATORS
+        since: "0.29.2"
+        stage: .Experimental
+        summary: "Postfix `!`, `?` and `?T?` operators, `Result[A, E]`, and `Option.Missing`"
+    },
+    Feature {
+        name: emela.resolve.UNSIGNED_INT
+        since: "0.29.2"
+        stage: .Experimental
+        summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, and the functions of std and the variants of `Shape` for them"
+    },
+]
+
+/// The features that can be enabled now, for the flags `--help` lists (`[cmd.build]`).
+pub fn experimental_features() -> Vec<Feature> {
+    let out: Vec<Feature> = []
+    for f in FEATURES {
+        if f.stage == .Experimental {
+            out.push(f.clone())
+        }
+    }
+    out
+}
+
 /// The experimental features enabled for one Pome (a Rust `BTreeSet<String>`: sorted, each name
 /// once).
 @derive(Eq, Show)
@@ -44,6 +108,26 @@ pub fn Features.names(f: Features) -> Vec<str> {
     f.names.clone()
 }
 
+/// The features a dependency enables, from the `[experimental]` of its own `Pome.toml`
+/// (`[module.pome]`; [[emela.pome.Manifest]]'s `experimental`, sorted by name). Names that are not
+/// experimental features are left out without a warning: W2304 is reported only when building that
+/// Pome (`[pome.manifest]`).
+pub fn dependency_features(settings: [(str, bool)]) -> Features {
+    features_enabled_in(FEATURES, settings)
+}
+
+/// [[emela.driver.dependency_features]] over the features of `registry` (the Rust `enabled_in`;
+/// public for the tests, which use a registry of their own).
+pub fn features_enabled_in(registry: [Feature], settings: [(str, bool)]) -> Features {
+    let names: Vec<str> = []
+    for (name, on) in settings {
+        if on && experimental_lookup(registry, name).is_ok() {
+            names.push(name.clone())
+        }
+    }
+    Features.new(names)
+}
+
 /// The features of the Pome being built and the warnings about its `[experimental]` (the Rust
 /// pair of `project_features`).
 pub struct ProjectFeatures {
@@ -54,9 +138,93 @@ pub struct ProjectFeatures {
 /// The features of the Pome being built, from its `Pome.toml` (`manifest`: its text and path;
 /// `.None` in single-file mode) and the flags of the command, with W2304 and W2305. `Pome.toml` is
 /// added to `sources` only when a diagnostic points into it.
-// pending: the port of `project_features_in` (stub: the flags only, no warnings).
 pub fn project_features(manifest: Option<(str, str)>, flags: Vec<str>, mut sources: SourceDb) -> ProjectFeatures {
-    let _ = manifest
-    let _ = sources.len()
-    ProjectFeatures { features: Features.new(flags), diagnostics: [] }
+    project_features_in(FEATURES, manifest, flags, mut sources)
+}
+
+/// [[emela.driver.project_features]] over the features of `registry` (public for the tests).
+pub fn project_features_in(registry: [Feature], manifest: Option<(str, str)>, flags: Vec<str>, mut sources: SourceDb) -> ProjectFeatures {
+    let enabled: Vec<str> = []
+    let diagnostics: Vec<Diagnostic> = []
+    // A file that is not TOML, or whose `[experimental]` is not a table, is left to the stages
+    // that read the rest of it: `[pome.manifest]` gives no rule for it here.
+    if manifest is .Some((text, path)) && experimental_table(text) is .Some(table) {
+        let file: Option<FileId> = .None
+        // In the order of the file, not of the names.
+        let entries = table.entries.clone()
+        entries.sort_by { a, b => a.key_span.start.cmp(b.key_span.start) }
+        for entry in entries {
+            // `[pome.manifest]`: an unknown, stable or removed name is reported whatever its
+            // value, and a value that is not a boolean besides.
+            let known = match experimental_lookup(registry, entry.key) {
+                .Ok(_) => true
+                .Err(warning) => {
+                    diagnostics.push(warning.at(experimental_at(mut sources, mut file, path, text, entry.key_span)))
+                    false
+                }
+            }
+            if entry.value.kind == .Bool {
+                if known && entry.value.b {
+                    enabled.push(entry.key.clone())
+                }
+            } else {
+                diagnostics.push(Diagnostic.warning("`[experimental].${entry.key}` must be `true` or `false`").with_code(emela.driver.code.EXPERIMENTAL_NOT_A_BOOLEAN).at(experimental_at(mut sources, mut file, path, text, entry.value.span)))
+            }
+        }
+    }
+    // A flag only adds (`[cmd.build]`). The same flag twice is reported once.
+    let sorted_flags = Features.new(flags).names()
+    for name in sorted_flags {
+        match experimental_lookup(registry, name) {
+            .Ok(_) => enabled.push(name.clone())
+            .Err(warning) => diagnostics.push(warning)
+        }
+    }
+    ProjectFeatures { features: Features.new(enabled), diagnostics }
+}
+
+/// `[experimental]` of `text`, if the text is TOML and it is a table (the Rust
+/// `toml::from_str::<File>(text).ok()?.experimental?`).
+priv fn experimental_table(text: str) -> Option<emela.pome.de.Value> {
+    let root = emela.pome.de.parse(text) catch {
+        emela.pome.de.Error { .. } => return .None
+    }
+    let .Some(i) = emela.pome.de.find(root, "experimental") else {
+        return .None
+    }
+    let table = root.entries[i].value.clone()
+    if table.kind != .Table {
+        return .None
+    }
+    .Some(table)
+}
+
+/// The location of `span` in `Pome.toml`, adding the file to `sources` on first use.
+priv fn experimental_at(mut sources: SourceDb, mut file: Option<FileId>, path: str, text: str, span: toml.Span) -> Location {
+    let id = match file {
+        .Some(id) => id
+        .None => {
+            let id = sources.add(path, text)
+            file = .Some(id)
+            id
+        }
+    }
+    .Span(Span.new(id, cst.TextRange.new(span.start.to_u32(), span.end.to_u32())))
+}
+
+/// The feature `name` if it can be enabled now; otherwise W2304 without a location (the Rust
+/// `lookup`).
+pub fn experimental_lookup(registry: [Feature], name: str) -> Result<Feature, Diagnostic> {
+    let message = "unknown experimental feature `$name`"
+    for feature in registry {
+        if feature.name == name {
+            message = match feature.stage {
+                .Experimental => return .Ok(feature.clone())
+                .Stable => "experimental feature `$name` is now stable and always on"
+                .Removed => "experimental feature `$name` was removed"
+            }
+            break
+        }
+    }
+    .Err(Diagnostic.warning(message).with_code(emela.driver.code.UNKNOWN_EXPERIMENTAL_FEATURE))
 }
