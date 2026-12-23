@@ -297,3 +297,286 @@ priv fn shell_plain(word: str) -> bool {
     }
     true
 }
+
+/// Where and for how long a child that the runner starts runs: the Rust thread-locals
+/// `PROGRAM_CWD` and `PROGRAM_TIMEOUT`, which `with_program_cwd` and `with_program_timeout` set
+/// around a whole `run` or `test`.
+///
+/// A service rather than a field of the options: the Rust harnesses set both around a call
+/// without passing them through it, and a service is Blood's scope for that. Where Rust writes
+/// `with_program_cwd(dir, || with_program_timeout(limit, || run(..)))`, Blood writes
+/// `provide { ProgramSettings.Unset, ProgramSettings.Cwd(dir), ProgramSettings.Timeout(limit_ns) } { run(..) }`
+/// (the wrapping layers sit over the base [[emela.driver.ProgramSettings.Unset]]). A `main` gets
+/// [[emela.driver.ProgramSettings.Unset]] without a `provide`.
+///
+/// Only the child changes directory; the driver's own filesystem stays where it was, so a
+/// relative entry is made absolute before the child starts ([[emela.driver.entry_for_child]]). A
+/// child still running after the timeout is killed, and the run or test that started it fails
+/// with a diagnostic saying so.
+pub service ProgramSettings default ProgramSettings.Unset {
+    /// The working directory of the child; `.None` keeps this process's.
+    fn cwd() -> Option<str>;
+    /// The longest the child may run, in nanoseconds; `.None` for no limit.
+    fn timeout_ns() -> Option<u64>;
+}
+
+/// Neither a working directory nor a timeout.
+pub layer ProgramSettings.Unset: ProgramSettings {
+    fn cwd() -> Option<str> {
+        .None
+    }
+
+    fn timeout_ns() -> Option<u64> {
+        .None
+    }
+}
+
+/// `dir` as the working directory of the child (the Rust `with_program_cwd`).
+pub layer ProgramSettings.Cwd(move dir: str): ProgramSettings needs { ProgramSettings } {
+    fn cwd() -> Option<str> {
+        .Some(dir.clone())
+    }
+
+    ..
+}
+
+/// `limit_ns` as the longest the child may run (the Rust `with_program_timeout`).
+pub layer ProgramSettings.Timeout(limit_ns: u64): ProgramSettings needs { ProgramSettings } {
+    fn timeout_ns() -> Option<u64> {
+        .Some(limit_ns)
+    }
+
+    ..
+}
+
+/// The `name` of the defect class, matching `$$Defect` in emela.codegen_js's runtime.
+pub const DEFECT_NAME: str = "Defect"
+/// The exit code when stopped by a defect.
+pub const DEFECT_EXIT_CODE: i32 = 101
+/// The exit code when stopped by an error that reached main (spec 14.3).
+pub const ERROR_EXIT_CODE: i32 = 1
+/// The exit code when main's continuation unwound while suspended (spec 14.5).
+pub const INTERRUPTED_EXIT_CODE: i32 = 130
+/// The `Symbol.for` key identifying failure values (`$$Fail` in emela.codegen_js's runtime). The
+/// key's function returns the error value shown.
+pub const FAIL_KEY: str = "emela.fail"
+
+/// This process's working directory (Rust's `std::env::current_dir`).
+priv fn current_dir() -> Option<str> needs { std.sys.Fs } {
+    (try std.path.resolve(".")).ok()
+}
+
+/// `entry` as the child names it: made absolute when the child runs in another directory
+/// ([[emela.driver.ProgramSettings]]) and it is relative.
+pub fn entry_for_child(entry: str) -> str needs { ProgramSettings, std.sys.Fs } {
+    if ProgramSettings.cwd().is_some() && !emela.resolve.path.is_absolute(entry) {
+        if current_dir() is .Some(dir) {
+            return emela.resolve.path.join(dir, entry)
+        }
+    }
+    entry.clone()
+}
+
+/// The work directory to preopen for wasmtime. It is made absolute before the child changes
+/// directory, so a relative [[emela.driver.ProgramSettings.Cwd]] directory is not resolved a
+/// second time inside it.
+priv fn preopen_dir() -> str needs { ProgramSettings, std.sys.Fs } {
+    let dir: str = ProgramSettings.cwd() ?? "."
+    if !emela.resolve.path.is_absolute(dir) {
+        if current_dir() is .Some(cwd) {
+            return emela.resolve.path.join(cwd, dir)
+        }
+    }
+    dir
+}
+
+/// The `wasmtime run` command for a WASI 0.3 component. Callers add the arguments of the
+/// program.
+///
+/// The output is a component exporting `wasi:cli/run@0.3.0`; p3 is not enabled by every wasmtime
+/// version, so the flag is explicit even where it is currently the default.
+///
+/// The program's work directory is preopened (the `--dir` equivalent), so `Std.FileSystem` sees
+/// the same directory the JS and C runs use. The path is the child's work directory
+/// ([[emela.driver.ProgramSettings]]) or `.` when the driver did not set one; the guest resolves
+/// relative paths against the preopen, which is what the JS and C handlers do against the process
+/// cwd.
+///
+/// The preopen is the sandbox root, not a view of the host's `/`: the guest can name only paths
+/// below it, and an absolute path or a `..` step that leaves it fails with WASI's
+/// `not-permitted` (reported by `Std.FileSystem` as `FileAccessDenied`). The directory is
+/// preopened for every wasm run because `Std.Process` constructs `SystemFileSystem` even when the
+/// program uses only `Console`; a component that does not import the file system cannot reach it.
+pub fn wasmtime_run_command(wasmtime: str, entry: str) -> ProgramCommand needs { ProgramSettings, std.sys.Fs } {
+    let args: Vec<str> = ["run", "-S", "p3=y", "--dir", preopen_dir(), entry_for_child(entry)]
+    ProgramCommand { program: wasmtime.clone(), args, cwd: ProgramSettings.cwd(), kind: .Wasmtime }
+}
+
+/// The command that runs the `.wasm` component `entry` with `wasmtime` (WASI 0.3). `args` are
+/// passed to the program. E9101 if the wasmtime is too old.
+pub fn wasmtime_command(entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    let wasmtime = wasmtime_program()
+    check_wasmtime_version(wasmtime)?
+    let command = wasmtime_run_command(wasmtime, entry)
+    for a in args {
+        command.args.push(a.clone())
+    }
+    command
+}
+
+/// The command that serves the HTTP service `entry` with `wasmtime serve -S p3=y,cli=y`
+/// (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
+/// too old.
+pub fn wasmtime_serve_command(entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    let wasmtime = wasmtime_program()
+    check_wasmtime_version(wasmtime)?
+    let all: Vec<str> = ["serve", "-S", "p3=y,cli=y"]
+    for a in args {
+        all.push(a.clone())
+    }
+    all.push(entry_for_child(entry))
+    ProgramCommand { program: wasmtime, args: all, cwd: ProgramSettings.cwd(), kind: .Wasmtime }
+}
+
+/// Runs the `.wasm` component `entry` with `wasmtime` (WASI 0.3). `args` are passed to the
+/// program.
+pub fn run_wasmtime(entry: str, args: [str], output: Output) -> RunOutput needs { ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    wasmtime_command(entry, args)?.run(output)?
+}
+
+/// `node <entry> <args...>`: `main.mjs` launches its `main`, and `serve.mjs` serves an HTTP
+/// service.
+pub fn node_command(node: str, entry: str, args: [str]) -> ProgramCommand needs { ProgramSettings, std.sys.Fs } {
+    let all: Vec<str> = [entry_for_child(entry)]
+    for a in args {
+        all.push(a.clone())
+    }
+    ProgramCommand { program: node.clone(), args: all, cwd: ProgramSettings.cwd(), kind: .JsHost }
+}
+
+/// Runs the `.mjs` `entry` on node. `args` are passed to the program.
+pub fn run_node(node: str, entry: str, args: [str], output: Output) -> RunOutput needs { ProgramSettings, std.sys.Fs, std.sys.Process } fails { Diagnostic } {
+    node_command(node, entry, args).run(output)?
+}
+
+/// The command that runs the executable `program` with `args`.
+pub fn native_command(program: str, args: [str]) -> ProgramCommand {
+    let all: Vec<str> = []
+    for a in args {
+        all.push(a.clone())
+    }
+    ProgramCommand { program: program.clone(), args: all, cwd: .None, kind: .Native }
+}
+
+/// Runs the program to the end ([[emela.driver.run_child]]).
+pub fn ProgramCommand.run(c: ProgramCommand, output: Output) -> RunOutput needs { ProgramSettings, std.sys.Process } fails { Diagnostic } {
+    let argv: Vec<str> = [c.program.clone()]
+    for a in c.args {
+        argv.push(a.clone())
+    }
+    let cmd = std.sys.argv_command(argv)
+    if c.cwd is .Some(dir) {
+        std.sys.in_dir(mut cmd, dir)
+    }
+    run_child(cmd, output) catch {
+        err => fail c.spawn_error(err)
+    }
+}
+
+/// Runs `cmd` to the end with its standard input inherited, through emela's stdio with
+/// [[emela.driver.Output.Inherit]] or capturing stdout and stderr with
+/// [[emela.driver.Output.Capture]], within the program timeout if there is one
+/// ([[emela.driver.ProgramSettings]]). A child still running at the timeout is killed.
+pub fn run_child(cmd: std.sys.Command, output: Output) -> RunOutput needs { ProgramSettings, std.sys.Process } fails { ChildError } {
+    let limit = ProgramSettings.timeout_ns()
+    let timed = cmd.clone()
+    if limit is .Some(ns) {
+        std.sys.timeout(mut timed, ns)
+    }
+    let stream: std.sys.Stream = match output {
+        .Inherit => .Inherit
+        .Capture => .Capture
+    }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: stream.clone(), stderr: stream, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(timed, options) catch {
+        e => fail ChildError.of_io(e)
+    }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    if output == .Capture {
+        let read: Result<(), std.sys.IoError> = try {
+            read_all_stdout(mut child, mut stdout, limit)?
+            read_all_stderr(mut child, mut stderr, limit)?
+        }
+        if read is .Err(e) {
+            child.abort()
+            fail child_failure(e, limit)
+        }
+    }
+    let exit: std.sys.Exit = match limit {
+        .None => child.wait() catch {
+            e => fail ChildError.of_io(e)
+        }
+        .Some(ns) => {
+            let waited: Result<std.sys.Exit, std.sys.IoError> = try wait_until_exit(mut child, ns)
+            match waited {
+                .Ok(exit) => {
+                    child.close_exit() catch {
+                        e => fail ChildError.of_io(e)
+                    }
+                    exit
+                }
+                .Err(e) => {
+                    child.abort()
+                    fail child_failure(e, limit)
+                }
+            }
+        }
+    }
+    RunOutput { code: exit_code(exit), stdout: stdout.into_vec(), stderr: stderr.into_vec() }
+}
+
+/// The error of a failed read or wait: the timeout's when the child ran past it.
+priv fn child_failure(e: std.sys.IoError, limit: Option<u64>) -> ChildError {
+    match limit {
+        .Some(ns) if e.kind == .TimedOut => ChildError.timed_out(ns)
+        _ => ChildError.of_io(e)
+    }
+}
+
+/// Reads the child's stdout to its end. With a limit, a read fails `TimedOut` once the child's
+/// budget (set from the limit) is spent.
+priv fn read_all_stdout(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, limit: Option<u64>) fails { std.sys.IoError } {
+    loop {
+        let n: u64 = match limit {
+            .Some(ns) => child.read_stdout_within(mut into, ns)?
+            .None => child.read_stdout_some(mut into)?
+        }
+        if n == 0 {
+            break
+        }
+    }
+}
+
+/// Reads the child's stderr to its end, as [[emela.driver.read_all_stdout]] does stdout.
+priv fn read_all_stderr(mut child: std.sys.IoChild, mut into: std.bytes.Bytes, limit: Option<u64>) fails { std.sys.IoError } {
+    loop {
+        let n: u64 = match limit {
+            .Some(ns) => child.read_stderr_within(mut into, ns)?
+            .None => child.read_stderr_some(mut into)?
+        }
+        if n == 0 {
+            break
+        }
+    }
+}
+
+/// Waits for the child to exit. Each wait lasts at most `slice_ns`; the child's budget ends the
+/// wait with `TimedOut`.
+priv fn wait_until_exit(mut child: std.sys.IoChild, slice_ns: u64) -> std.sys.Exit fails { std.sys.IoError } {
+    loop {
+        if child.wait_within(slice_ns)? is .Some(exit) {
+            break exit
+        }
+    }
+}

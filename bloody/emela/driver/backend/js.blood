@@ -1,0 +1,51 @@
+/// The output stage that turns the Core IR into JS with emela.codegen_js.
+namespace emela.driver
+
+pub const JS_ENTRY_FILE: str = "main.mjs"
+
+/// Turns one Core IR module into JS (the Rust `CoreJs`). The runtime is written to a sibling file
+/// and imported.
+///
+/// Lowering has already loopified self tail calls. This shape assumes a single module; the
+/// program must change once lowering emits several.
+pub layer Backend.Js: Backend needs { std.sys.Fs } {
+    fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        let options = emela.codegen_js.Options { runtime: .Import(.None) }
+        // Files `@external` points to are copied into the output and imported relatively.
+        let placed = match place(module, analysis.host_roots, "js") {
+            .Ok(p) => p
+            .Err(ds) => return .Err(ds)
+        }
+        let files: Vec<OutputFile> = [
+            OutputFile.of_text(JS_ENTRY_FILE, emela.codegen_js.emit_program(placed.module, options)),
+            OutputFile.of_text(emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
+        ]
+        if placed.module.http_service {
+            files.push(OutputFile.of_text(emela.codegen_js.SERVE_FILE, emela.codegen_js.SERVE))
+        }
+        files.append_move(bundled_outputs(placed.module))
+        files.append_move(move placed.files)
+        .Ok(BuildOutput { files, entry: JS_ENTRY_FILE })
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Node
+    }
+}
+
+/// Maps the IR's bundled JS host files ([[emela.core.Module]]'s `bundled_files`, without the C
+/// ones) to files under [[emela.codegen_js.BUNDLED_DIR]] in the output directory. The entry output
+/// (at the top of the output directory) imports them as `./emela_core/x.mjs`.
+pub fn bundled_outputs(module: emela.core.Module) -> Vec<OutputFile> {
+    let out: Vec<OutputFile> = []
+    for file in module.bundled_files {
+        if file.path.ends_with(".mjs") {
+            out.push(OutputFile.of_text("${emela.codegen_js.BUNDLED_DIR}/${file.path}", file.contents))
+        }
+    }
+    out
+}

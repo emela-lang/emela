@@ -484,3 +484,92 @@ pub fn build_with<F: Frontend<emela.core.Module>>(input: Input, mut frontend: F,
 pub fn build_only_diagnostic(command: str) -> Diagnostic {
     Diagnostic.error("`$command` is not available for a backend that only builds output").with_note("help: build the output and run it with the backend's toolchain and runner")
 }
+
+/// How `emela run` runs.
+pub struct RunOptions {
+    pub out_dir: str
+    /// The command of the JS host ([[emela.driver.js_host]]).
+    pub js_host: str
+    /// Arguments to the program.
+    pub args: Vec<str> = []
+    pub output: Output
+}
+
+/// What [[emela.driver.run]] leaves: the analysis and what the program did (the Rust pair).
+pub struct Ran {
+    pub analysis: Analysis
+    /// `.None` if diagnostics had errors or the program could not start.
+    pub output: Option<RunOutput>
+}
+
+/// The `emela run` stage: builds and runs the entry (on the JS host for JS, the executable for
+/// native). Without main in the entry, reports E2009 and does not start the program (spec 8.3).
+///
+/// `before_start` is called once after the build and before the program starts (even if the
+/// build fails), with the command that will start it (`.None` if there is none). The CLI prints
+/// diagnostics and the command there, so warnings show first even for programs that never end
+/// (servers). The run result is `.None` if diagnostics had errors or the program could not
+/// start. A diagnostic about failing to start the program is appended to the analysis after
+/// `before_start`.
+///
+/// Where and for how long the program runs comes from [[emela.driver.ProgramSettings]].
+pub fn run<F: Frontend<emela.core.Module>>(input: Input, mut frontend: F, options: RunOptions, before_start: (Analysis, Option<ProgramCommand>) -> ()) -> Ran needs { FileSystem, Backend, ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if Backend.runner() == .BuildOnly {
+        let checked: Analyzed<emela.core.Module> = check(input, mut frontend)
+        let analysis = checked.analysis
+        analysis.diagnostics.push(build_only_diagnostic("run"))
+        before_start(analysis, .None)
+        return Ran { analysis, output: .None }
+    }
+    let built = build_with(input, mut frontend, options.out_dir, true)
+    let analysis = built.analysis
+    let server = frontend.is_http_service()
+    let .Some(entry) = built.entry else {
+        before_start(analysis, .None)
+        return Ran { analysis, output: .None }
+    }
+    let command: Result<ProgramCommand, Diagnostic> = try run_command(entry, server, options)
+    match command {
+        .Ok(c) => before_start(analysis, .Some(c.clone()))
+        .Err(_) => before_start(analysis, .None)
+    }
+    let started: Result<RunOutput, Diagnostic> = match command {
+        .Ok(c) => try c.run(options.output)
+        .Err(d) => .Err(d.clone())
+    }
+    match started {
+        .Ok(output) => Ran { analysis, output: .Some(output) }
+        .Err(d) => {
+            analysis.diagnostics.push(d)
+            Ran { analysis, output: .None }
+        }
+    }
+}
+
+/// The command that starts the built `entry`: on the JS host (its `serve.mjs` for an HTTP
+/// service), the executable itself, or wasmtime. E9101 if the JS host or wasmtime is too old.
+priv fn run_command(entry: str, server: bool, options: RunOptions) -> ProgramCommand needs { Backend, ProgramSettings, std.sys.Fs, std.sys.Env, std.sys.Process } fails { Diagnostic } {
+    match Backend.runner() {
+        .Node => {
+            js_host_check_version(options.js_host)?
+            let script: str = if server { with_file_name(entry, emela.codegen_js.SERVE_FILE) } else { entry.clone() }
+            node_command(options.js_host, script, options.args)
+        }
+        .Native => native_command(entry, options.args)
+        .Wasmtime => if server {
+            wasmtime_serve_command(entry, options.args)?
+        } else {
+            wasmtime_command(entry, options.args)?
+        }
+        // Build-only backends return before a command is made.
+        .BuildOnly => fail build_only_diagnostic("run")
+    }
+}
+
+/// `path` with its last component replaced by `name` (Rust's `Path::with_file_name`).
+priv fn with_file_name(path: str, name: str) -> str {
+    match (try path.rfind("/")).ok() {
+        .Some(at) => "${path[0..at + 1]}$name"
+        .None => name.clone()
+    }
+}
