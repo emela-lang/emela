@@ -166,10 +166,15 @@ def main():
                 blood[target].append(rest)
     differ = 0
     total = 0
+    total_blood = 0
+    codes = collections.Counter()
     for kind, p in inputs:
         want = collections.Counter(k for k in oracle(p) if keep(k))
         got = collections.Counter(k for k in blood.get(p, []) if keep(k))
         total += sum(want.values())
+        total_blood += sum(got.values())
+        for k, n in want.items():
+            codes[k.split("\t", 1)[0]] += n
         if want != got:
             differ += 1
             print("== %s %s" % (kind, os.path.relpath(p, REPO)))
@@ -177,9 +182,10 @@ def main():
                 print("  oracle only: %s" % k)
             for k in sorted((got - want).elements()):
                 print("  blood only:  %s" % k)
-    print("%d inputs (%d projects, %d files), %d oracle diagnostics in scope, %d inputs differ"
+    print("%d inputs (%d projects, %d files), %d oracle and %d Blood diagnostics in scope, %d inputs differ"
           % (len(inputs), len(project_dirs) if not ONLY else sum(1 for k, _ in inputs if k == "project"),
-             len(files) if not ONLY else sum(1 for k, _ in inputs if k == "file"), total, differ))
+             len(files) if not ONLY else sum(1 for k, _ in inputs if k == "file"), total, total_blood, differ))
+    print("codes: " + ", ".join("%s %d" % (c, n) for c, n in sorted(codes.items())))
     sys.exit(1 if differ else 0)
 
 
