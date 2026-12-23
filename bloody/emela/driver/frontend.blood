@@ -317,7 +317,8 @@ priv fn sort_by_location(mut diagnostics: Vec<Diagnostic>) {
         while at > 0 && location_key(sorted[at - 1]) > key {
             at -= 1
         }
-        let _ = try sorted.insert(at, move d)
+        // `at <= sorted.len()`, so the insert cannot fail.
+        sorted.insert(at, move d) ?? ()
     }
     diagnostics = sorted
 }

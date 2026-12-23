@@ -65,7 +65,7 @@ pub fn write_files(out_dir: str, files: [OutputFile]) needs { std.sys.Fs } fails
                     std.sys.Fs.make_dir_all(dir)?
                 }
             }
-            std.sys.Fs.write(path, file.contents.clone())?
+            std.sys.Fs.write(path, file.contents)?
         } catch {
             std.sys.IoError { kind, .. } => fail Diagnostic.error("cannot write output: ${io_message(kind)}").with_code(emela.driver.code.CANNOT_WRITE_OUTPUT).at(.Path(path.clone()))
         }

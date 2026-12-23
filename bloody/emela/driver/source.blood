@@ -274,7 +274,10 @@ priv fn memory_clean(path: str) -> str {
         match c {
             .Normal(name) => parts.push(name.clone())
             .ParentDir => {
-                let _ = try parts.pop()
+                // Above the root stays at the root.
+                if !parts.is_empty() {
+                    parts.truncate(parts.len() - 1)
+                }
             }
             _ => {}
         }
@@ -288,10 +291,10 @@ priv fn memory_starts_with(file: str, dir: str) -> bool {
 }
 
 pub fn MemoryFiles.read_dir(fs: MemoryFiles, dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
-    let dir = memory_clean(dir)
+    let clean = memory_clean(dir)
     let entries: Vec<emela.resolve.DirEntry> = []
     for file in fs.paths {
-        let .Some(rest) = emela.resolve.path.strip_prefix(file, dir) else {
+        let .Some(rest) = emela.resolve.path.strip_prefix(file, clean) else {
             continue
         }
         let components = emela.resolve.path.components(rest)
@@ -305,17 +308,17 @@ pub fn MemoryFiles.read_dir(fs: MemoryFiles, dir: str) -> Vec<emela.resolve.DirE
         }
     }
     if entries.is_empty() {
-        fail emela.resolve.SourceFsError { message: "`$dir` not found" }
+        fail emela.resolve.SourceFsError { message: "`$clean` not found" }
     }
     entries
 }
 
 pub fn MemoryFiles.absolute(fs: MemoryFiles, path: str) -> str fails { IoError } {
-    let path = memory_clean(path)
-    if fs.is_file(path) || fs.is_dir(path) {
-        path
+    let clean = memory_clean(path)
+    if fs.is_file(clean) || fs.is_dir(clean) {
+        clean
     } else {
-        fail IoError { message: "`$path` not found" }
+        fail IoError { message: "`$clean` not found" }
     }
 }
 
@@ -331,9 +334,9 @@ pub fn MemoryFiles.is_file(fs: MemoryFiles, path: str) -> bool {
 }
 
 pub fn MemoryFiles.is_dir(fs: MemoryFiles, path: str) -> bool {
-    let path = memory_clean(path)
+    let clean = memory_clean(path)
     for file in fs.paths {
-        if file != path && memory_starts_with(file, path) {
+        if file != clean && memory_starts_with(file, clean) {
             return true
         }
     }
