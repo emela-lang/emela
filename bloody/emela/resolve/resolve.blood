@@ -195,13 +195,13 @@ pub fn resolve(modules: emela.resolve.ModuleMap, files: emela.resolve.ArenaMap<e
     for p in move others {
         ordered.push(p)
     }
-    let lw = Lower.new(move r)
     for p in move ordered {
         if files.get_view(p.module) is .Some(file) {
+            let lw = Lower.new(move r, p.module)
             lw.lower_item(file.tree, p)
+            r = lw.finish()
         }
     }
-    r = lw.finish()
     r.check_fn_field_names()
     // Reorder by module, and by position within a file; ties keep discovery order.
     let order: Map<str, u64> = Map.new()

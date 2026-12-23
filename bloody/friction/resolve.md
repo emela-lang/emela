@@ -79,9 +79,9 @@ and assigning a captured local from the closure of `update_at` is refused too. `
 ## A struct cannot hold a `mut` borrow
 
 The Rust `Lower<'r, 'a> { r: &'r mut Resolver<'a>, .. }` lives for one item. Workaround: `Lower`
-owns the resolver for the whole lowering phase (`Lower.new(move r)`, `Lower.finish(move lw)`) and
-resets its per-item state before each item; the syntax tree of the item's module is passed as a
-parameter.
+takes the resolver by `move` for one item and gives it back (`Lower.new(move r, module)`,
+`Lower.finish(move lw)`; the other fields start from their defaults); the syntax tree of the
+item's module is passed as a parameter.
 
 ## A function and a namespace cannot share a path
 

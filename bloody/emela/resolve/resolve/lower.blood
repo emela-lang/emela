@@ -5,9 +5,9 @@
 /// `lower/exprs.blood`, loop expressions in `lower/loops.blood`.
 ///
 /// The Rust `Lower` borrows the resolver mutably for one item. Here [[emela.resolve.resolver.Lower]]
-/// owns the resolver for the whole lowering phase ([[emela.resolve.resolver.Lower.new]],
-/// [[emela.resolve.resolver.Lower.finish]]) and resets its per-item state before each item, so
-/// `lw.r` reads as the Rust `self.r`. The syntax tree of the item's module is the parameter `t`.
+/// takes the resolver for one item and gives it back ([[emela.resolve.resolver.Lower.new]],
+/// [[emela.resolve.resolver.Lower.finish]]), so `lw.r` reads as the Rust `self.r`. The syntax tree
+/// of the item's module is the parameter `t`.
 namespace emela.resolve.resolver
 
 /// A `use E` written as an expression (W4401, `[effect.use]`), reported when the item is done.
@@ -65,105 +65,67 @@ pub fn Binder.new() -> Binder {
     Binder { names: [] }
 }
 
+/// The lowering of one item. Every field but `r` and `module` starts from its default for each
+/// item, so nothing carries over from one item to the next.
 pub struct Lower {
     pub r: Resolver
     module: emela.resolve.ModuleId
     /// Innermost last. Rebinding overwrites the name in the same scope.
-    locals: Vec<fxmap.FxMap<str, emela.resolve.hir.LocalId>>
-    type_params: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>>
+    locals: Vec<fxmap.FxMap<str, emela.resolve.hir.LocalId>> = []
+    type_params: Vec<fxmap.FxMap<str, emela.resolve.hir.DefId>> = []
     /// Whether `Self` may be written (inside traits and impls).
-    self_type: bool
+    self_type: bool = false
     /// The handler being lowered and its constructor, if it has one. `Self` as an expression
     /// names that constructor anywhere inside the handler (`[effect.handler]`); that it is only
     /// used inside init is checked by type inference with the handler's name (E4005).
-    handler: Option<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)>
+    handler: Option<(emela.resolve.hir.DefId, Option<emela.resolve.hir.DefId>)> = .None
     /// Set while looking up a type in a type argument position of a named type. Effect names may
     /// appear there too (set type arguments, `Handler[NotFound, Db]` in spec 9.2); whether an
     /// effect is allowed in that position is checked by type inference.
-    type_arg: bool
+    type_arg: bool = false
     /// The type parameters written on the local fns being lowered, which are E1213
     /// (`[fn.local]`). Their uses are not reported again as undefined.
-    ignored_type_params: Vec<str>
+    ignored_type_params: Vec<str> = []
     /// The label through which the last handler member was named (`Audit.Open`,
     /// `[effect.label]`); taken by the expression or the item of `with` that names it.
-    member_label: Option<emela.resolve.hir.DefId>
+    member_label: Option<emela.resolve.hir.DefId> = .None
     /// The effect aliases declared in the item (`x <- E`), with the effect and its type
     /// arguments (`[effect.use]`).
-    effect_aliases: Map<emela.resolve.hir.LocalId, (emela.resolve.hir.Res, Vec<emela.resolve.hir.TypeId>)>
+    effect_aliases: Map<emela.resolve.hir.LocalId, (emela.resolve.hir.Res, Vec<emela.resolve.hir.TypeId>)> = Map.new()
     /// Set while the base of `x.op` is lowered: a reference to an effect alias is allowed there.
-    alias_receiver: bool
+    alias_receiver: bool = false
     /// The `use E` expressions of the item, reported at its end (W4401).
-    uses: Vec<DeprecatedUse>
+    uses: Vec<DeprecatedUse> = []
     /// The variables bound to `use E` in the item.
-    use_binds: Map<emela.resolve.hir.LocalId, UseBind>
+    use_binds: Map<emela.resolve.hir.LocalId, UseBind> = Map.new()
     /// The current region: a function body, a lambda, a local fn or a `with` body. A variable
     /// bound to `use E` and used in another region may not be rewritten to an effect alias.
-    r#region: u32
+    r#region: u32 = 0
     /// The number of regions made so far.
-    regions: u32
+    regions: u32 = 0
     /// The handler whose init is being lowered, anonymous functions and local fns inside it
     /// included (W4001, E4014, `[effect.handler]`).
-    init_of: Option<InitOf>
+    init_of: Option<InitOf> = .None
     /// The names of the inner handlers of the handlers being lowered. They are in no scope, so
     /// a constructor pattern with one of them is reported as E4015 instead of an undefined name.
-    inner_names: Vec<str>
+    inner_names: Vec<str> = []
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of `init_of` (W4001, E4014).
-    call_update: Option<(cst.TextRange, CallUpdate)>
+    call_update: Option<(cst.TextRange, CallUpdate)> = .None
 }
 
-/// Starts the lowering phase with the resolver that collected the declarations.
-pub fn Lower.new(move r: Resolver) -> Lower {
-    Lower {
-        r
-        module: emela.resolve.ModuleId.from_index(0)
-        locals: []
-        type_params: []
-        self_type: false
-        handler: .None
-        type_arg: false
-        ignored_type_params: []
-        member_label: .None
-        effect_aliases: Map.new()
-        alias_receiver: false
-        uses: []
-        use_binds: Map.new()
-        r#region: 0
-        regions: 0
-        init_of: .None
-        inner_names: []
-        call_update: .None
-    }
+/// Starts the lowering of an item of `module` with the resolver that collected the
+/// declarations.
+pub fn Lower.new(move r: Resolver, module: emela.resolve.ModuleId) -> Lower {
+    Lower { r, module }
 }
 
-/// Ends the lowering phase and gives the resolver back.
+/// Ends the lowering of the item and gives the resolver back.
 pub fn Lower.finish(move lw: Lower) -> Resolver {
     lw.r
 }
 
-/// The state of a fresh lowering of one item of `module`.
-priv fn Lower.reset(mut lw: Lower, module: emela.resolve.ModuleId) {
-    lw.module = module
-    lw.locals = []
-    lw.type_params = []
-    lw.self_type = false
-    lw.handler = .None
-    lw.type_arg = false
-    lw.ignored_type_params = []
-    lw.member_label = .None
-    lw.effect_aliases = Map.new()
-    lw.alias_receiver = false
-    lw.uses = []
-    lw.use_binds = Map.new()
-    lw.r#region = 0
-    lw.regions = 0
-    lw.init_of = .None
-    lw.inner_names = []
-    lw.call_update = .None
-}
-
 pub fn Lower.lower_item(mut lw: Lower, t: cst.Tree, pending: Pending) {
-    lw.reset(pending.module)
     let item: emela.resolve.hir.Item = match pending.item {
         .Import(_) => return
         .Fn(f) => {
