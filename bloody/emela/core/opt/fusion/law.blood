@@ -21,8 +21,9 @@
 /// call shape) but build calls no later law consumes, so their position only has to be after the
 /// array identities lowering recorded. Their bodies are in [[emela.core.opt.fusion.array]].
 ///
-/// The Blood port keeps the body as a function pointer (`LawFn` in Rust). The Rust table is a
-/// `const` slice; here [[emela.core.opt.fusion.law.laws]] builds it on each call, in the same order.
+/// The Blood port keeps the body as a function pointer (`LawFn` in Rust) inside
+/// [[emela.core.opt.fusion.law.LawStatus.Implemented]]. The Rust table is a `const` slice; here
+/// [[emela.core.opt.fusion.law.laws]] builds it on each call, in the same order.
 namespace emela.core.opt.fusion.law
 
 /// The identity of a fusion law.
@@ -84,20 +85,32 @@ pub fn LawId.rule_id(id: LawId) -> str {
     }
 }
 
-/// One fusion law: its identity, its contract (plan §3.4) and its body, if it has one.
-///
-/// The contract lines are the fields from `theory` to `measures`. A law whose
-/// [[emela.core.opt.fusion.law.Law.implemented]] is false is registered for a later pull request:
-/// it has no body, so no flag can make it run.
+/// Whether a law has a body.
 ///
 /// The body is the pass it runs, with the number of rewrites made explicit (`LawFn` in Rust). A
 /// body fills its own counter and returns the site count with it, so the registry never reads a
 /// counter to decide whether the sweep changed something.
+///
+/// A reserved law is registered for a later pull request. It has no body to call, so no flag can
+/// make it run: the pipeline ([[emela.core.opt.fusion.run_with_budget]]) gets the body only by
+/// matching `Implemented` (the Rust `Option<LawFn>`).
+@derive(Copy)
+pub enum LawStatus {
+    /// The law runs `body` when its flag is on.
+    Implemented { body: fn(mut emela.core.Module, emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun }
+    /// The law has a contract and no body yet.
+    Reserved
+}
+
+/// One fusion law: its identity, its contract (plan §3.4) and its body, if it has one.
+///
+/// The contract lines are the fields from `theory` to `measures`. A law whose `status` is
+/// [[emela.core.opt.fusion.law.LawStatus.Reserved]] has no body, so no flag can make it run.
 pub struct Law {
     /// The identity the flags and the reports use.
     pub id: LawId
-    /// The body, or `.None` while the law is reserved.
-    priv run: Option<fn(mut emela.core.Module, emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun>
+    /// The body, or `Reserved` while the law has none.
+    pub status: LawStatus
     /// Where the equation comes from.
     pub theory: str
     /// The rewrite, as an equation.
@@ -120,12 +133,7 @@ pub struct Law {
 pub fn Law.rule_id(law: Law) -> str { law.id.rule_id() }
 
 /// Whether the equation has a body. A reserved law is never run, whatever its flag says.
-pub fn Law.implemented(law: Law) -> bool { law.run.is_some() }
-
-/// The body, or `.None` for a reserved law.
-pub fn Law.body(law: Law) -> Option<fn(mut emela.core.Module, emela.core.opt.CoreFns) -> emela.core.opt.fusion.LawRun> {
-    law.run
-}
+pub fn Law.implemented(law: Law) -> bool { law.status is .Implemented { .. } }
 
 /// The fusion laws in pipeline order, the implemented ones in the order the pipeline runs them and
 /// the reserved ones where they will be inserted.
@@ -133,7 +141,7 @@ pub fn laws() -> Vec<Law> {
     [
         Law {
             id: .OptionOr
-            run: .Some(emela.core.opt.fusion.option.option_or)
+            status: .Implemented { body: emela.core.opt.fusion.option.option_or }
             theory: "Option fusion: Array.get makes an Option only for the caller to take the element or a default, and the two can be one operation (plan §2.2)."
             equation: "Option.or(Array.get(a, i), d) → Array.get_or(a, i, d)"
             preconditions: "The callee is the core Option.or; the call neither fails nor suspends; the Array.get's element type is the call's single type argument and is known to have a representation."
@@ -145,7 +153,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .ArrayGetMatch
-            run: .Some(emela.core.opt.fusion.option.array_get_match)
+            status: .Implemented { body: emela.core.opt.fusion.option.array_get_match }
             theory: "Option fusion: a match on Array.get tests only the bounds, so the Option can be removed by a bounds test and an unchecked load (plan §2.2)."
             equation: "match Array.get(a, i) { Some(x) -> e1; None -> e2 } → let a0 = a; let i0 = i; if i0 >= 0 && i0 < Array.size(a0) { let x = Array.load_unchecked(a0, i0); e1 } else { e2 } (Some(_) binds no local)"
             preconditions: "The scrutinee is a direct Array.get(a, i); the arms are exactly one Some(x) or Some(_) and one None, unguarded, in either order; the element type is known to have a representation."
@@ -157,7 +165,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .MapMap
-            run: .Some(emela.core.opt.fusion.list.map_map)
+            status: .Implemented { body: emela.core.opt.fusion.list.map_map }
             theory: "Map fusion: a producer map and a consumer map compose into one traversal (plan §2.2, deforestation of the pipeline a list function declares)."
             equation: "List.map(List.map(xs, f), g) → List.map(xs, λx. g(f x))"
             preconditions: "The callee of the outer call is the core List.map, and the outer call's first argument is a direct call of the core List.map; both calls are in the inner and outer shape of the equation and neither fails nor suspends. f and g are a lambda literal or a reference to a top-level function, their instantiated types are pure (no failure, no suspension, no evidence table), and their bodies may neither use an effect nor fail nor suspend. At most one of f and g may reach a defect or diverge. The site is within the code-size budget."
@@ -169,7 +177,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .FoldFilter
-            run: .Some(emela.core.opt.fusion.list.fold_filter)
+            status: .Implemented { body: emela.core.opt.fusion.list.fold_filter }
             theory: "Fold and filter fusion: the filter that feeds a fold becomes a test in the fold's step (plan §2.2), so the filtered list is never built."
             equation: "List.fold(List.filter(xs, p), init, g) → List.fold(xs, init, λa, x. if p(x) { g(a, x) } else { a })"
             preconditions: "The callee of the outer call is the core List.fold and its first argument is a direct call of the core List.filter; neither call fails or suspends. p and g are a lambda literal or a reference to a top-level function, the fold's instantiated step type is pure, and their bodies may neither use an effect nor fail nor suspend. Among p, g and init, at most one may stop the program. The site is within the code-size budget."
@@ -181,7 +189,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .FoldMap
-            run: .Some(emela.core.opt.fusion.list.fold_map)
+            status: .Implemented { body: emela.core.opt.fusion.list.fold_map }
             theory: "Fold fusion: the map that feeds a fold is fused into the fold's step (plan §2.2), so the mapped list is never built."
             equation: "List.fold(List.map(xs, f), init, g) → List.fold(xs, init, λa, x. g(a, f x))"
             preconditions: "The callee of the outer call is the core List.fold and its first argument is a direct call of the core List.map; both calls are in the shape of the equation and neither fails nor suspends. f and g are a lambda literal or a reference to a top-level function, their instantiated types are pure (no failure, no suspension, no evidence table), and their bodies may neither use an effect nor fail nor suspend. Among f, g and init, at most one may stop the program: f and g at a defect or a divergence, init at any effect, failure, suspension, defect or divergence. The site is within the code-size budget."
@@ -193,7 +201,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .MapFilter
-            run: .Some(emela.core.opt.fusion.list.map_filter)
+            status: .Implemented { body: emela.core.opt.fusion.list.map_filter }
             theory: "Map and filter fusion: the map that feeds a filter becomes one fold that maps each element and tests the mapped value (plan §2.2), so the mapped list is never built."
             equation: "List.filter(List.map(xs, f), p) → List.reverse(List.fold(xs, [], λacc, x. let y = f(x); if p(y) { [y, ..acc] } else { acc }))"
             preconditions: "The callee of the outer call is the core List.filter and its first argument is a direct call of the core List.map; neither call fails or suspends. f and p are a lambda literal or a reference to a top-level function, the fold's instantiated step type is pure, their bodies may neither use an effect nor fail nor suspend, and at most one of them may stop the program. The module has a non-suspending List.fold and a List.reverse."
@@ -205,7 +213,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .FilterMap
-            run: .Some(emela.core.opt.fusion.list.filter_map)
+            status: .Implemented { body: emela.core.opt.fusion.list.filter_map }
             theory: "Filter and map fusion: the filter that feeds a map becomes one fold that tests and maps each element (plan §2.2), the shape the library's own filter and map build."
             equation: "List.map(List.filter(xs, p), f) → List.reverse(List.fold(xs, [], λacc, x. if p(x) { [f(x), ..acc] } else { acc }))"
             preconditions: "The callee of the outer call is the core List.map and its first argument is a direct call of the core List.filter; both calls are in the shape of the equation and neither fails nor suspends; a non-suspending copy of the core List.fold and the core List.reverse are in the module. p and f are a lambda literal or a reference to a top-level function, their instantiated types are pure (no failure, no suspension, no evidence table), and their bodies may neither use an effect nor fail nor suspend. At most one of p and f may reach a defect or diverge. The site is within the code-size budget."
@@ -217,7 +225,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .ArrayMapMap
-            run: .Some(emela.core.opt.fusion.array.map_map)
+            status: .Implemented { body: emela.core.opt.fusion.array.map_map }
             theory: "Array map fusion: two maps of an array each walk the whole array and the first one's array is only walked by the second, so the two functions compose into one traversal (plan §2.2 and D4)."
             equation: "Array.map(Array.map(a, f), g) → Array.map(a, λx. g(f x))"
             preconditions: "The callee of the outer call is the bundled Std.Array.map, and the outer call's first argument is a direct call of the same function; both calls are in the shape of the equation (four type arguments, three arguments) and neither fails nor suspends. f and g are a lambda literal or a reference to a top-level function, their instantiated types are pure (no failure, no suspension, no evidence table), and their bodies may neither use an effect nor fail nor suspend. At most one of f and g may reach a defect or diverge. The site is within the code-size budget."
@@ -229,7 +237,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .ArrayFoldMap
-            run: .Some(emela.core.opt.fusion.array.fold_map)
+            status: .Implemented { body: emela.core.opt.fusion.array.fold_map }
             theory: "Array fold fusion: the map that feeds a fold walks the array to build an array the fold then walks, so the map's function can be composed into the fold's step (plan §2.2 and D4)."
             equation: "Array.fold(Array.map(a, f), init, g) → Array.fold(a, init, λacc, x. g(acc, f x))"
             preconditions: "The callee of the outer call is the bundled Std.Array.fold and its first argument is a direct call of Std.Array.map; both calls are in the shape of the equation and neither fails nor suspends. f and g are a lambda literal or a reference to a top-level function, their instantiated types are pure, and their bodies may neither use an effect nor fail nor suspend. Among f, g and init, at most one may stop the program: f and g at a defect or a divergence, init at any effect, failure, suspension, defect or divergence. The site is within the code-size budget."
@@ -241,7 +249,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .RangeFold
-            run: .Some(emela.core.opt.fusion.list.fold)
+            status: .Implemented { body: emela.core.opt.fusion.list.fold }
             theory: "Range fusion: List.range is only consumed by the fold, so the range's list can be replaced by an integer counter (plan §2.2)."
             equation: "List.fold(List.range(lo, hi), init, f) → let lo0 = lo; let hi0 = hi; let init0 = init; let f0 = f; loop i = lo0..hi0 with accumulator init0 calling f0 (the internal loop node)"
             preconditions: "The callee is the core List.fold with its four type arguments and four arguments (xs, from, f, ev); xs is a direct List.range(lo, hi); the element type is Int; the range neither fails nor suspends."
@@ -253,7 +261,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .RangeMapArray
-            run: .Some(emela.core.opt.fusion.list.map_array)
+            status: .Implemented { body: emela.core.opt.fusion.list.map_array }
             theory: "Range and array fusion: the range and the mapped list only feed Array.from_list, so the array can be made in one traversal (plan §2.2)."
             equation: "Array.from_list(List.map(List.range(lo, hi), f)) → Array.map_range(lo, hi, f)"
             preconditions: "The argument is a direct List.map(List.range(lo, hi), f) of the core List.map with its four type arguments and three arguments (xs, f, ev); the element type is Int; the map's result type is the array's element type, is neither () nor Never; f's type is a pure function of one Int (no failure, no suspension, no evidence table), so the map call neither fails nor suspends."
@@ -265,7 +273,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .RangeMap
-            run: .Some(emela.core.opt.fusion.list.map)
+            status: .Implemented { body: emela.core.opt.fusion.list.map }
             theory: "Range fusion: List.range is only consumed by the map, so the range's list can be replaced by an integer counter (plan §2.2)."
             equation: "List.map(List.range(lo, hi), f) → let lo0 = lo; let hi0 = hi; let f0 = f; loop building the result in reverse, then List.reverse (the internal loop node)"
             preconditions: "The callee is the core List.map with its four type arguments and three arguments (xs, f, ev); xs is a direct List.range(lo, hi); the element type is Int; the range neither fails nor suspends."
@@ -277,7 +285,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .StringConcat
-            run: .Some(emela.core.opt.fusion.string.concat)
+            status: .Implemented { body: emela.core.opt.fusion.string.concat }
             theory: "String builder fusion: a chain of String.append calls makes each intermediate string only for the next append to copy it, so the chain can become one concat (plan §2.2, D5 and E7)."
             equation: "String.append(…String.append(a, b)…) → concat([a, b, …]) (the internal Expr::Concat that interpolation already lowers to, which the LIR builds as one RuntimeOp::Concat)"
             preconditions: "Every leaf of the append tree is a String and the tree has at least three leaves. The leaves are collected left to right, which is the order the appends evaluate them in."
@@ -289,7 +297,7 @@ pub fn laws() -> Vec<Law> {
         },
         Law {
             id: .ArrayPipeline
-            run: .None
+            status: .Reserved
             theory: "Array pipeline fusion: a range filtered and mapped into an array becomes one pass over the array (plan §2.2 and D4)."
             equation: "Array.from_list(List.map(List.filter(List.range(lo, hi), p), f)) → Array.filter_map_range(lo, hi, p, f)"
             preconditions: "The filter and the map are direct calls of the core List functions over a direct List.range(lo, hi); p and f are pure functions without evidence tables; the element type has a representation; the site stays within the budget."

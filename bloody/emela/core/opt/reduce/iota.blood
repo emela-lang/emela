@@ -43,7 +43,8 @@
 /// are inspected: an aggregate that contains a finalizer-bearing value is not checked
 /// recursively, because whether it may be taken apart is the LIR escape analysis's decision
 /// (`[dyn.memory]`), not this rule's. ζ reduction uses the same top-level set and reading
-/// (`has_finalizer` in `reduce/zeta.rs`).
+/// (`has_finalizer` in `reduce/zeta.rs`). The Rust module keeps its own copy of the check; the port
+/// calls ζ's ([[emela.core.opt.reduce.zeta.has_finalizer]]).
 ///
 /// # Allocation on deopt
 ///
@@ -376,7 +377,7 @@ priv fn fields_have_finalizer(mut m: emela.core.Module, scrutinee: emela.core.Ex
         .Ctor { ctor, ty_args, .. } => {
             let tys = field_types(mut m, ctor, ty_args)
             for ty in tys {
-                if has_finalizer(m, ty) {
+                if emela.core.opt.reduce.zeta.has_finalizer(m, ty) {
                     return true
                 }
             }
@@ -390,26 +391,12 @@ priv fn fields_have_finalizer(mut m: emela.core.Module, scrutinee: emela.core.Ex
                 return true
             }
             for t in tys {
-                if has_finalizer(m, t) {
+                if emela.core.opt.reduce.zeta.has_finalizer(m, t) {
                     return true
                 }
             }
             false
         }
-        _ => false
-    }
-}
-
-/// Whether a value of `ty` owns a finalizer, or an untracked representation, which the rule must
-/// not move.
-///
-/// `Handler` owns the handler value, `Evidence` the table it points at, `Cell` its contents,
-/// `FiberScope` the scope it opens, and `Any` is not tracked by a type at all. Dropping one of
-/// them runs that finalizer, so the last drop of such a value stays where it is (plan §3.1). This
-/// is the same top-level set and reading as ζ reduction's `has_finalizer` (`reduce/zeta.blood`).
-priv fn has_finalizer(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
-    match m.ty(ty) {
-        .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any => true
         _ => false
     }
 }
@@ -421,17 +408,6 @@ priv fn scrutinee_type(mut m: emela.core.Module, scrutinee: emela.core.Expr) -> 
         .Ctor { ctor, ty_args, .. } => m.enum_type(ctor.enum_id, ty_args.clone())
         // A tuple's type is not written on the expression: ask the typer, and keep the types it
         // interns so that a local can have one.
-        _ => value_type(mut m, scrutinee)
+        _ => emela.core.opt.reduce.type_into(mut m, scrutinee)
     }
-}
-
-/// The type of `e`, adding the types the typer had to intern to the module.
-priv fn value_type(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
-    let typer = emela.core.Typer.new(m)
-    let ty = typer.type_of(e)
-    let added = typer.into_types()
-    if added is .Some(types) {
-        m.types = types
-    }
-    ty
 }

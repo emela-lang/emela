@@ -446,8 +446,7 @@ pub fn Lowerer.ty_args(mut cx: Lowerer, def: emela.resolve.hir.DefId, expr: emel
             // Not known here: may fail and need the evidence table, and suspends as the copy
             // called does.
             .None => {
-                let spec = cx.specialization_of(def, .Some(expr))
-                let suspends = i < 64 && (spec >> i) & 1 != 0
+                let suspends = cx.specialization_of(def, .Some(expr)).suspends_at(i)
                 out[i] = cx.module.intern(.Set(emela.core.SetSummary { suspends, ..emela.core.SetSummary.unknown() }))
             }
         }

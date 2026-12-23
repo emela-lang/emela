@@ -87,9 +87,7 @@ pub fn FiberFn.lookup(module: str, name: str) -> Option<FiberFn> {
 /// ([[emela.core.lower.TaskItem]]) with the table at the with. The task's TaskGroup is the
 /// capability value `c` that started it, so the task can start siblings (`[task.group]`). If `f`'s
 /// R needs no table, none is passed.
-pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // Start takes one argument.
-    assert args.len() == 1
+pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 1 {
     let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
     let child_args: Vec<emela.core.Expr> = if s.f_takes_ev {
         [emela.core.Expr.Provide { base: .Some(.Var(s.ev)), bindings: [(s.effect, .Var(s.cap))] }]
@@ -115,9 +113,7 @@ pub fn StartCall.apply(move s: StartCall, move args: Vec<emela.core.Expr>) -> em
 /// Lowers `Exit.attempt(f)` with its one argument `f`. If `f`'s R needs a table, `f` is wrapped in
 /// a parameterless function that calls it with the current table (the runtime calls `f` with no
 /// arguments).
-pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // Exit.attempt takes one argument.
-    assert args.len() == 1
+pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 1 {
     let f: emela.core.Expr = (try args.pop()).ok() ?? emela.core.Expr.unit()
     let op = emela.core.FiberOp.Attempt { exit: a.exit, suspends: a.f_call.suspends }
     let ev: Option<emela.core.Expr> = std.mem.replace(mut a.ev, .None)
@@ -134,8 +130,8 @@ pub fn AttemptCall.apply(move a: AttemptCall, move args: Vec<emela.core.Expr>) -
 }
 
 /// If the `@intrinsic` fn `def` is a chapter 11 function, its callee. `callee` is the referencing
-/// expression.
-pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, call: Call, span: emela.resolve.hir.Span) -> Option<Result<Target, emela.core.Expr>> {
+/// expression. Fails with the substitute expression after reporting one that cannot be lowered.
+pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, call: Call, span: emela.resolve.hir.Span) -> Option<Target> fails { Unlowered } {
     let module: str = match cx.hir.def(def).module {
         .Source(m) => std.text.show(cx.modules.name(m))
         _ => return .None
@@ -146,31 +142,31 @@ pub fn Lowerer.fiber_target(mut cx: Lowerer, def: emela.resolve.hir.DefId, calle
     }
     let callee_ty = cx.expr_ty(callee)
     let .Fn(fn_ty) = callee_ty else {
-        return .Some(.Err(cx.unsupported("$module.$name", span)))
+        fail Unlowered { expr: cx.unsupported("$module.$name", span) }
     }
     match which {
-        .Join => .Some(.Ok(.Fiber(.Join)))
-        .CauseToString => .Some(.Ok(.Fiber(.CauseToString)))
-        .CauseRaise => .Some(.Ok(.Fiber(.CauseRaise { fails: call.fails })))
+        .Join => .Some(.Fiber(.Join))
+        .CauseToString => .Some(.Fiber(.CauseToString))
+        .CauseRaise => .Some(.Fiber(.CauseRaise { fails: call.fails }))
         .CauseKind => match cx.ret_enum(fn_ty.view()) {
-            .Some(kind) => .Some(.Ok(.Fiber(.CauseKind { kind })))
-            .None => .Some(.Err(cx.unsupported("Cause.kind", span)))
+            .Some(kind) => .Some(.Fiber(.CauseKind { kind }))
+            .None => fail Unlowered { expr: cx.unsupported("Cause.kind", span) }
         }
         .Attempt => {
             let exit_found = cx.ret_enum(fn_ty.view())
             let f_ty_found: Option<emela.types.Ty> = fn_ty.view().params.get_cloned(0)
             let .Some(exit) = exit_found else {
-                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+                fail Unlowered { expr: cx.unsupported("Exit.attempt", span) }
             }
             let .Some(f_ty) = f_ty_found else {
-                return .Some(.Err(cx.unsupported("Exit.attempt", span)))
+                fail Unlowered { expr: cx.unsupported("Exit.attempt", span) }
             }
             let f_call = Call { fails: fails_nonempty(f_ty), suspends: cx.ty_suspends(f_ty) }
             let ev: Option<emela.core.Expr> = if cx.ty_takes_ev(f_ty) { .Some(cx.ev_arg()) } else { .None }
             let wrapped_ty = cx.wrapped_ty(f_ty, [], f_call)
             let f_ir_ty = cx.ty(f_ty)
             let f = cx.module.local("f", f_ir_ty)
-            .Some(.Ok(.Attempt(AttemptCall { exit, f_call, ev, wrapped_ty, f })))
+            .Some(.Attempt(AttemptCall { exit, f_call, ev, wrapped_ty, f }))
         }
     }
 }
@@ -216,8 +212,10 @@ priv fn Lowerer.start_op(cx: Lowerer, effect: emela.core.EffectId) -> Option<u64
 }
 
 /// `with` binds and body, with the rest of the with after each of `items` put inside its run-time
-/// scope (see the namespace documentation).
-pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr, ret: emela.core.TypeId, move items: Vec<TaskItem>) -> emela.core.Expr {
+/// scope (see the namespace documentation). The items are in the order of their placeholders
+/// (`TaskItem.at`, increasing, each a bind): the binds after the first item's go inside its scope,
+/// with the other items' positions taken relative to it.
+pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithBind>, move body: emela.core.Expr, ret: emela.core.TypeId, move items: Vec<TaskItem>) -> emela.core.Expr requires task_items_in_order(items, binds.len()) {
     if items.is_empty() {
         return emela.core.Expr.With { binds, body }
     }
@@ -270,6 +268,17 @@ pub fn Lowerer.wrap_task_items(mut cx: Lowerer, move binds: Vec<emela.core.WithB
         return run
     }
     emela.core.Expr.With { binds, body: run }
+}
+
+/// Whether the placeholders of `items` are increasing positions among `binds` binds (the
+/// precondition of [[emela.core.lower.Lowerer.wrap_task_items]]).
+priv fn task_items_in_order(items: [TaskItem], binds: u64) -> bool {
+    for i in 0..items.len() {
+        if items[i].at >= binds || (i > 0 && items[i].at <= items[i - 1].at) {
+            return false
+        }
+    }
+    true
 }
 
 /// The handler value of a group or a background on the run-time scope `scope`:

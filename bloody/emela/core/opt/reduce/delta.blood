@@ -179,8 +179,6 @@ pub fn delta(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emel
         }
         rejected.insert(id)
     }
-    let changed: u32 = 0
-    let deopt: u32 = 0
     // Read before the walk: `each_body` takes each body out while it is rewritten, so a const's
     // own body is not visible from inside it.
     let literal_consts: Map<emela.core.FnId, emela.core.Lit> = Map.new()
@@ -190,10 +188,22 @@ pub fn delta(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emel
             literal_consts.insert(emela.core.FnId.from_index(i), lit.clone())
         }
     }
-    emela.core.opt.each_body(mut m) { m, body =>
-        rewrite(mut m, mut body, candidates, rejected, literal_consts, mut changed, mut deopt)
-    }
-    emela.core.opt.RuleStats { applied: changed, deopt }
+    let facts = Facts { candidates, rejected, literal_consts }
+    let stats = emela.core.opt.RuleStats.new()
+    emela.core.opt.each_body(mut m) { m, body => rewrite(mut m, mut body, facts, mut stats) }
+    stats
+}
+
+/// What one run of δ knows about the module before it rewrites any body. The sweep only reads
+/// it.
+priv struct Facts {
+    /// The functions whose calls may be copied ([[emela.core.opt.reduce.delta.is_candidate]]).
+    candidates: Set<emela.core.FnId>
+    /// The functions `is_candidate` rejected for a reason a caller can act on: a direct call of
+    /// one is a deopt.
+    rejected: Set<emela.core.FnId>
+    /// The consts whose initializer is a literal, with that literal.
+    literal_consts: Map<emela.core.FnId, emela.core.Lit>
 }
 
 /// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
@@ -274,84 +284,75 @@ priv fn node_count_child(e: emela.core.Expr) -> u64 { node_count(e) }
 
 /// Rewrites the calls in `e`, children first, and then `e` itself if it is a call to a candidate.
 ///
-/// A direct call whose callee is in `rejected` is counted as a deopt: it reached `is_candidate`
+/// A direct call whose callee is in `facts.rejected` is counted as a deopt: it reached `is_candidate`
 /// and was rejected for a reason a caller can act on. A direct call to a bundled, external or trait
 /// function, or an indirect call, is not counted; those are left as calls by design. Counting here
 /// is one set lookup per call node, and a deopt does not keep the fixed-point loop going.
-priv fn rewrite(
-    mut m: emela.core.Module,
-    mut e: emela.core.Expr,
-    candidates: Set<emela.core.FnId>,
-    rejected: Set<emela.core.FnId>,
-    literal_consts: Map<emela.core.FnId, emela.core.Lit>,
-    mut changed: u32,
-    mut deopt: u32,
-) {
-    e.for_each_child_mut { c =>
-        rewrite_child(mut m, mut c, candidates, rejected, literal_consts, mut changed, mut deopt)
-    }
+priv fn rewrite(mut m: emela.core.Module, mut e: emela.core.Expr, facts: Facts, mut stats: emela.core.opt.RuleStats) {
+    e.for_each_child_mut { c => rewrite_child(mut m, mut c, facts, mut stats) }
     // A const whose initializer is a literal: evaluating it cannot raise a defect or refer to
     // itself, and it gives the same value every time, so the guarded cell is not observable and
     // the reference is the literal.
     let literal: Option<emela.core.Lit> = match e {
-        .Call { callee: .Direct { f, .. }, args, .. } if args.is_empty() => literal_consts.lookup(f)
+        .Call { callee: .Direct { f, .. }, args, .. } if args.is_empty() => facts.literal_consts.lookup(f)
         _ => .None
     }
     if literal is .Some(lit) {
         e = .Lit(lit)
-        changed += 1
+        stats.applied += 1
         return
     }
     let (f, fails, suspends) = match e {
         .Call { callee: .Direct { f, .. }, fails, suspends, .. } => (f, fails, suspends)
         _ => return
     }
-    if !candidates.contains(f) {
-        if rejected.contains(f) {
-            deopt += 1
+    if !facts.candidates.contains(f) {
+        if facts.rejected.contains(f) {
+            stats.deopt += 1
         }
         return
     }
     if fails || suspends {
-        deopt += 1
+        stats.deopt += 1
         return
     }
     let budget = MAX_EXPANDED_NODES
-    let expansion = expand(mut m, e.clone(), candidates, mut budget)
+    let expansion = try { expand(mut m, e.clone(), facts.candidates, mut budget)? } catch {
+        Exhausted { .. } => {
+            stats.deopt += 1
+            return
+        }
+    }
     match move expansion {
         .Done(expanded) => {
             e = expanded
-            changed += 1
+            stats.applied += 1
         }
-        .NotEligible(_) | .Exhausted => deopt += 1
+        .NotEligible(_) => stats.deopt += 1
     }
 }
 
 /// `rewrite` of a child; a closure may not call the function that passed it (`bad_callback`).
-priv fn rewrite_child(
-    mut m: emela.core.Module,
-    mut e: emela.core.Expr,
-    candidates: Set<emela.core.FnId>,
-    rejected: Set<emela.core.FnId>,
-    literal_consts: Map<emela.core.FnId, emela.core.Lit>,
-    mut changed: u32,
-    mut deopt: u32,
-) {
-    rewrite(mut m, mut e, candidates, rejected, literal_consts, mut changed, mut deopt)
+priv fn rewrite_child(mut m: emela.core.Module, mut e: emela.core.Expr, facts: Facts, mut stats: emela.core.opt.RuleStats) {
+    rewrite(mut m, mut e, facts, mut stats)
 }
 
-/// What `expand` decided about a call.
+/// What `expand` decided about a call that fits the budget.
 priv enum Expansion {
     /// The call was replaced.
     Done(emela.core.Expr)
     /// The call is not one to expand (including a malformed one); it is returned unchanged.
     NotEligible(emela.core.Expr)
-    /// The expansion would exceed the budget; the whole call site is left alone.
-    Exhausted
 }
 
-/// Replaces `call` by the body of its callee if it is a call to a candidate.
-priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates: Set<emela.core.FnId>, mut budget: u64) -> Expansion {
+/// The failure of a copy that would exceed the expansion budget: the whole call site is left
+/// alone.
+@derive(Copy)
+priv struct Exhausted {}
+
+/// Replaces `call` by the body of its callee if it is a call to a candidate. Fails with
+/// `Exhausted` if the copy would exceed `budget`.
+priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates: Set<emela.core.FnId>, mut budget: u64) -> Expansion fails { Exhausted } {
     let eligible = match call {
         .Call { callee: .Direct { f, .. }, fails, suspends, .. } => !fails && !suspends && candidates.contains(f)
         _ => false
@@ -361,11 +362,11 @@ priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates:
     }
     let .Call { callee, args, fails, suspends } = move call else {
         assert false
-        return .Exhausted
+        fail Exhausted {}
     }
     let .Direct { f, ty_args } = move callee else {
         assert false
-        return .Exhausted
+        fail Exhausted {}
     }
     let params = m.functions[f.index()].params.clone()
     if params.len() != args.len() || ty_args.len() != m.functions[f.index()].type_params {
@@ -376,7 +377,7 @@ priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates:
     // cannot fit with the arguments either. Nested expansions can still exhaust the budget after
     // this point; see the module docs about the module arenas.
     if budget < args.len() + node_count(m.functions[f.index()].body) {
-        return .Exhausted
+        fail Exhausted {}
     }
     budget -= args.len()
     let callee_body = m.functions[f.index()].body.clone()
@@ -385,10 +386,7 @@ priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates:
     for p in params {
         vars.push(copy_local(mut m, p, ty_args, mut map))
     }
-    let copied = copy_expr(mut m, callee_body, ty_args, mut map, candidates, mut budget)
-    let .Some(body) = move copied else {
-        return .Exhausted
-    }
+    let body = copy_expr(mut m, callee_body, ty_args, mut map, candidates, mut budget)?
     // The arguments are bound left to right before the body: `let p0 = a0; let p1 = a1; body`.
     let i = vars.len()
     while i > 0 {
@@ -430,7 +428,7 @@ priv fn copy_tys(mut m: emela.core.Module, tys: [emela.core.TypeId], args: [emel
 }
 
 /// Copies `e` with its locals renamed and its type arguments substituted, expanding the calls to
-/// candidates in it. Returns `None` if the copy would exceed `budget`.
+/// candidates in it. Fails with `Exhausted` if the copy would exceed `budget`.
 ///
 /// Every step that allocates a local or interns a type is a statement of its own, in the order of
 /// the Rust copy (see the module docs).
@@ -441,9 +439,9 @@ priv fn copy_expr(
     mut map: Map<emela.core.Local, emela.core.Local>,
     candidates: Set<emela.core.FnId>,
     mut budget: u64,
-) -> Option<emela.core.Expr> {
+) -> emela.core.Expr fails { Exhausted } {
     if budget == 0 {
-        return .None
+        fail Exhausted {}
     }
     budget -= 1
     let copied: emela.core.Expr = match e {
@@ -590,14 +588,12 @@ priv fn copy_expr(
         .Fiber { op, args: fs } => .Fiber { op, args: copy_exprs(mut m, fs, args, mut map, candidates, mut budget)? }
     }
     if copied is .Call { .. } {
-        let expansion = expand(mut m, move copied, candidates, mut budget)
-        return match move expansion {
-            .Done(expanded) => .Some(expanded)
-            .NotEligible(call) => .Some(call)
-            .Exhausted => .None
+        return match move expand(mut m, move copied, candidates, mut budget)? {
+            .Done(expanded) => expanded
+            .NotEligible(call) => call
         }
     }
-    .Some(copied)
+    copied
 }
 
 priv fn copy_exprs(
@@ -607,12 +603,12 @@ priv fn copy_exprs(
     mut map: Map<emela.core.Local, emela.core.Local>,
     candidates: Set<emela.core.FnId>,
     mut budget: u64,
-) -> Option<Vec<emela.core.Expr>> {
+) -> Vec<emela.core.Expr> fails { Exhausted } {
     let out: Vec<emela.core.Expr> = Vec.with_capacity(es.len())
     for e in es {
         out.push(copy_expr(mut m, e, args, mut map, candidates, mut budget)?)
     }
-    .Some(out)
+    out
 }
 
 priv fn copy_arms(
@@ -622,7 +618,7 @@ priv fn copy_arms(
     mut map: Map<emela.core.Local, emela.core.Local>,
     candidates: Set<emela.core.FnId>,
     mut budget: u64,
-) -> Option<Vec<emela.core.Arm>> {
+) -> Vec<emela.core.Arm> fails { Exhausted } {
     let out: Vec<emela.core.Arm> = Vec.with_capacity(arms.len())
     for arm in arms {
         let pat = copy_pat(mut m, arm.pat, args, mut map)
@@ -633,7 +629,7 @@ priv fn copy_arms(
         let body = copy_expr(mut m, arm.body, args, mut map, candidates, mut budget)?
         out.push(emela.core.Arm { pat, guard, body })
     }
-    .Some(out)
+    out
 }
 
 priv fn copy_pat(mut m: emela.core.Module, p: emela.core.Pat, args: [emela.core.TypeId], mut map: Map<emela.core.Local, emela.core.Local>) -> emela.core.Pat {
@@ -669,7 +665,7 @@ priv fn copy_assert(
     mut map: Map<emela.core.Local, emela.core.Local>,
     candidates: Set<emela.core.FnId>,
     mut budget: u64,
-) -> Option<emela.core.Assert> {
+) -> emela.core.Assert fails { Exhausted } {
     let cond: emela.core.AssertCond = match a.cond {
         .Compare { op, op_ty, ty, lhs, rhs } => {
             let ty = copy_ty(mut m, ty, args)
@@ -686,7 +682,7 @@ priv fn copy_assert(
         }
         .Bool(cond) => .Bool(copy_expr(mut m, cond, args, mut map, candidates, mut budget)?)
     }
-    .Some(emela.core.Assert { cond, text: a.text.clone(), location: a.location.clone() })
+    emela.core.Assert { cond, text: a.text.clone(), location: a.location.clone() }
 }
 
 /// The direct calls in every function body, by the index of the caller and the callee.

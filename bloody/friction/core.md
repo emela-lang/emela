@@ -762,3 +762,36 @@ The Core API these tests need (`emela.core.monomorphize_from`) is ported on anot
 of the `emela.lir` package can declare `namespace emela.core` and define the function there, so the
 tests call it by its final name and the stub file (`emela/lir/tests/zz_stubs_b.blood`) is deleted
 without touching a call site. Not a defect; noted because it was not obvious that Blood allows it.
+
+## Refactoring pass (end of M1)
+
+### A contract may call only total functions
+
+```blood
+pub fn reduction(before: Expr, after: Expr) -> Expr ensures { r => size(r) < size(before) } { .. }
+// rejected totality_violation: a definition held to totality returns on some path (reduction)
+```
+
+`size` is recursive, so it is not total; `Map.contains` is refused the same way, and so is `==` on a
+recursive enum (`t.ty(TypeId.INT) == Type.Int`). The message names the function carrying the contract,
+not the call in the clause, which makes the cause hard to find. Workaround: contracts use comparisons,
+arithmetic, `is` patterns and small total helpers (`TypeTable.has_fixed_types` writes
+`t.ty(TypeId.INT) is .Int`); the size checks stay `assert`s.
+
+### A constant's method in a `requires` is unsupported
+
+`requires n <= std.i32.MAX.to_u64()` fails `blood check` with "unsupported construct: requires", while
+calls of functions and methods of parameters are accepted. Workaround: the literal
+(`requires n <= 2147483647`).
+
+### `priv` is per file, and a miss is `unbound_name`
+
+A `priv fn` in `opt/reduce/iota.blood` is not visible from `opt/reduce/cse.blood`, nor from a child
+namespace, and the error is `unbound_name`, not a privacy error. Workaround: the shared helper is `pub`
+(`emela.core.opt.reduce.type_into`).
+
+### A guard on a nested `match move` pattern keeps the bindings as views
+
+`match move call { .Call { callee: .Direct { f, ty_args }, .. } if .. => .. }` is refused with
+`view_escapes` when `ty_args` is moved out; a nested `let .. else` too. Workaround: two `let .. else`
+steps, one per level.

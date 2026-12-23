@@ -77,6 +77,7 @@ pub fn Lowerer.handler(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (Vec<em
     let self_state: Option<emela.core.Local> = if stateful { .Some(params[0]) } else { .None }
     let self_ev: Option<emela.core.Local> = if takes_ev { cx.ev } else { .None }
     cx.self_cap = .Some((def, self_state, self_ev))
+    defer cx.self_cap = .None
     // One table per effect; an operation goes into the table of the effect that declares it.
     let tables: Vec<Vec<Option<emela.core.Expr>>> = []
     for e in effect_ids {
@@ -178,7 +179,6 @@ pub fn Lowerer.handler(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (Vec<em
         let unsupported = cx.unsupported_at("handler with missing operations", span)
         return (params, ret, unsupported)
     }
-    cx.self_cap = .None
     let name = cx.hir.def(def).name.clone()
     let values: Vec<emela.core.Expr> = []
     let k: u64 = 0
@@ -269,42 +269,37 @@ pub fn Lowerer.handler_parts(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: e
     }
     // An init that opens handler members takes the cell that keeps their release
     // (`lower/member.blood`).
-    let opens = cx.init_opens(def)
-    let cell: Option<(emela.core.Local, bool)> = match opens {
-        .Some(s) => {
-            let ty = cx.opened_cell_ty(s)
-            .Some((cx.module.local("opened", ty), s))
-        }
-        .None => .None
-    }
-    if cell is .Some((c, _)) {
-        params.push(c)
+    let cell = cx.init_cell(def)
+    if cell is .Some(c) {
+        params.push(c.cell)
     }
     if cx.handler_ev_param(takes_ev) is .Some(ev) {
         params.push(ev)
     }
-    cx.opened_cell = cell
     let ctor: Option<emela.core.CtorRef> = match h.ctor {
         .Some(c) => cx.ctors.get(c)
         .None => .None
     }
-    let body: emela.core.Expr = match h.init {
-        .Some(b) => {
-            let lowered = cx.expr(b)
-            match cell {
-                .Some((c, s)) => {
-                    let name = cx.hir.def(def).name.clone()
-                    cx.guard_init(lowered, state_ty, c, s, name)
+    let body: emela.core.Expr = {
+        cx.opened_cell = cell
+        defer cx.opened_cell = .None
+        match h.init {
+            .Some(b) => {
+                let lowered = cx.expr(b)
+                match cell {
+                    .Some(c) => {
+                        let name = cx.hir.def(def).name.clone()
+                        cx.guard_init(lowered, state_ty, c.cell, c.suspends, name)
+                    }
+                    .None => lowered
                 }
-                .None => lowered
+            }
+            .None => match ctor {
+                .Some(c) => .Ctor { ctor: c, ty_args: [], args: [] }
+                .None => emela.core.Expr.unit()
             }
         }
-        .None => match ctor {
-            .Some(c) => .Ctor { ctor: c, ty_args: [], args: [] }
-            .None => emela.core.Expr.unit()
-        }
     }
-    cx.opened_cell = .None
     cx.module.define(init, params, state_ty, body)
     let type_params = cx.handler_type_params(def)
     cx.module.functions[init.index()].type_params = type_params
@@ -323,12 +318,13 @@ pub fn Lowerer.handler_parts(mut cx: Lowerer, def: emela.resolve.hir.DefId, h: e
     if cx.handler_ev_param(takes_ev) is .Some(ev) {
         release_params.push(ev)
     }
-    cx.self_cap = .Some((def, .Some(state), cx.ev))
     // The release block's value is discarded (spec 8.4), but the function returns it as is.
     let body_ty = cx.expr_ty(release_body)
-    let ret = cx.ty(body_ty)
-    let lowered = cx.expr(release_body)
-    cx.self_cap = .None
+    let (ret, lowered) = {
+        cx.self_cap = .Some((def, .Some(state), cx.ev))
+        defer cx.self_cap = .None
+        (cx.ty(body_ty), cx.expr(release_body))
+    }
     cx.module.define(f, release_params, ret, lowered)
     let type_params = cx.handler_type_params(def)
     cx.module.functions[f.index()].type_params = type_params

@@ -136,11 +136,21 @@ pub fn lower_with(input: LowerInput, roots: Roots, optimize: bool) -> Result<Low
 
 namespace emela.core.lower
 
-/// Which suspending copy: a bit per index of an effect-set type parameter instantiated with a
-/// suspending set. 0 is the original function (all Immediate). The Rust
-/// `type Specialization = u64`; Blood has no plain type alias, so the code writes `u64`, and this
-/// constant is `Specialization::MAX` (used while lowering an operation's declared type).
-pub const SPEC_MAX: u64 = std.u64.MAX
+/// Which suspending copy of a fn (`suspend.blood`): a bit per index below 64 of an effect-set type
+/// parameter instantiated with a suspending set. The Rust `type Specialization = u64`; the bit
+/// operations are the methods in `suspend.blood`.
+@derive(Copy, Eq, Hash)
+pub struct Specialization {
+    bits: u64
+}
+
+/// Every set type parameter Immediate: the original function, which keeps the definition's IR
+/// name.
+pub const Specialization.ORIGINAL: Specialization = Specialization { bits: 0 }
+
+/// Every set type parameter may suspend: what an operation's declared type is lowered as (the
+/// Rust `Specialization::MAX`).
+pub const Specialization.DECLARED: Specialization = Specialization { bits: std.u64.MAX }
 
 /// The lowering context (the Rust `Lowerer<'a>`). The `view` fields are the caller's
 /// [[emela.core.LowerInput]].
@@ -162,9 +172,9 @@ pub struct Lowerer {
     /// becomes a parameterless function. Only `Lowerer.fn_id` adds to it, so that every reference
     /// also puts the fn on the worklist. (A Rust `FxHashMap`; only `exit_code_main` walks it, to
     /// find the one entry of `main`, so the order does not matter.)
-    pub fns: Map<(emela.resolve.hir.DefId, u64), emela.core.FnId>
+    pub fns: Map<(emela.resolve.hir.DefId, Specialization), emela.core.FnId>
     /// Fns (and which suspending copy) that have an ID but whose bodies are not lowered yet.
-    pub worklist: Vec<(emela.resolve.hir.DefId, u64)>
+    pub worklist: Vec<(emela.resolve.hir.DefId, Specialization)>
     /// The arguments of init written in layers → IR functions computing them
     /// (`Lowerer.layer_arg`). Only that function adds to it.
     pub layer_args: Map<emela.resolve.hir.ExprId, emela.core.FnId>
@@ -173,7 +183,7 @@ pub struct Lowerer {
     /// The definition whose body is being lowered, and which suspending copy. Used to decide the
     /// "may suspend" marks of lambdas and calls.
     pub current_def: Option<emela.resolve.hir.DefId>
-    pub spec: u64
+    pub spec: Specialization
     /// HIR type / enum / error → IR enum.
     pub enums: emela.resolve.ArenaMap<emela.resolve.hir.DefId, emela.core.EnumId>
     /// HIR constructors → IR constructors. An error declaration is itself the constructor. Bool's
@@ -192,15 +202,15 @@ pub struct Lowerer {
     /// functions whose R is empty.
     pub ev: Option<emela.core.Local>
     /// Inside the init of a handler that opens handler members, the cell that keeps the release of
-    /// what it opened, and whether that may suspend (`lower/member.blood`).
-    pub opened_cell: Option<(emela.core.Local, bool)>
+    /// what it opened (`lower/member.blood`).
+    pub opened_cell: Option<OpenedCell>
     /// Inside the operation bodies and the release of a handler: the handler, and the state and
     /// evidence table that the function making its value takes. `self` passed as the capability of
     /// the handler calls that function (`[effect.handler]`).
     pub self_cap: Option<(emela.resolve.hir.DefId, Option<emela.core.Local>, Option<emela.core.Local>)>
     /// The cells of the `with`s inside an init that release the handler members opened through
     /// their handlers (`ProgramTypes.member_open_withs`).
-    pub with_cells: Vec<(emela.resolve.hir.ExprId, (emela.core.Local, bool))>
+    pub with_cells: Vec<(emela.resolve.hir.ExprId, OpenedCell)>
     /// Effects and handler values provided by enclosing `with`s, outermost first. Only `with`s in
     /// the same function: a top-level fn, a handler operation, or the body of a lambda or a local
     /// fn, which starts empty, since the side that calls it provides its R (`[effect.with]`).
@@ -300,6 +310,12 @@ pub enum Target {
     Attempt(AttemptCall)
 }
 
+/// A callee that could not be lowered (`Lowerer.callee`): the diagnostic is already in
+/// `Lowerer.errors`, and `expr` is the substitute expression the whole call lowers to.
+pub struct Unlowered {
+    pub expr: emela.core.Expr
+}
+
 /// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
 ///
 /// Creates a cell holding the initial value (`$cellNew`), adds a handler value that reads and
@@ -327,10 +343,27 @@ pub struct StateRun {
     pub result: emela.core.Local
 }
 
+/// The wrapper `main` that [[emela.core.lower.Lowerer.exit_code_main]] declared, with the source's
+/// `main` and `exit_with` it calls. Linear: every path that declares the wrapper must define it
+/// with [[emela.core.lower.Lowerer.define_exit_code_main]], which consumes this.
+pub linear struct ExitCodeMain {
+    pub wrapper: emela.core.FnId
+    pub main: emela.core.FnId
+    pub exit_with: emela.core.FnId
+}
+
 /// A fn exposed to the host, with its names for the build target (`Lowerer.host_exports`).
 pub struct Exposed {
     pub def: emela.resolve.hir.DefId
     pub exports: Vec<emela.core.HostExport>
+}
+
+/// A cell that keeps the release of the handler members an init or a `with` opened
+/// (`lower/member.blood`), and whether that release may suspend.
+@derive(Copy)
+pub struct OpenedCell {
+    pub cell: emela.core.Local
+    pub suspends: bool
 }
 
 /// A local fn lifted to a function of the module (`Lowerer.local_fns`, `local_fn.blood`).
@@ -432,7 +465,7 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
         layer_args: Map.new()
         layer_arg_work: []
         current_def: .None
-        spec: 0
+        spec: Specialization.ORIGINAL
         enums: emela.resolve.ArenaMap.new()
         ctors: emela.resolve.ArenaMap.new()
         locals: emela.resolve.ArenaMap.new()
@@ -481,21 +514,21 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
                 .Tests => false
             }
             if is_root {
-                let _ = cx.fn_id(def, 0)
+                let _ = cx.fn_id(def, Specialization.ORIGINAL)
             }
         }
     }
     for i in 0..cx.host_exports.len() {
         let def = cx.host_exports[i].def
-        let _ = cx.fn_id(def, 0)
+        let _ = cx.fn_id(def, Specialization.ORIGINAL)
     }
     let tests: Vec<emela.core.FnId> = []
     if roots is .Tests {
         for i in 0..input.tests.len() {
-            tests.push(cx.fn_id(input.tests[i], 0))
+            tests.push(cx.fn_id(input.tests[i], Specialization.ORIGINAL))
         }
     }
-    let exit_main: Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> = match roots {
+    let exit_main: Option<ExitCodeMain> = match roots {
         .Exported | .Public => cx.exit_code_main()
         .Tests | .All => .None
     }
@@ -514,8 +547,9 @@ pub fn lower_with(input: emela.core.LowerInput, roots: emela.core.Roots, optimiz
             break
         }
     }
-    if exit_main is .Some(parts) {
-        cx.define_exit_code_main(parts)
+    match move exit_main {
+        .Some(parts) => cx.define_exit_code_main(move parts)
+        .None => {}
     }
     cx.builtin_impls()
     cx.trait_impls()
@@ -600,12 +634,7 @@ priv fn post_mono_core_fns(origins: [Option<emela.core.FnId>], core_fns: emela.c
 }
 
 /// Builds the `State.run` expression from positional arguments (initial value, body).
-pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
-    // `State.run` takes two arguments.
-    if args.len() != 2 {
-        assert false
-        return emela.core.Expr.unit()
-    }
+pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> emela.core.Expr requires args.len() == 2 && state_ops_permute(run.ops) {
     let body = std.mem.replace(mut args[1], emela.core.Expr.unit())
     let initial = std.mem.replace(mut args[0], emela.core.Expr.unit())
     let cell = run.cell
@@ -627,7 +656,7 @@ pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> em
     for slot in move slots {
         match move slot {
             .Some(op) => ops.push(op)
-            // Three operations.
+            // `state_ops_permute` fills every slot.
             .None => assert false
         }
     }
@@ -646,6 +675,13 @@ pub fn StateRun.apply(move run: StateRun, move args: Vec<emela.core.Expr>) -> em
         value: .Builtin { op: .CellNew, ty_args: [state], args: [initial] }
         body: middle
     }
+}
+
+/// Whether the indices of get, set and update (`StateRun.ops`) are a permutation of `0..3`, one
+/// per operation of `State`.
+priv fn state_ops_permute(ops: (u64, u64, u64)) -> bool {
+    let (get, set, update) = ops
+    get < 3 && set < 3 && update < 3 && get != set && get != update && set != update
 }
 
 /// `$cellGet` of the `State.run` cell (the Rust closure `get` in `StateRun::apply`).
@@ -702,25 +738,25 @@ pub fn Target.apply(move target: Target, move args: Vec<emela.core.Expr>) -> eme
 }
 
 /// The IR ID of copy `spec` of a fn. If none exists yet, allocates one and pushes it on the
-/// worklist; fn IDs are created only here. The original function (0) keeps the definition's IR
-/// name; suspending copies are named `name$suspend<bits>` (`$` never appears in Emela names, so
+/// worklist; fn IDs are created only here. The original function keeps the definition's IR name;
+/// suspending copies are named `name$suspend<bits>` (`$` never appears in Emela names, so
 /// they cannot clash). Only the original function is exported.
-pub fn Lowerer.fn_id(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) -> emela.core.FnId {
+pub fn Lowerer.fn_id(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: Specialization) -> emela.core.FnId {
     if cx.fns.lookup((def, spec)) is .Some(id) {
         return id
     }
     let name = cx.ir_name(def)
-    if spec != 0 {
-        name = "${name}$$suspend${spec}"
+    if !spec.is_original() {
+        name = "${name}$$suspend${spec.bits}"
     }
-    let exported = spec == 0 && cx.is_exported(def)
+    let exported = spec.is_original() && cx.is_exported(def)
     let id = cx.module.declare(name, exported)
     if cx.core_fn(def) is .Some(kind) {
         cx.core_fns.insert(id, kind)
     }
     let suspends = cx.fn_suspends(def, spec)
     cx.module.functions[id.index()].suspends = suspends
-    if spec == 0 {
+    if spec.is_original() {
         let exports: Option<Vec<emela.core.HostExport>> = .None
         for e in cx.host_exports {
             if e.def == def {
@@ -791,7 +827,7 @@ pub fn Lowerer.signature(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (emel
     (ret, count, sets)
 }
 
-pub fn Lowerer.define_fn(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64) {
+pub fn Lowerer.define_fn(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: Specialization) {
     let .Some(id) = cx.fns.lookup((def, spec)) else {
         assert false
         return
@@ -997,16 +1033,19 @@ pub fn Lowerer.effect_id(mut cx: Lowerer, key: EffectKey) -> emela.core.EffectId
     let decl = cx.ir_name(def)
     let name = if key.args.is_empty() { decl.clone() } else { "${decl}[${key.args}]" }
     // The type arguments as seen from the definition the key was read in, as in `key_ty`.
-    let outer = cx.current_def
-    cx.current_def = key.ctx
     // Keys leave out E and R (`key_ty`), so the IR type arguments do too: set arguments are the
     // placeholder `()`, and function types keep only their flags.
-    let args: Vec<emela.core.TypeId> = []
-    for t in key.tag.args {
-        let lowered = cx.ty(t)
-        args.push(cx.module.types.erase_sets(lowered))
+    let args: Vec<emela.core.TypeId> = {
+        let outer = cx.current_def
+        defer cx.current_def = outer
+        cx.current_def = key.ctx
+        let args: Vec<emela.core.TypeId> = []
+        for t in key.tag.args {
+            let lowered = cx.ty(t)
+            args.push(cx.module.types.erase_sets(lowered))
+        }
+        args
     }
-    cx.current_def = outer
     // Added before its operations, whose types might mention the effect itself.
     let display = cx.capability_display(def)
     let id = cx.module.add_effect(emela.core.EffectDef { name, decl, args: args.clone(), ops: [], label_of: .None, display })
@@ -1078,17 +1117,21 @@ pub fn Lowerer.op_def(mut cx: Lowerer, effect: emela.resolve.hir.DefId, op: emel
     for i in 0..own {
         subst.push(cx.module.type_param(i))
     }
-    let outer_def = cx.current_def
-    let outer_spec = cx.spec
-    cx.current_def = .None
-    cx.spec = SPEC_MAX
-    let params: Vec<emela.core.TypeId> = []
-    for t in f.params {
-        params.push(cx.ty(t))
+    let (params, ret) = {
+        let outer_def = cx.current_def
+        let outer_spec = cx.spec
+        defer {
+            cx.current_def = outer_def
+            cx.spec = outer_spec
+        }
+        cx.current_def = .None
+        cx.spec = Specialization.DECLARED
+        let params: Vec<emela.core.TypeId> = []
+        for t in f.params {
+            params.push(cx.ty(t))
+        }
+        (params, cx.ty(f.ret))
     }
-    let ret = cx.ty(f.ret)
-    cx.current_def = outer_def
-    cx.spec = outer_spec
     for p in mut params {
         p = cx.module.types.subst(p, subst)
     }
@@ -1284,7 +1327,7 @@ pub fn Lowerer.own_ty_args(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> Vec
 
 /// The IR functions of a stateful handler's init and release (if any), declared if they do not
 /// exist yet. Bodies are lowered in `define_fn` together with the function returning the handler
-/// value (`fn_id(def, 0)`).
+/// value (the original copy).
 ///
 /// Whether they may suspend is decided by the R of the body expressions (init awaiting an
 /// `@external suspend fn`, say).
@@ -1292,7 +1335,7 @@ pub fn Lowerer.handler_fns(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> (em
     if cx.handler_parts.lookup(def) is .Some(fns) {
         return fns
     }
-    let _ = cx.fn_id(def, 0)
+    let _ = cx.fn_id(def, Specialization.ORIGINAL)
     // The init and the release of an inner handler of a handler member without `suspend` do not
     // suspend (E4303, `[effect.decl]`).
     let (init_body, release_body, plain): (Option<emela.resolve.hir.ExprId>, Option<(emela.resolve.hir.LocalId, emela.resolve.hir.ExprId)>, bool) = match cx.hir.item(def) {

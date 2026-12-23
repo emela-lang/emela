@@ -91,13 +91,18 @@ priv fn rewrite_child(m: emela.core.Module, mut e: emela.core.Expr, owners: emel
     rewrite(m, mut e, owners, depth, mut stats)
 }
 
-priv fn remove_invariant(m: emela.core.Module, mut vars: Vec<emela.core.Local>, mut inits: Vec<emela.core.Expr>, mut body: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
+/// Removes the invariant variables of the loop with `vars`, `inits` and `body`.
+///
+/// A loop has one init per variable: lowering and the fusion laws build it so, and
+/// `emela.core.verify` rejects any other loop. The Rust code zips the two and so stops at the
+/// shorter one; the precondition lets the loops below index both with the same position.
+priv fn remove_invariant(m: emela.core.Module, mut vars: Vec<emela.core.Local>, mut inits: Vec<emela.core.Expr>, mut body: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) requires vars.len() == inits.len() {
     // The Rust code collects the argument slices of the loop's own `Recur`s; only whether the
     // argument at each position is a read of a given variable is asked, so this keeps that much.
     let recurs: Vec<Vec<Option<emela.core.Local>>> = []
     own_recurs(body, mut recurs)
     let invariant: Vec<bool> = []
-    for i in 0..std.num.min(vars.len(), inits.len()) {
+    for i in 0..vars.len() {
         invariant.push(is_invariant(m, i, vars[i], inits[i], recurs, owners, depth))
     }
     if !invariant.contains(true) {
@@ -112,9 +117,6 @@ priv fn remove_invariant(m: emela.core.Module, mut vars: Vec<emela.core.Local>, 
     let old_inits = std.mem.take(mut inits)
     let i: u64 = 0
     for init in move old_inits {
-        if i >= old_vars.len() || i >= invariant.len() {
-            break
-        }
         let v = old_vars[i]
         let inv = invariant[i]
         i += 1

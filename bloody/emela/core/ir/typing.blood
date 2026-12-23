@@ -43,28 +43,26 @@ pub fn Typer.new(m: view Module) -> Typer {
 
 pub fn Typer.module(t: Typer) -> view Module from { t } { t.m }
 
+/// The table types are read from: the copy once this typer added a type (`owned` then holds every
+/// type of the module's table and the added ones), else the module's. The one place that decides
+/// between the two.
+priv fn Typer.table(t: Typer) -> view TypeTable from { t } {
+    if t.owned is .Some(o) { o } else { t.m.types }
+}
+
 /// The structure of the type, including types added by this typer (a copy).
 pub fn Typer.ty(t: Typer, id: TypeId) -> Type {
-    match t.owned {
-        .Some(o) => o.ty(id).to_owned()
-        .None => t.m.types.ty(id).to_owned()
-    }
+    t.table().ty(id).to_owned()
 }
 
 /// The type table: the module's, plus the types added by this typer (a copy).
 pub fn Typer.types(t: Typer) -> TypeTable {
-    match t.owned {
-        .Some(o) => o.clone()
-        .None => t.m.types.clone()
-    }
+    t.table().to_owned()
 }
 
 /// Whether the type contains a `Type.Param`.
 pub fn Typer.has_param(t: Typer, id: TypeId) -> bool {
-    match t.owned {
-        .Some(o) => o.has_param(id)
-        .None => t.m.types.has_param(id)
-    }
+    t.table().has_param(id)
 }
 
 /// The table with the types this typer added, to replace the module's (`Module.types`; the IDs
@@ -75,11 +73,7 @@ pub fn Typer.into_types(move t: Typer) -> Option<TypeTable> {
 
 /// The ID of the type, adding it to the typer's copy of the table if new.
 pub fn Typer.intern(mut t: Typer, move ty: Type) -> TypeId {
-    let found: Option<TypeId> = match t.owned {
-        .Some(o) => o.get(ty)
-        .None => t.m.types.get(ty)
-    }
-    if found is .Some(id) {
+    if t.table().get(ty) is .Some(id) {
         return id
     }
     if t.owned.is_none() {

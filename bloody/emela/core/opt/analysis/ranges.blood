@@ -1047,13 +1047,13 @@ priv fn iteration_count(m: emela.core.Module, var: emela.core.Local, init: Inter
     .Some(steps)
 }
 
-/// `hi - lo` for `lo <= hi`, which always fits a `u64`.
-priv fn distance(lo: i64, hi: i64) -> u64 {
+/// `hi - lo`, which always fits a `u64`.
+priv fn distance(lo: i64, hi: i64) -> u64 requires lo <= hi {
     std.i64.wrapping_sub(hi, lo).to_u64()
 }
 
-/// `ceil(a / b)` for `b > 0`.
-priv fn ceil_div(a: u64, b: u64) -> u64 {
+/// `ceil(a / b)`.
+priv fn ceil_div(a: u64, b: u64) -> u64 requires b > 0 {
     let q = a / b
     if a % b == 0 { q } else { q + 1 }
 }

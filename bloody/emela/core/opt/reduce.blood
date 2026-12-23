@@ -25,10 +25,24 @@
 ///
 /// # The Blood port
 ///
-/// Blood has no re-exports, so this file holds only the documentation of the kernel. Each rule
+/// Blood has no re-exports, so this file holds the documentation of the kernel and one helper the
+/// rules share ([[emela.core.opt.reduce.type_into]], which the Rust `iota` and `cse` modules each
+/// repeat; it is `pub` because a `priv` item is not visible to the rules' namespaces). Each rule
 /// is the function of its own namespace, named after its module: the pipeline calls
 /// `emela.core.opt.reduce.iota.iota(mut m)`, `emela.core.opt.reduce.delta.delta(mut m, core_fns)`,
 /// `emela.core.opt.reduce.cse.cse(mut m)` and so on. The guards of ζ's copy that Rust re-exports
 /// to the loop-invariant rewrite (`zeta::{Owners, has_finalizer}`) are called by their full path,
 /// `emela.core.opt.reduce.zeta.Owners` and `emela.core.opt.reduce.zeta.has_finalizer`.
 namespace emela.core.opt.reduce
+
+/// The type of `e`, adding the types the typer had to intern to the module, so that a fresh local
+/// of the rewrite can have that type (ι's scrutinee locals, CSE's shared values).
+pub fn type_into(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
+    let typer = emela.core.Typer.new(m)
+    let ty = typer.type_of(e)
+    let added = typer.into_types()
+    if added is .Some(types) {
+        m.types = types
+    }
+    ty
+}

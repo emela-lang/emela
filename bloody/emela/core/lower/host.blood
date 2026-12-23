@@ -207,14 +207,14 @@ pub fn Lowerer.is_main(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
 /// `main` returns after the releases of its withs have run and the children of its scopes have
 /// ended, so the wrapper sets the exit code after them.
 ///
-/// Declares the wrapper and returns (wrapper, the source's `main`, `exit_with`). The wrapper is
+/// Declares the wrapper and returns it with the source's `main` and `exit_with`. The wrapper is
 /// defined by [[emela.core.lower.Lowerer.define_exit_code_main]] once the source's `main` is
 /// lowered.
-pub fn Lowerer.exit_code_main(mut cx: Lowerer) -> Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> {
+pub fn Lowerer.exit_code_main(mut cx: Lowerer) -> Option<ExitCodeMain> {
     let found: Option<(emela.resolve.hir.DefId, emela.core.FnId)> = .None
     for key in cx.fns.keys_view() {
         let (def, spec) = key
-        if spec == 0 && is_fn_item(cx.hir, def) && cx.is_main(def) {
+        if spec.is_original() && is_fn_item(cx.hir, def) && cx.is_main(def) {
             if cx.fns.lookup(key) is .Some(id) {
                 found = .Some((def, id))
                 break
@@ -239,12 +239,12 @@ pub fn Lowerer.exit_code_main(mut cx: Lowerer) -> Option<(emela.core.FnId, emela
     let .Some(exit_with) = exit_with_of(cx.hir, process) else {
         return .None
     }
-    let exit_with = cx.fn_id(exit_with, 0)
+    let exit_with = cx.fn_id(exit_with, Specialization.ORIGINAL)
     // `$` never appears in Emela names, so the new name cannot clash.
     cx.module.functions[main.index()].name = "main$$value"
     cx.module.functions[main.index()].exported = false
     let wrapper = cx.module.declare("main", true)
-    .Some((wrapper, main, exit_with))
+    .Some(ExitCodeMain { wrapper, main, exit_with })
 }
 
 /// Whether the item of `def` is a fn.
@@ -285,8 +285,8 @@ priv fn exit_with_of(hir: emela.resolve.hir.Program, process: emela.resolve.Modu
 /// `fn main() { exit_with(main$value()) }`, with the E and R of the source's `main`. A generic
 /// `main` (its E is a set type parameter) is called with the type arguments a root gets
 /// (`emela.core.mono.monomorphize_from`): the empty set for a set, Never for a type.
-pub fn Lowerer.define_exit_code_main(mut cx: Lowerer, fns: (emela.core.FnId, emela.core.FnId, emela.core.FnId)) {
-    let (wrapper, main, exit_with) = fns
+pub fn Lowerer.define_exit_code_main(mut cx: Lowerer, move fns: ExitCodeMain) {
+    let ExitCodeMain { wrapper, main, exit_with } = fns
     let fails = cx.module.functions[main.index()].fails
     let suspends = cx.module.functions[main.index()].suspends
     let set_params: Vec<u64> = cx.module.functions[main.index()].set_params.clone()
@@ -385,7 +385,7 @@ pub fn Lowerer.collect_host_exports(mut cx: Lowerer, language: Option<str>) {
         }
         let name = cx.hir.def(named).name.clone()
         let span: Option<emela.resolve.hir.Span> = .Some(exposed.entry ?? exposed.exports[0].span)
-        if is_language(language, "c") && cx.fn_suspends(exposed.def, 0) {
+        if is_language(language, "c") && cx.fn_suspends(exposed.def, Specialization.ORIGINAL) {
             cx.errors.push(.SuspendingExport { name, span })
             continue
         }

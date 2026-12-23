@@ -658,7 +658,7 @@ priv fn Lowerer.std_call(mut cx: Lowerer, module: str, name: str, move ty_args: 
 priv fn Lowerer.derived_call(mut cx: Lowerer, def: emela.resolve.hir.DefId, move ty_args: Vec<emela.core.TypeId>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
     // Derived impls call no function with effects.
     assert !cx.takes_ev(def)
-    let f = cx.fn_id(def, 0)
+    let f = cx.fn_id(def, Specialization.ORIGINAL)
     emela.core.Expr.Call { callee: .Direct { f, ty_args }, args, fails: cx.declared_fails(def), suspends: false }
 }
 
@@ -725,9 +725,9 @@ priv fn string(s: str) -> emela.core.Expr {
     emela.core.Expr.Lit(.String(s.clone()))
 }
 
-priv fn int(n: u64) -> emela.core.Expr {
-    // A field count fits in Int.
-    assert n <= std.i32.MAX.to_u64()
+/// A field count or index as an Int literal; it fits in Int (`std.i32.MAX`, written out because
+/// `requires` refuses `std.i32.MAX.to_u64()` as an unsupported construct).
+priv fn int(n: u64) -> emela.core.Expr requires n <= 2147483647 {
     emela.core.Expr.Lit(.Int(n.to_i32()))
 }
 

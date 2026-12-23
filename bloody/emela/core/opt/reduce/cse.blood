@@ -80,7 +80,9 @@
 /// # The Blood port
 ///
 /// The plan, the environment and the blocked keys are vectors searched in order, as in Rust; the
-/// effect summaries are only looked up. Nothing here iterates a hash map.
+/// effect summaries are only looked up. Nothing here iterates a hash map. The top-level set of
+/// finalizer-bearing types is ζ's [[emela.core.opt.reduce.zeta.has_finalizer]], which the Rust
+/// module repeats.
 namespace emela.core.opt.reduce.cse
 
 /// The candidate nodes one function body may contain before the rule deopts the whole body.
@@ -341,7 +343,7 @@ priv fn visit_child(
                     // The first occurrence is not bound. Hoist it into a `let` before the
                     // statement; the expression is pure and finalizer-free, so only the timing of
                     // memory use changes. The value is evaluated once, at the first occurrence.
-                    let ty = expr_type(mut m, child)
+                    let ty = emela.core.opt.reduce.type_into(mut m, child)
                     let local = emela.core.opt.reduce.subst.fresh(mut m, "cse", ty)
                     let original = std.mem.replace(mut child, .Var(local))
                     inserted.push((local, original))
@@ -600,8 +602,10 @@ priv fn framed_has_finalizer(m: emela.core.Module, ty: emela.core.TypeId, frames
         return true
     }
     let resolved = resolve_param(m, ty, frames)
+    if emela.core.opt.reduce.zeta.has_finalizer(m, resolved) {
+        return true
+    }
     match m.ty(resolved) {
-        .Handler(_) | .Evidence | .Cell(_) | .FiberScope | .Any => true
         // An unresolved parameter has no known representation.
         .Param(_) => true
         .Tuple(ts) => {
@@ -653,17 +657,6 @@ priv fn resolve_param(m: emela.core.Module, ty: emela.core.TypeId, frames: [Vec<
 
 /// Whether the type of `e` has no finalizer-bearing value.
 priv fn finalizer_free(mut m: emela.core.Module, e: emela.core.Expr) -> bool {
-    let ty = expr_type(mut m, e)
+    let ty = emela.core.opt.reduce.type_into(mut m, e)
     !type_has_finalizer(m, ty)
-}
-
-/// The type of `e`, keeping the types the typer had to intern.
-priv fn expr_type(mut m: emela.core.Module, e: emela.core.Expr) -> emela.core.TypeId {
-    let typer = emela.core.Typer.new(m)
-    let ty = typer.type_of(e)
-    let added = typer.into_types()
-    if added is .Some(types) {
-        m.types = types
-    }
-    ty
 }

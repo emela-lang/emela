@@ -39,15 +39,14 @@ pub fn Lowerer.lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, params: [em
     let suspends = cx.ty_suspends(lambda_ty)
     let ty = cx.ty(lambda_ty)
     let bound = std.mem.take(mut cx.bound)
+    defer cx.bound = bound
     if !cx.ty_takes_ev(lambda_ty) {
         let lowered = cx.expr(body)
-        cx.bound = bound
         return .Lambda { params: ps, ty, body: lowered, suspends }
     }
     let p = cx.ev_local()
     ps.push(p)
     let lowered = cx.body_with_ev(p, body)
-    cx.bound = bound
     .Lambda { params: ps, ty, body: lowered, suspends }
 }
 
@@ -93,11 +92,12 @@ pub fn Lowerer.op_value(mut cx: Lowerer, id: emela.resolve.hir.ExprId, base: eme
     let value = if at_call {
         let outer = cx.ev
         let bound = std.mem.take(mut cx.bound)
+        defer {
+            cx.ev = outer
+            cx.bound = bound
+        }
         cx.ev = ev
-        let v = cx.expr(base)
-        cx.ev = outer
-        cx.bound = bound
-        v
+        cx.expr(base)
     } else {
         cx.expr(base)
     }
@@ -170,7 +170,7 @@ pub fn Lowerer.self_capability(mut cx: Lowerer) -> Option<emela.core.Expr> {
     if ev is .Some(e) {
         args.push(.Var(e))
     }
-    let f = cx.fn_id(def, 0)
+    let f = cx.fn_id(def, Specialization.ORIGINAL)
     .Some(.Call { callee: .Direct { f, ty_args: [] }, args, fails: false, suspends: false })
 }
 
@@ -470,7 +470,7 @@ pub fn Lowerer.path(mut cx: Lowerer, id: emela.resolve.hir.ExprId, res: emela.re
         }
         // A const's value cannot fail (spec 5.6).
         .Const => {
-            let f = cx.fn_id(def, 0)
+            let f = cx.fn_id(def, Specialization.ORIGINAL)
             let ty_args = cx.ty_args(def, id)
             .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
         }
@@ -986,7 +986,7 @@ pub fn Lowerer.pat(mut cx: Lowerer, id: emela.resolve.hir.PatId) -> emela.core.P
             let x_ty = cx.ty(pat_ty)
             let x = cx.module.local("c", x_ty)
             let ty = cx.eq_op_ty(prim_op_ty(pat_ty))
-            let f = cx.fn_id(def, 0)
+            let f = cx.fn_id(def, Specialization.ORIGINAL)
             let ty_args = cx.const_ty_args(def, pat_ty)
             let value: emela.core.Expr = .Call { callee: .Direct { f, ty_args }, args: [], fails: false, suspends: false }
             cx.pat_guards.push(.Binary { op: .Eq, ty, lhs: .Var(x), rhs: value })

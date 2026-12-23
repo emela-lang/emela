@@ -311,7 +311,7 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
             binds.push(emela.core.WithBind.new(l, value))
             continue
         }
-        let f = cx.fn_id(h, 0)
+        let f = cx.fn_id(h, Specialization.ORIGINAL)
         // The type arguments of a handler with type parameters (`[effect.with]`): its functions
         // are generic, and its effects and requirements are instantiated.
         let ty_args = cx.bind_ty_args(bind)
@@ -410,17 +410,11 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
         let init_args = cx.bind_init_args(id, bind, written_args, layer_item_args)
         // An init that opens handler members keeps their release in a cell; they are released
         // after the handler's release (`lower/member.blood`).
-        let cell: Option<(emela.core.Local, bool)> = match cx.init_opens(h) {
-            .Some(s) => {
-                let ty = cx.opened_cell_ty(s)
-                .Some((cx.module.local("opened", ty), s))
-            }
-            .None => .None
-        }
-        if cell is .Some((c, s)) {
-            let value = cx.new_opened_cell(s)
-            binds.push(emela.core.WithBind.new(c, value))
-            init_args.push(.Var(c))
+        let cell = cx.init_cell(h)
+        if cell is .Some(c) {
+            let value = cx.new_opened_cell(c.suspends)
+            binds.push(emela.core.WithBind.new(c.cell, value))
+            init_args.push(.Var(c.cell))
         }
         if ctx is .Some(c) {
             init_args.push(c.clone())
@@ -430,9 +424,9 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
             .Some(r) => generic_call(direct_marked(cx.module, r, with_state(state, ctx), false), ty_args)
             .None => emela.core.Expr.unit()
         }
-        if cell is .Some((c, s)) {
+        if cell is .Some(c) {
             let name = cx.hir.def(h).name.clone()
-            release_call = cx.then_release_opened(release_call, c, s, name)
+            release_call = cx.then_release_opened(release_call, c.cell, c.suspends, name)
         }
         let name = cx.hir.def(h).name.clone()
         if several {
@@ -488,7 +482,7 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
             }
         }
     }
-    let with_cell: Option<(emela.core.Local, bool)> = .None
+    let with_cell: Option<OpenedCell> = .None
     if !opens.is_empty() {
         let s = for m in opens {
             if member_suspends(cx.hir, m) {
@@ -502,28 +496,34 @@ pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela
         let value = cx.new_opened_cell(s)
         let release = cx.release_opened(c, s)
         binds.push(emela.core.WithBind.cleanup(c, value, "opened", release))
-        with_cell = .Some((c, s))
-    }
-    if with_cell is .Some(cell) {
-        cx.with_cells.push((id, cell))
+        with_cell = .Some(OpenedCell { cell: c, suspends: s })
     }
     let ctx = cx.ev_local()
-    let depth = cx.bound.len()
-    for j in 0..std.num.min(hs.len(), locals.len()) {
-        if named[j] {
-            cx.bound.push((hs[j].1.clone(), locals[j]))
+    // The body sees this with's cell, its named providers and the table `ctx`; all three are
+    // restored when it is lowered.
+    let lowered = {
+        let depth = cx.bound.len()
+        if with_cell is .Some(cell) {
+            cx.with_cells.push((id, cell))
         }
-    }
-    for d in defaults {
-        cx.bound.push((d.0.clone(), locals[d.1]))
-    }
-    cx.ev = .Some(ctx)
-    let lowered = cx.expr(body)
-    cx.ev = outer
-    cx.bound.truncate(depth)
-    if with_cell.is_some() {
-        let n = cx.with_cells.len()
-        cx.with_cells.truncate(n - 1)
+        defer {
+            cx.ev = outer
+            cx.bound.truncate(depth)
+            if with_cell.is_some() {
+                let n = cx.with_cells.len()
+                cx.with_cells.truncate(n - 1)
+            }
+        }
+        for j in 0..std.num.min(hs.len(), locals.len()) {
+            if named[j] {
+                cx.bound.push((hs[j].1.clone(), locals[j]))
+            }
+        }
+        for d in defaults {
+            cx.bound.push((d.0.clone(), locals[d.1]))
+        }
+        cx.ev = .Some(ctx)
+        cx.expr(body)
     }
     // Not built if the body does not use the table (when `use` only refers to this `with`'s
     // handlers directly).
@@ -879,7 +879,7 @@ pub fn Lowerer.define_layer_arg(mut cx: Lowerer, layer: emela.resolve.hir.DefId,
     cx.local_fns = emela.resolve.ArenaMap.new()
     cx.fn_name = cx.module.functions[f.index()].name.clone()
     cx.current_def = .Some(layer)
-    cx.spec = 0
+    cx.spec = Specialization.ORIGINAL
     let params: Vec<emela.core.Local> = []
     let layer_params: Vec<emela.resolve.hir.Param> = match cx.hir.item(layer) {
         .Some(.Layer(l)) => l.params.clone()
