@@ -1,0 +1,17 @@
+/// The unit tests of `src/test_runner.rs`.
+namespace emela.codegen_js.test_runner.tests
+
+test "prefix_matches_runner" {
+    let escaped = emela.codegen_js.TEST_EVENT_PREFIX.replace("\u{1e}", "\\x1e")
+    assert emela.codegen_js.TEST_RUNNER.contains("\"$escaped\"")
+}
+
+test "main_imports_module_and_lists_tests" {
+    let js = emela.codegen_js.emit_test_main("./main.mjs", [
+        emela.codegen_js.TestEntry { name: "adds", export: "adds" },
+        emela.codegen_js.TestEntry { name: "Util.new", export: "new" },
+    ])
+    assert js.contains("import * as $$m from \"./main.mjs\";\n")
+    assert js.contains("  [\"adds\", $$m[\"adds\"]],\n  [\"Util.new\", $$m[\"new\"]],\n")
+    assert !js.contains("export async")
+}

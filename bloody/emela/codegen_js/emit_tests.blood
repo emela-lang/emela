@@ -1,0 +1,36 @@
+/// The unit tests of `src/emit.rs`.
+namespace emela.codegen_js.emit.tests
+
+test "monomorphized_names_are_readable_and_distinct" {
+    let m = emela.core.Module.new()
+    let names: Vec<str> = [
+        "List.map",
+        "List.map[Int, String, {}, {}]",
+        "List.map$$suspend8[Int, Int, {}, {suspends}]",
+        "wrap[Option[Int]]",
+        "wrap[Option[Int]]#2",
+        "new",
+        "new[{}]",
+        "pair[(Int, String)]",
+        "pair_Int[String]",
+        "pair[Int_String]",
+    ]
+    for name in names {
+        let f = m.declare(name, false)
+        m.define(f, [], emela.core.TypeId.UNIT, emela.core.Expr.unit())
+    }
+    let want: Vec<str> = [
+        "List_map",
+        "List_map$$Int_String",
+        "List_map$$suspend8$$Int_Int_suspends",
+        "wrap$$Option_Int",
+        "wrap$$Option_Int_2",
+        "new$$",
+        "new$$$$",
+        "pair$$Int_String",
+        "pair_Int$$String",
+        // Clashes with `pair[(Int, String)]`.
+        "pair$$Int_String$$$$2",
+    ]
+    assert emela.codegen_js.emit.function_names(m) == want
+}
