@@ -35,6 +35,8 @@ Run from `bloody/`:
 ORACLE defaults to `~/.cache/bloody-emela/emela-oracle-cc709495`. `--only` keeps the inputs whose
 path contains SUBSTRING. `--work` is where both sides write (a new temporary directory by
 default; it is kept). `--lines` limits the diff shown per step (default 20; 0 for all).
+`--jobs` is the number of Blood processes (default 4), `--timeout` the time a program may run,
+in seconds (default 60).
 `--update-fixed` rewrites `js_parity/expected/<name>.mjs` of the fixed set of
 `js_parity_tests.blood` from the oracle and compares nothing. Prints the differing steps with a
 diff, the steps that are not comparable, then the numbers per step, and exits with 1 if any
@@ -77,7 +79,7 @@ ONLY = take_option("--only")
 WORK = take_option("--work")
 LINES = int(take_option("--lines") or "20")
 JOBS = int(take_option("--jobs") or "4")
-TIMEOUT = int(take_option("--timeout") or "20")
+TIMEOUT = int(take_option("--timeout") or "60")
 AGENT = take_flag("--agent")
 UPDATE_FIXED = take_flag("--update-fixed")
 ORACLE = ARGS[0] if ARGS else os.path.expanduser("~/.cache/bloody-emela/emela-oracle-cc709495")
@@ -85,6 +87,10 @@ ORACLE = ARGS[0] if ARGS else os.path.expanduser("~/.cache/bloody-emela/emela-or
 # Programs whose run is not compared, with the reason (paths from the repository).
 NOT_RUN = {
     "examples/http-service": "an HTTP server: it never ends",
+    # They write until the reader closes their standard output.
+    "crates/emela-cli/tests/process/closed_stdout.emel": "it writes until its stdout is closed",
+    "crates/emela-cli/tests/process/closed_stdout_immediate.emel": "it writes until its stdout is closed",
+    "crates/emela-cli/tests/process/closed_stdout_suspend.emel": "it writes until its stdout is closed",
 }
 
 # `[cmd.test.reporter]`: the variables that mean a coding agent runs the command.

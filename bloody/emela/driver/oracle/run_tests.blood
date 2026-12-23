@@ -13,7 +13,7 @@
 ///
 /// and each writes `<step>.status` (`exit <status>`, or `not-comparable <reason>` when the step
 /// needs something this harness cannot do), `<step>.stdout` and `<step>.stderr`: what the CLI
-/// prints. Running programs have the timeout `EMELA_DRIVER_ORACLE_RUN_TIMEOUT` (seconds, 20 by
+/// prints. Running programs have the timeout `EMELA_DRIVER_ORACLE_RUN_TIMEOUT` (seconds, 60 by
 /// default); a program stopped by it is not comparable.
 ///
 /// What each step does is the CLI's (`crates/emela-cli/src/main.rs`): `resolve_input` (with
@@ -35,7 +35,7 @@ test "oracle_run_comparison" {
             assert inputs.is_empty() || out_dir.is_empty()
             return
         }
-        let seconds = std.num.parse_u64(std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_TIMEOUT") ?? "20") ?? 20
+        let seconds = std.num.parse_u64(std.sys.Env.var("EMELA_DRIVER_ORACLE_RUN_TIMEOUT") ?? "60") ?? 60
         for line in std.sys.Fs.read_text(inputs)?.lines() {
             let fields = line.split("\t")
             if fields.len() != 4 {
