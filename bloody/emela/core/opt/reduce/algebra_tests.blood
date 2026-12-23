@@ -1,0 +1,44 @@
+/// The tests of `src/opt/reduce/algebra.rs`.
+namespace emela.core.opt.reduce.algebra
+
+priv fn binary(op: emela.core.BinOp, ty: emela.core.OpTy, move lhs: emela.core.Expr, move rhs: emela.core.Expr) -> emela.core.Expr {
+    .Binary { op, ty, lhs, rhs }
+}
+
+priv fn unary(op: emela.core.UnOp, ty: emela.core.OpTy, move operand: emela.core.Expr) -> emela.core.Expr {
+    .Unary { op, ty, operand }
+}
+
+priv fn if_(move cond: emela.core.Expr, move then: emela.core.Expr, move else_: emela.core.Expr) -> emela.core.Expr {
+    .If { cond, then, else_ }
+}
+
+priv fn string(s: str) -> emela.core.Expr {
+    .Lit(.String(s.clone()))
+}
+
+/// A literal condition selects its arm whatever the arm is, the empty string included.
+test "a_literal_condition_selects_any_arm" {
+    let t = emela.core.build.bool(true)
+    let f = emela.core.build.bool(false)
+    assert law(if_(t.clone(), string(""), string(","))) == Outcome.Rewritten(string(""))
+    assert law(if_(f.clone(), string(","), string(""))) == Outcome.Rewritten(string(""))
+    assert law(if_(t.clone(), string("a"), string(""))) == Outcome.Rewritten(string("a"))
+    assert law(if_(f.clone(), string(""), string("b"))) == Outcome.Rewritten(string("b"))
+}
+
+/// Both `!`s must be the Bool one; a double negation of anything else is left alone.
+test "only_a_bool_double_negation_is_its_operand" {
+    let e = unary(.Not, .Bool, unary(.Not, .Int, emela.core.build.int(1)))
+    assert law(e) == Outcome.Keep
+    let e = unary(.Not, .Int, unary(.Not, .Int, emela.core.build.int(1)))
+    assert law(e) == Outcome.Keep
+}
+
+/// A constant on both sides is decided by the left side, as the short-circuit does.
+test "a_constant_left_side_decides" {
+    let e = binary(.And, .Bool, emela.core.build.bool(true), emela.core.build.bool(false))
+    assert law(e) == Outcome.Rewritten(.Lit(.Bool(false)))
+    let e = binary(.Or, .Bool, emela.core.build.bool(true), emela.core.build.bool(false))
+    assert law(e) == Outcome.Rewritten(.Lit(.Bool(true)))
+}
