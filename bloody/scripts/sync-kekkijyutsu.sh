@@ -26,8 +26,10 @@ Workspace {
     toolchain: "0.0.19"
 }
 EOF
-if ! git -C "$target" diff --quiet -- workspace.blood; then
-    git -C "$target" add workspace.blood
-    git -C "$target" commit -q -m "chore: workspace のメンバーを更新する"
+(cd "$target" && PATH="$HOME/.blood/bin:$PATH" blood pkg lock >/dev/null)
+git -C "$target" add workspace.blood
+[ -f "$target/package.lock" ] && git -C "$target" add package.lock
+if ! git -C "$target" diff --cached --quiet; then
+    git -C "$target" commit -q -m "chore: workspace のメンバーと依存のロックを更新する"
 fi
 git -C "$target" log --oneline -1
