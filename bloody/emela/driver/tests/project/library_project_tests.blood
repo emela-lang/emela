@@ -76,7 +76,6 @@ test "directory_library_selection_does_not_change_explicit_file_inputs" {
     assert !input.library_only
 }
 
-@skip("pending: needs emela.core lowering")
 test "library_build_only_typechecks_and_never_calls_backend_hooks" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("emela-library-project")?

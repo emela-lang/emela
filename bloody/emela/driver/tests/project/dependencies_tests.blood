@@ -85,7 +85,6 @@ test "imports_dependencies_by_their_root_names" {
     assert diagnostics(files(APP, ROUTER), dependencies(.None, COMPILER))? == none()
 }
 
-@skip("pending: needs Diagnostic.from_resolve from diagnostic/resolve (resolver diagnostics have no code and the resolver's own message)")
 test "hides_dependencies_of_dependencies" {
     let app = "import Web\nimport HttpKit\n\nfn main() { () }\n"
     let found = diagnostics(files(app, ROUTER), dependencies(.None, COMPILER))?
@@ -123,7 +122,6 @@ priv fn any_starts_with(found: Vec<str>, prefix: str) -> bool {
     false
 }
 
-@skip("pending: needs check_external_in_dependencies from check/internal")
 test "allows_external_only_when_the_project_says_so" {
     let router = "@external(js, \"./x.mjs\", \"f\")\nfn f() -> Int uses {}\n\npub fn route() -> Int { f() }\n"
     let app = "import Quince\n\nfn main() {\n  Quince.answer()\n  ()\n}\n"
@@ -166,7 +164,6 @@ test "external_functions_of_a_dependency_keep_their_external" {
 
 /// `[module.pome]`: `@export` counts as `@external` for `[external] allow`, so `@entry` can name an
 /// entry adapter of a dependency only when it is allowed. The adapter is `pub`.
-@skip("pending: needs check_external_in_dependencies from check/internal")
 test "allows_entry_adapters_only_when_the_project_says_so" {
     let router = "@export(js, \"default\", \"fetch\")\npub fn serve(app: fn(Int) -> Int fails {} uses {}, x: Int) -> Int { app(x) }\n\npub fn route() -> Int { 1 }\n"
     let app = "import Quince.Router\n\n@entry(Router.serve)\nfn app(x: Int) -> Int { x }\n\nfn main() { () }\n"
@@ -238,7 +235,6 @@ test "the_test_root_sees_the_dev_dependencies" {
     assert test_diagnostics(fs, deps, false)? == none()
 }
 
-@skip("pending: needs Diagnostic.from_resolve from diagnostic/resolve (resolver diagnostics have no code and the resolver's own message)")
 test "the_source_root_cannot_import_test_modules_or_dev_dependencies" {
     let main = "import Brix\nimport Support\n\nfn main() { () }\n"
     let (fs, deps) = with_test_root(main, [])
@@ -246,7 +242,6 @@ test "the_source_root_cannot_import_test_modules_or_dev_dependencies" {
     assert test_diagnostics(fs, deps, true)? == expected
 }
 
-@skip("pending: needs Diagnostic.from_resolve from diagnostic/resolve (resolver diagnostics have no code and the resolver's own message)")
 test "a_test_module_shares_the_names_of_the_source_root" {
     let (fs, deps) = with_test_root("fn main() { () }\n", [("app/test/sort.emel", "pub fn other() -> Int { 1 }\n"), ("app/test/lib.emel", "")])
     let found = test_diagnostics(fs, deps, true)?
@@ -324,7 +319,6 @@ test "each_pome_has_its_own_experimental_features" {
 /// `[intro.experimental]`, `[module.pome]`: what `option-error-operators` declares in the core is
 /// seen only by the Pomes that enable it. quince enables it and diverts into its own error; the
 /// project does not, so its postfix `?` is E1109 and `Result` is not found.
-@skip("pending: needs Diagnostic.from_resolve from diagnostic/resolve (resolver diagnostics have no code and the resolver's own message)")
 test "option_error_operators_follow_each_pome" {
     let fs: Vec<(str, str)> = [
         ("app/Pome.toml", ""),
@@ -344,7 +338,6 @@ test "option_error_operators_follow_each_pome" {
 /// returns and takes a UInt; the project does not, so it cannot write `UInt` or `UInt.to_int`, but a
 /// UInt from quince is typed as usual and passed back to quince. Its match on `Shape` without the
 /// unsigned variants is exhaustive.
-@skip("pending: needs Diagnostic.from_resolve from diagnostic/resolve (resolver diagnostics have no code and the resolver's own message)")
 test "unsigned_int_values_cross_pomes" {
     let main = """
         import Quince

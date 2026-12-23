@@ -496,7 +496,6 @@ layer Twice {
     }
 }
 
-@skip("pending: needs emela.core lowering")
 test "bundled_console_checks_cleanly" {
     let main = "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    (use Console).print_line(\"hi\")\n  }\n}\n"
     let files: Vec<(str, str)> = [("home/main.emel", main)]
