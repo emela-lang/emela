@@ -71,16 +71,23 @@ priv const TIMER: str = r#"export function sleep(ms, signal) {
 }
 "#
 
-/// The bundled host file `std/clock.mjs` (Rust: `emela_core::bundled_files()`, which the Blood
-/// port of `emela.core` does not have yet), read from the Rust crate's `lib/`.
-priv const CLOCK_MJS: str = "../crates/emela-core/lib/std/clock.mjs"
+/// The bundled host file `std/clock.mjs`, from [[emela.core.bundled_files]].
+priv fn clock_mjs() -> str {
+    for (path, contents) in emela.core.bundled_files() {
+        if path == "std/clock.mjs" {
+            return contents.clone()
+        }
+    }
+    assert false
+    ""
+}
 
-priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn run(name: str, m: emela.core.Module) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     run_timed(name, m)?.0
 }
 
 /// Also returns how long node ran, in milliseconds.
-priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let looped = m.clone()
     emela.core.tail.loopify(mut looped)
     emela.codegen_js.tests.common.assert_well_typed(looped)
@@ -91,8 +98,7 @@ priv fn run_timed(name: str, m: emela.core.Module) -> (str, u64) needs { std.sys
     std.sys.write_text("$dir/${emela.codegen_js.RUNTIME_FILE}", emela.codegen_js.RUNTIME)?
     std.sys.write_text("$dir/harness.mjs", HARNESS)?
     std.sys.write_text("$dir/timer.mjs", TIMER)?
-    let clock = std.sys.Fs.read_text(CLOCK_MJS)?
-    std.sys.write_text("$dir/clock.mjs", clock)?
+    std.sys.write_text("$dir/clock.mjs", clock_mjs())?
     let cmd = std.sys.command("node")
     std.sys.arg(mut cmd, "harness.mjs")
     std.sys.in_dir(mut cmd, dir)
@@ -558,7 +564,7 @@ test "a_failing_child_interrupts_its_siblings_and_the_body" {
 }
 
 /// One case of `later_failures_are_added_as_notes`.
-priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let m = emela.core.Module.new()
     let k = Kit.new(mut m)
     let c = k.clock_local(mut m, "c")

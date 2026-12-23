@@ -1,0 +1,900 @@
+/// `with` (`[effect.with]`, `[dyn.with]`): providing handlers, their init and release, and the
+/// evidence table of the body.
+namespace emela.core.lower
+
+/// `with H1, ..., Hn { body }` (8.3, 14.2).
+///
+/// Builds the handlers in the initialization order chosen by the type checker
+/// (`ProgramTypes.with_handlers`; layers expanded, handlers overridden by later ones removed) and
+/// evaluates the body with the current evidence table extended by the provided effects. A
+/// handler's dependencies are satisfied by handlers in the same `with` providing other effects;
+/// the rest, and dependencies on its own effect, by the outer table. Dependency cycles have been
+/// reported by the type checker (E4101).
+///
+/// For a stateful handler, init's value (the state) becomes a binding without release, and the
+/// handler value built from the state a binding with release (`WithBind.managed`). Without a
+/// release function, release is `()`.
+///
+/// The arguments of init (`H(url: ...)`) come first, as bindings without release, in the order
+/// the items are written and with the outer table (`[dyn.with]`). A failure there ends the `with`
+/// before any init runs, so nothing is released. The arguments of a handler a later item
+/// overrides are not evaluated.
+///
+/// `items` must not be a view of `cx.hir` (the caller passes a copy): `cx` changes while they
+/// are read.
+pub fn Lowerer.with(mut cx: Lowerer, id: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], body: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let .Some(info) = cx.types.with_handlers.get(id) else {
+        return cx.unsupported("with without handlers", span)
+    }
+    // (supplier, key of the provided effect).
+    let hs: Vec<(emela.types.Supplier, EffectKey)> = []
+    for bind in info.binds {
+        let own = cx.key_here(bind.effect)
+        if bind.supplier is .Handler(def) {
+            // Errors go at the handler as written; for handlers expanded from a layer, at the
+            // `with`.
+            let at = written_span(items, def) ?? span
+            let is_handler = match cx.hir.item(def) {
+                .Some(.Handler(_)) => true
+                _ => false
+            }
+            if !is_handler {
+                return cx.unsupported("this kind of handler", at)
+            }
+        }
+        hs.push((bind.supplier.clone(), own))
+    }
+    // Whether each provider provides its effect by name; a bound item is reached only through its
+    // name (`[effect.with]`).
+    let named: Vec<bool> = [b.named for b in info.binds]
+    // Labels declared `default`, provided by the provider of their base (issue #255).
+    let defaults: Vec<(EffectKey, u64)> = []
+    for d in info.defaults {
+        defaults.push((cx.key_here(d.0), d.1))
+    }
+    let outer = cx.ev
+    let locals: Vec<emela.core.Local> = Vec.with_capacity(hs.len())
+    let binds: Vec<emela.core.WithBind> = []
+    // (A Rust `FxHashMap`, only looked up.)
+    let written_args: Map<emela.resolve.hir.ExprId, emela.core.Local> = Map.new()
+    for i in 0..items.len() {
+        if !(info.initialized.get_cloned(i) ?? false) {
+            continue
+        }
+        let .Some(args) = items[i].supplier_args() else {
+            continue
+        }
+        for arg in args.args {
+            let arg_ty = cx.expr_ty(arg.value)
+            let ty = cx.ty(arg_ty)
+            let l = cx.module.local("arg", ty)
+            let value = cx.expr(arg.value)
+            binds.push(emela.core.WithBind.new(l, value))
+            written_args.insert(arg.value, l)
+        }
+    }
+    // Step 1 of `[dyn.with]` for items expanded from layers: evaluate nested layer arguments and
+    // each non-overridden expanded item's pure argument expressions with the layer's parameter
+    // values, before any `init` runs. (Rust `FxHashMap`s, only looked up.)
+    let layer_param_env: Map<LayerKey, Vec<emela.core.Local>> = Map.new()
+    let layer_item_args: Map<LayerKey, Vec<emela.core.Local>> = Map.new()
+    let layer_cap_receiver: Map<LayerKey, emela.core.Local> = Map.new()
+    for bind in info.binds {
+        if bind.layer_path.is_empty() {
+            continue
+        }
+        let origin = bind.origin
+        let root_key = LayerKey { origin, path: [] }
+        if !layer_param_env.contains(root_key) {
+            let params: Vec<emela.core.Local> = []
+            for arg in nth_args(cx.types.with_args, id, origin) {
+                params.push(written_local(written_args, arg))
+            }
+            layer_param_env.insert(root_key.clone(), params)
+        }
+        let cur_params: Vec<emela.core.Local> = match layer_param_env.get_view(root_key) {
+            .Some(ps) => ps.to_owned()
+            .None => []
+        }
+        for step in 0..bind.layer_path.len() - 1 {
+            let (parent_layer, member_idx) = bind.layer_path[step]
+            let next_key = LayerKey { origin, path: bind.layer_path.slice(0, step + 1) }
+            if layer_param_env.get_view(next_key) is .Some(existing) {
+                cur_params = existing.to_owned()
+                continue
+            }
+            let next_params: Vec<emela.core.Local> = []
+            for arg in nth_args(cx.types.layer_args, parent_layer, member_idx) {
+                let f = cx.layer_arg(parent_layer, arg)
+                let call_args: Vec<emela.core.Expr> = [.Var(l) for l in cur_params]
+                let arg_ty = cx.expr_ty(arg)
+                let ty = cx.ty(arg_ty)
+                let l = cx.module.local("larg", ty)
+                binds.push(emela.core.WithBind.new(l, direct(f, call_args, false)))
+                next_params.push(l)
+            }
+            layer_param_env.insert(next_key, next_params.clone())
+            cur_params = next_params
+        }
+        let leaf_key = LayerKey { origin, path: bind.layer_path.clone() }
+        let (leaf_layer, leaf_member) = bind.layer_path[bind.layer_path.len() - 1]
+        if !layer_item_args.contains(leaf_key) {
+            let eval_args: Vec<emela.core.Local> = []
+            for arg in nth_args(cx.types.layer_args, leaf_layer, leaf_member) {
+                let f = cx.layer_arg(leaf_layer, arg)
+                let call_args: Vec<emela.core.Expr> = [.Var(l) for l in cur_params]
+                let arg_ty = cx.expr_ty(arg)
+                let ty = cx.ty(arg_ty)
+                let l = cx.module.local("larg", ty)
+                binds.push(emela.core.WithBind.new(l, direct(f, call_args, false)))
+                eval_args.push(l)
+            }
+            layer_item_args.insert(leaf_key.clone(), eval_args)
+        }
+        if bind.supplier is .Member { provider: .Cap(cap_expr), .. } {
+            if !layer_cap_receiver.contains(leaf_key) {
+                if cx.layer_cap_local(leaf_layer, cap_expr, cur_params) is .Some(cap_local) {
+                    layer_cap_receiver.insert(leaf_key, cap_local)
+                }
+            }
+        }
+    }
+    // A handler of several effects has a bind for each effect it provides. It is initialized
+    // once, at its first bind (`[effect.with]`): the tuple of its handlers is bound with its
+    // release as a cleanup, then each handler is taken from the tuple and bound so that it is
+    // marked released when the `with` ends. Each bind of the handler refers to its own.
+    // (handler, origin, where its arguments are) → the tuple and its handlers.
+    let tuples: Vec<TupleEntry> = []
+    // An item that opens a handler member of several effects has a bind for each of them, and
+    // opens it once, at its first bind, as a handler of several effects is initialized
+    // (`[effect.with]`): (origin, where its arguments are) → the tuple it opened and the handlers
+    // in it.
+    let opened_parts: Vec<OpenedEntry> = []
+    // The items of groups and backgrounds (`lower/fiber.blood`).
+    let tasks: Vec<TaskItem> = []
+    for i in 0..hs.len() {
+        let bind = info.binds[i]
+        let own_id = cx.effect_id(hs[i].1)
+        let handler_effect = cx.module.handler_effect(own_id)
+        let handler_ty = cx.module.handler(handler_effect)
+        if hs[i].0 is .Handler(h) {
+            if find_tuple(tuples, h, bind.origin, bind.args) is .Some(t) {
+                let part = tuples[t].parts[cx.tuple_index(h, bind.ty_args, bind.effect)]
+                let l = cx.module.local("h", handler_ty)
+                locals.push(l)
+                binds.push(emela.core.WithBind.new(l, .Var(part)))
+                continue
+            }
+        }
+        let h: emela.resolve.hir.DefId = match hs[i].0 {
+            .Handler(h) => h
+            // Opening a handler member (`lower/member.blood`): the pair of the handler value and
+            // its release, then the handler value bound with that release.
+            .Member { member, provider, item: _ } => {
+                if find_opened(opened_parts, bind.origin, bind.args) is .Some(o) {
+                    let part = opened_parts[o].parts[cx.member_part(member, bind.effect)]
+                    let l = cx.module.local("h", handler_ty)
+                    locals.push(l)
+                    binds.push(emela.core.WithBind.new(l, .Var(part)))
+                    continue
+                }
+                let earlier: Vec<(EffectKey, emela.core.Local)> = []
+                for j in 0..std.num.min(i, locals.len()) {
+                    if named[j] {
+                        earlier.push((hs[j].1.clone(), locals[j]))
+                    }
+                }
+                let cap_override: Option<emela.core.Local> = if bind.layer_path.is_empty() {
+                    .None
+                } else {
+                    layer_cap_receiver.lookup(LayerKey { origin: bind.origin, path: bind.layer_path.clone() })
+                }
+                let .Some((value, effect, index)) = cx.member_provider(member, provider, earlier, cap_override) else {
+                    return cx.unsupported("handler member without a provider", span)
+                }
+                let op = cx.module.effects[effect.index()].ops[index].clone()
+                let args = cx.bind_init_args(id, bind, written_args, layer_item_args)
+                let pair = cx.module.local("opened", op.ret)
+                let open: emela.core.Expr = .Call {
+                    callee: .Op { handler: value, effect, op: index, ty_args: [] }
+                    args
+                    fails: op.fails
+                    suspends: op.suspend
+                }
+                let open = cx.builtin_direct(open)
+                binds.push(emela.core.WithBind.new(pair, open))
+                let (h_ty, release_ty) = member_pair_types(cx.module, op.ret)
+                let l = cx.module.local("h", h_ty)
+                let release: emela.core.Expr = .Call {
+                    callee: .Indirect(tuple_get(pair, 1, 2, release_ty, mut cx.module))
+                    args: []
+                    fails: false
+                    suspends: op.suspend
+                }
+                let value = tuple_get(pair, 0, 2, h_ty, mut cx.module)
+                // A handler member of several effects opens the tuple of their handlers
+                // (`[effect.handler]`): the tuple gets the release, and each handler in it is
+                // marked released, as at an item of a handler of several effects. Each bind
+                // refers to the handler of its effect; a name bound to the item is the tuple
+                // unless it is bound through a label (below).
+                let several: Option<Vec<emela.core.TypeId>> = match cx.module.ty(h_ty) {
+                    .Tuple(tys) => .Some(tys.clone())
+                    _ => .None
+                }
+                if move several is .Some(tys) {
+                    binds.push(emela.core.WithBind.cleanup(l, value, op.name, release))
+                    let n = tys.len()
+                    let parts: Vec<emela.core.Local> = Vec.with_capacity(n)
+                    for k in 0..n {
+                        let ty = tys[k]
+                        let part = cx.module.local("h", ty)
+                        let part_value = tuple_get(l, k, n, ty, mut cx.module)
+                        binds.push(emela.core.WithBind.managed(part, part_value, op.name, emela.core.Expr.unit()))
+                        parts.push(part)
+                    }
+                    let k = cx.member_part(member, bind.effect)
+                    let own = cx.module.local("h", handler_ty)
+                    binds.push(emela.core.WithBind.new(own, .Var(parts[k])))
+                    locals.push(own)
+                    opened_parts.push(OpenedEntry { origin: bind.origin, args: bind.args, all: l, parts })
+                } else {
+                    locals.push(l)
+                    binds.push(emela.core.WithBind.managed(l, value, op.name, release))
+                }
+                continue
+            }
+            // The provider of an effect already in scope: a handler in the same `with`
+            // initialized earlier, or the one the outer table holds (issue #255).
+            .Effect(tag) => {
+                let key = cx.key_here(tag)
+                let found: Option<u64> = .None
+                for j in 0..i {
+                    if named[j] && hs[j].1.same(key) {
+                        found = .Some(j)
+                        break
+                    }
+                }
+                let value: emela.core.Expr = match found {
+                    .Some(j) => .Var(locals[j])
+                    .None => match cx.lookup_effect(key) {
+                        .Some(e) => e
+                        .None => return cx.unsupported("label without a provider", span)
+                    }
+                }
+                let l = cx.module.local("h", handler_ty)
+                locals.push(l)
+                binds.push(emela.core.WithBind.new(l, value))
+                continue
+            }
+        }
+        // A built-in handler: its value binds the runtime object it makes, and its release does
+        // nothing (`lower/builtin_handler.blood`).
+        if cx.is_builtin_handler(h) {
+            let args = cx.bind_init_args(id, bind, written_args, layer_item_args)
+            // A group or a background: the rest of the with runs in its run-time scope
+            // (`lower/fiber.blood`).
+            if cx.task_handler(own_id) is .Some(background) {
+                let l = cx.module.local("h", handler_ty)
+                let earlier: Vec<(emela.core.EffectId, emela.core.Expr)> = []
+                for j in 0..std.num.min(i, locals.len()) {
+                    if named[j] {
+                        earlier.push((cx.effect_id(hs[j].1), .Var(locals[j])))
+                    }
+                }
+                let ev: emela.core.Expr = if earlier.is_empty() {
+                    cx.ev_arg()
+                } else {
+                    .Provide { base: var_of(outer), bindings: earlier }
+                }
+                locals.push(l)
+                let fails = cx.tasks_fail(id, bind.ty_args, background)
+                let on_failure: Option<OnFailure> = .None
+                if background {
+                    let .Some(value) = first_of(args) else {
+                        return cx.unsupported("Task.Background", span)
+                    }
+                    let .Some(f_ty) = cx.on_failure_ty(id, bind.args) else {
+                        return cx.unsupported("Task.Background", span)
+                    }
+                    let ty = cx.ty(f_ty)
+                    on_failure = .Some(OnFailure { value, ty, takes_ev: cx.ty_takes_ev(f_ty), suspends: cx.ty_suspends(f_ty) })
+                }
+                tasks.push(TaskItem { at: binds.len(), local: l, effect: own_id, background: on_failure, ev, fails })
+                binds.push(emela.core.WithBind.new(l, emela.core.Expr.unit()))
+                continue
+            }
+            let .Some(value) = cx.builtin_handler(h, own_id, args) else {
+                return cx.unsupported("this built-in handler", span)
+            }
+            let l = cx.module.local("h", handler_ty)
+            locals.push(l)
+            binds.push(emela.core.WithBind.new(l, value))
+            continue
+        }
+        let f = cx.fn_id(h, 0)
+        // The type arguments of a handler with type parameters (`[effect.with]`): its functions
+        // are generic, and its effects and requirements are instantiated.
+        let ty_args = cx.bind_ty_args(bind)
+        let needs_ev = match cx.types.handler_uses.get_view(h) {
+            .Some(r) => cx.row_needs_ev(r)
+            .None => false
+        }
+        let ctx: Option<emela.core.Expr> = .None
+        if needs_ev {
+            // Dependencies satisfied by handlers of other effects initialized earlier in the same
+            // `with`. Those on any of the handler's own effects are met from outside
+            // (`[effect.handler]`). A handler plugged into a label (`L by H`) provides only L, so
+            // its dependency on the underlying effect is met in the same `with` too
+            // (`[effect.label]`, issue #679), as `layer::with_entries` orders it.
+            let uses = cx.types.handler_uses.get(h) ?? emela.types.Row.empty()
+            let row = uses.map_tys { t => emela.types.substitute_bound(t, bind.ty_args) }
+            let effects = cx.handler_tags(h, bind.ty_args)
+            let owns: Vec<EffectKey> = []
+            if effects.contains(bind.effect) {
+                for t in effects {
+                    owns.push(cx.key_here(t))
+                }
+            }
+            let keys: Vec<EffectKey> = []
+            for t in row.tags() {
+                let y = cx.key_here(t)
+                if !y.same(hs[i].1) && !contains_key(owns, y) {
+                    keys.push(y)
+                }
+            }
+            let bindings: Vec<(emela.core.EffectId, emela.core.Expr)> = []
+            for y in keys {
+                for j in 0..i {
+                    if named[j] && hs[j].1.same(y) {
+                        bindings.push((cx.effect_id(y), .Var(locals[j])))
+                        break
+                    }
+                }
+            }
+            ctx = .Some(if bindings.is_empty() { cx.ev_arg() } else { .Provide { base: var_of(outer), bindings } })
+        }
+        let l = cx.module.local("h", handler_ty)
+        locals.push(l)
+        let item: emela.resolve.hir.HandlerItem = match cx.hir.item(h) {
+            .Some(.Handler(item)) => item.clone()
+            _ => {
+                assert false
+                return emela.core.Expr.unit()
+            }
+        }
+        // For a handler of several effects, the value is bound to the tuple, and `l` takes its own
+        // handler from it after.
+        let several = cx.types.sigs.handler_effects(h).len() > 1
+        let target = if several {
+            let cap = emela.types.Ty.cap(cx.handler_tags(h, bind.ty_args), emela.types.Row.empty())
+            let ty = cx.ty(cap)
+            cx.module.local("hs", ty)
+        } else {
+            l
+        }
+        if !is_stateful(item) {
+            let ctx_args: Vec<emela.core.Expr> = []
+            if move ctx is .Some(c) {
+                ctx_args.push(c)
+            }
+            binds.push(emela.core.WithBind.new(target, generic_call(direct(f, ctx_args, false), ty_args)))
+            if several {
+                let parts = cx.bind_tuple_parts(h, bind.ty_args, target, .None, mut binds)
+                let part = parts[cx.tuple_index(h, bind.ty_args, bind.effect)]
+                binds.push(emela.core.WithBind.new(l, .Var(part)))
+                tuples.push(TupleEntry { handler: h, origin: bind.origin, args: bind.args, all: target, parts })
+            }
+            continue
+        }
+        // A stateful handler uses the table three times, so bind it to a variable.
+        let ctx: Option<emela.core.Expr> = match move ctx {
+            .Some(c) => {
+                if c is .Var(_) | .Lit(_) {
+                    .Some(c)
+                } else {
+                    let v = cx.ev_local()
+                    binds.push(emela.core.WithBind.new(v, c))
+                    .Some(.Var(v))
+                }
+            }
+            .None => .None
+        }
+        let (init, release) = cx.handler_fns(h)
+        let state_ty = cx.handler_state_ty(h, item)
+        let state_ty = cx.module.types.subst(state_ty, ty_args)
+        let state = cx.module.local("self", state_ty)
+        let init_fails = match cx.types.handler_fails.get_view(h) {
+            .Some(r) => !r.is_empty()
+            .None => false
+        }
+        let init_args = cx.bind_init_args(id, bind, written_args, layer_item_args)
+        // An init that opens handler members keeps their release in a cell; they are released
+        // after the handler's release (`lower/member.blood`).
+        let cell: Option<(emela.core.Local, bool)> = match cx.init_opens(h) {
+            .Some(s) => {
+                let ty = cx.opened_cell_ty(s)
+                .Some((cx.module.local("opened", ty), s))
+            }
+            .None => .None
+        }
+        if cell is .Some((c, s)) {
+            let value = cx.new_opened_cell(s)
+            binds.push(emela.core.WithBind.new(c, value))
+            init_args.push(.Var(c))
+        }
+        if ctx is .Some(c) {
+            init_args.push(c.clone())
+        }
+        binds.push(emela.core.WithBind.new(state, generic_call(direct_marked(cx.module, init, init_args, init_fails), ty_args)))
+        let release_call: emela.core.Expr = match release {
+            .Some(r) => generic_call(direct_marked(cx.module, r, with_state(state, ctx), false), ty_args)
+            .None => emela.core.Expr.unit()
+        }
+        if cell is .Some((c, s)) {
+            let name = cx.hir.def(h).name.clone()
+            release_call = cx.then_release_opened(release_call, c, s, name)
+        }
+        let name = cx.hir.def(h).name.clone()
+        if several {
+            binds.push(emela.core.WithBind.cleanup(target, generic_call(direct(f, with_state(state, ctx), false), ty_args), name, release_call))
+            let parts = cx.bind_tuple_parts(h, bind.ty_args, target, .Some(name), mut binds)
+            let part = parts[cx.tuple_index(h, bind.ty_args, bind.effect)]
+            binds.push(emela.core.WithBind.new(l, .Var(part)))
+            tuples.push(TupleEntry { handler: h, origin: bind.origin, args: bind.args, all: target, parts })
+            continue
+        }
+        binds.push(emela.core.WithBind.managed(target, generic_call(direct(f, with_state(state, ctx), false), ty_args), name, release_call))
+    }
+    // A name bound to an item is the handler value of that item (`[effect.with]`): the tuple of a
+    // handler of several effects. Through a label (`x = L by H`), it is the capability of L, the
+    // handler of the bind's effect (`[effect.label]`).
+    for k in 0..std.num.min(info.binds.len(), locals.len()) {
+        let b = info.binds[k]
+        let l = locals[k]
+        let .Item(origin) = b.args else {
+            continue
+        }
+        if origin >= items.len() {
+            continue
+        }
+        let item = items[origin]
+        let .Some(local) = item.bind else {
+            continue
+        }
+        let value: emela.core.Local = if item.by.is_some() {
+            l
+        } else {
+            match b.supplier {
+                .Handler(h) => match find_tuple(tuples, h, b.origin, b.args) {
+                    .Some(t) => tuples[t].all
+                    .None => l
+                }
+                .Member { .. } => match find_opened(opened_parts, b.origin, b.args) {
+                    .Some(o) => opened_parts[o].all
+                    .None => l
+                }
+                .Effect(_) => l
+            }
+        }
+        cx.locals.insert(local, value)
+    }
+    // Handler members that the init around opens through this `with`'s handlers are released at
+    // its end, before its handlers (`[effect.handler]`, `lower/member.blood`).
+    let opens: Vec<emela.resolve.hir.DefId> = []
+    for callee in cx.types.member_open_withs.ids() {
+        if cx.types.member_open_withs.get(callee) is .Some(w) && w == id {
+            if cx.types.members.get(callee) is .Some(m) {
+                opens.push(m)
+            }
+        }
+    }
+    let with_cell: Option<(emela.core.Local, bool)> = .None
+    if !opens.is_empty() {
+        let s = for m in opens {
+            if member_suspends(cx.hir, m) {
+                break true
+            }
+        } else {
+            false
+        }
+        let ty = cx.opened_cell_ty(s)
+        let c = cx.module.local("opened", ty)
+        let value = cx.new_opened_cell(s)
+        let release = cx.release_opened(c, s)
+        binds.push(emela.core.WithBind.cleanup(c, value, "opened", release))
+        with_cell = .Some((c, s))
+    }
+    if with_cell is .Some(cell) {
+        cx.with_cells.push((id, cell))
+    }
+    let ctx = cx.ev_local()
+    let depth = cx.bound.len()
+    for j in 0..std.num.min(hs.len(), locals.len()) {
+        if named[j] {
+            cx.bound.push((hs[j].1.clone(), locals[j]))
+        }
+    }
+    for d in defaults {
+        cx.bound.push((d.0.clone(), locals[d.1]))
+    }
+    cx.ev = .Some(ctx)
+    let lowered = cx.expr(body)
+    cx.ev = outer
+    cx.bound.truncate(depth)
+    if with_cell.is_some() {
+        let n = cx.with_cells.len()
+        cx.with_cells.truncate(n - 1)
+    }
+    // Not built if the body does not use the table (when `use` only refers to this `with`'s
+    // handlers directly).
+    if mentions(lowered, ctx) {
+        let bindings: Vec<(emela.core.EffectId, emela.core.Expr)> = []
+        for j in 0..std.num.min(hs.len(), locals.len()) {
+            if named[j] {
+                bindings.push((cx.effect_id(hs[j].1), .Var(locals[j])))
+            }
+        }
+        for d in defaults {
+            bindings.push((cx.effect_id(d.0), .Var(locals[d.1])))
+        }
+        binds.push(emela.core.WithBind.new(ctx, .Provide { base: var_of(outer), bindings }))
+    }
+    let ret_ty = cx.expr_ty(id)
+    let ret = cx.ty(ret_ty)
+    cx.wrap_task_items(binds, lowered, ret, tasks)
+}
+
+/// Where a layer item is expanded: the item of the `with` it comes from and the path of layer
+/// members to it (the Rust `type LayerKey = (usize, Vec<(DefId, usize)>)`).
+@derive(Eq, Hash)
+priv struct LayerKey {
+    origin: u64
+    path: Vec<(emela.resolve.hir.DefId, u64)>
+}
+
+/// A handler of several effects initialized at a `with` (the Rust `TupleEntry`): (handler,
+/// origin, where its arguments are) → the tuple and its handlers.
+priv struct TupleEntry {
+    handler: emela.resolve.hir.DefId
+    origin: u64
+    args: emela.types.ArgsSource
+    all: emela.core.Local
+    parts: Vec<emela.core.Local>
+}
+
+/// A handler member of several effects opened at a `with`: (origin, where its arguments are) →
+/// the tuple it opened and the handlers in it.
+priv struct OpenedEntry {
+    origin: u64
+    args: emela.types.ArgsSource
+    all: emela.core.Local
+    parts: Vec<emela.core.Local>
+}
+
+priv fn find_tuple(tuples: Vec<TupleEntry>, handler: emela.resolve.hir.DefId, origin: u64, args: emela.types.ArgsSource) -> Option<u64> {
+    for t in 0..tuples.len() {
+        if tuples[t].handler == handler && tuples[t].origin == origin && tuples[t].args == args {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+priv fn find_opened(opened: Vec<OpenedEntry>, origin: u64, args: emela.types.ArgsSource) -> Option<u64> {
+    for o in 0..opened.len() {
+        if opened[o].origin == origin && opened[o].args == args {
+            return .Some(o)
+        }
+    }
+    .None
+}
+
+/// Where the item that names the handler `def` is written: the handler after `by`, or the item
+/// itself. `None` for a handler expanded from a layer.
+priv fn written_span(items: [emela.resolve.hir.WithItem], def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.Span> {
+    for item in items {
+        match item.by {
+            .Some((res, s)) => {
+                if res == .Def(def) {
+                    return .Some(s)
+                }
+            }
+            .None => {
+                if item.res == .Def(def) {
+                    return .Some(item.span)
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// The local an argument written in the `with` was bound to. Lowering runs only without type
+/// errors, so it is there.
+priv fn written_local(written: Map<emela.resolve.hir.ExprId, emela.core.Local>, arg: emela.resolve.hir.ExprId) -> emela.core.Local {
+    let .Some(l) = written.lookup(arg) else {
+        assert false
+        return emela.core.Local.from_index(0)
+    }
+    l
+}
+
+/// The arguments written for the `i`-th item (or member) of `id` in `args` (`with_args` or
+/// `layer_args`), in parameter order: the Rust `.get(id).and_then(|v| v.get(i))` flattened.
+priv fn nth_args<Id: std.arena.Ordinal>(args: emela.resolve.ArenaMap<Id, Vec<Vec<Option<emela.resolve.hir.ExprId>>>>, id: Id, i: u64) -> Vec<emela.resolve.hir.ExprId> {
+    let out: Vec<emela.resolve.hir.ExprId> = []
+    let .Some(items) = args.get_view(id) else {
+        return out
+    }
+    let .Some(item) = items.get_view(i) else {
+        return out
+    }
+    for a in item.view_of() {
+        if a is .Some(e) {
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// The first argument of the `i`-th item (or member) of `id` in `args`, when it is written.
+priv fn first_arg<Id: std.arena.Ordinal>(args: emela.resolve.ArenaMap<Id, Vec<Vec<Option<emela.resolve.hir.ExprId>>>>, id: Id, i: u64) -> Option<emela.resolve.hir.ExprId> {
+    let .Some(items) = args.get_view(id) else {
+        return .None
+    }
+    let .Some(item) = items.get_view(i) else {
+        return .None
+    }
+    let .Some(first) = item.get_view(0) else {
+        return .None
+    }
+    match first {
+        .Some(e) => .Some(e)
+        .None => .None
+    }
+}
+
+/// The first of `args`, taken out (the Rust `args.into_iter().next()`).
+priv fn first_of(move args: Vec<emela.core.Expr>) -> Option<emela.core.Expr> {
+    for a in move args {
+        return .Some(a)
+    }
+    .None
+}
+
+/// `l` as an expression (the Rust `outer.map(|l| Box::new(Expr::Var(l)))`).
+priv fn var_of(l: Option<emela.core.Local>) -> Option<emela.core.Expr> {
+    match l {
+        .Some(local) => .Some(.Var(local))
+        .None => .None
+    }
+}
+
+/// The state and then the table, the arguments of a stateful handler's handler value and release
+/// functions (the Rust local closure `with_state`).
+priv fn with_state(state: emela.core.Local, ctx: Option<emela.core.Expr>) -> Vec<emela.core.Expr> {
+    let out: Vec<emela.core.Expr> = [.Var(state)]
+    if ctx is .Some(c) {
+        out.push(c.clone())
+    }
+    out
+}
+
+priv fn contains_key(keys: Vec<EffectKey>, key: EffectKey) -> bool {
+    for k in keys {
+        if k.same(key) {
+            return true
+        }
+    }
+    false
+}
+
+/// The receiver of a layer item that opens a handler member of a capability passed to the layer
+/// as a parameter (`c.M(a)` in `layer L(c: ...)`): the local holding that parameter's value at
+/// the `with`. `None` when the capability is not a parameter of `layer`.
+priv fn Lowerer.layer_cap_local(cx: Lowerer, layer: emela.resolve.hir.DefId, cap: emela.resolve.hir.ExprId, params: Vec<emela.core.Local>) -> Option<emela.core.Local> {
+    let .Path(.Local(param_local)) = cx.hir.expr(cap).kind else {
+        return .None
+    }
+    let .Some(.Layer(item)) = cx.hir.item(layer) else {
+        return .None
+    }
+    for idx in 0..item.params.len() {
+        if item.params[idx].local == param_local {
+            return params.get_cloned(idx)
+        }
+    }
+    .None
+}
+
+/// Whether the tasks of a group or a background at an item of the with `id` may fail, and with
+/// them the run-time scope. For a group, the E of the with, which includes that of its tasks
+/// (`[task.group]`); for a background, the E of its tasks, its first type argument
+/// (`[task.background]`).
+pub fn Lowerer.tasks_fail(cx: Lowerer, id: emela.resolve.hir.ExprId, ty_args: [emela.types.Ty], background: bool) -> bool {
+    let with_fails = match cx.types.errors.get_view(id) {
+        .Some(r) => !r.is_empty()
+        .None => false
+    }
+    if background && ty_args.len() > 0 {
+        if ty_args[0] is .Set(_, row) {
+            return with_fails || !row.is_empty()
+        }
+    }
+    with_fails
+}
+
+/// The type of the argument `on_failure` of `Task.Background` at an item of the with `id`.
+pub fn Lowerer.on_failure_ty(cx: Lowerer, id: emela.resolve.hir.ExprId, source: emela.types.ArgsSource) -> Option<emela.types.Ty> {
+    let arg = match source {
+        .Item(i) => first_arg(cx.types.with_args, id, i)?
+        .Layer { layer, member } => first_arg(cx.types.layer_args, layer, member)?
+    }
+    .Some(cx.expr_ty(arg))
+}
+
+/// The effects of `handler`, a handler of several effects, in the order of its tuple of handlers
+/// (`Ty.Cap`), instantiated with `ty_args` (`[effect.with]`).
+pub fn Lowerer.tuple_tags(cx: Lowerer, handler: emela.resolve.hir.DefId, ty_args: [emela.types.Ty]) -> Vec<emela.types.Tag> {
+    match emela.types.Ty.cap(cx.handler_tags(handler, ty_args), emela.types.Row.empty()) {
+        .Cap(tags, _) => tags.clone()
+        _ => {
+            assert false
+            []
+        }
+    }
+}
+
+/// The position of the handler of `effect` in the tuple of the handlers that the handler member
+/// `member` of several effects opens: the order of effects(M) in `Ty.Cap`. For a label
+/// (`L by F.M(a)`), that of its underlying effect (`[effect.label]`).
+pub fn Lowerer.member_part(cx: Lowerer, member: emela.resolve.hir.DefId, effect: emela.types.Tag) -> u64 {
+    let base = cx.types.sigs.base_of(effect).def
+    let tags: Vec<emela.types.Tag> = match cx.types.sigs.get(member) {
+        .Some(s) => match s.scheme.ty {
+            .Fn(f) => match f.view().ret {
+                .Cap(tags, _) => tags.clone()
+                _ => []
+            }
+            _ => []
+        }
+        .None => []
+    }
+    for k in 0..tags.len() {
+        if tags[k].def == effect.def || tags[k].def == base {
+            return k
+        }
+    }
+    // The bind's effect is one of the member's.
+    assert false
+    0
+}
+
+/// The position of the handler of `effect` in the tuple of the handlers of `handler`. For a label
+/// (`L by H`), that of its underlying effect (`[effect.label]`).
+pub fn Lowerer.tuple_index(cx: Lowerer, handler: emela.resolve.hir.DefId, ty_args: [emela.types.Ty], effect: emela.types.Tag) -> u64 {
+    let base = cx.types.sigs.base_of(effect)
+    let tags = cx.tuple_tags(handler, ty_args)
+    for k in 0..tags.len() {
+        if tags[k] == effect || tags[k] == base {
+            return k
+        }
+    }
+    // The bind's effect is one of the handler's.
+    assert false
+    0
+}
+
+/// Binds each handler in the tuple `all` of the handlers of `handler`, in order. With `release`
+/// (the handler's name), each is marked released when the `with` ends, as the value of a handler
+/// with release is (`WithBind.managed`); the tuple itself is not a handler.
+pub fn Lowerer.bind_tuple_parts(mut cx: Lowerer, handler: emela.resolve.hir.DefId, ty_args: [emela.types.Ty], all: emela.core.Local, release: Option<str>, mut binds: Vec<emela.core.WithBind>) -> Vec<emela.core.Local> {
+    let tags = cx.tuple_tags(handler, ty_args)
+    let n = tags.len()
+    let parts: Vec<emela.core.Local> = []
+    for k in 0..n {
+        let key = cx.key_here(tags[k])
+        let id = cx.effect_id(key)
+        let id = cx.module.handler_effect(id)
+        let ty = cx.module.handler(id)
+        let part = cx.module.local("h", ty)
+        let value = tuple_get(all, k, n, ty, mut cx.module)
+        match release {
+            .Some(name) => binds.push(emela.core.WithBind.managed(part, value, name, emela.core.Expr.unit()))
+            .None => binds.push(emela.core.WithBind.new(part, value))
+        }
+        parts.push(part)
+    }
+    parts
+}
+
+/// The arguments of a handler's init or handler member at the `with` `id`, in parameter order.
+/// Those written in the `with` are the locals they were bound to; those written in a layer were
+/// pre-evaluated in step 1 of `[dyn.with]` into `layer_item_args`.
+priv fn Lowerer.bind_init_args(mut cx: Lowerer, id: emela.resolve.hir.ExprId, bind: emela.types.WithBind, written: Map<emela.resolve.hir.ExprId, emela.core.Local>, layer_item_args: Map<LayerKey, Vec<emela.core.Local>>) -> Vec<emela.core.Expr> {
+    if !bind.layer_path.is_empty() {
+        let out: Vec<emela.core.Expr> = []
+        if layer_item_args.get_view(LayerKey { origin: bind.origin, path: bind.layer_path.clone() }) is .Some(ls) {
+            for l in ls.view_of() {
+                out.push(.Var(l))
+            }
+        }
+        return out
+    }
+    cx.init_args(id, bind.args, written)
+}
+
+/// The arguments of a handler's init at the `with` `id`, in parameter order. Those written in the
+/// `with` are the locals they were bound to; those written in a layer are computed by their own
+/// functions ([[emela.core.lower.Lowerer.layer_arg]]).
+pub fn Lowerer.init_args(mut cx: Lowerer, id: emela.resolve.hir.ExprId, source: emela.types.ArgsSource, written: Map<emela.resolve.hir.ExprId, emela.core.Local>) -> Vec<emela.core.Expr> {
+    // Lowering runs only without type errors, so every parameter has its argument.
+    let out: Vec<emela.core.Expr> = []
+    match source {
+        .Item(i) => {
+            for arg in nth_args(cx.types.with_args, id, i) {
+                out.push(.Var(written_local(written, arg)))
+            }
+        }
+        .Layer { layer, member } => {
+            for arg in nth_args(cx.types.layer_args, layer, member) {
+                let f = cx.layer_arg(layer, arg)
+                out.push(direct(f, [], false))
+            }
+        }
+    }
+    out
+}
+
+/// The IR function computing the argument `arg` of an item of `layer`. The arguments in a layer
+/// are pure (`[effect.layer]`). For a layer without parameters, each argument becomes a const
+/// (spec 5.6); for a parameterized layer, it becomes a pure function taking the layer's
+/// parameters, called in step 1 of `[dyn.with]` with the parameter values bound once.
+pub fn Lowerer.layer_arg(mut cx: Lowerer, layer: emela.resolve.hir.DefId, arg: emela.resolve.hir.ExprId) -> emela.core.FnId {
+    if cx.layer_args.lookup(arg) is .Some(f) {
+        return f
+    }
+    let name = "${cx.ir_name(layer)}$$arg${cx.layer_args.len()}"
+    let f = cx.module.declare(name, false)
+    let is_const = match cx.hir.item(layer) {
+        .Some(.Layer(l)) => l.params.is_empty()
+        _ => false
+    }
+    cx.module.functions[f.index()].constant = is_const
+    cx.layer_args.insert(arg, f)
+    cx.layer_arg_work.push((layer, arg))
+    f
+}
+
+/// Lowers the body of a function made by [[emela.core.lower.Lowerer.layer_arg]], with fresh state
+/// as in `define_fn`.
+pub fn Lowerer.define_layer_arg(mut cx: Lowerer, layer: emela.resolve.hir.DefId, arg: emela.resolve.hir.ExprId) {
+    let .Some(f) = cx.layer_args.lookup(arg) else {
+        assert false
+        return
+    }
+    cx.ev = .None
+    cx.bound.clear()
+    cx.locals = emela.resolve.ArenaMap.new()
+    cx.local_fns = emela.resolve.ArenaMap.new()
+    cx.fn_name = cx.module.functions[f.index()].name.clone()
+    cx.current_def = .Some(layer)
+    cx.spec = 0
+    let params: Vec<emela.core.Local> = []
+    let layer_params: Vec<emela.resolve.hir.Param> = match cx.hir.item(layer) {
+        .Some(.Layer(l)) => l.params.clone()
+        _ => []
+    }
+    for p in layer_params {
+        let local_ty = cx.types.locals.get(p.local) ?? emela.types.Ty.Error
+        let ty = cx.ty(local_ty)
+        let name = cx.hir.local(p.local).name.clone()
+        let local = cx.module.local(name, ty)
+        cx.locals.insert(p.local, local)
+        params.push(local)
+    }
+    let ret_ty = cx.expr_ty(arg)
+    let ret = cx.ty(ret_ty)
+    let lowered = cx.expr(arg)
+    cx.module.define(f, params, ret, lowered)
+}

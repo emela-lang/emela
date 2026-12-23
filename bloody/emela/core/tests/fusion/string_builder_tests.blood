@@ -1,0 +1,296 @@
+/// Tests for the string builder law (D5/PR-032): `String.append` chains to one `concat`, from
+/// `crates/emela-core/tests/fusion/string_builder.rs`.
+///
+/// The equation is `String.append(…String.append(a, b)…) = concat([a, b, …])`. Its right-hand side
+/// is not an internal node with no source form: interpolation already lowers to the same
+/// `Expr.Concat`, which the LIR builds as one `RuntimeOp.Concat` (one allocation). The tests
+/// therefore compare the IR of the append chain after the law with the IR of the hand-written
+/// interpolation, and pin the cases the law must leave alone:
+///
+/// - a chain of two leaves (one append already allocates once);
+/// - a chain whose leaves are all the empty string literal (lowering it would make the literal
+///   empty string, which the native target rejects as a constant `String.split` separator);
+/// - an interpolation, which is already the law's shape.
+///
+/// The driver pair `concat_fused.emel` / `concat_expanded.emel` runs both source forms on every
+/// target; the law is off in the driver's default pipeline, so that pair checks that the two
+/// forms agree, while this file turns the law on and checks the IR it builds.
+///
+/// The Rust file `include_str!`s the driver's programs; here they are read from
+/// `crates/emela-driver/tests/programs/opt/`. The Rust assertion messages are comments above the
+/// assertions they belong to.
+namespace emela.core.tests.fusion.string_builder
+
+/// A program of the driver's mutation pairs (`<name>.emel`).
+priv fn opt_program(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-driver/tests/programs/opt/$name.emel")?
+}
+
+/// The law's left-hand side, as the driver's mutation pair writes it (`CONCAT_FUSED`).
+priv fn concat_fused() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { opt_program("concat_fused")? }
+
+/// The hand-written right-hand side: interpolation, which lowering already builds as one concat
+/// (`CONCAT_EXPANDED`).
+priv fn concat_expanded() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { opt_program("concat_expanded")? }
+
+/// A two-leaf chain: one `String.append`, which already allocates once.
+priv const TWO_LEAVES: str = """
+    fn build(a: String, b: String) -> String {
+      String.append(a, b)
+    }
+
+    """
+
+/// A chain whose leaves are all the empty string literal.
+priv const ALL_EMPTY: str = """
+    fn sep() -> String {
+      String.append(String.append("", ""), "")
+    }
+
+    fn main() {
+      dbg(String.split("abc", sep()))
+    }
+
+    """
+
+/// A chain with an empty literal and a value.
+priv const EMPTY_AND_VALUE: str = """
+    fn build(s: String) -> String {
+      String.append(String.append("", s), "")
+    }
+
+    """
+
+/// A module as lowering makes it, with the Core IR passes off. All roots are lowered, so a
+/// function the test names is present even when `main` does not call it.
+priv fn fixture(source: str) -> emela.core.Module {
+    match emela.core.tests.support.try_lower_off([("main.emel", source.clone())], .All) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+}
+
+/// The string law alone.
+priv fn only_string() -> emela.core.opt.fusion.Laws {
+    let laws = emela.core.opt.fusion.Laws.none()
+    laws.string_concat = true
+    laws
+}
+
+/// Runs `laws` on `m` and returns the sites rewritten and the counters.
+priv fn apply(mut m: emela.core.Module, laws: emela.core.opt.fusion.Laws) -> (u32, emela.core.opt.Stats) {
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run(mut m, emela.core.opt.CoreFns.new(), laws, mut stats)
+    // the law made ill-typed IR
+    assert emela.core.verify(m).is_ok()
+    (applied, stats)
+}
+
+/// The dump of the one function called `name`, without the rest of the module.
+priv fn function_dump(m: emela.core.Module, name: str) -> str {
+    let ir = emela.core.dump(m)
+    let head = "fn $name("
+    // no `head` in the dump
+    let .Ok(start) = try ir.find(head) else {
+        assert ir.contains(head)
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    // A function closes with `}` in the first column; the blocks inside it are indented.
+    let .Ok(close) = try rest.find("\n}\n") else {
+        // a function closes with `}`
+        assert rest.contains("\n}\n")
+        return ""
+    }
+    rest[..close + 2].clone()
+}
+
+/// The text of the first `concat(…)` call in `ir`, with the local ids erased, or `None`.
+///
+/// The two programs are lowered separately, so their local ids may differ; the shape of the
+/// concat is what must be the same. The delimiters are ASCII, so the walk is over bytes.
+priv fn concat_shape(ir: str) -> Option<str> {
+    let .Ok(start) = try ir.find("concat(") else {
+        return .None
+    }
+    let call: str = ir[start..].clone()
+    let depth: u64 = 0
+    let end: Option<u64> = .None
+    for i in 0..call.len() {
+        let c = call.byte(i)
+        if c == '(' {
+            depth += 1
+        } else if c == ')' {
+            depth -= 1
+            if depth == 0 {
+                end = .Some(i + 1)
+                break
+            }
+        }
+    }
+    let .Some(end) = end else {
+        return .None
+    }
+    let text: str = call[..end].clone()
+    let shape = ""
+    let from: u64 = 0
+    let k: u64 = 0
+    while k < text.len() {
+        if text.byte(k) == '%' {
+            shape.push(text[from..k])
+            shape.push("%")
+            k += 1
+            while k < text.len() && text.byte(k) >= '0' && text.byte(k) <= '9' {
+                k += 1
+            }
+            from = k
+        } else {
+            k += 1
+        }
+    }
+    shape.push(text[from..])
+    .Some(shape)
+}
+
+/// The number of non-overlapping occurrences of `pat` in `s` (`s.matches(pat).count()`).
+priv fn count_matches(s: str, pat: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while (try s.find_from(pat, at)).ok() is .Some(i) {
+        n += 1
+        at = i + pat.len()
+    }
+    n
+}
+
+/// The position of `pat` in `s` (`s.find(pat).expect(..)`).
+priv fn position(s: str, pat: str) -> u64 {
+    let .Ok(i) = try s.find(pat) else {
+        assert s.contains(pat)
+        return 0
+    }
+    i
+}
+
+/// The equation on the hand-written pair: the append chain becomes the same concat as the
+/// interpolation written by hand, and the law counts one application.
+test "an_append_chain_becomes_the_hand_written_concat" {
+    let (fused_src, expanded_src) = provide { std.sys.Host } { (concat_fused()?, concat_expanded()?) }
+    let fused = fixture(fused_src)
+    let before = function_dump(fused, "build")
+    assert before.contains("@String.append")
+    assert !before.contains("concat(")
+
+    let (applied, stats) = apply(mut fused, only_string())
+    assert applied == 1
+    assert stats.deopt == 0
+
+    let after = function_dump(fused, "build")
+    assert after.contains("concat(")
+    assert !after.contains("@String.append")
+
+    let expanded = fixture(expanded_src)
+    let (applied, _) = apply(mut expanded, only_string())
+    // the interpolation is already the law's shape
+    assert applied == 0
+    let hand = function_dump(expanded, "build")
+    assert hand.contains("concat(")
+    assert !hand.contains("@String.append")
+
+    // the fused chain and the hand-written interpolation have different shapes
+    assert concat_shape(after) == concat_shape(hand)
+}
+
+/// The three parts are value parts of one concat, in left-to-right order: the `dbg` between the
+/// operands stays between them, so the law moves no effect.
+test "the_concat_parts_keep_the_evaluation_order" {
+    let src = provide { std.sys.Host } { concat_fused()? }
+    let m = fixture(src)
+    let (applied, _) = apply(mut m, only_string())
+    assert applied == 1
+
+    let ir = function_dump(m, "build")
+    // one concat
+    let start = position(ir, "concat(")
+    let concat: str = ir[start..].clone()
+    // one dbg per operand
+    assert count_matches(concat, "@dbg") == 3
+    // a part
+    let a = position(concat, "a%")
+    // b part
+    let b = position(concat, "b%")
+    // c part
+    let c = position(concat, "c%")
+    // the parts are not left to right
+    assert a < b && b < c
+}
+
+/// A chain of two leaves is one append, which already allocates once: the law leaves it alone.
+test "a_two_leaf_chain_is_left_alone" {
+    let m = fixture(TWO_LEAVES)
+    let before = emela.core.dump(m)
+    let (applied, stats) = apply(mut m, only_string())
+    assert applied == 0
+    assert stats.deopt == 0
+    assert emela.core.dump(m) == before
+}
+
+/// A chain whose leaves are all the empty string literal fuses like any other; the LIR then
+/// makes it the literal empty string.
+test "an_all_empty_chain_fuses" {
+    let m = fixture(ALL_EMPTY)
+    let (applied, _) = apply(mut m, only_string())
+    assert applied == 1
+    let ir = function_dump(m, "sep")
+    assert ir.contains("concat(")
+    assert !ir.contains("@String.append")
+}
+
+/// An empty part next to a value becomes part of one concat, and the LIR drops the empty part as
+/// it does for interpolation.
+test "an_empty_part_next_to_a_value_still_fuses" {
+    let m = fixture(EMPTY_AND_VALUE)
+    let (applied, _) = apply(mut m, only_string())
+    assert applied == 1
+    let ir = function_dump(m, "build")
+    assert ir.contains("concat(")
+    assert !ir.contains("@String.append")
+}
+
+/// A second run of the law changes nothing and reports nothing.
+test "a_second_run_changes_nothing" {
+    let src = provide { std.sys.Host } { concat_fused()? }
+    let m = fixture(src)
+    let (first, _) = apply(mut m, only_string())
+    assert first == 1
+    let once = emela.core.dump(m)
+
+    let (second, stats) = apply(mut m, only_string())
+    assert second == 0
+    assert stats.is_empty()
+    assert stats.passes == 0
+    assert emela.core.dump(m) == once
+}
+
+/// The per-sweep budget stops the law and counts it as one deopt; the module stays as it was.
+test "the_budget_stops_the_law" {
+    let src = provide { std.sys.Host } { concat_fused()? }
+    let m = fixture(src)
+    let before = emela.core.dump(m)
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run_with_budget(mut m, emela.core.opt.CoreFns.new(), only_string(), mut stats, 0)
+    assert applied == 0
+    assert stats.deopt == 1
+    // a deopt is not a rewrite
+    assert stats.is_empty()
+    assert emela.core.dump(m) == before
+
+    let stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run_with_budget(mut m, emela.core.opt.CoreFns.new(), only_string(), mut stats, 1)
+    assert applied == 1
+    assert stats.deopt == 0
+    assert emela.core.verify(m).is_ok()
+}

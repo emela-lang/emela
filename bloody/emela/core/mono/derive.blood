@@ -1,0 +1,539 @@
+/// Derived impls (spec 10.5): the impl functions of `derive Eq, Ord, Show`, generated per type
+/// once monomorphization knows it.
+///
+/// - Eq and Show of a type that reaches no written impl of the trait (only derived impls and the
+///   built-in types) compare and show the value's structure as a whole (`Expr.Binary` with
+///   `OpTy.Structural`, `StrPart.Value`): the result is the same (spec 10.6), and backends
+///   already do it.
+/// - Otherwise, and always for Ord, the function goes field by field. Basic types are compared
+///   and shown on the spot; tuples are taken apart; other types go through the trait function,
+///   which picks their impl (written or derived) like any call.
+/// - Derived Ord orders constructors in declaration order, then fields from the first.
+/// - Derived Show writes the value as constructed in source (`Circle(radius: 1.0)`): a String
+///   field is quoted (`Builtin.ShowString`).
+namespace emela.core.mono
+
+/// A derived impl function waiting for its body.
+@derive(Copy)
+pub struct DerivedSpec {
+    /// The trait function (`Eq.eq`), whose `Module.dispatch` lists the impls.
+    trait_fn: emela.core.FnId
+    op: emela.core.DeriveOp
+    /// `Self`, an enum.
+    ty: emela.core.TypeId
+    new: emela.core.FnId
+}
+
+/// The impl function that `derive` generates for trait function `f` and `Self` = `args[0]`,
+/// if `Self` is an enum deriving the trait. Created on first use; the body comes later
+/// (`Mono.define_derived`).
+pub fn Mono.derived_target(mut mono: Mono, f: emela.core.FnId, args: [emela.core.TypeId]) -> Option<Target> {
+    let .Some(dispatch) = mono.m.dispatch.get_view(f) else { return .None }
+    let .Some(derived) = dispatch.derived else { return .None }
+    if args.is_empty() {
+        return .None
+    }
+    let ty = args[0]
+    let id = match mono.out.ty(ty) {
+        .Enum(id, _) => id
+        _ => return .None
+    }
+    if !derived.enums.contains(id) {
+        return .None
+    }
+    let op = derived.op
+    let names: Vec<str> = match op {
+        .Show => ["self"]
+        .Eq | .Compare => ["self", "other"]
+    }
+    let params: Vec<emela.core.Local> = []
+    for n in names {
+        params.push(mono.out.local(n, ty))
+    }
+    let ret = match op {
+        .Eq => emela.core.TypeId.BOOL
+        .Show => emela.core.TypeId.STRING
+        // Ordering, which has no type parameters.
+        .Compare => mono.m.functions[f.index()].ret
+    }
+    // Named like a written impl's function (`Point: Eq.eq`).
+    let ty_name = emela.core.type_name(mono.out, mono.out.types, ty)
+    let fn_name = mono.m.functions[f.index()].name.clone()
+    let name = mono.fresh_name("$ty_name: $fn_name")
+    let new = mono.add_function(plain_function(name, params, ret))
+    mono.set_origin(new, f)
+    mono.derived_work.push(DerivedSpec { trait_fn: f, op, ty, new })
+    .Some(Target { f: new, drops_ev: false, fails: false, suspends: false })
+}
+
+/// A function generated here: not exported, monomorphic, pure, its body `()` until defined.
+pub fn plain_function(name: str, move params: Vec<emela.core.Local>, ret: emela.core.TypeId) -> emela.core.Function {
+    emela.core.Function {
+        name: name.clone()
+        exported: false
+        host_exports: []
+        params
+        ret
+        type_params: 0
+        set_params: []
+        fails: false
+        body: emela.core.Expr.unit()
+        external: .None
+        suspends: false
+        constant: false
+        sets: .None
+    }
+}
+
+/// `name`, or with `#2`, `#3`, ... if taken.
+pub fn Mono.fresh_name(mut mono: Mono, name: str) -> str {
+    if mono.names.insert(name.clone()) {
+        return name.clone()
+    }
+    let i: u64 = 2
+    while !mono.names.insert("$name#$i") {
+        i += 1
+    }
+    "$name#$i"
+}
+
+/// Defines the body of a derived impl function.
+pub fn Mono.define_derived(mut mono: Mono, d: DerivedSpec) {
+    let params = mono.out.functions[d.new.index()].params.clone()
+    let seen: Vec<emela.core.TypeId> = []
+    let body: emela.core.Expr = match d.op {
+        .Eq => {
+            if mono.structural(d.trait_fn, d.ty, mut seen) {
+                .Binary { op: .Eq, ty: .Structural, lhs: .Var(params[0]), rhs: .Var(params[1]) }
+            } else {
+                mono.eq_enum(d.trait_fn, d.ty, params[0], params[1])
+            }
+        }
+        .Show => {
+            if mono.structural(d.trait_fn, d.ty, mut seen) {
+                .Concat([.Value(.Var(params[0]), d.ty)])
+            } else {
+                mono.show_enum(d.trait_fn, d.ty, params[0])
+            }
+        }
+        .Compare => {
+            let ret = mono.out.functions[d.new.index()].ret
+            let ordering = match mono.out.ty(ret) {
+                .Enum(o, _) => o
+                _ => {
+                    // Ord.compare returns Ordering (`unreachable!` in Rust).
+                    assert false
+                    emela.core.EnumId.from_index(0)
+                }
+            }
+            let cx = Cmp { f: d.trait_fn, ordering }
+            mono.compare_enum(cx, d.ty, params[0], params[1])
+        }
+    }
+    mono.out.functions[d.new.index()].body = body
+}
+
+/// A field's type (of an enum definition, with its type parameters) for the type arguments
+/// `args`.
+priv fn Mono.field_ty(mut mono: Mono, field: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    mono.subst(field, args)
+}
+
+/// The constructors of the enum `ty` with their field types for its type arguments.
+pub fn Mono.variants(mut mono: Mono, ty: emela.core.TypeId) -> (emela.core.EnumId, Vec<Vec<emela.core.TypeId>>) {
+    let cur = mono.out.ty(ty).to_owned()
+    let (id, args) = match move cur {
+        .Enum(id, args) => (id, args)
+        _ => {
+            // Derived impls are for enums (`unreachable!` in Rust).
+            assert false
+            (emela.core.EnumId.from_index(0), Vec.new<emela.core.TypeId>())
+        }
+    }
+    let fields: Vec<Vec<emela.core.TypeId>> = []
+    for v in mono.out.enums[id.index()].variants {
+        fields.push(v.tys.clone())
+    }
+    let out: Vec<Vec<emela.core.TypeId>> = []
+    for tys in fields {
+        let row: Vec<emela.core.TypeId> = []
+        for t in tys {
+            row.push(mono.field_ty(t, args))
+        }
+        out.push(row)
+    }
+    (id, out)
+}
+
+/// A call of the trait function `f` for `Self` = `ty`: its impl, written or derived.
+priv fn Mono.call_trait(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let t = mono.target(f, [ty])
+    .Call { callee: .Direct { f: t.f, ty_args: [] }, args, fails: t.fails, suspends: t.suspends }
+}
+
+/// New locals for the fields `tys`.
+pub fn Mono.binds(mut mono: Mono, hint: str, tys: [emela.core.TypeId]) -> Vec<emela.core.Local> {
+    let out: Vec<emela.core.Local> = []
+    for t in tys {
+        out.push(mono.out.local(hint, t))
+    }
+    out
+}
+
+// ---- Eq ----
+
+/// Same constructor, and equal fields.
+priv fn Mono.eq_enum(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, a: emela.core.Local, b: emela.core.Local) -> emela.core.Expr {
+    let (id, variants) = mono.variants(ty)
+    let many = variants.len() > 1
+    let arms: Vec<emela.core.Arm> = []
+    for k in 0..variants.len() {
+        let tys = variants[k]
+        let ctor = emela.core.CtorRef { enum_id: id, variant: k }
+        let xs = mono.binds("x", tys)
+        let ys = mono.binds("y", tys)
+        let eqs: Vec<emela.core.Expr> = []
+        for i in 0..tys.len() {
+            eqs.push(mono.eq_val(f, tys[i], xs[i], ys[i]))
+        }
+        let inner: Vec<emela.core.Arm> = [emela.core.Arm { pat: ctor_pat(ctor, ys), guard: .None, body: and_all(move eqs) }]
+        if many {
+            inner.push(emela.core.Arm { pat: .Wild, guard: .None, body: .Lit(.Bool(false)) })
+        }
+        arms.push(emela.core.Arm { pat: ctor_pat(ctor, xs), guard: .None, body: .Match { scrutinee: .Var(b), arms: inner } })
+    }
+    if arms.is_empty() {
+        // No constructors: compared by the backend like any value of such a type.
+        return .Binary { op: .Eq, ty: .Structural, lhs: .Var(a), rhs: .Var(b) }
+    }
+    .Match { scrutinee: .Var(a), arms }
+}
+
+/// Whether `x` and `y` (of type `ty`) are equal.
+priv fn Mono.eq_val(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, x: emela.core.Local, y: emela.core.Local) -> emela.core.Expr {
+    let t = mono.out.ty(ty).to_owned()
+    if t is .Unit | .Never {
+        return .Lit(.Bool(true))
+    }
+    if prim_op(t) is .Some(op_ty) {
+        return .Binary { op: .Eq, ty: op_ty, lhs: .Var(x), rhs: .Var(y) }
+    }
+    let seen: Vec<emela.core.TypeId> = []
+    if mono.structural(f, ty, mut seen) {
+        return .Binary { op: .Eq, ty: .Structural, lhs: .Var(x), rhs: .Var(y) }
+    }
+    match move t {
+        .Tuple(ts) => {
+            let xs = mono.binds("x", ts)
+            let ys = mono.binds("y", ts)
+            let eqs: Vec<emela.core.Expr> = []
+            for i in 0..ts.len() {
+                eqs.push(mono.eq_val(f, ts[i], xs[i], ys[i]))
+            }
+            take_apart(x, xs, take_apart(y, ys, and_all(move eqs)))
+        }
+        _ => mono.call_trait(f, ty, [.Var(x), .Var(y)])
+    }
+}
+
+// ---- Show ----
+
+/// `Name`, `Name(a, b)` or `Name(x: a, y: b)`.
+priv fn Mono.show_enum(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, x: emela.core.Local) -> emela.core.Expr {
+    let (id, variants) = mono.variants(ty)
+    let arms: Vec<emela.core.Arm> = []
+    for k in 0..variants.len() {
+        let tys = variants[k]
+        let ctor = emela.core.CtorRef { enum_id: id, variant: k }
+        let name = mono.out.enums[id.index()].variants[k].name.clone()
+        let labels = variant_labels(mono.out, ctor)
+        let xs = mono.binds("x", tys)
+        let parts = Parts.new()
+        parts.text(name)
+        for i in 0..tys.len() {
+            parts.text(if i == 0 { "(" } else { ", " })
+            if labels is .Some(ls) {
+                parts.text("${ls[i]}: ")
+            }
+            let part = mono.show_val(f, tys[i], xs[i])
+            parts.push(move part)
+        }
+        if !tys.is_empty() {
+            parts.text(")")
+        }
+        arms.push(emela.core.Arm { pat: ctor_pat(ctor, xs), guard: .None, body: .Concat(parts.parts) })
+    }
+    if arms.is_empty() {
+        return .Concat([.Value(.Var(x), ty)])
+    }
+    .Match { scrutinee: .Var(x), arms }
+}
+
+/// The field names of a constructor with named fields.
+pub fn variant_labels(m: emela.core.Module, ctor: emela.core.CtorRef) -> Option<Vec<str>> {
+    match m.enums[ctor.enum_id.index()].variants[ctor.variant].fields {
+        .Named(names) => .Some(names.clone())
+        _ => .None
+    }
+}
+
+/// `x` (of type `ty`) shown inside a value: a String quoted.
+priv fn Mono.show_val(mut mono: Mono, f: emela.core.FnId, ty: emela.core.TypeId, x: emela.core.Local) -> emela.core.StrPart {
+    let t = mono.out.ty(ty).to_owned()
+    if t is .String {
+        return .Value(.Builtin { op: .ShowString, ty_args: [], args: [.Var(x)] }, emela.core.TypeId.STRING)
+    }
+    let seen: Vec<emela.core.TypeId> = []
+    if mono.structural(f, ty, mut seen) {
+        return .Value(.Var(x), ty)
+    }
+    match move t {
+        .Tuple(ts) => {
+            let xs = mono.binds("x", ts)
+            let parts = Parts.new()
+            parts.text("(")
+            for i in 0..ts.len() {
+                if i > 0 {
+                    parts.text(", ")
+                }
+                let part = mono.show_val(f, ts[i], xs[i])
+                parts.push(move part)
+            }
+            parts.text(")")
+            .Value(take_apart(x, xs, .Concat(parts.parts)), emela.core.TypeId.STRING)
+        }
+        _ => .Value(mono.call_trait(f, ty, [.Var(x)]), emela.core.TypeId.STRING)
+    }
+}
+
+// ---- Ord ----
+
+/// Constructors in declaration order, then the fields from the first.
+priv fn Mono.compare_enum(mut mono: Mono, cx: Cmp, ty: emela.core.TypeId, a: emela.core.Local, b: emela.core.Local) -> emela.core.Expr {
+    let (id, variants) = mono.variants(ty)
+    if variants.is_empty() {
+        let name = mono.out.enums[id.index()].name.clone()
+        return .Builtin { op: .Panic, ty_args: [], args: [.Lit(.String("cannot compare values of $name"))] }
+    }
+    let many = variants.len() > 1
+    let arms: Vec<emela.core.Arm> = []
+    for k in 0..variants.len() {
+        let tys = variants[k]
+        let ctor = emela.core.CtorRef { enum_id: id, variant: k }
+        let xs = mono.binds("x", tys)
+        let ys = mono.binds("y", tys)
+        let cmps: Vec<emela.core.Expr> = []
+        for i in 0..tys.len() {
+            cmps.push(mono.cmp_val(cx, tys[i], xs[i], ys[i]))
+        }
+        let lex = mono.lex(cx, move cmps)
+        let inner: Vec<emela.core.Arm> = [emela.core.Arm { pat: ctor_pat(ctor, ys), guard: .None, body: lex }]
+        if many {
+            // Not reached: the tags were equal.
+            inner.push(emela.core.Arm { pat: .Wild, guard: .None, body: cx.ordering(ORD_EQUAL) })
+        }
+        arms.push(emela.core.Arm { pat: ctor_pat(ctor, xs), guard: .None, body: .Match { scrutinee: .Var(b), arms: inner } })
+    }
+    let fields = emela.core.Expr.Match { scrutinee: .Var(a), arms }
+    if !many {
+        return fields
+    }
+    // The constructors' indices first.
+    let (ta, ta_value) = mono.tag(id, variants, a)
+    let (tb, tb_value) = mono.tag(id, variants, b)
+    let body = emela.core.Expr.If {
+        cond: lt(ta, tb)
+        then: cx.ordering(ORD_LESS)
+        else_: .If { cond: lt(tb, ta), then: cx.ordering(ORD_GREATER), else_: fields }
+    }
+    .Let { var: ta, value: ta_value, body: .Let { var: tb, value: tb_value, body } }
+}
+
+/// A new local `tag` and the index of the constructor of `v`, to bind it to (the `tag` closure
+/// in Rust).
+priv fn Mono.tag(mut mono: Mono, id: emela.core.EnumId, variants: [Vec<emela.core.TypeId>], v: emela.core.Local) -> (emela.core.Local, emela.core.Expr) {
+    let arms: Vec<emela.core.Arm> = []
+    for k in 0..variants.len() {
+        let fields: Vec<emela.core.Pat> = []
+        for _ in 0..variants[k].len() {
+            fields.push(.Wild)
+        }
+        arms.push(emela.core.Arm {
+            pat: .Ctor { ctor: emela.core.CtorRef { enum_id: id, variant: k }, fields }
+            guard: .None
+            body: .Lit(.Int(k.to_i32()))
+        })
+    }
+    let t = mono.out.local("tag", emela.core.TypeId.INT)
+    (t, .Match { scrutinee: .Var(v), arms })
+}
+
+/// `l < r` on the Int locals.
+priv fn lt(l: emela.core.Local, r: emela.core.Local) -> emela.core.Expr {
+    .Binary { op: .Lt, ty: .Int, lhs: .Var(l), rhs: .Var(r) }
+}
+
+/// The order of `x` and `y` (of type `ty`).
+priv fn Mono.cmp_val(mut mono: Mono, cx: Cmp, ty: emela.core.TypeId, x: emela.core.Local, y: emela.core.Local) -> emela.core.Expr {
+    let t = mono.out.ty(ty).to_owned()
+    if t is .Unit | .Never {
+        return cx.ordering(ORD_EQUAL)
+    }
+    if t is .Bool {
+        // `False < True` (spec 15.1).
+        return .If {
+            cond: .Binary { op: .Eq, ty: .Bool, lhs: .Var(x), rhs: .Var(y) }
+            then: cx.ordering(ORD_EQUAL)
+            else_: .If { cond: .Var(x), then: cx.ordering(ORD_GREATER), else_: cx.ordering(ORD_LESS) }
+        }
+    }
+    if prim_op(t) is .Some(op_ty) {
+        return .If {
+            cond: .Binary { op: .Lt, ty: op_ty, lhs: .Var(x), rhs: .Var(y) }
+            then: cx.ordering(ORD_LESS)
+            else_: .If {
+                cond: .Binary { op: .Eq, ty: op_ty, lhs: .Var(x), rhs: .Var(y) }
+                then: cx.ordering(ORD_EQUAL)
+                else_: cx.ordering(ORD_GREATER)
+            }
+        }
+    }
+    match move t {
+        .Tuple(ts) => {
+            let xs = mono.binds("x", ts)
+            let ys = mono.binds("y", ts)
+            let cmps: Vec<emela.core.Expr> = []
+            for i in 0..ts.len() {
+                cmps.push(mono.cmp_val(cx, ts[i], xs[i], ys[i]))
+            }
+            let lex = mono.lex(cx, move cmps)
+            take_apart(x, xs, take_apart(y, ys, lex))
+        }
+        _ => mono.call_trait(cx.f, ty, [.Var(x), .Var(y)])
+    }
+}
+
+/// The first of `cmps` that is not `Equal`, evaluated in order.
+priv fn Mono.lex(mut mono: Mono, cx: Cmp, move cmps: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let acc: Option<emela.core.Expr> = .None
+    // From the last: popping walks `cmps` in reverse.
+    while (try cmps.pop()).ok() is .Some(c) {
+        let next: emela.core.Expr = match move acc {
+            .None => c
+            .Some(rest) => {
+                let ty = mono.out.intern(emela.core.Type.Enum(cx.ordering, []))
+                let o = mono.out.local("o", ty)
+                .Match {
+                    scrutinee: c
+                    arms: [
+                        emela.core.Arm {
+                            pat: .Ctor { ctor: emela.core.CtorRef { enum_id: cx.ordering, variant: ORD_EQUAL }, fields: [] }
+                            guard: .None
+                            body: rest
+                        },
+                        emela.core.Arm { pat: .Bind(o), guard: .None, body: .Var(o) },
+                    ]
+                }
+            }
+        }
+        acc = .Some(next)
+    }
+    match move acc {
+        .Some(e) => e
+        .None => cx.ordering(ORD_EQUAL)
+    }
+}
+
+/// The indices of Ordering's constructors (`enum Ordering { Less, Equal, Greater }`).
+priv const ORD_LESS: u64 = 0
+priv const ORD_EQUAL: u64 = 1
+priv const ORD_GREATER: u64 = 2
+
+/// What comparing needs: the trait function (`Ord.compare`) and the Ordering enum.
+@derive(Copy)
+priv struct Cmp {
+    f: emela.core.FnId
+    ordering: emela.core.EnumId
+}
+
+priv fn Cmp.ordering(cx: Cmp, variant: u64) -> emela.core.Expr {
+    .Ctor { ctor: emela.core.CtorRef { enum_id: cx.ordering, variant }, ty_args: [], args: [] }
+}
+
+/// The parts of a string, adjacent texts merged.
+pub struct Parts {
+    pub parts: Vec<emela.core.StrPart>
+}
+
+pub fn Parts.new() -> Parts {
+    Parts { parts: [] }
+}
+
+pub fn Parts.text(mut p: Parts, s: str) {
+    let n = p.parts.len()
+    if n > 0 {
+        let last = std.mem.replace(mut p.parts[n - 1], emela.core.StrPart.Lit(""))
+        match move last {
+            .Lit(t) => {
+                t.push(s)
+                p.parts[n - 1] = .Lit(t)
+                return
+            }
+            other => {
+                p.parts[n - 1] = other
+            }
+        }
+    }
+    p.parts.push(.Lit(s.clone()))
+}
+
+pub fn Parts.push(mut p: Parts, move part: emela.core.StrPart) {
+    match move part {
+        .Lit(s) => p.text(s)
+        v => p.parts.push(v)
+    }
+}
+
+/// The operand type of `==` and `<` on a basic type that has one.
+priv fn prim_op(ty: emela.core.Type) -> Option<emela.core.OpTy> {
+    match ty {
+        .Int => .Some(.Int)
+        .Int64 => .Some(.Int64)
+        .UInt8 => .Some(.UInt8)
+        .UInt => .Some(.UInt)
+        .UInt64 => .Some(.UInt64)
+        .Float => .Some(.Float)
+        .Bool => .Some(.Bool)
+        .String => .Some(.String)
+        _ => .None
+    }
+}
+
+pub fn ctor_pat(ctor: emela.core.CtorRef, binds: [emela.core.Local]) -> emela.core.Pat {
+    let fields: Vec<emela.core.Pat> = []
+    for l in binds {
+        fields.push(.Bind(l))
+    }
+    .Ctor { ctor, fields }
+}
+
+/// `match tuple { (binds..) -> body }`.
+pub fn take_apart(tuple: emela.core.Local, binds: [emela.core.Local], move body: emela.core.Expr) -> emela.core.Expr {
+    let pats: Vec<emela.core.Pat> = []
+    for l in binds {
+        pats.push(.Bind(l))
+    }
+    .Match { scrutinee: .Var(tuple), arms: [emela.core.Arm { pat: .Tuple(pats), guard: .None, body }] }
+}
+
+/// `a && b && ...`, `True` for none.
+priv fn and_all(move es: Vec<emela.core.Expr>) -> emela.core.Expr {
+    let acc: emela.core.Expr = match (try es.pop()).ok() {
+        .Some(last) => last
+        .None => return .Lit(.Bool(true))
+    }
+    while (try es.pop()).ok() is .Some(e) {
+        acc = .Binary { op: .And, ty: .Bool, lhs: e, rhs: acc }
+    }
+    acc
+}

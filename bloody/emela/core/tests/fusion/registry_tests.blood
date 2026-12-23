@@ -1,0 +1,387 @@
+/// Tests for the fusion law registry (D0/PR-029), from `crates/emela-core/tests/fusion/registry.rs`.
+///
+/// These fix the properties the registry has to have: the ids are unique, the registry order is the
+/// pipeline order, the flags default to every implemented law, a disabled law contributes nothing,
+/// a reserved law never runs, and the per-sweep budget stops a sweep and counts what it stopped as
+/// a deopt.
+///
+/// The Rust assertion messages are comments above the assertions they belong to.
+namespace emela.core.tests.fusion.registry
+
+/// A program each implemented law fires on: `Option.or`, a `match Array.get`, a fold and a map
+/// over a range, an array built from a mapped range, a chain of `String.append` calls, the three
+/// pipelines of D3/PR-030, a fold over a filter, a filter over a map, and the two array pipelines
+/// of D4/PR-031.
+priv fn program() -> Vec<(str, str)> {
+    [(
+        "main.emel",
+        """
+        import Std.Array.{Array}
+
+        fn inc(x: Int) -> Int {
+          x + 1
+        }
+
+        fn build(a: String, b: String, c: String) -> String {
+          String.append(String.append(a, b), c)
+        }
+
+        fn main() {
+          xs = Array.from_list([1, 2, 3])
+          dbg(Array.get(xs, 1) |> Option.or(0))
+          dbg(Array.get(xs, 9) match {
+            Some(x) -> x
+            None -> -1
+          })
+          dbg(inc(List.fold(List.range(0, 3), 0, |acc, x| acc + x)))
+          dbg(List.map(List.range(0, 3), |x| inc(x * 2)))
+          dbg(Array.size(Array.from_list(List.map(List.range(0, 3), |x| inc(x)))))
+          dbg(build("a", "b", "c"))
+          dbg(List.map(List.map([1, 2], |x| x + 1), |x| x * 2))
+          dbg(List.fold(List.map([1, 2], |x| x + 1), 0, |a, b| a + b))
+          dbg(List.map(List.filter([1, 2, 3], |x| x > 1), |x| x * 2))
+          dbg(List.fold(List.filter([1, 2, 3], |x| x > 1), 0, |a, b| a + b))
+          dbg(List.filter(List.map([1, 2, 3], |x| x + 1), |x| x > 2))
+          dbg(Array.map(Array.map(xs, inc), |x| x * 2))
+          dbg(Array.fold(Array.map(xs, inc), 0, |a, b| a + b))
+        }
+
+        """,
+    )]
+}
+
+/// Every implemented law, in pipeline order. All of them are on in `Laws.default`.
+priv fn implemented() -> Vec<emela.core.opt.fusion.law.LawId> {
+    [.OptionOr, .ArrayGetMatch, .MapMap, .FoldFilter, .FoldMap, .MapFilter, .FilterMap, .ArrayMapMap, .ArrayFoldMap, .RangeFold, .RangeMapArray, .RangeMap, .StringConcat]
+}
+
+/// The laws on in [[emela.core.opt.fusion.Laws.default]]: every implemented law.
+priv fn default_on() -> Vec<emela.core.opt.fusion.law.LawId> { implemented() }
+
+/// The laws registered for a later pull request, in the order they will be inserted.
+priv fn reserved() -> Vec<emela.core.opt.fusion.law.LawId> { [.ArrayPipeline] }
+
+/// The registry order: the implemented laws in pipeline order, then the reserved ones.
+priv fn registry_order() -> Vec<emela.core.opt.fusion.law.LawId> {
+    [.OptionOr, .ArrayGetMatch, .MapMap, .FoldFilter, .FoldMap, .MapFilter, .FilterMap, .ArrayMapMap, .ArrayFoldMap, .RangeFold, .RangeMapArray, .RangeMap, .StringConcat, .ArrayPipeline]
+}
+
+/// The name of an IR function up to its first `$` (the Rust `split_once('$')`).
+priv fn base_name(name: str) -> str {
+    match (try name.find("$$")) {
+        .Ok(i) => name[0..i].clone()
+        .Err(_) => name.clone()
+    }
+}
+
+/// What lowering recorded about the bundled core functions, by IR function.
+priv fn core_fns(m: emela.core.Module) -> emela.core.opt.CoreFns {
+    let out = emela.core.opt.CoreFns.new()
+    for i in 0..m.functions.len() {
+        let name = base_name(m.functions[i].name)
+        let kind: emela.core.opt.CoreFn = if name == "Option.or" {
+            .OptionOr
+        } else if name == "List.fold" {
+            .ListFold
+        } else if name == "List.map" {
+            .ListMap
+        } else if name == "List.filter" {
+            .ListFilter
+        } else if name == "List.range" {
+            .ListRange
+        } else if name == "List.reverse" {
+            .ListReverse
+        } else if name.starts_with("List.") {
+            .Collection
+        } else if name == "Std.Array.map" {
+            .ArrayMap
+        } else if name == "Std.Array.fold" {
+            .ArrayFold
+        } else {
+            continue
+        }
+        out.insert(emela.core.FnId.from_index(i), kind)
+    }
+    out
+}
+
+/// A module as lowering makes it (passes off) and the core functions a law matches.
+priv fn fixture() -> (emela.core.Module, emela.core.opt.CoreFns) {
+    let module = emela.core.tests.support.lower_files_with(program(), false)
+    let core_fns = core_fns(module)
+    (module, core_fns)
+}
+
+/// The flag of one law only, to show that a law fires without the others.
+priv fn only(id: emela.core.opt.fusion.law.LawId) -> emela.core.opt.fusion.Laws {
+    let laws = emela.core.opt.fusion.Laws.none()
+    match id {
+        .OptionOr => { laws.option_or = true }
+        .ArrayGetMatch => { laws.array_get_match = true }
+        .MapMap => { laws.map_map = true }
+        .FoldMap => { laws.fold_map = true }
+        .FilterMap => { laws.filter_map = true }
+        .FoldFilter => { laws.fold_filter = true }
+        .MapFilter => { laws.map_filter = true }
+        .ArrayMapMap => { laws.array_map_map = true }
+        .ArrayFoldMap => { laws.array_fold_map = true }
+        .RangeFold => { laws.range_fold = true }
+        .RangeMapArray => { laws.range_map_array = true }
+        .RangeMap => { laws.range_map = true }
+        .StringConcat => { laws.string_concat = true }
+        .ArrayPipeline => { laws.array_pipeline = true }
+    }
+    laws
+}
+
+/// The change counter of one law, or `None` for a reserved law with no
+/// [[emela.core.opt.Stats]] field.
+priv fn counter(stats: emela.core.opt.Stats, id: emela.core.opt.fusion.law.LawId) -> Option<u32> {
+    match id {
+        .OptionOr => .Some(stats.option_or)
+        .ArrayGetMatch => .Some(stats.array_get_match)
+        .MapMap => .Some(stats.map_map)
+        .FoldMap => .Some(stats.fold_map)
+        .FilterMap => .Some(stats.filter_map)
+        .FoldFilter => .Some(stats.fold_filter)
+        .MapFilter => .Some(stats.map_filter)
+        .ArrayMapMap => .Some(stats.array_map_map)
+        .ArrayFoldMap => .Some(stats.array_fold_map)
+        .RangeFold => .Some(stats.range_fold)
+        .RangeMapArray => .Some(stats.map_range)
+        .RangeMap => .Some(stats.range_map)
+        .StringConcat => .Some(stats.string_concat)
+        .ArrayPipeline => .None
+    }
+}
+
+/// Whether the module verifies (`emela_core::verify(&m).is_ok()`).
+priv fn verifies(m: emela.core.Module) -> bool { emela.core.verify(m).is_ok() }
+
+/// Every law has its own id, so a flag or a report never names two laws.
+test "the_law_ids_are_unique" {
+    let seen: Set<emela.core.opt.fusion.law.LawId> = Set.new()
+    for law in emela.core.opt.fusion.laws() {
+        // the law appears twice
+        assert seen.insert(law.id)
+    }
+    assert seen.len() == registry_order().len()
+    for id in registry_order() {
+        // the law is not registered
+        assert seen.contains(id)
+    }
+}
+
+/// The registry is the pipeline: the implemented laws are listed in the order the pipeline runs
+/// them, and the reserved ones sit where they will be inserted.
+test "the_registry_is_in_pipeline_order" {
+    let order: Vec<emela.core.opt.fusion.law.LawId> = []
+    for law in emela.core.opt.fusion.laws() {
+        order.push(law.id)
+    }
+    assert order == registry_order()
+    let n = implemented().len()
+    assert order.slice(0, n) == implemented()
+    assert order.slice(n, order.len()) == reserved()
+}
+
+/// `Default` turns every implemented law on and the reserved one off.
+test "the_default_flags_are_the_implemented_laws" {
+    let default = emela.core.opt.fusion.Laws.default()
+    for id in default_on() {
+        // the law is off by default
+        assert default.is_enabled(id)
+    }
+    for law in emela.core.opt.fusion.laws() {
+        if !default_on().contains(law.id) {
+            // the law is on by default
+            assert !default.is_enabled(law.id)
+        }
+    }
+
+    let all = emela.core.opt.fusion.Laws.all()
+    let none = emela.core.opt.fusion.Laws.none()
+    for id in registry_order() {
+        // the law is off in all
+        assert all.is_enabled(id)
+        // the law is on in none
+        assert !none.is_enabled(id)
+    }
+    assert emela.core.opt.fusion.Laws.default() != emela.core.opt.fusion.Laws.all()
+    assert emela.core.opt.fusion.Laws.default() != emela.core.opt.fusion.Laws.none()
+}
+
+/// Every law carries the nine contract lines of plan §3.4.
+test "every_law_has_a_complete_contract" {
+    for law in emela.core.opt.fusion.laws() {
+        assert law.rule_id() == law.id.rule_id()
+        let lines: Vec<(str, str)> = [
+            ("Theory", law.theory.clone()),
+            ("Equation", law.equation.clone()),
+            ("Preconditions", law.preconditions.clone()),
+            ("Postconditions", law.postconditions.clone()),
+            ("Preserves", law.preserves.clone()),
+            ("Deopt", law.deopt.clone()),
+            ("Budget", law.budget.clone()),
+            ("Measures", law.measures.clone()),
+        ]
+        for (_, text) in lines {
+            // the law has no `name`
+            assert !text.trim().is_empty()
+        }
+    }
+}
+
+/// A reserved law has no body, and turning its flag on changes neither the IR nor a counter: it
+/// cannot run before its pull request lands.
+test "the_reserved_laws_are_not_implemented_and_do_not_run" {
+    for law in emela.core.opt.fusion.laws() {
+        // the law has the wrong status
+        assert law.implemented() == implemented().contains(law.id)
+    }
+
+    let (module, core_fns) = fixture()
+    let expected = module.clone()
+    let expected_stats = emela.core.opt.Stats.new()
+    let expected_applied = emela.core.opt.fusion.run(mut expected, core_fns, emela.core.opt.fusion.Laws.default(), mut expected_stats)
+
+    // The reserved flag on, with the implemented laws at their default: the reserved flag must not
+    // change anything.
+    let reserved_on = emela.core.opt.fusion.Laws { array_pipeline: true, ..emela.core.opt.fusion.Laws.default() }
+    let with_reserved = module
+    let with_reserved_stats = emela.core.opt.Stats.new()
+    let applied = emela.core.opt.fusion.run(mut with_reserved, core_fns, reserved_on, mut with_reserved_stats)
+
+    assert applied == expected_applied
+    assert with_reserved_stats == expected_stats
+    assert emela.core.dump(with_reserved) == emela.core.dump(expected)
+}
+
+/// `Laws.none()` rewrites nothing: no counter, no deopt, the same module.
+test "an_empty_registry_changes_nothing" {
+    let (module, core_fns) = fixture()
+    let before = emela.core.dump(module)
+    let stats = emela.core.opt.Stats.new()
+
+    let applied = emela.core.opt.fusion.run(mut module, core_fns, emela.core.opt.fusion.Laws.none(), mut stats)
+
+    assert applied == 0
+    assert stats == emela.core.opt.Stats.new()
+    assert stats.deopt == 0
+    assert emela.core.dump(module) == before
+}
+
+/// Each implemented law fires on its own and fills only its own counter; the other laws of a
+/// disabled flag stay out entirely.
+test "one_law_at_a_time_fills_only_its_own_counter" {
+    let (module, core_fns) = fixture()
+    for id in implemented() {
+        let m = module.clone()
+        let stats = emela.core.opt.Stats.new()
+        let applied = emela.core.opt.fusion.run(mut m, core_fns, only(id), mut stats)
+
+        // the law did not fire
+        assert applied > 0
+        assert counter(stats, id) == .Some(applied)
+        assert stats.deopt == 0
+        for other in implemented() {
+            if other != id {
+                // `other` fired while only `id` was on
+                assert (counter(stats, other) ?? 0) == 0
+            }
+        }
+        assert stats.passes == 0
+        // the law made ill-typed IR
+        assert verifies(m)
+    }
+}
+
+/// The pipeline runs the registry where the five direct calls were: with the default flags it
+/// fires every default-on law, with the laws off it reports no fusion counter, and with every law
+/// on it fires the newer ones too. `Stats.deopt` also counts the δ deopts, which are not a law's,
+/// so it is not asserted here.
+test "the_pipeline_runs_the_registry" {
+    let (fused, fused_ids) = fixture()
+    let (unfused, unfused_ids) = fixture()
+
+    let with = emela.core.opt.run_with(mut fused, fused_ids, emela.core.opt.Options.default())
+    for id in default_on() {
+        // the law did not fire
+        assert (counter(with, id) ?? 0) > 0
+    }
+    for id in implemented() {
+        if !default_on().contains(id) {
+            // the law fired by default
+            assert counter(with, id) == .Some(0)
+        }
+    }
+    let without = emela.core.opt.run_with(mut unfused, unfused_ids, emela.core.opt.Options { laws: emela.core.opt.fusion.Laws.none(), ..emela.core.opt.Options.default() })
+    for id in implemented() {
+        // the law fired
+        assert (counter(without, id) ?? 0) == 0
+    }
+    assert emela.core.dump(fused) != emela.core.dump(unfused)
+
+    let (all, all_ids) = fixture()
+    let everything = emela.core.opt.run_with(mut all, all_ids, emela.core.opt.Options { laws: emela.core.opt.fusion.Laws.all(), ..emela.core.opt.Options.default() })
+    for id in implemented() {
+        // the law did not fire in all
+        assert (counter(everything, id) ?? 0) > 0
+    }
+}
+
+/// The fusion of one sweep through the registry is the sum of the default-on laws: the corpus
+/// gives one application of each, in the registry order, with no deopt at the default budget.
+test "a_default_run_applies_each_law_once_on_the_corpus" {
+    let (module, core_fns) = fixture()
+    let stats = emela.core.opt.Stats.new()
+
+    let applied = emela.core.opt.fusion.run(mut module, core_fns, emela.core.opt.fusion.Laws.default(), mut stats)
+
+    assert applied == default_on().len().to_u32()
+    for id in implemented() {
+        let expected: u32 = if default_on().contains(id) { 1 } else { 0 }
+        assert counter(stats, id) == .Some(expected)
+    }
+    assert stats.deopt == 0
+    // the default budget must not fire on the corpus
+    assert applied < emela.core.opt.fusion.MAX_FUSIONS_PER_SWEEP
+    assert verifies(module)
+}
+
+/// A budget of zero or one stops the sweep: fewer applications, one deopt per law the budget
+/// stopped, and the module stays as well typed as the unfused one.
+test "the_budget_stops_the_sweep_and_counts_deopts" {
+    let (module, core_fns) = fixture()
+    let before = emela.core.dump(module)
+
+    let zero = module.clone()
+    let zero_stats = emela.core.opt.Stats.new()
+    let zero_applied = emela.core.opt.fusion.run_with_budget(mut zero, core_fns, emela.core.opt.fusion.Laws.default(), mut zero_stats, 0)
+    assert zero_applied == 0
+    assert zero_stats.is_empty()
+    assert zero_stats.deopt == default_on().len().to_u32()
+    assert emela.core.dump(zero) == before
+    assert verifies(zero)
+
+    let one = module.clone()
+    let one_stats = emela.core.opt.Stats.new()
+    let one_applied = emela.core.opt.fusion.run_with_budget(mut one, core_fns, emela.core.opt.fusion.Laws.default(), mut one_stats, 1)
+    assert one_applied == 1
+    assert one_stats.option_or == 1
+    assert one_stats.deopt == default_on().len().to_u32() - 1
+    let on = default_on()
+    for i in 1..on.len() {
+        assert counter(one_stats, on[i]) == .Some(0)
+    }
+    assert emela.core.dump(one) != before
+    assert verifies(one)
+
+    let (full, full_ids) = fixture()
+    let full_stats = emela.core.opt.Stats.new()
+    let full_applied = emela.core.opt.fusion.run(mut full, full_ids, emela.core.opt.fusion.Laws.default(), mut full_stats)
+    assert full_applied == default_on().len().to_u32()
+    assert full_stats.deopt == 0
+    assert emela.core.dump(full) != emela.core.dump(one)
+    assert emela.core.dump(full) != emela.core.dump(zero)
+}

@@ -1,0 +1,29 @@
+/// The Prelude, core and std sources bundled with the compiler (spec 15.2).
+///
+/// The sources are the `.emel` files under `crates/emela-core/lib/core/` and `lib/std/`, which the
+/// Rust crate embeds with `include_str!`. Blood has no `include_str!`: `tools/embed.sh` writes them
+/// into `sources_lib.blood` as constants, together with [[emela.core.core_sources]] and
+/// [[emela.core.bundled_files]], and `sources_tests.blood` checks that they still equal the files.
+/// Functions that cannot be written in Emela are declared as bodiless fns marked `@intrinsic`, and
+/// their implementation is looked up in the builtin table via [[emela.core.Builtin.lookup_intrinsic]].
+///
+/// The Rust module is private and re-exported at the crate root ([[emela.core.PRELUDE]] and
+/// [[emela.core.STD]] are in `lib.blood`); here its items live in `emela.core`.
+namespace emela.core
+
+/// The directory under `lib/` holding a bundled source: `std` for std modules, `core` otherwise.
+/// `@external` file specifiers resolve relative to this directory.
+pub fn lib_dir(module: str) -> str {
+    // The first segment is `Std` (the Rust `split_once('.')`).
+    if module.starts_with("$STD.") { "std" } else { "core" }
+}
+
+/// The source of the bundled module `module`, if there is one.
+pub fn core_source(module: str) -> Option<str> {
+    for (m, s) in core_sources() {
+        if m == module {
+            return .Some(s.clone())
+        }
+    }
+    .None
+}

@@ -1,0 +1,249 @@
+/// Tests for the escape analysis on lowered programs: the intraprocedural sets SRA reads and the
+/// interprocedural parameter summary that borrow inference (C2/PR-026), reuse (C4/PR-042) and the
+/// records and closures of SRA (C5/PR-043) consume (`tests/analysis/escape.rs`).
+namespace emela.lir.tests.analysis.escape
+
+/// Lowers a program to the stage the closure-level analyses run at: monomorphic, in the Flow IR,
+/// closures lifted. The Core IR optimisations are off, so the shapes are the ones lowering makes.
+priv fn mid(source: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", source.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    emela.lir.convert_closures(mut lir)
+    lir
+}
+
+/// The function named `name`, or the monomorphised instance `name[...]` of it.
+priv fn function(m: emela.lir.Module, name: str) -> emela.lir.FnId needs { std.r#test.Asserts } {
+    for i in 0..m.functions.len() {
+        let n = m.functions[i].name
+        if n == name || (n.starts_with(name) && n.len() > name.len() && n.byte(name.len()) == '[') {
+            return emela.lir.FnId.from_index(i)
+        }
+    }
+    std.r#test.assert_msg(false, "no function `$name`")
+    emela.lir.FnId.from_index(0)
+}
+
+/// The parameter summary of `name`.
+priv fn summary(m: emela.lir.Module, name: str) -> Vec<bool> needs { std.r#test.Asserts } {
+    let summaries = emela.lir.opt.analysis.escape.parameter_summary(m).known()
+    std.r#test.assert_msg(summaries.is_some(), "a well-formed module has a parameter summary")
+    let summaries = summaries ?? Map.new()
+    let id = function(m, name)
+    let s = summaries.get_cloned(id)
+    // The summary has an entry for the function.
+    assert s.is_some()
+    s ?? []
+}
+
+/// The escaping variables of `name`.
+priv fn escaping(m: emela.lir.Module, name: str) -> Set<emela.lir.VarId> needs { std.r#test.Asserts } {
+    let sets = emela.lir.opt.analysis.escape.analyze(m).known()
+    std.r#test.assert_msg(sets.is_some(), "a well-formed module has escape sets")
+    let sets = sets ?? Map.new()
+    let id = function(m, name)
+    let s = sets.get_cloned(id)
+    // The escape sets have an entry for the function.
+    assert s.is_some()
+    s ?? Set.new()
+}
+
+priv fn variable(m: emela.lir.Module, name: str, hint: str) -> emela.lir.VarId needs { std.r#test.Asserts } {
+    let id = function(m, name)
+    let f = m.functions[id.index()]
+    for v in 0..f.vars.len() {
+        if f.vars[v].hint == hint {
+            return emela.lir.VarId.from_index(v)
+        }
+    }
+    std.r#test.assert_msg(false, "no variable `$hint` in `$name`")
+    emela.lir.VarId.from_index(0)
+}
+
+test "a_returned_parameter_escapes" {
+    let m = mid("""
+        fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          u = id(t)
+          dbg(u)
+        }
+
+        """)
+    assert summary(m, "id") == [true]
+}
+
+test "a_parameter_only_read_and_returned_as_a_scalar_does_not_escape" {
+    let m = mid("""
+        fn first(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn main() { dbg(first((1, 2))) }
+
+        """)
+    assert summary(m, "first") == [false]
+}
+
+test "parameters_stored_in_a_list_escape" {
+    let m = mid("""
+        fn store(xs: List[(Int, Int)], x: (Int, Int)) -> List[(Int, Int)] {
+          [x, ..xs]
+        }
+
+        fn main() {
+          xs = [(0, 0)]
+          dbg(store(xs, (1, 2)))
+        }
+
+        """)
+    assert summary(m, "store") == [true, true]
+}
+
+test "a_local_passed_to_an_escaping_callee_escapes_where_it_is_passed" {
+    let m = mid("""
+        fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn caller() {
+          t = (1, 2)
+          u = id(t)
+          ()
+        }
+
+        fn main() { caller() }
+
+        """)
+    // `id` returns its parameter, so the value the caller passes escapes through the call even
+    // though the caller ignores the result.
+    assert summary(m, "id") == [true]
+    assert escaping(m, "caller").contains(variable(m, "caller", "t"))
+}
+
+test "a_callee_that_only_reads_a_parameter_does_not_make_it_escape" {
+    let m = mid("""
+        fn read(x: (Int, Int)) -> Int {
+          (a, _) = x
+          a
+        }
+
+        fn caller(t: (Int, Int)) -> Int {
+          read(t)
+        }
+
+        fn main() {
+          t = (1, 2)
+          dbg(caller(t))
+        }
+
+        """)
+    assert summary(m, "read") == [false]
+    // The call passes the parameter to a callee that only reads a field of it.
+    assert summary(m, "caller") == [false]
+}
+
+test "mutual_recursion_is_summarised_to_a_fixpoint" {
+    let m = mid("""
+        fn ping(x: (Int, Int)) -> (Int, Int) { pong(x) }
+        fn pong(y: (Int, Int)) -> (Int, Int) { y }
+
+        fn main() { dbg(ping((1, 2))) }
+
+        """)
+    assert summary(m, "pong") == [true]
+    assert summary(m, "ping") == [true]
+}
+
+test "a_cycle_that_never_observes_a_value_keeps_it_local" {
+    let m = mid("""
+        fn a(x: (Int, Int)) { b(x) }
+        fn b(y: (Int, Int)) { a(y) }
+
+        fn main() { a((1, 2)) }
+
+        """)
+    assert summary(m, "a") == [false]
+    assert summary(m, "b") == [false]
+}
+
+test "an_indirect_call_makes_every_argument_escape" {
+    let m = mid("""
+        fn apply(f: fn((Int, Int)) -> Int, x: (Int, Int)) -> Int { f(x) }
+
+        fn main() {
+          double = |p| {
+            (a, b) = p
+            a + b
+          }
+          dbg(apply(double, (1, 2)))
+        }
+
+        """)
+    assert summary(m, "apply") == [false, true]
+}
+
+test "only_a_malformed_module_has_no_summary" {
+    let m = mid("fn main() { () }")
+    assert emela.lir.opt.analysis.escape.parameter_summary(m).is_known()
+
+    // A declared function that is never defined has no body to summarise, and no host to be
+    // conservative about; `verify` reports it as `MissingBody`.
+    let malformed = emela.lir.Module.new(emela.core.Module.new())
+    let _ = malformed.declare("declared_but_never_defined")
+    assert emela.lir.opt.analysis.escape.parameter_summary(malformed).is_unknown()
+}
+
+test "the_summary_does_not_change_the_intraprocedural_sets" {
+    // The two analyses share the walk; running the summary first must not feed back into the
+    // escape sets SRA reads.
+    let m = mid("""
+        fn id(x: (Int, Int)) -> (Int, Int) { x }
+
+        fn main() {
+          t = (1, 2)
+          dbg(id(t))
+        }
+
+        """)
+    let before = emela.lir.opt.analysis.escape.analyze(m).known()
+    // Known.
+    assert before.is_some()
+    let _ = emela.lir.opt.analysis.escape.parameter_summary(m)
+    let after = emela.lir.opt.analysis.escape.analyze(m).known()
+    // Known.
+    assert after.is_some()
+    assert before == after
+}

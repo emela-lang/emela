@@ -1,0 +1,510 @@
+/// Tests for copy propagation and dead-binding elimination (`emela.core.opt.reduce.zeta`), from
+/// `crates/emela-core/tests/reduce/zeta.rs`.
+///
+/// The rule removes the `let` chains that lowering and inlining leave (`let x = y`, and a binding
+/// nothing reads whose value is trivial) and keeps every binding whose value could have an effect,
+/// fail or raise a defect. The keeping half is the interesting one: a division by zero, an
+/// `assert`, an effectful call and a variable whose type carries a finalizer must survive.
+///
+/// Every test lowers with the Core IR optimisations off and then runs the pipeline with only the
+/// `zeta` rule on ([[emela.core.tests.support.lower_files_with_rules]]), because the per-rule flags are off by
+/// default until A10/PR-019. The observable behaviour of the rewrites is checked by the mutation
+/// pair `zeta_fused.emel` / `zeta_expanded.emel` in `emela-driver/tests/opt_diff.rs`; the tests
+/// here fix the shape the rule leaves behind.
+namespace emela.core.tests.reduce.zeta
+
+/// Only ζ is on: no other reduction rule may do part of what a test asserts.
+priv fn zeta() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { zeta: true, ..emela.core.opt.Rules.none() }
+}
+
+/// The part of the dump for the function whose header starts with `header`.
+///
+/// The dump writes the entry as `export fn main(…)`, so the header includes `export `.
+priv fn function(ir: str, header: str) -> str {
+    // The dump has `header`.
+    let .Some(start) = (try ir.find(header)).ok() else {
+        assert false
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    let end = rest.len()
+    if (try rest.find("\nfn ")).ok() is .Some(at) {
+        end = std.num.min(end, at)
+    }
+    if (try rest.find("\nexport fn ")).ok() is .Some(at) {
+        end = std.num.min(end, at)
+    }
+    rest[..end].clone()
+}
+
+/// The number of `let` bindings in the body of `name`.
+priv fn lets_in(m: emela.core.Module, name: str) -> u64 {
+    let ir = emela.core.dump(m)
+    let header: str = if name == "main" { "export fn main" } else { "fn $name" }
+    std.text.count(function(ir, header), "let ")
+}
+
+/// A `let` of `value` into `var`, whose body is `body`.
+priv fn let_(var: emela.core.Local, move value: emela.core.Expr, move body: emela.core.Expr) -> emela.core.Expr {
+    .Let { var, value, body }
+}
+
+/// The `let` chains that inlining leaves in front of the work are gone: the argument, the copy the
+/// callee made of it, and the callee's own copy are all reads of the value they were bound to.
+test "an_inlined_let_chain_disappears" {
+    let files = [("main.emel", """
+            fn twice(x: Int) -> Int {
+              copy = x
+              copy + copy
+            }
+
+            fn main() {
+              dbg(twice(3))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta > 0
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert !main.contains("let x")
+    assert !main.contains("let copy")
+    assert !ir.contains("let copy")
+    assert lets_in(m, "main") == 0
+}
+
+/// A record and a closure that nothing reads are allocations only, so the bindings go.
+test "dead_record_and_closure_bindings_are_removed" {
+    let files = [("main.emel", """
+            type Point(x: Int, y: Int)
+
+            fn main() {
+              unused_point = Point(x: 1, y: 2)
+              unused_closure = |z: Int| z + 1
+              dbg(3)
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta >= 2
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert !main.contains("let unused_point")
+    assert !main.contains("let unused_closure")
+}
+
+/// The dead-let rule also removes a constructor binding when the constructor is written at the
+/// binding: making it allocates and nothing reads it.
+test "a_dead_trivial_constructor_binding_is_removed" {
+    let files = [("main.emel", """
+            type Point(x: Int, y: Int)
+
+            fn main() {
+              unused = Point(x: 1, y: 2)
+              dbg(3)
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta == 1
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert !main.contains("let unused")
+    assert !main.contains("Point")
+}
+
+/// A lambda that captures nothing is a closure allocation only, so its dead binding goes too.
+test "a_dead_allocation_free_lambda_binding_is_removed" {
+    let files = [("main.emel", """
+            fn main() {
+              unused = |z: Int| z + 1
+              dbg(3)
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta == 1
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert !main.contains("let unused")
+    assert !main.contains("|")
+}
+
+/// A division may raise a defect when it is evaluated, whether or not its result is read: the
+/// binding stays.
+test "a_division_that_may_fail_is_not_dropped" {
+    let files = [("main.emel", """
+            fn main() {
+              x = 1 / 0
+              dbg(2)
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert main.contains("let x")
+    assert main.contains("/[Int]")
+}
+
+/// A call that uses an effect is not trivial: the binding stays even though nothing reads it, so
+/// the operation runs.
+test "a_binding_of_an_effectful_call_stays" {
+    let files = [("main.emel", """
+            effect Log {
+              fn log(msg: String) -> ()
+            }
+
+            handler Ignore: Log {
+              fn log(msg) { () }
+            }
+
+            fn logging(x: Int) -> Int uses { Log } {
+              (use Log).log("at #{x}")
+              x
+            }
+
+            fn main() {
+              with Ignore {
+                unused = logging(1)
+                dbg(2)
+              }
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert main.contains("let unused")
+}
+
+/// A copy inside a loop: the pattern binds `x` afresh each iteration, the body copies it into `y`,
+/// and every read of `y` is the loop's `x`.
+test "a_copy_inside_a_loop_is_propagated" {
+    let files = [("main.emel", """
+            fn sum(xs: List[Int], acc: Int) -> Int {
+              xs match {
+                [] -> acc
+                [x, ..rest] -> {
+                  y = x
+                  sum(rest, acc + y)
+                }
+              }
+            }
+
+            fn main() {
+              dbg(sum([1, 2, 3], 0))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta > 0
+    let ir = emela.core.dump(m)
+    assert !ir.contains("let y")
+    assert ir.contains("loop(")
+}
+
+/// A copy inside a `with` is propagated into the body, and the `with` and its release stay where
+/// they were: the copy is a read of a literal, so no release can move.
+test "a_copy_inside_a_with_leaves_the_release_in_place" {
+    let files = [("main.emel", """
+            effect Log {
+              fn log(msg: String) -> ()
+            }
+
+            handler Session: Log {
+              release {
+                dbg("close")
+                ()
+              }
+              fn log(msg) {
+                dbg(msg)
+                ()
+              }
+            }
+
+            fn main() {
+              with Session {
+                n = 2
+                dbg(n)
+              }
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert stats.zeta > 0
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert !main.contains("let n")
+    assert main.contains("@dbg[Int](2)")
+    assert main.contains("release")
+}
+
+/// A string literal is not a copy value: replacing every read of `s` by the literal would repeat
+/// its text, which is the code growth the scalar-only rule exists to avoid.
+test "a_string_copy_is_not_propagated" {
+    let files = [("main.emel", """
+            fn main() {
+              s = "text"
+              dbg(s)
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert main.contains("let s")
+}
+
+/// A variable whose type carries a finalizer is not copied: replacing the reads of `x` by `h`
+/// would move the handler's last drop, and with it when the handler is released (plan §3.1).
+///
+/// Source-level capabilities come from `use` inside a handler, which makes the IR harder to shape
+/// than the rule is about; the case is built directly, with a local of `Type.Handler`.
+test "a_finalizer_typed_var_is_not_propagated" {
+    let m = emela.core.Module.new()
+    let effect = m.add_effect(emela.core.EffectDef.new("Log", []))
+    let handler = m.handler(effect)
+    let h = m.local("h", handler)
+    let x = m.local("x", handler)
+    let main = m.declare("main", true)
+    m.define(
+        main,
+        [],
+        handler,
+        let_(x, emela.core.Expr.Var(h), emela.core.Expr.Var(x))
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert stats.zeta == 0
+    assert stats.deopt == 1
+    let ir = emela.core.dump(m)
+    let body = function(ir, "export fn main")
+    assert body.contains("let x")
+}
+
+/// A copy inside a lambda of a variable bound outside it is refused: the value is a free variable
+/// of the lambda, so propagating it would turn every read of the binding into a read of a free
+/// variable. This is the shape the effects benchmark has (`let hi = n` inside the lambda
+/// `State.run` receives), where the JavaScript target loads the loop bound from the closure
+/// context on every iteration. The `let` stays; the program is unchanged.
+test "a_capture_copy_inside_a_lambda_is_not_propagated" {
+    let m = emela.core.Module.new()
+    let n = m.local("n", emela.core.TypeId.INT)
+    let hi = m.local("hi", emela.core.TypeId.INT)
+    let ty = m.fn_type([], emela.core.TypeId.INT)
+    let main = m.declare("main", true)
+    m.define(
+        main,
+        [n],
+        ty,
+        emela.core.Expr.Lambda {
+            params: [],
+            ty,
+            body: let_(hi, emela.core.Expr.Var(n), emela.core.Expr.Var(hi)),
+            suspends: false
+        }
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert stats.zeta == 0
+    assert stats.deopt == 1
+    let ir = emela.core.dump(m)
+    let body = function(ir, "export fn main")
+    assert body.contains("let hi")
+}
+
+/// A copy of a lambda's own parameter is not a capture: the value and the `let` are inside the
+/// same lambda, so every read stays a read of a local. The effects benchmark has this shape too
+/// (`let _ = _` in the per-element lambda), and it must still go.
+test "a_copy_of_a_lambda_parameter_is_propagated" {
+    let m = emela.core.Module.new()
+    let p = m.local("p", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let main = m.declare("main", true)
+    m.define(
+        main,
+        [],
+        ty,
+        emela.core.Expr.Lambda {
+            params: [p],
+            ty,
+            body: let_(x, emela.core.Expr.Var(p), emela.core.Expr.Var(x)),
+            suspends: false
+        }
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert stats.zeta == 1
+    assert stats.deopt == 0
+    let ir = emela.core.dump(m)
+    assert !ir.contains("let x")
+}
+
+/// The capture restriction applies to a `Var` value only: a scalar literal inside a lambda still
+/// propagates, because a literal read is not a free-variable read.
+test "a_scalar_literal_inside_a_lambda_is_propagated" {
+    let m = emela.core.Module.new()
+    let n = m.local("n", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let hi = m.local("hi", emela.core.TypeId.INT)
+    let ty = m.fn_type([], emela.core.TypeId.INT)
+    let main = m.declare("main", true)
+    // `fn main(n) = || { let x = 0; let hi = n; x + hi }`: the literal copy goes, the capture stays.
+    m.define(
+        main,
+        [n],
+        ty,
+        emela.core.Expr.Lambda {
+            params: [],
+            ty,
+            body: let_(
+                x,
+                .Lit(.Int(0)),
+                let_(
+                    hi,
+                    emela.core.Expr.Var(n),
+                    emela.core.Expr.Binary {
+                        op: emela.core.BinOp.Add,
+                        ty: emela.core.OpTy.Int,
+                        lhs: emela.core.Expr.Var(x),
+                        rhs: emela.core.Expr.Var(hi)
+                    }
+                )
+            ),
+            suspends: false
+        }
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert stats.zeta == 1
+    // A refused site is counted in every sweep the pass runs, as a finalizer refusal is.
+    assert stats.deopt >= 1
+    let ir = emela.core.dump(m)
+    assert !ir.contains("let x")
+    assert ir.contains("let hi")
+}
+
+/// Outside every lambda, a variable copy is not a capture: every `let` is in the same function as
+/// the variable it copies. This is matmul's essential ζ (the argument bindings δ writes when it
+/// inlines `get`, inside `dot`), which the loop unswitch needs.
+test "a_matmul_style_copy_outside_a_lambda_is_propagated" {
+    let m = emela.core.Module.new()
+    let a = m.local("a", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let m_local = m.local("m", emela.core.TypeId.INT)
+    let k = m.local("k", emela.core.TypeId.INT)
+    let main = m.declare("main", true)
+    m.define(
+        main,
+        [a, i],
+        emela.core.TypeId.INT,
+        let_(
+            m_local,
+            emela.core.Expr.Var(a),
+            let_(
+                k,
+                emela.core.Expr.Var(i),
+                emela.core.Expr.Binary {
+                    op: emela.core.BinOp.Add,
+                    ty: emela.core.OpTy.Int,
+                    lhs: emela.core.Expr.Var(m_local),
+                    rhs: emela.core.Expr.Var(k)
+                }
+            )
+        )
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert stats.zeta == 2
+    assert stats.deopt == 0
+    let ir = emela.core.dump(m)
+    let body = function(ir, "export fn main")
+    assert !body.contains("let ")
+}
+
+/// The capture restriction does not make the pass oscillate: a refused copy is refused again and
+/// the IR is the same, so a second run changes nothing.
+test "a_capture_copy_is_stable_across_runs" {
+    let m = emela.core.Module.new()
+    let n = m.local("n", emela.core.TypeId.INT)
+    let hi = m.local("hi", emela.core.TypeId.INT)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ty = m.fn_type([emela.core.TypeId.INT], emela.core.TypeId.INT)
+    let main = m.declare("main", true)
+    // `|p| { let x = p; let hi = n; x + hi }`: one same-owner copy and one capture copy.
+    let p = m.local("p", emela.core.TypeId.INT)
+    m.define(
+        main,
+        [n],
+        ty,
+        emela.core.Expr.Lambda {
+            params: [p],
+            ty,
+            body: let_(
+                x,
+                emela.core.Expr.Var(p),
+                let_(
+                    hi,
+                    emela.core.Expr.Var(n),
+                    emela.core.Expr.Binary {
+                        op: emela.core.BinOp.Add,
+                        ty: emela.core.OpTy.Int,
+                        lhs: emela.core.Expr.Var(x),
+                        rhs: emela.core.Expr.Var(hi)
+                    }
+                )
+            ),
+            suspends: false
+        }
+    )
+
+    let first = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert first.zeta == 1
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert second.zeta == 0
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+}
+
+test "a_second_run_changes_nothing" {
+    let files = [("main.emel", """
+            fn twice(x: Int) -> Int {
+              copy = x
+              copy + copy
+            }
+
+            fn main() {
+              dbg(twice(3))
+            }
+
+            """)]
+    let (m, first) = emela.core.tests.support.lower_files_with_rules(files, zeta())
+    assert first.zeta > 0
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: zeta(), ..emela.core.opt.Options.default() })
+    assert second.zeta == 0
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+}
+
+/// With the rule off, the chain stays: the per-rule flags are how a test isolates one rewrite.
+test "rules_none_leaves_the_chain" {
+    let files = [("main.emel", """
+            fn main() {
+              x = 1
+              y = x
+              dbg(y)
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    assert stats.zeta == 0
+    let ir = emela.core.dump(m)
+    let main = function(ir, "export fn main")
+    assert main.contains("let y")
+}
+

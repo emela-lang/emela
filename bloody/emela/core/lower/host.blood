@@ -1,0 +1,579 @@
+/// The host: external functions (spec 12.1), the bundled files they load, the entry and the
+/// functions exported to the host.
+namespace emela.core.lower
+
+/// The external function's bindings. A module naming a file becomes the file next to the
+/// declaring source (spec 12.1), or the bundled file for bundled sources.
+pub fn Lowerer.external(mut cx: Lowerer, def: emela.resolve.hir.DefId, f: emela.resolve.hir.FnItem) -> emela.core.External {
+    let module_id: Option<emela.resolve.ModuleId> = match cx.hir.def(def).module {
+        .Source(m) => .Some(m)
+        _ => .None
+    }
+    let is_core: bool = match module_id {
+        .Some(m) => cx.modules.is_core(m)
+        .None => false
+    }
+    let dir: Option<str> = match module_id {
+        .Some(m) => match cx.paths.get(m) {
+            .Some(p) => path_parent(p)
+            .None => .None
+        }
+        .None => .None
+    }
+    let span = cx.hir.def(def).span
+    let bindings: Vec<emela.core.ExternalBinding> = []
+    for e in f.externals {
+        let host: emela.core.HostRef = if e.args.len() == 1 {
+            .Global(e.args[0].clone())
+        } else if e.args.len() == 2 {
+            let module: str = e.args[0].clone()
+            let host_module: emela.core.HostModule = if !(module.starts_with("./") || module.starts_with("../")) {
+                .Named(module.clone())
+            } else if is_core {
+                let lib_dir: str = match module_id {
+                    .Some(m) => emela.core.lib_dir(std.text.show(cx.modules.name(m)))
+                    .None => "core"
+                }
+                .Bundled(cx.bundled_file(lib_dir, module, span))
+            } else if dir is .Some(d) {
+                .File(normalize(emela.resolve.path.join(d, module)))
+            } else {
+                .Named(module.clone())
+            }
+            .Import { module: host_module, name: e.args[1].clone() }
+        } else {
+            // The parser reported the malformed attribute (E1301).
+            continue
+        }
+        bindings.push(emela.core.ExternalBinding { target: e.target.clone(), host })
+    }
+    emela.core.External { bindings }
+}
+
+/// The directory of `p` (the Rust `Path::parent`): `.None` for a path that ends in the root or is
+/// empty.
+priv fn path_parent(p: str) -> Option<str> {
+    let comps = emela.resolve.path.components(p)
+    if comps.is_empty() {
+        return .None
+    }
+    let .Some(last) = comps.get_view(comps.len() - 1) else {
+        return .None
+    }
+    if last is .RootDir {
+        return .None
+    }
+    let out: str = ""
+    for i in 0..comps.len() - 1 {
+        let c = comps[i]
+        if c is .RootDir {
+            out.push("/")
+            continue
+        }
+        if !out.is_empty() && !out.ends_with("/") {
+            out.push("/")
+        }
+        out.push(emela.resolve.path.component_text(c))
+    }
+    .Some(out)
+}
+
+/// Resolves a bundled core file specifier (`./x.mjs`) to its path relative to `lib/`
+/// (`std/x.mjs`). `spec` is relative to the source's directory under `lib/` (`lib_dir`: `std` or
+/// `core`).
+pub fn Lowerer.bundled_file(mut cx: Lowerer, lib_dir: str, spec: str, span: Option<emela.resolve.hir.Span>) -> str {
+    let found: Option<str> = match lib_relative("$lib_dir/$spec") {
+        .Some(path) => if is_bundled(cx.bundled_files, path) { .Some(path) } else { .None }
+        .None => .None
+    }
+    match move found {
+        .Some(path) => {
+            cx.uses_bundled = true
+            path
+        }
+        .None => {
+            cx.errors.push(.MissingCoreFile { path: spec.clone(), span })
+            spec.clone()
+        }
+    }
+}
+
+/// Whether `path` is among the bundled host files.
+priv fn is_bundled(files: Vec<(str, str)>, path: str) -> bool {
+    for (p, _) in files {
+        if p == path {
+            return true
+        }
+    }
+    false
+}
+
+/// Reports external functions reachable from `entries` (functions of the monomorphized module)
+/// that lack an `@external` for `target` (spec 12.1), at their HIR definitions.
+pub fn Lowerer.check_target(mut cx: Lowerer, mono: emela.core.Monomorphized, entries: [emela.core.FnId], target: str) {
+    let missing = unannotated_reachable(mono.module, entries, target)
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    for f in missing {
+        // Every output function copies an input function.
+        let .Some(origin) = mono.origin(f) else {
+            assert false
+            continue
+        }
+        let def = cx.def_of_fn(origin)
+        // IR functions are made from HIR definitions.
+        assert def.is_some()
+        if def is .Some(d) {
+            defs.push(d)
+        }
+    }
+    // Copies of one external function for several type arguments are one definition.
+    defs.sort()
+    defs.dedup()
+    // In order of declaration position (a stable sort of the definitions sorted above).
+    defs.sort_by { a, b => compare_positions(cx.hir, a, b) }
+    for def in defs {
+        let data = cx.hir.def(def)
+        let name = data.name.clone()
+        let span = data.span
+        cx.errors.push(.MissingExternal { name, language: target.clone(), span })
+    }
+}
+
+/// The HIR definition the IR function `f` was made from (the key of `f` in `Lowerer.fns`).
+priv fn Lowerer.def_of_fn(cx: Lowerer, f: emela.core.FnId) -> Option<emela.resolve.hir.DefId> {
+    for key in cx.fns.keys_view() {
+        if cx.fns.lookup(key) is .Some(id) {
+            if id == f {
+                return .Some(key.0)
+            }
+        }
+    }
+    .None
+}
+
+/// Compares the declaration positions of `a` and `b` (module, then start; no position first), and
+/// the definitions when the positions are equal, which makes `sort_by` give the Rust stable
+/// `sort_by_key` over definitions sorted by ID.
+priv fn compare_positions(hir: emela.resolve.hir.Program, a: emela.resolve.hir.DefId, b: emela.resolve.hir.DefId) -> Ordering {
+    let pa = position_key(hir, a)
+    let pb = position_key(hir, b)
+    if pa != pb {
+        return match (pa, pb) {
+            (.None, _) => .Less
+            (_, .None) => .Greater
+            (.Some((ma, sa)), .Some((mb, sb))) => {
+                if ma != mb {
+                    if ma < mb { .Less } else { .Greater }
+                } else if sa < sb {
+                    .Less
+                } else {
+                    .Greater
+                }
+            }
+        }
+    }
+    if a.index() < b.index() {
+        .Less
+    } else if a.index() > b.index() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// The module index and start offset of the definition's position.
+priv fn position_key(hir: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<(u64, u32)> {
+    match hir.def(def).span {
+        .Some(s) => .Some((s.module.index(), s.range.start))
+        .None => .None
+    }
+}
+
+/// Whether `def` is the entry module's `main` (not a test function).
+pub fn Lowerer.is_main(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    let data = cx.hir.def(def)
+    let in_entry = match cx.entry {
+        .Some(entry) => data.module == emela.resolve.hir.DefModule.Source(entry)
+        .None => false
+    }
+    data.kind == emela.resolve.hir.DefKind.Fn && in_entry && data.name == "main" && !cx.tests.contains(def)
+}
+
+/// When the entry's `main` returns `ExitCode` of `Std.Process` (`[dyn.error]`), the output's
+/// `main` is a wrapper that calls it and passes its value to `exit_with` of `Std.Process`, which
+/// hands the exit code to the host. The `main` of the source keeps its own function, renamed and
+/// no longer exported: the launchers of every target call the `main` they always call, which
+/// returns `()`, and code that calls `main` (`[api.std.process]`: a test) still gets the value.
+/// `main` returns after the releases of its withs have run and the children of its scopes have
+/// ended, so the wrapper sets the exit code after them.
+///
+/// Declares the wrapper and returns (wrapper, the source's `main`, `exit_with`). The wrapper is
+/// defined by [[emela.core.lower.Lowerer.define_exit_code_main]] once the source's `main` is
+/// lowered.
+pub fn Lowerer.exit_code_main(mut cx: Lowerer) -> Option<(emela.core.FnId, emela.core.FnId, emela.core.FnId)> {
+    let found: Option<(emela.resolve.hir.DefId, emela.core.FnId)> = .None
+    for key in cx.fns.keys_view() {
+        let (def, spec) = key
+        if spec == 0 && is_fn_item(cx.hir, def) && cx.is_main(def) {
+            if cx.fns.lookup(key) is .Some(id) {
+                found = .Some((def, id))
+                break
+            }
+        }
+    }
+    let .Some((main_def, main)) = found else {
+        return .None
+    }
+    let .Some(sig) = cx.types.sigs.get(main_def) else {
+        return .None
+    }
+    let .Fn(sig_fn) = sig.scheme.ty else {
+        return .None
+    }
+    if !sig_fn.view().params.is_empty() || !emela.types.is_exit_code(cx.hir, cx.types.ty_table, sig_fn.view().ret) {
+        return .None
+    }
+    let .Some(process) = std_process(cx.hir) else {
+        return .None
+    }
+    let .Some(exit_with) = exit_with_of(cx.hir, process) else {
+        return .None
+    }
+    let exit_with = cx.fn_id(exit_with, 0)
+    // `$` never appears in Emela names, so the new name cannot clash.
+    cx.module.functions[main.index()].name = "main$$value"
+    cx.module.functions[main.index()].exported = false
+    let wrapper = cx.module.declare("main", true)
+    .Some((wrapper, main, exit_with))
+}
+
+/// Whether the item of `def` is a fn.
+priv fn is_fn_item(hir: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> bool {
+    match hir.item(def) {
+        .Some(item) => item is .Fn(_)
+        .None => false
+    }
+}
+
+/// The module `Std.Process`.
+priv fn std_process(hir: emela.resolve.hir.Program) -> Option<emela.resolve.ModuleId> {
+    let want: Vec<str> = ["Std", "Process"]
+    for m in hir.modules.ids() {
+        if hir.modules.get_view(m) is .Some(items) {
+            if items.name.segments() == want {
+                return .Some(m)
+            }
+        }
+    }
+    .None
+}
+
+/// The fn `exit_with` of the module `process`.
+priv fn exit_with_of(hir: emela.resolve.hir.Program, process: emela.resolve.ModuleId) -> Option<emela.resolve.hir.DefId> {
+    let .Some(items) = hir.modules.get_view(process) else {
+        return .None
+    }
+    for def in items.items {
+        let data = hir.def(def)
+        if data.name == "exit_with" && data.kind == emela.resolve.hir.DefKind.Fn {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// `fn main() { exit_with(main$value()) }`, with the E and R of the source's `main`. A generic
+/// `main` (its E is a set type parameter) is called with the type arguments a root gets
+/// (`emela.core.mono.monomorphize_from`): the empty set for a set, Never for a type.
+pub fn Lowerer.define_exit_code_main(mut cx: Lowerer, fns: (emela.core.FnId, emela.core.FnId, emela.core.FnId)) {
+    let (wrapper, main, exit_with) = fns
+    let fails = cx.module.functions[main.index()].fails
+    let suspends = cx.module.functions[main.index()].suspends
+    let set_params: Vec<u64> = cx.module.functions[main.index()].set_params.clone()
+    let type_params = cx.module.functions[main.index()].type_params
+    let takes_ev = cx.module.takes_ev(main)
+    let empty = cx.module.intern(emela.core.Type.Set(emela.core.SetSummary.empty()))
+    let ty_args: Vec<emela.core.TypeId> = []
+    for i in 0..type_params {
+        ty_args.push(if set_params.contains(i) { empty } else { emela.core.TypeId.NEVER })
+    }
+    let ret = cx.module.functions[main.index()].ret
+    let value = cx.module.local("code", ret)
+    let params: Vec<emela.core.Local> = []
+    let args: Vec<emela.core.Expr> = []
+    if takes_ev {
+        let ev = cx.ev_local()
+        params.push(ev)
+        args.push(.Var(ev))
+    }
+    let body = emela.core.Expr.Let {
+        var: value
+        value: .Call { callee: .Direct { f: main, ty_args }, args, fails, suspends }
+        body: .Call { callee: .Direct { f: exit_with, ty_args: [] }, args: [.Var(value)], fails: false, suspends: false }
+    }
+    cx.module.define(wrapper, params, emela.core.TypeId.UNIT, body)
+    cx.module.functions[wrapper.index()].fails = fails
+    cx.module.functions[wrapper.index()].suspends = suspends
+}
+
+/// Whether `def` is a root of the build: `main`, a fn exposed to the host, or with
+/// `Roots.Public` a `pub` fn of the entry.
+pub fn Lowerer.is_exported(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    if cx.is_main(def) {
+        return true
+    }
+    for e in cx.host_exports {
+        if e.def == def {
+            return true
+        }
+    }
+    cx.roots == emela.core.Roots.Public && cx.is_public_root(def)
+}
+
+/// A root of `Roots.Public`: `main`, or a `pub` fn of the entry that is not a test function and
+/// has no trait-bounded type parameter.
+pub fn Lowerer.is_public_root(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    let data = cx.hir.def(def)
+    let bounded: bool = match cx.types.sigs.get(def) {
+        .Some(sig) => has_bounded_param(sig.scheme.params)
+        .None => false
+    }
+    let in_entry = match cx.entry {
+        .Some(entry) => data.module == emela.resolve.hir.DefModule.Source(entry)
+        .None => false
+    }
+    cx.is_main(def) || (data.kind == emela.resolve.hir.DefKind.Fn && data.is_pub && in_entry && !cx.tests.contains(def) && !bounded)
+}
+
+/// Whether one of `params` has a trait constraint.
+priv fn has_bounded_param(params: [emela.types.TyParam]) -> bool {
+    for p in params {
+        if !p.traits.is_empty() {
+            return true
+        }
+    }
+    false
+}
+
+/// Fills `Lowerer.host_exports` with the exports for `language` (every language for `.None`), and
+/// reports the ones the build target cannot expose: one that may suspend on the native target,
+/// whose language is `c` (E5202), and on `wasm` any written by a user
+/// (`[target.wasm.external]`; only `Std.Http.serve`, the entry adapter of the bundled `Std`, is
+/// exposed by the runtime).
+pub fn Lowerer.collect_host_exports(mut cx: Lowerer, language: Option<str>) {
+    for exposed in emela.types.host_exports(cx.hir, cx.entry) {
+        let entry: Option<emela.resolve.hir.EntryExport> = entry_export_of(cx.hir, exposed.def)
+        let serves = match entry {
+            .Some(e) => emela.types.is_http_serve(cx.hir, e.adapter)
+            .None => false
+        }
+        if is_language(language, "c") && serves {
+            if entry is .Some(e) {
+                // `serve` has no `@export(c, ...)`, so nothing would be exposed and the program
+                // would build without an entry.
+                cx.errors.push(.HttpServiceOnC { span: .Some(e.span) })
+            }
+            continue
+        }
+        let exports = host_exports_for(exposed.exports, language)
+        if exports.is_empty() {
+            continue
+        }
+        let named = match entry {
+            .Some(e) => e.entry
+            .None => exposed.def
+        }
+        let name = cx.hir.def(named).name.clone()
+        let span: Option<emela.resolve.hir.Span> = .Some(exposed.entry ?? exposed.exports[0].span)
+        if is_language(language, "c") && cx.fn_suspends(exposed.def, 0) {
+            cx.errors.push(.SuspendingExport { name, span })
+            continue
+        }
+        // The runtime exposes the entry adapter of the bundled `Std.Http`.
+        if is_language(language, "wasm") && !serves {
+            cx.errors.push(.WasmExport { name, span })
+            continue
+        }
+        cx.host_exports.push(Exposed { def: exposed.def, exports })
+    }
+}
+
+/// The export made by `@entry` whose fn is `def`.
+priv fn entry_export_of(hir: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.EntryExport> {
+    for e in hir.entry_exports {
+        if e.def == def {
+            return .Some(e)
+        }
+    }
+    .None
+}
+
+/// Whether `language` is `.Some(l)`.
+priv fn is_language(language: Option<str>, l: str) -> bool {
+    match language {
+        .Some(x) => x == l
+        .None => false
+    }
+}
+
+/// The `@export`s of `exports` for `language` (every language for `.None`) as IR exports; empty
+/// when one of them is malformed (the parser reported it, E1301).
+priv fn host_exports_for(exports: [emela.resolve.hir.ExternalAttr], language: Option<str>) -> Vec<emela.core.HostExport> {
+    let out: Vec<emela.core.HostExport> = []
+    for e in exports {
+        if language is .Some(l) {
+            if e.target != l {
+                continue
+            }
+        }
+        if e.args.len() == 2 {
+            out.push(emela.core.HostExport { target: e.target.clone(), interface: .Some(e.args[0].clone()), name: e.args[1].clone() })
+        } else if e.args.len() == 1 {
+            out.push(emela.core.HostExport { target: e.target.clone(), interface: .None, name: e.args[0].clone() })
+        } else {
+            return []
+        }
+    }
+    out
+}
+
+/// Collapses `.` and `..` in a path textually (symbolic links are not resolved). A `..` that
+/// cannot remove a component is kept, and a later `..` removes it, as the Rust `PathBuf::pop`
+/// does (`../../x` gives `x`).
+pub fn normalize(path: str) -> str {
+    let root = false
+    let parts: Vec<str> = []
+    for c in emela.resolve.path.components(path) {
+        match c {
+            .CurDir => {}
+            .ParentDir => {
+                if parts.is_empty() {
+                    parts.push("..")
+                } else {
+                    parts.truncate(parts.len() - 1)
+                }
+            }
+            .RootDir => {
+                root = true
+                parts.clear()
+            }
+            .Normal(s) => parts.push(s.clone())
+        }
+    }
+    let joined = std.text.join(parts, "/")
+    if root { "/$joined" } else { joined }
+}
+
+/// Turns a specifier relative to `lib/` (`./a/../b.mjs`) into a path from `lib/` with `.` and `..`
+/// collapsed (`b.mjs`). `.None` if it leaves `lib/`.
+pub fn lib_relative(spec: str) -> Option<str> {
+    let parts: Vec<str> = []
+    for part in spec.split("/") {
+        if part == "" || part == "." {
+            continue
+        }
+        if part == ".." {
+            if parts.is_empty() {
+                return .None
+            }
+            parts.truncate(parts.len() - 1)
+            continue
+        }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() {
+        return .None
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+/// External functions without an `@external` for `target` that are reachable from `entries`
+/// (spec 12.1), in a monomorphized module. A handler operation's implementation (a lambda in
+/// `Expr.Handler`) is followed only once the operation is called or used as a value somewhere
+/// reachable. Effects with different type arguments are different effect instances after
+/// monomorphization, so calling `put` of `Store[String]` does not follow the implementation of
+/// `put` of `Store[Int]`.
+pub fn unannotated_reachable(m: emela.core.Module, entries: [emela.core.FnId], target: str) -> Vec<emela.core.FnId> {
+    let seen: Vec<bool> = []
+    for _ in 0..m.functions.len() {
+        seen.push(false)
+    }
+    let walk = Walk.new(entries)
+    let missing: Vec<emela.core.FnId> = []
+    while walk.next_fn() is .Some(f) {
+        let i = f.index()
+        if std.mem.replace(mut seen[i], true) {
+            continue
+        }
+        let func = m.functions[i]
+        if func.external is .Some(ext) {
+            if ext.binding(target).is_none() {
+                missing.push(f)
+            }
+            continue
+        }
+        walk.expr(func.body)
+    }
+    missing
+}
+
+/// The state of [[emela.core.lower.unannotated_reachable]]. The Rust walk keeps references to the
+/// implementations; here they are copies (Blood has no views in a `Vec` or a `Map`).
+priv struct Walk {
+    fns: Vec<emela.core.FnId>
+    /// (effect instance, operation index) called or used as a value.
+    used: Set<(emela.core.EffectId, u64)>
+    /// Implementations not followed yet, by (effect instance, operation index).
+    pending: Map<(emela.core.EffectId, u64), Vec<emela.core.Expr>>
+    /// Bodies to walk: implementations whose operation became used.
+    ready: Vec<emela.core.Expr>
+}
+
+priv fn Walk.new(entries: [emela.core.FnId]) -> Walk {
+    let fns: Vec<emela.core.FnId> = []
+    for f in entries {
+        fns.push(f)
+    }
+    Walk { fns, used: Set.new(), pending: Map.new(), ready: [] }
+}
+
+/// The next function to visit, once every implementation that became used is walked.
+priv fn Walk.next_fn(mut w: Walk) -> Option<emela.core.FnId> {
+    while (try w.ready.pop()).ok() is .Some(body) {
+        w.expr(body)
+    }
+    (try w.fns.pop()).ok()
+}
+
+priv fn Walk.expr(mut w: Walk, e: emela.core.Expr) {
+    match e {
+        .Fn { f, .. } => w.fns.push(f)
+        .Call { callee: .Direct { f, .. }, .. } => w.fns.push(f)
+        .Call { callee: .Op { effect, op, .. }, .. } => {
+            let key = (effect, op)
+            if w.used.insert(key) {
+                if w.pending.remove(key) is .Some(bodies) {
+                    w.ready.append_move(bodies)
+                }
+            }
+        }
+        .Handler { effect, ops, .. } => {
+            for i in 0..ops.len() {
+                let key = (effect, i)
+                if w.used.contains(key) {
+                    w.ready.push(ops[i].clone())
+                } else {
+                    w.pending.push_entry(key, ops[i].clone())
+                }
+            }
+            return
+        }
+        _ => {}
+    }
+    e.for_each_child { c => walk_child(mut w, c) }
+}
+
+/// `Walk.expr` on a child (a closure cannot call the function that passed it).
+priv fn walk_child(mut w: Walk, c: emela.core.Expr) {
+    w.expr(c)
+}

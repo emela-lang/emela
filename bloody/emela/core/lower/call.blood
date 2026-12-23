@@ -1,0 +1,547 @@
+/// Calls: the target a callee lowers to ([[emela.core.lower.Target]]) and the call built from it.
+namespace emela.core.lower
+
+/// `written` are the arguments in written order (for a pipe, the left side first). Each argument's
+/// position comes from the parameter order arranged by the type checker (`ProgramTypes.calls`).
+pub fn Lowerer.call(mut cx: Lowerer, id: emela.resolve.hir.ExprId, callee: emela.resolve.hir.ExprId, move written: Vec<emela.resolve.hir.ExprId>) -> emela.core.Expr {
+    let span = cx.hir.expr(id).span
+    let positions: Vec<u64> = []
+    {
+        let .Some(slots) = cx.types.calls.get_view(id) else {
+            assert false
+            return emela.core.Expr.unit()
+        }
+        for arg in written {
+            let found: Option<u64> = .None
+            for i in 0..slots.len() {
+                if found.is_none() && slots[i] == Option<emela.resolve.hir.ExprId>.Some(arg) {
+                    found = .Some(i)
+                }
+            }
+            // The type checker placed each argument at a parameter position.
+            assert found.is_some()
+            positions.push(found ?? 0)
+        }
+    }
+
+    // Resolve the callee before the arguments (evaluation is left to right, spec 14.1).
+    let target = match cx.callee(callee, span) {
+        .Ok(t) => t
+        .Err(e) => return e
+    }
+    let args: Vec<(u64, emela.core.Expr, emela.core.TypeId)> = []
+    for i in 0..written.len() {
+        let arg = written[i]
+        let arg_ty = cx.expr_ty(arg)
+        let ty = cx.ty(arg_ty)
+        let value = cx.expr(arg)
+        args.push((positions[i], value, ty))
+    }
+    let binding: Option<(emela.core.Local, emela.core.Expr)> = .None
+    let target = match move target {
+        .Value { f, call, ev } if !(f is .Var(_) | .Fn { .. }) => {
+            // Reordering arguments and binding them with `let` would evaluate them before the
+            // callee, so bind the callee first.
+            let callee_ty = cx.expr_ty(callee)
+            let ty = cx.ty(callee_ty)
+            let l = cx.module.local("f", ty)
+            binding = .Some((l, f))
+            Target.Value { f: .Var(l), call, ev }
+        }
+        .Op { handler, effect, op, ty_args, call } if !(handler is .Var(_) | .Use { .. }) => {
+            // An expression that only looks up the evidence table (`(use X).op()`) has no side
+            // effects, so it is not bound.
+            let h_ty = cx.module.handler(effect)
+            let l = cx.module.local("h", h_ty)
+            binding = .Some((l, handler))
+            Target.Op { handler: .Var(l), effect, op, ty_args, call }
+        }
+        t => t
+    }
+    let opened: Option<(emela.core.EffectId, u64)> = match target {
+        .Op { effect, op, .. } => if cx.member_callee(callee).is_some() { .Some((effect, op)) } else { .None }
+        _ => .None
+    }
+    // A closure cannot move a captured value, so the target is taken out of an `Option`.
+    let slot: Option<Target> = .Some(target)
+    let built = emela.core.named.in_written_order(mut cx.module, args) { move positional => apply_taken(mut slot, positional) }
+    let call = cx.builtin_direct(built)
+    if opened is .Some(o) {
+        call = cx.open_in_init(call, callee, o.0, o.1)
+    }
+    match move binding {
+        .Some(b) => {
+            let (var, value) = b
+            .Let { var, value, body: call }
+        }
+        .None => call
+    }
+}
+
+/// `Target.apply` on the target in `slot`, which it takes (the closure of `Lowerer.call`).
+priv fn apply_taken(mut slot: Option<Target>, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    match move std.mem.replace(mut slot, .None) {
+        .Some(t) => t.apply(args)
+        .None => {
+            // `named.in_written_order` calls its closure once.
+            assert false
+            emela.core.Expr.unit()
+        }
+    }
+}
+
+/// Turns a reference (`id`) to a builtin or constructor into a lambda that just calls it:
+/// `List.map(xs, Some)` becomes `List.map(xs, |x| Some(x))`. The arity comes from the reference's
+/// type.
+///
+/// The lambda takes the evidence table as its last argument, as every function value does
+/// (`ty_takes_ev`), and uses it as the caller's table (`State.run`, and generic fns with effects
+/// with type arguments in their R).
+pub fn Lowerer.wrap_in_lambda(mut cx: Lowerer, id: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> emela.core.Expr {
+    let ref_ty = cx.expr_ty(id)
+    let ev: Option<emela.core.Local> = if cx.ty_takes_ev(ref_ty) { .Some(cx.ev_local()) } else { .None }
+    let outer = cx.ev
+    let bound = std.mem.take(mut cx.bound)
+    if ev.is_some() {
+        cx.ev = ev
+    }
+    let target = cx.callee(id, span)
+    cx.ev = outer
+    cx.bound = bound
+    let target = match move target {
+        .Ok(t) => t
+        .Err(e) => return e
+    }
+    let param_tys: Vec<emela.types.Ty> = match ref_ty {
+        .Fn(f) => f.view().params.clone()
+        _ => {
+            // A reference to a callable definition has a function type.
+            assert false
+            []
+        }
+    }
+    let params: Vec<emela.core.Local> = []
+    for t in param_tys {
+        let ty = cx.ty(t)
+        params.push(cx.module.local("x", ty))
+    }
+    let args: Vec<emela.core.Expr> = []
+    for l in params {
+        args.push(.Var(l))
+    }
+    if ev is .Some(e) {
+        params.push(e)
+    }
+    let ty = cx.ty(ref_ty)
+    let call = target.apply(args)
+    let body = cx.builtin_direct(call)
+    let suspends = cx.ty_suspends(ref_ty)
+    .Lambda { params, ty, body, suspends }
+}
+
+/// If it cannot be lowered, records a diagnostic and puts a substitute expression in `.Err`.
+pub fn Lowerer.callee(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Result<Target, emela.core.Expr> {
+    // A call to a function value is decided by the callee expression's type.
+    let callee_ty = cx.expr_ty(callee)
+    let call = Call { fails: cx.callee_fails(callee), suspends: cx.ty_suspends(callee_ty) }
+    // A local fn called by its name (`[fn.local]`).
+    if cx.hir.expr(callee).kind is .Path(res) && cx.lifted(res) is .Some(lifted) {
+        return .Ok(cx.lifted_target(lifted))
+    }
+    // Opening a handler member inside an init (`Files.Open(p)`, `fs.Open(p)`): the operation
+    // that opens it (`lower/member.blood`).
+    if cx.member_callee(callee) is .Some(member) {
+        let provider: emela.types.MemberProvider = match cx.hir.expr(callee).kind {
+            .Field { base, .. } => .Cap(base)
+            _ => match callee_ty {
+                .Fn(f) => match f.view().uses.tags().get_cloned(0) {
+                    .Some(tag) => .Effect(tag)
+                    .None => return .Err(cx.unsupported("handler member", span))
+                }
+                _ => return .Err(cx.unsupported("handler member", span))
+            }
+        }
+        let .Some(found) = cx.member_provider(member, provider, [], .None) else {
+            return .Err(cx.unsupported("handler member without a provider", span))
+        }
+        let (handler, effect, index) = found
+        let op_fails = cx.module.effects[effect.index()].ops[index].fails
+        let op_suspends = cx.module.effects[effect.index()].ops[index].suspend
+        let op_call = Call { fails: op_fails, suspends: op_suspends }
+        return .Ok(.Op { handler, effect, op: index, ty_args: [], call: op_call })
+    }
+    let ev: Option<emela.core.Expr> = if cx.ty_takes_ev(callee_ty) { .Some(cx.ev_arg()) } else { .None }
+    // An operation on a capability value (`log.info(...)`).
+    match move cx.capability_op(callee) {
+        .Some(found) => {
+            let (base, op, tags, tag, index) = found
+            let key = cx.key_here(tag)
+            let effect = cx.effect_id(key)
+            // Through a label, the operation is the base's (`EffectDef.label_of`).
+            let effect = cx.module.handler_effect(effect)
+            let value = cx.expr(base)
+            let .Some(table) = cx.cap_table(value, tags, op) else {
+                // The operation's effect is one of the capability's.
+                assert false
+                return .Err(emela.core.Expr.unit())
+            }
+            let (handler, _) = table
+            // start of TaskGroup and Spawn wraps the task function (`fiber.blood`).
+            if cx.is_start_op(tag.def, op) {
+                let op_ty = cx.expr_ty(callee)
+                return match cx.start_call(handler, tag, op_ty, callee) {
+                    .Some(start) => .Ok(.Start(start))
+                    .None => .Err(cx.unsupported("start", span))
+                }
+            }
+            // Calls to suspend fn operations may suspend (spec 8.1); fn operation bodies do not
+            // (E4303).
+            let op_call = Call { fails: call.fails, suspends: cx.module.effects[effect.index()].ops[index].suspend }
+            let ty_args = cx.op_ty_args(effect, index, callee)
+            return .Ok(.Op { handler, effect, op: index, ty_args, call: op_call })
+        }
+        .None => {}
+    }
+    // A method call's callee is typed as a reference to the function it calls.
+    let referenced: Option<emela.resolve.hir.DefId> = match cx.hir.expr(callee).kind {
+        .Path(.Def(def)) => .Some(def)
+        _ => cx.types.methods.get(callee)
+    }
+    let .Some(def) = referenced else {
+        let f = cx.expr(callee)
+        return .Ok(.Value { f, call, ev })
+    }
+    match cx.callee_kind(def) {
+        .Body => {
+            let direct_ev: Option<emela.core.Expr> = if cx.takes_ev(def) {
+                let outer = cx.ev_arg()
+                .Some(cx.generic_ev(def, callee, outer))
+            } else {
+                .None
+            }
+            let f = cx.fn_ref(def, callee)
+            let ty_args = cx.ty_args(def, callee)
+            let direct = cx.direct_call(f, call)
+            .Ok(.Direct { f, ty_args, call: direct, ev: direct_ev })
+        }
+        .StateRun => match cx.state_run(callee, span) {
+            .Ok(r) => .Ok(.StateRun(r))
+            .Err(e) => .Err(e)
+        }
+        .Intrinsic => {
+            match move cx.fiber_target(def, callee, call, span) {
+                .Some(target) => return target
+                .None => {}
+            }
+            let module: str = match cx.hir.def(def).module {
+                .Source(m) => std.text.show(cx.modules.name(m))
+                _ => ""
+            }
+            let name = cx.hir.def(def).name.clone()
+            let .Some(op) = emela.core.Builtin.lookup_intrinsic(module, name) else {
+                return .Err(cx.unsupported("$module.$name", span))
+            }
+            let ty_args: Vec<emela.core.TypeId> = []
+            if cx.types.type_args.get(callee) is .Some(tys) {
+                for t in tys {
+                    ty_args.push(cx.ty(t))
+                }
+            }
+            // Monomorphization turns it into a call of `Show.show` (`Module.traits`), and `dbg`
+            // and `inspect` call it for a type with a written Show impl (spec 10.6).
+            let basic = ty_args.get_cloned(0) is .Some(t) && emela.core.has_builtin_show(t)
+            if op == .ShowNested || ((op == .Dbg || op == .Inspect) && !basic) {
+                let _ = cx.prelude_trait_fn_id("Show", "show")
+            }
+            .Ok(.Builtin { op, ty_args })
+        }
+        // External functions do not fail (spec 12.5), and their R is empty or only Async (spec
+        // 12.2), so no table is passed.
+        .External => {
+            let f = cx.fn_ref(def, callee)
+            let ty_args = cx.ty_args(def, callee)
+            let direct = cx.direct_call(f, Call { fails: false, suspends: call.suspends })
+            .Ok(.Direct { f, ty_args, call: direct, ev: .None })
+        }
+        .Ctor => match cx.ctors.get(def) {
+            .Some(ctor) => {
+                let ty_args = cx.ty_args(def, callee)
+                ty_args.truncate(cx.visible_params(def))
+                .Ok(.Ctor { ctor, ty_args })
+            }
+            .None => .Err(cx.unsupported("this constructor", span))
+        }
+        // A trait function, called directly; monomorphization picks the impl (spec 10.3).
+        .TraitFn => {
+            let direct_ev: Option<emela.core.Expr> = if cx.takes_ev(def) {
+                let outer = cx.ev_arg()
+                .Some(cx.generic_ev(def, callee, outer))
+            } else {
+                .None
+            }
+            let f = cx.fn_ref(def, callee)
+            let ty_args = cx.ty_args(def, callee)
+            let direct = cx.direct_call(f, call)
+            .Ok(.Direct { f, ty_args, call: direct, ev: direct_ev })
+        }
+        .Value => {
+            let f = cx.expr(callee)
+            .Ok(.Value { f, call, ev })
+        }
+    }
+}
+
+/// How [[emela.core.lower.Lowerer.callee]] calls a definition (the arms of the Rust
+/// `match hir.item(def)`, decided before anything is lowered).
+@derive(Copy)
+priv enum CalleeKind {
+    /// A fn with a body: a direct call.
+    Body
+    /// The bundled core's `State.run` (spec 8.8).
+    StateRun
+    /// Another intrinsic: a fiber operation or a builtin.
+    Intrinsic
+    /// An external function.
+    External
+    /// A constructor or an error.
+    Ctor
+    /// A trait function.
+    TraitFn
+    /// Anything else, called as a function value.
+    Value
+}
+
+priv fn Lowerer.callee_kind(cx: Lowerer, def: emela.resolve.hir.DefId) -> CalleeKind {
+    let is_trait_fn = cx.hir.def(def).kind == .TraitFn
+    match cx.hir.item(def) {
+        .Some(.Fn(f)) if f.body.is_some() => .Body
+        .Some(.Fn(f)) if f.is_intrinsic && cx.is_state_run(def) => .StateRun
+        .Some(.Fn(f)) if f.is_intrinsic => .Intrinsic
+        .Some(.Fn(_)) => .External
+        .Some(.Ctor(_)) | .Some(.Error(_)) => .Ctor
+        _ if is_trait_fn => .TraitFn
+        _ => .Value
+    }
+}
+
+/// The operation that `callee` calls on a capability value (`log.info(...)`), when it is one: the
+/// base expression, the operation, the effects of the capability, the operation's effect, and the
+/// operation's index in it (the `if let` chain of the Rust `callee`).
+priv fn Lowerer.capability_op(cx: Lowerer, callee: emela.resolve.hir.ExprId) -> Option<(emela.resolve.hir.ExprId, emela.resolve.hir.DefId, Vec<emela.types.Tag>, emela.types.Tag, u64)> {
+    let .Field { base, .. } = cx.hir.expr(callee).kind else {
+        return .None
+    }
+    let .Some(op) = cx.types.ops.get(callee) else {
+        return .None
+    }
+    let tags: Vec<emela.types.Tag> = match cx.types.exprs.get_view(base) {
+        .Some(.Cap(tags, _)) => tags.clone()
+        _ => return .None
+    }
+    let .Some(tag) = cx.op_tag(tags, op) else {
+        return .None
+    }
+    let .Some(index) = cx.op_index(tag.def, op) else {
+        return .None
+    }
+    .Some((base, op, tags, tag, index))
+}
+
+/// Whether the definition's declared R has tags with type parameters (`S` of `State[S]`).
+pub fn Lowerer.has_generic_tags(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    !cx.generic_tags(def).is_empty()
+}
+
+/// Tags in the declared R that contain type parameters.
+pub fn Lowerer.generic_tags(cx: Lowerer, def: emela.resolve.hir.DefId) -> Vec<emela.types.Tag> {
+    let out: Vec<emela.types.Tag> = []
+    let .Some(sig) = cx.types.sigs.get(def) else {
+        return out
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return out
+    }
+    for t in move f.view().uses.tags() {
+        let generic = false
+        for a in t.args {
+            if has_bound(a) {
+                generic = true
+            }
+        }
+        if generic {
+            out.push(t)
+        }
+    }
+    out
+}
+
+/// The evidence table for calling the generic definition `def` (spec 8.1). The callee's body looks
+/// up keys written with its own type parameters (`State[$modify.0]`), so the handler for the
+/// caller's instantiated key (`State[Int]`) is added to the current table `ev` under that key too.
+/// The instantiated type arguments are the `type_args` of the referencing expression `callee`.
+pub fn Lowerer.generic_ev(mut cx: Lowerer, def: emela.resolve.hir.DefId, callee: emela.resolve.hir.ExprId, move ev: emela.core.Expr) -> emela.core.Expr {
+    let tags = cx.generic_tags(def)
+    let .Some(args) = cx.types.type_args.get(callee) else {
+        // Monomorphic references within a group (recursion) do not instantiate type parameters,
+        // so the keys work as is.
+        return ev
+    }
+    let bindings: Vec<(emela.core.EffectId, emela.core.Expr)> = []
+    for tag in tags {
+        let inner = cx.tag_key(tag, .Some(def))
+        let instance = tag.map_args { t => emela.types.substitute_bound(t, args) }
+        let outer = cx.key_here(instance)
+        if inner.same(outer) {
+            continue
+        }
+        if cx.lookup_effect(outer) is .Some(h) {
+            let effect = cx.effect_id(inner)
+            bindings.push((effect, h))
+        }
+    }
+    if bindings.is_empty() {
+        return ev
+    }
+    let base: Option<emela.core.Expr> = match move ev {
+        .Lit(.Unit) => .None
+        other => .Some(other)
+    }
+    .Provide { base, bindings }
+}
+
+/// Whether it is the bundled core's `State.run` (spec 8.8).
+pub fn Lowerer.is_state_run(cx: Lowerer, def: emela.resolve.hir.DefId) -> bool {
+    let module: str = match cx.hir.def(def).module {
+        .Source(m) => std.text.show(cx.modules.name(m))
+        _ => return false
+    }
+    emela.core.is_runtime_handler(module, cx.hir.def(def).name)
+}
+
+/// Prepares lowering a `State.run` call. `callee` is the expression referencing `State.run`.
+pub fn Lowerer.state_run(mut cx: Lowerer, callee: emela.resolve.hir.ExprId, span: emela.resolve.hir.Span) -> Result<StateRun, emela.core.Expr> {
+    let callee_ty = cx.expr_ty(callee)
+    let .Fn(f) = callee_ty else {
+        return .Err(cx.unsupported("State.run", span))
+    }
+    let body: emela.types.FnTy = match f.view().params.get_view(1) {
+        .Some(.Fn(b)) => b.get()
+        _ => return .Err(cx.unsupported("State.run", span))
+    }
+    // The State[S] in body's R: the State effect of the same module as State.run.
+    let module = cx.hir.def(cx.hir_def_of(callee)).module.clone()
+    let state_tag: Option<emela.types.Tag> = .None
+    for t in move body.uses.effect_tags() {
+        if state_tag.is_none() {
+            let d = cx.hir.def(t.def)
+            if d.kind == .Effect && d.name == "State" && d.module == module {
+                state_tag = .Some(t)
+            }
+        }
+    }
+    let .Some(tag) = state_tag else {
+        return .Err(cx.unsupported("State.run", span))
+    }
+    let key = cx.key_here(tag)
+    let effect = cx.effect_id(key)
+    let get = state_op_index(cx.module, effect, "get")
+    let set = state_op_index(cx.module, effect, "set")
+    let update = state_op_index(cx.module, effect, "update")
+    let .Some(get) = get else {
+        return .Err(cx.unsupported("State.run", span))
+    }
+    let .Some(set) = set else {
+        return .Err(cx.unsupported("State.run", span))
+    }
+    let .Some(update) = update else {
+        return .Err(cx.unsupported("State.run", span))
+    }
+    let call = Call { fails: !body.fails.is_empty(), suspends: cx.row_suspends(body.uses) }
+    let base: Option<emela.core.Expr> = match cx.ev {
+        .Some(l) => .Some(.Var(l))
+        .None => .None
+    }
+    // `State.run(initial: S, body: fn() -> A uses { State[S] }) -> (A, S)` (spec 8.8).
+    let state: emela.core.TypeId = match f.view().params.get_view(0) {
+        .Some(s) => cx.ty(s)
+        .None => emela.core.TypeId.UNIT
+    }
+    let result = cx.ty(body.ret)
+    let update_ty = cx.module.func(emela.core.FnType {
+        params: [state],
+        ret: state,
+        fails: false,
+        suspends: false,
+        // A function value (`ty_takes_ev`), which is pure (spec 8.8).
+        ev: true,
+        uses: false,
+        sets: .None,
+    })
+    let cell_ty = cx.module.cell(state)
+    let handler_ty = cx.module.handler(effect)
+    let get_ty = cx.module.fn_type([], state)
+    let set_ty = cx.module.fn_type([state], emela.core.TypeId.UNIT)
+    let update_op_ty = cx.module.fn_type([update_ty], emela.core.TypeId.UNIT)
+    let cell = cx.module.local("cell", cell_ty)
+    let handler = cx.module.local("state", handler_ty)
+    let value = cx.module.local("value", state)
+    let f_local = cx.module.local("f", update_ty)
+    let result_local = cx.module.local("result", result)
+    .Ok(StateRun {
+        effect,
+        ops: (get, set, update),
+        base,
+        call,
+        state,
+        op_tys: (get_ty, set_ty, update_op_ty),
+        cell,
+        handler,
+        value,
+        f: f_local,
+        result: result_local,
+    })
+}
+
+/// The index of the operation `name` of `effect` (the Rust closure `index` of `state_run`).
+priv fn state_op_index(m: emela.core.Module, effect: emela.core.EffectId, name: str) -> Option<u64> {
+    let ops = m.effects[effect.index()].ops
+    for i in 0..ops.len() {
+        if ops[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The definition of a referencing expression.
+pub fn Lowerer.hir_def_of(cx: Lowerer, expr: emela.resolve.hir.ExprId) -> emela.resolve.hir.DefId {
+    match cx.hir.expr(expr).kind {
+        .Path(.Def(def)) => def
+        // The callee of a method call (`[type.rules]`).
+        _ => {
+            let .Some(def) = cx.types.methods.get(expr) else {
+                // A definition reference.
+                assert false
+                return emela.resolve.hir.DefId.from_index(0)
+            }
+            def
+        }
+    }
+}
+
+/// The mark for a direct call of `f`. Whether it suspends matches the function's mark
+/// (`Expr.Call`).
+pub fn Lowerer.direct_call(cx: Lowerer, f: emela.core.FnId, call: Call) -> Call {
+    Call { fails: call.fails, suspends: cx.module.functions[f.index()].suspends }
+}
+
+/// Whether the callee may fail: true if the E of the callee expression's function type (as solved
+/// by the type checker) is not empty. Opaque sets, such as set type parameters and generalized
+/// set variables, are not empty, so they count as true. Builtins and constructors have an empty
+/// E, and builtins take no function arguments whose failures they could pass on.
+pub fn Lowerer.callee_fails(cx: Lowerer, callee: emela.resolve.hir.ExprId) -> bool {
+    match cx.expr_ty(callee) {
+        .Fn(f) => !f.view().fails.is_empty()
+        _ => false
+    }
+}

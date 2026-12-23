@@ -1,0 +1,332 @@
+/// Tests for δ reduction (`emela.core.opt.reduce.delta`), the direct-call inlining, from
+/// `crates/emela-core/tests/reduce/delta.rs`.
+///
+/// δ is the inliner that ran before the reduction kernel; A10/PR-019 put it behind
+/// `emela.core.opt.Rules.delta`, which is on by default. These tests lower with the
+/// optimisations on for the shape tests and call [[emela.core.opt.run]] directly where they need a
+/// hand-built module. A test that asserts the exact δ count runs with only δ on, so another rule
+/// (β, ζ or folding) cannot remove the shape or change the count.
+///
+/// The interesting half is what must not change: a const whose initializer is not a literal (whose
+/// entry point is a runtime cell), an
+/// indirect call, a compiler-generated `$` helper and a trait or derived impl stay calls, and a
+/// site over the expansion budget is left whole rather than copied in part.
+namespace emela.core.tests.reduce.delta
+
+/// Only δ is on: another rule may not change the shape or the count a test asserts.
+priv fn delta() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { delta: true, ..emela.core.opt.Rules.none() }
+}
+
+/// Runs only δ on `m`.
+priv fn delta_only(mut m: emela.core.Module) -> emela.core.opt.Stats {
+    emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: delta(), ..emela.core.opt.Options.default() })
+}
+
+/// The one function called `name`.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.FnId {
+    let found: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            found.push(emela.core.FnId.from_index(i))
+        }
+    }
+    // Exactly one function is called `name`.
+    assert found.len() == 1
+    found.get_cloned(0) ?? emela.core.FnId.from_index(0)
+}
+
+/// The number of direct calls to `target` in `e`.
+priv fn direct_calls(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    let count: u64 = match e {
+        .Call { callee: .Direct { f, .. }, .. } if f == target => 1
+        _ => 0
+    }
+    e.for_each_child { c => count += direct_calls_child(c, target) }
+    count
+}
+
+priv fn direct_calls_child(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    direct_calls(e, target)
+}
+
+/// The number of direct calls to `target` in the body of `owner`.
+priv fn calls_in(m: emela.core.Module, owner: emela.core.FnId, target: emela.core.FnId) -> u64 {
+    direct_calls(m.functions[owner.index()].body, target)
+}
+
+/// The number of direct calls to `target` anywhere in the module.
+priv fn calls_anywhere(m: emela.core.Module, target: emela.core.FnId) -> u64 {
+    let n: u64 = 0
+    for f in m.functions {
+        n += direct_calls(f.body, target)
+    }
+    n
+}
+
+/// Whether `e` contains an indirect call.
+priv fn has_indirect_call(e: emela.core.Expr) -> bool {
+    let found = e is .Call { callee: .Indirect(_), .. }
+    e.for_each_child { c =>
+        if !found {
+            found = has_indirect_call_child(c)
+        }
+    }
+    found
+}
+
+priv fn has_indirect_call_child(e: emela.core.Expr) -> bool {
+    has_indirect_call(e)
+}
+
+/// A direct call to a small pure function is expanded.
+test "a_direct_call_to_a_small_pure_function_is_expanded" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn main() {
+              dbg(double(21))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert stats.delta == 1
+    let double = function(m, "double")
+    assert calls_anywhere(m, double) == 0
+    assert emela.core.dump(m).contains("*[Int] 2")
+}
+
+/// A reference to a const whose initializer is a literal is the literal: evaluating it cannot
+/// raise a defect or refer to the const, and it gives the same value every time, so the guarded
+/// cell is not observable. The replacement counts as a δ step, and the const stays in the module.
+test "a_literal_const_reference_is_the_literal" {
+    let files = [("main.emel", """
+            const LIMIT: Int = 3
+
+            fn main() {
+              dbg(LIMIT)
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files(files)
+    let stats = delta_only(mut m)
+    let limit = function(m, "LIMIT")
+    assert m.functions[limit.index()].constant
+    assert calls_anywhere(m, limit) == 0
+    let main = function(m, "main")
+    let literal = false
+    find_int(m.functions[main.index()].body, 3, mut literal)
+    assert literal
+    assert stats.delta == 1
+    assert stats.deopt == 0
+}
+
+/// A const whose initializer is computed is not expanded: its value is evaluated once, through a
+/// zero-argument entry point that guards the runtime cell. Copying the initializer to each
+/// reference would evaluate it again. `fact` is recursive, so no other rule turns the initializer
+/// into a literal.
+test "a_computed_const_stays_a_call" {
+    let files = [("main.emel", """
+            fn fact(n: Int) -> Int {
+              if n == 0 { 1 } else { n * fact(n - 1) }
+            }
+
+            const LIMIT: Int = fact(5)
+
+            fn main() {
+              dbg(LIMIT)
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let limit = function(m, "LIMIT")
+    assert m.functions[limit.index()].constant
+    assert calls_anywhere(m, limit) == 1
+    assert stats.deopt > 0
+}
+
+/// A const that refers to itself is not a literal, so both the reference in `main` and the one in
+/// its own initializer stay calls through the guarded entry point, which raises the defect at run
+/// time (the runtime tests of the driver and the C backend pin the message).
+test "a_self_referring_const_stays_a_call" {
+    let files = [("main.emel", """
+            const A: Int = if True { A } else { 0 }
+
+            fn main() {
+              dbg(A)
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let a = function(m, "A")
+    let main = function(m, "main")
+    assert calls_in(m, a, a) == 1
+    assert calls_in(m, main, a) == 1
+}
+
+/// Whether `e` contains the integer literal `value`.
+priv fn find_int(e: emela.core.Expr, value: i32, mut found: bool) {
+    if e is .Lit(.Int(n)) {
+        if n == value {
+            found = true
+        }
+    }
+    e.for_each_child { c => find_int_child(c, value, mut found) }
+}
+
+priv fn find_int_child(e: emela.core.Expr, value: i32, mut found: bool) {
+    find_int(e, value, mut found)
+}
+
+/// An indirect call is not expanded, whichever function contains it. `apply` itself is direct and
+/// is copied in; the call through its parameter stays indirect.
+test "an_indirect_call_is_left_alone" {
+    let files = [("main.emel", """
+            fn apply(x: Int, f: fn(Int) -> Int fails {} uses {}) -> Int {
+              f(x)
+            }
+
+            fn main() {
+              dbg(apply(1, |y| y + 1))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files(files)
+    let stats = delta_only(mut m)
+    let apply = function(m, "apply")
+    assert calls_anywhere(m, apply) == 0
+    let main = function(m, "main")
+    assert has_indirect_call(m.functions[main.index()].body)
+    assert stats.delta >= 1
+}
+
+/// A compiler-generated helper (a name with `$`) is not copied.
+test "a_compiler_generated_helper_is_left_alone" {
+    let files = [("main.emel", """
+            fn helper(x: Int) -> Int {
+              x + 1
+            }
+
+            fn main() {
+              dbg(helper(1))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files(files)
+    let helper = function(m, "helper")
+    m.functions[helper.index()].name = "helper$$init"
+    let stats = delta_only(mut m)
+    assert calls_anywhere(m, helper) == 1
+    assert stats.delta == 0
+    assert stats.deopt > 0
+}
+
+/// A trait function stays a call: monomorphization, not δ, chooses the impl. That includes a
+/// derived impl such as `Show.show` for a user type.
+test "a_derived_impl_is_left_alone" {
+    let files = [("main.emel", """
+            type User(name: String) derive Show
+
+            fn main() {
+              dbg(Show.show(User(name: "a")))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files(files)
+    let show = function(m, "Show.show")
+    let main = function(m, "main")
+    let stats = delta_only(mut m)
+    assert calls_in(m, main, show) == 1
+    assert stats.deopt > 0
+}
+
+/// A call whose expansion would exceed the budget is abandoned whole. The callee stays a call and
+/// the cheap pre-check allocates no fresh local for the doomed copy.
+test "an_expansion_over_the_budget_is_left_whole" {
+    let m = emela.core.Module.new()
+    // `h` has 19 nodes, small enough to be a candidate.
+    let h = m.declare("h", false)
+    m.define(h, [], emela.core.TypeId.INT, sum_of(10))
+    // `top` calls `h` eight times: 15 nodes before δ, 8 * 19 + 7 = 159 nodes after the calls to
+    // `h` are expanded. Eight calls of 20 nodes each do not fit the 128-node budget either.
+    let top = m.declare("top", false)
+    let body = call(h)
+    for _ in 1..8 {
+        body = .Binary { op: .Add, ty: .Int, lhs: body, rhs: call(h) }
+    }
+    m.define(top, [], emela.core.TypeId.INT, body)
+    let main = m.declare("main", true)
+    m.define(main, [], emela.core.TypeId.INT, call(top))
+
+    // Expanding `h` needs no local, and the pre-check rejects `top` before it allocates one, so a
+    // deopt leaves the local arena as it was.
+    let locals = m.locals.len()
+    let stats = delta_only(mut m)
+    assert calls_anywhere(m, top) == 1
+    assert m.locals.len() == locals
+    assert stats.delta == 8
+    assert emela.core.verify(m).is_ok()
+}
+
+/// The same source lowered twice gives the same module, and a second run of the pipeline changes
+/// nothing: the budget and the traversal are deterministic.
+test "the_same_module_optimized_twice_gives_the_same_dump" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn shout(x: Int) -> Int {
+              dbg(x)
+              x
+            }
+
+            fn main() {
+              dbg(double(shout(21)))
+            }
+
+            """)]
+    let (first, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let (second, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert stats.delta > 0
+    assert emela.core.dump(first) == emela.core.dump(second)
+    let once = emela.core.dump(first)
+    let again = emela.core.opt.run(mut first, emela.core.opt.CoreFns.new(), true)
+    assert again.is_empty()
+    assert emela.core.dump(first) == once
+    assert emela.core.verify(first).is_ok()
+}
+
+/// `lower_files_with` with the optimisations off is the shape lowering produces; used to check
+/// that δ is what changes a call.
+test "optimize_off_keeps_the_call" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn main() {
+              dbg(double(21))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files_with(files, false)
+    assert calls_anywhere(m, function(m, "double")) == 1
+}
+
+/// The sum of `n` ones, as a left-nested tree of binary additions.
+priv fn sum_of(n: u64) -> emela.core.Expr {
+    let e: emela.core.Expr = .Lit(.Int(1))
+    for _ in 1..n {
+        e = .Binary { op: .Add, ty: .Int, lhs: e, rhs: .Lit(.Int(1)) }
+    }
+    e
+}
+
+/// A zero-argument direct call to `f`.
+priv fn call(f: emela.core.FnId) -> emela.core.Expr {
+    .Call { callee: .Direct { f, ty_args: [] }, args: [], fails: false, suspends: false }
+}
+

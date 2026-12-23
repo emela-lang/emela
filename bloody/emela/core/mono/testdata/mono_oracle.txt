@@ -1,0 +1,308 @@
+== generic
+export fn main() -> () {
+  let r1%0: Int = id[Int](1)
+  let r2%1: String = id[String]("s")
+  ()
+}
+
+fn id[Int](x%0: Int) -> Int {
+  x%0
+}
+
+fn id[String](x%0: String) -> String {
+  x%0
+}
+roots: main
+origins:
+  main <- main
+  id[Int] <- id
+  id[String] <- id
+verify: ok
+== traits
+enum Point {
+  Point(Int)
+}
+
+enum Box[A] {
+  Box(A)
+}
+
+export fn main() -> () {
+  let p%0: Point = Point.Point(3)
+  let n1%1: Int = Size.double[Point](p%0)
+  let bx%2: Box[Point] = Box.Box[Point](p%0)
+  let n2%3: Int = Box: Size.size[Point](bx%2)
+  let n3%4: Int = Size.size[Int](1)
+  ()
+}
+
+fn Size.double[Point](self%0: Point) -> Int {
+  (Point: Size.size(self%0) *[Int] 2)
+}
+
+fn Box: Size.size[Point](self%0: Box[Point]) -> Int {
+  Point: Size.size(self%0.#0)
+}
+
+fn Size.size[Int](self%0: Int) -> Int {
+  0
+}
+
+fn Point: Size.size(self%0: Point) -> Int {
+  self%0.#0
+}
+roots: main
+origins:
+  main <- main
+  Size.double[Point] <- Size.double
+  Box: Size.size[Point] <- Box: Size.size
+  Size.size[Int] <- Size.size
+  Point: Size.size <- Point: Size.size
+missing: Size.size for Int
+verify: ok
+== derived
+enum Ordering {
+  Less
+  Equal
+  Greater
+}
+
+enum Color {
+  Red
+  Rgb(Int, String)
+}
+
+enum Dur {
+  Dur(Int)
+}
+
+enum Shape {
+  Sq(side: Int, d: Dur)
+  Dot
+}
+
+enum Plain {
+  Plain(Dur, List[Dur])
+}
+
+error enum Oops {
+  Oops(d: Dur)
+}
+
+export fn main() -> () {
+  let c%0: Color = Color.Rgb(1, "x")
+  let s%1: Shape = Shape.Sq(side: 2, d: Dur.Dur(5))
+  let p%2: Plain = Plain.Plain(Dur.Dur(6), []: List[Dur])
+  let b1%3: Bool = Color: Eq.eq(c%0, c%0)
+  let b2%4: Bool = (s%1 !=[Structural] s%1)
+  let t1%5: String = concat("s=", Shape: Show.show(s%1) as String, " c=", c%0 as Color)
+  let t2%6: String = Color: Show.show(c%0)
+  let o1%7: Ordering = Shape: Ord.compare(s%1, s%1)
+  let x1%8: Shape = {
+    let value%9: Shape = s%1
+    let shown%10: () = @$Debug.print(Shape: Show.show(value%9))
+    value%9
+  }
+  let x2%11: Plain = {
+    let value%12: Plain = p%2
+    let shown%13: () = @$Debug.print(concat(Plain: debug(value%12) as String))
+    value%12
+  }
+  let u1%14: () = {
+    let left%15: Shape = s%1
+    let right%16: Shape = s%1
+    if (left%15 ==[Structural] right%16) {
+      ()
+    } else {
+      @$Assert.fail(concat("assertion failed: s == s\n  left: ", Shape: Show.show(left%15) as String, "\n right: ", Shape: Show.show(right%16) as String), "main.emel:9:3")
+    }
+  }
+  ()
+}
+
+export fn thrower() -> () fails {
+  fail Oops.Oops(d: Dur.Dur(7))
+}
+
+fn Color: Eq.eq(self%0: Color, other%1: Color) -> Bool {
+  (self%0 ==[Structural] other%1)
+}
+
+fn Shape: Show.show(self%0: Shape) -> String {
+  match self%0 {
+    Shape.Sq(side: x%1, d: x%2) -> concat("Sq(side: ", x%1 as Int, ", d: ", Dur: Show.show(x%2) as String, ")")
+    Shape.Dot -> concat("Dot")
+  }
+}
+
+fn Color: Show.show(self%0: Color) -> String {
+  concat(self%0 as Color)
+}
+
+fn Shape: Ord.compare(self%0: Shape, other%1: Shape) -> Ordering {
+  let tag%2: Int = match self%0 {
+    Shape.Sq(side: _, d: _) -> 0
+    Shape.Dot -> 1
+  }
+  let tag%3: Int = match other%1 {
+    Shape.Sq(side: _, d: _) -> 0
+    Shape.Dot -> 1
+  }
+  if (tag%2 <[Int] tag%3) {
+    Ordering.Less
+  } else {
+    if (tag%3 <[Int] tag%2) {
+      Ordering.Greater
+    } else {
+      match self%0 {
+        Shape.Sq(side: x%4, d: x%5) -> match other%1 {
+          Shape.Sq(side: y%6, d: y%7) -> match if (x%4 <[Int] y%6) {
+            Ordering.Less
+          } else {
+            if (x%4 ==[Int] y%6) {
+              Ordering.Equal
+            } else {
+              Ordering.Greater
+            }
+          } {
+            Ordering.Equal -> Dur: Ord.compare(x%5, y%7)
+            o%8 -> o%8
+          }
+          _ -> Ordering.Equal
+        }
+        Shape.Dot -> match other%1 {
+          Shape.Dot -> Ordering.Equal
+          _ -> Ordering.Equal
+        }
+      }
+    }
+  }
+}
+
+fn Plain: debug(x%0: Plain) -> String {
+  match x%0 {
+    Plain.Plain(x%1, x%2) -> concat("Plain(", Dur: Show.show(x%1) as String, ", ", List[Dur]: debug(x%2, "[", "") as String, ")")
+  }
+}
+
+fn Dur: Show.show(self%0: Dur) -> String {
+  "d"
+}
+
+fn List[Dur]: debug(x%0: List[Dur], acc%1: String, sep%2: String) -> String {
+  loop(x%3: List[Dur] = x%0, acc%4: String = acc%1, sep%5: String = sep%2) {
+    match x%3 {
+      [] -> concat(acc%4 as String, "]")
+      [x%6, ..rest%7] -> recur(rest%7, concat(acc%4 as String, sep%5 as String, Dur: Show.show(x%6) as String), ", ")
+    }
+  }
+}
+
+fn Show.show[Oops](self%0: Oops) -> String {
+  ""
+}
+
+fn Dur: Ord.compare(self%0: Dur, other%1: Dur) -> Ordering {
+  match self%0 {
+    Dur.Dur(x%2) -> match other%1 {
+      Dur.Dur(y%3) -> if (x%2 <[Int] y%3) {
+        Ordering.Less
+      } else {
+        if (x%2 ==[Int] y%3) {
+          Ordering.Equal
+        } else {
+          Ordering.Greater
+        }
+      }
+    }
+  }
+}
+roots: main, thrower
+origins:
+  main <- main
+  thrower <- thrower
+  Color: Eq.eq <- Eq.eq
+  Shape: Show.show <- Show.show
+  Color: Show.show <- Show.show
+  Shape: Ord.compare <- Ord.compare
+  Plain: debug <- Show.show
+  Dur: Show.show <- Dur: Show.show
+  List[Dur]: debug <- Show.show
+  Show.show[Oops] <- Show.show
+  Dur: Ord.compare <- Ord.compare
+missing: Show.show for Oops
+error display: Oops by Show.show[Oops]
+verify: ok
+== evidence
+export fn main() -> () {
+  let r1%0: Int = work[{}](1)
+  let r2%1: Int = work[{fails, ev}](2, provide(;))?
+  let h%2: fn(Int) -> Int ev = helper$ev
+  ()
+}
+
+fn work[{}](x%0: Int) -> Int {
+  x%0
+}
+
+fn work[{fails, ev}](x%0: Int, ev%1: evidence) -> Int fails {
+  x%0
+}
+
+fn helper(y%0: Int) -> Int {
+  y%0
+}
+
+fn helper$ev(y%0: Int, ev%1: evidence) -> Int {
+  helper(y%0)
+}
+roots: main
+origins:
+  main <- main
+  work[{}] <- work
+  work[{fails, ev}] <- work
+  helper <- helper
+  helper$ev <- helper
+verify: ok
+== capability
+enum Held[A, B] {
+  Held(B)
+}
+
+effect Cell[Int] = Cell[Int] {
+  fn get() -> Int
+}
+
+export fn hold(c%0: handler Cell[Int]) -> Held[Int, handler Cell[Int]] {
+  Held.Held[Int, handler Cell[Int]](c%0)
+}
+
+export fn peek(h%0: Held[Int, handler Cell[Int]]) -> Int {
+  (h%0.#0).Cell[Int]#get()
+}
+roots: hold, peek
+origins:
+  hold <- hold
+  peek <- peek
+verify: ok
+== roots traced
+export fn idx(x%0: any) -> any {
+  x%0
+}
+
+export fn t() -> () {
+  let v%0: any = @panic("no")
+  ()
+}
+roots: idx, t
+origins:
+  idx <- idx
+  t <- t
+verify: ok
+== roots from
+fn t[Never]() -> () {
+  let v%0: Never = @panic("no")
+  ()
+}
+roots: -, t[Never]
+verify: ok

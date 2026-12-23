@@ -14,9 +14,8 @@
 /// also `Int.to_int64`), as `[lib.api-rules]` asks.
 ///
 /// Types are written as [[emela.core.Sig]], not as the type checker's `Ty`, because the `TyConId`s
-/// of `Option`, `Bytes` and `Array` are assigned by the type checker's tables. The Rust crate's
-/// `Sig::to_ty`, `SigCons` and `BuiltinInfo::scheme`, which build the type checker's types, belong
-/// with the type checker's port and are not here.
+/// of `Option`, `Bytes` and `Array` are assigned by the type checker's tables;
+/// [[emela.core.Sig.to_ty]] takes them as an argument ([[emela.core.SigCons]]).
 ///
 /// The Rust module is `emela_core::intrinsics`, re-exported at the crate root; here its items live
 /// in `emela.core`.
@@ -277,7 +276,7 @@ pub fn is_runtime_handler(module: str, name: str) -> bool {
 }
 
 /// A simple representation of builtin types, converted to the type checker's `Ty` by
-/// `Sig::to_ty` (in the type checker's port).
+/// [[emela.core.Sig.to_ty]].
 @derive(Eq)
 pub enum Sig {
     Int
@@ -320,6 +319,53 @@ pub fn BuiltinInfo.path(i: BuiltinInfo) -> str {
         .Some(m) => "$m.${i.name}"
         .None => i.name.clone()
     }
+}
+
+/// The `TyConId`s of the named types a [[emela.core.Sig]] can refer to, assigned by the type
+/// checker's tables.
+@derive(Copy, Eq)
+pub struct SigCons {
+    /// Prelude's `Option`.
+    pub option: emela.types.TyConId
+    /// `Std.Bytes.Bytes`.
+    pub bytes: emela.types.TyConId
+    /// `Std.Array.Array`.
+    pub array: emela.types.TyConId
+}
+
+pub fn Sig.to_ty(s: Sig, cons: SigCons) -> emela.types.Ty {
+    match s {
+        .Int => emela.types.INT
+        .Int64 => emela.types.INT64
+        .UInt8 => emela.types.UINT8
+        .UInt => emela.types.UINT
+        .UInt64 => emela.types.UINT64
+        .Float => emela.types.FLOAT
+        .Bool => emela.types.BOOL
+        .String => emela.types.STRING
+        .Bytes => emela.types.Ty.named(cons.bytes, [])
+        .Array(t) => emela.types.Ty.named(cons.array, [t.to_ty(cons)])
+        .Unit => emela.types.UNIT
+        .Never => emela.types.Ty.Never
+        .List(t) => emela.types.Ty.list(t.to_ty(cons))
+        .Option(t) => emela.types.Ty.named(cons.option, [t.to_ty(cons)])
+        .Param(i) => emela.types.Ty.Bound(i)
+    }
+}
+
+/// The type scheme for type inference, with type parameters named `A`, `B`, ….
+pub fn BuiltinInfo.scheme(i: BuiltinInfo, cons: SigCons) -> emela.types.Scheme {
+    let params: Vec<emela.types.TyParam> = []
+    for k in 0..i.ty_params {
+        let b = std.bytes.Bytes.new()
+        b.push_byte('A' + k.to_u8())
+        params.push(emela.types.TyParam.new(b.to_str() ?? ""))
+    }
+    let tys: Vec<emela.types.Ty> = []
+    for p in i.params {
+        tys.push(p.to_ty(cons))
+    }
+    emela.types.Scheme.new(params, emela.types.Ty.func(tys, i.ret.to_ty(cons)))
 }
 
 priv fn row(move module: Option<str>, name: str, move params: Vec<Sig>, move ret: Sig) -> BuiltinInfo {

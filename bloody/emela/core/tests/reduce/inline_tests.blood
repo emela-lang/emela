@@ -1,0 +1,317 @@
+/// Tests for direct-call inlining (δ reduction, `emela.core.opt.reduce.delta`), from
+/// `crates/emela-core/tests/reduce/inline.rs`.
+///
+/// δ fires only on calls that are safe to copy: a small, non-recursive, non-failing,
+/// non-suspending function whose body creates no handler, catches no failure and touches no
+/// evidence. The calls that stay are the interesting half of the tests: recursion, mutual
+/// recursion, size, the bundled collection functions and derived impls must be left alone.
+///
+/// The observable behaviour of the expansions is checked by the mutation pair
+/// `inline_fused.emel` / `inline_expanded.emel` in `emela-driver/tests/opt_diff.rs`; the tests
+/// here fix the shape the rule leaves behind.
+namespace emela.core.tests.reduce.inline
+
+/// The one function called `name`, which lowering keeps under its IR name for the entry module.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.FnId {
+    let found: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            found.push(emela.core.FnId.from_index(i))
+        }
+    }
+    // Exactly one function is called `name`.
+    assert found.len() == 1
+    found.get_cloned(0) ?? emela.core.FnId.from_index(0)
+}
+
+/// The number of direct calls to `target` in `e`.
+priv fn direct_calls(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    let count: u64 = match e {
+        .Call { callee: .Direct { f, .. }, .. } if f == target => 1
+        _ => 0
+    }
+    e.for_each_child { c => count += direct_calls_child(c, target) }
+    count
+}
+
+priv fn direct_calls_child(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    direct_calls(e, target)
+}
+
+/// The number of direct calls to `target` in the body of `owner`.
+priv fn calls_in(m: emela.core.Module, owner: emela.core.FnId, target: emela.core.FnId) -> u64 {
+    direct_calls(m.functions[owner.index()].body, target)
+}
+
+/// The number of direct calls to `target` anywhere in the module.
+priv fn calls_anywhere(m: emela.core.Module, target: emela.core.FnId) -> u64 {
+    let n: u64 = 0
+    for f in m.functions {
+        n += direct_calls(f.body, target)
+    }
+    n
+}
+
+/// Where `needle` first occurs in `s`, which must contain it.
+priv fn position(s: str, needle: str) -> u64 {
+    let .Some(at) = (try s.find(needle)).ok() else {
+        assert false
+        return 0
+    }
+    at
+}
+
+/// A call to a small pure function is replaced by its body, and the callee stays in the module
+/// for its other callers.
+test "a_small_pure_function_is_inlined" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn main() {
+              dbg(double(21))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert stats.delta == 1
+    let double = function(m, "double")
+    assert calls_anywhere(m, double) == 0
+    let ir = emela.core.dump(m)
+    assert ir.contains("*[Int] 2")
+}
+
+/// A self tail call becomes a `Loop` before this pass, so the function is not in a cycle. It is
+/// still not copied: a call site would duplicate the loop.
+test "a_loopified_function_is_not_inlined" {
+    let files = [("main.emel", """
+            fn count(n: Int, acc: Int) -> Int {
+              if n == 0 { acc } else { count(n - 1, acc + 1) }
+            }
+
+            fn main() {
+              dbg(count(3, 0))
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let main = function(m, "main")
+    assert calls_in(m, main, function(m, "count")) == 1
+}
+
+/// The arguments are bound to fresh locals left to right, once each, before the body runs. The
+/// callee ignores nothing here, so an implementation that substitutes by name would evaluate the
+/// calls twice and in another order.
+test "arguments_are_bound_once_in_order" {
+    let files = [("main.emel", """
+            fn add(a: Int, b: Int) -> Int {
+              a + b
+            }
+
+            fn shout(x: Int) -> Int {
+              dbg(x)
+              x
+            }
+
+            fn main() {
+              dbg(add(shout(1), shout(2)))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert stats.delta == 3
+    let ir = emela.core.dump(m)
+    // Only the body of `main`: the same literals occur in other functions of the module.
+    // `main` is in the dump.
+    let .Some(main) = ir.split("export fn main").get_cloned(1) else {
+        assert false
+        return
+    }
+    let main = main.split("\nfn ").get_cloned(0) ?? main
+    // ζ propagates the `let` bindings δ makes, so the argument is printed where it was written.
+    // The first and the second argument are evaluated.
+    let first = position(main, "@dbg[Int](1)")
+    let second = position(main, "@dbg[Int](2)")
+    assert first < second
+    assert std.text.count(main, "@dbg[Int](") == 3
+    assert std.text.count(main, "@dbg[Int](1)") == 1
+    assert std.text.count(main, "@dbg[Int](2)") == 1
+}
+
+/// A callee whose body prints is still inlined: the print happens where the call was, in the same
+/// order.
+test "an_effectful_callee_is_inlined" {
+    let files = [("main.emel", """
+            fn shout(x: Int) -> Int {
+              dbg(x)
+              x
+            }
+
+            fn main() {
+              dbg(shout(7))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert stats.delta == 1
+    assert calls_anywhere(m, function(m, "shout")) == 0
+}
+
+/// A failing function is not copied: its failure edge must stay a call.
+test "a_failing_function_is_not_inlined" {
+    let files = [("main.emel", """
+            error Stop
+
+            fn positive(x: Int) -> Int fails Stop {
+              if x > 0 { x } else { fail Stop }
+            }
+
+            fn main() {
+              dbg(positive(1) escape { Stop -> -1 })
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let positive = function(m, "positive")
+    assert calls_anywhere(m, positive) == 1
+}
+
+/// A non-tail self call keeps the function recursive, so it is not copied.
+test "a_recursive_function_is_not_inlined" {
+    let files = [("main.emel", """
+            fn fact(n: Int) -> Int {
+              if n == 0 { 1 } else { n * fact(n - 1) }
+            }
+
+            fn main() {
+              dbg(fact(5))
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let main = function(m, "main")
+    assert calls_in(m, main, function(m, "fact")) == 1
+}
+
+/// Mutual recursion is a cycle too: copying either function would expand forever.
+test "mutually_recursive_functions_are_not_inlined" {
+    let files = [("main.emel", """
+            fn even(n: Int) -> Bool {
+              if n == 0 { True } else { odd(n - 1) }
+            }
+
+            fn odd(n: Int) -> Bool {
+              if n == 0 { False } else { even(n - 1) }
+            }
+
+            fn main() {
+              dbg(even(4))
+              dbg(odd(4))
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let main = function(m, "main")
+    assert calls_in(m, main, function(m, "even")) == 1
+    assert calls_in(m, main, function(m, "odd")) == 1
+}
+
+/// A body over the size limit is left as a call, so the pass does not grow the output.
+test "a_large_function_is_not_inlined" {
+    let files = [("main.emel", """
+            fn wide(a: Int) -> Int {
+              a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a + a
+            }
+
+            fn main() {
+              dbg(wide(1))
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert calls_anywhere(m, function(m, "wide")) == 1
+}
+
+/// A generic callee is copied with its type arguments substituted in the locals, lambdas and
+/// nested calls. Lowering verifies the module, so a missed substitution would fail there.
+test "a_generic_function_is_inlined_with_its_types" {
+    let files = [("main.emel", """
+            fn pair[A](x: A) -> (A, A) {
+              (x, x)
+            }
+
+            fn main() {
+              dbg(pair(1))
+              dbg(pair("a"))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_stats(files, true)
+    assert calls_anywhere(m, function(m, "pair")) == 0
+    assert stats.delta >= 2
+    let ir = emela.core.dump(m)
+    assert ir.contains(": Int")
+    assert ir.contains(": String")
+}
+
+/// The bundled collection functions are matched by name on the source (`List.fold(List.range)`)
+/// and matched by identity here; inlining them would dissolve the calls T12 looks for and grow
+/// every user function that maps a list.
+test "collection_functions_are_not_inlined" {
+    let files = [("main.emel", """
+            fn main() {
+              dbg(List.reverse([1, 2, 3]))
+            }
+
+            """)]
+    let (m, _) = emela.core.tests.support.lower_files_with_stats(files, true)
+    let reverse = function(m, "List.reverse")
+    assert calls_in(m, function(m, "main"), reverse) == 1
+}
+
+/// `--no-opt` leaves every call in place.
+test "optimize_off_keeps_the_calls" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn main() {
+              dbg(double(21))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files_with(files, false)
+    assert calls_anywhere(m, function(m, "double")) == 1
+}
+
+/// Re-running the pipeline after lowering with the passes off inlines the same calls once: the
+/// second run changes nothing, whichever order the functions are visited in.
+test "a_second_run_changes_nothing" {
+    let files = [("main.emel", """
+            fn double(x: Int) -> Int {
+              x * 2
+            }
+
+            fn shout(x: Int) -> Int {
+              dbg(x)
+              x
+            }
+
+            fn main() {
+              dbg(double(shout(21)))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files_with(files, false)
+    let ids = emela.core.opt.CoreFns.new()
+    let first = emela.core.opt.run(mut m, ids, true)
+    assert first.delta > 0
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run(mut m, ids, true)
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+    assert emela.core.verify(m).is_ok()
+}
+

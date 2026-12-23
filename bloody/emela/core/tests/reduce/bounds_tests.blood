@@ -1,0 +1,512 @@
+/// Tests for bounds-check elimination (`opt.reduce.bounds`, A11/PR-040), from
+/// `crates/emela-core/tests/reduce/bounds.rs`.
+///
+/// The Option fusion turns `match Array.get(a, i) { … }` into a bounds test around
+/// `ArrayLoadUnchecked(a, i)`; this rule removes the test when the index is provably in the array.
+/// The tests pin the three sides of the contract: a provable index loses the check, an index that
+/// may be out of range keeps it (the defect and the else branch survive), and an index the range
+/// analysis cannot bound deopts. The flag is off by default, so `Rules.none()` must leave the
+/// test exactly where the fusion built it.
+namespace emela.core.tests.reduce.bounds
+
+/// A straight-line `match Array.get` on an array whose length is written in the source.
+priv fn literal_array() -> Vec<(str, str)> {
+    [("main.emel", """
+        import Std.Array.{Array}
+
+        fn main() {
+          a = Array.from_list([10, 20, 30])
+          dbg(Array.get(a, 1) match {
+            Some(x) -> x
+            None -> -1
+          })
+        }
+
+        """)]
+}
+
+/// The residual case: the range fusion builds the loop and the Option fusion builds the test, but
+/// the unswitch cannot move the test out of the loop because its index is the loop counter.
+priv fn fused_loop() -> Vec<(str, str)> {
+    [("main.emel", """
+        import Std.Array.{Array}
+
+        fn main() {
+          a = Array.from_list([10, 20, 30])
+          dbg(List.fold(List.range(0, 3), 0, |acc, i| acc + (Array.get(a, i) match {
+            Some(x) -> x
+            None -> 0
+          })))
+        }
+
+        """)]
+}
+
+/// #855: the inner range starts at `0 - j`. In the settled outer round `j` is not a point, so the
+/// inner loop has no trip count; an early round with `j = 0` must not prove the index.
+priv fn nested_range() -> Vec<(str, str)> {
+    [("main.emel", """
+        import Std.Array.{Array}
+
+        fn main() {
+          a = Array.from_list([10, 20, 30])
+          n = List.fold(List.range(0, 3), 0, |acc, j| acc + List.fold(List.range(0 - j, 3), 0, |s, i| s + (Array.get(a, i) match {
+            Some(x) -> x
+            None -> 1000
+          })))
+          dbg(n)
+          ()
+        }
+
+        """)]
+}
+
+/// The array's length comes from the range fusion's `ArrayMapRange`, not from a list literal.
+priv fn map_range() -> Vec<(str, str)> {
+    [("main.emel", """
+        import Std.Array.{Array}
+
+        fn main() {
+          a = Array.from_list(List.map(List.range(0, 3), |x| x * 2))
+          dbg(Array.get(a, 1) match {
+            Some(x) -> x
+            None -> -1
+          })
+        }
+
+        """)]
+}
+
+/// `bounds` with the rest of the reduction kernel off: the fusion laws stay on, so the checked
+/// shape exists and only this rule can remove it.
+priv fn bounds_only() -> emela.core.opt.Rules {
+    emela.core.opt.Rules { bounds: true, ..emela.core.opt.Rules.none() }
+}
+
+/// An `Int` literal.
+priv fn lit(value: i32) -> emela.core.Expr {
+    .Lit(.Int(value))
+}
+
+/// A read of `local`.
+priv fn var(local: emela.core.Local) -> emela.core.Expr {
+    emela.core.Expr.Var(local)
+}
+
+/// An `Int` binary operation with an explicit operand type.
+priv fn binary(op: emela.core.BinOp, move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    emela.core.Expr.Binary {
+        op,
+        ty: emela.core.OpTy.Int,
+        lhs: l,
+        rhs: r
+    }
+}
+
+/// `l + r` on `Int`.
+priv fn add(move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    binary(emela.core.BinOp.Add, move l, move r)
+}
+
+/// `l < r` on `Int`.
+priv fn less(move l: emela.core.Expr, move r: emela.core.Expr) -> emela.core.Expr {
+    binary(emela.core.BinOp.Lt, move l, move r)
+}
+
+/// The bounds test and the load the Option fusion builds for `Array.get(a, index)`, with `0` for
+/// the `None` arm and `x` bound to the element.
+priv fn bounds_test(a: emela.core.Local, index: emela.core.Local, x: emela.core.Local) -> emela.core.Expr {
+    let lower = emela.core.Expr.Binary {
+        op: emela.core.BinOp.Ge,
+        ty: emela.core.OpTy.Int,
+        lhs: var(index),
+        rhs: lit(0)
+    }
+    let upper = emela.core.Expr.Binary {
+        op: emela.core.BinOp.Lt,
+        ty: emela.core.OpTy.Int,
+        lhs: var(index),
+        rhs: emela.core.Expr.Builtin {
+            op: emela.core.Builtin.ArraySize,
+            ty_args: [emela.core.TypeId.INT],
+            args: [var(a)]
+        }
+    }
+    let cond = emela.core.Expr.Binary {
+        op: emela.core.BinOp.And,
+        ty: emela.core.OpTy.Bool,
+        lhs: lower,
+        rhs: upper
+    }
+    let load = emela.core.Expr.Builtin {
+        op: emela.core.Builtin.ArrayLoadUnchecked,
+        ty_args: [emela.core.TypeId.INT],
+        args: [var(a), var(index)]
+    }
+    emela.core.Expr.If {
+        cond: cond,
+        then: emela.core.Expr.Let {
+            var: x,
+            value: load,
+            body: var(x)
+        },
+        else_: lit(0)
+    }
+}
+
+/// The body of `main` from the dump, without the definitions of the module.
+priv fn main_ir(m: emela.core.Module) -> str {
+    function_ir(m, "export fn main")
+}
+
+/// The body of the function the dump writes after `header`, without the next function's header.
+priv fn function_ir(m: emela.core.Module, header: str) -> str {
+    let ir = emela.core.dump(m)
+    // `header` is in the dump.
+    let .Some(part) = ir.split(header).get_cloned(1) else {
+        assert false
+        return ""
+    }
+    part.split("\nfn ").get_cloned(0) ?? part
+}
+
+/// Where `needle` first occurs in `s`, which must contain it.
+priv fn position(s: str, needle: str) -> u64 {
+    let .Some(at) = (try s.find(needle)).ok() else {
+        assert false
+        return 0
+    }
+    at
+}
+
+/// Rebuilds the `core_fns` map lowering passes to `run`, by IR name, as `tests/opt.rs` does.
+///
+/// [[emela.core.tests.support.lower_files_with_rules]] uses an empty map, which is what isolates a reduction rule from the
+/// fusions; a test that needs the `List.fold`/`List.map` range fusion and `Array.from_list` has to
+/// supply the map, because lowering does not expose the one it built.
+priv fn core_fns(m: emela.core.Module) -> emela.core.opt.CoreFns {
+    let ids = emela.core.opt.CoreFns.new()
+    for i in 0..m.functions.len() {
+        let full = m.functions[i].name
+        let name: str = match (try full.find("$$")).ok() {
+            .Some(at) => full[..at].clone()
+            .None => full.clone()
+        }
+        let kind: emela.core.opt.CoreFn = match name {
+            "Option.or" => .OptionOr
+            "List.fold" => .ListFold
+            "List.map" => .ListMap
+            "List.range" => .ListRange
+            "List.reverse" => .ListReverse
+            _ if name.starts_with("List.") => .Collection
+            _ => continue
+        }
+        ids.insert(emela.core.FnId.from_index(i), kind)
+    }
+    ids
+}
+
+/// Lowers with the passes off, then runs the pipeline with the core functions and `rules`, so a
+/// fusion that matches a bundled `List` function can fire before the rule under test.
+priv fn lower_and_run(files: [(str, str)], rules: emela.core.opt.Rules) -> (emela.core.Module, emela.core.opt.Stats) {
+    let m = emela.core.tests.support.lower_files_with(files, false)
+    let ids = core_fns(m)
+    let stats = emela.core.opt.run_with(mut m, ids, emela.core.opt.Options { rules, ..emela.core.opt.Options.default() })
+    (m, stats)
+}
+
+/// With the rule on, the test of a literal index into an array of a written length is gone; the
+/// load and the value stay. With it off, the fusion's test is exactly where it was.
+test "a_provable_index_removes_the_check" {
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(literal_array(), bounds_only())
+    assert stats.bounds == 1
+    assert stats.deopt == 0
+    let main = main_ir(m)
+    assert !main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert emela.core.verify(m).is_ok()
+}
+
+/// `Rules.none()` does not run the rule, so the empty-flag pipeline keeps the test and its size
+/// read. The Option fusion still fires: the law has its own flag, not a [[emela.core.opt.Rules]] one.
+test "rules_none_leaves_the_check" {
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(literal_array(), emela.core.opt.Rules.none())
+    assert stats.bounds == 0
+    let main = main_ir(m)
+    assert main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+}
+
+/// The residual case the unswitch leaves: the test is inside the loop and its index is the loop
+/// counter, so the unswitch cannot copy it out. The loop's guard and the array's length prove it,
+/// and the rule removes it without removing the loop.
+test "a_fused_loop_removes_the_test_the_unswitch_cannot_move" {
+    let (off, off_stats) = lower_and_run(fused_loop(), emela.core.opt.Rules.none())
+    assert off_stats.range_fold == 1
+    assert off_stats.array_get_match == 1
+    assert off_stats.bounds == 0
+    let off_main = main_ir(off)
+    assert off_main.contains("loop(")
+    assert off_main.contains("@Std.Array.size")
+    assert off_main.contains("@$$Array.load_unchecked")
+
+    let (on, stats) = lower_and_run(fused_loop(), bounds_only())
+    assert stats.range_fold == 1
+    assert stats.array_get_match == 1
+    assert stats.bounds == 1
+    assert stats.deopt == 0
+    let main = main_ir(on)
+    assert main.contains("loop(")
+    assert !main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert emela.core.verify(on).is_ok()
+}
+
+/// The inner range's lower bound is the outer counter. The early outer round (`j = 0`) would prove
+/// the index, but the settled round reaches negative indices, so the rule must keep the test and
+/// the `None` arm.
+test "a_nested_range_does_not_prove_from_an_early_outer_round" {
+    let (m, stats) = lower_and_run(nested_range(), bounds_only())
+    assert stats.range_fold >= 1
+    assert stats.array_get_match == 1
+    assert stats.bounds == 0
+    assert stats.deopt >= 1
+    let main = main_ir(m)
+    assert main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert main.contains("1000")
+    assert emela.core.verify(m).is_ok()
+}
+
+/// The length of an `ArrayMapRange` is its constant extent, so the test of an index into it is
+/// removed too. This is the array the range fusion builds without a list.
+test "a_constant_map_range_has_a_known_length" {
+    let (m, stats) = lower_and_run(map_range(), bounds_only())
+    assert stats.map_range == 1
+    assert stats.bounds == 1
+    let main = main_ir(m)
+    assert !main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert emela.core.verify(m).is_ok()
+}
+
+/// An index equal to the length is out of range. The rule must keep the test and the `None` arm;
+/// the defect is the program's, not the optimiser's to remove.
+test "an_index_that_reaches_the_length_keeps_the_check" {
+    let files = [("main.emel", """
+            import Std.Array.{Array}
+
+            fn main() {
+              a = Array.from_list([10, 20, 30])
+              dbg(Array.get(a, 3) match {
+                Some(x) -> x
+                None -> -1
+              })
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, bounds_only())
+    assert stats.bounds == 0
+    assert stats.deopt >= 1
+    let main = main_ir(m)
+    assert main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert main.contains("(-[Int] 1)")
+}
+
+/// An index from a parameter has no interval (`Top`), so the rule deopts even though the array's
+/// length is written in the same function.
+test "an_index_from_a_parameter_deopts" {
+    let files = [("main.emel", """
+            import Std.Array.{Array}
+
+            fn f(j: Int) -> Int {
+              a = Array.from_list([10, 20, 30])
+              Array.get(a, j) match {
+                Some(x) -> x
+                None -> -1
+              }
+            }
+
+            fn main() {
+              dbg(f(1))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, bounds_only())
+    assert stats.bounds == 0
+    assert stats.deopt >= 1
+    let f = function_ir(m, "fn f(")
+    assert f.contains("@Std.Array.size")
+    assert f.contains("@$$Array.load_unchecked")
+    assert f.contains("(-[Int] 1)")
+}
+
+/// A negative index is out of range: the lower bound fails, so the rule deopts and the check and
+/// the `None` arm stay.
+test "a_negative_index_deopts" {
+    let files = [("main.emel", """
+            import Std.Array.{Array}
+
+            fn main() {
+              a = Array.from_list([10, 20, 30])
+              dbg(Array.get(a, -1) match {
+                Some(x) -> x
+                None -> -1
+              })
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, bounds_only())
+    assert stats.bounds == 0
+    assert stats.deopt >= 1
+    let main = main_ir(m)
+    assert main.contains("@Std.Array.size")
+    assert main.contains("@$$Array.load_unchecked")
+    assert main.contains("(-[Int] 1)")
+}
+
+/// The rewrite keeps evaluation order: the array's elements are evaluated before the test and the
+/// load, and the taken arm's effects run after the load. The `None` arm's effect is gone only
+/// because the interval proves that arm never runs; with the rule off, it is still there.
+test "evaluation_order_and_effects_are_kept" {
+    let files = [("main.emel", """
+            import Std.Array.{Array}
+
+            fn main() {
+              a = Array.from_list([dbg(10), dbg(20), dbg(30)])
+              dbg(Array.get(a, 1) match {
+                Some(x) -> dbg(x)
+                None -> dbg(-1)
+              })
+            }
+
+            """)]
+    let (on, stats) = emela.core.tests.support.lower_files_with_rules(files, bounds_only())
+    assert stats.bounds == 1
+    let main = main_ir(on)
+    let load = position(main, "@$$Array.load_unchecked")
+    for element in ["@dbg[Int](10)", "@dbg[Int](20)", "@dbg[Int](30)"] {
+        // `element` is still there, before the load.
+        let at = position(main, element)
+        assert at < load
+    }
+    let .Some(arm) = (try std.text.rfind(main, "@dbg[Int]")).ok() else {
+        assert false
+        return
+    }
+    assert load < arm
+    assert !main.contains("(-[Int] 1)")
+    assert emela.core.verify(on).is_ok()
+
+    let (off, _) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    let off_main = main_ir(off)
+    assert off_main.contains("(-[Int] 1)")
+}
+
+/// The `Option.or` fusion has no unchecked form that keeps its default argument's evaluation, so
+/// the rule leaves `ArrayGetOr` alone even when the index and the length are known. Removing it
+/// would drop the `dbg(-1)` evaluation.
+test "an_array_get_or_is_left_alone" {
+    let files = [("main.emel", """
+            import Std.Array.{Array}
+
+            fn main() {
+              a = Array.from_list([10, 20, 30])
+              dbg(Array.get(a, 1) |> Option.or(dbg(-1)))
+            }
+
+            """)]
+    let (m, stats) = lower_and_run(files, bounds_only())
+    assert stats.option_or == 1
+    assert stats.bounds == 0
+    let main = main_ir(m)
+    assert main.contains("@$$Array.get_or")
+    assert main.contains("@dbg[Int]") && main.contains("(-[Int] 1)")
+}
+
+/// The nested loop's settled round binds the inner bound to `j`, whose interval is not a point, so
+/// the inner loop has no trip count there. An earlier round (`j = 0`) would prove it; the rule must
+/// use the settled round and deopt for a one-element array. The IR is hand-built: the range fusion
+/// does not produce a `let` between the counter and the guard.
+test "an_early_loop_round_cannot_prove_bounds" {
+    let m = emela.core.Module.new()
+    let array = m.intern(emela.core.Type.Array(emela.core.TypeId.INT))
+    let a = m.local("a", array)
+    let j = m.local("j", emela.core.TypeId.INT)
+    let i = m.local("i", emela.core.TypeId.INT)
+    let bound = m.local("m", emela.core.TypeId.INT)
+    let inner_result = m.local("r", emela.core.TypeId.INT)
+    let applied = m.local("t", emela.core.TypeId.INT)
+    let element = m.local("x", emela.core.TypeId.INT)
+
+    let from_list = emela.core.Expr.Builtin {
+        op: emela.core.Builtin.ArrayFromList,
+        ty_args: [emela.core.TypeId.INT],
+        args: [emela.core.Expr.List {
+            elem: emela.core.TypeId.INT,
+            elems: [lit(10)],
+            tail: .None
+        }]
+    }
+    let inner = emela.core.Expr.Loop {
+        vars: [i],
+        inits: [lit(0)],
+        body: emela.core.Expr.If {
+            cond: less(var(i), var(bound)),
+            then: emela.core.Expr.Let {
+                var: applied,
+                value: bounds_test(a, i, element),
+                body: emela.core.Expr.Recur([add(var(i), lit(1))])
+            },
+            else_: lit(0)
+        }
+    }
+    let outer = emela.core.Expr.Loop {
+        vars: [j],
+        inits: [lit(0)],
+        body: emela.core.Expr.Let {
+            var: bound,
+            value: var(j),
+            body: emela.core.Expr.If {
+                cond: less(var(j), lit(3)),
+                then: emela.core.Expr.Let {
+                    var: inner_result,
+                    value: inner,
+                    body: emela.core.Expr.Recur([add(var(j), lit(1))])
+                },
+                else_: lit(0)
+            }
+        }
+    }
+    let f = m.declare("f", false)
+    m.define(
+        f,
+        [],
+        emela.core.TypeId.INT,
+        emela.core.Expr.Let {
+            var: a,
+            value: from_list,
+            body: outer
+        }
+    )
+
+    let stats = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: bounds_only(), ..emela.core.opt.Options.default() })
+    assert stats.bounds == 0
+    assert stats.deopt >= 1
+    let ir = emela.core.dump(m)
+    assert ir.contains("@Std.Array.size")
+    assert emela.core.verify(m).is_ok()
+}
+
+/// A second run changes nothing: the test it would remove is gone, and the rule has no other site.
+test "a_second_run_changes_nothing" {
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(literal_array(), bounds_only())
+    assert stats.bounds == 1
+    let once = emela.core.dump(m)
+    let again = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), emela.core.opt.Options { rules: bounds_only(), ..emela.core.opt.Options.default() })
+    assert again.is_empty()
+    assert again.bounds == 0
+    assert emela.core.dump(m) == once
+}
+

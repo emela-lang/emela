@@ -1,0 +1,235 @@
+/// Trait functions: the impls of the Prelude traits, derived impls and the dispatch of a trait
+/// function to the impl for a type.
+namespace emela.core.lower
+
+/// The function `name` of the Prelude's trait `trait_name`.
+pub fn Lowerer.prelude_trait_fn(cx: Lowerer, trait_name: str, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Some(t) = cx.hir.prelude_def(trait_name) else {
+        return .None
+    }
+    for def in cx.hir.defs.ids() {
+        let d = cx.hir.def(def)
+        if d.kind is .TraitFn && d.parent is .Some(p) && p == t && d.name == name {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// Adds the compiler's impls of the Prelude's Eq, Ord and Show for the primitive types and tuples
+/// (spec 10.6) to the lowered trait functions' dispatch (`builtin_impls.blood`).
+pub fn Lowerer.builtin_impls(mut cx: Lowerer) {
+    let eq = cx.lowered_prelude_trait_fn("Eq", "eq")
+    let compare = cx.lowered_prelude_trait_fn("Ord", "compare")
+    let show = cx.lowered_prelude_trait_fn("Show", "show")
+    let fns = emela.core.PreludeTraits { eq, compare, show }
+    emela.core.lower.add(mut cx.module, fns)
+    cx.module.traits = fns
+}
+
+/// The IR function of the Prelude's trait function, if it was lowered (the Rust closure
+/// `lowered` in `builtin_impls`).
+priv fn Lowerer.lowered_prelude_trait_fn(cx: Lowerer, t: str, f: str) -> Option<emela.core.FnId> {
+    let .Some(def) = cx.prelude_trait_fn(t, f) else {
+        return .None
+    }
+    cx.fns.lookup((def, 0))
+}
+
+/// The IR function of the Prelude's trait function `name` of `trait_name`, lowered if it is not
+/// yet. Lowering it puts its impls in `Module.dispatch`, where monomorphization looks for the impl
+/// of `==` and interpolation (spec 10.3).
+pub fn Lowerer.prelude_trait_fn_id(mut cx: Lowerer, trait_name: str, name: str) -> Option<emela.core.FnId> {
+    let key = (trait_name.clone(), name.clone())
+    let def: Option<emela.resolve.hir.DefId> = match cx.prelude_trait_fns.lookup(key) {
+        .Some(d) => d
+        .None => {
+            let d = cx.prelude_trait_fn(trait_name, name)
+            cx.prelude_trait_fns.insert(move key, d)
+            d
+        }
+    }
+    let .Some(def) = def else {
+        return .None
+    }
+    .Some(cx.fn_id(def, 0))
+}
+
+/// Parameters with the types of the declared type, named after its labels. For a trait function
+/// without a body, whose parameters were not inferred (or have no source, in the Prelude).
+pub fn Lowerer.declared_params(mut cx: Lowerer, def: emela.resolve.hir.DefId) -> Vec<emela.core.Local> {
+    let (declared, labels): (Vec<emela.types.Ty>, Vec<Option<str>>) = match cx.types.sigs.get(def) {
+        .Some(sig) => match sig.scheme.ty {
+            .Fn(f) => (f.view().params.clone(), sig.labels.clone())
+            _ => return []
+        }
+        .None => return []
+    }
+    let out: Vec<emela.core.Local> = []
+    for i in 0..declared.len() {
+        let ty = cx.ty(declared[i])
+        let hint: str = if i < labels.len() && labels[i] is .Some(label) { label.clone() } else { "" }
+        out.push(cx.module.local(hint, ty))
+    }
+    out
+}
+
+/// Records the impls of trait function `def` (copy `spec`) in `Module.dispatch`, and puts each
+/// impl function on the worklist: which one a call needs is known only once monomorphization
+/// knows `Self`. `default` tells whether the trait function has a body.
+pub fn Lowerer.dispatch(mut cx: Lowerer, def: emela.resolve.hir.DefId, spec: u64, default: bool) {
+    let .Some(trait_def) = cx.hir.def(def).parent else {
+        return
+    }
+    let impls: Vec<(emela.core.TypeId, emela.core.FnId)> = []
+    let structural: Vec<emela.core.FnId> = []
+    for impl_def in cx.types.traits.impls_of(trait_def) {
+        let head: Option<(emela.types.Ty, u64)> = match cx.types.traits.head(impl_def) {
+            .Some(h) => .Some((h.self_ty.clone(), h.params.len()))
+            .None => .None
+        }
+        let implemented: Option<emela.resolve.hir.DefId> = match cx.hir.item(impl_def) {
+            .Some(.Impl(item)) => cx.impl_fn_of(item, def)
+            _ => .None
+        }
+        let .Some((self_ty, head_params)) = head else {
+            continue
+        }
+        let .Some(f_def) = implemented else {
+            continue
+        }
+        // The impl function's set type parameters follow the impl's type parameters instead of
+        // `Self`.
+        let impl_spec = (spec >> 1) << head_params
+        let pattern = cx.ty(self_ty)
+        let f = cx.fn_id(f_def, impl_spec)
+        impls.push((pattern, f))
+        // The impls of core for `List` and `Option` give what the structure gives (spec 10.6).
+        // Other impls in core and std, such as Duration's Show, do not.
+        let in_core = match cx.hir.def(impl_def).module {
+            .Source(m) => cx.modules.is_core(m)
+            .Prelude | .Builtin(_) => true
+        }
+        let list_or_option = match cx.module.ty(pattern) {
+            .List(_) => true
+            .Enum(id, _) => cx.module.option is .Some(o) && o == id
+            _ => false
+        }
+        if in_core && list_or_option {
+            structural.push(f)
+        }
+    }
+    // Encode, Decode, ObjectKey and Shaped of std: generic functions, like written impls.
+    if spec == 0 {
+        let derived_std = cx.std_derived_impls(def, trait_def)
+        impls.append_move(move derived_std)
+    }
+    let derived = cx.derived(trait_def, def)
+    let .Some(id) = cx.fns.lookup((def, spec)) else {
+        assert false
+        return
+    }
+    cx.module.dispatch.insert(id, emela.core.Dispatch { impls, structural, default, derived })
+}
+
+/// The function of the impl `item` that implements the trait function `def` and has a signature.
+priv fn Lowerer.impl_fn_of(cx: Lowerer, item: emela.resolve.hir.ImplItem, def: emela.resolve.hir.DefId) -> Option<emela.resolve.hir.DefId> {
+    for f in item.fns {
+        if f.trait_fn is .Def(d) && d == def && cx.types.sigs.get(f.def).is_some() {
+            return .Some(f.def)
+        }
+    }
+    .None
+}
+
+/// Fills `Module.trait_impls` and `Module.show_trait`: every trait's impls, written and derived,
+/// with the constraints of their type parameters (`impl Wrap[A: Eq]: Show`), so that
+/// monomorphization can tell whether a type satisfies Show (spec 10.6).
+pub fn Lowerer.trait_impls(mut cx: Lowerer) {
+    let traits: Vec<emela.resolve.hir.DefId> = []
+    for def in cx.hir.defs.ids() {
+        if cx.hir.def(def).kind is .Trait {
+            traits.push(def)
+        }
+    }
+    // A Rust `FxHashMap`, only looked up.
+    let index: Map<emela.resolve.hir.DefId, u64> = Map.new()
+    for i in 0..traits.len() {
+        index.insert(traits[i], i)
+    }
+    let table: Vec<emela.core.TraitImpls> = []
+    for trait_def in traits {
+        let name = cx.hir.def(trait_def).name.clone()
+        let is_prelude = cx.hir.prelude_def(name) is .Some(p) && p == trait_def
+        let builtin: Option<emela.core.DeriveOp> = if !is_prelude {
+            .None
+        } else if name == "Eq" {
+            .Some(.Eq)
+        } else if name == "Ord" {
+            .Some(.Compare)
+        } else if name == "Show" {
+            .Some(.Show)
+        } else {
+            .None
+        }
+        let heads: Vec<emela.types.ImplHead> = []
+        for i in cx.types.traits.impls_of(trait_def) {
+            if cx.types.traits.head(i) is .Some(h) {
+                heads.push(h.to_owned())
+            }
+        }
+        for ty in cx.types.traits.derived_of(trait_def) {
+            if cx.types.traits.derived(trait_def, ty) is .Some(d) {
+                let owned = d.to_owned()
+                heads.push(owned.head)
+            }
+        }
+        let impls: Vec<(emela.core.TypeId, Vec<Vec<u64>>)> = []
+        for head in move heads {
+            let pattern = cx.ty(head.self_ty)
+            let bounds: Vec<Vec<u64>> = []
+            for p in head.params {
+                let found: Vec<u64> = []
+                for t in p.traits {
+                    if index.lookup(t) is .Some(k) {
+                        found.push(k)
+                    }
+                }
+                bounds.push(found)
+            }
+            impls.push((pattern, bounds))
+        }
+        table.push(emela.core.TraitImpls { builtin, impls })
+    }
+    cx.module.show_trait = match cx.hir.prelude_def("Show") {
+        .Some(d) => index.lookup(d)
+        .None => .None
+    }
+    cx.module.trait_impls = table
+}
+
+/// For a function of a derivable trait of the Prelude (`Eq.eq`, `Ord.compare`, `Show.show`), the
+/// enums whose `derive` lists the trait (spec 10.5). Bool is `TypeId.BOOL`, not an enum.
+pub fn Lowerer.derived(cx: Lowerer, trait_def: emela.resolve.hir.DefId, def: emela.resolve.hir.DefId) -> Option<emela.core.Derived> {
+    let trait_name = cx.hir.def(trait_def).name.clone()
+    if !(cx.hir.prelude_def(trait_name) is .Some(p) && p == trait_def) {
+        return .None
+    }
+    let name = cx.hir.def(def).name.clone()
+    let op: emela.core.DeriveOp = if trait_name == "Eq" && name == "eq" {
+        .Eq
+    } else if trait_name == "Ord" && name == "compare" {
+        .Compare
+    } else if trait_name == "Show" && name == "show" {
+        .Show
+    } else {
+        return .None
+    }
+    let enums: Vec<emela.core.EnumId> = []
+    for ty in cx.types.traits.derived_of(trait_def) {
+        if cx.enums.get(ty) is .Some(e) {
+            enums.push(e)
+        }
+    }
+    .Some(emela.core.Derived { op, enums })
+}

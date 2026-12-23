@@ -236,16 +236,43 @@ test "a_dropped_local_does_not_escape_by_being_dropped" {
 }
 
 /// Lowers a program to the stage SRA runs at: monomorphic, in the Flow IR, closures lifted.
-///
-/// The Rust helper lowers the source with the type checker and Core lowering
-/// (`support::try_lower_with_opt` with `Roots::Exported`), monomorphises from the exported
-/// functions (`monomorphize_from`, then `verify_monomorphic`), converts to the Flow IR
-/// (`from_core`) and lifts the closures (`convert_closures`). The type checker and Core lowering
-/// are not ported yet, so this placeholder traps; the test that calls it is skipped.
 priv fn mid(source: str) -> emela.lir.Module {
-    // Pending: lowering from source needs the port of `emela-types` and of the Core lowering.
-    assert source.is_empty()
-    emela.lir.Module.new(emela.core.Module.new())
+    let m = match emela.core.tests.support.try_lower_with_opt([("main.emel", source.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), false) {
+        .Ok(m) => m
+        .Err(e) => {
+            assert e == []
+            emela.core.Module.new()
+        }
+    }
+    let roots: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].exported {
+            roots.push(emela.core.FnId.from_index(i))
+        }
+    }
+    let (mono, _) = emela.core.monomorphize_from(m, roots)
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        // Not monomorphic.
+        assert lines == []
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            // Conversion errors.
+            assert lines == []
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+    emela.lir.convert_closures(mut lir)
+    lir
 }
 
 /// The function named `name`, or the monomorphised instance `name[...]` of it.
@@ -310,11 +337,11 @@ priv const FIXTURE: str = """
       dbg(capture(5))
       dbg(store(6))
     }
+
     """
 
 /// The analysis behind the shared API answers exactly the set SRA reads, and that set has the
 /// shapes the module documentation promises.
-@skip("pending: lowering from source needs the port of emela-types and of the Core lowering")
 test "the_analysis_api_returns_the_sets_sra_reads" {
     let m = mid(FIXTURE)
     let known = emela.lir.opt.analysis.escape.analyze(m).known()

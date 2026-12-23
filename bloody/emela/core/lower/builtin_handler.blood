@@ -1,0 +1,408 @@
+/// Built-in handlers: `Deferred`, `Queue` and `Semaphore` (`[task.deferred]`, `[task.queue]`,
+/// `[task.semaphore]`).
+///
+/// A built-in handler has no body: the runtime holds what it makes. An item of a with that names
+/// one makes the runtime object with a concurrency operation of the Core IR, and binds a handler
+/// value whose operations are lambdas over that object:
+///
+/// ```text
+/// with d = Deferred { … }
+/// ⇒ let c = fiber#deferred()
+///   let d = Deferred {
+///     complete: fn(v) { fiber#complete(c, v) },
+///     await: fn(resume) { resume(fiber#deferred_await(c)) },
+///     poll: fn() { fiber#poll(c) },
+///   }
+/// ```
+///
+/// Their releases do nothing: a task that can use the capability is in a group whose with is
+/// inside the with of the item, so none is left when it ends. The runtime objects are typed as
+/// opaque external types (`EnumDef.external`), one per kind, so that the values that pass through
+/// them keep their types.
+///
+/// The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
+/// operation that waits (`await`, `offer`, `take`, opening `Permits`) takes the object with it and
+/// waits in place in the calling task ([[emela.core.lower.Lowerer.builtin_op_call]]), so a task
+/// interrupted while it waits loses nothing it was given. The handler value still implements those
+/// operations, by waiting before it calls resume, for completeness. `offer` and `take` report a
+/// closed queue as a value, which the lambda turns into the failure `QueueClosed`, so the runtimes
+/// never build an error value. The handler members `Permits` and `TryPermits` of Semaphore open a
+/// `Permit` handler value paired with the function that gives the permits back
+/// (`lower/member.blood`); a task interrupted while it waits in `fiber#acquire` has taken no
+/// permit, and the member's init does not complete, so no release runs (`[dyn.with]`).
+namespace emela.core.lower
+
+/// The name of the operation that returns the runtime object (`Lowerer.cell_op`). It cannot be
+/// the name of an operation written in source.
+priv const CELL_OP: str = "$$cell"
+
+/// The built-in handlers. (The Rust `enum Builtin`, renamed so that it does not shadow
+/// [[emela.core.Builtin]] in this namespace.)
+@derive(Copy, Eq)
+priv enum HandlerBuiltin {
+    Deferred
+    Queue
+    Semaphore
+}
+
+/// How `dbg` shows a capability of `effect` (`EffectDef.display`): the built-in effects of the
+/// built-in handlers Deferred, Queue and Semaphore.
+pub fn Lowerer.capability_display(cx: Lowerer, effect: emela.resolve.hir.DefId) -> Option<str> {
+    if !cx.is_intrinsic_effect(effect) {
+        return .None
+    }
+    let data = cx.hir.def(effect)
+    let .Source(m) = data.module else {
+        return .None
+    }
+    let module = "${cx.modules.name(m)}"
+    if module == "Std.Deferred" && data.name == "Deferred" {
+        return .Some("<deferred>")
+    }
+    if module == "Std.Queue" && data.name == "Queue" {
+        return .Some("<queue>")
+    }
+    if module == "Std.Semaphore" && data.name == "Semaphore" {
+        return .Some("<semaphore>")
+    }
+    .None
+}
+
+/// Whether `handler` is a built-in handler (`@intrinsic`, `[kw.annotation]`).
+pub fn Lowerer.is_builtin_handler(cx: Lowerer, handler: emela.resolve.hir.DefId) -> bool {
+    match cx.hir.item(handler) {
+        .Some(.Handler(h)) => h.is_intrinsic
+        _ => false
+    }
+}
+
+/// The built-in handler whose capabilities are of the effect `effect`.
+priv fn Lowerer.builtin_of(cx: Lowerer, effect: emela.core.EffectId) -> Option<HandlerBuiltin> {
+    let .Some(display) = cx.module.effects[effect.index()].display else {
+        return .None
+    }
+    if display == "<deferred>" {
+        return .Some(.Deferred)
+    }
+    if display == "<queue>" {
+        return .Some(.Queue)
+    }
+    if display == "<semaphore>" {
+        return .Some(.Semaphore)
+    }
+    .None
+}
+
+/// The operation `$cell` that the IR adds after the operations and handler members of the effect
+/// of a built-in handler: it returns the runtime object, so that a call of an operation that waits
+/// can wait in place (`Lowerer.builtin_op_call`). `None` for other effects.
+pub fn Lowerer.cell_op(mut cx: Lowerer, display: Option<str>, args: [emela.core.TypeId]) -> Option<emela.core.OpDef> {
+    let .Some(d) = display else {
+        return .None
+    }
+    let name: str = if d == "<deferred>" {
+        "Std.Deferred.Deferred"
+    } else if d == "<queue>" {
+        "Std.Queue.Queue"
+    } else if d == "<semaphore>" {
+        "Std.Semaphore.Semaphore"
+    } else {
+        return .None
+    }
+    let ty = cx.runtime_cell(name, std.slice.to_vec(args))
+    .Some(emela.core.OpDef.new(CELL_OP, [], ty))
+}
+
+/// The handler value of the built-in handler `handler`, which provides `effect`, made with the
+/// arguments of its init (`args`). The value binds the runtime object it makes. `None` for a
+/// built-in handler this lowering does not know.
+pub fn Lowerer.builtin_handler(mut cx: Lowerer, handler: emela.resolve.hir.DefId, effect: emela.core.EffectId, move args: Vec<emela.core.Expr>) -> Option<emela.core.Expr> {
+    let which = cx.builtin_of(effect)?
+    let name = cx.hir.def(handler).name.clone()
+    let ops = cx.module.effects[effect.index()].ops.clone()
+    let found: Option<emela.core.TypeId> = .None
+    for o in ops {
+        if o.name == CELL_OP {
+            found = .Some(o.ret)
+            break
+        }
+    }
+    let cell_ty = found?
+    let make: emela.core.FiberOp = match which {
+        .Deferred => .Deferred
+        .Queue => .Queue
+        .Semaphore => .Semaphore
+    }
+    let cell = cx.module.local(std.text.lower(name), cell_ty)
+    let lambdas: Vec<emela.core.Expr> = []
+    for op in ops {
+        let params: Vec<emela.core.Local> = []
+        for t in op.params {
+            params.push(cx.module.local("x", t))
+        }
+        let value = cx.builtin_op_value(which, op, cell, params)?
+        lambdas.push(cx.op_lambda(op.suspend, op.fails, params, op.ret, value))
+    }
+    let made: emela.core.Expr = .Fiber { op: make, args }
+    .Some(.Let { var: cell, value: made, body: .Handler { name, effect, ops: lambdas } })
+}
+
+/// A call of the operation `op` of `effect` on the capability `handler`, when it is a suspend fn
+/// or a suspend handler member of a built-in handler: it takes the runtime object with `$cell`
+/// and waits in place, rather than through the handler's implementation and resume. The task that
+/// waits is the caller, so an interruption reaches it only while it waits, and what it waited for
+/// (a value, permits) is not lost after (`[task.interrupt]`). `None` for every other operation,
+/// which is called as usual.
+pub fn Lowerer.builtin_op_call(mut cx: Lowerer, handler: emela.core.Expr, effect: emela.core.EffectId, op: u64, args: [emela.core.Expr]) -> Option<emela.core.Expr> {
+    let which = cx.builtin_of(effect)?
+    let def = cx.module.effects[effect.index()].ops[op].clone()
+    if !def.suspend {
+        return .None
+    }
+    let found: Option<u64> = .None
+    let ops_len = cx.module.effects[effect.index()].ops.len()
+    for k in 0..ops_len {
+        if cx.module.effects[effect.index()].ops[k].name == CELL_OP {
+            found = .Some(k)
+            break
+        }
+    }
+    let index = found?
+    let cell_ty = cx.module.effects[effect.index()].ops[index].ret
+    let h_ty = cx.module.handler(effect)
+    let h = cx.module.local("h", h_ty)
+    let cell = cx.module.local("cell", cell_ty)
+    let params: Vec<emela.core.Local> = []
+    for t in def.params {
+        params.push(cx.module.local("x", t))
+    }
+    let value = cx.builtin_op_value(which, def, cell, params)?
+    let take_cell: emela.core.Expr = .Call {
+        callee: .Op { handler: .Var(h), effect, op: index, ty_args: [] }
+        args: []
+        fails: false
+        suspends: false
+    }
+    // The `let`s in the order they bind: the capability, the arguments, the runtime object.
+    let lets: Vec<(emela.core.Local, emela.core.Expr)> = [(h, handler.clone())]
+    let n = std.num.min(params.len(), args.len())
+    for i in 0..n {
+        lets.push((params[i], args[i].clone()))
+    }
+    lets.push((cell, take_cell))
+    let body = value
+    while (try lets.pop()).ok() is .Some((var, bound)) {
+        body = .Let { var, value: bound, body }
+    }
+    .Some(body)
+}
+
+/// `e` with its call of an operation that waits of a built-in handler made to wait in place
+/// ([[emela.core.lower.Lowerer.builtin_op_call]]). The call is `e` itself or the body of the
+/// `let`s that bind its arguments in the order they are written.
+pub fn Lowerer.builtin_direct(mut cx: Lowerer, move e: emela.core.Expr) -> emela.core.Expr {
+    let direct: Option<emela.core.Expr> = match e {
+        .Call { callee: .Op { handler, effect, op, .. }, args, .. } => cx.builtin_op_call(handler, effect, op, args)
+        _ => .None
+    }
+    if move direct is .Some(d) {
+        return d
+    }
+    match move e {
+        .Let { var, value, body } => .Let { var, value, body: cx.builtin_direct(body) }
+        other => other
+    }
+}
+
+/// The value of the operation `op` of a built-in handler whose runtime object is `cell`, with its
+/// parameters bound to `params` (for a suspend fn, what it resumes with).
+priv fn Lowerer.builtin_op_value(mut cx: Lowerer, which: HandlerBuiltin, op: emela.core.OpDef, cell: emela.core.Local, params: [emela.core.Local]) -> Option<emela.core.Expr> {
+    let name = op.name.clone()
+    if name == CELL_OP {
+        return .Some(.Var(cell))
+    }
+    match which {
+        .Deferred => {
+            if name == "complete" {
+                return .Some(builtin_fiber(.Complete, [.Var(cell), .Var(params[0])]))
+            }
+            if name == "await" {
+                return .Some(builtin_fiber(.DeferredAwait, [.Var(cell)]))
+            }
+            if name == "poll" {
+                return .Some(builtin_fiber(.Poll, [.Var(cell)]))
+            }
+            .None
+        }
+        .Queue => {
+            if name == "offer" {
+                let closed = cx.std_error("Std.Queue", "QueueClosed")?
+                return .Some(.If {
+                    cond: builtin_fiber(.Offer, [.Var(cell), .Var(params[0])])
+                    then: emela.core.Expr.unit()
+                    else_: fail_error(closed)
+                })
+            }
+            if name == "take" {
+                let closed = cx.std_error("Std.Queue", "QueueClosed")?
+                let some = cx.module.some_ctor()
+                let x = cx.module.local("x", op.ret)
+                return .Some(.Match {
+                    scrutinee: builtin_fiber(.Take, [.Var(cell)])
+                    arms: [
+                        emela.core.Arm { pat: .Ctor { ctor: some, fields: [.Bind(x)] }, guard: .None, body: .Var(x) },
+                        emela.core.Arm { pat: .Wild, guard: .None, body: fail_error(closed) },
+                    ]
+                })
+            }
+            if name == "try_offer" {
+                return .Some(builtin_fiber(.TryOffer, [.Var(cell), .Var(params[0])]))
+            }
+            if name == "poll" {
+                return .Some(builtin_fiber(.QueuePoll, [.Var(cell)]))
+            }
+            if name == "size" {
+                return .Some(builtin_fiber(.Size, [.Var(cell)]))
+            }
+            if name == "close" {
+                return .Some(builtin_fiber(.Close, [.Var(cell)]))
+            }
+            .None
+        }
+        .Semaphore => {
+            if name == "available" {
+                return .Some(builtin_fiber(.Available, [.Var(cell)]))
+            }
+            if name == "Permits" {
+                let opened = cx.permits(op.ret, cell, params[0], op.suspend)?
+                let ignored = cx.module.local("_", emela.core.TypeId.UNIT)
+                return .Some(.Let {
+                    var: ignored
+                    value: builtin_fiber(.Acquire, [.Var(cell), .Var(params[0])])
+                    body: opened
+                })
+            }
+            if name == "TryPermits" {
+                let none = cx.std_error("Std.Semaphore", "NoPermits")?
+                let opened = cx.permits(op.ret, cell, params[0], op.suspend)?
+                return .Some(.If {
+                    cond: builtin_fiber(.TryAcquire, [.Var(cell), .Var(params[0])])
+                    then: opened
+                    else_: fail_error(none)
+                })
+            }
+            .None
+        }
+    }
+}
+
+/// A concurrency operation of the Core IR (the Rust local closure `fiber`).
+priv fn builtin_fiber(op: emela.core.FiberOp, move args: Vec<emela.core.Expr>) -> emela.core.Expr {
+    .Fiber { op, args }
+}
+
+/// The lambda implementing an operation whose value is `value`. A suspend fn operation takes
+/// resume last and resumes with the value (`Expr.Handler`); it suspends exactly when the value
+/// does.
+priv fn Lowerer.op_lambda(mut cx: Lowerer, suspend: bool, fails: bool, move params: Vec<emela.core.Local>, ret: emela.core.TypeId, move value: emela.core.Expr) -> emela.core.Expr {
+    let suspends = has_suspending_call(value)
+    let body = value
+    let body_ret = ret
+    if suspend {
+        let resume_ty = cx.module.fn_type([ret], emela.core.TypeId.UNIT)
+        let resume = cx.module.local("resume", resume_ty)
+        params.push(resume)
+        body = .Call { callee: .Indirect(.Var(resume)), args: [body], fails: false, suspends: false }
+        body_ret = emela.core.TypeId.UNIT
+    }
+    let param_tys: Vec<emela.core.TypeId> = [cx.module.locals[l.index()].ty for l in params]
+    let ty = cx.module.func(emela.core.FnType {
+        params: param_tys
+        ret: body_ret
+        fails
+        suspends
+        ev: false
+        uses: false
+        sets: .None
+    })
+    .Lambda { params, ty, body, suspends }
+}
+
+/// The pair that opening `Permits` or `TryPermits` returns, once `n` permits of `cell` are taken:
+/// a `Permit` handler value whose `count` is `n`, and the function that gives them back. `pair` is
+/// the type of the pair (`OpDef.ret` of the member).
+priv fn Lowerer.permits(mut cx: Lowerer, pair: emela.core.TypeId, cell: emela.core.Local, n: emela.core.Local, suspend: bool) -> Option<emela.core.Expr> {
+    let parts: Vec<emela.core.TypeId> = match cx.module.ty(pair) {
+        .Tuple(ps) => ps.clone()
+        _ => return .None
+    }
+    if parts.len() != 2 {
+        return .None
+    }
+    let permit_ty = parts[0]
+    let release_ty = parts[1]
+    let permit: emela.core.EffectId = match cx.module.ty(permit_ty) {
+        .Handler(e) => e
+        _ => return .None
+    }
+    let count_ty = cx.module.fn_type([], emela.core.TypeId.INT)
+    let count: emela.core.Expr = .Lambda { params: [], ty: count_ty, body: .Var(n), suspends: false }
+    let value: emela.core.Expr = .Handler { name: "Permit", effect: permit, ops: [count] }
+    let release: emela.core.Expr = .Lambda {
+        params: []
+        ty: release_ty
+        body: .Fiber { op: .Release, args: [.Var(cell), .Var(n)] }
+        // Marked as its type (`release_fn_ty`): giving permits back does not suspend, but the
+        // release of a suspend handler member is called as one that may.
+        suspends: suspend
+    }
+    .Some(.Tuple([value, release]))
+}
+
+/// The opaque type of the runtime object of a built-in handler, named as the type the runtimes
+/// show (`EnumDef.runtime_display`). Added once per module.
+priv fn Lowerer.runtime_cell(mut cx: Lowerer, name: str, move args: Vec<emela.core.TypeId>) -> emela.core.TypeId {
+    let found: Option<emela.core.EnumId> = .None
+    for i in 0..cx.module.enums.len() {
+        if cx.module.enums[i].external && cx.module.enums[i].name == name {
+            found = .Some(emela.core.EnumId.from_index(i))
+            break
+        }
+    }
+    let id = match found {
+        .Some(id) => id
+        .None => cx.module.add_enum(emela.core.EnumDef {
+            name: name.clone()
+            params: args.len()
+            variants: []
+            error: false
+            external: true
+        })
+    }
+    cx.module.enum_type(id, args)
+}
+
+/// The constructor of the error `name` of the bundled module `module`.
+priv fn Lowerer.std_error(cx: Lowerer, module: str, name: str) -> Option<emela.core.CtorRef> {
+    for def in cx.hir.defs.ids() {
+        let data = cx.hir.def(def)
+        // The Rust code compares the module first; the name is the cheaper test, and the result
+        // is the same.
+        if data.name != name {
+            continue
+        }
+        let here = match data.module {
+            .Source(m) => "${cx.modules.name(m)}" == module
+            _ => false
+        }
+        if here && cx.ctors.get(def) is .Some(c) {
+            return .Some(c)
+        }
+    }
+    .None
+}
+
+/// `fail E` for an error without fields. (The Rust `fail`; `fail` is a keyword in Blood.)
+priv fn fail_error(ctor: emela.core.CtorRef) -> emela.core.Expr {
+    .Fail(.Ctor { ctor, ty_args: [], args: [] })
+}
