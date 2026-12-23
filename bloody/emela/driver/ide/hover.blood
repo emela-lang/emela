@@ -1,0 +1,203 @@
+/// Hover information (LSP hover). Only what `emela doc` needs is ported so far: the text of a
+/// handler ([[emela.driver.handler_text]]) and of a layer ([[emela.driver.layer_text]]), and the
+/// display scope they use. The rest of the Rust module belongs to the IDE.
+namespace emela.driver
+
+/// `handler H(fields): E` (`E[Int]` with type arguments), plus `init(params) fails E` if init
+/// has parameters (`[effect.handler]`) or an E (part of the with's E, spec 9.4), and `uses { R }`
+/// if it has dependencies (shows whether Async remains, spec 8.7). `.None` if `def` is not a
+/// handler.
+///
+/// A handler with type parameters is `handler Memory[S](value: S): State[S]`, or with the type
+/// arguments of an item (`item_args`, already displayable) substituted,
+/// `handler Memory[Int](value: Int): State[Int]` (`[lsp.hover]`).
+pub fn handler_text(program: TypedProgram, def: emela.resolve.hir.DefId, item_args: Option<Vec<emela.types.Ty>>) -> Option<str> {
+    let .Some(.Handler(item)) = program.hir.item(def) else {
+        return .None
+    }
+    let own = program.types.ty_table.handler_params(def)
+    let bound: Vec<emela.types.TyParam> = match program.types.ty_table.con(def) {
+        .Some(c) => program.types.ty_table.cons.data(c).params.clone()
+        .None => []
+    }
+    let text = "handler ${program.hir.def(def).name}"
+    if !own.is_empty() {
+        let names: Vec<str> = []
+        match item_args {
+            .Some(args) => {
+                for t in args {
+                    names.push(t.display(program.types.ty_table.cons))
+                }
+            }
+            .None => {
+                for p in own {
+                    names.push(p.name.clone())
+                }
+            }
+        }
+        text.push("[${std.text.join(names, ", ")}]")
+    }
+    if item.ctor is .Some(ctor) && program.types.sigs.get(ctor) is .Some(sig) && sig.scheme.ty is .Fn(f) {
+        let fields: Vec<str> = []
+        for i in 0..std.num.min(sig.labels.len(), f.view().params.len()) {
+            let ty = hover_inst(f.view().params[i], item_args)
+            fields.push("${hover_label(sig.labels, i)}: ${ty.display_with(program.types.ty_table.cons, bound)}")
+        }
+        text.push("(${std.text.join(fields, ", ")})")
+    }
+    // An effect with type arguments is shown as `handler H: State[Int]` (spec 8.1), and the
+    // effects of a handler of several effects joined by `+` (`[effect.handler]`).
+    let effects: Vec<str> = []
+    let tags = program.types.sigs.handler_effects(def)
+    for e in item.effects {
+        let .Def(effect) = e.res else {
+            continue
+        }
+        let tag: Option<emela.types.Tag> = for t in tags {
+            if t.def == effect {
+                break .Some(t.clone())
+            }
+        } else {
+            .None
+        }
+        match tag {
+            .Some(tag) => effects.push(emela.types.Row.of_tag(tag.map_args { t => hover_inst(t, item_args) }).display_effects(program.types.ty_table.cons, bound))
+            .None => effects.push(program.hir.def(effect).name.clone())
+        }
+    }
+    if !effects.is_empty() {
+        text.push(": ${std.text.join(effects, " + ")}")
+    }
+    // The parameters of init, which a `with` passes arguments to (`[effect.handler]`).
+    let params: Option<str> = match program.types.sigs.init_params(def) {
+        .Some(p) => {
+            let shown: Vec<str> = []
+            for i in 0..std.num.min(p.labels.len(), p.tys.len()) {
+                let ty = hover_inst(p.tys[i], item_args)
+                shown.push("${hover_label(p.labels, i)}: ${ty.display_with(program.types.ty_table.cons, bound)}")
+            }
+            .Some("(${std.text.join(shown, ", ")})")
+        }
+        .None => .None
+    }
+    let fails: Option<str> = match program.types.handler_fails.get_view(def) {
+        .Some(f) if !f.is_empty() => .Some(" fails ${f.display(program.types.ty_table.cons)}")
+        _ => .None
+    }
+    if params.is_some() || fails.is_some() {
+        text.push("\ninit${params ?? ""}${fails ?? ""}")
+    }
+    if program.types.handler_uses.get_view(def) is .Some(deps) && !deps.is_empty() {
+        let deps = deps.map_tys { t => hover_inst(t, item_args) }
+        let cap_names: Vec<str> = match program.types.sigs.init_params(def) {
+            .Some(p) => p.cap_names.clone()
+            .None => []
+        }
+        let scope = DisplayScope.with_caps(cap_names, bound)
+        let deps = scope.shift_row(deps)
+        text.push("\nuses ${deps.display_uses(program.types.ty_table.cons, scope.params)}")
+    }
+    .Some(text)
+}
+
+/// The label of the `i`th parameter, or `_` for a positional one.
+priv fn hover_label(labels: [Option<str>], i: u64) -> str {
+    if i < labels.len() && labels[i] is .Some(label) {
+        return label.clone()
+    }
+    "_"
+}
+
+/// The type arguments of an item substituted into `ty` (the Rust closure `inst`).
+priv fn hover_inst(ty: emela.types.Ty, item_args: Option<Vec<emela.types.Ty>>) -> emela.types.Ty {
+    match item_args {
+        .Some(args) => emela.types.substitute_bound(ty, args)
+        .None => ty.clone()
+    }
+}
+
+/// `layer L(p: T) { items in initialization order }`, plus `init fails E` when any item's init
+/// can fail, and `uses { R }` for dependencies unmet inside the layer (`[lsp.hover]`, spec 8.5).
+/// `.None` if `def` is not a layer.
+pub fn layer_text(program: TypedProgram, def: emela.resolve.hir.DefId) -> Option<str> {
+    let .Some(layer) = program.types.layers.get_view(def) else {
+        return .None
+    }
+    let params: Option<str> = match program.types.sigs.layer_params(def) {
+        .Some(p) => {
+            let shown: Vec<str> = []
+            for i in 0..std.num.min(p.labels.len(), p.tys.len()) {
+                shown.push("${hover_label(p.labels, i)}: ${p.tys[i].display_with(program.types.ty_table.cons, [])}")
+            }
+            .Some("(${std.text.join(shown, ", ")})")
+        }
+        .None => .None
+    }
+    let names: Vec<str> = []
+    for item in layer.items {
+        match item {
+            .Handler(h) => names.push(program.hir.def(h).name.clone())
+            .Member(name) => names.push(name.clone())
+        }
+    }
+    let text = "layer ${program.hir.def(def).name}${params ?? ""} { ${std.text.join(names, ", ")} }"
+    if !layer.fails.is_empty() {
+        text.push("\ninit fails ${layer.fails.display(program.types.ty_table.cons)}")
+    }
+    if !layer.uses.is_empty() {
+        let cap_names: Vec<emela.types.TyParam> = []
+        if program.types.sigs.layer_params(def) is .Some(p) {
+            for i in 0..p.cap_names.len() {
+                cap_names.push(emela.types.TyParam.set(p.cap_names[i]))
+            }
+        }
+        text.push("\nuses ${layer.uses.display_uses(program.types.ty_table.cons, cap_names)}")
+    }
+    .Some(text)
+}
+
+/// How `Ty.Bound(i)` and `RowElem.Bound(k)` are named when displaying a type or set.
+///
+/// Inside a handler's `init` (and in `handler_uses`), `RowElem.Bound(k)` numbers `init`'s
+/// capability sets from 0 while `Ty.Bound(i)` numbers the handler's type parameters from 0
+/// independently. Placing the capability set names first and shifting `Ty.Bound(i)` by
+/// `ty_offset` keeps the two index spaces separate in `Ty.display_with` and `Row.display_uses`.
+priv struct DisplayScope {
+    params: Vec<emela.types.TyParam>
+    ty_offset: u32
+}
+
+priv fn DisplayScope.with_caps(cap_names: [str], ty_params: [emela.types.TyParam]) -> DisplayScope {
+    let params: Vec<emela.types.TyParam> = []
+    for name in cap_names {
+        params.push(emela.types.TyParam.set(name))
+    }
+    for p in ty_params {
+        params.push(p.clone())
+    }
+    DisplayScope { params, ty_offset: cap_names.len().to_u32() }
+}
+
+priv fn DisplayScope.shift_row(s: DisplayScope, row: emela.types.Row) -> emela.types.Row {
+    if s.ty_offset == 0 {
+        return row.clone()
+    }
+    let offset = s.ty_offset
+    row.map_tys { t => shift_ty_bound(t, offset) }
+}
+
+priv fn shift_ty_bound(ty: emela.types.Ty, offset: u32) -> emela.types.Ty {
+    if offset == 0 {
+        return ty.clone()
+    }
+    match ty {
+        .Bound(i) => .Bound(i + offset)
+        _ => ty.map_children { c => shift_ty_bound_child(c, offset) }
+    }
+}
+
+/// [[emela.driver.shift_ty_bound]] for the closure of `map_children`, which cannot call the
+/// function that passed it.
+priv fn shift_ty_bound_child(ty: emela.types.Ty, offset: u32) -> emela.types.Ty {
+    shift_ty_bound(ty, offset)
+}

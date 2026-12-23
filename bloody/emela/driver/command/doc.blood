@@ -1,0 +1,413 @@
+/// API documentation (`emela doc`). Collects the `pub` declarations of each module (spec 4.3)
+/// with their `##` doc comments (spec 2.2) and signatures, including fails and uses (spec 9.2),
+/// so that people adding a dependency can see what each function uses.
+///
+/// The HIR does not keep doc comments, so each module is parsed again and its declarations are
+/// joined to their definitions by the span of the name (as in inlay hints).
+///
+/// Writing the docs is in `doc/markdown.blood` ([[emela.driver.render_markdown]]) and
+/// `doc/html.blood` ([[emela.driver.render_html]]).
+namespace emela.driver
+
+/// The documentation of one module.
+@derive(Eq, Show)
+pub struct DocModule {
+    /// `Std.Clock`.
+    pub name: str
+    /// In source order.
+    pub items: Vec<DocItem>
+}
+
+/// A `pub` top-level declaration.
+@derive(Eq, Show)
+pub struct DocItem {
+    pub name: str
+    pub kind: DocKind
+    /// `fn now() -> Instant uses { Clock }`, `type User(id: Int)`, ...
+    pub signature: str
+    /// The `##` lines without the marker, joined by newlines. Markdown.
+    pub doc: str
+    /// Variants of an enum, fields of a type, error or handler, operations of an effect, or
+    /// functions of a trait. Empty for opaque types (spec 4.4).
+    pub children: Vec<DocChild>
+}
+
+/// A variant, field, effect operation or trait function. The parent's kind tells which.
+@derive(Eq, Show)
+pub struct DocChild {
+    pub name: str
+    pub signature: str
+    pub doc: str
+}
+
+/// The kind of a top-level declaration that can be `pub` (spec 4.3).
+@derive(Copy, Eq, Show)
+pub enum DocKind {
+    Type
+    Enum
+    Error
+    Effect
+    Handler
+    Layer
+    Trait
+    Const
+    Fn
+}
+
+/// Types come first on a page, then values (as in Gleam's docs).
+pub fn DocKind.is_type(k: DocKind) -> bool {
+    !(k is .Const | .Fn)
+}
+
+/// The definitions by the span of their names: the first definition in arena order for each
+/// span, as the Rust `def_at` finds it, looked up once per name instead of scanning every
+/// definition.
+priv struct DocDefs {
+    by_span: Map<emela.resolve.hir.Span, emela.resolve.hir.DefId>
+}
+
+priv fn doc_defs(program: TypedProgram) -> DocDefs {
+    let by_span: Map<emela.resolve.hir.Span, emela.resolve.hir.DefId> = Map.new()
+    for def in program.hir.defs.ids() {
+        if program.hir.def(def).span is .Some(s) && !by_span.contains(s) {
+            by_span.insert(s, def)
+        }
+    }
+    DocDefs { by_span }
+}
+
+/// [[emela.driver.def_at]] through the index.
+priv fn doc_def_at(defs: DocDefs, module: emela.resolve.ModuleId, name: Option<emela.syntax.SyntaxToken>, t: cst.Tree) -> Option<emela.resolve.hir.DefId> {
+    let .Some(token) = name else {
+        return .None
+    }
+    defs.by_span.lookup(emela.resolve.hir.Span { module, range: token.text_range(t) })
+}
+
+/// The documentation of the bundled core and std modules if `core`, otherwise of the project's
+/// modules. Sorted by module name.
+pub fn collect_docs(program: TypedProgram, analysis: Analysis, core: bool) -> Vec<DocModule> {
+    let defs = doc_defs(program)
+    let modules: Vec<DocModule> = []
+    for m in analysis.files.ids() {
+        if analysis.modules.is_core(m) != core || analysis.modules.is_dependency(m) {
+            continue
+        }
+        let .Some(file) = analysis.files.get(m) else {
+            continue
+        }
+        let text: str = analysis.sources.file(file).text().to_owned()
+        modules.push(doc_module(program, defs, m, text))
+    }
+    modules.sort_by { a, b => a.name.cmp(b.name) }
+    modules
+}
+
+priv fn doc_module(program: TypedProgram, defs: DocDefs, module: emela.resolve.ModuleId, text: str) -> DocModule {
+    let items: Vec<DocItem> = []
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let docs = module_docs(t, parse.syntax())
+    for item in parse.source_file().items(t) {
+        let node = item.syntax()
+        let kind: DocKind = match item {
+            .Fn(_) => .Fn
+            .Type(_) => .Type
+            .Enum(_) => .Enum
+            .Error(_) => .Error
+            .Const(_) => .Const
+            .Effect(_) => .Effect
+            .Handler(_) => .Handler
+            .Layer(_) => .Layer
+            .Trait(_) => .Trait
+            .Import(_) | .Impl(_) => continue
+        }
+        if !emela.syntax.ast.attrs_is_pub(node, t) {
+            continue
+        }
+        let .Some(name) = doc_item_name(item, t) else {
+            continue
+        }
+        // Declarations without a definition (after a syntax error) are skipped.
+        let .Some(def) = doc_def_at(defs, module, .Some(name), t) else {
+            continue
+        }
+        let described = doc_describe(program, defs, module, item, t, def)
+        items.push(DocItem {
+            name: program.hir.def(def).name.clone(),
+            kind,
+            signature: described.0,
+            doc: docs.lookup(name.text_range(t)) ?? "",
+            children: described.1,
+        })
+    }
+    let name: str = match program.hir.modules.get_view(module) {
+        .Some(m) => "${m.name}"
+        .None => ""
+    }
+    DocModule { name, items }
+}
+
+/// The name token of a declaration that can be `pub`.
+priv fn doc_item_name(item: emela.syntax.ast.Item, t: cst.Tree) -> Option<emela.syntax.SyntaxToken> {
+    match item {
+        .Fn(it) => it.name(t)
+        .Type(it) => it.name(t)
+        .Enum(it) => it.name(t)
+        .Error(it) => it.name(t)
+        .Const(it) => it.name(t)
+        .Effect(it) => it.name(t)
+        .Handler(it) => it.name(t)
+        .Layer(it) => it.name(t)
+        .Trait(it) => it.name(t)
+        .Import(_) | .Impl(_) => .None
+    }
+}
+
+/// The signature of a declaration and its children: variants, fields, operations or trait
+/// functions. Opaque types show only their name and type parameters (spec 4.4).
+priv fn doc_describe(program: TypedProgram, defs: DocDefs, module: emela.resolve.ModuleId, item: emela.syntax.ast.Item, t: cst.Tree, def: emela.resolve.hir.DefId) -> (str, Vec<DocChild>) {
+    let data = program.hir.def(def)
+    let name: str = data.name.clone()
+    let opaque = if data.is_opaque { "opaque " } else { "" }
+    let none: Vec<DocChild> = []
+    let hir_item = program.hir.item(def)
+    match item {
+        .Fn(_) => {
+            if hir_item is .Some(.Fn(it)) {
+                return (doc_fn_signature(program, def, it.sig) ?? "", none)
+            }
+        }
+        .Const(_) => return (doc_const_signature(program, def), none)
+        .Type(decl) => {
+            if hir_item is .Some(.Type(it)) {
+                let head = "${opaque}type $name${doc_type_params(program.hir, it.type_params)}"
+                if it.ctor is .Some(ctor) && !data.is_opaque {
+                    return ("$head${doc_ctor_fields(program, ctor)}", doc_field_children(program, ctor, decl.field_list(t), t))
+                }
+                return (head, none)
+            }
+        }
+        // An error is its own constructor.
+        .Error(decl) => {
+            if hir_item is .Some(.Error(_)) {
+                return ("error $name${doc_ctor_fields(program, def)}", doc_field_children(program, def, decl.field_list(t), t))
+            }
+        }
+        .Enum(decl) => {
+            if hir_item is .Some(.Enum(it)) {
+                let head = "${opaque}enum $name${doc_type_params(program.hir, it.type_params)}"
+                if data.is_opaque {
+                    return (head, none)
+                }
+                let variants: Vec<DocChild> = []
+                for v in decl.variants(t) {
+                    let .Some(variant) = doc_def_at(defs, module, v.name(t), t) else {
+                        continue
+                    }
+                    let variant_name: str = program.hir.def(variant).name.clone()
+                    variants.push(DocChild { signature: "$variant_name${doc_ctor_fields(program, variant)}", name: variant_name, doc: doc_text(v.syntax, t) })
+                }
+                return (head, variants)
+            }
+        }
+        .Effect(decl) => {
+            if hir_item is .Some(.Effect(it)) {
+                let head = "effect $name${doc_type_params(program.hir, it.type_params)}"
+                let ops: Vec<DocChild> = []
+                for op in decl.ops(t) {
+                    let .Some(op_def) = doc_def_at(defs, module, op.name(t), t) else {
+                        continue
+                    }
+                    let .Some(.Op(op_item)) = program.hir.item(op_def) else {
+                        continue
+                    }
+                    let .Some(signature) = doc_fn_signature(program, op_def, op_item.sig) else {
+                        continue
+                    }
+                    ops.push(DocChild { name: program.hir.def(op_def).name.clone(), signature, doc: doc_text(op.syntax, t) })
+                }
+                return (head, ops)
+            }
+        }
+        .Handler(decl) => {
+            if hir_item is .Some(.Handler(it)) {
+                let children: Vec<DocChild> = match it.ctor {
+                    .Some(ctor) => doc_field_children(program, ctor, decl.field_list(t), t)
+                    .None => []
+                }
+                return (handler_text(program, def, .None) ?? "", children)
+            }
+        }
+        .Layer(_) => return (layer_text(program, def) ?? "", none)
+        .Trait(decl) => {
+            if hir_item is .Some(.Trait(it)) {
+                let supers: Vec<str> = []
+                for s in it.supertraits {
+                    if doc_def_name(program.hir, s.0) is .Some(n) {
+                        supers.push(n)
+                    }
+                }
+                let head = "trait $name"
+                if !supers.is_empty() {
+                    head.push(": ${std.text.join(supers, " + ")}")
+                }
+                let fns: Vec<DocChild> = []
+                for f in decl.fns(t) {
+                    let .Some(f_def) = doc_def_at(defs, module, f.name(t), t) else {
+                        continue
+                    }
+                    let .Some(.TraitFn(f_item)) = program.hir.item(f_def) else {
+                        continue
+                    }
+                    let .Some(signature) = doc_fn_signature(program, f_def, f_item.sig) else {
+                        continue
+                    }
+                    fns.push(DocChild { name: program.hir.def(f_def).name.clone(), signature, doc: doc_text(f.syntax, t) })
+                }
+                return (head, fns)
+            }
+        }
+        .Import(_) | .Impl(_) => {}
+    }
+    // The HIR does not match the declaration (after a syntax error).
+    ("", none)
+}
+
+/// The signature of a fn, an effect operation or a trait function:
+/// `suspend fn name[A: Ord](label: T, ...) -> R fails E uses { R }`.
+///
+/// Only the type parameters written on the declaration go in `[...]`. The invisible sets of
+/// function-typed parameters (spec 9.2) show as `E(f)` and `R(f)`, as in hover.
+priv fn doc_fn_signature(program: TypedProgram, def: emela.resolve.hir.DefId, sig: emela.resolve.hir.FnSig) -> Option<str> {
+    let .Some(signature) = program.types.sigs.get(def) else {
+        return .None
+    }
+    let .Fn(f) = signature.scheme.ty else {
+        return .None
+    }
+    // The effect's type parameters come first for an operation, and the invisible sets last,
+    // so pick the written ones by name.
+    let params = signature.scheme.params
+    let text = ""
+    if sig.is_suspend {
+        text.push("suspend ")
+    }
+    text.push("fn ")
+    text.push(program.hir.def(def).name)
+    let written: Vec<str> = []
+    for tp in sig.type_params {
+        let tp_name = program.hir.def(tp.def).name
+        for p in params {
+            if p.name == tp_name {
+                if p.bounds.is_empty() {
+                    written.push(p.name.clone())
+                } else {
+                    written.push("${p.name}: ${std.text.join(p.bounds, " + ")}")
+                }
+                break
+            }
+        }
+    }
+    if !written.is_empty() {
+        text.push("[${std.text.join(written, ", ")}]")
+    }
+    let args: Vec<str> = []
+    for i in 0..std.num.min(signature.labels.len(), f.view().params.len()) {
+        args.push("${hover_label(signature.labels, i)}: ${f.view().params[i].display_with(program.types.ty_table.cons, params)}")
+    }
+    text.push("(${std.text.join(args, ", ")}) -> ${f.view().ret.display_with(program.types.ty_table.cons, params)}")
+    if !f.view().fails.is_empty() {
+        text.push(" fails ${f.view().fails.display_with(program.types.ty_table.cons, params)}")
+    }
+    if !f.view().uses.is_empty() {
+        text.push(" uses ${f.view().uses.display_uses(program.types.ty_table.cons, params)}")
+    }
+    .Some(text)
+}
+
+/// `const NAME: T`, or `const NAME` if the type is unknown.
+priv fn doc_const_signature(program: TypedProgram, def: emela.resolve.hir.DefId) -> str {
+    let name = program.hir.def(def).name
+    match program.types.sigs.get(def) {
+        .Some(sig) => "const $name: ${sig.scheme.display(program.types.ty_table.cons)}"
+        .None => "const $name"
+    }
+}
+
+/// `[A, B: Ord]` from the written type parameters, or empty.
+priv fn doc_type_params(hir: emela.resolve.hir.Program, params: [emela.resolve.hir.TypeParam]) -> str {
+    if params.is_empty() {
+        return ""
+    }
+    let names: Vec<str> = []
+    for tp in params {
+        let name: str = hir.def(tp.def).name.clone()
+        let bounds: Vec<str> = []
+        for b in tp.bounds {
+            if doc_def_name(hir, b.0) is .Some(n) {
+                bounds.push(n)
+            }
+        }
+        if bounds.is_empty() {
+            names.push(name)
+        } else {
+            names.push("$name: ${std.text.join(bounds, " + ")}")
+        }
+    }
+    "[${std.text.join(names, ", ")}]"
+}
+
+/// The fields of a constructor: `(id: Int, name: String)`, `(Float, Float)` for positional
+/// fields, or empty for a constructor without fields.
+priv fn doc_ctor_fields(program: TypedProgram, ctor: emela.resolve.hir.DefId) -> str {
+    let .Some(sig) = program.types.sigs.get(ctor) else {
+        return ""
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return ""
+    }
+    let params = sig.scheme.params
+    let fields: Vec<str> = []
+    for i in 0..f.view().params.len() {
+        let ty = f.view().params[i].display_with(program.types.ty_table.cons, params)
+        match sig.labels.get_view(i) {
+            .Some(.Some(label)) => fields.push("$label: $ty")
+            _ => fields.push(ty)
+        }
+    }
+    "(${std.text.join(fields, ", ")})"
+}
+
+/// One child per named field, pairing the `##` in the AST with the type from the constructor
+/// (fields are not definitions, so they are matched by position).
+priv fn doc_field_children(program: TypedProgram, ctor: emela.resolve.hir.DefId, list: Option<emela.syntax.ast.FieldList>, t: cst.Tree) -> Vec<DocChild> {
+    let out: Vec<DocChild> = []
+    let .Some(field_list) = list else {
+        return out
+    }
+    let .Some(sig) = program.types.sigs.get(ctor) else {
+        return out
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return out
+    }
+    let fields = field_list.fields(t)
+    for i in 0..std.num.min(fields.len(), f.view().params.len()) {
+        let field = fields[i]
+        let .Some(name_token) = field.name(t) else {
+            continue
+        }
+        let name: str = name_token.text(t).to_owned()
+        out.push(DocChild { signature: "$name: ${f.view().params[i].display_with(program.types.ty_table.cons, sig.scheme.params)}", name, doc: doc_text(field.syntax, t) })
+    }
+    out
+}
+
+/// The name of a resolved definition (a trait bound or supertrait).
+priv fn doc_def_name(hir: emela.resolve.hir.Program, res: emela.resolve.hir.Res) -> Option<str> {
+    match res {
+        .Def(def) => .Some(hir.def(def).name.clone())
+        _ => .None
+    }
+}

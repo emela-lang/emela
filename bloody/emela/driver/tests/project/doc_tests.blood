@@ -1,0 +1,357 @@
+/// Collecting API documentation (`emela doc`). The collected docs are snapshotted as text.
+namespace emela.driver.tests.project.doc
+
+const SNAPSHOTS: str = "../crates/emela-driver/tests/project/snapshots"
+
+/// Type checks a project with these files under `app/src` and collects its docs. A project with
+/// errors fails the test, showing the rendered diagnostics.
+priv fn docs(files: Vec<(str, str)>, core: bool) -> Vec<emela.driver.DocModule> fails { emela.driver.Diagnostic } {
+    let sources: Vec<(str, str)> = [("app/Pome.toml", "")]
+    for f in files {
+        sources.push(("app/src/${f.0}", f.1.clone()))
+    }
+    let fs = emela.driver.MemoryFiles.new(sources)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut frontend)
+        if out.analysis.has_errors() {
+            fail emela.driver.Diagnostic.error(emela.driver.render(out.analysis.diagnostics, out.analysis.sources, false))
+        }
+        let .Some(program) = out.program else {
+            fail emela.driver.Diagnostic.error("no program")
+        }
+        emela.driver.collect_docs(program, out.analysis, core)
+    }
+}
+
+/// The Rust `{:?}` of a kind.
+priv fn kind_name(kind: emela.driver.DocKind) -> str {
+    match kind {
+        .Type => "Type"
+        .Enum => "Enum"
+        .Error => "Error"
+        .Effect => "Effect"
+        .Handler => "Handler"
+        .Layer => "Layer"
+        .Trait => "Trait"
+        .Const => "Const"
+        .Fn => "Fn"
+    }
+}
+
+/// One line per item and child, with the doc indented under it.
+priv fn dump(modules: [emela.driver.DocModule]) -> str {
+    let out = ""
+    for module in modules {
+        out.push("== ${module.name}\n")
+        for item in module.items {
+            out.push("[${kind_name(item.kind)}] ${item.signature}\n")
+            for line in emela.driver.markdown_lines(item.doc) {
+                out.push("${std.text.trim_end("  | $line")}\n")
+            }
+            for child in item.children {
+                out.push("  - ${child.signature}\n")
+                for line in emela.driver.markdown_lines(child.doc) {
+                    out.push("${std.text.trim_end("    | $line")}\n")
+                }
+            }
+        }
+    }
+    out
+}
+
+const SHAPES: str = """
+    ## A point on the plane.
+    pub type Point(
+      ## Distance from the left.
+      x: Int,
+      y: Int,
+    )
+
+    ## Hidden fields: only the name is shown.
+    pub opaque type Secret(value: String)
+
+    pub enum Shape {
+      ## A circle around the origin.
+      Circle(radius: Int)
+      Rect(Int, Int)
+      Empty
+    }
+
+    ## Not public, so not documented.
+    type Hidden(n: Int)
+
+    pub error NotFound(id: Int)
+
+    pub error Timeout
+
+    ## Writes log lines.
+    pub effect Log {
+      ## One line at the info level.
+      fn info(msg: String) -> ()
+    }
+
+    ## Prefixes each line.
+    pub handler Prefixed(prefix: String): Log {
+      init { Self(prefix: "> ") }
+      fn info(msg) { () }
+    }
+
+    pub handler Quiet: Log {
+      fn info(msg) { () }
+    }
+
+    pub layer Logging {
+      Quiet
+    }
+
+    pub const LIMIT: Int = 3
+
+    ## Finds a point, or fails.
+    ##
+    ## Indented lines stay indented:
+    ##
+    ##     find(1)
+    pub fn find(id: Int) -> Point fails NotFound | Timeout uses { Log } {
+      (use Log).info("find")
+      if id < 0 { fail NotFound(id:) }
+      Point(x: id, y: id)
+    }
+
+    pub fn apply[A, B](x: A, f: fn(A) -> B) -> B {
+      f(x)
+    }
+
+    fn helper() -> Int { 1 }
+
+    """
+
+const MAIN_SHAPES: str = "import Shapes\n\nfn main() -> Int { 0 }\n"
+const MAIN: str = "fn main() -> Int { 0 }\n"
+
+priv fn module_names(modules: [emela.driver.DocModule]) -> Vec<str> {
+    let names: Vec<str> = []
+    for m in modules {
+        names.push(m.name.clone())
+    }
+    names
+}
+
+priv fn signature_of(modules: [emela.driver.DocModule], module: str, item: str) -> Option<str> {
+    for m in modules {
+        if m.name != module {
+            continue
+        }
+        for i in m.items {
+            if i.name == item {
+                return .Some(i.signature.clone())
+            }
+        }
+    }
+    .None
+}
+
+priv fn file_paths(files: [emela.driver.OutputFile]) -> Vec<str> {
+    let paths: Vec<str> = []
+    for f in files {
+        paths.push(f.path.clone())
+    }
+    paths
+}
+
+test "project_docs" {
+    let modules = docs([("main.emel", MAIN_SHAPES), ("shapes.emel", SHAPES)], false)?
+    provide { std.sys.Host } {
+        snapshot.check("$SNAPSHOTS/tests__project__doc__project_docs.snap", dump(modules))
+    }
+}
+
+test "project_docs_leave_out_core" {
+    let modules = docs([("main.emel", MAIN)], false)?
+    let want: Vec<str> = ["Main"]
+    assert module_names(modules) == want
+    assert modules[0].items.is_empty()
+}
+
+test "core_docs_cover_core_and_std" {
+    let modules = docs([("main.emel", MAIN)], true)?
+    let names = module_names(modules)
+    // Sorted by name, core and std together.
+    let sorted = names.clone()
+    sorted.sort()
+    assert names == sorted
+    let expected: Vec<str> = ["List", "Prelude", "String", "Std.Clock", "Std.Http", "Std.Task"]
+    for name in expected {
+        assert names.contains(name)
+    }
+    assert !names.contains("Main")
+
+    // The invisible sets of a function-typed parameter are shown as in hover (spec 9.2).
+    assert signature_of(modules, "List", "map") == .Some("fn map[A, B](xs: List[A], f: fn(A) -> B fails E(f) uses { R(f) }) -> List[B] fails E(f) uses { R(f) }")
+    // Std.Set.filter is inferred in one group with Std.Map.filter, which its body calls as a
+    // method; its R names its own parameter, not one of Map.filter (issue #684).
+    assert signature_of(modules, "Std.Set", "filter") == .Some("fn filter[A](s: Set[A], f: fn(A) -> Bool fails E(f) uses { R(f) }) -> Set[A] fails E(f) uses { R(f) }")
+    // Opaque types show no fields (spec 4.4).
+    assert signature_of(modules, "Std.Duration", "Duration") == .Some("opaque type Duration")
+
+    // An operation lists only its own type parameters, not the effect's.
+    let group: Option<emela.driver.DocItem> = .None
+    for m in modules {
+        if m.name == "Std.Task" {
+            for i in m.items {
+                if i.name == "TaskGroup" {
+                    group = .Some(i.clone())
+                }
+            }
+        }
+    }
+    assert group.is_some()
+    let .Some(group) = group else {
+        return
+    }
+    assert group.signature == "effect TaskGroup[E, R]"
+    assert group.children.len() > 0
+    assert group.children[0].signature.starts_with("fn start[A](")
+}
+
+test "markdown_pages" {
+    let modules = docs([("main.emel", MAIN_SHAPES), ("shapes.emel", SHAPES)], false)?
+    let files = emela.driver.render_markdown("app", modules)
+    let want: Vec<str> = ["index.md", "Main.md", "Shapes.md"]
+    assert file_paths(files) == want
+    provide { std.sys.Host } {
+        snapshot.check("$SNAPSHOTS/tests__project__doc__markdown_index.snap", files[0].text())
+    }
+    // A module with nothing public gets a page with only its name.
+    assert files[1].text() == "# Main\n"
+    provide { std.sys.Host } {
+        snapshot.check("$SNAPSHOTS/tests__project__doc__markdown_shapes.snap", files[2].text())
+    }
+}
+
+test "html_pages" {
+    let modules = docs([("main.emel", MAIN_SHAPES), ("shapes.emel", SHAPES)], false)?
+    let files = emela.driver.render_html("app", modules)
+    let want: Vec<str> = ["index.html", "style.css", "Main.html", "Shapes.html"]
+    assert file_paths(files) == want
+    let shapes = files[3].text()
+    // Type names in signatures link to their item on the same page.
+    assert shapes.contains("-&gt; <a class=\"ty\" href=\"#Point\">Point</a>")
+    // Children can be linked to.
+    assert shapes.contains("<li id=\"Shape.Circle\">")
+    provide { std.sys.Host } {
+        snapshot.check("$SNAPSHOTS/tests__project__doc__html_shapes.snap", shapes)
+    }
+}
+
+test "html_links_across_modules_and_escapes_raw_html" {
+    let modules = docs([
+        ("main.emel", "import Box\n\nfn main() -> Int { 0 }\n"),
+        ("box.emel", "import Std.Duration.{Duration}\n\n## Waits. <script>alert(1)</script>\npub fn wait(d: Duration) -> Option[Int] { None }\n"),
+    ], false)?
+    let all = docs([("main.emel", MAIN)], true)?
+    all.append_move(move modules)
+    all.sort_by { a, b => a.name.cmp(b.name) }
+    let files = emela.driver.render_html("app", all)
+    let page = for f in files {
+        if f.path == "Box.html" {
+            break f.text()
+        }
+    } else {
+        ""
+    }
+    assert !page.is_empty()
+    // Defined in exactly one other module: linked to that page.
+    assert page.contains("<a class=\"ty\" href=\"Std.Duration.html#Duration\">Duration</a>")
+    assert page.contains("<a class=\"ty\" href=\"Prelude.html#Option\">Option</a>")
+    // Raw HTML in a doc stays text.
+    assert page.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !page.contains("<script>")
+}
+
+/// `spec ` followed by a digit or `chapter` somewhere in the line: a citation by number.
+priv fn cites_by_number(line: str) -> bool {
+    let at: u64 = 0
+    while (try line.find_from("spec ", at)).ok() is .Some(i) {
+        let rest: str = line[i + 5..].clone()
+        if (!rest.is_empty() && rest.byte(0) >= '0' && rest.byte(0) <= '9') || rest.starts_with("chapter") {
+            return true
+        }
+        at = i + 1
+    }
+    false
+}
+
+priv fn visit_sources(dir: str, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let entries = std.sys.Fs.list(dir)?
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    for entry in entries {
+        let path = std.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            visit_sources(path, mut found)?
+            continue
+        }
+        let text = std.sys.Fs.read_text(path)?
+        let lines = emela.driver.markdown_lines(text)
+        for n in 0..lines.len() {
+            if cites_by_number(lines[n]) {
+                found.push("$path:${n + 1}: ${lines[n]}")
+            }
+        }
+    }
+}
+
+/// The bundled modules cite the specification by section name (`[effect.host]`), not by number
+/// (#686). Numbers change when sections move. Covers `##` and `#` comments and the host files.
+test "core_sources_cite_sections_by_name" {
+    provide { std.sys.Host } {
+        let found: Vec<str> = []
+        visit_sources("../crates/emela-core/lib", mut found)?
+        assert std.text.join(found, "\n") == ""
+    }
+}
+
+/// Every `pub` declaration of core and std, and every operation of an effect and function of a
+/// trait, has a `##` doc comment, so that its page in `emela doc --std` says what it is (#686).
+test "core_docs_describe_every_public_item" {
+    let modules = docs([("main.emel", MAIN)], true)?
+    let missing: Vec<str> = []
+    for module in modules {
+        for item in module.items {
+            if std.text.trim(item.doc).is_empty() {
+                missing.push("${module.name}.${item.name}")
+            }
+            if item.kind is .Effect | .Trait {
+                for child in item.children {
+                    if std.text.trim(child.doc).is_empty() {
+                        missing.push("${module.name}.${item.name}.${child.name}")
+                    }
+                }
+            }
+        }
+    }
+    let none: Vec<str> = []
+    assert missing == none
+}
+
+/// Notes on how core and std are implemented are `#` comments, not `##` doc comments, so they do
+/// not show in `emela doc --std` or in hover (#686).
+test "core_docs_leave_out_implementation_notes" {
+    let modules = docs([("main.emel", MAIN)], true)?
+    let found: Vec<str> = []
+    for module in modules {
+        for item in module.items {
+            let all: Vec<str> = [item.doc.clone()]
+            for c in item.children {
+                all.push(c.doc.clone())
+            }
+            for doc in all {
+                if doc.contains(".emel") || doc.contains("external function boundary") {
+                    found.push("${module.name}.${item.name}: $doc")
+                }
+            }
+        }
+    }
+    assert std.text.join(found, "\n") == ""
+}

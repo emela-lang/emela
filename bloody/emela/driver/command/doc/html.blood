@@ -1,0 +1,8 @@
+/// Writing the collected docs as HTML.
+namespace emela.driver
+
+// pending: the port of `command/doc/html.rs` (stub: an index with the title only).
+pub fn render_html(title: str, modules: [DocModule]) -> Vec<OutputFile> {
+    let _ = modules.len()
+    [OutputFile.of_text("index.html", title)]
+}
