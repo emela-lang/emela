@@ -1,0 +1,60 @@
+/// The integration tests of `crates/emela-syntax/tests`, one file per Rust test module, and the
+/// helpers they share.
+namespace emela.syntax.tests
+
+/// The Rust crate, from the workspace root where `blood test` runs.
+priv const CRATE: str = "../crates/emela-syntax"
+
+/// The `.emel` files in `dir`, sorted by name, as insta's glob visits them.
+priv fn emel_files(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => []
+    }
+    for e in entries {
+        if e.name.ends_with(".emel") {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    names
+}
+
+/// The text of the file at `path`, or `""` when it cannot be read.
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => ""
+        std.Malformed { .. } => ""
+    }
+}
+
+/// Every `.rs` file in the Rust crate's `tests` directory that is not a test binary of its own
+/// is declared in its `main.rs`. Without the declaration Cargo would not build it, and its tests
+/// would not run.
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let dir = "$CRATE/tests"
+        let main = read("$dir/main.rs")
+        let lines = main.lines()
+        let entries = std.sys.Fs.list(dir) catch {
+            std.sys.IoError { .. } => []
+        }
+        assert entries.len() > 0
+        for e in entries {
+            if !e.name.ends_with(".rs") {
+                continue
+            }
+            let module: str = e.name[..e.name.len() - 3].clone()
+            if module == "main" {
+                continue
+            }
+            let declared = false
+            for line in lines {
+                if line == "mod $module;" {
+                    declared = true
+                }
+            }
+            std.r#test.assert_eq("tests/${e.name} is declared in tests/main.rs", declared, true)
+        }
+    }
+}
