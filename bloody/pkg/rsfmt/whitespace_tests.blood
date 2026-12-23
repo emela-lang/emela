@@ -30,3 +30,65 @@ test "trim leaves non-whitespace ends alone" {
     assert trim_start(" \u{3000} ") == ""
     assert trim_end(" \u{3000} ") == ""
 }
+
+/// A random text over letters, ASCII and Unicode whitespace, and characters that look blank but
+/// are not whitespace.
+priv fn random_text(mut tape: std.Tape) -> str {
+    let alphabet: Vec<u32> = ['a', 'b', 0xE9, ' ', '\t', '\n', 0x0B, 0xA0, 0x3000, 0x2028, 0x200B, 0x1680, 0x85]
+    let s = ""
+    for _ in 0..tape.uint_span(0, 12) {
+        std.text.push_char(mut s, std.text.Char(alphabet[tape.pick(alphabet.len())]))
+    }
+    s
+}
+
+/// `s` without its whitespace characters.
+priv fn without_whitespace(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if !is_whitespace(c) {
+            std.text.push_char(mut out, std.text.Char(c))
+        }
+    }
+    out
+}
+
+priv fn has_whitespace(s: str) -> bool {
+    for c in s.chars() {
+        if is_whitespace(c) {
+            return true
+        }
+    }
+    false
+}
+
+/// Laws the examples above only show: `split_whitespace` keeps every other character and gives
+/// non-empty pieces without whitespace, and `trim` is `trim_start` after `trim_end`, idempotent,
+/// and leaves no whitespace at either end.
+test "split_whitespace and trim keep their laws on random text" (seed: u64, mut tape: std.Tape) {
+    for _ in 0..50 {
+        let s = random_text(mut tape)
+        let pieces = split_whitespace(s)
+        let joined = ""
+        for p in pieces {
+            assert !p.is_empty() && !has_whitespace(p)
+            joined.push(p)
+        }
+        assert joined == without_whitespace(s)
+        let t = trim(s)
+        assert t == trim_start(trim_end(s)) && trim(t) == t
+        if !t.is_empty() {
+            assert std.text.join(split_whitespace(t), " ") == std.text.join(pieces, " ")
+            let first: u32 = std.text.decode_char(t, 0).c
+            let last: u32 = first
+            let at: u64 = 0
+            while at < t.len() {
+                let d = std.text.decode_char(t, at)
+                let c: u32 = d.c
+                last = c
+                at += d.len
+            }
+            assert !is_whitespace(first) && !is_whitespace(last)
+        }
+    }
+}
