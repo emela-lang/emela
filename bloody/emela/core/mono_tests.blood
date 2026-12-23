@@ -1,0 +1,419 @@
+/// Monomorphization against the Rust implementation. The Rust tests of the pass
+/// (`crates/emela-core/tests/mono.rs`) lower from source, which needs lowering; until it is
+/// ported, `mono/testdata/mono_oracle.rs`, built against the reference commit, monomorphizes
+/// hand-built modules, and `mono/testdata/mono_oracle.txt` is its output: per module the dump,
+/// the roots, the origins, the missing impls, the error displays and the verifier's verdict.
+/// These tests build the same modules and compare section by section.
+namespace emela.core.mono
+
+/// The section of the oracle's output headed `== name` (with the heading).
+priv fn oracle_section(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("emela/core/mono/testdata/mono_oracle.txt")?
+    let head = "== $name\n"
+    let start = text.find(head) ?? text.len()
+    let rest: str = text[start..]
+    let end = rest.find_from("\n== ", 1) ?? (rest.len() - 1)
+    rest[..end + 1].clone()
+}
+
+priv fn fn_names(m: emela.core.Module, fs: [emela.core.FnId]) -> str {
+    let names: Vec<str> = []
+    for f in fs {
+        names.push(m.functions[f.index()].name.clone())
+    }
+    std.text.join(names, ", ")
+}
+
+priv fn verified(m: emela.core.Module) -> str {
+    match emela.core.verify_monomorphic(m) {
+        .Ok(_) => "ok"
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push(e.to_string())
+            }
+            std.text.join(lines, "; ")
+        }
+    }
+}
+
+/// What the oracle's `report` prints for `monomorphize_traced(m, roots)`.
+priv fn report(name: str, m: emela.core.Module, roots: [emela.core.FnId]) -> str {
+    let out = emela.core.monomorphize_traced(m, roots)
+    let s = "== $name\n"
+    s.push(emela.core.dump(out.module))
+    s.push("roots: ${fn_names(out.module, out.roots)}\n")
+    s.push("origins:\n")
+    for i in 0..out.origins.len() {
+        if out.origins[i] is .Some(o) {
+            s.push("  ${out.module.functions[i].name} <- ${m.functions[o.index()].name}\n")
+        }
+    }
+    for missing in out.missing_impls {
+        s.push("missing: ${missing.0} for ${missing.1}\n")
+    }
+    let ids: Vec<emela.core.EnumId> = out.module.error_display.keys()
+    ids.sort()
+    for id in ids {
+        let shown: str = match out.module.error_display.lookup(id) {
+            .Some(.Impl(f)) => out.module.functions[f.index()].name.clone()
+            _ => "structure"
+        }
+        s.push("error display: ${out.module.enums[id.index()].name} by $shown\n")
+    }
+    s.push("verify: ${verified(out.module)}\n")
+    s
+}
+
+/// What the oracle's `report_from` prints for `monomorphize_from(m, roots)`.
+priv fn report_from(name: str, m: emela.core.Module, roots: [emela.core.FnId]) -> str {
+    let (out, rs) = emela.core.monomorphize_from(m, roots)
+    let s = "== $name\n"
+    s.push(emela.core.dump(out))
+    let names: Vec<str> = []
+    for r in rs {
+        names.push(match r {
+            .Some(f) => out.functions[f.index()].name.clone()
+            .None => "-"
+        })
+    }
+    s.push("roots: ${std.text.join(names, ", ")}\n")
+    s.push("verify: ${verified(out)}\n")
+    s
+}
+
+priv fn enum_def(name: str, params: u64, move variants: Vec<emela.core.VariantDef>) -> emela.core.EnumDef {
+    emela.core.EnumDef { name: name.clone(), params, variants, error: false, external: false }
+}
+
+/// `id[A](x: A) -> A`, called at Int and at String from `main`.
+priv fn generic_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let id = m.declare("id", false)
+    let x = m.local("x", a)
+    m.define(id, [x], a, emela.core.build.var(x))
+    m.functions[id.index()].type_params = 1
+    let main = m.declare("main", true)
+    let r1 = m.local("r1", emela.core.TypeId.INT)
+    let r2 = m.local("r2", emela.core.TypeId.STRING)
+    let body = emela.core.build.let_(
+        r1,
+        emela.core.build.call_ty(id, [emela.core.TypeId.INT], [emela.core.build.int(1)]),
+        emela.core.build.let_(
+            r2,
+            emela.core.build.call_ty(id, [emela.core.TypeId.STRING], [emela.core.build.string("s")]),
+            emela.core.build.unit(),
+        ),
+    )
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    (m, [main])
+}
+
+test "a generic function gets one copy per type it is called at, named after the types" {
+    let (m, roots) = generic_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("generic")?
+        assert report("generic", m, roots) == want
+    }
+}
+
+/// A trait with an impl for `Point`, a generic impl for `Box[A]` and a default method, called
+/// for both and for `Int`, which has no impl.
+priv fn traits_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let point = m.add_enum(enum_def("Point", 0, [emela.core.VariantDef.positional("Point", [emela.core.TypeId.INT])]))
+    let boxed = m.add_enum(enum_def("Box", 1, [emela.core.VariantDef.positional("Box", [a])]))
+    let point_ty = m.enum_type(point, [])
+    let box_a = m.enum_type(boxed, [a])
+    let box_point = m.enum_type(boxed, [point_ty])
+    let pc = emela.core.CtorRef { enum_id: point, variant: 0 }
+    let bc = emela.core.CtorRef { enum_id: boxed, variant: 0 }
+    let size = m.declare("Size.size", false)
+    let s = m.local("self", a)
+    m.define(size, [s], emela.core.TypeId.INT, emela.core.build.int(0))
+    m.functions[size.index()].type_params = 1
+    let double = m.declare("Size.double", false)
+    let d = m.local("self", a)
+    let doubled = emela.core.build.bin(
+        .Mul,
+        .Int,
+        emela.core.build.call_ty(size, [a], [emela.core.build.var(d)]),
+        emela.core.build.int(2),
+    )
+    m.define(double, [d], emela.core.TypeId.INT, move doubled)
+    m.functions[double.index()].type_params = 1
+    let point_size = m.declare("Point: Size.size", false)
+    let p = m.local("self", point_ty)
+    m.define(point_size, [p], emela.core.TypeId.INT, emela.core.build.field(emela.core.build.var(p), pc, 0))
+    let box_size = m.declare("Box: Size.size", false)
+    let b = m.local("self", box_a)
+    let inner = emela.core.build.call_ty(size, [a], [emela.core.build.field(emela.core.build.var(b), bc, 0)])
+    m.define(box_size, [b], emela.core.TypeId.INT, move inner)
+    m.functions[box_size.index()].type_params = 1
+    m.dispatch.insert(size, emela.core.Dispatch { impls: [(point_ty, point_size), (box_a, box_size)], ..emela.core.Dispatch.new() })
+    m.dispatch.insert(double, emela.core.Dispatch { default: true, ..emela.core.Dispatch.new() })
+    let main = m.declare("main", true)
+    let pv = m.local("p", point_ty)
+    let n1 = m.local("n1", emela.core.TypeId.INT)
+    let bx = m.local("bx", box_point)
+    let n2 = m.local("n2", emela.core.TypeId.INT)
+    let n3 = m.local("n3", emela.core.TypeId.INT)
+    let body = emela.core.build.let_(pv, emela.core.build.ctor(pc, [emela.core.build.int(3)]),
+        emela.core.build.let_(n1, emela.core.build.call_ty(double, [point_ty], [emela.core.build.var(pv)]),
+        emela.core.build.let_(bx, emela.core.build.ctor_ty(bc, [point_ty], [emela.core.build.var(pv)]),
+        emela.core.build.let_(n2, emela.core.build.call_ty(size, [box_point], [emela.core.build.var(bx)]),
+        emela.core.build.let_(n3, emela.core.build.call_ty(size, [emela.core.TypeId.INT], [emela.core.build.int(1)]),
+        emela.core.build.unit())))))
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    (m, [main])
+}
+
+test "a trait call becomes a call of the impl for the type, a default method is copied per type, and a type without an impl is reported" {
+    let (m, roots) = traits_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("traits")?
+        assert report("traits", m, roots) == want
+    }
+}
+
+/// Derived Eq, Ord and Show of enums, one of which has a field whose Show is written, with
+/// `==`, interpolation, `dbg` and an assert on them, and a failure with an error enum.
+priv fn derived_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let ordering = m.add_enum(enum_def("Ordering", 0, [
+        emela.core.VariantDef.unit("Less"),
+        emela.core.VariantDef.unit("Equal"),
+        emela.core.VariantDef.unit("Greater"),
+    ]))
+    let ordering_ty = m.enum_type(ordering, [])
+    let color = m.add_enum(enum_def("Color", 0, [
+        emela.core.VariantDef.unit("Red"),
+        emela.core.VariantDef.positional("Rgb", [emela.core.TypeId.INT, emela.core.TypeId.STRING]),
+    ]))
+    let dur = m.add_enum(enum_def("Dur", 0, [emela.core.VariantDef.positional("Dur", [emela.core.TypeId.INT])]))
+    let dur_ty = m.enum_type(dur, [])
+    let list_dur = m.list(dur_ty)
+    let shape = m.add_enum(enum_def("Shape", 0, [
+        emela.core.VariantDef.named("Sq", [("side", emela.core.TypeId.INT), ("d", dur_ty)]),
+        emela.core.VariantDef.unit("Dot"),
+    ]))
+    let plain = m.add_enum(enum_def("Plain", 0, [emela.core.VariantDef.positional("Plain", [dur_ty, list_dur])]))
+    let oops = m.add_enum(emela.core.EnumDef {
+        error: true
+        ..enum_def("Oops", 0, [emela.core.VariantDef.named("Oops", [("d", dur_ty)])])
+    })
+    let color_ty = m.enum_type(color, [])
+    let shape_ty = m.enum_type(shape, [])
+    let plain_ty = m.enum_type(plain, [])
+    let oops_ty = m.enum_type(oops, [])
+    let eq = m.declare("Eq.eq", false)
+    let e1 = m.local("self", a)
+    let e2 = m.local("other", a)
+    m.define(eq, [e1, e2], emela.core.TypeId.BOOL, emela.core.build.bool(false))
+    m.functions[eq.index()].type_params = 1
+    let cmp = m.declare("Ord.compare", false)
+    let c1 = m.local("self", a)
+    let c2 = m.local("other", a)
+    m.define(cmp, [c1, c2], ordering_ty, emela.core.build.ctor(emela.core.CtorRef { enum_id: ordering, variant: 1 }, []))
+    m.functions[cmp.index()].type_params = 1
+    let show = m.declare("Show.show", false)
+    let s1 = m.local("self", a)
+    m.define(show, [s1], emela.core.TypeId.STRING, emela.core.build.string(""))
+    m.functions[show.index()].type_params = 1
+    let dur_show = m.declare("Dur: Show.show", false)
+    let ds = m.local("self", dur_ty)
+    m.define(dur_show, [ds], emela.core.TypeId.STRING, emela.core.build.string("d"))
+    m.traits = emela.core.PreludeTraits { eq: .Some(eq), compare: .Some(cmp), show: .Some(show) }
+    m.dispatch.insert(eq, emela.core.Dispatch { derived: .Some(emela.core.Derived { op: .Eq, enums: [color, shape, dur] }), ..emela.core.Dispatch.new() })
+    m.dispatch.insert(cmp, emela.core.Dispatch { derived: .Some(emela.core.Derived { op: .Compare, enums: [color, shape, dur] }), ..emela.core.Dispatch.new() })
+    m.dispatch.insert(show, emela.core.Dispatch {
+        impls: [(dur_ty, dur_show)]
+        derived: .Some(emela.core.Derived { op: .Show, enums: [color, shape] })
+        ..emela.core.Dispatch.new()
+    })
+    m.trait_impls = [emela.core.TraitImpls { builtin: .Some(.Show), impls: [(dur_ty, []), (color_ty, []), (shape_ty, []), (oops_ty, [])] }]
+    m.show_trait = .Some(0)
+    let main = m.declare("main", true)
+    let c = m.local("c", color_ty)
+    let sh = m.local("s", shape_ty)
+    let pl = m.local("p", plain_ty)
+    let b1 = m.local("b1", emela.core.TypeId.BOOL)
+    let b2 = m.local("b2", emela.core.TypeId.BOOL)
+    let t1 = m.local("t1", emela.core.TypeId.STRING)
+    let t2 = m.local("t2", emela.core.TypeId.STRING)
+    let o1 = m.local("o1", ordering_ty)
+    let x1 = m.local("x1", shape_ty)
+    let x2 = m.local("x2", plain_ty)
+    let u1 = m.local("u1", emela.core.TypeId.UNIT)
+    let sq = emela.core.CtorRef { enum_id: shape, variant: 0 }
+    let dc = emela.core.CtorRef { enum_id: dur, variant: 0 }
+    let pc = emela.core.CtorRef { enum_id: plain, variant: 0 }
+    let assert_expr = emela.core.Expr.Assert(emela.core.Assert {
+        cond: .Compare { op: .Eq, op_ty: .Structural, ty: shape_ty, lhs: .Var(sh), rhs: .Var(sh) }
+        text: "s == s"
+        location: .Some("main.emel:9:3")
+    })
+    let text = emela.core.Expr.Concat([
+        emela.core.build.lit_part("s="),
+        emela.core.build.value_part(.Var(sh), shape_ty),
+        emela.core.build.lit_part(" c="),
+        emela.core.build.value_part(.Var(c), color_ty),
+    ])
+    let body = emela.core.build.let_(c, emela.core.build.ctor(emela.core.CtorRef { enum_id: color, variant: 1 }, [emela.core.build.int(1), emela.core.build.string("x")]),
+        emela.core.build.let_(sh, emela.core.build.ctor(sq, [emela.core.build.int(2), emela.core.build.ctor(dc, [emela.core.build.int(5)])]),
+        emela.core.build.let_(pl, emela.core.build.ctor(pc, [emela.core.build.ctor(dc, [emela.core.build.int(6)]), emela.core.build.list(dur_ty, [])]),
+        emela.core.build.let_(b1, emela.core.build.call_ty(eq, [color_ty], [.Var(c), .Var(c)]),
+        emela.core.build.let_(b2, emela.core.build.bin(.Ne, .Structural, .Var(sh), .Var(sh)),
+        emela.core.build.let_(t1, move text,
+        emela.core.build.let_(t2, emela.core.build.call_ty(show, [color_ty], [.Var(c)]),
+        emela.core.build.let_(o1, emela.core.build.call_ty(cmp, [shape_ty], [.Var(sh), .Var(sh)]),
+        emela.core.build.let_(x1, emela.core.build.builtin_ty(.Dbg, [shape_ty], [.Var(sh)]),
+        emela.core.build.let_(x2, emela.core.build.builtin_ty(.Dbg, [plain_ty], [.Var(pl)]),
+        emela.core.build.let_(u1, move assert_expr, emela.core.build.unit())))))))))))
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    let thrower = m.declare("thrower", true)
+    let thrown = emela.core.build.fail(emela.core.build.ctor(emela.core.CtorRef { enum_id: oops, variant: 0 }, [emela.core.build.ctor(dc, [emela.core.build.int(7)])]))
+    m.define(thrower, [], emela.core.TypeId.UNIT, move thrown)
+    m.functions[thrower.index()].fails = true
+    (m, [main, thrower])
+}
+
+test "derived Eq, Ord and Show are generated per type, and Show reaches written impls in dbg, interpolation, asserts and error displays" {
+    let (m, roots) = derived_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("derived")?
+        assert report("derived", m, roots) == want
+    }
+}
+
+/// A function generic in a set type parameter that takes the evidence table, called with a set
+/// that needs no table and with one that does, and a function used as a value.
+priv fn evidence_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let p0 = m.type_param(0)
+    let set = m.intern(.Set(emela.core.SetSummary { fails: false, suspends: false, ev: false, params: [p0] }))
+    let work = m.declare("work", false)
+    let x = m.local("x", emela.core.TypeId.INT)
+    let ev = m.local("ev", emela.core.TypeId.EVIDENCE)
+    m.define(work, [x, ev], emela.core.TypeId.INT, emela.core.build.var(x))
+    m.functions[work.index()].type_params = 1
+    m.functions[work.index()].set_params = [0]
+    m.functions[work.index()].fails = true
+    m.functions[work.index()].sets = .Some(emela.core.FnSets { errors: set, effects: set })
+    let helper = m.declare("helper", false)
+    let y = m.local("y", emela.core.TypeId.INT)
+    m.define(helper, [y], emela.core.TypeId.INT, emela.core.build.var(y))
+    let empty = m.intern(.Set(emela.core.SetSummary.empty()))
+    let full = m.intern(.Set(emela.core.SetSummary { fails: true, suspends: false, ev: true, params: [] }))
+    let fty = m.func(emela.core.FnType { params: [emela.core.TypeId.INT], ret: emela.core.TypeId.INT, fails: false, suspends: false, ev: true, uses: false, sets: .None })
+    let main = m.declare("main", true)
+    let r1 = m.local("r1", emela.core.TypeId.INT)
+    let r2 = m.local("r2", emela.core.TypeId.INT)
+    let h = m.local("h", fty)
+    let body = emela.core.build.let_(r1, emela.core.build.call_ty(work, [empty], [emela.core.build.int(1), .Provide { base: .None, bindings: [] }]),
+        emela.core.build.let_(r2, emela.core.build.call_ty(work, [full], [emela.core.build.int(2), .Provide { base: .None, bindings: [] }]),
+        emela.core.build.let_(h, emela.core.build.fn_ref(helper), emela.core.build.unit())))
+    m.define(main, [], emela.core.TypeId.UNIT, move body)
+    (m, [main])
+}
+
+test "a copy whose set needs no evidence table drops its parameter, and a function used as a value goes through an entry that takes one" {
+    let (m, roots) = evidence_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("evidence")?
+        assert report("evidence", m, roots) == want
+    }
+}
+
+/// A generic enum with a capability field (`type Held[T](cell: use Cell[T])`).
+priv fn capability_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let cell_a = m.add_effect(emela.core.EffectDef {
+        name: "Cell[$$Held.0]"
+        decl: "Cell"
+        args: [a]
+        ops: [emela.core.OpDef.new("get", [], a)]
+        label_of: .None
+        display: .None
+    })
+    let cell_int = m.add_effect(emela.core.EffectDef {
+        name: "Cell[Int]"
+        decl: "Cell"
+        args: [emela.core.TypeId.INT]
+        ops: [emela.core.OpDef.new("get", [], emela.core.TypeId.INT)]
+        label_of: .None
+        display: .None
+    })
+    let h_a = m.handler(cell_a)
+    let held = m.add_enum(enum_def("Held", 1, [emela.core.VariantDef.positional("Held", [h_a])]))
+    let h_int = m.handler(cell_int)
+    let held_int = m.enum_type(held, [emela.core.TypeId.INT])
+    let held_ctor = emela.core.CtorRef { enum_id: held, variant: 0 }
+    let hold = m.declare("hold", true)
+    let c = m.local("c", h_int)
+    m.define(hold, [c], held_int, emela.core.build.ctor_ty(held_ctor, [emela.core.TypeId.INT], [.Var(c)]))
+    let peek = m.declare("peek", true)
+    let hv = m.local("h", held_int)
+    let body = emela.core.build.call_op(
+        emela.core.build.field(.Var(hv), held_ctor, 0),
+        cell_int,
+        0,
+        [],
+        emela.core.build.CallMarks { fails: false, suspends: false },
+    )
+    m.define(peek, [hv], emela.core.TypeId.INT, move body)
+    (m, [hold, peek])
+}
+
+test "a capability field of a generic enum becomes a type parameter of its own" {
+    let (m, roots) = capability_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("capability")?
+        assert report("capability", m, roots) == want
+    }
+}
+
+/// Generic roots: one taking an argument (exported, with host names) and one taking none.
+priv fn roots_module() -> (emela.core.Module, Vec<emela.core.FnId>) {
+    let m = emela.core.Module.new()
+    let a = m.type_param(0)
+    let idx = m.declare("idx", true)
+    let x = m.local("x", a)
+    m.define(idx, [x], a, emela.core.build.var(x))
+    m.functions[idx.index()].type_params = 1
+    m.functions[idx.index()].host_exports = [emela.core.HostExport { target: "js", interface: .None, name: "idx" }]
+    let t = m.declare("t", true)
+    let v = m.local("v", a)
+    let body = emela.core.build.let_(v, emela.core.build.builtin_ty(.Panic, [], [emela.core.build.string("no")]), emela.core.build.unit())
+    m.define(t, [], emela.core.TypeId.UNIT, move body)
+    m.functions[t.index()].type_params = 1
+    (m, [idx, t])
+}
+
+test "a generic root is instantiated at Any keeping its name when traced" {
+    let (m, roots) = roots_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("roots traced")?
+        assert report("roots traced", m, roots) == want
+    }
+}
+
+test "a generic root is instantiated at Never only when it takes no arguments" {
+    let (m, roots) = roots_module()
+    provide { std.sys.Host } {
+        let want = oracle_section("roots from")?
+        assert report_from("roots from", m, roots) == want
+    }
+}
+
+test "monomorphizing from the exported functions gives what tracing from them gives" {
+    let (m, _) = generic_module()
+    let out = emela.core.monomorphize(m)
+    let traced = emela.core.monomorphize_traced(m, exported(m))
+    assert emela.core.dump(out) == emela.core.dump(traced.module)
+    assert traced.origin(emela.core.FnId.from_index(1)) == .Some(emela.core.FnId.from_index(0))
+}
