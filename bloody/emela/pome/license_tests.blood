@@ -1,0 +1,63 @@
+namespace emela.pome
+
+test "accepts_license_expressions" {
+    for text in [
+        "MIT",
+        "MIT OR Apache-2.0",
+        "Apache-2.0 AND MIT",
+        "Apache-2.0 WITH LLVM-exception",
+        "LicenseRef-Acme-Internal",
+        "DocumentRef-spdx-tool-1.2:LicenseRef-MIT-Style-2",
+        "GPL-2.0+",
+        "GPL-2.0-or-later WITH Classpath-exception-2.0 OR MIT",
+        "(MIT OR Apache-2.0) AND BSD-3-Clause",
+        "((MIT))",
+        "(MIT)AND(Apache-2.0)",
+        "  MIT  ",
+        "MIT\tOR\nApache-2.0",
+        // Identifiers are not checked against the SPDX License List.
+        "No-Such-License-1.0",
+        "0BSD",
+        // Not in the list, but an identifier as far as the syntax goes.
+        "MIT WITH AdditionRef-x",
+    ] {
+        std.test.assert_msg(is_license_expression(text), text)
+    }
+}
+
+test "rejects_what_is_not_a_license_expression" {
+    for text in [
+        "",
+        "   ",
+        "MIT/Apache-2.0",
+        "MIT, Apache-2.0",
+        "MIT OR",
+        "OR MIT",
+        "MIT Apache-2.0",
+        "MIT AND OR Apache-2.0",
+        // The operators are in upper case.
+        "MIT or Apache-2.0",
+        "MIT And Apache-2.0",
+        // `+` follows a license identifier directly, and not a reference.
+        "GPL-2.0 +",
+        "LicenseRef-x+",
+        "MIT++",
+        // `WITH` takes a simple expression on the left and an exception identifier on the right.
+        "(MIT OR Apache-2.0) WITH LLVM-exception",
+        "MIT WITH (LLVM-exception)",
+        "MIT WITH LLVM-exception WITH Other-exception",
+        "MIT WITH",
+        // References need an idstring.
+        "LicenseRef-",
+        "DocumentRef-x:MIT",
+        "DocumentRef-:LicenseRef-x",
+        "DocumentRef-x:LicenseRef-",
+        "(MIT",
+        "MIT)",
+        "()",
+        "MIT_2",
+        "AND",
+    ] {
+        std.test.assert_msg(!is_license_expression(text), text)
+    }
+}

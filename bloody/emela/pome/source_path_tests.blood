@@ -1,0 +1,97 @@
+namespace emela.pome
+
+priv fn sp(s: str) -> SourcePath fails { SourcePathError } {
+    SourcePath.parse(s)?
+}
+
+test "accepts_source_paths" {
+    for p in ["github.com/emela-lang/stdlib", "github.com/Acme/Json-Codec", "git.example.co.jp/a/b/c", "github.com/acme/http/v2"] {
+        assert SourcePath.parse(p)?.as_str() == p
+    }
+}
+
+test "rejects_malformed_paths" {
+    for p in [
+        "",
+        "github.com",
+        "GitHub.com/a/b",
+        "localhost/a",
+        "https://github.com/a/b",
+        "github.com/a/b.git",
+        "github.com/a/../b",
+        "github.com/a//b",
+        "github.com/.hidden/b",
+        "github.com/a/b.",
+        "github.com/a/v0",
+        "github.com/a/b/v1",
+        "github.com/a/b/v02",
+        "github.com/v2",
+        "github.com/acme",
+        "github.com/acme/v2",
+    ] {
+        assert (try SourcePath.parse(p)).is_err()
+    }
+}
+
+test "reads_command_input" {
+    for input in ["github:acme/x", "https://github.com/acme/x.git", "github.com/acme/x"] {
+        assert SourcePath.from_input(input)?.as_str() == "github.com/acme/x"
+    }
+}
+
+test "splits_the_major_suffix" {
+    let v2 = sp("github.com/acme/http/v2")?
+    assert v2.major() == .Some(2)
+    assert v2.repository() == "github.com/acme/http"
+    assert v2.last_element() == "http"
+    let v1 = sp("github.com/acme/http")?
+    assert v1.major() == .None
+    assert v1.repository() == "github.com/acme/http"
+    assert sp("github.com/acme/v2/x")?.major() == .None
+}
+
+test "finds_a_pome_in_a_directory_of_a_github_repository" {
+    let p = sp("github.com/emela-lang/x/platform-cloudflare")?
+    assert p.repository() == "github.com/emela-lang/x"
+    assert p.directory() == .Some("platform-cloudflare")
+    assert p.last_element() == "platform-cloudflare"
+    assert p.tag(Version.parse("v0.1.0")?) == "platform-cloudflare/v0.1.0"
+    let tagged = p.version_of_tag("platform-cloudflare/v0.1.0")
+    assert tagged.is_some()
+    if tagged is .Some(t) {
+        assert t.as_str() == "v0.1.0"
+    }
+    assert p.version_of_tag("v0.1.0").is_none()
+    assert p.version_of_tag("other/v0.1.0").is_none()
+
+    let v2 = sp("github.com/emela-lang/x/a/b/v2")?
+    assert v2.repository() == "github.com/emela-lang/x"
+    assert v2.directory() == .Some("a/b")
+    assert v2.last_element() == "b"
+    let tagged2 = v2.version_of_tag("a/b/v2.1.0")
+    assert tagged2.is_some()
+    if tagged2 is .Some(t) {
+        assert t.as_str() == "v2.1.0"
+    }
+    assert v2.version_of_tag("a/b/v1.0.0").is_none()
+
+    let root = sp("github.com/emela-lang/x")?
+    assert root.repository() == "github.com/emela-lang/x"
+    assert root.directory() == .None
+    assert root.version_of_tag("platform-cloudflare/v0.1.0").is_none()
+    // Other hosts: the whole path is the repository.
+    let other = sp("git.example.com/a/b/c")?
+    assert other.repository() == "git.example.com/a/b/c"
+    assert other.directory() == .None
+}
+
+test "matches_versions_to_the_major" {
+    let v1 = sp("github.com/acme/http")?
+    let v2 = sp("github.com/acme/http/v2")?
+    assert v1.is_version_of(Version.parse("v0.3.0")?) && v1.is_version_of(Version.parse("v1.4.0")?) && !v1.is_version_of(Version.parse("v2.0.0")?)
+    assert v2.is_version_of(Version.parse("v2.1.0-rc.1")?) && !v2.is_version_of(Version.parse("v1.4.0")?) && !v2.is_version_of(Version.parse("v3.0.0")?)
+}
+
+test "escapes_uppercase" {
+    assert sp("github.com/Acme/JSON")?.escaped() == "github.com/!acme/!j!s!o!n"
+}
