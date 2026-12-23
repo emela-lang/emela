@@ -2,4 +2,5 @@
 Package {
     name: "snapshot"
     caps: [.Fs]
+    test_caps: [.Fs, .Env]
 }
