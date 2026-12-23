@@ -1,0 +1,771 @@
+/// Tasks (`[task]`): the built-in effects `TaskGroup[E, R]` and `Spawn[E, R]`, the built-in
+/// handlers `Task.Group` and `Task.Background`, the combinators of `Std.Task`, and `Std.Exit`,
+/// `Std.Cause`, `Std.Deferred`, `Std.Semaphore` and `Std.Queue`.
+///
+/// Checks that the bundled sources type-check with the types of `[task]`, that the examples of
+/// chapter 11 pass, and that the programs the chapter rejects stop: E4301 with the note for
+/// effects of tasks, E4003, E4008, E4009, E1213 and E4405.
+///
+/// The output shows declared types, local variable types, and diagnostics of `main.emel`.
+namespace emela.types.tests.task
+
+/// The Rust snapshot of the test `name`.
+priv fn snap(name: str) -> str {
+    "../crates/emela-types/tests/snapshots/tests__task__$name.snap"
+}
+
+/// Type-checks `main.emel` with its `main` and its fns named `test_*` as the entry's main and
+/// tests, and renders each fn's declared type, its local variables' types, and the diagnostics.
+priv fn render(src: str) -> str needs { std.sys.Fs } {
+    let (program, module, resolve_diagnostics) = emela.types.tests.common.resolve_main(src)
+    let in_main = emela.resolve.hir.DefModule.Source(module)
+    let main: Option<emela.resolve.hir.DefId> = .None
+    let tests: Vec<emela.resolve.hir.DefId> = []
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if data.module != in_main {
+            continue
+        }
+        if main.is_none() && data.kind == .Fn && data.name == "main" {
+            main = .Some(def)
+        }
+        if data.name.starts_with("test_") {
+            tests.push(def)
+        }
+    }
+    let types = emela.types.check_program_with(program, emela.types.CheckOptions { entry: .None, main, tests })
+    let cons = types.ty_table.cons
+
+    let out = ""
+    for def in program.defs.ids() {
+        let data = program.def(def)
+        if data.module != in_main || data.kind != .Fn {
+            continue
+        }
+        match types.sigs.get(def) {
+            .Some(sig) => out.push("${data.name}: ${sig.scheme.display(cons)}\n")
+            .None => out.push("${data.name}: <no type>\n")
+        }
+        for local in types.locals.ids() {
+            if types.local_owner.get(local) == .Some(def) {
+                if types.locals.get_view(local) is .Some(ty) {
+                    out.push("  ${program.local(local).name}: ${ty.display(cons)}\n")
+                }
+            }
+        }
+    }
+    for d in resolve_diagnostics {
+        out.push("resolve: $d\n")
+    }
+    emela.types.tests.common.write_diagnostics(mut out, src, cons, types.diags, module)
+    out
+}
+
+/// The module that defines the fn `name`, among the source modules named `module` (`Std.Dynamic`
+/// has an `attempt` too).
+priv fn module_of(program: emela.resolve.hir.Program, name: str, module: str) -> emela.resolve.hir.DefModule {
+    for def in program.defs.ids() {
+        let d = program.def(def)
+        if d.kind != .Fn || d.name != name {
+            continue
+        }
+        if d.module is .Source(m) {
+            if program.modules.get_view(m) is .Some(items) {
+                if std.text.show(items.name) == module {
+                    return d.module.clone()
+                }
+            }
+        }
+    }
+    assert false
+    .Prelude
+}
+
+/// The declared types of `Std.Task`, `Std.Exit`, `Std.Cause` and `Std.Semaphore`, and the
+/// operations of the built-in effects `TaskGroup`, `Spawn`, `Deferred`, `Queue`, `Semaphore` and
+/// `Permit`, as `[task]` writes them. The bundled sources have no diagnostics (the combinators
+/// `all`, `race`, `both`, `map` and `timeout` are written in Emela and type-check).
+test "task_sources_typecheck" {
+    provide { std.sys.Host } {
+        let (program, _, resolve_diagnostics) = emela.types.tests.common.resolve_main("fn unused() { () }\n")
+        assert resolve_diagnostics.is_empty()
+        let types = emela.types.check_program_with(program, emela.types.CheckOptions {})
+        assert types.diags.is_empty()
+        let cons = types.ty_table.cons
+        let modules: Vec<emela.resolve.hir.DefModule> = [
+            module_of(program, "join", "Std.Task"),
+            module_of(program, "attempt", "Std.Exit"),
+            module_of(program, "raise", "Std.Cause"),
+            module_of(program, "with_permits", "Std.Semaphore"),
+        ]
+        let names: Vec<str> = ["TaskGroup", "Spawn", "Deferred", "Queue", "Semaphore", "Permit"]
+        let effects: Vec<emela.resolve.hir.DefId> = []
+        for def in program.defs.ids() {
+            let d = program.def(def)
+            if d.kind == .Effect && names.contains(d.name) {
+                effects.push(def)
+            }
+        }
+        // The built-in effects exist.
+        assert effects.len() == 6
+        let out = ""
+        for def in program.defs.ids() {
+            let data = program.def(def)
+            let in_effect = match data.parent {
+                .Some(p) => effects.contains(p)
+                .None => false
+            }
+            let listed = (modules.contains(data.module) && data.kind == .Fn) || in_effect
+            if !listed {
+                continue
+            }
+            if types.sigs.get(def) is .Some(sig) {
+                out.push("${data.name}: ${sig.scheme.display(cons)}\n")
+            }
+        }
+        snapshot.check(snap("task_sources_typecheck"), out)
+    }
+}
+
+/// The examples of `[task.group]`, `[task.background]`, `[task.combinators]` and
+/// `[task.deferred]`: starting through the capability, joining, the combinators, and Deferred.
+/// Errors of the tasks of a group reach the with's E; the effects they use reach its R, with
+/// Async. The errors of the tasks of a background go to `on_failure`, not to the with.
+test "spec_examples" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("spec_examples"), render(r#"
+import Std.Task.{Task, TaskGroup}
+import Std.Deferred.{Deferred}
+import Std.Cause.{Cause}
+
+error NotFound(id: Int)
+
+type User(name: String)
+type Order(id: Int)
+type Profile(user: User, orders: List[Order])
+type Request(path: String)
+
+effect Users {
+  suspend fn find(id: Int) -> User fails NotFound
+}
+
+effect Log {
+  fn warn(msg: String) -> ()
+}
+
+fn fetch_user(id: Int) -> User fails NotFound uses { Users } {
+  (use Users).find(id)
+}
+
+fn fetch_orders(id: Int) -> List[Order] {
+  [Order(id:)]
+}
+
+fn audit(request: Request) -> () fails NotFound uses { Users } {
+  fetch_user(1)
+  ()
+}
+
+fn respond(request: Request) -> String {
+  request.path
+}
+
+fn profile() {
+  with tasks = Task.Group {
+    user = tasks.start(|| fetch_user(1))
+    orders = tasks.start(|| fetch_orders(1))
+    Profile(user: user.join(), orders: orders.join())
+  }
+}
+
+fn served(request: Request) {
+  log <- Log
+  with bg = Task.Background(on_failure: |cause| log.warn(Cause.to_string(cause))) {
+    bg.start(|| audit(request))
+    respond(request)
+  }
+}
+
+fn pairs() {
+  (user, orders) = Task.both(|| fetch_user(1), || fetch_orders(1))
+  users = Task.map([1, 2], |id| fetch_user(id))
+  firsts = Task.all([|| fetch_user(1), || fetch_user(2)])
+  fastest = Task.race([|| fetch_user(1), || fetch_user(2)])
+  (user, users)
+}
+
+fn signal() -> Int uses { Async } {
+  with ready = Deferred, tasks = Task.Group {
+    tasks.start(|| ready.complete(1))
+    n = ready.await()
+    peek = ready.poll()
+    n
+  }
+}
+"#))
+    }
+}
+
+/// The examples of `[task.semaphore]` and `[task.queue]`, completed into functions. A Semaphore
+/// and a Queue are items of a with before the group whose tasks use them. `with_permits` has the E
+/// and R of `f` plus Async; `try_with_permits` has those of `f` only. `offer` and `take` fail with
+/// `QueueClosed`, which an escape arm removes from E.
+test "semaphore_and_queue" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("semaphore_and_queue"), render(r#"
+import Std.Task.{Task}
+import Std.Semaphore.{Semaphore}
+import Std.Queue.{Queue, QueueClosed}
+
+error NotFound(id: Int)
+
+type User(id: Int)
+type Job(id: Int)
+
+effect Users {
+  fn find(id: Int) -> User fails NotFound
+}
+
+fn load(id: Int) -> User fails NotFound uses { Users } {
+  (use Users).find(id)
+}
+
+fn load_all(ids: List[Int]) {
+  with db = Semaphore(permits: 10) {
+    Task.map(ids, |id| Semaphore.with_permit(db, || load(id)))
+  }
+}
+
+fn weighted(s: use Semaphore, n: Int) {
+  Semaphore.with_permits(s, n, || load(n))
+}
+
+fn tried(s: use Semaphore) {
+  Semaphore.try_with_permit(s, || load(1))
+}
+
+fn tried_n(s: use Semaphore) {
+  Semaphore.try_with_permits(s, 2, || 1)
+}
+
+fn counted(s: use Semaphore) {
+  s.available()
+}
+
+fn run(jobs: List[Job]) {
+  with q = Queue(capacity: 100), tasks = Task.Group {
+    tasks.start(|| {
+      jobs.each(|job| q.offer(job))
+      q.close()
+    })
+    work(q)
+  }
+}
+
+fn work(q: use Queue[Job]) {
+  next = Some(q.take()) escape {
+    QueueClosed -> None
+  }
+  next match {
+    Some(job) -> work(q)
+    None -> ()
+  }
+}
+
+fn taken(q: use Queue[Job]) {
+  q.take()
+}
+
+fn others(q: use Queue[Job]) {
+  (q.try_offer(Job(id: 1)), q.poll(), q.size())
+}
+
+fn query(sql: String) -> List[String] {
+  [sql]
+}
+
+fn spec_semaphore(sql: String) {
+  with db = Semaphore(permits: 10) {
+    rows = Semaphore.with_permit(db, || query(sql))
+    rows
+  }
+}
+
+fn spec_queue(job: Job) {
+  with jobs = Queue(capacity: 100), tasks = Task.Group {
+    tasks.start(|| jobs.offer(job))
+    next = jobs.take()
+    next
+  }
+}
+"#))
+    }
+}
+
+/// Functions that start tasks in a group they do not make receive it, with the type arguments
+/// written with type parameters (`[task.group]`). Their tasks' E and R only have to be contained
+/// in those of the group, so two helpers with different tasks share one group. A `use` expression
+/// and an effect alias may omit the type arguments; a uses clause and a parameter type may not
+/// (E4008).
+test "helpers_receive_the_group" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("helpers_receive_the_group"), render(r#"
+import Std.Task.{Task, TaskGroup}
+
+error Boom
+error Bust
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn bust() -> Int fails Bust { fail Bust }
+
+fn crawl[E, R](tasks: use TaskGroup[E, { Log, R }], url: String) -> () {
+  tasks.start(|| (use Log).info(url))
+  ()
+}
+
+fn spawn_boom[E, R](tasks: use TaskGroup[E | Boom, R]) -> Task[Int] {
+  tasks.start(|| boom())
+}
+
+fn declared() -> Task[Int] uses { TaskGroup[Bust, {}] } {
+  tasks <- TaskGroup
+  tasks.start(|| bust())
+}
+
+fn both_helpers() -> Int uses { Log, Async } {
+  with tasks = Task.Group {
+    a = spawn_boom(tasks)
+    crawl(tasks, "a")
+    a.join()
+  } escape {
+    Boom -> 0
+  }
+}
+
+fn omitted(tasks: use TaskGroup) -> () {
+  ()
+}
+
+fn omitted_uses() -> () uses { TaskGroup } {
+  ()
+}
+"#))
+    }
+}
+
+/// `attempt` turns errors and defects into values, and `Cause.raise` raises a cause again so
+/// `escape` can catch the error (`[task.cause]`). `CauseKind` has Fail and Die only: importing
+/// `Interrupt` is an error.
+test "exits_and_causes" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("exits_and_causes"), render(r#"
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause, CauseKind, Fail, Die, Interrupt}
+
+error Boom
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn guarded() -> () uses { Log } {
+  Exit.attempt(|| boom()) match {
+    Success(_) -> ()
+    Failure(cause) -> (use Log).info(Cause.to_string(cause))
+  }
+}
+
+fn reraise() {
+  Exit.attempt(|| boom()) match {
+    Success(n) -> n
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+fn recovered() {
+  reraise() escape {
+    Boom -> 0
+  }
+}
+
+fn kinds(c: Cause[Boom]) -> Bool {
+  Cause.kind(c) match {
+    Fail -> True
+    Die -> False
+  }
+}
+
+"#))
+    }
+}
+
+/// The example of `[task.group]`: an effect a task uses is provided outside the with of its group.
+/// A `with` inside the body does not reach the tasks, so E4301 points at the start, with the
+/// note. Providing it outside the group, or by an item before it in the same with, passes, and
+/// an effect the body itself uses gets no note.
+test "task_effects_are_provided_outside" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("task_effects_are_provided_outside"), render(r#"
+import Std.Task.{Task}
+
+type User(name: String)
+
+effect Users {
+  fn find(id: Int) -> User
+}
+
+handler PostgresUsers: Users {
+  fn find(id) { User(name: "alice") }
+}
+
+fn main() {
+  with tasks = Task.Group {
+    with PostgresUsers {
+      tasks.start(|| (use Users).find(1))
+    }
+    ()
+  }
+}
+
+fn fixed() -> () uses { Async } {
+  with PostgresUsers {
+    with tasks = Task.Group {
+      tasks.start(|| (use Users).find(1))
+      ()
+    }
+  }
+}
+
+fn same_with() -> () uses { Async } {
+  with PostgresUsers, tasks = Task.Group {
+    tasks.start(|| (use Users).find(1))
+    ()
+  }
+}
+
+fn declared() -> () uses { Async } {
+  with tasks = Task.Group {
+    with PostgresUsers {
+      tasks.start(|| (use Users).find(1))
+    }
+    ()
+  }
+}
+
+fn body_itself() -> () uses { Async } {
+  with tasks = Task.Group {
+    (use Users).find(1)
+    ()
+  }
+}
+
+fn test_started() {
+  with tasks = Task.Group {
+    tasks.start(|| (use Users).find(1))
+    ()
+  }
+}
+"#))
+    }
+}
+
+/// The R of a task is provided outside the with of its group: a capability made by an item before
+/// the group in the same with can be used by its tasks; one made by an item after it, or by a
+/// with inside its body, cannot (E4405, `[task.group]`). A task, being a capability-bound type of
+/// the group, cannot leave the with (E4405). Neither can a Deferred, a Semaphore or a Queue.
+test "capabilities_and_tasks_stay_inside" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("capabilities_and_tasks_stay_inside"), render(r#"
+import Std.Task.{Task}
+import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Semaphore.{Semaphore}
+
+fn before() -> () uses { Async } {
+  with d = Deferred[Int], tasks = Task.Group {
+    tasks.start(|| d.complete(1))
+    ()
+  }
+}
+
+fn after() -> () uses { Async } {
+  with tasks = Task.Group, d = Deferred[Int] {
+    tasks.start(|| d.complete(1))
+    ()
+  }
+}
+
+fn inside() -> () uses { Async } {
+  with tasks = Task.Group {
+    with d = Deferred[Int] {
+      tasks.start(|| d.complete(1))
+      ()
+    }
+  }
+}
+
+fn handle() -> () uses { Async } {
+  t = with tasks = Task.Group {
+    tasks.start(|| 1)
+  }
+  ()
+}
+
+fn optional() -> () uses { Async } {
+  t = with tasks = Task.Group {
+    Some(tasks.start(|| 1))
+  }
+  ()
+}
+
+fn joined() -> Int uses { Async } {
+  with tasks = Task.Group {
+    tasks.start(|| 1).join()
+  }
+}
+
+fn deferred() {
+  with d = Deferred[Int] { (d, 1) }
+}
+
+fn semaphore() {
+  with s = Semaphore(permits: 2) { s }
+}
+
+fn queue() {
+  with q = Queue[Int](capacity: 1) { [q] }
+}
+"#))
+    }
+}
+
+/// Only `Task.Group` provides TaskGroup and only `Task.Background` provides Spawn: a handler for
+/// either is E4003 (`[task.group]`, `[task.background]`).
+test "task_handlers" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("task_handlers"), render(r#"
+import Std.Task.{Task, TaskGroup, Spawn}
+
+handler MyGroup: TaskGroup[{}, {}] {
+  fn start(f) { todo() }
+}
+
+handler MySpawn: Spawn[{}, {}] {
+  fn start(f) { () }
+}
+"#))
+    }
+}
+
+/// User effects take neither operation type parameters (E1213) nor set type parameters (E4009,
+/// spec 8.1). `@intrinsic` on an effect is only for the bundled sources (E2201).
+test "user_effects_stay_plain" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("user_effects_stay_plain"), render(r#"
+effect Wrap {
+  fn wrap[A](x: A) -> List[A]
+}
+
+effect Raise[E] {
+  fn run(f: fn() -> () fails E) -> ()
+}
+
+@intrinsic
+effect Mine[E] {
+  fn go(f: fn() -> () fails E) -> ()
+}
+
+fn wrapped() -> List[Int] uses { Wrap } {
+  (use Wrap).wrap(1)
+}
+"#))
+    }
+}
+
+/// A task may start its siblings (`[task.group]`): the R of a task may have the capability of its
+/// group, or TaskGroup by name, provided by the group it was started in. The errors and effects of
+/// the siblings it starts still reach the group. A function that uses TaskGroup by name starts
+/// tasks recursively under an unbound group; a bound group provides nothing by name
+/// (`[effect.with]`), so its body's TaskGroup is left to the caller.
+test "tasks_start_siblings" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("tasks_start_siblings"), render(r#"
+import Std.Task.{Task, TaskGroup}
+import Std.Console.{Console, SystemConsole}
+
+error Boom
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn main() {
+  with SystemConsole, tasks = Task.Group {
+    tasks.start(|| {
+      tasks.start(|| (use Console).print_line("x"))
+      ()
+    })
+    ()
+  }
+}
+
+fn through_capability() -> () fails Boom uses { Async } {
+  with tasks = Task.Group {
+    tasks.start(|| {
+      tasks.start(|| boom())
+      ()
+    })
+    ()
+  }
+}
+
+fn spawn_tree(depth: Int) -> () uses { TaskGroup[Boom, {}] } {
+  if depth > 0 {
+    tasks <- TaskGroup
+    tasks.start(|| {
+      spawn_tree(depth - 1)
+      boom()
+    })
+    ()
+  } else {
+    ()
+  }
+}
+
+fn recursive() {
+  with Task.Group { spawn_tree(3) }
+}
+
+fn bound_group_by_name() {
+  with tasks = Task.Group { spawn_tree(3) }
+}
+"#))
+    }
+}
+
+/// In nested groups, each task starts into the group it was given (`[task.group]`): the errors of
+/// the inner group's tasks reach the inner with, and through it the outer.
+test "nested_groups" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("nested_groups"), render(r#"
+import Std.Task.{Task}
+
+error Boom
+error Bust
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn bust() -> Int fails Bust { fail Bust }
+
+fn nested() {
+  with outer = Task.Group {
+    outer.start(|| boom())
+    inner = with tasks = Task.Group {
+      tasks.start(|| {
+        tasks.start(|| bust())
+        ()
+      })
+      outer.start(|| boom())
+      1
+    }
+    inner
+  }
+}
+"#))
+    }
+}
+
+/// A background (`[task.background]`): start takes a function that returns `()` and returns `()`;
+/// a task whose value is wanted does not fit (E3001). The errors of its tasks go to `on_failure`,
+/// which receives a `Cause` of them and has no errors of its own; they do not reach the with. Its
+/// R and that of the tasks reach the with's R, with Async.
+test "background" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("background"), render(r#"
+import Std.Task.{Task, Spawn}
+import Std.Cause.{Cause}
+
+error Boom
+
+effect Log {
+  fn warn(msg: String) -> ()
+}
+
+fn boom() -> () fails Boom { fail Boom }
+
+fn logged() {
+  with bg = Task.Background(on_failure: |cause| (use Log).warn(Cause.to_string(cause))) {
+    bg.start(|| boom())
+    1
+  }
+}
+
+fn value_wanted() -> () uses { Async } {
+  with bg = Task.Background(on_failure: |_| ()) {
+    bg.start(|| 1)
+  }
+}
+
+fn failing_handler() -> () uses { Async } {
+  with bg = Task.Background(on_failure: |_| boom()) {
+    ()
+  }
+}
+
+fn helper[E, R](spawn: use Spawn[E | Boom, R]) -> () {
+  spawn.start(|| boom())
+}
+
+fn through_helper() {
+  with bg = Task.Background(on_failure: |_| ()) {
+    helper(bg)
+  }
+}
+"#))
+    }
+}
+
+/// The sets of TaskGroup and Spawn in the R of a function value are compared too: a function that
+/// starts tasks using more effects, or failing with more errors, does not fit where its caller
+/// provides a group whose tasks have fewer (`[task.group]`, `[type.rules]`). Fewer fit, and a set
+/// variable takes what is started.
+test "task_sets_of_function_values" {
+    provide { std.sys.Host } {
+        snapshot.check(snap("task_sets_of_function_values"), render(r#"
+import Std.Task.{TaskGroup, Spawn}
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+error Boom
+
+fn takes_group(f: fn() -> () uses { TaskGroup[{}, { Async }] }) { () }
+
+fn takes_spawn[F](f: fn() -> () uses { Spawn[F, { Async }] }) { () }
+
+fn more_effects() uses { TaskGroup[{}, { Async, Log }] } { () }
+
+fn more_errors() uses { TaskGroup[Boom, { Async }] } { () }
+
+fn fewer() uses { TaskGroup[{}, {}] } { () }
+
+fn spawns_boom() uses { Spawn[Boom, { Async }] } { () }
+
+fn spawns_log() uses { Spawn[{}, { Log }] } { () }
+
+fn main() {
+  takes_group(more_effects)
+  takes_group(more_errors)
+  takes_group(fewer)
+  takes_spawn(spawns_boom)
+  takes_spawn(spawns_log)
+}
+"#))
+    }
+}
