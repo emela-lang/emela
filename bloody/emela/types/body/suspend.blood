@@ -34,22 +34,172 @@ namespace emela.types
 /// (`[ext.boundary]`, `[effect.external]`): the host calls it as a host side effect that a
 /// handler of that module gave the host.
 pub fn BodyInfer.require_immediate(mut s: BodyInfer, def: emela.resolve.hir.DefId, params: [TyParam], rows: [Row], span: emela.resolve.hir.Span) {
-    // TODO(port): body/suspend.rs
-    assert false
+    let external = match s.program.item(def) {
+        .Some(.Fn(f)) => f.is_external
+        _ => false
+    }
+    let n = std.num.min(params.len(), rows.len())
+    for k in 0..n {
+        let p = params[k]
+        if !p.bounds.contains(IMMEDIATE.clone()) {
+            continue
+        }
+        let callee = s.program.def(def).name.clone()
+        // An external function's invisible sets (`R(f)`) are callback Rs. Written type
+        // parameters are reported as bounds.
+        let borrowed = external && s.borrowed_param(def, p.name)
+        let source: ImmediateSource = if external && p.name.contains("(") {
+            .ExternalCallback { callee }
+        } else {
+            .Bound { param: p.name.clone(), callee }
+        }
+        let allowed_external: Option<emela.resolve.hir.DefId> = match s.program.def(def).module {
+            .Source(m) if external => s.program.external_effect(m)
+            _ => .None
+        }
+        s.immediates.push(ImmediateObligation { row: rows[k].clone(), span, owner: s.current, source, borrowed, allowed_external })
+    }
 }
 
 /// Whether the parameter of the external function `def` that the invisible set `set` (`R(f)`)
 /// belongs to is `@borrowed` (`[ext.boundary]`).
 pub fn BodyInfer.borrowed_param(s: BodyInfer, def: emela.resolve.hir.DefId, set: str) -> bool {
-    // TODO(port): body/suspend.rs
-    assert false
+    let .Some(.Fn(f)) = s.program.item(def) else {
+        return false
+    }
+    let name = suspend_set_param(set)
+    for p in f.sig.params {
+        if p.borrowed.is_some() && s.program.local(p.local).name == name {
+            return true
+        }
+    }
     false
+}
+
+/// The parameter an invisible set `R(f)` (or `R(f, i)`) belongs to: the text after the first
+/// `(`, without the trailing `)`s, up to the first `,`. Empty without a `(`. The Rust
+/// `split_once('(')`, `trim_end_matches(')')` and `split(',').next()`.
+pub fn suspend_set_param(set: str) -> str {
+    let open = set.find("(") ?? set.len()
+    if open == set.len() {
+        return ""
+    }
+    let start = open + 1
+    let end = set.len()
+    while end > start && set.byte(end - 1) == ')' {
+        end -= 1
+    }
+    let comma = end
+    for i in start..end {
+        if set.byte(i) == ',' {
+            comma = i
+            break
+        }
+    }
+    set[start..comma].clone()
 }
 
 /// Checks that the recorded sets are Immediate (E4302). Call after sets are solved.
 pub fn BodyInfer.check_immediates(mut s: BodyInfer) {
-    // TODO(port): body/suspend.rs
-    assert false
+    let obligations = std.mem.replace(mut s.immediates, [])
+    for ob in move obligations {
+        let row = s.ctx.resolve_row(ob.row)
+        let params: Vec<TyParam> = match ob.owner {
+            .Some(d) => s.def_params(d)
+            .None => []
+        }
+        let effects: Vec<str> = []
+        let sets: Vec<str> = []
+        // The R of a callback cannot contain an effect, since the host passes no handlers
+        // (`[ext.boundary]`). A capability is allowed: the callback reaches its handler through
+        // it. Host effects (Async) are left to the check of Immediate. The External of the
+        // module of the external function is allowed; that of another module is shown with its
+        // module (`Log.External`, `[effect.external]`).
+        let callback: Vec<str> = []
+        let callback_defs: Vec<emela.resolve.hir.DefId> = []
+        let externals: Vec<str> = []
+        let callback_callee: Option<str> = match ob.source {
+            .ExternalCallback { callee } => .Some(callee.clone())
+            _ => .None
+        }
+        if callback_callee.is_some() {
+            for e in row.elems() {
+                if e is .Tag(effect) && !s.program.is_host_effect(effect.def) && Option.Some(effect.def) != ob.allowed_external {
+                    let name = match s.program.external_module(effect.def) {
+                        .Some(m) => {
+                            let module = match s.program.modules.get_view(m) {
+                                .Some(items) => "${items.name}"
+                                .None => ""
+                            }
+                            if !externals.contains(module) {
+                                externals.push(module.clone())
+                            }
+                            "${module}.External"
+                        }
+                        .None => s.program.def(effect.def).name.clone()
+                    }
+                    if !callback.contains(name) {
+                        callback.push(name)
+                        callback_defs.push(effect.def)
+                    }
+                }
+            }
+        }
+        // Nor a capability, since the host may keep the callback after the with of the
+        // capability has ended, unless the parameter is `@borrowed`.
+        if callback_callee is .Some(callee) && !ob.borrowed {
+            let caps: Vec<str> = []
+            for c in row.caps() {
+                if c.id is .Named { .. } {
+                    continue
+                }
+                if !caps.contains(c.name) {
+                    caps.push(c.name.clone())
+                }
+            }
+            if !caps.is_empty() {
+                s.diags.push(Diagnostic { span: .Some(ob.span), kind: .CallbackCapabilities { caps, callee: callee.clone() } })
+            }
+        }
+        if !callback.is_empty() {
+            // Only callbacks are collected.
+            let callee = callback_callee ?? ""
+            let bound_item = !s.callback_redirects(ob.owner, ob.span, callback_defs)
+            s.diags.push(Diagnostic { span: .Some(ob.span), kind: .CallbackEffects { externals, effects: callback.clone(), callee: .Some(callee), bound_item } })
+        }
+        for e in row.elems() {
+            match e {
+                .Tag(effect) => if !callback_defs.contains(effect.def) && !is_immediate_effect(s.program, effect.def) {
+                    suspend_push_name(mut effects, s.program.def(effect.def).name)
+                }
+                // A capability counts as its effect (`[effect.use]`).
+                .Cap(c) => if !is_immediate_effect(s.program, c.tag.def) {
+                    suspend_push_name(mut effects, s.program.def(c.tag.def).name)
+                }
+                .Bound(i) => if params.get_view(i.to_u64()) is .Some(p) {
+                    if !p.bounds.contains(IMMEDIATE.clone()) {
+                        sets.push(p.name.clone())
+                    }
+                }
+                // A set variable to be generalized; it gets the bound at generalization.
+                .Var(v) => {
+                    let _ = s.immediate_vars.insert(v)
+                }
+                _ => {}
+            }
+        }
+        if effects.is_empty() && sets.is_empty() {
+            continue
+        }
+        s.diags.push(Diagnostic { span: .Some(ob.span), kind: .NotImmediate { effects, sets, required: ob.source.clone() } })
+    }
+}
+
+/// Pushes `name` onto `names` unless it is there already.
+pub fn suspend_push_name(mut names: Vec<str>, name: str) {
+    if !names.contains(name) {
+        names.push(name.clone())
+    }
 }
 
 /// Checks that fn operation implementation bodies do not suspend (E4303, spec 8.1). For an fn
@@ -64,8 +214,122 @@ pub fn BodyInfer.check_immediates(mut s: BodyInfer) {
 /// The init and the release of an inner handler that implements a handler member without
 /// `suspend` are checked the same way (`[effect.decl]`).
 pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
-    // TODO(port): body/suspend.rs
-    assert false
+    let bodies: Vec<(emela.resolve.hir.DefId, Option<u64>, emela.resolve.hir.ExprId)> = []
+    for b in s.handler_bodies {
+        if !b.suspend {
+            bodies.push((b.handler, .Some(b.index), b.body))
+        }
+    }
+    for p in s.handler_parts {
+        if suspend_implements_fn_member(s.program, p.handler) {
+            bodies.push((p.handler, .None, p.body))
+        }
+    }
+    for (handler, index, body) in bodies {
+        if !(s.program.item(handler) is .Some(.Handler(_))) {
+            continue
+        }
+        // If the body's R is Immediate, the body does not suspend even if it contains calls
+        // that may (inside a `with` of a handler that resumes immediately), so pass without
+        // looking at the calls. Handlers have no type parameters, so only tags in R matter.
+        let immediate = match s.expr_effects.get(body) {
+            .Some(r) => {
+                let row = s.ctx.resolve_row(r)
+                suspend_all_immediate(s.program, row)
+            }
+            .None => false
+        }
+        if immediate {
+            continue
+        }
+        let stack: Vec<emela.resolve.hir.ExprId> = [body]
+        while stack.try_pop() is .Some(expr) {
+            let callee: Option<emela.resolve.hir.ExprId> = match s.program.expr(expr).kind {
+                .Call { callee, .. } => .Some(callee)
+                // `x |> f` is `f(x)`. If the right side is a call, count that call expression.
+                .Binary { op: .Pipe, rhs, .. } => if s.program.expr(rhs).kind is .Call { .. } { .None } else { .Some(rhs) }
+                _ => .None
+            }
+            if callee is .Some(c) {
+                if s.suspending_call(c) is .Some(call) {
+                    let span = s.program.expr(expr).span
+                    let kind = s.suspend_report(handler, index, call)
+                    s.diags.push(Diagnostic { span: .Some(span), kind })
+                }
+            }
+            // Opening a suspend handler member as an item of `with` may suspend, there and
+            // where the `with` ends (`[effect.decl]`).
+            let handlers: Vec<emela.resolve.hir.WithItem> = match s.program.expr(expr).kind {
+                .With { handlers, .. } => handlers.clone()
+                _ => []
+            }
+            for i in 0..handlers.len() {
+                if s.suspending_member_item(expr, handlers, i) is .Some(call) {
+                    let kind = s.suspend_report(handler, index, call)
+                    s.diags.push(Diagnostic { span: .Some(handlers[i].span), kind })
+                }
+            }
+            // Push in reverse so reports come in source order.
+            let subs = s.sub_exprs(expr)
+            subs.reverse()
+            stack.append_move(subs)
+        }
+    }
+}
+
+/// Whether `handler` is an inner handler that implements a handler member declared without
+/// `suspend` (the filter of the Rust `check_fn_op_bodies` over `handler_parts`).
+pub fn suspend_implements_fn_member(program: emela.resolve.hir.Program, handler: emela.resolve.hir.DefId) -> bool {
+    let .Some(.Handler(h)) = program.item(handler) else {
+        return false
+    }
+    let .Some(.Def(m)) = h.member else {
+        return false
+    }
+    match program.item(m) {
+        .Some(.Member(member)) => !member.sig.is_suspend
+        _ => false
+    }
+}
+
+/// Whether every effect of `row`, and the effect of every capability, is Immediate.
+pub fn suspend_all_immediate(program: emela.resolve.hir.Program, row: Row) -> bool {
+    for e in row.elems() {
+        let ok = match e {
+            .Tag(effect) => is_immediate_effect(program, effect.def)
+            .Cap(c) => is_immediate_effect(program, c.tag.def)
+            _ => true
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// The diagnostic for a call `call` that may suspend in the body of the `index`-th operation
+/// of `handler`, or with `.None` in the init or the release of the inner handler `handler`
+/// (the closure `report` of the Rust `check_fn_op_bodies`).
+pub fn BodyInfer.suspend_report(s: BodyInfer, handler: emela.resolve.hir.DefId, index: Option<u64>, call: SuspendingCall) -> DiagnosticKind {
+    let .Some(.Handler(h)) = s.program.item(handler) else {
+        assert false
+        return body_port_stub()
+    }
+    match index {
+        .Some(i) => DiagnosticKind.SuspendingFnOp { op: h.ops[i].name.name.clone(), call: call.clone() }
+        .None => {
+            let .Some(.Def(member)) = h.member else {
+                // An inner handler of a handler member.
+                assert false
+                return body_port_stub()
+            }
+            let effect = match s.program.def(member).parent {
+                .Some(e) => s.program.def(e).name.clone()
+                .None => ""
+            }
+            DiagnosticKind.SuspendingMemberPart { member: s.program.def(member).name.clone(), effect, call: call.clone() }
+        }
+    }
 }
 
 /// Why a call of `callee` may suspend, if it may (spec 8.1).
@@ -76,23 +340,88 @@ pub fn BodyInfer.check_fn_op_bodies(mut s: BodyInfer) {
 ///   Immediate. Not suspending is never inferred from the function's body, since signatures
 ///   carry no suspension marker.
 pub fn BodyInfer.suspending_call(mut s: BodyInfer, callee: emela.resolve.hir.ExprId) -> Option<SuspendingCall> {
-    // TODO(port): body/suspend.rs
-    assert false
-    .None
+    if s.member_opens.get(callee) is .Some(member) {
+        return s.suspending_member(member)
+    }
+    if s.ops.get(callee) is .Some(op) {
+        let .Some(.Op(o)) = s.program.item(op) else {
+            return .None
+        }
+        if !o.sig.is_suspend {
+            return .None
+        }
+        let effect = match s.program.def(op).parent {
+            .Some(e) => s.program.def(e).name.clone()
+            .None => ""
+        }
+        return .Some(.Op { effect, op: s.program.def(op).name.clone() })
+    }
+    if s.callee_def(callee) is .Some(def) {
+        if s.program.item(def) is .Some(.Fn(f)) && f.is_external && f.sig.is_suspend {
+            return .Some(.External { callee: s.program.def(def).name.clone() })
+        }
+    }
+    let ty = s.exprs.get(callee) ?? Ty.Error
+    let .Fn(f) = s.ctx.shallow_resolve(ty) else {
+        return .None
+    }
+    let row = s.ctx.resolve_row(f.view().uses)
+    let effects: Vec<str> = []
+    for effect in row.effect_tags() {
+        if !is_immediate_effect(s.program, effect.def) {
+            suspend_push_name(mut effects, s.program.def(effect.def).name)
+        }
+    }
+    if effects.is_empty() {
+        return .None
+    }
+    let name: Option<str> = match s.program.expr(callee).kind {
+        .Path(.Local(l)) => .Some(s.program.local(l).name.clone())
+        _ => match s.callee_def(callee) {
+            .Some(def) => .Some(s.program.def(def).name.clone())
+            .None => .None
+        }
+    }
+    .Some(.Fn { callee: name, effects })
 }
 
 /// Why opening `member` may suspend: it is a `suspend handler` (`[effect.decl]`).
 pub fn BodyInfer.suspending_member(s: BodyInfer, member: emela.resolve.hir.DefId) -> Option<SuspendingCall> {
-    // TODO(port): body/suspend.rs
-    assert false
-    .None
+    let .Some(.Member(m)) = s.program.item(member) else {
+        return .None
+    }
+    if !m.sig.is_suspend {
+        return .None
+    }
+    let effect = match s.program.def(member).parent {
+        .Some(e) => s.program.def(e).name.clone()
+        .None => ""
+    }
+    .Some(.Member { effect, member: s.program.def(member).name.clone() })
 }
 
 /// Why the `i`-th item of the `with` `expr` may suspend: it opens a `suspend handler` member,
 /// and no later item overrides it (`[effect.with]`).
 pub fn BodyInfer.suspending_member_item(s: BodyInfer, expr: emela.resolve.hir.ExprId, items: [emela.resolve.hir.WithItem], i: u64) -> Option<SuspendingCall> {
-    // TODO(port): body/suspend.rs
-    assert false
+    let insts = s.item_insts(expr, items)
+    let entries = with_entries(s.program, s.sigs, s.ty_table, items, insts)
+    if !item_evaluated(s.program, entries, items, insts, i) {
+        return .None
+    }
+    if s.member_item(items[i]) is .Some(member) {
+        return s.suspending_member(member)
+    }
+    // A layer item may open a `suspend handler` member (`[effect.decl]`, `[effect.layer]`).
+    for e in entries {
+        if e.origin != i {
+            continue
+        }
+        if e.supplier is .Member { member, .. } {
+            if s.suspending_member(member) is .Some(call) {
+                return .Some(call)
+            }
+        }
+    }
     .None
 }
 
@@ -101,40 +430,197 @@ pub fn BodyInfer.suspending_member_item(s: BodyInfer, expr: emela.resolve.hir.Ex
 /// `resume(v)` or `v |> resume` outside any lambda. The arguments of a handler a later item of
 /// a `with` overrides are not evaluated (`[effect.with]`), so `resume` in them does not count.
 pub fn BodyInfer.resume_escapes(s: BodyInfer, body: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId) -> bool {
-    // TODO(port): body/suspend.rs
-    assert false
-    false
+    let w = Walker { program: s.program, sigs: s.sigs, ty_table: s.ty_table, insts: s.items_insts(), resume, escapes: false }
+    w.run(body)
 }
 
 /// The first mention of `resume` in `expr`, including inside lambdas and local fns: a use of it
 /// that is not a direct call where the implementation runs (`[effect.async]`).
 pub fn BodyInfer.mention_of(s: BodyInfer, expr: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId) -> Option<(emela.resolve.hir.Span, bool)> {
-    // TODO(port): body/suspend.rs
-    assert false
-    .None
+    if is_local(s.program, expr, resume) {
+        return .Some((s.program.expr(expr).span, true))
+    }
+    let subs = s.sub_exprs(expr)
+    match s.program.expr(expr).kind {
+        .Lambda { body, .. } => subs.push(body)
+        .Block(block) => {
+            for stmt in block.stmts {
+                if stmt is .LocalFn(f) {
+                    subs.push(f.body)
+                }
+            }
+        }
+        _ => {}
+    }
+    // The earliest by start; the first of those that start at the same offset (the Rust
+    // `min_by_key`).
+    let best: Option<(emela.resolve.hir.Span, bool)> = .None
+    for sub in subs {
+        if s.mention_of(sub, resume) is .Some(m) {
+            let better = match best {
+                .Some(b) => m.0.range.start < b.0.range.start
+                .None => true
+            }
+            if better {
+                best = .Some(m)
+            }
+        }
+    }
+    best
 }
 
 pub fn Walker.run(move w: Walker, body: emela.resolve.hir.ExprId) -> bool {
-    // TODO(port): body/suspend.rs
-    assert false
-    false
+    w.expr(body, false)
+    w.escapes
 }
 
 pub fn Walker.is_resume(w: Walker, expr: emela.resolve.hir.ExprId) -> bool {
-    // TODO(port): body/suspend.rs
-    assert false
-    false
+    w.program.expr(expr).kind is .Path(.Local(l)) && l == w.resume
 }
 
 /// An expression in callee position. For resume, a direct call outside any lambda.
 pub fn Walker.callee(mut w: Walker, callee: emela.resolve.hir.ExprId, in_lambda: bool) {
-    // TODO(port): body/suspend.rs
-    assert false
+    if w.is_resume(callee) {
+        if in_lambda {
+            w.escapes = true
+        }
+    } else {
+        w.expr(callee, in_lambda)
+    }
 }
 
+/// The payloads of the HIR are copied out before recursing: a view read through `w.program`
+/// cannot stay alive across a call that takes `mut w` (`friction/types-body.md`).
 pub fn Walker.expr(mut w: Walker, expr: emela.resolve.hir.ExprId, in_lambda: bool) {
-    // TODO(port): body/suspend.rs
-    assert false
+    match w.program.expr(expr).kind {
+        .Path(.Local(l)) => if l == w.resume {
+            w.escapes = true
+        }
+        .Missing | .Lit(_) | .Path(_) | .Unit | .Use { .. } => {}
+        .Interpolated(parts) => {
+            let exprs: Vec<emela.resolve.hir.ExprId> = []
+            for part in parts {
+                if part is .Interp(e) {
+                    exprs.push(e)
+                }
+            }
+            for e in exprs {
+                w.expr(e, in_lambda)
+            }
+        }
+        .Field { base, .. } => w.expr(base, in_lambda)
+        .Call { callee, args } => {
+            let values = suspend_arg_values(args)
+            w.callee(callee, in_lambda)
+            for v in values {
+                w.expr(v, in_lambda)
+            }
+        }
+        .Unary { operand, .. } => w.expr(operand, in_lambda)
+        .Binary { op: .Pipe, lhs, rhs } => {
+            w.expr(lhs, in_lambda)
+            let call: Option<(emela.resolve.hir.ExprId, Vec<emela.resolve.hir.ExprId>)> = match w.program.expr(rhs).kind {
+                .Call { callee, args } => .Some((callee, suspend_arg_values(args)))
+                _ => .None
+            }
+            match call {
+                .Some((callee, values)) => {
+                    w.callee(callee, in_lambda)
+                    for v in values {
+                        w.expr(v, in_lambda)
+                    }
+                }
+                .None => w.callee(rhs, in_lambda)
+            }
+        }
+        .Binary { lhs, rhs, .. } => {
+            w.expr(lhs, in_lambda)
+            w.expr(rhs, in_lambda)
+        }
+        .Tuple(elems) => {
+            let elems = elems.clone()
+            for e in elems {
+                w.expr(e, in_lambda)
+            }
+        }
+        .List { elems, rest } => {
+            let all = elems.clone()
+            if rest is .Some(r) {
+                all.push(r)
+            }
+            for e in all {
+                w.expr(e, in_lambda)
+            }
+        }
+        .Block(block) => {
+            let block = block.clone()
+            for stmt in block.stmts {
+                match stmt {
+                    .Let { value, .. } => w.expr(value, in_lambda)
+                    // The body of a local fn runs where it is called, as a lambda's does.
+                    .LocalFn(f) => w.expr(f.body, true)
+                    .Expr(e) => w.expr(e, in_lambda)
+                }
+            }
+            if block.tail is .Some(tail) {
+                w.expr(tail, in_lambda)
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            w.expr(cond, in_lambda)
+            w.expr(then_branch, in_lambda)
+            if else_branch is .Some(e) {
+                w.expr(e, in_lambda)
+            }
+        }
+        .Match { scrutinee: inner, arms } | .Escape { expr: inner, arms } => {
+            let arms = arms.clone()
+            w.expr(inner, in_lambda)
+            for arm in arms {
+                if arm.guard is .Some(guard) {
+                    w.expr(guard, in_lambda)
+                }
+                w.expr(arm.body, in_lambda)
+            }
+        }
+        .Fail(e) | .Assert(e) | .Divert(e) | .Rejoin { expr: e, .. } => w.expr(e, in_lambda)
+        .Update { ctor, fields, base } => {
+            let values = suspend_arg_values(fields)
+            w.expr(ctor, in_lambda)
+            for v in values {
+                w.expr(v, in_lambda)
+            }
+            w.expr(base, in_lambda)
+        }
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            let insts = w.insts.of(expr, handlers)
+            let args = evaluated_args(w.program, w.sigs, w.ty_table, handlers, insts)
+            for arg in args {
+                w.expr(arg, in_lambda)
+            }
+            w.expr(body, in_lambda)
+        }
+        .Lambda { body, .. } => w.expr(body, true)
+    }
+}
+
+/// The values of call arguments, copied out of the HIR.
+pub fn suspend_arg_values(args: [emela.resolve.hir.Arg]) -> Vec<emela.resolve.hir.ExprId> {
+    let out: Vec<emela.resolve.hir.ExprId> = []
+    for a in args {
+        out.push(a.value)
+    }
+    out
+}
+
+/// `a`, or `b` when `a` is `.None` (the Rust `Option::or`; both are computed by the caller
+/// first, as there).
+pub fn suspend_or(a: Option<(emela.resolve.hir.Span, bool)>, b: Option<(emela.resolve.hir.Span, bool)>) -> Option<(emela.resolve.hir.Span, bool)> {
+    match a {
+        .Some(x) => .Some(x)
+        .None => b
+    }
 }
 
 /// Checks that no call that may suspend can be evaluated after resume may have been called
@@ -148,28 +634,131 @@ pub fn Walker.expr(mut w: Walker, expr: emela.resolve.hir.ExprId, in_lambda: boo
 /// call inside a lambda runs where the lambda is called, so it is checked as a call of a
 /// function value there.
 pub fn BodyInfer.check_suspend_after_resume(mut s: BodyInfer) {
-    // TODO(port): body/suspend.rs
-    assert false
+    let bodies: Vec<(emela.resolve.hir.ExprId, emela.resolve.hir.LocalId)> = []
+    for b in s.handler_bodies {
+        if b.resume is .Some(r) {
+            bodies.push((b.body, r))
+        }
+    }
+    for (body, resume) in bodies {
+        let _ = s.after_resume(body, resume, .None)
+    }
 }
 
 /// Walks `expr` given where resume may have been called before it, reports the calls that may
 /// suspend after it, and returns where resume may have been called after `expr`.
 pub fn BodyInfer.after_resume(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, resume: emela.resolve.hir.LocalId, state: Option<(emela.resolve.hir.Span, bool)>) -> Option<(emela.resolve.hir.Span, bool)> {
-    // TODO(port): body/suspend.rs
-    assert false
-    .None
+    let span = s.program.expr(expr).span
+    let st = state
+    match s.program.expr(expr).kind {
+        .Path(.Local(l)) if l == resume => suspend_or(st, .Some((span, true)))
+        .Lambda { body, .. } => suspend_or(st, s.mention_of(body, resume))
+        .Call { callee, args } => {
+            let values = suspend_arg_values(args)
+            let direct = is_local(s.program, callee, resume)
+            if !direct {
+                st = s.after_resume(callee, resume, st)
+            }
+            for v in values {
+                st = s.after_resume(v, resume, st)
+            }
+            if direct {
+                return suspend_or(st, .Some((span, false)))
+            }
+            s.report_after_resume(callee, span, st)
+            st
+        }
+        .Binary { op: .Pipe, lhs, rhs } => {
+            st = s.after_resume(lhs, resume, st)
+            if s.program.expr(rhs).kind is .Call { .. } {
+                return s.after_resume(rhs, resume, st)
+            }
+            if is_local(s.program, rhs, resume) {
+                return suspend_or(st, .Some((span, false)))
+            }
+            st = s.after_resume(rhs, resume, st)
+            s.report_after_resume(rhs, span, st)
+            st
+        }
+        .Block(block) => {
+            let block = block.clone()
+            for stmt in block.stmts {
+                st = match stmt {
+                    .Let { value, .. } => s.after_resume(value, resume, st)
+                    .Expr(value) => s.after_resume(value, resume, st)
+                    .LocalFn(f) => suspend_or(st, s.mention_of(f.body, resume))
+                }
+            }
+            match block.tail {
+                .Some(tail) => s.after_resume(tail, resume, st)
+                .None => st
+            }
+        }
+        .If { cond, then_branch, else_branch } => {
+            st = s.after_resume(cond, resume, st)
+            let then = s.after_resume(then_branch, resume, st)
+            let other = match else_branch {
+                .Some(e) => s.after_resume(e, resume, st)
+                .None => st
+            }
+            suspend_or(then, other)
+        }
+        .Match { scrutinee: inner, arms } | .Escape { expr: inner, arms } => {
+            let arms = arms.clone()
+            // A guard is evaluated after the guards of the arms before it.
+            let guards = s.after_resume(inner, resume, st)
+            let out = guards
+            for arm in arms {
+                if arm.guard is .Some(guard) {
+                    guards = s.after_resume(guard, resume, guards)
+                }
+                let after_arm = s.after_resume(arm.body, resume, guards)
+                out = suspend_or(out, after_arm)
+            }
+            suspend_or(out, guards)
+        }
+        .With { handlers, body } => {
+            let handlers = handlers.clone()
+            let insts = s.item_insts(expr, handlers)
+            let args = evaluated_args(s.program, s.sigs, s.ty_table, handlers, insts)
+            for arg in args {
+                st = s.after_resume(arg, resume, st)
+            }
+            // Opening a suspend handler member may suspend where the item opens it and where
+            // the with releases it (`[effect.decl]`).
+            let opened = st
+            let after = s.after_resume(body, resume, st)
+            for i in 0..handlers.len() {
+                if s.suspending_member_item(expr, handlers, i) is .Some(call) {
+                    if suspend_or(opened, after) is .Some((at, passed)) {
+                        s.diags.push(Diagnostic { span: .Some(handlers[i].span), kind: .SuspendAfterResume { call, resume: at, passed } })
+                    }
+                }
+            }
+            after
+        }
+        _ => {
+            let subs = s.sub_exprs(expr)
+            for sub in subs {
+                st = s.after_resume(sub, resume, st)
+            }
+            st
+        }
+    }
 }
 
 /// Reports the call `call` of `callee` if it may suspend and resume may have been called.
 pub fn BodyInfer.report_after_resume(mut s: BodyInfer, callee: emela.resolve.hir.ExprId, call: emela.resolve.hir.Span, state: Option<(emela.resolve.hir.Span, bool)>) {
-    // TODO(port): body/suspend.rs
-    assert false
+    let .Some((resume, passed)) = state else {
+        return
+    }
+    if s.suspending_call(callee) is .Some(why) {
+        s.diags.push(Diagnostic { span: .Some(call), kind: .SuspendAfterResume { call: why, resume, passed } })
+    }
 }
 
 pub fn is_local(program: emela.resolve.hir.Program, expr: emela.resolve.hir.ExprId, local: emela.resolve.hir.LocalId) -> bool {
-    // TODO(port): body/suspend.rs
-    assert false
-    false
+    program.expr(expr).kind is .Path(.Local(l)) && l == local
 }
 
 /// Walks the body of a suspend fn implementation for `BodyInfer.resume_escapes`.
