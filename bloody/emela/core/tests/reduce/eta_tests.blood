@@ -1,0 +1,368 @@
+/// Tests for the η reduction pass (`emela.core.opt.reduce.eta`), from
+/// `crates/emela-core/tests/reduce/eta.rs`.
+///
+/// η fires on `fn(x…) { f(x…) }` where the arguments are exactly the parameters in order and the
+/// lambda's type is exactly the value's type. The tests that expect no reduction are the
+/// interesting half: a dropped, reordered or captured argument, an evidence table, a suspension,
+/// and a type that only matches up to the verifier's compatibility must all leave the wrapper.
+///
+/// The observable behaviour of the reduction is checked by the mutation pair
+/// `eta_fused.emel` / `eta_expanded.emel` in `emela-driver/tests/opt_diff.rs`; the tests here fix
+/// the shape the pass leaves behind. Each test turns on only η, so a reduction another rule could
+/// make cannot hide η's decision.
+namespace emela.core.tests.reduce.eta
+
+/// Runs the pipeline on the module lowering produces, with only η on.
+priv fn eta_only() -> emela.core.opt.Options {
+    emela.core.opt.Options { rules: emela.core.opt.Rules { eta: true, ..emela.core.opt.Rules.none() }, ..emela.core.opt.Options.default() }
+}
+
+/// The one function called `name`, which lowering keeps under its IR name for the entry module.
+priv fn function(m: emela.core.Module, name: str) -> emela.core.FnId {
+    let found: Vec<emela.core.FnId> = []
+    for i in 0..m.functions.len() {
+        if m.functions[i].name == name {
+            found.push(emela.core.FnId.from_index(i))
+        }
+    }
+    // Exactly one function is called `name`.
+    assert found.len() == 1
+    found.get_cloned(0) ?? emela.core.FnId.from_index(0)
+}
+
+/// The dump of the body of `name`, from its header to the next blank line.
+priv fn body_dump(ir: str, name: str) -> str {
+    let header = "fn $name("
+    // `header` is in the dump.
+    let .Some(start) = (try ir.find(header)).ok() else {
+        assert false
+        return ""
+    }
+    let rest: str = ir[start..].clone()
+    let end = (try rest.find("\n\n")).ok() ?? rest.len()
+    rest[..end].clone()
+}
+
+/// The number of lambda nodes in `e`.
+priv fn lambdas(e: emela.core.Expr) -> u64 {
+    let count: u64 = if e is .Lambda { .. } { 1 } else { 0 }
+    e.for_each_child { c => count += lambdas_child(c) }
+    count
+}
+
+priv fn lambdas_child(e: emela.core.Expr) -> u64 {
+    lambdas(e)
+}
+
+/// The number of direct calls to `target` in `e`.
+priv fn direct_calls(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    let count: u64 = match e {
+        .Call { callee: .Direct { f, .. }, .. } if f == target => 1
+        _ => 0
+    }
+    e.for_each_child { c => count += direct_calls_child(c, target) }
+    count
+}
+
+priv fn direct_calls_child(e: emela.core.Expr, target: emela.core.FnId) -> u64 {
+    direct_calls(e, target)
+}
+
+/// The body of `main`.
+priv fn main_body(m: emela.core.Module) -> emela.core.Expr {
+    m.functions[function(m, "main").index()].body.clone()
+}
+
+/// The bundled core functions of `m`, by the IR names lowering gives them.
+///
+/// The test helper runs the pipeline with an empty [[emela.core.opt.CoreFns]], because a rule test
+/// does not depend on a fusion. The ordering test does: it needs the range fusion to recognise
+/// `List.fold` and `List.range`, which lowering records in a map it does not expose.
+priv fn core_fns(m: emela.core.Module) -> emela.core.opt.CoreFns {
+    let ids = emela.core.opt.CoreFns.new()
+    for i in 0..m.functions.len() {
+        let full = m.functions[i].name
+        let name: str = match (try full.find("$$")).ok() {
+            .Some(at) => full[..at].clone()
+            .None => full.clone()
+        }
+        let kind: emela.core.opt.CoreFn = match name {
+            "List.fold" => .ListFold
+            "List.map" => .ListMap
+            "List.range" => .ListRange
+            "List.reverse" => .ListReverse
+            _ => continue
+        }
+        ids.insert(emela.core.FnId.from_index(i), kind)
+    }
+    ids
+}
+
+/// `List.map(xs, |x| Show.show(x))` becomes `List.map(xs, Show.show)`: the closure is gone and the
+/// function value is passed where it was.
+test "a_call_wrapper_becomes_the_function_value" {
+    let files = [("main.emel", """
+            fn main() {
+              xs = [1, 2, 3]
+              dbg(List.map(xs, |x| Show.show(x)))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta > 0
+    let ir = emela.core.dump(m)
+    let main = body_dump(ir, "main")
+    assert !main.contains("fn(")
+    assert main.contains("Show.show")
+}
+
+/// The wrapper does not pass its parameter, so it is not the identity on the arguments. It is
+/// called twice, so that β leaves the binding to η and the dump shows η's decision.
+test "a_dropped_argument_is_not_reduced" {
+    let files = [("main.emel", """
+            fn zero() -> Int {
+              1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() {
+              g = |x: Int| zero()
+              dbg(g(0))
+              dbg(g(1))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// The wrapper reorders its parameters, so passing the function value would swap the arguments of
+/// every call. It is called twice, so that β leaves the binding to η.
+test "arguments_in_another_order_are_not_reduced" {
+    let files = [("main.emel", """
+            fn sub(a: Int, b: Int) -> Int {
+              a - b + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() {
+              g = |a: Int, b: Int| sub(b, a)
+              dbg(g(3, 1))
+              dbg(g(4, 2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// The wrapper passes more arguments than it takes parameters. It is called twice, so that β
+/// leaves the binding to η.
+test "extra_arguments_are_not_reduced" {
+    let files = [("main.emel", """
+            fn sub(a: Int, b: Int) -> Int {
+              a - b + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() {
+              g = |x: Int| sub(x, x)
+              dbg(g(3))
+              dbg(g(4))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// The wrapper passes a captured local instead of one of its parameters. It is called twice, so
+/// that β leaves the binding to η.
+test "a_captured_value_is_not_reduced" {
+    let files = [("main.emel", """
+            fn sub(a: Int, b: Int) -> Int {
+              a - b + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() {
+              k = 10
+              g = |a: Int, b: Int| sub(a, k)
+              dbg(g(3, 1))
+              dbg(g(4, 2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// A body that is not the call is not a wrapper, whatever it captures. The function value is
+/// called twice, so that β leaves the binding to η.
+test "a_body_that_is_not_the_call_is_not_reduced" {
+    let files = [("main.emel", """
+            fn main() {
+              k = 1
+              g = |x: Int| x + k
+              dbg(g(2))
+              dbg(g(3))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// A lambda takes the evidence table as a last parameter and passes it on to a callee whose R
+/// needs it: the wrapper is the callee's function value.
+test "a_lambda_that_forwards_the_evidence_table_is_reduced" {
+    let files = [("main.emel", """
+            effect Log { fn info(msg: String) -> () }
+
+            handler ConsoleLog: Log {
+              fn info(msg) {
+                dbg(msg)
+                ()
+              }
+            }
+
+            fn shout(x: Int) -> Int uses { Log } {
+              (use Log).info("shout")
+              x
+            }
+
+            fn main() {
+              with ConsoleLog {
+                g = |x: Int| shout(x)
+                dbg(g(1))
+              }
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta > 0
+    assert !body_dump(emela.core.dump(m), "main").contains("= fn(")
+}
+
+/// A suspending lambda is a suspension point of its own; its value is not the callee's.
+test "a_suspending_lambda_is_not_reduced" {
+    let files = [("main.emel", """
+            fn wait(x: Int) -> Int uses { Async } {
+              x
+            }
+
+            fn main() -> Int uses { Async } {
+              g = |x: Int| wait(x)
+              dbg(g(1))
+              0
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// The verifier accepts a lambda whose parameter type is narrower than the callee's (`Never` flows
+/// into anything); the value's type decides the calling convention, so the wrapper stays. The
+/// value is called twice, so that β leaves the binding to η.
+test "a_type_that_only_matches_up_to_compatibility_is_not_reduced" {
+    let files = [("main.emel", """
+            fn one(x: Int) -> Int {
+              x + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() -> Int {
+              g = |x: Never| one(x)
+              g(panic("never"))
+              g(panic("never"))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta == 0
+    assert body_dump(emela.core.dump(m), "main").contains("fn(")
+}
+
+/// A call through a local function value is the same as that value: the lambda goes, the local
+/// stays. The wrapper is called twice, so that β leaves the binding to η.
+test "a_call_through_a_local_becomes_the_local" {
+    let files = [("main.emel", """
+            fn main() {
+              g: fn(Int) -> String = Show.show
+              h = |x: Int| g(x)
+              dbg(h(1))
+              dbg(h(2))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, eta_only().rules)
+    assert stats.eta > 0
+    let ir = emela.core.dump(m)
+    let main = body_dump(ir, "main")
+    assert lambdas(main_body(m)) == 0
+    // `let h = g` stays: ζ is off in this test, so the calls still go through `h`.
+    assert main.contains(" = g%")
+}
+
+/// The range fusion runs before η and copies the lambda into the loop. η must not have taken it
+/// first, or the loop's step would be an indirect call through a closure.
+test "the_range_fusion_copies_its_lambda_before_eta" {
+    let files = [("main.emel", """
+            fn add(a: Int, b: Int) -> Int {
+              a + b + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1
+            }
+
+            fn main() {
+              dbg(List.fold(List.range(0, 4), 0, |a, b| add(a, b)))
+            }
+
+            """)]
+    // The fusion needs lowering's record of the bundled core functions, which the helper does not
+    // expose, so this test runs the pipeline itself.
+    let m = emela.core.tests.support.lower_files(files)
+    let ids = core_fns(m)
+    let stats = emela.core.opt.run_with(mut m, ids, eta_only())
+    assert stats.eta == 0
+    assert stats.range_fold > 0
+    let main = main_body(m)
+    assert lambdas(main) == 0
+    assert direct_calls(main, function(m, "add")) == 1
+}
+
+/// `Rules.none()` leaves every wrapper in place and does not run η.
+test "optimize_off_keeps_the_wrappers" {
+    let files = [("main.emel", """
+            fn main() {
+              xs = [1, 2, 3]
+              dbg(List.map(xs, |x| Show.show(x)))
+            }
+
+            """)]
+    let (m, stats) = emela.core.tests.support.lower_files_with_rules(files, emela.core.opt.Rules.none())
+    assert stats.eta == 0
+    assert lambdas(main_body(m)) == 1
+}
+
+/// A second run of the pipeline after lowering with the passes off finds no wrapper: the first
+/// run removed it and the replacement is not one.
+test "a_second_run_changes_nothing" {
+    let files = [("main.emel", """
+            fn main() {
+              xs = [1, 2, 3]
+              dbg(List.map(xs, |x| Show.show(x)))
+            }
+
+            """)]
+    let m = emela.core.tests.support.lower_files(files)
+    let first = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), eta_only())
+    assert first.eta > 0
+    let once = emela.core.dump(m)
+    let second = emela.core.opt.run_with(mut m, emela.core.opt.CoreFns.new(), eta_only())
+    assert second.eta == 0
+    assert second.is_empty()
+    assert emela.core.dump(m) == once
+    assert emela.core.verify(m).is_ok()
+}
+
