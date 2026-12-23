@@ -1,0 +1,64 @@
+== all locals=19
+(8, 1, 0, 0, 3, 1, 0, 0, 4, 2, 0, 0)
+enum Option[A] {
+  Some(A)
+  None
+}
+
+fn add(a%0: Int, b%1: Int) -> Int {
+  (a%0 +[Int] b%1)
+}
+
+fn sq(x%0: Int) -> Int {
+  (x%0 *[Int] x%0)
+}
+
+fn sum(n%0: Int, acc%1: Int) -> Int {
+  loop(n%2: Int = n%0, acc%3: Int = acc%1) {
+    if (n%2 ==[Int] 0) {
+      acc%3
+    } else {
+      recur((n%2 -[Int] 1), (acc%3 +[Int] n%2))
+    }
+  }
+}
+
+export fn main(k%0: Int) -> Int {
+  let o%1: Option[Int] = Option.Some[Int](6)
+  match o%1 {
+    Option.Some(v%2) -> (((v%2 *[Int] v%2) +[Int] 1) +[Int] (k%0 +[Int] 0))
+    Option.None -> sum(k%0, 0)
+  }
+}
+== default locals=19
+(8, 1, 0, 0, 3, 1, 0, 0, 3, 2, 0, 0)
+enum Option[A] {
+  Some(A)
+  None
+}
+
+fn add(a%0: Int, b%1: Int) -> Int {
+  (a%0 +[Int] b%1)
+}
+
+fn sq(x%0: Int) -> Int {
+  (x%0 *[Int] x%0)
+}
+
+fn sum(n%0: Int, acc%1: Int) -> Int {
+  loop(n%2: Int = n%0, acc%3: Int = acc%1) {
+    if (n%2 ==[Int] 0) {
+      acc%3
+    } else {
+      recur((n%2 -[Int] 1), (acc%3 +[Int] n%2))
+    }
+  }
+}
+
+export fn main(k%0: Int) -> Int {
+  let o%1: Option[Int] = Option.Some[Int](6)
+  match o%1 {
+    Option.Some(v%2) -> (((v%2 *[Int] v%2) +[Int] 1) +[Int] (k%0 +[Int] 0))
+    Option.None -> sum(k%0, 0)
+  }
+}

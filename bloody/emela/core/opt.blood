@@ -535,3 +535,156 @@ pub fn check(m: emela.core.Module) {
         assert false
     }
 }
+
+/// The options of [[emela.core.opt.run_with]].
+@derive(Copy, Eq)
+pub struct Options {
+    /// Which reduction rules to run. `Rules.default` (every implemented rule on) by default.
+    pub rules: Rules
+    /// Which fusion laws to run. `Laws.default` (the implemented laws on) by default, so
+    /// `Options.default()` is the pipeline from before the registry.
+    pub laws: emela.core.opt.fusion.Laws
+}
+
+/// The default rules and laws (`Options::default()`).
+pub fn Options.default() -> Options {
+    Options { rules: Rules.default(), laws: emela.core.opt.fusion.Laws.default() }
+}
+
+/// Runs the Core IR optimisation passes on `m` if `optimize`, and returns what they changed.
+///
+/// This is `run_with` with `Options.default` (every implemented reduction rule on and the
+/// implemented fusion laws on). The sequence is the order in the pipeline table above, applied
+/// until a whole sweep changes nothing (see the fixed-point section). `core_fns` is what lowering
+/// recorded about the bundled core functions (`CoreFn`), by which the fusions recognise
+/// `Option.or` and the `List` functions. With `optimize` false the module is left untouched and
+/// `Stats` is empty.
+pub fn run(mut m: emela.core.Module, core_fns: CoreFns, optimize: bool) -> Stats {
+    if !optimize {
+        return Stats.new()
+    }
+    run_with(mut m, core_fns, Options.default())
+}
+
+/// Runs the Core IR optimisation passes with the reduction rules and fusion laws of `options`.
+///
+/// The sequence is the order in the pipeline table above. A rule whose flag is off is skipped
+/// entirely, so its counter stays zero; a fusion law whose flag is off is skipped entirely too and
+/// contributes nothing. The loop transformations (the unswitch and the loop-invariant variables)
+/// have no flag and always run. Like `run`, this applies the whole sweep until it changes nothing
+/// and records the sweep count in `Stats.passes`.
+pub fn run_with(mut m: emela.core.Module, core_fns: CoreFns, options: Options) -> Stats {
+    let rules = options.rules
+    let laws = options.laws
+    let stats = Stats.new()
+    let changed_sweeps: u32 = 0
+    let converged = for _ in 0..MAX_PASSES {
+        let sweep = Stats.new()
+        // The reduction rules run in the table's order; a rule whose flag is off is skipped and
+        // contributes nothing to the sweep.
+        if rules.zeta {
+            let done = emela.core.opt.reduce.zeta.zeta(mut m)
+            sweep.zeta += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        sweep.merge(emela.core.opt.loop.unswitch(mut m))
+        check(m)
+        // The fusion laws run in the registry's order, which is the order of the table above.
+        // `fusion.run` adds their counters and verifies after each law that runs.
+        let _ = emela.core.opt.fusion.run(mut m, core_fns, laws, mut sweep)
+        // Bounds-check elimination reads the test the fusions have just built and the loop the
+        // range fusion has just built. It runs before δ (and before the constant folder would
+        // simplify the condition) for the reason in the pipeline docs.
+        if rules.bounds {
+            let done = emela.core.opt.reduce.bounds.bounds(mut m)
+            sweep.bounds += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        // The loops lowering and the fusions built are all here, and bounds-check elimination has
+        // read the fused loops as they were written; δ copies the loops this leaves.
+        sweep.merge(emela.core.opt.loop.invariant.invariant_vars(mut m))
+        check(m)
+        // δ keeps the inliner's place after the fusions, for the reason in the pipeline docs. β
+        // runs after it so that it applies the lambdas that survive the expansion and the ones a
+        // copy brought in.
+        if rules.delta {
+            let done = emela.core.opt.reduce.delta.delta(mut m, core_fns)
+            sweep.delta += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.beta {
+            let done = emela.core.opt.reduce.beta.beta(mut m)
+            sweep.beta += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.iota {
+            let done = emela.core.opt.reduce.iota.iota(mut m)
+            sweep.iota += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.fold {
+            let done = emela.core.opt.reduce.fold.fold(mut m)
+            sweep.constant += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.algebra {
+            let done = emela.core.opt.reduce.algebra.algebra(mut m)
+            sweep.algebra += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.cse {
+            let done = emela.core.opt.reduce.cse.cse(mut m)
+            sweep.cse += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        if rules.eta {
+            let done = emela.core.opt.reduce.eta.eta(mut m)
+            sweep.eta += done.applied
+            sweep.deopt += done.deopt
+            check(m)
+        }
+        let empty = sweep.is_empty()
+        stats.merge(sweep)
+        if empty {
+            break true
+        }
+        changed_sweeps += 1
+    } else {
+        false
+    }
+    // The Core IR passes did not converge in `MAX_PASSES` sweeps: a compiler bug (a
+    // `debug_assert!` in Rust).
+    assert converged
+    // One sweep is enough to see that there is nothing to do; report that as one.
+    stats.passes = std.num.max(changed_sweeps, 1)
+    stats
+}
+
+/// Runs δ reduction once on a monomorphic module: the stage after monomorphisation.
+///
+/// The input must be the module monomorphization produced, with `core_fns` rebuilt for its
+/// function ids. This calls `reduce.delta` once with the rule's existing budget, then compile-time
+/// evaluation (`ceval`); there is no other reduction, no fusion law and no fixed-point loop. The
+/// returned `Stats` fills only `delta`, `deopt` and `ceval`, which the caller merges with the
+/// counters of `run`. `Stats.passes` stays zero: it counts sweeps of `run_with`, not stages.
+///
+/// δ keeps its contract and is not a different rule here; the only difference is that the module
+/// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
+/// it was copied) is eligible. The `CoreFns` map must be rebuilt for the monomorphic function ids,
+/// or the reserved bundled functions would become candidates; see the module's "After
+/// monomorphisation" section.
+pub fn delta_after_monomorphization(mut m: emela.core.Module, core_fns: CoreFns) -> Stats {
+    let done = emela.core.opt.reduce.delta.delta(mut m, core_fns)
+    check(m)
+    let evaluated = emela.core.opt.ceval.ceval(mut m)
+    check(m)
+    Stats { delta: done.applied, deopt: done.deopt, ceval: evaluated }
+}
