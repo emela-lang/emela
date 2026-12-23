@@ -7,9 +7,8 @@ namespace emela.types
 /// Definitions in the same group without a declared type use their monomorphic type as is
 /// (not instantiated).
 pub fn BodyInfer.infer_def_ref(mut s: BodyInfer, def: emela.resolve.hir.DefId, span: emela.resolve.hir.Span) -> Ty {
-    // TODO(port): body/refs.rs
-    assert false
-    Ty.Error
+    let (ty, _, _) = s.instantiate_def(def, span)
+    ty
 }
 
 /// Gives the reference's function type `instance` its own E and R where the referenced
@@ -19,50 +18,136 @@ pub fn BodyInfer.infer_def_ref(mut s: BodyInfer, def: emela.resolve.hir.DefId, s
 ///
 /// `ty` is the referenced definition's monomorphic type, resolved.
 pub fn BodyInfer.instance_sets(mut s: BodyInfer, ty: Ty, move instance: Ty, args: [Ty], rows: [Row]) -> Ty {
-    // TODO(port): body/refs.rs
-    assert false
-    Ty.Error
+    let .Fn(def_fn) = ty else {
+        return instance
+    }
+    let .Fn(f) = instance else {
+        return instance
+    }
+    let fails = refs_place(mut s, def_fn.view().fails, .Errors, args, rows)
+    let uses = refs_place(mut s, def_fn.view().uses, .Effects, args, rows)
+    if fails.is_none() && uses.is_none() {
+        return instance
+    }
+    let fails = fails ?? f.view().fails.clone()
+    let uses = uses ?? f.view().uses.clone()
+    Ty.func_sets(f.view().params, f.view().ret, fails, uses)
+}
+
+/// The Rust closure `place` of `instance_sets`: a fresh set variable standing for `inferred` at
+/// the reference, when `inferred` has set variables.
+priv fn refs_place(mut s: BodyInfer, inferred: Row, kind: SetKind, args: [Ty], rows: [Row]) -> Option<Row> {
+    if inferred.vars().is_empty() {
+        return .None
+    }
+    let v = s.ctx.new_row_var()
+    s.instance_sets.push(InstanceSet { inferred: inferred.clone(), instance: v, kind, args: args.to_vec(), rows: rows.to_vec() })
+    .Some(Row.var(v))
 }
 
 /// Remembers that `ty` must satisfy the Prelude's trait `name` at `span`: the operand of
 /// `==` (Eq) or a comparison (Ord, Float aside), or an interpolated value (Show) (spec 10.3).
 pub fn BodyInfer.require_prelude_trait(mut s: BodyInfer, ty: Ty, name: str, span: emela.resolve.hir.Span) {
-    // TODO(port): body/refs.rs
-    assert false
+    let .Some(trait_def) = s.program.prelude_def(name) else {
+        return
+    }
+    s.trait_obligations.push(TraitObligation { ty: ty.clone(), trait_def, span, owner: s.current, float_ok: name == "Ord" })
 }
 
 /// Remembers the `Self` of a trait function whose parameters do not mention `Self`
 /// (`Parse.parse`): only the result type picks the impl, so it must be known once the group is
 /// inferred (E3307, spec 10.3).
 pub fn BodyInfer.require_known_self(mut s: BodyInfer, def: emela.resolve.hir.DefId, scheme: Scheme, tys: [Ty], span: emela.resolve.hir.Span) {
-    // TODO(port): body/refs.rs
-    assert false
+    if !(s.program.def(def).kind is .TraitFn) {
+        return
+    }
+    if tys.is_empty() {
+        return
+    }
+    let .Some(param) = scheme.params.get_view(0) else {
+        return
+    }
+    let .Fn(f) = scheme.ty else {
+        return
+    }
+    let .Some(trait_def) = param.traits.get_cloned(0) else {
+        return
+    }
+    for p in f.view().params {
+        if refs_mentions_bound(p, 0) {
+            return
+        }
+    }
+    s.self_obligations.push(SelfObligation { ty: tys[0].clone(), trait_def, span })
 }
 
 /// Reports the `Self` of trait functions left undetermined (E3307, spec 10.3). No type is
 /// chosen by default.
 pub fn BodyInfer.check_known_selves(mut s: BodyInfer) {
-    // TODO(port): body/refs.rs
-    assert false
+    for o in move std.mem.replace(mut s.self_obligations, []) {
+        if s.ctx.resolve(o.ty) is .Var(_) {
+            let trait_name = s.program.def(o.trait_def).name.clone()
+            s.diags.push(Diagnostic { span: .Some(o.span), kind: .AmbiguousSelf { trait_name } })
+        }
+    }
 }
 
 /// Checks the trait constraints remembered at references (E3302, spec 10.3). A type
 /// parameter of the definition with the reference satisfies what its own constraints imply,
 /// supertraits included.
 pub fn BodyInfer.check_traits(mut s: BodyInfer) {
-    // TODO(port): body/refs.rs
-    assert false
+    for o in move std.mem.replace(mut s.trait_obligations, []) {
+        let ty = s.ctx.resolve(o.ty)
+        if o.float_ok && ty == FLOAT {
+            continue
+        }
+        let env: Vec<TyParam> = match o.owner {
+            .Some(d) => s.def_params(d)
+            .None => []
+        }
+        if s.traits.satisfies(s.program, s.ty_table, ty, o.trait_def, env) is .Err(e) {
+            // Unsolved sets (`fails ?e1`) of a function type say nothing here.
+            let e = Unsatisfied { ty: without_set_vars(e.ty), trait_def: e.trait_def }
+            let kind = not_implemented(s.program, s.ty_table, e, env)
+            s.diags.push(Diagnostic { span: .Some(o.span), kind })
+        }
+    }
 }
 
 pub fn without_set_vars(ty: Ty) -> Ty {
-    // TODO(port): body/refs.rs
-    assert false
-    Ty.Error
+    // The Rust `map_children(without_set_vars)`: a closure cannot call the function it is
+    // written in, so the children are mapped in a loop.
+    let kids: Vec<Ty> = []
+    for child in ty.children() {
+        kids.push(without_set_vars(child))
+    }
+    let mapped = ty.with_children(kids)
+    match mapped {
+        .Fn(f) => {
+            let fails = f.view().fails.flat_map { e => refs_keep_non_var(e) }
+            let uses = f.view().uses.flat_map { e => refs_keep_non_var(e) }
+            Ty.func_sets(f.view().params, f.view().ret, fails, uses)
+        }
+        _ => mapped
+    }
+}
+
+/// The element as a set of its own, or the empty set for a set variable (`without_set_vars`).
+priv fn refs_keep_non_var(e: RowElem) -> Row {
+    match e {
+        .Var(_) => Row.empty()
+        _ => Row.one(e.clone())
+    }
 }
 
 /// Whether `ty` mentions the type parameter `Ty::Bound(index)`.
 pub fn refs_mentions_bound(ty: Ty, index: u32) -> bool {
-    // TODO(port): body/refs.rs
-    assert false
-    false
+    // The Rust function recurses through `for_each_child`; `Ty.visit` reaches the same types.
+    let found = false
+    ty.visit { t =>
+        if t is .Bound(i) && i == index {
+            found = true
+        }
+    }
+    found
 }
