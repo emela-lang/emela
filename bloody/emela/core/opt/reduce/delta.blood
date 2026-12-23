@@ -1,0 +1,814 @@
+/// δ reduction (definition expansion): replacing a direct call by the callee's body.
+///
+/// This is the reduction that the compiler calls inlining. It may make the program larger, so it
+/// is the only rule of the kernel that carries a budget. The copy is what later passes need: the
+/// aggregates a function builds (a record, a tuple) and the code that consumes them end up in the
+/// same function, where the escape analysis of the LIR can see that they do not escape.
+///
+/// What is copied is deliberately narrow. A callee must be small, take few parameters, not fail,
+/// not suspend, not be in a cycle of the call graph, and not be one of the bundled collection
+/// functions or a compiler-generated helper. Before monomorphisation a trait function (whose impl
+/// monomorphization picks) and a derived impl are left alone too; after it the call is to the
+/// chosen impl function and δ judges it like any other. Its body must not raise or catch a failure,
+/// install a handler, extend or look up an evidence table, call an operation, or contain a loop.
+/// Everything else is left as a call.
+///
+/// # Contract
+///
+/// ```text
+/// Rule ID: delta
+/// Theory: δ reduction in the lambda calculus, with a cost model
+/// Equation: f v → [v/x]body(f), with fresh locals and the call's type arguments; c → l for a
+///           const `c` whose initializer is the literal `l`
+/// Preconditions: a direct call to a function that is small, non-recursive (no path back to itself
+///                in the call graph), neither failing nor suspending, and whose body has no Fail,
+///                Escape, With, Handler, Provide (but the empty table), Use, Op call, Fiber or
+///                Loop. The call is neither
+///                failing nor suspending, its arity and type-argument count match the callee's, and
+///                the copy fits the expansion budget. The callee has no set type parameters; the
+///                rule runs before and after monomorphisation (see "The two stages"), and after it
+///                every function satisfies this precondition.
+/// Postconditions: the call is the callee's body with fresh locals and the call's type arguments;
+///                 each argument is evaluated once, left to right, into the fresh local of its
+///                 parameter before the body runs. The callee stays in the module. A second run of
+///                 the same stage changes nothing. A reference to a literal const is that literal.
+/// Preserves: evaluation order, effects, failures, suspension points, drop points and evidence. The
+///            arguments are evaluated where they were, once each; the body runs where the call was.
+///            Since the callee cannot fail and has no `with`, no release order can change.
+/// Deopt: a call that is indirect, to an external function, to a const whose initializer is not a
+///        literal, to a compiler-generated helper (a name with `$`), in a cycle, too large, to a
+///        bundled collection function, to a trait function (including a derived impl; before
+///        monomorphisation, where dispatch is still a map), or whose copy would exceed the
+///        expansion budget is left as a call. A reference to a const whose initializer is a
+///        literal is replaced by the literal (see "Consts").
+/// Budget: at most `MAX_PARAMS` parameters (the evidence table counts), a callee body of at most
+///         `MAX_CALLEE_NODES` nodes, and at most `MAX_EXPANDED_NODES` nodes per call site. A
+///         site over the per-call budget is abandoned whole, and the same deterministic sweep
+///         abandons it again on the next run.
+/// Measures: `crate::opt::Stats::delta`; `nbody` (`zero_body`, `get_body`) and `fannkuch` (its
+///           tuple helpers), by bringing the record and tuple that escape only because they cross
+///           a call into one function for the LIR's scalar replacement of aggregates. The stage
+///           after monomorphisation targets an effect-polymorphic wrapper (`apply` in `closures`),
+///           which the WASM backend would otherwise keep as a call.
+/// ```
+///
+/// # The two stages
+///
+/// δ is one rule with one contract, and a build runs it twice.
+///
+/// 1. **Before monomorphisation**, in the target-neutral pipeline (`crate::opt::run_with`). The
+///    callee is often still generic: a function whose E or R mentions a set type parameter is
+///    rejected by `is_candidate`, because its evidence and type arguments do not substitute with
+///    `crate::ir::TypeTable::subst` alone. Trait calls are still dispatch entries, so a trait
+///    function and a derived impl are rejected too.
+/// 2. **After monomorphisation**, on the module `crate::mono` produced
+///    (`crate::opt::delta_after_monomorphization`, called by lowering). Every function is
+///    concrete: ordinary type parameters are zero, set type parameters are empty, and dispatch
+///    has been resolved to the impl function. The same `is_candidate` checks therefore accept a
+///    small effect-polymorphic wrapper such as `fn apply(f, x) { f(x) }`, whose call is what a
+///    backend without its own inliner (WASM) would otherwise keep.
+///
+/// The equation, the cost model, the budget, the counter and everything the rule preserves are the
+/// same in both stages; this is a stage change, not a new rule. What differs is only which callees
+/// pass the preconditions. After monomorphisation a trait function's call is a call to a concrete
+/// impl function, and δ judges that function by the same size and shape rules as any other; before
+/// monomorphisation it is a dispatch entry and is left alone. The call graph counts a trait call as
+/// a may-call to every impl, so an impl that calls back through the trait function is on a cycle
+/// and is not copied. Functions that still fail, suspend, contain `Loop`, `Use`, `With`, operations
+/// or evidence are rejected in both stages by the existing `is_candidate` and `forbidden`
+/// checks.
+///
+/// The second stage's invariant is that its input is monomorphic and that its `CoreFns` map is
+/// rebuilt for the output function ids through `Monomorphized::origins`: each output function → the
+/// input function it copies → the identity lowering recorded. It runs once, after lowering has
+/// checked the module, and does not iterate. An empty or stale map would let δ copy a reserved
+/// bundled function (`List.fold`, `List.reverse`, ...) into every caller, which grows every
+/// program for no gain.
+///
+/// δ runs after the fusions: a fusion recognises the call the source wrote (`List.fold`,
+/// `Option.or`), and expanding those functions first would dissolve the pattern.
+///
+/// # Consts
+///
+/// The plan's δ equation also names a limited expansion of a const, and this rule does only the
+/// narrowest one. A const's value is evaluated once, at the first reference, and a reference goes
+/// through the function's zero-argument entry point, which is a runtime cell with a guard
+/// (`crate::tail::loopify_function` refuses to rewrite a constant for the same reason). Expanding
+/// an arbitrary initializer at each use would evaluate it more than once and bypass the guard, so
+/// `is_candidate` deopts `func.constant` and such a const stays a call.
+///
+/// The exception is a const whose initializer is a literal (`const GCB_CR = 1`). Evaluating it
+/// cannot raise a defect, cannot refer to the const itself and gives the same value every time, so
+/// the cell and its guard are not observable, and a reference to it is replaced by the literal.
+/// Every other const, a computed initializer and one that refers to itself included, stays a call.
+/// The literal consts are read before the walk: `crate::opt::each_body` takes each body out while
+/// it is rewritten, so a const's own body is not visible from inside it. The const itself stays in
+/// the module. A replaced reference counts in `applied`, the same as an expansion: it is a
+/// definition replaced by its body.
+///
+/// # Deopt and the module arenas
+///
+/// A deopt leaves the call site alone, but it is not guaranteed to leave the module untouched:
+/// `expand` allocates the fresh locals (and may intern substituted types) as it copies, and a
+/// nested expansion can exhaust the budget after some of them exist. A cheap pre-check skips the
+/// copy when the callee's body alone does not fit the remaining budget, which covers the common
+/// case; see `expand`. The leftover entries are unused, deterministic (the same sweep abandons the
+/// same site) and invisible to `dump` and `verify`.
+///
+/// # Counters
+///
+/// The rule fills `crate::opt::RuleStats` only; the pipeline adds `applied` to
+/// `crate::opt::Stats::delta`, the counter that was called `inline` before A10/PR-019. A direct
+/// call whose callee `is_candidate` rejected for a
+/// reason a caller can act on (a const whose initializer is not a literal, a `$` helper, a cycle, a body over the size limit, ...),
+/// and a candidate call abandoned by the budget or by a malformed arity, are recorded in
+/// `crate::opt::RuleStats::deopt`. Calls to bundled, external and trait functions are not
+/// counted: they are left as calls by design, so counting every `List.fold` call would drown the
+/// signal.
+///
+/// # The Blood port
+///
+/// The Rust sets of candidates and rejected functions and the map of literal consts
+/// (`FxHashSet`/`FxHashMap`) are only looked up, so they are `Set` and `Map` here; no iteration of
+/// them reaches the rewrite order or the numbering of fresh locals. The call graph is built in
+/// arena order with sorted edges, and the copy allocates its fresh locals (and interns its
+/// substituted types) in the order the Rust copy does: binders before the expressions they bind,
+/// operands left to right. Each step that allocates is its own statement, so the order does not
+/// depend on how Blood evaluates a constructor's fields.
+namespace emela.core.opt.reduce.delta
+
+/// The most parameters a callee may take. The evidence table, if there is one, counts.
+priv const MAX_PARAMS: u64 = 4
+
+/// The most nodes a callee's body may have. Small enough that a callsite stays small even when a
+/// callee calls another candidate; large enough for a record literal or a short match.
+priv const MAX_CALLEE_NODES: u64 = 24
+
+/// The most nodes one call site may grow to. An expansion that would be larger is abandoned whole,
+/// so that a later run of the pipeline (with the same, deterministic budget) abandons it again
+/// and the pass is idempotent.
+priv const MAX_EXPANDED_NODES: u64 = 128
+
+/// Replaces calls to small, non-recursive functions by copies of their bodies.
+///
+/// See the module docs for the contract. `core_fns` identifies the bundled functions that the
+/// fusions match or that are too costly to copy into every caller; none of them is inlined.
+pub fn delta(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.core.opt.RuleStats {
+    let graph = call_graph(m)
+    let cyclic = cyclic_functions(graph)
+    let candidates: Set<emela.core.FnId> = Set.new()
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        if is_candidate(m, id, core_fns, cyclic) {
+            candidates.insert(id)
+        }
+    }
+    // A call to an external, bundled or trait function is left as a call by design, not because a
+    // cost model gave up; counting every `List.fold` call would drown the signal. Any other
+    // function that `is_candidate` rejected (a const, a `$$` helper, a cycle, a large body, ...) is
+    // a deopt a caller can act on.
+    let rejected: Set<emela.core.FnId> = Set.new()
+    for i in 0..m.functions.len() {
+        let id = emela.core.FnId.from_index(i)
+        if candidates.contains(id)
+            || m.functions[i].external.is_some()
+            || core_fns.contains(id)
+            || m.dispatch.contains(id)
+        {
+            continue
+        }
+        rejected.insert(id)
+    }
+    let changed: u32 = 0
+    let deopt: u32 = 0
+    // Read before the walk: `each_body` takes each body out while it is rewritten, so a const's
+    // own body is not visible from inside it.
+    let literal_consts: Map<emela.core.FnId, emela.core.Lit> = Map.new()
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if f.body is .Lit(lit) && f.constant && f.params.is_empty() {
+            literal_consts.insert(emela.core.FnId.from_index(i), lit.clone())
+        }
+    }
+    emela.core.opt.each_body(mut m) { m, body =>
+        rewrite(mut m, mut body, candidates, rejected, literal_consts, mut changed, mut deopt)
+    }
+    emela.core.opt.RuleStats { applied: changed, deopt }
+}
+
+/// Whether the call to `f` may be copied: the checks that do not depend on the call itself.
+priv fn is_candidate(m: emela.core.Module, f: emela.core.FnId, core_fns: emela.core.opt.CoreFns, cyclic: [bool]) -> bool {
+    let func = m.functions[f.index()]
+    if func.external.is_some() || func.constant || func.fails || func.suspends {
+        return false
+    }
+    // A function whose E or R still has a set type parameter is generic over effects; its evidence
+    // and type arguments do not substitute with `TypeTable.subst` alone.
+    if !func.set_params.is_empty() {
+        return false
+    }
+    if func.params.len() > MAX_PARAMS {
+        return false
+    }
+    // A compiler-generated function (`X$$init`, `X$$release`, a lifted local fn `outer$$inner`, a
+    // `$$suspend` copy) is not a function the source wrote. `$$` does not occur in Emela names
+    // (`Lowerer::ir_name`), and copying these changes the shape handler lowering produces for no
+    // gain.
+    if func.name.contains("$$") {
+        return false
+    }
+    if cyclic[f.index()] {
+        return false
+    }
+    // The collection functions are what the range fusion matches, and copying them into every
+    // caller would grow the output for no gain.
+    if core_fns.contains(f) {
+        return false
+    }
+    // A trait function's body depends on the impl the type picks, which monomorphization
+    // resolves (`Module.dispatch`). That includes the derivable traits (`Show.show`, `Eq.eq`),
+    // whose impls are generated per type; copying the body here would copy the generic default.
+    if m.dispatch.contains(f) {
+        return false
+    }
+    if forbidden(func.body) {
+        return false
+    }
+    node_count(func.body) <= MAX_CALLEE_NODES
+}
+
+/// Whether `e` has a node the copy cannot reproduce faithfully.
+priv fn forbidden(e: emela.core.Expr) -> bool {
+    match e {
+        // The empty evidence table, which a copy without effects passes to a function value
+        // (every function value takes a table): it binds no handler.
+        .Provide { base, bindings } => return !(base.is_none() && bindings.is_empty())
+        .Fail(_) | .Escape { .. } | .With { .. } | .Handler { .. } | .Use { .. } | .Fiber { .. } => return true
+        .Call { callee: .Op { .. }, .. } => return true
+        // A `Loop` is a loopified self tail call. Copying it at every call site would duplicate
+        // the loop, and an aggregate builder that SRA can help with is not a loop.
+        .Loop { .. } => return true
+        _ => {}
+    }
+    let found = false
+    e.for_each_child { c =>
+        if !found {
+            found = forbidden_child(c)
+        }
+    }
+    found
+}
+
+/// `forbidden` of a child; a closure may not call the function that passed it (`bad_callback`).
+priv fn forbidden_child(e: emela.core.Expr) -> bool { forbidden(e) }
+
+/// The number of expression nodes in `e`.
+priv fn node_count(e: emela.core.Expr) -> u64 {
+    let count: u64 = 1
+    e.for_each_child { c => count += node_count_child(c) }
+    count
+}
+
+/// `node_count` of a child; a closure may not call the function that passed it (`bad_callback`).
+priv fn node_count_child(e: emela.core.Expr) -> u64 { node_count(e) }
+
+/// Rewrites the calls in `e`, children first, and then `e` itself if it is a call to a candidate.
+///
+/// A direct call whose callee is in `rejected` is counted as a deopt: it reached `is_candidate`
+/// and was rejected for a reason a caller can act on. A direct call to a bundled, external or trait
+/// function, or an indirect call, is not counted; those are left as calls by design. Counting here
+/// is one set lookup per call node, and a deopt does not keep the fixed-point loop going.
+priv fn rewrite(
+    mut m: emela.core.Module,
+    mut e: emela.core.Expr,
+    candidates: Set<emela.core.FnId>,
+    rejected: Set<emela.core.FnId>,
+    literal_consts: Map<emela.core.FnId, emela.core.Lit>,
+    mut changed: u32,
+    mut deopt: u32,
+) {
+    e.for_each_child_mut { c =>
+        rewrite_child(mut m, mut c, candidates, rejected, literal_consts, mut changed, mut deopt)
+    }
+    // A const whose initializer is a literal: evaluating it cannot raise a defect or refer to
+    // itself, and it gives the same value every time, so the guarded cell is not observable and
+    // the reference is the literal.
+    let literal: Option<emela.core.Lit> = match e {
+        .Call { callee: .Direct { f, .. }, args, .. } if args.is_empty() => literal_consts.lookup(f)
+        _ => .None
+    }
+    if literal is .Some(lit) {
+        e = .Lit(lit)
+        changed += 1
+        return
+    }
+    let (f, fails, suspends) = match e {
+        .Call { callee: .Direct { f, .. }, fails, suspends, .. } => (f, fails, suspends)
+        _ => return
+    }
+    if !candidates.contains(f) {
+        if rejected.contains(f) {
+            deopt += 1
+        }
+        return
+    }
+    if fails || suspends {
+        deopt += 1
+        return
+    }
+    let budget = MAX_EXPANDED_NODES
+    let expansion = expand(mut m, e.clone(), candidates, mut budget)
+    match move expansion {
+        .Done(expanded) => {
+            e = expanded
+            changed += 1
+        }
+        .NotEligible(_) | .Exhausted => deopt += 1
+    }
+}
+
+/// `rewrite` of a child; a closure may not call the function that passed it (`bad_callback`).
+priv fn rewrite_child(
+    mut m: emela.core.Module,
+    mut e: emela.core.Expr,
+    candidates: Set<emela.core.FnId>,
+    rejected: Set<emela.core.FnId>,
+    literal_consts: Map<emela.core.FnId, emela.core.Lit>,
+    mut changed: u32,
+    mut deopt: u32,
+) {
+    rewrite(mut m, mut e, candidates, rejected, literal_consts, mut changed, mut deopt)
+}
+
+/// What `expand` decided about a call.
+priv enum Expansion {
+    /// The call was replaced.
+    Done(emela.core.Expr)
+    /// The call is not one to expand (including a malformed one); it is returned unchanged.
+    NotEligible(emela.core.Expr)
+    /// The expansion would exceed the budget; the whole call site is left alone.
+    Exhausted
+}
+
+/// Replaces `call` by the body of its callee if it is a call to a candidate.
+priv fn expand(mut m: emela.core.Module, move call: emela.core.Expr, candidates: Set<emela.core.FnId>, mut budget: u64) -> Expansion {
+    let eligible = match call {
+        .Call { callee: .Direct { f, .. }, fails, suspends, .. } => !fails && !suspends && candidates.contains(f)
+        _ => false
+    }
+    if !eligible {
+        return .NotEligible(call)
+    }
+    let .Call { callee, args, fails, suspends } = move call else {
+        assert false
+        return .Exhausted
+    }
+    let .Direct { f, ty_args } = move callee else {
+        assert false
+        return .Exhausted
+    }
+    let params = m.functions[f.index()].params.clone()
+    if params.len() != args.len() || ty_args.len() != m.functions[f.index()].type_params {
+        return .NotEligible(.Call { callee: .Direct { f, ty_args }, args, fails, suspends })
+    }
+    // Check the part of the cost that is known before allocating anything. A copy charges one
+    // node per body node and then one more per argument, so a body that does not fit on its own
+    // cannot fit with the arguments either. Nested expansions can still exhaust the budget after
+    // this point; see the module docs about the module arenas.
+    if budget < args.len() + node_count(m.functions[f.index()].body) {
+        return .Exhausted
+    }
+    budget -= args.len()
+    let callee_body = m.functions[f.index()].body.clone()
+    let map: Map<emela.core.Local, emela.core.Local> = Map.new()
+    let vars: Vec<emela.core.Local> = Vec.with_capacity(params.len())
+    for p in params {
+        vars.push(copy_local(mut m, p, ty_args, mut map))
+    }
+    let copied = copy_expr(mut m, callee_body, ty_args, mut map, candidates, mut budget)
+    let .Some(body) = move copied else {
+        return .Exhausted
+    }
+    // The arguments are bound left to right before the body: `let p0 = a0; let p1 = a1; body`.
+    let i = vars.len()
+    while i > 0 {
+        i -= 1
+        let value = args[i].take()
+        body = .Let { var: vars[i], value, body }
+    }
+    .Done(body)
+}
+
+/// The local `old` becomes in a copy: the same hint, its type with `args` substituted.
+priv fn copy_local(mut m: emela.core.Module, old: emela.core.Local, args: [emela.core.TypeId], mut map: Map<emela.core.Local, emela.core.Local>) -> emela.core.Local {
+    if map.lookup(old) is .Some(new) {
+        return new
+    }
+    let old_ty = m.locals[old.index()].ty
+    let ty = copy_ty(mut m, old_ty, args)
+    let hint = m.locals[old.index()].hint.clone()
+    let new = m.local(hint, ty)
+    map.insert(old, new)
+    new
+}
+
+/// The type `ty` with `args` substituted; unchanged when the callee is not generic.
+priv fn copy_ty(mut m: emela.core.Module, ty: emela.core.TypeId, args: [emela.core.TypeId]) -> emela.core.TypeId {
+    if args.is_empty() {
+        ty
+    } else {
+        m.types.subst(ty, args)
+    }
+}
+
+priv fn copy_tys(mut m: emela.core.Module, tys: [emela.core.TypeId], args: [emela.core.TypeId]) -> Vec<emela.core.TypeId> {
+    let out: Vec<emela.core.TypeId> = Vec.with_capacity(tys.len())
+    for t in tys {
+        out.push(copy_ty(mut m, t, args))
+    }
+    out
+}
+
+/// Copies `e` with its locals renamed and its type arguments substituted, expanding the calls to
+/// candidates in it. Returns `None` if the copy would exceed `budget`.
+///
+/// Every step that allocates a local or interns a type is a statement of its own, in the order of
+/// the Rust copy (see the module docs).
+priv fn copy_expr(
+    mut m: emela.core.Module,
+    e: emela.core.Expr,
+    args: [emela.core.TypeId],
+    mut map: Map<emela.core.Local, emela.core.Local>,
+    candidates: Set<emela.core.FnId>,
+    mut budget: u64,
+) -> Option<emela.core.Expr> {
+    if budget == 0 {
+        return .None
+    }
+    budget -= 1
+    let copied: emela.core.Expr = match e {
+        .Lit(lit) => .Lit(lit.clone())
+        .Var(l) => .Var(copy_local(mut m, l, args, mut map))
+        .Fn { f, ty_args } => .Fn { f, ty_args: copy_tys(mut m, ty_args, args) }
+        .Let { var, value, body } => {
+            let var = copy_local(mut m, var, args, mut map)
+            let value = copy_expr(mut m, value, args, mut map, candidates, mut budget)?
+            let body = copy_expr(mut m, body, args, mut map, candidates, mut budget)?
+            .Let { var, value, body }
+        }
+        .Call { callee, args: call_args, fails, suspends } => {
+            let callee: emela.core.Callee = match callee {
+                .Direct { f, ty_args } => .Direct { f, ty_args: copy_tys(mut m, ty_args, args) }
+                .Indirect(c) => .Indirect(copy_expr(mut m, c, args, mut map, candidates, mut budget)?)
+                .Op { handler, effect, op, ty_args } => {
+                    let handler = copy_expr(mut m, handler, args, mut map, candidates, mut budget)?
+                    let ty_args = copy_tys(mut m, ty_args, args)
+                    .Op { handler, effect, op, ty_args }
+                }
+            }
+            let call_args = copy_exprs(mut m, call_args, args, mut map, candidates, mut budget)?
+            .Call { callee, args: call_args, fails, suspends }
+        }
+        .Builtin { op, ty_args, args: bs } => {
+            let ty_args = copy_tys(mut m, ty_args, args)
+            let bs = copy_exprs(mut m, bs, args, mut map, candidates, mut budget)?
+            .Builtin { op, ty_args, args: bs }
+        }
+        .Ctor { ctor, ty_args, args: cs } => {
+            let ty_args = copy_tys(mut m, ty_args, args)
+            let cs = copy_exprs(mut m, cs, args, mut map, candidates, mut budget)?
+            .Ctor { ctor, ty_args, args: cs }
+        }
+        .Field { base, ctor, index } => {
+            let base = copy_expr(mut m, base, args, mut map, candidates, mut budget)?
+            .Field { base, ctor, index }
+        }
+        .Tuple(es) => .Tuple(copy_exprs(mut m, es, args, mut map, candidates, mut budget)?)
+        .List { elem, elems, tail } => {
+            let elem = copy_ty(mut m, elem, args)
+            let elems = copy_exprs(mut m, elems, args, mut map, candidates, mut budget)?
+            let tail: Option<emela.core.Expr> = match tail {
+                .Some(t) => .Some(copy_expr(mut m, t, args, mut map, candidates, mut budget)?)
+                .None => .None
+            }
+            .List { elem, elems, tail }
+        }
+        .If { cond, then, else_ } => {
+            let cond = copy_expr(mut m, cond, args, mut map, candidates, mut budget)?
+            let then = copy_expr(mut m, then, args, mut map, candidates, mut budget)?
+            let else_ = copy_expr(mut m, else_, args, mut map, candidates, mut budget)?
+            .If { cond, then, else_ }
+        }
+        .Match { scrutinee, arms } => {
+            let scrutinee = copy_expr(mut m, scrutinee, args, mut map, candidates, mut budget)?
+            let arms = copy_arms(mut m, arms, args, mut map, candidates, mut budget)?
+            .Match { scrutinee, arms }
+        }
+        .Binary { op, ty, lhs, rhs } => {
+            let lhs = copy_expr(mut m, lhs, args, mut map, candidates, mut budget)?
+            let rhs = copy_expr(mut m, rhs, args, mut map, candidates, mut budget)?
+            .Binary { op, ty, lhs, rhs }
+        }
+        .Unary { op, ty, operand } => {
+            let operand = copy_expr(mut m, operand, args, mut map, candidates, mut budget)?
+            .Unary { op, ty, operand }
+        }
+        .Lambda { params, ty, body, suspends } => {
+            let new_params: Vec<emela.core.Local> = Vec.with_capacity(params.len())
+            for p in params {
+                new_params.push(copy_local(mut m, p, args, mut map))
+            }
+            let ty = copy_ty(mut m, ty, args)
+            let body = copy_expr(mut m, body, args, mut map, candidates, mut budget)?
+            .Lambda { params: new_params, ty, body, suspends }
+        }
+        .Concat(parts) => {
+            let out: Vec<emela.core.StrPart> = Vec.with_capacity(parts.len())
+            for part in parts {
+                match part {
+                    .Lit(text) => out.push(.Lit(text.clone()))
+                    .Value(value, ty) => {
+                        let value = copy_expr(mut m, value, args, mut map, candidates, mut budget)?
+                        let ty = copy_ty(mut m, ty, args)
+                        out.push(.Value(value, ty))
+                    }
+                }
+            }
+            .Concat(out)
+        }
+        .Loop { vars, inits, body } => {
+            let new_vars: Vec<emela.core.Local> = Vec.with_capacity(vars.len())
+            for v in vars {
+                new_vars.push(copy_local(mut m, v, args, mut map))
+            }
+            let inits = copy_exprs(mut m, inits, args, mut map, candidates, mut budget)?
+            let body = copy_expr(mut m, body, args, mut map, candidates, mut budget)?
+            .Loop { vars: new_vars, inits, body }
+        }
+        .Recur(es) => .Recur(copy_exprs(mut m, es, args, mut map, candidates, mut budget)?)
+        .Assert(a) => .Assert(copy_assert(mut m, a, args, mut map, candidates, mut budget)?)
+        .Fail(inner) => .Fail(copy_expr(mut m, inner, args, mut map, candidates, mut budget)?)
+        .Escape { body, arms } => {
+            let body = copy_expr(mut m, body, args, mut map, candidates, mut budget)?
+            let arms = copy_arms(mut m, arms, args, mut map, candidates, mut budget)?
+            .Escape { body, arms }
+        }
+        .Use { ctx, effect } => .Use { ctx: copy_expr(mut m, ctx, args, mut map, candidates, mut budget)?, effect }
+        .Provide { base, bindings } => {
+            let base: Option<emela.core.Expr> = match base {
+                .Some(b) => .Some(copy_expr(mut m, b, args, mut map, candidates, mut budget)?)
+                .None => .None
+            }
+            let out: Vec<(emela.core.EffectId, emela.core.Expr)> = Vec.with_capacity(bindings.len())
+            for binding in bindings {
+                let value = copy_expr(mut m, binding.1, args, mut map, candidates, mut budget)?
+                out.push((binding.0, value))
+            }
+            .Provide { base, bindings: out }
+        }
+        .Handler { name, effect, ops } => {
+            let ops = copy_exprs(mut m, ops, args, mut map, candidates, mut budget)?
+            .Handler { name: name.clone(), effect, ops }
+        }
+        .With { binds, body } => {
+            let out: Vec<emela.core.WithBind> = Vec.with_capacity(binds.len())
+            for bind in binds {
+                let var = copy_local(mut m, bind.var, args, mut map)
+                let value = copy_expr(mut m, bind.value, args, mut map, candidates, mut budget)?
+                let release: Option<emela.core.Release> = match bind.release {
+                    .Some(r) => {
+                        let release_body = copy_expr(mut m, r.body, args, mut map, candidates, mut budget)?
+                        .Some(emela.core.Release { handler: r.handler.clone(), body: release_body, mark: r.mark })
+                    }
+                    .None => .None
+                }
+                out.push(emela.core.WithBind { var, value, release })
+            }
+            let body = copy_expr(mut m, body, args, mut map, candidates, mut budget)?
+            .With { binds: out, body }
+        }
+        .Fiber { op, args: fs } => .Fiber { op, args: copy_exprs(mut m, fs, args, mut map, candidates, mut budget)? }
+    }
+    if copied is .Call { .. } {
+        let expansion = expand(mut m, move copied, candidates, mut budget)
+        return match move expansion {
+            .Done(expanded) => .Some(expanded)
+            .NotEligible(call) => .Some(call)
+            .Exhausted => .None
+        }
+    }
+    .Some(copied)
+}
+
+priv fn copy_exprs(
+    mut m: emela.core.Module,
+    es: [emela.core.Expr],
+    args: [emela.core.TypeId],
+    mut map: Map<emela.core.Local, emela.core.Local>,
+    candidates: Set<emela.core.FnId>,
+    mut budget: u64,
+) -> Option<Vec<emela.core.Expr>> {
+    let out: Vec<emela.core.Expr> = Vec.with_capacity(es.len())
+    for e in es {
+        out.push(copy_expr(mut m, e, args, mut map, candidates, mut budget)?)
+    }
+    .Some(out)
+}
+
+priv fn copy_arms(
+    mut m: emela.core.Module,
+    arms: [emela.core.Arm],
+    args: [emela.core.TypeId],
+    mut map: Map<emela.core.Local, emela.core.Local>,
+    candidates: Set<emela.core.FnId>,
+    mut budget: u64,
+) -> Option<Vec<emela.core.Arm>> {
+    let out: Vec<emela.core.Arm> = Vec.with_capacity(arms.len())
+    for arm in arms {
+        let pat = copy_pat(mut m, arm.pat, args, mut map)
+        let guard: Option<emela.core.Expr> = match arm.guard {
+            .Some(g) => .Some(copy_expr(mut m, g, args, mut map, candidates, mut budget)?)
+            .None => .None
+        }
+        let body = copy_expr(mut m, arm.body, args, mut map, candidates, mut budget)?
+        out.push(emela.core.Arm { pat, guard, body })
+    }
+    .Some(out)
+}
+
+priv fn copy_pat(mut m: emela.core.Module, p: emela.core.Pat, args: [emela.core.TypeId], mut map: Map<emela.core.Local, emela.core.Local>) -> emela.core.Pat {
+    match p {
+        .Wild => .Wild
+        .Bind(l) => .Bind(copy_local(mut m, l, args, mut map))
+        .Lit(lit) => .Lit(lit.clone())
+        .Ctor { ctor, fields } => .Ctor { ctor, fields: copy_pats(mut m, fields, args, mut map) }
+        .Tuple(ps) => .Tuple(copy_pats(mut m, ps, args, mut map))
+        .List { elems, rest } => {
+            let elems = copy_pats(mut m, elems, args, mut map)
+            let rest: Option<emela.core.Pat> = match rest {
+                .Some(r) => .Some(copy_pat(mut m, r, args, mut map))
+                .None => .None
+            }
+            .List { elems, rest }
+        }
+    }
+}
+
+priv fn copy_pats(mut m: emela.core.Module, ps: [emela.core.Pat], args: [emela.core.TypeId], mut map: Map<emela.core.Local, emela.core.Local>) -> Vec<emela.core.Pat> {
+    let out: Vec<emela.core.Pat> = Vec.with_capacity(ps.len())
+    for p in ps {
+        out.push(copy_pat(mut m, p, args, mut map))
+    }
+    out
+}
+
+priv fn copy_assert(
+    mut m: emela.core.Module,
+    a: emela.core.Assert,
+    args: [emela.core.TypeId],
+    mut map: Map<emela.core.Local, emela.core.Local>,
+    candidates: Set<emela.core.FnId>,
+    mut budget: u64,
+) -> Option<emela.core.Assert> {
+    let cond: emela.core.AssertCond = match a.cond {
+        .Compare { op, op_ty, ty, lhs, rhs } => {
+            let ty = copy_ty(mut m, ty, args)
+            let lhs = copy_expr(mut m, lhs, args, mut map, candidates, mut budget)?
+            let rhs = copy_expr(mut m, rhs, args, mut map, candidates, mut budget)?
+            .Compare { op, op_ty, ty, lhs, rhs }
+        }
+        .Shown { cond, op, ty, lhs, rhs } => {
+            let cond = copy_expr(mut m, cond, args, mut map, candidates, mut budget)?
+            let ty = copy_ty(mut m, ty, args)
+            let lhs = copy_expr(mut m, lhs, args, mut map, candidates, mut budget)?
+            let rhs = copy_expr(mut m, rhs, args, mut map, candidates, mut budget)?
+            .Shown { cond, op, ty, lhs, rhs }
+        }
+        .Bool(cond) => .Bool(copy_expr(mut m, cond, args, mut map, candidates, mut budget)?)
+    }
+    .Some(emela.core.Assert { cond, text: a.text.clone(), location: a.location.clone() })
+}
+
+/// The direct calls in every function body, by the index of the caller and the callee.
+///
+/// A direct call of a trait function is an edge to every impl, as in the shared call graph
+/// (`emela.core.opt.analysis.callgraph`): before monomorphization the type of `Self` picks one. A
+/// derived impl has no function id before monomorphization, so it adds no edge.
+priv fn call_graph(m: emela.core.Module) -> Vec<Vec<u64>> {
+    let graph: Vec<Vec<u64>> = Vec.with_capacity(m.functions.len())
+    for f in m.functions {
+        let calls: Vec<u64> = []
+        collect_calls(m, f.body, mut calls)
+        calls.sort()
+        calls.dedup()
+        graph.push(calls)
+    }
+    graph
+}
+
+priv fn collect_calls(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<u64>) {
+    match e {
+        .Call { callee: .Direct { f, .. }, .. } => push_targets(m, f, mut out)
+        // A function value called at once is a direct call too, and it may name a trait function.
+        .Call { callee: .Indirect(.Fn { f, .. }), .. } => push_targets(m, f, mut out)
+        _ => {}
+    }
+    e.for_each_child { c => collect_calls_child(m, c, mut out) }
+}
+
+/// `collect_calls` of a child; a closure may not call the function that passed it
+/// (`bad_callback`).
+priv fn collect_calls_child(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<u64>) {
+    collect_calls(m, e, mut out)
+}
+
+/// The indices of what a direct call of `f` may reach (`callgraph::direct_targets`).
+priv fn push_targets(m: emela.core.Module, f: emela.core.FnId, mut out: Vec<u64>) {
+    let targets: Vec<emela.core.FnId> = []
+    emela.core.opt.analysis.callgraph.direct_targets(m, f, mut targets)
+    for t in targets {
+        out.push(t.index())
+    }
+}
+
+/// Which functions are in a cycle of `graph`: a component of more than one function, or a self
+/// call. A self tail call is a `Loop` by then, so it does not count as a self call.
+priv fn cyclic_functions(graph: [Vec<u64>]) -> Vec<bool> {
+    let n = graph.len()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    let visited: Vec<bool> = Vec.with_capacity(n)
+    for _ in 0..n {
+        visited.push(false)
+    }
+    for start in 0..n {
+        if visited[start] {
+            continue
+        }
+        visited[start] = true
+        // (node, next edge to visit), so the postorder is built without recursion.
+        let stack: Vec<(u64, u64)> = [(start, 0)]
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let (v, next) = stack[top]
+            stack.truncate(top)
+            if next < graph[v].len() {
+                stack.push((v, next + 1))
+                let w = graph[v][next]
+                if !visited[w] {
+                    visited[w] = true
+                    stack.push((w, 0))
+                }
+            } else {
+                order.push(v)
+            }
+        }
+    }
+    let reverse: Vec<Vec<u64>> = Vec.with_capacity(n)
+    for _ in 0..n {
+        reverse.push([])
+    }
+    for v in 0..n {
+        for w in graph[v] {
+            reverse[w].push(v)
+        }
+    }
+    let component: Vec<u64> = Vec.with_capacity(n)
+    for _ in 0..n {
+        component.push(std.u64.MAX)
+    }
+    let size: u64 = 0
+    let k = order.len()
+    while k > 0 {
+        k -= 1
+        let start = order[k]
+        if component[start] != std.u64.MAX {
+            continue
+        }
+        component[start] = size
+        let stack: Vec<u64> = [start]
+        while !stack.is_empty() {
+            let top = stack.len() - 1
+            let v = stack[top]
+            stack.truncate(top)
+            for w in reverse[v] {
+                if component[w] == std.u64.MAX {
+                    component[w] = size
+                    stack.push(w)
+                }
+            }
+        }
+        size += 1
+    }
+    let sizes: Vec<u64> = Vec.with_capacity(size)
+    for _ in 0..size {
+        sizes.push(0)
+    }
+    for c in component {
+        sizes[c] += 1
+    }
+    let out: Vec<bool> = Vec.with_capacity(n)
+    for v in 0..n {
+        out.push(sizes[component[v]] > 1 || graph[v].contains(v))
+    }
+    out
+}

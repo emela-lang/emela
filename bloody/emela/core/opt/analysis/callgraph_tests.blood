@@ -1,0 +1,283 @@
+/// The tests of `src/opt/analysis/callgraph.rs`.
+namespace emela.core.opt.analysis.callgraph
+
+/// A function with an empty parameter list and `body`.
+priv fn function(mut m: emela.core.Module, name: str, move body: emela.core.Expr) -> emela.core.FnId {
+    let f = m.declare(name, false)
+    m.define(f, [], emela.core.TypeId.UNIT, move body)
+    f
+}
+
+/// A function built directly in the arena, without `Module.declare`'s uniqueness scan (which
+/// is quadratic) so a long chain is cheap. It has the same empty signature as `function`.
+priv fn raw_function(mut m: emela.core.Module, name: str, move body: emela.core.Expr) -> emela.core.FnId {
+    m.functions.push(emela.core.Function {
+        name: name.clone()
+        exported: false
+        host_exports: []
+        params: []
+        ret: emela.core.TypeId.UNIT
+        type_params: 0
+        set_params: []
+        fails: false
+        body
+        external: .None
+        suspends: false
+        constant: false
+        sets: .None
+    })
+    emela.core.FnId.from_index(m.functions.len() - 1)
+}
+
+/// A direct call of `f` with no arguments.
+priv fn call(f: emela.core.FnId) -> emela.core.Expr { emela.core.build.call(f, []) }
+
+/// `f` used as a value.
+priv fn value(f: emela.core.FnId) -> emela.core.Expr { emela.core.build.fn_ref(f) }
+
+priv fn unit() -> emela.core.Expr { emela.core.build.unit() }
+
+/// The adjacency list of `f` in `edges` (`graph.callees[&f]`); traps when there is none.
+priv fn at(edges: Map<emela.core.FnId, Vec<emela.core.FnId>>, f: emela.core.FnId) -> Vec<emela.core.FnId> {
+    let .Some(list) = edges.lookup(f) else {
+        assert false
+        return []
+    }
+    list
+}
+
+priv fn set_of(fs: Vec<emela.core.FnId>) -> Set<emela.core.FnId> {
+    let s: Set<emela.core.FnId> = Set.new()
+    for f in fs {
+        let _ = s.insert(f)
+    }
+    s
+}
+
+priv fn trait_dispatch(impl_fn: emela.core.FnId) -> emela.core.Dispatch {
+    emela.core.Dispatch { impls: [(emela.core.TypeId.UNIT, impl_fn)], default: false, structural: [], derived: .None }
+}
+
+/// A direct call adds the edge in both directions.
+test "a_direct_call_is_an_edge_in_both_directions" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, unit())
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, a) == [b]
+    assert at(graph.callers, b) == [a]
+    assert at(graph.callees, b).is_empty()
+    assert !graph.callers.contains(a)
+}
+
+/// The shared analysis API reports the same graph as the concrete functions and carries the
+/// stable analysis id.
+test "the_analysis_api_reports_the_concrete_graph" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, unit())
+    let .Known(graph) = analyze(m) else {
+        // A call graph is always known.
+        assert false
+        return
+    }
+    assert graph == CallGraph.of_module(m)
+    assert at(graph.callees, a) == [b]
+    assert CallGraphAnalysis.ID == emela.core.opt.analysis.AnalysisId.CallGraph
+    let api = emela.core.opt.analysis.Analysis.analyze(CallGraphAnalysis {}, m)
+    assert api == analyze(m)
+}
+
+/// A function that calls itself is a self-loop, and its SCC is a singleton.
+test "a_self_recursive_function_is_recursive" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(a))
+    let graph = CallGraph.of_module(m)
+    let want: Vec<Vec<emela.core.FnId>> = [[a]]
+    assert graph.sccs() == want
+    assert graph.is_recursive(a)
+}
+
+/// Two functions calling each other form one SCC of size two.
+test "mutual_recursion_is_one_component_of_two" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, call(a))
+    let graph = CallGraph.of_module(m)
+    let want: Vec<Vec<emela.core.FnId>> = [[a, b]]
+    assert graph.sccs() == want
+    assert graph.is_recursive(a)
+    assert graph.is_recursive(b)
+}
+
+/// A direct call of a trait function is a may-call to its impl, so an impl that calls the
+/// trait function back is recursive, and a caller of the trait function reaches that cycle.
+test "recursion_through_a_trait_impl_is_a_cycle" {
+    let m = emela.core.Module.new()
+    let trait_fn = m.declare("T.method", false)
+    let impl_fn = m.declare("S: T.method", false)
+    let caller = m.declare("caller", false)
+    m.define(trait_fn, [], emela.core.TypeId.UNIT, unit())
+    m.define(impl_fn, [], emela.core.TypeId.UNIT, call(trait_fn))
+    m.define(caller, [], emela.core.TypeId.UNIT, call(trait_fn))
+    m.dispatch.insert(trait_fn, trait_dispatch(impl_fn))
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, trait_fn).is_empty()
+    assert at(graph.callees, impl_fn) == [trait_fn, impl_fn]
+    assert at(graph.callees, caller) == [trait_fn, impl_fn]
+    assert graph.is_recursive(impl_fn)
+    assert graph.reachable_from(caller).contains(impl_fn)
+}
+
+/// A call of a trait function through an immediate function value is a may-call to its impl,
+/// like a direct call.
+test "an_immediate_function_value_call_reaches_the_trait_impl" {
+    let m = emela.core.Module.new()
+    let trait_fn = m.declare("T.method", false)
+    let impl_fn = m.declare("S: T.method", false)
+    let caller = m.declare("caller", false)
+    m.define(trait_fn, [], emela.core.TypeId.UNIT, unit())
+    m.define(impl_fn, [], emela.core.TypeId.UNIT, call(trait_fn))
+    m.define(caller, [], emela.core.TypeId.UNIT, emela.core.build.call_value(value(trait_fn), []))
+    m.dispatch.insert(trait_fn, trait_dispatch(impl_fn))
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, caller) == [trait_fn, impl_fn]
+    assert graph.reachable_from(caller).contains(impl_fn)
+}
+
+/// A chain has three singleton components and no cycle.
+test "an_acyclic_chain_has_no_recursive_function" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    let c = m.declare("c", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, call(c))
+    m.define(c, [], emela.core.TypeId.UNIT, unit())
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, a) == [b]
+    assert at(graph.callees, b) == [c]
+    assert at(graph.callees, c).is_empty()
+    let want: Vec<Vec<emela.core.FnId>> = [[c], [b], [a]]
+    assert graph.sccs() == want
+    for f in [a, b, c] {
+        assert !graph.is_recursive(f)
+    }
+}
+
+/// A function used as a value is an edge, even though it is not called there.
+test "a_function_value_is_an_edge" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    m.define(a, [], emela.core.TypeId.UNIT, value(b))
+    m.define(b, [], emela.core.TypeId.UNIT, unit())
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, a) == [b]
+    assert at(graph.callers, b) == [a]
+}
+
+/// An indirect call has no direct callee: the graph records no edge for it.
+test "an_indirect_call_has_no_direct_edge" {
+    let m = emela.core.Module.new()
+    let callee = m.local("callee", emela.core.TypeId.UNIT)
+    let a = m.declare("a", false)
+    m.define(a, [], emela.core.TypeId.UNIT, emela.core.build.call_value(.Var(callee), []))
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, a).is_empty()
+}
+
+/// A function with no call or function value has an empty adjacency list and its own
+/// component.
+test "a_function_with_no_edges_has_an_empty_component" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    m.define(a, [], emela.core.TypeId.UNIT, unit())
+    let graph = CallGraph.of_module(m)
+    assert at(graph.callees, a).is_empty()
+    assert graph.callers.is_empty()
+    let want: Vec<Vec<emela.core.FnId>> = [[a]]
+    assert graph.sccs() == want
+    assert !graph.is_recursive(a)
+}
+
+/// Two runs over the same module produce the same vectors and components.
+test "the_graph_and_its_components_are_deterministic" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    let c = m.declare("c", false)
+    m.define(a, [], emela.core.TypeId.UNIT, .Tuple([call(c), call(b), call(c), value(b)]))
+    m.define(b, [], emela.core.TypeId.UNIT, call(c))
+    m.define(c, [], emela.core.TypeId.UNIT, unit())
+    let first = CallGraph.of_module(m)
+    let second = CallGraph.of_module(m)
+    assert at(first.callees, a) == [b, c]
+    assert at(first.callees, a) == at(second.callees, a)
+    assert first == second
+    assert first.sccs() == second.sccs()
+}
+
+/// Reachability starts at the function itself and follows calls transitively.
+test "reachable_from_includes_the_start_and_follows_edges" {
+    let m = emela.core.Module.new()
+    let a = m.declare("a", false)
+    let b = m.declare("b", false)
+    let c = m.declare("c", false)
+    let d = m.declare("d", false)
+    m.define(a, [], emela.core.TypeId.UNIT, call(b))
+    m.define(b, [], emela.core.TypeId.UNIT, call(c))
+    m.define(c, [], emela.core.TypeId.UNIT, unit())
+    m.define(d, [], emela.core.TypeId.UNIT, unit())
+    let graph = CallGraph.of_module(m)
+    let reached = graph.reachable_from(a)
+    assert reached == set_of([a, b, c])
+    assert !reached.contains(d)
+    assert graph.reachable_from(d) == set_of([d])
+}
+
+/// An edge to a function that is not a key of either map is still a node: no index lookup
+/// panics, and it is reachable.
+test "a_callee_missing_from_the_map_does_not_panic" {
+    let m = emela.core.Module.new()
+    let a = function(mut m, "a", unit())
+    let other = emela.core.Module.new()
+    let _pad = function(mut other, "pad", unit())
+    let orphan = function(mut other, "orphan", unit())
+    assert a != orphan
+
+    let callees: Map<emela.core.FnId, Vec<emela.core.FnId>> = Map.new()
+    callees.insert(a, [orphan])
+    let callers: Map<emela.core.FnId, Vec<emela.core.FnId>> = Map.new()
+    callers.insert(orphan, [a])
+    let graph = CallGraph { callees, callers }
+    let want: Vec<Vec<emela.core.FnId>> = [[orphan], [a]]
+    assert graph.sccs() == want
+    assert !graph.is_recursive(a)
+    assert !graph.is_recursive(orphan)
+    assert graph.reachable_from(a) == set_of([a, orphan])
+}
+
+/// A long chain is handled without recursing on the process stack. This is the shape that
+/// would overflow a recursive Tarjan.
+test "a_long_chain_does_not_overflow_the_stack" {
+    let m = emela.core.Module.new()
+    let first = raw_function(mut m, "f0", unit())
+    let previous = first
+    for i in 1..20_000 {
+        let next = raw_function(mut m, "f$i", unit())
+        m.functions[previous.index()].body = call(next)
+        previous = next
+    }
+    let graph = CallGraph.of_module(m)
+    assert graph.sccs().len() == 20_000
+    assert !graph.is_recursive(first)
+    assert graph.reachable_from(first).len() == 20_000
+}
