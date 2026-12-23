@@ -342,8 +342,8 @@ Workaround: annotate the `let` (`let chosen: Option<(emela.core.Local, bool)> = 
 ### `fail` is a keyword; `$` in a constant string
 
 The Rust helper `fn fail(ctor)` is `fail_error` here. The hidden operation `"$cell"` is written
-`"$$cell"` (a bare `$cell` interpolates a variable `cell`, which happened to exist in some of the
-functions that compare against it).
+`"$$cell"` (a bare `$cell` interpolates a variable named `cell`, and the functions around it have
+a local of that name).
 
 ### No tuple type alias for map keys
 
