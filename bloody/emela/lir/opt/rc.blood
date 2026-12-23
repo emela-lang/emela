@@ -260,7 +260,8 @@ priv fn plan(m: emela.lir.Module, f: emela.lir.Function, ctx: Ctx) -> Plan {
             let drops: Vec<emela.lir.StmtId> = []
             // A path that reaches the end of the body without giving the reference back, or that
             // leaves through a terminator: not a pair.
-            if !(r#region(m, f, seq, i + 1, v, guard, mut drops) is .Some(.Closed)) {
+            let ends = r#region(m, f, seq, i + 1, v, guard, mut drops) catch { NotPaired {} => continue }
+            if ends != .Closed {
                 continue
             }
             // Two pairs never give the same reference back; a shared `drop` would be a counting
@@ -354,6 +355,12 @@ priv enum Action {
     Borrow
 }
 
+/// A path rules the `dup`/`drop` pair out: it consumes the reference, leaves the sequence without
+/// giving it back, touches the guard, or disagrees with another arm at a join point. The proof
+/// stops there; it is an early exit, not an answer.
+@derive(Copy)
+priv struct NotPaired {}
+
 /// Whether the walk still has paths that must reach the `drop`.
 @derive(Copy, Eq)
 priv enum Ends {
@@ -401,24 +408,26 @@ priv fn action(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.StmtId,
 ///
 /// `guard` is the root whose reference must keep the value alive: no path may take, add or release
 /// it before the region closes. `.None` for a variable that keeps its value alive by itself.
-priv fn r#region(m: emela.lir.Module, f: emela.lir.Function, seq: emela.lir.SeqId, from: u64, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Option<Ends> {
+///
+/// Fails with [[emela.lir.opt.rc.NotPaired]] as soon as one path rules the pair out.
+priv fn r#region(m: emela.lir.Module, f: emela.lir.Function, seq: emela.lir.SeqId, from: u64, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Ends fails { NotPaired } {
     let stmts = f.seqs[seq.index()].stmts
     for k in from..stmts.len() {
         let id = stmts[k]
         if guard is .Some(g) && action(m, f, id, g) != .Borrow {
-            return .None
+            fail NotPaired {}
         }
         match action(m, f, id, v) {
-            .Consume => return .None
+            .Consume => fail NotPaired {}
             .Drop => {
                 drops.push(id)
-                return .Some(.Closed)
+                return .Closed
             }
             .Borrow => {
                 // Every path through the statement ends at one of its own drops; what follows
                 // only runs for paths that gave the reference back.
                 if statement(m, f, id, v, guard, mut drops)? == .Closed {
-                    return .Some(.Closed)
+                    return .Closed
                 }
             }
         }
@@ -429,23 +438,26 @@ priv fn r#region(m: emela.lir.Module, f: emela.lir.Function, seq: emela.lir.SeqI
         .Yield(value) => {
             // The yielded value is consumed: the root no longer owns a reference.
             if guard is .Some(g) && value == .Some(emela.lir.Operand.Var(g)) {
-                return .None
+                fail NotPaired {}
             }
-            if value == .Some(emela.lir.Operand.Var(v)) { .None } else { .Some(.Open) }
+            if value == .Some(emela.lir.Operand.Var(v)) {
+                fail NotPaired {}
+            }
+            .Open
         }
         // `recur`, `break`, `return`, `fail` and `unwind` leave this sequence without giving the
         // reference back: removing the `dup` would leave that path short one reference.
         // `unreachable` (after a call that does not return) and `defect` (Flow IR only) are not
         // paths to pair either.
-        .Recur(_) | .Break { .. } | .Return(_) | .Fail(_) | .Unwind | .Unreachable | .Defect(_, _) => .None
+        .Recur(_) | .Break { .. } | .Return(_) | .Fail(_) | .Unwind | .Unreachable | .Defect(_, _) => fail NotPaired {}
     }
 }
 
 /// What the paths inside a statement do with the variable. A `let` continues on its own path after
 /// the statement, whatever its landings do; the arms of an `if`, a `switch`, a `block` or a `loop`
-/// are its paths, and they must agree (`.None` when one of them closes the region and another flows
-/// on, which the counting pass never emits: the references of a join point match).
-priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.StmtId, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Option<Ends> {
+/// are its paths, and they must agree (`NotPaired` when one of them closes the region and another
+/// flows on, which the counting pass never emits: the references of a join point match).
+priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.StmtId, v: emela.lir.VarId, guard: Option<emela.lir.VarId>, mut drops: Vec<emela.lir.StmtId>) -> Ends fails { NotPaired } {
     let seqs: Vec<emela.lir.SeqId> = []
     let landing: bool = match f.stmts[id.index()] {
         .Let { value, on_defect, .. } => {
@@ -476,8 +488,8 @@ priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.Stmt
             seqs.push(body)
             false
         }
-        .Protect { .. } => return .None
-        .Dup(_) | .Drop(_) => return .Some(.Open)
+        .Protect { .. } => fail NotPaired {}
+        .Dup(_) | .Drop(_) => return .Open
     }
     if landing {
         // A landing leaves the function, the enclosing block or a loop, so it must give the
@@ -485,13 +497,13 @@ priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.Stmt
         // `dup` added.
         for s in seqs {
             if r#region(m, f, s, 0, v, guard, mut drops)? == .Open {
-                return .None
+                fail NotPaired {}
             }
         }
-        return .Some(.Open)
+        return .Open
     }
     if seqs.is_empty() {
-        return .Some(.Open)
+        return .Open
     }
     let all_closed = true
     let all_open = true
@@ -502,12 +514,12 @@ priv fn statement(m: emela.lir.Module, f: emela.lir.Function, id: emela.lir.Stmt
         }
     }
     if all_closed {
-        .Some(.Closed)
+        .Closed
     } else if all_open {
-        .Some(.Open)
+        .Open
     } else {
         // One arm closes the region and another flows on: their join point would not carry the
         // same references after the removal, so the counting pass cannot have emitted this.
-        .None
+        fail NotPaired {}
     }
 }
