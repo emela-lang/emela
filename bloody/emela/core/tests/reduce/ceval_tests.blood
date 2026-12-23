@@ -213,7 +213,7 @@ test "no_opt_evaluates_nothing" {
 /// ASCII is left to the runtime.
 test "string_length_follows_the_grapheme_rules" {
     let files = [("main.emel", """
-            fn len(s: str) -> Int {
+            fn len(s: String) -> Int {
               String.length(s)
             }
 
