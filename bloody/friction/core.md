@@ -499,3 +499,43 @@ The Rust `mono::measure` is `#[ignore]`d and returns when `EMELA_MONO_BENCH` is 
 the only way to keep it out of a run, and the lint refuses a test whose every check sits behind
 the early return (also under `@skip`). Workaround: `@skip("a measurement, run by hand (ignored in
 Rust)")`, and the branch without the variable fails instead of returning.
+
+## Group lower-hub: `lower.rs`, `lower/types.rs`, `lower/traits.rs`
+
+What got in the way while porting the hub of lowering on Blood v0.0.19. Newest last.
+
+### `.to_owned()` on a view, `.clone()` on a field read through one
+
+```blood
+let ty = match cx.types.sigs.get(def) {               // Option<view Signature>
+    .Some(sig) => sig.scheme.ty.to_owned()            // dot_call: no method `.to_owned` on `Ty`
+    .None => emela.types.UNIT.clone()
+}
+```
+
+The view returned by `get_view` / `Signatures.get` needs `.to_owned()` (its `.clone()` is the same
+view), but a field read through that view is typed as an owned `Ty` / `Vec<T>` and refuses
+`.to_owned()`; it takes `.clone()`. And `d.to_owned().head` passed to `Vec.push` is refused as a
+view (`convention_mismatch`) until the owned copy is bound by `let` first. Workaround: `.clone()`
+on every field reached through a view, `.to_owned()` only on the view itself, and a `let` before
+taking a field of the copy.
+
+### A borrowing `for` over a local `Vec` of owned copies, then a `mut` call
+
+```blood
+let heads: Vec<emela.types.ImplHead> = []       // filled with `h.to_owned()` from `cx.types`
+for head in heads {
+    let pattern = cx.ty(head.self_ty)            // LenderKilled at the `for`
+}
+```
+
+The elements are owned copies and `cx.ty` does not touch `heads`, yet the loop is refused.
+Workaround: `for head in move heads` (the vector is not used afterwards).
+
+### Every HIR item is copied before lowering it
+
+The Rust `Lowerer` copies `self.hir` (a `&'a Program`) into a local and matches on its items while
+calling `&mut self` methods. Here `cx.hir.item(def)` is a loan of `cx`, so `define_fn` copies the
+whole item (`i.to_owned()`) and the type-reading methods copy the parts of a signature
+(`f.view().params.clone()`, `sig.scheme.ty.clone()`) before calling `cx.ty`. `Lowerer.expr_ty`
+returns a copy of the type for the same reason. Workaround: the copies; the IR is the same.

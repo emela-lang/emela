@@ -202,3 +202,28 @@ candidates are the sections at the end.
   `Option` and the check at every `std_def`.
 - `Lowerer.check_target`, `bundled_file` and `collect_host_exports` push to `cx.errors`; a
   diagnostics sink service would separate reporting from the context, as for the other passes.
+
+## Group lower-hub: `lower.rs`, `lower/types.rs`, `lower/traits.rs`
+
+- `Lowerer.errors` is a `Vec` field every construct pushes to, and `lower_with` returns
+  `Result<Lowered, Vec<LowerError>>`. A diagnostics service (`needs { LowerErrors }`) for the
+  pushes and a `fails { LowerErrors }` row for the result would take the field and the
+  `std.mem.replace(mut cx.errors, [])` returns out of the context.
+- `effect_id` and `op_def` save `current_def` (and `spec`), set them, lower some types and restore
+  them by hand. A scoped helper taking a closure, or a `defer` that restores the saved values,
+  would make the restore impossible to forget on an early return.
+- `StateRun.ops` holds the indices of get, set and update in `EffectDef.ops`, a permutation of
+  `0..3`; `StateRun.apply` fills three slots and asserts that none is left empty. A refined
+  `type OpIndex = u64 where self < 3` and a `requires` that the three differ would state what the
+  assertion checks.
+- `define_fn` decides what a definition is with a guarded `match` over a copy of the HIR item
+  (bodiless fn, fn, const, handler, trait fn with or without a body, impl fn) and an
+  `assert false` for the rest. An enum computed once (`DefBody`) would give the cases names and
+  make the impossible one unrepresentable; the same classification is spread over `fn_id`,
+  `fn_suspends` and `takes_ev`.
+- `Specialization` is a bare `u64` (Blood has no type alias), with `SPEC_MAX` meaning "an
+  operation's declared type". A `@derive(Copy)` wrapper with `is_original()`, `suspends_at(i)`
+  (the `i < 64 && (spec >> i) & 1 != 0` of `ty_args`) and `for_impl(params)` (the
+  `(spec >> 1) << params` of `dispatch`) would keep the bit tricks in one place.
+- `resize_type_ids(mut out, n)` could state `ensures` `out.len() == n`, and `match_bound` could
+  require `out` to have one slot per scheme parameter.
