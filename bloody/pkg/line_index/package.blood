@@ -1,0 +1,4 @@
+/// Conversions between byte offsets and line/column positions in UTF-8, UTF-16 and UTF-32.
+Package {
+    name: "line_index"
+}
