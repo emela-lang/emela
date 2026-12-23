@@ -27,65 +27,125 @@ pub struct Rejoin {
 
 /// `Option[A]`.
 pub fn BodyInfer.option_of(s: BodyInfer, move a: Ty) -> Ty {
-    // TODO(port): body/operators.rs
-    assert false
-    Ty.Error
+    match s.option_con() {
+        .Some(con) => Ty.named(con, [a])
+        .None => Ty.Error
+    }
 }
 
 /// `Result[A, E]`.
 pub fn BodyInfer.result_of(s: BodyInfer, move a: Ty, move e: Ty) -> Ty {
-    // TODO(port): body/operators.rs
-    assert false
-    Ty.Error
+    match s.result_con() {
+        .Some(con) => Ty.named(con, [a, e])
+        .None => Ty.Error
+    }
 }
 
 pub fn BodyInfer.result_con(s: BodyInfer) -> Option<TyConId> {
-    // TODO(port): body/operators.rs
-    assert false
-    .None
+    match s.program.prelude_def("Result") {
+        .Some(d) => s.ty_table.con(d)
+        .None => .None
+    }
 }
 
 pub fn BodyInfer.option_con(s: BodyInfer) -> Option<TyConId> {
-    // TODO(port): body/operators.rs
-    assert false
-    .None
+    match s.program.prelude_def("Option") {
+        .Some(d) => s.ty_table.con(d)
+        .None => .None
+    }
 }
 
 /// The type of `e!` for an operand of type `ty` (resolved at its head), or `None` when `!`
 /// does not apply to it (`[type.rules]`).
 pub fn BodyInfer.divert_result(s: BodyInfer, ty: Ty) -> Option<Ty> {
-    // TODO(port): body/operators.rs
-    assert false
-    .None
+    match ty {
+        .Named(con, args) => {
+            if s.option_con() == Option.Some(con) || s.result_con() == Option.Some(con) {
+                return args.get_cloned(0)
+            }
+            .None
+        }
+        .Never => .Some(Ty.Never)
+        .Error => .Some(Ty.Error)
+        _ => .None
+    }
 }
 
 /// `e!` (`[type.rules]`).
 pub fn BodyInfer.infer_divert(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, operand: emela.resolve.hir.ExprId) -> Ty {
-    // TODO(port): body/operators.rs
-    assert false
+    let ty = s.infer_expr(operand)
+    let ty = s.ctx.shallow_resolve(ty)
+    if s.divert_result(ty) is .Some(result) {
+        return result
+    }
+    if ty is .Var(_) {
+        let result = s.ctx.new_var()
+        s.pending_diverts.push(PendingDivert { expr, operand, result: result.clone() })
+        return result
+    }
+    let found = s.ctx.resolve(ty)
+    let span = s.program.expr(expr).span
+    s.diags.push(Diagnostic { span: .Some(span), kind: .DivertOperand { found } })
     Ty.Error
 }
 
 /// Decides the postfix `!` whose operand's type was not known where they were inferred. An
 /// operand whose type is still not determined is E3204 (`[type.rules]`).
 pub fn BodyInfer.finish_diverts(mut s: BodyInfer) {
-    // TODO(port): body/operators.rs
-    assert false
+    for d in move std.mem.replace(mut s.pending_diverts, []) {
+        let ty = s.exprs.get(d.operand) ?? Ty.Error
+        let ty = s.ctx.shallow_resolve(ty)
+        let span = s.program.expr(d.expr).span
+        let result = match s.divert_result(ty) {
+            .Some(result) => result
+            .None => {
+                let found = s.ctx.resolve(ty)
+                s.diags.push(Diagnostic { span: .Some(span), kind: .DivertOperand { found } })
+                Ty.Error
+            }
+        }
+        s.coerce_at(span, d.result, result)
+    }
 }
 
 /// What `e!` adds to the E of `e`: `Option.Missing` or the error of a Result; nothing for
 /// `Never` (`[type.rules]`).
 pub fn BodyInfer.divert_row(mut s: BodyInfer, operand: emela.resolve.hir.ExprId) -> Row {
-    // TODO(port): body/operators.rs
-    assert false
+    let ty = s.exprs.get(operand) ?? Ty.Error
+    let resolved = s.ctx.resolve(ty)
+    let .Named(con, args) = resolved else {
+        return Row.empty()
+    }
+    if s.option_con() == Option.Some(con) {
+        return match s.program.option_missing() {
+            .Some(missing) => Row.tag(missing)
+            .None => Row.empty()
+        }
+    }
+    if s.result_con() == Option.Some(con) {
+        return match args.get_cloned(1) {
+            .Some(e) => Row.one(.Of(e))
+            .None => Row.empty()
+        }
+    }
     Row.empty()
 }
 
 /// `e?T?` and `e?` (`[type.rules]`).
 pub fn BodyInfer.infer_rejoin(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, operand: emela.resolve.hir.ExprId, error: Option<(emela.resolve.hir.Res, emela.resolve.hir.Span)>) -> Ty {
-    // TODO(port): body/operators.rs
-    assert false
-    Ty.Error
+    let value = s.infer_expr(operand)
+    match error {
+        .Some((.Def(t), _)) => {
+            let t = s.ty_table.self_ty(t) ?? Ty.Error
+            s.result_of(value, t)
+        }
+        // Not an error type (E2106).
+        .Some(_) => Ty.Error
+        .None => {
+            s.rejoins.push(Rejoin { expr, operand })
+            s.option_of(value)
+        }
+    }
 }
 
 /// Checks each `e?` against the solved E of `e` (`[type.rules]`): `Option.Missing` is a
@@ -93,24 +153,88 @@ pub fn BodyInfer.infer_rejoin(mut s: BodyInfer, expr: emela.resolve.hir.ExprId, 
 /// given where it was inferred, so where the context expects another type, E3001 is reported
 /// there too.
 pub fn BodyInfer.check_rejoins(mut s: BodyInfer) {
-    // TODO(port): body/operators.rs
-    assert false
+    let missing = s.program.option_missing()
+    for r in move std.mem.replace(mut s.rejoins, []) {
+        let row = s.expr_rows.get(r.operand) ?? Row.empty()
+        let row = s.ctx.resolve_row(row)
+        let tags = row.tags()
+        let caught = false
+        for t in tags {
+            if missing == Option.Some(t.def) {
+                caught = true
+            }
+        }
+        if caught {
+            continue
+        }
+        let errors: Vec<str> = []
+        for t in tags {
+            errors.push(s.ty_table.cons.tag_name(t.def) ?? s.program.def(t.def).name.clone())
+        }
+        let span = s.program.expr(r.expr).span
+        s.diags.push(Diagnostic { span: .Some(span), kind: .RejoinNothing { errors } })
+    }
 }
 
 /// E3202 at a call that instantiates a type parameter written as the second type argument
 /// of `Result` in the callee's signature with a type that is not an error (`[error.fail]`,
 /// `[api.result]`): `Err(5)`, or `mk(1)` for `fn mk[E](x: Int) -> Result[Int, E]`. A type
 /// written as `Result[Int, String]` is reported where it is written instead
-/// (`decl/lower.rs`).
+/// (`decl/lower.blood`).
 pub fn BodyInfer.check_result_errors(mut s: BodyInfer) {
-    // TODO(port): body/operators.rs
-    assert false
+    let .Some(result) = s.result_con() else {
+        return
+    }
+    let calls: Vec<(emela.resolve.hir.ExprId, emela.resolve.hir.ExprId)> = []
+    for expr in s.exprs.ids() {
+        match s.program.expr(expr).kind {
+            .Call { callee, .. } => calls.push((expr, callee))
+            .Binary { op: .Pipe, rhs, .. } => match s.program.expr(rhs).kind {
+                .Call { callee, .. } => calls.push((expr, callee))
+                _ => calls.push((expr, rhs))
+            }
+            _ => {}
+        }
+    }
+    for c in calls {
+        let (call, callee) = c
+        let .Path(.Def(def)) = s.program.expr(callee).kind else {
+            continue
+        }
+        let .Some(args) = s.type_args.get(callee) else {
+            continue
+        }
+        let params: Vec<u64> = []
+        match s.sigs.get(def) {
+            .Some(sig) => sig.scheme.ty.visit { t =>
+                if t is .Named(con, a) && con == result {
+                    if a.get_view(1) is .Some(.Bound(i)) {
+                        params.push(i.to_u64())
+                    }
+                }
+            }
+            .None => continue
+        }
+        for i in params {
+            let .Some(arg) = args.get_cloned(i) else {
+                continue
+            }
+            let arg = s.ctx.resolve(arg)
+            if !s.may_be_error(arg) {
+                let span = s.program.expr(call).span
+                s.diags.push(Diagnostic { span: .Some(span), kind: .ResultNotError { found: arg } })
+                break
+            }
+        }
+    }
 }
 
 /// Whether `ty` can stand for one error type: an error type, a type parameter, a type
 /// variable, or a broken type.
 pub fn BodyInfer.may_be_error(s: BodyInfer, ty: Ty) -> bool {
-    // TODO(port): body/operators.rs
-    assert false
-    false
+    match ty {
+        .Named(con, _) => s.ctx.error_tag(con).is_some()
+        .Bound(_) | .Var(_) | .Never | .Error => true
+        _ => false
+    }
 }

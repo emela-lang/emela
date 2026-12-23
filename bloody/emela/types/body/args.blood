@@ -10,9 +10,62 @@ namespace emela.types
 /// the extra ones (spec 6.2). Returns the arguments in parameter order. Shared by calls and
 /// the arguments of init (`[effect.handler]`).
 pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, params: [Ty], args: [emela.resolve.hir.Arg], span: emela.resolve.hir.Span) -> Vec<Option<emela.resolve.hir.ExprId>> {
-    // TODO(port): body/args.rs
-    assert false
-    []
+    let pairs: Vec<(Option<emela.resolve.hir.Label>, emela.resolve.hir.ExprId)> = []
+    for arg in args {
+        pairs.push((arg.label.clone(), arg.value))
+    }
+    let assigned = s.assign_args(callee_name, labels, params.len(), pairs)
+    if !assigned.reported && (assigned.too_many || assigned.has_missing()) {
+        let callee: Option<str> = match callee_name {
+            .Some(n) => .Some(n.clone())
+            .None => .None
+        }
+        s.diags.push(Diagnostic { span: .Some(span), kind: .WrongArgCount { callee, expected: params.len(), found: args.len() } })
+    }
+    let own = std.mem.replace(mut s.callee_uses, .None)
+    // The Rust `zip`: as many as the shorter of the two.
+    let n = std.num.min(assigned.slots.len(), params.len())
+    for i in 0..n {
+        let .Some(arg) = assigned.slots[i] else {
+            continue
+        }
+        let param_ty = params[i]
+        // A function whose parameter's R writes out an effect that its own R does not have
+        // provides that effect by name to the argument (`[effect.escape]`).
+        if own is .Some(own_row) {
+            if s.program.expr(arg).kind is .Lambda { .. } {
+                let resolved = s.ctx.shallow_resolve(param_ty)
+                if resolved is .Fn(f) {
+                    let own_tags = own_row.effect_tags()
+                    let provided: Vec<Tag> = []
+                    for t in f.view().uses.effect_tags() {
+                        let has = false
+                        for o in own_tags {
+                            if o.def == t.def {
+                                has = true
+                            }
+                        }
+                        if !has {
+                            provided.push(t.clone())
+                        }
+                    }
+                    if !provided.is_empty() {
+                        s.provided_to_lambda = .Some(provided)
+                    }
+                }
+            }
+        }
+        let resolved = s.ctx.shallow_resolve(param_ty)
+        if resolved is .Cap(wanted, _) {
+            s.check_cap_arg(arg, wanted, param_ty)
+        } else {
+            s.check_expr(arg, param_ty)
+        }
+    }
+    for extra in assigned.extra {
+        let _ = s.infer_expr(extra)
+    }
+    assigned.slots
 }
 
 /// An argument passed to a parameter of type `use F1 + ... + Fm` (`[effect.use]`). A
@@ -21,17 +74,76 @@ pub fn BodyInfer.check_args(mut s: BodyInfer, callee_name: Option<str>, labels: 
 /// operations of the Fi can be called through the parameter. A capability without some Fi is
 /// E4403. Anything else is checked against the parameter type as usual.
 pub fn BodyInfer.check_cap_arg(mut s: BodyInfer, arg: emela.resolve.hir.ExprId, wanted: [Tag], param_ty: Ty) {
-    // TODO(port): body/args.rs
-    assert false
+    let actual = s.infer_expr(arg)
+    let actual = s.self_as_capability(arg, actual)
+    let span = s.program.expr(arg).span
+    let resolved = s.ctx.shallow_resolve(actual)
+    let .Cap(have, have_caps) = resolved else {
+        s.coerce_at(span, param_ty, actual)
+        return
+    }
+    let wanted_caps = match s.ctx.shallow_resolve(param_ty) {
+        .Cap(_, caps) => caps.clone()
+        _ => Row.empty()
+    }
+    let missing: Vec<str> = []
+    let matched: Vec<(Tag, Tag)> = []
+    for w in wanted {
+        let found: Option<Tag> = .None
+        for h in have {
+            if found.is_none() && h.def == w.def && h.args.len() == w.args.len() {
+                found = .Some(h.clone())
+            }
+        }
+        match move found {
+            .Some(h) => matched.push((w.clone(), h))
+            .None => missing.push(s.program.def(w.def).name.clone())
+        }
+    }
+    if !missing.is_empty() {
+        let expected_ty = s.ctx.resolve(param_ty)
+        let expected = expected_ty.display(s.ty_table.cons)
+        let found_ty = s.ctx.resolve(actual)
+        let found = found_ty.display(s.ty_table.cons)
+        s.diags.push(Diagnostic { span: .Some(span), kind: .MissingCapabilityEffects { expected, found, missing } })
+        return
+    }
+    // The type arguments of each effect kept must match (spec 8.1), and the capabilities
+    // the argument may be go into the set of the parameter (`[type.rules]`).
+    for m in matched {
+        let wanted_ty = Ty.cap([m.0.clone()], wanted_caps)
+        let have_ty = Ty.cap([m.1.clone()], have_caps)
+        s.coerce_at(span, wanted_ty, have_ty)
+    }
+    if have.len() > wanted.len() {
+        let _ = s.narrowings.insert(arg, wanted.to_vec())
+    }
 }
 
 /// `self` in an operation body or in release, passed to a parameter of type `use E`, is the
 /// capability of the handler (`[effect.handler]`): its type is recorded as such, and lowering
 /// makes the handler's value from the state.
 pub fn BodyInfer.self_as_capability(mut s: BodyInfer, arg: emela.resolve.hir.ExprId, move actual: Ty) -> Ty {
-    // TODO(port): body/args.rs
-    assert false
-    Ty.Error
+    let .Path(.Local(l)) = s.program.expr(arg).kind else {
+        return actual
+    }
+    let .Some(handler) = s.current else {
+        return actual
+    }
+    if !s.in_handler() {
+        return actual
+    }
+    if !(s.program.local(l).kind is .SelfParam) || s.in_init.is_some() {
+        return actual
+    }
+    let tags = s.sigs.handler_effects(handler)
+    let .Some(first) = tags.get_cloned(0) else {
+        return actual
+    }
+    let cap = Ty.cap(tags, Row.one(.Cap(CapElem { id: .SelfOf(handler), name: "self", tag: first })))
+    let _ = s.exprs.insert(arg, cap.clone())
+    s.self_caps.insert(arg)
+    cap
 }
 
 /// Reorders arguments by parameter position: positional arguments from the front, named
@@ -42,14 +154,57 @@ pub fn BodyInfer.self_as_capability(mut s: BodyInfer, arg: emela.resolve.hir.Exp
 /// (a local variable, a lambda). Label errors are reported here; count errors are reported by
 /// the caller, since calls and patterns have different rules.
 pub fn BodyInfer.assign_args<T: Copy>(mut s: BodyInfer, callee_name: Option<str>, labels: Option<Vec<Option<str>>>, n_params: u64, move args: Vec<(Option<emela.resolve.hir.Label>, T)>) -> Assigned<T> {
-    // TODO(port): body/args.rs
-    assert false
-    body_port_stub()
+    let slots: Vec<Option<T>> = []
+    for _ in 0..n_params {
+        slots.push(.None)
+    }
+    let assigned = Assigned { slots, extra: [], reported: false, too_many: false }
+    let next_positional: u64 = 0
+    for arg in move args {
+        let value = arg.1
+        match arg.0 {
+            .None => {
+                if next_positional < n_params {
+                    assigned.slots[next_positional] = .Some(value)
+                } else {
+                    assigned.extra.push(value)
+                    assigned.too_many = true
+                }
+                next_positional += 1
+            }
+            .Some(label) => match move label_slot(callee_name, labels, assigned.slots, label.name) {
+                .Ok(i) => assigned.slots[i] = .Some(value)
+                .Err(kind) => {
+                    s.diags.push(Diagnostic { span: .Some(label.span), kind })
+                    assigned.reported = true
+                    assigned.extra.push(value)
+                }
+            }
+        }
+    }
+    assigned
 }
 
 /// The position for a named argument, or the diagnostic explaining why it cannot be placed.
 pub fn label_slot<T>(callee_name: Option<str>, labels: Option<Vec<Option<str>>>, slots: [Option<T>], label: str) -> Result<u64, DiagnosticKind> {
-    // TODO(port): body/args.rs
-    assert false
-    body_port_stub()
+    let .Some(names) = labels else {
+        return .Err(.LabelOnUnnamedCallee { label: label.clone() })
+    }
+    let position: Option<u64> = .None
+    for i in 0..names.len() {
+        if position.is_none() && names[i] is .Some(l) && l == label {
+            position = .Some(i)
+        }
+    }
+    let .Some(i) = position else {
+        let callee = match callee_name {
+            .Some(n) => n.clone()
+            .None => ""
+        }
+        return .Err(.UnknownLabel { callee, label: label.clone() })
+    }
+    if slots[i].is_some() {
+        return .Err(.DuplicateArg { label: label.clone() })
+    }
+    .Ok(i)
 }

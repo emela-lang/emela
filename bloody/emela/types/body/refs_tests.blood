@@ -1,0 +1,15 @@
+namespace emela.types
+
+test "refs_mentions_bound_looks_inside_function_types" {
+    let list_of_self = Ty.func([Ty.list(Ty.Bound(0))], INT)
+    assert refs_mentions_bound(list_of_self, 0)
+    assert !refs_mentions_bound(list_of_self, 1)
+    assert !refs_mentions_bound(Ty.func([STRING], Ty.Bound(0)).children()[0], 0)
+}
+
+test "without_set_vars_drops_set_variables_at_every_depth" {
+    let v = RowVar.from_index(3)
+    let inner = Ty.func_sets([], INT, Row.var(v), Row.var(v))
+    let outer = Ty.func_sets([inner], UNIT, Row.var(v), Row.empty())
+    assert without_set_vars(outer) == Ty.func([Ty.func([], INT)], UNIT)
+}
