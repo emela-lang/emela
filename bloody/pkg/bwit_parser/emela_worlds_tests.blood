@@ -1,0 +1,132 @@
+namespace bwit_parser
+
+// Parity with `wit-parser` 0.261 on the WIT a WASI 0.3 command or HTTP service needs: the six
+// vendored dependency packages and a world that imports a combination of optional interfaces
+// (the `world_source` of a compiler that wraps core modules into components). The expected
+// selected world and the SHA-256 of the `serde_json` dump of every combination, and the full
+// dump of the largest one, come from the Rust crate (see README.md).
+
+priv fn ew_read_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(binsta.locate("bwit_parser/testdata/$name"))?
+}
+
+/// The world text of a combination: `bits` selects the environment (1), random (2), system clock
+/// (4), monotonic clock (8), file system (16) imports and the service world (32).
+priv fn ew_world_source(world: str, bits: u64) -> str {
+    let marker = "  // @optional-imports"
+    let at = world.find(marker) ?? 0
+    let before: str = world[0..at].clone()
+    let after: str = world[at + marker.len()..].clone()
+    let imports = ""
+    if bits & 1 != 0 {
+        imports.push("  import wasi:cli/environment@0.3.0;\n")
+    }
+    if bits & 2 != 0 {
+        imports.push("  import wasi:random/random@0.3.0;\n")
+    }
+    if bits & 4 != 0 {
+        imports.push("  import wasi:clocks/system-clock@0.3.0;\n")
+    }
+    if bits & 8 != 0 {
+        imports.push("  import wasi:clocks/monotonic-clock@0.3.0;\n")
+    }
+    if bits & 16 != 0 {
+        imports.push("  import wasi:filesystem/types@0.3.0;\n")
+        imports.push("  import wasi:filesystem/preopens@0.3.0;\n")
+    }
+    let trimmed = imports.clone()
+    while trimmed.ends_with("\n") {
+        trimmed = trimmed[0..trimmed.len() - 1].clone()
+    }
+    "$before$trimmed$after"
+}
+
+/// The vendored WIT: the six dependency packages in the order they are pushed, and the two
+/// worlds.
+priv struct EwWit {
+    deps: Vec<(str, str)>
+    command: str
+    service: str
+}
+
+priv fn ew_read_wit() -> EwWit needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let deps: Vec<(str, str)> = []
+    for dep in ["random", "clocks", "sockets", "filesystem", "cli", "http"] {
+        deps.push(("deps/$dep.wit", ew_read_fixture("wit/deps/$dep.wit")?))
+    }
+    EwWit { deps, command: ew_read_fixture("wit/emela.wit")?, service: ew_read_fixture("wit/service.wit")? }
+}
+
+priv fn ew_resolve_combination(wit: EwWit, bits: u64) -> (Resolve, WorldId) fails { Error } {
+    let r = Resolve.new()
+    for d in wit.deps {
+        let _ = r.push_str(d.0, d.1)?
+    }
+    let world = if bits & 32 != 0 { wit.service } else { wit.command }
+    let pkg = r.push_str("emela.wit", ew_world_source(world, bits))?
+    let name = if bits & 32 != 0 { "service" } else { "emela" }
+    let w = r.select_world([pkg], .Some(name))?
+    (r, w)
+}
+
+priv fn ew_sha256_hex(s: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(s))
+    let digest = h.finish()
+    let out = ""
+    for b in digest {
+        let x = hex_lower(b.to_u64())
+        if x.len() == 1 {
+            out.push("0")
+        }
+        out.push(x)
+    }
+    out
+}
+
+test "the largest combination resolves to the same JSON as wit-parser" {
+    provide { std.sys.Host } {
+        let (r, _) = ew_resolve_combination(ew_read_wit()?, 63)?
+        let got = r.to_json()
+        let want = ew_read_fixture("resolve-63.json")?
+        assert want.len() > 200000 && got.len() == want.len()
+        let m = binsta.first_mismatch(want, got)
+        if m is .Some(x) {
+            std.r#test.fail_msg("resolve-63.json:${x.line}\n  want: ${x.want}\n  got:  ${x.got}")
+        }
+        assert m.is_none()
+    }
+}
+
+test "every combination selects the same world and resolves to the same JSON" {
+    provide { std.sys.Host } {
+        let table = ew_read_fixture("resolve.txt")?
+        let wit = ew_read_wit()?
+        let failures: Vec<str> = []
+        for line in table.lines() {
+            if line.is_empty() {
+                continue
+            }
+            let cols = line.split(" ")
+            let bits = std.num.parse_u64(cols[0])?
+            let world = std.num.parse_u64(cols[1])?
+            let digest = cols[2]
+            let res = try ew_resolve_combination(wit, bits)
+            match res {
+                .Ok((r, w)) => {
+                    if w.index() != world {
+                        failures.push("$bits: world ${w.index()}, want $world")
+                    }
+                    if ew_sha256_hex(r.to_json()) != digest {
+                        failures.push("$bits: the JSON differs")
+                    }
+                }
+                .Err(e) => failures.push("$bits: ${e.to_text()}")
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+        assert failures.is_empty()
+    }
+}

@@ -1,7 +1,7 @@
 # bwasm
 
-A WebAssembly binary library for Blood: an encoder that writes modules, a reader that parses
-modules and components into data, and a validator. Pure Blood, `caps: []`.
+A WebAssembly binary library for Blood: an encoder that writes modules and components, a reader
+that parses modules and components into data, and a validator. Pure Blood, `caps: []`.
 
 The encoder writes the same bytes as Rust's `wasm-encoder` 0.261 for the same sequence of calls,
 and the reader and the validator report the same errors at the same offsets as `wasmparser` 0.261.
@@ -49,8 +49,56 @@ let bytes = m.finish()
   `TableType`, `MemoryType`, `GlobalType`, `TagType`, `EntityType`, `ExportKind`, `FuncType`.
 - `bwasm.leb`: the LEB128 writers.
 
-The `Section` trait leaves room for component sections: a component encoder can reuse the
-section builders and add its own sections beside them.
+## Component encoder
+
+The component encoder writes the same bytes as `wasm-encoder` 0.261's `component` module.
+
+```blood
+let b = bwasm.ComponentBuilder.new()
+let exit = bwasm.InstanceType.new()
+exit.function(bwasm.ComponentFuncType { params: [("status-code", .Primitive(.U8))] })
+exit.export(bwasm.ComponentExternName.new("exit-with-code"), .Func(0))
+let ty = b.type_instance(.Some("ty-wasi:cli/exit@0.3.0"), exit)
+let inst = b.import(bwasm.ComponentExternName.new("wasi:cli/exit@0.3.0"), .Instance(ty))
+let f = b.alias_export(inst, "exit-with-code", .Func)
+let core = b.lower_func(.Some("exit-with-code"), f, [])
+let exports = b.core_instantiate_exports(.Some("wasi:cli/exit@0.3.0"), [("exit-with-code", .Func, core)])
+let main = b.core_module_raw(.Some("main"), module_bytes)
+b.core_instantiate(.Some("main"), main, [("wasi:cli/exit@0.3.0", .Instance(exports))])
+b.append_names()
+let bytes = b.finish()
+```
+
+- `bwasm.Component`: `new`, `section(s)` for any `bwasm.Section` (component sections, custom,
+  raw and producers sections), `view_of`, `finish`.
+- `bwasm.ComponentBuilder`: the methods of `wasm-encoder`'s `ComponentBuilder` with the same
+  names, arguments and answers (`core_module`, `core_module_raw`, `core_instantiate`,
+  `core_instantiate_exports`, `core_alias_export`, `alias`, `alias_export`, `lower_func`,
+  `lift_func`, `import`, `export`, `type_instance`, `type_component`, `type_defined`,
+  `type_function`, `type_resource`, `component`, `component_raw`, `instantiate`,
+  `instantiate_exports`, `start`, every canonical intrinsic (`resource_new`, `task_return`,
+  `stream_write`, `waitable_set_wait`, `thread_yield`, ...), `custom_section`,
+  `raw_custom_section`, the `*_count` accessors, `append_names`, `finish`). Debug names are
+  `Option<str>`. `core_type(..)` becomes `core_type_module` and `core_type_function`, and
+  `canonical(c)` adds any intrinsic given as a `bwasm.Canon`.
+- Where `wasm-encoder` hands out a borrowing encoder, Blood takes a value:
+  `bwasm.ComponentDefinedType` (one variant per `ComponentDefinedTypeEncoder` method),
+  `bwasm.ComponentFuncType { async_, params, result }` and `bwasm.Canon` (one variant per
+  `CanonicalFunctionSection` method). `ComponentType`, `InstanceType` and `ComponentTypeSection`
+  take them through `defined_type`, `function`, `component`, `instance` and `resource`;
+  `ComponentType` and `InstanceType` also have `core_module_type`, `core_function_type`,
+  `alias`, `export` (and `ComponentType.import`) and the `*_count` accessors.
+- Sections: `ComponentTypeSection`, `CoreTypeSection` (with `ModuleType`),
+  `ComponentImportSection`, `ComponentExportSection`, `ComponentAliasSection`, `InstanceSection`,
+  `ComponentInstanceSection`, `CanonicalFunctionSection` (`lift`, `lower`, `canon`),
+  `ModuleSection`, `NestedComponentSection`, `ComponentStartSection`, `ComponentNameSection`
+  (with `NameMap`) and `ProducersSection` (with `ProducersField`).
+- Values: `ComponentValType`, `PrimitiveValType`, `ComponentTypeRef`, `TypeBounds`,
+  `ComponentExternName` (with the 0.261 options `implements`, `version_suffix` and
+  `external_id`; `ComponentExternName.new(name)` for a plain name), `ComponentExportKind`,
+  `ComponentOuterAliasKind`, `Alias`, `ModuleArg`, `CanonicalOption`.
+- Core types inside components cover module types and function types; GC types are not
+  encoded.
 
 ## Reader
 
@@ -89,9 +137,9 @@ import encoding.
 
 Not covered: SIMD, threads' atomic instructions, exception handling (tags are encoded and read,
 but the validator rejects them), GC types and instructions, typed function references beyond
-`ref.func`, stack switching, wide arithmetic, custom page sizes, and the component model's own
-sections (kept as bytes). The validator never accepts a module that uses one of these: it reports
-that it does not support it.
+`ref.func`, stack switching, wide arithmetic, custom page sizes, and reading or validating the
+component model's own sections (the reader keeps them as bytes; the encoder writes them). The
+validator never accepts a module that uses one of these: it reports that it does not support it.
 
 One difference from `wasmparser` remains: the reader parses the whole binary before validation,
 so in a binary with a parse error after a validation error the parse error is reported.
@@ -106,6 +154,14 @@ so in a binary with a parse error after a validation error the parse error is re
 - parser cases (30 broken binaries) and validator cases (81 modules, valid and invalid) must give `wasmparser`'s exact
   message and offset.
 
+`component_tests.blood` builds four components with the same calls as
+`gen/fixtures/src/bin/component.rs` and compares the bytes and every index and count the encoder
+answers with `component_fixtures_tests.blood`: every defined type, function type, resource,
+instance and component type; every section built directly, every canonical function and option;
+a builder session shaped like the components `wit-component` writes (with names and a nested
+component); every intrinsic through the builder. The reader reads each of them back byte for
+byte.
+
 `leb_tests.blood` adds properties over drawn values: every LEB128 number reads back as itself from
 the bytes the writer gives (and `var_u32` fails above 2^32), `size_u32` is the length `push_u32`
 writes, and a drawn sequence of instructions with LEB128 immediates decodes to itself.
@@ -117,4 +173,5 @@ languages. To regenerate everything:
 ```sh
 python3 gen/opcodes.py
 cd gen/fixtures && cargo run --release > ../../fixtures_tests.blood
+cargo run --release --bin component > ../../component_fixtures_tests.blood
 ```

@@ -1,0 +1,336 @@
+{
+  "worlds": [
+    {
+      "name": "root",
+      "imports": {
+        "interface-0": {
+          "interface": {
+            "id": 0
+          }
+        },
+        "interface-1": {
+          "interface": {
+            "id": 1
+          }
+        },
+        "interface-2": {
+          "interface": {
+            "id": 2
+          }
+        },
+        "interface-3": {
+          "interface": {
+            "id": 3
+          }
+        }
+      },
+      "exports": {
+        "interface-4": {
+          "interface": {
+            "id": 4
+          }
+        }
+      },
+      "package": 0
+    },
+    {
+      "name": "root",
+      "imports": {
+        "interface-0": {
+          "interface": {
+            "id": 0
+          }
+        },
+        "interface-1": {
+          "interface": {
+            "id": 1
+          }
+        },
+        "interface-2": {
+          "interface": {
+            "id": 2
+          }
+        },
+        "interface-3": {
+          "interface": {
+            "id": 3
+          }
+        }
+      },
+      "exports": {
+        "interface-4": {
+          "interface": {
+            "id": 4
+          }
+        }
+      },
+      "package": 1
+    },
+    {
+      "name": "emela",
+      "imports": {
+        "interface-0": {
+          "interface": {
+            "id": 0
+          }
+        },
+        "interface-1": {
+          "interface": {
+            "id": 1
+          }
+        },
+        "interface-2": {
+          "interface": {
+            "id": 2
+          }
+        },
+        "interface-3": {
+          "interface": {
+            "id": 3
+          }
+        }
+      },
+      "exports": {
+        "interface-4": {
+          "interface": {
+            "id": 4
+          }
+        }
+      },
+      "package": 3
+    }
+  ],
+  "interfaces": [
+    {
+      "name": "exit",
+      "types": {},
+      "functions": {
+        "exit": {
+          "name": "exit",
+          "kind": "freestanding",
+          "params": [
+            {
+              "name": "status",
+              "type": 0
+            }
+          ]
+        },
+        "exit-with-code": {
+          "name": "exit-with-code",
+          "kind": "freestanding",
+          "params": [
+            {
+              "name": "status-code",
+              "type": "u8"
+            }
+          ]
+        }
+      },
+      "package": 2
+    },
+    {
+      "name": "types",
+      "types": {
+        "error-code": 1
+      },
+      "functions": {},
+      "package": 2
+    },
+    {
+      "name": "stdout",
+      "types": {
+        "error-code": 2
+      },
+      "functions": {
+        "write-via-stream": {
+          "name": "write-via-stream",
+          "kind": "freestanding",
+          "params": [
+            {
+              "name": "data",
+              "type": 3
+            }
+          ],
+          "result": 5
+        }
+      },
+      "package": 2
+    },
+    {
+      "name": "stderr",
+      "types": {
+        "error-code": 6
+      },
+      "functions": {
+        "write-via-stream": {
+          "name": "write-via-stream",
+          "kind": "freestanding",
+          "params": [
+            {
+              "name": "data",
+              "type": 7
+            }
+          ],
+          "result": 9
+        }
+      },
+      "package": 2
+    },
+    {
+      "name": "run",
+      "types": {},
+      "functions": {
+        "run": {
+          "name": "run",
+          "kind": "async-freestanding",
+          "params": [],
+          "result": 10
+        }
+      },
+      "package": 2
+    }
+  ],
+  "types": [
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": null,
+          "err": null
+        }
+      },
+      "owner": null
+    },
+    {
+      "name": "error-code",
+      "kind": {
+        "enum": {
+          "cases": [
+            {
+              "name": "io"
+            },
+            {
+              "name": "illegal-byte-sequence"
+            },
+            {
+              "name": "pipe"
+            }
+          ]
+        }
+      },
+      "owner": {
+        "interface": 1
+      }
+    },
+    {
+      "name": "error-code",
+      "kind": {
+        "type": 1
+      },
+      "owner": {
+        "interface": 2
+      }
+    },
+    {
+      "name": null,
+      "kind": {
+        "stream": "u8"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": null,
+          "err": 2
+        }
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "future": 4
+      },
+      "owner": null
+    },
+    {
+      "name": "error-code",
+      "kind": {
+        "type": 1
+      },
+      "owner": {
+        "interface": 3
+      }
+    },
+    {
+      "name": null,
+      "kind": {
+        "stream": "u8"
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": null,
+          "err": 6
+        }
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "future": 8
+      },
+      "owner": null
+    },
+    {
+      "name": null,
+      "kind": {
+        "result": {
+          "ok": null,
+          "err": null
+        }
+      },
+      "owner": null
+    }
+  ],
+  "packages": [
+    {
+      "name": "root:root",
+      "interfaces": {},
+      "worlds": {
+        "root": 0
+      }
+    },
+    {
+      "name": "root:root",
+      "interfaces": {},
+      "worlds": {
+        "root": 1
+      }
+    },
+    {
+      "name": "wasi:cli@0.3.0",
+      "interfaces": {
+        "exit": 0,
+        "types": 1,
+        "stdout": 2,
+        "stderr": 3,
+        "run": 4
+      },
+      "worlds": {}
+    },
+    {
+      "name": "emela:run@0.1.0",
+      "interfaces": {},
+      "worlds": {
+        "emela": 2
+      }
+    }
+  ]
+}

@@ -1,0 +1,1088 @@
+namespace bwit_parser
+
+// `decoding.rs`: a WIT world encoded as a component type, decoded back into a `Resolve`
+// (`decode_world`, the path `wit-component`'s metadata takes).
+//
+// `wit-parser` walks the types `wasmparser`'s validator records. What the decoder needs from them
+// is the identity of each type: which index refers to which definition, and which exported type
+// is an alias of which. `TypeSpace` below records exactly that for the declarations a WIT
+// encoding uses. Every type definition, exported type and resource gets an id; an export
+// `(type (eq i))` gets a fresh id that is an alias of the id at `i` (`with_unique`), and
+// `(sub resource)` a fresh resource id that is its own `referenced` and `created`. Instance
+// imports are not given fresh resources as the validator does (`prepare_instance_import`): an
+// instance type is only ever reached through its one import, so the renaming is consistent
+// and the decoded result is the same.
+
+/// Why a component could not be decoded as WIT.
+pub struct DecodeError {
+    pub message: str
+}
+
+impl std.Show for DecodeError {
+    fn show(e: Self, mut s: str) {
+        s.push(e.message)
+    }
+}
+
+/// A value type with indices resolved to type ids.
+@derive(Copy, Eq, Hash)
+pub enum GVal {
+    Prim(CPrim)
+    Id(u64)
+}
+
+@derive(Eq)
+pub enum GDef {
+    Prim(CPrim)
+    Record(Vec<(str, GVal)>)
+    Variant(Vec<(str, Option<GVal>)>)
+    List(GVal)
+    Map(GVal, GVal)
+    FixedLengthList(GVal, u32)
+    Tuple(Vec<GVal>)
+    Flags(Vec<str>)
+    Enum(Vec<str>)
+    Option(GVal)
+    Result(Option<GVal>, Option<GVal>)
+    Own(u64)
+    Borrow(u64)
+    Future(Option<GVal>)
+    Stream(Option<GVal>)
+}
+
+/// What an import or export of a component or instance type is (`ComponentEntityType`).
+@derive(Copy, Eq)
+pub enum GEnt {
+    Type { referenced: u64, created: u64 }
+    Func(u64)
+    Instance(u64)
+    Component(u64)
+    Other
+}
+
+/// A named import or export (`ComponentItem` with its name).
+@derive(Eq)
+pub struct GItem {
+    pub name: CExternName
+    pub ent: GEnt
+}
+
+@derive(Eq)
+pub enum GType {
+    Defined(GDef)
+    Func { async_: bool, params: Vec<(str, GVal)>, result: Option<GVal> }
+    Instance(Vec<GItem>)
+    Component { imports: Vec<GItem>, exports: Vec<GItem> }
+    Resource
+    Alias(u64)
+}
+
+/// Every type id seen so far.
+pub struct TypeSpace {
+    pub types: Vec<GType>
+}
+
+priv struct Scope {
+    types: Vec<u64>
+    instances: Vec<u64>
+    imports: Vec<GItem>
+    exports: Vec<GItem>
+}
+
+priv fn new_scope() -> Scope {
+    Scope { types: [], instances: [], imports: [], exports: [] }
+}
+
+priv fn TypeSpace.push(mut ts: TypeSpace, move t: GType) -> u64 {
+    ts.types.push(move t)
+    ts.types.len() - 1
+}
+
+/// The id `id` is an alias of (`TypesRef::peel_alias`).
+pub fn TypeSpace.peel_alias(ts: TypeSpace, id: u64) -> Option<u64> {
+    if ts.types[id] is .Alias(t) {
+        .Some(t)
+    } else {
+        .None
+    }
+}
+
+/// The definition behind `id`, through any aliases.
+pub fn TypeSpace.def_id(ts: TypeSpace, id: u64) -> u64 {
+    let cur = id
+    while ts.types[cur] is .Alias(t) {
+        cur = t
+    }
+    cur
+}
+
+priv fn scope_type(stack: Vec<Scope>, i: u32) -> u64 fails { DecodeError } {
+    let top = stack.len() - 1
+    let .Some(id) = stack[top].types.get_cloned(i.to_u64()) else {
+        fail DecodeError { message: "type index out of bounds: $i" }
+    }
+    id
+}
+
+priv fn g_val(stack: Vec<Scope>, v: CVal) -> GVal fails { DecodeError } {
+    match v {
+        .Prim(p) => .Prim(p)
+        .Index(i) => .Id(scope_type(stack, i)?)
+    }
+}
+
+priv fn g_opt(stack: Vec<Scope>, v: Option<CVal>) -> Option<GVal> fails { DecodeError } {
+    match v {
+        .Some(x) => .Some(g_val(stack, x)?)
+        .None => .None
+    }
+}
+
+priv fn g_def(stack: Vec<Scope>, d: CDefined) -> GDef fails { DecodeError } {
+    match d {
+        .Prim(p) => .Prim(p)
+        .Record(fields) => {
+            let out: Vec<(str, GVal)> = []
+            for (n, t) in fields {
+                out.push((n.clone(), g_val(stack, t)?))
+            }
+            .Record(out)
+        }
+        .Variant(cases) => {
+            let out: Vec<(str, Option<GVal>)> = []
+            for (n, t) in cases {
+                out.push((n.clone(), g_opt(stack, t)?))
+            }
+            .Variant(out)
+        }
+        .List(t) => .List(g_val(stack, t)?)
+        .Map(k, v) => .Map(g_val(stack, k)?, g_val(stack, v)?)
+        .FixedLengthList(t, n) => .FixedLengthList(g_val(stack, t)?, n)
+        .Tuple(ts) => {
+            let out: Vec<GVal> = []
+            for t in ts {
+                out.push(g_val(stack, t)?)
+            }
+            .Tuple(out)
+        }
+        .Flags(names) => .Flags(names.clone())
+        .Enum(names) => .Enum(names.clone())
+        .Option(t) => .Option(g_val(stack, t)?)
+        .Result(ok, err) => .Result(g_opt(stack, ok)?, g_opt(stack, err)?)
+        .Own(i) => .Own(scope_type(stack, i)?)
+        .Borrow(i) => .Borrow(scope_type(stack, i)?)
+        .Future(t) => .Future(g_opt(stack, t)?)
+        .Stream(t) => .Stream(g_opt(stack, t)?)
+    }
+}
+
+/// Defines `ty` in the innermost scope's context and answers its id.
+priv fn TypeSpace.define(mut ts: TypeSpace, mut stack: Vec<Scope>, ty: CType) -> u64 fails { DecodeError } {
+    match ty {
+        .Defined(d) => {
+            let g = g_def(stack, d)?
+            ts.push(.Defined(g))
+        }
+        .Func(f) => {
+            let params: Vec<(str, GVal)> = []
+            for (n, t) in f.params {
+                params.push((n.clone(), g_val(stack, t)?))
+            }
+            let result = g_opt(stack, f.result)?
+            ts.push(.Func { async_: f.async_, params, result })
+        }
+        .Resource => ts.push(.Resource)
+        .Component(decls) => {
+            stack.push(new_scope())
+            for d in decls {
+                ts.declare(mut stack, d)?
+            }
+            let .Some(s) = stack.try_pop() else {
+                fail DecodeError { message: "scope stack underflow" }
+            }
+            ts.push(.Component { imports: s.imports, exports: s.exports })
+        }
+        .Instance(decls) => {
+            stack.push(new_scope())
+            for d in decls {
+                ts.declare(mut stack, d)?
+            }
+            let .Some(s) = stack.try_pop() else {
+                fail DecodeError { message: "scope stack underflow" }
+            }
+            ts.push(.Instance(s.exports))
+        }
+    }
+}
+
+/// The entity an import or export with type `r` is, adding what it defines to the innermost
+/// scope's index spaces.
+priv fn TypeSpace.entity(mut ts: TypeSpace, mut stack: Vec<Scope>, r: CTypeRef) -> GEnt fails { DecodeError } {
+    let top = stack.len() - 1
+    match r {
+        .TypeEq(i) => {
+            let referenced = scope_type(stack, i)?
+            let created = ts.push(.Alias(referenced))
+            stack[top].types.push(created)
+            .Type { referenced, created }
+        }
+        .TypeSubResource => {
+            let id = ts.push(.Resource)
+            stack[top].types.push(id)
+            .Type { referenced: id, created: id }
+        }
+        .Func(i) => .Func(scope_type(stack, i)?)
+        .Instance(i) => {
+            let id = scope_type(stack, i)?
+            stack[top].instances.push(id)
+            .Instance(id)
+        }
+        .Component(i) => .Component(scope_type(stack, i)?)
+        _ => .Other
+    }
+}
+
+priv fn TypeSpace.declare(mut ts: TypeSpace, mut stack: Vec<Scope>, d: CDecl) fails { DecodeError } {
+    let top = stack.len() - 1
+    match d {
+        .Type(t) => {
+            let id = ts.define(mut stack, t)?
+            stack[top].types.push(id)
+        }
+        .Alias(a) => match a {
+            .Outer { sort, count, index } => {
+                if sort != .Type {
+                    fail DecodeError { message: "unsupported outer alias" }
+                }
+                if count.to_u64() > top {
+                    fail DecodeError { message: "invalid outer alias count of $count" }
+                }
+                let scope = top - count.to_u64()
+                let .Some(id) = stack[scope].types.get_cloned(index.to_u64()) else {
+                    fail DecodeError { message: "type index out of bounds: $index" }
+                }
+                stack[top].types.push(id)
+            }
+            .InstanceExport { sort, instance, name } => {
+                let .Some(inst) = stack[top].instances.get_cloned(instance.to_u64()) else {
+                    fail DecodeError { message: "unknown instance $instance: instance index out of bounds" }
+                }
+                let .Instance(items) = ts.types[inst] else {
+                    fail DecodeError { message: "not an instance type" }
+                }
+                let found: Option<GEnt> = .None
+                for it in items {
+                    if it.name.name == name {
+                        found = .Some(it.ent)
+                    }
+                }
+                let .Some(ent) = found else {
+                    fail DecodeError { message: "instance $instance has no export named `$name`" }
+                }
+                match ent {
+                    .Type { created, .. } => {
+                        if sort != .Type {
+                            fail DecodeError { message: "export `$name` for instance $instance is not a type" }
+                        }
+                        stack[top].types.push(created)
+                    }
+                    .Instance(id) => stack[top].instances.push(id)
+                    _ => {}
+                }
+            }
+        }
+        .Import(name, r) => {
+            let ent = ts.entity(mut stack, r)?
+            stack[top].imports.push(GItem { name: name.clone(), ent })
+        }
+        .Export(name, r) => {
+            let ent = ts.entity(mut stack, r)?
+            stack[top].exports.push(GItem { name: name.clone(), ent })
+        }
+    }
+}
+
+// ---- component names ----
+
+/// A parsed import or export name (`ComponentName`), for the kinds WIT uses.
+@derive(Eq)
+pub enum ComponentNameKind {
+    /// `ns:pkg/name@version`.
+    Interface { r#namespace: str, package: str, interface: str, version: Option<str> }
+    /// A plain kebab name, possibly with a resource function prefix.
+    Plain { name: str, resource_func: u8, resource: str }
+}
+
+/// The position of `pat` in `s`, if it is there.
+pub fn find_opt(s: str, pat: str) -> Option<u64> {
+    (try s.find(pat)).ok()
+}
+
+// `resource_func` of a plain name: 0 none, 1 constructor, 2 method, 3 static.
+
+priv fn is_kebab(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+            return false
+        }
+    }
+    true
+}
+
+/// Parses `name` (`ComponentName::new`) for the forms a WIT encoding writes.
+pub fn parse_component_name(name: str) -> ComponentNameKind fails { DecodeError } {
+    if find_opt(name, ":") is .Some(colon) {
+        let rest: str = name[colon + 1..].clone()
+        let .Some(slash) = find_opt(rest, "/") else {
+            fail DecodeError { message: "`$name` is not a valid extern name" }
+        }
+        let ns: str = name[..colon].clone()
+        let package: str = rest[..slash].clone()
+        let after: str = rest[slash + 1..].clone()
+        let (iface, version) = if find_opt(after, "@") is .Some(at) {
+            let i: str = after[..at].clone()
+            let v: str = after[at + 1..].clone()
+            (i, Option<str>.Some(v))
+        } else {
+            (after.clone(), Option<str>.None)
+        }
+        return .Interface { r#namespace: ns, package, interface: iface, version }
+    }
+    if name.starts_with("[constructor]") {
+        let r: str = name[13..].clone()
+        return .Plain { name: name.clone(), resource_func: 1, resource: r }
+    }
+    let prefixes: Vec<(str, u8)> = [("[method]", 2), ("[static]", 3)]
+    for (prefix, kind) in prefixes {
+        if name.starts_with(prefix) {
+            let rest: str = name[prefix.len()..].clone()
+            let .Some(dot) = find_opt(rest, ".") else {
+                fail DecodeError { message: "failed to find `.` character" }
+            }
+            let r: str = rest[..dot].clone()
+            let k: u8 = kind
+            return .Plain { name: name.clone(), resource_func: k, resource: r }
+        }
+    }
+    if !is_kebab(name) {
+        fail DecodeError { message: "`$name` is not in kebab case" }
+    }
+    .Plain { name: name.clone(), resource_func: 0, resource: "" }
+}
+
+/// The package name of an interface name, with `version_suffix` appended to the version
+/// (`InterfaceNameExt::to_package_name`).
+priv fn to_package_name(kind: ComponentNameKind, suffix: Option<str>) -> PackageName fails { DecodeError } {
+    let .Interface { r#namespace, package, version, .. } = kind else {
+        fail DecodeError { message: "expected an interface name" }
+    }
+    let v: Option<Version> = match version {
+        .Some(text) => {
+            let full = text.clone()
+            if suffix is .Some(s) {
+                full.push(s)
+            }
+            let parsed = Version.parse(full) catch {
+                VersionError { message } => fail DecodeError { message }
+            }
+            .Some(parsed)
+        }
+        .None => .None
+    }
+    PackageName { r#namespace: r#namespace.clone(), name: package.clone(), version: v }
+}
+
+// ---- the decoder ----
+
+@derive(Eq, Hash)
+priv struct ResourceKey {
+    owner: TypeOwner
+    name: str
+}
+
+priv struct Decoder {
+    resolve: Resolve
+    ts: TypeSpace
+    foreign_packages: IndexMap<str, Package>
+    iface_to_package_index: Map<InterfaceId, u64>
+    named_interfaces: Map<str, InterfaceId>
+    resources: Map<ResourceKey, TypeId>
+    type_map: Map<u64, TypeId>
+    /// The world's package interfaces and worlds (`PackageFields`).
+    interfaces: IndexMap<str, InterfaceId>
+    worlds: IndexMap<str, WorldId>
+}
+
+priv fn empty_package(move name: PackageName) -> Package {
+    Package { name, interfaces: IndexMap.new(), worlds: IndexMap.new() }
+}
+
+priv fn empty_interface(move name: Option<str>) -> Interface {
+    Interface { name, types: IndexMap.new(), functions: IndexMap.new() }
+}
+
+priv fn Decoder.find_alias(d: Decoder, id: u64) -> Option<TypeId> {
+    let prev: Option<TypeId> = .None
+    let cur = id
+    while prev.is_none() {
+        prev = d.type_map.lookup(cur)
+        if d.ts.peel_alias(cur) is .Some(next) {
+            cur = next
+        } else {
+            break
+        }
+    }
+    prev
+}
+
+priv fn Decoder.convert_primitive(d: Decoder, p: CPrim) -> Type {
+    let _ = d
+    match p {
+        .U8 => .U8
+        .S8 => .S8
+        .U16 => .U16
+        .S16 => .S16
+        .U32 => .U32
+        .S32 => .S32
+        .U64 => .U64
+        .S64 => .S64
+        .Bool => .Bool
+        .Char => .Char
+        .String => .String
+        .F32 => .F32
+        .F64 => .F64
+        .ErrorContext => .ErrorContext
+    }
+}
+
+priv fn Decoder.convert_valtype(mut d: Decoder, v: GVal) -> Type fails { DecodeError } {
+    let id = match v {
+        .Prim(p) => return d.convert_primitive(p)
+        .Id(i) => i
+    }
+    if d.type_map.lookup(id) is .Some(t) {
+        return .Id(t)
+    }
+    let def_id = d.ts.def_id(id)
+    let .Defined(def) = d.ts.types[def_id].clone() else {
+        fail DecodeError { message: "expected a defined type" }
+    }
+    let kind = d.convert_defined(def)?
+    match kind {
+        .Resource | .Record(_) | .Enum(_) | .Variant(_) | .Flags(_) => {
+            fail DecodeError { message: "unexpected unnamed type of kind '${kind.as_str()}'" }
+        }
+        _ => {}
+    }
+    let ty = d.resolve.types.alloc(TypeDef { name: .None, kind, owner: .None })
+    d.type_map.insert(id, ty)
+    .Id(ty)
+}
+
+priv fn Decoder.convert_opt(mut d: Decoder, v: Option<GVal>) -> Option<Type> fails { DecodeError } {
+    match v {
+        .Some(x) => .Some(d.convert_valtype(x)?)
+        .None => .None
+    }
+}
+
+priv fn Decoder.convert_defined(mut d: Decoder, def: GDef) -> TypeDefKind fails { DecodeError } {
+    match def {
+        .Prim(p) => .Type(d.convert_primitive(p))
+        .List(t) => .List(d.convert_valtype(t)?)
+        .Map(k, v) => {
+            let kt = d.convert_valtype(k)?
+            .Map(kt, d.convert_valtype(v)?)
+        }
+        .FixedLengthList(t, n) => .FixedLengthList(d.convert_valtype(t)?, n)
+        .Tuple(ts) => {
+            let types: Vec<Type> = []
+            for t in ts {
+                types.push(d.convert_valtype(t)?)
+            }
+            .Tuple(Tuple { types })
+        }
+        .Option(t) => .Option(d.convert_valtype(t)?)
+        .Result(ok, err) => {
+            let o = d.convert_opt(ok)?
+            .Result(ResultType { ok: o, err: d.convert_opt(err)? })
+        }
+        .Record(fields) => {
+            let out: Vec<Field> = []
+            for (n, t) in fields {
+                let ty = d.convert_valtype(t)?
+                out.push(Field { name: n.clone(), ty })
+            }
+            .Record(Record { fields: out })
+        }
+        .Variant(cases) => {
+            let out: Vec<Case> = []
+            for (n, t) in cases {
+                let ty = d.convert_opt(t)?
+                out.push(Case { name: n.clone(), ty })
+            }
+            .Variant(Variant { cases: out })
+        }
+        .Flags(names) => {
+            let flags: Vec<Flag> = []
+            for n in names {
+                flags.push(Flag { name: n.clone() })
+            }
+            .Flags(Flags { flags })
+        }
+        .Enum(names) => {
+            let cases: Vec<EnumCase> = []
+            for n in names {
+                cases.push(EnumCase { name: n.clone() })
+            }
+            .Enum(Enum { cases })
+        }
+        .Own(id) => {
+            let .Some(t) = d.type_map.lookup(id) else {
+                fail DecodeError { message: "unknown resource in own<>" }
+            }
+            .Handle(.Own(t))
+        }
+        .Borrow(id) => {
+            let .Some(t) = d.type_map.lookup(id) else {
+                fail DecodeError { message: "unknown resource in borrow<>" }
+            }
+            .Handle(.Borrow(t))
+        }
+        .Future(t) => .Future(d.convert_opt(t)?)
+        .Stream(t) => .Stream(d.convert_opt(t)?)
+    }
+}
+
+priv fn Decoder.register_type_export(mut d: Decoder, name: str, item: GItem, owner: TypeOwner) -> TypeId fails { DecodeError } {
+    let .Type { referenced, created } = item.ent else {
+        fail DecodeError { message: "expected a type export" }
+    }
+    let kind: TypeDefKind = match d.find_alias(referenced) {
+        .Some(prev) => .Type(.Id(prev))
+        .None => {
+            let def_id = d.ts.def_id(referenced)
+            match d.ts.types[def_id].clone() {
+                .Defined(def) => d.convert_defined(def)?
+                .Resource => .Resource
+                _ => fail DecodeError { message: "failed to convert unaliased type" }
+            }
+        }
+    }
+    let is_resource = kind is .Resource
+    let ty = d.resolve.types.alloc(TypeDef {
+        name: .Some(name.clone())
+        kind
+        owner
+        external_id: item.name.external_id.clone()
+    })
+    if is_resource {
+        d.resources.insert(ResourceKey { owner, name: name.clone() }, ty)
+    }
+    if d.type_map.contains(created) {
+        fail DecodeError {
+            message: "cannot represent this component in WIT: the type `$name` appears more than once (for example, when an imported instance is re-exported under a new name)"
+        }
+    }
+    d.type_map.insert(created, ty)
+    ty
+}
+
+priv fn Decoder.convert_function(mut d: Decoder, name: str, item: GItem, owner: TypeOwner) -> Function fails { DecodeError } {
+    let .Func(fid) = item.ent else {
+        fail DecodeError { message: "expected a function" }
+    }
+    let .Func { async_, params, result } = d.ts.types[fid].clone() else {
+        fail DecodeError { message: "expected a function type" }
+    }
+    let out_params: Vec<Param> = []
+    for (n, t) in params {
+        let ty = d.convert_valtype(t)?
+        out_params.push(Param { name: n.clone(), ty })
+    }
+    let out_result = d.convert_opt(result)?
+    let kind: FunctionKind = match parse_component_name(name)? {
+        .Plain { resource_func, resource, .. } => {
+            if resource_func == 0 {
+                if async_ { .AsyncFreestanding } else { .Freestanding }
+            } else {
+                let .Some(rid) = d.resources.lookup(ResourceKey { owner, name: resource.clone() }) else {
+                    fail DecodeError { message: "unknown resource `$resource`" }
+                }
+                match resource_func {
+                    1 => .Constructor(rid)
+                    2 => if async_ { .AsyncMethod(rid) } else { .Method(rid) }
+                    _ => if async_ { .AsyncStatic(rid) } else { .Static(rid) }
+                }
+            }
+        }
+        _ => fail DecodeError { message: "function `$name` has an interface name" }
+    }
+    Function {
+        name: name.clone()
+        kind
+        params: out_params
+        result: out_result
+        external_id: item.name.external_id.clone()
+    }
+}
+
+/// Matches the structure of a wasm type against an existing WIT type (`Registrar`).
+priv fn Decoder.register_defined(mut d: Decoder, id: TypeId, def: GDef) fails { DecodeError } {
+    let kind = d.resolve.types.at_view(id).kind.clone()
+    if kind is .Type(.Id(_)) {
+        return
+    }
+    match def {
+        .List(e) => {
+            let .List(t) = kind else { fail DecodeError { message: "expected a list" } }
+            d.register_val(e, t)?
+        }
+        .Map(k, v) => {
+            let .Map(kt, vt) = kind else { fail DecodeError { message: "expected a map" } }
+            d.register_val(k, kt)?
+            d.register_val(v, vt)?
+        }
+        .FixedLengthList(e, n) => {
+            let .FixedLengthList(t, m) = kind else { fail DecodeError { message: "expected a fixed-length $n list" } }
+            if m != n {
+                fail DecodeError { message: "expected a fixed-length $n list" }
+            }
+            d.register_val(e, t)?
+        }
+        .Tuple(ts) => {
+            let .Tuple(t) = kind else { fail DecodeError { message: "expected a tuple" } }
+            if t.types.len() != ts.len() {
+                fail DecodeError { message: "mismatched number of tuple fields" }
+            }
+            for i in 0..ts.len() {
+                d.register_val(ts[i], t.types[i])?
+            }
+        }
+        .Option(e) => {
+            let .Option(t) = kind else { fail DecodeError { message: "expected an option" } }
+            d.register_val(e, t)?
+        }
+        .Result(ok, err) => {
+            let .Result(r) = kind else { fail DecodeError { message: "expected a result" } }
+            d.register_opt(ok, r.ok, "disagreement on result structure")?
+            d.register_opt(err, r.err, "disagreement on result structure")?
+        }
+        .Record(fields) => {
+            let .Record(r) = kind else { fail DecodeError { message: "expected a record" } }
+            if fields.len() != r.fields.len() {
+                fail DecodeError { message: "mismatched number of record fields" }
+            }
+            for i in 0..fields.len() {
+                let (n, t) = fields[i].clone()
+                if n != r.fields[i].name {
+                    fail DecodeError { message: "mismatched field order" }
+                }
+                d.register_val(t, r.fields[i].ty)?
+            }
+        }
+        .Variant(cases) => {
+            let .Variant(v) = kind else { fail DecodeError { message: "expected a variant" } }
+            if cases.len() != v.cases.len() {
+                fail DecodeError { message: "mismatched number of variant cases" }
+            }
+            for i in 0..cases.len() {
+                let (n, t) = cases[i].clone()
+                if n != v.cases[i].name {
+                    fail DecodeError { message: "mismatched case order" }
+                }
+                d.register_opt(t, v.cases[i].ty, "disagreement on case type")?
+            }
+        }
+        .Future(p) => {
+            let .Future(t) = kind else { fail DecodeError { message: "expected a future" } }
+            d.register_opt(p, t, "disagreement on future payload")?
+        }
+        .Stream(p) => {
+            let .Stream(t) = kind else { fail DecodeError { message: "expected a stream" } }
+            d.register_opt(p, t, "disagreement on stream payload")?
+        }
+        _ => {}
+    }
+}
+
+priv fn Decoder.register_opt(mut d: Decoder, wasm: Option<GVal>, wit: Option<Type>, message: str) fails { DecodeError } {
+    match (wasm, wit) {
+        (.Some(a), .Some(b)) => d.register_val(a, b)?
+        (.None, .None) => {}
+        _ => fail DecodeError { message: message.clone() }
+    }
+}
+
+priv fn Decoder.register_val(mut d: Decoder, wasm: GVal, wit: Type) fails { DecodeError } {
+    let .Id(w) = wasm else {
+        return
+    }
+    let .Id(t) = wit else {
+        fail DecodeError { message: "expected id-based type" }
+    }
+    if d.type_map.contains(w) {
+        d.type_map.insert(w, t)
+        return
+    }
+    d.type_map.insert(w, t)
+    let def_id = d.ts.def_id(w)
+    if d.ts.types[def_id].clone() is .Defined(def) {
+        d.register_defined(t, def)?
+    }
+}
+
+/// Finds or creates the foreign interface `name` (`extract_dep_interface`).
+priv fn Decoder.extract_dep_interface(mut d: Decoder, name: str, item: GItem) -> InterfaceId fails { DecodeError } {
+    let kind = parse_component_name(name)?
+    let .Interface { interface, .. } = kind else {
+        fail DecodeError { message: "package name is not a valid id: $name" }
+    }
+    let pkg_name = to_package_name(kind, item.name.version_suffix)?
+    let key = pkg_name.to_text()
+    if !d.foreign_packages.contains(key) {
+        let _ = d.foreign_packages.insert(key.clone(), empty_package(move pkg_name))
+    }
+    let .Some(pi) = d.foreign_packages.get_index_of(key) else {
+        fail DecodeError { message: "missing foreign package" }
+    }
+    let existing: Option<InterfaceId> = d.foreign_packages.values[pi].interfaces.get_cloned(interface)
+    let id = match existing {
+        .Some(i) => i
+        .None => {
+            let i = d.resolve.interfaces.alloc(empty_interface(.Some(interface.clone())))
+            let _ = d.foreign_packages.values[pi].interfaces.insert(interface.clone(), i)
+            i
+        }
+    }
+    d.iface_to_package_index.insert(id, pi)
+    id
+}
+
+/// Registers an imported (or already known) interface and fills in what it exports
+/// (`register_import`).
+priv fn Decoder.register_import(mut d: Decoder, name: str, item: GItem) -> InterfaceId fails { DecodeError } {
+    let .Instance(inst) = item.ent else {
+        fail DecodeError { message: "import `$name` is not an instance" }
+    }
+    let (is_local, interface) = match d.named_interfaces.lookup(name) {
+        .Some(id) => (true, id)
+        .None => (false, d.extract_dep_interface(name, item)?)
+    }
+    let owner: TypeOwner = .Interface(interface)
+    let .Instance(exports) = d.ts.types[inst].clone() else {
+        fail DecodeError { message: "not an instance type" }
+    }
+    for export in exports {
+        let ename = export.name.name.clone()
+        match export.ent {
+            .Type { referenced, created } => {
+                let existing: Option<TypeId> = d.resolve.interfaces.at_view(interface).types.get_cloned(ename)
+                match existing {
+                    .Some(id) => {
+                        let def_id = d.ts.def_id(referenced)
+                        if d.ts.types[def_id].clone() is .Defined(def) {
+                            d.register_defined(id, def)?
+                        }
+                        d.type_map.insert(created, id)
+                    }
+                    .None => {
+                        if is_local {
+                            fail DecodeError { message: "instance type export `$ename` not defined in interface" }
+                        }
+                        let id = d.register_type_export(ename, export, owner)?
+                        let at = interface
+                        d.resolve.interfaces.update_at(at) { mut i => let _ = i.types.insert(ename.clone(), id) }
+                    }
+                }
+            }
+            .Func(_) => {
+                if d.resolve.interfaces.at_view(interface).functions.contains(ename) {
+                    continue
+                }
+                if is_local {
+                    fail DecodeError { message: "instance function export `$ename` not defined in interface" }
+                }
+                let func = d.convert_function(ename, export, owner)?
+                d.resolve.interfaces.update_at(interface) { mut i => let _ = i.functions.insert(ename.clone(), func.clone()) }
+            }
+            _ => fail DecodeError { message: "instance type export `$ename` is not a type" }
+        }
+    }
+    interface
+}
+
+/// The interface name an extern name gives, `.None` for a bare kebab name
+/// (`extract_interface_name_from_component_name`).
+priv fn interface_name_of(name: str) -> Option<str> fails { DecodeError } {
+    match parse_component_name(name)? {
+        .Interface { interface, .. } => .Some(interface.clone())
+        .Plain { resource_func, .. } => {
+            if resource_func == 0 {
+                .None
+            } else {
+                fail DecodeError { message: "cannot extract item name from: $name" }
+            }
+        }
+    }
+}
+
+/// Defines a new interface from an instance type (`register_interface`).
+priv fn Decoder.register_interface(mut d: Decoder, name: str, item: GItem) -> (WorldKey, InterfaceId) fails { DecodeError } {
+    let .Instance(inst) = item.ent else {
+        fail DecodeError { message: "expected an instance" }
+    }
+    if d.named_interfaces.contains(name) {
+        let id = d.register_import(name, item)?
+        return (.Interface(id), id)
+    }
+    let iname = interface_name_of(name)?
+    let interface = empty_interface(iname.clone())
+    let owner: TypeOwner = .Interface(d.resolve.interfaces.next_id())
+    let .Instance(exports) = d.ts.types[inst].clone() else {
+        fail DecodeError { message: "not an instance type" }
+    }
+    for export in exports {
+        let ename = export.name.name.clone()
+        match export.ent {
+            .Type { .. } => {
+                let ty = d.register_type_export(ename, export, owner)?
+                let _ = interface.types.insert(ename, ty)
+            }
+            .Func(_) => {
+                let func = d.convert_function(ename, export, owner)?
+                let _ = interface.functions.insert(ename, func)
+            }
+            _ => fail DecodeError { message: "instance type export `$ename` is not a type or function" }
+        }
+    }
+    let id = d.resolve.interfaces.alloc(interface)
+    match iname {
+        .Some(n) => {
+            let _ = d.interfaces.insert(n, id)
+            d.named_interfaces.insert(name.clone(), id)
+            (.Interface(id), id)
+        }
+        .None => (.Name(name.clone()), id)
+    }
+}
+
+priv fn Decoder.decode_world_instance(mut d: Decoder, name: str, item: GItem) -> (WorldKey, WorldItem) fails { DecodeError } {
+    let (key, id) = match item.name.implements {
+        .Some(i) => {
+            let id = d.register_import(i, item)?
+            (WorldKey.Name(name.clone()), id)
+        }
+        .None => match parse_component_name(name)? {
+            .Interface { .. } => {
+                let id = d.register_import(name, item)?
+                (WorldKey.Interface(id), id)
+            }
+            _ => d.register_interface(name, item)?
+        }
+    }
+    (key, .Interface { id, stability: .Unknown, external_id: item.name.external_id.clone(), docs: Docs {}, span: Span {} })
+}
+
+priv fn Decoder.register_world(mut d: Decoder, name: str, imports: Vec<GItem>, exports: Vec<GItem>) -> WorldId fails { DecodeError } {
+    let .Some(wname) = interface_name_of(name)? else {
+        fail DecodeError { message: "expected world name to have an ID form" }
+    }
+    let world = World { name: wname.clone(), imports: IndexMap.new(), exports: IndexMap.new() }
+    let owner: TypeOwner = .World(d.resolve.worlds.next_id())
+    for item in imports {
+        let iname = item.name.name.clone()
+        let (key, wi) = match item.ent {
+            .Instance(_) => d.decode_world_instance(iname, item)?
+            .Type { .. } => {
+                let ty = d.register_type_export(iname, item, owner)?
+                (WorldKey.Name(iname.clone()), WorldItem.Type { id: ty, span: Span {} })
+            }
+            .Func(_) => {
+                let f = d.convert_function(iname, item, owner)?
+                (WorldKey.Name(iname.clone()), WorldItem.Function(f))
+            }
+            _ => fail DecodeError { message: "component import `$iname` is not an instance, func, or type" }
+        }
+        let _ = world.imports.insert(key, wi)
+    }
+    for item in exports {
+        let iname = item.name.name.clone()
+        let (key, wi) = match item.ent {
+            .Instance(_) => d.decode_world_instance(iname, item)?
+            .Func(_) => {
+                let f = d.convert_function(iname, item, owner)?
+                (WorldKey.Name(iname.clone()), WorldItem.Function(f))
+            }
+            _ => fail DecodeError { message: "component export `$iname` is not an instance or function" }
+        }
+        let _ = world.exports.insert(key, wi)
+    }
+    let id = d.resolve.worlds.alloc(world)
+    let _ = d.worlds.insert(wname, id)
+    id
+}
+
+priv fn Decoder.visit_package(d: Decoder, idx: u64, mut order: IndexSet<u64>) {
+    if order.contains(idx) {
+        return
+    }
+    let pkg = d.foreign_packages.values[idx]
+    let ifaces: Vec<InterfaceId> = []
+    for i in pkg.interfaces.values {
+        ifaces.push(i)
+    }
+    for w in pkg.worlds.values {
+        let world = d.resolve.worlds.at_view(w)
+        for item in world.imports.values {
+            if item is .Interface { id, .. } {
+                ifaces.push(id)
+            }
+        }
+        for item in world.exports.values {
+            if item is .Interface { id, .. } {
+                ifaces.push(id)
+            }
+        }
+    }
+    for iface in ifaces {
+        for dep in d.resolve.interface_direct_deps(iface) {
+            if d.iface_to_package_index.lookup(dep) is .Some(dep_idx) {
+                if dep_idx != idx {
+                    d.visit_package(dep_idx, mut order)
+                }
+            }
+        }
+    }
+    let _ = order.insert(idx)
+}
+
+priv fn Decoder.insert_package(mut d: Decoder, move package: Package) -> PackageId {
+    let pkg = match d.resolve.package_names.get_cloned(package.name) {
+        .Some(p) => p
+        .None => {
+            let id = d.resolve.packages.alloc(Package { name: package.name.clone(), docs: package.docs.clone(), interfaces: IndexMap.new(), worlds: IndexMap.new() })
+            let _ = d.resolve.package_names.insert(package.name.clone(), id)
+            id
+        }
+    }
+    for i in 0..package.interfaces.len() {
+        let name = package.interfaces.keys[i].clone()
+        let id = package.interfaces.values[i]
+        d.resolve.packages.update_at(pkg) { mut p => let _ = p.interfaces.insert(name.clone(), id) }
+        d.resolve.interfaces.update_at(id) { mut it => it.package = .Some(pkg) }
+    }
+    for i in 0..package.worlds.len() {
+        let name = package.worlds.keys[i].clone()
+        let id = package.worlds.values[i]
+        d.resolve.packages.update_at(pkg) { mut p => let _ = p.worlds.insert(name.clone(), id) }
+        d.resolve.worlds.update_at(id) { mut w => w.package = .Some(pkg) }
+        let named: Vec<InterfaceId> = []
+        let w = d.resolve.worlds.at_view(id)
+        for j in 0..w.imports.len() {
+            if w.imports.keys[j] is .Name(_) {
+                if w.imports.values[j] is .Interface { id: iid, .. } {
+                    named.push(iid)
+                }
+            }
+        }
+        for j in 0..w.exports.len() {
+            if w.exports.keys[j] is .Name(_) {
+                if w.exports.values[j] is .Interface { id: iid, .. } {
+                    named.push(iid)
+                }
+            }
+        }
+        for iid in named {
+            d.resolve.interfaces.update_at(iid) { mut it =>
+                if it.name.is_none() {
+                    it.package = .Some(pkg)
+                }
+            }
+        }
+    }
+    pkg
+}
+
+priv fn Decoder.finish(mut d: Decoder, move package: Package) -> (Resolve, PackageId) {
+    let order: IndexSet<u64> = IndexSet.new()
+    for i in 0..d.foreign_packages.len() {
+        d.visit_package(i, mut order)
+    }
+    let deps = std.mem.replace(mut d.foreign_packages, IndexMap.new())
+    for idx in order.items {
+        let p = deps.values[idx].clone()
+        let _ = d.insert_package(p)
+    }
+    let id = d.insert_package(package)
+    (std.mem.replace(mut d.resolve, Resolve.new()), id)
+}
+
+/// Decodes a world encoded by `wit-component`'s `metadata::encode`: a component exporting one
+/// component type whose single export is the world (`decode_world`).
+pub fn decode_world(wasm: [u8]) -> (Resolve, WorldId) fails { DecodeError } {
+    let bin = read_component_types(wasm) catch {
+        bwasm.Error { offset, message } => fail DecodeError { message: "$message (at offset 0x${bwasm.hex(offset)})" }
+    }
+    if bin.exports.len() != 1 {
+        fail DecodeError { message: "expected one export in component" }
+    }
+    let export = bin.exports[0].clone()
+    if export.sort != .Type {
+        fail DecodeError { message: "expected an export of a type" }
+    }
+    if export.ty.is_some() {
+        fail DecodeError { message: "expected an un-ascribed exported type" }
+    }
+    let ts = TypeSpace { types: [] }
+    let stack: Vec<Scope> = [new_scope()]
+    for t in bin.types {
+        let id = ts.define(mut stack, t)?
+        stack[0].types.push(id)
+    }
+    let .Some(outer) = stack[0].types.get_cloned(export.index.to_u64()) else {
+        fail DecodeError { message: "type index out of bounds" }
+    }
+    let .Component { imports: outer_imports, exports: outer_exports } = ts.types[outer].clone() else {
+        fail DecodeError { message: "expected an exported component type" }
+    }
+    if !outer_imports.is_empty() || outer_exports.len() != 1 {
+        fail DecodeError { message: "expected a component type with one export" }
+    }
+    let item = outer_exports[0].clone()
+    let name = item.name.name.clone()
+    let .Component(world_ty) = item.ent else {
+        fail DecodeError { message: "expected a component" }
+    }
+    let .Component { imports, exports } = ts.types[world_ty].clone() else {
+        fail DecodeError { message: "expected a component type" }
+    }
+    let d = Decoder {
+        resolve: Resolve.new()
+        ts
+        foreign_packages: IndexMap.new()
+        iface_to_package_index: Map.new()
+        named_interfaces: Map.new()
+        resources: Map.new()
+        type_map: Map.new()
+        interfaces: IndexMap.new()
+        worlds: IndexMap.new()
+    }
+    let kind = parse_component_name(name) catch {
+        DecodeError { message } => fail DecodeError { message: "expected world name to have an ID form: $message" }
+    }
+    if !(kind is .Interface { .. }) {
+        fail DecodeError { message: "expected world name to be fully qualified" }
+    }
+    let pkg_name = to_package_name(kind, item.name.version_suffix)?
+    let _ = d.register_world(name, imports, exports)?
+    let interfaces = std.mem.replace(mut d.interfaces, IndexMap.new())
+    let worlds = std.mem.replace(mut d.worlds, IndexMap.new())
+    let (resolve, pkg) = d.finish(Package { name: pkg_name, interfaces, worlds })
+    let world = resolve.packages.at_view(pkg).worlds.values[0]
+    (resolve, world)
+}

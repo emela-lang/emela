@@ -1,0 +1,37 @@
+namespace bwit_parser
+
+// Names and dependencies of resolved items (`resolve/mod.rs` and `PackageName` in `lib.rs`).
+
+/// The interface a plainly named world item implements (`Resolve::implements_interface`).
+pub fn Resolve.implements_interface(r: Resolve, key: WorldKey, item: WorldItem) -> Option<InterfaceId> {
+    if key is .Name(_) {
+        if item is .Interface { id, .. } {
+            if r.interfaces.at_view(id).name.is_some() {
+                return .Some(id)
+            }
+        }
+    }
+    .None
+}
+
+/// The rest of an interface's package version after its track (`Resolve::version_suffix_of`).
+pub fn Resolve.version_suffix_of(r: Resolve, id: InterfaceId) -> Option<str> {
+    let .Some(pkg) = r.interfaces.at_view(id).package else {
+        return .None
+    }
+    let .Some(v) = r.packages.at_view(pkg).name.version else {
+        return .None
+    }
+    let (_, suffix) = PackageName.version_compat_track(v)
+    suffix
+}
+
+pub fn Resolve.external_id_value(r: Resolve, key: WorldKey, item: WorldItem) -> Option<str> {
+    let _ = key
+    match item {
+        .Interface { external_id, .. } => external_id.clone()
+        .Function(f) => f.external_id.clone()
+        .Type { id, .. } => r.types.at_view(id).external_id.clone()
+    }
+}
+

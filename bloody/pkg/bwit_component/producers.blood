@@ -1,0 +1,143 @@
+namespace bwit_component
+
+// The `producers` custom section as `wasm-metadata` 0.261 reads, merges and writes it.
+
+/// Fields (`language`, `processed-by`, `sdk`) mapping tool names to versions, in insertion
+/// order (`wasm_metadata::Producers`).
+pub struct Producers {
+    pub fields: bwit_parser.IndexMap<str, bwit_parser.IndexMap<str, str>>
+}
+
+pub fn Producers.empty() -> Producers {
+    Producers { fields: bwit_parser.IndexMap.new() }
+}
+
+pub fn Producers.is_empty(p: Producers) -> bool {
+    p.fields.is_empty()
+}
+
+/// Sets `name`'s version in `field` (`Producers::add`).
+pub fn Producers.add(mut p: Producers, field: str, name: str, version: str) {
+    match p.fields.get_index_of(field) {
+        .Some(i) => {
+            let _ = p.fields.values[i].insert(name.clone(), version.clone())
+        }
+        .None => {
+            let m: bwit_parser.IndexMap<str, str> = bwit_parser.IndexMap.new()
+            let _ = m.insert(name.clone(), version.clone())
+            let _ = p.fields.insert(field.clone(), m)
+        }
+    }
+}
+
+/// Adds every entry of `other` (`Producers::merge`).
+pub fn Producers.merge(mut p: Producers, other: Producers) {
+    for i in 0..other.fields.len() {
+        let f = other.fields.values[i]
+        for j in 0..f.len() {
+            p.add(other.fields.keys[i], f.keys[j], f.values[j])
+        }
+    }
+}
+
+/// `processed-by wit-component 0.261.0` (`base_producers`).
+pub fn base_producers() -> Producers {
+    let p = Producers.empty()
+    p.add("processed-by", "wit-component", "0.261.0")
+    p
+}
+
+pub fn Producers.section(p: Producers) -> bwasm.ProducersSection {
+    let s = bwasm.ProducersSection.new()
+    for i in 0..p.fields.len() {
+        let field = bwasm.ProducersField.new()
+        let f = p.fields.values[i]
+        for j in 0..f.len() {
+            field.value(f.keys[j], f.values[j])
+        }
+        s.field(p.fields.keys[i], field)
+    }
+    s
+}
+
+/// The section as `Producers::raw_custom_section` writes it: its size, name and contents.
+pub fn Producers.raw_custom_section(p: Producers) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    bwasm.Section.encode(p.section(), mut out)
+    out.into_vec()
+}
+
+/// Reads the contents of a `producers` section (`Producers::from_bytes`).
+pub fn Producers.from_bytes(data: [u8]) -> Producers fails { bwasm.Error } {
+    let c = bwasm.read.Cursor { pos: 0, end: data.len() }
+    let p = Producers.empty()
+    let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+    for _ in 0..n {
+        let field = bwasm.read.name(data, mut c)?
+        let m: bwit_parser.IndexMap<str, str> = bwit_parser.IndexMap.new()
+        let k = bwasm.read.var_u32(data, mut c)?.to_u64()
+        for _ in 0..k {
+            let name = bwasm.read.name(data, mut c)?
+            let version = bwasm.read.name(data, mut c)?
+            let _ = m.insert(name, version)
+        }
+        let _ = p.fields.insert(field, m)
+    }
+    p
+}
+
+/// The sections of a module: id, and the bytes of the contents (after the size).
+priv fn module_sections(wasm: [u8]) -> Vec<(u8, u64, u64)> fails { bwasm.Error } {
+    let out: Vec<(u8, u64, u64)> = []
+    let c = bwasm.read.Cursor { pos: 8, end: wasm.len() }
+    while c.pos < wasm.len() {
+        let id = bwasm.read.byte(wasm, mut c)?
+        let len = bwasm.read.var_u32(wasm, mut c)?.to_u64()
+        out.push((id, c.pos, c.pos + len))
+        c.pos += len
+    }
+    out
+}
+
+/// The name of the custom section whose contents start at `start`, and where its data starts.
+priv fn custom_name(wasm: [u8], start: u64, end: u64) -> (str, u64) fails { bwasm.Error } {
+    let c = bwasm.read.Cursor { pos: start, end }
+    let name = bwasm.read.name(wasm, mut c)?
+    (name, c.pos)
+}
+
+priv fn push_raw_section(mut out: std.bytes.Bytes, id: u8, data: [u8]) {
+    out.push_byte(id)
+    bwasm.leb.push_u32(mut out, data.len().to_u32())
+    out.push_bytes(data)
+}
+
+/// The module with `add` merged into its `producers` section, or a new one appended
+/// (`Producers::add_to_wasm` on a module). Other sections are copied unchanged; a `name`
+/// section, which `wasm-metadata` would decode and write again, is copied as it is.
+pub fn Producers.add_to_wasm(add: Producers, wasm: [u8]) -> Vec<u8> fails { bwasm.Error } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(wasm[0..8])
+    let found = false
+    for (id, start, end) in module_sections(wasm)? {
+        if id == 0 {
+            let (name, data_at) = custom_name(wasm, start, end)?
+            if name == "producers" {
+                found = true
+                let p = Producers.from_bytes(wasm[data_at..end])?
+                p.merge(add)
+                out.push_byte(0)
+                bwasm.Section.encode(p.section(), mut out)
+                continue
+            }
+        }
+        push_raw_section(mut out, id, wasm[start..end])
+    }
+    if !found && !add.is_empty() {
+        let p = Producers.empty()
+        p.merge(add)
+        out.push_byte(0)
+        bwasm.Section.encode(p.section(), mut out)
+    }
+    out.into_vec()
+}

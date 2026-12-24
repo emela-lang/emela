@@ -1,0 +1,8 @@
+/// `bwit_component`: WebAssembly components built from a core module and a WIT world as
+/// `wit-component` 0.261 builds them, byte for byte: the `component-type` metadata section and
+/// `ComponentEncoder`. No capabilities, no FFI.
+Package {
+    name: "bwit_component"
+    deps: [Dep { name: "bwasm" }, Dep { name: "bwit_parser" }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+}

@@ -1,0 +1,117 @@
+namespace bwit_parser
+
+/// The types reachable from a set of items, each listed after the types it refers to
+/// (`LiveTypes`, `live.rs`). The order is the post-order of the walk, which `wit-component`
+/// relies on to define a type before its users.
+pub struct LiveTypes {
+    pub set: IndexSet<TypeId>
+}
+
+pub fn LiveTypes.new() -> LiveTypes {
+    LiveTypes { set: IndexSet.new() }
+}
+
+pub fn LiveTypes.len(l: LiveTypes) -> u64 {
+    l.set.len()
+}
+
+pub fn LiveTypes.contains(l: LiveTypes, id: TypeId) -> bool {
+    l.set.contains(id)
+}
+
+pub fn LiveTypes.add_interface(mut l: LiveTypes, r: Resolve, iface: InterfaceId) {
+    let i = r.interfaces.at_view(iface)
+    for id in i.types.values {
+        l.add_type_id(r, id)
+    }
+    for f in i.functions.values {
+        l.add_func(r, f)
+    }
+}
+
+pub fn LiveTypes.add_world(mut l: LiveTypes, r: Resolve, world: WorldId) {
+    let w = r.worlds.at_view(world)
+    for item in w.imports.values {
+        l.add_world_item(r, item)
+    }
+    for item in w.exports.values {
+        l.add_world_item(r, item)
+    }
+}
+
+pub fn LiveTypes.add_world_item(mut l: LiveTypes, r: Resolve, item: WorldItem) {
+    match item {
+        .Interface { id, .. } => l.add_interface(r, id)
+        .Function(f) => l.add_func(r, f)
+        .Type { id, .. } => l.add_type_id(r, id)
+    }
+}
+
+pub fn LiveTypes.add_func(mut l: LiveTypes, r: Resolve, func: Function) {
+    match func.kind {
+        .Static(id) | .AsyncStatic(id) | .StaticGetter(id) | .StaticSetter(id) => l.add_type_id(r, id)
+        _ => {}
+    }
+    for p in func.params {
+        l.add_type(r, p.ty)
+    }
+    if func.result is .Some(ty) {
+        l.add_type(r, ty)
+    }
+}
+
+pub fn LiveTypes.add_type(mut l: LiveTypes, r: Resolve, ty: Type) {
+    if ty is .Id(id) {
+        l.add_type_id(r, id)
+    }
+}
+
+pub fn LiveTypes.add_type_id(mut l: LiveTypes, r: Resolve, id: TypeId) {
+    if l.set.contains(id) {
+        return
+    }
+    let def = r.types.at_view(id)
+    match def.kind {
+        .Type(t) | .List(t) | .FixedLengthList(t, _) | .Option(t) => l.add_type(r, t)
+        .Future(o) | .Stream(o) => {
+            if o is .Some(t) {
+                l.add_type(r, t)
+            }
+        }
+        .Map(k, v) => {
+            l.add_type(r, k)
+            l.add_type(r, v)
+        }
+        .Handle(h) => match h {
+            .Own(t) => l.add_type_id(r, t)
+            .Borrow(t) => l.add_type_id(r, t)
+        }
+        .Record(rec) => {
+            for f in rec.fields {
+                l.add_type(r, f.ty)
+            }
+        }
+        .Tuple(t) => {
+            for t2 in t.types {
+                l.add_type(r, t2)
+            }
+        }
+        .Variant(v) => {
+            for c in v.cases {
+                if c.ty is .Some(t) {
+                    l.add_type(r, t)
+                }
+            }
+        }
+        .Result(res) => {
+            if res.ok is .Some(t) {
+                l.add_type(r, t)
+            }
+            if res.err is .Some(t) {
+                l.add_type(r, t)
+            }
+        }
+        _ => {}
+    }
+    let _ = l.set.insert(id)
+}

@@ -1,0 +1,1628 @@
+/// The component encoder: a [[bwasm.Component]] collects sections the same way a
+/// [[bwasm.Module]] does, and [[bwasm.ComponentBuilder]] tracks the index spaces and debug names
+/// as it adds items, as `wasm-encoder` 0.261's `component` module does.
+///
+/// Where `wasm-encoder` hands out an encoder that borrows the section (`ty()`,
+/// `defined_type()`, `function()`), Blood takes a value instead: a [[bwasm.ComponentDefinedType]]
+/// or a [[bwasm.ComponentFuncType]] given to a method of the owner. The bytes are the same.
+namespace bwasm
+
+priv const CORE_TYPE_SORT: u8 = 0x10
+priv const CORE_MODULE_SORT: u8 = 0x11
+priv const CORE_INSTANCE_SORT: u8 = 0x12
+priv const CORE_SORT: u8 = 0x00
+priv const FUNCTION_SORT: u8 = 0x01
+priv const VALUE_SORT: u8 = 0x02
+priv const TYPE_SORT: u8 = 0x03
+priv const COMPONENT_SORT: u8 = 0x04
+priv const INSTANCE_SORT: u8 = 0x05
+
+/// The section ids of a component (`ComponentSectionId`).
+pub const COMPONENT_SECTION_CORE_CUSTOM: u8 = 0
+pub const COMPONENT_SECTION_CORE_MODULE: u8 = 1
+pub const COMPONENT_SECTION_CORE_INSTANCE: u8 = 2
+pub const COMPONENT_SECTION_CORE_TYPE: u8 = 3
+pub const COMPONENT_SECTION_COMPONENT: u8 = 4
+pub const COMPONENT_SECTION_INSTANCE: u8 = 5
+pub const COMPONENT_SECTION_ALIAS: u8 = 6
+pub const COMPONENT_SECTION_TYPE: u8 = 7
+pub const COMPONENT_SECTION_CANONICAL_FUNCTION: u8 = 8
+pub const COMPONENT_SECTION_START: u8 = 9
+pub const COMPONENT_SECTION_IMPORT: u8 = 10
+pub const COMPONENT_SECTION_EXPORT: u8 = 11
+
+/// The magic number and the version and layer of the component binary format.
+pub const COMPONENT_HEADER: [u8; 8] = [0x00, 0x61, 0x73, 0x6d, 0x0d, 0x00, 0x01, 0x00]
+
+// ---- the component ----
+
+/// A component being encoded: the header, then each section in the order it was added.
+pub struct Component {
+    priv bytes: std.bytes.Bytes
+}
+
+/// A component with only its header.
+pub fn Component.new() -> Component {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(COMPONENT_HEADER)
+    Component { bytes }
+}
+
+/// Appends `section`: its id, then its encoding. Any [[bwasm.Section]] whose id is a component
+/// section id fits, custom sections included.
+pub fn Component.section<S: Section>(mut c: Component, section: S) {
+    c.bytes.push_byte(section.id())
+    section.encode(mut c.bytes)
+}
+
+/// The bytes encoded so far.
+pub fn Component.view_of(c: Component) -> [u8] {
+    c.bytes.view_of()
+}
+
+/// Consumes the component and returns its bytes.
+pub fn Component.finish(move c: Component) -> Vec<u8> {
+    match c {
+        Component { bytes } => bytes.into_vec(),
+    }
+}
+
+// ---- small encoders shared by the sections and the builder ----
+
+/// A primitive value type of the component model (`PrimitiveValType`).
+@derive(Copy, Eq, Hash)
+pub enum PrimitiveValType {
+    Bool
+    S8
+    U8
+    S16
+    U16
+    S32
+    U32
+    S64
+    U64
+    F32
+    F64
+    Char
+    String
+    ErrorContext
+}
+
+pub fn PrimitiveValType.encode(t: PrimitiveValType, mut out: std.bytes.Bytes) {
+    out.push_byte(match t {
+        .Bool => 0x7f,
+        .S8 => 0x7e,
+        .U8 => 0x7d,
+        .S16 => 0x7c,
+        .U16 => 0x7b,
+        .S32 => 0x7a,
+        .U32 => 0x79,
+        .S64 => 0x78,
+        .U64 => 0x77,
+        .F32 => 0x76,
+        .F64 => 0x75,
+        .Char => 0x74,
+        .String => 0x73,
+        .ErrorContext => 0x64,
+    })
+}
+
+/// A value type: a primitive or the index of a defined type (`ComponentValType`).
+@derive(Copy, Eq, Hash)
+pub enum ComponentValType {
+    Primitive(PrimitiveValType)
+    Type(u32)
+}
+
+/// Appends `t`; a type index is written as a signed LEB128 number, as `wasm-encoder` does.
+pub fn ComponentValType.encode(t: ComponentValType, mut out: std.bytes.Bytes) {
+    match t {
+        .Primitive(p) => p.encode(mut out),
+        .Type(i) => leb.push_i64(mut out, i.to_i64()),
+    }
+}
+
+/// `Option<ComponentValType>`: `0x00`, or `0x01` and the type.
+priv fn encode_opt_val(t: Option<ComponentValType>, mut out: std.bytes.Bytes) {
+    match t {
+        .Some(v) => {
+            out.push_byte(0x01)
+            v.encode(mut out)
+        }
+        .None => out.push_byte(0x00),
+    }
+}
+
+/// The result list of a function type or of `task.return` (`encode_resultlist`).
+priv fn encode_resultlist(mut out: std.bytes.Bytes, t: Option<ComponentValType>) {
+    match t {
+        .Some(v) => {
+            out.push_byte(0x00)
+            v.encode(mut out)
+        }
+        .None => {
+            out.push_byte(0x01)
+            out.push_byte(0x00)
+        }
+    }
+}
+
+/// A defined type: one value per method of `ComponentDefinedTypeEncoder`.
+@derive(Eq)
+pub enum ComponentDefinedType {
+    Primitive(PrimitiveValType)
+    Record(Vec<(str, ComponentValType)>)
+    Variant(Vec<(str, Option<ComponentValType>)>)
+    List(ComponentValType)
+    Map(ComponentValType, ComponentValType)
+    FixedLengthList(ComponentValType, u32)
+    Tuple(Vec<ComponentValType>)
+    Flags(Vec<str>)
+    Enum(Vec<str>)
+    Option(ComponentValType)
+    Result(Option<ComponentValType>, Option<ComponentValType>)
+    Own(u32)
+    Borrow(u32)
+    Future(Option<ComponentValType>)
+    Stream(Option<ComponentValType>)
+    ErrorContext
+}
+
+/// Appends the encoding of `def`.
+pub fn ComponentDefinedType.encode(def: ComponentDefinedType, mut out: std.bytes.Bytes) {
+    match def {
+        .Primitive(p) => p.encode(mut out),
+        .Record(fields) => {
+            out.push_byte(0x72)
+            leb.push_u32(mut out, fields.len().to_u32())
+            for f in fields {
+                leb.push_name(mut out, f.0)
+                f.1.encode(mut out)
+            }
+        }
+        .Variant(cases) => {
+            out.push_byte(0x71)
+            leb.push_u32(mut out, cases.len().to_u32())
+            for c in cases {
+                leb.push_name(mut out, c.0)
+                encode_opt_val(c.1, mut out)
+                out.push_byte(0x00)
+            }
+        }
+        .List(t) => {
+            out.push_byte(0x70)
+            t.encode(mut out)
+        }
+        .Map(k, v) => {
+            out.push_byte(0x63)
+            k.encode(mut out)
+            v.encode(mut out)
+        }
+        .FixedLengthList(t, n) => {
+            out.push_byte(0x67)
+            t.encode(mut out)
+            leb.push_u32(mut out, n)
+        }
+        .Tuple(types) => {
+            out.push_byte(0x6f)
+            leb.push_u32(mut out, types.len().to_u32())
+            for t in types {
+                t.encode(mut out)
+            }
+        }
+        .Flags(names) => {
+            out.push_byte(0x6e)
+            leb.push_u32(mut out, names.len().to_u32())
+            for n in names {
+                leb.push_name(mut out, n)
+            }
+        }
+        .Enum(tags) => {
+            out.push_byte(0x6d)
+            leb.push_u32(mut out, tags.len().to_u32())
+            for n in tags {
+                leb.push_name(mut out, n)
+            }
+        }
+        .Option(t) => {
+            out.push_byte(0x6b)
+            t.encode(mut out)
+        }
+        .Result(ok, err) => {
+            out.push_byte(0x6a)
+            encode_opt_val(ok, mut out)
+            encode_opt_val(err, mut out)
+        }
+        .Own(i) => {
+            out.push_byte(0x69)
+            leb.push_u32(mut out, i)
+        }
+        .Borrow(i) => {
+            out.push_byte(0x68)
+            leb.push_u32(mut out, i)
+        }
+        .Future(t) => {
+            out.push_byte(0x65)
+            encode_opt_val(t, mut out)
+        }
+        .Stream(t) => {
+            out.push_byte(0x66)
+            encode_opt_val(t, mut out)
+        }
+        .ErrorContext => PrimitiveValType.ErrorContext.encode(mut out),
+    }
+}
+
+/// A function type (`ComponentFuncTypeEncoder` with `async_`, `params` and `result` called in
+/// that order).
+@derive(Eq)
+pub struct ComponentFuncType {
+    pub async_: bool = false
+    pub params: Vec<(str, ComponentValType)> = []
+    pub result: Option<ComponentValType> = .None
+}
+
+pub fn ComponentFuncType.encode(f: ComponentFuncType, mut out: std.bytes.Bytes) {
+    out.push_byte(if f.async_ { 0x43 } else { 0x40 })
+    leb.push_u32(mut out, f.params.len().to_u32())
+    for p in f.params {
+        leb.push_name(mut out, p.0)
+        p.1.encode(mut out)
+    }
+    encode_resultlist(mut out, f.result)
+}
+
+/// The bound of an imported or exported type (`TypeBounds`).
+@derive(Copy, Eq, Hash)
+pub enum TypeBounds {
+    Eq(u32)
+    SubResource
+}
+
+pub fn TypeBounds.encode(b: TypeBounds, mut out: std.bytes.Bytes) {
+    match b {
+        .Eq(i) => {
+            out.push_byte(0x00)
+            leb.push_u32(mut out, i)
+        }
+        .SubResource => out.push_byte(0x01),
+    }
+}
+
+/// The kind of an export of a component, and of an alias of an instance export
+/// (`ComponentExportKind`).
+@derive(Copy, Eq, Hash)
+pub enum ComponentExportKind {
+    Module
+    Func
+    Value
+    Type
+    Instance
+    Component
+}
+
+pub fn ComponentExportKind.encode(k: ComponentExportKind, mut out: std.bytes.Bytes) {
+    match k {
+        .Module => {
+            out.push_byte(CORE_SORT)
+            out.push_byte(CORE_MODULE_SORT)
+        }
+        .Func => out.push_byte(FUNCTION_SORT),
+        .Value => out.push_byte(VALUE_SORT),
+        .Type => out.push_byte(TYPE_SORT),
+        .Instance => out.push_byte(INSTANCE_SORT),
+        .Component => out.push_byte(COMPONENT_SORT),
+    }
+}
+
+/// The type of an import or an export (`ComponentTypeRef`).
+@derive(Copy, Eq, Hash)
+pub enum ComponentTypeRef {
+    Module(u32)
+    Func(u32)
+    Value(ComponentValType)
+    Type(TypeBounds)
+    Instance(u32)
+    Component(u32)
+}
+
+pub fn ComponentTypeRef.kind(t: ComponentTypeRef) -> ComponentExportKind {
+    match t {
+        .Module(_) => .Module,
+        .Func(_) => .Func,
+        .Value(_) => .Value,
+        .Type(_) => .Type,
+        .Instance(_) => .Instance,
+        .Component(_) => .Component,
+    }
+}
+
+pub fn ComponentTypeRef.encode(t: ComponentTypeRef, mut out: std.bytes.Bytes) {
+    t.kind().encode(mut out)
+    match t {
+        .Module(i) | .Func(i) | .Instance(i) | .Component(i) => leb.push_u32(mut out, i),
+        .Value(v) => v.encode(mut out),
+        .Type(b) => b.encode(mut out),
+    }
+}
+
+/// The name of an import or an export with its 0.261 options (`ComponentExternName`). A name
+/// without options is written with the `0x00` prefix, one with options with `0x02`.
+@derive(Eq, Hash)
+pub struct ComponentExternName {
+    pub name: str
+    pub implements: Option<str> = .None
+    pub version_suffix: Option<str> = .None
+    pub external_id: Option<str> = .None
+}
+
+/// A plain name (`From<&str>`).
+pub fn ComponentExternName.new(name: str) -> ComponentExternName {
+    ComponentExternName { name: name.clone() }
+}
+
+pub fn ComponentExternName.encode(n: ComponentExternName, mut out: std.bytes.Bytes) {
+    let count: u32 = 0
+    if n.implements.is_some() {
+        count += 1
+    }
+    if n.version_suffix.is_some() {
+        count += 1
+    }
+    if n.external_id.is_some() {
+        count += 1
+    }
+    out.push_byte(if count == 0 { 0x00 } else { 0x02 })
+    leb.push_name(mut out, n.name)
+    if count == 0 {
+        return
+    }
+    leb.push_u32(mut out, count)
+    if n.implements is .Some(s) {
+        out.push_byte(0x00)
+        leb.push_name(mut out, s)
+    }
+    if n.version_suffix is .Some(s) {
+        out.push_byte(0x01)
+        leb.push_name(mut out, s)
+    }
+    if n.external_id is .Some(s) {
+        out.push_byte(0x02)
+        leb.push_name(mut out, s)
+    }
+}
+
+/// The kind of an outer alias (`ComponentOuterAliasKind`).
+@derive(Copy, Eq, Hash)
+pub enum ComponentOuterAliasKind {
+    CoreModule
+    CoreType
+    Type
+    Component
+}
+
+pub fn ComponentOuterAliasKind.encode(k: ComponentOuterAliasKind, mut out: std.bytes.Bytes) {
+    match k {
+        .CoreModule => {
+            out.push_byte(CORE_SORT)
+            out.push_byte(CORE_MODULE_SORT)
+        }
+        .CoreType => {
+            out.push_byte(CORE_SORT)
+            out.push_byte(CORE_TYPE_SORT)
+        }
+        .Type => out.push_byte(TYPE_SORT),
+        .Component => out.push_byte(COMPONENT_SORT),
+    }
+}
+
+/// An alias (`Alias`).
+@derive(Eq)
+pub enum Alias {
+    InstanceExport { instance: u32, kind: ComponentExportKind, name: str }
+    CoreInstanceExport { instance: u32, kind: ExportKind, name: str }
+    Outer { kind: ComponentOuterAliasKind, count: u32, index: u32 }
+}
+
+pub fn Alias.encode(a: Alias, mut out: std.bytes.Bytes) {
+    match a {
+        .InstanceExport { instance, kind, name } => {
+            kind.encode(mut out)
+            out.push_byte(0x00)
+            leb.push_u32(mut out, instance)
+            leb.push_name(mut out, name)
+        }
+        .CoreInstanceExport { instance, kind, name } => {
+            out.push_byte(CORE_SORT)
+            out.push_byte(kind.code())
+            out.push_byte(0x01)
+            leb.push_u32(mut out, instance)
+            leb.push_name(mut out, name)
+        }
+        .Outer { kind, count, index } => {
+            kind.encode(mut out)
+            out.push_byte(0x02)
+            leb.push_u32(mut out, count)
+            leb.push_u32(mut out, index)
+        }
+    }
+}
+
+/// An argument of a core instantiation (`ModuleArg`).
+@derive(Copy, Eq, Hash)
+pub enum ModuleArg {
+    Instance(u32)
+}
+
+pub fn ModuleArg.encode(a: ModuleArg, mut out: std.bytes.Bytes) {
+    match a {
+        .Instance(i) => {
+            out.push_byte(CORE_INSTANCE_SORT)
+            leb.push_u32(mut out, i)
+        }
+    }
+}
+
+/// A canonical ABI option (`CanonicalOption`).
+@derive(Copy, Eq, Hash)
+pub enum CanonicalOption {
+    UTF8
+    UTF16
+    CompactUTF16
+    Memory(u32)
+    Realloc(u32)
+    PostReturn(u32)
+    Async
+    Callback(u32)
+    CoreType(u32)
+    Gc
+}
+
+pub fn CanonicalOption.encode(o: CanonicalOption, mut out: std.bytes.Bytes) {
+    match o {
+        .UTF8 => out.push_byte(0x00),
+        .UTF16 => out.push_byte(0x01),
+        .CompactUTF16 => out.push_byte(0x02),
+        .Memory(i) => {
+            out.push_byte(0x03)
+            leb.push_u32(mut out, i)
+        }
+        .Realloc(i) => {
+            out.push_byte(0x04)
+            leb.push_u32(mut out, i)
+        }
+        .PostReturn(i) => {
+            out.push_byte(0x05)
+            leb.push_u32(mut out, i)
+        }
+        .Async => out.push_byte(0x06),
+        .Callback(i) => {
+            out.push_byte(0x07)
+            leb.push_u32(mut out, i)
+        }
+        .CoreType(i) => {
+            out.push_byte(0x08)
+            leb.push_u32(mut out, i)
+        }
+        .Gc => out.push_byte(0x09),
+    }
+}
+
+priv fn encode_options(mut out: std.bytes.Bytes, options: [CanonicalOption]) {
+    leb.push_u32(mut out, options.len().to_u32())
+    for o in options {
+        o.encode(mut out)
+    }
+}
+
+// ---- core types ----
+
+/// The type of a core module (`ModuleType`): imports, function types, outer aliases of core
+/// types and exports.
+pub struct ModuleType {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+    priv types_added: u32
+}
+
+pub fn ModuleType.new() -> ModuleType {
+    ModuleType { bytes: std.bytes.Bytes.new(), num_added: 0, types_added: 0 }
+}
+
+pub fn ModuleType.import(mut t: ModuleType, module: str, name: str, ty: EntityType) {
+    t.bytes.push_byte(0x00)
+    leb.push_name(mut t.bytes, module)
+    leb.push_name(mut t.bytes, name)
+    ty.encode(mut t.bytes)
+    t.num_added += 1
+}
+
+/// A core function type (`ty().function(params, results)`).
+pub fn ModuleType.function(mut t: ModuleType, params: [ValType], results: [ValType]) {
+    t.bytes.push_byte(0x01)
+    t.num_added += 1
+    t.types_added += 1
+    encode_core_function(mut t.bytes, params, results)
+}
+
+pub fn ModuleType.alias_outer_core_type(mut t: ModuleType, count: u32, index: u32) {
+    t.bytes.push_byte(0x02)
+    t.bytes.push_byte(CORE_TYPE_SORT)
+    t.bytes.push_byte(0x01)
+    leb.push_u32(mut t.bytes, count)
+    leb.push_u32(mut t.bytes, index)
+    t.num_added += 1
+    t.types_added += 1
+}
+
+pub fn ModuleType.export(mut t: ModuleType, name: str, ty: EntityType) {
+    t.bytes.push_byte(0x03)
+    leb.push_name(mut t.bytes, name)
+    ty.encode(mut t.bytes)
+    t.num_added += 1
+}
+
+pub fn ModuleType.type_count(t: ModuleType) -> u32 {
+    t.types_added
+}
+
+pub fn ModuleType.encode(t: ModuleType, mut out: std.bytes.Bytes) {
+    out.push_byte(0x50)
+    leb.push_u32(mut out, t.num_added)
+    out.push_bytes(t.bytes.view_of())
+}
+
+/// `0x60`, the parameters and the results: a core function type.
+priv fn encode_core_function(mut out: std.bytes.Bytes, params: [ValType], results: [ValType]) {
+    out.push_byte(0x60)
+    leb.push_u32(mut out, params.len().to_u32())
+    for p in params {
+        p.encode(mut out)
+    }
+    leb.push_u32(mut out, results.len().to_u32())
+    for r in results {
+        r.encode(mut out)
+    }
+}
+
+/// The core type section of a component (`CoreTypeSection`).
+pub struct CoreTypeSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn CoreTypeSection.new() -> CoreTypeSection {
+    CoreTypeSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn CoreTypeSection.len(s: CoreTypeSection) -> u32 {
+    s.num_added
+}
+
+pub fn CoreTypeSection.is_empty(s: CoreTypeSection) -> bool {
+    s.num_added == 0
+}
+
+/// A module type (`ty().module(t)`).
+pub fn CoreTypeSection.module(mut s: CoreTypeSection, t: ModuleType) {
+    s.num_added += 1
+    t.encode(mut s.bytes)
+}
+
+/// A core function type (`ty().core().function(params, results)`).
+pub fn CoreTypeSection.function(mut s: CoreTypeSection, params: [ValType], results: [ValType]) {
+    s.num_added += 1
+    encode_core_function(mut s.bytes, params, results)
+}
+
+impl Section for CoreTypeSection {
+    fn id(s: CoreTypeSection) -> u8 { COMPONENT_SECTION_CORE_TYPE }
+    fn encode(s: CoreTypeSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- component and instance types ----
+
+/// The type of a component (`ComponentType`). Each declaration method appends one
+/// declaration; the counts follow `wasm-encoder`'s.
+pub struct ComponentType {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+    priv core_types_added: u32
+    priv types_added: u32
+    priv instances_added: u32
+}
+
+pub fn ComponentType.new() -> ComponentType {
+    ComponentType {
+        bytes: std.bytes.Bytes.new()
+        num_added: 0
+        core_types_added: 0
+        types_added: 0
+        instances_added: 0
+    }
+}
+
+/// A core module type (`core_type().module(t)`).
+pub fn ComponentType.core_module_type(mut c: ComponentType, t: ModuleType) {
+    c.bytes.push_byte(0x00)
+    c.num_added += 1
+    c.core_types_added += 1
+    t.encode(mut c.bytes)
+}
+
+/// A core function type (`core_type().core().function(params, results)`).
+pub fn ComponentType.core_function_type(mut c: ComponentType, params: [ValType], results: [ValType]) {
+    c.bytes.push_byte(0x00)
+    c.num_added += 1
+    c.core_types_added += 1
+    encode_core_function(mut c.bytes, params, results)
+}
+
+/// Starts a type declaration (`ty()`).
+priv fn ComponentType.begin_type(mut c: ComponentType) {
+    c.bytes.push_byte(0x01)
+    c.num_added += 1
+    c.types_added += 1
+}
+
+/// A defined type (`ty().defined_type()`).
+pub fn ComponentType.defined_type(mut c: ComponentType, def: ComponentDefinedType) {
+    c.begin_type()
+    def.encode(mut c.bytes)
+}
+
+/// A function type (`ty().function()`).
+pub fn ComponentType.function(mut c: ComponentType, f: ComponentFuncType) {
+    c.begin_type()
+    f.encode(mut c.bytes)
+}
+
+/// A component type (`ty().component(t)`).
+pub fn ComponentType.component(mut c: ComponentType, t: ComponentType) {
+    c.begin_type()
+    t.encode(mut c.bytes)
+}
+
+/// An instance type (`ty().instance(t)`).
+pub fn ComponentType.instance(mut c: ComponentType, t: InstanceType) {
+    c.begin_type()
+    t.encode(mut c.bytes)
+}
+
+/// A resource type (`ty().resource(rep, dtor)`).
+pub fn ComponentType.resource(mut c: ComponentType, rep: ValType, dtor: Option<u32>) {
+    c.begin_type()
+    encode_resource(mut c.bytes, rep, dtor)
+}
+
+priv fn encode_resource(mut out: std.bytes.Bytes, rep: ValType, dtor: Option<u32>) {
+    out.push_byte(0x3f)
+    rep.encode(mut out)
+    match dtor {
+        .Some(i) => {
+            out.push_byte(0x01)
+            leb.push_u32(mut out, i)
+        }
+        .None => out.push_byte(0x00),
+    }
+}
+
+pub fn ComponentType.alias(mut c: ComponentType, a: Alias) {
+    c.bytes.push_byte(0x02)
+    a.encode(mut c.bytes)
+    c.num_added += 1
+    match a {
+        .InstanceExport { kind: .Type, .. } => c.types_added += 1,
+        .Outer { kind: .Type, .. } => c.types_added += 1,
+        .Outer { kind: .CoreType, .. } => c.core_types_added += 1,
+        .InstanceExport { kind: .Instance, .. } => c.instances_added += 1,
+        _ => {}
+    }
+}
+
+priv fn ComponentType.count_ref(mut c: ComponentType, ty: ComponentTypeRef) {
+    match ty {
+        .Type(_) => c.types_added += 1,
+        .Instance(_) => c.instances_added += 1,
+        _ => {}
+    }
+}
+
+pub fn ComponentType.import(mut c: ComponentType, name: ComponentExternName, ty: ComponentTypeRef) {
+    c.bytes.push_byte(0x03)
+    name.encode(mut c.bytes)
+    ty.encode(mut c.bytes)
+    c.num_added += 1
+    c.count_ref(ty)
+}
+
+pub fn ComponentType.export(mut c: ComponentType, name: ComponentExternName, ty: ComponentTypeRef) {
+    c.bytes.push_byte(0x04)
+    name.encode(mut c.bytes)
+    ty.encode(mut c.bytes)
+    c.num_added += 1
+    c.count_ref(ty)
+}
+
+pub fn ComponentType.core_type_count(c: ComponentType) -> u32 {
+    c.core_types_added
+}
+
+pub fn ComponentType.type_count(c: ComponentType) -> u32 {
+    c.types_added
+}
+
+pub fn ComponentType.instance_count(c: ComponentType) -> u32 {
+    c.instances_added
+}
+
+pub fn ComponentType.encode(c: ComponentType, mut out: std.bytes.Bytes) {
+    out.push_byte(0x41)
+    leb.push_u32(mut out, c.num_added)
+    out.push_bytes(c.bytes.view_of())
+}
+
+/// The type of an instance (`InstanceType`): a component type without imports.
+pub struct InstanceType {
+    priv ty: ComponentType
+}
+
+pub fn InstanceType.new() -> InstanceType {
+    InstanceType { ty: ComponentType.new() }
+}
+
+pub fn InstanceType.core_module_type(mut i: InstanceType, t: ModuleType) {
+    i.ty.core_module_type(t)
+}
+
+pub fn InstanceType.core_function_type(mut i: InstanceType, params: [ValType], results: [ValType]) {
+    i.ty.core_function_type(params, results)
+}
+
+pub fn InstanceType.defined_type(mut i: InstanceType, def: ComponentDefinedType) {
+    i.ty.defined_type(def)
+}
+
+pub fn InstanceType.function(mut i: InstanceType, f: ComponentFuncType) {
+    i.ty.function(f)
+}
+
+pub fn InstanceType.component(mut i: InstanceType, t: ComponentType) {
+    i.ty.component(t)
+}
+
+pub fn InstanceType.instance(mut i: InstanceType, t: InstanceType) {
+    i.ty.instance(t)
+}
+
+pub fn InstanceType.resource(mut i: InstanceType, rep: ValType, dtor: Option<u32>) {
+    i.ty.resource(rep, dtor)
+}
+
+pub fn InstanceType.alias(mut i: InstanceType, a: Alias) {
+    i.ty.alias(a)
+}
+
+pub fn InstanceType.export(mut i: InstanceType, name: ComponentExternName, ty: ComponentTypeRef) {
+    i.ty.export(name, ty)
+}
+
+pub fn InstanceType.core_type_count(i: InstanceType) -> u32 {
+    i.ty.core_types_added
+}
+
+pub fn InstanceType.type_count(i: InstanceType) -> u32 {
+    i.ty.types_added
+}
+
+pub fn InstanceType.instance_count(i: InstanceType) -> u32 {
+    i.ty.instances_added
+}
+
+pub fn InstanceType.is_empty(i: InstanceType) -> bool {
+    i.ty.num_added == 0
+}
+
+pub fn InstanceType.len(i: InstanceType) -> u32 {
+    i.ty.num_added
+}
+
+pub fn InstanceType.encode(i: InstanceType, mut out: std.bytes.Bytes) {
+    out.push_byte(0x42)
+    leb.push_u32(mut out, i.ty.num_added)
+    out.push_bytes(i.ty.bytes.view_of())
+}
+
+/// The type section of a component (`ComponentTypeSection`).
+pub struct ComponentTypeSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn ComponentTypeSection.new() -> ComponentTypeSection {
+    ComponentTypeSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn ComponentTypeSection.len(s: ComponentTypeSection) -> u32 {
+    s.num_added
+}
+
+pub fn ComponentTypeSection.is_empty(s: ComponentTypeSection) -> bool {
+    s.num_added == 0
+}
+
+pub fn ComponentTypeSection.component(mut s: ComponentTypeSection, t: ComponentType) {
+    s.num_added += 1
+    t.encode(mut s.bytes)
+}
+
+pub fn ComponentTypeSection.instance(mut s: ComponentTypeSection, t: InstanceType) {
+    s.num_added += 1
+    t.encode(mut s.bytes)
+}
+
+pub fn ComponentTypeSection.function(mut s: ComponentTypeSection, f: ComponentFuncType) {
+    s.num_added += 1
+    f.encode(mut s.bytes)
+}
+
+pub fn ComponentTypeSection.defined_type(mut s: ComponentTypeSection, def: ComponentDefinedType) {
+    s.num_added += 1
+    def.encode(mut s.bytes)
+}
+
+pub fn ComponentTypeSection.resource(mut s: ComponentTypeSection, rep: ValType, dtor: Option<u32>) {
+    s.num_added += 1
+    encode_resource(mut s.bytes, rep, dtor)
+}
+
+impl Section for ComponentTypeSection {
+    fn id(s: ComponentTypeSection) -> u8 { COMPONENT_SECTION_TYPE }
+    fn encode(s: ComponentTypeSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+// ---- the other sections ----
+
+/// The import section of a component (`ComponentImportSection`).
+pub struct ComponentImportSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn ComponentImportSection.new() -> ComponentImportSection {
+    ComponentImportSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn ComponentImportSection.len(s: ComponentImportSection) -> u32 {
+    s.num_added
+}
+
+pub fn ComponentImportSection.is_empty(s: ComponentImportSection) -> bool {
+    s.num_added == 0
+}
+
+pub fn ComponentImportSection.import(mut s: ComponentImportSection, name: ComponentExternName, ty: ComponentTypeRef) {
+    encode_import(mut s.bytes, name, ty)
+    s.num_added += 1
+}
+
+priv fn encode_import(mut out: std.bytes.Bytes, name: ComponentExternName, ty: ComponentTypeRef) {
+    name.encode(mut out)
+    ty.encode(mut out)
+}
+
+impl Section for ComponentImportSection {
+    fn id(s: ComponentImportSection) -> u8 { COMPONENT_SECTION_IMPORT }
+    fn encode(s: ComponentImportSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// The export section of a component (`ComponentExportSection`).
+pub struct ComponentExportSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn ComponentExportSection.new() -> ComponentExportSection {
+    ComponentExportSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn ComponentExportSection.len(s: ComponentExportSection) -> u32 {
+    s.num_added
+}
+
+pub fn ComponentExportSection.is_empty(s: ComponentExportSection) -> bool {
+    s.num_added == 0
+}
+
+pub fn ComponentExportSection.export(mut s: ComponentExportSection, name: ComponentExternName, kind: ComponentExportKind, index: u32, ty: Option<ComponentTypeRef>) {
+    encode_export(mut s.bytes, name, kind, index, ty)
+    s.num_added += 1
+}
+
+priv fn encode_export(mut out: std.bytes.Bytes, name: ComponentExternName, kind: ComponentExportKind, index: u32, ty: Option<ComponentTypeRef>) {
+    name.encode(mut out)
+    kind.encode(mut out)
+    leb.push_u32(mut out, index)
+    match ty {
+        .Some(t) => {
+            out.push_byte(0x01)
+            t.encode(mut out)
+        }
+        .None => out.push_byte(0x00),
+    }
+}
+
+impl Section for ComponentExportSection {
+    fn id(s: ComponentExportSection) -> u8 { COMPONENT_SECTION_EXPORT }
+    fn encode(s: ComponentExportSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// The alias section of a component (`ComponentAliasSection`).
+pub struct ComponentAliasSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn ComponentAliasSection.new() -> ComponentAliasSection {
+    ComponentAliasSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn ComponentAliasSection.len(s: ComponentAliasSection) -> u32 {
+    s.num_added
+}
+
+pub fn ComponentAliasSection.is_empty(s: ComponentAliasSection) -> bool {
+    s.num_added == 0
+}
+
+pub fn ComponentAliasSection.alias(mut s: ComponentAliasSection, a: Alias) {
+    a.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+impl Section for ComponentAliasSection {
+    fn id(s: ComponentAliasSection) -> u8 { COMPONENT_SECTION_ALIAS }
+    fn encode(s: ComponentAliasSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// The core instance section of a component (`InstanceSection`).
+pub struct InstanceSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn InstanceSection.new() -> InstanceSection {
+    InstanceSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn InstanceSection.len(s: InstanceSection) -> u32 {
+    s.num_added
+}
+
+pub fn InstanceSection.is_empty(s: InstanceSection) -> bool {
+    s.num_added == 0
+}
+
+/// Instantiates the core module `module_index` with `args`.
+pub fn InstanceSection.instantiate(mut s: InstanceSection, module_index: u32, args: [(str, ModuleArg)]) {
+    encode_core_instantiate(mut s.bytes, module_index, args)
+    s.num_added += 1
+}
+
+/// A core instance made of `exports` (`export_items`).
+pub fn InstanceSection.export_items(mut s: InstanceSection, exports: [(str, ExportKind, u32)]) {
+    encode_core_export_items(mut s.bytes, exports)
+    s.num_added += 1
+}
+
+priv fn encode_core_instantiate(mut out: std.bytes.Bytes, module_index: u32, args: [(str, ModuleArg)]) {
+    out.push_byte(0x00)
+    leb.push_u32(mut out, module_index)
+    leb.push_u32(mut out, args.len().to_u32())
+    for a in args {
+        leb.push_name(mut out, a.0)
+        a.1.encode(mut out)
+    }
+}
+
+priv fn encode_core_export_items(mut out: std.bytes.Bytes, exports: [(str, ExportKind, u32)]) {
+    out.push_byte(0x01)
+    leb.push_u32(mut out, exports.len().to_u32())
+    for e in exports {
+        leb.push_name(mut out, e.0)
+        out.push_byte(e.1.code())
+        leb.push_u32(mut out, e.2)
+    }
+}
+
+impl Section for InstanceSection {
+    fn id(s: InstanceSection) -> u8 { COMPONENT_SECTION_CORE_INSTANCE }
+    fn encode(s: InstanceSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// The instance section of a component (`ComponentInstanceSection`).
+pub struct ComponentInstanceSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn ComponentInstanceSection.new() -> ComponentInstanceSection {
+    ComponentInstanceSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn ComponentInstanceSection.len(s: ComponentInstanceSection) -> u32 {
+    s.num_added
+}
+
+pub fn ComponentInstanceSection.is_empty(s: ComponentInstanceSection) -> bool {
+    s.num_added == 0
+}
+
+pub fn ComponentInstanceSection.instantiate(mut s: ComponentInstanceSection, component_index: u32, args: [(str, ComponentExportKind, u32)]) {
+    encode_instantiate(mut s.bytes, component_index, args)
+    s.num_added += 1
+}
+
+pub fn ComponentInstanceSection.export_items(mut s: ComponentInstanceSection, exports: [(ComponentExternName, ComponentExportKind, u32)]) {
+    encode_export_items(mut s.bytes, exports)
+    s.num_added += 1
+}
+
+priv fn encode_instantiate(mut out: std.bytes.Bytes, component_index: u32, args: [(str, ComponentExportKind, u32)]) {
+    out.push_byte(0x00)
+    leb.push_u32(mut out, component_index)
+    leb.push_u32(mut out, args.len().to_u32())
+    for a in args {
+        leb.push_name(mut out, a.0)
+        a.1.encode(mut out)
+        leb.push_u32(mut out, a.2)
+    }
+}
+
+priv fn encode_export_items(mut out: std.bytes.Bytes, exports: [(ComponentExternName, ComponentExportKind, u32)]) {
+    out.push_byte(0x01)
+    leb.push_u32(mut out, exports.len().to_u32())
+    for e in exports {
+        e.0.encode(mut out)
+        e.1.encode(mut out)
+        leb.push_u32(mut out, e.2)
+    }
+}
+
+impl Section for ComponentInstanceSection {
+    fn id(s: ComponentInstanceSection) -> u8 { COMPONENT_SECTION_INSTANCE }
+    fn encode(s: ComponentInstanceSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// A core module inside a component (`ModuleSection`): the module's bytes.
+pub struct ModuleSection {
+    pub bytes: Vec<u8>
+}
+
+/// The section of `m`, copying its bytes.
+pub fn ModuleSection.of(m: Module) -> ModuleSection {
+    ModuleSection { bytes: std.slice.to_vec(m.view_of()) }
+}
+
+impl Section for ModuleSection {
+    fn id(s: ModuleSection) -> u8 { COMPONENT_SECTION_CORE_MODULE }
+    fn encode(s: ModuleSection, mut out: std.bytes.Bytes) {
+        leb.push_vec(mut out, s.bytes)
+    }
+}
+
+/// A component inside a component (`NestedComponentSection`): the nested component's bytes.
+pub struct NestedComponentSection {
+    pub bytes: Vec<u8>
+}
+
+pub fn NestedComponentSection.of(c: Component) -> NestedComponentSection {
+    NestedComponentSection { bytes: std.slice.to_vec(c.view_of()) }
+}
+
+impl Section for NestedComponentSection {
+    fn id(s: NestedComponentSection) -> u8 { COMPONENT_SECTION_COMPONENT }
+    fn encode(s: NestedComponentSection, mut out: std.bytes.Bytes) {
+        leb.push_vec(mut out, s.bytes)
+    }
+}
+
+/// The start section of a component (`ComponentStartSection`).
+pub struct ComponentStartSection {
+    pub function_index: u32
+    pub args: Vec<u32>
+    pub results: u32
+}
+
+impl Section for ComponentStartSection {
+    fn id(s: ComponentStartSection) -> u8 { COMPONENT_SECTION_START }
+    fn encode(s: ComponentStartSection, mut out: std.bytes.Bytes) {
+        let body = std.bytes.Bytes.new()
+        leb.push_u32(mut body, s.function_index)
+        leb.push_u32(mut body, s.args.len().to_u32())
+        for a in s.args {
+            leb.push_u32(mut body, a)
+        }
+        leb.push_u32(mut body, s.results)
+        leb.push_vec(mut out, body.view_of())
+    }
+}
+
+/// The canonical function section of a component (`CanonicalFunctionSection`): `canon lift`,
+/// `canon lower` and every intrinsic, one method each.
+pub struct CanonicalFunctionSection {
+    priv bytes: std.bytes.Bytes
+    priv num_added: u32
+}
+
+pub fn CanonicalFunctionSection.new() -> CanonicalFunctionSection {
+    CanonicalFunctionSection { bytes: std.bytes.Bytes.new(), num_added: 0 }
+}
+
+pub fn CanonicalFunctionSection.len(s: CanonicalFunctionSection) -> u32 {
+    s.num_added
+}
+
+pub fn CanonicalFunctionSection.is_empty(s: CanonicalFunctionSection) -> bool {
+    s.num_added == 0
+}
+
+/// `canon lift` of the core function `core_func_index` to the type `type_index`.
+pub fn CanonicalFunctionSection.lift(mut s: CanonicalFunctionSection, core_func_index: u32, type_index: u32, options: [CanonicalOption]) {
+    s.canon(.Lift { core_func_index, type_index, options: std.slice.to_vec(options) })
+}
+
+/// `canon lower` of the function `func_index`.
+pub fn CanonicalFunctionSection.lower(mut s: CanonicalFunctionSection, func_index: u32, options: [CanonicalOption]) {
+    s.canon(.Lower { func_index, options: std.slice.to_vec(options) })
+}
+
+/// Appends one canonical function: `lift`, `lower` or an intrinsic, as the method of the same
+/// name in `wasm-encoder` writes it.
+pub fn CanonicalFunctionSection.canon(mut s: CanonicalFunctionSection, c: Canon) {
+    c.encode(mut s.bytes)
+    s.num_added += 1
+}
+
+impl Section for CanonicalFunctionSection {
+    fn id(s: CanonicalFunctionSection) -> u8 { COMPONENT_SECTION_CANONICAL_FUNCTION }
+    fn encode(s: CanonicalFunctionSection, mut out: std.bytes.Bytes) {
+        encode_section(mut out, s.num_added, s.bytes.view_of())
+    }
+}
+
+/// A canonical function: one value per method of `CanonicalFunctionSection`, with the same
+/// arguments. `Canon.encode` writes what that method writes.
+@derive(Eq)
+pub enum Canon {
+    Lift { core_func_index: u32, type_index: u32, options: Vec<CanonicalOption> }
+    Lower { func_index: u32, options: Vec<CanonicalOption> }
+    ResourceNew(u32)
+    ResourceDrop(u32)
+    ResourceRep(u32)
+    ThreadSpawnRef(u32)
+    ThreadSpawnIndirect(u32, u32)
+    ThreadAvailableParallelism
+    BackpressureInc
+    BackpressureDec
+    TaskReturn { ty: Option<ComponentValType>, options: Vec<CanonicalOption> }
+    TaskCancel
+    ContextGet(ValType, u32)
+    ContextSet(ValType, u32)
+    SubtaskDrop
+    SubtaskCancel(bool)
+    StreamNew(u32)
+    StreamRead { ty: u32, options: Vec<CanonicalOption> }
+    StreamWrite { ty: u32, options: Vec<CanonicalOption> }
+    StreamForward(u32)
+    StreamCancelRead(u32, bool)
+    StreamCancelWrite(u32, bool)
+    StreamDropReadable(u32)
+    StreamDropWritable(u32)
+    FutureNew(u32)
+    FutureRead { ty: u32, options: Vec<CanonicalOption> }
+    FutureWrite { ty: u32, options: Vec<CanonicalOption> }
+    FutureForward(u32)
+    FutureCancelRead(u32, bool)
+    FutureCancelWrite(u32, bool)
+    FutureDropReadable(u32)
+    FutureDropWritable(u32)
+    ErrorContextNew(Vec<CanonicalOption>)
+    ErrorContextDebugMessage(Vec<CanonicalOption>)
+    ErrorContextDrop
+    WaitableSetNew
+    WaitableSetWait(u32)
+    WaitableSetPoll(u32)
+    WaitableSetDrop
+    WaitableJoin
+    ThreadIndex
+    ThreadNewIndirect(u32, u32)
+    ThreadResumeLater
+    ThreadSuspend
+    ThreadYield
+    ThreadSuspendThenResume
+    ThreadYieldThenResume
+    ThreadSuspendThenPromote
+    ThreadYieldThenPromote
+}
+
+priv fn op_u32(mut out: std.bytes.Bytes, op: u8, i: u32) {
+    out.push_byte(op)
+    leb.push_u32(mut out, i)
+}
+
+priv fn op_u32_bool(mut out: std.bytes.Bytes, op: u8, i: u32, b: bool) {
+    out.push_byte(op)
+    leb.push_u32(mut out, i)
+    out.push_byte(if b { 1 } else { 0 })
+}
+
+priv fn op_u32_options(mut out: std.bytes.Bytes, op: u8, i: u32, options: [CanonicalOption]) {
+    out.push_byte(op)
+    leb.push_u32(mut out, i)
+    encode_options(mut out, options)
+}
+
+priv fn op_two(mut out: std.bytes.Bytes, op: u8, a: u32, b: u32) {
+    out.push_byte(op)
+    leb.push_u32(mut out, a)
+    leb.push_u32(mut out, b)
+}
+
+priv fn op_zero(mut out: std.bytes.Bytes, op: u8) {
+    out.push_byte(op)
+    out.push_byte(0)
+}
+
+priv fn op_context(mut out: std.bytes.Bytes, op: u8, ty: ValType, i: u32) {
+    out.push_byte(op)
+    ty.encode(mut out)
+    leb.push_u32(mut out, i)
+}
+
+pub fn Canon.encode(c: Canon, mut out: std.bytes.Bytes) {
+    match c {
+        .Lift { core_func_index, type_index, options } => {
+            out.push_byte(0x00)
+            out.push_byte(0x00)
+            leb.push_u32(mut out, core_func_index)
+            encode_options(mut out, options)
+            leb.push_u32(mut out, type_index)
+        }
+        .Lower { func_index, options } => {
+            out.push_byte(0x01)
+            out.push_byte(0x00)
+            leb.push_u32(mut out, func_index)
+            encode_options(mut out, options)
+        }
+        .ResourceNew(t) => op_u32(mut out, 0x02, t),
+        .ResourceDrop(t) => op_u32(mut out, 0x03, t),
+        .ResourceRep(t) => op_u32(mut out, 0x04, t),
+        .ThreadSpawnRef(t) => op_u32(mut out, 0x40, t),
+        .ThreadSpawnIndirect(t, table) => op_two(mut out, 0x41, t, table),
+        .ThreadAvailableParallelism => out.push_byte(0x42),
+        .BackpressureInc => out.push_byte(0x24),
+        .BackpressureDec => out.push_byte(0x25),
+        .TaskReturn { ty, options } => {
+            out.push_byte(0x09)
+            encode_resultlist(mut out, ty)
+            encode_options(mut out, options)
+        }
+        .TaskCancel => out.push_byte(0x05),
+        .ContextGet(ty, i) => op_context(mut out, 0x0a, ty, i),
+        .ContextSet(ty, i) => op_context(mut out, 0x0b, ty, i),
+        .SubtaskDrop => out.push_byte(0x0d),
+        .SubtaskCancel(a) => {
+            out.push_byte(0x06)
+            out.push_byte(if a { 1 } else { 0 })
+        }
+        .StreamNew(t) => op_u32(mut out, 0x0e, t),
+        .StreamRead { ty, options } => op_u32_options(mut out, 0x0f, ty, options),
+        .StreamWrite { ty, options } => op_u32_options(mut out, 0x10, ty, options),
+        .StreamForward(t) => op_u32(mut out, 0x2e, t),
+        .StreamCancelRead(t, a) => op_u32_bool(mut out, 0x11, t, a),
+        .StreamCancelWrite(t, a) => op_u32_bool(mut out, 0x12, t, a),
+        .StreamDropReadable(t) => op_u32(mut out, 0x13, t),
+        .StreamDropWritable(t) => op_u32(mut out, 0x14, t),
+        .FutureNew(t) => op_u32(mut out, 0x15, t),
+        .FutureRead { ty, options } => op_u32_options(mut out, 0x16, ty, options),
+        .FutureWrite { ty, options } => op_u32_options(mut out, 0x17, ty, options),
+        .FutureForward(t) => op_u32(mut out, 0x2f, t),
+        .FutureCancelRead(t, a) => op_u32_bool(mut out, 0x18, t, a),
+        .FutureCancelWrite(t, a) => op_u32_bool(mut out, 0x19, t, a),
+        .FutureDropReadable(t) => op_u32(mut out, 0x1a, t),
+        .FutureDropWritable(t) => op_u32(mut out, 0x1b, t),
+        .ErrorContextNew(options) => {
+            out.push_byte(0x1c)
+            encode_options(mut out, options)
+        }
+        .ErrorContextDebugMessage(options) => {
+            out.push_byte(0x1d)
+            encode_options(mut out, options)
+        }
+        .ErrorContextDrop => out.push_byte(0x1e),
+        .WaitableSetNew => out.push_byte(0x1f),
+        .WaitableSetWait(m) => {
+            out.push_byte(0x20)
+            out.push_byte(0)
+            leb.push_u32(mut out, m)
+        }
+        .WaitableSetPoll(m) => {
+            out.push_byte(0x21)
+            out.push_byte(0)
+            leb.push_u32(mut out, m)
+        }
+        .WaitableSetDrop => out.push_byte(0x22),
+        .WaitableJoin => out.push_byte(0x23),
+        .ThreadIndex => out.push_byte(0x26),
+        .ThreadNewIndirect(t, table) => op_two(mut out, 0x27, t, table),
+        .ThreadResumeLater => out.push_byte(0x28),
+        .ThreadSuspend => op_zero(mut out, 0x29),
+        .ThreadYield => op_zero(mut out, 0x0c),
+        .ThreadSuspendThenResume => op_zero(mut out, 0x2a),
+        .ThreadYieldThenResume => op_zero(mut out, 0x2b),
+        .ThreadSuspendThenPromote => op_zero(mut out, 0x2c),
+        .ThreadYieldThenPromote => op_zero(mut out, 0x2d),
+    }
+}
+
+/// The debug name `ComponentBuilder` records for an intrinsic (`None` for `lift` and `lower`,
+/// whose names the caller gives). `thread.yield-then-promote` is recorded as
+/// `thread.yield-then-resume`, as 0.261 does.
+pub fn Canon.debug_name(c: Canon) -> Option<str> {
+    let n: str = match c {
+        .Lift { .. } | .Lower { .. } => return .None,
+        .ResourceNew(_) => "resource.new",
+        .ResourceDrop(_) => "resource.drop",
+        .ResourceRep(_) => "resource.rep",
+        .ThreadSpawnRef(_) => "thread.spawn-ref",
+        .ThreadSpawnIndirect(_, _) => "thread.spawn-indirect",
+        .ThreadAvailableParallelism => "thread.available-parallelism",
+        .BackpressureInc => "backpressure.inc",
+        .BackpressureDec => "backpressure.dec",
+        .TaskReturn { .. } => "task.return",
+        .TaskCancel => "task.cancel",
+        .ContextGet(_, i) => "context.get $i",
+        .ContextSet(_, i) => "context.set $i",
+        .SubtaskDrop => "subtask.drop",
+        .SubtaskCancel(_) => "subtask.cancel",
+        .StreamNew(_) => "stream.new",
+        .StreamRead { .. } => "stream.read",
+        .StreamWrite { .. } => "stream.write",
+        .StreamForward(_) => "stream.forward",
+        .StreamCancelRead(_, _) => "stream.cancel-read",
+        .StreamCancelWrite(_, _) => "stream.cancel-write",
+        .StreamDropReadable(_) => "stream.drop-readable",
+        .StreamDropWritable(_) => "stream.drop-writable",
+        .FutureNew(_) => "future.new",
+        .FutureRead { .. } => "future.read",
+        .FutureWrite { .. } => "future.write",
+        .FutureForward(_) => "future.forward",
+        .FutureCancelRead(_, _) => "future.cancel-read",
+        .FutureCancelWrite(_, _) => "future.cancel-write",
+        .FutureDropReadable(_) => "future.drop-readable",
+        .FutureDropWritable(_) => "future.drop-writable",
+        .ErrorContextNew(_) => "error-context.new",
+        .ErrorContextDebugMessage(_) => "error-context.debug-message",
+        .ErrorContextDrop => "error-context.drop",
+        .WaitableSetNew => "waitable-set.new",
+        .WaitableSetWait(_) => "waitable-set.wait",
+        .WaitableSetPoll(_) => "waitable-set.poll",
+        .WaitableSetDrop => "waitable-set.drop",
+        .WaitableJoin => "waitable.join",
+        .ThreadIndex => "thread.index",
+        .ThreadNewIndirect(_, _) => "thread.new-indirect",
+        .ThreadResumeLater => "thread.resume-later",
+        .ThreadSuspend => "thread.suspend",
+        .ThreadYield => "thread.yield",
+        .ThreadSuspendThenResume => "thread.suspend-then-resume",
+        .ThreadYieldThenResume => "thread.yield-then-resume",
+        .ThreadSuspendThenPromote => "thread.suspend-then-promote",
+        .ThreadYieldThenPromote => "thread.yield-then-resume",
+    }
+    .Some(n)
+}
+
+// ---- names and producers ----
+
+/// A map from indices to names (`NameMap`), in the order they were appended.
+pub struct NameMap {
+    priv bytes: std.bytes.Bytes
+    priv count: u32
+}
+
+pub fn NameMap.new() -> NameMap {
+    NameMap { bytes: std.bytes.Bytes.new(), count: 0 }
+}
+
+pub fn NameMap.append(mut m: NameMap, idx: u32, name: str) {
+    leb.push_u32(mut m.bytes, idx)
+    leb.push_name(mut m.bytes, name)
+    m.count += 1
+}
+
+pub fn NameMap.is_empty(m: NameMap) -> bool {
+    m.count == 0
+}
+
+/// The number of bytes `encode` writes.
+pub fn NameMap.size(m: NameMap) -> u64 {
+    leb.size_u32(m.count) + m.bytes.len()
+}
+
+pub fn NameMap.encode(m: NameMap, mut out: std.bytes.Bytes) {
+    leb.push_u32(mut out, m.count)
+    out.push_bytes(m.bytes.view_of())
+}
+
+/// The `component-name` custom section (`ComponentNameSection`).
+pub struct ComponentNameSection {
+    priv bytes: std.bytes.Bytes
+}
+
+pub fn ComponentNameSection.new() -> ComponentNameSection {
+    ComponentNameSection { bytes: std.bytes.Bytes.new() }
+}
+
+/// The name of the component itself.
+pub fn ComponentNameSection.component(mut s: ComponentNameSection, name: str) {
+    let len = leb.size_u32(name.len().to_u32())
+    s.bytes.push_byte(0)
+    leb.push_u64(mut s.bytes, len + name.len())
+    leb.push_name(mut s.bytes, name)
+}
+
+priv fn ComponentNameSection.core_decls(mut s: ComponentNameSection, kind: u8, names: NameMap) {
+    s.bytes.push_byte(1)
+    leb.push_u64(mut s.bytes, 2 + names.size())
+    s.bytes.push_byte(CORE_SORT)
+    s.bytes.push_byte(kind)
+    names.encode(mut s.bytes)
+}
+
+priv fn ComponentNameSection.component_decls(mut s: ComponentNameSection, kind: u8, names: NameMap) {
+    s.bytes.push_byte(1)
+    leb.push_u64(mut s.bytes, 1 + names.size())
+    s.bytes.push_byte(kind)
+    names.encode(mut s.bytes)
+}
+
+pub fn ComponentNameSection.core_funcs(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(0, names)
+}
+
+pub fn ComponentNameSection.core_tables(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(1, names)
+}
+
+pub fn ComponentNameSection.core_memories(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(2, names)
+}
+
+pub fn ComponentNameSection.core_globals(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(3, names)
+}
+
+pub fn ComponentNameSection.core_tags(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(4, names)
+}
+
+pub fn ComponentNameSection.core_types(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(CORE_TYPE_SORT, names)
+}
+
+pub fn ComponentNameSection.core_modules(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(CORE_MODULE_SORT, names)
+}
+
+pub fn ComponentNameSection.core_instances(mut s: ComponentNameSection, names: NameMap) {
+    s.core_decls(CORE_INSTANCE_SORT, names)
+}
+
+pub fn ComponentNameSection.funcs(mut s: ComponentNameSection, names: NameMap) {
+    s.component_decls(FUNCTION_SORT, names)
+}
+
+pub fn ComponentNameSection.values(mut s: ComponentNameSection, names: NameMap) {
+    s.component_decls(VALUE_SORT, names)
+}
+
+pub fn ComponentNameSection.types(mut s: ComponentNameSection, names: NameMap) {
+    s.component_decls(TYPE_SORT, names)
+}
+
+pub fn ComponentNameSection.components(mut s: ComponentNameSection, names: NameMap) {
+    s.component_decls(COMPONENT_SORT, names)
+}
+
+pub fn ComponentNameSection.instances(mut s: ComponentNameSection, names: NameMap) {
+    s.component_decls(INSTANCE_SORT, names)
+}
+
+/// A subsection given as its id and contents.
+pub fn ComponentNameSection.raw(mut s: ComponentNameSection, id: u8, data: [u8]) {
+    s.bytes.push_byte(id)
+    leb.push_vec(mut s.bytes, data)
+}
+
+pub fn ComponentNameSection.is_empty(s: ComponentNameSection) -> bool {
+    s.bytes.is_empty()
+}
+
+/// The section as a custom section named `component-name`.
+pub fn ComponentNameSection.as_custom(s: ComponentNameSection) -> CustomSection {
+    CustomSection { name: "component-name", data: std.slice.to_vec(s.bytes.view_of()) }
+}
+
+impl Section for ComponentNameSection {
+    fn id(s: ComponentNameSection) -> u8 { 0 }
+    fn encode(s: ComponentNameSection, mut out: std.bytes.Bytes) {
+        s.as_custom().encode(mut out)
+    }
+}
+
+/// The values of one field of a `producers` section (`ProducersField`).
+pub struct ProducersField {
+    priv bytes: std.bytes.Bytes
+    priv num_values: u32
+}
+
+pub fn ProducersField.new() -> ProducersField {
+    ProducersField { bytes: std.bytes.Bytes.new(), num_values: 0 }
+}
+
+pub fn ProducersField.value(mut f: ProducersField, name: str, version: str) {
+    leb.push_name(mut f.bytes, name)
+    leb.push_name(mut f.bytes, version)
+    f.num_values += 1
+}
+
+pub fn ProducersField.encode(f: ProducersField, mut out: std.bytes.Bytes) {
+    leb.push_u32(mut out, f.num_values)
+    out.push_bytes(f.bytes.view_of())
+}
+
+/// The `producers` custom section (`ProducersSection`), for modules and components alike.
+pub struct ProducersSection {
+    priv bytes: std.bytes.Bytes
+    priv num_fields: u32
+}
+
+pub fn ProducersSection.new() -> ProducersSection {
+    ProducersSection { bytes: std.bytes.Bytes.new(), num_fields: 0 }
+}
+
+pub fn ProducersSection.field(mut s: ProducersSection, name: str, values: ProducersField) {
+    leb.push_name(mut s.bytes, name)
+    values.encode(mut s.bytes)
+    s.num_fields += 1
+}
+
+/// The section as a custom section named `producers`.
+pub fn ProducersSection.as_custom(s: ProducersSection) -> CustomSection {
+    let data = std.bytes.Bytes.new()
+    leb.push_u32(mut data, s.num_fields)
+    data.push_bytes(s.bytes.view_of())
+    CustomSection { name: "producers", data: data.into_vec() }
+}
+
+impl Section for ProducersSection {
+    fn id(s: ProducersSection) -> u8 { 0 }
+    fn encode(s: ProducersSection, mut out: std.bytes.Bytes) {
+        s.as_custom().encode(mut out)
+    }
+}
