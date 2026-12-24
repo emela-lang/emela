@@ -11,7 +11,7 @@ pub fn Resolve.push_str(mut r: Resolve, path: str, contents: str) -> PackageId f
     map.push_str(path, contents)
     let group = r.parse_source_map(map)?
     r.push_group(group) catch {
-        e => fail Error.of_resolve(e)
+        e => fail Error.from_resolve(e)
     }
 }
 
@@ -22,7 +22,7 @@ pub fn Resolve.parse_source_map(mut r: Resolve, move map: SourceMap) -> Unresolv
     let group = SourceMap.parse_group(map) catch {
         e => {
             let offset = r.source_map.append(copy)
-            fail Error.of_parse(e.adjusted(offset))
+            fail Error.from_parse(e.adjusted(offset))
         }
     }
     group
@@ -103,7 +103,12 @@ priv fn Resolve.sort_unresolved_packages(mut r: Resolve, move main: UnresolvedPa
             span2.adjust(offsets[details[d].1])
             fail ResolveError.DuplicatePackage { name: pkg.name.clone(), span1, span2 }
         }
-        details.insert(pos, (pkg, smi)) catch { NotFound => {} }
+        details.push((pkg, smi))
+        let j = details.len() - 1
+        while j > pos {
+            details.swap(j - 1, j)
+            j -= 1
+        }
     }
     let order: IndexSet<PackageName> = IndexSet.new()
     let visiting: Set<PackageName> = Set.new()
@@ -508,12 +513,12 @@ priv fn Remap.process_foreign_deps(mut m: Remap, mut r: Resolve, pkgid: PackageI
             fail ResolveError.PackageNotFound { span: fr.span, requested: fr.pkg.clone(), known: r.package_names.keys.clone() }
         }
         let iface_span = uifaces[i].span
-        let enabled = false
-        for st in fr.stabilities {
+        let enabled = for st in fr.stabilities {
             if r.include_stability(st, pkgid, iface_span)? {
-                enabled = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !enabled {
             m.interfaces.push(.None)
@@ -537,12 +542,12 @@ priv fn Remap.process_foreign_deps(mut m: Remap, mut r: Resolve, pkgid: PackageI
             fail ResolveError.PackageNotFound { span: fr.span, requested: fr.pkg.clone(), known: r.package_names.keys.clone() }
         }
         let world_span = uworlds[i].span
-        let enabled = false
-        for st in fr.stabilities {
+        let enabled = for st in fr.stabilities {
             if r.include_stability(st, pkgid, world_span)? {
-                enabled = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !enabled {
             m.worlds.push(.None)
@@ -1112,7 +1117,7 @@ priv fn Resolve.elaborate_world(mut r: Resolve, world_id: WorldId, span: Span) -
         let (name, item) = entry
         match item {
             .Interface { id, stability, docs, external_id, .. } => {
-                r.elaborate_world_import(mut new_imports, name.clone(), id, stability, docs, external_id.clone())
+                r.elaborate_world_import(mut new_imports, name, id, stability, docs, external_id)
             }
             .Function(_) => {
                 let _ = new_imports.insert(name.clone(), item.clone())
@@ -1167,7 +1172,7 @@ priv fn Resolve.elaborate_world_exports(r: Resolve, export_interfaces: IndexMap<
     for i in 0..export_interfaces.len() {
         let key = export_interfaces.keys[i]
         let name = r.name_world_key(key)
-        let ok = add_world_export(r, mut imports, mut exports, export_interfaces, mut required, key.clone(), export_interfaces.values[i].clone(), true)
+        let ok = add_world_export(r, mut imports, mut exports, export_interfaces, mut required, key, export_interfaces.values[i], true)
         if !ok {
             fail ResolveError.InvalidTransitiveDependency { name, span }
         }

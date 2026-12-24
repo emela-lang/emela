@@ -41,10 +41,10 @@ pub struct PackageFile {
 
 /// Everything in a package's scope except its `package` header (`DeclList`).
 pub struct DeclList {
-    pub items: Vec<AstItem> = []
+    pub items: Vec<Item> = []
 }
 
-pub enum AstItem {
+pub enum Item {
     Interface(Interface)
     World(World)
     Use(ToplevelUse)

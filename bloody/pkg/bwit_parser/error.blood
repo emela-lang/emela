@@ -214,11 +214,11 @@ pub fn Error.message(m: str) -> Error {
     Error { layers: [ErrorLayer.Message(m.clone())] }
 }
 
-pub fn Error.of_parse(move e: ParseError) -> Error {
+pub fn Error.from_parse(move e: ParseError) -> Error {
     Error { layers: [ErrorLayer.Parse(e)] }
 }
 
-pub fn Error.of_resolve(move e: ResolveError) -> Error {
+pub fn Error.from_resolve(move e: ResolveError) -> Error {
     Error { layers: [ErrorLayer.Resolve(e)] }
 }
 
