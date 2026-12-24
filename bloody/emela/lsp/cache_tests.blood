@@ -15,9 +15,9 @@ priv fn get(mut cache: emela.lsp.CheckCache<str>, input: emela.driver.Input, mut
         let text: str = provide { emela.lsp.Recorder(log) } {
             emela.driver.FileSystem.read_to_string("/p/main.emel") ?? ""
         }
-        cache.insert(input, emela.lsp.Recorder.finish(move log), emela.lsp.Checked { analysis: emela.driver.Analysis.default(), program: .Some(text) })
+        cache.insert(input, emela.lsp.Recorder.finish(move log), emela.lsp.Checked { analysis: emela.driver.Analysis.default(), program: [text] })
     }
-    cache.front().program.clone() ?? ""
+    cache.front().program.get_cloned(0) ?? ""
 }
 
 test "reuses_while_reads_are_unchanged" {

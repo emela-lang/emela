@@ -29,8 +29,15 @@ pub const CACHE_CAPACITY: u64 = 8
 /// The result of checking one input.
 pub struct Checked<P> {
     pub analysis: emela.driver.Analysis
-    /// `.None` when the check produced no program (e.g. an import cycle).
-    pub program: Option<P>
+    /// The program, or nothing when the check produced none (e.g. an import cycle): the Rust
+    /// `Option<Rc<P>>`. A `Vec` of at most one, since `get_view` lends the program where a
+    /// `match` on an `Option` would copy it.
+    pub program: Vec<P>
+}
+
+/// The program of the check, if it produced one.
+pub fn Checked.program_view<P>(c: Checked<P>) -> Option<view P> from { c } {
+    c.program.get_view(0)
 }
 
 priv struct Entry<P> {
@@ -96,7 +103,7 @@ pub fn CheckCache.front<P: std.Storable>(c: CheckCache<P>) -> view Checked<P> fr
 
 /// One question a check asked the file system, with its answer. Errors are kept as their
 /// messages, which can end up in diagnostics.
-@derive(Eq, Show)
+@derive(Eq)
 pub enum Read {
     Dir(str, Result<Vec<emela.resolve.DirEntry>, str>)
     File(str, Result<str, str>)

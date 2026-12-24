@@ -1,0 +1,166 @@
+/// Navigation requests. Folding and selection never invoke the checking frontend.
+namespace emela.lsp
+
+pub fn Server.document_highlights(mut s: Server, p: blsp.DocumentHighlightParams) -> Vec<blsp.DocumentHighlight> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some((file, at)) = s.check_at(p.text_document_position_params) else {
+        return []
+    }
+    let checked = s.checks.front()
+    let ranges: Vec<bcst.TextRange> = match typed(checked) {
+        .Some(program) => emela.driver.document_highlights(program, checked.analysis, file, at)
+        _ => []
+    }
+    let index = checked.analysis.sources.file(file).line_index()
+    let out: Vec<blsp.DocumentHighlight> = []
+    for r in ranges {
+        out.push(blsp.DocumentHighlight { range: range(index, r), kind: .Some(blsp.DocumentHighlightKind.TEXT) })
+    }
+    out
+}
+
+pub fn Server.type_definition(mut s: Server, p: blsp.GotoDefinitionParams) -> Option<blsp.GotoDefinitionResponse> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at_or_copy(p.text_document_position_params)?
+    let checked = s.checks.front()
+    let .Some(program) = typed(checked) else {
+        return .None
+    }
+    let target = emela.driver.type_definition(program, checked.analysis, file, at)?
+    .Some(.Scalar(s.location(target)?))
+}
+
+pub fn Server.implementations(mut s: Server, p: blsp.GotoDefinitionParams) -> Vec<blsp.Location> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let .Some((file, at)) = s.check_at(p.text_document_position_params) else {
+        return []
+    }
+    let checked = s.checks.front()
+    let targets: Vec<emela.driver.NavTarget> = match typed(checked) {
+        .Some(program) => emela.driver.implementations(program, checked.analysis, file, at)
+        _ => []
+    }
+    let out: Vec<blsp.Location> = []
+    for target in targets {
+        if s.location(target) is .Some(l) {
+            out.push(l)
+        }
+    }
+    out
+}
+
+/// Checks every workspace project and the project or single file of every open document from
+/// scratch (not through the cache, as in Rust), and lists their symbols sorted by location.
+pub fn Server.workspace_symbols(mut s: Server, p: blsp.WorkspaceSymbolParams) -> Vec<blsp.SymbolInformation> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let paths: Vec<str> = []
+    for f in s.workspace {
+        paths.push(f.path.clone())
+    }
+    for d in s.document_paths() {
+        paths.push(d.clone())
+    }
+    paths.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    let inputs: Vec<emela.driver.Input> = []
+    provide { OverlayFs(s.overlay) } {
+        for path in paths {
+            let .Ok(input) = try emela.driver.Input.resolve(path) else {
+                continue
+            }
+            let resolved: Option<emela.driver.Input> = if input.single_file {
+                .Some(input)
+            } else {
+                (try emela.driver.Input.resolve(input.base)).ok()
+            }
+            if resolved is .Some(i) && !inputs.contains(i) {
+                inputs.push(i.clone())
+            }
+        }
+    }
+    let found: Vec<blsp.SymbolInformation> = []
+    for input in move inputs {
+        let overlay = s.overlay.clone()
+        let analysis: emela.driver.Analysis = provide { OverlayFs(overlay) } {
+            let with = with_dependencies(input).0
+            run_check(s.frontend, with).analysis
+        }
+        for symbol in emela.driver.workspace_symbols(analysis, p.query) {
+            let .Some(location) = s.location_in(analysis, symbol.target) else {
+                continue
+            }
+            found.push(blsp.SymbolInformation {
+                name: symbol.name.clone()
+                kind: symbol_kind(symbol.kind)
+                location
+                container_name: .Some(symbol.container.clone())
+            })
+        }
+    }
+    found.sort_by { a, b => symbol_order(a, b) }
+    let out: Vec<blsp.SymbolInformation> = []
+    for symbol in move found {
+        let duplicate = if out.get_view(out.len() - 1) is .Some(last) { last.location == symbol.location && last.name == symbol.name } else { false }
+        if !duplicate {
+            out.push(symbol)
+        }
+    }
+    out
+}
+
+/// By URI, start line, start character and name.
+priv fn symbol_order(a: blsp.SymbolInformation, b: blsp.SymbolInformation) -> Ordering {
+    let o = a.location.uri.cmp(b.location.uri)
+    if o != .Equal {
+        return o
+    }
+    let o = a.location.range.start.line.cmp(b.location.range.start.line)
+    if o != .Equal {
+        return o
+    }
+    let o = a.location.range.start.character.cmp(b.location.range.start.character)
+    if o != .Equal {
+        return o
+    }
+    a.name.cmp(b.name)
+}
+
+pub fn Server.folding_ranges(s: Server, p: blsp.FoldingRangeParams) -> Option<Vec<blsp.FoldingRange>> needs { emela.driver.FileSystem } {
+    let text = s.read_overlaid(s.path_of(p.text_document.uri)?)?
+    let index = bline_index.LineIndex.new(text)
+    let out: Vec<blsp.FoldingRange> = []
+    for fold in emela.driver.folding_ranges(text) {
+        let r = range(index, fold.range)
+        let kind: blsp.FoldingRangeKind = match fold.kind {
+            .Region => .Region
+            .Imports => .Imports
+            .Comment => .Comment
+        }
+        out.push(blsp.FoldingRange {
+            start_line: r.start.line
+            start_character: .Some(r.start.character)
+            end_line: r.end.line
+            end_character: .Some(r.end.character)
+            kind: .Some(kind)
+        })
+    }
+    .Some(out)
+}
+
+/// `null` when a position is past the last line or has no range around it.
+pub fn Server.selection_ranges(s: Server, p: blsp.SelectionRangeParams) -> Option<Vec<blsp.SelectionRange>> needs { emela.driver.FileSystem } {
+    let text = s.read_overlaid(s.path_of(p.text_document.uri)?)?
+    let index = bline_index.LineIndex.new(text)
+    let offsets: Vec<u32> = []
+    for position in p.positions {
+        offsets.push(offset(index, position)?)
+    }
+    let out: Vec<blsp.SelectionRange> = []
+    for ranges in emela.driver.selection_ranges(text, offsets) {
+        // Innermost first; the rest are its parents, outward.
+        let .Some(first) = ranges.get_view(0) else {
+            return .None
+        }
+        let parents: Vec<blsp.Range> = []
+        for i in 1..ranges.len() {
+            parents.push(range(index, ranges[i]))
+        }
+        out.push(blsp.SelectionRange { range: range(index, first), parents })
+    }
+    .Some(out)
+}

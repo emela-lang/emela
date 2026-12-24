@@ -239,3 +239,103 @@ priv fn hex_value(b: u8) -> Option<u8> {
         .None
     }
 }
+
+/// A document symbol of the driver, with its children nested.
+pub fn document_symbol(index: bline_index.LineIndex, symbol: emela.driver.DocumentSymbol) -> blsp.DocumentSymbol {
+    let children: Option<Vec<blsp.DocumentSymbol>> = if symbol.children.is_empty() {
+        .None
+    } else {
+        let nested: Vec<blsp.DocumentSymbol> = []
+        for child in symbol.children {
+            nested.push(document_symbol(index, child))
+        }
+        .Some(nested)
+    }
+    blsp.DocumentSymbol {
+        name: symbol.name.clone()
+        kind: symbol_kind(symbol.kind)
+        range: range(index, symbol.range)
+        selection_range: range(index, symbol.selection)
+        children
+    }
+}
+
+pub fn symbol_kind(kind: emela.driver.SymbolKind) -> blsp.SymbolKind {
+    match kind {
+        .Fn => blsp.SymbolKind.FUNCTION
+        .Type | .Error => blsp.SymbolKind.STRUCT
+        .Enum => blsp.SymbolKind.ENUM
+        .Variant => blsp.SymbolKind.ENUM_MEMBER
+        .Const => blsp.SymbolKind.CONSTANT
+        .Effect | .Trait => blsp.SymbolKind.INTERFACE
+        .Op | .Method => blsp.SymbolKind.METHOD
+        .LocalFn => blsp.SymbolKind.FUNCTION
+        .Handler => blsp.SymbolKind.CLASS
+        .Layer | .Impl => blsp.SymbolKind.NAMESPACE
+        .Field => blsp.SymbolKind.FIELD
+    }
+}
+
+priv fn documentation(text: str) -> blsp.Documentation {
+    .MarkupContent(blsp.MarkupContent { kind: .Markdown, value: text.clone() })
+}
+
+/// The signature help of the driver. Parameter ranges are UTF-16 offsets into the label.
+pub fn signature_help(info: emela.driver.SignatureInfo) -> blsp.SignatureHelp {
+    let parameters: Vec<blsp.ParameterInformation> = []
+    for (start, end) in info.params {
+        let a = bline_index.WideEncoding.Utf16.measure(info.label[0..start]).to_u32()
+        let b = bline_index.WideEncoding.Utf16.measure(info.label[0..end]).to_u32()
+        parameters.push(blsp.ParameterInformation { label: .LabelOffsets(a, b) })
+    }
+    let active: Option<u32> = match info.active {
+        .Some(i) => .Some(i.to_u32())
+        .None => .None
+    }
+    let doc: Option<blsp.Documentation> = match info.documentation {
+        .Some(d) => .Some(documentation(d))
+        .None => .None
+    }
+    blsp.SignatureHelp {
+        signatures: [blsp.SignatureInformation { label: info.label.clone(), documentation: doc, parameters: .Some(parameters), active_parameter: active }]
+        active_signature: .Some(0)
+        active_parameter: active
+    }
+}
+
+/// The modifier on capability values. Not one of LSP's predefined modifiers.
+pub const CAPABILITY_MODIFIER: str = "capability"
+
+/// Token types and modifiers, indexed by [[emela.lsp.semantic_tokens]].
+pub fn semantic_tokens_legend() -> blsp.SemanticTokensLegend {
+    blsp.SemanticTokensLegend {
+        token_types: [blsp.SemanticTokenType.VARIABLE]
+        token_modifiers: [blsp.SemanticTokenModifier { value: CAPABILITY_MODIFIER }]
+    }
+}
+
+/// Encodes tokens in position order as relative positions (UTF-16). A token does not span lines,
+/// since each is a name.
+pub fn semantic_tokens(index: bline_index.LineIndex, tokens: [emela.driver.SemanticToken]) -> blsp.SemanticTokens {
+    let data: Vec<blsp.SemanticToken> = []
+    let last = blsp.Position.new(0, 0)
+    for token in tokens {
+        let start = position(index, token.range.start)
+        let end = position(index, token.range.end)
+        if end.line != start.line {
+            continue
+        }
+        let (token_type, token_modifiers_bitset): (u32, u32) = match token.kind {
+            .Capability => (0, 1)
+        }
+        data.push(blsp.SemanticToken {
+            delta_line: start.line - last.line
+            delta_start: if start.line == last.line { start.character - last.character } else { start.character }
+            length: end.character - start.character
+            token_type
+            token_modifiers_bitset
+        })
+        last = start
+    }
+    blsp.SemanticTokens { result_id: .None, data }
+}

@@ -1,0 +1,435 @@
+/// Open, changed, closed and watched documents: the diagnostics published for them, file
+/// watchers, formatting, and requests the server does not support.
+namespace emela.lsp.tests.server.documents
+
+test "lex_error_appears_and_clears" {
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", "const X = 1\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        // The contents on disk have no errors, so nothing arrives at first.
+        client.open("/app/src/main.emel", 1, "const X = 1\nconst Y = \"\\q\"\n")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert published.version == .Some(1)
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+        let diagnostic = published.diagnostics[0]
+        assert diagnostic.range == emela.lsp.tests.server.range((1, 11), (1, 13))
+        assert diagnostic.severity == .Some(blsp.DiagnosticSeverity.ERROR)
+        assert diagnostic.source == .Some("emela")
+        assert diagnostic.message == "unknown escape sequence `\\q`"
+
+        client.change("/app/src/main.emel", 2, "const X = 1\nconst Y = 2\n")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert published.version == .Some(2)
+        assert published.diagnostics.is_empty()
+        client.shutdown()
+    }
+}
+
+test "columns_are_utf16" {
+    // No `Pome.toml`, so this is a standalone file.
+    let files = [("/tmp/x/main.emel", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
+        // `あ` and `日本` take one UTF-16 unit per character and `😀` two; in UTF-8, 3 and 4 bytes.
+        client.open("/tmp/x/main.emel", 1, "# 日本\nconst S = \"あ😀\\q日本\\q\"\n")
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E1007", "E1007"]
+        assert published.diagnostics[0].range == emela.lsp.tests.server.range((1, 14), (1, 16))
+        assert published.diagnostics[1].range == emela.lsp.tests.server.range((1, 18), (1, 20))
+        client.shutdown()
+    }
+}
+
+test "import_errors_go_to_the_importing_file" {
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", "import Http.Client\nimport Http.Clinet\n"),
+        ("/app/src/http/client.emel", "const GET = 1\n"),
+        ("/app/src/util.emel", "const U = 1\n"),
+    ]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        // Workspace projects get diagnostics before any file is opened.
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert published.version == .None
+        assert emela.lsp.tests.server.codes(published) == ["E2004"]
+        assert published.diagnostics[0].range == emela.lsp.tests.server.range((1, 7), (1, 18))
+        assert published.diagnostics[0].message == "undefined module `Http.Clinet`"
+
+        // Break the import with unsaved contents of another open file. The diagnostic goes to
+        // that file and main does not change.
+        client.open("/app/src/util.emel", 1, "import Main\nimport Nope\nconst U = 1\n")
+        let published = client.diagnostics_n(2)
+        assert published[0].uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert emela.lsp.tests.server.codes(published[0]) == ["E2004"]
+        assert published[1].uri == emela.lsp.tests.server.uri("/app/src/util.emel")
+        assert published[1].version == .Some(1)
+        assert emela.lsp.tests.server.codes(published[1]) == ["E2004"]
+        assert published[1].diagnostics[0].range == emela.lsp.tests.server.range((1, 7), (1, 11))
+
+        // A file not yet on disk becomes a module once opened.
+        client.open("/app/src/http/clinet.emel", 1, "const GET = 2\n")
+        let published = client.diagnostics_n(2)
+        // main's error is gone, so it is cleared with an empty array (clearing is sent first).
+        assert published[0].uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert published[0].diagnostics.is_empty()
+        assert published[1].uri == emela.lsp.tests.server.uri("/app/src/util.emel")
+        assert emela.lsp.tests.server.codes(published[1]) == ["E2004"]
+        client.shutdown()
+    }
+}
+
+/// The server does not go to the network: dependencies it cannot use (here, no `Pome.lock`) are
+/// reported on `Pome.toml` (spec 4.7).
+test "reports_dependencies_that_cannot_be_used" {
+    let manifest = "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n\"github.com/acme/x\" = \"v1.0.0\"\n"
+    let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", "const X = 1\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/Pome.toml")
+        assert emela.lsp.tests.server.codes(published) == ["E2306"]
+        std.r#test.assert_msg(published.diagnostics[0].message.contains("emela pome install"), published.diagnostics[0].message)
+        client.shutdown()
+    }
+}
+
+/// `[pome.manifest]`: a `[pome].license` that is not an SPDX license expression is a warning at
+/// the value in `Pome.toml`.
+test "reports_a_license_that_is_not_an_spdx_expression" {
+    let manifest = "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.27.0\"\nlicense = \"MIT/Apache\"\n"
+    let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", "const X = 1\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/Pome.toml")
+        assert emela.lsp.tests.server.codes(published) == ["W2303"]
+        let diagnostic = published.diagnostics[0]
+        assert diagnostic.range == emela.lsp.tests.server.range((4, 10), (4, 22))
+        assert diagnostic.severity == .Some(blsp.DiagnosticSeverity.WARNING)
+        client.shutdown()
+    }
+}
+
+/// `[lsp.project]`, `[pome.manifest]`: the server reads `[experimental]` of the project as the
+/// commands do, so an unknown name is W2304 at the key in `Pome.toml`.
+test "reports_an_unknown_experimental_feature" {
+    let manifest = "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.29.0\"\n\n[experimental]\nfrom-the-future = true\n"
+    let files = [("/app/Pome.toml", manifest), ("/app/src/main.emel", "const X = 1\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/Pome.toml")
+        assert emela.lsp.tests.server.codes(published) == ["W2304"]
+        let diagnostic = published.diagnostics[0]
+        assert diagnostic.range == emela.lsp.tests.server.range((6, 0), (6, 15))
+        assert diagnostic.severity == .Some(blsp.DiagnosticSeverity.WARNING)
+        client.shutdown()
+    }
+}
+
+/// `[lsp.project]`, `[intro.experimental]`: the server checks postfix `!` and `?` as the commands
+/// do: with `option-error-operators` enabled in `[experimental]`, a program that uses them has
+/// no diagnostics; without it, each is E1109.
+test "checks_with_the_experimental_features_of_the_project" {
+    let program = "fn first(xs: List[Int]) -> Option[Int] {\n  { xs.get(0)! + 1 }?\n}\n"
+    // On disk, a broken program, so that opening the good one publishes again.
+    let enabled = [("/app/Pome.toml", "[experimental]\noption-error-operators = true\n"), ("/app/src/main.emel", "const X = \"\\q\"\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(enabled)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.tests.server.codes(client.diagnostics()) == ["E1007"]
+        client.open("/app/src/main.emel", 1, program)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert emela.lsp.tests.server.codes(published).is_empty()
+        client.shutdown()
+    }
+    let disabled = [("/app/Pome.toml", ""), ("/app/src/main.emel", program)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(disabled)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert emela.lsp.tests.server.codes(published) == ["E1109", "E1109"]
+        client.shutdown()
+    }
+}
+
+test "close_reverts_to_disk" {
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", "const X = \"\\q\"\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+        assert published.version == .None
+
+        client.open("/app/src/main.emel", 1, "const X = 1\n")
+        let published = client.diagnostics()
+        assert published.diagnostics.is_empty()
+        assert published.version == .Some(1)
+
+        // Saving does not change the diagnostics (the disk is not written).
+        client.save("/app/src/main.emel")
+        client.close("/app/src/main.emel")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/main.emel")
+        assert published.version == .None
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+        client.shutdown()
+    }
+}
+
+/// Even if the editor spells the URI differently from the server (here, parentheses are not
+/// encoded), the old spelling is cleared first, so the last diagnostics sent for the file remain.
+test "uri_spelling_changes_clear_first" {
+    let files = [("/w/proj (1)/Pome.toml", ""), ("/w/proj (1)/src/main.emel", "const X = \"\\q\"\n")]
+    let main = "/w/proj%20(1)/src/main.emel"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/w/proj%20(1)"), .ParseOnly)
+        let published = client.diagnostics()
+        assert published.uri == "file:///w/proj%20%281%29/src/main.emel"
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+
+        client.open(main, 1, "const X = \"\\q\"\n")
+        let cleared = client.diagnostics()
+        assert cleared.uri == "file:///w/proj%20%281%29/src/main.emel"
+        assert cleared.diagnostics.is_empty()
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri(main)
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+
+        client.close(main)
+        let cleared = client.diagnostics()
+        assert cleared.uri == emela.lsp.tests.server.uri(main)
+        assert cleared.diagnostics.is_empty()
+        let published = client.diagnostics()
+        assert published.uri == "file:///w/proj%20%281%29/src/main.emel"
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+        client.shutdown()
+    }
+}
+
+test "closing_a_single_file_clears_it" {
+    let files = [("/tmp/x/main.emel", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
+        client.open("/tmp/x/main.emel", 1, "const X = \"\\q\"\n")
+        assert emela.lsp.tests.server.codes(client.diagnostics()) == ["E1007"]
+        client.close("/tmp/x/main.emel")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/tmp/x/main.emel")
+        assert published.diagnostics.is_empty()
+        client.shutdown()
+    }
+}
+
+/// Files changed on disk without the editor (a checkout, another tool) are checked again when
+/// the editor reports them. An open file keeps its unsaved contents, so a change to it on disk is
+/// ignored. A deleted file's diagnostics are cleared.
+test "watched_file_changes_recheck_the_project" {
+    let disk = emela.lsp.tests.server.Disk.new([
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", "const X = 1\n"),
+        ("/app/src/util.emel", "const U = \"\\q\"\n"),
+    ])
+    defer emela.lsp.tests.server.Disk.release(move disk)
+    provide { std.sys.Host, emela.lsp.tests.server.Disk(disk) } {
+        // The disk is changed only after a publish, so the server has read it before the change.
+        let client = emela.lsp.tests.server.Client.initialize_on(.Some("/app"), "{}", .ParseOnly)
+        assert emela.lsp.tests.server.codes(client.diagnostics()) == ["E1007"]
+
+        // The open buffer wins over the disk, so this change on disk publishes nothing.
+        client.open("/app/src/main.emel", 1, "const X = 1\n")
+        assert emela.lsp.tests.server.codes(client.diagnostics()) == ["E1007"]
+        emela.lsp.tests.server.Disk.write(disk, "/app/src/main.emel", "const X = \"\\q\"\n")
+        client.watched([("/app/src/main.emel", blsp.FileChangeType.CHANGED)])
+
+        // A change to `Pome.toml` counts too: dependencies without a lock are reported on it.
+        emela.lsp.tests.server.Disk.write(disk, "/app/Pome.toml", "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n\"github.com/acme/x\" = \"v1.0.0\"\n")
+        client.watched([("/app/Pome.toml", blsp.FileChangeType.CHANGED)])
+        let published = client.diagnostics_n(2)
+        assert published[0].uri == emela.lsp.tests.server.uri("/app/Pome.toml")
+        assert emela.lsp.tests.server.codes(published[0]) == ["E2306"]
+        assert published[1].uri == emela.lsp.tests.server.uri("/app/src/util.emel")
+        assert emela.lsp.tests.server.codes(published[1]) == ["E1007"]
+
+        emela.lsp.tests.server.Disk.write(disk, "/app/Pome.toml", "")
+        emela.lsp.tests.server.Disk.delete(disk, "/app/src/util.emel")
+        client.watched([("/app/Pome.toml", blsp.FileChangeType.CHANGED), ("/app/src/util.emel", blsp.FileChangeType.DELETED)])
+        let cleared = client.diagnostics_n(2)
+        assert cleared[0].uri == emela.lsp.tests.server.uri("/app/Pome.toml")
+        assert cleared[0].diagnostics.is_empty()
+        assert cleared[1].uri == emela.lsp.tests.server.uri("/app/src/util.emel")
+        assert cleared[1].diagnostics.is_empty()
+
+        emela.lsp.tests.server.Disk.write(disk, "/app/src/new.emel", "const N = \"\\q\"\n")
+        client.watched([("/app/src/new.emel", blsp.FileChangeType.CREATED)])
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/src/new.emel")
+        assert published.version == .None
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+
+        // A file that cannot change a check is ignored.
+        client.watched([("/app/README.md", blsp.FileChangeType.CHANGED)])
+        client.shutdown_with_nothing_published()
+    }
+}
+
+/// A file that an open single file imports is checked again when it changes on disk.
+test "watched_file_changes_recheck_single_file_imports" {
+    let disk = emela.lsp.tests.server.Disk.new([("/tmp/x/main.emel", "import Util\n"), ("/tmp/x/util.emel", "const U = \"\\q\"\n")])
+    defer emela.lsp.tests.server.Disk.release(move disk)
+    provide { std.sys.Host, emela.lsp.tests.server.Disk(disk) } {
+        let client = emela.lsp.tests.server.Client.initialize_on(.None, "{}", .ParseOnly)
+        client.open("/tmp/x/main.emel", 1, "import Util\n")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/tmp/x/util.emel")
+        assert emela.lsp.tests.server.codes(published) == ["E1007"]
+
+        emela.lsp.tests.server.Disk.write(disk, "/tmp/x/util.emel", "const U = 1\n")
+        client.watched([("/tmp/x/util.emel", blsp.FileChangeType.CHANGED)])
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/tmp/x/util.emel")
+        assert published.diagnostics.is_empty()
+        client.shutdown()
+    }
+}
+
+/// A request reuses the check of the same contents, but a file that changed on disk is read again
+/// even without a notification from the editor (`[lsp.project]`).
+test "requests_see_changes_on_disk_without_notifications" {
+    let disk = emela.lsp.tests.server.Disk.new([
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", "import Util\n\nfn main() {\n  Util.u()\n}\n"),
+        ("/app/src/util.emel", "pub fn u() -> Int {\n  1\n}\n"),
+    ])
+    defer emela.lsp.tests.server.Disk.release(move disk)
+    provide { std.sys.Host, emela.lsp.tests.server.Disk(disk) } {
+        let client = emela.lsp.tests.server.Client.initialize_on(.Some("/app"), "{}", .Typecheck)
+        assert emela.lsp.tests.server.hover_text(client.hover("/app/src/main.emel", 2, 4)?) == "```emela\nmain: fn() -> Int\n```"
+        assert emela.lsp.tests.server.hover_text(client.hover("/app/src/main.emel", 2, 4)?) == "```emela\nmain: fn() -> Int\n```"
+        emela.lsp.tests.server.Disk.write(disk, "/app/src/util.emel", "pub fn u() -> String {\n  \"\"\n}\n")
+        assert emela.lsp.tests.server.hover_text(client.hover("/app/src/main.emel", 2, 4)?) == "```emela\nmain: fn() -> String\n```"
+        client.shutdown()
+    }
+}
+
+/// A client that can register `workspace/didChangeWatchedFiles` dynamically is asked to watch the
+/// files that affect a check, and its answer does not disturb the server.
+test "registers_file_watchers_when_the_client_can" {
+    let capabilities = "{\"workspace\":{\"didChangeWatchedFiles\":{\"dynamicRegistration\":true}}}"
+    let disk = emela.lsp.tests.server.Disk.new([("/app/Pome.toml", ""), ("/app/src/main.emel", "const X = \"\\q\"\n")])
+    defer emela.lsp.tests.server.Disk.release(move disk)
+    provide { std.sys.Host, emela.lsp.tests.server.Disk(disk) } {
+        let client = emela.lsp.tests.server.Client.initialize_on(.Some("/app"), capabilities, .ParseOnly)
+        let m = client.recv()
+        let .Request(request) = m else {
+            std.r#test.fail_msg("not registerCapability: ${emela.lsp.debug_message(m)}")
+            return
+        }
+        assert request.method == blsp.method.REGISTER_CAPABILITY
+        let params = request.params.decode<blsp.RegistrationParams>()?
+        assert params.registrations.len() == 1
+        let registration = params.registrations[0]
+        assert registration.method == blsp.method.DID_CHANGE_WATCHED_FILES
+        let options = (registration.register_options ?? blsp.Any.null()).decode<blsp.DidChangeWatchedFilesRegistrationOptions>()?
+        let globs: Vec<(str, Option<blsp.WatchKind>)> = []
+        for watcher in options.watchers {
+            match watcher.glob_pattern {
+                .String(glob) => globs.push((glob.clone(), watcher.kind))
+                _ => std.r#test.fail_msg("not a string glob")
+            }
+        }
+        assert globs == [("**/*.emel", .None), ("**/Pome.toml", .None), ("**/Pome.lock", .None)]
+        client.send(.Response(blsp.Response.ok_null(request.id.clone())))
+        assert emela.lsp.tests.server.codes(client.diagnostics()) == ["E1007"]
+        client.shutdown()
+    }
+}
+
+test "consecutive_changes_publish_only_the_latest" {
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.new()
+        // Queue everything before starting the server. Pending edits are analyzed once together.
+        client.send_initialize(.Some("/app"))
+        client.open("/app/src/main.emel", 1, "const X = $$\n")
+        client.change("/app/src/main.emel", 2, "const A = 3px\n")
+        client.change("/app/src/main.emel", 3, "const B = 1\nconst C = \"\n")
+        client.start(.ParseOnly)
+        assert client.recv() is .Response(_)
+        let published = client.diagnostics()
+        assert published.version == .Some(3)
+        assert emela.lsp.tests.server.codes(published) == ["E1001"]
+        assert published.diagnostics[0].range == emela.lsp.tests.server.range((1, 10), (1, 11))
+        // Diagnostics for the old version never arrive (the shutdown response comes next).
+        client.shutdown_with_nothing_published()
+    }
+}
+
+test "file_outside_the_source_root" {
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", "const X = 1\n"), ("/app/scripts/x.emel", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        client.open("/app/scripts/x.emel", 1, "const Y = 1\n")
+        let published = client.diagnostics()
+        assert published.uri == emela.lsp.tests.server.uri("/app/scripts/x.emel")
+        assert emela.lsp.tests.server.codes(published) == ["E2006"]
+        assert published.diagnostics[0].range == emela.lsp.tests.server.range((0, 0), (0, 0))
+        std.r#test.assert_msg(published.diagnostics[0].message.contains("note: source files of a project"), published.diagnostics[0].message)
+        client.shutdown()
+    }
+}
+
+test "unsupported_requests_get_an_error" {
+    let files = [("/tmp/main.emel", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
+        let id = client.request("textDocument/codeLens", "{}")
+        match client.recv() {
+            .Response(response) => {
+                assert response.id == id
+                let .Err(e) = response.result else {
+                    std.r#test.fail_msg("not an error")
+                    return
+                }
+                assert e.code == blsp.ERROR_METHOD_NOT_FOUND
+            }
+            other => std.r#test.fail_msg(emela.lsp.debug_message(other))
+        }
+        client.shutdown()
+    }
+}
+
+test "formatting_replaces_the_whole_document" {
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", "fn main() { 1 }\n"), ("/app/src/util.emel", "fn f( ) {1}\n")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        // Formatting is announced in the capabilities.
+        assert emela.lsp.capabilities().document_formatting_provider == .Some(.Left(true))
+        // An open document formats its unsaved contents. The range covers the whole document
+        // (through the final newline).
+        client.open("/app/src/main.emel", 1, "fn main( ) {\n  \"あ\"}")
+        let edits = client.format("/app/src/main.emel")? ?? []
+        assert edits == [blsp.TextEdit { range: emela.lsp.tests.server.range((0, 0), (1, 6)), new_text: "fn main() {\n  \"あ\"\n}\n" }]
+        // No edits if already formatted.
+        client.change("/app/src/main.emel", 2, "fn main() { 1 }\n")
+        assert client.format("/app/src/main.emel")? == .Some([])
+        // The contents on disk if not open.
+        let edits = client.format("/app/src/util.emel")? ?? []
+        assert edits[0].range == emela.lsp.tests.server.range((0, 0), (1, 0))
+        assert edits[0].new_text == "fn f() { 1 }\n"
+        // null on syntax errors.
+        client.change("/app/src/main.emel", 3, "fn main( {\n")
+        assert client.format("/app/src/main.emel")? == .None
+        // null for unreadable files too.
+        assert client.format("/app/src/nowhere.emel")? == .None
+        // Read the diagnostics that have not arrived yet before finishing.
+        while client.try_recv() is .Some(message) {
+            assert message is .Notification(_)
+        }
+        client.shutdown()
+    }
+}

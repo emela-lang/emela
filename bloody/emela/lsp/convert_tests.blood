@@ -111,7 +111,7 @@ test "windows_uri_round_trip" {
         ("file://localhost/c%3A/a.emel", "c:\\a.emel"),
     ]
     for (sent, path) in cases {
-        assert emela.lsp.uri_to_path(sent) == .Some(path)
+        assert emela.lsp.uri_to_path(sent) == .Some(path.clone())
     }
     assert emela.lsp.path_to_uri("\\\\?\\C:\\Users\\my x\\日本.emel") == .Some("file:///C%3A/Users/my%20x/%E6%97%A5%E6%9C%AC.emel")
     assert emela.lsp.path_to_uri("c:\\Users\\x\\main.emel") == .Some("file:///c%3A/Users/x/main.emel")
