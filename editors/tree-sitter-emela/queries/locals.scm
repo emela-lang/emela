@@ -5,6 +5,7 @@
   (function_declaration)
   (local_function)
   (loop_expression)
+  (for_expression)
   (handler_init)
   (layer_declaration)
   (lambda)

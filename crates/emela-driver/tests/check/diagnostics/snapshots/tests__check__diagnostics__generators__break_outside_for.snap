@@ -1,0 +1,44 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(ENABLED,\nr#\"import Std.Seq\n\nfn main() {\n  break\n  for x <- Seq.from_list([1]) {\n    loop go(i: 0) { if i < x { go(i + 1) } else { break } }\n    f = || { break }\n    fn g() -> () { break }\n    for _ <- { if x > 1 { break }; Seq.from_list([2]) } { break }\n    f()\n    g()\n  }\n}\n\"#.replace(\"; \",\n\"\\n\").as_str())"
+---
+error[E3113]: `break` is only allowed inside `for`
+   ╭─[ src/main.emel:4:3 ]
+   │
+ 4 │   break
+   │   ──┬──  
+   │     ╰──── 
+───╯
+   = note: experimental feature `generator`
+
+error[E3113]: `break` is only allowed inside `for`
+   ╭─[ src/main.emel:7:14 ]
+   │
+ 7 │     f = || { break }
+   │              ──┬──  
+   │                ╰──── 
+───╯
+   = note: experimental feature `generator`
+   = help: an anonymous function, a local fn and the right side of `<-` are functions of their own; a `break` in them does not reach the `for` outside
+
+error[E3113]: `break` is only allowed inside `for`
+   ╭─[ src/main.emel:8:20 ]
+   │
+ 8 │     fn g() -> () { break }
+   │                    ──┬──  
+   │                      ╰──── 
+───╯
+   = note: experimental feature `generator`
+   = help: an anonymous function, a local fn and the right side of `<-` are functions of their own; a `break` in them does not reach the `for` outside
+
+error[E3113]: `break` is only allowed inside `for`
+   ╭─[ src/main.emel:9:27 ]
+   │
+ 9 │     for _ <- { if x > 1 { break }
+   │                           ──┬──  
+   │                             ╰──── 
+───╯
+   = note: experimental feature `generator`
+   = help: an anonymous function, a local fn and the right side of `<-` are functions of their own; a `break` in them does not reach the `for` outside
+
+4 errors

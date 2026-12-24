@@ -792,10 +792,46 @@ pub struct HandlerOp {
     /// The effect operation implemented.
     pub op: Res,
     pub is_suspend: bool,
+    /// Whether the module has the experimental feature `generator`, which adds the form of an
+    /// implementation of a suspend fn that returns the result ([`HandlerOp::form`]).
+    pub generators: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
+}
+
+/// How the implementation of an operation gives its result (`[effect.handler]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpForm {
+    /// An fn operation: the value of the body.
+    Fn,
+    /// A suspend fn: the value passed to `resume`, the last parameter. Deprecated with the
+    /// experimental feature `generator`.
+    Resume,
+    /// A suspend fn: the value of the body (Experimental `generator`).
+    Value,
+}
+
+impl HandlerOp {
+    /// The form of the implementation. One written `suspend fn` with the parameters of the
+    /// declaration alone has no `resume`, so with the feature it returns its result.
+    pub fn form(&self, program: &Program) -> OpForm {
+        let declared = match self.op {
+            Res::Def(op) => match program.item(op) {
+                Some(Item::Op(o)) if o.sig.is_suspend => Some(o.sig.params.len()),
+                _ => None,
+            },
+            _ => None,
+        };
+        match declared {
+            Some(n) if self.generators && (!self.is_suspend || self.params.len() == n) => {
+                OpForm::Value
+            }
+            _ if self.is_suspend => OpForm::Resume,
+            _ => OpForm::Fn,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1026,9 +1062,18 @@ impl Program {
     /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
     /// the core was not read.
     pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[module], name)
+    }
+
+    /// The definition `name` of the bundled module `Std.<module>`.
+    pub fn std_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[crate::STD, module], name)
+    }
+
+    fn def_in(&self, module: &[&str], name: &str) -> Option<DefId> {
         self.modules
             .values()
-            .find(|m| m.is_core && m.name.segments() == [module])?
+            .find(|m| m.is_core && m.name.segments() == module)?
             .items
             .iter()
             .copied()

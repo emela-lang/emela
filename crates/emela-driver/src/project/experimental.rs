@@ -67,6 +67,13 @@ pub const FEATURES: &[Feature] = &[
         stage: Stage::Stable,
         summary: "Stable in 0.30: the unsigned integer types `UInt8`, `UInt` and `UInt64`",
     },
+    Feature {
+        name: emela_resolve::GENERATOR,
+        since: "0.29.3",
+        stage: Stage::Experimental,
+        summary: "Generators (`yield`, `for`, `break`, `Std.Generator`, `Std.Seq`), and handlers \
+                  that return the result of a suspend fn operation instead of calling `resume`",
+    },
 ];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.

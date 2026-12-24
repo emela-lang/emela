@@ -14,7 +14,7 @@ pub(crate) mod render;
 mod resolve;
 mod types;
 
-pub(crate) use types::OPTION_ERROR_OPERATORS_NOTE;
+pub(crate) use types::{GENERATOR_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";

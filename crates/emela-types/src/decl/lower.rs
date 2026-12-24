@@ -1788,6 +1788,29 @@ fn decl_sets(program: &Program) -> DeclSets {
             .chain(h.init_params.iter().filter_map(|p| p.ty));
         let kinds = classify_fn_sets(program, &sets, &params, types, Some(&effects));
         if kinds.iter().any(Option::is_some) {
+            // A set type parameter of the effect may appear only in the `fails` of an operation
+            // (the `E` of `Generator`, `[api.std.generator]`). The init of its handler decides it
+            // then.
+            for effect in &h.effects {
+                let Res::Def(e) = effect.res else { continue };
+                let Some(own) = sets.get(e).cloned() else {
+                    continue;
+                };
+                let decided = own
+                    .iter()
+                    .enumerate()
+                    .map(|(j, kind)| {
+                        kind.or_else(|| match &program.types[*effect.args.get(j)?].kind {
+                            TypeKind::Path { res, args } if args.is_empty() => params
+                                .iter()
+                                .position(|&p| *res == Res::Def(p))
+                                .and_then(|i| kinds[i]),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                sets.insert(e, decided);
+            }
             sets.insert(def, kinds);
         }
     }

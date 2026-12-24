@@ -1,0 +1,130 @@
+//! Generators on JS (Experimental `generator`): the programs of `generators/`, run with
+//! `emela run`. The other targets do not support them yet and say so.
+
+use std::path::Path;
+
+use emela_driver::{
+    CoreC, CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, code, render, run,
+};
+
+const POME: &str = "[experimental]\ngenerator = true\n";
+
+fn out_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("emela-driver-gen-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// What the program writes, and its exit code. Its only warnings are W4003.
+fn run_js(name: &str, main: &str) -> String {
+    let fs = MemoryFiles::new([("app/Pome.toml", POME), ("app/src/main.emel", main)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let options = RunOptions {
+        out_dir: out_dir(name),
+        js_host: emela_driver::js_host_program(),
+        args: Vec::new(),
+        output: Output::Capture,
+    };
+    let (analysis, output) = run(
+        &fs,
+        &input,
+        &mut Lower::default(),
+        &mut CoreJs,
+        &options,
+        |_, _| {},
+    );
+    let _ = std::fs::remove_dir_all(&options.out_dir);
+    assert!(
+        analysis
+            .diagnostics
+            .iter()
+            .all(|d| d.code == Some(code::DEPRECATED_SUSPEND_IMPL)),
+        "{}",
+        render(&analysis.diagnostics, &analysis.sources, false)
+    );
+    let output = output.unwrap();
+    format!(
+        "exit {}\n--- stdout\n{}--- stderr\n{}",
+        output.code,
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap()
+    )
+}
+
+/// `for` closes its generator however it ends: at the end, by `break`, by a failure of its body
+/// or of the generator, and by an interruption. Waits of the body are waits of the caller.
+#[test]
+fn for_and_seq() {
+    insta::assert_snapshot!(run_js("for", include_str!("generators/for_and_seq.emel")));
+}
+
+/// The first input is the argument of the body, and each later one the value of its `yield`.
+#[test]
+fn next() {
+    insta::assert_snapshot!(run_js("next", include_str!("generators/next.emel")));
+}
+
+/// Closing runs the releases of the body, which may wait and fail. A task that fails while the
+/// generator is stopped unwinds its group when the generator continues.
+#[test]
+fn closing() {
+    insta::assert_snapshot!(run_js("closing", include_str!("generators/closing.emel")));
+}
+
+/// The value of the body is the result of the operation, a failure is the operation's, and the
+/// body may wait and yield. The deprecated forms still work.
+#[test]
+fn implementations() {
+    insta::assert_snapshot!(run_js(
+        "impl",
+        include_str!("generators/implementations.emel")
+    ));
+}
+
+#[test]
+fn from_list() {
+    insta::assert_snapshot!(run_js("list", include_str!("generators/from_list.emel")));
+}
+
+/// Tasks yield in order, calls of `next` at the same time wait in order, and `next` after the end
+/// gives the same result again.
+#[test]
+fn tasks() {
+    insta::assert_snapshot!(run_js("tasks", include_str!("generators/tasks.emel")));
+}
+
+/// The R of the body is not in the type of the capability.
+#[test]
+fn capability() {
+    insta::assert_snapshot!(run_js("cap", include_str!("generators/capability.emel")));
+}
+
+/// The input of a `yield` whose value is discarded is `()`, where no declaration fixes it.
+#[test]
+fn discarded_input() {
+    insta::assert_snapshot!(run_js(
+        "input",
+        include_str!("generators/discarded_input.emel")
+    ));
+}
+
+/// The native target reports a program that reaches a generator, instead of compiling it wrong.
+#[test]
+fn unsupported_on_native() {
+    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
+    let fs = MemoryFiles::new([("app/Pome.toml", POME), ("app/src/main.emel", main)]);
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let mut frontend = Lower::default().with_target(Target::Native);
+    let dir = out_dir("native");
+    let (analysis, _) = build(&fs, &input, &mut frontend, &mut CoreC::default(), &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    let messages: Vec<&str> = analysis
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        messages,
+        ["`Std.Generator` is not supported on target `native` yet"]
+    );
+}

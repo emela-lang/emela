@@ -49,6 +49,10 @@ enum Builtin {
     Deferred,
     Queue,
     Semaphore,
+    Generator,
+    /// The effect `Yield`. It has no built-in handler of its own: the capability is made with a
+    /// Generator (`lower/generator.rs`).
+    Yield,
 }
 
 impl Lowerer<'_> {
@@ -69,6 +73,8 @@ impl Lowerer<'_> {
             ("Std.Deferred", "Deferred") => Some("<deferred>"),
             ("Std.Queue", "Queue") => Some("<queue>"),
             ("Std.Semaphore", "Semaphore") => Some("<semaphore>"),
+            ("Std.Generator", "Generator") => Some("<generator>"),
+            ("Std.Generator", "Yield") => Some("<yield>"),
             _ => None,
         }
     }
@@ -84,6 +90,8 @@ impl Lowerer<'_> {
             "<deferred>" => Some(Builtin::Deferred),
             "<queue>" => Some(Builtin::Queue),
             "<semaphore>" => Some(Builtin::Semaphore),
+            "<generator>" => Some(Builtin::Generator),
+            "<yield>" => Some(Builtin::Yield),
             _ => None,
         }
     }
@@ -100,6 +108,12 @@ impl Lowerer<'_> {
             "<deferred>" => "Std.Deferred.Deferred",
             "<queue>" => "Std.Queue.Queue",
             "<semaphore>" => "Std.Semaphore.Semaphore",
+            // Y, I and A: the E of the effect is not in the types of the runtime object.
+            "<generator>" => {
+                let ty = self.runtime_cell("Std.Generator.Generator", args[..3].to_vec());
+                return Some(OpDef::new(CELL_OP, Vec::new(), ty));
+            }
+            "<yield>" => "Std.Generator.Yield",
             _ => return None,
         };
         let ty = self.runtime_cell(name, args.to_vec());
@@ -115,16 +129,58 @@ impl Lowerer<'_> {
         effect: EffectId,
         args: Vec<Expr>,
     ) -> Option<Expr> {
-        let which = self.builtin_of(effect)?;
         let name = self.hir.defs[handler].name.to_string();
-        let ops = self.module.effects[effect].ops.clone();
-        let cell_ty = ops.iter().find(|o| o.name == CELL_OP)?.ret;
-        let make = match which {
+        let make = match self.builtin_of(effect)? {
             Builtin::Deferred => FiberOp::Deferred,
             Builtin::Queue => FiberOp::Queue,
             Builtin::Semaphore => FiberOp::Semaphore,
+            Builtin::Generator => FiberOp::Generator,
+            Builtin::Yield => return None,
         };
+        let cell_ty = self.cell_ty(effect)?;
         let cell = self.module.local(&name.to_lowercase(), cell_ty);
+        let handler = self.cell_handler(name, effect, cell)?;
+        Some(Expr::Let {
+            var: cell,
+            value: Box::new(Expr::Fiber { op: make, args }),
+            body: Box::new(handler),
+        })
+    }
+
+    /// The type of the runtime object of the capabilities of `effect`.
+    pub(super) fn cell_ty(&self, effect: EffectId) -> Option<TypeId> {
+        let ops = &self.module.effects[effect].ops;
+        Some(ops.iter().find(|o| o.name == CELL_OP)?.ret)
+    }
+
+    /// The runtime object of the capability `handler` of `effect`.
+    pub(super) fn take_cell(&self, handler: Expr, effect: EffectId) -> Option<Expr> {
+        let op = self.module.effects[effect]
+            .ops
+            .iter()
+            .position(|o| o.name == CELL_OP)?;
+        Some(Expr::Call {
+            callee: Callee::Op {
+                handler: Box::new(handler),
+                effect,
+                op,
+                ty_args: Vec::new(),
+            },
+            args: Vec::new(),
+            fails: false,
+            suspends: false,
+        })
+    }
+
+    /// The handler value `name` of `effect` whose runtime object is `cell`.
+    pub(super) fn cell_handler(
+        &mut self,
+        name: String,
+        effect: EffectId,
+        cell: Local,
+    ) -> Option<Expr> {
+        let which = self.builtin_of(effect)?;
+        let ops = self.module.effects[effect].ops.clone();
         let mut lambdas = Vec::with_capacity(ops.len());
         for op in &ops {
             let params: Vec<Local> = op
@@ -135,15 +191,10 @@ impl Lowerer<'_> {
             let value = self.builtin_op_value(which, op, cell, &params)?;
             lambdas.push(self.op_lambda(op.suspend, op.fails, params, op.ret, value));
         }
-        let made = Expr::Fiber { op: make, args };
-        Some(Expr::Let {
-            var: cell,
-            value: Box::new(made),
-            body: Box::new(Expr::Handler {
-                name,
-                effect,
-                ops: lambdas,
-            }),
+        Some(Expr::Handler {
+            name,
+            effect,
+            ops: lambdas,
         })
     }
 
@@ -165,11 +216,7 @@ impl Lowerer<'_> {
         if !def.suspend {
             return None;
         }
-        let index = self.module.effects[effect]
-            .ops
-            .iter()
-            .position(|o| o.name == CELL_OP)?;
-        let cell_ty = self.module.effects[effect].ops[index].ret;
+        let cell_ty = self.cell_ty(effect)?;
         let h_ty = self.module.handler(effect);
         let h = self.module.local("h", h_ty);
         let cell = self.module.local("cell", cell_ty);
@@ -179,17 +226,7 @@ impl Lowerer<'_> {
             .map(|&t| self.module.local("x", t))
             .collect();
         let value = self.builtin_op_value(which, &def, cell, &params)?;
-        let take_cell = Expr::Call {
-            callee: Callee::Op {
-                handler: Box::new(Expr::Var(h)),
-                effect,
-                op: index,
-                ty_args: Vec::new(),
-            },
-            args: Vec::new(),
-            fails: false,
-            suspends: false,
-        };
+        let take_cell = self.take_cell(Expr::Var(h), effect)?;
         let lets = std::iter::once((h, handler.clone()))
             .chain(params.iter().copied().zip(args.iter().cloned()))
             .chain([(cell, take_cell)])
@@ -303,6 +340,8 @@ impl Lowerer<'_> {
                     else_: Box::new(fail(none)),
                 }
             }
+            (Builtin::Generator, "next") => self.next_value(op, cell, params[0])?,
+            (Builtin::Yield, "yield") => fiber(FiberOp::Yield, vec![c(), p(0)]),
             _ => return None,
         })
     }
@@ -411,8 +450,8 @@ impl Lowerer<'_> {
         self.module.enum_type(id, args)
     }
 
-    /// The constructor of the error `name` of the bundled module `module`.
-    fn std_error(&self, module: &str, name: &str) -> Option<CtorRef> {
+    /// The constructor `name` (of an error or of an enum) of the bundled module `module`.
+    pub(super) fn std_error(&self, module: &str, name: &str) -> Option<CtorRef> {
         self.hir.defs.iter().find_map(|(def, data)| {
             let here = matches!(&data.module, DefModule::Source(m)
                 if self.modules[*m].name.to_string() == module);

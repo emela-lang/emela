@@ -18,6 +18,9 @@ use crate::target::Target;
 pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
     "experimental feature `option-error-operators`";
 
+/// The note of the diagnostics of the experimental feature `generator` (`[intro.experimental]`).
+pub(crate) const GENERATOR_NOTE: &str = "experimental feature `generator`";
+
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
     pub fn from_capability_leak(
@@ -968,6 +971,17 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::ReleaseYields { handler } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(
+                    "yield the value at the end of the code inside the `with` instead".to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::RELEASE_YIELDS),
+                    format!("a release cannot `yield`, but `release` of handler `{handler}` may"),
+                )
+            }
             TypeDiagnosticKind::DuplicateLayerEffect {
                 layer,
                 effect,
@@ -1324,6 +1338,24 @@ impl Diagnostic {
                     Severity::Error,
                     Some(code::SUSPENDING_FN_OP),
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
+                )
+            }
+            TypeDiagnosticKind::DeprecatedSuspendImpl { op, takes_resume } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                let what = if *takes_resume {
+                    help = Some(format!(
+                        "write `fn {op}` without `resume`, and make what is passed to `resume` \
+                         the value of the body"
+                    ));
+                    "takes `resume`"
+                } else {
+                    help = Some(format!("write `fn {op}`"));
+                    "is written `suspend fn`"
+                };
+                (
+                    Severity::Warning,
+                    Some(code::DEPRECATED_SUSPEND_IMPL),
+                    format!("the implementation of `{op}` {what}, which is deprecated"),
                 )
             }
             TypeDiagnosticKind::SuspendAfterResume {

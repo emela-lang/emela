@@ -419,6 +419,11 @@ pub enum SyntaxKind {
     /// name, LOOP_PARAM_LIST, the signature as in FN_DECL (RET_TYPE, FAILS_CLAUSE, USES_CLAUSE),
     /// and the body.
     LOOP_EXPR,
+    /// `for x <- items(url) { ... }` (Experimental `generator`, `[fn.for]`). Children: the pattern,
+    /// the expression whose yields are walked, and the body.
+    FOR_EXPR,
+    /// `yield x` (Experimental `generator`, `[api.std.generator]`).
+    YIELD_EXPR,
     /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
     LOOP_PARAM_LIST,
     /// `acc: []` `to:`. An element that does not start with a name and `:` (`0`, `i`) is still

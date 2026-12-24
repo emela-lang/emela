@@ -353,6 +353,8 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
+    /// Yield in the R of the release of `handler` (E4016, Experimental `generator`).
+    ReleaseYields { handler: SmolStr },
     /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
     /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
     /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
@@ -443,6 +445,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
+    /// The implementation of a suspend fn takes `resume`, or only is written `suspend fn`
+    /// (`takes_resume` false), in a module with the experimental feature `generator` (W4003).
+    DeprecatedSuspendImpl { op: SmolStr, takes_resume: bool },
     /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
     /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
     /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
@@ -702,6 +707,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
+                | DiagnosticKind::DeprecatedSuspendImpl { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }

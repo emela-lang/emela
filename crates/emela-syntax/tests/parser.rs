@@ -113,3 +113,24 @@ fn 古い_impl_の頭の_for_には_w1001_を出さない() {
         "{dump}"
     );
 }
+
+/// `for` starts a `for` where a pattern and `<-` follow it, and is a name elsewhere until 0.30
+/// (W1001, `[kw.future]`). `yield` is a word of the grammar; whether the module may use it is
+/// decided by name resolution.
+#[test]
+fn for_と_yield_の構文木() {
+    let tree = |src: &str| {
+        let parse = parse(src);
+        assert!(parse.diagnostics().is_empty(), "{}", parse.debug_dump());
+        (parse.debug_dump(), parse.warnings().len())
+    };
+    let (dump, warnings) = tree("fn f() {\n  for (i, Some(x)) <- g(a, b) { yield x + 1 }\n}\n");
+    assert!(
+        dump.contains("FOR_EXPR") && dump.contains("YIELD_EXPR"),
+        "{dump}"
+    );
+    assert_eq!(warnings, 0, "{dump}");
+    let (dump, warnings) = tree("fn f(for) {\n  x = for + 1\n  for(x)\n  y <- Eff\n}\n");
+    assert!(!dump.contains("FOR_EXPR"), "{dump}");
+    assert_eq!(warnings, 3, "{dump}");
+}

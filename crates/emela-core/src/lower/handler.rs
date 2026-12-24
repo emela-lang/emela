@@ -1,7 +1,7 @@
 //! Handlers (`[effect.handler]`): the functions a handler definition becomes and the value of
 //! `resume`.
 
-use emela_resolve::hir::{DefId, Item, Res};
+use emela_resolve::hir::{DefId, Item, OpForm, Res};
 use emela_types::{Row, Tag, Ty};
 
 use crate::ir::{Callee, EffectId, Expr, FnType, Lit, Local, Type, TypeId};
@@ -110,11 +110,32 @@ impl<'a> Lowerer<'a> {
             // The runtime passes resume without the evidence table, but function values take it
             // (`ty_takes_ev`), so the body sees resume through a lambda that takes the table and
             // drops it.
-            if op.is_suspend
-                && let Some(user) = ps.pop()
-            {
-                lowered = self.resume_value(&mut ps, user, lowered);
-            }
+            // An implementation that returns its result resumes with it (Experimental
+            // `generator`): the IR has one form.
+            let form = op.form(hir);
+            let ret = self.ty(self.expr_ty(body));
+            let ret = match form {
+                OpForm::Fn => ret,
+                OpForm::Resume => {
+                    if let Some(user) = ps.pop() {
+                        lowered = self.resume_value(&mut ps, user, lowered);
+                    }
+                    ret
+                }
+                OpForm::Value => {
+                    let value = self.module.effects[effect_ids[k]].ops[index].ret;
+                    let resume_ty = self.module.fn_type(vec![value], TypeId::UNIT);
+                    let resume = self.module.local("resume", resume_ty);
+                    ps.push(resume);
+                    lowered = Expr::Call {
+                        callee: Callee::Indirect(Box::new(Expr::Var(resume))),
+                        args: vec![lowered],
+                        fails: false,
+                        suspends: false,
+                    };
+                    TypeId::UNIT
+                }
+            };
             // If the body may suspend (awaiting an `@external suspend fn`, say), the implementation
             // is a generator too. Async that only calls resume later (spec 8.7) is not in the
             // body's R, so it does not suspend.
@@ -128,13 +149,12 @@ impl<'a> Lowerer<'a> {
             // the body's R, calling only `clock.now()` does not suspend. When R is Immediate but a
             // true call occurs (inside a `with` of an immediately resuming handler), the backend
             // runs it on the spot, as in non-suspending function bodies.
-            let suspends = if op.is_suspend {
+            let suspends = if form != OpForm::Fn {
                 row_suspends
             } else {
                 row_suspends && super::suspend::has_suspending_call(&lowered)
             };
             // A failure in an operation body returns to the operation's caller (as with lambdas).
-            let ret = self.ty(self.expr_ty(body));
             let ty = self.module.func(FnType {
                 params: ps.iter().map(|&l| self.module.locals[l].ty).collect(),
                 ret,

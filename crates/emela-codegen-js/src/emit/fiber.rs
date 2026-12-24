@@ -77,6 +77,26 @@ impl Emitter<'_> {
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
+            FiberOp::Generator => ("$generator", Wait::No),
+            FiberOp::GeneratorResult { .. } => ("$generatorResult", Wait::No),
+            FiberOp::Yield => ("$yield", Wait::Request),
+            // In a function that does not suspend, the body is served on the spot or never.
+            FiberOp::GeneratorNext | FiberOp::GeneratorClose => {
+                let next = op == FiberOp::GeneratorNext;
+                let f = match (next, self.generator) {
+                    (true, true) => "$generatorNext",
+                    (true, false) => "$generatorNextSync",
+                    (false, true) => "$generatorClose",
+                    (false, false) => "$generatorCloseSync",
+                };
+                let call = format!("{}({vs})", self.rt(f));
+                if !self.generator {
+                    return call;
+                }
+                let call = format!("(yield* {call})");
+                // A loop over a generator that never waits must let the other fibers run.
+                return if next { self.paused(call) } else { call };
+            }
         };
         // A background passes the flag after the body (`$scope`).
         let call = match op {

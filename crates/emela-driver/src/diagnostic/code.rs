@@ -117,6 +117,8 @@ pub const AMBIGUOUS_METHOD: &str = "E3110";
 pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
 /// The name of a loop expression written as a value (`[fn.loop]`).
 pub const LOOP_AS_VALUE: &str = "E3112";
+/// `break` outside a `for` (Experimental `generator`).
+pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 
 // E32xx: error types (E)
@@ -176,10 +178,15 @@ pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
 /// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
 /// handler without a constructor; for the others from 0.30.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
+/// Yield in the R of a release (Experimental `generator`).
+pub const RELEASE_YIELDS: &str = "E4016";
 /// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
 /// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_PATTERN: &str = "W4002";
+/// An implementation of a suspend fn that takes `resume` or is written `suspend fn` (Experimental
+/// `generator`).
+pub const DEPRECATED_SUSPEND_IMPL: &str = "W4003";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";

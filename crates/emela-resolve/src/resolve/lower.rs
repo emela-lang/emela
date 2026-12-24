@@ -4,6 +4,8 @@
 //! The declarations are lowered here; their types in [`types`], their bodies in [`exprs`].
 
 mod exprs;
+mod generators;
+pub(super) use generators::op_name;
 mod loops;
 mod strings;
 mod types;
@@ -44,6 +46,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         init_of: None,
         inner_names: Vec::new(),
         call_update: None,
+        fors: Vec::new(),
     };
     let item = match &pending.item {
         ast::Item::Import(_) => return,
@@ -203,6 +206,9 @@ struct Lower<'r, 'a> {
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
     call_update: Option<(TextRange, CallUpdate)>,
+    /// The bodies of `for`s and of functions around the expression, innermost last
+    /// (Experimental `generator`, `lower/generators.rs`).
+    fors: Vec<generators::ForScope>,
 }
 
 /// The handler whose init is being lowered ([`Lower::init_of`]).
@@ -793,7 +799,8 @@ impl Lower<'_, '_> {
             let Some(name) = op.name() else { continue };
             let Some(&def) = ops.iter().find(|&&d| {
                 let data = &self.r.def(d);
-                data.name == name.text() && data.span.map(|s| s.range) == Some(name.text_range())
+                data.name == op_name(self.r.modules(), self.module, name.text())
+                    && data.span.map(|s| s.range) == Some(name.text_range())
             }) else {
                 continue;
             };
@@ -985,6 +992,7 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
+                    generators,
                     self_local,
                     params,
                     body,
