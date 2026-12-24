@@ -1,0 +1,404 @@
+/// E2 step 3: read an all-scalar array element directly into a by-value destination.
+///
+/// `values` is on by default since E1 step 6 and `aggregate_arrays` is off by default; these
+/// tests choose both explicitly. With `aggregate_arrays` on, an element of an all-scalar
+/// record or tuple is stored inline (E2 step 2). With `values` also on, `Array.get`'s two
+/// internal fusions, `ArrayGetOr` and `ArrayLoadUnchecked`, read each scalar leaf of the element
+/// directly into the destination's wasm locals: no box is allocated and no reference is duped
+/// (an inline element contains no references).
+///
+/// `Array.get` and `Array.to_list` still box one element per read. `Array.get` returns
+/// `Option[A]`, whose `Some` cell stores its payload as one reference (a multi-variant enum has
+/// no by-value form), and a list element is a reference. The tests below pin both limitations.
+///
+/// The source program must print the same thing, write the same standard error and exit the same
+/// way with the options off and on, with and without the LIR passes.
+namespace emela.codegen_wasm.tests.values.array_reads
+
+/// One read through each fusion: `Option.or(Array.get(..), d)` becomes `ArrayGetOr`, and the
+/// `match` on `Array.get` becomes `ArrayLoadUnchecked` inside its bounds test.
+priv const READS: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn get_or(a: Array[Point], i: Int) -> Int {
+  p = Array.get(a, i) |> Option.or(Point(x: -1, y: -1))
+  p.x * 100 + p.y
+}
+
+fn load(a: Array[Point], i: Int) -> Int {
+  p = Array.get(a, i) match {
+    Some(q) -> q
+    None -> Point(x: -1, y: -1)
+  }
+  p.x * 100 + p.y
+}
+
+fn main() {
+  a = Array.from_list([Point(x: 1, y: 2), Point(x: 3, y: 4)])
+  dbg(get_or(a, 1))
+  dbg(get_or(a, 9))
+  dbg(load(a, 0))
+  dbg(load(a, 1))
+}
+"#
+
+priv const READS_OUTPUT: str = "304\n-101\n102\n304\n"
+
+/// `Array.get` whose `Option` reaches `dbg`, so the Core fusion leaves it as an `ArrayGet`.
+priv const OPTION: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn main() {
+  a = Array.from_list([Point(x: 1, y: 2), Point(x: 3, y: 4)])
+  dbg(Array.get(a, 0))
+  dbg(Array.get(a, 9))
+}
+"#
+
+priv const OPTION_OUTPUT: str = "Some(Point(x: 1, y: 2))\nNone\n"
+
+/// `Array.to_list` builds list cells whose heads are references.
+priv const TO_LIST: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn main() {
+  a = Array.from_list([Point(x: 1, y: 2), Point(x: 3, y: 4)])
+  dbg(Array.to_list(a))
+}
+"#
+
+priv const TO_LIST_OUTPUT: str = "[Point(x: 1, y: 2), Point(x: 3, y: 4)]\n"
+
+priv fn build(name: str, src: str, optimize: bool, values: bool, aggregate_arrays: bool) -> Vec<u8> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower([("main.emel", src.clone())], .Exported) {
+        .Ok(m) => m
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: lowering failed: ${std.text.join(errors, "\n")}")
+            return []
+        }
+    }
+    let output = match emela.codegen_wasm.compile_with_wasm_options(m, .Main, optimize, emela.lir.opt.Options.default(), emela.codegen_wasm.WasmOptions { values, aggregate_arrays }) {
+        .Ok(out) => out
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return []
+        }
+    }
+    try {
+        bwasm.validate(output.module)?
+    } catch {
+        e => std.r#test.fail_msg("$name: the module is not valid: ${e.to_text()}")
+    }
+    output.module
+}
+
+/// Runs the boxed-read and inline-read builds and checks that they agree.
+priv fn agree(name: str, src: str, expected: str, optimize: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let off = build("$name-off", src, optimize, false, true)
+    let on = build("$name-on", src, optimize, true, true)
+    if off == on {
+        std.r#test.fail_msg("$name: the options must change the emission")
+    }
+
+    if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+        return
+    }
+    let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-off")?, off)?
+    let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-on")?, on)?
+    std.r#test.assert_eq("$name: the inline read changed what the program prints or how it exits", off_run, on_run)
+    std.r#test.assert_eq("$name: ${on_run.stderr}", on_run.code, 0)
+    std.r#test.assert_eq(name, on_run.stderr, expected)
+}
+
+/// What a defined function's body does, as far as the structural check needs to know.
+priv struct Body {
+    /// The body is the single `unreachable` instruction: the runtime emitted a stub for a
+    /// function that no reachable code calls.
+    stub: bool
+    /// The body copies memory, as an inline box does.
+    has_copy: bool
+    /// The functions the body calls.
+    callees: Vec<u32>
+}
+
+/// Per function index: how often the core module calls it, its signature and its body.
+priv struct Calls {
+    counts: Vec<u64>
+    sigs: Vec<bwasm.FuncType>
+    /// `None` for an import; `Some` for a defined function.
+    bodies: Vec<Option<Body>>
+}
+
+/// Reads the core module nested in the component and counts `call` instructions per function
+/// index. The module carries no name section, so the callee is identified by its signature and
+/// body.
+priv fn calls(bytes: [u8]) -> Calls needs { std.r#test.Asserts } {
+    let core = emela.codegen_wasm.tests.common.main_module(bytes)
+    let parsed = try {
+        bwasm.read.parse_module(core)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            return Calls { counts: [], sigs: [], bodies: [] }
+        }
+    }
+    let sigs: Vec<bwasm.FuncType> = []
+    let bodies: Vec<Option<Body>> = []
+    for imp in parsed.import_list() {
+        if imp.ty is .Function(ty) {
+            sigs.push(parsed.types[ty.to_u64()].clone())
+            bodies.push(.None)
+        }
+    }
+    for ty in parsed.functions {
+        sigs.push(parsed.types[ty.to_u64()].clone())
+    }
+    let counts: Vec<u64> = []
+    for _ in 0..sigs.len() {
+        counts.push(0)
+    }
+    for body in parsed.code {
+        let callees: Vec<u32> = []
+        let has_copy = false
+        let operators: u64 = 0
+        let first_unreachable = false
+        for ins in body.code.instructions {
+            if operators == 0 {
+                first_unreachable = ins is .Unreachable
+            }
+            operators += 1
+            match ins {
+                .Call(function_index) => {
+                    let i = function_index.to_u64()
+                    if i < counts.len() {
+                        counts[i] += 1
+                    }
+                    callees.push(function_index)
+                }
+                .MemoryCopy { .. } => {
+                    has_copy = true
+                }
+                _ => {}
+            }
+        }
+        let stub = first_unreachable && operators <= 2 && callees.is_empty() && !has_copy
+        bodies.push(.Some(Body { stub, has_copy, callees }))
+    }
+    while bodies.len() < sigs.len() {
+        bodies.push(.None)
+    }
+    Calls { counts, sigs, bodies }
+}
+
+/// The allocator's wasm signature `(i32, i32) -> i32` (the slot count and the descriptor).
+priv fn is_alloc_sig(sig: bwasm.FuncType) -> bool {
+    sig.params.len() == 2 && all_i32(sig.params) && sig.results.view_of() == [.I32]
+}
+
+/// Whether every type of `tys` is `i32`.
+priv fn all_i32(tys: [bwasm.ValType]) -> bool {
+    for t in tys {
+        if t != .I32 {
+            return false
+        }
+    }
+    true
+}
+
+/// The read helpers' shape: `arity` `i32` parameters and one `i32` result.
+priv fn read_shape(sig: bwasm.FuncType, arity: u64) -> bool {
+    sig.params.len() == arity && all_i32(sig.params) && sig.results.view_of() == [.I32]
+}
+
+/// Whether `body` calls a function with the allocator's signature.
+priv fn calls_alloc(calls: Calls, body: Body) -> bool {
+    for c in body.callees {
+        if calls.sigs.get_view(c.to_u64()) is .Some(s) && is_alloc_sig(s) {
+            return true
+        }
+    }
+    false
+}
+
+/// The number of calls to a function taking `arity` `i32` parameters and returning an `i32`.
+///
+/// The array read helpers are the only functions of these shapes in a program that reads arrays
+/// and prints integers: `array_get_or_agg` is four parameters (`a`, `index`, `d`, `elem_desc`)
+/// and `array_load_unchecked_agg` is three (`a`, `index`, `elem_desc`). `array_get_agg` is five.
+priv fn i32_calls(calls: Calls, arity: u64) -> u64 {
+    let total: u64 = 0
+    for i in 0..std.num.min(calls.counts.len(), calls.sigs.len()) {
+        if read_shape(calls.sigs[i], arity) {
+            total += calls.counts[i]
+        }
+    }
+    total
+}
+
+/// The number of called read helpers of `arity` `i32` parameters that allocate a box and copy the
+/// element into it: the `_agg` read functions an inline read would use if it were boxed.
+priv fn called_boxing_reads(calls: Calls, arity: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..calls.sigs.len() {
+        if !read_shape(calls.sigs[i], arity) {
+            continue
+        }
+        let boxing = match calls.bodies[i] {
+            .Some(body) => body.has_copy && calls_alloc(calls, body)
+            .None => false
+        }
+        if boxing && calls.counts[i] > 0 {
+            n += 1
+        }
+    }
+    n
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "inline_reads_agree_with_the_boxed_reads" {
+    provide { std.sys.Host } {
+        agree("reads", READS, READS_OUTPUT, true)?
+        // The same program without the LIR passes: the Core fusions are already there, so the
+        // inline lowering is exercised either way.
+        agree("reads-noopt", READS, READS_OUTPUT, false)?
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "inline_reads_do_not_call_the_boxing_helpers" {
+    let off = calls(build("reads-calls-off", READS, true, false, true))
+    let on = calls(build("reads-calls-on", READS, true, true, true))
+    if off.sigs != on.sigs {
+        std.r#test.fail_msg("both forms must keep the same function index space")
+        return
+    }
+
+    // The boxing read helpers are the functions of the element-read shapes that allocate a box,
+    // copy the element into it and are no longer called with both options on. `array_get_or_agg`
+    // is `(a, index, d, elem_desc) -> box` and `array_load_unchecked_agg` is
+    // `(a, index, elem_desc) -> box`; each calls `alloc` and `memory.copy`.
+    let helpers: u64 = 0
+    for i in 0..off.sigs.len() {
+        let sig = off.sigs[i]
+        if !(read_shape(sig, 3) || read_shape(sig, 4)) {
+            continue
+        }
+        let .Some(before) = off.bodies[i] else {
+            continue
+        }
+        let .Some(after) = on.bodies[i] else {
+            continue
+        }
+        if !before.has_copy || !calls_alloc(off, before) || off.counts[i] == 0 || !after.stub {
+            continue
+        }
+        std.r#test.assert_eq("an inline read must not call the boxing helper at function $i", on.counts[i], 0)
+        helpers += 1
+    }
+    if helpers < 2 {
+        std.r#test.fail_msg("the boxed `ArrayGetOr` and `ArrayLoadUnchecked` helpers must disappear")
+    }
+
+    // `ArrayGetOr` is the only four-`i32` read helper in this program, so its call count alone is
+    // decisive; no box is allocated on the inline path.
+    if !(i32_calls(off, 4) > 0) {
+        std.r#test.fail_msg("the boxed `ArrayGetOr` must call `array_get_or_agg`")
+    }
+    std.r#test.assert_eq("an inline `ArrayGetOr` must not call `array_get_or_agg` (an allocation)", i32_calls(on, 4), 0)
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "array_get_still_boxes_the_option_payload" {
+    provide { std.sys.Host } {
+        // `Option[Point]` is a two-variant enum and has no by-value form; its `Some` cell stores the
+        // payload as one reference. `Array.get` therefore still copies the inline element into a new
+        // box and puts that box in `Some`, whether or not `values` is on.
+        agree("option", OPTION, OPTION_OUTPUT, true)?
+        let off = calls(build("option-calls-off", OPTION, true, false, true))
+        let on = calls(build("option-calls-on", OPTION, true, true, true))
+        std.r#test.assert_eq("the boxed form calls `array_get_agg`", called_boxing_reads(off, 5), 1)
+        std.r#test.assert_eq("`Array.get` still calls `array_get_agg` when both options are on", called_boxing_reads(on, 5), 1)
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "array_to_list_still_boxes_each_element" {
+    provide { std.sys.Host } {
+        // A list cell's head is a reference, so `to_list` needs one box per element. The runtime
+        // helper boxes the element and conses the box whether or not `values` is on.
+        agree("to-list", TO_LIST, TO_LIST_OUTPUT, true)?
+        let off = calls(build("to-list-calls-off", TO_LIST, true, false, true))
+        let on = calls(build("to-list-calls-on", TO_LIST, true, true, true))
+        std.r#test.assert_eq("the boxed form calls `array_to_list_agg`", called_boxing_reads(off, 3), 1)
+        std.r#test.assert_eq("`Array.to_list` still calls `array_to_list_agg` when both options are on", called_boxing_reads(on, 3), 1)
+    }
+}
+
+/// The linear memory the program may grow to: nine 64 KiB pages, as in `tests/programs/memory.rs`.
+priv const LIMIT: u32 = 9 * 65536
+
+/// Builds a 16 384-element `Array[Point]` by doubling a one-element array (no per-element box
+/// during construction), then reads all 16 384 elements in a recursion that keeps each read
+/// value live across the recursive call. The boxed read holds one 32-byte box per live frame
+/// (512 KiB) in addition to the 256 KiB array; the inline read keeps two `i32` locals and fits.
+priv const READS_MEMORY: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn double(a: Array[Point], n: Int) -> Array[Point] {
+  if n == 0 { a } else { double(Array.concat([a, a]), n - 1) }
+}
+
+fn walk(a: Array[Point], i: Int, n: Int) -> Int {
+  if i == n {
+    0
+  } else {
+    p = Array.get(a, i) |> Option.or(Point(x: 0, y: 0))
+    r = walk(a, i + 1, n)
+    p.x + r
+  }
+}
+
+fn main() {
+  a = double(Array.from_list([Point(x: 1, y: 2)]), 14)
+  dbg(Array.size(a))
+  dbg(walk(a, 0, 16384))
+}
+"#
+
+priv fn run_limited(name: str, bytes: [u8]) -> emela.codegen_wasm.tests.common.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    emela.codegen_wasm.tests.common.run_bytes_with_command(emela.codegen_wasm.tests.common.out_dir(name)?, bytes) { mut command =>
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "max-memory-size=$LIMIT")
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "trap-on-grow-failure=n")
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "max-wasm-stack=16777216")
+    }?
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "inline_reads_fit_where_the_boxed_reads_do_not" {
+    provide { std.sys.Host } {
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        let inline = build("reads-memory-inline", READS_MEMORY, true, true, true)
+        let inline_run = run_limited("reads-memory-inline", inline)?
+        std.r#test.assert_eq("inline: ${inline_run.stderr}", inline_run.code, 0)
+        std.r#test.assert_eq("the inline read changed the values", inline_run.stderr, "16384\n16384\n")
+
+        let boxed = build("reads-memory-boxed", READS_MEMORY, true, false, true)
+        let boxed_run = run_limited("reads-memory-boxed", boxed)?
+        if boxed_run.code == 0 {
+            std.r#test.fail_msg("the boxed read was expected to exceed the limit")
+        }
+    }
+}

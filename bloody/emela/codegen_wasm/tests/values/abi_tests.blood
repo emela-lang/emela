@@ -1,0 +1,444 @@
+/// E1 step 3: the direct-call ABI of records and tuples held by value.
+///
+/// The option is on by default since E1 step 6; these tests choose it and the boxed form
+/// explicitly. With it on, a function whose value the module never takes has a flattened wasm
+/// signature: an `Agg` parameter is its scalar leaves and an `Agg` result is one wasm result per
+/// leaf (multi-value). The same program must print the same thing and exit the same way in both
+/// forms.
+///
+/// The structural checks read the core module inside the component: the flattened form has
+/// functions with several wasm results, and a record passed to or returned from a function no
+/// longer calls the allocator. The memory test keeps a record live across a recursive call: the
+/// boxed form allocates one object per live frame and exceeds a tight limit; the by-value form
+/// keeps the leaves in wasm locals and passes.
+namespace emela.codegen_wasm.tests.values.abi
+
+/// A direct function taking and returning an all-scalar record, a nested record, a tuple, several
+/// parameters and results of different leaf shapes, nested calls and recursion that keeps a
+/// record live across the recursive call.
+priv const PROGRAM: str = r#"
+import Std.Console.{Console, SystemConsole}
+
+error Nope
+
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Pair(left: Point, right: Point)
+
+# A record returned along the failure path: every path of a failed call returns dummy leaves,
+# and the escape supplies the value instead.
+fn risky(n: Int, p: Point) -> Point fails Nope {
+  if n == 0 {
+    p
+  } else {
+    if p.x > 10 {
+      fail Nope
+    } else {
+      risky(n - 1, Point(x: p.x + 1, y: p.y))
+    }
+  }
+}
+
+fn bump(p: Point) -> Point {
+  if p.x == 0 {
+    p
+  } else {
+    q = bump(Point(x: p.x - 1, y: p.y))
+    Point(x: q.x + 1, y: q.y + 1)
+  }
+}
+
+fn sum_pair(p: Pair) -> Int {
+  if p.left.x == 0 {
+    p.left.y + p.right.x + p.right.y
+  } else {
+    sum_pair(Pair(left: Point(x: p.left.x - 1, y: p.left.y), right: bump(p.right))) + 1
+  }
+}
+
+fn mix(a: Point, b: Mixed, k: Int) -> Mixed {
+  if k == 0 {
+    b
+  } else {
+    mix(Point(x: a.x + 1, y: a.y), Mixed(n: b.n + 1, f: b.f + 0.5), k - 1)
+  }
+}
+
+fn swap(t: (Int, Float)) -> (Int, Float) {
+  (n, f) = t
+  if n == 0 {
+    (n, f)
+  } else {
+    swap((n - 1, f + 0.5))
+  }
+}
+
+fn many(a: Point, b: Mixed, c: Int, d: Int, k: Int) -> Int {
+  a.x + a.y + b.n + c + d + k
+}
+
+# A direct function that uses an effect takes the evidence table as its last parameter; the
+# record crosses the flattened signature as its leaves too.
+fn announce(n: Int, p: Point) -> Point uses { Console } {
+  if n == 0 {
+    p
+  } else {
+    (use Console).print_line("announce")
+    announce(n - 1, Point(x: p.x + 1, y: p.y))
+  }
+}
+
+fn tail(n: Int, p: Point) -> Point {
+  if n == 0 {
+    p
+  } else {
+    tail(n - 1, bump(p))
+  }
+}
+
+fn outer(p: Point) -> Int { sum_pair(Pair(left: p, right: bump(p))) }
+
+fn walk(n: Int, p: Point) -> Int {
+  if n == 0 {
+    p.x + p.y
+  } else {
+    q = Point(x: p.x + 1, y: p.y + 2)
+    r = walk(n - 1, q)
+    p.x + p.y + r
+  }
+}
+
+fn main() {
+  p = Point(x: 1, y: 2)
+  dbg(p.x + p.y)
+  q = bump(p)
+  dbg(q.x)
+  dbg(q.y)
+  dbg(sum_pair(Pair(left: p, right: q)))
+  m = Mixed(n: 41, f: 1.5)
+  m2 = mix(p, m, 5)
+  dbg(m2.n)
+  dbg(m2.f)
+  t = (3, 2.5)
+  (tn, tf) = swap(t)
+  dbg(tn)
+  dbg(tf)
+  dbg(many(p, m, 1, 2, 3))
+  dbg(outer(p))
+  dbg(walk(10, p))
+  t2 = tail(3, p)
+  dbg(t2.x)
+  dbg(t2.y)
+  r = risky(3, p) escape { Nope -> Point(x: -1, y: -1) }
+  dbg(r.x)
+  dbg(r.y)
+  failed = risky(100, p) escape { Nope -> Point(x: -1, y: -1) }
+  dbg(failed.x)
+  dbg(failed.y)
+  with SystemConsole {
+    a2 = announce(2, p)
+    dbg(a2.x)
+    dbg(a2.y)
+  }
+}
+"#
+
+/// The expected `dbg` output (stderr) of `PROGRAM`.
+priv const OUTPUT: str = "3\n1\n3\n8\n46\n4.0\n0\n4.0\n50\n8\n198\n1\n5\n4\n2\n-1\n-1\n3\n2\n"
+
+/// The `print_line` output (stdout) of `PROGRAM`.
+priv const STDOUT: str = "announce\nannounce\n"
+
+/// Per function index: how often the core module calls it and its signature.
+priv struct Calls {
+    counts: Vec<u64>
+    sigs: Vec<bwasm.FuncType>
+}
+
+/// Reads the core module nested in the component and counts `call` instructions per function
+/// index.
+priv fn calls(bytes: [u8]) -> Calls needs { std.r#test.Asserts } {
+    let core = emela.codegen_wasm.tests.common.main_module(bytes)
+    let parsed = try {
+        bwasm.read.parse_module(core)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            return Calls { counts: [], sigs: [] }
+        }
+    }
+    let sigs: Vec<bwasm.FuncType> = []
+    for imp in parsed.import_list() {
+        if imp.ty is .Function(ty) {
+            sigs.push(parsed.types[ty.to_u64()].clone())
+        }
+    }
+    for ty in parsed.functions {
+        sigs.push(parsed.types[ty.to_u64()].clone())
+    }
+    let counts: Vec<u64> = []
+    for _ in 0..sigs.len() {
+        counts.push(0)
+    }
+    for body in parsed.code {
+        for ins in body.code.instructions {
+            if ins is .Call(function_index) {
+                let i = function_index.to_u64()
+                if i < counts.len() {
+                    counts[i] += 1
+                }
+            }
+        }
+    }
+    Calls { counts, sigs }
+}
+
+/// Fails the test unless `bytes` is a valid module or component.
+priv fn validate(name: str, bytes: [u8]) needs { std.r#test.Asserts } {
+    try {
+        bwasm.validate(bytes)?
+    } catch {
+        e => std.r#test.fail_msg("$name: the module is not valid: ${e.to_text()}")
+    }
+}
+
+priv fn compile(name: str, values: bool) -> Vec<u8> needs { std.r#test.Asserts } {
+    let out = emela.codegen_wasm.tests.common.to_output_with(PROGRAM, emela.codegen_wasm.WasmOptions { values, ..emela.codegen_wasm.WasmOptions.default() })
+    validate(name, out.module)
+    out.module
+}
+
+/// The results of every function with several results.
+priv fn multi(c: Calls) -> Vec<Vec<bwasm.ValType>> {
+    let out: Vec<Vec<bwasm.ValType>> = []
+    for s in c.sigs {
+        if s.results.len() > 1 {
+            out.push(s.results.clone())
+        }
+    }
+    out
+}
+
+/// Whether some function of `c` has the signature `params -> results`.
+priv fn has(c: Calls, params: [bwasm.ValType], results: [bwasm.ValType]) -> bool {
+    for s in c.sigs {
+        if s.params.view_of() == params && s.results.view_of() == results {
+            return true
+        }
+    }
+    false
+}
+
+/// A value type as `wasmparser` debug-prints it.
+priv fn val_name(t: bwasm.ValType) -> str {
+    match t {
+        .I32 => "I32"
+        .I64 => "I64"
+        .F32 => "F32"
+        .F64 => "F64"
+        .V128 => "V128"
+        .Ref(_) => "Ref"
+    }
+}
+
+/// A list of result lists as `{:?}` prints `Vec<Vec<ValType>>`.
+priv fn show_lists(lists: [Vec<bwasm.ValType>]) -> str {
+    let outer: Vec<str> = []
+    for l in lists {
+        let inner: Vec<str> = []
+        for t in l {
+            inner.push(val_name(t))
+        }
+        outer.push("[${std.text.join(inner, ", ")}]")
+    }
+    "[${std.text.join(outer, ", ")}]"
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "direct_calls_flatten_the_signature_and_agree_with_the_boxed_form" {
+    provide { std.sys.Host } {
+        let off = compile("abi-off", false)
+        let on = compile("abi-on", true)
+        if off == on {
+            std.r#test.fail_msg("the option must change the direct-call ABI")
+        }
+
+        let off_calls = calls(off)
+        let on_calls = calls(on)
+        std.r#test.assert_eq("the function index space", off_calls.sigs.len(), on_calls.sigs.len())
+
+        // The boxed form has no function with several results; the flattened form has the record and
+        // tuple results of `bump`, `mix`, `swap` and the nested construction in them.
+        let off_multi = multi(off_calls)
+        if !off_multi.is_empty() {
+            std.r#test.fail_msg("the boxed form has no function with several results: ${show_lists(off_multi)}")
+        }
+        let on_multi = multi(on_calls)
+        if on_multi.len() < 3 {
+            std.r#test.fail_msg("the flattened form has several results: ${show_lists(on_multi)}")
+        }
+        if !on_multi.contains([.I32, .I32]) {
+            std.r#test.fail_msg("a `Point` result is two `i32` results: ${show_lists(on_multi)}")
+        }
+        if !on_multi.contains([.I32, .F64]) {
+            std.r#test.fail_msg("a `Mixed` or tuple result is an `i32` and an `f64`: ${show_lists(on_multi)}")
+        }
+        if !has(on_calls, [.I32, .I32], [.I32, .I32]) {
+            std.r#test.fail_msg("a `Point -> Point` function is two parameters and two results")
+        }
+        if !has(on_calls, [.I32, .I32, .I32], [.I32, .I32]) {
+            std.r#test.fail_msg("an `(Int, Point) -> Point` function is three parameters and two results")
+        }
+        if !has(on_calls, [.I32, .F64], [.I32, .F64]) {
+            std.r#test.fail_msg("a tuple function is its two leaves")
+        }
+        if !has(on_calls, [.I32, .I32, .I32, .I32], [.I32, .I32]) {
+            std.r#test.fail_msg("`(Int, Point) -> Point` with its evidence table is four parameters")
+        }
+        if !has(on_calls, [.I32, .I32, .I32, .F64, .I32], [.I32, .F64]) {
+            std.r#test.fail_msg("`(Point, Mixed, Int) -> Mixed` is its five parameters and two results")
+        }
+        if !has(on_calls, [.I32, .I32, .I32, .F64, .I32, .I32, .I32], [.I32]) {
+            std.r#test.fail_msg("a five-parameter function spreads its two records")
+        }
+
+        // A record passed to or returned from a direct function no longer goes through the
+        // allocator: at least one callee with the allocator's `(i32, i32) -> i32` signature lost
+        // calls, and none gained.
+        let lost: u64 = 0
+        for i in 0..std.num.min(off_calls.counts.len(), on_calls.counts.len()) {
+            let before = off_calls.counts[i]
+            let after = on_calls.counts[i]
+            if before == after {
+                continue
+            }
+            let sig = off_calls.sigs[i]
+            if sig.params.view_of() == [.I32, .I32] && sig.results.view_of() == [.I32] {
+                if !(before > after) {
+                    std.r#test.fail_msg("a by-value record must stop calling `alloc`")
+                }
+                lost += 1
+            }
+        }
+        if lost < 1 {
+            std.r#test.fail_msg("the allocator lost calls")
+        }
+
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("abi-off-run")?, off)?
+        let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("abi-on-run")?, on)?
+        std.r#test.assert_eq("the by-value ABI changed what the program prints", off_run, on_run)
+        std.r#test.assert_eq(on_run.stderr, on_run.code, 0)
+        std.r#test.assert_eq("stdout", on_run.stdout, STDOUT)
+        std.r#test.assert_eq("stderr", on_run.stderr, OUTPUT)
+    }
+}
+
+/// Compiles `PROGRAM` without the LIR optimisation passes, with the by-value ABI on or off.
+priv fn compile_unoptimized(name: str, values: bool) -> Vec<u8> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower([("main.emel", PROGRAM)], .Exported) {
+        .Ok(m) => m
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: lowering failed: ${std.text.join(errors, "\n")}")
+            return []
+        }
+    }
+    let out = match emela.codegen_wasm.compile_with_wasm_options(m, .Main, false, emela.lir.opt.Options.default(), emela.codegen_wasm.WasmOptions { values, ..emela.codegen_wasm.WasmOptions.default() }) {
+        .Ok(out) => out
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return []
+        }
+    }
+    validate(name, out.module)
+    out.module
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "direct_calls_agree_without_the_lir_passes" {
+    provide { std.sys.Host } {
+        let off = compile_unoptimized("abi-off-noopt", false)
+        let on = compile_unoptimized("abi-on-noopt", true)
+        if off == on {
+            std.r#test.fail_msg("the option must change the direct-call ABI")
+        }
+
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("abi-off-noopt-run")?, off)?
+        let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("abi-on-noopt-run")?, on)?
+        std.r#test.assert_eq("the by-value ABI changed what the unoptimised program prints", off_run, on_run)
+        std.r#test.assert_eq(on_run.stderr, on_run.code, 0)
+        std.r#test.assert_eq("stdout", on_run.stdout, STDOUT)
+        std.r#test.assert_eq("stderr", on_run.stderr, OUTPUT)
+
+        // And the LIR passes do not change what it prints either.
+        let optimized = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("abi-on-run-again")?, compile("abi-on-again", true))?
+        std.r#test.assert_eq("the LIR passes", on_run, optimized)
+    }
+}
+
+/// The memory each program may grow to: six 64 KiB pages, as in `tests/programs/memory.rs`.
+priv const LIMIT: u32 = 6 * 65536
+
+/// A recursion that keeps one record live across each recursive call: `p` is read after the
+/// call, so the boxed form holds one heap object per live frame and the by-value form holds its
+/// leaves in wasm locals.
+priv const RECURSION: str = r#"
+type Cell(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int)
+
+fn walk(n: Int, p: Cell) -> Int {
+  if n == 0 {
+    p.a
+  } else {
+    q = Cell(a: p.a + 1, b: p.b, c: p.c, d: p.d, e: p.e, f: p.f, g: p.g, h: p.h, i: p.i, j: p.j)
+    r = walk(n - 1, q)
+    p.j + r
+  }
+}
+
+fn main() {
+  p = Cell(a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 1)
+  dbg(walk(4000, p))
+}
+"#
+
+/// Runs `src` under `LIMIT` with the options; `None` without `wasmtime`.
+priv fn run_limited(name: str, src: str, values: bool) -> Option<emela.codegen_wasm.tests.common.Run> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+        return .None
+    }
+    let out = emela.codegen_wasm.tests.common.to_output_with(src, emela.codegen_wasm.WasmOptions { values, ..emela.codegen_wasm.WasmOptions.default() })
+    validate(name, out.module)
+    let run = emela.codegen_wasm.tests.common.run_bytes_with_command(emela.codegen_wasm.tests.common.out_dir(name)?, out.module) { mut command =>
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "max-memory-size=$LIMIT")
+        // The guest must see `memory.grow` return -1 and run its own failure path.
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "trap-on-grow-failure=n")
+    }?
+    .Some(run)
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "a_value_live_across_recursion_uses_no_heap" {
+    provide { std.sys.Host } {
+        // Each live frame of the boxed form holds one `Cell`: ten 8-byte slots and the header is
+        // 96 bytes, so 4000 frames is more than the six pages the by-value form runs in.
+        let .Some(boxed) = run_limited("abi-recursion-off", RECURSION, false)? else {
+            return
+        }
+        if boxed.code == 0 {
+            std.r#test.fail_msg("the boxed form must exceed the memory limit: ${boxed.stderr}")
+        }
+        let .Some(by_value) = run_limited("abi-recursion-on", RECURSION, true)? else {
+            std.r#test.fail_msg("wasmtime is present")
+            return
+        }
+        std.r#test.assert_eq("the by-value form: ${by_value.stderr}", by_value.code, 0)
+        std.r#test.assert_eq("stderr", by_value.stderr, "8000\n")
+    }
+}
