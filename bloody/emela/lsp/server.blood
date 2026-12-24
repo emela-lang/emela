@@ -1292,12 +1292,20 @@ pub fn run_stdio(version: str, frontend: Frontend) -> Result<(), str> needs { em
     let serve = Serve.new(frontend, .Some(Bundled.in_home(version)))
     let conn = blsp.StdioConnection.new()
     loop {
-        let .Ok(first) = try conn.recv() else {
-            // A framing error ends the reader, as it ends `lsp-server`'s; the server then sees
-            // the end of its input.
-            serve.end_of_input()
-            write_all(mut conn, serve.take_outbox())
-            return .Err("malformed LSP payload")
+        let first = conn.recv() catch {
+            blsp.ProtocolError { message } => {
+                // A framing error or a malformed body ends the reader, as it ends
+                // `lsp-server`'s, after the messages before it; the server then sees the end of
+                // its input. When that ends serving normally, the reader's error is what
+                // `emela lsp` reports (`IoThreads::join`).
+                serve.end_of_input()
+                write_all(mut conn, serve.take_outbox())
+                let result = serve.result()
+                if result.is_err() {
+                    return result
+                }
+                return .Err(message)
+            }
         }
         let .Some(m) = first else {
             serve.end_of_input()
@@ -1306,7 +1314,7 @@ pub fn run_stdio(version: str, frontend: Frontend) -> Result<(), str> needs { em
         }
         // `lsp-server`'s reader stops reading after `exit`.
         let batch: Vec<blsp.Message> = [m]
-        let extra: Vec<blsp.Message> = (try conn.recv_buffered()).ok() ?? []
+        let extra: Vec<blsp.Message> = conn.recv_buffered()
         batch.append_move(extra)
         for msg in move batch {
             let is_exit = msg is .Notification(n) && n.method == blsp.method.EXIT
