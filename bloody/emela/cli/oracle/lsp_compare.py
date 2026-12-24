@@ -668,6 +668,21 @@ def pretty(frames):
     return "\n".join(out).splitlines()
 
 
+def same_but_rename_order(e, a, step):
+    """Whether two rename responses differ only in the order of the files in `changes`: the Rust
+    server keeps them in a `HashMap`, whose order varies from run to run."""
+    if step[0] != "send" or step[1].get("method") != "textDocument/rename" or len(e) != len(a):
+        return False
+    for x, y in zip(e, a):
+        try:
+            jx, jy = json.loads(frame_body(x)), json.loads(frame_body(y))
+        except ValueError:
+            return False
+        if json.dumps(jx, sort_keys=True) != json.dumps(jy, sort_keys=True) or len(x) != len(y):
+            return False
+    return True
+
+
 def compare_case(n, case):
     base = os.path.join(WORK, "cases", str(n))
     home = os.path.join(WORK, "homes", str(n))
@@ -676,11 +691,14 @@ def compare_case(n, case):
     materialize(case, base, home)
     actual, blood_code, blood_err = run_session(BLOOD, case, base, home, [len(f) for f in expected])
     report = []
+    unordered = []
     differing = 0
     for i in range(max(len(expected), len(actual))):
         e = expected[i] if i < len(expected) else []
         a = actual[i] if i < len(actual) else []
-        if e != a:
+        if e != a and i < len(case.steps) and same_but_rename_order(e, a, case.steps[i]):
+            unordered.append(i)
+        elif e != a:
             differing += 1
             label = describe(case.steps[i]) if i < len(case.steps) else "(after the input ended)"
             diff = list(difflib.unified_diff(pretty(e), pretty(a), "oracle", "blood", lineterm="", n=2))
@@ -695,6 +713,8 @@ def compare_case(n, case):
         report.append(f"  stderr:\n    oracle: {oracle_err[:500]!r}\n    blood:  {blood_err[:500]!r}")
     make_writable_and_remove(base)
     make_writable_and_remove(home)
+    if unordered:
+        report.append(f"  (expected) the files of a rename in another order (Rust's HashMap): steps {unordered}")
     return case.name, len(case.steps), sum(len(f) for f in expected), differing, report
 
 
@@ -715,7 +735,8 @@ def main():
             results.append((name, steps, messages, differing))
             if differing:
                 print(f"DIFFERS {name} ({differing} steps)")
-                print("\n".join(report))
+            if report:
+                print("\n".join(report) if differing else f"{name}:\n" + "\n".join(report))
             sys.stdout.flush()
     bad = [r for r in results if r[3]]
     print(f"\n{len(results)} sessions, {sum(r[1] for r in results)} steps, "
