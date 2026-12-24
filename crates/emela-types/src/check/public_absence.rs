@@ -56,7 +56,7 @@ pub(crate) fn check(
         let Some(items) = program.modules.get(module) else {
             continue;
         };
-        if items.is_core || !items.option_error_operators {
+        if items.is_core || !items.sees_feature(emela_resolve::OPTION_ERROR_OPERATORS) {
             continue;
         }
         let parent_pub = || data.parent.is_some_and(|p| program.defs[p].is_pub);

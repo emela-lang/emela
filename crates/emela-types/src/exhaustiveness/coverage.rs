@@ -24,7 +24,7 @@ pub(crate) struct Shapes<'a> {
     pub(crate) ty_table: &'a TyTable,
     pub(crate) sigs: &'a Signatures,
     /// The module whose matches are checked sees the definitions of `unsigned-int`
-    /// (`ModuleItems::unsigned_int`). Otherwise the variants of the feature are hidden.
+    /// (`ModuleItems::sees_feature`). Otherwise the variants of the feature are hidden.
     pub(crate) unsigned_int: bool,
 }
 

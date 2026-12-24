@@ -415,7 +415,7 @@ impl BodyInfer<'_> {
         let (RowElem::Bound(i), Some(handler)) = (e, self.checked_handler) else {
             return Vec::new();
         };
-        if !self.program.modules.iter().any(|(_, m)| m.generator) {
+        if !self.program.any_feature(emela_resolve::GENERATOR) {
             return Vec::new();
         }
         let Some(caps) = self.ty_table.decl_caps(handler) else {

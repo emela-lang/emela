@@ -180,10 +180,17 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Whether the module being checked enables the experimental feature `generator`.
+    /// Whether the module being checked is written for the experimental feature `generator`: it
+    /// enables the feature, or is part of the bundled core of a program where some module does.
     pub(super) fn generator(&self) -> bool {
-        matches!(self.module, DefModule::Source(m)
-            if self.program.modules.get(m).is_some_and(|items| items.generator))
+        let DefModule::Source(m) = self.module else {
+            return false;
+        };
+        match self.program.modules.get(m) {
+            Some(items) if items.is_core => self.program.any_feature(emela_resolve::GENERATOR),
+            Some(items) => items.enables_feature(emela_resolve::GENERATOR),
+            None => false,
+        }
     }
 
     /// The capability-bound type on whose values the operation `op` of a built-in effect is

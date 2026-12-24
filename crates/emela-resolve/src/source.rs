@@ -382,9 +382,12 @@ impl ModuleMap {
 
     /// Whether the experimental feature `name` is enabled for a module ([`Self::set_features`]).
     pub fn has_feature(&self, id: ModuleId, name: &str) -> bool {
-        self.features
-            .get(&id)
-            .is_some_and(|names| names.iter().any(|n| n == name))
+        self.features(id).iter().any(|n| n == name)
+    }
+
+    /// The experimental features enabled for a module ([`Self::set_features`]).
+    pub fn features(&self, id: ModuleId) -> &[SmolStr] {
+        self.features.get(&id).map_or(&[], Vec::as_slice)
     }
 
     /// Whether some module enables the experimental feature `name` ([`Self::set_features`]).
