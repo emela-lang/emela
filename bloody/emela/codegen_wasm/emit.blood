@@ -114,9 +114,8 @@ pub fn emit(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.WasmOpt
 ///
 /// The Rust `emit` builds this and wraps it in one function. The port splits it so that a test can
 /// compare the core module with the oracle's (the first module of its component, which the
-/// component keeps byte for byte) while the component encoder is pending, and so that the runtime
-/// can be ported one subtree at a time: `pending` names the parts still to port that the output
-/// reached (see `PORTING.md`).
+/// component keeps byte for byte), and so that the runtime can be ported one subtree at a time:
+/// `pending` names the parts still to port that the output reached (see `PORTING.md`).
 pub struct CoreOutput {
     pub module: Vec<u8>
     pub layout: emela.codegen_wasm.emit.layout.Layout

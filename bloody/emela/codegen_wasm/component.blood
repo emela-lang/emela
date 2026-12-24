@@ -7,11 +7,9 @@
 /// unused one is not an output import. The WIT files (`crates/emela-codegen-wasm/wit/`) are
 /// compiled into the binary, so an installed compiler does not need them on disk.
 ///
-/// Pending: the Rust module uses `wit-parser` and `wit-component`, which `pkg/bwit_parser` and
-/// `pkg/bwit_component` replace (branch `bloody/m2-wit`). Until they are merged,
-/// [[emela.codegen_wasm.component.wrap]] fails with `pending: bwit_component`, and the tests
-/// that need a component are skipped. The core module itself is testable without it
-/// ([[emela.codegen_wasm.emit.emit_core]]).
+/// The world text is in `wit.blood`, written by `tools/embed_wit.sh`. The Rust module parses each
+/// combination of optional imports once and keeps it in a `OnceLock`; the port has no global
+/// state and resolves the world on each call, which gives the same component.
 namespace emela.codegen_wasm.component
 
 /// The optional interfaces to add to the command world. The runtime always uses stdout, stderr
@@ -46,6 +44,103 @@ pub fn OptionalImports.bits(o: OptionalImports) -> u64 {
 /// The marker in `wit/emela.wit` where the used optional imports are inserted.
 pub const OPTIONAL_MARKER: str = "  // @optional-imports"
 
+/// The command world (or the service world) with the used optional imports inserted at
+/// [[emela.codegen_wasm.component.OPTIONAL_MARKER]].
+pub fn world_source(optional: OptionalImports) -> Result<str, str> {
+    let world = if optional.service { SERVICE_WORLD } else { WORLD }
+    let .Some(at) = find(world, OPTIONAL_MARKER, 0) else {
+        return .Err("the command world has no `$OPTIONAL_MARKER` marker")
+    }
+    let rest = at + OPTIONAL_MARKER.len()
+    if find(world, OPTIONAL_MARKER, rest).is_some() {
+        return .Err("the command world has more than one `$OPTIONAL_MARKER` marker")
+    }
+    let out: str = world[..at].clone()
+    out.push(optional_import_lines(optional))
+    out.push(world[rest..])
+    .Ok(out)
+}
+
+/// The byte offset of the first `needle` in `text` at or after `from`.
+priv fn find(text: str, needle: str, from: u64) -> Option<u64> {
+    try {
+        .Some(text.find_from(needle, from)?)
+    } catch {
+        NotFound { .. } => .None
+    }
+}
+
+/// The vendored WIT dependencies, in dependency order: `sockets` and `filesystem` use `clocks`,
+/// `wasi:cli` uses all of them, and `wasi:http` uses `wasi:cli` and `wasi:clocks`.
+pub fn deps() -> Vec<(str, str)> {
+    [
+        ("deps/random.wit", RANDOM),
+        ("deps/clocks.wit", CLOCKS),
+        ("deps/sockets.wit", SOCKETS),
+        ("deps/filesystem.wit", FILESYSTEM),
+        ("deps/cli.wit", CLI),
+        ("deps/http.wit", HTTP)
+    ]
+}
+
+/// The world a compiled program is wrapped in.
+pub fn resolve(optional: OptionalImports) -> Result<(bwit_parser.Resolve, bwit_parser.WorldId), str> {
+    let r = bwit_parser.Resolve.new()
+    for dep in deps() {
+        let loaded: Result<(), str> = try {
+            r.push_str(dep.0, dep.1)?
+            .Ok(())
+        } catch {
+            e => .Err("cannot load the vendored WIT `${dep.0}`: $e")
+        }
+        loaded?
+    }
+    let world = world_source(optional)?
+    let pushed: Result<bwit_parser.PackageId, str> = try {
+        .Ok(r.push_str("emela.wit", world)?)
+    } catch {
+        e => .Err("cannot load the command world: $e")
+    }
+    let pkg = pushed?
+    let name = if optional.service { "service" } else { "emela" }
+    let selected: Result<bwit_parser.WorldId, str> = try {
+        .Ok(r.select_world([pkg], .Some(name))?)
+    } catch {
+        e => .Err("cannot select the command world: $e")
+    }
+    let id = selected?
+    .Ok((r, id))
+}
+
+/// Wraps `core` (the encoded core module) into a component.
+pub fn wrap(core: [u8], optional: OptionalImports) -> Result<Vec<u8>, str> {
+    let (r, world) = resolve(optional)?
+    let bytes = std.slice.to_vec(core)
+    // Use the canonical `@0.3.0` names so the component matches the p3 WIT the host implements.
+    let embedded: Result<(), str> = try {
+        bwit_component.embed_component_metadata(mut bytes, r, world, .UTF8, true)?
+        .Ok(())
+    } catch {
+        e => .Err("cannot embed the component metadata: $e")
+    }
+    embedded?
+    let encoder = bwit_component.ComponentEncoder.new()
+    let loaded: Result<(), str> = try {
+        encoder.module(bytes)?
+        .Ok(())
+    } catch {
+        e => .Err("the core module does not match the command world: $e")
+    }
+    loaded?
+    encoder.validate(true)
+    let encoded: Result<Vec<u8>, str> = try {
+        .Ok(encoder.encode()?)
+    } catch {
+        e => .Err("cannot encode the component: $e")
+    }
+    encoded
+}
+
 /// The import lines the combination adds at [[emela.codegen_wasm.component.OPTIONAL_MARKER]], with
 /// the trailing newline trimmed (`world_source` in Rust inserts `imports.trim_end()`).
 pub fn optional_import_lines(optional: OptionalImports) -> str {
@@ -67,11 +162,4 @@ pub fn optional_import_lines(optional: OptionalImports) -> str {
         imports.push("  import wasi:filesystem/preopens@0.3.0;\n")
     }
     imports.trim_end()
-}
-
-/// Wraps `core` (the encoded core module) into a component.
-///
-/// Pending: `pkg/bwit_component` (see the module documentation).
-pub fn wrap(core: [u8], optional: OptionalImports) -> Result<Vec<u8>, str> {
-    .Err("pending: bwit_component")
 }

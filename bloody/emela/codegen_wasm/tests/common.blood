@@ -198,19 +198,82 @@ pub fn run(name: str, src: str) -> Option<Run> needs { std.sys.Env, std.sys.Fs, 
 
 /// The interfaces the output component itself imports, in the component's order.
 ///
-/// Pending: `pkg/bwit_component` (reading the component's own import section). The tests that use
-/// it are skipped until the component encoder exists.
+/// Nested shims have imports of their own (`[task-return]run`, for example); they are internal to
+/// the encoder and not part of the component's interface. `bwasm.read` keeps the component's own
+/// sections as bytes, so this reads the names of its import section (id 10).
 pub fn component_imports(bytes: [u8]) -> Vec<str> needs { std.r#test.Asserts } {
-    std.r#test.fail_msg("pending: bwit_component")
-    []
+    top_level_names(bytes, 10)
 }
 
-/// The interfaces the output component itself exports, in the component's order.
-///
-/// Pending: `pkg/bwit_component`, as [[emela.codegen_wasm.tests.common.component_imports]].
+/// The interfaces the output component itself exports, in the component's order (its export
+/// section, id 11).
 pub fn component_exports(bytes: [u8]) -> Vec<str> needs { std.r#test.Asserts } {
-    std.r#test.fail_msg("pending: bwit_component")
-    []
+    top_level_names(bytes, 11)
+}
+
+/// The names of the entries of the component's own import (`id` 10) or export (`id` 11) sections.
+priv fn top_level_names(bytes: [u8], id: u8) -> Vec<str> needs { std.r#test.Asserts } {
+    let out: Vec<str> = []
+    let names: Result<(), str> = try {
+        let parsed = bwasm.read.parse(bytes)?
+        if parsed is .Component(c) {
+            for s in c.sections {
+                if s is .Raw { id: sid, data, .. } && sid == id {
+                    section_names(data, id == 11, mut out)?
+                }
+            }
+        }
+        .Ok(())
+    } catch {
+        e => .Err(e.to_text())
+    }
+    if names is .Err(message) {
+        std.r#test.fail_msg("the component does not parse: $message")
+    }
+    out
+}
+
+/// Reads an import or export section: a count, then per entry a name (`0x00` or `0x01`, then the
+/// string) and its descriptor, which is skipped.
+priv fn section_names(data: [u8], exports: bool, mut out: Vec<str>) fails { bwasm.Error } {
+    let c = bwasm.read.Cursor { pos: 0, end: data.len() }
+    let count = bwasm.read.var_u32(data, mut c)?
+    for _ in 0..count {
+        let _ = bwasm.read.byte(data, mut c)?
+        out.push(bwasm.read.name(data, mut c)?)
+        if exports {
+            // The sort and index, then an optional type ascription.
+            if bwasm.read.byte(data, mut c)? == 0x00 {
+                let _ = bwasm.read.byte(data, mut c)?
+            }
+            let _ = bwasm.read.var_u32(data, mut c)?
+            if bwasm.read.byte(data, mut c)? == 0x01 {
+                extern_desc(data, mut c)?
+            }
+        } else {
+            extern_desc(data, mut c)?
+        }
+    }
+}
+
+/// Skips an `externdesc`. The output's imports and exports are instances, functions and types.
+priv fn extern_desc(data: [u8], mut c: bwasm.read.Cursor) fails { bwasm.Error } {
+    let sort = bwasm.read.byte(data, mut c)?
+    match sort {
+        0x00 => {
+            let _ = bwasm.read.byte(data, mut c)?
+            let _ = bwasm.read.var_u32(data, mut c)?
+        }
+        0x01 | 0x04 | 0x05 => {
+            let _ = bwasm.read.var_u32(data, mut c)?
+        }
+        0x03 => {
+            if bwasm.read.byte(data, mut c)? == 0x00 {
+                let _ = bwasm.read.var_u32(data, mut c)?
+            }
+        }
+        _ => fail bwasm.read.error(c.pos, "unsupported externdesc 0x${bwasm.hex(sort.to_u64())} in a test component")
+    }
 }
 
 // ---- the port's comparison with the oracle ----
