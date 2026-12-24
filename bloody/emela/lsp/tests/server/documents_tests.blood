@@ -325,6 +325,7 @@ test "registers_file_watchers_when_the_client_can" {
     provide { std.sys.Host, emela.lsp.tests.server.Disk(disk) } {
         let client = emela.lsp.tests.server.Client.initialize_on(.Some("/app"), capabilities, .ParseOnly)
         let m = client.recv()
+        assert m is .Request(_)
         let .Request(request) = m else {
             std.r#test.fail_msg("not registerCapability: ${emela.lsp.debug_message(m)}")
             return
@@ -388,9 +389,12 @@ test "unsupported_requests_get_an_error" {
     provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
         let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
         let id = client.request("textDocument/codeLens", "{}")
-        match client.recv() {
+        let m = client.recv()
+        assert m is .Response(_)
+        match m {
             .Response(response) => {
                 assert response.id == id
+                assert response.result is .Err(_)
                 let .Err(e) = response.result else {
                     std.r#test.fail_msg("not an error")
                     return

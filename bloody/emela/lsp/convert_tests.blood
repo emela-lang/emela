@@ -52,6 +52,7 @@ test "labels_notes_and_locations" {
 
 test "uri_round_trip" {
     let path = "/tmp/my project (1)/日本.emel"
+    assert emela.lsp.path_to_uri(path) is .Some(_)
     let .Some(uri) = emela.lsp.path_to_uri(path) else {
         std.r#test.fail_msg("no URI")
         return
