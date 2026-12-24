@@ -92,7 +92,22 @@ pub(super) const P_REPR: u32 = HDR + 88;
 /// a diagnostic is built.
 const P_PREFIX: u32 = HDR + 96;
 const P_DESC: u32 = HDR + 104;
-const P_SLOTS: i32 = 14;
+/// 1 while the implementation has suspended and not ended.
+pub(super) const P_OPEN: u32 = HDR + 112;
+/// 1 once the caller was dropped while the implementation was open: the implementation is unwound,
+/// and the caller's continuation, kept in the next slots, after it (`fb_drop_wait`).
+pub(super) const P_ORPHANED: u32 = HDR + 120;
+/// Ref: the fiber of the caller to unwind, or 0.
+pub(super) const P_AFTER_FIBER: u32 = HDR + 128;
+/// Ref: its continuation.
+pub(super) const P_AFTER_CHAIN: u32 = HDR + 136;
+/// Ref: the operation call whose implementation the caller is, if it is one.
+pub(super) const P_AFTER_PERF: u32 = HDR + 144;
+/// Whose continuation the caller is (`WE_MAIN`, ...).
+pub(super) const P_AFTER_END: u32 = HDR + 152;
+/// raw: the `cur_impl` of the caller.
+const P_PREVIMPL: u32 = HDR + 160;
+const P_SLOTS: i32 = 21;
 
 /// A frame's slots.
 const F_RESUME: u32 = HDR;
@@ -332,9 +347,26 @@ fn perform_new(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(P);
     ins.i32_const(0);
     ins.i32_store(mem(P_IMPL, 4));
+    for slot in [
+        P_NEXT,
+        P_OPEN,
+        P_ORPHANED,
+        P_AFTER_FIBER,
+        P_AFTER_CHAIN,
+        P_AFTER_PERF,
+        P_AFTER_END,
+    ] {
+        ins.local_get(P);
+        ins.i32_const(0);
+        ins.i32_store(mem(slot, 4));
+    }
     ins.local_get(P);
+    ins.i32_const(super::plan(b).cur_impl as i32);
+    ins.i32_load(mem(0, 4));
+    ins.i32_store(mem(P_PREVIMPL, 4));
+    ins.i32_const(super::plan(b).cur_impl as i32);
     ins.i32_const(0);
-    ins.i32_store(mem(P_NEXT, 4));
+    ins.i32_store(mem(0, 4));
     // Remember the caller's `cur_main` and mark the implementation as not the main continuation.
     ins.i32_const(super::plan(b).cur_main as i32);
     ins.i32_load(mem(0, 4));
@@ -549,6 +581,10 @@ fn perform_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(P);
     ins.i32_load(mem(P_PREVMAIN, 4));
     ins.i32_store(mem(0, 4));
+    ins.i32_const(super::plan(b).cur_impl as i32);
+    ins.local_get(P);
+    ins.i32_load(mem(P_PREVIMPL, 4));
+    ins.i32_store(mem(0, 4));
     ins.global_get(G_SUSPENDING);
     ins.if_(BlockType::Empty);
     // The implementation suspended. Take the continuation captured inside the call (the C
@@ -578,6 +614,9 @@ fn perform_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
     ins.local_get(W);
     ins.if_(BlockType::Empty);
+    ins.local_get(P);
+    ins.i32_const(1);
+    ins.i32_store(mem(P_OPEN, 4));
     ins.local_get(W);
     ins.local_get(CHAIN);
     ins.i32_const(super::WE_IMPL);

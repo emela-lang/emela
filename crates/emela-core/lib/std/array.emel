@@ -135,7 +135,75 @@ fn find_index_from[A](a: Array[A], f: fn(A) -> Bool, i: Int) -> Option[Int] {
 
 ## Sorts in the order of `f`. Stable, with the same result as `List.sort_by`.
 pub fn sort_by[A](a: Array[A], f: fn(A, A) -> Ordering) -> Array[A] {
-  from_list(to_list(a).sort_by(f))
+  sort_runs(a, a, f, 1, size(a))
+}
+
+# The merge sort of `List.sort_by` between two arrays: the runs of `width` elements are merged in
+# pairs, from the first, so `f` gets the same calls in the same order.
+fn sort_runs[A](
+  from: Array[A],
+  onto: Array[A],
+  f: fn(A, A) -> Ordering,
+  width: Int,
+  n: Int,
+) -> Array[A] {
+  if width >= n {
+    from
+  } else {
+    mid = run_end(0, width, n)
+    merged = merge_runs(from, onto, f, width, n, 0, mid, mid, run_end(mid, width, n), 0)
+    sort_runs(merged, from, f, run_end(width, width, n), n)
+  }
+}
+
+# `at + width`, but at most `n`. Does not overflow.
+fn run_end(at: Int, width: Int, n: Int) -> Int {
+  if n - at <= width { n } else { at + width }
+}
+
+# Merges `from[i..mid]` and `from[j..end]` onto `onto` from `k`, and then the pairs after them. One
+# loop for all pairs of a pass, so that a target that copies `onto` once per loop copies it once
+# per pass. Takes from the first run unless its element is Greater, which keeps equal elements in
+# order.
+fn merge_runs[A](
+  from: Array[A],
+  onto: Array[A],
+  f: fn(A, A) -> Ordering,
+  width: Int,
+  n: Int,
+  i: Int,
+  mid: Int,
+  j: Int,
+  end: Int,
+  k: Int,
+) -> Array[A] {
+  if i < mid && j < end {
+    get(from, i) match {
+      Some(x) -> get(from, j) match {
+        Some(y) -> f(x, y) match {
+          Greater -> merge_runs(from, set(onto, k, y), f, width, n, i, mid, j + 1, end, k + 1)
+          _       -> merge_runs(from, set(onto, k, x), f, width, n, i + 1, mid, j, end, k + 1)
+        }
+        None -> onto
+      }
+      None -> onto
+    }
+  } else if i < mid {
+    get(from, i) match {
+      Some(x) -> merge_runs(from, set(onto, k, x), f, width, n, i + 1, mid, j, end, k + 1)
+      None    -> onto
+    }
+  } else if j < end {
+    get(from, j) match {
+      Some(y) -> merge_runs(from, set(onto, k, y), f, width, n, i, mid, j + 1, end, k + 1)
+      None    -> onto
+    }
+  } else if end < n {
+    next = run_end(end, width, n)
+    merge_runs(from, onto, f, width, n, end, next, next, run_end(next, width, n), k)
+  } else {
+    onto
+  }
 }
 
 ## Sorts in the Ord order. Stable.

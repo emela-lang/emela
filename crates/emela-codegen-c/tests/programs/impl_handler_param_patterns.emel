@@ -1,0 +1,37 @@
+# The parameters of the fns of impls and handlers are patterns, matched from left to right before
+# the body (`[fn.decl]`). The labels of a call are those of the declaration (`[trait.impl]`,
+# `[effect.handler]`).
+type Pair(left: Int, right: Int)
+
+trait Merge {
+  fn merge(self, pair: (Int, Int), extra: Pair) -> Int
+}
+
+impl Pair: Merge {
+  fn merge(self, (a, b), Pair(left:, right: _): Pair) { self.left * 1000 + a * 100 + b * 10 + left }
+}
+
+effect Store {
+  fn add(entry: (String, Int), base: Int) -> Int
+  suspend fn ask(key: String, fallback: Int) -> Int
+}
+
+handler Memory(offset: Int): Store {
+  init(offset: Int) { Self(offset:) }
+
+  fn add((_, value), base: Int) { value + base + self.offset }
+
+  suspend fn ask(_, fallback, resume: fn(Int) -> ()) { resume(fallback + self.offset) }
+}
+
+fn main() {
+  p = Pair(left: 7, right: 0)
+  dbg(Merge.merge(p, (1, 2), Pair(left: 3, right: 4)))
+  dbg(p.merge(extra: Pair(left: 5, right: 6), pair: (8, 9)))
+  with s = Memory(offset: 1) {
+    dbg(s.add(("x", 10), 20))
+    dbg(s.add(base: 2, entry: ("y", 3)))
+    dbg(s.ask("k", 41))
+  }
+  ()
+}

@@ -438,6 +438,45 @@ fn emela_cc_args_come_after_the_sources() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `[target]`: a multiplication and an addition of Float are rounded one after the other on every
+/// target. The flags let the C compiler use a fused instruction, which rounds once: the result
+/// would be 2^-60 (`8.673617379884035e-19`).
+#[test]
+fn a_product_and_a_sum_are_rounded_separately() {
+    if !have_cc() {
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    let flags: &[&str] = if std::is_x86_feature_detected!("fma") {
+        &["-std=gnu11", "-mfma"]
+    } else {
+        eprintln!("the CPU has no fused instruction: checking without it");
+        &["-std=gnu11"]
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let flags: &[&str] = &["-std=gnu11"];
+    // `x` is 1 + 2^-30 and `y` is 1 + 2^-29, so `x * x` is `y + 2^-60`, which rounds to `y`.
+    let main = r##"fn read(s: String) -> Float {
+  Float.parse(s) escape {
+    ParseError(_) -> 0.0
+  }
+}
+
+fn main() {
+  x = read("1.0000000009313226")
+  y = read("1.0000000018626451")
+  dbg(x * x - y)
+  ()
+}
+"##;
+    let cc = cc_command().0;
+    let (analysis, output) = run_c("fp-contract", main, &mut CoreC::with_cc(&cc, flags));
+    assert_eq!(codes(&analysis), []);
+    let output = output.unwrap();
+    assert_eq!(text(&output.stderr), "0.0\n");
+    assert_eq!(output.code, 0);
+}
+
 #[test]
 fn tests_run_natively() {
     if !have_cc() {

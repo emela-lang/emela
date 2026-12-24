@@ -368,10 +368,7 @@ impl<'a> Resolver<'a> {
                 items: Vec::new(),
                 is_core: self.modules.is_core(module),
                 traits: Vec::new(),
-                option_error_operators: self.modules.is_core(module)
-                    || self
-                        .modules
-                        .has_feature(module, crate::OPTION_ERROR_OPERATORS),
+                features: self.modules.features(module).to_vec(),
             },
         );
     }
@@ -471,7 +468,7 @@ impl<'a> Resolver<'a> {
             .flatten()
             .copied()
             .filter(|&d| target == from || self.program.defs[d].is_pub)
-            .filter(|&d| !self.hidden_experimental(from, d))
+            .filter(|&d| !self.program.hides_experimental(from, d))
             .collect()
     }
 
@@ -803,7 +800,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .filter_map(|&ns| {
                 let entry = self.scopes[target].get(ns, &name)?;
-                (!entry.imported && !self.hidden_experimental(module, entry.target))
+                (!entry.imported && !self.program.hides_experimental(module, entry.target))
                     .then_some((ns, entry.target))
             })
             .collect();
@@ -924,7 +921,7 @@ impl<'a> Resolver<'a> {
             for (name, entry) in &self.scopes[module].names[ns as usize] {
                 let shadows = self.prelude[ns as usize]
                     .get(name)
-                    .is_some_and(|&def| !self.hidden_experimental(module, def));
+                    .is_some_and(|&def| !self.program.hides_experimental(module, def));
                 if (shadows || name == EXTERNAL)
                     && let Some(range) = entry.range
                 {
@@ -936,7 +933,7 @@ impl<'a> Resolver<'a> {
         for (name, variants) in &self.scopes[module].variants {
             let shadows = self.prelude[Ns::Ctor as usize]
                 .get(name)
-                .is_some_and(|&def| !self.hidden_experimental(module, def));
+                .is_some_and(|&def| !self.program.hides_experimental(module, def));
             if shadows {
                 for &v in variants {
                     if let Some(span) = self.program.defs[v].span {
@@ -966,35 +963,8 @@ impl<'a> Resolver<'a> {
                 self.prelude[ns as usize]
                     .get(name)
                     .copied()
-                    .filter(|&def| !self.hidden_experimental(module, def))
+                    .filter(|&def| !self.program.hides_experimental(module, def))
             })
-    }
-
-    /// Whether `def` is a definition of the bundled core that only the experimental feature
-    /// `option-error-operators` provides, and `module` does not enable it (`[intro.experimental]`):
-    /// `Result`, `Ok` and `Err` of the Prelude (`[api.result]`) and `Option.Missing`
-    /// (`[api.option]`). The core itself always sees them.
-    pub(crate) fn hidden_experimental(&self, module: ModuleId, def: DefId) -> bool {
-        if self.modules.is_core(module)
-            || self
-                .modules
-                .has_feature(module, crate::OPTION_ERROR_OPERATORS)
-        {
-            return false;
-        }
-        let data = &self.program.defs[def];
-        let DefModule::Source(owner) = data.module else {
-            return false;
-        };
-        if !self.modules.is_core(owner) {
-            return false;
-        }
-        let names: &[&str] = match self.modules[owner].name.segments() {
-            [m] if m == crate::PRELUDE => &["Result", "Ok", "Err"],
-            [m] if m == "Option" => &["Missing"],
-            _ => return false,
-        };
-        names.contains(&data.name.as_str())
     }
 
     /// The External of `module` if `name` is `External` in the type namespace.
@@ -1081,7 +1051,7 @@ impl<'a> Resolver<'a> {
                     self.prelude[Ns::Type as usize]
                         .get(name)
                         .copied()
-                        .filter(|&d| !self.hidden_experimental(module, d))
+                        .filter(|&d| !self.program.hides_experimental(module, d))
                         .and_then(|d| match self.program.defs[d].kind {
                             DefKind::Trait => Some(DotLeft::Trait(d)),
                             // `Ordering.Less` (`[module.resolution]`).
@@ -1174,7 +1144,7 @@ impl<'a> Resolver<'a> {
                             .then(|| self.external_named(target, ns, name))
                             .flatten()
                     })
-                    .filter(|&def| !self.hidden_experimental(module, def));
+                    .filter(|&def| !self.program.hides_experimental(module, def));
                 let module_name = self.modules[target].name.clone();
                 match found {
                     Some(def) => {
@@ -1282,7 +1252,7 @@ impl<'a> Resolver<'a> {
         };
         if self
             .variant(owner, name)
-            .is_none_or(|v| self.hidden_experimental(module, v))
+            .is_none_or(|v| self.program.hides_experimental(module, v))
         {
             return false;
         }

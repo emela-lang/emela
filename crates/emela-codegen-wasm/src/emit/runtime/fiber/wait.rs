@@ -281,14 +281,18 @@ pub(super) fn unlink_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 }
 
 /// `fb_drop_wait(w)`: a waiting continuation is abandoned (the run stalled, or its fiber is
-/// interrupted). The implementation it waits for is unwound too, innermost first, as an orphan
-/// continuation (`em_drop_wait` of the C runtime).
+/// interrupted) and unwound. A job that unwinds it is queued, or, while an implementation it waits
+/// for has not ended, kept in the operation call until that implementation has been unwound: the
+/// withs of the implementation are inside those of the caller, so their releases end first (spec
+/// 14.5; `em_drop_wait` of the C runtime). The run's reference to the wait stays with the caller.
 pub(super) fn drop_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const P: u32 = 1;
     const IW: u32 = 2;
     const CHAIN: u32 = 3;
     const F: u32 = 4;
     const OWNER: u32 = 5;
+    const END: u32 = 6;
+    const PERF: u32 = 7;
     ldl(ins, 0, W_LIVE);
     ins.if_(BlockType::Empty);
     ins.else_();
@@ -312,13 +316,33 @@ pub(super) fn drop_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         dropv(b, ins, OWNER);
         ins.end();
     }
+    // What the job needs; it takes the references to the fiber, the chain and the operation call.
+    ldl(ins, 0, W_FIBER);
+    ins.local_set(F);
+    g(ins, F);
+    call(b, ins, "dup");
+    ldl(ins, 0, W_CHAIN);
+    ins.local_set(CHAIN);
+    st_const(ins, 0, W_CHAIN, 0);
+    ldl(ins, 0, W_END);
+    ins.local_set(END);
+    ldl(ins, 0, W_IMPL);
+    ins.local_set(PERF);
+    st_const(ins, 0, W_IMPL, 0);
     ldl(ins, 0, W_ONDROP);
     ins.local_set(P);
+    st_const(ins, 0, W_ONDROP, 0);
     g(ins, P);
     ins.if_(BlockType::Empty);
-    ldl(ins, P, P_USED);
-    ins.i32_eqz();
+    ldl(ins, P, P_OPEN);
     ins.if_(BlockType::Empty);
+    st_const(ins, P, P_ORPHANED, 1);
+    stl(ins, P, P_AFTER_FIBER, F);
+    stl(ins, P, P_AFTER_CHAIN, CHAIN);
+    stl(ins, P, P_AFTER_PERF, PERF);
+    stl(ins, P, P_AFTER_END, END);
+    // Without a live wait, the implementation has been woken and is queued: it is interrupted when
+    // it runs (`drain`).
     ldl(ins, P, P_IMPL);
     ins.local_set(IW);
     g(ins, IW);
@@ -327,40 +351,100 @@ pub(super) fn drop_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     g(ins, IW);
     call(b, ins, "fb_drop_wait");
-    ldl(ins, IW, W_CHAIN);
-    ins.local_set(CHAIN);
-    st_const(ins, IW, W_CHAIN, 0);
-    ldl(ins, IW, W_FIBER);
-    ins.local_set(F);
-    g(ins, F);
-    call(b, ins, "dup");
-    c(ins, JK_INTERRUPT);
-    g(ins, F);
-    g(ins, CHAIN);
-    c(ins, WE_ORPHAN);
-    c(ins, 0);
-    ins.i64_const(0);
-    c(ins, 0);
-    c(ins, 0);
-    let push = b.rt("fb_queue_push");
-    ins.call(push);
-    // The recursion left the wait's own reference for this caller.
+    // The recursion left the run's reference for this caller.
     dropv(b, ins, IW);
     ins.end();
     ins.end();
+    // The implementation's strand holds the operation call.
+    dropv(b, ins, P);
+    ins.return_();
     ins.end();
+    dropv(b, ins, P);
     ins.end();
-    // The wait's references to operation calls go with it.
-    for off in [W_ONDROP, W_IMPL] {
-        ldl(ins, 0, off);
-        ins.local_set(IW);
-        st_const(ins, 0, off, 0);
-        g(ins, IW);
-        ins.if_(BlockType::Empty);
-        g(ins, IW);
-        call(b, ins, "drop");
-        ins.end();
+    c(ins, JK_INTERRUPT);
+    g(ins, F);
+    g(ins, CHAIN);
+    g(ins, END);
+    c(ins, 0);
+    ins.i64_const(0);
+    g(ins, PERF);
+    c(ins, 0);
+    let push = b.rt("fb_queue_push");
+    ins.call(push);
+}
+
+/// `fb_impl_ended(perform)`: an implementation that had suspended ended. A caller that was dropped
+/// meanwhile is unwound now: its job goes to the front of the queue, since the C runtime runs it
+/// on the spot (`em_strand_end`).
+pub(super) fn impl_ended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+    const HEAD: u32 = 1;
+    const TAIL: u32 = 2;
+    const J: u32 = 3;
+    let (qhead, qtail) = (cell(b, |p| p.qhead), cell(b, |p| p.qtail));
+    st_const(ins, 0, P_OPEN, 0);
+    ldl(ins, 0, P_AFTER_FIBER);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.return_();
+    ins.end();
+    for (local, list) in [(HEAD, qhead), (TAIL, qtail)] {
+        c(ins, list as i32);
+        ins.i32_load(mem(0, 4));
+        ins.local_set(local);
+        c(ins, list as i32);
+        c(ins, 0);
+        ins.i32_store(mem(0, 4));
     }
+    c(ins, JK_INTERRUPT);
+    ldl(ins, 0, P_AFTER_FIBER);
+    ldl(ins, 0, P_AFTER_CHAIN);
+    ldl(ins, 0, P_AFTER_END);
+    c(ins, 0);
+    ins.i64_const(0);
+    ldl(ins, 0, P_AFTER_PERF);
+    c(ins, 0);
+    // The job has the references now.
+    for slot in [P_AFTER_FIBER, P_AFTER_CHAIN, P_AFTER_PERF] {
+        st_const(ins, 0, slot, 0);
+    }
+    let push = b.rt("fb_queue_push");
+    ins.call(push);
+    g(ins, HEAD);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.return_();
+    ins.end();
+    // The jobs queued before follow it (it is missing when the run is over).
+    c(ins, qhead as i32);
+    ins.i32_load(mem(0, 4));
+    ins.local_set(J);
+    g(ins, J);
+    ins.if_(BlockType::Empty);
+    stl(ins, J, J_NEXT, HEAD);
+    ins.else_();
+    c(ins, qhead as i32);
+    g(ins, HEAD);
+    ins.i32_store(mem(0, 4));
+    ins.end();
+    c(ins, qtail as i32);
+    g(ins, TAIL);
+    ins.i32_store(mem(0, 4));
+}
+
+/// `fb_orphan_interrupting(f, perform) -> i32`: whether a continuation of `perform`'s
+/// implementation (0: not of an implementation) unwinds at its next suspension point: its caller
+/// was dropped, and it is not in a release.
+pub(super) fn orphan_interrupting(_b: &mut Builder<'_>, ins: &mut InstructionSink) {
+    g(ins, 1);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    c(ins, 0);
+    ins.return_();
+    ins.end();
+    ldl(ins, 1, P_ORPHANED);
+    ldl(ins, 0, F_HOLDS);
+    ins.i32_eqz();
+    ins.i32_and();
 }
 
 /// `fb_wait_chain(w) -> Ref`: take the suspended continuation out of the wait.

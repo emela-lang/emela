@@ -9,6 +9,7 @@ body ends
 bad defect: release failed
 init slow
 release slow starts
+release slow ends
 slow interrupted
 init slow
 impl resumes 1000

@@ -740,7 +740,7 @@ impl BodyInfer<'_> {
                     if nested {
                         let saved = self.ctx.origin();
                         let (span, def) = match &c.origin {
-                            Origin::Coerce { span, def } => (*span, *def),
+                            Origin::Coerce { span, def, .. } => (*span, *def),
                             origin => (self.origin_span(origin), None),
                         };
                         self.ctx.set_origin(span, def);
@@ -765,10 +765,25 @@ impl BodyInfer<'_> {
             }
         }
 
-        // The least solution: widen the union of lower bounds until nothing changes.
+        // Where each tag that records capabilities first entered each set variable, and the
+        // order in which they entered. A tag that entered without a position is not recorded, so
+        // that it does not hide the position of a later tag that records the same capability.
+        let records_caps = |t: &Tag| {
+            t.args
+                .iter()
+                .any(|a| matches!(a, Ty::Set(SetKind::Caps, _)))
+        };
+        let mut tag_spans: FxHashMap<(RowVar, Tag), Span> = FxHashMap::default();
+        let mut tag_order: Vec<(RowVar, Tag, Span)> = Vec::new();
+        // The least solution: widen the union of lower bounds until nothing changes. The set
+        // variables are visited in the order they were made, not in the order of the hash map:
+        // where an element first enters a set variable is where E4405 is reported.
+        let mut order: Vec<RowVar> = lowers.keys().copied().collect();
+        order.sort_by_key(|v| v.index());
         loop {
             let mut changed = false;
-            for (&v, entries) in &lowers {
+            for &v in &order {
+                let entries = &lowers[&v];
                 for lower in entries {
                     let (atoms, from) = match &lower.elem {
                         RowElem::Var(w) => (solution.get(w).cloned().unwrap_or_default(), Some(*w)),
@@ -790,12 +805,26 @@ impl BodyInfer<'_> {
                         if !target.contains(a) {
                             target.insert(a.clone());
                             changed = true;
-                            if let RowElem::Cap(c) = a {
-                                let span = lower.span.or_else(|| {
-                                    from.and_then(|w| self.cap_provenance.get(&(w, c.id)).copied())
+                            match a {
+                                RowElem::Cap(c) => {
+                                    let span = lower.span.or_else(|| {
+                                        from.and_then(|w| {
+                                            self.cap_provenance.get(&(w, c.id)).copied()
+                                        })
                                         .flatten()
-                                });
-                                self.cap_provenance.entry((v, c.id)).or_insert(span);
+                                    });
+                                    self.cap_provenance.entry((v, c.id)).or_insert(span);
+                                }
+                                RowElem::Tag(t) if records_caps(t) => {
+                                    let span = lower.span.or_else(|| {
+                                        from.and_then(|w| tag_spans.get(&(w, t.clone())).copied())
+                                    });
+                                    if let Some(span) = span {
+                                        tag_spans.insert((v, t.clone()), span);
+                                        tag_order.push((v, t.clone(), span));
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -806,6 +835,21 @@ impl BodyInfer<'_> {
             }
         }
         self.ctx.set_row_solution(solution);
+        // The capabilities that an error tag records in its set type arguments (`[type.rules]`)
+        // are known once those sets are solved. They entered the set variable where the first tag
+        // that records them did.
+        for (v, tag, span) in tag_order {
+            for arg in &tag.args {
+                if let Ty::Set(SetKind::Caps, r) = arg {
+                    for c in self.ctx.resolve_row(r).caps() {
+                        let entry = self.cap_provenance.entry((v, c.id)).or_insert(None);
+                        if entry.is_none() {
+                            *entry = Some(span);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Whether `c` contains the E or R of the body of a local fn in its declared E (`-> T` is
@@ -863,20 +907,23 @@ impl BodyInfer<'_> {
                 .partition(|e| matches!(e, RowElem::Cap(_)));
             if !caps.is_empty() {
                 match &c.origin {
-                    Origin::Coerce { span, def } => {
+                    Origin::Coerce { span, def, swapped } => {
                         let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                         let cons = &self.ty_table.cons;
                         let widened = caps.iter().any(|e| match e {
                             RowElem::Cap(cap) => sup.tags().any(|t| t.def == cap.tag.def),
                             _ => false,
                         });
-                        self.diags.push(Diagnostic {
+                        let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
+                        self.push_coerce_mismatch(Diagnostic {
                             span: *span,
                             kind: DiagnosticKind::EffectSetMismatch {
-                                expected: SmolStr::new(sup.display_uses(cons, &params).to_string()),
-                                found: SmolStr::new(sub.display_uses(cons, &params).to_string()),
+                                expected: SmolStr::new(
+                                    expected.display_uses(cons, &params).to_string(),
+                                ),
+                                found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                                 widened,
-                                external: external_module(self.program, sub.elems()),
+                                external: external_module(self.program, found.elems()),
                             },
                         });
                         continue;
@@ -927,22 +974,27 @@ impl BodyInfer<'_> {
                         self.report_unhandled_effects(*def, &missing, context);
                     }
                 }
-                (Origin::Coerce { span, def }, kind) => {
+                (Origin::Coerce { span, def, swapped }, kind) => {
                     let params = def.map(|d| self.def_params(d)).unwrap_or_default();
                     let cons = &self.ty_table.cons;
+                    let (expected, found) = if *swapped { (&sub, &sup) } else { (&sup, &sub) };
                     let kind = match kind {
                         SetKind::Errors => DiagnosticKind::ErrorSetMismatch {
-                            expected: SmolStr::new(sup.display_with(cons, &params).to_string()),
-                            found: SmolStr::new(sub.display_with(cons, &params).to_string()),
+                            expected: SmolStr::new(
+                                expected.display_with(cons, &params).to_string(),
+                            ),
+                            found: SmolStr::new(found.display_with(cons, &params).to_string()),
                         },
                         SetKind::Effects | SetKind::Caps => DiagnosticKind::EffectSetMismatch {
-                            expected: SmolStr::new(sup.display_uses(cons, &params).to_string()),
-                            found: SmolStr::new(sub.display_uses(cons, &params).to_string()),
+                            expected: SmolStr::new(
+                                expected.display_uses(cons, &params).to_string(),
+                            ),
+                            found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                             widened: false,
-                            external: external_module(self.program, sub.elems()),
+                            external: external_module(self.program, found.elems()),
                         },
                     };
-                    self.diags.push(Diagnostic { span: *span, kind });
+                    self.push_coerce_mismatch(Diagnostic { span: *span, kind });
                 }
                 (Origin::LocalFn(local), SetKind::Errors) => {
                     self.report_local_fn_errors(*local, &missing)
@@ -1621,6 +1673,16 @@ impl BodyInfer<'_> {
                 ),
             },
         });
+    }
+
+    /// Pushes a set mismatch of a coercion unless the same one is already there. A written type
+    /// compared with the declared one both ways ([`crate::infer::InferCtx::unify_exact`]) gives a
+    /// pair of constraints, and when neither set contains the other both fail; reported with the
+    /// declared set as the expected one, the two are the same diagnostic.
+    fn push_coerce_mismatch(&mut self, diag: Diagnostic) {
+        if !self.diags.contains(&diag) {
+            self.diags.push(diag);
+        }
     }
 
     /// The span a constraint is reported at.

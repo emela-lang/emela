@@ -199,3 +199,35 @@ fn unknown() {
 "#
     ));
 }
+
+/// `[type.rules]`: a method call finds the functions of std for the unsigned integer types in
+/// every module. A function of a trait with the same name makes the call ambiguous (E3110).
+#[test]
+fn a_method_call_finds_the_functions_of_unsigned_integers() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Dynamic.{Dynamic}
+
+fn found(d: Dynamic) {
+  d.uint()
+}
+"#
+    ));
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Dynamic.{Dynamic}
+
+trait Width {
+  fn uint(self) -> String
+}
+
+impl Dynamic: Width {
+  fn uint(self) { "width" }
+}
+
+fn call(d: Dynamic) {
+  d.uint()
+}
+"#
+    ));
+}

@@ -192,8 +192,9 @@ impl BodyInfer<'_> {
     }
 
     /// The fns `name` of the module that defines the head of `ty`, whose first parameter has
-    /// that head (step 2 of `[type.rules]`). Outside that module, only pub fns. The scope of the
-    /// calling module is not looked at.
+    /// that head (step 2 of `[type.rules]`). Outside that module, only pub fns, without those of
+    /// an experimental feature that the calling module does not enable (`[data.basic]`). The
+    /// scope of the calling module is not looked at.
     fn module_methods(&mut self, ty: &Ty, name: &SmolStr) -> Vec<DefId> {
         let program = self.program;
         let Some(head) = head_def(program, self.ty_table, ty) else {
@@ -209,12 +210,21 @@ impl BodyInfer<'_> {
             if data.kind == DefKind::Fn
                 && data.name == *name
                 && (data.is_pub || here)
+                && !self.hides(def)
                 && self.first_param_head(def) == Some(head)
             {
                 found.push(def);
             }
         }
         found
+    }
+
+    /// Whether `def` is of an experimental feature that the module being inferred does not enable.
+    fn hides(&self, def: DefId) -> bool {
+        match self.module {
+            DefModule::Source(from) => self.program.hides_experimental(from, def),
+            _ => false,
+        }
     }
 
     /// The head of the type of the first parameter of the fn `def`. For a fn whose type is not

@@ -5,6 +5,8 @@
 
 use crate::common;
 
+use std::fmt::Write;
+
 use common::render_bodies;
 
 const DECLS: &str = r#"
@@ -265,6 +267,9 @@ fn leaves() {
 /// parameter of type `use E`. The fields given to `Self(...)` cannot record a capability of a
 /// with inside the init, nor a handler member opened through its handlers, by name or through a
 /// capability (E4405, #658); one used inside that with is fine.
+///
+/// The E4405 without a span for `l` in `Keeper` is wrong (#865): `[effect.handler]` forbids
+/// storing a parameter of type `use E` of an operation, not calling its operations.
 #[test]
 fn handlers_and_capabilities() {
     insta::assert_snapshot!(run(r#"
@@ -1300,6 +1305,56 @@ fn of() -> Bool {
   }
 }
 "#));
+}
+
+/// The same through errors of two types raised in two functions passed in the type argument, in
+/// many `with`s of one function whose set variables are numbered differently. E4405 is reported
+/// once for each `with`, where the capability first enters the type argument: each function raises
+/// its error itself, so at the first function, whatever the numbers of the set variables are.
+#[test]
+fn capability_in_its_own_type_argument_through_errors_at_the_first() {
+    let mut src = String::from(
+        "type Handle(id: Int) uses Sink
+
+error Boom(h: Handle)
+
+error Bang(h: Handle)
+
+effect Sink[A] {
+  fn make() -> Handle
+  fn put(value: A) -> Bool
+}
+
+handler Ignore[A]: Sink[A] {
+  fn make() { Handle(id: 0) }
+  fn put(value) { True }
+}
+
+fn many() -> () {
+",
+    );
+    for i in 0..100 {
+        writeln!(src, "  with s{i} = Ignore[fn() -> Never uses {{}}] {{").unwrap();
+        writeln!(src, "    h{i} = s{i}.make()").unwrap();
+        writeln!(src, "    _ = s{i}.put(|| fail Boom(h: h{i}))").unwrap();
+        for _ in 0..i % 7 {
+            writeln!(src, "    _ = || ()").unwrap();
+        }
+        writeln!(src, "    _ = s{i}.put(|| fail Bang(h: h{i}))").unwrap();
+        writeln!(src, "  }}").unwrap();
+    }
+    src.push_str("  ()\n}\n");
+    let out = run(&src);
+    let leaks: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("CapabilityLeak"))
+        .collect();
+    assert_eq!(leaks.len(), 100, "{out}");
+    let late: Vec<&str> = leaks
+        .into_iter()
+        .filter(|l| !l.starts_with("`|| fail Boom"))
+        .collect();
+    assert_eq!(late, Vec::<&str>::new());
 }
 
 /// An annotated parameter of a closure checked against a quantified function type (`[type.rules]`)

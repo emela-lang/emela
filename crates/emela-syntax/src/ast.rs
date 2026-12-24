@@ -202,7 +202,8 @@ impl Param {
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, LOWER_NAME)
     }
-    /// A pattern written in place of the name (lambdas only, spec 6.1). An untyped node.
+    /// A pattern written in place of the name: in an anonymous function and in an fn of an impl
+    /// or a handler (`[fn.decl]`). An untyped node.
     pub fn pattern(&self) -> Option<SyntaxNode> {
         if self.name().is_some() || self.is_self() {
             return None;

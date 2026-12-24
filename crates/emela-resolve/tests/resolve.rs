@@ -557,6 +557,63 @@ fn lambda_param_duplicates() {
     )]));
 }
 
+/// A parameter of an fn of an impl or a handler is a pattern, lowered as one of a lambda: a hidden
+/// parameter and a binding at the head of the body (`[fn.decl]`, `[trait.impl]`,
+/// `[effect.handler]`). A name stays a parameter, and a written type stays on the parameter.
+#[test]
+fn impl_and_handler_param_patterns() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r##"trait Merge {
+  fn merge(self, pair: (Int, Int), extra: Int) -> Int
+}
+
+type Box(n: Int)
+
+impl Box: Merge {
+  fn merge(self, (a, _): (Int, Int), _) { a + self.n }
+}
+
+effect Kv {
+  fn insert(entry: (String, Int), m: Int) -> Int
+  suspend fn get(key: String) -> Int
+}
+
+handler Store: Kv {
+  fn insert((key, value), m: Int) { value + m }
+  suspend fn get(_, _) { () }
+}
+"##,
+    )]));
+}
+
+/// Names bound by different parameters of an fn of an impl or a handler clash (E2109,
+/// `[fn.decl]`).
+#[test]
+fn impl_and_handler_param_duplicates() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r##"trait Merge {
+  fn merge(self, pair: (Int, Int), extra: Int) -> Int
+}
+
+type Box(n: Int)
+
+impl Box: Merge {
+  fn merge(self, (a, b), a) { a }
+}
+
+effect Kv {
+  fn insert(entry: (String, Int), m: Int) -> Int
+}
+
+handler Store: Kv {
+  fn insert((m, value), m) { value }
+}
+"##,
+    )]));
+}
+
 #[test]
 fn duplicates() {
     insta::assert_snapshot!(diagnostics(&[(

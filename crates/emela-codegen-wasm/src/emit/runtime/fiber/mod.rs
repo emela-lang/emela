@@ -63,10 +63,16 @@ use scope::{
 };
 use sleep::{idle, sleep_start, test_sleep, wake_test};
 use strand::{cause_new, cause_string, finish, run_result, settled_impl, strand_end, watch_settle};
-use wait::{drop_wait, unlink_wait, wait_chain, wait_new, wait_wake, watch_add, watch_remove};
+use wait::{
+    drop_wait, impl_ended, orphan_interrupting, unlink_wait, wait_chain, wait_new, wait_wake,
+    watch_add, watch_remove,
+};
 
 use attempt::{CAUSE_DIE, CAUSE_FAIL};
-use sched::{F_NEXT, P_CALLER, P_IMPL, P_USED, P_WHERE};
+use sched::{
+    F_NEXT, P_AFTER_CHAIN, P_AFTER_END, P_AFTER_FIBER, P_AFTER_PERF, P_CALLER, P_IMPL, P_OPEN,
+    P_ORPHANED, P_USED, P_WHERE,
+};
 
 /// How an interrupted fiber ended. It is never a value of `CauseKind` (an interruption is not a
 /// cause, `[task.cause]`).
@@ -198,9 +204,8 @@ const WF_TEST: i32 = 16;
 /// `W_END`: whose continuation it is.
 pub(super) const WE_MAIN: i32 = 0;
 pub(super) const WE_IMPL: i32 = 1;
-pub(super) const WE_ORPHAN: i32 = 2;
 /// The caller chain of a suspending call inside a non-suspending function (spec 8.7).
-pub(super) const WE_SYNC: i32 = 3;
+pub(super) const WE_SYNC: i32 = 2;
 
 // ---- interruption nodes ----
 //
@@ -255,6 +260,8 @@ pub(super) const JK_SERVED: i32 = 4;
 pub(crate) struct Plan {
     pub(crate) cur_fiber: u32,
     pub(crate) cur_main: u32,
+    /// The operation call whose implementation the running continuation is, or 0 (raw).
+    pub(crate) cur_impl: u32,
     /// 1 while a continuation runs (`em_cur` in the C runtime); the event loop resumes a
     /// continuation by queueing it, not inside the wake.
     pub(crate) stepping: u32,
@@ -535,6 +542,12 @@ pub(super) const FUNCS: &[Sig] = &[
     ("fb_root_interrupt", &[], &[]),
     ("fb_unlink_wait", &[ValType::I32], &[]),
     ("fb_drop_wait", &[ValType::I32], &[]),
+    ("fb_impl_ended", &[ValType::I32], &[]),
+    (
+        "fb_orphan_interrupting",
+        &[ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
 ];
 
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
@@ -571,7 +584,8 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_watch_add" => i32s(4),
         "fb_watch_remove" => i32s(6),
         "fb_unlink_wait" => i32s(5),
-        "fb_drop_wait" => i32s(6),
+        "fb_drop_wait" => i32s(8),
+        "fb_impl_ended" => i32s(3),
         "fb_queue_push" | "fb_later_push" => i32s(9),
         "fb_later_move" => i32s(3),
         "fb_scope_body_resume" => vec![(3, ValType::I32), (1, ValType::I64)],
@@ -654,7 +668,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     if !super::suspend::used(b) {
         return;
     }
-    let cells: Vec<u32> = (0..25).map(|_| b.alloc_static(4)).collect();
+    let cells: Vec<u32> = (0..26).map(|_| b.alloc_static(4)).collect();
     let fiber_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -813,6 +827,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     b.fiber_plan = Some(Plan {
         cur_fiber: cells[0],
         cur_main: cells[1],
+        cur_impl: cells[25],
         stepping: cells[20],
         susp_wait: cells[2],
         fhead: cells[3],
@@ -940,6 +955,8 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_root_interrupt" => root_interrupt(b, ins),
         "fb_unlink_wait" => unlink_wait(b, ins),
         "fb_drop_wait" => drop_wait(b, ins),
+        "fb_impl_ended" => impl_ended(b, ins),
+        "fb_orphan_interrupting" => orphan_interrupting(b, ins),
         _ => return false,
     }
     true

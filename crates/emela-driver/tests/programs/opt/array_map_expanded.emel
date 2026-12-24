@@ -1,0 +1,30 @@
+# The hand-written expansion of `array_map_fused.emel`.
+import Std.Array.{Array}
+
+type Pt(x: Float, y: Float)
+
+fn floats() -> Array[Float] {
+  Array.from_list([1.5, -0.0, 0.0 / 0.0, 0.0, 1.0 / 0.0, -2.5, -1.0 / 0.0])
+}
+
+
+fn each_of[A, B](a: Array[A], f: fn(A) -> B, i: Int, acc: List[B]) -> Array[B] {
+  Array.get(a, i) match {
+    Some(x) -> each_of(a, f, i + 1, [f(x), ..acc])
+    None    -> Array.from_list(acc.reverse())
+  }
+}
+fn mapped(a: Array[Int]) -> Array[Int] { each_of(a, |x| x * 3, 0, []) }
+fn halves(a: Array[Float]) -> Array[Float] { each_of(a, |x| x / 2.0, 0, []) }
+fn names(a: Array[Int]) -> Array[String] { each_of(a, |x| "n#{x}", 0, []) }
+fn points(a: Array[Float]) -> Array[Pt] { each_of(a, |x| Pt(x: x, y: x + 1.0), 0, []) }
+fn main() {
+  a = Array.from_list([5, 2, 8])
+  dbg(mapped(a))
+  dbg(a)
+  dbg(mapped(Array.from_list([])))
+  dbg(halves(floats()))
+  dbg(names(a))
+  dbg(Array.to_list(points(floats())) |> List.map(|p| (p.x, p.y)))
+  ()
+}

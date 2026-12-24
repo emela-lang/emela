@@ -278,7 +278,8 @@ pub(crate) struct BodyInfer<'a> {
     /// (`[effect.use]`), and quantified/skolem capabilities inside a captured function type's
     /// parameters. A tag removes only the same tag, not a capability of that effect.
     row_diffs: Vec<RowDiff>,
-    /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`).
+    /// Where each capability first entered each set variable, for E4405 (`[effect.escape]`): as
+    /// an element of the set, or recorded by an error tag in the set (`[type.rules]`).
     cap_provenance: FxHashMap<(RowVar, crate::ty::CapId), Option<Span>>,
     /// `escape` inner expressions, the errors their arms catch and their arm `_`, for the W3201
     /// check.
@@ -697,7 +698,7 @@ impl<'a> BodyInfer<'a> {
     }
 
     /// `declared` is the fn's type. An impl's function (`in_impl`) may write parameter types; they
-    /// must be the trait's (spec 10.2). A parameter beyond the declared ones has a broken type
+    /// must be the trait's (`[trait.impl]`). A parameter beyond the declared ones has a broken type
     /// (E3101 is reported with the impl).
     fn infer_fn(&mut self, params: &[Param], body: Option<ExprId>, declared: &Ty, in_impl: bool) {
         let Ty::Fn(f) = declared else {
@@ -710,12 +711,28 @@ impl<'a> BodyInfer<'a> {
                 let span = self.program.types[written]
                     .span
                     .unwrap_or(self.program.locals[p.local].span);
-                self.coerce_at(span, &ty, &written_ty);
+                self.expect_written_at(span, &ty, &written_ty);
             }
             self.set_local(p.local, ty);
         }
         if let Some(body) = body {
             self.check_expr(body, &f.ret);
+        }
+    }
+
+    /// Checks that `written`, a type written on a parameter of an fn of an impl or a handler, is
+    /// `declared`, the type the declaration gives (`[trait.impl]`, `[effect.handler]`). Unlike a
+    /// value placed at an expected type, a written type is not a value: `Never` is not a special
+    /// case, and the sets of a function type are equal both ways rather than included one way.
+    fn expect_written_at(&mut self, span: Span, declared: &Ty, written: &Ty) {
+        self.ctx.set_origin(Some(span), self.current);
+        let result = self.ctx.unify_exact(declared, written);
+        self.ctx.set_origin(None, self.current);
+        if let Err(e) = result {
+            self.diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::Mismatch(e),
+            });
         }
     }
 

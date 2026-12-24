@@ -62,7 +62,7 @@
 //!    [`crate::ir::TypeTable::subst`] alone. Trait calls are still dispatch entries, so a trait
 //!    function and a derived impl are rejected too.
 //! 2. **After monomorphisation**, on the module [`crate::mono`] produced
-//!    ([`crate::opt::delta_after_monomorphization`], called by lowering). Every function is
+//!    ([`crate::opt::after_monomorphization`], called by lowering). Every function is
 //!    concrete: ordinary type parameters are zero, set type parameters are empty, and dispatch
 //!    has been resolved to the impl function. The same [`is_candidate`] checks therefore accept a
 //!    small effect-polymorphic wrapper such as `fn apply(f, x) { f(x) }`, whose call is what a

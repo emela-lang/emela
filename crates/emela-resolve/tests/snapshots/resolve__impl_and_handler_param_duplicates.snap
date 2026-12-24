@@ -1,0 +1,6 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "diagnostics(&[(\"main.emel\",\nr##\"trait Merge {\n  fn merge(self, pair: (Int, Int), extra: Int) -> Int\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (a, b), a) { a }\n}\n\neffect Kv {\n  fn insert(entry: (String, Int), m: Int) -> Int\n}\n\nhandler Store: Kv {\n  fn insert((m, value), m) { value }\n}\n\"##,)])"
+---
+error src/main.emel@132..133 `a`: `a` is bound twice
+error src/main.emel@252..253 `m`: `m` is bound twice

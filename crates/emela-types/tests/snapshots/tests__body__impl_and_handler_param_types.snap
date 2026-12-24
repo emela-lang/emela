@@ -1,0 +1,8 @@
+---
+source: crates/emela-types/tests/body.rs
+expression: "run(r#\"\ntype Pt(x: Int)\n\ntrait Same {\n  fn same(self, other: Self, f: fn(Int) -> Int) -> Bool\n}\n\nimpl Pt: Same {\n  fn same(self, other: Self, f: fn(Int) -> Int) { self.x == f(other.x) }\n}\n\ntype Wrap[A](value: A)\n\nimpl Wrap[A]: Same {\n  fn same(self, other: Wrap[A], f) { True }\n}\n\ntype Bad(x: Int)\n\nimpl Bad: Same {\n  fn same(self, other: Pt, f: fn(Int) -> String) { True }\n}\n\neffect State[S] {\n  fn set(next: S) -> ()\n  suspend fn get() -> S\n}\n\nhandler Memory[S](value: S): State[S] {\n  init(value: S) { Self(value:) }\n  fn set(next: S) { () }\n  suspend fn get(resume: fn(S) -> ()) { resume(self.value) }\n}\n\nhandler Exact: State[Int] {\n  fn set(_: Int) { () }\n  suspend fn get(_: fn(Int) -> () fails {} uses {}) { () }\n}\n\nhandler Wrong: State[Int] {\n  fn set(next: String) { () }\n  suspend fn get(resume: fn(String) -> ()) { () }\n}\n\"#)"
+---
+`Pt` mismatch: expected `Bad`, found `Pt`
+`fn(Int) -> String` mismatch: expected `fn(Int) -> Int fails '0 uses { '1 }`, found `fn(Int) -> String`
+`String` mismatch: expected `Int`, found `String`
+`fn(String) -> ()` mismatch: expected `fn(Int) -> ()`, found `fn(String) -> ()`

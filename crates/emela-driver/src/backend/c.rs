@@ -33,10 +33,20 @@ pub const CC_ARGS_ENV: &str = "EMELA_CC_ARGS";
 
 /// The flags every native build gets, before the sources. `-std=c11`: the C sources of the
 /// project are guaranteed C11 or later (`[target.native.cc]`); a later `-std=` in
-/// `EMELA_CC_ARGS` overrides it. `-fno-strict-aliasing`: the runtime reads static objects through
-/// the type of a heap object. `-pthread`: completions may come from other threads (spec 12.6).
-/// `-I.`: host C files include `"emela.h"` from the output directory.
-const CC_FLAGS: [&str; 5] = ["-std=c11", "-O2", "-fno-strict-aliasing", "-pthread", "-I."];
+/// `EMELA_CC_ARGS` overrides it. `-ffp-contract=off`: a multiplication and an addition of Float
+/// are rounded one after the other, as on the other targets (`[target]`); GCC fuses them into one
+/// rounding under `-std=gnu11` where the CPU has the instruction. `-fno-strict-aliasing`: the
+/// runtime reads static objects through the type of a heap object. `-pthread`: completions may
+/// come from other threads (spec 12.6). `-I.`: host C files include `"emela.h"` from the output
+/// directory.
+const CC_FLAGS: [&str; 6] = [
+    "-std=c11",
+    "-O2",
+    "-ffp-contract=off",
+    "-fno-strict-aliasing",
+    "-pthread",
+    "-I.",
+];
 
 /// Turns the Core IR into C and builds it with the C compiler (`emela build --target native`).
 /// Host C files that external functions point to are compiled with it.

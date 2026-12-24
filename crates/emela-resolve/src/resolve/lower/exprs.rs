@@ -94,6 +94,18 @@ impl Lower<'_, '_> {
         self.expr(block.syntax())
     }
 
+    /// The body of an fn of an impl or a handler, which starts with the bindings of its parameter
+    /// patterns (`lets`, from [`Self::pattern_params`]): `fn f(p) body` is `fn f(t) { p = t; body }`
+    /// (`[fn.decl]`).
+    pub(super) fn fn_body(&mut self, block: &ast::BlockExpr, lets: Vec<Stmt>) -> ExprId {
+        let body = self.block(block);
+        if !lets.is_empty() {
+            let rest = self.r.prepend_to_block(body, lets);
+            debug_assert!(rest.is_none(), "the body of an fn is a block");
+        }
+        body
+    }
+
     pub(super) fn expr(&mut self, node: &SyntaxNode) -> ExprId {
         let range = node.text_range();
         let kind = match node.kind() {
@@ -275,8 +287,10 @@ impl Lower<'_, '_> {
             }
             LAMBDA_EXPR => {
                 self.push_scope();
-                let (params, lets) =
-                    self.lambda_params(node.children().find_map(ast::ParamList::cast));
+                let (params, lets) = self.pattern_params(
+                    node.children().find_map(ast::ParamList::cast),
+                    LocalKind::LambdaParam,
+                );
                 let region = self.enter_region();
                 let mut body = self.child_expr(node, 0);
                 self.region = region;

@@ -309,6 +309,212 @@ fn outside() {
     ));
 }
 
+/// An item depends on the item of the same `with` that meets one of its requirements, also when
+/// the type arguments of either are inferred (`Holds(v: 41)` provides `Box[Int]`, `Task.Group`
+/// provides TaskGroup with the sets of its tasks, and `Task.Background` provides Spawn with the
+/// error set of `on_failure`) or have sets written in another order (`Box[fn() -> Int uses { .. }]`),
+/// and on a named item whose capability is in the type arguments of
+/// `Task.Group` or `Task.Background` (`[effect.with]`, `[task.group]`, `[task.background]`,
+/// `[dyn.with]`, issue #1157). The dependency is initialized first and released last. A layer
+/// orders its items, and leaves to the outside only what they do not meet, by the same rule.
+#[test]
+fn initialization_order_follows_inferred_requirements_and_capabilities() {
+    insta::assert_snapshot!(render_handlers(
+        r#"
+import Std.Task.{Task, TaskGroup, Spawn}
+import Std.Cause.{Cause}
+
+error Boom
+
+effect Box[T] {
+  fn get() -> T
+}
+
+handler Holds[T](v: T): Box[T] {
+  init(v: T) { Self(v: v) }
+  fn get() { self.v }
+}
+
+effect Reader {
+  fn read() -> Int
+}
+
+handler UsesBox: Reader {
+  fn read() {
+    b <- Box[Int]
+    b.get()
+  }
+}
+
+fn boxed() -> Int uses { Box[String], Box[Int] } {
+  b <- Box[Int]
+  b.get()
+}
+
+handler UsesFnBox: Reader {
+  fn read() {
+    b <- Box[fn() -> Int uses { Box[Int], Box[String] }]
+    b.get()()
+  }
+}
+
+effect Starter {
+  fn kick() -> ()
+}
+
+handler GroupStarter: Starter {
+  fn kick() {
+    tasks <- TaskGroup
+    _ = tasks.start(|| ())
+    ()
+  }
+}
+
+effect Note {
+  fn note() -> ()
+}
+
+handler Notes: Note {
+  fn note() { () }
+}
+
+effect Db {
+  fn read() -> String
+}
+
+handler RealDb: Db {
+  fn read() { "data" }
+}
+
+effect Source {
+  fn get() -> String
+}
+
+handler UsesDb: Source {
+  fn get() {
+    db <- Db
+    db.read()
+  }
+}
+
+effect Kick {
+  fn kick() -> ()
+}
+
+handler SpawnKicker: Kick {
+  fn kick() {
+    sp <- Spawn
+    sp.start(|| ())
+  }
+}
+
+fn report(cause: Cause[Boom]) -> () {
+  _ = Cause.to_string(cause)
+}
+
+fn inferred() -> Int {
+  with UsesBox, Holds(v: 41) {
+    r <- Reader
+    r.read()
+  }
+}
+
+fn function_sets() -> Int {
+  with Holds(v: 41), Holds(v: "hi") {
+    with UsesFnBox, Holds(v: boxed) {
+      r <- Reader
+      r.read()
+    }
+  }
+}
+
+fn same_sets() -> () uses { Async } {
+  with GroupStarter, Task.Group {
+    s <- Starter
+    s.kick()
+  }
+}
+
+fn wider_sets() -> () uses { Async } {
+  with Notes {
+    with GroupStarter, Task.Group {
+      tasks <- TaskGroup
+      _ = tasks.start(|| {
+        n <- Note
+        n.note()
+      })
+      s <- Starter
+      s.kick()
+    }
+  }
+}
+
+layer Kicking {
+  SpawnKicker
+  Task.Background(on_failure: report)
+}
+
+fn background_sets() -> () uses { Async } {
+  with SpawnKicker, Task.Background(on_failure: report) {
+    k <- Kick
+    k.kick()
+  }
+}
+
+fn capability() -> () uses { Async } {
+  with h = UsesDb, bg = Task.Background(on_failure: report), RealDb {
+    bg.start(|| {
+      _ = h.get()
+      ()
+    })
+  }
+}
+"#
+    ));
+}
+
+/// A handler whose requirement a `Task.Group` of the same `with` meets, while the tasks of that
+/// group use the handler's capability, cannot be ordered: the group has to be initialized first
+/// and released last (E4101, `[effect.with]`, issue #1157). The tasks of a group cannot use a
+/// named item written after it (E4405, `[task.group]`), and that is not reported again as a
+/// cycle.
+#[test]
+fn requirement_met_by_a_group_whose_tasks_use_it_is_a_cycle() {
+    insta::assert_snapshot!(render_handlers(
+        r#"
+import Std.Task.{Task, TaskGroup}
+
+effect Reader {
+  fn get() -> Int
+}
+
+handler UsesGroup: Reader {
+  fn get() {
+    tasks <- TaskGroup
+    _ = tasks.start(|| ())
+    1
+  }
+}
+
+fn main() -> () uses { Async } {
+  with h = UsesGroup, Task.Group {
+    tasks <- TaskGroup
+    _ = tasks.start(|| h.get())
+    ()
+  }
+}
+
+fn written_after() -> () uses { Async } {
+  with Task.Group, h = UsesGroup {
+    tasks <- TaskGroup
+    _ = tasks.start(|| h.get())
+    ()
+  }
+}
+"#
+    ));
+}
+
 /// A handler member opened inside an init through a capability (`fs.Open(path: p)`) takes the
 /// member's parameter names as argument names, as when it is opened through the name of its
 /// effect (`[fn.args]`, `[effect.handler]`, issue #1064): written out of order, the arguments go

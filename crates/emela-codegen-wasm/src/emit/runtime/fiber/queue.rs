@@ -292,6 +292,7 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     // value is not delivered, the interruption is (the C runtime's `em_fiber_resume`). A fairness
     // yield of the main continuation is queued the same way. A `JK_SERVED` wake skips this and
     // resumes with its value.
+    // The same for an implementation whose caller was dropped after the wake.
     g(ins, KIND);
     c(ins, JK_RESUME);
     ins.i32_eq();
@@ -299,13 +300,19 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, END);
     c(ins, WE_MAIN);
     ins.i32_eq();
-    g(ins, MODE);
-    c(ins, 2);
-    ins.i32_ne();
-    ins.i32_and();
+    ins.if_(BlockType::Result(ValType::I32));
     g(ins, F);
     let interrupting = b.rt("fb_interrupting");
     ins.call(interrupting);
+    ins.else_();
+    g(ins, F);
+    g(ins, PERF);
+    let orphan = b.rt("fb_orphan_interrupting");
+    ins.call(orphan);
+    ins.end();
+    g(ins, MODE);
+    c(ins, 2);
+    ins.i32_ne();
     ins.i32_and();
     ins.if_(BlockType::Empty);
     // Release the value the interruption replaces: a failure word is always a reference, a value
@@ -326,9 +333,18 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let drop = b.rt("drop");
     ins.call(drop);
     ins.end();
+    g(ins, END);
+    c(ins, WE_MAIN);
+    ins.i32_eq();
+    ins.if_(BlockType::Result(ValType::I32));
     g(ins, F);
     let deliver = b.rt("fb_deliver");
     ins.call(deliver);
+    ins.else_();
+    c(ins, 0);
+    let intr = b.rt("fb_interrupted_new");
+    ins.call(intr);
+    ins.end();
     ins.local_set(TMP);
     g(ins, TMP);
     ins.i64_extend_i32_u();
@@ -359,6 +375,7 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const MODE: u32 = 9;
     const W: u32 = 10;
     const CHAIN: u32 = 11;
+    const PREVI: u32 = 12;
     const PREVS: u32 = 13;
     const WORD: u32 = 14; // i64
     i32_const_cell(b, ins, |p| p.cur_fiber);
@@ -379,6 +396,12 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_main);
     g(ins, 2);
     ins.i32_eqz();
+    ins.i32_store(mem(0, 4));
+    i32_const_cell(b, ins, |p| p.cur_impl);
+    ins.i32_load(mem(0, 4));
+    ins.local_set(PREVI);
+    i32_const_cell(b, ins, |p| p.cur_impl);
+    g(ins, 5);
     ins.i32_store(mem(0, 4));
     g(ins, 3);
     ins.local_set(MODE);
@@ -480,6 +503,9 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     g(ins, PREVM);
+    ins.i32_store(mem(0, 4));
+    i32_const_cell(b, ins, |p| p.cur_impl);
+    g(ins, PREVI);
     ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.stepping);
     g(ins, PREVS);

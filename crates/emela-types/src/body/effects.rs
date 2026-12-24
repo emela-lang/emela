@@ -676,7 +676,22 @@ impl BodyInfer<'_> {
                 initialized,
             } = w;
             let deps: Vec<Row> = deps.iter().map(|d| self.ctx.resolve_row(d)).collect();
-            let order = match layer::init_order(&entries, &deps) {
+            // The effects of items whose type arguments are inferred (`Holds(v: 41)`,
+            // `Task.Group`) are compared with the dependencies once solved, as the type checker
+            // matched them (`[effect.with]`, issue #1157).
+            let entries: Vec<layer::Entry> = entries
+                .into_iter()
+                .map(|e| layer::Entry {
+                    effect: e.effect.map_args(|a| self.ctx.resolve(a)),
+                    own: e
+                        .own
+                        .iter()
+                        .map(|t| t.map_args(|a| self.ctx.resolve(a)))
+                        .collect(),
+                    ..e
+                })
+                .collect();
+            let order = match layer::init_order(&entries, &deps, Some(expr)) {
                 Ok(order) => order,
                 Err(cycle) => {
                     if !layer::same_inner_layer(&entries, &cycle) {
@@ -706,7 +721,7 @@ impl BodyInfer<'_> {
             let binds: Vec<WithBind> = order
                 .iter()
                 .map(|&i| WithBind {
-                    effect: entries[i].effect.map_args(|a| self.ctx.resolve(a)),
+                    effect: entries[i].effect.clone(),
                     supplier: self.resolve_supplier(&entries[i].supplier),
                     ty_args: entries[i]
                         .ty_args

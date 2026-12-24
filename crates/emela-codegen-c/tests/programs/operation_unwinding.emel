@@ -1,0 +1,100 @@
+import Std.Clock.{Clock, SystemClock}
+import Std.Deferred.{Deferred}
+import Std.Task
+
+# An interrupted caller waits until the implementation of the operation it called has unwound: the
+# withs of the implementation are inside those of the caller, so their releases end first
+# (`[dyn.suspend]`, `[task.interrupt]`), also when they suspend.
+
+effect Res {
+  fn name() -> String
+}
+
+effect Inner {
+  suspend fn inner(ms: Int) -> Int
+}
+
+effect Outer {
+  suspend fn outer(ms: Int) -> Int
+}
+
+## A resource whose release suspends.
+handler Slow(label: String): Res {
+  init(label: String) { Self(label: label) }
+  fn name() { self.label }
+  release {
+    dbg("#{self.label} closing")
+    clock <- Clock
+    clock.sleep(5)
+    dbg("#{self.label} closed")
+  }
+}
+
+handler SlowInner: Inner {
+  suspend fn inner(ms, resume) {
+    clock <- Clock
+    with Slow("inner") {
+      clock.sleep(ms)
+    }
+    resume(1)
+  }
+}
+
+handler SlowOuter: Outer {
+  suspend fn outer(ms, resume) {
+    inner <- Inner
+    n = with Slow("outer") {
+      inner.inner(ms)
+    }
+    resume(n)
+  }
+}
+
+fn main() {
+  with SystemClock, SlowInner, SlowOuter {
+    clock <- Clock
+    inner <- Inner
+    outer <- Outer
+
+    # One implementation, then one inside another, with a with of the caller around them.
+    assert Task.timeout(5, || inner.inner(60000)) == None
+    dbg("after inner")
+    r = Task.timeout(5, || {
+      with Slow("caller") {
+        outer.outer(60000)
+      }
+    })
+    assert r == None
+    dbg("after outer")
+
+    # Two tasks at once: the group waits for both.
+    with tasks = Task.Group {
+      tasks.start(|| inner.inner(60000))
+      tasks.start(|| inner.inner(60000))
+      clock.sleep(5)
+    }
+    dbg("after the group")
+
+    # A failure of a sibling interrupts the caller.
+    with d = Deferred {
+      r = {
+        Task.both(|| outer.outer(60000), || {
+          clock.sleep(5)
+          fail Stop
+        })
+        "ended"
+      } escape {
+        Stop -> "stopped"
+      }
+      dbg(r)
+      d.complete(1)
+      dbg(d.await())
+    }
+
+    # Without an interruption nothing changes.
+    dbg(outer.outer(1))
+    ()
+  }
+}
+
+error Stop derive Show

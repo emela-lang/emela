@@ -287,6 +287,7 @@ impl BodyInfer<'_> {
         let origin = Origin::Coerce {
             span: Some(span),
             def: self.current,
+            swapped: false,
         };
         match (expected, &expected_fn) {
             // The lambda's E and R are contained in the expected type's E and R.

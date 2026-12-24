@@ -1,8 +1,8 @@
 //! Snapshot tests for body inference (`check_program`).
 //!
 //! For each fn in `main.emel`, prints the declared type (or the inferred, generalized type if none
-//! is written) and the types of parameters and bound variables, followed by the type diagnostics
-//! of `main.emel` in source order.
+//! is written) and the types of parameters and bound variables, followed by the type diagnostics:
+//! those without a span first, as `<no span>`, then those of `main.emel` in source order.
 
 use crate::common;
 
@@ -10,7 +10,7 @@ use std::fmt::Write;
 
 use emela_types::check_program;
 
-use common::{render_bodies, resolve_main};
+use common::{render_bodies, render_bodies_recovering, resolve_main};
 
 fn run(src: &str) -> String {
     render_bodies(src)
@@ -928,6 +928,96 @@ fn f(us: List[User], ps: List[(Int, Bool)], os: List[Option[Int]]) -> List[Int] 
 "#));
 }
 
+/// Patterns of parameters of fns of impls and handlers get the types the declaration gives, and
+/// must always match (E3108, `[fn.decl]`, `[fn.block]`). `_` takes resume.
+#[test]
+fn impl_and_handler_param_patterns() {
+    insta::assert_snapshot!(run(r#"
+type User(id: Int, name: String)
+
+trait Merge {
+  fn merge(self, pair: (Int, Bool), user: User, extra: Option[Int]) -> Int
+}
+
+impl User: Merge {
+  fn merge(self, (n, _), User(id:, ..), _) { n + id }
+}
+
+type Box(n: Int)
+
+impl Box: Merge {
+  fn merge(self, (n, True), u, Some(x)) { n + x }
+}
+
+effect Kv {
+  fn insert(entry: (String, Int), m: Int) -> Int
+  suspend fn get(key: String) -> Int
+}
+
+handler Store: Kv {
+  fn insert((_, value), _) { value }
+  suspend fn get(_, _) { () }
+}
+
+handler Partial: Kv {
+  fn insert((_, 0), m) { m }
+  suspend fn get(_, resume) { resume(1) }
+}
+"#));
+}
+
+/// A type written on a parameter of an fn of an impl or a handler must be the declared one
+/// (E3001, `[trait.impl]`, `[effect.handler]`), and on resume the type of resume. `Self`, the type
+/// parameters of the impl head and those of the handler can be written; omitted clauses of a
+/// function type are inferred (`[type.fn]`).
+#[test]
+fn impl_and_handler_param_types() {
+    insta::assert_snapshot!(run(r#"
+type Pt(x: Int)
+
+trait Same {
+  fn same(self, other: Self, f: fn(Int) -> Int) -> Bool
+}
+
+impl Pt: Same {
+  fn same(self, other: Self, f: fn(Int) -> Int) { self.x == f(other.x) }
+}
+
+type Wrap[A](value: A)
+
+impl Wrap[A]: Same {
+  fn same(self, other: Wrap[A], f) { True }
+}
+
+type Bad(x: Int)
+
+impl Bad: Same {
+  fn same(self, other: Pt, f: fn(Int) -> String) { True }
+}
+
+effect State[S] {
+  fn set(next: S) -> ()
+  suspend fn get() -> S
+}
+
+handler Memory[S](value: S): State[S] {
+  init(value: S) { Self(value:) }
+  fn set(next: S) { () }
+  suspend fn get(resume: fn(S) -> ()) { resume(self.value) }
+}
+
+handler Exact: State[Int] {
+  fn set(_: Int) { () }
+  suspend fn get(_: fn(Int) -> () fails {} uses {}) { () }
+}
+
+handler Wrong: State[Int] {
+  fn set(next: String) { () }
+  suspend fn get(resume: fn(String) -> ()) { () }
+}
+"#));
+}
+
 /// Consts whose values certainly evaluate each other are an error (E2113, spec 5.6). References
 /// in a branch, on the right of `&&`, in a lambda, or through a function are left to the defect
 /// at run time.
@@ -1256,4 +1346,56 @@ fn f() -> () {
   ()
 }
 "#));
+}
+
+/// `(Int,)`, `(1,)`, `(a,)` and the pattern `(a)` are E1103, and are read as tuples of one element
+/// so that checking continues (`[data.tuple]`): `(1,)` has the type `(Int,)`, and the mismatch
+/// between `(Int,)` and `(String,)` and the missing `(_,)` of a match are reported. The parser recovery of `|(self, _)| 0` and
+/// `|(self, self)| 0` drops the elements that are not patterns, which leaves a tuple pattern with
+/// one or no element.
+#[test]
+fn tuples_of_fewer_than_two_elements_after_syntax_errors() {
+    insta::assert_snapshot!(render_bodies_recovering(
+        r#"
+fn ty(x: (Int,)) -> (Int,) {
+  x
+}
+
+fn ty_mismatch(x: (Int,)) -> (String,) {
+  x
+}
+
+fn expr() {
+  (1,)
+}
+
+fn cover(x: (Int,)) {
+  x match {
+    (1,) -> ()
+  }
+}
+
+fn arm(x: Int) -> Int {
+  x match {
+    (a) -> a
+  }
+}
+
+fn lambda() {
+  _ = |(a,)| a
+}
+
+fn binding() {
+  (a,) = 1
+}
+
+fn recovered_one() {
+  _ = |(self, _)| 0
+}
+
+fn recovered_none() {
+  _ = |(self, self)| 0
+}
+"#
+    ));
 }

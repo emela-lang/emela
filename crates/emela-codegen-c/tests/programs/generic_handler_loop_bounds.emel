@@ -1,0 +1,75 @@
+# The functions of the bounds of a handler's type parameters (`[effect.handler]`), called inside
+# the loops and local fns of its operations, its init and its release (#1153).
+
+effect Sink[T] {
+  fn in_loop(value: T) -> String
+  fn before_loop(value: T) -> String
+  fn in_closure(value: T) -> String
+  fn in_local_fn(value: T) -> String
+}
+
+handler Twice[T: Show]: Sink[T] {
+  fn in_loop(value) {
+    loop go(i: 0, acc: "") {
+      if i >= 2 { acc } else { go(i + 1, "#{acc}#{value.show()}") }
+    }
+  }
+
+  fn before_loop(value) {
+    s = value.show()
+    loop go(i: 0, acc: "") {
+      if i >= 2 { acc } else { go(i + 1, "#{acc}#{s}") }
+    }
+  }
+
+  fn in_closure(value) { [0, 1].map(|_| value.show()).join("") }
+
+  fn in_local_fn(value) {
+    fn twice(sep: String) -> String { "#{value.show()}#{sep}#{value.show()}" }
+    twice("-")
+  }
+}
+
+effect Label {
+  fn label() -> String
+}
+
+handler Named[K: Eq + Show](key: K, name: String): Label {
+  init(key: K, other: K) {
+    loop go(i: 0, name: "") {
+      if i >= 2 {
+        Self(key:, name:)
+      } else {
+        go(i + 1, if key == other { "#{name}=" } else { "#{name}#{other.show()}" })
+      }
+    }
+  }
+
+  release {
+    _ = dbg(
+      loop go(i: 0, acc: "release ") {
+        if i >= 2 { acc } else { go(i + 1, "#{acc}#{self.key.show()}") }
+      },
+    )
+  }
+
+  fn label() { self.name }
+}
+
+fn twice[T: Show](value: T) -> String {
+  loop go(i: 0, acc: "") {
+    if i >= 2 { acc } else { go(i + 1, "#{acc}#{value.show()}") }
+  }
+}
+
+fn main() {
+  with s = Twice[Int] {
+    _ = dbg((s.in_loop(7), s.before_loop(7), s.in_closure(7), s.in_local_fn(7)))
+  }
+  with s = Twice[Bool] {
+    _ = dbg((s.in_loop(True), s.before_loop(True), s.in_closure(True), s.in_local_fn(True)))
+  }
+  with n = Named(key: 1, other: 1) { _ = dbg(n.label()) }
+  with n = Named(key: True, other: False) { _ = dbg(n.label()) }
+  _ = dbg((twice(7), twice(True)))
+}

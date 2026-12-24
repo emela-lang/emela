@@ -1,0 +1,26 @@
+# A mutation pair for `array_fold`: `Array.fold` is the input of the law.
+import Std.Array.{Array}
+
+type Pt(x: Float, y: Float)
+
+fn floats() -> Array[Float] {
+  Array.from_list([1.5, -0.0, 0.0 / 0.0, 0.0, 1.0 / 0.0, -2.5, -1.0 / 0.0])
+}
+
+
+fn total(a: Array[Int]) -> Int { Array.fold(a, 1, |acc, x| acc * 2 + x) }
+fn lowest(a: Array[Float]) -> Float { Array.fold(a, 9.0, |acc, x| if x < acc { x } else { acc }) }
+fn joined(a: Array[String]) -> String { Array.fold(a, ">", |acc, s| "#{acc}#{s};") }
+fn corner(a: Array[Pt]) -> (Float, Float) {
+  p = Array.fold(a, Pt(x: 0.0, y: 0.0), |acc, q| Pt(x: acc.x + q.x, y: acc.y - q.y))
+  (p.x, p.y)
+}
+fn main() {
+  a = Array.from_list([5, 2, 8])
+  dbg(total(a))
+  dbg(total(Array.from_list([])))
+  dbg(lowest(floats()))
+  dbg(joined(Array.from_list(["a", "", "bc"])))
+  dbg(corner(Array.from_list([Pt(x: 1.0, y: 2.0), Pt(x: -1.0, y: 5.0)])))
+  ()
+}

@@ -11,4 +11,6 @@ of: fn() -> Bool
   s: use Sink[fn() -> Never fails Boom]
   h: Handle
 `|| fail Boom(h:)` effect set mismatch: expected `uses {}`, found `uses { s }`
+`|| fail Boom(h:)` CapabilityLeak { cap: "s", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 704..710 }) }
 `|| raise_val(Boom(h:))` effect set mismatch: expected `uses {}`, found `uses { s }`
+`|| raise_val(Boom(h:))` CapabilityLeak { cap: "s", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 817..823 }) }

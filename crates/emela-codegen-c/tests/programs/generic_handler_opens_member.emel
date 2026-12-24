@@ -1,0 +1,45 @@
+effect Cell[T] {
+  fn get() -> T
+}
+
+effect Store[T] {
+  handler Open(v: T): Cell[T]
+}
+
+handler IntMem: Store[Int] {
+  handler Open(v: Int): Cell[Int] {
+    init(v: Int) { Self(v:) }
+
+    fn get() { self.v }
+  }
+}
+
+handler Mem[T]: Store[T] {
+  handler Open(v: T): Cell[T] {
+    init(v: T) { Self(v:) }
+
+    release { _ = dbg(self.v) }
+
+    fn get() { self.v }
+  }
+}
+
+# The init opens a handler member whose effect has the type parameter of the handler, and keeps
+# its capability (#947).
+handler Pair[T](c: use Cell[T]): Cell[T] {
+  init(v: T) {
+    c = Store.Open(v)
+    Self(c:)
+  }
+
+  fn get() { self.c.get() }
+}
+
+fn main() {
+  with IntMem {
+    with p = Pair[Int](v: 5) { _ = dbg(p.get()) }
+  }
+  with Mem[String] {
+    with p = Pair[String](v: "a") { _ = dbg("#{p.get()}b") }
+  }
+}

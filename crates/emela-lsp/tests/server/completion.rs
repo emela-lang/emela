@@ -852,3 +852,31 @@ fn variants_qualified_by_enum() {
     assert_eq!(after(&mut client, 5, "Lexer.Token"), ["Word", "Space"]);
     client.shutdown();
 }
+
+/// `[lsp.completion]`, `[data.basic]`: what an experimental feature declares in the core is
+/// offered only when the project enables the feature, after a module and in scope.
+#[test]
+fn completion_hides_the_names_of_disabled_features() {
+    let src = |line: &str| format!("fn f() {{\n  {line}\n}}\n");
+    for (manifest, enabled) in [
+        ("", false),
+        ("[experimental]\noption-error-operators = true\n", true),
+    ] {
+        let main = src("()");
+        let files = [("/app/Pome.toml", manifest), (MAIN, main.as_str())];
+        let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+        client.open(MAIN, 1, &main);
+        for (version, (line, shown, experimental)) in
+            [("Option.", "map", "Missing"), ("O", "Some", "Ok")]
+                .into_iter()
+                .enumerate()
+        {
+            client.change(MAIN, version as i32 + 2, &src(line));
+            let items = client.complete(MAIN, 1, 2 + line.len() as u32).unwrap();
+            let names = labels(&items);
+            assert!(names.contains(&shown), "{line}: {names:?}");
+            assert_eq!(names.contains(&experimental), enabled, "{line}: {names:?}");
+        }
+        client.shutdown();
+    }
+}

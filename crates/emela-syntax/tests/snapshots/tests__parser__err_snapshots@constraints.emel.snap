@@ -527,7 +527,6 @@ error[E1205]@78..84: `opaque` must follow `pub`
 error[E1205]@109..115: `opaque` can only be used on `type` and `enum`
 error[E1207]@138..142: `impl` cannot have `pub` or annotations
 error[E1207]@185..189: `impl` cannot have `pub` or annotations
-error[E1208]@266..277: handler operation parameters take their types from the effect
 error[E1209]@290..297: this function needs a body
 error[E1210]@337..346: impl methods take their signature from the trait
 error[E1210]@347..354: impl methods take their signature from the trait

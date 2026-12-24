@@ -7,6 +7,48 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [Unreleased]
 
+## [0.29.2](https://github.com/emela-lang/emela/compare/v0.29.1...v0.29.2) - 2026-12-19
+
+### Added
+
+- impl と handler の fn の仮引数をパターンにし，型を書けるようにする ([#1133](https://github.com/emela-lang/emela/pull/1133)) (by @somnicattus)
+- with の項目の並びを括弧で囲み，複数行に書けるようにする ([#1053](https://github.com/emela-lang/emela/pull/1053)) (by @somnicattus)
+- parameters and handler members for layers ([#1055](https://github.com/emela-lang/emela/pull/1055)) (by @somnicattus)
+- 実験的機能 option-error-operators で後置 ! と ? を書けるようにする ([#1096](https://github.com/emela-lang/emela/pull/1096)) (by @Allianaab2m)
+- variant を enum の名前で修飾して書ける（Kind.Whitespace） ([#1147](https://github.com/emela-lang/emela/pull/1147)) (by @Allianaab2m)
+- 実験的機能 option-error-operators の後置 ! と ? を Option と Result に限る ([#1146](https://github.com/emela-lang/emela/pull/1146)) (by @somnicattus)
+- 符号なし整数型 UInt8，UInt，UInt64 を experimental feature unsigned-int で書ける ([#1118](https://github.com/emela-lang/emela/pull/1118)) (by @Allianaab2m)
+- *(native)* count and split grapheme clusters ([#1093](https://github.com/emela-lang/emela/pull/1093)) (by @Allianaab2m)
+
+### Fixed
+
+- *(types)* 無名関数の仮引数注釈を反変かつ Never の特別扱いなしで照合する ([#1136](https://github.com/emela-lang/emela/pull/1136)) (by @somnicattus)
+- *(types)* 量化関数型と非量化関数型の照合で variance を反映する ([#1144](https://github.com/emela-lang/emela/pull/1144)) (by @somnicattus)
+- *(types)* effect の型パラメータの種別を effect 全体から決め，handler member の E4009 の見逃しと単一エラー型の誤分類を直す ([#1128](https://github.com/emela-lang/emela/pull/1128)) (by @somnicattus)
+- *(types)* 自身を型引数に含む集合の解決で無限再帰せず，E4405 か E3002 を出す ([#1127](https://github.com/emela-lang/emela/pull/1127)) (by @Allianaab2m)
+- *(types)* substitute capability sets for handler init arguments inside layers ([#1114](https://github.com/emela-lang/emela/pull/1114)) (by @somnicattus)
+- *(types)* 局所 fn の仮引数が集合を持つときも，書いた uses と宣言した fails を本体に守らせる ([#1115](https://github.com/emela-lang/emela/pull/1115)) (by @somnicattus)
+- *(types)* handler member の効果に handler が実装できない effect や重なる組を書くと E4003・E4012 にする ([#1116](https://github.com/emela-lang/emela/pull/1116)) (by @somnicattus)
+- *(lsp)* init の中のシグネチャヘルプで capability 引数の集合を仮引数名で示す ([#1102](https://github.com/emela-lang/emela/pull/1102)) (by @somnicattus)
+- *(lsp)* handler と init・inner handler 内の hover で capability 仮引数名と型パラメータ名を示す ([#1076](https://github.com/emela-lang/emela/pull/1076)) (by @somnicattus)
+- *(types)* 型パラメータを持つ effect の handler member の capability 引数を，inner handler の init と同じ番号で比べる ([#1072](https://github.com/emela-lang/emela/pull/1072)) ([#1075](https://github.com/emela-lang/emela/pull/1075)) (by @somnicattus)
+- *(types)* init の中で capability を通して開く handler member に引数名を書ける ([#1064](https://github.com/emela-lang/emela/pull/1064)) ([#1068](https://github.com/emela-lang/emela/pull/1068)) (by @somnicattus)
+- *(fmt)* 幅を超える行でも空の引数列 `()` を2行に割らない ([#1094](https://github.com/emela-lang/emela/pull/1094)) (by @Allianaab2m)
+- *(lsp)* init の中で capability を通して開く handler member にシグネチャヘルプと引数名の補完を出す ([#1073](https://github.com/emela-lang/emela/pull/1073)) (by @somnicattus)
+
+### Other
+
+- update Cargo.lock dependencies
+- spec/ の正本を emela-lang/spec に移し，ここの spec/ と tools/spec を読み取り専用の写しにする ([#1112](https://github.com/emela-lang/emela/pull/1112)) (by @Allianaab2m)
+- fuse list pipelines, make runtime queues and appends linear, evaluate closed expressions at compile time ([#1111](https://github.com/emela-lang/emela/pull/1111)) (by @Allianaab2m)
+- *(core)* drop loop variables that every recur passes back unchanged ([#1107](https://github.com/emela-lang/emela/pull/1107)) (by @Allianaab2m)
+- *(core)* replace a reference to a literal const by the literal ([#1104](https://github.com/emela-lang/emela/pull/1104)) (by @Allianaab2m)
+- *(core)* share the built-in Show type set ([#1028](https://github.com/emela-lang/emela/pull/1028)) (by @isoshigi)
+- *(lir)* keep a borrow that removes a caller's dup ([#1108](https://github.com/emela-lang/emela/pull/1108)) (by @Allianaab2m)
+- *(lir)* treat read-only builtin arguments as reads in the borrow facts ([#1106](https://github.com/emela-lang/emela/pull/1106)) (by @Allianaab2m)
+- emit a shift by a constant amount without a defect test ([#1105](https://github.com/emela-lang/emela/pull/1105)) (by @Allianaab2m)
+- *(native)* inline the ready path of em_const_enter ([#1103](https://github.com/emela-lang/emela/pull/1103)) (by @Allianaab2m)
+
 ## [0.29.1](https://github.com/emela-lang/emela/compare/v0.29.0...v0.29.1) - 2026-12-12
 
 ### Added

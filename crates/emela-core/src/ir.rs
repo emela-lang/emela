@@ -998,6 +998,11 @@ pub trait TypeStore {
     fn map_effect(&mut self, effect: EffectId) -> EffectId {
         effect
     }
+    /// The type arguments that the enum `id` gets for its substituted type arguments `args`. By
+    /// default, the same.
+    fn enum_args(&mut self, _id: EnumId, args: Vec<TypeId>) -> Vec<TypeId> {
+        args
+    }
 }
 
 impl TypeStore for TypeTable {
@@ -1027,7 +1032,10 @@ pub fn subst_type<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId, args: &[TypeId])
         Type::Tuple(ts) => Type::Tuple(subst_all(s, &ts, args)),
         Type::List(t) => Type::List(subst_type(s, t, args)),
         Type::Array(t) => Type::Array(subst_type(s, t, args)),
-        Type::Enum(id, ts) => Type::Enum(id, subst_all(s, &ts, args)),
+        Type::Enum(id, ts) => {
+            let ts = subst_all(s, &ts, args);
+            Type::Enum(id, s.enum_args(id, ts))
+        }
         Type::Cell(t) => Type::Cell(subst_type(s, t, args)),
         Type::Handler(e) => Type::Handler(s.map_effect(e)),
         Type::Set(set) => Type::Set(subst_set(s.table(), &set, args)),

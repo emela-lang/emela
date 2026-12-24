@@ -118,9 +118,10 @@ pub enum LocalKind {
     /// `self`. Written as a parameter in impls and traits; implicit in handlers.
     SelfParam,
     LambdaParam,
-    /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`, spec 6.1). It has
-    /// no name in scope; the body starts with a binding of the pattern to it. The name is the
-    /// pattern's text, for display.
+    /// The parameter in place of a pattern of a lambda (`|(a, b)| ...`) or of an fn of an impl
+    /// or a handler (`fn insert((key, value), m)`, `[fn.decl]`). It has no name in scope; the
+    /// body starts with a binding of the pattern to it. The name is the pattern's text, for
+    /// display.
     PatParam,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
@@ -887,9 +888,17 @@ pub struct ModuleItems {
     /// in braces, and the Prelude's it does not shadow. A method call looks up the functions of
     /// these traits only (`[type.rules]`). Sorted by definition.
     pub traits: Vec<DefId>,
-    /// The module enables the experimental feature `option-error-operators`, or is part of the
-    /// bundled core (`[intro.experimental]`).
-    pub option_error_operators: bool,
+    /// The experimental features enabled for the module (`[intro.experimental]`). Read through
+    /// [`ModuleItems::sees_feature`], since the bundled core sees every feature.
+    pub features: Vec<SmolStr>,
+}
+
+impl ModuleItems {
+    /// Whether the module sees what the experimental feature `name` provides: it enables the
+    /// feature, or is part of the bundled core (`[intro.experimental]`).
+    pub fn sees_feature(&self, name: &str) -> bool {
+        self.is_core || self.features.iter().any(|f| f == name)
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -933,6 +942,32 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `def` is a definition of the bundled core that only an experimental feature
+    /// provides, and `module` does not see that feature (`[intro.experimental]`,
+    /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:
+    /// name resolution, the lookup of a method call (`[type.rules]`) and completion skip it.
+    pub fn hides_experimental(&self, module: ModuleId, def: DefId) -> bool {
+        let data = &self.defs[def];
+        let feature = match data.module {
+            DefModule::Prelude => crate::experimental_feature(None, &data.name),
+            DefModule::Source(owner) => self
+                .modules
+                .get(owner)
+                .filter(|owner| owner.is_core)
+                .and_then(|owner| {
+                    crate::experimental_feature(Some(owner.name.segments()), &data.name)
+                }),
+            _ => None,
+        };
+        feature.is_some_and(|feature| self.lacks_feature(module, feature))
+    }
+
+    fn lacks_feature(&self, module: ModuleId, feature: &str) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|items| !items.sees_feature(feature))
+    }
+
     /// The built-in handler with the name of `effect`, if it has one (`[module.resolution]`).
     pub fn twin_handler(&self, effect: DefId) -> Option<DefId> {
         self.twin_handlers.get(effect).copied()

@@ -37,6 +37,8 @@ pub use source::{
 };
 pub use suggest::best_match;
 
+use smol_str::SmolStr;
+
 /// The implicitly visible module. It cannot be placed directly under the source root (spec 4.1).
 /// Its contents are [`hir::Prelude`].
 pub const PRELUDE: &str = "Prelude";
@@ -49,6 +51,24 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.
 pub const UNSIGNED_INT: &str = "unsigned-int";
+
+/// The experimental feature that provides the definition `name` of the bundled core, if only one
+/// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
+/// `None` for the built-in Prelude. A module that does not enable the feature does not see it:
+/// name resolution, method calls and completion do not find it
+/// ([`hir::Program::hides_experimental`]).
+pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
+    let names: &[(&str, &[&str])] = match owner {
+        None => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
+        Some([m]) if m == PRELUDE => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
+        Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
+        _ => return None,
+    };
+    names
+        .iter()
+        .find(|(_, names)| names.contains(&name))
+        .map(|(feature, _)| *feature)
+}
 
 /// The namespace of the bundled std modules (`Std.Console`, spec 15.2). `std.emel` and `std/`
 /// cannot be placed directly under the source root (spec 4.1).

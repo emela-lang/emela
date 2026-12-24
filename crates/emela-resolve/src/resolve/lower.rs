@@ -570,11 +570,16 @@ impl Lower<'_, '_> {
         params
     }
 
-    /// Parameters of a lambda. A pattern in place of a name becomes a hidden parameter
-    /// ([`LocalKind::PatParam`]) and a binding `pattern = parameter` to put at the head of the
-    /// body (spec 6.1), so type inference checks it as a binding (E3108). Names bound by all
-    /// parameters share one binder (E2109).
-    fn lambda_params(&mut self, list: Option<ast::ParamList>) -> (Vec<Param>, Vec<Stmt>) {
+    /// Parameters that can be patterns: those of a lambda and of an fn of an impl or a handler
+    /// (`[fn.decl]`). A parameter that is a name is a local of `kind`. A pattern in place of a name
+    /// becomes a hidden parameter ([`LocalKind::PatParam`]) and a binding `pattern = parameter` to
+    /// put at the head of the body, so type inference checks it as a binding (E3108). Names bound
+    /// by all parameters share one binder (E2109).
+    pub(super) fn pattern_params(
+        &mut self,
+        list: Option<ast::ParamList>,
+        kind: LocalKind,
+    ) -> (Vec<Param>, Vec<Stmt>) {
         let Some(list) = list else {
             return (Vec::new(), Vec::new());
         };
@@ -585,7 +590,7 @@ impl Lower<'_, '_> {
             let ty = param.ty().map(|t| self.lower_type(&t));
             if let Some(token) = param.name() {
                 let (name, range) = token_name(&token);
-                let local = self.bind(&mut binder, name, LocalKind::LambdaParam, range);
+                let local = self.bind(&mut binder, name, kind, range);
                 params.push(Param {
                     local,
                     ty,
@@ -615,17 +620,22 @@ impl Lower<'_, '_> {
                 let pat = self.pat(&node, &mut binder);
                 let local =
                     self.alloc_local(node.text().to_string().into(), LocalKind::PatParam, range);
-                let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                 params.push(Param {
                     local,
                     ty,
                     borrowed: None,
                 });
-                lets.push(Stmt::Let {
-                    pat,
-                    ty: None,
-                    value,
-                });
+                // `_` binds nothing and always matches, so it needs no binding. Without one, a
+                // `_` in place of resume (`suspend fn get(_, _)`) leaves resume unmentioned, as a
+                // name the body does not use does (`[effect.handler]`).
+                if !matches!(self.r.pat(pat).kind, PatKind::Wild) {
+                    let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
+                    lets.push(Stmt::Let {
+                        pat,
+                        ty: None,
+                        value,
+                    });
+                }
             }
         }
         self.bind_all(binder);
@@ -964,8 +974,8 @@ impl Lower<'_, '_> {
                 self.push_scope();
                 let self_local = self.implicit_self(def);
                 self.push_scope();
-                let params = self.params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.block(&b));
+                let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
+                let body = f.body().map(|b| self.fn_body(&b, lets));
                 self.pop_scope();
                 self.pop_scope();
                 Some(HandlerOp {
@@ -1215,8 +1225,8 @@ impl Lower<'_, '_> {
                     self.r
                         .alloc_def(self.module, name.clone(), range, DefKind::ImplFn, Some(def));
                 self.push_scope();
-                let params = self.params(f.param_list(), LocalKind::Param);
-                let body = f.body().map(|b| self.block(&b));
+                let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
+                let body = f.body().map(|b| self.fn_body(&b, lets));
                 self.pop_scope();
                 Some(ImplFn {
                     def: fn_def,

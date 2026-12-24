@@ -1,0 +1,32 @@
+# The hand-written expansion of `array_fold_fused.emel`.
+import Std.Array.{Array}
+
+type Pt(x: Float, y: Float)
+
+fn floats() -> Array[Float] {
+  Array.from_list([1.5, -0.0, 0.0 / 0.0, 0.0, 1.0 / 0.0, -2.5, -1.0 / 0.0])
+}
+
+
+fn over[A, B](a: Array[A], acc: B, f: fn(B, A) -> B, i: Int) -> B {
+  Array.get(a, i) match {
+    Some(x) -> over(a, f(acc, x), f, i + 1)
+    None    -> acc
+  }
+}
+fn total(a: Array[Int]) -> Int { over(a, 1, |acc, x| acc * 2 + x, 0) }
+fn lowest(a: Array[Float]) -> Float { over(a, 9.0, |acc, x| if x < acc { x } else { acc }, 0) }
+fn joined(a: Array[String]) -> String { over(a, ">", |acc, s| "#{acc}#{s};", 0) }
+fn corner(a: Array[Pt]) -> (Float, Float) {
+  p = over(a, Pt(x: 0.0, y: 0.0), |acc, q| Pt(x: acc.x + q.x, y: acc.y - q.y), 0)
+  (p.x, p.y)
+}
+fn main() {
+  a = Array.from_list([5, 2, 8])
+  dbg(total(a))
+  dbg(total(Array.from_list([])))
+  dbg(lowest(floats()))
+  dbg(joined(Array.from_list(["a", "", "bc"])))
+  dbg(corner(Array.from_list([Pt(x: 1.0, y: 2.0), Pt(x: -1.0, y: 5.0)])))
+  ()
+}
