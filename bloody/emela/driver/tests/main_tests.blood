@@ -20,7 +20,6 @@ priv fn main_not_ported() -> Vec<str> {
     [
         // The Wasm target, and what compares it with the others.
         "wasm_parity.rs",
-        "targets/wasm_examples.rs",
     ]
 }
 
