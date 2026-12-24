@@ -1,0 +1,12 @@
+namespace emela.codegen_c.names.tests
+
+test "literals" {
+    assert emela.codegen_c.names.string_literal("a\"b\\?\n\u{e9}") == r#""a\"b\\\077\012\303\251""#
+    assert emela.codegen_c.names.int32(std.i32.MIN) == "(-2147483647 - 1)"
+    assert emela.codegen_c.names.float(1.0) == "1.0"
+    assert emela.codegen_c.names.float(1e300) == "1e300"
+    assert emela.codegen_c.names.float(-0.0) == "-0.0"
+    assert emela.codegen_c.names.function(3, "show$$List[Int]") == "e3_show_List_Int_"
+    assert emela.codegen_c.names.is_c_identifier("emela_print_line")
+    assert !emela.codegen_c.names.is_c_identifier("console.log")
+}

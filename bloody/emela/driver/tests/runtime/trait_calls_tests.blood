@@ -1,38 +1,77 @@
 /// Trait function calls through `emela run` (spec 10.3): monomorphization picks the impl function
-/// for the type, and a default implementation is copied per type. The Rust tests run on JS, and on
-/// C when cc starts, and check that both print the same; the C backend is not ported (`// not
-/// ported yet: the Native run of run_on`), so here they run on JS alone.
+/// for the type, and a default implementation is copied per type. Runs on JS, and on C when cc
+/// starts; both must print the same.
 namespace emela.driver.tests.runtime.trait_calls
 
-/// Runs `main` as the entry of a project on JS (the Rust `run_on(name, main, Target::Js)`).
-priv fn run_on(name: str, main: str) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
-    let dir = std.r#test.TempDir.with_prefix("emela-driver-traits-$name-js")?
+/// The C backend, or `None` (with a message) without cc.
+priv fn c_backend() -> Option<emela.driver.CoreC> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping C: cannot start the C compiler `$cc`")
+        return .None
+    }
+    .Some(emela.driver.CoreC.with_cc(cc, flags))
+}
+
+/// The targets to run on: JS (`None`), and C if a C compiler is there.
+priv fn targets() -> Vec<Option<emela.driver.CoreC>> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    match c_backend() {
+        .Some(c) => [.None, .Some(c)]
+        .None => [.None]
+    }
+}
+
+/// Runs `main` as the entry of a project on JS (`backend` `None`) or on C.
+priv fn run_on(name: str, main: str, backend: Option<emela.driver.CoreC>) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let target: emela.driver.Target = if backend.is_some() { .Native } else { .Js }
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-traits-$name-${target.name()}")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
-    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs) } {
         let input = emela.driver.Input.resolve("app")?
         let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), output: .Capture }
-        emela.driver.run(input, mut emela.driver.Lower.default().with_target(.Js), options) { _, _ => {} }
+        match backend {
+            .Some(c) => provide { emela.driver.Backend.C(c) } { emela.driver.run(input, mut emela.driver.Lower.default().with_target(target), options) { _, _ => {} } }
+            .None => provide { emela.driver.Backend.Js } { emela.driver.run(input, mut emela.driver.Lower.default().with_target(target), options) { _, _ => {} } }
+        }
     }
 }
 
-/// The stderr of a program that ends with `code` (the Rust `failure_of`). The Rust helper also
-/// checks that C prints the same.
-priv fn failure_of(name: str, main: str, code: i32) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
-    let ran = run_on(name, main)?
-    for d in ran.analysis.diagnostics {
-        std.r#test.fail_msg("js: ${d.message}")
+/// The stderr of a program that ends with `code`, the same on every target.
+priv fn failure_of(name: str, main: str, code: i32) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let outputs: Vec<str> = []
+    for backend in targets() {
+        let label: str = if backend.is_some() { "native" } else { "js" }
+        let ran = run_on(name, main, backend)?
+        for d in ran.analysis.diagnostics {
+            std.r#test.fail_msg("$label: ${d.message}")
+        }
+        let .Some(output) = ran.output else {
+            std.r#test.fail_msg("$label: the program did not run")
+            return ""
+        }
+        if output.code != code {
+            std.r#test.fail_msg("$label: exit ${output.code}, expected $code")
+        }
+        outputs.push(std.text.from_utf8_slice(output.stderr) ?? "<bad utf8>")
     }
-    let .Some(output) = ran.output else {
-        std.r#test.fail_msg("js: the program did not run")
-        return ""
+    if outputs.len() == 2 && outputs[0] != outputs[1] {
+        std.r#test.fail_msg("JS and C differ\nJS: ${outputs[0]}\nC: ${outputs[1]}")
     }
-    assert output.code == code
-    std.text.from_utf8_slice(output.stderr) ?? "<bad utf8>"
+    outputs[0].clone()
 }
 
-/// The stderr of main (where `dbg` prints) on JS (the Rust `stderr_of`).
-priv fn stderr_of(name: str, main: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+/// The stderr of main (where `dbg` prints) on JS, checked to be the same on C.
+priv fn stderr_of(name: str, main: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
     failure_of(name, main, 0)?
 }
 
@@ -309,14 +348,16 @@ fn main() {
 "##
     let expected = "defect: assertion failed: [Ver(major: 1, note: \"a\")] != [Ver(major: 1, note: \"b\")]\n  left: [Ver(major: 1, note: \"a\")]\n right: [Ver(major: 1, note: \"b\")]\n"
     provide { std.sys.Host } {
-        let ran = run_on("assert", main)?
-        assert ran.analysis.diagnostics.is_empty()
-        let .Some(output) = ran.output else {
-            std.r#test.fail_msg("the program did not run")
-            return
+        for backend in targets() {
+            let ran = run_on("assert", main, backend)?
+            assert ran.analysis.diagnostics.is_empty()
+            let .Some(output) = ran.output else {
+                std.r#test.fail_msg("the program did not run")
+                return
+            }
+            assert output.code != 0
+            assert (std.text.from_utf8_slice(output.stderr) ?? "<bad utf8>") == expected
         }
-        assert output.code != 0
-        assert (std.text.from_utf8_slice(output.stderr) ?? "<bad utf8>") == expected
     }
 }
 

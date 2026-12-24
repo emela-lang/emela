@@ -230,3 +230,21 @@ std.sys.Stdio } { fn is_tty(fd: i32) -> bool { fd == 1 } .. }`) cannot be provid
 that does not itself need `std.sys.Stdio` (`service_wiring`). Workaround: the helper declares
 `needs { std.sys.Stdio }` and each test provides `std.sys.Stdio.Null` around it. The forwarding
 layer with `..` itself worked well.
+
+## A process cannot be started inside the `scope` of a ticker
+
+```blood
+let built = scope {
+    let ticker = fork { tick_until(wake) }
+    let built = emela.driver.Backend.finish(out_dir, entry)   // starts cc through std.sys.Process
+    stop_ticker(wake, move ticker)
+    built
+}
+```
+
+`blood build` refuses the callers of the backend with `worker_violation` ("the worker reaches an
+`extern service` not declared `shareable`"): the body of a `scope` counts as a worker, and
+starting a process reaches a non-shareable extern service. The Rust `Native` wrapper runs cc on
+the main thread while a ticker thread turns the spinner. Workaround: the native progress line
+(`Backend.Native`, `TestBackend.Native`) is set before cc and kept after it, without a ticker;
+the spinner shows its first frame until cc ends. Only a terminal sees the difference.

@@ -1,0 +1,489 @@
+/// The same programs on the JS and the native target (spec chapter 16: every target gives the same
+/// observable result, `tests/parity.rs`). Each example project (`examples/*`) and each program of
+/// emela-codegen-c's tests (`crates/emela-codegen-c/tests/programs/*.emel`) runs on both, and
+/// stdout, stderr and the exit code must agree; the tests of each example must give the same
+/// results too. The C runtime is compiled with its leak check (`-DEMELA_LEAK_CHECK`), so a leaked
+/// allocation shows up as a difference (exit code 99). Examples the native target cannot build
+/// yet are listed in [[emela.driver.tests.parity.not_on_c]] with the diagnostic that stops them.
+///
+/// Needs node and a C compiler (`EMELA_CC` or `cc`); without cc the tests fail (Rust skips them;
+/// the lint `conditional_assert` refuses a test that can pass without checking anything).
+///
+/// The Rust harness is libtest-mimic, one trial per example and per program, and runs the
+/// examples in parallel threads; here one test walks the examples or the programs in order and
+/// reports every difference before failing.
+namespace emela.driver.tests.parity
+
+/// Examples that do not build on C yet, and the code of the first diagnostic that stops them (no
+/// code: the native target's "not supported yet").
+priv fn not_on_c() -> Vec<(str, Option<str>)> {
+    [
+        // SystemHttp has no `@external(c, ...)` yet (spec 15.2).
+        ("http", .Some("E5001")),
+        // HTTP services are not supported on C (`[target.native.unsupported]`).
+        ("http-service", .Some("E5203")),
+    ]
+}
+
+priv fn not_on_c_code(name: str) -> Option<Option<str>> {
+    for (n, code) in not_on_c() {
+        if n == name {
+            return .Some(code.clone())
+        }
+    }
+    .None
+}
+
+/// The repository, from `bloody/` where the tests run.
+priv const ROOT: str = ".."
+
+/// The C backend with the runtime's leak check compiled in.
+priv fn c_backend() -> Option<emela.driver.CoreC> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+        return .None
+    }
+    flags.push("-DEMELA_LEAK_CHECK")
+    .Some(emela.driver.CoreC.with_cc(cc, flags))
+}
+
+/// What a program did: (exit code, stdout, stderr).
+@derive(Eq, Show)
+priv struct Outcome {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+/// What made a run or a test not happen: the diagnostics (the Rust `Box<Analysis>`), as the
+/// first error code and the messages.
+priv struct Stopped {
+    first_code: Option<str>
+    messages: Vec<str>
+}
+
+priv fn stopped(analysis: emela.driver.Analysis) -> Stopped {
+    let first: Option<str> = .None
+    let found = false
+    let messages: Vec<str> = []
+    for d in analysis.diagnostics {
+        if !found && d.severity == .Error {
+            first = d.code.clone()
+            found = true
+        }
+        let code: str = match d.code {
+            .Some(c) => "Some(\"$c\")"
+            .None => "None"
+        }
+        messages.push("$code ${d.message}")
+    }
+    Stopped { first_code: first, messages }
+}
+
+/// The entries of the current directory.
+priv fn entries() -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(".") ?? [] {
+        out.push(e.name.clone())
+    }
+    out
+}
+
+/// Removes what was made in the current directory since `before`, so that an example that writes
+/// files (`notes`) starts from the same state on JS and on C (the Rust `in_clean_cwd`).
+priv fn clean_cwd(before: [str]) needs { std.sys.Fs } {
+    for name in entries() {
+        let existed = false
+        for b in before {
+            if b == name {
+                existed = true
+            }
+        }
+        if !existed {
+            let _ = try std.sys.Fs.remove_tree(name)
+        }
+    }
+}
+
+/// The experimental features a single file enables with lines `# experimental: <name>`: it is a
+/// single file, without a `Pome.toml` (`[intro.experimental]`).
+priv fn experimental_of(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if !path.ends_with(".emel") {
+        return out
+    }
+    let text = std.sys.Fs.read_text(path) ?? ""
+    for line in text.lines() {
+        if line.starts_with("# experimental: ") {
+            out.push(line[16..].trim())
+        }
+    }
+    out
+}
+
+/// Runs the program at `path` on JS (`c` `None`) or on C: its exit code, stdout and stderr, or the
+/// diagnostics that stopped it.
+priv fn run_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Outcome, Stopped> needs { std.sys.Host } {
+    let target: emela.driver.Target = if c.is_some() { .Native } else { .Js }
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-parity") catch {
+        e => return .Err(Stopped { first_code: .None, messages: ["cannot make a directory: $e"] })
+    }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset } {
+        let resolved: Result<emela.driver.Input, emela.driver.Diagnostic> = try emela.driver.Input.resolve(path)
+        let input = match resolved {
+            .Ok(i) => i
+            .Err(d) => return .Err(Stopped { first_code: d.code.clone(), messages: [d.message.clone()] })
+        }
+        input.experimental = experimental_of(path)
+        let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(target)
+        let ran = match c {
+            .Some(core_c) => provide { emela.driver.Backend.C(core_c) } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
+            .None => provide { emela.driver.Backend.Js } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
+        }
+        match ran.output {
+            .Some(out) if !ran.analysis.has_errors() => .Ok(Outcome { code: out.code, stdout: std.text.from_utf8_lossy(out.stdout.view_of()), stderr: std.text.from_utf8_lossy(out.stderr.view_of()) })
+            _ => .Err(stopped(ran.analysis))
+        }
+    }
+}
+
+/// A test result: its name and outcome.
+@derive(Eq, Show)
+priv struct Result1 {
+    name: str
+    outcome: emela.driver.TestOutcome
+}
+
+/// The test results of the project at `path` on JS (`c` `None`) or on C.
+priv fn test_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Vec<Result1>, Stopped> needs { std.sys.Host } {
+    let target: emela.driver.Target = if c.is_some() { .Native } else { .Js }
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-parity-test") catch {
+        e => return .Err(Stopped { first_code: .None, messages: ["cannot make a directory: $e"] })
+    }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset } {
+        let resolved: Result<emela.driver.Input, emela.driver.Diagnostic> = try emela.driver.Input.resolve(path)
+        let input = match resolved {
+            .Ok(i) => i
+            .Err(d) => return .Err(Stopped { first_code: d.code.clone(), messages: [d.message.clone()] })
+        }
+        let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(target)
+        let tested = match c {
+            .Some(core_c) => provide { emela.driver.TestBackend.C(core_c) } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+            .None => provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+        }
+        match tested.report {
+            .Some(report) if !tested.analysis.has_errors() => {
+                let out: Vec<Result1> = []
+                for r in report.results {
+                    out.push(Result1 { name: r.name.clone(), outcome: r.outcome.clone() })
+                }
+                .Ok(out)
+            }
+            _ => .Err(stopped(tested.analysis))
+        }
+    }
+}
+
+/// The example projects, sorted by name.
+priv fn examples() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let dirs: Vec<(str, str)> = []
+    for e in std.sys.Fs.list("$ROOT/examples") ?? [] {
+        let p = "$ROOT/examples/${e.name}"
+        if std.sys.Fs.exists("$p/Pome.toml") ?? false {
+            dirs.push((e.name.clone(), p))
+        }
+    }
+    dirs.sort_by { a, b => a.0.cmp(b.0) }
+    dirs
+}
+
+/// The programs of emela-codegen-c's tests, sorted by name.
+priv fn codegen_programs() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let dir = "$ROOT/crates/emela-codegen-c/tests/programs"
+    let programs: Vec<(str, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.ends_with(".emel") {
+            programs.push((e.name[0..e.name.len() - 5].clone(), "$dir/${e.name}"))
+        }
+    }
+    programs.sort_by { a, b => a.0.cmp(b.0) }
+    programs
+}
+
+/// Fails with every difference found.
+priv fn report(failures: [str]) needs { std.r#test.Asserts } {
+    if !failures.is_empty() {
+        std.r#test.fail_msg("\n${std.text.join(failures.to_vec(), "\n\n")}")
+    }
+}
+
+test "examples_run_the_same_on_js_and_c" {
+    provide { std.sys.Host } {
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
+            return
+        }
+        let all = examples()
+        assert !all.is_empty()
+        // All on C and then all on JS, each target from the same current directory: the examples
+        // that write files there (`notes`) must not write the same ones.
+        let before = entries()
+        let on_c: Vec<Result<Outcome, Stopped>> = []
+        for (_, dir) in all {
+            on_c.push(run_on(dir, .Some(c.clone())))
+        }
+        clean_cwd(before)
+        // The examples that do not build on C are not run on JS either: some of them write files
+        // in the current directory.
+        let on_js: Vec<Option<Outcome>> = []
+        for (name, dir) in all {
+            if not_on_c_code(name).is_some() {
+                on_js.push(.None)
+                continue
+            }
+            match run_on(dir, .None) {
+                .Ok(o) => on_js.push(.Some(o))
+                .Err(s) => {
+                    std.r#test.fail_msg("$name does not run on JS: ${s.messages}")
+                    on_js.push(.None)
+                }
+            }
+        }
+        clean_cwd(before)
+        let failures: Vec<str> = []
+        for i in 0..all.len() {
+            let name = all[i].0
+            if not_on_c_code(name) is .Some(code) {
+                match on_c[i] {
+                    .Ok(_) => failures.push("$name now builds on C: take it out of not_on_c")
+                    .Err(s) => if s.first_code != code {
+                        failures.push("$name does not build on C for another reason: ${s.messages}")
+                    }
+                }
+                continue
+            }
+            let .Some(js) = on_js[i] else {
+                continue
+            }
+            match on_c[i] {
+                .Ok(native) => if native != js {
+                    failures.push("$name: JS gives $js\nC gives $native")
+                }
+                .Err(s) => failures.push("$name does not build on C: ${s.messages}")
+            }
+        }
+        report(failures)
+        assert failures.is_empty()
+    }
+}
+
+/// The tests of every example (but those of [[emela.driver.tests.parity.not_on_c]]) give the
+/// same results on JS and on C (the Rust trials `example_tests_give_the_same_results_on_js_and_c::NAME`).
+/// The tests use file systems in memory, not the current directory.
+test "example_tests_give_the_same_results_on_js_and_c" {
+    provide { std.sys.Host } {
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
+            return
+        }
+        let failures: Vec<str> = []
+        for (name, dir) in examples() {
+            if not_on_c_code(name).is_some() {
+                continue
+            }
+            let js = match test_on(dir, .None) {
+                .Ok(r) => r
+                .Err(s) => {
+                    failures.push("the tests of $name fail on JS: ${s.messages}")
+                    continue
+                }
+            }
+            match test_on(dir, .Some(c.clone())) {
+                .Ok(native) => if native != js {
+                    failures.push("$name: JS gives $js\nC gives $native")
+                }
+                .Err(s) => failures.push("the tests of $name do not build on C: ${s.messages}")
+            }
+        }
+        report(failures)
+        assert failures.is_empty()
+    }
+}
+
+/// Every program of emela-codegen-c's tests runs the same on JS and on C (the Rust trials
+/// `codegen_programs_run_the_same_on_js_and_c::NAME`). The programs do not touch the current
+/// directory.
+test "codegen_programs_run_the_same_on_js_and_c" {
+    provide { std.sys.Host } {
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
+            return
+        }
+        let all = codegen_programs()
+        assert !all.is_empty()
+        let failures: Vec<str> = []
+        for (name, path) in all {
+            let js = match run_on(path, .None) {
+                .Ok(o) => o
+                .Err(s) => {
+                    failures.push("$name does not run on JS: ${s.messages}")
+                    continue
+                }
+            }
+            match run_on(path, .Some(c.clone())) {
+                .Ok(native) => if native != js {
+                    failures.push("$name: JS gives $js\nC gives $native")
+                }
+                .Err(s) => failures.push("$name does not build on C: ${s.messages}")
+            }
+        }
+        report(failures)
+        assert failures.is_empty()
+    }
+}
+
+/// Test functions with tasks and suspension (spec chapters 11, 13, 14.5): the outcomes, an
+/// interrupted test included, are the same on both targets.
+test "suspending_tests_give_the_same_results_on_js_and_c" {
+    let main = r##"import Std.Task.{Task}
+import Std.Deferred.{Deferred}
+
+error Boom
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+effect Wait {
+  suspend fn wait() -> Int
+}
+
+handler Ignores: Wait {
+  suspend fn wait(resume) { () }
+}
+
+fn spin(n: Int) -> () uses { Tick } {
+  if n == 0 { () } else {
+    (use Tick).tick()
+    spin(n - 1)
+  }
+}
+
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
+  spin(ticks * 100)
+  n * 10
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn explode() -> Int { panic("child") }
+
+@test
+fn joins() {
+  with Ticks {
+    xs = Task.all([|| fetch(1, 20), || fetch(2, 10)])
+    assert xs == [10, 20]
+  }
+}
+
+@test
+fn child_error() {
+  with tasks = Task.Group {
+    h = tasks.start(|| boom())
+    h.join()
+  }
+}
+
+@test
+fn child_defect() {
+  with tasks = Task.Group {
+    h = tasks.start(|| explode())
+    h.join()
+  }
+}
+
+@test
+fn waits_forever() {
+  with d = Deferred[Int], tasks = Task.Group {
+    tasks.start(|| d.await() + 1).join()
+  }
+}
+
+@test
+fn dropped_in_place() {
+  with Ignores { assert (use Wait).wait() == 1 }
+}
+
+@test
+fn after_the_others() {
+  with Ticks { assert fetch(3, 1) == 30 }
+}
+"##
+    provide { std.sys.Host } {
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
+            return
+        }
+        let outcomes: Vec<Vec<Result1>> = []
+        let backends: Vec<Option<emela.driver.CoreC>> = [.None, .Some(c)]
+        for backend in backends {
+            let target: emela.driver.Target = if backend.is_some() { .Native } else { .Js }
+            let dir = std.r#test.TempDir.with_prefix("emela-driver-parity-suspending")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+            let results: Vec<Result1> = provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Memory(move fs), emela.driver.ProgramSettings.Unset } {
+                let input = emela.driver.Input.resolve("app")?
+                let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+                let frontend = emela.driver.LowerTests.default().with_target(target)
+                let tested = match backend {
+                    .Some(c) => provide { emela.driver.TestBackend.C(c) } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+                    .None => provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+                }
+                if tested.analysis.has_errors() {
+                    std.r#test.fail_msg("${stopped(tested.analysis).messages}")
+                }
+                let out: Vec<Result1> = []
+                if tested.report is .Some(report) {
+                    for r in report.results {
+                        out.push(Result1 { name: r.name.clone(), outcome: r.outcome.clone() })
+                    }
+                }
+                out
+            }
+            outcomes.push(results)
+        }
+        assert outcomes[0] == outcomes[1]
+        let got: Vec<emela.driver.TestOutcome> = []
+        for r in outcomes[1] {
+            got.push(r.outcome.clone())
+        }
+        let want: Vec<emela.driver.TestOutcome> = [.Passed, .Error("Boom"), .Defect("child"), .Interrupted, .Interrupted, .Passed]
+        assert got == want
+    }
+}

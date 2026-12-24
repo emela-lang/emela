@@ -1,0 +1,20 @@
+namespace emela.codegen_c.writer.tests
+
+test "layout" {
+    let w = emela.codegen_c.writer.Writer.new()
+    w.comment("f */ g")
+    w.static_func(emela.codegen_c.writer.signature("int32_t", "f", [emela.codegen_c.writer.param("em_ref", "v1")])) { w =>
+        w.decl("const char *", "c0", .Some(emela.codegen_c.writer.call("em_cstr", ["v1"])))
+        w.if_return("c0 == NULL", .Some("0"))
+        w.switch("v1") { w =>
+            w.case("0") { w => w.goto("l") }
+            w.default_case() { w => w.stmt("em_unreachable()") }
+        }
+        w.label("l")
+        w.ret(.Some("1"))
+    }
+    assert w.finish() == "/* f * / g */\nstatic int32_t f(em_ref v1) {\n  const char *c0 = em_cstr(v1);\n  if (c0 == NULL) return 0;\n  switch (v1) {\n  case 0:\n    goto l;\n  default:\n    em_unreachable();\n  }\n  l:;\n  return 1;\n}\n"
+    let none: Vec<str> = []
+    assert emela.codegen_c.writer.signature("void", "g", none) == "void g(void)"
+    assert emela.codegen_c.writer.init_list(["1", "0"]) == "{1, 0}"
+}

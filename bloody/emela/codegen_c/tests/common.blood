@@ -1,0 +1,415 @@
+/// Compiles Emela sources to C, builds them with cc and runs them (`tests/common/mod.rs`).
+///
+/// Programs print with `print(s)`, a pure external function named `emela_test_print` (declared by
+/// [[emela.codegen_c.tests.common.PRELUDE]], or in `tests/programs` with `./print.c`, which the
+/// driver compiles) that [[emela.codegen_c.tests.common.HELPER]] implements here (lowering without
+/// source paths leaves the file unresolved); `dbg` writes to stderr. Runs set `EMELA_LEAK_CHECK`,
+/// so a program that leaves allocations live exits with 99 and says so on stderr.
+///
+/// Builds use the flags of `[target.native.cc]` without `-O2`.
+///
+/// The Rust helpers keep the C compiler, its version, the sanitizer flags and the compiled shared
+/// objects in `OnceLock`s for the whole test process. Blood has no global state, so they live in a
+/// [[emela.codegen_c.tests.common.Toolchain]] that a test makes once and passes to the helpers;
+/// the files shared between test processes are kept in the same on-disk cache as in Rust.
+namespace emela.codegen_c.tests.common
+
+/// The host side of `print`, of `sleep` (`tests/programs/sleep.c`, a `suspend fn`), and of the
+/// functions of `tests/programs/unsigned.c`.
+pub const HELPER: str = r#"#include <stdio.h>
+#include <stdint.h>
+#include "emela.h"
+void emela_test_print(const char *s) { puts(s); }
+uint8_t emela_test_half8(uint8_t n) { return n >> 1; }
+uint32_t emela_test_half32(uint32_t n) { return n >> 1; }
+uint64_t emela_test_half64(uint64_t n) { return n >> 1; }
+uint8_t emela_test_odd8(uint8_t n) { return (uint8_t)(n * 2 + 1); }
+uint32_t emela_test_odd32(uint32_t n) { return n * 2 + 1; }
+uint64_t emela_test_odd64(uint64_t n) { return n * 2 + 1; }
+void emela_test_later8(uint8_t n, em_task *task) { em_complete_uint8(task, n); }
+void emela_test_later32(uint32_t n, em_task *task) { em_complete_uint(task, n); }
+void emela_test_later64(uint64_t n, em_task *task) { em_complete_uint64(task, n); }
+static void emela_test_wake(em_task *task, void *ctx) { em_complete_int(task, (int32_t)(intptr_t)ctx); }
+void emela_test_sleep(int32_t ms, em_task *task) {
+  em_after(ms, task, emela_test_wake, (void *)(intptr_t)ms);
+  em_on_cancel(task, emela_test_wake, (void *)(intptr_t)ms);
+}
+"#
+
+/// Declares `print` for the test programs.
+pub const PRELUDE: str = r#"@external(js, "console.log")
+@external(c, "emela_test_print")
+fn print(s: String) -> () uses {}
+"#
+
+/// Lowers `src` (`main.emel`), failing the test with the lowering errors.
+pub fn lower(src: str) -> emela.core.Module needs { std.r#test.Asserts } {
+    match emela.core.tests.support.try_lower([("main.emel", src.clone())], .Exported) {
+        .Ok(m) => m
+        .Err(e) => {
+            std.r#test.fail_msg("lowering failed: $e")
+            emela.core.Module.new()
+        }
+    }
+}
+
+/// Lowers `src` and compiles it to C.
+pub fn to_c(src: str) -> Result<emela.codegen_c.COutput, Vec<emela.codegen_c.CError>> needs { std.r#test.Asserts } {
+    let m = lower(src)
+    emela.codegen_c.compile(m, .Main)
+}
+
+/// Lowers `src` with the Core IR passes off, runs the fusion laws in `laws`, and compiles to C.
+///
+/// This is how a test applies one law without turning the whole pipeline on: lowering runs with
+/// the passes off, the requested law rewrites the module, and the backend sees only that law's
+/// output.
+pub fn to_c_with_laws(src: str, laws: emela.core.opt.fusion.Laws) -> Result<emela.codegen_c.COutput, Vec<emela.codegen_c.CError>> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_off([("main.emel", src.clone())], .Exported) {
+        .Ok(m) => m
+        .Err(e) => {
+            std.r#test.fail_msg("lowering failed: $e")
+            emela.core.Module.new()
+        }
+    }
+    let stats = emela.core.opt.Stats.new()
+    let _ = emela.core.opt.fusion.run(mut m, emela.core.opt.CoreFns.new(), laws, mut stats)
+    emela.codegen_c.compile(m, .Main)
+}
+
+/// Compiles `src` to C, failing the test with the errors.
+pub fn to_c_ok(src: str) -> emela.codegen_c.COutput needs { std.r#test.Asserts } {
+    match to_c(src) {
+        .Ok(out) => out
+        .Err(e) => {
+            std.r#test.fail_msg("C compilation failed: $e")
+            emela.codegen_c.COutput { main: "", bundled: [], host_files: [] }
+        }
+    }
+}
+
+/// The C compiler and what the helpers learnt about it once per test (the Rust `OnceLock`s).
+pub struct Toolchain {
+    /// `EMELA_CC` or `cc`.
+    pub cc: str
+    /// What it prints for `--version`.
+    pub version: str
+    /// The sanitizer flags it supports here ([[emela.codegen_c.tests.common.sanitizers]]).
+    pub sanitizers: Option<str> = .None
+    /// The runtime and helper objects compiled per set of flags.
+    pub objects: Map<str, (str, str)> = Map.new()
+}
+
+/// The C compiler (`EMELA_CC` or `cc`) and what it prints for `--version`, or `None` if it cannot
+/// be started. With one, the sanitizer flags are probed too.
+pub fn toolchain() -> Option<Toolchain> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let cc: str = match std.sys.Env.var("EMELA_CC") {
+        .Some(v) if !v.is_empty() => v
+        _ => "cc"
+    }
+    let cmd = std.sys.command(cc)
+    std.sys.arg(mut cmd, "--version")
+    let started: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = started else {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+        return .None
+    }
+    if !succeeded(out.status) {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+        return .None
+    }
+    let tc = Toolchain { cc, version: out.stdout }
+    tc.sanitizers = sanitizers(tc)
+    .Some(tc)
+}
+
+/// [[emela.codegen_c.tests.common.toolchain]], failing the test without a C compiler. The Rust
+/// tests return early and pass then; a Blood test whose every check sits behind such a return is
+/// refused by the lint `conditional_assert` (`friction/codegen_c.md`), so a missing cc is a
+/// failure here, as a missing node is for the JS tests.
+pub fn require() -> Toolchain needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.r#test.Asserts } {
+    match toolchain() {
+        .Some(tc) => tc
+        .None => {
+            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+            Toolchain { cc: "cc", version: "" }
+        }
+    }
+}
+
+/// A file in a cache that the test processes share, named by `stem`, a hash of the C compiler,
+/// its version and `key`, and `extension`. `make` writes the file to the path it is given, and the
+/// file is then renamed into place: a process sees either no file or a whole one, and processes
+/// that build it at once each rename a whole file.
+pub fn cached(tc: Toolchain, stem: str, extension: str, key: [str], make: str -> ()) -> str needs { std.sys.Fs, std.sys.Process } {
+    let h = std.hash.Xxh64.new(0)
+    h.update(std.bytes.of_str(tc.cc).view_of())
+    h.update(std.bytes.of_str(tc.version).view_of())
+    for k in key {
+        h.update(std.bytes.of_str("${k.len()}:").view_of())
+        h.update(std.bytes.of_str(k).view_of())
+    }
+    let dir = out_dir("cache")
+    let path = "$dir/$stem-${hex16(h.finish())}$extension"
+    if !(std.sys.Fs.exists(path) ?? false) {
+        let partial = "$dir/$stem-${std.sys.Process.pid()}.partial$extension"
+        make(partial)
+        let _ = try std.sys.Fs.rename(partial, path)
+    }
+    path
+}
+
+/// `{:016x}`.
+priv fn hex16(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    let shift: u64 = 64
+    while shift > 0 {
+        shift -= 4
+        let d = (n >> shift) & 15
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// The sanitizer flags cc supports here: ASan and UBSan, or UBSan alone (ASan hangs on some
+/// macOS setups), or none. The answer is kept in the shared cache, so remove
+/// `target/codegen-c/cache` after changing the sanitizer setup without changing cc.
+pub fn sanitizers(tc: Toolchain) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let candidates: Vec<str> = ["-fsanitize=address,undefined", "-fsanitize=undefined"]
+    let answer_path = cached(tc, "sanitizers", ".txt", candidates) { path =>
+        let dir = out_dir("sanitizer-probe-${std.sys.Process.pid()}")
+        let _ = try std.sys.write_text("$dir/p.c", "int main(void) { return 0; }\n")
+        let found: str = ""
+        for flag in candidates {
+            let cmd = std.sys.command(tc.cc)
+            for a in [flag.clone(), "-o", "p", "p.c"] {
+                std.sys.arg(mut cmd, a)
+            }
+            std.sys.in_dir(mut cmd, dir)
+            let built = match (try std.sys.Process.run_status(cmd)) {
+                .Ok(o) => succeeded(o.status)
+                .Err(_) => false
+            }
+            if built {
+                let probe = std.sys.command("$dir/p")
+                if run_with_timeout(probe, 20000) is .Some(o) && succeeded(o.status) {
+                    found = flag.clone()
+                    break
+                }
+            }
+        }
+        let _ = try std.sys.write_text(path, found)
+    }
+    let answer = std.sys.Fs.read_text(answer_path) ?? ""
+    for flag in candidates {
+        if flag == answer {
+            return .Some(flag.clone())
+        }
+    }
+    .None
+}
+
+/// Runs the command, killing it after `limit_ms` (`None` if it timed out or could not start).
+pub fn run_with_timeout(command: std.sys.Command, limit_ms: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = command.clone()
+    cmd.timeout_ns = limit_ms * 1000000
+    let started: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = started else {
+        return .None
+    }
+    if out.timed_out {
+        return .None
+    }
+    .Some(out)
+}
+
+/// The directory of a test's files: `target/codegen-c/<name>` under the workspace (Rust:
+/// `CARGO_TARGET_TMPDIR`), created.
+pub fn out_dir(name: str) -> str needs { std.sys.Fs } {
+    let dir = "target/codegen-c/$name"
+    let _ = try std.sys.Fs.make_dir_all(dir)
+    dir
+}
+
+@derive(Eq, Show)
+pub struct Run {
+    pub stdout: str
+    pub stderr: str
+    pub code: i32
+}
+
+/// Whether the child exited with 0.
+pub fn succeeded(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0
+        _ => false
+    }
+}
+
+/// The exit code of a finished child, or -1 if a signal ended it (Rust's `status.code()`).
+pub fn exit_code(status: std.sys.Exit) -> i32 {
+    match status {
+        .Code { code } => code.to_i32()
+        _ => -1
+    }
+}
+
+/// Writes the C files of `out` to `dir`.
+pub fn write(dir: str, out: emela.codegen_c.COutput) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("$dir/main.c", out.main)?
+    std.sys.write_text("$dir/${emela.codegen_c.RUNTIME_C_FILE}", emela.codegen_c.RUNTIME_C)?
+    std.sys.write_text("$dir/${emela.codegen_c.RUNTIME_H_FILE}", emela.codegen_c.RUNTIME_H)?
+    std.sys.write_text("$dir/${emela.codegen_c.EMELA_H_FILE}", emela.codegen_c.EMELA_H)?
+    std.sys.write_text("$dir/helper.c", HELPER)?
+    for (path, contents) in out.bundled {
+        let p = "$dir/${emela.codegen_c.BUNDLED_DIR}/$path"
+        std.sys.Fs.make_dir_all(std.path.parent(p) ?? dir)?
+        std.sys.write_text(p, contents)?
+    }
+}
+
+/// The runtime and the helper compiled with `flags`, from the shared cache.
+priv fn shared_objects(mut tc: Toolchain, flags: [str]) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } {
+    let key = std.text.join(flags.to_vec(), " ")
+    if tc.objects.lookup(key) is .Some(paths) {
+        return paths
+    }
+    // The objects are kept in the cache the processes share, keyed by the sources. The sources
+    // are written to a directory per process, so that no process reads a source another is still
+    // writing.
+    let dir = out_dir("shared-sources-${std.sys.Process.pid()}")
+    let _ = try std.sys.write_text("$dir/${emela.codegen_c.RUNTIME_C_FILE}", emela.codegen_c.RUNTIME_C)
+    let _ = try std.sys.write_text("$dir/${emela.codegen_c.RUNTIME_H_FILE}", emela.codegen_c.RUNTIME_H)
+    let _ = try std.sys.write_text("$dir/${emela.codegen_c.EMELA_H_FILE}", emela.codegen_c.EMELA_H)
+    let _ = try std.sys.write_text("$dir/helper.c", HELPER)
+    let runtime = compile_object(tc, dir, flags, emela.codegen_c.RUNTIME_C_FILE, "runtime", emela.codegen_c.RUNTIME_C)
+    let helper = compile_object(tc, dir, flags, "helper.c", "helper", HELPER)
+    let paths = (runtime, helper)
+    tc.objects.insert(key, paths.clone())
+    paths
+}
+
+priv fn base_flags() -> Vec<str> {
+    ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-c"]
+}
+
+priv fn compile_object(tc: Toolchain, dir: str, flags: [str], source: str, stem: str, contents: str) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } {
+    let cache_key: Vec<str> = [source.clone(), contents.clone(), emela.codegen_c.RUNTIME_H, emela.codegen_c.EMELA_H]
+    for f in base_flags() {
+        cache_key.push(f.clone())
+    }
+    for f in flags {
+        cache_key.push(f.clone())
+    }
+    let failed: Option<str> = .None
+    let path = cached(tc, stem, ".o", cache_key) { path =>
+        let cmd = std.sys.command(tc.cc)
+        for f in base_flags() {
+            std.sys.arg(mut cmd, f)
+        }
+        for f in flags {
+            std.sys.arg(mut cmd, f)
+        }
+        std.sys.arg(mut cmd, source)
+        std.sys.arg(mut cmd, "-o")
+        // `cached` passes a path relative to the workspace; cc runs in `dir`.
+        std.sys.arg(mut cmd, absolute(path))
+        std.sys.in_dir(mut cmd, dir)
+        match (try std.sys.Process.run_status(cmd)) {
+            .Ok(o) if succeeded(o.status) => {}
+            .Ok(o) => failed = .Some(o.stderr)
+            .Err(e) => failed = .Some("cannot start cc: $e")
+        }
+    }
+    if failed is .Some(msg) {
+        std.r#test.fail_msg("cc failed to compile shared $source:\n$msg")
+    }
+    absolute(path)
+}
+
+/// `path` (relative to the working directory of the tests) as an absolute path.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } {
+    if path.starts_with("/") {
+        return path.clone()
+    }
+    let cwd: Result<str, std.sys.IoError> = try std.sys.Fs.resolve(".")
+    match cwd {
+        .Ok(cwd) => "$cwd/$path"
+        .Err(_) => path.clone()
+    }
+}
+
+/// Builds `out` in `dir` with `flags` and runs it with the leak check on.
+pub fn build_and_run(mut tc: Toolchain, dir: str, out: emela.codegen_c.COutput, flags: [str]) -> Run needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
+    let written: Result<(), std.sys.IoError> = try write(dir, out)
+    if written is .Err(e) {
+        std.r#test.fail_msg("cannot write the C files: $e")
+    }
+    let (runtime_object, helper_object) = shared_objects(mut tc, flags)
+    let sources: Vec<str> = ["main.c"]
+    for (path, _) in out.bundled {
+        sources.push("${emela.codegen_c.BUNDLED_DIR}/$path")
+    }
+    for h in out.host_files {
+        sources.push(h.clone())
+    }
+    let cmd = std.sys.command(tc.cc)
+    for a in ["-std=c11", "-fno-strict-aliasing", "-pthread", "-I.", "-o", "main"] {
+        std.sys.arg(mut cmd, a)
+    }
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    for s in sources {
+        std.sys.arg(mut cmd, s)
+    }
+    std.sys.arg(mut cmd, runtime_object)
+    std.sys.arg(mut cmd, helper_object)
+    std.sys.arg(mut cmd, "-lm")
+    std.sys.in_dir(mut cmd, dir)
+    let built = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o
+        .Err(e) => {
+            std.r#test.fail_msg("cannot start cc: $e")
+            return Run { stdout: "", stderr: "", code: -1 }
+        }
+    }
+    if !succeeded(built.status) {
+        std.r#test.fail_msg("cc failed:\n${built.stderr}\n${out.main}")
+        return Run { stdout: "", stderr: "", code: -1 }
+    }
+    let program = std.sys.command(absolute("$dir/main"))
+    let env: Vec<str> = []
+    for (k, v) in std.sys.Env.vars() {
+        if k != "EMELA_LEAK_CHECK" && k != "ASAN_OPTIONS" && k != "MallocScribble" && k != "MallocPreScribble" {
+            env.push("$k=$v")
+        }
+    }
+    env.push("EMELA_LEAK_CHECK=1")
+    env.push("ASAN_OPTIONS=detect_leaks=0")
+    // macOS fills freed and new memory, so that reading it shows.
+    env.push("MallocScribble=1")
+    env.push("MallocPreScribble=1")
+    program.env = .Some(env)
+    std.sys.in_dir(mut program, dir)
+    let .Some(ran) = run_with_timeout(program, 120000) else {
+        std.r#test.fail_msg("the program timed out")
+        return Run { stdout: "", stderr: "", code: -1 }
+    }
+    Run { stdout: ran.stdout, stderr: ran.stderr, code: exit_code(ran.status) }
+}
+
+/// Compiles `src` to C and runs it, once plainly and once with ASan and UBSan when cc supports
+/// them (the outputs must agree).
+pub fn run(mut tc: Toolchain, name: str, src: str) -> Run needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
+    let out = to_c_ok(src)
+    let plain = build_and_run(mut tc, out_dir(name), out, ["-O1"])
+    if tc.sanitizers.clone() is .Some(flag) {
+        let checked = build_and_run(mut tc, out_dir("$name-san"), out, ["-O0", flag.clone(), "-fno-sanitize-recover=all"])
+        if plain != checked {
+            std.r#test.fail_msg("the sanitized build of $name behaves differently: $plain vs $checked")
+        }
+    }
+    plain
+}

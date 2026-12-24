@@ -1,9 +1,10 @@
-/// The native target (`[target.native]`): the output stage that turns the Core IR into C,
-/// compiles it with the C compiler of the machine and runs the executable.
-///
-/// Only the C compiler's command line is ported so far, which `emela doctor` uses; the backend
-/// itself (`CoreC`, `build_executable`, `run_native`) is not ported yet.
+/// The native target (`[target.native]`): the output stage that turns the Core IR into C with
+/// emela.codegen_c, compiles it with the C compiler of the machine and runs the executable.
 namespace emela.driver
+
+/// The emitted C program in the output directory. Its name is implementation-defined
+/// (`[target.native.output]`).
+pub const C_ENTRY_FILE: str = "main.c"
 
 /// The executable the C compiler makes in the output directory (`[target.native.output]`).
 pub const C_EXECUTABLE: str = "main"
@@ -94,4 +95,219 @@ pub fn cc_args_help() -> str {
 /// whitespace, otherwise [[emela.driver.cc_missing_help]].
 pub fn cc_unavailable_help(cc: str) -> str {
     if cc_has_whitespace(cc) { cc_args_help() } else { cc_missing_help() }
+}
+
+/// Turns the Core IR into C and builds it with the C compiler (`emela build --target native`):
+/// the settings of [[emela.driver.Backend.C]] and [[emela.driver.TestBackend.C]]. Host C files
+/// that external functions point to are compiled with it.
+///
+/// The Rust `CoreC` also keeps the C sources that `emit` wrote for `finish`; here that state is
+/// the layer's own (`sources`), so this struct holds only the settings.
+@derive(Eq)
+pub struct CoreC {
+    /// The C compiler and the flags passed after the sources; [[emela.driver.cc_command]] if
+    /// `None`.
+    pub cc: Option<(str, Vec<str>)> = .None
+    /// Whether the LIR optimisation passes run (`emela.lir.to_heap_with`). On by default.
+    pub optimize: bool = true
+    /// Which LIR passes run (see `emela.lir.opt.Options`). The default: the M3 memory passes that
+    /// pay for themselves run, as do switch normalisation and closure devirtualisation with
+    /// closure SRA; drop specialisation, reuse and record SRA do not.
+    pub lir_options: emela.lir.opt.Options = emela.lir.opt.Options.default()
+}
+
+pub fn CoreC.default() -> CoreC {
+    CoreC {}
+}
+
+/// Builds with the C compiler `cc` and the flags `flags`, passed where `EMELA_CC_ARGS` is,
+/// instead of [[emela.driver.cc_command]] (tests).
+pub fn CoreC.with_cc(cc: str, flags: [str]) -> CoreC {
+    let fs: Vec<str> = []
+    for f in flags {
+        fs.push(f.clone())
+    }
+    CoreC { cc: .Some((cc.clone(), fs)) }
+}
+
+/// Turns the LIR optimisation passes on or off (`emela build --no-opt`).
+pub fn CoreC.with_optimize(move c: CoreC, optimize: bool) -> CoreC {
+    CoreC { optimize, ..c }
+}
+
+/// Chooses which LIR passes run, for a test or a tool that needs a pass the default build leaves
+/// off (`emela.lir.opt.LirRules`). It does not change the default backend.
+pub fn CoreC.with_lir_options(move c: CoreC, options: emela.lir.opt.Options) -> CoreC {
+    CoreC { lir_options: options, ..c }
+}
+
+/// Compiles the sources `emit` recorded into `out_dir/main`.
+priv fn CoreC.build(c: CoreC, out_dir: str, sources: [str]) -> Result<str, Vec<Diagnostic>> needs { std.sys.Process, std.sys.Env } {
+    let (cc, flags) = match c.cc {
+        .Some(pair) => pair.clone()
+        .None => cc_command()
+    }
+    let built: Result<str, Diagnostic> = try build_executable(cc, flags, out_dir, sources)
+    match built {
+        .Ok(path) => .Ok(path)
+        .Err(d) => .Err([d])
+    }
+}
+
+/// The files of the output and the C sources to compile, relative to the output directory or
+/// absolute (the Rust `CoreC::output`, which keeps the sources in `self`).
+priv fn c_output(out: emela.codegen_c.COutput) -> (BuildOutput, Vec<str>) {
+    let files: Vec<OutputFile> = [
+        OutputFile.of_text(C_ENTRY_FILE, out.main),
+        OutputFile.of_text(emela.codegen_c.RUNTIME_C_FILE, emela.codegen_c.RUNTIME_C),
+        OutputFile.of_text(emela.codegen_c.RUNTIME_H_FILE, emela.codegen_c.RUNTIME_H),
+        OutputFile.of_text(emela.codegen_c.EMELA_H_FILE, emela.codegen_c.EMELA_H),
+    ]
+    let sources: Vec<str> = [C_ENTRY_FILE, emela.codegen_c.RUNTIME_C_FILE]
+    for (path, contents) in out.bundled {
+        let p = emela.resolve.path.join(emela.codegen_c.BUNDLED_DIR, path)
+        sources.push(p.clone())
+        files.push(OutputFile.of_text(p, contents))
+    }
+    for h in out.host_files {
+        sources.push(h.clone())
+    }
+    (BuildOutput { files, entry: C_ENTRY_FILE }, sources)
+}
+
+/// Stores the sources for `finish`.
+priv fn keep_sources(state: std.sync.Shared<std.sync.Mutex<Vec<str>>>, move sources: Vec<str>) {
+    std.sync.Shared.with_mutex(state) { mut v => v = sources.clone() }
+}
+
+priv fn kept_sources(state: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(state) { mut v => v.clone() }
+}
+
+/// The native target's output stage (the Rust `impl Backend<emela_core::Module> for CoreC`).
+pub layer Backend.C(c: CoreC): Backend needs { std.sys.Process, std.sys.Env } {
+    let sources: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        match emela.codegen_c.compile_with_lir(module, .Main, c.optimize, c.lir_options) {
+            .Ok(out) => {
+                let (output, srcs) = c_output(out)
+                keep_sources(sources, srcs)
+                .Ok(output)
+            }
+            .Err(errors) => .Err(c_diagnostics(errors))
+        }
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        c.build(out_dir, kept_sources(sources))
+    }
+
+    fn runner() -> Runner {
+        .Native
+    }
+}
+
+/// The native target's test emission (the Rust `impl TestBackend<TestModule> for CoreC`).
+pub layer TestBackend.C(c: CoreC): TestBackend needs { std.sys.Process, std.sys.Env } {
+    let sources: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+
+    fn test_names(program: TestModule) -> Vec<str> {
+        let names: Vec<str> = []
+        for t in program.tests {
+            names.push(t.name.clone())
+        }
+        names
+    }
+
+    fn emit_tests(program: TestModule, selected: Vec<u64>, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        let tests: Vec<emela.codegen_c.TestEntry> = []
+        for i in selected {
+            tests.push(emela.codegen_c.TestEntry { name: program.tests[i].name.clone(), function: program.tests[i].function })
+        }
+        match emela.codegen_c.compile_with_lir(program.module, .Tests(tests), c.optimize, c.lir_options) {
+            .Ok(out) => {
+                let (output, srcs) = c_output(out)
+                keep_sources(sources, srcs)
+                .Ok(output)
+            }
+            .Err(errors) => .Err(c_diagnostics(errors))
+        }
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        c.build(out_dir, kept_sources(sources))
+    }
+
+    fn runner() -> Runner {
+        .Native
+    }
+}
+
+/// emela.codegen_c's errors as diagnostics (spec `[target.native.unsupported]`). They have no
+/// location: the Heap IR that codegen reads carries no source positions.
+pub fn c_diagnostics(errors: [emela.codegen_c.CError]) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for e in errors {
+        let d = Diagnostic.error(e.message)
+        out.push(match e.kind {
+            .Callback => d.with_code(emela.driver.code.CALLBACK_EXTERNAL)
+            .BoundaryType => d.with_code(emela.driver.code.BOUNDARY_TYPE_ON_C)
+            .Unsupported | .Internal => d
+        })
+    }
+    out
+}
+
+/// Compiles `sources` (relative to `out_dir`, or absolute) with `cc` into the executable
+/// `out_dir/main`, with `args` after the sources. E9101 if cc cannot start, E9103 if it fails
+/// (with its messages as a note).
+pub fn build_executable(cc: str, args: [str], out_dir: str, sources: [str]) -> str needs { std.sys.Process } fails { Diagnostic } {
+    let output = std.sys.run_bytes(cc_invocation(cc, args, out_dir, sources), 0) catch {
+        e => fail cc_spawn_error(cc, e)
+    }
+    if output.spawn is .Some(e) {
+        fail cc_spawn_error(cc, e)
+    }
+    if !(output.status is .Code { code: 0 }) {
+        let messages = std.text.from_utf8_lossy(output.stderr)
+        // The emitted files are implementation-defined, so the message names none of them
+        // (`[target.native.cc]`).
+        let d = Diagnostic.error("`$cc` failed to compile the output of target `native`").with_code(emela.driver.code.CC_FAILED)
+        let trimmed = bdebug_fmt.trim(messages).clone()
+        if !trimmed.is_empty() {
+            d = d.with_note(cc_truncate(trimmed, 4000))
+        }
+        fail d
+    }
+    emela.resolve.path.join(out_dir, C_EXECUTABLE)
+}
+
+priv fn cc_truncate(text: str, max: u64) -> str {
+    if text.len() <= max {
+        return text.clone()
+    }
+    let end = max
+    while !text.is_char_boundary(end) {
+        end -= 1
+    }
+    "${text[0..end]}\n..."
+}
+
+/// E9101 (`[target.native.cc]`). A program with whitespace in its name came from `EMELA_CC`, and
+/// most likely carries flags, so the help points to `EMELA_CC_ARGS`.
+priv fn cc_spawn_error(cc: str, err: std.sys.IoError) -> Diagnostic {
+    let d = Diagnostic.error("cannot start `$cc`: ${io_message(err.kind)}").with_code(emela.driver.code.TOOL_UNAVAILABLE)
+    if cc_has_whitespace(cc) {
+        d.with_help(cc_args_help())
+    } else if err.kind is .NotFound {
+        d.with_help(cc_missing_help())
+    } else {
+        d
+    }
+}
+
+/// Runs the executable `program` with `args`.
+pub fn run_native(program: str, args: [str], output: Output) -> RunOutput needs { ProgramSettings, std.sys.Process } fails { Diagnostic } {
+    native_command(program, args).run(output)?
 }
