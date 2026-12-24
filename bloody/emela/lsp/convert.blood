@@ -339,3 +339,59 @@ pub fn semantic_tokens(index: bline_index.LineIndex, tokens: [emela.driver.Seman
     }
     blsp.SemanticTokens { result_id: .None, data }
 }
+
+pub fn code_action_kind(kind: emela.driver.CodeActionKind) -> blsp.CodeActionKind {
+    match kind {
+        .QuickFix => blsp.CodeActionKind.QUICKFIX
+        .RefactorRewrite => blsp.CodeActionKind.REFACTOR_REWRITE
+    }
+}
+
+/// `index` is the driver's ordering; it becomes `sortText` to preserve that order.
+pub fn completion_item(index: u64, item: emela.driver.Completion) -> blsp.CompletionItem {
+    let kind = match item.kind {
+        .Local => blsp.CompletionItemKind.VARIABLE
+        .Fn => blsp.CompletionItemKind.FUNCTION
+        .Const => blsp.CompletionItemKind.CONSTANT
+        .Ctor => blsp.CompletionItemKind.CONSTRUCTOR
+        .Type | .Error => blsp.CompletionItemKind.STRUCT
+        .Enum => blsp.CompletionItemKind.ENUM
+        .Effect | .Trait => blsp.CompletionItemKind.INTERFACE
+        .Handler | .Layer => blsp.CompletionItemKind.CLASS
+        .Method => blsp.CompletionItemKind.METHOD
+        .Field => blsp.CompletionItemKind.FIELD
+        .Module => blsp.CompletionItemKind.MODULE
+        .Keyword => blsp.CompletionItemKind.KEYWORD
+        .Label => blsp.CompletionItemKind.PROPERTY
+    }
+    let doc: Option<blsp.Documentation> = match item.documentation {
+        .Some(d) => .Some(documentation(d))
+        .None => .None
+    }
+    let sort = "$index"
+    while sort.len() < 5 {
+        sort = "0$sort"
+    }
+    blsp.CompletionItem {
+        label: item.label.clone()
+        kind: .Some(kind)
+        detail: item.detail.clone()
+        documentation: doc
+        sort_text: .Some(sort)
+        insert_text: item.insert_text.clone()
+    }
+}
+
+/// Type hints start with `:`, so they get no left padding; other hints do.
+pub fn inlay_hint(index: bline_index.LineIndex, hint: emela.driver.InlayHint) -> blsp.InlayHint {
+    let kind = match hint.kind {
+        .Type | .Signature => blsp.InlayHintKind.TYPE
+        .Effect => blsp.InlayHintKind.PARAMETER
+    }
+    blsp.InlayHint {
+        position: position(index, hint.offset)
+        label: .String(hint.label.clone())
+        kind: .Some(kind)
+        padding_left: .Some(!(hint.kind is .Type))
+    }
+}

@@ -804,8 +804,18 @@ priv fn Server.text_range(s: Server, file: emela.driver.FileId, r: blsp.Range) -
 /// Shows the types, E and R left unwritten (spec 9.3). `null` for files that cannot be checked.
 priv fn Server.inlay_hints(mut s: Server, p: blsp.InlayHintParams) -> Option<Vec<blsp.InlayHint>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
     let file = s.check_file(p.text_document.uri)?
-    let _ = s.text_range(file, p.range)?
-    .Some([])
+    let within = s.text_range(file, p.range)?
+    let checked = s.checks.front()
+    let index = checked.analysis.sources.file(file).line_index()
+    let hints: Vec<emela.driver.InlayHint> = match typed(checked) {
+        .Some(program) => emela.driver.inlay_hints(program, checked.analysis, file, within)
+        _ => []
+    }
+    let out: Vec<blsp.InlayHint> = []
+    for h in hints {
+        out.push(inlay_hint(index, h))
+    }
+    .Some(out)
 }
 
 /// Marks capability values (spec 8.2) for the whole file, or for `r`. `null` for files that
@@ -827,18 +837,68 @@ priv fn Server.semantic_tokens(mut s: Server, uri: str, r: Option<blsp.Range>) -
 
 /// Refactorings and diagnostic-linked quick fixes. `null` for files that cannot be checked.
 priv fn Server.code_actions(mut s: Server, p: blsp.CodeActionParams) -> Option<Vec<blsp.CodeActionOrCommand>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let file = s.check_file(p.text_document.uri)?
-    let index = s.checks.front().analysis.sources.file(file).line_index()
+    let uri = p.text_document.uri
+    let file = s.check_file(uri)?
+    let checked = s.checks.front()
+    let index = checked.analysis.sources.file(file).line_index()
     let start = offset(index, p.range.start)?
-    let _ = std.num.max(offset(index, p.range.end)?, start)
-    .Some([])
+    let end = std.num.max(offset(index, p.range.end)?, start)
+    let actions: Vec<emela.driver.CodeAction> = match typed(checked) {
+        .Some(program) => emela.driver.code_actions(program, checked.analysis, file, bcst.TextRange.new(start, end))
+        _ => []
+    }
+    let anchor: str = checked.analysis.sources.file(file).path().to_owned()
+    let out: Vec<blsp.CodeActionOrCommand> = []
+    for action in actions {
+        let kind = code_action_kind(action.kind)
+        if p.context.only is .Some(only) && !kind_requested(only, kind) {
+            continue
+        }
+        let diagnostics: Vec<blsp.Diagnostic> = []
+        for d in action.diagnostics {
+            let (_, converted) = s.convert(d, checked.analysis.sources, anchor)
+            diagnostics.push(converted)
+        }
+        let edits: Vec<blsp.TextEdit> = []
+        for (r, text) in action.edits {
+            edits.push(blsp.TextEdit { range: range(index, r), new_text: text.clone() })
+        }
+        let changes: Map<str, Vec<blsp.TextEdit>> = Map.new()
+        changes.insert(uri.clone(), edits)
+        out.push(.CodeAction(blsp.CodeAction {
+            title: action.title.clone()
+            kind: .Some(kind)
+            diagnostics: if diagnostics.is_empty() { .None } else { .Some(diagnostics) }
+            edit: .Some(blsp.WorkspaceEdit { changes: .Some(changes) })
+        }))
+    }
+    .Some(out)
+}
+
+/// Whether `only` asks for `kind`: an empty kind, the kind itself, or a kind it refines.
+priv fn kind_requested(only: Vec<blsp.CodeActionKind>, kind: blsp.CodeActionKind) -> bool {
+    for requested in only {
+        if requested.value.is_empty() || requested == kind || kind.value.starts_with("${requested.value}.") {
+            return true
+        }
+    }
+    false
 }
 
 /// Rechecks on the spot, like hover. Filtering by the partially typed name is left to the
 /// editor. `null` for files that cannot be checked.
 priv fn Server.complete(mut s: Server, p: blsp.CompletionParams) -> Option<blsp.CompletionResponse> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
-    let _ = s.check_at(p.text_document_position)?
-    .Some(.Array([]))
+    let (file, at) = s.check_at(p.text_document_position)?
+    let checked = s.checks.front()
+    let found: Vec<emela.driver.Completion> = match typed(checked) {
+        .Some(program) => emela.driver.complete(program, checked.analysis, file, at)
+        _ => []
+    }
+    let items: Vec<blsp.CompletionItem> = []
+    for i in 0..found.len() {
+        items.push(completion_item(i, found[i]))
+    }
+    .Some(.Array(items))
 }
 
 /// The signature of the call whose parentheses contain the cursor. `null` outside a call or when
