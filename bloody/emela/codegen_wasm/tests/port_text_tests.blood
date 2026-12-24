@@ -1,0 +1,186 @@
+/// The port's own check of the text runtime (`emit/runtime/text`) against the oracle. Not a Rust
+/// test; see `PORTING.md`.
+///
+/// While the IR lowering is pending, the IR bodies name no runtime function, so `runtime.emit`
+/// trims the Bytes, Unicode and ASCII runtimes to traps and a whole-module `core_diff` cannot see
+/// their bodies. This test emits every text body itself, with the builder of a whole emission, and
+/// compares it with the body of the same function in the oracle's module. Two things are left out
+/// of the comparison and said so: the static address of a grapheme table (static data is laid out
+/// in emission order, so it moves until everything before it is ported; the tables themselves are
+/// compared byte for byte), and a body that reaches a part of another subtree that is still pending.
+namespace emela.codegen_wasm.tests.port_text
+
+/// A program that reaches every function of the text runtime.
+priv const TEXT: str = "import Std.Bytes.{Bytes}\n\nfn main() {\n  dbg(String.contains(\"hello world\", \"o w\"))\n  dbg(String.starts_with(\"hello\", \"he\"))\n  dbg(String.ends_with(\"hello\", \"lo\"))\n  dbg(String.split(\"a,b,c\", \",\"))\n  dbg(String.join([\"a\", \"b\", \"c\"], \"-\"))\n  dbg(String.trim(\"  hi  \"))\n  dbg(String.code_points(\"A\u{20AC}\"))\n  dbg(String.length(\"a\u{1F44D}\u{1F3FD}\"))\n  dbg(String.chars(\"ab\"))\n  dbg(String.to_ascii_uppercase(\"ab\"))\n  dbg(String.to_ascii_lowercase(\"AB\"))\n  dbg(Int.to_string(-12345))\n  dbg(Int64.to_string(Int64.from_int(5)))\n  dbg([\"a\\n\"])\n  dbg(\"a\" < \"b\")\n  dbg(\"a\" == \"b\")\n  dbg(Bytes.from_list([1, 2]))\n  dbg(Bytes.to_list(Bytes.concat([Bytes.slice(Bytes.encode_utf8(\"abc\"), 1, 2)])))\n  dbg(Bytes.get(Bytes.encode_utf8(\"abc\"), 1))\n}\n"
+
+/// The runtime modules of the text subtree.
+priv const MODULES: [emela.codegen_wasm.emit.runtime.RuntimeModule; 5] = [.TextString, .TextShow, .TextUnicode, .TextBytes, .TextAscii]
+
+/// Whether the last `i32.const` of `name` before its call of `unicode_class` is the static address
+/// of a grapheme table.
+priv fn looks_up_table(name: str) -> bool {
+    name == "gcb_of" || name == "ext_pict_of" || name == "incb_of"
+}
+
+/// The names of the grapheme tables in `Builder.rt_data`, in the order `setup` writes them.
+priv const TABLES: [str; 3] = ["unicode.gcb", "unicode.extended_pictographic", "unicode.incb"]
+
+test "port: the text runtime bodies match the oracle" {
+    provide { std.sys.Host } {
+        let failures: Vec<str> = []
+        let theirs_bytes = emela.codegen_wasm.tests.common.oracle_core("port_text", TEXT)?
+        let theirs = try {
+            bwasm.read.parse_module(theirs_bytes)?
+        } catch {
+            e => {
+                std.r#test.fail_msg("the oracle's module does not parse: ${e.to_text()}")
+                return
+            }
+        }
+        let imported = theirs.import_list().len().to_u32()
+        let .Some((m, b)) = emission(TEXT) else {
+            return
+        }
+        // The entries of the grapheme runtime, as the IR would name them: `setup` writes the tables
+        // only then.
+        for name in ["str_grapheme_count", "str_grapheme_chars", "str_split"] {
+            b.rt_used.insert(name.clone())
+        }
+        emela.codegen_wasm.emit.runtime.text.unicode.setup(mut b, m)
+        let compared: Vec<str> = []
+        let skipped: Vec<str> = []
+        let table_bases: Vec<u32> = []
+        for module in MODULES {
+            for f in module.funcs() {
+                let index = b.rt.lookup(f.name) ?? 0
+                // `Builder.pending` records each part once, so the body's own are collected apart.
+                let earlier = std.mem.take(mut b.pending)
+                let body = bwasm.Function.new(module.locals(f.name))
+                let handled = module.emit(mut b, m, f.name, mut body.sink)
+                let reached = std.mem.replace(mut b.pending, earlier)
+                if !handled {
+                    failures.push("${f.name}: no body")
+                    continue
+                }
+                body.sink.end()
+                if !reached.is_empty() {
+                    skipped.push("${f.name} (${std.text.join(reached, ", ")})")
+                    continue
+                }
+                let ours = try {
+                    raw_body(bwasm.Function.into_raw_body(move body))?
+                } catch {
+                    e => {
+                        failures.push("${f.name}: our body does not decode: ${e.to_text()}")
+                        continue
+                    }
+                }
+                let .Some(their) = theirs.code.get_cloned((index - imported).to_u64()) else {
+                    failures.push("${f.name}: the oracle has no body $index")
+                    continue
+                }
+                let ins = ours.1
+                let their_ins = their.code.instructions
+                if looks_up_table(f.name) && ins.len() == their_ins.len() && ins.len() >= 5 {
+                    let at = ins.len() - 5
+                    if ins[at] is .I32Const(_) && their_ins[at] is .I32Const(base) {
+                        table_bases.push(base.to_u32())
+                        ins[at] = .I32Const(base)
+                    }
+                }
+                if ours.0 != their.locals || ins != their_ins {
+                    failures.push("${f.name}: the body differs")
+                } else {
+                    compared.push(f.name.clone())
+                }
+            }
+        }
+        // The tables: ours at their offsets in our static data, the oracle's at the bases its
+        // lookups push.
+        if table_bases.len() != 3 {
+            failures.push("the oracle's table bases were not found")
+        } else {
+            for i in 0..3 {
+                let ours_at = b.rt_data.lookup(TABLES[i]) ?? 0
+                let size = table_size(i)
+                let ours = std.slice.to_vec(b.data[ours_at.to_u64()..ours_at.to_u64() + size])
+                let theirs_table = static_bytes(theirs, table_bases[i], size)
+                if ours != theirs_table {
+                    failures.push("the table ${TABLES[i]} differs")
+                }
+            }
+        }
+        let _ = dbg("compared ${compared.len()} text bodies; left out: ${std.text.join(skipped, ", ")}")
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}
+
+/// The Heap IR of `src`, lowered as [[emela.codegen_wasm.tests.common.build_core]] lowers it, and
+/// the builder after its whole emission (`emit_core` without `finish`).
+priv fn emission(src: str) -> Option<(emela.lir.Module, emela.codegen_wasm.emit.Builder)> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_lowered([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), true, .Some("wasm")) {
+        .Ok(lowered) => lowered.module
+        .Err(errors) => {
+            std.r#test.fail_msg("lowering failed: ${std.text.join(errors, "\n")}")
+            emela.core.Module.new()
+        }
+    }
+    let (lir, run) = match emela.codegen_wasm.lower_to_heap(m, .Main, true, emela.lir.opt.Options.default()) {
+        .Ok(pair) => pair
+        .Err(errors) => {
+            std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return .None
+        }
+    }
+    let b = emela.codegen_wasm.emit.Builder.new(lir, emela.codegen_wasm.WasmOptions.default(), run.roots())
+    if b.build(lir, run) is .Err(errors) {
+        std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+        return .None
+    }
+    .Some((lir, b))
+}
+
+/// The byte size of grapheme table `i` in static data (8 bytes an entry).
+priv fn table_size(i: u64) -> u64 {
+    let n = match i {
+        0 => emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB.len()
+        1 => emela.codegen_wasm.emit.runtime.text.unicode_tables.EXTENDED_PICTOGRAPHIC.len()
+        _ => emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB.len()
+    }
+    n * 8
+}
+
+/// `size` bytes of a module's static data at address `at`, from the active segment that holds them.
+priv fn static_bytes(m: bwasm.read.Module, at: u32, size: u64) -> Vec<u8> {
+    for d in m.data {
+        if d.mode is .Active { memory_index: _, offset } {
+            if offset.instructions.get_cloned(0) is .Some(.I32Const(start)) {
+                let from = at.to_u64()
+                let base = start.to_u32().to_u64()
+                if from >= base && from + size <= base + d.data.len() {
+                    return std.slice.to_vec(d.data[from - base..from - base + size])
+                }
+            }
+        }
+    }
+    []
+}
+
+/// The local runs and the instructions of a body as `bwasm.Function.into_raw_body` returns it.
+priv fn raw_body(raw: [u8]) -> (Vec<(u32, bwasm.ValType)>, Vec<bwasm.Instruction>) fails { bwasm.Error } {
+    let c = bwasm.read.Cursor { pos: 0, end: raw.len() }
+    let locals: Vec<(u32, bwasm.ValType)> = []
+    let runs = bwasm.read.var_u32(raw, mut c)?
+    for _ in 0..runs {
+        let n = bwasm.read.var_u32(raw, mut c)?
+        let t = bwasm.read.val_type(raw, mut c)?
+        locals.push((n, t))
+    }
+    let ins: Vec<bwasm.Instruction> = []
+    while !c.at_end() {
+        ins.push(bwasm.read.instruction(raw, mut c)?)
+    }
+    (locals, ins)
+}
