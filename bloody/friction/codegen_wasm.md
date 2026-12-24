@@ -87,3 +87,29 @@ derives `Eq`) are `dot_call` refusals; `Vec` has both. Workaround: a bounds test
   (`tests/values/.blood/store-main`) instead of using the workspace's.
 - With several people editing one checkout, a load error in someone's half-written file stops
   `blood check` of every other file (and the command still exits 0).
+
+## A `const` array can be read but not handed out as a slice
+
+The Rust grapheme runtime keeps its tables as `&'static [(u32, u32, u8)]` and passes them around
+(`TABLES: [(&str, Ranges); 3]`). In Blood a slice is a view, and no form of it outlives the call:
+
+```blood
+pub const GCB: [(u32, u32, u8)] = [(0, 9, 3)]              // view_escapes in the const itself
+pub const A: [(u32, u32, u8); 2] = [(0, 9, 3), (10, 10, 2)]
+pub const B: [(u32, u32, u8); 1] = [(0, 9, 3)]
+fn pick(b: bool) -> [(u32, u32, u8)] { if b { A } else { B } }           // view_escapes
+fn pick(b: bool) -> view [(u32, u32, u8)] from {} { if b { A } else { B } } // type_mismatch:
+                                                       // expected `[..; 2]`, found `[..; 1]`
+```
+
+`from {}` is accepted for a single const, but arms of different lengths do not unify to a slice.
+Workaround (`emit/runtime/text/unicode.blood`): an enum of the tables with `Table.len()` and
+`Table.range(i)`, each a `match` that indexes the const in its arm; the tests copy a table once with
+`std.slice.to_vec(GCB)`.
+
+## A character literal cannot take a method call, and `std.text.Char` has no `to_u32`
+
+`'a'.to_i32() - 'A'.to_i32()` is `untyped_literal` (the literal has no type before the call).
+Workarounds: pass the literal to a typed parameter (`fn ascii(c: u8) -> i32 { c.to_i32() }`,
+`ascii('"')` for Rust's `b'"' as i32`). `std.text.decode_char(s, at).c` is a refined `u32`
+(`std.text.Char`) with no `to_u32()`; `let cp: u32 = d.c` widens it.
