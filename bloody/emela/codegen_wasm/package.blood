@@ -4,7 +4,7 @@
 /// files here and says what is still pending.
 ///
 /// `allow_ffi` on `emela.lir`: it declares the libc calls of `std.test.TrapChild` for its own
-/// tests, and without it `blood load` refuses that test (`friction/driver.md`).
+/// tests, and without it `blood load` refuses that test (see `friction/driver.md`).
 Package {
     name: "emela.codegen_wasm"
     deps: [Dep { name: "emela.core" }, Dep { name: "emela.lir", allow_ffi: true }, Dep { name: "bwasm" }, Dep { name: "bwit_parser" }, Dep { name: "bwit_component" }]
