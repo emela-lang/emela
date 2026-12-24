@@ -1,0 +1,252 @@
+/// What runs the program: the cleanup of the constants, the C exports and the generated `main`.
+namespace emela.codegen_c.emit
+
+pub fn Emitter.cleanup(e: Emitter, mut out: emela.codegen_c.writer.Writer) {
+    out.static_func_begin("void em_cleanup(void)")
+    for c in e.consts {
+        out.stmt("em_const_release(&em_c${c.index()})")
+    }
+    out.end()
+    out.blank()
+}
+
+/// The function the run calls for the entry `id` (main or a test function, which take no
+/// arguments): it calls it and returns its value as a word. `em_run` runs it as the root fiber
+/// (spec 14.5) and drops the value. A value held by value is boxed: `em_run` knows a word and its
+/// representation, which a struct is not.
+pub fn Emitter.entry_thunk(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, id: emela.lir.FnId) -> (str, CTy) {
+    let f = m.functions[id.index()]
+    let name = e.fn_names[id.index()].clone()
+    if !f.params.is_empty() {
+        e.internal("the entry `${f.name}` takes parameters")
+    }
+    let ret = e.ct(m, f.ret)
+    let c_ty: str = ""
+    let boxed: Option<str> = .None
+    if ret is .Agg(i) {
+        c_ty = e.cty(ret)
+        boxed = .Some(e.box_of("v", i))
+    }
+    let thunk = "${name}_entry"
+    let no_args: Vec<str> = []
+    out.static_func_begin(emela.codegen_c.writer.signature("em_word", thunk, no_args))
+    out.decl("em_word", "w", .None)
+    out.assign("w.l", "0")
+    let entry = emela.codegen_c.writer.call(name, no_args)
+    match ret {
+        .Scalar(.Void) => out.stmt(entry)
+        .Scalar(r) => out.assign("w.${acc(r)}", entry)
+        .Agg(_) => {
+            out.decl(c_ty, "v", .Some(entry))
+            out.assign("w.p", boxed ?? "NULL")
+        }
+    }
+    out.ret(.Some("w"))
+    out.end()
+    out.blank()
+    (thunk, ret)
+}
+
+/// The C functions of the exported fns (`[target.native.export]`): for each host name, a function
+/// with external linkage and the prototype of the table in `[ext.boundary]`. It stores its
+/// arguments in statics and runs a thunk as one launch; the thunk converts them, calls the fn and
+/// stores the converted value. A fn with a callback is not supported yet.
+pub fn Emitter.c_exports(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, exports: [(emela.lir.FnId, Vec<str>)]) {
+    for (id, names) in exports {
+        let f = m.functions[id.index()]
+        let fname = e.fn_names[id.index()].clone()
+        let shown = emela.codegen_c.check.display_name(f.name)
+        let params: Vec<(emela.lir.VarId, HostTy)> = []
+        let ok = true
+        for p in f.params {
+            match e.host_ty(m, f.var(p).ty) {
+                .Some(t) => params.push((p, t))
+                .None => {
+                    e.export_type_error(m, shown, f.var(p).ty, "takes")
+                    ok = false
+                }
+            }
+        }
+        let ret_host: Option<HostTy> = if f.ret == emela.core.TypeId.UNIT || f.ret == emela.core.TypeId.NEVER { .Some(.Unit) } else { e.host_ty(m, f.ret) }
+        let .Some(ret_ty) = ret_host else {
+            e.export_type_error(m, shown, f.ret, "returns")
+            continue
+        }
+        if !ok {
+            continue
+        }
+        let result = "${fname}_xr"
+        for i in 0..params.len() {
+            let t = params[i].1
+            if t != .Unit {
+                let tys = t.params()
+                let suffixes = t.suffixes()
+                for k in 0..tys.len() {
+                    e.statics.decl("static ${tys[k]}", "${fname}_xa$i${suffixes[k]}", .None)
+                }
+            }
+        }
+        if ret_ty != .Unit {
+            e.statics.decl("static ${ret_ty.ret()}", result, .None)
+        }
+        let thunk = "${fname}_xthunk"
+        let name_lit = emela.codegen_c.names.string_literal(shown)
+        let ret = CTy.Scalar(e.repr(m, f.ret))
+        let ret_c = cty(ret.repr())
+        let no_args: Vec<str> = []
+        out.static_func_begin(emela.codegen_c.writer.signature("em_word", thunk, no_args))
+        out.decl("em_word", "w", .None)
+        out.assign("w.l", "0")
+        let args: Vec<str> = []
+        let strings: Vec<str> = []
+        for i in 0..params.len() {
+            let (p, t) = params[i]
+            let a = "${fname}_xa$i"
+            match t {
+                .String | .Bytes => {
+                    let s = "s$i"
+                    let value: str = if t == .String {
+                        emela.codegen_c.writer.call("em_from_export_string", [a.clone(), name_lit.clone()])
+                    } else {
+                        emela.codegen_c.writer.call("em_from_export_bytes", ["${a}_data", "${a}_len", name_lit.clone()])
+                    }
+                    out.decl("em_ref", s, .Some(value))
+                    out.if_begin("$s == NULL")
+                    for earlier in strings {
+                        out.stmt(emela.codegen_c.writer.call("em_drop", [earlier.clone()]))
+                    }
+                    out.ret(.Some("w"))
+                    out.end()
+                    strings.push(s.clone())
+                    args.push(s)
+                }
+                .Bool => args.push("($a ? 1 : 0)")
+                .Handle => args.push(emela.codegen_c.writer.call("em_host_box", [a]))
+                .Unit => args.push(dummy(.Scalar(f.var(p).repr), e.values) ?? "0")
+                _ => args.push("${t.to_bits()}$a")
+            }
+        }
+        let value = emela.codegen_c.writer.call(fname, args)
+        if ret.is_void() {
+            out.stmt(value)
+            out.ret(.Some("w"))
+        } else {
+            out.decl(ret_c, "r", .Some(value))
+            out.if_return("em_defect != NULL", .Some("w"))
+            match ret_ty {
+                .Unit => {}
+                .String => out.assign(result, emela.codegen_c.writer.call("em_to_export_string", ["r"]))
+                .Bytes => out.assign(result, emela.codegen_c.writer.call("em_to_export_bytes", ["r"]))
+                .Bool => out.assign(result, "(r != 0)")
+                .Handle => {
+                    out.assign(result, emela.codegen_c.writer.call("em_host_get", ["r"]))
+                    out.stmt(emela.codegen_c.writer.call("em_drop", ["r"]))
+                }
+                _ => out.assign(result, "${ret_ty.to_c()}r")
+            }
+            out.ret(.Some("w"))
+        }
+        out.end()
+        out.blank()
+        for name in names {
+            if !emela.codegen_c.names.is_c_identifier(name) {
+                e.errors.push(emela.codegen_c.CError.new(.Unsupported, "`$name` in `@export(c, ...)` of `$shown` is not a C function name"))
+                continue
+            }
+            let c_params: Vec<str> = []
+            for i in 0..params.len() {
+                let t = params[i].1
+                if t != .Unit {
+                    let tys = t.params()
+                    let suffixes = t.suffixes()
+                    for k in 0..tys.len() {
+                        c_params.push(emela.codegen_c.writer.param(tys[k], "a$i${suffixes[k]}"))
+                    }
+                }
+            }
+            if c_params.is_empty() {
+                c_params.push("void")
+            }
+            out.func_begin(emela.codegen_c.writer.signature(ret_ty.ret(), name, c_params))
+            out.stmt(emela.codegen_c.writer.call("em_export_enter", [name_lit.clone()]))
+            for i in 0..params.len() {
+                let t = params[i].1
+                if t != .Unit {
+                    for suffix in t.suffixes() {
+                        out.assign("${fname}_xa$i$suffix", "a$i$suffix")
+                    }
+                }
+            }
+            out.stmt(emela.codegen_c.writer.call("em_run", [thunk.clone(), "EM_REPR_VOID"]))
+            out.stmt("em_export_leave()")
+            if ret_ty != .Unit {
+                out.ret(.Some(result.clone()))
+            }
+            out.end()
+            out.blank()
+        }
+    }
+}
+
+/// `verb` is `takes` or `returns`.
+pub fn Emitter.export_type_error(mut e: Emitter, m: emela.lir.Module, function: str, ty: emela.core.TypeId, verb: str) {
+    // Arrays are E5204 for exported fns too (`[ext.boundary]`).
+    if m.core.ty(ty) is .Array(_) {
+        let name = emela.lir.core_ty(m.core, ty)
+        e.errors.push(emela.codegen_c.CError.new(.BoundaryType, "exported function `$function` $verb `$name`, which target `native` does not support yet"))
+        return
+    }
+    // Not E5201, which is about external functions: an exported fn with a callback has no code
+    // of its own yet (the form of callbacks in C is open, 18.1 #38).
+    let what: str = if m.core.ty(ty) is .Fn(_) {
+        "exported function `$function` takes a callback, which target `native` does not support yet"
+    } else {
+        let name = emela.lir.core_ty(m.core, ty)
+        "exported function `$function` uses the type $name, which cannot cross to C"
+    }
+    e.errors.push(emela.codegen_c.CError.new(.Unsupported, what))
+}
+
+/// `int main(int argc, char **argv) {` with the call that starts the runtime; the body follows,
+/// and [[emela.codegen_c.emit.main_end]] exits.
+priv fn main_begin(mut out: emela.codegen_c.writer.Writer, start: str) {
+    out.func_begin(emela.codegen_c.writer.signature("int", "main", ["int argc", "char **argv"]))
+    out.stmt(start)
+}
+
+priv fn main_end(mut out: emela.codegen_c.writer.Writer) {
+    out.ret(.Some("em_exit(em_cleanup)"))
+    out.end()
+}
+
+/// Runs the tests one by one and reports each result (the JS test runner's protocol).
+pub fn Emitter.c_test_main(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, tests: [(str, emela.lir.FnId)]) {
+    e.cleanup(mut out)
+    let thunks: Vec<(str, CTy)> = []
+    for (_, id) in tests {
+        thunks.push(e.entry_thunk(m, mut out, id))
+    }
+    // The arguments that the test runner passes are not the program's: `Args` returns `[]` under
+    // `emela test` (`[cmd.test.output]`).
+    main_begin(mut out, "(void)argc; (void)argv; em_start(0, NULL)")
+    for i in 0..tests.len() {
+        let (thunk, ret) = thunks[i].clone()
+        out.stmt(emela.codegen_c.writer.call("em_run", [thunk, repr_code_of(ret)]))
+        out.stmt(emela.codegen_c.writer.call("em_test_result", [emela.codegen_c.names.string_literal(tests[i].0)]))
+    }
+    out.stmt("em_test_done()")
+    main_end(mut out)
+}
+
+pub fn Emitter.c_main(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, main: Option<emela.lir.FnId>) {
+    e.cleanup(mut out)
+    let thunk: Option<(str, CTy)> = match main {
+        .Some(id) => .Some(e.entry_thunk(m, mut out, id))
+        .None => .None
+    }
+    main_begin(mut out, "em_start(argc, argv)")
+    if thunk is .Some((name, ret)) {
+        out.stmt(emela.codegen_c.writer.call("em_run", [name, repr_code_of(ret)]))
+    }
+    main_end(mut out)
+}

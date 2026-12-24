@@ -38,6 +38,10 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
   of Blood packages with one folder per package (used as `blood pkg add github:Allianaab2m/kekkijyutsu@TAG
   --path <name>`). So a package here may depend on other `pkg/` packages but never on anything under
   `emela/`, and must make sense on its own (README, docs, its own tests).
+  Each package is MIT OR Apache-2.0 and carries `LICENSE-MIT`, `LICENSE-APACHE` and a `NOTICE.md`
+  that names what it ports (crate, version, repository, license) with the upstream license text,
+  and its README ends with a `## License` section; copy the shape from an existing package. A
+  package is fetched as its folder alone, so these files cannot live only at the repository root.
   Its tests must pass both here and in kekkijyutsu, where the package sits at the workspace root: read
   fixtures with `std.sys.Fs.read_text(binsta.locate("<package>/testdata/<file>"))` (with
   `test_deps: [Dep { name: "binsta", caps: [.Fs] }]`), never with a path that starts with `pkg/` or `../`.

@@ -62,3 +62,10 @@ The tests port the `pretty` crate's own tests and render 400 random documents (w
 A property test checks laws over random documents: a group at an unbounded width is laid out
 flat, layout at any width changes only spaces and line breaks, `group` of a group and `append`
 with `nil` change nothing.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `pretty`; their notices are in `NOTICE.md`.

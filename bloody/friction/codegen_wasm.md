@@ -88,12 +88,59 @@ derives `Eq`) are `dot_call` refusals; `Vec` has both. Workaround: a bounds test
 - With several people editing one checkout, a load error in someone's half-written file stops
   `blood check` of every other file (and the command still exits 0).
 
-## A character literal has no type as a method receiver (runtime core)
+## `scope` cannot name a function
 
 ```blood
-ins.i32_const('"'.to_i32())  // untyped_literal: the character literal has no type from its slot
+priv fn scope(mut b: Builder, mut ins: bwasm.Sink) {}
+pub fn emit(..) { scope(mut b, mut ins) }   // syntax_error: `mut` is an ownership keyword
 ```
 
-The Rust bodies write `'"' as i32` throughout `protocol.rs`. Workaround: a helper whose parameter
-types the literal (`priv fn ch(c: u8) -> i32 { c.to_i32() }`, then `ins.i32_const(ch('"'))`).
+The call `scope(...)` does not parse as a call. Workaround: the body of `fb_scope`
+(`fiber/scope.rs`'s `scope`) is `scope_`, as Rust's `yield_`.
+
+## A module split into files has no shared namespace
+
+The fiber runtime is one Rust module whose submodules (`deferred`, `queue`, `strand`, ...) see
+one another's private items through `use super::*`, and its layouts and helpers (`F_SCOPE`,
+`W_KIND`, `c`, `ldl`) are named bare on every line. With no imports and no relative names, keeping
+one namespace per file would write `emela.codegen_wasm.emit.runtime.fiber.` in front of most
+names. Workaround: every file of `emit/runtime/fiber/` puts its bodies, layouts and helpers in the
+namespace `emela.codegen_wasm.emit.runtime.fiber` (a file may switch namespace), and only the
+registration hooks of `sched`, `line`, `attempt` and `async_bridge` stay in the namespace of their
+file. Names two Rust modules both define get a prefix (`attempt_cause_new`,
+`bridge_sleep_start`, `FIBER_P_REPR`).
+
+## A closure that picks a field cannot be a parameter of a helper that keeps it
+
+Rust writes `i32_const_cell(b, ins, |p| p.ftail)` and `sched::cell(b, |p| p.sync_depth)`: the
+helper borrows the plan and applies the closure. In Blood the closure could be passed, but the
+suspend plan holds a `Vec` and the helper would have to return a view into the builder.
+Workaround: `fiber.plan(b)` returns a clone of the fiber plan and `fiber.sus(b)` a small `Copy`
+record of the suspend plan's cells, and the call is `cu(mut ins, plan(b).ftail)`.
+
+## A `const` array can be read but not handed out as a slice
+
+The Rust grapheme runtime keeps its tables as `&'static [(u32, u32, u8)]` and passes them around
+(`TABLES: [(&str, Ranges); 3]`). In Blood a slice is a view, and no form of it outlives the call:
+
+```blood
+pub const GCB: [(u32, u32, u8)] = [(0, 9, 3)]              // view_escapes in the const itself
+pub const A: [(u32, u32, u8); 2] = [(0, 9, 3), (10, 10, 2)]
+pub const B: [(u32, u32, u8); 1] = [(0, 9, 3)]
+fn pick(b: bool) -> [(u32, u32, u8)] { if b { A } else { B } }           // view_escapes
+fn pick(b: bool) -> view [(u32, u32, u8)] from {} { if b { A } else { B } } // type_mismatch:
+                                                       // expected `[..; 2]`, found `[..; 1]`
+```
+
+`from {}` is accepted for a single const, but arms of different lengths do not unify to a slice.
+Workaround (`emit/runtime/text/unicode.blood`): an enum of the tables with `Table.len()` and
+`Table.range(i)`, each a `match` that indexes the const in its arm; the tests copy a table once with
+`std.slice.to_vec(GCB)`.
+
+## A character literal cannot take a method call, and `std.text.Char` has no `to_u32`
+
+`'a'.to_i32() - 'A'.to_i32()` is `untyped_literal` (the literal has no type before the call).
+Workarounds: pass the literal to a typed parameter (`fn ascii(c: u8) -> i32 { c.to_i32() }`,
+`ascii('"')` for Rust's `b'"' as i32`; `protocol.blood` names it `ch`). `std.text.decode_char(s, at).c` is a refined `u32`
+(`std.text.Char`) with no `to_u32()`; `let cp: u32 = d.c` widens it.
 

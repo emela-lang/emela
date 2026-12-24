@@ -1,0 +1,141 @@
+/// Borrow inference end to end (C2b/PR-026, `tests/opt/borrow_opt.rs`): with `LirRules.borrow`
+/// on, native C builds and runs the same program with the same observable result as the owned
+/// calling convention, and the flag reaches the backend (the emitted code differs). The flag is
+/// on by default since M3; the baseline here turns it explicitly off.
+///
+/// The native build compiles the C runtime with its leak check (`-DEMELA_LEAK_CHECK`), so a leaked
+/// or double-counted reference is an observable failure (exit code 99) rather than a silent
+/// difference. The Core IR optimisations are off in these tests: otherwise the δ reduction may
+/// inline the read-only function before the LIR stage.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
+/// The WASM test waits for the WASM backend.
+namespace emela.driver.tests.opt.borrow_opt
+
+/// A read-only function over a heap list, called twice with the same argument.
+priv const PROGRAM: str = r##"fn first(xs: List[Int]) -> Int {
+  xs match {
+    [] -> -1
+    [x, ..] -> x
+  }
+}
+
+fn main() {
+  xs = [1, 2, 3]
+  a = first(xs)
+  b = first(xs)
+  dbg(a + b)
+}
+"##
+
+/// A program the C2 rule treats differently in each function: `insert` stores every view of the
+/// node and `apply` only calls its parameter, so both keep the owned convention; `depth` and
+/// `check` read views, so they stay borrowed. `first` is passed as a value and is owned.
+priv const NARROWED: str = r##"enum Tree {
+  Leaf
+  Node(left: Tree, value: Int, right: Tree)
+}
+
+fn insert(t: Tree, x: Int) -> Tree {
+  t match {
+    Leaf -> Node(left: Leaf, value: x, right: Leaf)
+    Node(left:, value: here, right:) -> if x < here {
+      Node(left: insert(left, x), value: here, right:)
+    } else {
+      Node(left:, value: here, right: insert(right, x))
+    }
+  }
+}
+
+fn depth(t: Tree) -> Int {
+  t match {
+    Leaf -> 0
+    Node(left:, right:, ..) -> 1 + depth(left) + depth(right)
+  }
+}
+
+fn check(xs: List[Int]) -> Int {
+  xs match {
+    [] -> 0
+    [x, ..rest] -> x + check(rest)
+  }
+}
+
+fn first(xs: List[Int]) -> Int {
+  xs match {
+    [] -> -1
+    [x, ..] -> x
+  }
+}
+
+fn apply(f: fn(List[Int]) -> Int, xs: List[Int]) -> Int { f(xs) }
+
+fn main() {
+  xs = [1, 2, 3]
+  t = Node(left: Leaf, value: 2, right: Leaf)
+  u = insert(t, 1)
+  v = insert(u, 3)
+  dbg(check(xs) + depth(v) + apply(first, xs))
+}
+"##
+
+/// The default LIR options with borrow inference on.
+priv fn borrow_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { borrow: true, ..emela.lir.opt.LirRules.default() })
+}
+
+/// The default LIR options with borrow inference explicitly off (the owned calling convention).
+priv fn owned_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { borrow: false, ..emela.lir.opt.LirRules.default() })
+}
+
+test "the_borrow_flag_keeps_native_behaviour_and_leaks_nothing" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-borrow-opt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "native", PROGRAM)?
+        let default = emela.driver.tests.opt.run_native(path, owned_options(), true, [], std.path.join(tmp.path(), "native-owned"))
+        let borrow = emela.driver.tests.opt.run_native(path, borrow_options(), true, [], std.path.join(tmp.path(), "native-borrow"))
+        // the owned build leaks or fails
+        assert default.outcome.code == 0
+        // the borrow build leaks or fails
+        assert borrow.outcome.code == 0
+        // the borrow build changed what the program observes
+        assert default.outcome == borrow.outcome
+        // the borrow flag did not reach the C backend
+        assert default.c != borrow.c
+        // The borrowed call no longer dups the argument, and the callee no longer drops the
+        // parameter: both runtime calls are gone from the emitted C.
+        assert emela.driver.tests.opt.count(borrow.c, "em_dup") < emela.driver.tests.opt.count(default.c, "em_dup")
+        assert emela.driver.tests.opt.count(borrow.c, "em_drop") < emela.driver.tests.opt.count(default.c, "em_drop")
+    }
+}
+
+/// The narrowed signature (C2) keeps the program's observable result and leaks nothing.
+test "the_narrowed_signature_keeps_native_behaviour_and_leaks_nothing" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-borrow-opt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "narrowed", NARROWED)?
+        let owned = emela.driver.tests.opt.run_native(path, owned_options(), true, [], std.path.join(tmp.path(), "narrowed-owned"))
+        let borrow = emela.driver.tests.opt.run_native(path, borrow_options(), true, [], std.path.join(tmp.path(), "narrowed-borrow"))
+        assert owned.outcome.code == 0
+        assert borrow.outcome.code == 0
+        // the narrowed signature changed what the program observes
+        assert owned.outcome == borrow.outcome
+    }
+}
+
+/// The same program on WASM: the borrow build keeps the observable result and the emitted
+/// component differs from the owned build's. It needs `CoreWasm`.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "the_borrow_flag_keeps_wasm_behaviour" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}

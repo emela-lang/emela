@@ -1,0 +1,16 @@
+/// The embedded C sources (`tools/embed.sh`) still equal the files the Rust crate pulls in with
+/// `include_str!`. Not a Rust test: Rust reads the files at build time, so they cannot drift.
+namespace emela.codegen_c.embed.tests
+
+priv fn source(file: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../crates/emela-codegen-c/src/$file")?
+}
+
+test "embedded sources equal the Rust crate's files" {
+    provide { std.sys.Host } {
+        // run tools/embed.sh when one of these fails
+        assert emela.codegen_c.RUNTIME_C == "${source("emela_runtime.c")?}\n${source("emela_unicode_tables.c")?}\n${source("emela_unicode.c")?}"
+        assert emela.codegen_c.RUNTIME_H == source("emela_runtime.h")?
+        assert emela.codegen_c.EMELA_H == source("emela.h")?
+    }
+}

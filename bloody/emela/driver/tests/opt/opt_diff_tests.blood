@@ -1,0 +1,372 @@
+/// The optimisation switch (`--no-opt`) must not change what a program observes
+/// (`tests/opt/opt_diff.rs`): for the same source, stdout, stderr and the exit code are the same
+/// with and without the IR optimisation passes.
+///
+/// - Every program of `crates/emela-driver/tests/programs/opt/` is built and run both ways on
+///   native C (with the runtime's leak check, `-DEMELA_LEAK_CHECK`), WASM and JS. The directory is
+///   enumerated, so a fixture added there is picked up without editing this file.
+/// - Mutation tests: each `*_fused.emel` is a program written as an optimisation's input and
+///   `*_expanded.emel` the same program with the expansion written by hand; all four runs agree.
+/// - The C codegen programs and the example projects, both ways on native C. By default a
+///   representative subset runs; `EMELA_OPT_DIFF_FULL=1` runs every codegen program.
+///
+/// The Rust harness spreads the programs over threads (`in_parallel`), each with its own pair of C
+/// backends; here they run one after the other, and every failure is reported in program order.
+/// The WASM tests wait for the WASM backend.
+namespace emela.driver.tests.opt.opt_diff
+
+priv const ROOT: str = ".."
+
+/// The C backend with the runtime's leak check compiled in, as `parity.rs` builds it.
+priv fn c_backend(optimize: bool) -> emela.driver.CoreC needs { std.sys.Env } {
+    let (cc, flags) = emela.driver.cc_command()
+    flags.push("-DEMELA_LEAK_CHECK")
+    emela.driver.CoreC.with_cc(cc, flags).with_optimize(optimize)
+}
+
+/// Whether the JS host starts; prints why the JS test is skipped otherwise.
+priv fn have_js_host() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let host = emela.driver.js_host_program()
+    let cmd = std.sys.command(host)
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start the JS host `$host` (set EMELA_JS_HOST)")
+    }
+    ok
+}
+
+/// `on` or `off`, for the names of output directories and failures.
+priv fn flag(optimize: bool) -> str {
+    if optimize { "on" } else { "off" }
+}
+
+/// A target the differential harness builds for.
+@derive(Copy, Eq)
+priv enum Platform {
+    Native
+    Js
+}
+
+priv fn platform_name(p: Platform) -> str {
+    match p {
+        .Native => "native"
+        .Js => "js"
+    }
+}
+
+/// Builds and runs the program at `path` (a source file or a project directory) on `platform`,
+/// with the optimisation passes on or off: its outcome, or the diagnostics that stopped it.
+priv fn run_program(platform: Platform, path: str, optimize: bool, name: str, tmp: std.r#test.TempDir) -> Result<emela.driver.tests.opt.Outcome, Vec<str>> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let out_dir = std.path.join(tmp.path(), "${platform_name(platform)}-$name-${flag(optimize)}")
+    let options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+    let frontend = emela.driver.Lower.default().with_target(if platform == .Native { .Native } else { .Js }).with_optimize(optimize)
+    let ran: Result<emela.driver.Ran, emela.driver.Diagnostic> = match platform {
+        .Native => provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.C(c_backend(optimize)) } {
+            try {
+                let input = emela.driver.Input.resolve(path)?
+                emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+        }
+        .Js => provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.Js } {
+            try {
+                let input = emela.driver.Input.resolve(path)?
+                emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(out_dir)
+    match ran {
+        .Ok(r) => emela.driver.tests.opt.outcome(r)
+        .Err(d) => .Err([d.message.clone()])
+    }
+}
+
+/// One comparison on `platform`: `None` when the two modes agree.
+priv fn compare_program(platform: Platform, path: str, name: str, tmp: std.r#test.TempDir) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let without = run_program(platform, path, false, name, tmp)
+    let with = run_program(platform, path, true, name, tmp)
+    let where_ = "${platform_name(platform)} $name"
+    if without is .Err(m) {
+        return .Some("$where_ does not build with --no-opt: ${std.text.show(m)}")
+    }
+    if with is .Err(m) {
+        return .Some("$where_ does not build by default: ${std.text.show(m)}")
+    }
+    let .Ok(a) = without else { return .None }
+    let .Ok(b) = with else { return .None }
+    if a == b { .None } else { .Some("$where_: --no-opt gives $a\nthe default gives $b") }
+}
+
+/// The `.emel` files of `dir`, sorted, as (stem, path).
+priv fn programs_in(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if e.name.ends_with(".emel") {
+            out.push((e.name[0..e.name.len() - 5].clone(), std.path.join(dir, e.name)))
+        }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// Every program of emela-codegen-c's tests (`crates/emela-codegen-c/tests/programs/*.emel`).
+priv fn codegen_programs() -> Vec<(str, str)> needs { std.sys.Fs } {
+    programs_in("$ROOT/crates/emela-codegen-c/tests/programs")
+}
+
+priv fn opt_dir() -> str {
+    "$ROOT/crates/emela-driver/tests/programs/opt"
+}
+
+/// Every program of the differential corpus, fused and expanded forms alike.
+priv fn opt_programs() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asserts } {
+    let programs = programs_in(opt_dir())
+    // no fixtures in the directory
+    assert !programs.is_empty()
+    programs
+}
+
+/// The pairs of mutation tests, as (stem, fused, expanded); every fixture belongs to a pair.
+priv fn mutation_pairs() -> Vec<(str, str, str)> needs { std.sys.Fs, std.r#test.Asserts } {
+    let all = opt_programs()
+    let pairs: Vec<(str, str, str)> = []
+    for (stem, fused) in all {
+        if stem.ends_with("_fused") {
+            let base = stem[0..stem.len() - 6].clone()
+            let expanded = std.path.join(opt_dir(), "${base}_expanded.emel")
+            if !(std.sys.Fs.exists(expanded) ?? false) {
+                std.r#test.fail_msg("$fused has no `${base}_expanded.emel` partner")
+            }
+            pairs.push((base, fused.clone(), expanded))
+        }
+    }
+    // every fixture must be a `*_fused.emel` with its `*_expanded.emel`
+    assert all.len() == pairs.len() * 2
+    assert !pairs.is_empty()
+    pairs
+}
+
+/// The programs run by default: a small mixed set.
+priv fn default_programs() -> Vec<str> {
+    ["array", "array_map_range", "array_map_range_defect", "call_order", "closures", "data", "defect_release", "each", "effects", "errors"]
+}
+
+priv fn full() -> bool needs { std.sys.Env } {
+    std.sys.Env.var("EMELA_OPT_DIFF_FULL") == .Some("1")
+}
+
+priv fn selected_programs() -> Vec<(str, str)> needs { std.sys.Fs, std.sys.Env } {
+    let programs = codegen_programs()
+    if full() {
+        return programs
+    }
+    let wanted = default_programs()
+    let out: Vec<(str, str)> = []
+    for p in programs {
+        if wanted.contains(p.0) {
+            out.push(p.clone())
+        }
+    }
+    out
+}
+
+/// Fails with every difference found.
+priv fn report(failures: [str]) needs { std.r#test.Asserts } {
+    if !failures.is_empty() {
+        std.r#test.fail_msg("\n${std.text.join(failures.to_vec(), "\n\n")}")
+    }
+}
+
+/// Compares every program of `programs` on `platform`, naming each with `prefix`.
+priv fn compare_all(platform: Platform, programs: [(str, str)], prefix: str) -> Vec<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-opt-diff")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let failures: Vec<str> = []
+    for (name, path) in programs {
+        if compare_program(platform, path, "$prefix$name", tmp) is .Some(f) {
+            failures.push(f)
+        }
+    }
+    failures
+}
+
+/// Every program of the differential corpus gives the same stdout, stderr and exit code with
+/// `--no-opt` and by default on native C, leak check included.
+test "opt_fixtures_are_the_same_with_and_without_optimisation_on_native" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        report(compare_all(.Native, opt_programs(), "")?)
+    }
+}
+
+/// The same on WASM.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}
+
+/// The same on JS: the switch reaches the Core IR passes; the JS backend has no LIR stage.
+test "opt_fixtures_are_the_same_with_and_without_optimisation_on_js" {
+    provide { std.sys.Host } {
+        if !have_js_host() {
+            return
+        }
+        report(compare_all(.Js, opt_programs(), "")?)
+    }
+}
+
+/// The same codegen program gives the same stdout, stderr and exit code with `--no-opt` and by
+/// default. `EMELA_OPT_DIFF_FULL=1` runs the whole corpus.
+test "codegen_programs_are_the_same_with_and_without_optimisation" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let programs = selected_programs()
+        assert !programs.is_empty()
+        report(compare_all(.Native, programs, "program-")?)
+    }
+}
+
+/// The example projects give the same stdout, stderr and exit code with `--no-opt` and by
+/// default.
+test "examples_are_the_same_with_and_without_optimisation" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let examples: Vec<(str, str)> = []
+        for name in ["hello", "errors", "traits"] {
+            examples.push((name.clone(), "$ROOT/examples/$name"))
+        }
+        report(compare_all(.Native, examples, "")?)
+    }
+}
+
+/// The codegen programs the WASM differential test ran before the opt corpus was covered
+/// (`array`, `array_map_range`, `core_bool`), on WASM.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "wasm_programs_are_the_same_with_and_without_optimisation" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}
+
+/// An optimisation must keep the output of the program it rewrites: the four combinations of the
+/// two forms and the two modes give the same output.
+test "mutation_pairs_keep_the_output_of_their_expansion" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-opt-diff")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let failures: Vec<str> = []
+        for (stem, fused, expanded) in mutation_pairs() {
+            let fused_off = run_program(.Native, fused, false, stem, tmp)
+            let fused_on = run_program(.Native, fused, true, stem, tmp)
+            let expanded_off = run_program(.Native, expanded, false, stem, tmp)
+            let expanded_on = run_program(.Native, expanded, true, stem, tmp)
+            let failure = mutation_failure(stem, fused_off, fused_on, expanded_off, expanded_on)
+            if failure is .Some(f) {
+                failures.push(f)
+            }
+        }
+        report(failures)
+    }
+}
+
+/// Why the four runs of a mutation pair disagree, if they do.
+priv fn mutation_failure(stem: str, fused_off: Result<emela.driver.tests.opt.Outcome, Vec<str>>, fused_on: Result<emela.driver.tests.opt.Outcome, Vec<str>>, expanded_off: Result<emela.driver.tests.opt.Outcome, Vec<str>>, expanded_on: Result<emela.driver.tests.opt.Outcome, Vec<str>>) -> Option<str> {
+    if fused_off is .Err(m) {
+        return .Some("native $stem: the input does not build with --no-opt: ${std.text.show(m)}")
+    }
+    if fused_on is .Err(m) {
+        return .Some("native $stem: the input does not build by default: ${std.text.show(m)}")
+    }
+    if expanded_off is .Err(m) {
+        return .Some("native $stem: the expansion does not build with --no-opt: ${std.text.show(m)}")
+    }
+    if expanded_on is .Err(m) {
+        return .Some("native $stem: the expansion does not build by default: ${std.text.show(m)}")
+    }
+    let .Ok(a) = fused_off else { return .None }
+    let .Ok(b) = fused_on else { return .None }
+    let .Ok(c) = expanded_off else { return .None }
+    let .Ok(d) = expanded_on else { return .None }
+    if a == b && c == d && b == d {
+        return .None
+    }
+    .Some("native $stem: the input with --no-opt gives $a\nthe input by default gives $b\nthe expansion with --no-opt gives $c\nthe expansion by default gives $d")
+}
+
+/// The test results of the project at `path`, with the optimisation passes on or off. Reads the
+/// test root and the dependencies of the project, as `emela test` does: `tests/laws` imports
+/// brix. The Rust test fetches over HTTP; here the cache must already hold the dependencies.
+priv fn run_tests(path: str, optimize: bool, tmp: std.r#test.TempDir) -> Result<Vec<(str, emela.driver.TestOutcome)>, Vec<str>> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let out_dir = std.path.join(tmp.path(), "laws-tests-${flag(optimize)}")
+    let tested: Result<emela.driver.Tested, emela.driver.Diagnostic> = provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.TestBackend.C(c_backend(optimize)), emela.pome.fetch.Transport.Offline, emela.pome.fetch.Progress.Silent } {
+        try {
+            let input = emela.driver.Input.resolve(path)?
+            let with_tests = input.with_tests()
+            let config = emela.pome.fetch.Config.from_env(std.sys.Env.var("HOME")) { k => std.sys.Env.var(k) } catch {
+                e => fail emela.driver.Diagnostic.error("the dependencies cannot be read: $e")
+            }
+            with_tests.dependencies = emela.driver.project_dependencies(with_tests.base, emela.pome.fetch.Fetcher.new(config), true) catch {
+                e => fail emela.driver.Diagnostic.error("the dependencies cannot be read: $e")
+            }
+            let options = emela.driver.TestOptions { out_dir: out_dir.clone(), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+            let frontend = emela.driver.LowerTests.default().with_target(.Native).with_optimize(optimize)
+            emela.driver.r#test(with_tests, mut frontend, options) { _ => () }
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(out_dir)
+    match tested {
+        .Ok(t) => match t.report {
+            .Some(report) if !t.analysis.has_errors() => {
+                let out: Vec<(str, emela.driver.TestOutcome)> = []
+                for r in report.results {
+                    out.push((r.name.clone(), r.outcome.clone()))
+                }
+                .Ok(out)
+            }
+            _ => .Err(emela.driver.tests.opt.messages(t.analysis))
+        }
+        .Err(d) => .Err([d.message.clone()])
+    }
+}
+
+/// The law tests of `tests/laws` (the Pome with brix) give the same results with `--no-opt` and
+/// by default.
+@skip("pending: heavy, `#[ignore]` in Rust too (the law tests of tests/laws)")
+test "law_tests_are_the_same_with_and_without_optimisation" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-opt-diff")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "$ROOT/tests/laws"
+        let without = run_tests(path, false, tmp)
+        let with = run_tests(path, true, tmp)
+        if without is .Err(m) {
+            std.r#test.fail_msg("laws do not build with --no-opt: ${std.text.show(m)}")
+            return
+        }
+        if with is .Err(m) {
+            std.r#test.fail_msg("laws do not build by default: ${std.text.show(m)}")
+            return
+        }
+        let .Ok(a) = without else { return }
+        let .Ok(b) = with else { return }
+        if a != b || a.is_empty() {
+            std.r#test.fail_msg("laws: --no-opt gives ${std.text.show(a)}\nthe default gives ${std.text.show(b)}")
+        }
+    }
+}

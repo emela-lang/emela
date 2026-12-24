@@ -1,8 +1,9 @@
 /// Target selection rejects retired embedded commands and preserves ordinary project builds (the
 /// Rust `tests/target_selection.rs`).
 ///
-/// `the_native_target` and `native_tests_build_into_test_native` build with the C backend; they
-/// come with it in milestone 2.
+/// `the_native_target` and `native_tests_build_into_test_native` build with the C compiler. The
+/// Rust tests return early without `cc`; here a missing `cc` fails them, since the lint
+/// `conditional_assert` refuses a test that can pass without checking anything.
 namespace emela.cli.tests.target_selection
 
 /// `emela <args>` in `root` with `NO_COLOR=1`, without a proxy, with the Pome cache under
@@ -134,6 +135,30 @@ test "dependency_targets_are_checked_for_library_only_builds" {
     }
 }
 
+/// Whether `cc --version` starts and succeeds.
+priv fn have_cc() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("cc")
+    std.sys.arg(mut cmd, "--version")
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+}
+
+test "the_native_target" {
+    provide { std.sys.Host } {
+        assert have_cc()
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", ""), ("src/main.emel", "fn main() {}\n")])?
+        let output = target_emela(root, ["build", "--target", "native"])?
+        assert output.code == .Some(0)
+        assert emela.cli.tests.exists(emela.resolve.path.join(root, "target/emela/native/main"))
+        assert emela.cli.tests.exists(emela.resolve.path.join(root, "target/emela/native/emela.h"))
+    }
+}
+
 /// `[target.native]`: `c`, the name of the native target before 0.28, is an unknown target since
 /// 0.29, in `--target` (a usage error) and in `[build].target` (E2302).
 test "the_removed_target_c_is_unknown" {
@@ -151,5 +176,19 @@ test "the_removed_target_c_is_unknown" {
         assert error.contains("E2302")
         assert error.contains("unknown target `c`")
         assert !emela.cli.tests.exists(emela.resolve.path.join(root, "target"))
+    }
+}
+
+/// `[cmd.test.out-dir]`: the test output of the native target is `target/emela/test-native`.
+test "native_tests_build_into_test_native" {
+    provide { std.sys.Host } {
+        assert have_cc()
+        let temp = std.r#test.TempDir.with_prefix("emela-cli-target")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path()
+        emela.cli.tests.write_files(root, [("Pome.toml", ""), ("src/main.emel", "@test\nfn works() { assert 1 == 1 }\n")])?
+        let output = target_emela(root, ["test", "--target", "native"])?
+        assert output.code == .Some(0)
+        assert emela.cli.tests.exists(emela.resolve.path.join(root, "target/emela/test-native/main"))
     }
 }

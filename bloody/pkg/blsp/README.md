@@ -166,3 +166,10 @@ generated message reads back as it was written.
 The expected text comes from `oracle/`, a Rust program that writes each case with `lsp-types` and
 `lsp-server`. `python3 oracle/check.py` runs it and checks that every line it prints appears
 verbatim in the tests.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `lsp-types` and `lsp-server`; their notices are in `NOTICE.md`.

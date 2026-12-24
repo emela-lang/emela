@@ -5,7 +5,7 @@
 /// `tests/runtime/test_runner_tests.blood`.
 ///
 /// `const_memoisation_and_release_notes_agree_on_targets` compares `emela test` on `js`, `native`
-/// and `wasm`; it comes with the C and Wasm backends in milestone 2.
+/// and `wasm` in one test, so it waits for the Wasm backend.
 namespace emela.cli.tests.test_command
 
 priv fn failing() -> Vec<(str, str)> {
@@ -129,4 +129,119 @@ test "diagnostics_go_to_stderr_with_every_reporter" {
             assert run.stderr == plain.stderr
         }
     }
+}
+
+/// Whether `program --version` starts, with the program from `var` or `default` (the Rust
+/// `have_tool`). `EMELA_CC` may carry flags (`cc -m32`); only its program is probed.
+priv fn have_tool(var: str, default: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let program: str = match std.sys.Env.var(var) {
+        .Some(v) if !v.is_empty() => v
+        _ => default.clone()
+    }
+    let words: Vec<str> = []
+    for w in program.trim().split(" ") {
+        if !w.is_empty() {
+            words.push(w.clone())
+        }
+    }
+    let first: str = if words.is_empty() { default.clone() } else { words[0].clone() }
+    let cmd = std.sys.command(first)
+    std.sys.arg(mut cmd, "--version")
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+}
+
+@skip("pending: wasm backend (one test compares js, native and wasm)")
+test "const_memoisation_and_release_notes_agree_on_targets" {
+    // The same two-test pairs on every target: `BROKEN` is evaluated once and both tests get the
+    // same defect; `SELF` is evaluated again in each test; a failing release adds a note to the
+    // self-reference defect without wrapping it (spec 5.6, 14.4).
+    provide { std.sys.Host } {
+        assert have_tool("EMELA_JS_HOST", "node") && have_tool("EMELA_CC", "cc") && have_tool("EMELA_WASMTIME", "wasmtime")
+        let project = std.r#test.TempDir.with_prefix("emela-cli-test-const-notes")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", r#"
+const BROKEN = 1 / zero()
+
+fn zero() -> Int {
+  dbg("eval zero")
+  0
+}
+
+const SELF: Int = if probe() { SELF } else { 0 }
+
+fn probe() -> Bool {
+  dbg("probe")
+  True
+}
+
+effect Pool {
+  fn get() -> Int
+}
+
+handler PoolH: Pool {
+  init { Self }
+  release { panic("rel") }
+  fn get() { 0 }
+}
+
+const SELF_REL: Int = with PoolH { if probe_rel() { SELF_REL } else { 0 } }
+
+fn probe_rel() -> Bool {
+  dbg("probe rel")
+  True
+}
+
+@test
+fn broken_first() { dbg(BROKEN) }
+
+@test
+fn broken_second() { dbg(BROKEN) }
+
+@test
+fn self_first() { dbg(SELF) }
+
+@test
+fn self_second() { dbg(SELF) }
+
+@test
+fn self_rel_first() { dbg(SELF_REL) }
+
+@test
+fn self_rel_second() { dbg(SELF_REL) }
+"#)])?
+        let outputs: Vec<(str, str, str)> = []
+        for target in ["js", "native", "wasm"] {
+            let run = emela.cli.tests.emela(project.path(), ["test", "--target", target.clone()])?
+            assert run.code == .Some(1)
+            outputs.push((target.clone(), run.stdout, run.stderr))
+        }
+        let (_, js_stdout, js_stderr) = outputs[0].clone()
+        for (_, stdout, stderr) in outputs {
+            assert stdout == js_stdout
+            assert stderr == js_stderr
+        }
+        assert occurrences(js_stderr, "\"eval zero\"\n") == 1
+        assert occurrences(js_stderr, "\"probe\"\n") == 2
+        assert occurrences(js_stderr, "\"probe rel\"\n") == 2
+        // The report writes the defect messages to stdout; `dbg` wrote the stderr lines above.
+        assert occurrences(js_stdout, "defect: while evaluating const BROKEN: division by zero\n") == 2
+        assert occurrences(js_stdout, "defect: const SELF refers to itself while being evaluated\n") == 2
+        assert occurrences(js_stdout, "defect: const SELF_REL refers to itself while being evaluated\n") == 2
+        assert occurrences(js_stdout, "note: the release of handler PoolH also failed: rel\n") == 2
+        assert !js_stdout.contains("while evaluating const SELF")
+    }
+}
+
+/// The number of times `needle` occurs in `text` (Rust's `matches(..).count()`).
+priv fn occurrences(text: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while (try text.find_from(needle, at)).ok() is .Some(i) {
+        n += 1
+        at = i + needle.len()
+    }
+    n
 }
