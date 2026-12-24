@@ -12,7 +12,10 @@
 ///
 /// The Rust harness spreads the programs over threads (`in_parallel`), each with its own pair of C
 /// backends; here they run one after the other, and every failure is reported in program order.
-/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`), wasmtime (`EMELA_WASMTIME` or `wasmtime`) and a JS
+/// host (`EMELA_JS_HOST` or `node`); each target's test is skipped with a message when its
+/// toolchain is missing.
 namespace emela.driver.tests.opt.opt_diff
 
 priv const ROOT: str = ".."

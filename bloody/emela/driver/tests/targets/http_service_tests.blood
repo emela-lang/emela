@@ -2,10 +2,8 @@
 /// `fetch` of the default export of `main.mjs`, called by a harness the way Bun and Workers call
 /// it, and `serve.mjs`, which `emela run` starts.
 ///
-/// Needs node. The Rust tests that also run the WASM target on wasmtime keep only their JS side
-/// here (the WASM backend is not ported): `wasm_serves_the_same_as_js` checks the JS responses
-/// and lines against its snapshot, and `an_interrupted_launch_is_a_host_error` stops before its
-/// wasmtime part. `wasm_answers_before_spawned_tasks` is about WASM only and is left out.
+/// Needs node; the WASM tests also need wasmtime (`EMELA_WASMTIME` or `wasmtime`), and are skipped
+/// with a message without it.
 namespace emela.driver.tests.targets.http_service
 
 /// The program that runs the harnesses and servers.
@@ -41,6 +39,50 @@ priv fn http_build_service_with(dir: str, main: str, more: Vec<(str, str)>) need
         http_only_deprecated_use(built.analysis)
         assert built.entry.is_some()
     }
+}
+
+/// Builds `main` as `app/src/main.emel` for the WASM target into `dir` and returns the path of the
+/// component. Every diagnostic other than W4401 fails the test, as in
+/// [[emela.driver.tests.targets.http_service.http_build_service]].
+priv fn http_build_wasm(dir: str, main: str) -> str needs { std.sys.Fs, std.r#test.Asserts } fails { emela.driver.Diagnostic } {
+    let built = http_build_wasm_built(dir, main)?
+    http_only_deprecated_use(built.analysis)
+    let .Some(entry) = built.entry else {
+        std.r#test.fail_msg("the WASM build wrote no component")
+        return ""
+    }
+    entry
+}
+
+/// The WASM build of `main` as `app/src/main.emel` into `dir`.
+priv fn http_build_wasm_built(dir: str, main: str) -> emela.driver.Built needs { std.sys.Fs } fails { emela.driver.Diagnostic } {
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+    provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()) } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Lower.default().with_target(.Wasm)
+        emela.driver.build(input, mut frontend, dir)
+    }
+}
+
+/// Whether wasmtime starts; prints why the test is skipped otherwise (the Rust `have_wasmtime`).
+priv fn http_have_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let wasmtime = emela.driver.wasmtime_program()
+    let cmd = std.sys.command(wasmtime)
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.run_bytes(cmd, 0)) {
+        .Ok(o) => o.spawn.is_none() && o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start `$wasmtime`")
+    }
+    ok
+}
+
+/// The arguments that serve the component `component` with `wasmtime serve` on a free port of
+/// 127.0.0.1.
+priv fn http_wasmtime_serve(component: str) -> Vec<str> needs { std.sys.Env } {
+    [emela.driver.wasmtime_program(), "serve", "-S", "p3=y,cli=y", "--addr", "127.0.0.1:0", component.clone()]
 }
 
 /// What a program that ran to its end wrote: (stdout, stderr), or with its exit code.
@@ -496,19 +538,21 @@ pub fn route(request: Request) -> Response { Response.new(200, request.url) }
     }
 }
 
-/// A server of the service, for the test that compares the targets: `serve.mjs` on node. Standard
-/// output and standard error are collected in a file.
+/// A server of the service, for the tests that compare the targets: `serve.mjs` on node, or
+/// `wasmtime serve`. Standard output and standard error are collected in a file.
 priv struct HttpServed {
     child: std.sys.IoChild
     base: str
     log: str
 }
 
-/// Starts `argv` in `dir` with its output in `log`, and waits for the line that names the address
-/// (`listening on <base>`; the Rust test also reads wasmtime's `Serving HTTP on <base>/`).
+/// Starts `argv` in `dir` (the current directory when it is empty) with its output in `log`, and
+/// waits for the line that names the address (`listening on <base>` or `Serving HTTP on <base>/`).
 priv fn HttpServed.start(dir: str, argv: [str], log: str) -> HttpServed needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let cmd = std.sys.argv_command(http_without_host_and_port(argv, []))
-    std.sys.in_dir(mut cmd, dir)
+    if !dir.is_empty() {
+        std.sys.in_dir(mut cmd, dir)
+    }
     let file: std.sys.Stream = .File { path: log.clone(), append: false }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: file.clone(), stderr: file, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(cmd, options)?
@@ -540,8 +584,8 @@ priv fn HttpServed.start(dir: str, argv: [str], log: str) -> HttpServed needs { 
 }
 
 /// The lines the program wrote, without the address and without the lines of the server itself,
-/// with the port written as `PORT`. (The Rust test also drops the `stdout [n] :: ` prefix that
-/// `wasmtime serve` puts before each line.)
+/// with the port written as `PORT`. `wasmtime serve` puts `stdout [n] :: ` or `stderr [n] :: `
+/// before each line.
 priv fn HttpServed.program_lines(s: HttpServed) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let text = std.sys.Fs.read_text(s.log)?
     let parts = s.base.split(":")
@@ -566,6 +610,14 @@ priv fn HttpServed.program_lines(s: HttpServed) -> str needs { std.sys.Fs } fail
 /// no `std.sys.Clock` layer of this test reaches it.
 priv fn HttpServed.settled_lines(s: HttpServed) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     std.sys.Clock.sleep(std.time.millis(100))
+    s.program_lines()?
+}
+
+/// [[HttpServed.program_lines]] after giving the server 800 ms to run what it does after its
+/// responses (as the Rust `wasm_answers_before_spawned_tasks` does). The wait is real time for the
+/// same reason as in [[HttpServed.settled_lines]].
+priv fn HttpServed.lines_after_tasks(s: HttpServed) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Clock.sleep(std.time.millis(800))
     s.program_lines()?
 }
 
@@ -614,19 +666,38 @@ priv fn http_fetch_all(dir: str, base: str) -> str needs { std.sys.Fs, std.sys.P
     out.stdout
 }
 
-/// The responses and the output of the service on JS (`serve.mjs`). The Rust test compares them
-/// with those of WASM (`wasmtime serve`, `[target.wasm.output]`, `[target.wasm.run]`); the WASM
-/// backend is not ported, so only the JS side and its snapshot are checked here.
+/// Serves with `argv` in `dir`, sends the requests of `fetch_all` and stops the server: the
+/// responses and the lines the program wrote (the part of the Rust `wasm_serves_the_same_as_js`
+/// that it does once per target).
+priv fn http_serve_and_fetch(dir: str, argv: [str]) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.ChildError, std.Malformed } {
+    let served = HttpServed.start(dir, argv, std.path.join(dir, "served.log"))?
+    defer HttpServed.stop(move served)
+    let responses = http_fetch_all(dir, served.base)?
+    let lines = served.settled_lines()?
+    (responses, lines)
+}
+
+/// The same requests give the same responses and the same output on JS (`serve.mjs`) and on WASM
+/// (`wasmtime serve`, `[target.wasm.output]`, `[target.wasm.run]`). Only the order of the response
+/// headers may differ (`[lib.http-service]`), so they are compared sorted, and the authority of
+/// `url`, which `wasmtime serve` does not give.
 test "wasm_serves_the_same_as_js" {
     provide { std.sys.Host } {
+        if !http_have_wasmtime() {
+            return
+        }
         let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let js = http_out(tmp, "same-js")
         http_build_service(js, HTTP_APP)?
-        let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
-        defer HttpServed.stop(move served)
-        let js_responses = http_fetch_all(js, served.base)?
-        let js_lines = served.settled_lines()?
+        let wasm = http_out(tmp, "same-wasm")
+        let component = http_build_wasm(wasm, HTTP_APP)?
+        let (js_responses, js_lines) = http_serve_and_fetch(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"])?
+        // `fetch_all.mjs` and the server's log go into the WASM output directory.
+        let (wasm_responses, wasm_lines) = http_serve_and_fetch(wasm, http_wasmtime_serve(component))?
+        std.r#test.assert_eq_str("responses", wasm_responses, js_responses)
+        // `wasmtime serve` gives no authority, so `url` has an empty one there (`[lib.http-service]`).
+        std.r#test.assert_eq_str("lines", wasm_lines, js_lines.replace("http://127.0.0.1:PORT/", "http:///"))
         binsta.check("../crates/emela-driver/tests/targets/snapshots/tests__targets__http_service__wasm_serves_the_same_as_js.snap", "$js_responses---\n$js_lines")
     }
 }
@@ -660,10 +731,20 @@ priv fn http_statuses(base: str) -> str needs { std.sys.Process } fails { emela.
     out.stdout.trim_end()
 }
 
+/// Serves with `argv` in `dir`, asks for `/stall` and then `/ok`, and stops the server: the
+/// statuses and the lines the program wrote.
+priv fn http_serve_statuses(dir: str, argv: [str]) -> (str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.ChildError, std.Malformed } {
+    let served = HttpServed.start(dir, argv, std.path.join(dir, "served.log"))?
+    defer HttpServed.stop(move served)
+    let statuses = http_statuses(served.base)?
+    let lines = served.settled_lines()?
+    (statuses, lines)
+}
+
 /// A launch that ends interrupted makes no response: the host gets an error. On JS the Promise of
-/// `fetch` rejects, and `serve.mjs` writes `interrupted` and answers with 500
-/// (`[lib.http-service]`). The next request is served as usual. The Rust test then checks that
-/// WASM answers 500 and 200 too; the WASM backend is not ported.
+/// `fetch` rejects, and `serve.mjs` writes `interrupted` and answers with 500; on WASM `handle`
+/// returns `error-code.internal-error`, which `wasmtime serve` answers with 500
+/// (`[lib.http-service]`). The next request is served as usual.
 test "an_interrupted_launch_is_a_host_error" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
@@ -675,14 +756,19 @@ await service.fetch(new Request("http://example.com/stall")).catch((e) => consol
 await show(new Request("http://example.com/ok"));
 "#
         let out = http_harness(js, "$HTTP_SHOW$body")?
-        let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
-        defer HttpServed.stop(move served)
-        let statuses = http_statuses(served.base)?
-        let lines = served.settled_lines()?
+        let (statuses, lines) = http_serve_statuses(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"])?
         std.r#test.assert_eq_str("stdout", out.stdout, "rejected Interrupted\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n")
         std.r#test.assert_eq_str("stderr", out.stderr, "")
         std.r#test.assert_eq_str("statuses", statuses, "500 200")
         std.r#test.assert_eq_str("lines", lines, "interrupted\n")
+
+        if !http_have_wasmtime() {
+            return
+        }
+        let wasm = http_out(tmp, "stall-wasm")
+        let component = http_build_wasm(wasm, HTTP_STALLS)?
+        let (wasm_statuses, _) = http_serve_statuses(wasm, http_wasmtime_serve(component))?
+        std.r#test.assert_eq_str("WASM statuses", wasm_statuses, "500 200")
     }
 }
 
@@ -808,5 +894,33 @@ console.log("ended", res.status, await res.text());
 "#)?
         std.r#test.assert_eq_str("stdout", out.stdout, "audit runs after the response\nfollow-up started by audit\nended 200 ok\n")
         std.r#test.assert_eq_str("stderr", out.stderr, "")
+    }
+}
+
+/// On WASM the response is returned with `task.return`, and the tasks run after it in the same
+/// `handle` (`[target.wasm.output]`): the response does not wait for them.
+test "wasm_answers_before_spawned_tasks" {
+    provide { std.sys.Host } {
+        if !http_have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-http-service")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let wasm = http_out(tmp, "spawns-wasm")
+        let built = http_build_wasm_built(wasm, HTTP_SPAWNS)?
+        for d in built.analysis.diagnostics {
+            std.r#test.fail_msg("${d.code ?? "-"} ${d.message}")
+        }
+        let .Some(component) = built.entry else {
+            std.r#test.fail_msg("the WASM build wrote no component")
+            return
+        }
+        let served = HttpServed.start(wasm, http_wasmtime_serve(component), std.path.join(wasm, "served.log"))?
+        defer HttpServed.stop(move served)
+        let script = "const started = Date.now();\nconst res = await fetch(\"${served.base}\" + \"/a\");\nconsole.log(res.status, await res.text(), Date.now() - started < 400);\n"
+        let out = http_run_in("", [HTTP_NODE, "--input-type=module", "-e", script])?
+        let lines = served.lines_after_tasks()?
+        std.r#test.assert_eq_str("stdout", out.stdout, "200 ok /a true\n")
+        std.r#test.assert_eq_str("lines", lines, "error: Broken\nafter /a\n")
     }
 }

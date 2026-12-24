@@ -6,8 +6,8 @@
 /// released without walking a reference would show up as a leak (exit code 99) or a double
 /// release. The Core IR optimisations are off, so the drop sites exist.
 ///
-/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
+/// Needs a C compiler (`EMELA_CC` or `cc`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); a test is
+/// skipped with a message when its toolchain is missing.
 namespace emela.driver.tests.opt.drop_spec
 
 /// A program with a drop of each kind the classification distinguishes.
