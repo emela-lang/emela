@@ -18,7 +18,7 @@ specific to this package.
 | Suspend plan | `emit/suspend.rs` (`Plan`, `used`, `reserve`, `prepare`) | ported; `emit_machines` and below pending |
 | Runtime registration | `emit/runtime/mod.rs` | ported (`emit/runtime.blood`) |
 | Runtime tables and gates | every `FUNCS`, `used`, `implemented`, the `Plan`s | ported in each runtime file |
-| Runtime bodies | `emit/runtime/**` | `defect`, `notes`, `constant` ported (their bodies match the oracle); the rest pending (the subtrees below) |
+| Runtime bodies | `emit/runtime/**` | all ported (bodies checked against the oracle by `tests/port_*_tests.blood` and `tests/wasi/port_tests.blood`; static addresses settle once the IR lowering lands) |
 | IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | pending (phase 2) |
 
 What "ported" means is checked against the oracle: for programs that need nothing pending, the
@@ -32,6 +32,10 @@ Rust `src/X/mod.rs` is `X.blood` and `src/X/y.rs` is `X/y.blood`; the namespace 
 (`emela.codegen_wasm.emit.runtime.fiber.sched`). The Rust `impl Builder` files (`imports`,
 `statics`, `external`, `bodies`, and later `lower`, `builtins`, `runtimeop`) are companion
 functions of `Builder` and so use the namespace `emela.codegen_wasm.emit`.
+The fiber runtime is the exception to "the namespace follows the path": every file of
+`emit/runtime/fiber/` puts its bodies, layouts and helpers in `emela.codegen_wasm.emit.runtime.fiber`
+(Rust's `use super::*` across the submodules), and only the registration hooks of `sched`, `line`,
+`attempt` and `async_bridge` stay in the namespace of their file.
 
 ```text
 lib.blood                    lib.rs

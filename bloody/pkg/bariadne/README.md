@@ -83,3 +83,10 @@ The tests replay reports recorded from `ariadne` 0.6.0 (with `yansi` 1.0.1):
 a run of lines (`config`, `source`, `kind`, `code`, `message`, `span`, `label`, `help`, `note`)
 with texts in hex, ending in `expect` followed by the output with `\\`, `\n` and `\e` for a
 backslash, a newline and ESC.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `ariadne`; their notices are in `NOTICE.md`.

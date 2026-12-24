@@ -5,14 +5,7 @@
 /// A value is held as its bits (`emela_lir::repr_of`). The module is part of the output only when
 /// the program reaches one of [`implemented`] (`used`), so a program that uses none of them keeps
 /// the bytes it had before the module was added.
-///
-/// Pending: the port of `emit/runtime/number/unsigned.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.number.unsigned
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "number/unsigned.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -26,16 +19,30 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/number/unsigned.rs
-    []
+    match name {
+        // p
+        "opt_i32" | "opt_i64" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // p, n, i, b / v, d
+        "uint_parse" => [(4, .I32), (2, .I64)]
+        // The locals of `int64_to_string`, whose loop this shares: neg, i, p, len, j / u.
+        "uint64_to_string" => [(5, .I32), (1, .I64)]
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "opt_i32" => opt(mut b, mut ins, false)
+        "opt_i64" => opt(mut b, mut ins, true)
+        "uint_parse" => uint_parse(mut b, mut ins)
+        "uint64_to_string" => emela.codegen_wasm.emit.runtime.text.show.int64_digits(mut b, mut ins, false)
+        _ => return false
+    }
+    true
 }
 
-/// The builtins this runtime implements.
+/// The builtins whose lowering calls a function of this module.
 pub fn implemented(op: emela.core.Builtin) -> bool {
     op is .IntCheckedSub | .Int64CheckedAdd | .Int64CheckedSub | .UInt8FromInt | .UInt8Parse | .UInt8CheckedAdd | .UInt8CheckedSub | .UIntFromInt64 | .UIntToString | .UIntParse | .UIntCheckedAdd | .UIntCheckedSub | .UInt64ToUInt | .UInt64FromInt64 | .UInt64ToInt64 | .UInt64ToString | .UInt64Parse | .UInt64CheckedAdd | .UInt64CheckedSub
 }
@@ -43,4 +50,136 @@ pub fn implemented(op: emela.core.Builtin) -> bool {
 /// Whether reachable code uses a builtin of this runtime.
 pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
     b.reaches_builtin(m) { op => implemented(op) }
+}
+
+/// `opt_i32(ok, v, some, none)` and `opt_i64`: `Some(v)` if `ok` is not 0, else `none`.
+priv fn opt(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, wide: bool) {
+    let p: u32 = 4
+    ins.local_get(0)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(3)
+    ins.return_()
+    ins.end()
+    ins.i32_const(1)
+    ins.local_get(2)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_set(p)
+    ins.local_get(p)
+    ins.local_get(1)
+    if wide {
+        ins.i64_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 8))
+    } else {
+        ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    }
+    ins.local_get(p)
+}
+
+/// `uint_parse(s, max, wide, some, none)`: decimal digits with an optional leading `+`, read as
+/// unsigned and at most `max` (as unsigned), in an `i64` if `wide` and an `i32` otherwise.
+priv fn uint_parse(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let max: u32 = 1
+    let wide: u32 = 2
+    let some: u32 = 3
+    let none: u32 = 4
+    let p: u32 = 5
+    let n: u32 = 6
+    let i: u32 = 7
+    let byte: u32 = 8
+    let v: u32 = 9
+    let d: u32 = 10
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(i)
+    // An optional `+`.
+    ins.local_get(n)
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 4, 1))
+    ins.i32_const('+')
+    ins.i32_eq()
+    ins.local_set(i)
+    ins.end()
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.local_get(none)
+    ins.return_()
+    ins.end()
+    ins.i64_const(0)
+    ins.local_set(v)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_set(byte)
+    ins.local_get(byte)
+    ins.i32_const('0')
+    ins.i32_lt_u()
+    ins.local_get(byte)
+    ins.i32_const('9')
+    ins.i32_gt_u()
+    ins.i32_or()
+    ins.if_(.Empty)
+    ins.local_get(none)
+    ins.return_()
+    ins.end()
+    ins.local_get(byte)
+    ins.i32_const('0')
+    ins.i32_sub()
+    ins.i64_extend_i32_u()
+    ins.local_set(d)
+    // `v * 10 + d <= max` exactly when `v <= (max - d) / 10`, so the value never wraps.
+    ins.local_get(v)
+    ins.local_get(max)
+    ins.local_get(d)
+    ins.i64_sub()
+    ins.i64_const(10)
+    ins.i64_div_u()
+    ins.i64_gt_u()
+    ins.if_(.Empty)
+    ins.local_get(none)
+    ins.return_()
+    ins.end()
+    ins.local_get(v)
+    ins.i64_const(10)
+    ins.i64_mul()
+    ins.local_get(d)
+    ins.i64_add()
+    ins.local_set(v)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(1)
+    ins.local_get(some)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_set(p)
+    // A block without parameters does not see the stack below it, so each arm pushes `p`.
+    ins.local_get(wide)
+    ins.if_(.Empty)
+    ins.local_get(p)
+    ins.local_get(v)
+    ins.i64_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 8))
+    ins.else_()
+    ins.local_get(p)
+    ins.local_get(v)
+    ins.i32_wrap_i64()
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.end()
+    ins.local_get(p)
 }

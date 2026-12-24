@@ -13,3 +13,8 @@ Places where a Blood feature would make the port clearer, left for the pass afte
   derive both.
 - `Builder.pending` and `CoreOutput.pending` are port scaffolding; remove them when the port is
   complete.
+- `wasi/http.blood`: `replace_start` and `count_loop_start`/`count_loop_end` split one Rust
+  helper (a closure argument) in two. A trailing closure argument (`replace(mut ins, drop, cell)
+  { ins => .. }`) would keep each in one call, if a closure parameter can take the sink `mut`.
+- `wasi/fs.blood` and `wasi/http.blood`: `plan(b)` asserts that `prepare` ran and copies the
+  plan; a `requires { b.fs_plan.is_some() }` on the bodies would state it.

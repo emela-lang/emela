@@ -1,12 +1,5 @@
 /// Strings, lists and UTF-8 helpers.
-///
-/// Pending: the port of `emit/runtime/text/string.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.text.string
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "text/string.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -35,11 +28,1129 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/text/string.rs
-    []
+    match name {
+        // p, n
+        "str_new" => emela.codegen_wasm.emit.runtime.i32s(2)
+        // la, lb, i
+        "str_eq" => emela.codegen_wasm.emit.runtime.i32s(3)
+        // la, lb, n, i, x, y
+        "str_cmp" => emela.codegen_wasm.emit.runtime.i32s(6)
+        // la, lb, p, off
+        "str_append" => emela.codegen_wasm.emit.runtime.i32s(4)
+        // n, m, i
+        "str_starts_with" | "str_ends_with" => emela.codegen_wasm.emit.runtime.i32s(3)
+        // n, m, i, j, first, spread, zero
+        "str_find" => emela.codegen_wasm.emit.runtime.i32s(7)
+        // p
+        "str_slice" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // head..cell
+        "str_split" => emela.codegen_wasm.emit.runtime.i32s(8)
+        // total (i64), p, first, out, pos, len, head
+        "str_join" => [(1, .I64), (6, .I32)]
+        // n, start, end, at, cp, len
+        "str_trim" => emela.codegen_wasm.emit.runtime.i32s(6)
+        // head, last, i, n, cp, cell
+        "str_code_points" => emela.codegen_wasm.emit.runtime.i32s(6)
+        // p
+        "cons" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // b0, b1, b2, b3
+        "utf8_cp" => emela.codegen_wasm.emit.runtime.i32s(4)
+        // acc
+        "is_white_space" => emela.codegen_wasm.emit.runtime.i32s(1)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "str_new" => str_new(mut b, mut ins)
+        "str_eq" => str_eq(mut ins)
+        "str_cmp" => str_cmp(mut ins)
+        "str_append" => str_append(mut b, mut ins)
+        "str_byte_size" => str_byte_size(mut ins)
+        "str_contains" => str_contains(mut b, mut ins)
+        "str_starts_with" => str_starts_with(mut ins)
+        "str_ends_with" => str_ends_with(mut ins)
+        "str_find" => str_find(mut ins)
+        "str_slice" => str_slice(mut b, mut ins)
+        "str_split" => str_split(mut b, mut ins)
+        "str_join" => str_join(mut b, mut ins)
+        "str_trim" => str_trim(mut b, mut ins)
+        "str_code_points" => str_code_points(mut b, mut ins)
+        "copy_range" => copy_range(mut ins)
+        "cons" => cons(mut b, mut ins)
+        "utf8_len" => utf8_len(mut ins)
+        "utf8_cp" => utf8_cp(mut ins)
+        "is_white_space" => is_white_space(mut ins)
+        _ => return false
+    }
+    true
+}
+
+// ---- strings ----
+
+/// The largest byte length a string can hold. The block `alloc` makes is
+/// `((len + HDR + 4 + 7) >> 3) * 8 + HDR` bytes, and the allocator computes that in an i32: a
+/// length near 2^32 would wrap the block size to a small value and let the copy write past it.
+/// The bound leaves room for the header and the alignment the block size adds.
+priv const MAX_STR_BYTES: i64 = 0xFFFF_FFFF - 64
+
+/// `str_new(len)`: a new string with room for `len` bytes.
+///
+/// `len` is an i64 because the sum of the parts of a concatenation or join can pass 2^32. A
+/// length past [`MAX_STR_BYTES`] is out of memory, like a failed `heap_reserve`: the block size
+/// would otherwise wrap in `alloc`, the header would hold a tiny length and the copy would write
+/// past the block. The runtime writes the line and traps (issue #859). After the check the length
+/// wraps to the i32 the header stores; a string length is always read back as unsigned.
+priv fn str_new(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let p: u32 = 1
+    let n: u32 = 2
+    ins.local_get(0)
+    ins.i64_const(MAX_STR_BYTES)
+    ins.i64_gt_u()
+    ins.if_(.Empty)
+    emela.codegen_wasm.emit.runtime.alloc.out_of_memory_loud(mut b, mut ins)
+    ins.end()
+    ins.local_get(0)
+    ins.i32_wrap_i64()
+    ins.local_set(n)
+    ins.local_get(n)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4 + 7).to_i32())
+    ins.i32_add()
+    ins.i32_const(3)
+    ins.i32_shr_u()
+    ins.global_get(emela.codegen_wasm.emit.G_STRDESC)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_tee(p)
+    ins.local_get(n)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    // A reused object may still hold the free list's link in `aux`; a live string starts with no
+    // self-reference marker (see `constant.rs`).
+    ins.local_get(p)
+    ins.i32_const(0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(4, 4))
+    ins.local_get(p)
+}
+
+priv fn str_eq(mut ins: bwasm.Sink) {
+    let la: u32 = 2
+    let lb: u32 = 3
+    let i: u32 = 4
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.return_()
+    ins.end()
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(la)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(lb)
+    ins.local_get(la)
+    ins.local_get(lb)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(la)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(1)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(1)
+}
+
+priv fn str_cmp(mut ins: bwasm.Sink) {
+    let la: u32 = 2
+    let lb: u32 = 3
+    let n: u32 = 4
+    let i: u32 = 5
+    let x: u32 = 6
+    let y: u32 = 7
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(la)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(lb)
+    ins.local_get(la)
+    ins.local_get(lb)
+    ins.local_get(la)
+    ins.local_get(lb)
+    ins.i32_lt_u()
+    ins.select()
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_set(x)
+    ins.local_get(1)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_set(y)
+    ins.local_get(x)
+    ins.local_get(y)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.local_get(x)
+    ins.local_get(y)
+    ins.i32_sub()
+    ins.return_()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(la)
+    ins.local_get(lb)
+    ins.i32_sub()
+}
+
+priv fn str_append(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let la: u32 = 2
+    let lb: u32 = 3
+    let p: u32 = 4
+    let off: u32 = 5
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(la)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(lb)
+    ins.local_get(la)
+    ins.i64_extend_i32_u()
+    ins.local_get(lb)
+    ins.i64_extend_i32_u()
+    ins.i64_add()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(p)
+    ins.i32_const(0)
+    ins.local_set(off)
+    copy_bytes(mut ins, p, off, 0, la)
+    ins.local_get(la)
+    ins.local_set(off)
+    copy_bytes(mut ins, p, off, 1, lb)
+    ins.local_get(p)
+}
+
+/// Copies `len` bytes of the source string `src` (a local) to the string `dst` (a local) starting
+/// at the byte offset in `off` (a local).
+///
+/// The destination is a fresh string in every caller, so the regions do not overlap; `memory.copy`
+/// also has memmove semantics in case they ever do.
+priv fn copy_bytes(mut ins: bwasm.Sink, dst: u32, off: u32, src: u32, len: u32) {
+    ins.local_get(dst)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(off)
+    ins.i32_add()
+    ins.local_get(src)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(len)
+    ins.memory_copy(0, 0)
+}
+
+priv fn str_byte_size(mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+}
+
+/// `String.contains(s, sub)`: a substring (the same as matching code points, 16.2).
+priv fn str_contains(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.i32_const(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_find"))
+    ins.i32_const(0)
+    ins.i32_ge_s()
+}
+
+priv fn str_starts_with(mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let m: u32 = 3
+    let i: u32 = 4
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(m)
+    ins.local_get(m)
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(m)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    byte_at(mut ins, 0, i, 0)
+    byte_at(mut ins, 1, i, 0)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(1)
+}
+
+priv fn str_ends_with(mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let m: u32 = 3
+    let i: u32 = 4
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(m)
+    ins.local_get(m)
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(m)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    // `s[20 + n - m + i]`
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(n)
+    ins.local_get(m)
+    ins.i32_sub()
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    byte_at(mut ins, 1, i, 0)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(1)
+}
+
+/// Pushes the byte at byte offset `extra + local[i]` of the string in local `str` (bytes start at
+/// offset 20).
+priv fn byte_at(mut ins: bwasm.Sink, str: u32, i: u32, extra: u32) {
+    ins.local_get(str)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4 + extra).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+/// `str_find(s, sub, from)`: the byte offset of the first `sub` at or after `from`, or -1.
+///
+/// The scan skips starts whose first byte differs from `sub[0]` four bytes at a time: a word load
+/// plus the "has a zero byte" bit trick (applied to the word XOR the first byte broadcast) names
+/// the first candidate in the word, and `ctz` picks it. That load never leaves the bytes of `s`,
+/// so it cannot run past the object; the last few starts and the confirmation of a candidate are
+/// byte-wise. Only the first byte is skipped this way, so the result is exactly that of the
+/// byte-by-byte scan.
+priv fn str_find(mut ins: bwasm.Sink) {
+    let n: u32 = 3
+    let m: u32 = 4
+    let i: u32 = 5
+    let j: u32 = 6
+    let first: u32 = 7
+    let spread: u32 = 8
+    let zero: u32 = 9
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(m)
+    ins.local_get(m)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(2)
+    ins.return_()
+    ins.end()
+    ins.local_get(m)
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.if_(.Empty)
+    ins.i32_const(-1)
+    ins.return_()
+    ins.end()
+    ins.local_get(1)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_set(first)
+    // `sub[0]` repeated in all four bytes of a word.
+    ins.local_get(first)
+    ins.i32_const(0x01010101)
+    ins.i32_mul()
+    ins.local_set(spread)
+    ins.local_get(2)
+    ins.local_set(i)
+    ins.block(.Empty) // OUTER: the scan, left when no start is left
+    ins.loop_(.Empty) // SCAN
+    // No start at `i` is left when `i + m` is past the haystack.
+    ins.local_get(i)
+    ins.local_get(m)
+    ins.i32_add()
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.br_if(1)
+    ins.block(.Empty) // AFTER_SCAN: the candidate `i` is ready
+    // Word-at-a-time skip. Leaves at `i + 4 > n` for the byte-wise tail.
+    ins.block(.Empty) // WORD_OUT
+    ins.loop_(.Empty) // WORD
+    ins.local_get(i)
+    ins.i32_const(4)
+    ins.i32_add()
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.br_if(1)
+    // `z = word(s + 20 + i) XOR first`.
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(spread)
+    ins.i32_xor()
+    ins.local_set(zero)
+    // `z = (z - 0x01010101) & ~z & 0x80808080`: the high bit of a byte is set when that byte of
+    // the word equals `first`; the lowest set high bit is the first candidate.
+    ins.local_get(zero)
+    ins.i32_const(0x01010101)
+    ins.i32_sub()
+    ins.local_get(zero)
+    ins.i32_const(-1)
+    ins.i32_xor()
+    ins.i32_and()
+    let high_bits: u32 = 0x8080_8080
+    ins.i32_const(high_bits.to_i32())
+    ins.i32_and()
+    ins.local_set(zero)
+    ins.local_get(zero)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(4)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(1) // continue WORD (the `if` is label 0)
+    ins.end()
+    ins.local_get(i)
+    ins.local_get(zero)
+    ins.i32_ctz()
+    ins.i32_const(3)
+    ins.i32_shr_u()
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(2) // leave AFTER_SCAN: confirm the candidate
+    ins.end() // WORD
+    ins.end() // WORD_OUT
+    // The byte-wise tail, where a four-byte load would leave the bytes of `s`.
+    ins.block(.Empty) // TAIL_OUT
+    ins.loop_(.Empty) // TAIL
+    ins.local_get(i)
+    ins.local_get(m)
+    ins.i32_add()
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.br_if(1)
+    byte_at(mut ins, 0, i, 0)
+    ins.local_get(first)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(1) // continue TAIL
+    ins.end()
+    ins.br(1) // leave TAIL_OUT: confirm the candidate
+    ins.end() // TAIL
+    ins.end() // TAIL_OUT
+    ins.end() // AFTER_SCAN
+    // Confirm `sub` at `i`. The candidate can be past the last start when the word scan found it.
+    ins.local_get(i)
+    ins.local_get(m)
+    ins.i32_add()
+    ins.local_get(n)
+    ins.i32_gt_u()
+    ins.br_if(1)
+    ins.i32_const(0)
+    ins.local_set(j)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(j)
+    ins.local_get(m)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.return_()
+    ins.end()
+    // `s[20 + i + j]` vs `sub[20 + j]`
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.local_get(j)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    byte_at(mut ins, 1, j, 0)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    ins.br(2)
+    ins.end()
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end() // SCAN
+    ins.end() // OUTER
+    ins.i32_const(-1)
+}
+
+/// Copies `len` bytes from `src + 20 + src_off` to `dst + 20 + dst_off`.
+///
+/// `memory.copy` is memmove, so a source and destination range of the same string may overlap.
+priv fn copy_range(mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(1)
+    ins.i32_add()
+    ins.local_get(2)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(3)
+    ins.i32_add()
+    ins.local_get(4)
+    ins.memory_copy(0, 0)
+}
+
+/// `str_slice(s, off, len)`: a new string of `len` bytes of `s` from byte `off`.
+priv fn str_slice(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let p: u32 = 3
+    ins.local_get(2)
+    ins.i64_extend_i32_u()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(p)
+    ins.local_get(p)
+    ins.i32_const(0)
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.local_get(2)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "copy_range"))
+    ins.local_get(p)
+}
+
+/// A list cell `{head, tail}` (the head as a word).
+priv fn cons(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let p: u32 = 3
+    ins.i32_const(2)
+    ins.local_get(2)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_set(p)
+    ins.local_get(p)
+    ins.local_get(0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_get(p)
+    ins.local_get(1)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 8, 4))
+    ins.local_get(p)
+}
+
+/// `String.split(s, sep)`. An empty separator splits per grapheme cluster, like `String.chars`
+/// (16.2).
+priv fn str_split(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let head: u32 = 2
+    let last: u32 = 3
+    let start: u32 = 4
+    let n: u32 = 5
+    let m: u32 = 6
+    let at: u32 = 7
+    let seg: u32 = 8
+    let cell: u32 = 9
+    let cons_ref = b.cons_ref_desc
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(m)
+    ins.local_get(m)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_grapheme_chars"))
+    ins.return_()
+    ins.end()
+    ins.i32_const(0)
+    ins.local_set(head)
+    ins.i32_const(0)
+    ins.local_set(last)
+    ins.i32_const(0)
+    ins.local_set(start)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.local_get(start)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_find"))
+    ins.local_set(at)
+    ins.local_get(at)
+    ins.i32_const(0)
+    ins.i32_lt_s()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.local_get(at)
+    ins.local_get(start)
+    ins.i32_sub()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_slice"))
+    ins.local_set(seg)
+    ins.local_get(seg)
+    ins.i32_const(0)
+    ins.i32_const(cons_ref.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "cons"))
+    ins.local_set(cell)
+    append_cell(mut ins, head, last, cell)
+    ins.local_get(cell)
+    ins.local_set(last)
+    ins.local_get(at)
+    ins.local_get(m)
+    ins.i32_add()
+    ins.local_set(start)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // The last segment.
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.local_get(n)
+    ins.local_get(start)
+    ins.i32_sub()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_slice"))
+    ins.local_set(seg)
+    ins.local_get(seg)
+    ins.i32_const(0)
+    ins.i32_const(cons_ref.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "cons"))
+    ins.local_set(cell)
+    append_cell(mut ins, head, last, cell)
+    ins.local_get(head)
+}
+
+/// Appends the cell in `cell` to the list whose head and last cells are `head` and `last`.
+pub fn append_cell(mut ins: bwasm.Sink, head: u32, last: u32, cell: u32) {
+    ins.local_get(last)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(cell)
+    ins.local_set(head)
+    ins.else_()
+    ins.local_get(last)
+    ins.local_get(cell)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 8, 4))
+    ins.end()
+}
+
+/// `String.join(parts, sep)`. The total is summed in i64: the parts of a join can add up past
+/// 2^32, and `str_new` refuses a length no wasm32 string can hold (issue #859).
+priv fn str_join(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let total: u32 = 2
+    let p: u32 = 3
+    let first: u32 = 4
+    let out: u32 = 5
+    let pos: u32 = 6
+    let len: u32 = 7
+    let head: u32 = 8
+    // Pass 1: the total byte length.
+    ins.i64_const(0)
+    ins.local_set(total)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.i32_const(1)
+    ins.local_set(first)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(p)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(len)
+    ins.local_get(total)
+    ins.local_get(len)
+    ins.i64_extend_i32_u()
+    ins.i64_add()
+    ins.local_set(total)
+    ins.local_get(first)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(total)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i64_extend_i32_u()
+    ins.i64_add()
+    ins.local_set(total)
+    ins.end()
+    ins.i32_const(0)
+    ins.local_set(first)
+    ins.local_get(p)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // Pass 2: copy.
+    ins.local_get(total)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(out)
+    ins.i32_const(0)
+    ins.local_set(pos)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.i32_const(1)
+    ins.local_set(first)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(first)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(out)
+    ins.local_get(pos)
+    ins.local_get(1)
+    ins.i32_const(0)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "copy_range"))
+    ins.local_get(pos)
+    ins.local_get(1)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_add()
+    ins.local_set(pos)
+    ins.end()
+    ins.local_get(p)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(head)
+    ins.local_get(out)
+    ins.local_get(pos)
+    ins.local_get(head)
+    ins.i32_const(0)
+    ins.local_get(head)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "copy_range"))
+    ins.local_get(pos)
+    ins.local_get(head)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_add()
+    ins.local_set(pos)
+    ins.i32_const(0)
+    ins.local_set(first)
+    ins.local_get(p)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(out)
+}
+
+/// `String.trim`: removes leading and trailing Unicode White_Space (16.2).
+priv fn str_trim(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 1
+    let start: u32 = 2
+    let end: u32 = 3
+    let at: u32 = 4
+    let cp: u32 = 5
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(start)
+    // Leading white space.
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(start)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_cp"))
+    ins.local_set(cp)
+    ins.local_get(cp)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "is_white_space"))
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(start)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(start)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_len"))
+    ins.i32_add()
+    ins.local_set(start)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // Trailing white space.
+    ins.local_get(n)
+    ins.local_set(end)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(end)
+    ins.local_get(start)
+    ins.i32_le_u()
+    ins.br_if(1)
+    ins.local_get(end)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(at)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(at)
+    ins.local_get(start)
+    ins.i32_le_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(at)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.i32_const(-64)
+    ins.i32_and()
+    ins.i32_const(128)
+    ins.i32_ne()
+    ins.br_if(1)
+    ins.local_get(at)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(at)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(0)
+    ins.local_get(at)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_cp"))
+    ins.local_set(cp)
+    ins.local_get(cp)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "is_white_space"))
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(at)
+    ins.local_set(end)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // Unchanged: give back the same string.
+    ins.local_get(start)
+    ins.i32_eqz()
+    ins.local_get(end)
+    ins.local_get(n)
+    ins.i32_eq()
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "dup"))
+    ins.local_get(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.local_get(end)
+    ins.local_get(start)
+    ins.i32_sub()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_slice"))
+}
+
+/// `String.code_points`: a `List[Int]` of the code points.
+priv fn str_code_points(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let head: u32 = 1
+    let last: u32 = 2
+    let i: u32 = 3
+    let n: u32 = 4
+    let cp: u32 = 5
+    let cell: u32 = 6
+    let cons_val = b.cons_val_desc
+    ins.i32_const(0)
+    ins.local_set(head)
+    ins.i32_const(0)
+    ins.local_set(last)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(i)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_cp"))
+    ins.local_set(cp)
+    ins.local_get(cp)
+    ins.i32_const(0)
+    ins.i32_const(cons_val.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "cons"))
+    ins.local_set(cell)
+    append_cell(mut ins, head, last, cell)
+    ins.local_get(cell)
+    ins.local_set(last)
+    ins.local_get(i)
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_len"))
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(head)
+}
+
+/// The length in bytes of the UTF-8 sequence whose first byte is the parameter.
+priv fn utf8_len(mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_const(0x80)
+    ins.i32_lt_u()
+    ins.if_(.Result(.I32))
+    ins.i32_const(1)
+    ins.else_()
+    ins.local_get(0)
+    ins.i32_const(0xE0)
+    ins.i32_lt_u()
+    ins.if_(.Result(.I32))
+    ins.i32_const(2)
+    ins.else_()
+    ins.local_get(0)
+    ins.i32_const(0xF0)
+    ins.i32_lt_u()
+    ins.if_(.Result(.I32))
+    ins.i32_const(3)
+    ins.else_()
+    ins.i32_const(4)
+    ins.end()
+    ins.end()
+    ins.end()
+}
+
+/// The code point of the UTF-8 sequence at byte offset `i` of the string.
+priv fn utf8_cp(mut ins: bwasm.Sink) {
+    let b0: u32 = 2
+    let b1: u32 = 3
+    let b2: u32 = 4
+    let b3: u32 = 5
+    byte_at(mut ins, 0, 1, 0)
+    ins.local_set(b0)
+    ins.local_get(b0)
+    ins.i32_const(0x80)
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.local_get(b0)
+    ins.return_()
+    ins.end()
+    byte_at(mut ins, 0, 1, 1)
+    ins.local_set(b1)
+    ins.local_get(b0)
+    ins.i32_const(0xE0)
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.local_get(b0)
+    ins.i32_const(0x1F)
+    ins.i32_and()
+    ins.i32_const(6)
+    ins.i32_shl()
+    ins.local_get(b1)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_or()
+    ins.return_()
+    ins.end()
+    byte_at(mut ins, 0, 1, 2)
+    ins.local_set(b2)
+    ins.local_get(b0)
+    ins.i32_const(0xF0)
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.local_get(b0)
+    ins.i32_const(0x0F)
+    ins.i32_and()
+    ins.i32_const(12)
+    ins.i32_shl()
+    ins.local_get(b1)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_const(6)
+    ins.i32_shl()
+    ins.i32_or()
+    ins.local_get(b2)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_or()
+    ins.return_()
+    ins.end()
+    byte_at(mut ins, 0, 1, 3)
+    ins.local_set(b3)
+    ins.local_get(b0)
+    ins.i32_const(0x07)
+    ins.i32_and()
+    ins.i32_const(18)
+    ins.i32_shl()
+    ins.local_get(b1)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_const(12)
+    ins.i32_shl()
+    ins.i32_or()
+    ins.local_get(b2)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_const(6)
+    ins.i32_shl()
+    ins.i32_or()
+    ins.local_get(b3)
+    ins.i32_const(0x3F)
+    ins.i32_and()
+    ins.i32_or()
+}
+
+/// The Unicode White_Space property (the 25 characters of 16.2).
+priv fn is_white_space(mut ins: bwasm.Sink) {
+    let acc: u32 = 1
+    // 0x09..=0x0D
+    ins.local_get(0)
+    ins.i32_const(0x09)
+    ins.i32_ge_u()
+    ins.local_get(0)
+    ins.i32_const(0x0D)
+    ins.i32_le_u()
+    ins.i32_and()
+    ins.local_set(acc)
+    let singles: [i32] = [0x20, 0x85, 0xA0, 0x1680, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000]
+    for k in singles {
+        ins.local_get(acc)
+        ins.local_get(0)
+        ins.i32_const(k)
+        ins.i32_eq()
+        ins.i32_or()
+        ins.local_set(acc)
+    }
+    // 0x2000..=0x200A
+    ins.local_get(acc)
+    ins.local_get(0)
+    ins.i32_const(0x2000)
+    ins.i32_ge_u()
+    ins.local_get(0)
+    ins.i32_const(0x200A)
+    ins.i32_le_u()
+    ins.i32_and()
+    ins.i32_or()
+    ins.local_set(acc)
+    ins.local_get(acc)
 }

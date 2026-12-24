@@ -75,7 +75,7 @@ priv fn run_adjusted(dir: str, bytes: [u8], args: [str], env: Option<Vec<str>>) 
     }?
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "console_writes_lines_to_stdout_and_stderr" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run(
@@ -100,7 +100,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "env_reads_set_empty_and_unset_variables" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {
@@ -127,7 +127,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "env_uses_the_first_of_duplicate_names" {
     // `get-environment` is a list and need not deduplicate. Like C's `getenv`, the first entry
     // wins. The wasmtime CLI keeps the first `--env` for a repeated name (and the runtime takes
@@ -154,7 +154,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "env_indexes_many_names" {
     // The runtime builds an open-addressing table on the first lookup. More than eight names
     // double its capacity and make the lookups probe past a taken slot.
@@ -200,7 +200,7 @@ priv const SET_BAD_BYTE: str = r#"EMELA_TEST_BAD="$(printf '\377')"; export EMEL
 /// A Blood `Command.env` entry is a `str`, which cannot hold the byte `0xff`, so the `wasmtime`
 /// command is started through `/bin/sh`, which sets `EMELA_TEST_BAD` to that byte and then runs
 /// `wasmtime` with the same arguments.
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "env_never_observes_non_utf8_bytes" {
     // `get-environment` returns WIT `string`s, so a non-UTF-8 variable has no representation.
     // wasmtime 49 rejects the inherited environment before the program starts (a host may also
@@ -247,7 +247,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "random_int_covers_the_signed_range_and_float_is_in_the_unit_interval" {
     provide { std.sys.Host } {
         let .Some(out) = stderr(
@@ -271,7 +271,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "clock_now_is_unix_epoch_milliseconds" {
     provide { std.sys.Host } {
         let .Some(out) = stderr(
@@ -310,7 +310,7 @@ fn main() {
     )
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "platform_with_console_imports_only_the_output_interfaces" {
     // `Std.Platform` bundles the system handlers every host has, so their external functions are
     // in the module. Only the operations the entry performs reach a host: creating the handlers does
@@ -339,7 +339,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "process_with_env_imports_only_the_environment" {
     provide { std.sys.Host } {
         let bytes = assert_imports(
@@ -364,7 +364,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "platform_with_random_imports_only_random" {
     provide { std.sys.Host } {
         let bytes = assert_imports(
@@ -389,7 +389,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "platform_with_clock_now_imports_only_the_system_clock" {
     provide { std.sys.Host } {
         let bytes = assert_imports(
@@ -441,7 +441,7 @@ fn main() {
     )
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "test_console_and_test_clock_now_still_work" {
     provide { std.sys.Host } {
         let .Some(out) = stderr(
@@ -585,7 +585,7 @@ fn main() {
     )
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "an_unused_delegating_sleep_does_not_report" {
     // `Logged.sleep` performs the outer `Clock.sleep`, but nothing performs `Logged.sleep`, so
     // only `now` is reachable.
@@ -618,7 +618,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2), runtime alloc, runtime number, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "a_release_that_reads_the_clock_runs" {
     // The release may suspend by type (Clock has `sleep`), so it is held; without fibers the
     // hold has nothing to protect and the release runs straight through.

@@ -14,7 +14,7 @@ priv fn run_code(name: str, src: str, code: i32) -> Option<emela.codegen_wasm.te
     .Some(run)
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "in_place_resume_continues_the_caller" {
     provide { std.sys.Host } {
         // A handler that resumes in place: the caller does not suspend, and the value continues
@@ -48,7 +48,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "resumes_carry_every_representation" {
     provide { std.sys.Host } {
         // The resume closure has one entry per representation of the operation's result.
@@ -85,7 +85,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_dropped_continuation_in_a_non_suspending_function_is_interrupted" {
     provide { std.sys.Host } {
         // Nothing can resume it (spec 8.7): the continuation unwinds at once as interrupted and the
@@ -137,7 +137,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_dropped_continuation_in_a_suspending_main_stalls" {
     provide { std.sys.Host } {
         // The main continuation suspends and the run stalls: every waiting continuation is unwound
@@ -179,7 +179,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_failure_after_resume_is_a_defect" {
     provide { std.sys.Host } {
         // The implementation resumed, so its later failure cannot go to the caller: it ends the
@@ -222,7 +222,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2)")
 test "cause_to_string_shows_the_name_of_an_error_without_show" {
     provide { std.sys.Host } {
         // `Cause.to_string` uses the display of an error reaching main ([dyn.error],
@@ -253,7 +253,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_second_resume_is_a_defect" {
     provide { std.sys.Host } {
         let .Some(run) = run_code("suspend-twice", r#"
@@ -278,7 +278,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_waiting_operation_inside_a_waiting_implementation_is_unwound" {
     provide { std.sys.Host } {
         // Each implementation waits on the next operation and the innermost never resumes. Every
@@ -346,7 +346,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "a_defect_in_an_unwound_implementation_replaces_the_interruption" {
     provide { std.sys.Host } {
         // The implementation's continuation is unwound before the caller's, and its release's defect
@@ -423,7 +423,7 @@ fn passes_after() {
 }
 "#
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber, runtime protocol")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "an_interrupted_test_is_reported" {
     provide { std.sys.Host } {
         // A test whose continuation is unwound as interrupted: the runner's protocol reports the
@@ -486,7 +486,7 @@ priv fn many_points(points: u64, with_release: bool) -> (str, i32) needs { std.r
     (src, total)
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "many_suspension_points_run" {
     provide { std.sys.Host } {
         // A defect landing runs in place and a fairness yield needs no state, so 300 points do not

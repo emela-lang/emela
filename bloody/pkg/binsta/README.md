@@ -22,3 +22,10 @@ test "renders the report" {
 - `check_inline(actual, literal)` compares with an inline literal, normalized as insta normalizes `@"..."`.
 - `parse_file`, `normalize`, `normalize_inline_literal`, `dedent` and `first_mismatch` are the pieces
   these are made of.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `insta`; their notices are in `NOTICE.md`.

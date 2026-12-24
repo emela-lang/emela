@@ -1,6 +1,579 @@
 /// Waits: what a fiber is parked on, the targets it watches and its wakeup.
 ///
-/// Pending: the port of `emit/runtime/fiber/wait.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
-namespace emela.codegen_wasm.emit.runtime.fiber.wait
+/// In the namespace of `fiber` (see the doc of `fiber.blood`).
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+
+// ---- waits ----
+
+/// Emits the head/tail slot offsets of the wait's target into locals `h` and `t`.
+priv fn target_slots(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, w: u32, h: u32, t: u32) {
+    // A Deferred keeps its waiter list at D_WHEAD/D_WTAIL; a fiber at F_WHEAD/F_WTAIL.
+    ldl(mut ins, w, W_KIND)
+    c(mut ins, WK_DEFERRED)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    c(mut ins, D_WHEAD.to_i32())
+    ins.local_set(h)
+    c(mut ins, D_WTAIL.to_i32())
+    ins.local_set(t)
+    ins.else_()
+    c(mut ins, F_WHEAD.to_i32())
+    ins.local_set(h)
+    c(mut ins, F_WTAIL.to_i32())
+    ins.local_set(t)
+    ins.end()
+}
+
+/// `fb_wait_new(kind, repr) -> Ref`: a new wait, not yet registered or suspended.
+priv fn wait_new(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let W: u32 = 2
+    let desc = plan(b).waiter_desc
+    c(mut ins, W_SLOTS)
+    c(mut ins, desc.to_i32())
+    call(mut b, mut ins, "alloc")
+    ins.local_set(W)
+    for off in [W_CHAIN, W_FIBER, W_TARGET, W_PREV, W_NEXT, W_LIVE, W_ONDROP, W_END, W_FLAGS, W_SEQ, W_HPREV, W_HNEXT, W_TPREV, W_TNEXT, W_IMPL, W_OWNER] {
+        st_const(mut ins, W, off, 0)
+    }
+    stl(mut ins, W, W_KIND, 0)
+    stl(mut ins, W, W_VERB, 0)
+    stl(mut ins, W, W_REPR, 1)
+    ins.local_get(W)
+    ins.i64_const(0)
+    ins.i64_store(emela.codegen_wasm.emit.mem(W_AT, 8))
+    g(mut ins, W)
+}
+
+/// `fb_watch_add(target, w)`: add a wait to a fiber's or a Deferred's list of waiters.
+priv fn watch_add(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let T: u32 = 2
+    let HEAD: u32 = 3
+    let TAIL: u32 = 4
+    let TAILV: u32 = 5
+    g(mut ins, 0)
+    ins.local_set(T)
+    target_slots(mut b, mut ins, 1, HEAD, TAIL)
+    stl(mut ins, 1, W_TARGET, 0)
+    // `head`/`tail` are offsets from the target's record, held as the local values.
+    g(mut ins, T)
+    g(mut ins, TAIL)
+    ins.i32_add()
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(TAILV)
+    stl(mut ins, 1, W_TPREV, TAILV)
+    st_const(mut ins, 1, W_TNEXT, 0)
+    g(mut ins, TAILV)
+    ins.if_(.Empty)
+    stl(mut ins, TAILV, W_TNEXT, 1)
+    ins.else_()
+    g(mut ins, T)
+    g(mut ins, HEAD)
+    ins.i32_add()
+    g(mut ins, 1)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    g(mut ins, T)
+    g(mut ins, TAIL)
+    ins.i32_add()
+    g(mut ins, 1)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ldl(mut ins, 1, W_FLAGS)
+    c(mut ins, WF_TARGET)
+    ins.i32_or()
+    ins.local_set(2)
+    stl(mut ins, 1, W_FLAGS, 2)
+}
+
+/// `fb_watch_remove(w)`: take a wait out of its target's list.
+priv fn watch_remove(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let T: u32 = 2
+    let HEAD: u32 = 3
+    let TAIL: u32 = 4
+    let PREV: u32 = 5
+    let NEXT: u32 = 6
+    ldl(mut ins, 0, W_FLAGS)
+    c(mut ins, WF_TARGET)
+    ins.i32_and()
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, W_TARGET)
+    ins.local_set(T)
+    target_slots(mut b, mut ins, 0, HEAD, TAIL)
+    ldl(mut ins, 0, W_TPREV)
+    ins.local_set(PREV)
+    ldl(mut ins, 0, W_TNEXT)
+    ins.local_set(NEXT)
+    g(mut ins, PREV)
+    ins.if_(.Empty)
+    stl(mut ins, PREV, W_TNEXT, NEXT)
+    ins.else_()
+    g(mut ins, T)
+    g(mut ins, HEAD)
+    ins.i32_add()
+    g(mut ins, NEXT)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    g(mut ins, NEXT)
+    ins.if_(.Empty)
+    stl(mut ins, NEXT, W_TPREV, PREV)
+    ins.else_()
+    g(mut ins, T)
+    g(mut ins, TAIL)
+    ins.i32_add()
+    g(mut ins, PREV)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    ldl(mut ins, 0, W_FLAGS)
+    c(mut ins, -1 - WF_TARGET)
+    ins.i32_and()
+    ins.local_set(2)
+    stl(mut ins, 0, W_FLAGS, 2)
+    st_const(mut ins, 0, W_TARGET, 0)
+    st_const(mut ins, 0, W_TPREV, 0)
+    st_const(mut ins, 0, W_TNEXT, 0)
+}
+
+/// `fb_unlink_wait(w)`: take a wait out of every list it is in and forget the links to it.
+priv fn unlink_wait(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let F: u32 = 2
+    let P: u32 = 3
+    let PREV: u32 = 4
+    let NEXT: u32 = 5
+    ldl(mut ins, 0, W_FLAGS)
+    c(mut ins, WF_TARGET)
+    ins.i32_and()
+    ins.if_(.Empty)
+    g(mut ins, 0)
+    call(mut b, mut ins, "fb_watch_remove")
+    ins.end()
+    // The run's list, then the sleepers' list: both use their own pair of links.
+    ldl(mut ins, 0, W_FLAGS)
+    c(mut ins, WF_ROOT)
+    ins.i32_and()
+    ins.if_(.Empty)
+    ldl(mut ins, 0, W_PREV)
+    ins.local_set(PREV)
+    ldl(mut ins, 0, W_NEXT)
+    ins.local_set(NEXT)
+    g(mut ins, PREV)
+    ins.if_(.Empty)
+    stl(mut ins, PREV, W_NEXT, NEXT)
+    ins.else_()
+    c(mut ins, plan(b).whead.to_i32())
+    g(mut ins, NEXT)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    g(mut ins, NEXT)
+    ins.if_(.Empty)
+    stl(mut ins, NEXT, W_PREV, PREV)
+    ins.else_()
+    c(mut ins, plan(b).wtail.to_i32())
+    g(mut ins, PREV)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    ldl(mut ins, 0, W_FLAGS)
+    c(mut ins, -1 - WF_ROOT)
+    ins.i32_and()
+    ins.local_set(P)
+    stl(mut ins, 0, W_FLAGS, P)
+    c(mut ins, plan(b).live_waits.to_i32())
+    c(mut ins, plan(b).live_waits.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    c(mut ins, 1)
+    ins.i32_sub()
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    for (flag, head, tail) in [(WF_HOST, plan(b).host_head, plan(b).host_tail), (WF_TEST, plan(b).test_head, plan(b).test_tail)] {
+        ldl(mut ins, 0, W_FLAGS)
+        c(mut ins, flag)
+        ins.i32_and()
+        ins.if_(.Empty)
+        ldl(mut ins, 0, W_HPREV)
+        ins.local_set(PREV)
+        ldl(mut ins, 0, W_HNEXT)
+        ins.local_set(NEXT)
+        g(mut ins, PREV)
+        ins.if_(.Empty)
+        stl(mut ins, PREV, W_HNEXT, NEXT)
+        ins.else_()
+        c(mut ins, head.to_i32())
+        g(mut ins, NEXT)
+        ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+        ins.end()
+        g(mut ins, NEXT)
+        ins.if_(.Empty)
+        stl(mut ins, NEXT, W_HPREV, PREV)
+        ins.else_()
+        c(mut ins, tail.to_i32())
+        g(mut ins, PREV)
+        ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+        ins.end()
+        ldl(mut ins, 0, W_FLAGS)
+        c(mut ins, -1 - flag)
+        ins.i32_and()
+        ins.local_set(P)
+        stl(mut ins, 0, W_FLAGS, P)
+        ins.end()
+    }
+    st_const(mut ins, 0, W_LIVE, 0)
+    // The fiber parked on it, and the operation call it belongs to.
+    ldl(mut ins, 0, W_FIBER)
+    ins.local_set(F)
+    g(mut ins, F)
+    ins.if_(.Empty)
+    ldl(mut ins, F, F_WAITER)
+    g(mut ins, 0)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    st_const(mut ins, F, F_WAITER, 0)
+    ins.end()
+    ins.end()
+    // The operation calls that pointed at this wait release it.
+    ldl(mut ins, 0, W_ONDROP)
+    ins.local_set(P)
+    g(mut ins, P)
+    ins.if_(.Empty)
+    ldl(mut ins, P, P_CALLER)
+    g(mut ins, 0)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ldl(mut ins, P, P_CALLER)
+    ins.local_set(NEXT)
+    st_const(mut ins, P, P_CALLER, 0)
+    g(mut ins, NEXT)
+    call(mut b, mut ins, "drop")
+    ins.end()
+    ins.end()
+    ldl(mut ins, 0, W_IMPL)
+    ins.local_set(P)
+    g(mut ins, P)
+    ins.if_(.Empty)
+    ldl(mut ins, P, P_IMPL)
+    g(mut ins, 0)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ldl(mut ins, P, P_IMPL)
+    ins.local_set(NEXT)
+    st_const(mut ins, P, P_IMPL, 0)
+    g(mut ins, NEXT)
+    call(mut b, mut ins, "drop")
+    ins.end()
+    ins.end()
+    // The Semaphore or Queue of a line: a woken wait was taken out of the line by whoever served
+    // it (`fb_drop_wait` takes the owner before it gets here, to leave the line).
+    ldl(mut ins, 0, W_OWNER)
+    ins.local_set(P)
+    g(mut ins, P)
+    ins.if_(.Empty)
+    st_const(mut ins, 0, W_OWNER, 0)
+    g(mut ins, P)
+    call(mut b, mut ins, "drop")
+    ins.end()
+}
+
+/// `fb_drop_wait(w)`: a waiting continuation is abandoned (the run stalled, or its fiber is
+/// interrupted) and unwound. A job that unwinds it is queued, or, while an implementation it waits
+/// for has not ended, kept in the operation call until that implementation has been unwound: the
+/// withs of the implementation are inside those of the caller, so their releases end first (spec
+/// 14.5; `em_drop_wait` of the C runtime). The run's reference to the wait stays with the caller.
+priv fn drop_wait(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let P: u32 = 1
+    let IW: u32 = 2
+    let CHAIN: u32 = 3
+    let F: u32 = 4
+    let OWNER: u32 = 5
+    let END: u32 = 6
+    let PERF: u32 = 7
+    ldl(mut ins, 0, W_LIVE)
+    ins.if_(.Empty)
+    ins.else_()
+    ins.return_()
+    ins.end()
+    st_const(mut ins, 0, W_LIVE, 0)
+    ldl(mut ins, 0, W_OWNER)
+    ins.local_set(OWNER)
+    st_const(mut ins, 0, W_OWNER, 0)
+    g(mut ins, 0)
+    call(mut b, mut ins, "fb_unlink_wait")
+    // A fiber interrupted while it waits in a line of a Semaphore or Queue leaves the line now,
+    // and a semaphore serves its line again (`wait.onDrop`; the C runtime's `w->leave`).
+    if plan(b).line.used {
+        g(mut ins, OWNER)
+        ins.if_(.Empty)
+        g(mut ins, 0)
+        g(mut ins, OWNER)
+        c(mut ins, 1)
+        call(mut b, mut ins, "fb_line_leave")
+        dropv(mut b, mut ins, OWNER)
+        ins.end()
+    }
+    // What the job needs; it takes the references to the fiber, the chain and the operation call.
+    ldl(mut ins, 0, W_FIBER)
+    ins.local_set(F)
+    g(mut ins, F)
+    call(mut b, mut ins, "dup")
+    ldl(mut ins, 0, W_CHAIN)
+    ins.local_set(CHAIN)
+    st_const(mut ins, 0, W_CHAIN, 0)
+    ldl(mut ins, 0, W_END)
+    ins.local_set(END)
+    ldl(mut ins, 0, W_IMPL)
+    ins.local_set(PERF)
+    st_const(mut ins, 0, W_IMPL, 0)
+    ldl(mut ins, 0, W_ONDROP)
+    ins.local_set(P)
+    st_const(mut ins, 0, W_ONDROP, 0)
+    g(mut ins, P)
+    ins.if_(.Empty)
+    ldl(mut ins, P, P_OPEN)
+    ins.if_(.Empty)
+    st_const(mut ins, P, P_ORPHANED, 1)
+    stl(mut ins, P, P_AFTER_FIBER, F)
+    stl(mut ins, P, P_AFTER_CHAIN, CHAIN)
+    stl(mut ins, P, P_AFTER_PERF, PERF)
+    stl(mut ins, P, P_AFTER_END, END)
+    // Without a live wait, the implementation has been woken and is queued: it is interrupted when
+    // it runs (`drain`).
+    ldl(mut ins, P, P_IMPL)
+    ins.local_set(IW)
+    g(mut ins, IW)
+    ins.if_(.Empty)
+    ldl(mut ins, IW, W_LIVE)
+    ins.if_(.Empty)
+    g(mut ins, IW)
+    call(mut b, mut ins, "fb_drop_wait")
+    // The recursion left the run's reference for this caller.
+    dropv(mut b, mut ins, IW)
+    ins.end()
+    ins.end()
+    // The implementation's strand holds the operation call.
+    dropv(mut b, mut ins, P)
+    ins.return_()
+    ins.end()
+    dropv(mut b, mut ins, P)
+    ins.end()
+    c(mut ins, JK_INTERRUPT)
+    g(mut ins, F)
+    g(mut ins, CHAIN)
+    g(mut ins, END)
+    c(mut ins, 0)
+    ins.i64_const(0)
+    g(mut ins, PERF)
+    c(mut ins, 0)
+    let push = b.rt("fb_queue_push")
+    ins.call(push)
+}
+
+/// `fb_impl_ended(perform)`: an implementation that had suspended ended. A caller that was dropped
+/// meanwhile is unwound now: its job goes to the front of the queue, since the C runtime runs it
+/// on the spot (`em_strand_end`).
+priv fn impl_ended(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let HEAD: u32 = 1
+    let TAIL: u32 = 2
+    let J: u32 = 3
+    let (qhead, qtail) = (plan(b).qhead, plan(b).qtail)
+    st_const(mut ins, 0, P_OPEN, 0)
+    ldl(mut ins, 0, P_AFTER_FIBER)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.return_()
+    ins.end()
+    for (local, list) in [(HEAD, qhead), (TAIL, qtail)] {
+        c(mut ins, list.to_i32())
+        ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+        ins.local_set(local)
+        c(mut ins, list.to_i32())
+        c(mut ins, 0)
+        ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    }
+    c(mut ins, JK_INTERRUPT)
+    ldl(mut ins, 0, P_AFTER_FIBER)
+    ldl(mut ins, 0, P_AFTER_CHAIN)
+    ldl(mut ins, 0, P_AFTER_END)
+    c(mut ins, 0)
+    ins.i64_const(0)
+    ldl(mut ins, 0, P_AFTER_PERF)
+    c(mut ins, 0)
+    // The job has the references now.
+    for slot in [P_AFTER_FIBER, P_AFTER_CHAIN, P_AFTER_PERF] {
+        st_const(mut ins, 0, slot, 0)
+    }
+    let push = b.rt("fb_queue_push")
+    ins.call(push)
+    g(mut ins, HEAD)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.return_()
+    ins.end()
+    // The jobs queued before follow it (it is missing when the run is over).
+    c(mut ins, qhead.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(J)
+    g(mut ins, J)
+    ins.if_(.Empty)
+    stl(mut ins, J, J_NEXT, HEAD)
+    ins.else_()
+    c(mut ins, qhead.to_i32())
+    g(mut ins, HEAD)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    c(mut ins, qtail.to_i32())
+    g(mut ins, TAIL)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+}
+
+/// `fb_orphan_interrupting(f, perform) -> i32`: whether a continuation of `perform`'s
+/// implementation (0: not of an implementation) unwinds at its next suspension point: its caller
+/// was dropped, and it is not in a release.
+priv fn orphan_interrupting(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    g(mut ins, 1)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    c(mut ins, 0)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 1, P_ORPHANED)
+    ldl(mut ins, 0, F_HOLDS)
+    ins.i32_eqz()
+    ins.i32_and()
+}
+
+/// `fb_wait_chain(w) -> Ref`: take the suspended continuation out of the wait.
+priv fn wait_chain(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let C: u32 = 1
+    ldl(mut ins, 0, W_CHAIN)
+    ins.local_set(C)
+    st_const(mut ins, 0, W_CHAIN, 0)
+    g(mut ins, C)
+}
+
+/// `fb_wait_wake(w, mode, word)`: continue the wait with the input. The wait is consumed.
+///
+/// A continuation of the fiber that is running resumes now, inside the wake; one of another
+/// fiber is queued (the C runtime's `em_cont`). The event loop runs with nothing stepping, so its
+/// wakes are queued too.
+///
+/// `fb_wait_served(w, mode, word)` is the same for a fiber given what it waited for in a line
+/// (`served`): its queued job is a `JK_SERVED`, which does not deliver a pending interruption
+/// (the C runtime's `em_cont_served`).
+priv fn wait_wake(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, served: bool) {
+    let F: u32 = 3
+    let CHAIN: u32 = 4
+    let END: u32 = 5
+    let PERF: u32 = 6
+    let LIVE: u32 = 7
+    // A value that is unused (a second wakeup, an interruption of a finished fiber) is released.
+    ldl(mut ins, 0, W_LIVE)
+    ins.local_set(LIVE)
+    g(mut ins, LIVE)
+    ins.if_(.Empty)
+    ins.else_()
+    // Drop the input when the wait was already woken or unwound.
+    g(mut ins, 1)
+    ins.i32_eqz()
+    ldl(mut ins, 0, W_REPR)
+    c(mut ins, R_REF)
+    ins.i32_eq()
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.local_get(2)
+    ins.i32_wrap_i64()
+    call(mut b, mut ins, "drop")
+    ins.end()
+    // The caller still owns this wait: the wake consumes it even when it was already dead.
+    dropv(mut b, mut ins, 0)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, W_FIBER)
+    ins.local_set(F)
+    g(mut ins, F)
+    ins.if_(.Empty)
+    ins.else_()
+    // A live wait always names its fiber, so this is defensive; consume the wake like the dead
+    // case so the caller's reference is not leaked.
+    g(mut ins, 1)
+    ins.i32_eqz()
+    ldl(mut ins, 0, W_REPR)
+    c(mut ins, R_REF)
+    ins.i32_eq()
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.local_get(2)
+    ins.i32_wrap_i64()
+    call(mut b, mut ins, "drop")
+    ins.end()
+    dropv(mut b, mut ins, 0)
+    ins.return_()
+    ins.end()
+    g(mut ins, F)
+    call(mut b, mut ins, "dup")
+    ldl(mut ins, 0, W_CHAIN)
+    ins.local_set(CHAIN)
+    st_const(mut ins, 0, W_CHAIN, 0)
+    ldl(mut ins, 0, W_END)
+    ins.local_set(END)
+    // The operation call whose strand this continuation belongs to (0 for a fiber's own).  The
+    // wait keeps the reference while it is unlinked: `fb_unlink_wait` clears the perform's
+    // back-pointer and releases the wait reference the perform held.
+    ldl(mut ins, 0, W_IMPL)
+    ins.local_set(PERF)
+    g(mut ins, 0)
+    call(mut b, mut ins, "fb_unlink_wait")
+    st_const(mut ins, 0, W_IMPL, 0)
+    // The perform the wait held for a dropped caller is released with the wait.
+    ldl(mut ins, 0, W_ONDROP)
+    ins.local_set(LIVE)
+    st_const(mut ins, 0, W_ONDROP, 0)
+    g(mut ins, LIVE)
+    ins.if_(.Empty)
+    g(mut ins, LIVE)
+    call(mut b, mut ins, "drop")
+    ins.end()
+    dropv(mut b, mut ins, 0)
+    g(mut ins, CHAIN)
+    ins.if_(.Empty)
+    ins.else_()
+    dropv(mut b, mut ins, F)
+    dropv(mut b, mut ins, PERF)
+    g(mut ins, 1)
+    ins.if_(.Empty)
+    ins.local_get(2)
+    ins.i32_wrap_i64()
+    ins.drop()
+    ins.end()
+    ins.return_()
+    ins.end()
+    // Resume inside the wake when the continuation is the fiber that is stepping now.
+    cu(mut ins, plan(b).stepping)
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.if_(.Empty)
+    cu(mut ins, plan(b).cur_fiber)
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    g(mut ins, F)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    g(mut ins, F)
+    g(mut ins, CHAIN)
+    g(mut ins, END)
+    g(mut ins, 1)
+    ins.local_get(2)
+    g(mut ins, PERF)
+    let advance = b.rt("fb_advance")
+    ins.call(advance)
+    ins.return_()
+    ins.end()
+    ins.end()
+    c(mut ins, if served { JK_SERVED } else { JK_RESUME })
+    g(mut ins, F)
+    g(mut ins, CHAIN)
+    g(mut ins, END)
+    g(mut ins, 1)
+    ins.local_get(2)
+    g(mut ins, PERF)
+    ldl(mut ins, 0, W_REPR)
+    call(mut b, mut ins, "fb_queue_push")
+}
+

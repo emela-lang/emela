@@ -19,14 +19,11 @@
 /// `Array.get` keeps `array_get_agg` because its `Option` payload is one reference, and
 /// `Array.to_list` keeps `array_to_list_agg` because a list head is a reference. Elements with a
 /// reference have no inline form (there is no per-field drop map).
-///
-/// Pending: the port of `emit/runtime/array.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.array
 
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "array.rs"
+priv const HDR: u32 = emela.codegen_wasm.emit.HDR
+priv const DESC_STRIDE: u32 = emela.codegen_wasm.emit.DESC_STRIDE
+priv const DESC_NSLOTS: u32 = emela.codegen_wasm.emit.DESC_NSLOTS
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -48,15 +45,73 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
     ]
 }
 
+
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/array.rs
-    []
+    match name {
+        // n, p, a, at, refs
+        "array_from_list" => emela.codegen_wasm.emit.runtime.i32s(5)
+        // n, out
+        "array_new" => emela.codegen_wasm.emit.runtime.i32s(2)
+        // head, i, cell
+        "array_to_list" => emela.codegen_wasm.emit.runtime.i32s(3)
+        // cell
+        "array_get" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // n, out, shown, msg, size
+        "array_set" => emela.codegen_wasm.emit.runtime.i32s(5)
+        // out, i, refs, stride
+        "array_copy" => emela.codegen_wasm.emit.runtime.i32s(4)
+        // n, from
+        "array_slice" => emela.codegen_wasm.emit.runtime.i32s(2)
+        // total, p, out, at, part, i, refs
+        "array_concat" => emela.codegen_wasm.emit.runtime.i32s(7)
+        // n, p, a, at
+        "array_from_list_agg" => emela.codegen_wasm.emit.runtime.i32s(4)
+        // head, i, cell, box
+        "array_to_list_agg" => emela.codegen_wasm.emit.runtime.i32s(4)
+        // cell, box
+        "array_get_agg" => emela.codegen_wasm.emit.runtime.i32s(2)
+        // n, out, shown, msg, size
+        "array_set_agg" => emela.codegen_wasm.emit.runtime.i32s(5)
+        // box
+        "array_get_or_agg" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // box
+        "array_load_unchecked_agg" => emela.codegen_wasm.emit.runtime.i32s(1)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "array_from_list" => array_from_list(mut b, mut ins)
+        "array_new" => array_new(mut b, mut ins)
+        "array_to_list" => array_to_list(mut b, mut ins)
+        "array_get" => array_get(mut b, mut ins)
+        "array_set" => array_set(mut b, mut ins)
+        "array_copy" => array_copy(mut b, mut ins)
+        "array_slice" => array_slice(mut b, mut ins)
+        "array_concat" => array_concat(mut b, mut ins)
+        "array_from_list_agg" => array_from_list_agg(mut b, mut ins)
+        "array_to_list_agg" => array_to_list_agg(mut b, mut ins)
+        "array_get_agg" => array_get_agg(mut b, mut ins)
+        "array_set_agg" => array_set_agg(mut b, mut ins)
+        "array_get_or_agg" => array_get_or_agg(mut b, mut ins)
+        "array_load_unchecked_agg" => array_load_unchecked_agg(mut b, mut ins)
+        _ => return false
+    }
+    true
+}
+
+priv fn mem(offset: u32, align_bytes: u32) -> bwasm.MemArg {
+    emela.codegen_wasm.emit.mem(offset, align_bytes)
+}
+
+/// Calls the runtime function `name`, an edge of the runtime call graph (Rust
+/// `ins.call(rt(b, name))`).
+priv fn call_rt(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, name: str) {
+    let f = emela.codegen_wasm.emit.runtime.rt(mut b, name)
+    ins.call(f)
 }
 
 /// Pushes the address of element `i` (a local, 0-based) of the array in local `a`.
@@ -65,7 +120,7 @@ pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: s
 /// an all-scalar record or tuple stored inline. Called by the lowering of the array builtins.
 pub fn elem_at(mut ins: bwasm.Sink, a: u32, i: u32) {
     ins.local_get(a)
-    ins.i32_const((emela.codegen_wasm.emit.HDR + 8).to_i32())
+    ins.i32_const((HDR + 8).to_i32())
     ins.i32_add()
     ins.local_get(i)
     stride_of(mut ins, a)
@@ -78,20 +133,679 @@ pub fn elem_at(mut ins: bwasm.Sink, a: u32, i: u32) {
 /// Pushes the element stride of the array in local `a`, in 8-byte slots.
 pub fn stride_of(mut ins: bwasm.Sink, a: u32) {
     ins.local_get(a)
-    ins.i32_load(emela.codegen_wasm.emit.mem(8, 4))
-    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.DESC_STRIDE, 4))
+    ins.i32_load(mem(8, 4))
+    ins.i32_load(mem(DESC_STRIDE, 4))
+}
+
+/// Pushes the byte size of one element of the array in local `a`.
+priv fn elem_bytes(mut ins: bwasm.Sink, a: u32) {
+    stride_of(mut ins, a)
+    ins.i32_const(3)
+    ins.i32_shl()
 }
 
 /// Pushes whether the elements of the array in local `a` are references (`refs[0]` of its
 /// descriptor).
 pub fn elems_are_refs(mut ins: bwasm.Sink, a: u32) {
     ins.local_get(a)
-    ins.i32_load(emela.codegen_wasm.emit.mem(8, 4))
+    ins.i32_load(mem(8, 4))
     refs_of_desc(mut ins)
 }
 
 /// Replaces the descriptor on the stack with its `refs[0]`.
 pub fn refs_of_desc(mut ins: bwasm.Sink) {
-    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.DESC_REFS, 4))
-    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.i32_load(mem(emela.codegen_wasm.emit.DESC_REFS, 4))
+    ins.i32_load8_u(mem(0, 1))
+}
+
+/// Pushes the length of the array in local `a`.
+priv fn len(mut ins: bwasm.Sink, a: u32) {
+    ins.local_get(a)
+    ins.i32_load(mem(HDR, 4))
+}
+
+/// `alloc(n + 1, desc)` with the length stored, into local `out`.
+priv fn new_array(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, n: u32, desc: (mut bwasm.Sink) -> (), out: u32) {
+    // The block has one length slot and `n * stride` element slots. The descriptor is kept in
+    // `out` while its stride is read.
+    ins.local_get(n)
+    desc(mut ins)
+    ins.local_tee(out)
+    ins.i32_load(mem(DESC_STRIDE, 4))
+    ins.i32_mul()
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_get(out)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(out)
+    ins.local_get(out)
+    ins.local_get(n)
+    ins.i32_store(mem(HDR, 4))
+}
+
+/// Dups the reference in the low 4 bytes of the word at the address on the stack.
+priv fn dup_at(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.i32_load(mem(0, 4))
+    call_rt(mut b, mut ins, "dup")
+}
+
+/// Counts the cells of the list in local 0 into local `n`, walking it with local `p`.
+priv fn count_list(mut ins: bwasm.Sink, n: u32, p: u32) {
+    ins.i32_const(0)
+    ins.local_set(n)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(n)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(n)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+}
+
+/// `array_from_list(xs, desc)`: the elements of the list in order. One pass counts, the second
+/// copies the heads' words.
+priv fn array_from_list(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let p: u32 = 3
+    let a: u32 = 4
+    let at: u32 = 5
+    let refs: u32 = 6
+    ins.local_get(1)
+    refs_of_desc(mut ins)
+    ins.local_set(refs)
+    count_list(mut ins, n, p)
+    new_array(mut b, mut ins, n, { mut s => s.local_get(1) }, a)
+    ins.i32_const(0)
+    ins.local_set(at)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    elem_at(mut ins, a, at)
+    ins.local_get(p)
+    ins.i64_load(mem(HDR, 8))
+    ins.i64_store(mem(0, 8))
+    ins.local_get(refs)
+    ins.if_(.Empty)
+    elem_at(mut ins, a, at)
+    dup_at(mut b, mut ins)
+    ins.end()
+    ins.local_get(at)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(at)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(a)
+}
+
+/// The largest element count an array can hold in 8-byte slots: the length slot plus the
+/// elements, so that `alloc` computes the block size in an i32 (issue #494).
+/// `(i32::MAX - HDR) / 8 - 1`.
+priv const MAX_ELEMS: i64 = (2147483647 - 16) / 8 - 1
+
+/// `array_new(n, desc)`: a new array of `n` elements, uninitialized. `$Array.map_range` writes
+/// each element before the next call; a defect from the mapped function stops the loop there,
+/// shortens the array to the elements already written and releases it, so no uninitialized slot
+/// is ever released. An element type with no representation writes nothing and has no reference
+/// elements to drop.
+///
+/// `n` is an i64 because `hi - lo` of an `Int` range is up to 2^32. A count that no wasm32 object
+/// can hold is out of memory, like a failed `heap_reserve`: `alloc` would otherwise compute a
+/// wrapped i32 block size, store a negative length and let the fill loop write past the block.
+/// The bound counts the element slots with the descriptor's stride (E2).
+priv fn array_new(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let out: u32 = 3
+    // `n < 0`, or `n * stride + 1` slots (the length and the elements) past the largest i32
+    // block: neither can be an array.
+    ins.local_get(0)
+    ins.i64_const(0)
+    ins.i64_lt_s()
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.i32_load(mem(DESC_STRIDE, 4))
+    ins.i64_extend_i32_u()
+    ins.i64_mul()
+    ins.i64_const(MAX_ELEMS)
+    ins.i64_gt_s()
+    ins.i32_or()
+    ins.if_(.Empty)
+    emela.codegen_wasm.emit.runtime.alloc.out_of_memory_loud(mut b, mut ins)
+    ins.end()
+    ins.local_get(0)
+    ins.i32_wrap_i64()
+    ins.local_set(n)
+    new_array(mut b, mut ins, n, { mut s => s.local_get(1) }, out)
+    ins.local_get(out)
+}
+
+/// `array_to_list(a, cons_desc)`: the elements as a list, built from the last element to the
+/// first.
+priv fn array_to_list(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let head: u32 = 2
+    let i: u32 = 3
+    let cell: u32 = 4
+    ins.i32_const(0)
+    ins.local_set(head)
+    len(mut ins, 0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(i)
+    ins.i32_const(2)
+    ins.local_get(1)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(cell)
+    ins.local_get(cell)
+    elem_at(mut ins, 0, i)
+    ins.i64_load(mem(0, 8))
+    ins.i64_store(mem(HDR, 8))
+    ins.local_get(cell)
+    ins.local_get(head)
+    ins.i32_store(mem(HDR + 8, 4))
+    elems_are_refs(mut ins, 0)
+    ins.if_(.Empty)
+    elem_at(mut ins, 0, i)
+    dup_at(mut b, mut ins)
+    ins.end()
+    ins.local_get(cell)
+    ins.local_set(head)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(head)
+}
+
+/// `array_get(a, index, some, none)`: `None` if `index` is negative or not below the length.
+priv fn array_get(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let cell: u32 = 4
+    // Unsigned, so a negative index is out of range too.
+    ins.local_get(1)
+    len(mut ins, 0)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(3)
+    ins.return_()
+    ins.end()
+    ins.i32_const(1)
+    ins.local_get(2)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(cell)
+    ins.local_get(cell)
+    elem_at(mut ins, 0, 1)
+    ins.i64_load(mem(0, 8))
+    ins.i64_store(mem(HDR, 8))
+    elems_are_refs(mut ins, 0)
+    ins.if_(.Empty)
+    elem_at(mut ins, 0, 1)
+    dup_at(mut b, mut ins)
+    ins.end()
+    ins.local_get(cell)
+}
+
+/// The first part of `array_set` and `array_set_agg` (`(a, index, value)`, locals from 3): reads
+/// the length into `n`; for a position out of range raises the defect of `[api.std.array]`, gives
+/// `a` up and returns null; otherwise leaves in `out` the array to write, `a` itself when its
+/// count is 1, and a copy otherwise, with `a` given up.
+priv fn set_prologue(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 3
+    let out: u32 = 4
+    let shown: u32 = 5
+    let msg: u32 = 6
+    let size: u32 = 7
+    len(mut ins, 0)
+    ins.local_set(n)
+    // Unsigned, so a negative index is out of range too.
+    ins.local_get(1)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    let prefix = b.string_literal(std.bytes.of_str("Array.set was given position "))
+    let middle = b.string_literal(std.bytes.of_str(" in an array of size "))
+    ins.local_get(1)
+    call_rt(mut b, mut ins, "int_to_string")
+    ins.local_set(shown)
+    ins.i32_const(prefix.to_i32())
+    ins.local_get(shown)
+    call_rt(mut b, mut ins, "str_append")
+    ins.local_set(msg)
+    ins.local_get(shown)
+    call_rt(mut b, mut ins, "drop")
+    ins.local_get(msg)
+    ins.i32_const(middle.to_i32())
+    call_rt(mut b, mut ins, "str_append")
+    ins.local_set(shown)
+    ins.local_get(msg)
+    call_rt(mut b, mut ins, "drop")
+    ins.local_get(n)
+    call_rt(mut b, mut ins, "int_to_string")
+    ins.local_set(size)
+    ins.local_get(shown)
+    ins.local_get(size)
+    call_rt(mut b, mut ins, "str_append")
+    ins.local_set(msg)
+    // `raise` and `str_append` borrow their arguments.
+    ins.local_get(msg)
+    call_rt(mut b, mut ins, "raise")
+    for l in [shown, size, msg] {
+        ins.local_get(l)
+        call_rt(mut b, mut ins, "drop")
+    }
+    ins.local_get(0)
+    call_rt(mut b, mut ins, "drop")
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    // The last reference: write in place. Static data (a count of 0) is never written.
+    ins.local_get(0)
+    ins.i32_load(mem(0, 4))
+    ins.i32_const(1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.local_set(out)
+    ins.else_()
+    ins.local_get(0)
+    ins.i32_const(0)
+    ins.local_get(n)
+    call_rt(mut b, mut ins, "array_copy")
+    ins.local_set(out)
+    ins.local_get(0)
+    call_rt(mut b, mut ins, "drop")
+    ins.end()
+}
+
+/// `array_set(a, index, word)`: consumes `a` and returns the array with the element at `index`
+/// replaced by the value in `word` (an `i32` or a reference zero-extended, the bits of an `i64` or
+/// `f64`; the value is borrowed, so a reference is dupped). In place when `a`'s count is 1;
+/// otherwise a copy, and `a` is given up. A position out of range is the defect of
+/// `[api.std.array]`, and `a` is given up too.
+priv fn array_set(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let out: u32 = 4
+    set_prologue(mut b, mut ins)
+    elems_are_refs(mut ins, out)
+    ins.if_(.Empty)
+    // The new value's reference first, then the old element's, which may be the same object.
+    ins.local_get(2)
+    ins.i32_wrap_i64()
+    call_rt(mut b, mut ins, "dup")
+    elem_at(mut ins, out, 1)
+    ins.i32_load(mem(0, 4))
+    call_rt(mut b, mut ins, "drop")
+    ins.end()
+    elem_at(mut ins, out, 1)
+    ins.local_get(2)
+    ins.i64_store(mem(0, 8))
+    ins.local_get(out)
+}
+
+/// `array_copy(a, from, n)`: a new array of the `n` elements of `a` from `from`, with the same
+/// descriptor, each reference dupped.
+priv fn array_copy(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let out: u32 = 3
+    let i: u32 = 4
+    let refs: u32 = 5
+    elems_are_refs(mut ins, 0)
+    ins.local_set(refs)
+    new_array(mut b, mut ins, 2, { mut s =>
+        s.local_get(0)
+        s.i32_load(mem(8, 4))
+    }, out)
+    // The element bytes are one contiguous run (an inline aggregate occupies several slots).
+    // The source keeps the array pointer: `elem_at` reads the descriptor through it, so the
+    // view's start is an offset in the address, not an advanced base.
+    ins.local_get(out)
+    ins.i32_const((HDR + 8).to_i32())
+    ins.i32_add()
+    ins.local_get(0)
+    ins.i32_const((HDR + 8).to_i32())
+    ins.i32_add()
+    ins.local_get(1)
+    stride_of(mut ins, 0)
+    ins.i32_mul()
+    ins.i32_const(3)
+    ins.i32_shl()
+    ins.i32_add()
+    ins.local_get(2)
+    stride_of(mut ins, 0)
+    ins.i32_mul()
+    ins.i32_const(3)
+    ins.i32_shl()
+    ins.memory_copy(0, 0)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(2)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(refs)
+    ins.if_(.Empty)
+    elem_at(mut ins, out, i)
+    dup_at(mut b, mut ins)
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(out)
+}
+
+/// Pushes local `v` clamped to 0 to local `n`.
+priv fn clamp(mut ins: bwasm.Sink, v: u32, n: u32) {
+    ins.local_get(v)
+    ins.i32_const(0)
+    ins.local_get(v)
+    ins.i32_const(0)
+    ins.i32_gt_s()
+    ins.select()
+    ins.local_tee(v)
+    ins.local_get(n)
+    ins.local_get(v)
+    ins.local_get(n)
+    ins.i32_lt_s()
+    ins.select()
+}
+
+/// `array_slice(a, from, to)`: both ends clamped to 0 to the length; empty if `from` is not less
+/// than `to`. Always a new array.
+priv fn array_slice(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 3
+    let from: u32 = 4
+    len(mut ins, 0)
+    ins.local_set(n)
+    clamp(mut ins, 1, n)
+    ins.local_set(from)
+    clamp(mut ins, 2, n)
+    ins.local_set(2)
+    ins.local_get(0)
+    ins.local_get(from)
+    // The length: `to - from`, or 0 if `to` is not above `from`.
+    ins.local_get(2)
+    ins.local_get(from)
+    ins.i32_sub()
+    ins.i32_const(0)
+    ins.local_get(2)
+    ins.local_get(from)
+    ins.i32_gt_s()
+    ins.select()
+    call_rt(mut b, mut ins, "array_copy")
+}
+
+/// `array_concat(parts, desc)`: one pass for the total length, then one that copies.
+priv fn array_concat(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let total: u32 = 2
+    let p: u32 = 3
+    let out: u32 = 4
+    let at: u32 = 5
+    let part: u32 = 6
+    let i: u32 = 7
+    let refs: u32 = 8
+    ins.local_get(1)
+    refs_of_desc(mut ins)
+    ins.local_set(refs)
+    ins.i32_const(0)
+    ins.local_set(total)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(total)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR, 4))
+    ins.i32_load(mem(HDR, 4))
+    ins.i32_add()
+    ins.local_set(total)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    new_array(mut b, mut ins, total, { mut s => s.local_get(1) }, out)
+    ins.i32_const(0)
+    ins.local_set(at)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR, 4))
+    ins.local_set(part)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    len(mut ins, part)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    elem_at(mut ins, out, at)
+    elem_at(mut ins, part, i)
+    elem_bytes(mut ins, out)
+    ins.memory_copy(0, 0)
+    ins.local_get(refs)
+    ins.if_(.Empty)
+    elem_at(mut ins, out, at)
+    dup_at(mut b, mut ins)
+    ins.end()
+    ins.local_get(at)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(at)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(p)
+    ins.i32_load(mem(HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(out)
+}
+
+/// Allocates a box of the inline element's slots from the descriptor in `elem`, into local `out`.
+priv fn alloc_box(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, elem: u32, out: u32) {
+    ins.local_get(elem)
+    ins.i32_load(mem(DESC_NSLOTS, 4))
+    ins.local_get(elem)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(out)
+}
+
+/// Copies element `i` (a local) of the array in local 0 into the box in local `bx`.
+priv fn copy_elem_to_box(mut ins: bwasm.Sink, i: u32, bx: u32) {
+    ins.local_get(bx)
+    ins.i32_const(HDR.to_i32())
+    ins.i32_add()
+    elem_at(mut ins, 0, i)
+    elem_bytes(mut ins, 0)
+    ins.memory_copy(0, 0)
+}
+
+/// `array_from_list_agg(xs, desc)`: `array_from_list` for an element that is an all-scalar
+/// record or tuple stored inline, so the list head (a box) is copied into the element slots.
+priv fn array_from_list_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let p: u32 = 3
+    let a: u32 = 4
+    let at: u32 = 5
+    count_list(mut ins, n, p)
+    new_array(mut b, mut ins, n, { mut s => s.local_get(1) }, a)
+    ins.i32_const(0)
+    ins.local_set(at)
+    ins.local_get(0)
+    ins.local_set(p)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(p)
+    ins.i32_eqz()
+    ins.br_if(1)
+    elem_at(mut ins, a, at)
+    // The list head is the box of the record, not the element bytes: follow the reference in
+    // slot 0 to the box's first slot.
+    ins.local_get(p)
+    ins.i32_load(mem(HDR, 4))
+    ins.i32_const(HDR.to_i32())
+    ins.i32_add()
+    elem_bytes(mut ins, a)
+    ins.memory_copy(0, 0)
+    ins.local_get(at)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(at)
+    ins.local_get(p)
+    ins.i32_load(mem(HDR + 8, 4))
+    ins.local_set(p)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(a)
+}
+
+/// `array_to_list_agg(a, cons_desc, elem_desc)`: the elements as a list, each read into a new box.
+priv fn array_to_list_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let head: u32 = 3
+    let i: u32 = 4
+    let cell: u32 = 5
+    let bx: u32 = 6
+    ins.i32_const(0)
+    ins.local_set(head)
+    len(mut ins, 0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(i)
+    alloc_box(mut b, mut ins, 2, bx)
+    copy_elem_to_box(mut ins, i, bx)
+    ins.i32_const(2)
+    ins.local_get(1)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(cell)
+    ins.local_get(cell)
+    ins.local_get(bx)
+    ins.i32_store(mem(HDR, 4))
+    ins.local_get(cell)
+    ins.local_get(head)
+    ins.i32_store(mem(HDR + 8, 4))
+    ins.local_get(cell)
+    ins.local_set(head)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(head)
+}
+
+/// `array_get_agg(a, index, elem_desc, some, none)`: `None` if `index` is negative or not below
+/// the length, otherwise a new box of the inline element.
+priv fn array_get_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let cell: u32 = 5
+    let bx: u32 = 6
+    // Unsigned, so a negative index is out of range too.
+    ins.local_get(1)
+    len(mut ins, 0)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(4)
+    ins.return_()
+    ins.end()
+    alloc_box(mut b, mut ins, 2, bx)
+    copy_elem_to_box(mut ins, 1, bx)
+    // The `Some` cell holds the box as a reference, as `em_some(box, true)` does in the C runtime.
+    ins.i32_const(1)
+    ins.local_get(3)
+    call_rt(mut b, mut ins, "alloc")
+    ins.local_set(cell)
+    ins.local_get(cell)
+    ins.local_get(bx)
+    ins.i32_store(mem(HDR, 4))
+    ins.local_get(cell)
+}
+
+/// `array_set_agg(a, index, value)`: consumes `a` and replaces element `index` with the bytes of
+/// the box in `value`. In place when `a`'s count is 1; otherwise a copy, and `a` is given up. A
+/// position out of range is the defect of `[api.std.array]`, and `a` is given up too.
+priv fn array_set_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let out: u32 = 4
+    set_prologue(mut b, mut ins)
+    elem_at(mut ins, out, 1)
+    ins.local_get(2)
+    ins.i32_const(HDR.to_i32())
+    ins.i32_add()
+    elem_bytes(mut ins, out)
+    ins.memory_copy(0, 0)
+    ins.local_get(out)
+}
+
+/// `array_get_or_agg(a, index, d, elem_desc)`: the boxed element when `index` is in range, and
+/// otherwise a reference of its own to `d` (which is borrowed).
+priv fn array_get_or_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let bx: u32 = 4
+    // Unsigned, so a negative index is out of range too.
+    ins.local_get(1)
+    len(mut ins, 0)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(2)
+    call_rt(mut b, mut ins, "dup")
+    ins.local_get(2)
+    ins.return_()
+    ins.end()
+    alloc_box(mut b, mut ins, 3, bx)
+    copy_elem_to_box(mut ins, 1, bx)
+    ins.local_get(bx)
+}
+
+/// `array_load_unchecked_agg(a, index, elem_desc)`: a new box of the element. The caller has
+/// already checked the bounds.
+priv fn array_load_unchecked_agg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let bx: u32 = 3
+    alloc_box(mut b, mut ins, 2, bx)
+    copy_elem_to_box(mut ins, 1, bx)
+    ins.local_get(bx)
 }

@@ -1,0 +1,180 @@
+/// The port's own check of the number runtime (`emit/runtime/number/**`) against the oracle: each
+/// body is emitted by the port and compared byte for byte with the oracle's body of the same
+/// function. Not a Rust test; see `PORTING.md`.
+///
+/// A body that holds the address of a static string matches the oracle only when everything
+/// emitted before it allocates the same static data, which waits for the IR lowering (phase 2).
+/// Until then the check gives the port's builder the oracle's address of each string the body
+/// names, found in the oracle's data segment, and emits the body again on that builder. The
+/// Float area comes from `prepare`, which runs before any other static data, so it needs nothing.
+namespace emela.codegen_wasm.tests.port_number
+
+/// A program that reaches every number runtime module, Float and the unsigned types included, and
+/// every entry point of Float (the oracle trims the Float bodies the program cannot reach).
+priv const PROGRAM: str = "# experimental: unsigned-int\nfn main() {\n  dbg(Float.floor(-1.5))\n  dbg(Float.ceil(1.5))\n  dbg(Float.round(2.5))\n  dbg(Float.truncate(-2.5))\n  dbg(Float.to_string(Float.parse(\"2.5\") escape { ParseError(_) -> 0.0 }))\n  dbg(UInt64.parse(\"7\").to_string() escape { ParseError(_) -> \"error\" })\n}\n"
+
+/// The static strings each body names, in the order the Rust emitter allocates them.
+priv fn literals(name: str) -> Vec<str> {
+    match name {
+        "ishl" | "ishr" | "iushr" | "lshl" | "lshr" | "lushr" => ["negative shift amount: "]
+        "float_to_int" => ["cannot convert ", " to Int"]
+        "float_to_string" => ["NaN", "Infinity", "-Infinity", "0.0"]
+        _ => []
+    }
+}
+
+/// The address of the shared static string object with `bytes` in the data segment `data`
+/// (placed at address 0): count 0, the length in the word after the header, the bytes, a 0.
+priv fn oracle_string(data: [u8], bytes: [u8]) -> Option<u32> {
+    let hdr = emela.codegen_wasm.emit.HDR.to_u64()
+    let n = bytes.len()
+    let o: u64 = 0
+    while o + hdr + 4 + n + 1 <= data.len() {
+        if word(data, o) == 0 && word(data, o + hdr) == n.to_u32() && data[o + hdr + 4 + n] == 0 && data[o + hdr + 4..o + hdr + 4 + n] == bytes {
+            return .Some(o.to_u32())
+        }
+        o += 8
+    }
+    .None
+}
+
+/// The little-endian word at `at`.
+priv fn word(data: [u8], at: u64) -> u32 {
+    data[at].to_u32() | (data[at + 1].to_u32() << 8) | (data[at + 2].to_u32() << 16) | (data[at + 3].to_u32() << 24)
+}
+
+/// The bytes of a body of `module` without its size prefix, as `bwasm.Function.into_raw_body`
+/// gives them.
+priv fn raw_body(module: [u8], body: bwasm.read.Body) -> Vec<u8> {
+    let at = body.offset
+    let size: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let byte = module[at]
+        at += 1
+        size |= (byte & 0x7f).to_u64() << shift
+        shift += 7
+        if byte & 0x80 == 0 {
+            break
+        }
+    }
+    std.slice.to_vec(module[at..at + size])
+}
+
+/// [[emela.codegen_wasm.tests.common.oracle_component]] with the experimental features of `src`
+/// (its lines `# experimental: <name>`) enabled in the Pome's `Pome.toml`.
+priv fn oracle_component(name: str, src: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let dir = "target/codegen-wasm-oracle/$name"
+    std.sys.Fs.make_dir_all("$dir/src")?
+    let pome = "[experimental]\n"
+    for line in src.lines() {
+        if line.starts_with("# experimental: ") {
+            pome.push("${line[16..]} = true\n")
+        }
+    }
+    std.sys.write_text("$dir/Pome.toml", pome)?
+    std.sys.write_text("$dir/src/main.emel", src)?
+    let cmd = std.sys.command(emela.codegen_wasm.tests.common.oracle())
+    std.sys.arg(mut cmd, "build")
+    std.sys.arg(mut cmd, "--target")
+    std.sys.arg(mut cmd, "wasm")
+    std.sys.arg(mut cmd, ".")
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) {
+        std.r#test.fail_msg("the oracle failed to build $name:\n${out.stderr}")
+        return []
+    }
+    std.sys.Fs.read("$dir/target/emela/wasm/main.wasm")?
+}
+
+/// The runtime functions of the number modules (`MODULES` order).
+priv fn number_modules() -> Vec<emela.codegen_wasm.emit.runtime.RuntimeModule> {
+    [.NumberOption, .NumberNumeric, .NumberFloat, .NumberUnsigned]
+}
+
+/// Emits every body of the number modules for `src` and lists those that differ from the oracle's.
+/// `skip` names functions whose body is another subtree's (`uint64_to_string` is `int64_digits` of
+/// `text.show`).
+priv fn number_parity(name: str, src: str, skip: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let failures: Vec<str> = []
+    let theirs = emela.codegen_wasm.tests.common.main_module(oracle_component(name, src)?)
+    let parsed = try { bwasm.read.parse_module(theirs)? } catch {
+        e => {
+            failures.push("the oracle's module does not parse: ${e.to_text()}")
+            return failures
+        }
+    }
+    let imported = parsed.import_list().len().to_u32()
+    let data: Vec<u8> = if parsed.data.len() > 0 { parsed.data[0].data.clone() } else { [] }
+    let core = match emela.core.tests.support.try_lower_lowered([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), true, .Some("wasm")) {
+        .Ok(lowered) => lowered.module
+        .Err(errors) => {
+            failures.push("lowering failed: ${std.text.join(errors, "\n")}")
+            return failures
+        }
+    }
+    let (lir, run) = match emela.codegen_wasm.lower_to_heap(core, .Main, true, emela.lir.opt.Options.default()) {
+        .Ok(pair) => pair
+        .Err(errors) => {
+            failures.push("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return failures
+        }
+    }
+    let b = emela.codegen_wasm.emit.Builder.new(lir, emela.codegen_wasm.WasmOptions.default(), run.roots())
+    if b.build(lir, run) is .Err(errors) {
+        failures.push("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+        return failures
+    }
+    for module in number_modules() {
+        if !module.used(b, lir) {
+            failures.push("a number module is not used by $name")
+            continue
+        }
+        for f in module.funcs() {
+            if skip.contains(f.name) {
+                continue
+            }
+            for lit in literals(f.name) {
+                let bytes = std.bytes.of_str(lit)
+                let .Some(at) = oracle_string(data, bytes) else {
+                    failures.push("${f.name}: the oracle has no static string \"$lit\"")
+                    continue
+                }
+                b.strs.insert(bytes, at)
+            }
+            let .Some(index) = b.rt.lookup(f.name) else {
+                failures.push("${f.name}: not registered")
+                continue
+            }
+            let body = bwasm.Function.new(module.locals(f.name))
+            let _ = module.emit(mut b, lir, f.name, mut body.sink)
+            body.sink.end()
+            let ours = body.into_raw_body()
+            let .Some(oracle) = parsed.code.get_view((index - imported).to_u64()) else {
+                failures.push("${f.name}: the oracle has no body $index")
+                continue
+            }
+            if ours != raw_body(theirs, oracle) {
+                failures.push("${f.name}: the body differs from the oracle's")
+            }
+        }
+    }
+    if !b.pending.is_empty() {
+        for p in b.pending {
+            if p.contains("runtime/number/") {
+                failures.push("still $p")
+            }
+        }
+    }
+    failures
+}
+
+test "port: the number runtime bodies match the oracle" {
+    provide { std.sys.Host } {
+        let failures = number_parity("port_number", PROGRAM, ["uint64_to_string"])?
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}

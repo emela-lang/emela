@@ -1,0 +1,168 @@
+/// The port's own checks of the core runtime subtree (`alloc`, `array`, `protocol`) against the
+/// oracle. Not a Rust test; see `PORTING.md`.
+///
+/// The trimmable runtimes (`array` among them) keep only the bodies the emitted code reaches, and
+/// the IR lowering, which names them, is still pending (phase 2). So the module compared here is
+/// emitted with every function of the subtree as a root ([[core_rooted]]), and its bodies are
+/// compared with those of an oracle program that reaches them all. A body whose `i32.const`s are
+/// the only difference holds a static address that moves while the static data emitted before it
+/// (the IR bodies) is pending.
+namespace emela.codegen_wasm.tests.port_core
+
+/// The runtime functions of the subtree.
+pub fn core_functions() -> Vec<str> {
+    [
+        "alloc", "heap_reserve", "dup", "drop", "free_large", "tag", "is_error", "ev_lookup",
+        "drop_block",
+        "array_from_list", "array_new", "array_to_list", "array_get", "array_set", "array_copy",
+        "array_slice", "array_concat", "array_from_list_agg", "array_to_list_agg", "array_get_agg",
+        "array_set_agg", "array_get_or_agg", "array_load_unchecked_agg",
+        "show_failure", "json_string", "test_result", "test_done", "finish"
+    ]
+}
+
+/// The core module of `m` for `entry`, with every function of the subtree a root of the runtime,
+/// so that none of them is trimmed (see the namespace's documentation).
+pub fn core_rooted(m: emela.core.Module, lir_options: emela.lir.opt.Options, options: emela.codegen_wasm.WasmOptions) -> emela.codegen_wasm.emit.CoreOutput needs { std.r#test.Asserts } {
+    let empty = emela.codegen_wasm.emit.CoreOutput {
+        module: []
+        layout: emela.codegen_wasm.emit.layout.Layout.new(0)
+        optional: emela.codegen_wasm.component.OptionalImports { environment: false, random: false, clock: false, monotonic_clock: false, filesystem: false, service: false }
+        pending: []
+        runtime: []
+    }
+    let (lir, run) = match emela.codegen_wasm.lower_to_heap(m, .Main, true, lir_options) {
+        .Ok(pair) => pair
+        .Err(errors) => {
+            std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return empty
+        }
+    }
+    let b = emela.codegen_wasm.emit.Builder.new(lir, options, run.roots())
+    for name in core_functions() {
+        b.rt_used.insert(name.clone())
+    }
+    if b.build(lir, run) is .Err(errors) {
+        std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+        return empty
+    }
+    let (module, layout) = b.finish()
+    let runtime: Vec<(str, u32)> = []
+    b.rt.for_each { name, index => runtime.push((name.clone(), index)) }
+    emela.codegen_wasm.emit.CoreOutput { module, layout, optional: empty.optional, pending: std.mem.take(mut b.pending), runtime }
+}
+
+/// The module of `src` lowered as `emela build --target wasm` lowers it.
+pub fn build_lowered(src: str) -> emela.core.Module needs { std.r#test.Asserts } {
+    match emela.core.tests.support.try_lower_lowered([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), true, .Some("wasm")) {
+        .Ok(lowered) => lowered.module
+        .Err(errors) => {
+            std.r#test.fail_msg("lowering failed: ${std.text.join(errors, "\n")}")
+            emela.core.Module.new()
+        }
+    }
+}
+
+/// Programs whose oracle module reaches every body of the subtree but the `_agg` ones (the
+/// inline arrays of E2 are off by default) and `drop_block` (drop specialisation is off by
+/// default); `emela build` has no flag for either.
+priv fn programs() -> Vec<(str, str)> {
+    [
+        ("core_hello", "fn main() {\n  dbg(1)\n}\n"),
+        ("core_array", "import Std.Array.{Array}\n\nfn pick(a: Array[String], i: Int) -> Option[String] {\n  Array.get(a, i)\n}\n\nfn main() {\n  a = Array.from_list([\"x\", \"y\", \"z\"])\n  b = Array.set(a, 1, \"w\")\n  m = Array.from_list(List.map(List.range(0, 3), |i| \"s#{i}\"))\n  dbg(Array.to_list(Array.concat([a, b, Array.slice(m, 1, 2)])))\n  dbg(pick(m, 1))\n  dbg(pick(m, 5))\n}\n")
+    ]
+}
+
+/// Whether two bodies are the same once every `i32.const` is set to 0.
+priv fn same_but_consts(x: bwasm.read.Body, y: bwasm.read.Body) -> bool {
+    if x.locals != y.locals || x.code.instructions.len() != y.code.instructions.len() {
+        return false
+    }
+    for i in 0..x.code.instructions.len() {
+        let a = x.code.instructions[i]
+        let b = y.code.instructions[i]
+        if a is .I32Const(_) && b is .I32Const(_) {
+            continue
+        }
+        if a != b {
+            return false
+        }
+    }
+    true
+}
+
+/// For each body of the subtree in `ours`: `<name>: same`, `<name>: same but i32.const`,
+/// `<name>: trimmed by the oracle` (the oracle's program does not reach it) or `<name>: differs`.
+pub fn compare(ours: emela.codegen_wasm.emit.CoreOutput, theirs: [u8]) -> Vec<str> needs { std.r#test.Asserts } {
+    let out: Vec<str> = []
+    let parsed = try {
+        (bwasm.read.parse_module(ours.module)?, bwasm.read.parse_module(theirs)?)
+    } catch {
+        e => {
+            std.r#test.fail_msg("a module does not parse: ${e.to_text()}")
+            return out
+        }
+    }
+    let (a, b) = parsed
+    if a.code.len() != b.code.len() {
+        std.r#test.fail_msg("the code sections differ (${a.code.len()} and ${b.code.len()} bodies)")
+        return out
+    }
+    let imported = a.import_list().len().to_u32()
+    for f in core_functions() {
+        for r in ours.runtime {
+            if r.0 != f {
+                continue
+            }
+            let i = (r.1 - imported).to_u64()
+            let x = a.code[i]
+            let y = b.code[i]
+            if x.locals == y.locals && x.code.instructions == y.code.instructions {
+                out.push("$f: same")
+            } else if same_but_consts(x, y) {
+                out.push("$f: same but i32.const")
+            } else if y.locals.is_empty() && y.code.instructions == [.Unreachable, .End] {
+                out.push("$f: trimmed by the oracle")
+            } else {
+                out.push("$f: differs")
+            }
+        }
+    }
+    out
+}
+
+/// The bodies that hold no static address, and those of a program whose static data before the
+/// runtime is all ported, are the oracle's byte for byte; the others differ at most in an
+/// `i32.const`.
+test "port: the core runtime bodies match the oracle" {
+    provide { std.sys.Host } {
+        let failures: Vec<str> = []
+        for p in programs() {
+            let ours = core_rooted(build_lowered(p.1), emela.lir.opt.Options.default(), emela.codegen_wasm.WasmOptions.default())
+            let theirs = emela.codegen_wasm.tests.common.oracle_core("port_${p.0}", p.1)?
+            let lines = compare(ours, theirs)
+            for f in core_functions() {
+                if f.starts_with("array_") && !f.ends_with("_agg") && p.0 == "core_array" && !lines.contains("$f: same") && !lines.contains("$f: same but i32.const") && !lines.contains("$f: differs") {
+                    failures.push("${p.0}: $f is not compared (not registered, or trimmed by the oracle)")
+                }
+            }
+            for line in lines {
+                // The oracle trims the `_agg` bodies, which no program of its reaches.
+                if line.contains("_agg:") {
+                    continue
+                }
+                let exact = line.ends_with(": same")
+                // Among the array bodies only `array_set` (its message) and `array_new` (the
+                // out-of-memory line) hold a static address, and everything before the runtime's
+                // static data is ported for `core_hello`.
+                let exact_expected = p.0 == "core_hello" || (line.starts_with("array_") && !line.starts_with("array_set:") && !line.starts_with("array_new:"))
+                if line.ends_with("differs") || (exact_expected && !exact) {
+                    failures.push("${p.0}: $line")
+                }
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}
