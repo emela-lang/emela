@@ -22,7 +22,8 @@ Core IR (target-neutral, before monomorphisation)
                     algebra
   2 fusion          range / map / fold / filter over List and Array, Option
                     and Array.get, strings
-  3 loops           unswitching, removal of loop-invariant loop variables;
+  3 loops           unswitching, removal of loop-invariant loop variables,
+                    split of a loop variable of numbers;
                     loop-invariant motion and induction variables are
                     reserved
   4 analyses        effects and defects, uses, call graph, ranges
@@ -154,6 +155,22 @@ matched value (`rebuild`), so only a better element allocates. The rule is limit
 using the matched value keeps it alive, and a field that is an array would then be held twice, which
 turns an `Array.set` in place into a copy.
 
+When the accumulator is an enum of two variants that hold only numbers, such as
+`Option[(Int, Float)]`, the loop holds a flag and the numbers instead of the value, and makes the
+value once, when it ends (`split_vars`). What follows the choice of the next accumulator is copied
+into the branches that choose, within a budget. The accumulator has to start as a constructor: a
+loop that gets it as an argument keeps the value, because it would otherwise make a new one at each
+exit.
+
+Measured on folds of 200,000 elements (arm64, 200 runs, ms before and after): a running sum and
+count in an `Option` 400 to 22 on native, 410 to 24 on WASM and 270 to 39 on JS; the smallest of an
+`Option[(Int, Float)]` 92 to 41, 74 to 35 and 89 to 45. A fold that rarely replaces the value can
+lose. One that keeps a single `Float` goes from 16 to 20 on native with clang (arm64), and from 25 to
+73 with gcc (x86-64), which computes both outcomes instead of branching (16 with `-fno-if-conversion
+-fno-if-conversion2`). A nearest neighbour that matches on `Array.get` in the fold, over 1,000,000
+elements, goes from 106 to 177 on WASM (100 runs), where wasmtime keeps the number in a stack slot
+across iterations; it gains on native and JS.
+
 The C backend writes an element of an array in place without a call when the array is held once, and
 marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
 machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
@@ -169,6 +186,7 @@ by less than 0.01% with clang 21.
 | ι reduction | A `match` on a known constructor takes the matching arm and binds its fields. |
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
 | rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
+| split | A loop variable that is an enum of numbers is replaced by its tag and its fields. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
 | RC | Reference counting: `dup` and `drop` make ownership explicit; rc cleanup removes a pair that only borrows. |
@@ -204,7 +222,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
 | [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
-| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch and the removal of loop-invariant loop variables; LICM and induction variables are reserved. |
+| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |

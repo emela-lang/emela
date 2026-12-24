@@ -47,6 +47,7 @@
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
 //! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
+//! | `loop::split_vars` | [`Stats::split_vars`] | loop variables of an `Option` of numbers |
 //! | `reduce::fold` | [`Stats::constant`] | constant folding (A6/PR-015) |
 //! | `reduce::algebra` | [`Stats::algebra`] | algebraic reduction (A7/PR-016) |
 //! | `reduce::cse` | [`Stats::cse`] | common subexpression elimination (A12/PR-041) |
@@ -95,6 +96,9 @@
 //!   conditions it leaves in the same sweep.
 //! - **The reuse of a matched value after ι.** It replaces a constructor by the variable that an
 //!   enclosing `match` took apart; ι first removes the matches of constructors that are known.
+//! - **The split of loop variables after that.** By then the step of a fold is in its loop, and an
+//!   accumulator that is put together again is the accumulator, which the loop passes on without
+//!   making a value. The constant folder simplifies the tests it leaves.
 //! - **CSE after the reductions.** Folding and the algebraic laws leave the operands of a pure
 //!   expression in their simplest form, so two occurrences that were written differently but are
 //!   now equal become one. CSE only rewrites `let` chains, so it neither disturbs the fusions nor
@@ -137,8 +141,8 @@
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
 //! `eta`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
 //! implemented but off until their integrations; [`Rules::all`] turns every flag on and
-//! [`Rules::none`] turns every flag off. `loop::unswitch` and
-//! `loop::invariant_vars` are loop transformations, not reduction rules, and have no flag: they run
+//! [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
 //!
@@ -423,6 +427,8 @@ pub struct Stats {
     /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
     /// passed them back unchanged.
     pub invariant_vars: u32,
+    /// Loop variables replaced by a flag and numbers by [`r#loop::split_vars`].
+    pub split_vars: u32,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` rewritten to a bounds test and a load.
     pub array_get_match: u32,
     /// `List.fold(List.range(lo, hi), init, f)` rewritten to a loop over an integer counter.
@@ -507,6 +513,7 @@ impl Stats {
     pub fn merge(&mut self, other: Stats) {
         self.hoist += other.hoist;
         self.invariant_vars += other.invariant_vars;
+        self.split_vars += other.split_vars;
         self.option_or += other.option_or;
         self.array_get_match += other.array_get_match;
         self.range_fold += other.range_fold;
@@ -547,6 +554,7 @@ impl Stats {
     pub fn is_empty(&self) -> bool {
         self.hoist == 0
             && self.invariant_vars == 0
+            && self.split_vars == 0
             && self.option_or == 0
             && self.array_get_match == 0
             && self.range_fold == 0
@@ -608,8 +616,8 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, optimize: bool) -> Stats {
 ///
 /// The sequence is the order in the pipeline table above. A rule whose flag is off is skipped
 /// entirely, so its counter stays zero; a fusion law whose flag is off is skipped entirely too and
-/// contributes nothing. The loop transformations (the unswitch and the loop-invariant variables)
-/// have no flag and always run. Like [`run`], this applies the whole sweep until it changes nothing
+/// contributes nothing. The loop transformations (the unswitch, the loop-invariant variables and
+/// the split variables) have no flag and always run. Like [`run`], this applies the whole sweep until it changes nothing
 /// and records the sweep count in [`Stats::passes`].
 pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let rules = options.rules;
@@ -671,6 +679,8 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.rebuild += done.applied;
             check(m);
         }
+        sweep.merge(r#loop::split_vars(m));
+        check(m);
         if rules.fold {
             let done = reduce::fold(m);
             sweep.constant += done.applied;
