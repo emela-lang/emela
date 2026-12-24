@@ -318,6 +318,13 @@ def invalid_params_cases(lines, labels):
     s.notify("textDocument/didClose", {"textDocument": {"uri": URI}, "extra": 1})
     s.notify("textDocument/didOpen", [[URI, "emela", 3, "fn main() { w }\n"]])
     s.request("textDocument/documentSymbol", {"textDocument": d})
+    # Numbers out of range make the message malformed; numbers in range do not.
+    s.emit("send", '{"jsonrpc":"2.0","id":"r1","method":"textDocument/hover","params":{"textDocument":{"uri":"' + URI + '"},"position":{"line":1e400,"character":0}}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"r2","method":"workspace/symbol","params":{"query":"m","x":-1e400}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"r3","method":"workspace/symbol","params":{"query":"m","x":1e2147483648}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"r4","method":"workspace/symbol","params":{"query":"m","x":' + "9" * 400 + '}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":1e400,"method":"workspace/symbol","params":{"query":"m"}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"r5","method":"workspace/symbol","params":{"query":"m","x":[1.7976931348623157e308,1e-400,0e2147483648]}}')
     s.request("shutdown")
 
 

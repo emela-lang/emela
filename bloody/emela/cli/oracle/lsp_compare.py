@@ -21,7 +21,8 @@ Sessions:
   closing and watching files, diagnostics, formatting, the requests and their edge cases, the
   copies of the bundled core and std, the lifecycle), written against files on disk; and params
   that `lsp-types` refuses or accepts in an unusual shape, in requests (`InvalidParams` and its
-  message), notifications (ignored) and `initialize` (the server stops with the message).
+  message), notifications (ignored) and `initialize` (the server stops with the message); and
+  bodies with numbers out of range in every phase (`lsp-server`'s reader stops at them).
 - `generated_cases`: the repository's projects and `.emel` files (examples, test programs, the
   laws suite, a sample of the C backend's programs). The file is opened, every request the server
   supports is sent at sampled identifiers, after dots and parentheses, and on whole ranges, the
@@ -576,6 +577,36 @@ def manual_cases():
         Case("invalid_initialize_params_process_id", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {}, "processId": -1}), initialize=False),
         Case("invalid_initialize_params_deep_capability", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {"textDocument": {"hover": {"contentFormat": ["html"]}}}}), initialize=False),
         Case("initialize_params_tag_support_booleans", {"main.emel": "const X = $\n"}, initialize_with({"capabilities": {"textDocument": {"publishDiagnostics": {"tagSupport": True}}, "workspace": {"symbol": {"tagSupport": False}}}, "rootUri": "{root}"}), initialize=False),
+        Case("number_out_of_range_while_running", {"main.emel": "fn main() {}\n"}, [
+            open_("main.emel", 1, "fn main() {\n  x\n}\n"),
+            req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}),
+            raw(b'{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{"textDocument":{"uri":"{root}/main.emel"},"position":{"line":1e400,"character":0}}}'),
+            req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}),
+        ]),
+        Case("number_out_of_range_in_a_notification", {"main.emel": "fn main() {}\n"}, [
+            raw(b'{\n "jsonrpc": "2.0",\n "method": "textDocument/didOpen",\n "params": {"textDocument": {"uri": "{root}/main.emel", "languageId": "emela", "version": -1e400, "text": "caf\xc3\xa9\t"}}\n}'),
+            req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}),
+        ]),
+        Case("number_out_of_range_exponent", {"main.emel": "fn main() {}\n"}, [
+            raw(b'{"jsonrpc":"2.0","id":9,"method":"workspace/symbol","params":{"query":"m","x":[1,{"y":1e2147483648}]}}'),
+        ]),
+        Case("number_out_of_range_before_initialize", {"main.emel": ""}, [
+            raw(b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{},"processId":1e400}}'),
+            note("initialized", {}),
+        ], root=False, initialize=False),
+        Case("number_out_of_range_before_initialized", {"main.emel": ""}, [
+            req("initialize", {"capabilities": {}}),
+            raw(b'{"jsonrpc":"2.0","method":"initialized","params":{"x":' + b"9" * 400 + b'}}'),
+        ], root=False, initialize=False),
+        Case("number_out_of_range_after_shutdown", {"main.emel": ""}, [
+            req("initialize", {"capabilities": {}}),
+            note("initialized", {}),
+            req("shutdown", None),
+            raw(b'{"jsonrpc":"2.0","method":"exit","params":1e400}'),
+        ], root=False, initialize=False),
+        Case("numbers_in_range", {"main.emel": "fn main() {}\n"}, [
+            raw(b'{"jsonrpc":"2.0","id":9,"method":"workspace/symbol","params":{"query":"m","x":[1.7976931348623157e308,1e-400,0e2147483648,-0,18446744073709551616]}}'),
+        ]),
         Case("initialize_params_as_array_members", {"main.emel": "const X = $\n"}, initialize_with({"capabilities": {"workspace": {"didChangeWatchedFiles": [True, True]}}, "rootUri": "{root}", "trace": {"off": None}}), initialize=False),
     ]
 
