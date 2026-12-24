@@ -42,6 +42,7 @@ mod call;
 mod derive_std;
 mod expr;
 mod fiber;
+mod generator;
 mod handler;
 mod host;
 mod local_fn;

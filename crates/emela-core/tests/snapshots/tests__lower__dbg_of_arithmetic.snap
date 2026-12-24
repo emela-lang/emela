@@ -1,5 +1,6 @@
 ---
 source: crates/emela-core/tests/lower.rs
+assertion_line: 286
 expression: dump(&m)
 ---
 enum Option[A] {
@@ -302,6 +303,20 @@ error enum Std.Semaphore.NoPermits {
 
 error enum Std.Queue.QueueClosed {
   QueueClosed
+}
+
+enum Std.Generator.Step[A, B] {
+  Yielded(A)
+  Done(B)
+}
+
+error enum Std.Generator.Break {
+  Break
+}
+
+enum Std.Seq.Flow[A, B] {
+  Continue(A)
+  Stop(B)
 }
 
 enum Std.Exit.Exit[A, B] {

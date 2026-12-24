@@ -99,7 +99,7 @@ impl Emitter<'_> {
     /// A suspending call `call` in a generator, preceded by the yield for fairness (spec 11.1):
     /// the call spends the fiber's budget, and the fiber yields to the others when it runs out.
     /// With `Module::exhaustion` nothing yields for fairness.
-    fn paused(&mut self, call: String) -> String {
+    pub(super) fn paused(&mut self, call: String) -> String {
         if self.m.exhaustion {
             return call;
         }

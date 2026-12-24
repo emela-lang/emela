@@ -14,7 +14,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 ## Never waits: every tick is answered on the spot, so no other task runs in between.

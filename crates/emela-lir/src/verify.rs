@@ -1224,7 +1224,9 @@ impl Checker<'_> {
                     | FiberOp::Semaphore
                     | FiberOp::Queue
                     | FiberOp::Take
-                    | FiberOp::QueuePoll => Expect::Exactly(Repr::Ref),
+                    | FiberOp::QueuePoll
+                    | FiberOp::Generator
+                    | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
                     FiberOp::Complete
@@ -1238,10 +1240,13 @@ impl Checker<'_> {
                     | FiberOp::Release
                     | FiberOp::Close
                     | FiberOp::Label
-                    | FiberOp::Since => Expect::Exactly(Repr::Void),
-                    FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait => {
-                        Expect::Unknown
-                    }
+                    | FiberOp::Since
+                    | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
+                    FiberOp::Scope { .. }
+                    | FiberOp::Join
+                    | FiberOp::DeferredAwait
+                    | FiberOp::GeneratorResult { .. }
+                    | FiberOp::Yield => Expect::Unknown,
                 }
             }
             Value::IsError { error, enum_id } | Value::AsError { error, enum_id } => {

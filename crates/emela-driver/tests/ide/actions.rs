@@ -11,7 +11,10 @@ use line_index::{TextRange, TextSize};
 type Typecheck = emela_driver::Typecheck;
 
 fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
-    let mut files = vec![("/app/Pome.toml", ""), ("/app/src/main.emel", text)];
+    let mut files = vec![("/app/src/main.emel", text)];
+    if extra.iter().all(|(path, _)| *path != "/app/Pome.toml") {
+        files.push(("/app/Pome.toml", ""));
+    }
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
@@ -881,4 +884,56 @@ fn unused_derives_are_removed() {
     ] {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
+}
+
+/// W4003 (Experimental `generator`): an implementation that calls `resume` directly once at the end
+/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword,
+/// and any other use of `resume` has no quick fix. The stubs of E4001 have the new form.
+#[test]
+fn suspend_implementations_are_rewritten_to_return() {
+    let extra = [("/app/Pome.toml", "[experimental]\ngenerator = true\n")];
+    let program = |op: &str| {
+        format!(
+            "effect Wait {{\n  suspend fn wait(ms: Int) -> Int\n  suspend fn all() -> ()\n}}\n\nhandler Own: Wait {{\n{op}}}\n\nfn main() {{ () }}\n"
+        )
+    };
+    let fixed = |op: &str, needle: &str| {
+        let text = program(op);
+        let actions: Vec<_> = fixes(&text, needle, &extra)
+            .into_iter()
+            .filter(|a| a.diagnostics[0].code == Some(code::DEPRECATED_SUSPEND_IMPL))
+            .collect();
+        assert!(actions.len() <= 1);
+        actions.first().map(|a| apply(&text, a))
+    };
+    let all = "  fn all() { () }\n";
+    let old =
+        format!("  suspend fn wait(ms, resume) {{\n    n = ms + 1\n    resume(n * 2)\n  }}\n{all}");
+    let new = program(&format!(
+        "  fn wait(ms) {{\n    n = ms + 1\n    n * 2\n  }}\n{all}"
+    ));
+    assert_eq!(
+        fixed(&old, "wait(ms, resume)").as_deref(),
+        Some(new.as_str())
+    );
+    assert_clean(&new, &extra);
+
+    let wait = "  fn wait(ms) { ms }\n";
+    let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait(ms) {{ ms }}\n{all}");
+    let new = program(&format!("{wait}{all}"));
+    assert_eq!(fixed(&old, "wait(ms) {").as_deref(), Some(new.as_str()));
+
+    let later = format!(
+        "  suspend fn wait(ms, resume) {{ if ms > 0 {{ resume(1) }} else {{ resume(2) }} }}\n{all}"
+    );
+    assert_eq!(fixed(&later, "wait(ms, resume)"), None);
+
+    let text = program(wait);
+    let stubs = fixes(&text, "Own: Wait", &extra);
+    assert_eq!(stubs.len(), 1);
+    assert!(apply(&text, &stubs[0]).contains("  fn all() { todo() }\n"));
 }

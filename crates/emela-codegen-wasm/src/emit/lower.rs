@@ -1119,6 +1119,12 @@ impl Builder<'_> {
                     self.assign(cx, ins, dst, repr);
                 }
             }
+            // Rejected before emission (`check.rs`).
+            FiberOp::Generator
+            | FiberOp::GeneratorNext
+            | FiberOp::GeneratorResult { .. }
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
             FiberOp::Offer | FiberOp::TryOffer => {
                 let repr = self.operand_repr_of(cx, &args[1]);
                 self.operand(cx, ins, &args[0]);

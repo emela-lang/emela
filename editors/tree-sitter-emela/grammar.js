@@ -22,12 +22,12 @@ const PREC = {
 };
 
 // The reserved words of [kw.reserved] that have syntax. `as` and the words of [kw.future] have
-// none, so the grammar has no token for them.
+// none, so the grammar has no token for them, except `yield` (Experimental `generator`).
 const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self',
+  'self', 'yield',
 ];
 
 module.exports = grammar({
@@ -59,6 +59,8 @@ module.exports = grammar({
   conflicts: $ => [
     // `import A.B.{...}`: the token after `.` tells whether the path goes on.
     [$.module_path],
+    // `for (a, b) <- xs() { ... }` and `for(a, b)`: until 0.30 `for` is also a name.
+    [$._for_name, $.for_expression],
   ],
 
   supertypes: $ => [$._expression, $._pattern, $._type, $._declaration],
@@ -514,6 +516,7 @@ module.exports = grammar({
     _expression: $ => choice(
       $.fail_expression,
       $.assert_expression,
+      $.yield_expression,
       $.match_expression,
       $.escape_expression,
       $.binary_expression,
@@ -530,6 +533,9 @@ module.exports = grammar({
     fail_expression: $ => prec.right(-1, seq('fail', $._expression)),
 
     assert_expression: $ => prec.right(-1, seq('assert', $._expression)),
+
+    // Experimental `generator` ([api.std.generator]).
+    yield_expression: $ => prec.right(-1, seq('yield', $._expression)),
 
     match_expression: $ => prec.left(0, seq(
       field('value', $._expression),
@@ -623,7 +629,7 @@ module.exports = grammar({
     ),
 
     named_argument: $ => seq(
-      field('name', $.identifier),
+      field('name', choice($.identifier, alias($._for_name, $.identifier))),
       ':',
       optional(field('value', $._expression)),
     ),
@@ -633,6 +639,7 @@ module.exports = grammar({
     _primary_expression: $ => choice(
       $._literal,
       $.identifier,
+      alias($._for_name, $.identifier),
       $.constant_identifier,
       $.type_identifier,
       $.self,
@@ -645,6 +652,7 @@ module.exports = grammar({
       $.if_expression,
       $.with_expression,
       $.loop_expression,
+      $.for_expression,
     ),
 
     self: _ => 'self',
@@ -691,6 +699,17 @@ module.exports = grammar({
       optional($.uses_clause),
       field('body', $.block),
     ),
+
+    // `for x <- items(url) { ... }` (Experimental `generator`, [fn.for]). `break` is an identifier.
+    for_expression: $ => seq(
+      'for',
+      field('pattern', $._pattern),
+      '<-',
+      field('value', $._expression),
+      field('body', $.block),
+    ),
+
+    _for_name: _ => 'for',
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 

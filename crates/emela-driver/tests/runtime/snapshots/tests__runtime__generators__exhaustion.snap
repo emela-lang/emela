@@ -1,0 +1,25 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"exhaustion\", include_str!(\"generators/exhaustion.emel\"))"
+---
+exit 0
+--- stdout
+got 1
+released body
+waits: defect: deadlock in Task.Group
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+released inner task
+stopped: defect: deadlock in Task.Group
+note: the body waits in `take` of `q`
+note: a task waits in `await` of `d`
+moves: 71
+resumed: defect: deadlock in Task.Group
+note: the body waits in `await` of `d`
+caller: defect: deadlock in Task.Group
+note: the body waits in `await` of `d`
+slept
+at once: 0
+in place: defect: deadlock in Deferred
+note: the body waits in `await` of `d`
+--- stderr

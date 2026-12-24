@@ -1,0 +1,59 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+assertion_line: 58
+expression: "run_js(\"for\", include_str!(\"generators/for_and_seq.emel\"))"
+---
+exit 101
+--- stdout
+--- stderr
+"open a3"
+0
+1
+2
+"close a3"
+"open a5"
+0
+"close a5"
+9
+1
+9
+"open a3"
+0
+"close a3"
+77
+[0, 1, 4, 9]
+10
+Some(7)
+"open a4"
+"close a4"
+[(0, 0), (1, 1), (3, 2), (6, 3)]
+"open a4"
+"close a4"
+[2, 3]
+"open a2"
+(0, 0)
+(1, 1)
+"close a2"
+"open a2"
+"open a2"
+(0, 0)
+"close a2"
+"open a2"
+(1, 0)
+"close a2"
+"close a2"
+1
+2
+1
+10
+3
+"open a3"
+0
+1
+"close a3"
+None
+"open a1"
+Yielded(0)
+"close a1"
+Done(())
+defect: Generator.next was called on a generator that has ended

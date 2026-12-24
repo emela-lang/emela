@@ -1,0 +1,9 @@
+# Experimental `generator`.
+fn items(url:String)->() uses {Yield[Item, ()],Http} {
+  for  batch<-pages(url)  {
+    # inside
+    for (i,item) <- List.each(batch){ if i>3 {break} }
+    x = yield  item
+    yield   Some(x)  # after
+  }
+}

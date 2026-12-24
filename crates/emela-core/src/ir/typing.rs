@@ -189,7 +189,10 @@ impl<'a> Typer<'a> {
                     | FiberOp::DeferredAwait
                     | FiberOp::Poll
                     | FiberOp::Take
-                    | FiberOp::QueuePoll => args.first().map(|a| self.type_of(a)),
+                    | FiberOp::QueuePoll
+                    | FiberOp::GeneratorNext
+                    | FiberOp::GeneratorResult { .. }
+                    | FiberOp::Yield => args.first().map(|a| self.type_of(a)),
                     _ => None,
                 };
                 self.fiber_result(*op, first)
@@ -361,14 +364,22 @@ impl<'a> Typer<'a> {
     }
 
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt`, `DeferredAwait`, `Poll`, `Take` and `QueuePoll`.
+    /// `Scope`, `Join`, `Attempt`, `DeferredAwait`, `Poll`, `Take`, `QueuePoll`, `GeneratorNext`,
+    /// `GeneratorResult` and `Yield`.
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
             // `body: fn(scope) -> A` → `A`.
             FiberOp::Scope { .. } => self.fn_ret(first),
             // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
+            FiberOp::Fork
+            | FiberOp::Deferred
+            | FiberOp::Semaphore
+            | FiberOp::Queue
+            | FiberOp::Generator => TypeId::ANY,
+            // The runtime objects of a Generator (`[Y, I, A]`) and of its Yield (`[Y, I]`).
+            FiberOp::GeneratorResult { .. } => self.enum_arg(first, 2),
+            FiberOp::Yield => self.enum_arg(first, 1),
             // `Task[A] -> A`, `Deferred[A] -> A`.
             FiberOp::Join | FiberOp::DeferredAwait => self.enum_arg(first, 0),
             // `fn() -> A fails E` → `Exit[A, E]`.
@@ -380,13 +391,14 @@ impl<'a> Typer<'a> {
             | FiberOp::Release
             | FiberOp::Close
             | FiberOp::Label
-            | FiberOp::Since => TypeId::UNIT,
+            | FiberOp::Since
+            | FiberOp::GeneratorClose => TypeId::UNIT,
             FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
                 TypeId::BOOL
             }
             FiberOp::Available | FiberOp::Size => TypeId::INT,
             // `Deferred[A] -> Option[A]`, `Queue[A] -> Option[A]`.
-            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {
+            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll | FiberOp::GeneratorNext => {
                 let a = self.enum_arg(first, 0);
                 self.option(a)
             }

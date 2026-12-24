@@ -72,7 +72,9 @@ pub const FEATURES: &[Feature] = &[
         name: emela_resolve::GENERATOR,
         since: "0.29.3",
         stage: Stage::Experimental,
-        summary: "Generators, and the end of a program that can no longer run as a defect",
+        summary: "Generators (`yield`, `for`, `break`, `Std.Generator`, `Std.Seq`), handlers that \
+                  return the result of a suspend fn operation instead of calling `resume`, and \
+                  the end of a program that can no longer run as a defect",
     },
 ];
 

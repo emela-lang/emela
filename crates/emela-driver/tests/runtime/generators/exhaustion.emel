@@ -1,0 +1,176 @@
+# The proposal `exhaustion` with generators: what the body of a generator waits for is a wait of the
+# task that calls `next`, and the tasks of a stopped body go on.
+import Std.Cause.{Cause}
+import Std.Console.{Console, SystemConsole}
+import Std.Clock.{Clock, SystemClock}
+import Std.Deferred.{Deferred}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Generator.{Done, Generator, Yielded}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { say("released #{self.name}") }
+}
+
+fn say(s: String) -> () uses { Console } {
+  c <- Console
+  c.print_line(s)
+}
+
+fn show[E](name: String, exit: Exit[Int, E]) -> () uses { Console } {
+  exit match {
+    Success(n) -> say("#{name}: #{n}")
+    Failure(c) -> say("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## A task waits in the body of its generator. The releases of the body run.
+fn waits() -> Int uses { Async, Console } {
+  with d = Deferred[Int], group = Task.Group {
+    group.start(|| {
+      for x <- {
+        with Released("body") {
+          yield 1
+          yield d.await()
+        }
+      } {
+        say("got #{x}")
+      }
+      0
+    }).join()
+  }
+}
+
+## The body is stopped with a group open. The caller waits outside that group, so the group around
+## the generator is the one exhausted.
+fn stopped() -> Int uses { Async, Console } {
+  with q = Queue[Int](1), group = Task.Group {
+    for _ <- {
+      with d = Deferred[Int], inner = Task.Group {
+        inner.start(|| with Released("inner task") { d.await() })
+        yield 1
+      }
+    } {
+      _ = q.take() escape { QueueClosed -> 0 }
+    }
+    0
+  }
+}
+
+## The groups around `next` change, and the task of the body goes on while it is stopped. Nothing
+## is exhausted.
+fn moves() -> Int uses { Async, Clock, Console } {
+  with q = Queue[Int](1) {
+    with g = Generator(|_: ()| {
+      with d = Deferred[Int], inner = Task.Group {
+        t = inner.start(|| d.await())
+        u = inner.start(|| {
+          clock <- Clock
+          clock.sleep(5)
+          q.offer(3) escape { QueueClosed -> () }
+          2
+        })
+        yield 0
+        _ = d.complete(1)
+        yield u.join()
+        t.join()
+      }
+    }) {
+      with first = Task.Group {
+        _ = first.start(|| 0).join()
+        _ = g.next(())
+      }
+      n = with second = Task.Group {
+        second.start(|| 4).join() + (q.take() escape { QueueClosed -> 0 })
+      }
+      with third = Task.Group {
+        _ = third.start(|| 0).join()
+        _ = g.next(())
+      }
+      g.next(()) match {
+        Yielded(_) -> 0
+        Done(m)    -> n * 10 + m
+      }
+    }
+  }
+}
+
+## The group of the body is around its wait again when the generator goes on under another caller,
+## so that group is the one exhausted.
+fn resumed() -> Int uses { Async, Console } {
+  with g = Generator(|_: ()| {
+    with d = Deferred[Int], inner = Task.Group {
+      yield 0
+      n = Exit.attempt(|| with Task.Group { d.await() })
+      show("innermost", n)
+      d.await()
+    }
+  }) {
+    with first = Task.Group {
+      _ = first.start(|| 0).join()
+      _ = g.next(())
+    }
+    _ = g.next(())
+    0
+  }
+}
+
+## The task of the stopped body is outside the group that called `next`: that group is exhausted at
+## once, before the task ends.
+fn at_once() -> Int uses { Async, Clock, Console } {
+  with g = Generator(|_: ()| {
+    with inner = Task.Group {
+      t = inner.start(|| {
+        clock <- Clock
+        clock.sleep(20)
+        say("slept")
+        0
+      })
+      yield 0
+      t.join()
+    }
+  }) {
+    show(
+      "caller",
+      Exit.attempt(|| {
+        with d = Deferred[Int], Task.Group {
+          _ = g.next(())
+          d.await()
+        }
+      }),
+    )
+    _ = g.next(())
+    0
+  }
+}
+
+## R is Immediate: nothing outside can wake it.
+fn in_place() -> Int {
+  with d = Deferred[Int] {
+    for _ <- {
+      yield 1
+      yield d.await()
+    } {
+      ()
+    }
+    0
+  }
+}
+
+fn main() {
+  with SystemConsole, SystemClock {
+    show("waits", Exit.attempt(|| waits()))
+    show("stopped", Exit.attempt(|| stopped()))
+    show("moves", Exit.attempt(|| moves()))
+    show("resumed", Exit.attempt(|| resumed()))
+    show("at once", Exit.attempt(|| at_once()))
+    show("in place", Exit.attempt(|| in_place()))
+  }
+}

@@ -16,10 +16,7 @@ effect Gate {
 
 handler Gated(d: use Deferred[Int]): Gate {
   init(d: use Deferred[Int]) { Self(d:) }
-  suspend fn pass(resume) {
-    n = with Closing("implementation", self.d) { self.d.await() }
-    resume(n)
-  }
+  fn pass() { with Closing("implementation", self.d) { self.d.await() } }
   release { print("release gate") }
 }
 
@@ -45,10 +42,7 @@ handler Released(name: String): Mark {
 ## Its release does not wait, so a with of it whose R is Immediate stays so.
 handler Plain(d: use Deferred[Int]): Gate {
   init(d: use Deferred[Int]) { Self(d:) }
-  suspend fn pass(resume) {
-    n = with Released("implementation") { self.d.await() }
-    resume(n)
-  }
+  fn pass() { with Released("implementation") { self.d.await() } }
   release { print("release plain") }
 }
 
@@ -75,7 +69,7 @@ fn waits() -> Int uses { Async } {
 ## Its release waits.
 handler Closing(name: String, d: use Deferred[Int]): Gate {
   init(name: String, d: use Deferred[Int]) { Self(name:, d:) }
-  suspend fn pass(resume) { resume(1) }
+  fn pass() { 1 }
   release {
     print("closing #{self.name}")
     _ = self.d.await()

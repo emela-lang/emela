@@ -182,6 +182,11 @@ impl<'t> Parser<'t> {
         self.at(LOWER_NAME) && self.tokens[self.pos].text == kw
     }
 
+    /// At the reserved word `word`, whose kind it shares with the other words of `[kw.future]`.
+    pub(crate) fn at_reserved(&self, word: &str) -> bool {
+        self.at(RESERVED_KW) && self.tokens[self.pos].text == word
+    }
+
     /// At the start of a declaration at the start of a line. `fn(` is excluded as a lambda.
     ///
     /// Inside an unclosed `(` newlines are continuations and no NEWLINE arrives, so this is how

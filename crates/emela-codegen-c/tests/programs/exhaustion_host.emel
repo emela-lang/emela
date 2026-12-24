@@ -19,7 +19,7 @@ effect Host {
 }
 
 handler Hosts: Host {
-  suspend fn ask(resume) { resume(never()) }
+  fn ask() { never() }
 }
 
 fn ask() -> () uses { Host } {

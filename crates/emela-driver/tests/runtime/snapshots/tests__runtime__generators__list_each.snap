@@ -1,0 +1,16 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+assertion_line: 87
+expression: "run_js(\"each\", include_str!(\"generators/list_each.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+2
+3
+4
+5
+6
+["a!", "b!"]
+199999
