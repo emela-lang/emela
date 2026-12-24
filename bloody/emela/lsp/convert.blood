@@ -1,0 +1,397 @@
+/// Conversions between driver and LSP diagnostics, and between paths and URIs.
+///
+/// URIs are strings (`blsp` neither parses nor normalizes them). The Rust code builds them with
+/// `lsp_types::Uri::from_str`, which cannot fail on what [[emela.lsp.path_to_uri]] writes.
+namespace emela.lsp
+
+/// The `source` of every diagnostic the server publishes.
+pub const SOURCE: str = "emela"
+
+/// Pairs the LSP diagnostic with the file of its primary location. Diagnostics without a
+/// location attach to `anchor`. `uri_of` spells the files of related information.
+pub fn diagnostic(d: emela.driver.Diagnostic, sources: emela.driver.SourceDb, anchor: str, uri_of: str -> Option<str>) -> (str, blsp.Diagnostic) {
+    let path: str = anchor.clone()
+    let range = blsp.Range.zero()
+    match d.location {
+        .Some(.Span(span)) => {
+            path = sources.file(span.file).path().to_owned()
+            range = span_range(sources, span)
+        }
+        .Some(.File(file)) => path = sources.file(file).path().to_owned()
+        .Some(.Path(p)) => path = p.clone()
+        .None => {}
+    }
+    let message = d.message.clone()
+    for note in d.notes {
+        message.push("\nnote: ")
+        message.push(note)
+    }
+    let related: Vec<blsp.DiagnosticRelatedInformation> = []
+    for label in d.labels {
+        let label_path: str = sources.file(label.span.file).path().to_owned()
+        let .Some(uri) = uri_of(label_path) else {
+            continue
+        }
+        related.push(blsp.DiagnosticRelatedInformation {
+            location: blsp.Location { uri, range: span_range(sources, label.span) }
+            message: label.message.clone()
+        })
+    }
+    let severity = match d.severity {
+        .Error => blsp.DiagnosticSeverity.ERROR
+        .Warning => blsp.DiagnosticSeverity.WARNING
+    }
+    let code: Option<blsp.NumberOrString> = match d.code {
+        .Some(c) => .Some(.String(c.clone()))
+        .None => .None
+    }
+    let related_information: Option<Vec<blsp.DiagnosticRelatedInformation>> = if related.is_empty() { .None } else { .Some(related) }
+    let lsp = blsp.Diagnostic {
+        range
+        severity: .Some(severity)
+        code
+        source: .Some(SOURCE)
+        message
+        related_information
+    }
+    (path, lsp)
+}
+
+priv fn span_range(sources: emela.driver.SourceDb, span: emela.driver.Span) -> blsp.Range {
+    range(sources.file(span.file).line_index(), span.range)
+}
+
+/// The LSP range of a range of byte offsets.
+pub fn range(index: bline_index.LineIndex, r: bcst.TextRange) -> blsp.Range {
+    blsp.Range { start: position(index, r.start), end: position(index, r.end) }
+}
+
+/// The range of the whole of `text`, through its end.
+pub fn whole_range(text: str) -> blsp.Range {
+    let index = bline_index.LineIndex.new(text)
+    blsp.Range { start: blsp.Position.new(0, 0), end: position(index, index.len()) }
+}
+
+/// Converts to LSP's default position encoding (line and UTF-16 column). An offset past the end
+/// is the end.
+pub fn position(index: bline_index.LineIndex, offset: u32) -> blsp.Position {
+    let at = std.num.min(offset, index.len())
+    let lc = index.line_col(at)
+    let col = match index.to_wide(.Utf16, lc) {
+        .Some(wide) => wide.col
+        .None => lc.col
+    }
+    blsp.Position { line: lc.line, character: col }
+}
+
+/// The byte offset of an LSP position; `.None` if its line is past the last line. The column is
+/// not checked against the length of the line.
+pub fn offset(index: bline_index.LineIndex, p: blsp.Position) -> Option<u32> {
+    let wide = bline_index.WideLineCol { line: p.line, col: p.character }
+    let .Some(lc) = index.to_utf8(.Utf16, wide) else {
+        return .None
+    }
+    index.offset(lc)
+}
+
+/// The path of a `file:` URI; `.None` for other schemes. On Windows, the URI path `/c:/a/b`
+/// becomes `c:\a\b`.
+///
+/// The port targets Unix hosts; [[emela.lsp.windows_path]] is kept, and tested, for when Blood
+/// gains a Windows target.
+pub fn uri_to_path(uri: str) -> Option<str> {
+    if !uri.starts_with("file://") {
+        return .None
+    }
+    let rest: str = uri["file://".len()..].clone()
+    // Accept both `file://localhost/…` and `file:///…`.
+    let path: str = if rest.starts_with("localhost") { rest["localhost".len()..].clone() } else { rest }
+    if !path.starts_with("/") {
+        return .None
+    }
+    let end = path.len()
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    let bytes = percent_decode(path[0..end])?
+    let decoded = std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(decoded)
+}
+
+/// The `file:` URI of an absolute path. Percent-encodes everything except alphanumerics and
+/// `-._~/`, as VS Code does. `.None` when the path is not absolute (the Rust code gets that only
+/// on Windows, for UNC, device and relative paths; on Unix a server path is always absolute).
+pub fn path_to_uri(path: str) -> Option<str> {
+    let uri = "file://"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        if is_ascii_alphanumeric(b) || b == '/' || b == '-' || b == '.' || b == '_' || b == '~' {
+            uri.push(path[i..i + 1])
+        } else {
+            uri.push("%")
+            uri.push(hex_digit(b / 16))
+            uri.push(hex_digit(b % 16))
+        }
+    }
+    .Some(uri)
+}
+
+priv fn is_ascii_alphanumeric(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_alphabetic(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn hex_digit(n: u8) -> str {
+    "0123456789ABCDEF"[n.to_u64()..n.to_u64() + 1].clone()
+}
+
+/// The URI path (before percent-encoding) of a Windows path: `/C:/a/b` for a drive path, and
+/// `/a/b` for a path rooted without a drive. Both `\` and `/` separate. Plain string handling, so
+/// that it is tested on every platform.
+pub fn windows_uri_path(path: str) -> Option<str> {
+    // `std::fs::canonicalize` returns verbatim paths (`\\?\C:\…`). `\\?\UNC\…` is left with
+    // `UNC\…`, which is relative below.
+    let verbatim = "\\\\?\\"
+    let stripped: str = if path.starts_with(verbatim) { path[verbatim.len()..].clone() } else { path.clone() }
+    let p = stripped.replace("\\", "/")
+    if split_drive(p) is .Some((drive, rest)) {
+        // `C:` and `C:a` are relative to the drive's current directory.
+        if rest.starts_with("/") {
+            return .Some("/$drive:$rest")
+        }
+        return .None
+    }
+    // `//…` is UNC or a device path (`\\.\…`).
+    if p.starts_with("/") && !p.starts_with("//") { .Some(p) } else { .None }
+}
+
+/// The Windows path of a URI path (after percent-decoding), the inverse of
+/// [[emela.lsp.windows_uri_path]].
+pub fn windows_path(uri_path: str) -> str {
+    let p: str = uri_path.clone()
+    if uri_path.starts_with("/") {
+        if split_drive(uri_path[1..]) is .Some((drive, rest)) {
+            if rest.is_empty() {
+                p = "$drive:/"
+            } else if rest.starts_with("/") {
+                p = "$drive:$rest"
+            }
+        }
+    }
+    p.replace("/", "\\")
+}
+
+/// Splits `C:rest` into the drive letter and `rest`.
+priv fn split_drive(path: str) -> Option<(str, str)> {
+    if path.len() < 2 || !is_ascii_alphabetic(path.byte(0)) || path.byte(1) != ':' {
+        return .None
+    }
+    .Some((path[0..1].clone(), path[2..].clone()))
+}
+
+/// `.None` for a `%` without two hex digits after it. As Rust's `u8::from_str_radix`, a `+`
+/// counts as a sign before one digit (`%+A` is the byte 10).
+priv fn percent_decode(s: str) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' {
+            if i + 3 > s.len() || !s.is_char_boundary(i + 1) || !s.is_char_boundary(i + 3) {
+                return .None
+            }
+            out.push(hex_byte(s.byte(i + 1), s.byte(i + 2))?)
+            i += 3
+        } else {
+            out.push(b)
+            i += 1
+        }
+    }
+    .Some(out)
+}
+
+priv fn hex_byte(a: u8, b: u8) -> Option<u8> {
+    let low = hex_value(b)?
+    if a == '+' {
+        return .Some(low)
+    }
+    let high = hex_value(a)?
+    .Some(high * 16 + low)
+}
+
+priv fn hex_value(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' {
+        .Some(b - '0')
+    } else if b >= 'a' && b <= 'f' {
+        .Some(b - 'a' + 10)
+    } else if b >= 'A' && b <= 'F' {
+        .Some(b - 'A' + 10)
+    } else {
+        .None
+    }
+}
+
+/// A document symbol of the driver, with its children nested.
+pub fn document_symbol(index: bline_index.LineIndex, symbol: emela.driver.DocumentSymbol) -> blsp.DocumentSymbol {
+    let children: Option<Vec<blsp.DocumentSymbol>> = if symbol.children.is_empty() {
+        .None
+    } else {
+        let nested: Vec<blsp.DocumentSymbol> = []
+        for child in symbol.children {
+            nested.push(document_symbol(index, child))
+        }
+        .Some(nested)
+    }
+    blsp.DocumentSymbol {
+        name: symbol.name.clone()
+        kind: symbol_kind(symbol.kind)
+        range: range(index, symbol.range)
+        selection_range: range(index, symbol.selection)
+        children
+    }
+}
+
+pub fn symbol_kind(kind: emela.driver.SymbolKind) -> blsp.SymbolKind {
+    match kind {
+        .Fn => blsp.SymbolKind.FUNCTION
+        .Type | .Error => blsp.SymbolKind.STRUCT
+        .Enum => blsp.SymbolKind.ENUM
+        .Variant => blsp.SymbolKind.ENUM_MEMBER
+        .Const => blsp.SymbolKind.CONSTANT
+        .Effect | .Trait => blsp.SymbolKind.INTERFACE
+        .Op | .Method => blsp.SymbolKind.METHOD
+        .LocalFn => blsp.SymbolKind.FUNCTION
+        .Handler => blsp.SymbolKind.CLASS
+        .Layer | .Impl => blsp.SymbolKind.NAMESPACE
+        .Field => blsp.SymbolKind.FIELD
+    }
+}
+
+priv fn documentation(text: str) -> blsp.Documentation {
+    .MarkupContent(blsp.MarkupContent { kind: .Markdown, value: text.clone() })
+}
+
+/// The signature help of the driver. Parameter ranges are UTF-16 offsets into the label.
+pub fn signature_help(info: emela.driver.SignatureInfo) -> blsp.SignatureHelp {
+    let parameters: Vec<blsp.ParameterInformation> = []
+    for (start, end) in info.params {
+        let a = bline_index.WideEncoding.Utf16.measure(info.label[0..start]).to_u32()
+        let b = bline_index.WideEncoding.Utf16.measure(info.label[0..end]).to_u32()
+        parameters.push(blsp.ParameterInformation { label: .LabelOffsets(a, b) })
+    }
+    let active: Option<u32> = match info.active {
+        .Some(i) => .Some(i.to_u32())
+        .None => .None
+    }
+    let doc: Option<blsp.Documentation> = match info.documentation {
+        .Some(d) => .Some(documentation(d))
+        .None => .None
+    }
+    blsp.SignatureHelp {
+        signatures: [blsp.SignatureInformation { label: info.label.clone(), documentation: doc, parameters: .Some(parameters), active_parameter: active }]
+        active_signature: .Some(0)
+        active_parameter: active
+    }
+}
+
+/// The modifier on capability values. Not one of LSP's predefined modifiers.
+pub const CAPABILITY_MODIFIER: str = "capability"
+
+/// Token types and modifiers, indexed by [[emela.lsp.semantic_tokens]].
+pub fn semantic_tokens_legend() -> blsp.SemanticTokensLegend {
+    blsp.SemanticTokensLegend {
+        token_types: [blsp.SemanticTokenType.VARIABLE]
+        token_modifiers: [blsp.SemanticTokenModifier { value: CAPABILITY_MODIFIER }]
+    }
+}
+
+/// Encodes tokens in position order as relative positions (UTF-16). A token does not span lines,
+/// since each is a name.
+pub fn semantic_tokens(index: bline_index.LineIndex, tokens: [emela.driver.SemanticToken]) -> blsp.SemanticTokens {
+    let data: Vec<blsp.SemanticToken> = []
+    let last = blsp.Position.new(0, 0)
+    for token in tokens {
+        let start = position(index, token.range.start)
+        let end = position(index, token.range.end)
+        if end.line != start.line {
+            continue
+        }
+        let (token_type, token_modifiers_bitset): (u32, u32) = match token.kind {
+            .Capability => (0, 1)
+        }
+        data.push(blsp.SemanticToken {
+            delta_line: start.line - last.line
+            delta_start: if start.line == last.line { start.character - last.character } else { start.character }
+            length: end.character - start.character
+            token_type
+            token_modifiers_bitset
+        })
+        last = start
+    }
+    blsp.SemanticTokens { result_id: .None, data }
+}
+
+pub fn code_action_kind(kind: emela.driver.CodeActionKind) -> blsp.CodeActionKind {
+    match kind {
+        .QuickFix => blsp.CodeActionKind.QUICKFIX
+        .RefactorRewrite => blsp.CodeActionKind.REFACTOR_REWRITE
+    }
+}
+
+/// `index` is the driver's ordering; it becomes `sortText` to preserve that order.
+pub fn completion_item(index: u64, item: emela.driver.Completion) -> blsp.CompletionItem {
+    let kind = match item.kind {
+        .Local => blsp.CompletionItemKind.VARIABLE
+        .Fn => blsp.CompletionItemKind.FUNCTION
+        .Const => blsp.CompletionItemKind.CONSTANT
+        .Ctor => blsp.CompletionItemKind.CONSTRUCTOR
+        .Type | .Error => blsp.CompletionItemKind.STRUCT
+        .Enum => blsp.CompletionItemKind.ENUM
+        .Effect | .Trait => blsp.CompletionItemKind.INTERFACE
+        .Handler | .Layer => blsp.CompletionItemKind.CLASS
+        .Method => blsp.CompletionItemKind.METHOD
+        .Field => blsp.CompletionItemKind.FIELD
+        .Module => blsp.CompletionItemKind.MODULE
+        .Keyword => blsp.CompletionItemKind.KEYWORD
+        .Label => blsp.CompletionItemKind.PROPERTY
+    }
+    let doc: Option<blsp.Documentation> = match item.documentation {
+        .Some(d) => .Some(documentation(d))
+        .None => .None
+    }
+    let sort = "$index"
+    while sort.len() < 5 {
+        sort = "0$sort"
+    }
+    blsp.CompletionItem {
+        label: item.label.clone()
+        kind: .Some(kind)
+        detail: item.detail.clone()
+        documentation: doc
+        sort_text: .Some(sort)
+        insert_text: item.insert_text.clone()
+    }
+}
+
+/// Type hints start with `:`, so they get no left padding; other hints do.
+pub fn inlay_hint(index: bline_index.LineIndex, hint: emela.driver.InlayHint) -> blsp.InlayHint {
+    let kind = match hint.kind {
+        .Type | .Signature => blsp.InlayHintKind.TYPE
+        .Effect => blsp.InlayHintKind.PARAMETER
+    }
+    blsp.InlayHint {
+        position: position(index, hint.offset)
+        label: .String(hint.label.clone())
+        kind: .Some(kind)
+        padding_left: .Some(!(hint.kind is .Type))
+    }
+}

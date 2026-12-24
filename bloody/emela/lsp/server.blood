@@ -1,0 +1,1331 @@
+/// The server: handles messages, updates open files and republishes diagnostics.
+///
+/// The Rust `Server` owns a `Connection` whose channels another thread fills, and a closure that
+/// makes a fresh frontend for every analysis. Here [[emela.lsp.Server]] is the same state without
+/// I/O: what it sends collects in an outbox, and the frontend is named by [[emela.lsp.Frontend]]
+/// (a closure cannot be kept in a field). The drivers are [[emela.lsp.Serve]] (`serve`, the
+/// lifecycle of `emela lsp`) and [[emela.lsp.Session]] (one message at a time, for the browser).
+///
+/// File access goes through the service [[emela.driver.FileSystem]] in scope (the Rust `Fs`): the
+/// server provides [[emela.lsp.OverlayFs]] over it where it reads what a check reads, and uses it
+/// as it is to normalize paths, as the Rust `Overlay::normalize` asks the inner file system.
+namespace emela.lsp
+
+/// The project marker file (spec 4.1). Diagnostics without a location attach to it.
+pub const PROJECT_FILE: str = "Pome.toml"
+
+/// The lock next to `Pome.toml` (spec 4.7). Whether it exists decides E2306.
+pub const LOCK_FILE: str = "Pome.lock"
+
+/// The id of the one request the server sends. A string, so it never collides with the client's
+/// own numbering in logs.
+pub const REGISTER_WATCHERS_ID: str = "emela/watchFiles"
+
+/// The files whose contents on disk can change a check, as glob patterns for the client's file
+/// watcher: sources, manifests and locks at any depth (nested projects included).
+pub fn watched_globs() -> Vec<str> {
+    ["**/*.emel", "**/Pome.toml", "**/Pome.lock"]
+}
+
+/// What the server announces. Text is synced in full.
+pub fn capabilities() -> blsp.ServerCapabilities {
+    blsp.ServerCapabilities {
+        text_document_sync: .Some(.Options(blsp.TextDocumentSyncOptions {
+            open_close: .Some(true)
+            change: .Some(blsp.TextDocumentSyncKind.FULL)
+            save: .Some(.SaveOptions(blsp.SaveOptions { include_text: .Some(false) }))
+        }))
+        document_formatting_provider: .Some(.Left(true))
+        hover_provider: .Some(.Simple(true))
+        definition_provider: .Some(.Left(true))
+        references_provider: .Some(.Left(true))
+        document_highlight_provider: .Some(.Left(true))
+        workspace_symbol_provider: .Some(.Left(true))
+        folding_range_provider: .Some(.Simple(true))
+        selection_range_provider: .Some(.Simple(true))
+        type_definition_provider: .Some(.Simple(true))
+        implementation_provider: .Some(.Simple(true))
+        document_symbol_provider: .Some(.Left(true))
+        document_link_provider: .Some(blsp.DocumentLinkOptions { resolve_provider: .Some(false) })
+        signature_help_provider: .Some(blsp.SignatureHelpOptions { trigger_characters: .Some(["(", ","]) })
+        rename_provider: .Some(.Right(blsp.RenameOptions { prepare_provider: .Some(true) }))
+        inlay_hint_provider: .Some(.Left(true))
+        semantic_tokens_provider: .Some(.SemanticTokensOptions(blsp.SemanticTokensOptions {
+            legend: semantic_tokens_legend()
+            range: .Some(true)
+            full: .Some(.Bool(true))
+        }))
+        code_action_provider: .Some(.Options(blsp.CodeActionOptions {
+            code_action_kinds: .Some([blsp.CodeActionKind.REFACTOR_REWRITE, blsp.CodeActionKind.QUICKFIX])
+        }))
+        // `@` opens attribute names (`[lsp.completion]`).
+        completion_provider: .Some(blsp.CompletionOptions { trigger_characters: .Some([".", "@"]) })
+    }
+}
+
+/// The frontend every analysis checks with (the Rust `make_frontend` closure, which the CLI and
+/// the tests pass as `Typecheck::default` or `ParseOnly::new`). Each check gets a fresh one.
+@derive(Copy, Eq, Show)
+pub enum Frontend {
+    /// [[emela.driver.ParseOnly]]: syntax diagnostics only, and no answers that need names or
+    /// types.
+    ParseOnly
+    /// [[emela.driver.Typecheck]]: the frontend of `emela check`.
+    Typecheck
+}
+
+/// The program a check produced (the Rust `F::Program`): nothing for
+/// [[emela.lsp.Frontend.ParseOnly]], the typed program for [[emela.lsp.Frontend.Typecheck]]. A
+/// `Vec` of at most one rather than an enum, since `get_view` lends the program where a `match`
+/// would copy it.
+pub struct Program {
+    priv typed: Vec<emela.driver.TypedProgram>
+}
+
+/// The typed program of a check, if the frontend gave one.
+pub fn typed(c: Checked<Program>) -> Option<view emela.driver.TypedProgram> from { c } {
+    let .Some(p) = c.program.get_view(0) else {
+        return .None
+    }
+    p.typed.get_view(0)
+}
+
+/// Whether a message changed what diagnostics depend on (the Rust `Step`).
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// An open file, or a file on disk that a check reads, changed, so diagnostics must be
+    /// republished.
+    Changed
+    Unchanged
+    Exit
+}
+
+priv struct Document {
+    /// The absolute path the driver uses.
+    path: str
+    version: i32
+}
+
+priv struct Folder {
+    /// The path as it came from the editor.
+    original: str
+    /// The absolute path the driver uses (symlinks resolved).
+    path: str
+}
+
+pub struct Server {
+    priv frontend: Frontend
+    priv overlay: Overlay
+    /// Shared by diagnostics and requests, so the requests that follow an edit reuse its check.
+    priv checks: CheckCache<Program>
+    /// Folders with a `Pome.toml` are analyzed even if no file is open.
+    priv workspace: Vec<Folder>
+    /// By URI as the editor spells it.
+    priv documents: Map<str, Document>
+    /// Paths that diagnostics were last published for, with the URI used. When a file's
+    /// diagnostics go away, an empty array is sent. Compared by path because the same file can
+    /// come with differently encoded URIs (`%` escapes).
+    priv published: Map<str, str>
+    /// The copies of the bundled core and std (`[lsp.bundled-source]`). `.None` when the server
+    /// writes none.
+    priv copies: Option<Copies>
+    /// What the server sends, in order.
+    priv outbox: Vec<blsp.Message>
+}
+
+pub fn Server.new(frontend: Frontend) -> Server {
+    Server {
+        frontend
+        overlay: Overlay.new()
+        checks: CheckCache.new<Program>()
+        workspace: []
+        documents: Map.new()
+        published: Map.new()
+        copies: .None
+        outbox: []
+    }
+}
+
+/// Writes the copies of the bundled core and std under `bundled` (`[lsp.bundled-source]`).
+pub fn Server.set_bundled(mut s: Server, bundled: Bundled) {
+    s.copies = .Some(Copies.new(bundled))
+}
+
+/// Takes what the server has to send, in order.
+pub fn Server.take_outbox(mut s: Server) -> Vec<blsp.Message> {
+    std.mem.take(mut s.outbox)
+}
+
+/// Sends a message to the client.
+pub fn Server.send(mut s: Server, move m: blsp.Message) {
+    s.outbox.push(m)
+}
+
+/// Reads the workspace folders, or the root URI of an old client that sends no folders.
+pub fn Server.set_workspace(mut s: Server, params: blsp.InitializeParams) needs { emela.driver.FileSystem } {
+    let uris: Vec<str> = []
+    match params.workspace_folders {
+        .Some(folders) if !folders.is_empty() => {
+            for f in folders {
+                uris.push(f.uri.clone())
+            }
+        }
+        _ => {
+            if params.root_uri is .Some(root) {
+                uris.push(root.clone())
+            }
+        }
+    }
+    let folders: Vec<Folder> = []
+    for uri in uris {
+        if uri_to_path(uri) is .Some(original) {
+            folders.push(Folder { path: normalize(original), original })
+        }
+    }
+    s.workspace = folders
+}
+
+/// Whether the client lets the server register `workspace/didChangeWatchedFiles` with
+/// `client/registerCapability`. A client without it may still send the notification on its own,
+/// and it is handled the same way.
+pub fn can_register_watchers(capabilities: blsp.ClientCapabilities) -> bool {
+    let .Some(workspace) = capabilities.workspace else {
+        return false
+    }
+    let .Some(watched) = workspace.did_change_watched_files else {
+        return false
+    }
+    watched.dynamic_registration ?? false
+}
+
+/// Asks the client to watch [[emela.lsp.watched_globs]]. Sent once the handshake, `initialized`
+/// included, has finished, and before the first analysis. The kind is left out, so creation,
+/// change and deletion are all reported.
+pub fn Server.register_watchers(mut s: Server) {
+    let watchers: Vec<blsp.FileSystemWatcher> = []
+    for glob in watched_globs() {
+        watchers.push(blsp.FileSystemWatcher { glob_pattern: .String(glob.clone()) })
+    }
+    let options = blsp.DidChangeWatchedFilesRegistrationOptions { watchers }
+    let params = blsp.RegistrationParams {
+        registrations: [blsp.Registration {
+            id: blsp.method.DID_CHANGE_WATCHED_FILES
+            method: blsp.method.DID_CHANGE_WATCHED_FILES
+            register_options: .Some(blsp.Any.from<blsp.DidChangeWatchedFilesRegistrationOptions>(options))
+        }]
+    }
+    s.send(.Request(blsp.Request.new<blsp.RegistrationParams>(.Str(REGISTER_WATCHERS_ID), blsp.method.REGISTER_CAPABILITY, params)))
+}
+
+/// Handles a message other than `shutdown`, which the drivers answer. The only request the server
+/// sends is the watcher registration; if the client refuses it, diagnostics still follow open,
+/// change, save and close, so the answer, success or error, changes nothing.
+pub fn Server.handle(mut s: Server, move m: blsp.Message) -> Step needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    match move m {
+        .Request(r) => {
+            s.request(r)
+            .Unchanged
+        }
+        .Notification(n) => s.notification(n)
+        .Response(_) => .Unchanged
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Notifications
+
+priv fn Server.notification(mut s: Server, n: blsp.Notification) -> Step needs { emela.driver.FileSystem } {
+    if n.method == blsp.method.EXIT {
+        return .Exit
+    }
+    if n.method == blsp.method.DID_OPEN {
+        let .Ok(p) = try n.params_as<blsp.DidOpenTextDocumentParams>() else {
+            return .Unchanged
+        }
+        let d = p.text_document
+        return s.open(d.uri, d.version, d.text)
+    }
+    if n.method == blsp.method.DID_CHANGE {
+        let .Ok(p) = try n.params_as<blsp.DidChangeTextDocumentParams>() else {
+            return .Unchanged
+        }
+        // Full sync, so the last change is the whole new text.
+        if p.content_changes.is_empty() {
+            return .Unchanged
+        }
+        let .Some(change) = p.content_changes.get_view(p.content_changes.len() - 1) else {
+            return .Unchanged
+        }
+        return s.open(p.text_document.uri, p.text_document.version, change.text)
+    }
+    if n.method == blsp.method.DID_SAVE {
+        let .Ok(p) = try n.params_as<blsp.DidSaveTextDocumentParams>() else {
+            return .Unchanged
+        }
+        let uri = p.text_document.uri
+        if p.text is .Some(text) {
+            if s.documents.lookup(uri) is .Some(d) {
+                return s.open(uri, d.version, text)
+            }
+        }
+        // Open contents are already overlaid, but other files on disk may have changed, so
+        // reanalyze.
+        return .Changed
+    }
+    if n.method == blsp.method.DID_CLOSE {
+        let .Ok(p) = try n.params_as<blsp.DidCloseTextDocumentParams>() else {
+            return .Unchanged
+        }
+        return match s.documents.shift_remove(p.text_document.uri) {
+            .Some(d) => {
+                s.overlay.remove(d.path)
+                .Changed
+            }
+            .None => .Unchanged
+        }
+    }
+    if n.method == blsp.method.DID_CHANGE_WATCHED_FILES {
+        let .Ok(p) = try n.params_as<blsp.DidChangeWatchedFilesParams>() else {
+            return .Unchanged
+        }
+        for event in p.changes {
+            if s.affects_check(event) {
+                return .Changed
+            }
+        }
+        return .Unchanged
+    }
+    .Unchanged
+}
+
+/// Whether a change on disk can change diagnostics. Every analysis checks all workspace projects
+/// and the projects and single files of all open documents from scratch, so a relevant change
+/// just makes the next analysis run.
+///
+/// - An open document is read from its buffer, not the disk, so a change to it on disk does not
+///   matter until it is closed (closing re-reads the disk).
+/// - A check reads only sources, `Pome.toml` and `Pome.lock`. Other files are ignored, since a
+///   client may watch more than the server registered.
+/// - Any deletion counts: deleting a directory can be reported as one event for the directory,
+///   without events for the sources in it.
+priv fn Server.affects_check(s: Server, event: blsp.FileEvent) -> bool needs { emela.driver.FileSystem } {
+    let .Some(path) = uri_to_path(event.uri) else {
+        return false
+    }
+    let name: str = emela.resolve.path.file_name(path) ?? ""
+    let read_by_check = emela.resolve.path.extension(path) == .Some("emel") || name == PROJECT_FILE || name == LOCK_FILE
+    if !read_by_check && event.typ != blsp.FileChangeType.DELETED {
+        return false
+    }
+    let normalized = normalize(path)
+    for d in s.documents.values_view() {
+        if d.path == normalized {
+            return false
+        }
+    }
+    true
+}
+
+/// URIs other than `file:` are ignored, and so are documents under the directory of copies of the
+/// bundled core and std: their contents are not read and they are not checked
+/// (`[lsp.bundled-source]`).
+priv fn Server.open(mut s: Server, uri: str, version: i32, text: str) -> Step needs { emela.driver.FileSystem } {
+    let .Some(path) = uri_to_path(uri) else {
+        return .Unchanged
+    }
+    if s.place(path) != .Outside {
+        return .Unchanged
+    }
+    let normalized: str = match s.documents.lookup(uri) {
+        .Some(d) => d.path
+        .None => normalize(path)
+    }
+    s.overlay.set(normalized, text)
+    s.documents.insert(uri.clone(), Document { path: normalized, version })
+    .Changed
+}
+
+priv fn Server.place(s: Server, path: str) -> Place needs { emela.driver.FileSystem } {
+    match s.copies {
+        .Some(c) => c.place(path)
+        .None => .Outside
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Diagnostics
+
+/// Checks the projects of all open files and all workspace projects. Returns diagnostics per
+/// file path, in path order.
+pub fn Server.analyze(mut s: Server) -> Vec<(str, Vec<blsp.Diagnostic>)> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let result: Map<str, Vec<blsp.Diagnostic>> = Map.new()
+    let inputs: Vec<emela.driver.Input> = []
+    let overlay = s.overlay.clone()
+    provide { OverlayFs(overlay) } {
+        for folder in s.workspace {
+            // A folder without `Pome.toml` is handled per open file, as standalone files.
+            if (try emela.driver.Input.resolve(folder.path)) is .Ok(input) {
+                inputs.push(input)
+            }
+        }
+        for path in s.document_paths() {
+            match (try resolve_project(path)) {
+                .Ok(input) => {
+                    if !inputs.contains(input) {
+                        inputs.push(input)
+                    }
+                }
+                .Err(diagnostic) => {
+                    // E.g. outside the source root. Attach to the start of the open file.
+                    let lsp = s.convert(diagnostic, emela.driver.SourceDb.new(), path).1
+                    push_diagnostic(mut result, path, lsp, false)
+                }
+            }
+        }
+    }
+    for input in move inputs {
+        let (input, problem) = provide { OverlayFs(overlay) } { with_dependencies(input) }
+        s.check(input)
+        let checked = s.checks.front()
+        // Diagnostics without a location attach to the entry, or to `Pome.toml` if none.
+        let anchor: str = input.entry ?? emela.resolve.path.join(input.base, PROJECT_FILE)
+        let all: Vec<emela.driver.Diagnostic> = checked.analysis.diagnostics.clone()
+        if problem is .Some(p) {
+            all.push(p)
+        }
+        for d in all {
+            let (path, lsp) = s.convert(d, checked.analysis.sources, anchor)
+            // Several standalone files open in the same directory would duplicate the
+            // diagnostic.
+            push_diagnostic(mut result, path, lsp, true)
+        }
+    }
+    let paths: Vec<str> = []
+    for p in result.keys_view() {
+        paths.push(p.clone())
+    }
+    paths.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    let out: Vec<(str, Vec<blsp.Diagnostic>)> = []
+    for p in paths {
+        out.push((p.clone(), result.lookup(p) ?? []))
+    }
+    out
+}
+
+priv fn push_diagnostic(mut result: Map<str, Vec<blsp.Diagnostic>>, path: str, lsp: blsp.Diagnostic, dedup: bool) {
+    let list: Vec<blsp.Diagnostic> = result.shift_remove(path) ?? []
+    if !dedup || !list.contains(lsp) {
+        list.push(lsp.clone())
+    }
+    result.insert(path.clone(), list)
+}
+
+/// The paths of the open documents, sorted as Rust sorts `PathBuf`s.
+pub fn Server.document_paths(s: Server) -> Vec<str> {
+    let paths: Vec<str> = []
+    for d in s.documents.values_view() {
+        paths.push(d.path.clone())
+    }
+    paths.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    paths
+}
+
+/// The input that checks `path`: its project from the project directory, like
+/// `emela check <project>`, or the single file.
+priv fn resolve_project(path: str) -> emela.driver.Input needs { emela.driver.FileSystem } fails { emela.driver.Diagnostic } {
+    let input = emela.driver.Input.resolve(path)?
+    if !input.single_file {
+        return emela.driver.Input.resolve(input.base)?
+    }
+    input
+}
+
+priv fn Server.convert(s: Server, d: emela.driver.Diagnostic, sources: emela.driver.SourceDb, anchor: str) -> (str, blsp.Diagnostic) {
+    diagnostic(d, sources, anchor) { p => s.uri_of(p) }
+}
+
+/// Uses the editor's URI for open files. Otherwise, a path under a workspace folder is joined
+/// onto the folder path as the editor sent it: sending a symlink-resolved path would make the
+/// editor treat it as a different file.
+pub fn Server.uri_of(s: Server, path: str) -> Option<str> {
+    uri_in(s.documents, s.workspace, path)
+}
+
+priv fn uri_in(documents: Map<str, Document>, workspace: Vec<Folder>, path: str) -> Option<str> {
+    for uri in documents.keys_view() {
+        if documents.get_view(uri) is .Some(d) && d.path == path {
+            return .Some(uri.clone())
+        }
+    }
+    for folder in workspace {
+        if emela.resolve.path.strip_prefix(path, folder.path) is .Some(rest) {
+            return path_to_uri(emela.resolve.path.join(folder.original, rest))
+        }
+    }
+    path_to_uri(path)
+}
+
+/// Sends the diagnostics of an analysis, clearing the files that had diagnostics before and have
+/// none now.
+pub fn Server.publish(mut s: Server, move diagnostics: Vec<(str, Vec<blsp.Diagnostic>)>) {
+    let published: Map<str, str> = Map.new()
+    for (path, _) in diagnostics {
+        if s.uri_of(path) is .Some(uri) {
+            published.insert(path.clone(), uri)
+        }
+    }
+    // Send an empty array to clear files that had diagnostics before but have none now, and the
+    // old URI of files whose URI spelling changed. Clearing goes first so that new diagnostics
+    // survive even if the editor treats both spellings as the same file.
+    let cleared: Vec<str> = []
+    for path in s.published.keys_view() {
+        let uri: str = s.published.lookup(path) ?? ""
+        if published.lookup(path) != .Some(uri.clone()) {
+            cleared.push(uri)
+        }
+    }
+    cleared.sort()
+    for uri in cleared {
+        s.publish_one(uri, [])
+    }
+    for (path, list) in move diagnostics {
+        if published.lookup(path) is .Some(uri) {
+            s.publish_one(uri, list)
+        }
+    }
+    s.published = published
+}
+
+priv fn Server.publish_one(mut s: Server, uri: str, move diagnostics: Vec<blsp.Diagnostic>) {
+    let version: Option<i32> = match s.documents.lookup(uri) {
+        .Some(d) => .Some(d.version)
+        .None => .None
+    }
+    let params = blsp.PublishDiagnosticsParams { uri: uri.clone(), diagnostics, version }
+    s.send(.Notification(blsp.Notification.new<blsp.PublishDiagnosticsParams>(blsp.method.PUBLISH_DIAGNOSTICS, params)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checking
+
+/// Makes the check of `input` the most recent entry of the cache, checking it unless the cached
+/// one is still good (`[lsp.project]`). The file system in scope is the overlay's base.
+pub fn Server.check(mut s: Server, input: emela.driver.Input) needs { emela.driver.FileSystem } {
+    let overlay = s.overlay.clone()
+    provide { OverlayFs(overlay) } {
+        if s.checks.reuse(input) {
+            return
+        }
+        let log = Recorder.start()
+        let checked: Checked<Program> = provide { Recorder(log) } { run_check(s.frontend, input) }
+        s.checks.insert(input, Recorder.finish(move log), move checked)
+    }
+}
+
+/// `emela.driver.check` with a fresh frontend.
+priv fn run_check(frontend: Frontend, input: emela.driver.Input) -> Checked<Program> needs { emela.driver.FileSystem } {
+    match frontend {
+        .ParseOnly => {
+            let f = emela.driver.ParseOnly.new()
+            let out: emela.driver.Analyzed<()> = emela.driver.check(input, mut f)
+            let program: Vec<Program> = if out.program.is_some() { [Program { typed: [] }] } else { [] }
+            Checked { analysis: out.analysis, program }
+        }
+        .Typecheck => {
+            let f = emela.driver.Typecheck.default()
+            let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+            let program: Vec<Program> = match move out.program {
+                .Some(p) => [Program { typed: [p] }]
+                .None => []
+            }
+            Checked { analysis: out.analysis, program }
+        }
+    }
+}
+
+/// Adds the project's dependencies from the cache. The language server does not go to the
+/// network (spec 4.7): a dependency missing from the cache, or a missing lock, is a diagnostic on
+/// `Pome.toml`, and the project is checked without dependencies. The test root and
+/// `[dev-dependencies]` are read too, like `emela check`.
+pub fn with_dependencies(move input: emela.driver.Input) -> (emela.driver.Input, Option<emela.driver.Diagnostic>) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if input.single_file {
+        return (input, .None)
+    }
+    let with_tests = input.with_tests()
+    let home: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(h) => .Some(h)
+        .None => std.sys.Env.var("USERPROFILE")
+    }
+    let result: Result<emela.driver.Dependencies, emela.pome.project.PomeError> = try {
+        let config = emela.pome.fetch.Config.from_env(home) { k => std.sys.Env.var(k) } catch {
+            e => fail emela.pome.project.PomeError.Usage(e.message.clone())
+        }
+        config.sources.clear()
+        let fetcher = emela.pome.fetch.Fetcher.new(config)
+        provide { emela.pome.fetch.Transport.Offline, emela.pome.fetch.Progress.Silent } {
+            emela.driver.project_dependencies(with_tests.base, fetcher, true)?
+        }
+    }
+    match move result {
+        .Ok(dependencies) => {
+            with_tests.dependencies = dependencies
+            (with_tests, .None)
+        }
+        .Err(e) => {
+            let d = emela.driver.Diagnostic.error("the dependencies cannot be used: $e")
+                .with_code(emela.driver.code.DEPENDENCIES_NOT_READY)
+                .with_note("run `emela pome install` to get them")
+                .at(.Path(emela.resolve.path.join(with_tests.base, PROJECT_FILE)))
+            (with_tests, .Some(d))
+        }
+    }
+}
+
+/// The absolute path the driver uses. `.None` under the directory of copies of the bundled core
+/// and std, whose documents are not checked (`[lsp.bundled-source]`).
+pub fn Server.path_of(s: Server, uri: str) -> Option<str> needs { emela.driver.FileSystem } {
+    if s.documents.lookup(uri) is .Some(d) {
+        return .Some(d.path)
+    }
+    let path = uri_to_path(uri)?
+    if s.place(path) != .Outside {
+        return .None
+    }
+    .Some(normalize(path))
+}
+
+/// Checks the project containing the file (or just the file if it is standalone), as the most
+/// recent check of the cache, and returns the file in it. `.None` when the file cannot be
+/// checked or the check produced no program.
+///
+/// The check is reused only while every file it read is unchanged ([[emela.lsp.CheckCache]]), so
+/// an answer is never computed from contents older than the request (`[lsp.project]`).
+pub fn Server.check_file(mut s: Server, uri: str) -> Option<emela.driver.FileId> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let path = s.path_of(uri)?
+    let overlay = s.overlay.clone()
+    let input = provide { OverlayFs(overlay) } {
+        let resolved = (try resolve_project(path)).ok()?
+        with_dependencies(resolved).0
+    }
+    s.check(input)
+    let checked = s.checks.front()
+    if checked.program.is_empty() {
+        return .None
+    }
+    checked.analysis.sources.file_id(path)
+}
+
+/// [[emela.lsp.Server.check_file]] and the offset of `position` in the file.
+pub fn Server.check_at(mut s: Server, position: blsp.TextDocumentPositionParams) -> Option<(emela.driver.FileId, u32)> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let file = s.check_file(position.text_document.uri)?
+    let at = offset(s.checks.front().analysis.sources.file(file).line_index(), position.position)?
+    .Some((file, at))
+}
+
+/// [[emela.lsp.Server.check_at]], or for a position in an opened copy of a bundled module, any
+/// check and the bundled module's file in it (`[lsp.bundled-source]`). Only definition,
+/// typeDefinition and hover answer in a copy.
+pub fn Server.check_at_or_copy(mut s: Server, position: blsp.TextDocumentPositionParams) -> Option<(emela.driver.FileId, u32)> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(rel) = s.copy_of(position.text_document.uri) else {
+        return s.check_at(position)
+    }
+    let dir = s.copies?.dir()?
+    // Every check reads the bundled modules, so a check of nothing gives them. Its root is the
+    // directory of copies, read shallowly as a single file's directory is, which holds no `.emel`
+    // of its own; the contents of the copies are not read.
+    let input = emela.driver.Input {
+        root: dir.clone()
+        entry: .None
+        library_only: false
+        base: dir.clone()
+        single_file: true
+        dependencies: emela.driver.Dependencies {}
+        tests: .None
+        experimental: []
+    }
+    s.check(input)
+    let checked = s.checks.front()
+    if checked.program.is_empty() {
+        return .None
+    }
+    let file = checked.analysis.bundled_file(rel)?
+    let at = offset(checked.analysis.sources.file(file).line_index(), position.position)?
+    .Some((file, at))
+}
+
+/// The path of the copy relative to the directory of copies, if the document is under the
+/// directory of the running version.
+priv fn Server.copy_of(s: Server, uri: str) -> Option<str> needs { emela.driver.FileSystem } {
+    let path = uri_to_path(uri)?
+    match s.place(path) {
+        .Copy(rel) => .Some(rel)
+        _ => .None
+    }
+}
+
+/// A target in a bundled module is in its copy, which is written here the first time it is
+/// needed (`[lsp.bundled-source]`). `.None` if the copies cannot be written. The target is in
+/// the most recent check.
+pub fn Server.location(mut s: Server, target: emela.driver.NavTarget) -> Option<blsp.Location> needs { std.sys.Fs, std.sys.Stdio } {
+    let analysis = s.checks.front().analysis
+    location_of(mut s.copies, s.documents, s.workspace, analysis, target)
+}
+
+/// [[emela.lsp.Server.location]] in a check that is not in the cache.
+pub fn Server.location_in(mut s: Server, analysis: emela.driver.Analysis, target: emela.driver.NavTarget) -> Option<blsp.Location> needs { std.sys.Fs, std.sys.Stdio } {
+    location_of(mut s.copies, s.documents, s.workspace, analysis, target)
+}
+
+priv fn location_of(mut copies: Option<Copies>, documents: Map<str, Document>, workspace: Vec<Folder>, analysis: emela.driver.Analysis, target: emela.driver.NavTarget) -> Option<blsp.Location> needs { std.sys.Fs, std.sys.Stdio } {
+    let source = analysis.sources.file(target.file)
+    let uri: str = match analysis.bundled_path(target.file) {
+        .Some(rel) => {
+            let dir = ensure_copies(mut copies, analysis.bundled_sources())?
+            path_to_uri(emela.resolve.path.join(dir, rel))?
+        }
+        .None => uri_in(documents, workspace, source.path())?
+    }
+    .Some(blsp.Location { uri, range: range(source.line_index(), target.range) })
+}
+
+/// [[emela.lsp.Copies.ensure]] when the server writes copies.
+priv fn ensure_copies(mut copies: Option<Copies>, sources: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(c) = std.mem.replace(mut copies, .None) else {
+        return .None
+    }
+    let dir = c.ensure(sources)
+    copies = .Some(c)
+    dir
+}
+
+// ---------------------------------------------------------------------------------------------
+// Requests
+
+/// The services a request may use: the file system the overlay lies on, the real file system for
+/// the copies of the bundled sources and the cache of Pomes, standard error for a failure to
+/// write the copies, and the environment and processes the dependency lookup reads.
+priv fn Server.request(mut s: Server, r: blsp.Request) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let m = r.method
+    let response: blsp.Response = if m == blsp.method.FORMATTING {
+        r.respond { p: blsp.DocumentFormattingParams => s.format(p) }
+    } else if m == blsp.method.HOVER {
+        r.respond { p: blsp.HoverParams => s.hover(p) }
+    } else if m == blsp.method.INLAY_HINT {
+        r.respond { p: blsp.InlayHintParams => s.inlay_hints(p) }
+    } else if m == blsp.method.SEMANTIC_TOKENS_FULL {
+        r.respond { p: blsp.SemanticTokensParams => s.semantic_tokens(p.text_document.uri, .None) }
+    } else if m == blsp.method.SEMANTIC_TOKENS_RANGE {
+        r.respond { p: blsp.SemanticTokensRangeParams => s.semantic_tokens(p.text_document.uri, .Some(p.range)) }
+    } else if m == blsp.method.CODE_ACTION {
+        r.respond { p: blsp.CodeActionParams => s.code_actions(p) }
+    } else if m == blsp.method.COMPLETION {
+        r.respond { p: blsp.CompletionParams => s.complete(p) }
+    } else if m == blsp.method.SIGNATURE_HELP {
+        r.respond { p: blsp.SignatureHelpParams => s.signature_help(p) }
+    } else if m == blsp.method.PREPARE_RENAME {
+        r.respond { p: blsp.TextDocumentPositionParams => s.prepare_rename(p) }
+    } else if m == blsp.method.RENAME {
+        r.respond_result { p: blsp.RenameParams => s.rename(p) }
+    } else if m == blsp.method.DOCUMENT_HIGHLIGHT {
+        r.respond { p: blsp.DocumentHighlightParams => s.document_highlights(p) }
+    } else if m == blsp.method.WORKSPACE_SYMBOL {
+        r.respond { p: blsp.WorkspaceSymbolParams => s.workspace_symbols(p) }
+    } else if m == blsp.method.FOLDING_RANGE {
+        r.respond { p: blsp.FoldingRangeParams => s.folding_ranges(p) }
+    } else if m == blsp.method.SELECTION_RANGE {
+        r.respond { p: blsp.SelectionRangeParams => s.selection_ranges(p) }
+    } else if m == blsp.method.TYPE_DEFINITION {
+        r.respond { p: blsp.GotoDefinitionParams => s.type_definition(p) }
+    } else if m == blsp.method.IMPLEMENTATION {
+        r.respond { p: blsp.GotoDefinitionParams => s.implementations(p) }
+    } else if m == blsp.method.DEFINITION {
+        r.respond { p: blsp.GotoDefinitionParams => s.definition(p) }
+    } else if m == blsp.method.REFERENCES {
+        r.respond { p: blsp.ReferenceParams => s.references(p) }
+    } else if m == blsp.method.DOCUMENT_SYMBOL {
+        r.respond { p: blsp.DocumentSymbolParams => s.document_symbols(p) }
+    } else if m == blsp.method.DOCUMENT_LINK {
+        r.respond { p: blsp.DocumentLinkParams => s.document_links(p) }
+    } else {
+        blsp.Response.error(r.id.clone(), blsp.ERROR_METHOD_NOT_FOUND, "unsupported request `$m`")
+    }
+    s.send(.Response(response))
+}
+
+/// Same as `emela fmt`. Uses the unsaved contents if the file is open, otherwise the file on
+/// disk. Returns an empty array if already formatted, or one edit replacing the whole text.
+/// Returns `null` if the file cannot be formatted (e.g. syntax errors) rather than an error
+/// response, since the diagnostics are already published. Width and indentation use the
+/// defaults, ignoring `options`.
+priv fn Server.format(s: Server, p: blsp.DocumentFormattingParams) -> Option<Vec<blsp.TextEdit>> needs { emela.driver.FileSystem } {
+    let uri = p.text_document.uri
+    let path: str = match s.documents.lookup(uri) {
+        .Some(d) => d.path
+        .None => normalize(uri_to_path(uri)?)
+    }
+    let text = s.read_overlaid(path)?
+    let formatted = (try emela.driver.format_source(path, text)).ok()?
+    .Some(match formatted {
+        .None => []
+        .Some(f) => [blsp.TextEdit { range: whole_range(text), new_text: f }]
+    })
+}
+
+/// The contents of `path` with the unsaved buffers overlaid.
+pub fn Server.read_overlaid(s: Server, path: str) -> Option<str> needs { emela.driver.FileSystem } {
+    provide { OverlayFs(s.overlay) } {
+        (try emela.driver.FileSystem.read_to_string(path)).ok()
+    }
+}
+
+/// The type (and E) of the name or expression under the cursor. Rechecks the project containing
+/// the file on the spot. `null` for frontends without types, files that cannot be checked, and
+/// positions with nothing there.
+priv fn Server.hover(mut s: Server, p: blsp.HoverParams) -> Option<blsp.Hover> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at_or_copy(p.text_document_position_params)?
+    let checked = s.checks.front()
+    let .Some(program) = typed(checked) else {
+        return .None
+    }
+    let info = emela.driver.hover(program, checked.analysis, file, at)?
+    let index = checked.analysis.sources.file(file).line_index()
+    .Some(blsp.Hover {
+        contents: .Markup(blsp.MarkupContent { kind: .Markdown, value: info.contents.clone() })
+        range: .Some(range(index, info.range))
+    })
+}
+
+/// The byte range of an LSP range in the file of the most recent check: `.None` when the start is
+/// past the last line; an end past the file is the end of the file.
+priv fn Server.text_range(s: Server, file: emela.driver.FileId, r: blsp.Range) -> Option<bcst.TextRange> {
+    let index = s.checks.front().analysis.sources.file(file).line_index()
+    let start = offset(index, r.start)?
+    let end = std.num.max(offset(index, r.end) ?? index.len(), start)
+    .Some(bcst.TextRange.new(start, end))
+}
+
+/// Shows the types, E and R left unwritten (spec 9.3). `null` for files that cannot be checked.
+priv fn Server.inlay_hints(mut s: Server, p: blsp.InlayHintParams) -> Option<Vec<blsp.InlayHint>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let file = s.check_file(p.text_document.uri)?
+    let within = s.text_range(file, p.range)?
+    let checked = s.checks.front()
+    let index = checked.analysis.sources.file(file).line_index()
+    let hints: Vec<emela.driver.InlayHint> = match typed(checked) {
+        .Some(program) => emela.driver.inlay_hints(program, checked.analysis, file, within)
+        _ => []
+    }
+    let out: Vec<blsp.InlayHint> = []
+    for h in hints {
+        out.push(inlay_hint(index, h))
+    }
+    .Some(out)
+}
+
+/// Marks capability values (spec 8.2) for the whole file, or for `r`. `null` for files that
+/// cannot be checked.
+priv fn Server.semantic_tokens(mut s: Server, uri: str, r: Option<blsp.Range>) -> Option<blsp.SemanticTokens> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let file = s.check_file(uri)?
+    let within: bcst.TextRange = match r {
+        .None => bcst.TextRange.up_to(s.checks.front().analysis.sources.file(file).line_index().len())
+        .Some(lsp) => s.text_range(file, lsp)?
+    }
+    let checked = s.checks.front()
+    let index = checked.analysis.sources.file(file).line_index()
+    let tokens: Vec<emela.driver.SemanticToken> = match typed(checked) {
+        .Some(program) => emela.driver.semantic_tokens(program, checked.analysis, file, within)
+        _ => []
+    }
+    .Some(semantic_tokens(index, tokens))
+}
+
+/// Refactorings and diagnostic-linked quick fixes. `null` for files that cannot be checked.
+priv fn Server.code_actions(mut s: Server, p: blsp.CodeActionParams) -> Option<Vec<blsp.CodeActionOrCommand>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let uri = p.text_document.uri
+    let file = s.check_file(uri)?
+    let checked = s.checks.front()
+    let index = checked.analysis.sources.file(file).line_index()
+    let start = offset(index, p.range.start)?
+    let end = std.num.max(offset(index, p.range.end)?, start)
+    let actions: Vec<emela.driver.CodeAction> = match typed(checked) {
+        .Some(program) => emela.driver.code_actions(program, checked.analysis, file, bcst.TextRange.new(start, end))
+        _ => []
+    }
+    let anchor: str = checked.analysis.sources.file(file).path().to_owned()
+    let out: Vec<blsp.CodeActionOrCommand> = []
+    for action in actions {
+        let kind = code_action_kind(action.kind)
+        if p.context.only is .Some(only) && !kind_requested(only, kind) {
+            continue
+        }
+        let diagnostics: Vec<blsp.Diagnostic> = []
+        for d in action.diagnostics {
+            let (_, converted) = s.convert(d, checked.analysis.sources, anchor)
+            diagnostics.push(converted)
+        }
+        let edits: Vec<blsp.TextEdit> = []
+        for (r, text) in action.edits {
+            edits.push(blsp.TextEdit { range: range(index, r), new_text: text.clone() })
+        }
+        let changes: Map<str, Vec<blsp.TextEdit>> = Map.new()
+        changes.insert(uri.clone(), edits)
+        out.push(.CodeAction(blsp.CodeAction {
+            title: action.title.clone()
+            kind: .Some(kind)
+            diagnostics: if diagnostics.is_empty() { .None } else { .Some(diagnostics) }
+            edit: .Some(blsp.WorkspaceEdit { changes: .Some(changes) })
+        }))
+    }
+    .Some(out)
+}
+
+/// Whether `only` asks for `kind`: an empty kind, the kind itself, or a kind it refines.
+priv fn kind_requested(only: Vec<blsp.CodeActionKind>, kind: blsp.CodeActionKind) -> bool {
+    for requested in only {
+        if requested.value.is_empty() || requested == kind || kind.value.starts_with("${requested.value}.") {
+            return true
+        }
+    }
+    false
+}
+
+/// Rechecks on the spot, like hover. Filtering by the partially typed name is left to the
+/// editor. `null` for files that cannot be checked.
+priv fn Server.complete(mut s: Server, p: blsp.CompletionParams) -> Option<blsp.CompletionResponse> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at(p.text_document_position)?
+    let checked = s.checks.front()
+    let found: Vec<emela.driver.Completion> = match typed(checked) {
+        .Some(program) => emela.driver.complete(program, checked.analysis, file, at)
+        _ => []
+    }
+    let items: Vec<blsp.CompletionItem> = []
+    for i in 0..found.len() {
+        items.push(completion_item(i, found[i]))
+    }
+    .Some(.Array(items))
+}
+
+/// The signature of the call whose parentheses contain the cursor. `null` outside a call or when
+/// the callee's type is unknown.
+priv fn Server.signature_help(mut s: Server, p: blsp.SignatureHelpParams) -> Option<blsp.SignatureHelp> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at(p.text_document_position_params)?
+    let checked = s.checks.front()
+    let .Some(program) = typed(checked) else {
+        return .None
+    }
+    let info = emela.driver.signature_help(program, checked.analysis, file, at)?
+    .Some(signature_help(info))
+}
+
+/// The range of the name if it can be renamed, otherwise `null`.
+priv fn Server.prepare_rename(mut s: Server, p: blsp.TextDocumentPositionParams) -> Option<blsp.PrepareRenameResponse> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at(p)?
+    let checked = s.checks.front()
+    let .Some(program) = typed(checked) else {
+        return .None
+    }
+    let r = emela.driver.prepare_rename(program, checked.analysis, file, at)?
+    .Some(.Range(range(checked.analysis.sources.file(file).line_index(), r)))
+}
+
+/// Names that cannot be renamed, and new names of the wrong lexical class, are error responses.
+priv fn Server.rename(mut s: Server, p: blsp.RenameParams) -> Result<blsp.WorkspaceEdit, jsonrpc.RpcError> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let not_renamable = jsonrpc.RpcError.new(blsp.ERROR_REQUEST_FAILED, emela.driver.RenameError.NotRenamable.message())
+    let .Some((file, at)) = s.check_at(p.text_document_position) else {
+        return .Err(not_renamable)
+    }
+    let checked = s.checks.front()
+    let edits: Result<Vec<(emela.driver.NavTarget, str)>, emela.driver.RenameError> = match typed(checked) {
+        .Some(program) => emela.driver.rename(program, checked.analysis, file, at, p.new_name)
+        _ => .Err(.NotRenamable)
+    }
+    let found = match move edits {
+        .Ok(e) => e
+        .Err(e) => return .Err(jsonrpc.RpcError.new(blsp.ERROR_REQUEST_FAILED, e.message()))
+    }
+    let changes: Map<str, Vec<blsp.TextEdit>> = Map.new()
+    for (target, new_text) in found {
+        let .Some(location) = s.location(target) else {
+            continue
+        }
+        let list: Vec<blsp.TextEdit> = changes.shift_remove(location.uri) ?? []
+        list.push(blsp.TextEdit { range: location.range, new_text: new_text.clone() })
+        changes.insert(location.uri.clone(), list)
+    }
+    .Ok(blsp.WorkspaceEdit { changes: .Some(changes) })
+}
+
+/// Rechecks on the spot, like hover. `null` for definitions without source, for positions without
+/// a name, and for definitions in the bundled core and std when their copies cannot be written.
+priv fn Server.definition(mut s: Server, p: blsp.GotoDefinitionParams) -> Option<blsp.GotoDefinitionResponse> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at_or_copy(p.text_document_position_params)?
+    let checked = s.checks.front()
+    let .Some(program) = typed(checked) else {
+        return .None
+    }
+    let target = emela.driver.definition(program, checked.analysis, file, at)?
+    .Some(.Scalar(s.location(target)?))
+}
+
+/// Only within the checked project (for a single file, the files reachable from the entry).
+/// `null` for positions without a name.
+priv fn Server.references(mut s: Server, p: blsp.ReferenceParams) -> Option<Vec<blsp.Location>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let (file, at) = s.check_at(p.text_document_position)?
+    let checked = s.checks.front()
+    let targets: Vec<emela.driver.NavTarget> = match typed(checked) {
+        .Some(program) => emela.driver.references(program, checked.analysis, file, at, p.context.include_declaration)
+        _ => []
+    }
+    if targets.is_empty() {
+        return .None
+    }
+    let out: Vec<blsp.Location> = []
+    for target in targets {
+        if s.location(target) is .Some(l) {
+            out.push(l)
+        }
+    }
+    .Some(out)
+}
+
+/// Built from the syntax tree alone, without checking. Uses the unsaved contents if the file is
+/// open.
+priv fn Server.document_symbols(s: Server, p: blsp.DocumentSymbolParams) -> Option<blsp.DocumentSymbolResponse> needs { emela.driver.FileSystem } {
+    let path = s.path_of(p.text_document.uri)?
+    let text = s.read_overlaid(path)?
+    let index = bline_index.LineIndex.new(text)
+    let symbols: Vec<blsp.DocumentSymbol> = []
+    for symbol in emela.driver.document_symbols(text) {
+        symbols.push(document_symbol(index, symbol))
+    }
+    .Some(.Nested(symbols))
+}
+
+/// The host files that `@external` names, built from the syntax tree alone like document
+/// symbols. Uses the unsaved contents if the file is open.
+priv fn Server.document_links(s: Server, p: blsp.DocumentLinkParams) -> Option<Vec<blsp.DocumentLink>> needs { emela.driver.FileSystem } {
+    let path = s.path_of(p.text_document.uri)?
+    let text = s.read_overlaid(path)?
+    let index = bline_index.LineIndex.new(text)
+    let found: Vec<emela.driver.DocumentLink> = provide { OverlayFs(s.overlay) } {
+        emela.driver.document_links(path, text)
+    }
+    let links: Vec<blsp.DocumentLink> = []
+    for link in found {
+        // Spelled as the editor knows the file, as for diagnostics.
+        if s.uri_of(link.target) is .Some(target) {
+            links.push(blsp.DocumentLink { range: range(index, link.range), target: .Some(target) })
+        }
+    }
+    .Some(links)
+}
+
+// ---------------------------------------------------------------------------------------------
+// serve: the lifecycle of `emela lsp`
+
+/// Where [[emela.lsp.Serve]] is in the lifecycle that `lsp-server`'s `Connection` and the Rust
+/// `serve` and `Server::run` go through.
+@derive(Copy, Eq, Show)
+pub enum ServePhase {
+    /// Waiting for `initialize`. Other requests are answered with `ServerNotInitialized`, other
+    /// notifications are dropped, and `exit` or a response ends the server with an error.
+    Initialize
+    /// `initialize` was answered; the next message must be `initialized`.
+    Initialized
+    /// Handling messages and publishing diagnostics.
+    Running
+    /// `shutdown` was answered; the next message must be `exit`.
+    Exit
+    /// Finished, with the result [[emela.lsp.Serve.result]] gives.
+    Done
+}
+
+/// The Rust `serve`: the initialize handshake, then diagnostics until `exit`, driven by the
+/// messages pushed into it.
+///
+/// The Rust server waits on a channel that a reader thread fills; between waits it handles every
+/// message already received, then analyzes once if anything changed (so a burst of `didChange`
+/// is analyzed once), and drops the analysis if more edits arrived meanwhile. Here
+/// [[emela.lsp.Serve.run]] is given what has arrived (`push`) and does the same until it would
+/// wait: the messages pushed before a `run` are those that arrived together.
+pub struct Serve {
+    priv server: Server
+    priv phase: ServePhase
+    /// Messages pushed and not yet handled, first first.
+    priv inbox: Vec<blsp.Message>
+    priv next: u64
+    /// The params of `initialize`, read once `initialized` arrives.
+    priv params: blsp.Any
+    /// Whether diagnostics must be published again.
+    priv dirty: bool
+    priv result: Result<(), str>
+}
+
+/// `bundled` is where the copies of the bundled core and std go (`[lsp.bundled-source]`);
+/// without it, a definition in them is `null`.
+pub fn Serve.new(frontend: Frontend, bundled: Option<Bundled>) -> Serve {
+    let server = Server.new(frontend)
+    if bundled is .Some(b) {
+        server.set_bundled(b)
+    }
+    Serve { server, phase: .Initialize, inbox: [], next: 0, params: blsp.Any.null(), dirty: false, result: .Ok(()) }
+}
+
+pub fn Serve.phase(s: Serve) -> ServePhase {
+    s.phase
+}
+
+/// How serving ended (the Rust `Result<(), Error>`, with the error as it displays). `.Ok` until
+/// then.
+pub fn Serve.result(s: Serve) -> Result<(), str> {
+    s.result.clone()
+}
+
+/// A message from the client.
+pub fn Serve.push(mut s: Serve, move m: blsp.Message) {
+    s.inbox.push(m)
+}
+
+/// Takes what the server has to send, in order.
+pub fn Serve.take_outbox(mut s: Serve) -> Vec<blsp.Message> {
+    s.server.take_outbox()
+}
+
+priv fn Serve.pop(mut s: Serve) -> Option<blsp.Message> {
+    if s.next >= s.inbox.len() {
+        s.inbox.clear()
+        s.next = 0
+        return .None
+    }
+    let m = s.inbox[s.next].clone()
+    s.next += 1
+    .Some(m)
+}
+
+priv fn Serve.finish(mut s: Serve, result: Result<(), str>) {
+    s.phase = .Done
+    s.result = result.clone()
+    s.inbox.clear()
+    s.next = 0
+}
+
+/// Handles the messages pushed so far, until the server would wait for another. Returns whether
+/// serving has ended ([[emela.lsp.Serve.result]]).
+pub fn Serve.run(mut s: Serve) -> bool needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    loop {
+        match s.phase {
+            .Done => return true
+            .Initialize => {
+                let .Some(m) = s.pop() else {
+                    return false
+                }
+                s.await_initialize(m)
+            }
+            .Initialized => {
+                let .Some(m) = s.pop() else {
+                    return false
+                }
+                s.await_initialized(m)
+            }
+            .Exit => {
+                let .Some(m) = s.pop() else {
+                    return false
+                }
+                if m is .Notification(n) && n.method == blsp.method.EXIT {
+                    s.finish(.Ok(()))
+                } else {
+                    s.finish(.Err("unexpected message during shutdown: ${debug_message(m)}"))
+                }
+            }
+            .Running => {
+                // Drain all pending messages before analyzing, so a burst of didChange is
+                // analyzed once.
+                while s.phase == .Running {
+                    let .Some(m) = s.pop() else {
+                        break
+                    }
+                    s.running(m)
+                }
+                if s.phase != .Running {
+                    continue
+                }
+                if s.dirty {
+                    let diagnostics = s.server.analyze()
+                    s.server.publish(diagnostics)
+                    s.dirty = false
+                }
+                return false
+            }
+        }
+    }
+}
+
+/// The input ended. Before the handshake has finished, or between `shutdown` and `exit`, that
+/// is an error; otherwise serving ends normally.
+pub fn Serve.end_of_input(mut s: Serve) {
+    match s.phase {
+        .Initialize | .Initialized => s.finish(.Err("disconnected channel"))
+        .Exit => s.finish(.Err("channel disconnected waiting for exit notification"))
+        .Running => s.finish(.Ok(()))
+        .Done => {}
+    }
+}
+
+priv fn Serve.await_initialize(mut s: Serve, move m: blsp.Message) {
+    match move m {
+        .Request(r) => {
+            if r.method == blsp.method.INITIALIZE {
+                let result = blsp.InitializeResult { capabilities: capabilities() }
+                s.server.send(.Response(blsp.Response.ok<blsp.InitializeResult>(r.id.clone(), result)))
+                s.params = r.params.clone()
+                s.phase = .Initialized
+            } else {
+                let message = "expected initialize request, got ${debug_request(r)}"
+                s.server.send(.Response(blsp.Response.error(r.id.clone(), blsp.ERROR_SERVER_NOT_INITIALIZED, message)))
+            }
+        }
+        .Notification(n) => {
+            if n.method == blsp.method.EXIT {
+                s.finish(.Err("expected initialize request, got ${debug_message(.Notification(n))}"))
+            }
+        }
+        .Response(r) => s.finish(.Err("expected initialize request, got ${debug_message(.Response(r))}"))
+    }
+}
+
+priv fn Serve.await_initialized(mut s: Serve, move m: blsp.Message) needs { emela.driver.FileSystem } {
+    let initialized = m is .Notification(n) && n.method == blsp.method.INITIALIZED
+    if !initialized {
+        s.finish(.Err("expected initialized notification, got: ${debug_message(m)}"))
+        return
+    }
+    let params = s.params.decode<blsp.InitializeParams>() catch {
+        e => {
+            s.finish(.Err(e.format()))
+            return
+        }
+    }
+    s.server.set_workspace(params)
+    if can_register_watchers(params.capabilities) {
+        s.server.register_watchers()
+    }
+    s.phase = .Running
+    // Workspace projects get diagnostics before any file is opened.
+    s.dirty = true
+}
+
+priv fn Serve.running(mut s: Serve, move m: blsp.Message) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if m is .Request(r) && r.method == blsp.method.SHUTDOWN {
+        s.server.send(.Response(blsp.Response.ok_null(r.id.clone())))
+        s.phase = .Exit
+        return
+    }
+    match s.server.handle(m) {
+        .Exit => s.finish(.Ok(()))
+        .Changed => s.dirty = true
+        .Unchanged => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Session: one message at a time
+
+/// A server driven one message at a time, for a host that cannot wait for the next message (the
+/// compiler for the browser, emela-playground). It answers the same requests as
+/// [[emela.lsp.Serve]].
+///
+/// The host passes each message from the client to [[emela.lsp.Session.handle]] and gets back
+/// what the server sends. Analysis runs inside `handle`, after the message that changed a file,
+/// so diagnostics come back with it. The server does not ask the client to watch files, and
+/// writes no copies of the bundled core and std: a definition in them is `null`.
+pub struct Session {
+    priv server: Server
+    priv initialized: bool
+}
+
+pub fn Session.new(frontend: Frontend) -> Session {
+    Session { server: Server.new(frontend), initialized: false }
+}
+
+/// Handles one message from the client and returns the messages the server sends because of it,
+/// in order: the response to a request, and diagnostics after a change.
+///
+/// Before `initialize`, a request gets `ServerNotInitialized` and a notification is ignored.
+/// `shutdown` is answered here.
+pub fn Session.handle(mut s: Session, move m: blsp.Message) -> Vec<blsp.Message> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if m is .Request(r) {
+        if !s.initialized {
+            let response = if r.method == blsp.method.INITIALIZE {
+                match (try r.params.decode<blsp.InitializeParams>()) {
+                    .Ok(params) => {
+                        s.server.set_workspace(params)
+                        s.initialized = true
+                        blsp.Response.ok<blsp.InitializeResult>(r.id.clone(), blsp.InitializeResult { capabilities: capabilities() })
+                    }
+                    .Err(e) => blsp.Response.error(r.id.clone(), blsp.ERROR_INVALID_PARAMS, "invalid params: ${e.format()}")
+                }
+            } else {
+                blsp.Response.error(r.id.clone(), blsp.ERROR_SERVER_NOT_INITIALIZED, "the server is not initialized")
+            }
+            s.server.send(.Response(response))
+            return s.server.take_outbox()
+        }
+        if r.method == blsp.method.SHUTDOWN {
+            s.server.send(.Response(blsp.Response.ok_null(r.id.clone())))
+            return s.server.take_outbox()
+        }
+    }
+    if !s.initialized {
+        return []
+    }
+    if s.server.handle(m) == .Changed {
+        let diagnostics = s.server.analyze()
+        s.server.publish(diagnostics)
+    }
+    s.server.take_outbox()
+}
+
+/// Runs the server over standard input and output (`emela lsp`) until `exit` or the end of the
+/// input. `version` is the string that `emela --version` prints; the copies of the bundled core
+/// and std go under `~/.emela/bundled/<version>/` (`[lsp.bundled-source]`). Returns the error
+/// that stopped the server, as it displays.
+pub fn run_stdio(version: str, frontend: Frontend) -> Result<(), str> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let serve = Serve.new(frontend, .Some(Bundled.in_home(version)))
+    let conn = blsp.StdioConnection.new()
+    loop {
+        let .Ok(first) = try conn.recv() else {
+            // A framing error ends the reader, as it ends `lsp-server`'s; the server then sees
+            // the end of its input.
+            serve.end_of_input()
+            write_all(mut conn, serve.take_outbox())
+            return .Err("malformed LSP payload")
+        }
+        let .Some(m) = first else {
+            serve.end_of_input()
+            write_all(mut conn, serve.take_outbox())
+            return serve.result()
+        }
+        // `lsp-server`'s reader stops reading after `exit`.
+        let batch: Vec<blsp.Message> = [m]
+        let extra: Vec<blsp.Message> = (try conn.recv_buffered()).ok() ?? []
+        batch.append_move(extra)
+        for msg in move batch {
+            let is_exit = msg is .Notification(n) && n.method == blsp.method.EXIT
+            serve.push(msg)
+            if is_exit {
+                break
+            }
+        }
+        let done = serve.run()
+        write_all(mut conn, serve.take_outbox())
+        if done {
+            return serve.result()
+        }
+    }
+}
+
+priv fn write_all(mut conn: blsp.StdioConnection, move messages: Vec<blsp.Message>) needs { std.sys.Stdio } {
+    for m in move messages {
+        // If the peer is gone, the next read ends the loop.
+        let _ = (try conn.send(m)).is_ok()
+    }
+}

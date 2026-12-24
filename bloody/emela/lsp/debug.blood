@@ -1,0 +1,190 @@
+/// Messages as Rust's `Debug` writes `lsp_server::Message` and `serde_json::Value`, for the
+/// errors `lsp-server` reports with `{msg:?}`: the answer to a request before `initialize`
+/// (`expected initialize request, got Request { .. }`) goes to the client, the others to standard
+/// error.
+namespace emela.lsp
+
+/// `Request(Request { .. })`, `Notification(Notification { .. })` or `Response(Response { .. })`.
+pub fn debug_message(m: blsp.Message) -> str {
+    match m {
+        .Request(r) => "Request(${debug_request(r)})"
+        .Notification(n) => "Notification(Notification { method: ${debug_str(n.method)}, params: ${debug_json(n.params.json)} })"
+        .Response(r) => {
+            let result = match r.result {
+                .Ok(v) => "Ok(${debug_json(v.json)})"
+                .Err(e) => {
+                    let data = match e.data {
+                        .Some(d) => "Some(${debug_json(d)})"
+                        .None => "None"
+                    }
+                    "Err(ResponseError { code: ${e.code}, message: ${debug_str(e.message)}, data: $data })"
+                }
+            }
+            "Response(Response { id: ${debug_id(r.id)}, response_result: $result })"
+        }
+    }
+}
+
+/// `Request { id: RequestId(I32(1)), method: "..", params: .. }`.
+pub fn debug_request(r: blsp.Request) -> str {
+    "Request { id: ${debug_id(r.id)}, method: ${debug_str(r.method)}, params: ${debug_json(r.params.json)} }"
+}
+
+priv fn debug_id(id: blsp.RequestId) -> str {
+    match id {
+        .Int(n) => "RequestId(I32($n))"
+        .Str(s) => "RequestId(String(${debug_str(s)}))"
+    }
+}
+
+/// A string as Rust's `{:?}` writes it.
+pub fn debug_str(s: str) -> str {
+    let out = "\""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let escape: Option<str> = if b == '"' {
+            .Some("\\\"")
+        } else if b == '\\' {
+            .Some("\\\\")
+        } else if b == '\n' {
+            .Some("\\n")
+        } else if b == '\r' {
+            .Some("\\r")
+        } else if b == '\t' {
+            .Some("\\t")
+        } else if b == 0 {
+            .Some("\\0")
+        } else if b < 32 || b == 127 {
+            .Some("\\u{${hex_lower(b)}}")
+        } else {
+            .None
+        }
+        if escape is .Some(e) {
+            out.push(s[start..i])
+            out.push(e)
+            start = i + 1
+        }
+    }
+    out.push(s[start..])
+    out.push("\"")
+    out
+}
+
+priv fn hex_lower(b: u8) -> str {
+    let digits = "0123456789abcdef"
+    if b < 16 {
+        return digits[b.to_u64()..b.to_u64() + 1].clone()
+    }
+    let hi = (b / 16).to_u64()
+    let lo = (b % 16).to_u64()
+    "${digits[hi..hi + 1]}${digits[lo..lo + 1]}"
+}
+
+/// A JSON text, compact and valid as `blsp.Any` keeps it, as `serde_json::Value`'s `Debug`
+/// writes it: `Null`, `Bool(true)`, `Number(1)`, `String("..")`, `Array [..]`,
+/// `Object {"k": ..}`.
+pub fn debug_json(json: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    debug_value(json, mut at, mut out)
+    out
+}
+
+priv fn debug_value(json: str, mut at: u64, mut out: str) {
+    skip_space(json, mut at)
+    if at >= json.len() {
+        return
+    }
+    let b = json.byte(at)
+    if b == 'n' {
+        out.push("Null")
+        at += 4
+    } else if b == 't' {
+        out.push("Bool(true)")
+        at += 4
+    } else if b == 'f' {
+        out.push("Bool(false)")
+        at += 5
+    } else if b == '"' {
+        out.push("String(${debug_str(read_string(json, mut at))})")
+    } else if b == '[' {
+        out.push("Array [")
+        at += 1
+        let first = true
+        loop {
+            skip_space(json, mut at)
+            if at >= json.len() || json.byte(at) == ']' {
+                at += 1
+                break
+            }
+            if json.byte(at) == ',' {
+                at += 1
+                continue
+            }
+            if !first {
+                out.push(", ")
+            }
+            first = false
+            debug_value(json, mut at, mut out)
+        }
+        out.push("]")
+    } else if b == '{' {
+        out.push("Object {")
+        at += 1
+        let first = true
+        loop {
+            skip_space(json, mut at)
+            if at >= json.len() || json.byte(at) == '}' {
+                at += 1
+                break
+            }
+            if json.byte(at) == ',' {
+                at += 1
+                continue
+            }
+            if !first {
+                out.push(", ")
+            }
+            first = false
+            let key = read_string(json, mut at)
+            skip_space(json, mut at)
+            // The `:`.
+            at += 1
+            out.push(debug_str(key))
+            out.push(": ")
+            debug_value(json, mut at, mut out)
+        }
+        out.push("}")
+    } else {
+        let start = at
+        while at < json.len() && is_number_byte(json.byte(at)) {
+            at += 1
+        }
+        out.push("Number(${json[start..at]})")
+    }
+}
+
+priv fn is_number_byte(b: u8) -> bool {
+    (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E'
+}
+
+priv fn skip_space(json: str, mut at: u64) {
+    while at < json.len() && (json.byte(at) == ' ' || json.byte(at) == '\n' || json.byte(at) == '\r' || json.byte(at) == '\t') {
+        at += 1
+    }
+}
+
+/// The string literal at `at`, decoded.
+priv fn read_string(json: str, mut at: u64) -> str {
+    let start = at
+    at += 1
+    while at < json.len() && json.byte(at) != '"' {
+        if json.byte(at) == '\\' {
+            at += 1
+        }
+        at += 1
+    }
+    at += 1
+    std.json.decode<str>(json[start..at]) ?? ""
+}

@@ -1,0 +1,25 @@
+namespace emela.lsp.overlay_tests
+
+test "overlays_unsaved_and_new_files" {
+    let fs = emela.lsp.Overlay.new()
+    fs.set("/p/src/a.emel", "buffer")
+    fs.set("/p/src/new/b.emel", "new")
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("/p/src/a.emel", "disk")])) } {
+        provide { emela.lsp.OverlayFs(fs) } {
+            assert emela.driver.FileSystem.read_to_string("/p/src/a.emel")? == "buffer"
+            assert emela.driver.FileSystem.is_file("/p/src/new/b.emel")
+            assert emela.driver.FileSystem.is_dir("/p/src/new")
+            let names: Vec<(str, bool)> = []
+            for e in emela.driver.FileSystem.read_dir("/p/src")? {
+                names.push((e.name.clone(), e.is_dir))
+            }
+            names.sort()
+            assert names == [("a.emel", false), ("new", true)]
+        }
+        assert emela.lsp.normalize("/p/src/new/b.emel") == "/p/src/new/b.emel"
+        fs.remove("/p/src/a.emel")
+        provide { emela.lsp.OverlayFs(fs) } {
+            assert emela.driver.FileSystem.read_to_string("/p/src/a.emel")? == "disk"
+        }
+    }
+}

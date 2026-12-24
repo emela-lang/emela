@@ -1,0 +1,706 @@
+/// Runs the server ([[emela.lsp.Serve]]) in memory and checks the messages it sends: the port of
+/// the harness in `crates/emela-lsp/tests/server/main.rs`.
+///
+/// The Rust tests run the server on another thread over an in-memory connection and wait for its
+/// messages with a timeout. Here [[emela.lsp.tests.server.Client]] holds the server and runs it
+/// when the test waits for a message: everything sent since the last wait is handed over at
+/// once, as messages that arrived together, and the server runs until it would wait for more. A
+/// message the Rust test would wait for in vain is a failed assertion here (`no response from
+/// the server`).
+///
+/// The file system is the service [[emela.driver.FileSystem]] the test provides
+/// (`FileSystem.Memory(MemoryFiles.new(files))` for the Rust `MemoryFiles`, [[emela.lsp.tests.server.Disk]]
+/// for files the test changes while the server runs), around the whole test.
+namespace emela.lsp.tests.server
+
+/// The services every helper that runs the server needs.
+/// (`std.sys.Host` provides them in the tests.)
+pub const MAIN: str = "/app/src/main.emel"
+
+/// `file://` and the path, as the Rust tests' `uri`.
+pub fn uri(path: str) -> str {
+    "file://$path"
+}
+
+/// The editor side. The server runs when the test waits for a message.
+pub struct Client {
+    priv serve: emela.lsp.Serve
+    priv started: bool
+    /// Sent and not yet handed to the server.
+    priv pending: Vec<blsp.Message>
+    /// Sent by the server and not yet read by the test.
+    priv received: Vec<blsp.Message>
+    priv next_received: u64
+    priv next_id: i32
+}
+
+/// A client whose server has not started, so that messages can be queued before it starts
+/// ([[emela.lsp.tests.server.Client.start]]).
+pub fn Client.new() -> Client {
+    Client { serve: emela.lsp.Serve.new(.ParseOnly, .None), started: false, pending: [], received: [], next_received: 0, next_id: 1 }
+}
+
+pub fn Client.start(mut c: Client, frontend: emela.lsp.Frontend) {
+    c.start_with(.None, frontend)
+}
+
+/// With the directory of copies of the bundled core and std (`[lsp.bundled-source]`).
+pub fn Client.start_with(mut c: Client, bundled: Option<emela.lsp.Bundled>, frontend: emela.lsp.Frontend) {
+    c.serve = emela.lsp.Serve.new(frontend, bundled)
+    c.started = true
+}
+
+/// Does not read the response yet.
+pub fn Client.send_initialize(mut c: Client, root: Option<str>) {
+    c.send_initialize_with(root, "{}")
+}
+
+/// `capabilities` is the client capabilities as JSON.
+pub fn Client.send_initialize_with(mut c: Client, root: Option<str>, capabilities: str) {
+    let root_uri: str = match root {
+        .Some(r) => std.json.encode<str>("file://$r")
+        .None => "null"
+    }
+    let params = blsp.Any.parse("{\"capabilities\":$capabilities,\"rootUri\":$root_uri}") ?? blsp.Any.null()
+    let _ = c.request_any(blsp.method.INITIALIZE, params)
+    c.notify_any(blsp.method.INITIALIZED, blsp.Any.parse("{}") ?? blsp.Any.null())
+}
+
+pub fn Client.initialize(root: Option<str>, frontend: emela.lsp.Frontend) -> Client needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    Client.initialize_with(root, "{}", .None, frontend)
+}
+
+/// Initializes with the given client capabilities (as JSON).
+pub fn Client.initialize_on(root: Option<str>, capabilities: str, frontend: emela.lsp.Frontend) -> Client needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    Client.initialize_with(root, capabilities, .None, frontend)
+}
+
+/// Initializes with the directory of copies of the bundled core and std.
+pub fn Client.initialize_bundled(root: Option<str>, bundled: Option<emela.lsp.Bundled>, frontend: emela.lsp.Frontend) -> Client needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    Client.initialize_with(root, "{}", bundled, frontend)
+}
+
+pub fn Client.initialize_with(root: Option<str>, capabilities: str, bundled: Option<emela.lsp.Bundled>, frontend: emela.lsp.Frontend) -> Client needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let c = Client.new()
+    c.send_initialize_with(root, capabilities)
+    c.start_with(bundled, frontend)
+    let m = c.recv()
+    let .Response(response) = m else {
+        fail_with("no initialize response: ${emela.lsp.debug_message(m)}")
+        return c
+    }
+    let result = response.result_as<blsp.InitializeResult>() ?? blsp.InitializeResult { capabilities: blsp.ServerCapabilities {} }
+    check(result.capabilities.text_document_sync == emela.lsp.capabilities().text_document_sync, "the sync capabilities differ")
+    c
+}
+
+/// Fails the test with `message` on standard error.
+pub fn fail_with(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    assert false
+}
+
+/// Fails the test with `message` unless `ok`.
+pub fn check(ok: bool, message: str) needs { std.sys.Stdio } {
+    if !ok {
+        fail_with(message)
+    }
+}
+
+pub fn Client.request(mut c: Client, method: str, params: str) -> blsp.RequestId {
+    c.request_any(method, blsp.Any.parse(params) ?? blsp.Any.null())
+}
+
+pub fn Client.request_any(mut c: Client, method: str, params: blsp.Any) -> blsp.RequestId {
+    let id = blsp.RequestId.Int(c.next_id)
+    c.next_id += 1
+    c.send(.Request(blsp.Request { id: id.clone(), method: method.clone(), params: params.clone() }))
+    id
+}
+
+pub fn Client.notify(mut c: Client, method: str, params: str) {
+    c.notify_any(method, blsp.Any.parse(params) ?? blsp.Any.null())
+}
+
+pub fn Client.notify_any(mut c: Client, method: str, params: blsp.Any) {
+    c.send(.Notification(blsp.Notification { method: method.clone(), params: params.clone() }))
+}
+
+pub fn Client.send(mut c: Client, move m: blsp.Message) {
+    c.pending.push(m)
+}
+
+/// Hands what was sent to the server and runs it until it waits.
+priv fn Client.pump(mut c: Client) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if !c.started {
+        return
+    }
+    for m in move std.mem.take(mut c.pending) {
+        c.serve.push(m)
+    }
+    let _ = c.serve.run()
+    for m in move c.serve.take_outbox() {
+        c.received.push(m)
+    }
+}
+
+/// The next message from the server, if it sends one before waiting.
+pub fn Client.try_recv(mut c: Client) -> Option<blsp.Message> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    if c.next_received >= c.received.len() {
+        c.received.clear()
+        c.next_received = 0
+        c.pump()
+    }
+    let .Some(m) = c.received.get_cloned(c.next_received) else {
+        return .None
+    }
+    c.next_received += 1
+    .Some(m)
+}
+
+pub fn Client.recv(mut c: Client) -> blsp.Message needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    match c.try_recv() {
+        .Some(m) => m
+        .None => {
+            fail_with("no response from the server")
+            .Notification(blsp.Notification { method: "" })
+        }
+    }
+}
+
+pub fn Client.open(mut c: Client, path: str, version: i32, text: str) {
+    let params = blsp.DidOpenTextDocumentParams { text_document: blsp.TextDocumentItem { uri: uri(path), language_id: "emela", version, text: text.clone() } }
+    c.notify_any(blsp.method.DID_OPEN, blsp.Any.from<blsp.DidOpenTextDocumentParams>(params))
+}
+
+pub fn Client.change(mut c: Client, path: str, version: i32, text: str) {
+    let params = blsp.DidChangeTextDocumentParams {
+        text_document: blsp.VersionedTextDocumentIdentifier { uri: uri(path), version }
+        content_changes: [blsp.TextDocumentContentChangeEvent { text: text.clone() }]
+    }
+    c.notify_any(blsp.method.DID_CHANGE, blsp.Any.from<blsp.DidChangeTextDocumentParams>(params))
+}
+
+pub fn Client.save(mut c: Client, path: str) {
+    let params = blsp.DidSaveTextDocumentParams { text_document: blsp.TextDocumentIdentifier { uri: uri(path) } }
+    c.notify_any(blsp.method.DID_SAVE, blsp.Any.from<blsp.DidSaveTextDocumentParams>(params))
+}
+
+/// `workspace/didChangeWatchedFiles` with (path, change type) pairs.
+pub fn Client.watched(mut c: Client, changes: [(str, blsp.FileChangeType)]) {
+    let events: Vec<blsp.FileEvent> = []
+    for (path, typ) in changes {
+        events.push(blsp.FileEvent { uri: uri(path), typ })
+    }
+    c.notify_any(blsp.method.DID_CHANGE_WATCHED_FILES, blsp.Any.from<blsp.DidChangeWatchedFilesParams>(blsp.DidChangeWatchedFilesParams { changes: events }))
+}
+
+pub fn Client.close(mut c: Client, path: str) {
+    let params = blsp.DidCloseTextDocumentParams { text_document: blsp.TextDocumentIdentifier { uri: uri(path) } }
+    c.notify_any(blsp.method.DID_CLOSE, blsp.Any.from<blsp.DidCloseTextDocumentParams>(params))
+}
+
+/// Skips publishDiagnostics that arrive first; analysis and requests are not ordered.
+pub fn Client.response(mut c: Client, id: blsp.RequestId) -> blsp.Response needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    loop {
+        let m = c.recv()
+        match m {
+            .Response(r) if r.id == id => return r
+            .Notification(n) if n.method == blsp.method.PUBLISH_DIAGNOSTICS => {}
+            .Notification(n) if n.method == "" => return blsp.Response.ok_null(id.clone())
+            other => {
+                fail_with("arrived before the response: ${emela.lsp.debug_message(other)}")
+                return blsp.Response.ok_null(id.clone())
+            }
+        }
+    }
+}
+
+/// The result of the response to `id`, decoded as `R`.
+pub fn Client.result<R: std.Json>(mut c: Client, id: blsp.RequestId) -> R needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    c.response(id).result_as<R>()?
+}
+
+/// The JSON of `{"textDocument": {"uri": ..}, "position": {..}}`.
+pub fn position(path: str, line: u32, character: u32) -> str {
+    "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"position\":{\"line\":$line,\"character\":$character}}"
+}
+
+/// `.None` for `null`.
+pub fn Client.format(mut c: Client, path: str) -> Option<Vec<blsp.TextEdit>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.FORMATTING, "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"options\":{\"tabSize\":4,\"insertSpaces\":true}}")
+    c.result<Option<Vec<blsp.TextEdit>>>(id)?
+}
+
+/// `.None` for `null`.
+pub fn Client.hover(mut c: Client, path: str, line: u32, character: u32) -> Option<blsp.Hover> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.HOVER, position(path, line, character))
+    c.result<Option<blsp.Hover>>(id)?
+}
+
+/// The Markdown of a hover; fails the test for `null` or other contents.
+pub fn hover_text(hover: Option<blsp.Hover>) -> str needs { std.sys.Stdio } {
+    match hover {
+        .Some(h) => match h.contents {
+            .Markup(m) => m.value.clone()
+            _ => {
+                fail_with("not markup")
+                ""
+            }
+        }
+        .None => {
+            fail_with("no hover")
+            ""
+        }
+    }
+}
+
+/// `.None` for `null`.
+pub fn Client.definition(mut c: Client, path: str, line: u32, character: u32) -> Option<blsp.Location> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.DEFINITION, position(path, line, character))
+    let result = c.result<Option<blsp.GotoDefinitionResponse>>(id)?
+    match result {
+        .Some(.Scalar(location)) => .Some(location)
+        .Some(_) => {
+            fail_with("not exactly one location")
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Returns (path, range) sorted by path and position; `.None` for `null`.
+pub fn Client.references(mut c: Client, path: str, line: u32, character: u32, declaration: bool) -> Option<Vec<(str, blsp.Range)>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"position\":{\"line\":$line,\"character\":$character},\"context\":{\"includeDeclaration\":$declaration}}"
+    let id = c.request(blsp.method.REFERENCES, params)
+    let result = c.result<Option<Vec<blsp.Location>>>(id)?
+    let .Some(locations) = result else {
+        return .None
+    }
+    let found: Vec<(str, blsp.Range)> = []
+    for l in locations {
+        found.push((strip_file(l.uri), l.range))
+    }
+    found.sort_by { a, b => path_range_order(a.0, a.1, b.0, b.1) }
+    .Some(found)
+}
+
+/// The path of a `file://` URI, as the Rust tests strip the prefix.
+pub fn strip_file(u: str) -> str {
+    if u.starts_with("file://") { u["file://".len()..].clone() } else { u.clone() }
+}
+
+/// By path, then start line, then start character.
+pub fn path_range_order(pa: str, ra: blsp.Range, pb: str, rb: blsp.Range) -> Ordering {
+    let o = pa.cmp(pb)
+    if o != .Equal {
+        return o
+    }
+    let o = ra.start.line.cmp(rb.start.line)
+    if o != .Equal {
+        return o
+    }
+    ra.start.character.cmp(rb.start.character)
+}
+
+/// `.None` for `null`.
+pub fn Client.document_symbols(mut c: Client, path: str) -> Option<Vec<blsp.DocumentSymbol>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.DOCUMENT_SYMBOL, "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}}}")
+    match c.result<Option<blsp.DocumentSymbolResponse>>(id)? {
+        .Some(.Nested(symbols)) => .Some(symbols)
+        .Some(_) => {
+            fail_with("not nested")
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// A completion item as (label, kind, detail).
+@derive(Eq, Show)
+pub struct Item {
+    pub label: str
+    pub kind: blsp.CompletionItemKind
+    pub detail: Option<str>
+}
+
+/// Returns the items in `sortText` order; `.None` for `null`.
+pub fn Client.complete(mut c: Client, path: str, line: u32, character: u32) -> Option<Vec<Item>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.COMPLETION, position(path, line, character))
+    let .Some(response) = c.result<Option<blsp.CompletionResponse>>(id)? else {
+        return .None
+    }
+    let .Array(items) = response else {
+        fail_with("not an array")
+        return .None
+    }
+    items.sort_by { a, b => (a.sort_text ?? "").cmp(b.sort_text ?? "") }
+    let out: Vec<Item> = []
+    for i in items {
+        out.push(Item { label: i.label.clone(), kind: i.kind ?? blsp.CompletionItemKind.TEXT, detail: i.detail.clone() })
+    }
+    .Some(out)
+}
+
+pub fn labels(items: [Item]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in items {
+        out.push(i.label.clone())
+    }
+    out
+}
+
+/// A signature as (label, parameter label strings, active parameter).
+@derive(Eq, Show)
+pub struct Signature {
+    pub label: str
+    pub params: Vec<str>
+    pub active: Option<u32>
+}
+
+pub fn Client.signature(mut c: Client, path: str, line: u32, character: u32) -> Option<Signature> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.SIGNATURE_HELP, position(path, line, character))
+    let help = (c.result<Option<blsp.SignatureHelp>>(id)?)?
+    let sig = help.signatures.get_cloned(0)?
+    let params: Vec<str> = []
+    for p in sig.parameters ?? [] {
+        match p.label {
+            .LabelOffsets(a, b) => params.push(utf16_slice(sig.label, a, b))
+            _ => fail_with("not an offset pair")
+        }
+    }
+    .Some(Signature { label: sig.label.clone(), params, active: help.active_parameter })
+}
+
+/// The part of `text` between two UTF-16 offsets.
+pub fn utf16_slice(text: str, a: u32, b: u32) -> str {
+    let start: u64 = 0
+    let end: u64 = text.len()
+    let units: u32 = 0
+    let i: u64 = 0
+    while i <= text.len() {
+        if units == a {
+            start = i
+        }
+        if units == b {
+            end = i
+            break
+        }
+        if i == text.len() {
+            break
+        }
+        let len = utf8_len(text.byte(i))
+        units += if len == 4 { 2 } else { 1 }
+        i += len
+    }
+    text[start..end].clone()
+}
+
+priv fn utf8_len(b: u8) -> u64 {
+    if b < 0x80 { 1 } else if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+}
+
+pub fn Client.prepare_rename(mut c: Client, path: str, line: u32, character: u32) -> Option<blsp.Range> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = c.request(blsp.method.PREPARE_RENAME, position(path, line, character))
+    match c.result<Option<blsp.PrepareRenameResponse>>(id)? {
+        .Some(.Range(r)) => .Some(r)
+        .Some(_) => {
+            fail_with("not a range")
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// An edit of a rename as (path, range, new text).
+@derive(Eq, Show)
+pub struct Edit {
+    pub path: str
+    pub range: blsp.Range
+    pub text: str
+}
+
+/// Returns the edits sorted by path and position, or the message of an error response.
+pub fn Client.rename(mut c: Client, path: str, line: u32, character: u32, new_name: str) -> Result<Vec<Edit>, str> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"position\":{\"line\":$line,\"character\":$character},\"newName\":${std.json.encode<str>(new_name)}}"
+    let id = c.request(blsp.method.RENAME, params)
+    let response = c.response(id)
+    let edit = match (try response.result_as<blsp.WorkspaceEdit>()) {
+        .Ok(e) => e
+        .Err(e) => return .Err(e.message.clone())
+    }
+    let found: Vec<Edit> = []
+    let changes = edit.changes ?? Map.new()
+    for u in changes.keys_view() {
+        for e in changes.lookup(u) ?? [] {
+            found.push(Edit { path: strip_file(u), range: e.range, text: e.new_text.clone() })
+        }
+    }
+    found.sort_by { a, b => path_range_order(a.path, a.range, b.path, b.range) }
+    .Ok(found)
+}
+
+/// The JSON of a range.
+pub fn range_json(start: (u32, u32), end: (u32, u32)) -> str {
+    "{\"start\":{\"line\":${start.0},\"character\":${start.1}},\"end\":{\"line\":${end.0},\"character\":${end.1}}}"
+}
+
+pub fn range(start: (u32, u32), end: (u32, u32)) -> blsp.Range {
+    blsp.Range { start: blsp.Position.new(start.0, start.1), end: blsp.Position.new(end.0, end.1) }
+}
+
+pub fn location(path: str, start: (u32, u32), end: (u32, u32)) -> Option<blsp.Location> {
+    .Some(blsp.Location { uri: uri(path), range: range(start, end) })
+}
+
+/// A code action as its title and edits.
+@derive(Eq, Show)
+pub struct Action {
+    pub title: str
+    pub edits: Vec<(blsp.Range, str)>
+}
+
+/// Refactorings: their titles and edits (range, inserted text).
+pub fn Client.code_actions(mut c: Client, path: str, start: (u32, u32), end: (u32, u32)) -> Option<Vec<Action>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"range\":${range_json(start, end)},\"context\":{\"diagnostics\":[]}}"
+    let id = c.request(blsp.method.CODE_ACTION, params)
+    let actions = (c.result<Option<Vec<blsp.CodeActionOrCommand>>>(id)?)?
+    let out: Vec<Action> = []
+    for a in actions {
+        let .CodeAction(action) = a else {
+            fail_with("a command, not an action")
+            continue
+        }
+        check(action.kind == .Some(blsp.CodeActionKind.REFACTOR_REWRITE), "not refactor.rewrite")
+        check(action.diagnostics.is_none(), "diagnostics on a refactoring")
+        let edits: Vec<(blsp.Range, str)> = []
+        let changes = (action.edit ?? blsp.WorkspaceEdit {}).changes ?? Map.new()
+        for u in changes.keys_view() {
+            check(u == uri(path), "an edit of another file")
+            for e in changes.lookup(u) ?? [] {
+                edits.push((e.range, e.new_text.clone()))
+            }
+        }
+        out.push(Action { title: action.title.clone(), edits })
+    }
+    .Some(out)
+}
+
+/// Quick fixes, each checked to fix one diagnostic with a code by editing this file only.
+pub fn Client.quickfixes(mut c: Client, path: str, start: (u32, u32), end: (u32, u32)) -> Vec<blsp.CodeAction> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"range\":${range_json(start, end)},\"context\":{\"diagnostics\":[],\"only\":[\"quickfix\"]}}"
+    let id = c.request(blsp.method.CODE_ACTION, params)
+    let actions = c.result<Vec<blsp.CodeAction>>(id)?
+    for action in actions {
+        check(action.kind == .Some(blsp.CodeActionKind.QUICKFIX), "not quickfix")
+        let diagnostics = action.diagnostics ?? []
+        check(diagnostics.len() == 1, "not one diagnostic")
+        check(diagnostics.get_view(0) is .Some(d) && d.code.is_some(), "a diagnostic without a code")
+        let changes = (action.edit ?? blsp.WorkspaceEdit {}).changes ?? Map.new()
+        check(changes.len() == 1, "not one file")
+        check(changes.contains(uri(path)), "not this file")
+    }
+    actions
+}
+
+/// A semantic token as absolute (line, column, length, type, modifiers).
+@derive(Copy, Eq, Show)
+pub struct Token {
+    pub line: u32
+    pub column: u32
+    pub length: u32
+    pub kind: u32
+    pub modifiers: u32
+}
+
+/// Returns semantic tokens in absolute positions. `within` asks for `semanticTokens/range`
+/// instead of `full`.
+pub fn Client.semantic_tokens(mut c: Client, path: str, within: Option<blsp.Range>) -> Option<Vec<Token>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let document = "{\"uri\":${std.json.encode<str>(uri(path))}}"
+    let id = match within {
+        .None => c.request(blsp.method.SEMANTIC_TOKENS_FULL, "{\"textDocument\":$document}")
+        .Some(r) => c.request(blsp.method.SEMANTIC_TOKENS_RANGE, "{\"textDocument\":$document,\"range\":${std.json.encode<blsp.Range>(r)}}")
+    }
+    let tokens = (c.result<Option<blsp.SemanticTokens>>(id)?)?
+    let line: u32 = 0
+    let column: u32 = 0
+    let out: Vec<Token> = []
+    for t in tokens.data {
+        if t.delta_line > 0 {
+            column = 0
+        }
+        line += t.delta_line
+        column += t.delta_start
+        out.push(Token { line, column, length: t.length, kind: t.token_type, modifiers: t.token_modifiers_bitset })
+    }
+    .Some(out)
+}
+
+/// An inlay hint as (line, column, label, left padding).
+@derive(Eq, Show)
+pub struct Hint {
+    pub line: u32
+    pub column: u32
+    pub label: str
+    pub padding_left: bool
+}
+
+/// Returns hints for the whole file.
+pub fn Client.inlay_hints(mut c: Client, path: str) -> Option<Vec<Hint>> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(uri(path))}},\"range\":${range_json((0, 0), (10000, 0))}}"
+    let id = c.request(blsp.method.INLAY_HINT, params)
+    let hints = (c.result<Option<Vec<blsp.InlayHint>>>(id)?)?
+    let out: Vec<Hint> = []
+    for h in hints {
+        let .String(label) = h.label else {
+            fail_with("not a string")
+            continue
+        }
+        out.push(Hint { line: h.position.line, column: h.position.character, label: label.clone(), padding_left: h.padding_left == .Some(true) })
+    }
+    .Some(out)
+}
+
+pub fn Client.diagnostics(mut c: Client) -> blsp.PublishDiagnosticsParams needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let m = c.recv()
+    match m {
+        .Notification(n) if n.method == blsp.method.PUBLISH_DIAGNOSTICS => {
+            n.params.decode<blsp.PublishDiagnosticsParams>() ?? blsp.PublishDiagnosticsParams { uri: "", diagnostics: [] }
+        }
+        other => {
+            fail_with("not publishDiagnostics: ${emela.lsp.debug_message(other)}")
+            blsp.PublishDiagnosticsParams { uri: "", diagnostics: [] }
+        }
+    }
+}
+
+/// The next `n` publishDiagnostics. One analysis publishes in URI order.
+pub fn Client.diagnostics_n(mut c: Client, n: u64) -> Vec<blsp.PublishDiagnosticsParams> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let out: Vec<blsp.PublishDiagnosticsParams> = []
+    for _ in 0..n {
+        out.push(c.diagnostics())
+    }
+    out
+}
+
+/// The codes of the diagnostics; fails the test for one without a string code.
+pub fn codes(params: blsp.PublishDiagnosticsParams) -> Vec<str> needs { std.sys.Stdio } {
+    let out: Vec<str> = []
+    for d in params.diagnostics {
+        match d.code {
+            .Some(.String(code)) => out.push(code.clone())
+            _ => fail_with("no code: ${d.message}")
+        }
+    }
+    out
+}
+
+/// Skips publishDiagnostics that arrive before the shutdown response, then sends `exit` and
+/// checks that the server ended without an error. Checks that nothing else arrived.
+pub fn Client.shutdown(move c: Client) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    c.shutdown_with { _ => {} }
+}
+
+/// Also checks that no publishDiagnostics arrived before shutting down.
+pub fn Client.shutdown_with_nothing_published(move c: Client) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    c.shutdown_with { n => fail_with("arrived before the shutdown response: ${emela.lsp.debug_message(.Notification(n.clone()))}") }
+}
+
+pub fn Client.shutdown_with(move c: Client, on_diagnostics: blsp.Notification -> ()) needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let id = c.request_any(blsp.method.SHUTDOWN, blsp.Any.null())
+    loop {
+        let m = c.recv()
+        match m {
+            .Response(r) if r.id == id => break
+            .Notification(n) if n.method == blsp.method.PUBLISH_DIAGNOSTICS => on_diagnostics(n)
+            .Notification(n) if n.method == "" => break
+            other => {
+                fail_with("arrived before the shutdown response: ${emela.lsp.debug_message(other)}")
+                break
+            }
+        }
+    }
+    c.notify_any(blsp.method.EXIT, blsp.Any.null())
+    c.pump()
+    check(c.serve.phase() == .Done, "the server did not stop after exit")
+    check(c.serve.result().is_ok(), "the server stopped with an error")
+}
+
+/// Files on disk that a test changes while the server runs, without the editor's buffers (the
+/// Rust `Disk`). The test keeps the files and provides [[emela.lsp.tests.server.Disk]] over them.
+pub fn Disk.new(files: [(str, str)]) -> std.sync.Shared<std.sync.Mutex<Map<str, str>>> {
+    let map: Map<str, str> = Map.new()
+    for (path, text) in files {
+        map.insert(path.clone(), text.clone())
+    }
+    std.sync.Shared.new_mutex<Map<str, str>>(map)
+}
+
+pub fn Disk.write(disk: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, path: str, text: str) {
+    std.sync.Shared.with_mutex(disk) { mut m => m.insert(path.clone(), text.clone()) }
+}
+
+pub fn Disk.delete(disk: std.sync.Shared<std.sync.Mutex<Map<str, str>>>, path: str) {
+    std.sync.Shared.with_mutex(disk) { mut m => { let _ = m.shift_remove(path) } }
+}
+
+pub fn Disk.release(move disk: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) {
+    std.sync.Shared.release_mutex(move disk)
+}
+
+/// The files as they are now.
+priv fn Disk.now(disk: std.sync.Shared<std.sync.Mutex<Map<str, str>>>) -> emela.driver.MemoryFiles {
+    let files: Vec<(str, str)> = std.sync.Shared.with_mutex(disk) { mut m =>
+        let out: Vec<(str, str)> = []
+        for k in m.keys_view() {
+            out.push((k.clone(), m.lookup(k) ?? ""))
+        }
+        out
+    }
+    emela.driver.MemoryFiles.new(files)
+}
+
+/// The file system of [[emela.lsp.tests.server.Disk.new]]'s files, read afresh at every call.
+pub layer Disk(disk: std.sync.Shared<std.sync.Mutex<Map<str, str>>>): emela.driver.FileSystem {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        Disk.now(disk).read_dir(dir)?
+    }
+    fn absolute(path: str) -> str fails { emela.driver.IoError } {
+        Disk.now(disk).absolute(path)?
+    }
+    fn read_to_string(path: str) -> str fails { emela.driver.IoError } {
+        Disk.now(disk).read_to_string(path)?
+    }
+    fn is_file(path: str) -> bool {
+        Disk.now(disk).is_file(path)
+    }
+    fn is_dir(path: str) -> bool {
+        Disk.now(disk).is_dir(path)
+    }
+}
+
+/// The files of a project of the navigation tests.
+pub fn nav_files() -> Vec<(str, str)> {
+    [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", NAV_MAIN),
+        ("/app/src/shapes.emel", NAV_SHAPES),
+        ("/app/src/util/log.emel", NAV_LOG),
+    ]
+}
+
+/// The project for go-to-definition, find-references and document symbols.
+pub const NAV_MAIN: str = "import Util.Log\nimport Shapes.{Shape, area}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nfn greet(name: String) {\n  log = use Logger\n  log.info(Log.prefix(name))\n}\n\nfn main() {\n  s = Shape(w: 1, h: 2)\n  with Quiet { greet(\"a\") }\n  area(s)\n}\n"
+
+pub const NAV_SHAPES: str = "pub type Shape(w: Int, h: Int)\n\npub fn area(s: Shape) -> Int {\n  s.w * s.h\n}\n"
+
+pub const NAV_LOG: str = "pub fn prefix(s: String) -> String {\n  s\n}\n"
+
+/// The in-memory files of a test.
+pub fn memory(files: [(str, str)]) -> emela.driver.MemoryFiles {
+    let list: Vec<(str, str)> = []
+    for f in files {
+        list.push(f.clone())
+    }
+    emela.driver.MemoryFiles.new(list)
+}

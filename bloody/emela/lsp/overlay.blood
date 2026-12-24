@@ -1,0 +1,164 @@
+/// Overlays the unsaved contents of files open in the editor on the file system.
+///
+/// The driver's `check` reads files through the service [[emela.driver.FileSystem]], so providing
+/// [[emela.lsp.OverlayFs]] over the real (or in-memory) file system feeds unsaved edits straight
+/// into analysis. Files not yet on disk are added to the listing too.
+///
+/// The Rust `Overlay<Fs>` owns the inner file system; here the inner file system is the service
+/// provided around the layer, and [[emela.lsp.Overlay]] holds only the buffers.
+namespace emela.lsp
+
+/// The unsaved contents of open files, by absolute path.
+@derive(Eq, Show)
+pub struct Overlay {
+    priv files: Map<str, str>
+}
+
+pub fn Overlay.new() -> Overlay {
+    Overlay { files: Map.new() }
+}
+
+/// Replaces any previous contents for the same path.
+pub fn Overlay.set(mut o: Overlay, path: str, text: str) {
+    o.files.insert(path.clone(), text.clone())
+}
+
+/// Falls back to the contents on disk.
+pub fn Overlay.remove(mut o: Overlay, path: str) {
+    let _ = o.files.shift_remove(path)
+}
+
+/// The paths, in Rust's `BTreeMap<PathBuf, _>` order (component by component).
+priv fn Overlay.paths(o: Overlay) -> Vec<str> {
+    let paths: Vec<str> = []
+    for p in o.files.keys_view() {
+        paths.push(p.clone())
+    }
+    paths.sort_by { a, b => emela.resolve.path.compare(a, b) }
+    paths
+}
+
+/// Normalizes a path from the editor into the absolute path the driver uses, with the file
+/// system the overlay lies on (the service in scope, without the overlay).
+///
+/// Uses the file system's absolute path when it can (`FileSystem.Os` also resolves symlinks).
+/// For a file not yet on disk, only the parent directory is normalized and the name appended.
+pub fn normalize(path: str) -> str needs { emela.driver.FileSystem } {
+    if (try emela.driver.FileSystem.absolute(path)) is .Ok(absolute) {
+        return absolute
+    }
+    let .Some((parent, name)) = parent_and_name(path) else {
+        return path.clone()
+    }
+    match (try emela.driver.FileSystem.absolute(parent)) {
+        .Ok(p) => emela.resolve.path.join(p, name)
+        .Err(_) => path.clone()
+    }
+}
+
+/// Rust's `(path.parent(), path.file_name())` when both are there: the path without its last
+/// component, and that component when it is a name.
+pub fn parent_and_name(path: str) -> Option<(str, str)> {
+    let components = emela.resolve.path.components(path)
+    if components.is_empty() {
+        return .None
+    }
+    let .Some(last) = components.get_view(components.len() - 1) else {
+        return .None
+    }
+    let .Normal(name) = last else {
+        return .None
+    }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' {
+        end -= 1
+    }
+    end -= name.len()
+    while end > 1 && path.byte(end - 1) == '/' {
+        end -= 1
+    }
+    .Some((path[0..end].clone(), name.clone()))
+}
+
+/// The overlay as a file system: the buffers in `overlay`, else the file system in scope.
+pub layer OverlayFs(overlay: Overlay): emela.driver.FileSystem needs { emela.driver.FileSystem } {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        let inner = try emela.driver.FileSystem.read_dir(dir)
+        let extra: Vec<emela.resolve.DirEntry> = []
+        for path in overlay.paths() {
+            let .Some(rest) = emela.resolve.path.strip_prefix(path, dir) else {
+                continue
+            }
+            let components = emela.resolve.path.components(rest)
+            let .Some(first) = components.get_view(0) else {
+                continue
+            }
+            extra.push(emela.resolve.DirEntry { name: emela.resolve.path.component_text(first), is_dir: components.len() > 1 })
+        }
+        let entries: Vec<emela.resolve.DirEntry> = match move inner {
+            .Ok(found) => found
+            .Err(e) => {
+                if extra.is_empty() {
+                    fail e
+                }
+                []
+            }
+        }
+        for entry in move extra {
+            let present = false
+            for e in entries {
+                if e.name == entry.name {
+                    present = true
+                }
+            }
+            if !present {
+                entries.push(entry)
+            }
+        }
+        entries
+    }
+
+    fn absolute(path: str) -> str fails { emela.driver.IoError } {
+        if overlay.files.contains(path) {
+            return path.clone()
+        }
+        match (try emela.driver.FileSystem.absolute(path)) {
+            .Ok(absolute) => absolute
+            .Err(e) => {
+                if overlay_is_dir(overlay, path) {
+                    path.clone()
+                } else {
+                    fail e
+                }
+            }
+        }
+    }
+
+    fn read_to_string(path: str) -> str fails { emela.driver.IoError } {
+        match overlay.files.lookup(path) {
+            .Some(text) => text
+            .None => emela.driver.FileSystem.read_to_string(path)?
+        }
+    }
+
+    fn is_file(path: str) -> bool {
+        overlay.files.contains(path) || emela.driver.FileSystem.is_file(path)
+    }
+
+    fn is_dir(path: str) -> bool {
+        overlay_is_dir(overlay, path)
+    }
+}
+
+/// Whether `path` is a directory on the file system in scope or holds an overlaid file.
+priv fn overlay_is_dir(overlay: Overlay, path: str) -> bool needs { emela.driver.FileSystem } {
+    if emela.driver.FileSystem.is_dir(path) {
+        return true
+    }
+    for file in overlay.files.keys_view() {
+        if file != path && emela.resolve.path.strip_prefix(file, path).is_some() {
+            return true
+        }
+    }
+    false
+}
