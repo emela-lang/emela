@@ -1,0 +1,151 @@
+/// The optimisations end to end: each one keeps what a program observes on every target
+/// (`tests/opt/mod.rs`).
+///
+/// The Rust files `borrow_opt.rs`, `closure_sra.rs`, `drop_spec.rs`, `prune.rs`, `record_sra.rs`
+/// and `reuse.rs` each carry their own copy of the same helpers (`have_cc`, `source`, `outcome`,
+/// `run_native`, `allocations`, `alloc_sites`); here they are one copy. The WASM halves of those
+/// files are tests of their own in Rust and are skipped here until the WASM backend is ported.
+namespace emela.driver.tests.opt
+
+/// What a program observed: its exit code, stdout and stderr (the Rust `Outcome` tuple).
+@derive(Eq, Show)
+pub struct Outcome {
+    pub code: i32
+    pub stdout: str
+    pub stderr: str
+}
+
+/// What the native build gave: the outcome and the emitted `main.c`.
+pub struct NativeRun {
+    pub outcome: Outcome
+    pub c: str
+}
+
+/// Whether the C compiler starts; prints why a test is skipped otherwise.
+pub fn have_cc() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+    }
+    ok
+}
+
+/// The default LIR options with `rules` (the Rust `Options { rules: LirRules { .., ..default } }`).
+pub fn options(rules: emela.lir.opt.LirRules) -> emela.lir.opt.Options {
+    emela.lir.opt.Options { rules }
+}
+
+/// Writes `program` as `main.emel` into a fresh directory under `tmp` and returns the entry file.
+pub fn source_in(tmp: std.r#test.TempDir, name: str, program: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(tmp.path(), "src-$name")
+    std.sys.Fs.make_dir_all(dir)?
+    let path = std.path.join(dir, "main.emel")
+    std.sys.write_text(path, program)?
+    path
+}
+
+/// The program's output as text (the Rust `String::from_utf8_lossy`).
+pub fn lossy(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The diagnostics as `{code:?} {message}` lines, as the Rust `outcome` prints them.
+pub fn messages(analysis: emela.driver.Analysis) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in analysis.diagnostics {
+        let code: str = match d.code {
+            .Some(c) => "Some(${std.text.show(c)})"
+            .None => "None"
+        }
+        out.push("$code ${d.message}")
+    }
+    out
+}
+
+/// The observable result of a build and run, or the diagnostics that stopped it.
+pub fn outcome(ran: emela.driver.Ran) -> Result<Outcome, Vec<str>> {
+    match ran.output {
+        .Some(out) if !ran.analysis.has_errors() => .Ok(Outcome { code: out.code, stdout: lossy(out.stdout), stderr: lossy(out.stderr) })
+        _ => .Err(messages(ran.analysis))
+    }
+}
+
+/// Builds and runs the entry `path` on native C with the runtime's leak check and the C flags
+/// `extra` (`-DEMELA_ALLOC_STATS`), the LIR options `lir` and the LIR passes on or off
+/// (`optimize`), with the Core IR optimisations off; returns the outcome and the emitted C
+/// source. The output goes to `out_dir`, which is removed afterwards.
+pub fn run_native(path: str, lir: emela.lir.opt.Options, optimize: bool, extra: [str], out_dir: str) -> NativeRun needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } {
+    let (cc, flags) = emela.driver.cc_command()
+    flags.push("-DEMELA_LEAK_CHECK")
+    for f in extra {
+        flags.push(f.clone())
+    }
+    let backend = emela.driver.CoreC.with_cc(cc, flags).with_lir_options(lir).with_optimize(optimize)
+    let ran = provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.C(backend) } {
+        let input = emela.driver.Input.resolve(path) catch {
+            d => {
+                std.r#test.fail_msg("cannot resolve $path: ${d.message}")
+                return NativeRun { outcome: Outcome { code: -1, stdout: "", stderr: "" }, c: "" }
+            }
+        }
+        let run_options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Native).with_optimize(false)
+        emela.driver.run(input, mut frontend, run_options) { _, _ => () }
+    }
+    let c = std.sys.Fs.read_text(std.path.join(out_dir, "main.c")) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.r#test.fail_msg("the emitted C source is missing")
+            ""
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(out_dir)
+    match outcome(ran) {
+        .Ok(o) => NativeRun { outcome: o, c }
+        .Err(errors) => {
+            std.r#test.fail_msg("the native build failed:\n${std.text.join(errors, "\n")}")
+            NativeRun { outcome: Outcome { code: -1, stdout: "", stderr: "" }, c }
+        }
+    }
+}
+
+/// The total the allocation report printed on stderr (`emela-alloc-total N`).
+pub fn allocations(stderr: str) -> u64 needs { std.r#test.Asserts } {
+    for line in stderr.lines() {
+        if line.starts_with("emela-alloc-total ") {
+            let n = std.num.parse_u64(line[18..]) catch {
+                std.Malformed { .. } | std.Overflow { .. } => {
+                    std.r#test.fail_msg("the allocation total is not a number: $line")
+                    0
+                }
+            }
+            return n
+        }
+    }
+    std.r#test.fail_msg("no allocation report in stderr:\n$stderr")
+    0
+}
+
+/// The occurrences of `needle` in `text` (the Rust `matches(..).count()`).
+pub fn count(text: str, needle: str) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while (try text.find_from(needle, at)).ok() is .Some(i) {
+        n += 1
+        at = i + needle.len()
+    }
+    n
+}
+
+/// The calls of `em_alloc` in the emitted C source.
+pub fn alloc_sites(source: str) -> u64 {
+    count(source, "em_alloc(")
+}
