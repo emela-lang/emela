@@ -57,7 +57,21 @@ pub fn array_get_match(mut m: emela.core.Module, _core_fns: emela.core.opt.CoreF
     emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { array_get_match: changed } }
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused call, so this is the order of the recursion.
 priv fn rewrite_option_or(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite_option_or(mut m, mut b.value, core_fns, mut changed)
+    }
+    rewrite_option_or_node(mut m, mut e, core_fns, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.option.rewrite_option_or]] for an expression that is not a `let`.
+priv fn rewrite_option_or_node(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
     if fuse_option_or(m, e, core_fns) is .Some(fused) {
         e = fused
         changed += 1
@@ -105,7 +119,19 @@ priv fn has_repr(m: emela.core.Module, ty: emela.core.TypeId) -> bool {
     !(m.ty(ty) is .Unit | .Never | .Param(_))
 }
 
+/// The Rust function recurses into a `let`'s value and body; the chain is taken apart here, as in
+/// [[emela.core.opt.fusion.option.rewrite_option_or]]. A `let` is never a fused `match`.
 priv fn rewrite_array_get_match(mut m: emela.core.Module, mut e: emela.core.Expr, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite_array_get_match(mut m, mut b.value, mut changed)
+    }
+    rewrite_array_get_match_node(mut m, mut e, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.option.rewrite_array_get_match]] for an expression that is not a `let`.
+priv fn rewrite_array_get_match_node(mut m: emela.core.Module, mut e: emela.core.Expr, mut changed: u32) {
     if fuse_array_get_match(mut m, mut e) {
         changed += 1
     }

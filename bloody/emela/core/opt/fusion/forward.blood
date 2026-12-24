@@ -34,37 +34,62 @@ pub fn forward(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> u32 
     count
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its bindings decided outermost first, as the recursion
+/// reaches them: a binding that can be forwarded moves its value into the first read after it (in
+/// a later value or the innermost body) and is dropped; any other binding's value is walked and
+/// the binding kept. Forwarding never makes or removes a `let` other than the one it drops, so
+/// deciding the bindings in a row is what the Rust `while` loop does at each new head.
 priv fn walk(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
-    while forwardable(e, core_fns) is .Some(var) {
-        let old = e.take()
-        let .Let { value, body, .. } = move old else {
-            assert false
-            return
+    let lets = e.take_lets()
+    let kept: Vec<emela.core.LetBinding> = []
+    let n = lets.len()
+    for i in 0..n {
+        let var = lets[i].var
+        let value = std.mem.replace(mut lets[i].value, emela.core.Expr.unit())
+        if forwardable(var, value, lets, i + 1, e, core_fns) {
+            let slot: Option<emela.core.Expr> = .Some(value)
+            for j in i + 1..n {
+                fill(mut lets[j].value, var, mut slot)
+            }
+            fill(mut e, var, mut slot)
+            // The use was found by `first_hole`.
+            assert slot.is_none()
+            count += 1
+        } else {
+            walk(mut value, core_fns, mut count)
+            kept.push(emela.core.LetBinding { var, value })
         }
-        let slot: Option<emela.core.Expr> = .Some(value)
-        fill(mut body, var, mut slot)
-        // The use was found by `first_hole`.
-        assert slot.is_none()
-        e = body
-        count += 1
     }
     e.for_each_child_mut { c => walk_child(mut c, core_fns, mut count) }
+    e.put_lets(move kept)
 }
 
 priv fn walk_child(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
     walk(mut e, core_fns, mut count)
 }
 
-/// The bound local, when `e` is a `let` whose binding can be forwarded (the loop condition of
-/// `walk` in Rust).
-priv fn forwardable(e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> Option<emela.core.Local> {
-    let .Let { var, value, body } = e else {
-        return .None
+/// Whether the binding `var = value` can be forwarded into its body (the loop condition of `walk`
+/// in Rust). The body is the chain `lets[from..]` around `tail`, taken apart: its reads of `var`
+/// are those of the values and of the tail, and its first evaluation is that of `lets[from]`'s
+/// value, or of the tail when no binding is left.
+priv fn forwardable(var: emela.core.Local, value: emela.core.Expr, lets: [emela.core.LetBinding], from: u64, tail: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> bool {
+    if !is_core_call(value, core_fns) {
+        return false
     }
-    if !is_core_call(value, core_fns) || emela.core.opt.reduce.subst.use_count(body, var) != 1 || !first_hole(body, var) {
-        return .None
+    let uses = emela.core.opt.reduce.subst.use_count(tail, var)
+    for j in from..lets.len() {
+        uses += emela.core.opt.reduce.subst.use_count(lets[j].value, var)
     }
-    .Some(var)
+    if uses != 1 {
+        return false
+    }
+    if from < lets.len() {
+        first_hole(lets[from].value, var)
+    } else {
+        first_hole(tail, var)
+    }
 }
 
 /// Whether `e` is a direct call of a bundled function the laws know.

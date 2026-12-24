@@ -139,9 +139,28 @@ pub fn Owners.of_local(o: Owners, l: emela.core.Local) -> u32 {
     o.depth.lookup(l) ?? 0
 }
 
+/// The Rust function recurses into every child. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is walked in a loop:
+/// each variable, then its value, then the body, as the recursion visits them.
 priv fn collect_binders(e: emela.core.Expr, depth: u32, mut owners: Map<emela.core.Local, u32>) {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                owners.insert(var, depth)
+                collect_binders(value, depth, mut owners)
+                continue(body)
+            }
+            _ => {
+                collect_binders_node(cur, depth, mut owners)
+                break
+            }
+        }
+    }
+}
+
+/// [[emela.core.opt.reduce.zeta.collect_binders]] for an expression that is not a `let`.
+priv fn collect_binders_node(e: emela.core.Expr, depth: u32, mut owners: Map<emela.core.Local, u32>) {
     match e {
-        .Let { var, .. } => owners.insert(var, depth)
         .Lambda { params, .. } => {
             // The parameters are bound by the lambda, so they belong to the depth inside it.
             let inner = depth + 1
@@ -209,17 +228,23 @@ priv fn collect_pat_binders(p: emela.core.Pat, depth: u32, mut owners: Map<emela
 ///
 /// `depth` is the number of lambdas enclosing `e`; a `let` copies a variable only when the
 /// variable's binder has the same depth (see [[emela.core.opt.reduce.zeta.Owners]]).
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]): the values are rewritten outermost first, then the innermost
+/// body, and the `let`s are decided innermost first, which is the order of the recursion.
 priv fn rewrite(mut m: emela.core.Module, mut e: emela.core.Expr, owners: Owners, depth: u32, mut stats: emela.core.opt.RuleStats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut m, mut b.value, owners, depth, mut stats)
+    }
     let inner: u32 = if e is .Lambda { .. } { depth + 1 } else { depth }
     e.for_each_child_mut { child => rewrite_child(mut m, mut child, owners, inner, mut stats) }
-    if !(e is .Let { .. }) {
-        return
-    }
-    let before = emela.core.opt.reduce.subst.size(e)
-    let old = e.take()
-    e = match move old {
-        .Let { var, value, body } => reduce_let(mut m, var, move value, move body, LetSite { owners, depth, before }, mut stats)
-        other => other
+    while (try lets.pop()).ok() is .Some(b) {
+        // The size of `let var = value; e`.
+        let before = 1 + emela.core.opt.reduce.subst.size(b.value) + emela.core.opt.reduce.subst.size(e)
+        let body = e.take()
+        e = reduce_let(mut m, b.var, move b.value, move body, LetSite { owners, depth, before }, mut stats)
     }
 }
 

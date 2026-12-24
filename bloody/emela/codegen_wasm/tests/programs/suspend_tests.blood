@@ -494,7 +494,6 @@ test "many_suspension_points_run" {
 
 /// Compiling a program that is valid without its state machines checks nothing about them, so the
 /// test waits for them.
-@skip("pending: emela.core recursion depth (opt.analysis.effect.walk, opt.reduce.zeta.collect_binders overflow the stack on 1,000 nested lets)")
 test "a_thousand_suspension_points_compile" {
     // Compilation only: running it would spend the test budget in the engine's compiler.
     let (src, _) = many_points(1000, false)
@@ -509,7 +508,6 @@ test "a_thousand_suspension_points_compile" {
     }
 }
 
-@skip("pending: emela.core recursion depth (opt.analysis.effect.walk, opt.reduce.zeta.collect_binders overflow the stack on 1,000 nested lets)")
 test "a_huge_state_machine_is_diagnosed" {
     // One block per state makes the engine's compile time and memory grow sharply, so a machine
     // past the limit is refused with a diagnostic instead of exhausting the compiler.

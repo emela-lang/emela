@@ -1292,6 +1292,59 @@ pub fn Expr.take(mut e: Expr) -> Expr {
     std.mem.replace(mut e, Expr.Lit(Lit.Unit))
 }
 
+/// One binding of a `let` chain that [[emela.core.Expr.take_lets]] took apart.
+///
+/// Port-only: the Rust passes recurse through a `let`'s body, and a `let` chain is as long as the
+/// block it was lowered from. Blood's stack holds a few thousand frames, so a pass that rewrites a
+/// chain in place takes it apart, works on the values and the innermost body, and puts it back
+/// ([[emela.core.Expr.put_lets]]).
+pub struct LetBinding {
+    pub var: Local
+    pub value: Expr
+}
+
+/// Takes the chain of `let`s at the top of `e` apart: returns the bindings, outermost first, and
+/// leaves the innermost body (the first expression that is not a `let`) in `e`.
+///
+/// Moving a child out of an enum cell (`match move`) copies the child, so taking the chain apart
+/// one `let` at a time would copy the rest of the chain at every step. The chain is read through a
+/// view instead, and each value and the innermost body are copied once.
+pub fn Expr.take_lets(mut e: Expr) -> Vec<LetBinding> {
+    let lets: Vec<LetBinding> = []
+    if !(e is .Let { .. }) {
+        return lets
+    }
+    let tail = Expr.unit()
+    loop (cur: view Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                lets.push(LetBinding { var, value: value.clone() })
+                continue(body)
+            }
+            _ => {
+                tail = copy_of(cur)
+                break
+            }
+        }
+    }
+    e = tail
+    lets
+}
+
+/// An owned copy of `e`. (A view's `.clone()` in [[emela.core.Expr.take_lets]] is still a view;
+/// a parameter's is owned.)
+priv fn copy_of(e: Expr) -> Expr {
+    e.clone()
+}
+
+/// Wraps `e` in the bindings [[emela.core.Expr.take_lets]] took, the first outermost.
+pub fn Expr.put_lets(mut e: Expr, move lets: Vec<LetBinding>) {
+    while (try lets.pop()).ok() is .Some(b) {
+        let body = e.take()
+        e = Expr.Let { var: b.var, value: b.value, body }
+    }
+}
+
 /// Applies `f` to every direct subexpression (not patterns), not necessarily in evaluation
 /// order.
 ///

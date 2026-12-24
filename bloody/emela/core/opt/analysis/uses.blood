@@ -62,11 +62,33 @@ pub fn of_expr(e: emela.core.Expr, local: emela.core.Local) -> u32 {
 }
 
 /// Adds one to `count` for every read of `local` under `e`.
+///
+/// The Rust function recurses into every child. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is walked in a loop.
 priv fn count_reads_of(e: emela.core.Expr, local: emela.core.Local, mut count: u32) {
-    if e is .Var(v) && v == local {
-        count += 1
-        return
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                count_reads_of(value, local, mut count)
+                continue(body)
+            }
+            .Var(v) => {
+                if v == local {
+                    count += 1
+                }
+                break
+            }
+            _ => {
+                count_reads_of_children(cur, local, mut count)
+                break
+            }
+        }
     }
+}
+
+/// [[emela.core.opt.analysis.uses.count_reads_of]] for each child of `e`. (A closure passed to
+/// `for_each_child` cannot borrow the loop's cursor, so the call is its own function.)
+priv fn count_reads_of_children(e: emela.core.Expr, local: emela.core.Local, mut count: u32) {
     e.for_each_child { c => count_reads_of_child(c, local, mut count) }
 }
 
@@ -98,12 +120,32 @@ pub fn of_module(m: emela.core.Module) -> Map<emela.core.FnId, Map<emela.core.Lo
 ///
 /// Bindings are not visited: only `Expr.Var` is a read, and a binder is never an `Expr`. The walk
 /// goes into every child, including nested lambdas and `with` releases.
+///
+/// The Rust function recurses into every child; a `let` chain is walked in a loop here, each value
+/// before the body (see [[emela.core.opt.analysis.uses.count_reads_of]]).
 pub fn count_reads(e: emela.core.Expr, mut counts: Map<emela.core.Local, u32>) {
-    if e is .Var(local) {
-        let n = counts.lookup(local) ?? 0
-        counts.insert(local, n + 1)
-        return
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                count_reads(value, mut counts)
+                continue(body)
+            }
+            .Var(local) => {
+                let n = counts.lookup(local) ?? 0
+                counts.insert(local, n + 1)
+                break
+            }
+            _ => {
+                count_reads_children(cur, mut counts)
+                break
+            }
+        }
     }
+}
+
+/// [[emela.core.opt.analysis.uses.count_reads]] for each child of `e` (see
+/// [[emela.core.opt.analysis.uses.count_reads_of_children]]).
+priv fn count_reads_children(e: emela.core.Expr, mut counts: Map<emela.core.Local, u32>) {
     e.for_each_child { c => count_reads_child(c, mut counts) }
 }
 

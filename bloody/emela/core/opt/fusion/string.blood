@@ -44,7 +44,22 @@ pub fn concat(mut m: emela.core.Module, _core_fns: emela.core.opt.CoreFns) -> em
 /// append node is never counted separately. Recursing into the replacement reaches an append
 /// chain inside a leaf (for example inside a `let` body), which a second run would otherwise
 /// have to find, so the law is idempotent.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused site, so this is the order of the recursion.
 priv fn rewrite(mut e: emela.core.Expr, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut b.value, mut changed)
+    }
+    rewrite_node(mut e, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.string.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(mut e: emela.core.Expr, mut changed: u32) {
     if fuse(e) is .Some(fused) {
         e = fused
         changed += 1
