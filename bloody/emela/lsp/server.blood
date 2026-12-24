@@ -250,6 +250,9 @@ priv fn Server.notification(mut s: Server, n: blsp.Notification) -> Step needs {
             return .Unchanged
         }
         // Full sync, so the last change is the whole new text.
+        if p.content_changes.is_empty() {
+            return .Unchanged
+        }
         let .Some(change) = p.content_changes.get_view(p.content_changes.len() - 1) else {
             return .Unchanged
         }
