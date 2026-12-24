@@ -34,7 +34,35 @@ pub fn forward(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns) -> u32 
     count
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// one `let` at a time: forwarding what can be forwarded at the top, then walking the value of the
+/// `let` that stays, then going on with its body, which is the order of the recursion. The chain
+/// is put back at the end ([[emela.core.Expr.put_lets]]).
 priv fn walk(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
+    let lets: Vec<emela.core.LetBinding> = []
+    loop {
+        forward_here(mut e, core_fns, mut count)
+        if !(e is .Let { .. }) {
+            break
+        }
+        let old = e.take()
+        e = match move old {
+            .Let { var, value, body } => {
+                walk(mut value, core_fns, mut count)
+                lets.push(emela.core.LetBinding { var, value })
+                body
+            }
+            other => other
+        }
+    }
+    e.for_each_child_mut { c => walk_child(mut c, core_fns, mut count) }
+    e.put_lets(move lets)
+}
+
+/// Forwards the bindings at the top of `e` while there is one to forward (the `while` loop at the
+/// start of `walk` in Rust).
+priv fn forward_here(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {
     while forwardable(e, core_fns) is .Some(var) {
         let old = e.take()
         let .Let { value, body, .. } = move old else {
@@ -48,7 +76,6 @@ priv fn walk(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count
         e = body
         count += 1
     }
-    e.for_each_child_mut { c => walk_child(mut c, core_fns, mut count) }
 }
 
 priv fn walk_child(mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut count: u32) {

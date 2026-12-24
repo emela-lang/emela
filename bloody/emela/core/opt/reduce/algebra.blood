@@ -54,7 +54,22 @@ pub fn algebra(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
 }
 
 /// Rewrites `e` bottom-up: children first, then the node they may have made constant.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values handled in a loop, outermost first, before the
+/// innermost body: the order of the recursion.
 priv fn rewrite(mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut b.value, mut stats)
+    }
+    rewrite_node(mut e, mut stats)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.reduce.algebra.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
     e.for_each_child_mut { child => rewrite_child(mut child, mut stats) }
     match move law(e) {
         .Rewritten(replacement) => {

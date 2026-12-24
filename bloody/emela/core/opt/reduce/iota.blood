@@ -128,7 +128,22 @@ priv enum Reduction {
 /// Reduces `e` and then visits what the reduction left, so a `match` inside the selected arm or in
 /// a bound argument is reduced by the same run. The direction is load-bearing; do not make this
 /// bottom-up.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values handled in a loop, outermost first, before the
+/// innermost body: the order of the recursion.
 priv fn rewrite(mut m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut m, mut b.value, mut stats)
+    }
+    rewrite_node(mut m, mut e, mut stats)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.reduce.iota.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(mut m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
     let reduction = reduce(mut m, e)
     match move reduction {
         .Reduced(reduced) => {

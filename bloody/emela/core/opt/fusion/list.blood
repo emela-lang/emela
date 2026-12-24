@@ -122,7 +122,21 @@ pub fn map(mut m: emela.core.Module, core_fns: emela.core.opt.CoreFns) -> emela.
     emela.core.opt.fusion.LawRun { applied: changed, stats: emela.core.opt.Stats { range_map: changed } }
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused site, so this is the order of the recursion.
 priv fn rewrite_fold(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite_fold(mut m, mut b.value, core_fns, mut changed)
+    }
+    rewrite_fold_node(mut m, mut e, core_fns, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.list.rewrite_fold]] for an expression that is not a `let`.
+priv fn rewrite_fold_node(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
     if fuse_fold(mut m, e, core_fns) is .Some(fused) {
         e = fused
         changed += 1
@@ -136,7 +150,21 @@ priv fn rewrite_fold_child(mut m: emela.core.Module, mut e: emela.core.Expr, cor
     rewrite_fold(mut m, mut e, core_fns, mut changed)
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused site, so this is the order of the recursion.
 priv fn rewrite_map(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite_map(mut m, mut b.value, core_fns, mut changed)
+    }
+    rewrite_map_node(mut m, mut e, core_fns, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.list.rewrite_map]] for an expression that is not a `let`.
+priv fn rewrite_map_node(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
     if fuse_map(mut m, e, core_fns) is .Some(fused) {
         e = fused
         changed += 1
@@ -148,7 +176,21 @@ priv fn rewrite_map_child(mut m: emela.core.Module, mut e: emela.core.Expr, core
     rewrite_map(mut m, mut e, core_fns, mut changed)
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused site, so this is the order of the recursion.
 priv fn rewrite_map_array(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite_map_array(mut m, mut b.value, core_fns, mut changed)
+    }
+    rewrite_map_array_node(mut m, mut e, core_fns, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.list.rewrite_map_array]] for an expression that is not a `let`.
+priv fn rewrite_map_array_node(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, mut changed: u32) {
     if fuse_map_array(mut m, e, core_fns) is .Some(fused) {
         e = fused
         changed += 1
@@ -688,7 +730,21 @@ priv fn compose_body(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns:
     total.deopt += body.deopt
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body. A `let` is never a fused site, so this is the order of the recursion.
 priv fn compose(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, fuse: Fuse, mut tally: Tally) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        compose(mut m, mut b.value, core_fns, summaries, fuse, mut tally)
+    }
+    compose_node(mut m, mut e, core_fns, summaries, fuse, mut tally)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.fusion.list.compose]] for an expression that is not a `let`.
+priv fn compose_node(mut m: emela.core.Module, mut e: emela.core.Expr, core_fns: emela.core.opt.CoreFns, summaries: emela.core.opt.analysis.effect.EffectSummaries, fuse: Fuse, mut tally: Tally) {
     let outcome = fuse_site(fuse, mut m, e, core_fns, summaries)
     match move outcome {
         .None => {}

@@ -124,7 +124,22 @@ pub fn unswitch(mut m: emela.core.Module) -> emela.core.opt.Stats {
 /// replacement creates are visited as well: they are copies the recursion above never saw, and
 /// each may still hold an invariant test. This is what makes one call reach the pass's fixed
 /// point.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body: the order of the recursion.
 priv fn rewrite(mut e: emela.core.Expr, mut budget: u64, mut changed: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut b.value, mut budget, mut changed)
+    }
+    rewrite_node(mut e, mut budget, mut changed)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.loop.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(mut e: emela.core.Expr, mut budget: u64, mut changed: u32) {
     e.for_each_child_mut { c => rewrite_child(mut c, mut budget, mut changed) }
     if !(e is .Loop { .. }) {
         return
@@ -486,8 +501,31 @@ priv fn pattern(pat: emela.core.Pat, mut bound: Set<emela.core.Local>) {
 
 /// The number of expressions in `e`. (The Rust function walks with `for_each_child_mut`; this one
 /// reads the same children.)
+///
+/// The Rust function recurses into every child; a `let` chain is counted in a loop here (see
+/// [[emela.core.opt.reduce.subst.size]]).
 priv fn count(e: emela.core.Expr) -> u64 {
-    let n: u64 = 1
+    let n: u64 = 0
+    loop (cur: view emela.core.Expr = e) {
+        n += 1
+        match cur {
+            .Let { value, body, .. } => {
+                n += count(value)
+                continue(body)
+            }
+            _ => {
+                n += count_children(cur)
+                break
+            }
+        }
+    }
+    n
+}
+
+/// The counts of the children of `e`, added up. (A closure passed to `for_each_child` cannot
+/// borrow the loop's cursor, so the call is its own function.)
+priv fn count_children(e: emela.core.Expr) -> u64 {
+    let n: u64 = 0
     e.for_each_child { c => n += count_child(c) }
     n
 }

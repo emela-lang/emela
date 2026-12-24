@@ -94,9 +94,20 @@ pub fn beta(mut m: emela.core.Module) -> emela.core.opt.RuleStats {
 }
 
 /// Rewrites every `let` of `e`, children first.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]): the values are rewritten outermost first, then the innermost
+/// body, and the `let`s are rewritten innermost first, which is the order of the recursion.
 priv fn beta_expr(m: emela.core.Module, mut e: emela.core.Expr, mut stats: emela.core.opt.RuleStats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        beta_expr(m, mut b.value, mut stats)
+    }
     e.for_each_child_mut { child => beta_expr_child(m, mut child, mut stats) }
-    if e is .Let { .. } {
+    while (try lets.pop()).ok() is .Some(b) {
+        let body = e.take()
+        e = .Let { var: b.var, value: b.value, body }
         beta_let(m, mut e, mut stats)
     }
 }
