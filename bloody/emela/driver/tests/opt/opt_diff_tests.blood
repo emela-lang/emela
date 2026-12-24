@@ -12,7 +12,7 @@
 ///
 /// The Rust harness spreads the programs over threads (`in_parallel`), each with its own pair of C
 /// backends; here they run one after the other, and every failure is reported in program order.
-/// The WASM tests wait for the WASM backend.
+/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
 namespace emela.driver.tests.opt.opt_diff
 
 priv const ROOT: str = ".."
@@ -48,12 +48,14 @@ priv fn flag(optimize: bool) -> str {
 @derive(Copy, Eq)
 priv enum Platform {
     Native
+    Wasm
     Js
 }
 
 priv fn platform_name(p: Platform) -> str {
     match p {
         .Native => "native"
+        .Wasm => "wasm"
         .Js => "js"
     }
 }
@@ -62,10 +64,22 @@ priv fn platform_name(p: Platform) -> str {
 /// with the optimisation passes on or off: its outcome, or the diagnostics that stopped it.
 priv fn run_program(platform: Platform, path: str, optimize: bool, name: str, tmp: std.r#test.TempDir) -> Result<emela.driver.tests.opt.Outcome, Vec<str>> needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     let out_dir = std.path.join(tmp.path(), "${platform_name(platform)}-$name-${flag(optimize)}")
-    let options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
-    let frontend = emela.driver.Lower.default().with_target(if platform == .Native { .Native } else { .Js }).with_optimize(optimize)
+    let js_host: str = if platform == .Wasm { emela.driver.wasmtime_program() } else { emela.driver.js_host_program() }
+    let options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host, args: [], output: .Capture }
+    let target: emela.driver.Target = match platform {
+        .Native => .Native
+        .Wasm => .Wasm
+        .Js => .Js
+    }
+    let frontend = emela.driver.Lower.default().with_target(target).with_optimize(optimize)
     let ran: Result<emela.driver.Ran, emela.driver.Diagnostic> = match platform {
         .Native => provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.C(c_backend(optimize)) } {
+            try {
+                let input = emela.driver.Input.resolve(path)?
+                emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+        }
+        .Wasm => provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } {
             try {
                 let input = emela.driver.Input.resolve(path)?
                 emela.driver.run(input, mut frontend, options) { _, _ => () }
@@ -206,10 +220,14 @@ test "opt_fixtures_are_the_same_with_and_without_optimisation_on_native" {
 }
 
 /// The same on WASM.
-@skip("pending: wasm backend (CoreWasm is not ported)")
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        report(compare_all(.Wasm, opt_programs(), "")?)
+    }
 }
 
 /// The same on JS: the switch reaches the Core IR passes; the JS backend has no LIR stage.
@@ -250,12 +268,26 @@ test "examples_are_the_same_with_and_without_optimisation" {
     }
 }
 
-/// The codegen programs the WASM differential test ran before the opt corpus was covered
-/// (`array`, `array_map_range`, `core_bool`), on WASM.
-@skip("pending: wasm backend (CoreWasm is not ported)")
+/// The codegen programs the WASM differential test ran before the opt corpus was covered: they
+/// still give the same stdout, stderr and exit code on WASM with `--no-opt` and by default.
+priv fn wasm_programs() -> Vec<str> {
+    ["array", "array_map_range", "core_bool"]
+}
+
+/// [[emela.driver.tests.opt.opt_diff.wasm_programs]] are the same on WASM with `--no-opt` and by
+/// default.
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "wasm_programs_are_the_same_with_and_without_optimisation" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let programs: Vec<(str, str)> = []
+        for name in wasm_programs() {
+            programs.push((name.clone(), "$ROOT/crates/emela-codegen-c/tests/programs/$name.emel"))
+        }
+        report(compare_all(.Wasm, programs, "program-")?)
+    }
 }
 
 /// An optimisation must keep the output of the program it rewrites: the four combinations of the

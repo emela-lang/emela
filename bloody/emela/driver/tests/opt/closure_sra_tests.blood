@@ -7,7 +7,7 @@
 /// allocation report (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured.
 ///
 /// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM test waits for the WASM backend.
+/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
 namespace emela.driver.tests.opt.closure_sra
 
 /// A loop that makes a closure over a scalar and calls it once per iteration.
@@ -64,8 +64,24 @@ test "closure_sra_keeps_native_behaviour_and_allocates_less" {
 }
 
 /// The same program on WASM: closure SRA keeps the observable result and changes the component.
-@skip("pending: wasm backend (CoreWasm is not ported)")
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "closure_sra_keeps_wasm_behaviour" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-closure-sra")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "wasm-c", PROGRAM)?
+        let off = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(no_closure_sra_options()), std.path.join(tmp.path(), "wasm-off"))
+        let on = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(closure_sra_options()), std.path.join(tmp.path(), "wasm-on"))
+        // the build without the flags fails
+        assert off.outcome.code == 0
+        // the build with the flags fails
+        assert on.outcome.code == 0
+        // closure SRA changed what the program observes
+        assert off.outcome == on.outcome
+        // closure SRA did not reach the WASM backend
+        assert off.wasm != on.wasm
+    }
 }
