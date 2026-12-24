@@ -93,6 +93,35 @@ test "a_new_lock_is_0644_and_a_rewritten_manifest_keeps_its_mode" {
     }
 }
 
+/// Not a Rust test: the permissions are read through a link, as Rust's `fs::metadata` does, and
+/// the new file is renamed over the link.
+test "a_linked_manifest_becomes_a_file_with_the_permissions_of_its_target" {
+    provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
+        let d = dirs()?
+        defer close_dirs(move d)
+        let r = registry_new()?
+        defer release(move r)
+        registry(r)?
+        let f = fetcher(cache_of(d), repos_of(d))?
+        let dir = "${repos_of(d)}/app"
+        app(dir, "")?
+        std.sys.Fs.rename("$dir/Pome.toml", "$dir/real.toml")?
+        std.sys.Fs.symlink("real.toml", "$dir/Pome.toml")?
+        let fd = std.sys.Fs.open("$dir/real.toml", .Read)?
+        let chmod = try std.sys.set_file_mode(fd, 0o640)
+        std.sys.Fs.close_quiet(move fd)
+        chmod?
+        provide { RegistryTransport(r) } {
+            let project = emela.pome.project.Project.find(dir)?
+            let _ = project.add(f, "github:acme/router@v0.1.0", emela.pome.project.AddOptions {})?
+        }
+        let manifest = std.sys.Fs.stat("$dir/Pome.toml")?
+        assert manifest.kind is .File
+        assert (manifest.mode.to_u32() & 0o777) == 0o640
+        assert !std.sys.Fs.read_text("$dir/real.toml")?.contains("router")
+    }
+}
+
 test "update_raises_and_remove_drops" {
     provide { std.sys.Host, emela.pome.fetch.Progress.Silent } {
         let d = dirs()?
