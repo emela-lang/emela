@@ -561,6 +561,14 @@ priv fn HttpServed.program_lines(s: HttpServed) -> str needs { std.sys.Fs } fail
     out.to_str()?
 }
 
+/// [[HttpServed.program_lines]] after giving the server 100 ms to write what the last responses
+/// made it write (as the Rust test does). The server is another process, so the wait is real time:
+/// no `std.sys.Clock` layer of this test reaches it.
+priv fn HttpServed.settled_lines(s: HttpServed) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Clock.sleep(std.time.millis(100))
+    s.program_lines()?
+}
+
 /// Stops the server (the Rust `Drop`).
 priv fn HttpServed.stop(move s: HttpServed) needs { std.sys.Process } {
     let HttpServed { child, .. } = s
@@ -618,8 +626,7 @@ test "wasm_serves_the_same_as_js" {
         let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
         defer HttpServed.stop(move served)
         let js_responses = http_fetch_all(js, served.base)?
-        std.sys.Clock.sleep(std.time.millis(100))
-        let js_lines = served.program_lines()?
+        let js_lines = served.settled_lines()?
         binsta.check("../crates/emela-driver/tests/targets/snapshots/tests__targets__http_service__wasm_serves_the_same_as_js.snap", "$js_responses---\n$js_lines")
     }
 }
@@ -671,8 +678,7 @@ await show(new Request("http://example.com/ok"));
         let served = HttpServed.start(js, [HTTP_NODE, "serve.mjs", "--addr", "127.0.0.1:0"], std.path.join(js, "served.log"))?
         defer HttpServed.stop(move served)
         let statuses = http_statuses(served.base)?
-        std.sys.Clock.sleep(std.time.millis(100))
-        let lines = served.program_lines()?
+        let lines = served.settled_lines()?
         std.r#test.assert_eq_str("stdout", out.stdout, "rejected Interrupted\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n")
         std.r#test.assert_eq_str("stderr", out.stderr, "")
         std.r#test.assert_eq_str("statuses", statuses, "500 200")

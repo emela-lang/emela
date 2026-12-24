@@ -2,7 +2,7 @@
 /// will move to their own repositories; `emela/*` holds one package per Rust crate in `crates/`.
 Workspace {
     members: ["pkg/*", "emela/*"]
-    toolchain: "0.0.19"
+    toolchain: "0.0.21"
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

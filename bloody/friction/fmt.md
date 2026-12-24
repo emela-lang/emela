@@ -34,28 +34,6 @@ six times per input and width). Workaround: each tape case draws one input (and,
 property, one width), and `_全入力` tests seeded with `(seed: u64)` only, which run natively, check
 every input at every width for seeds derived from the case's seed.
 
-## `try` in a `match` head needs parentheses
-
-```blood
-match try emela.fmt.format(src) { .Ok(out) => out, .Err(e) => "" }   // syntax_error
-match (try emela.fmt.format(src)) { .Ok(out) => out, .Err(e) => "" } // accepted
-```
-
-The error ("expected a newline or ';'") does not point at the cause.
-
-## A free function is shadowed by a companion of the same name
-
-```blood
-pub fn paren_or_chain(t: bcst.Tree, node: SyntaxNode) -> Option<SyntaxNode> { .. }
-pub fn Printer.paren_or_chain(mut p: Printer, t: bcst.Tree, node: SyntaxNode) -> Doc {
-    let chain = paren_or_chain(t, node)   // argument_arity_mismatch: expected 3 arguments
-}
-```
-
-The Rust module has a free `paren_or_chain` and a method `Printer::paren_or_chain`. Inside the
-companion, the bare name resolves to the companion itself. Workaround: the free function is
-`paren_or_chain_node`.
-
 ## A leading-dot variant has no expected type in an index assignment
 
 `commas[i] = .Some(k)` is refused ("the leading-dot call .Some has no expected type here"), and

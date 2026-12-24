@@ -481,16 +481,8 @@ priv fn clone(mut m: emela.lir.Module, candidate: Candidate) -> emela.lir.FnId {
             let _ = reads.insert(emela.lir.StmtId.from_index(i))
         }
     }
-    // `seq.stmts.retain(..)` is refused here (`block_expand`: a mut argument that is not a
-    // place), so the kept statements are collected and put back.
     for seq in mut src.seqs {
-        let kept: Vec<emela.lir.StmtId> = []
-        for s in seq.stmts {
-            if !reads.contains(s) {
-                kept.push(s)
-            }
-        }
-        seq.stmts = kept
+        seq.stmts.retain { s => !reads.contains(s) }
     }
 
     let name = unique_name(m, "${src.name}$$sra")
@@ -579,16 +571,8 @@ priv fn apply(mut f: emela.lir.Function, candidates: [Candidate], clones: [emela
     for c in candidates {
         let _ = definitions.insert(c.definition)
     }
-    // `seq.stmts.retain(..)` is refused here (`block_expand`: a mut argument that is not a
-    // place), so the kept statements are collected and put back.
     for seq in mut f.seqs {
-        let kept: Vec<emela.lir.StmtId> = []
-        for s in seq.stmts {
-            if !definitions.contains(s) {
-                kept.push(s)
-            }
-        }
-        seq.stmts = kept
+        seq.stmts.retain { s => !definitions.contains(s) }
     }
     f = emela.lir.heap.copy.compact(f)
 }

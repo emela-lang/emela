@@ -230,16 +230,8 @@ pub fn Plan.apply(p: Plan, mut f: emela.lir.Function) {
         rewrite_term(mut seq.term, substitution)
     }
 
-    // `seq.stmts.retain(..)` on a loop binder is refused (`block_expand`), so the kept statements
-    // are collected instead.
     for seq in mut f.seqs {
-        let kept: Vec<emela.lir.StmtId> = []
-        for s in seq.stmts {
-            if !p.constructions.contains(s) && !p.reads.contains(s) {
-                kept.push(s)
-            }
-        }
-        seq.stmts = kept
+        seq.stmts.retain { s => !p.constructions.contains(s) && !p.reads.contains(s) }
     }
 }
 

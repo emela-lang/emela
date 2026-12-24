@@ -129,7 +129,7 @@ priv const ARRAY_GET_MATCH_NODES_PER_SITE: u64 = 13
 
 /// The name of an IR function up to its first `$` (the Rust `split_once('$')`).
 priv fn base_name(name: str) -> str {
-    match (try name.find("$$")) {
+    match try name.find("$$") {
         .Ok(i) => name[0..i].clone()
         .Err(_) => name.clone()
     }

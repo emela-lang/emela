@@ -41,10 +41,16 @@ while cur is .Let { body, .. } { cur = body }   // LenderKilled
 Workaround: a stateful loop carries the view:
 `loop (cur: view Expr = e) { match cur { .Let { body, .. } => continue(body), _ => break .. } }`.
 
+In Blood 0.0.21 the example is still refused, and with a counter in the loop (`d += 1` after `cur =
+body`) `blood load` does not end (it was stopped after 90 seconds).
+
 ## A view two indexings deep cannot be returned
 
 `fn Module.variant(m: Module, c: CtorRef) -> view VariantDef from { m } { m.enums[i].variants[j] }`
 is `view_escapes`; one indexing (`m.functions[i]`) is accepted. Workaround: return a copy.
+
+Fixed in Blood 0.0.21: `m.enums[i].variants[j]` can be returned as `view VariantDef from { m }`.
+`Module.variant` still returns a copy (37 callers would need `.to_owned()` where they keep it).
 
 ## Pushing a field of `p` into another field of `mut p`
 
@@ -52,6 +58,8 @@ is `view_escapes`; one indexing (`m.functions[i]`) is accepted. Workaround: retu
 `v.expect(t, v.t.m.locals[i].ty, "value")` is `aliased_call_arguments`, although the read and the
 written places are disjoint fields. Workaround: compute the read side into a local first, with
 `.clone()` for a `str`.
+
+Fixed in Blood 0.0.21: both calls are accepted in place. The locals that remain are harmless.
 
 ## No addresses of values
 
@@ -149,7 +157,7 @@ Workaround: `let taken = std.mem.replace(mut arm.guard, .None)` and `match move 
 What got in the way while porting `opt/reduce/{zeta,beta,eta,fold,algebra}.rs` to Blood v0.0.19.
 Newest last.
 
-### No `wrapping_div`, `wrapping_rem` or `wrapping_neg` on the signed integers
+### No `wrapping_div` or `wrapping_rem` on the signed integers (`wrapping_neg` came in 0.0.21)
 
 `std.i32` and `std.i64` have `wrapping_add`, `wrapping_sub` and `wrapping_mul`, but not the other
 three that constant folding needs. `MIN / -1` and `MIN % -1` trap even under `@overflow(wrap)`.
@@ -159,8 +167,8 @@ let q = std.i32.MIN / -1   // traps: integer_overflow
 ```
 
 Workaround (`opt/reduce/fold.blood`): `wrapping_div_i32(a, b)` returns `a` when `a == MIN && b ==
--1`, `wrapping_rem_i32(a, b)` returns `0` when `b == -1`, and negation is
-`std.i32.wrapping_sub(0, a)`. Checked against Rust's results for the edge cases (signs of `/` and
+-1`, `wrapping_rem_i32(a, b)` returns `0` when `b == -1`. (0.0.21 adds `std.i32.wrapping_neg` and
+`std.i64.wrapping_neg`, which negation now uses.) Checked against Rust's results for the edge cases (signs of `/` and
 `%`, `MIN` by `-1`, overflowing products).
 
 ### Every recursive walk needs a one-line helper
@@ -282,11 +290,10 @@ Rust module name is kept.
 Workaround: `let _ = bound.insert(local)`. Only the arm in a function whose last expression is the
 `match` is refused; the same call in a `for` body passes, so the rule is easy to miss.
 
-### No `wrapping_div`, `wrapping_rem`, `wrapping_neg` or `wrapping_shl` on `i32`/`i64`
+### No `wrapping_div`, `wrapping_rem` or `wrapping_shl` on `i32`/`i64` (`wrapping_neg` came in 0.0.21)
 
 `std.i32` has `wrapping_add`/`sub`/`mul` only. The interpreter writes `MIN / -1 = MIN` as
-`if b == -1 { std.i32.wrapping_sub(0, a) } else { a / b }`, `MIN % -1 = 0` likewise, negation as
-`wrapping_sub(0, a)`, and relies on a plain `x << n` (checked only for `n < 32`) for
+`if b == -1 { std.i32.wrapping_neg(a) } else { a / b }`, `MIN % -1 = 0` likewise, and relies on a plain `x << n` (checked only for `n < 32`) for
 `wrapping_shl`.
 
 ### No thread with a chosen stack size; deep recursion crashes at a few thousand frames
@@ -391,6 +398,8 @@ let chosen = match in_with {
 ```
 
 Workaround: annotate the `let` (`let chosen: Option<(emela.core.Local, bool)> = ..`).
+
+Fixed in Blood 0.0.21: the arms take the type from the `match` without the annotation.
 
 ### `fail` is a keyword; `$` in a constant string
 
@@ -532,6 +541,8 @@ for head in heads {
 The elements are owned copies and `cx.ty` does not touch `heads`, yet the loop is refused.
 Workaround: `for head in move heads` (the vector is not used afterwards).
 
+Fixed in Blood 0.0.21. `for head in move heads` stays: the vector is not used afterwards.
+
 ### Every HIR item is copied before lowering it
 
 The Rust `Lowerer` copies `self.hir` (a `&'a Program`) into a local and matches on its items while
@@ -650,6 +661,10 @@ predicates the tests use (`Node.Div`, `Node.Dbg`).
 inputs have no counterpart. Workaround: a `priv fn zeta() -> emela.core.opt.Rules` (and
 `priv fn program() -> Vec<(str, str)>`) called where the constant was named.
 
+Fixed in Blood 0.0.21: `const ZETA: Rules = Rules { zeta: true, ..Rules.none() }` and a `const`
+array of tuples are accepted (a slice type `[(str, str)]` is still `view_escapes`). The test helpers
+stay functions.
+
 ## Group tests-b: `tests/analysis/{effect,properties}`, `tests/fusion/*`
 
 What got in the way while porting the integration tests of the effect analysis, the analysis
@@ -674,11 +689,6 @@ Rust one byte for byte.
 
 `lower_files([("main.emel", source)])` inside `fn module(source: str)` is `moved_read_param`: the
 tuple owns its fields. Workaround: `source.clone()` in the tuple.
-
-### `match try f() { .. }` is a syntax error
-
-`match try name.find("$$") {` stops the load with "expected a newline or ';'". Workaround:
-`match (try name.find("$$")) {`.
 
 ### Only a test can provide `std.sys.Host`
 
@@ -778,12 +788,6 @@ not the call in the clause, which makes the cause hard to find. Workaround: cont
 arithmetic, `is` patterns and small total helpers (`TypeTable.has_fixed_types` writes
 `t.ty(TypeId.INT) is .Int`); the size checks stay `assert`s.
 
-### A constant's method in a `requires` is unsupported
-
-`requires n <= std.i32.MAX.to_u64()` fails `blood check` with "unsupported construct: requires", while
-calls of functions and methods of parameters are accepted. Workaround: the literal
-(`requires n <= 2147483647`).
-
 ### `priv` is per file, and a miss is `unbound_name`
 
 A `priv fn` in `opt/reduce/iota.blood` is not visible from `opt/reduce/cse.blood`, nor from a child
@@ -795,3 +799,26 @@ namespace, and the error is `unbound_name`, not a privacy error. Workaround: the
 `match move call { .Call { callee: .Direct { f, ty_args }, .. } if .. => .. }` is refused with
 `view_escapes` when `ty_args` is moved out; a nested `let .. else` too. Workaround: two `let .. else`
 steps, one per level.
+
+## Blood 0.0.21
+
+### Writing to a field while a view through a `view` field is live
+
+```blood
+priv struct P { m: view M, out: str }
+priv fn P.show(mut p: P, i: u64) {
+    match p.m.ty(i) {          // M.ty(m: M, i: u64) -> view Ty from { m }
+        .Fn(f) => {
+            p.out.push("fn")   // refused
+            if f.fails { p.out.push(" fails") }
+        }
+        _ => ()
+    }
+}
+// unsupported ownership: BIR ownership rule LenderKilled: lender was overwritten or dropped while
+// a loan was live
+```
+
+Accepted by 0.0.19. The view borrows what `p.m` points at, not `p`, so writing `p.out` cannot
+invalidate it, but 0.0.21 counts the write as killing the lender. Workaround: build the text from
+the view first and write it once after the `match` (`emela.core.ir.dump.Printer.expr`, `.Lambda`).

@@ -217,11 +217,7 @@ priv enum Base {
 
 priv fn Plan.apply(p: Plan, mut f: emela.lir.Function) {
     for seq in mut f.seqs {
-        // `retain` on a local: Blood refuses an inline closure call whose `mut` receiver is a
-        // field path (`block_expand`).
-        let stmts = std.mem.replace(mut seq.stmts, [])
-        stmts.retain { s => !p.remove.contains(s) }
-        seq.stmts = stmts
+        seq.stmts.retain { s => !p.remove.contains(s) }
     }
     for v in p.local_bases.items_view() {
         let _ = f.rc_local_bases.insert(v)

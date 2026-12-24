@@ -214,17 +214,6 @@ apply, while the value is still a view of `src`. Workaround: `.clone()`.
 Found while porting the tests of `src/source.rs`, `tests/check/traits.rs` and
 `tests/check/diagnostics/{exports,operators,project,unsigned,variants}.rs`. Newest last.
 
-### `match try f() { .. }` does not parse
-
-```blood
-let end = match try text.find_from("\n", offset) {   // syntax_error: expected a newline or ';'
-    .Ok(at) => at + 1
-    .Err(_) => text.len()
-}
-```
-
-Workaround: parenthesize the scrutinee, `match (try text.find_from("\n", offset)) { .. }`.
-
 ### `Option.is_some` refused on an `Option` of a type without `Clone`
 
 ```blood
@@ -234,6 +223,8 @@ dbg(out.program.is_some())
 ```
 
 The error points into `std/option.blood` rather than the call. Workaround: `out.program is .Some(_)`.
+
+Fixed in Blood 0.0.21 (no workaround is left in the code).
 
 ### `break .Some(x)` out of a `for ... else` has no expected type
 
@@ -388,6 +379,9 @@ priv fn run_with(..) -> Ran needs { std.sys.Fs, std.sys.Env } fails { std.sys.Io
 A failed `assert` traps, and a trap skips `defer`, so the checker counts it as an exit that leaks
 `tmp`. Workaround: `if !ok { std.r#test.fail_msg("..") }` with `needs { std.r#test.Asserts }`,
 which is a call rather than a trap.
+
+Fixed in Blood 0.0.21: an `assert` in such a helper no longer refuses it. The `fail_msg` helpers
+stay, because an `assert` in a helper still does not show the values.
 
 ### `assert` in a helper shows no operands
 

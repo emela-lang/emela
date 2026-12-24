@@ -51,3 +51,6 @@ signature as text (`sig_key`).
 A `moved_read_param` in a test helper (`CustomSection { name, data }` with `data` a read
 parameter) passed `blood check` and was refused only by `blood test`. Workaround: run
 `blood test` before committing.
+
+Fixed in Blood 0.0.21: `blood check <package>` refuses a `moved_read_param` in a helper of a test
+file.

@@ -40,10 +40,6 @@ pub fn TyCons.tag_name(c: TyCons, def: DefId) -> Option<str> {
 `emela.resolve.ArenaMap.get` returns an owned copy, but the checker sees the result as moved out
 of `c`. Workaround: `match c.tags.get_view(def) { .Some(n) => .Some(n.to_owned()) .None => .None }`.
 
-## `match try f() { .. }` does not parse
-
-The scrutinee needs parentheses: `match (try c.unify_inner(e, a, v)) { .Ok(_) => .. }`.
-
 ## No derived `Debug`
 
 The tests print diagnostics with Rust's `{:?}` (`CapabilityLeak { cap: "x", from: With,
@@ -121,13 +117,6 @@ let parse = emela.syntax.parse(texts.get(id) ?? "")   // view_escapes
 ```
 
 Workaround: `match m.get_view(k) { .Some(v) => v.to_owned(), .None => [] }`.
-
-### A companion function hides the free function of the same name
-
-Inside `TyTable.classify_fn_sets`, a bare call `classify_fn_sets(program, ...)` resolves to the
-companion itself (`type_mismatch: expected TyTable, found Program`), though the namespace has a
-free function `classify_fn_sets` with that signature. Workaround: call the free function by its
-full path, `emela.types.classify_fn_sets(...)`.
 
 ### `view` slices in struct fields
 

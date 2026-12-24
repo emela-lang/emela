@@ -55,7 +55,7 @@ pub fn read_file(path: str) -> str needs { std.sys.Fs, std.r#test.Asserts } {
 
 /// Formats `src` at `width`, failing the test if it is refused.
 pub fn format_ok(label: str, src: str, width: u64) -> str needs { std.r#test.Asserts } {
-    match (try emela.fmt.format_with_width(src, width)) {
+    match try emela.fmt.format_with_width(src, width) {
         .Ok(out) => out,
         .Err(e) => {
             std.r#test.fail_msg("cannot format $label (width $width): $e")
@@ -126,12 +126,12 @@ test "guard_after_if_is_rewritten_as_where" {
 }
 
 test "構文エラーがあれば整形しない" {
-    let refused = match (try emela.fmt.format("fn f( {\n")) {
+    let refused = match try emela.fmt.format("fn f( {\n") {
         .Err(.Syntax(d)) => !d.is_empty(),
         _ => false,
     }
     assert refused
-    let refused_too = match (try emela.fmt.format("fn f(x: Int) -> Int\n")) {
+    let refused_too = match try emela.fmt.format("fn f(x: Int) -> Int\n") {
         .Err(.Syntax(_)) => true,
         _ => false,
     }
@@ -262,7 +262,7 @@ test "uses_節は波括弧で書き前の形の_use_は書き換える" {
 test "effect_operation_の_uses_節は整形しない" {
     for src in ["effect Store {\n  fn get() -> Int uses { Db }\n}\n", "effect Store {\n  fn get() -> Int use Db\n}\n"] {
         let codes: Vec<str> = []
-        match (try emela.fmt.format(src)) {
+        match try emela.fmt.format(src) {
             .Err(.Syntax(diagnostics)) => {
                 for d in diagnostics {
                     codes.push(d.code.as_str())

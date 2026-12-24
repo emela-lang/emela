@@ -58,6 +58,9 @@ with `implements: Option<str>` a read parameter) passed `blood check pkg/bwasm`;
 then refused the three tests that reach it with `moved_read_param`. Workaround: run `blood test`
 on the package before trusting `check`, and clone the parameter (`implements.clone()`).
 
+Fixed in Blood 0.0.21: `blood check <package>` refuses a `moved_read_param` in a helper of a test
+file.
+
 ## A closure-returning encoder has no counterpart, so the component type encoders take values
 
 `wasm-encoder`'s `ty()`, `defined_type()`, `function()` and `ComponentBuilder::type_defined`
