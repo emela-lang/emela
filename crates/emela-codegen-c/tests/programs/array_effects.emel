@@ -1,0 +1,90 @@
+# The traversals of Array with a function that uses State, suspends, fails or is interrupted, over
+# records that the native and WASM targets hold by value.
+import Std.Array.{Array}
+import Std.Clock.{Clock, SystemClock}
+import Std.State.{State}
+import Std.Task
+
+type Vec3(x: Float, y: Float, z: Float)
+error Bad(at: Int)
+
+fn show(v: Vec3) -> (Float, Float, Float) { (v.x, v.y, v.z) }
+fn pts() -> Array[Vec3] {
+  Array.from_list([Vec3(x: 1.0, y: -0.0, z: 3.0), Vec3(x: 0.0 / 0.0, y: 2.0, z: 1.0), Vec3(x: -4.0, y: 5.0, z: 6.0)])
+}
+# Effect-polymorphic wrappers: the function given may fail, suspend or use State.
+fn wrap_map[A, B](a: Array[A], f: fn(A) -> B) -> Array[B] { Array.map(a, |x| f(x)) }
+fn wrap_drop[A](a: Array[A], p: fn(A) -> Bool) -> Array[A] {
+  Array.from_list(List.filter(Array.to_list(a), |x| !p(x)))
+}
+fn wrap_fold[A, B](a: Array[A], b: B, f: fn(B, A) -> B) -> B { Array.fold(a, b, |acc, x| f(acc, x)) }
+
+fn main() {
+  with SystemClock {
+    clock <- Clock
+    ps = pts()
+    # pure
+    dbg(Array.map(wrap_map(ps, |p| Vec3(x: p.y, y: p.x, z: 1.0)), show))
+    dbg(Array.map(wrap_drop(ps, |p| p.x > 0.0), show))
+    # State
+    dbg(State.run(10, || {
+      st <- State[Int]
+      ys = wrap_map(ps, |p| {
+        st.update(|n| n * 3 + 1)
+        Vec3(x: p.x, y: Float.from_int(st.get()), z: p.z)
+      })
+      zs = wrap_drop(ys, |p| {
+        st.update(|n| n + 7)
+        p.z == 1.0
+      })
+      Array.map(zs, show)
+    }))
+    # suspension inside each step, with a record accumulator held across it
+    s = wrap_fold(ps, Vec3(x: 0.0, y: 0.0, z: 0.0), |acc, p| {
+      clock.sleep(1)
+      Vec3(x: acc.x + p.z, y: acc.y + p.y, z: p.x)
+    })
+    dbg(show(s))
+    dbg(Array.map(wrap_map(ps, |p| {
+      clock.sleep(1)
+      Vec3(x: p.z, y: p.y, z: p.x)
+    }), show))
+    dbg(Array.map(wrap_drop(ps, |p| {
+      clock.sleep(1)
+      p.z > 5.0
+    }), show))
+    dbg(Array.map(Array.sort_by(ps, |a, b| {
+      clock.sleep(1)
+      Float.compare(a.z, b.z)
+    }), show))
+    # failure in the middle of each traversal
+    failing = |p: Vec3| if p.z == 1.0 { fail Bad(at: 1) } else { p.z }
+    dbg(wrap_map(ps, failing) escape { Bad(at:) -> Array.from_list([Float.from_int(at), -7.0]) })
+    dbg(Array.size(wrap_drop(ps, |p| failing(p) > 3.0) escape { Bad(at:) -> Array.from_list([]) }))
+    dbg(show(wrap_fold(ps, Vec3(x: 0.5, y: 0.5, z: 0.5), |acc, p| Vec3(x: failing(p), y: acc.x, z: acc.y)) escape { Bad(at:) -> Vec3(x: -1.0, y: 0.0, z: 0.0) }))
+    dbg(Array.size(Array.sort_by(ps, |a, b| if failing(a) > 3.0 { Less } else { Greater }) escape { Bad(at:) -> Array.from_list([]) }))
+    # a fiber holding by-value records and arrays is interrupted at each kind of step
+    slow = |step: fn() -> Int| Task.race([step, || {
+      clock.sleep(5)
+      42
+    }])
+    dbg(slow(|| {
+      v = Vec3(x: 1.0, y: 2.0, z: 3.0)
+      w = wrap_fold(ps, v, |acc, p| {
+        clock.sleep(1000)
+        Vec3(x: acc.x, y: p.y, z: acc.z)
+      })
+      Float.floor(v.x + w.y)
+    }))
+    dbg(slow(|| Array.size(Array.sort_by(ps, |a, b| {
+      clock.sleep(1000)
+      Float.compare(a.z, b.z)
+    }))))
+    dbg(slow(|| Array.size(wrap_drop(ps, |p| {
+      clock.sleep(1000)
+      p.x > 0.0
+    }))))
+    dbg(Array.map(ps, show))
+    ()
+  }
+}

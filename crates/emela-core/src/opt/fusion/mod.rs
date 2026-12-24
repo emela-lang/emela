@@ -18,9 +18,9 @@
 //! - `map_map`, `fold_map` and `filter_map` build the call (`List.map(xs, λx. g(f x))`,
 //!   `List.fold(xs, init, λa, x. g(a, f x))`) that `range_fold` and `range_map` fuse next, so they
 //!   come before the range laws and a range pipeline is fused completely in one sweep;
-//! - `array_map_map` and `array_fold_map` build `Array.map`/`Array.fold` calls that no later law
-//!   consumes, so they only have to come after the `List` pipeline laws, whose shape they mirror
-//!   (D4/PR-031);
+//! - `array_map_map` and `array_fold_map` (D4/PR-031) build `Array.map`/`Array.fold` calls, so they
+//!   come before `array_fold` and `array_map`, which turn such a call into a loop;
+//! - `array_filter` matches a `List.filter` between two conversions, before anything rewrites it;
 //! - `range_fold` and `range_map_array` remove a range in a different consumer;
 //! - `range_map_array` must run before `range_map`, which would otherwise rewrite the
 //!   `List.map` inside the `Array.from_list` that the array fusion is looking for.
@@ -126,6 +126,12 @@ pub struct Laws {
     /// `Array.fold(Array.map(a, f), init, g)` to one traversal. Off in [`Laws::default`]
     /// (D4/PR-031).
     pub array_fold_map: bool,
+    /// `Array.from_list(List.filter(Array.to_list(a), p))` to a loop over the positions of `a`.
+    pub array_filter: bool,
+    /// `Array.fold(a, init, f)` to a loop over the positions of `a`.
+    pub array_fold: bool,
+    /// `Array.map(a, f)` for a pure `f` to `ArrayMapRange`.
+    pub array_map: bool,
     /// `List.fold(List.range(lo, hi), …)` to a loop over a counter.
     pub range_fold: bool,
     /// `Array.from_list(List.map(List.range(…), f))` to `ArrayMapRange`.
@@ -151,6 +157,9 @@ impl Laws {
             map_filter: true,
             array_map_map: true,
             array_fold_map: true,
+            array_filter: true,
+            array_fold: true,
+            array_map: true,
             range_fold: true,
             range_map_array: true,
             range_map: true,
@@ -171,6 +180,9 @@ impl Laws {
             map_filter: false,
             array_map_map: false,
             array_fold_map: false,
+            array_filter: false,
+            array_fold: false,
+            array_map: false,
             range_fold: false,
             range_map_array: false,
             range_map: false,
@@ -191,6 +203,9 @@ impl Laws {
             LawId::MapFilter => self.map_filter,
             LawId::ArrayMapMap => self.array_map_map,
             LawId::ArrayFoldMap => self.array_fold_map,
+            LawId::ArrayFilter => self.array_filter,
+            LawId::ArrayFold => self.array_fold,
+            LawId::ArrayMap => self.array_map,
             LawId::RangeFold => self.range_fold,
             LawId::RangeMapArray => self.range_map_array,
             LawId::RangeMap => self.range_map,
@@ -222,6 +237,15 @@ impl Default for Laws {
 /// the cap as an argument.
 pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) -> u32 {
     run_with_budget(m, core_fns, laws, stats, MAX_FUSIONS_PER_SWEEP)
+}
+
+/// Runs the law `array_get_match` alone, for the stage after monomorphisation. The element type of
+/// a read in a generic function is concrete only there. The other laws and the forwarding of
+/// bindings match calls of the bundled functions, which [`run`] has already seen.
+pub(super) fn array_get_match(m: &mut Module, core_fns: &CoreFns) -> Stats {
+    let done = option::array_get_match(m, core_fns);
+    super::check(m);
+    done.stats
 }
 
 /// [`run`] with an explicit cap on the applications of one sweep.

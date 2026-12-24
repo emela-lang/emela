@@ -108,8 +108,8 @@ pub struct Lowered {
     /// The IR function for each test function in `LowerInput::tests`, in the same order. Filled
     /// only with `Roots::Tests`.
     pub tests: Vec<FnId>,
-    /// What the Core IR optimisation passes changed (`opt::run`), and what the δ-only stage after
-    /// monomorphisation changed (`opt::delta_after_monomorphization`). The two stages share
+    /// What the Core IR optimisation passes changed (`opt::run`), and what the stage after
+    /// monomorphisation changed (`opt::after_monomorphization`). The two stages share
     /// [`crate::opt::Stats::delta`]; [`crate::opt::Stats::passes`] counts only the sweeps of
     /// `opt::run`. No change counter fires with `lower_with(_, _, false)`, or while no pass has
     /// fired.
@@ -157,9 +157,10 @@ pub struct LowerInput<'a> {
 ///
 /// The Core IR optimisation passes run, `optimize` permitting, after self tail call loopification
 /// and before the IR is checked and monomorphized (`opt::run`); all targets get them. After
-/// monomorphisation one δ-only stage runs on the monomorphic module
-/// (`opt::delta_after_monomorphization`), because a callee that is effect-polymorphic before
-/// monomorphisation (such as a higher-order wrapper) is concrete afterwards; see
+/// monomorphisation one short stage runs on the monomorphic module
+/// (`opt::after_monomorphization`), because a callee that is effect-polymorphic before
+/// monomorphisation (such as a higher-order wrapper) is concrete afterwards, and so is the element
+/// type of an `Array.get` in a generic function; see
 /// `opt::reduce::delta`. Both stages share `opt::Stats::delta`.
 pub fn lower(input: &LowerInput<'_>, roots: Roots) -> Result<Lowered, Vec<LowerError>> {
     lower_with(input, roots, true)
@@ -318,13 +319,12 @@ pub fn lower_with(
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
-    // The stage after monomorphisation: δ only, on the monomorphic module, with the identity map
-    // rebuilt through `origins`. This is where an effect-polymorphic wrapper (`fn apply(f, x) {
+    // The stage after monomorphisation, on the monomorphic module, with the identity map rebuilt through `origins`. This is where an effect-polymorphic wrapper (`fn apply(f, x) {
     // f(x) }`) becomes a candidate; δ left it alone before monomorphisation because of its set
     // type parameters. The rule keeps its budget and counter; see `opt::reduce::delta`.
     if optimize {
         let core_fns = post_mono_core_fns(&mono.origins, &cx.core_fns);
-        stats.merge(crate::opt::delta_after_monomorphization(
+        stats.merge(crate::opt::after_monomorphization(
             &mut mono.module,
             &core_fns,
         ));

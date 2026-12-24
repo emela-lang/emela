@@ -68,21 +68,21 @@ impl Emitter<'_> {
             // They return a word, unpacked into the destination's representation; a value is
             // written to the destination directly.
             Builtin::ArrayGetOr => match self.elem_of(f, &args[0]) {
-                Some(_) => {
+                Some(i) => {
                     let Some(dst) = dst else {
                         self.internal(format!("get_or without a destination in {}", f.name));
                         return;
                     };
                     let d = self.operand(&args[2]);
-                    cx.w.stmt(&call(
-                        "em_array_get_or_agg",
-                        [
-                            a[0].clone(),
-                            a[1].clone(),
-                            format!("&{d}"),
-                            format!("&{}", var(dst)),
-                        ],
-                    ));
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    let (arr, idx) = (&a[0], &a[1]);
+                    cx.w.assign(
+                        &var(dst),
+                        &format!(
+                            "({idx} < 0 || {idx} >= EM_ARRAY_LEN({arr})) ? {d} : \
+                             *({c_ty} *)em_array_at_agg({arr}, {idx}, sizeof({c_ty}))"
+                        ),
+                    );
                     return;
                 }
                 None => {
@@ -98,15 +98,19 @@ impl Emitter<'_> {
                 }
             },
             Builtin::ArrayLoadUnchecked => match self.elem_of(f, &args[0]) {
-                Some(_) => {
+                Some(i) => {
                     let Some(dst) = dst else {
                         self.internal(format!("a load without a destination in {}", f.name));
                         return;
                     };
-                    cx.w.stmt(&call(
-                        "em_array_load_unchecked_agg",
-                        [a[0].clone(), a[1].clone(), format!("&{}", var(dst))],
-                    ));
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    cx.w.assign(
+                        &var(dst),
+                        &format!(
+                            "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                            a[0], a[1]
+                        ),
+                    );
                     return;
                 }
                 None => {
@@ -123,6 +127,30 @@ impl Emitter<'_> {
             },
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
             Builtin::ArraySet => match self.elem_of(f, &args[0]) {
+                // The write in place is inline and typed. The runtime gets the address of a copy,
+                // so the value itself can stay in registers.
+                Some(i) if dst.is_some() => {
+                    let c_ty = self.values.get(i).c_ty.clone();
+                    let value = self.operand(&args[2]);
+                    let to = dst.map(var).unwrap_or_default();
+                    cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
+                    cx.w.assign(
+                        &format!(
+                            "*({c_ty} *)em_array_at_agg({}, {}, sizeof({c_ty}))",
+                            a[0], a[1]
+                        ),
+                        &value,
+                    );
+                    cx.w.assign(&to, &a[0]);
+                    cx.w.else_begin();
+                    cx.w.decl(&c_ty, "copy", Some(&value));
+                    cx.w.assign(
+                        &to,
+                        &call("em_array_set_agg", [a[0].as_str(), a[1].as_str(), "&copy"]),
+                    );
+                    cx.w.end();
+                    return;
+                }
                 Some(_) => {
                     let value = self.operand(&args[2]);
                     call(
@@ -131,8 +159,26 @@ impl Emitter<'_> {
                     )
                 }
                 None => {
-                    let value = self.word(f, &args[2]);
-                    call("em_array_set", [a[0].clone(), a[1].clone(), value])
+                    let refs = self.elem_refs(f, args, &a[0]);
+                    // A `()` has no representation and is not among the arguments.
+                    let value = match args.get(2) {
+                        Some(value) => self.word(f, value),
+                        None => word_of(Repr::Void, "0"),
+                    };
+                    let slow = call("em_array_set", [a[0].clone(), a[1].clone(), value.clone()]);
+                    match dst {
+                        // Scalar elements own nothing, so the write in place is one store.
+                        Some(d) if refs == "false" => {
+                            cx.w.if_begin(&call("em_array_owned_at", [&a[0], &a[1]]));
+                            cx.w.assign(&format!("{}->slots[1 + {}]", a[0], a[1]), &value);
+                            cx.w.assign(&var(d), &a[0]);
+                            cx.w.else_begin();
+                            cx.w.assign(&var(d), &slow);
+                            cx.w.end();
+                            return;
+                        }
+                        _ => slow,
+                    }
                 }
             },
             // The Core IR fusion of `Array.from_list(List.map(List.range(lo, hi), f))`: one array,

@@ -1,0 +1,24 @@
+# A mutation pair for `array_map`: `Array.map` with a pure function is the input of the law.
+import Std.Array.{Array}
+
+type Pt(x: Float, y: Float)
+
+fn floats() -> Array[Float] {
+  Array.from_list([1.5, -0.0, 0.0 / 0.0, 0.0, 1.0 / 0.0, -2.5, -1.0 / 0.0])
+}
+
+
+fn mapped(a: Array[Int]) -> Array[Int] { Array.map(a, |x| x * 3) }
+fn halves(a: Array[Float]) -> Array[Float] { Array.map(a, |x| x / 2.0) }
+fn names(a: Array[Int]) -> Array[String] { Array.map(a, |x| "n#{x}") }
+fn points(a: Array[Float]) -> Array[Pt] { Array.map(a, |x| Pt(x: x, y: x + 1.0)) }
+fn main() {
+  a = Array.from_list([5, 2, 8])
+  dbg(mapped(a))
+  dbg(a)
+  dbg(mapped(Array.from_list([])))
+  dbg(halves(floats()))
+  dbg(names(a))
+  dbg(Array.to_list(points(floats())) |> List.map(|p| (p.x, p.y)))
+  ()
+}
