@@ -397,6 +397,10 @@ impl Frontend<TypedProgram> for Typecheck {
         emela.driver.rename(program, analysis, file, offset, new_name)
     }
 
+    fn complete(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<Completion> {
+        emela.driver.complete(program, analysis, file, offset)
+    }
+
     fn references(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, declaration: bool) -> Vec<NavTarget> {
         emela.driver.references(program, analysis, file, offset, declaration)
     }

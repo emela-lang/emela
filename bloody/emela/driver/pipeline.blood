@@ -179,6 +179,11 @@ pub trait Frontend<P> {
         .Err(.NotRenamable)
     }
 
+    /// Completion candidates at `offset` in `file` (LSP completion).
+    fn complete(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Vec<Completion> {
+        []
+    }
+
     /// The references to the name at `offset` (LSP find references).
     fn references(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32, declaration: bool) -> Vec<NavTarget> {
         []

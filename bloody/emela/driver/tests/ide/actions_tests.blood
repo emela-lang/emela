@@ -307,7 +307,6 @@ test "effect_fixes_do_not_propagate_from_main_tests_or_constants" {
     assert effect_fixes("effect Log { fn log() -> () }\nconst X = (use Log).log()\n", "use Log")?.is_empty()
 }
 
-@skip("pending: complete is not merged yet")
 test "replacement_uses_edit_distance_and_lexical_scope" {
     let text = "fn f(count: Int) -> Int { cout }\nfn g() -> Int { cout }\n"
     let found = fixes(text, "cout }", [])?
@@ -320,7 +319,6 @@ test "replacement_uses_edit_distance_and_lexical_scope" {
     assert emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(last)).is_empty()
 }
 
-@skip("pending: complete is not merged yet")
 test "diagnostics_from_other_files_do_not_leak_into_actions" {
     let text = "import Other\nfn f(count: Int) -> Int { cout }\n"
     let extra: Vec<(str, str)> = [("/app/src/other.emel", "pub fn g(total: Int) -> Int { tota }\n")]
@@ -331,7 +329,6 @@ test "diagnostics_from_other_files_do_not_leak_into_actions" {
     assert fixes(edited, "count }", extra)?.is_empty()
 }
 
-@skip("pending: complete is not merged yet")
 test "multiple_errors_are_filtered_by_file_range_and_code" {
     let text = "fn f(count: Int) -> Int { cout }\nfn g(total: Int) -> Int { tota }\n"
     let (analysis, program, file) = checked(text, [])?

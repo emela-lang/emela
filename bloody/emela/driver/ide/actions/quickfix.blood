@@ -478,19 +478,31 @@ priv fn quickfix_handler_name_to_self(root: emela.syntax.SyntaxNode, t: bcst.Tre
 
 /// The completion closest to the misspelled name at `range` that starts with the same case
 /// (`emela.resolve.best_match`), without keywords and labels.
-///
-/// pending: complete. `complete` is ported on another branch; once both are merged this is:
-///
-/// ```text
-/// let name = text[range]
-/// let uppercase = the first char of name is uppercase
-/// candidates = complete(program, analysis, file, range.start)
-///     without kind Keyword or Label, whose label's first char has the same case
-/// emela.resolve.best_match(name, candidates labels)
-/// ```
 priv fn quickfix_nearby_name(program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Option<str> {
-    // pending: complete
-    .None
+    let text = analysis.sources.file(file).text()
+    let start = range.start.to_u64()
+    let end = range.end.to_u64()
+    if start >= end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return .None
+    }
+    let name: str = text[start..end].clone()
+    let uppercase = quickfix_starts_uppercase(name)
+    let candidates: Vec<str> = []
+    for c in complete(program, analysis, file, range.start) {
+        if c.kind == .Keyword || c.kind == .Label {
+            continue
+        }
+        if !c.label.is_empty() && quickfix_starts_uppercase(c.label) == uppercase {
+            candidates.push(c.label.clone())
+        }
+    }
+    emela.resolve.best_match(name, candidates)
+}
+
+/// Whether the first character of `text` is an uppercase letter. Names are ASCII
+/// (`[lex.name]`), so the Rust `char::is_uppercase` is the ASCII test here.
+priv fn quickfix_starts_uppercase(text: str) -> bool {
+    !text.is_empty() && text.byte(0) >= 'A' && text.byte(0) <= 'Z'
 }
 
 priv fn quickfix_touches(target: bcst.TextRange, range: bcst.TextRange) -> bool {
