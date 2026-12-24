@@ -1,0 +1,188 @@
+/// The compiler for the browser: checks, formats and compiles one source file to JS, without a
+/// file system or a process (the port of `crates/emela-playground`).
+///
+/// The source is one file, `main.emel`, with no `Pome.toml`: only the bundled core and std are
+/// importable, as for `emela run main.emel` outside a project.
+///
+/// Every function takes the source text and returns a JSON object (as a string), so the JS side
+/// needs no generated types:
+///
+/// - [[emela.playground.check]]: `{ "ok": bool, "diagnostics": string }`
+/// - [[emela.playground.format]]: `{ "ok": bool, "source": string, "diagnostics": string }`
+/// - [[emela.playground.compile]]: `{ "ok": bool, "diagnostics": string, "entry": string, "files": [{ "path", "text" }] }`
+///
+/// `diagnostics` is rendered as `emela check` prints it without color, with the file shown as
+/// `main.emel`. `ok` is false when there is an error; warnings alone keep it true.
+///
+/// [[emela.playground.LspSession]] is the language server of `emela lsp`, driven one message at a
+/// time: the editor sends it LSP messages as JSON text and gets back what the server answers. The
+/// file an editor opens is `file:///playground/main.emel`; nothing is on the file system until it
+/// is opened.
+///
+/// The Rust crate exports these through `wasm-bindgen`, which has no counterpart here. None of
+/// the functions needs a service: where the driver or the language server asks for the machine
+/// (`std.sys.Fs`, `Stdio`, `Env`, `Process`), they provide the in-memory and empty layers of
+/// `std`, which answer as the Rust crate's `std` does on `wasm32-unknown-unknown` (no file, no
+/// variable, no process).
+namespace emela.playground
+
+/// Where the source is put in the in-memory file system. Diagnostics show it relative to its
+/// directory, as `main.emel`.
+priv const ENTRY: str = "/playground/main.emel"
+
+@derive(std.Json)
+priv struct Checked {
+    ok: bool
+    diagnostics: str
+}
+
+@derive(std.Json)
+priv struct Formatted {
+    ok: bool
+    source: str
+    diagnostics: str
+}
+
+@derive(std.Json)
+priv struct Compiled {
+    ok: bool
+    diagnostics: str
+    entry: str
+    files: Vec<File>
+}
+
+@derive(std.Json)
+priv struct File {
+    path: str
+    text: str
+}
+
+/// Reports the diagnostics of `source`, as `emela check main.emel`.
+pub fn check(source: str) -> str {
+    let analyzed = analyze(source)
+    let analysis = analyzed.analysis
+    std.json.encode<Checked>(Checked {
+        ok: !analysis.has_errors(),
+        diagnostics: emela.driver.render(analysis.diagnostics, analysis.sources, false),
+    })
+}
+
+/// Formats `source`, as `emela fmt`. On a syntax error, `source` is returned unchanged.
+pub fn format(source: str) -> str {
+    let result = match (try emela.driver.format_source("main.emel", source)) {
+        .Ok(formatted) => Formatted { ok: true, source: formatted ?? source.clone(), diagnostics: "" }
+        .Err(failure) => Formatted {
+            ok: false,
+            source: source.clone(),
+            diagnostics: emela.driver.render(failure.diagnostics, failure.sources, false),
+        }
+    }
+    std.json.encode<Formatted>(result)
+}
+
+/// Compiles `source` to JS, as `emela build main.emel`, and returns the files of the output
+/// directory instead of writing them. `entry` is the module that exports `main`.
+pub fn compile(source: str) -> str {
+    let analyzed = analyze(source)
+    let analysis = analyzed.analysis
+    let files: Vec<File> = []
+    let entry = ""
+    if !analysis.has_errors() && analyzed.program is .Some(program) {
+        // The JS backend reads the files `@external` points to through `std.sys.Fs`; a single
+        // file has none of its own, and the bundled ones are embedded.
+        let emitted = provide { std.sys.MemFs } {
+            emela.driver.emit_js(program, analysis)
+        }
+        match move emitted {
+            .Ok(output) => {
+                entry = output.entry.clone()
+                for file in output.files {
+                    files.push(File { path: file.path.clone(), text: file.text() })
+                }
+            }
+            .Err(diagnostics) => analysis.diagnostics.append_move(move diagnostics)
+        }
+    }
+    std.json.encode<Compiled>(Compiled {
+        ok: !analysis.has_errors(),
+        diagnostics: emela.driver.render(analysis.diagnostics, analysis.sources, false),
+        entry,
+        files,
+    })
+}
+
+/// Checks `source` as the single file `main.emel` for the JS target.
+priv fn analyze(source: str) -> emela.driver.Analyzed<emela.core.Module> {
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([(ENTRY, source.clone())])) } {
+        // The entry was just put in the in-memory file system, so this does not fail; the Rust
+        // code `expect`s it. Should it fail, the diagnostic is reported as the analysis.
+        let input = emela.driver.Input.resolve(ENTRY) catch {
+            d => {
+                let analysis = emela.driver.Analysis.default()
+                analysis.diagnostics.push(d)
+                return emela.driver.Analyzed { analysis, program: .None }
+            }
+        }
+        let frontend = emela.driver.Lower.default().with_target(.Js)
+        let out: emela.driver.Analyzed<emela.core.Module> = emela.driver.check(input, mut frontend)
+        out
+    }
+}
+
+/// The language server, as `emela lsp` runs it, on an empty in-memory file system.
+pub struct LspSession {
+    priv session: emela.lsp.Session
+}
+
+pub fn LspSession.new() -> LspSession {
+    LspSession { session: emela.lsp.Session.new(.Typecheck) }
+}
+
+/// Handles one LSP message (a JSON-RPC object as text) and returns the messages the server sends
+/// because of it, as a JSON array of the same objects. A message that is not valid JSON-RPC is
+/// answered with nothing.
+///
+/// Each object is written with its members in the order the Rust crate writes them: the Rust
+/// code serializes `lsp-server`'s `Message` (which leaves out `"jsonrpc"`) to a map that keeps
+/// insertion order and then inserts `"jsonrpc": "2.0"`, so it comes last, not first as on a
+/// stream.
+pub fn LspSession.send(mut s: LspSession, message: str) -> str {
+    let .Ok(m) = try blsp.Message.parse(message) else {
+        return "[]"
+    }
+    // The Rust session holds an empty `MemoryFiles`; what is opened lives in the server's
+    // overlay, so a fresh empty file system for each message is the same.
+    let replies = provide {
+        emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([])),
+        std.sys.MemFs,
+        std.sys.Stdio.Null,
+        std.sys.Env.Empty,
+        std.sys.Process.Test,
+    } {
+        s.session.handle(m)
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    let first = true
+    for reply in replies {
+        if !first {
+            out.push_byte(',')
+        }
+        first = false
+        out.push_str(jsonrpc_last(reply.encode()))
+    }
+    out.push_byte(']')
+    out.to_str() ?? "[]"
+}
+
+/// The prefix [[blsp.Message.encode]] writes.
+priv const STREAM_PREFIX: str = "{\"jsonrpc\":\"2.0\","
+
+/// Moves `"jsonrpc":"2.0"` from the front of an encoded message to its end.
+priv fn jsonrpc_last(encoded: str) -> str {
+    if !encoded.starts_with(STREAM_PREFIX) || !encoded.ends_with("}") {
+        return encoded.clone()
+    }
+    let members: view str = encoded[STREAM_PREFIX.len()..encoded.len() - 1]
+    "{$members,\"jsonrpc\":\"2.0\"}"
+}

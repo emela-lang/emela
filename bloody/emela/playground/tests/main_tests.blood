@@ -1,0 +1,30 @@
+/// `tests/main.rs`: the Rust integration tests are one binary whose modules are declared in
+/// `main.rs`, and `every_file_is_a_module` checks that none is left out. Blood finds every
+/// `*_tests.blood` file on its own, so the check that keeps its meaning here is that every Rust
+/// test file has its Blood counterpart.
+namespace emela.playground.tests.main
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-playground/tests"
+        let missing: Vec<str> = []
+        let checked: u64 = 0
+        for entry in std.sys.Fs.list(rust)? {
+            let name = entry.name
+            if !name.ends_with(".rs") || name == "main.rs" {
+                continue
+            }
+            let module: view str = name[0..name.len() - 3]
+            let port = "emela/playground/tests/${module}_tests.blood"
+            if !std.sys.Fs.exists(port)? {
+                missing.push(port)
+            }
+            checked += 1
+        }
+        // every tests/<module>.rs has a Blood counterpart
+        let none: Vec<str> = []
+        assert missing == none
+        // The walk found the Rust test files at all.
+        assert checked > 0
+    }
+}
