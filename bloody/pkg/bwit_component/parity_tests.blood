@@ -40,14 +40,14 @@ priv fn world_source(bits: u64) -> str needs { std.sys.Fs } {
 }
 
 /// The resolved world of combination `bits`, as `component.rs`'s `resolve` builds it.
-priv fn emela_world(bits: u64) -> (bwit_parser.Resolve, bwit_parser.WorldId) needs { std.sys.Fs } {
+priv fn emela_world(bits: u64) -> (bwit_parser.Resolve, bwit_parser.WorldId) needs { std.sys.Fs } fails { bwit_parser.Error } {
     let r = bwit_parser.Resolve.new()
     for name in ["random", "clocks", "sockets", "filesystem", "cli", "http"] {
-        let _ = r.push_str("deps/$name.wit", wit("deps/$name.wit")) catch { _ => return (r, bwit_parser.WorldId.from_index(0)) }
+        let _ = r.push_str("deps/$name.wit", wit("deps/$name.wit"))?
     }
-    let pkg = r.push_str("emela.wit", world_source(bits)) catch { _ => return (r, bwit_parser.WorldId.from_index(0)) }
+    let pkg = r.push_str("emela.wit", world_source(bits))?
     let name = if bits & 32 != 0 { "service" } else { "emela" }
-    let world = r.select_world([pkg], .Some(name)) catch { _ => bwit_parser.WorldId.from_index(0) }
+    let world = r.select_world([pkg], .Some(name))?
     (r, world)
 }
 
@@ -89,7 +89,7 @@ test "the 64 worlds match wit-component" {
         let components = table("components.txt")
         let failures: Vec<str> = []
         for bits in 0..64 {
-            let (r, world) = emela_world(bits)
+            let (r, world) = emela_world(bits)?
             let enc = encode_metadata(r, world, .UTF8, true)?
             if "${enc.len()}" != metadata[bits][1] || sha256_hex(enc) != metadata[bits][2] {
                 failures.push("p$bits: metadata section (${enc.len()} bytes)")
@@ -99,7 +99,7 @@ test "the 64 worlds match wit-component" {
                 failures.push("p$bits: decoded resolve")
             }
             let core = std.sys.Fs.read(binsta.locate("bwit_component/testdata/cores/p${if bits < 10 { "0" } else { "" }}$bits.wasm"))?
-            let (_, bindgen) = decode_metadata(with_section(core.clone(), enc))?
+            let (_, bindgen) = decode_metadata(with_section(core, enc))?
             let twice = Bindgen.default()
             let _ = twice.merge(move bindgen)?
             if "${twice.world.index()}" != merged[bits][1] || sha256_hex(std.bytes.of_str(twice.resolve.to_json())) != merged[bits][2] {
@@ -123,7 +123,7 @@ test "the 64 worlds match wit-component" {
 test "a real core module of the Emela compiler" {
     provide { std.sys.Host } {
         let components = table("components.txt")
-        let (r, world) = emela_world(0)
+        let (r, world) = emela_world(0)?
         let module = read_fixture("real-p00.wasm")
         embed_component_metadata(mut module, r, world, .UTF8, true)?
         let e = ComponentEncoder.new()

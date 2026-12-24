@@ -238,7 +238,9 @@ priv fn parse_context_name(name: str, prefix: str) -> Option<(bwasm.ValType, u32
     } else {
         (.I32, suffix.clone())
     }
-    let n = std.num.parse_u64(slot) catch { _ => return .None }
+    let .Some(n) = (try std.num.parse_u64(slot)).ok() else {
+        return .None
+    }
     .Some((ty, n.to_u32()))
 }
 
@@ -352,8 +354,12 @@ priv fn prefixed_payload(r: bwit_parser.Resolve, cx: Lookup, name: str, prefix: 
     let ty: PayloadType = if index_or_unit == "unit" {
         if name.starts_with("[future") { .UnitFuture } else { .UnitStream }
     } else {
-        let index = std.num.parse_u64(index_or_unit) catch { _ => return .None }
-        let function = get_function(r, cx.world, func_name, cx.id, cx.import) catch { _ => return .None }
+        let .Some(index) = (try std.num.parse_u64(index_or_unit)).ok() else {
+            return .None
+        }
+        let .Some(function) = (try get_function(r, cx.world, func_name, cx.id, cx.import)).ok() else {
+            return .None
+        }
         let found = find_futures_and_streams(r, function)
         let .Some(id) = found.get_cloned(index) else {
             return .None
@@ -1000,8 +1006,6 @@ pub fn ExportMap.general_purpose_realloc(m: ExportMap) -> Option<str> {
 }
 
 pub fn ExportMap.export_realloc_for(m: ExportMap, key: bwit_parser.WorldKey, func: str) -> Option<str> {
-    let _ = key.clone()
-    let _ = func.len()
     if m.first(1) is .Some(n) {
         return .Some(n)
     }
@@ -1016,8 +1020,6 @@ pub fn ExportMap.import_realloc_fallback(m: ExportMap) -> Option<str> {
 }
 
 pub fn ExportMap.import_realloc_for(m: ExportMap, interface: Option<bwit_parser.InterfaceId>, func: str) -> Option<str> {
-    let _ = interface
-    let _ = func.len()
     m.import_realloc_fallback()
 }
 

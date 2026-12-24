@@ -459,11 +459,11 @@ priv fn State.hooked_core_alias_export(mut st: State, core_name: str) -> u32 {
 }
 
 /// `encode_imports`.
-priv fn State.encode_imports(mut st: State, cx: Cx) fails { Error } {
+priv fn State.encode_imports(mut st: State, cx: Cx) {
     let has_funcs = false
     for i in 0..cx.w.import_map.len() {
         match cx.w.import_map.keys[i] {
-            .Some(name) => st.encode_interface_import(cx, name, cx.w.import_map.values[i])?
+            .Some(name) => st.encode_interface_import(cx, name, cx.w.import_map.values[i])
             .None => has_funcs = true
         }
     }
@@ -483,7 +483,7 @@ priv fn State.encode_imports(mut st: State, cx: Cx) fails { Error } {
 }
 
 /// `encode_interface_import`.
-priv fn State.encode_interface_import(mut st: State, cx: Cx, name: str, info: ImportedInterface) fails { Error } {
+priv fn State.encode_interface_import(mut st: State, cx: Cx, name: str, info: ImportedInterface) {
     let r = cx.r
     let .Some(id) = info.interface else {
         return
@@ -1305,7 +1305,7 @@ pub fn encode_component(move module: Vec<u8>, move bindgen: Bindgen, move export
         imported_funcs: bwit_parser.IndexMap.new()
         aliased_core_items: Map.new()
     }
-    st.encode_imports(cx)?
+    st.encode_imports(cx)
     st.module_index = .Some(st.e.component.core_module_raw(.Some("main"), cx.module))
     let shims = Shims { shims: bwit_parser.IndexMap.new() }
     let fixups = Fixups.new()
