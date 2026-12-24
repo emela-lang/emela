@@ -1,0 +1,79 @@
+/// The allocator, reference counting, descriptors and evidence lookup.
+///
+/// Pending: the port of `emit/runtime/alloc.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.alloc
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "alloc.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("alloc", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("heap_reserve", [.I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("dup", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("drop", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("free_large", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("tag", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("is_error", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ev_lookup", [.I32, .I32], [.I32])
+    ]
+}
+
+/// The runtime functions of the module, in index order (Rust `DROP_BLOCK_FUNCS`).
+pub fn drop_block_funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("drop_block", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/alloc.rs
+    []
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn drop_block_locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/alloc.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Writes the static data of the module before any runtime body is emitted.
+pub fn setup(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    b.pending("pending: port emit/runtime/alloc.rs")
+}
+
+/// Whether a function of the module has a `drop` drop specialisation classified as a block release
+/// (C3/PR-027). The runtime module of `drop_block_funcs` is only registered when one has, so a
+/// program the flag did not run on keeps its bytes.
+pub fn drop_block_used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        if f.drop_kinds.len() > 0 {
+            let found = false
+            f.drop_kinds.for_each { _, k => if k == .Block { found = true } }
+            if found {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The out-of-memory path for a caller other than `heap_reserve`, which has no quiet flag: writes
+/// the line, best effort, and traps. An `array_new` count that cannot fit in the i32 `alloc` sizes
+/// its block with ends here rather than in a wrapped block (issue #494).
+///
+/// Called by `array` and `text.string`.
+pub fn out_of_memory_loud(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    // pending: port emit/runtime/alloc.rs
+    b.pending("pending: port emit/runtime/alloc.rs")
+    ins.unreachable()
+}

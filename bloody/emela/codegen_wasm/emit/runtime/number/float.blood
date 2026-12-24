@@ -1,0 +1,77 @@
+/// Floats: the shortest round-trip display, `parse`, and the conversions to Int.
+///
+/// `Float.to_string` gives the text of Float's Show: the shortest digits that read back as the
+/// same binary64, with `.0` on a finite integral value, `Infinity`, `-Infinity`, `NaN`, and
+/// `-0.0` shown as `0.0` (`[trait.builtin]`). wasm has no `printf`, so the runtime does the work
+/// itself: it writes the *exact* decimal expansion of the value (every binary64 is a finite
+/// decimal) with a base-10^9 big integer, then takes the shortest prefix of those digits that
+/// still rounds back to the value.
+///
+/// The rounding interval of a value is the range between the midpoints to its neighbours. Its
+/// bounds are dyadic, so they get the same exact decimal treatment. A prefix round-trips exactly
+/// when it lies inside the interval (or on a midpoint whose even neighbour is the value).
+///
+/// `Float.parse` is the other direction: it first reads the digits into the naive value
+/// (`(the first 19 digits as u64) * 10^exponent`), then moves that value by single neighbours
+/// until the input decimal lies in its rounding interval. That check is exact, so the result is
+/// the binary64 nearest to the input, and a tie goes to the value with the even mantissa.
+///
+/// The buffers live in one static block (`prepare`), allocated only when the program uses a
+/// Float builtin, so modules without Float keep their bytes.
+///
+/// Pending: the port of `emit/runtime/number/float/mod.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.number.float
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "number/float/mod.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("limbs_mul", [.I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("dec_build", [.I64, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("dec_cmp", [.I32, .I32, .I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_pow10", [.I32], [.F64]),
+        emela.codegen_wasm.emit.runtime.sig("float_bounds", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_some", [.F64, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_to_int", [.F64, .F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_floor", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_ceil", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_round", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_truncate", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_to_string", [.F64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("float_parse", [.I32, .I32, .I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/number/float/mod.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// The builtins this runtime implements.
+pub fn implemented(op: emela.core.Builtin) -> bool {
+    op is .FloatToString | .FloatParse | .FloatFloor | .FloatCeil | .FloatRound | .FloatTruncate
+}
+
+/// Whether reachable code uses a builtin of this runtime.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.reaches_builtin(m) { op => implemented(op) }
+}
+
+// The static buffers: the limbs, the decimal digits of x, its bounds and the input, the quotient,
+// the output and the metadata (`AREA_*` in Rust; the bodies port the offsets).
+priv const AREA_SIZE: u32 = 96 * 4 + 872 * 4 + 32 + 48 + 16
+
+/// Reserves the block and remembers its address on the builder.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    b.float_area = b.alloc_static(AREA_SIZE)
+}

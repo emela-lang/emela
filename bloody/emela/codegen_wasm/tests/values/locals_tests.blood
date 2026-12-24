@@ -1,0 +1,137 @@
+/// E1 step 2: records and tuples held by value in WASM locals.
+///
+/// The option is on by default since E1 step 6; these tests choose it and the boxed form
+/// explicitly. With it on, an eligible record is a span of locals instead of a heap object; the
+/// same program must print the same thing and exit the same way, and the local construction must
+/// stop calling the allocator.
+///
+/// The structural check reads the core module inside the component. `alloc` is the only callee
+/// with the signature `(i32, i32) -> i32` whose call count is one lower with the option on: the
+/// construction that used to call it is gone. Runtime bodies still call `alloc`, so the test
+/// compares per-function-index call counts instead of looking for an absent name.
+namespace emela.codegen_wasm.tests.values.locals
+
+/// A record, a nested record, an `if` whose arms both build one, and a `match` that reads it.
+/// Every value stays local: no function takes or returns a record, and none is put in a list,
+/// array, enum payload, closure capture or `Any`.
+priv const PROGRAM: str = r#"
+type Point(x: Int, y: Int)
+type Mixed(n: Int, f: Float)
+type Pair(left: Point, right: Point)
+
+fn main() {
+  p = Point(x: 1, y: 2)
+  dbg(p.x + p.y)
+  m = Mixed(n: 41, f: 1.5)
+  dbg(m.n)
+  dbg(m.f)
+  pair = Pair(left: Point(x: 3, y: 4), right: Point(x: 5, y: 6))
+  dbg(pair.left.x + pair.right.y)
+  q = if p.x == 1 { Point(x: 10, y: 20) } else { Point(x: 30, y: 40) }
+  dbg(q.x + q.y)
+  v = p match { Point(x:, y:) -> x * 100 + y }
+  dbg(v)
+}
+"#
+
+/// Per function index: how often the core module calls it and its signature.
+priv struct Calls {
+    counts: Vec<u64>
+    sigs: Vec<bwasm.FuncType>
+}
+
+/// Reads the core module nested in the component and counts `call` instructions per function
+/// index.
+priv fn calls(bytes: [u8]) -> Calls needs { std.r#test.Asserts } {
+    // The component nests its main module first.
+    let core = emela.codegen_wasm.tests.common.main_module(bytes)
+    let parsed = try {
+        bwasm.read.parse_module(core)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            return Calls { counts: [], sigs: [] }
+        }
+    }
+    let sigs: Vec<bwasm.FuncType> = []
+    for imp in parsed.import_list() {
+        if imp.ty is .Function(ty) {
+            sigs.push(parsed.types[ty.to_u64()].clone())
+        }
+    }
+    for ty in parsed.functions {
+        sigs.push(parsed.types[ty.to_u64()].clone())
+    }
+    let counts: Vec<u64> = []
+    for _ in 0..sigs.len() {
+        counts.push(0)
+    }
+    for body in parsed.code {
+        for ins in body.code.instructions {
+            if ins is .Call(function_index) {
+                let i = function_index.to_u64()
+                if i < counts.len() {
+                    counts[i] += 1
+                }
+            }
+        }
+    }
+    Calls { counts, sigs }
+}
+
+/// Fails the test unless `bytes` is a valid module or component.
+priv fn validate(label: str, bytes: [u8]) needs { std.r#test.Asserts } {
+    try {
+        bwasm.validate(bytes)?
+    } catch {
+        e => std.r#test.fail_msg("$label: ${e.to_text()}")
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "values_on_and_off_agree_and_a_local_record_stops_allocating" {
+    provide { std.sys.Host } {
+        let off = emela.codegen_wasm.tests.common.to_output_with(PROGRAM, emela.codegen_wasm.WasmOptions { values: false, ..emela.codegen_wasm.WasmOptions.default() })
+        let on = emela.codegen_wasm.tests.common.to_output_with(PROGRAM, emela.codegen_wasm.WasmOptions { values: true, ..emela.codegen_wasm.WasmOptions.default() })
+        validate("the boxed module is valid", off.module)
+        validate("the by-value module is valid", on.module)
+        if off.module == on.module {
+            std.r#test.fail_msg("the option must change the local representation")
+        }
+
+        let off_calls = calls(off.module)
+        let on_calls = calls(on.module)
+        if off_calls.sigs != on_calls.sigs {
+            std.r#test.fail_msg("the function index space")
+        }
+
+        // `alloc` is `(i32, i32) -> i32`. Its calls from the runtime are the same in both builds; the
+        // calls from the record constructions are fewer with the option on. Only a callee whose count
+        // changed is considered: other callees with the same signature are untouched.
+        let missing_alloc: u64 = 0
+        for i in 0..std.num.min(off_calls.counts.len(), on_calls.counts.len()) {
+            let before = off_calls.counts[i]
+            let after = on_calls.counts[i]
+            if before == after {
+                continue
+            }
+            let sig = off_calls.sigs[i]
+            if sig.params.view_of() == [.I32, .I32] && sig.results.view_of() == [.I32] {
+                if !(before > after) {
+                    std.r#test.fail_msg("a record construction must stop calling `alloc` with the option on")
+                }
+                missing_alloc += 1
+            }
+        }
+        std.r#test.assert_eq("exactly one `alloc` callee lost calls", missing_alloc, 1)
+
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("values-off")?, off.module)?
+        let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("values-on")?, on.module)?
+        std.r#test.assert_eq("the by-value form changed what the program prints", off_run, on_run)
+        std.r#test.assert_eq(on_run.stderr, on_run.code, 0)
+        std.r#test.assert_eq("stderr", on_run.stderr, "3\n41\n1.5\n9\n30\n102\n")
+    }
+}

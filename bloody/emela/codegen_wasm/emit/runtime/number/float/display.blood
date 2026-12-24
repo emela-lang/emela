@@ -1,0 +1,6 @@
+/// `Float.to_string`: the shortest digits that read back as the same binary64.
+///
+/// Pending: the port of `emit/runtime/number/float/display.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.number.float.display

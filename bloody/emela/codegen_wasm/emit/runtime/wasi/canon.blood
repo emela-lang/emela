@@ -1,0 +1,36 @@
+/// The canonical ABI helpers of the host calls that return a `list` or a `string`
+/// (`get-environment`, `get-arguments`, `get-directories`, `read-directory`): the exported `cabi_realloc` the host
+/// allocates them with, and `str_from_raw`, which copies the host's bytes into a string object.
+/// `Std.Env`, `Std.Process` and `Std.FileSystem` share them.
+///
+/// Pending: the port of `emit/runtime/wasi/canon.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.canon
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/canon.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("str_from_raw", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("cabi_realloc", [.I32, .I32, .I32, .I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/canon.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_env() || b.uses_std_host { h => h.is_args() } || b.uses_std_host { h => h.is_fs() } || b.uses_std_host { h => h.is_http() }
+}

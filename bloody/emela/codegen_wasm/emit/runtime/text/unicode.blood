@@ -1,0 +1,48 @@
+/// Grapheme cluster boundaries (UAX #29, Unicode 17.0.0).
+///
+/// The property tables are in [`super::unicode_tables`], generated from the vendored UCD files
+/// (`data/unicode/17.0.0/`, see the README there). They live in static data as sorted
+/// `(first, last | class << 24)` pairs and are read with a binary search; the Hangul syllable
+/// classes (`LV`/`LVT`) and the default `Other` come from the code point, so they are not stored.
+///
+/// `grapheme_end` walks the code points from a boundary and applies GB3 to GB13 of UAX #29,
+/// carrying the state the rules need: the previous `Grapheme_Cluster_Break` class, the
+/// `Extended_Pictographic` run of GB11, the regional indicator run of GB12/GB13, and the
+/// `Indic_Conjunct_Break` chain of GB9c.
+///
+/// Pending: the port of `emit/runtime/text/unicode.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.text.unicode
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "text/unicode.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("unicode_class", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("gcb_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ext_pict_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("incb_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("grapheme_end", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_grapheme_count", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_grapheme_chars", [.I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/text/unicode.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Writes the static data of the module before any runtime body is emitted.
+pub fn setup(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    b.pending("pending: port emit/runtime/text/unicode.rs")
+}

@@ -1,0 +1,27 @@
+/// The first smoke tests: the module is valid, and simple programs run under `wasmtime`
+/// (`tests/programs/smoke.rs`).
+namespace emela.codegen_wasm.tests.programs.smoke
+
+/// Compiles `src` and validates the module ([[emela.codegen_wasm.tests.common.compile_checked]]
+/// fails the test otherwise).
+priv fn check_compiles(src: str) needs { std.r#test.Asserts } {
+    let _ = emela.codegen_wasm.tests.common.compile_checked(src)
+}
+
+test "empty_main_validates" {
+    check_compiles("fn main() { () }\n")
+}
+
+test "integer_main_validates" {
+    check_compiles("fn main() -> Int { 1 + 2 }\n")
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime wasi")
+test "dbg_prints_integers" {
+    provide { std.sys.Host } {
+        let .Some(run) = emela.codegen_wasm.tests.common.run("dbg-int", "fn main() {\n  dbg(1 + 2)\n  dbg(-5)\n}\n")? else { return }
+        assert run.stdout == ""
+        assert run.stderr == "3\n-5\n"
+        assert run.code == 0
+    }
+}

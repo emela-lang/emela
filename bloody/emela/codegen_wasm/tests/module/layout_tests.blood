@@ -1,0 +1,146 @@
+/// Reads the emitted component with `bwasm.read` and checks the invariants of the linear memory
+/// layout against `WasmOutput.layout`. Needs no `wasmtime` (only compilation and parsing) (the Rust
+/// `tests/module/layout.rs`).
+///
+/// The output is a WASI 0.3 component, so the memory, data and global sections are in the core
+/// module embedded in the component.
+namespace emela.codegen_wasm.tests.module.layout
+
+/// Compiles `src` and returns the wasm bytes and the `Layout`.
+priv fn module_and_layout(src: str) -> (Vec<u8>, emela.codegen_wasm.emit.layout.Layout) needs { std.r#test.Asserts } {
+    let output = emela.codegen_wasm.tests.common.to_output(src)
+    (output.module, output.layout)
+}
+
+/// The core module inside the component `bytes`, parsed.
+///
+/// The Rust `find_payload` walks the payloads of `Parser::parse_all`, which descends into the core
+/// module; `bwasm.read` parses that module into data, so the tests read its sections directly.
+priv fn core_module(bytes: [u8]) -> Option<bwasm.read.Module> needs { std.r#test.Asserts } {
+    let core = emela.codegen_wasm.tests.common.main_module(bytes)
+    try {
+        .Some(bwasm.read.parse_module(core)?)
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            .None
+        }
+    }
+}
+
+/// Whether `m` has the section `id` (the Rust tests tell a missing section from an empty one).
+priv fn has_section(m: bwasm.read.Module, id: u8) -> bool {
+    for info in m.sections {
+        if info.id == id {
+            return true
+        }
+    }
+    false
+}
+
+/// `Some(N)` when the constant expression is the single operator `i32.const N`.
+priv fn const_i32(init: bwasm.read.Expr) -> Option<i32> {
+    let .Some(op) = init.instructions.get_cloned(0) else { return .None }
+    match op {
+        .I32Const(value) => .Some(value)
+        _ => .None
+    }
+}
+
+test "scratch_static_heap_do_not_overlap" {
+    let (_bytes, layout) = module_and_layout("fn main() { dbg(1) }\n")
+
+    // Scratch [0, SCRATCH_END) < static data [STATIC_START, data.len()) < heap from heap_base,
+    // each aligned to 8 bytes. They must not overlap.
+    assert layout.scratch.start == 0
+    assert layout.scratch.end == emela.codegen_wasm.emit.layout.SCRATCH_END
+    assert layout.statics.start == emela.codegen_wasm.emit.layout.STATIC_START
+    assert layout.scratch.end <= layout.statics.start
+    assert layout.statics.start <= layout.statics.end
+    assert layout.statics.end <= layout.heap_base
+    assert layout.scratch.start % 8 == 0
+    assert layout.scratch.end % 8 == 0
+    assert layout.heap_base % 8 == 0
+    // SCRATCH_END == STATIC_START, both derived from the scratch table.
+    assert emela.codegen_wasm.emit.layout.SCRATCH_END == 184
+    assert emela.codegen_wasm.emit.layout.STATIC_START == 184
+}
+
+test "scratch_slots_fit_in_scratch" {
+    let (_bytes, _layout) = module_and_layout("fn main() { dbg(1) }\n")
+
+    // Each slot [off, off + len) fits in the scratch region. Adding a slot moves SCRATCH_END,
+    // so a slot missing from this list fails here.
+    let end = emela.codegen_wasm.emit.layout.SCRATCH_END
+    let slots: Vec<(u32, u32)> = [
+        (emela.codegen_wasm.emit.layout.WAITBUF, 8),
+        (emela.codegen_wasm.emit.layout.FUTUREBUF, 8),
+        (emela.codegen_wasm.emit.layout.DIGITS, 16),
+        (emela.codegen_wasm.emit.layout.NEWLINE, 1),
+        (emela.codegen_wasm.emit.layout.DIGITS64, 24),
+        (emela.codegen_wasm.emit.layout.JSONBUF, 6),
+        (emela.codegen_wasm.emit.layout.CPBUF, 4),
+        (emela.codegen_wasm.emit.layout.HOSTBUF, 16)
+    ]
+    for slot in slots {
+        let (off, len) = slot
+        std.r#test.assert_msg(off < end, "slot at offset $off is beyond scratch end")
+        std.r#test.assert_msg(off + len <= end, "slot $off..${off + len} exceeds scratch end $end")
+    }
+}
+
+test "data_section_matches_layout" {
+    let (bytes, layout) = module_and_layout("fn main() { dbg(1) }\n")
+
+    let parsed = core_module(bytes)
+    assert parsed.is_some()
+    let .Some(m) = parsed else { return }
+    // Without a data section the Rust test's `data_len` stays `None` and its last check fails.
+    std.r#test.assert_msg(has_section(m, 11), "the data segment is statics.end long")
+    let first = m.data.get_cloned(0)
+    std.r#test.assert_msg(first.is_some(), "data section has a segment")
+    let .Some(seg) = first else { return }
+    // The first segment is active, into memory 0 at offset i32.const 0
+    std.r#test.assert_msg(seg.mode is .Active { .. }, "expected an active data segment")
+    if seg.mode is .Active { memory_index, offset } {
+        assert memory_index == 0
+        assert const_i32(offset) == .Some(0)
+    }
+    // The data segment starts with the scratch region (reserved, all zero)
+    let scratch_end = layout.scratch.end.to_u64()
+    std.r#test.assert_msg(seg.data.len() >= scratch_end, "data covers scratch")
+    for i in 0..scratch_end {
+        std.r#test.assert_msg(seg.data[i] == 0, "scratch area must be zeroed")
+    }
+    // The data segment is statics.end long (the reserved scratch plus the static data).
+    assert seg.data.len() == layout.statics.end.to_u64()
+}
+
+test "heap_global_matches_layout" {
+    let (bytes, layout) = module_and_layout("fn main() { dbg(1) }\n")
+
+    let parsed = core_module(bytes)
+    assert parsed.is_some()
+    let .Some(m) = parsed else { return }
+    std.r#test.assert_msg(has_section(m, 6), "global section not found")
+    let first = m.globals.get_cloned(0)
+    std.r#test.assert_msg(first.is_some(), "global section has a global")
+    let .Some(g) = first else { return }
+    // G_HEAP == 0 is the first global, initialized to heap_base
+    assert g.ty.val_type == .I32
+    std.r#test.assert_msg(const_i32(g.init) == .Some(layout.heap_base.to_i32()), "heap global init must equal heap_base")
+}
+
+test "memory_minimum_covers_heap_base" {
+    let (bytes, layout) = module_and_layout("fn main() { dbg(1) }\n")
+
+    let parsed = core_module(bytes)
+    assert parsed.is_some()
+    let .Some(m) = parsed else { return }
+    std.r#test.assert_msg(has_section(m, 5), "memory section not found")
+    let first = m.memories.get_cloned(0)
+    std.r#test.assert_msg(first.is_some(), "memory section has a memory")
+    let .Some(mem) = first else { return }
+    // initial pages * PAGE >= heap_base
+    std.r#test.assert_msg(mem.minimum * emela.codegen_wasm.emit.layout.PAGE.to_u64() >= layout.heap_base.to_u64(), "memory minimum ${mem.minimum} pages must cover heap_base ${layout.heap_base}")
+}

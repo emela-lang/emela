@@ -1,0 +1,333 @@
+/// Emits WebAssembly from the Heap IR (spec chapter 16, Tier 1).
+///
+/// [[emela.codegen_wasm.compile]] runs the whole pipeline from lowered Core IR: monomorphisation
+/// (`emela.core.monomorphize_from`, from the entry), the Flow IR (`emela.lir.from_core`), the
+/// Heap IR passes (`emela.lir.to_heap_with_options`: closure conversion, explicit defects, the
+/// suspend state machines and reference counting) and then this package's emitter, which follows
+/// the Heap IR mechanically, like `emela-codegen-c` does for C.
+///
+/// The WASM runtime is emitted into the same module (Perceus reference counting on linear memory,
+/// strings, the numeric conversions and the runtime operations) and the host is WASI 0.3, so the
+/// output is a component exporting `wasi:cli/run@0.3.0`, run with an external engine
+/// (`wasmtime`). An HTTP service exports `handle` of `wasi:http/handler@0.3.0` instead
+/// (`emit.runtime.wasi.http`), run with `wasmtime serve`.
+///
+/// The target supports the WASI hosts the bundled `Std` handlers use (Console, Env, Random,
+/// Clock.now and Clock.sleep), and suspending functions are compiled as state machines with heap
+/// frames (`emit.suspend`) and a FIFO continuation scheduler (`emit.runtime.fiber.sched`). A sleep
+/// starts `wasi:clocks/monotonic-clock.wait-for` as an asynchronous subtask and the scheduler waits
+/// on its waitable set only when it has no continuation left (`emit.runtime.fiber.async_bridge`);
+/// TestClock uses the same suspension without a host timer. Tasks, groups, the fiber operations
+/// and `Deferred` run on the same scheduler (`emit.runtime.fiber`), and `Exit.attempt` and
+/// `Std.Cause` run on the current fiber (`emit.runtime.fiber.attempt`). External functions outside
+/// the bundled `Std` hosts are the unsupported part of the target (spec `[target.wasm.external]`);
+/// a stalling run is unwound as interrupted (spec 14.5). The Unicode tables for grapheme clusters
+/// (UAX #29, Unicode 17.0.0) are part of the runtime.
+namespace emela.codegen_wasm
+
+/// What the generated `wasi:cli/run@0.3.0` export runs.
+pub enum Entry {
+    /// The entry module's `main` (an exported fn named `main`). Without one, the program does
+    /// nothing. For an HTTP service (`emela.core.Module.http_service`), the fn that
+    /// `@entry(Http.serve)` made instead, run for each request by the exported `handle` of
+    /// `wasi:http/handler@0.3.0` (`[target.wasm.output]`).
+    Main
+    /// Test functions (spec 13.4), called one by one in order. Each result is written to stdout
+    /// as a line of [[emela.codegen_wasm.TEST_EVENT_PREFIX]] and JSON, the protocol of the JS test
+    /// runner: `{"event": "result", "name": …, "outcome": "ok" | "defect" | "error" |
+    /// "interrupted", "message": …}`, then `{"event": "done"}`. `message` is the defect or the
+    /// error's display (the name only when the error's type does not satisfy Show). It is left
+    /// out for `ok` and `interrupted`. When showing the error raises a defect, that defect's
+    /// message is reported instead and cleared, so the next test does not observe it (the C
+    /// runtime's `em_test_result` does the same). The defect of a failed assert also has
+    /// `"location"` (`[test.assert]`). The protocol is internal between the module and
+    /// `emela test`, so the spec only fixes what `emela test` shows (`[cmd.test.output]`,
+    /// `[cmd.test.outcome]`).
+    Tests(Vec<TestEntry>)
+}
+
+/// A test function of `Entry.Tests`.
+pub struct TestEntry {
+    /// The name shown in the results.
+    pub name: str
+    /// The test function in the Core module. It takes no arguments.
+    pub function: emela.core.FnId
+}
+
+/// The start of a test result line (the same as the JS test runner's).
+pub const TEST_EVENT_PREFIX: str = "\u{1e}emela-test "
+
+/// Which representation choices the emitter makes.
+///
+/// By default the emitter holds eligible records and tuples by value (`values`), and stores array
+/// elements boxed (`aggregate_arrays` off). [[emela.codegen_wasm.WasmOptions.boxed]] returns the
+/// representation used before E1 step 6: both options off, every record and tuple in a heap box.
+@derive(Copy, Eq)
+pub struct WasmOptions {
+    /// E1 steps 2–6: hold eligible records and tuples by value (a span of WASM locals or
+    /// parameters, one per scalar leaf) instead of allocating a heap object per value, and flatten
+    /// the signature of every call of a function type whose parameters or result are held by
+    /// value: a direct call, `call_indirect`, a closure's non-environment parameters, a
+    /// non-suspending effect operation, and a suspending function or operation implementation.
+    ///
+    /// On by default since E1 step 6. The measurement behind the default: the WASM size is
+    /// neutral and the allocations and the memory high-water mark fall. Use
+    /// [[emela.codegen_wasm.WasmOptions.boxed]] for the representation from before step 6, or set
+    /// this field to `false` in a struct update (`WasmOptions { values: false, ..WasmOptions.default() }`).
+    ///
+    /// A value held in locals is boxed at a boundary that stores a reference and unboxed when it
+    /// is read back: a list head, an enum payload field, a closure capture and environment slot,
+    /// `Any`, and an array element. A variable live across a suspension is saved as one frame slot
+    /// per scalar leaf, and the restore path reads the leaves back in order.
+    ///
+    /// Two results stay boxed: a suspending function's or operation's result of more than one leaf
+    /// (the runtime's resume channel carries one word), and a function value passed to a fiber
+    /// operation together with its parameters and result (the fiber thunk carries one word). The
+    /// entry thunk, exports, externals, constants and error shows keep the boxed form, so a type
+    /// used in one of those places stays boxed everywhere.
+    pub values: bool = true
+    /// E2 step 2: store an array element that is an all-scalar record or tuple inline (one
+    /// 8-byte slot per scalar leaf) instead of a reference to a separately allocated box.
+    ///
+    /// Off by default. It changes the array descriptor's element stride and the array runtime,
+    /// but not the IR: an element is still represented as a reference. Construction (`from_list`,
+    /// `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and never
+    /// allocate one box per element. Elements that contain a reference are rejected (there is no
+    /// per-field drop map).
+    ///
+    /// With `values` also on, `ArrayGetOr` and `ArrayLoadUnchecked` whose destination is held by
+    /// value read the element directly: the bounds test is the same as the boxed lowering's (none
+    /// for the unchecked form), each scalar leaf is loaded from
+    /// `array + HDR + 8 + index * stride`, and no box is allocated and no reference is duped.
+    /// `Array.get` still boxes the element because its `Option` payload is one reference, and
+    /// `Array.to_list` still boxes each element because a list head is a reference.
+    pub aggregate_arrays: bool = false
+}
+
+/// The representation Emela builds by default since E1 step 6: records and tuples that the
+/// emitter can hold in locals are held by value, and array elements stay boxed.
+pub fn WasmOptions.default() -> WasmOptions {
+    WasmOptions { values: true, aggregate_arrays: false }
+}
+
+/// The boxed representation from before E1 step 6: no record or tuple is held by value and every
+/// array element is a reference to a heap box.
+///
+/// For a test that compares the default build with the old representation, and for a tool that
+/// needs the old emitted bytes.
+pub fn WasmOptions.boxed() -> WasmOptions {
+    WasmOptions { values: false, aggregate_arrays: false }
+}
+
+/// The output of [[emela.codegen_wasm.compile]].
+pub struct WasmOutput {
+    /// The encoded component (`main.wasm`), exporting `wasi:cli/run@0.3.0`.
+    pub module: Vec<u8>
+    /// The final layout of the linear memory (`emit/layout.blood`). The tests compare it with the
+    /// values read back from the same module.
+    pub layout: emela.codegen_wasm.emit.layout.Layout
+}
+
+/// Why a program cannot be compiled to WASM.
+@derive(Eq)
+pub struct WasmError {
+    pub kind: WasmErrorKind
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub enum WasmErrorKind {
+    /// A construct the WASM target cannot emit yet (an external without a bundled host,
+    /// spec `[target.wasm.external]`).
+    Unsupported
+    /// An external function reachable from the entry takes or returns a callback (E5201).
+    Callback
+    /// A `suspend fn` external function with `@external(wasm, ...)`. WASM reports it without a
+    /// code (`[target.wasm.external]`).
+    SuspendExternal
+    /// A bug in the compiler (the IR failed a verifier, ...).
+    Internal
+}
+
+pub fn WasmError.new(kind: WasmErrorKind, message: str) -> WasmError {
+    WasmError { kind, message: message.clone() }
+}
+
+impl std.Show for WasmError {
+    fn show(e: Self, mut s: str) { s.push(e.message) }
+}
+
+impl std.Show for WasmErrorKind {
+    fn show(k: Self, mut s: str) {
+        s.push(match k {
+            .Unsupported => "Unsupported"
+            .Callback => "Callback"
+            .SuspendExternal => "SuspendExternal"
+            .Internal => "Internal"
+        })
+    }
+}
+
+/// Compiles lowered Core IR (self tail calls loopified, as `emela.core.lower` leaves it) to WASM.
+pub fn compile(core: emela.core.Module, entry: Entry) -> Result<WasmOutput, Vec<WasmError>> {
+    compile_with(core, entry, true)
+}
+
+/// [[emela.codegen_wasm.compile]] with the LIR optimisation passes
+/// (`emela.lir.to_heap_with_options`) switched on or off.
+///
+/// Optimisation never changes what the program prints, its exit status or the order of effects,
+/// failures and releases; a build uses this to compile the same program both ways.
+pub fn compile_with(core: emela.core.Module, entry: Entry, optimize: bool) -> Result<WasmOutput, Vec<WasmError>> {
+    compile_with_lir(core, entry, optimize, emela.lir.opt.Options.default())
+}
+
+/// [[emela.codegen_wasm.compile_with]] with the LIR pass flags chosen by `lir_options`.
+///
+/// This is the entry point a test uses to compile a program with the LIR passes it chooses, rather
+/// than the defaults. Optimisation never changes what the program prints, its exit status or the
+/// order of effects, failures and releases, whichever LIR passes run.
+pub fn compile_with_lir(core: emela.core.Module, entry: Entry, optimize: bool, lir_options: emela.lir.opt.Options) -> Result<WasmOutput, Vec<WasmError>> {
+    compile_with_wasm_options(core, entry, optimize, lir_options, WasmOptions.default())
+}
+
+/// [[emela.codegen_wasm.compile_with_lir]] with the emitter's representation choices (see
+/// [[emela.codegen_wasm.WasmOptions]]).
+///
+/// The default [[emela.codegen_wasm.WasmOptions]] holds eligible records and tuples by value (E1
+/// step 6). This entry point is for tests that compile the same program both ways and compare what
+/// it prints; pass [[emela.codegen_wasm.WasmOptions.boxed]] for the representation from before
+/// step 6.
+pub fn compile_with_wasm_options(core: emela.core.Module, entry: Entry, optimize: bool, lir_options: emela.lir.opt.Options, options: WasmOptions) -> Result<WasmOutput, Vec<WasmError>> {
+    let (lir, run) = lower_to_heap(core, entry, optimize, lir_options)?
+    emela.codegen_wasm.emit.emit(lir, run, options)
+}
+
+/// Everything [[emela.codegen_wasm.compile_with_wasm_options]] does before the emitter: the Heap
+/// IR module and what its output runs. Shared with the test hook that stops at the core module
+/// ([[emela.codegen_wasm.emit.emit_core]]).
+pub fn lower_to_heap(core: emela.core.Module, entry: Entry, optimize: bool, lir_options: emela.lir.opt.Options) -> Result<(emela.lir.Module, emela.codegen_wasm.emit.Run), Vec<WasmError>> {
+    let service = entry is .Main && core.http_service
+    let roots: Vec<emela.core.FnId> = []
+    match entry {
+        // An HTTP service starts from the fn `@entry(Http.serve)` made: its `wasm` export is
+        // `handle` of `wasi:http/handler@0.3.0` (`[lib.http-service]`).
+        .Main => {
+            for i in 0..core.functions.len() {
+                let f = core.functions[i]
+                let root = if service {
+                    exports_to_wasm(f)
+                } else {
+                    f.exported && f.name == "main"
+                }
+                if root {
+                    roots.push(emela.core.FnId.from_index(i))
+                }
+            }
+        }
+        .Tests(tests) => {
+            for t in tests {
+                roots.push(t.function)
+            }
+        }
+    }
+    let (mono, copies) = emela.core.monomorphize_from(core, roots)
+    // The Flow IR functions are the Core functions in the same order, so a test keeps the index
+    // of its copy.
+    let run: emela.codegen_wasm.emit.Run = match entry {
+        // Call the monomorphized copy itself: its name and `exported` flag can differ from the
+        // input's (`main[Never]` is not exported), so looking the entry up by name is fragile.
+        .Main if service => .Service(first_copy(copies))
+        .Main => .Main(first_copy(copies))
+        .Tests(tests) => {
+            let out: Vec<(str, emela.lir.FnId)> = []
+            for i in 0..tests.len() {
+                if i < copies.len() && copies[i] is .Some(copy) {
+                    out.push((tests[i].name.clone(), emela.lir.FnId.from_index(copy.index())))
+                }
+            }
+            .Tests(out)
+        }
+    }
+    if emela.core.verify_monomorphic(mono) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push(e.to_string())
+        }
+        return .Err(internal("monomorphisation", lines))
+    }
+    let lir = match emela.lir.from_core(mono) {
+        .Ok(lir) => lir
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push("$e")
+            }
+            return .Err(internal("from_core", lines))
+        }
+    }
+    // Reachability is target-independent (emela.lir), computed on the Flow IR here for the
+    // diagnostics: the `suspend fn` check reports a construct the target cannot emit before the
+    // Heap IR passes run. The emitter walks the Heap IR again with the same analysis, so body
+    // pruning and host imports come from one set.
+    let reach = emela.lir.analysis.reach.Reachability.walk(lir, run.roots())
+    let errors = emela.codegen_wasm.check.unsupported(lir, reach)
+    if !errors.is_empty() {
+        return .Err(errors)
+    }
+    emela.lir.to_heap_with_options(mut lir, optimize, lir_options)
+    // Rust checks the Heap IR only under `debug_assertions`; the tests run with them, so the
+    // port always checks.
+    if heap_verify_errors(lir) is .Some(errors) {
+        return .Err(errors)
+    }
+    // Reachability pruning (off by default): remove the functions no reachable code can name and
+    // replace the entry roots with their new indices. The emitter walks the pruned module.
+    if lir_options.rules.prune {
+        let roots = run.roots()
+        let reach = emela.lir.analysis.reach.Reachability.walk(lir, roots)
+        let pruned = emela.lir.analysis.reach.prune_functions(mut lir, roots, reach)
+        run.set_roots(pruned.roots)
+        if heap_verify_errors(lir) is .Some(errors) {
+            return .Err(errors)
+        }
+    }
+    .Ok((lir, run))
+}
+
+/// Whether the Core function has a `wasm` host export (the fn of an HTTP service).
+priv fn exports_to_wasm(f: emela.core.Function) -> bool {
+    for e in f.host_exports {
+        if e.target == "wasm" {
+            return true
+        }
+    }
+    false
+}
+
+/// The first monomorphized copy of the roots, as a LIR function.
+priv fn first_copy(copies: [Option<emela.core.FnId>]) -> Option<emela.lir.FnId> {
+    for c in copies {
+        if c is .Some(copy) {
+            return .Some(emela.lir.FnId.from_index(copy.index()))
+        }
+    }
+    .None
+}
+
+/// The errors of the Heap IR verifier, as the internal error of the pipeline.
+priv fn heap_verify_errors(lir: emela.lir.Module) -> Option<Vec<WasmError>> {
+    if emela.lir.verify(lir) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        return .Some(internal("the Heap IR verifier", lines))
+    }
+    .None
+}
+
+/// One internal error naming the stage and listing its messages, one per line.
+priv fn internal(stage: str, lines: Vec<str>) -> Vec<WasmError> {
+    [WasmError.new(.Internal, "internal error in $stage:\n${std.text.join(lines, "\n")}")]
+}

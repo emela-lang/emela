@@ -1,0 +1,69 @@
+/// `Exit.attempt` and the operations of `Std.Cause` (spec 11.5).
+///
+/// `attempt` runs its function on the current fiber, so it needs no fiber of its own: the call is
+/// an indirect call, and what it left (a value, a pending failure or a pending defect) becomes an
+/// `Exit`. When the function suspends, `attempt` pushes a frame of its own after the callee's
+/// frames, and `attempt_resume` turns the callee's result into the `Exit` when the continuation
+/// is resumed.
+///
+/// An interruption is not caught: the pending `interrupted` defect stays pending. While the run
+/// unwinds as interrupted (it stalled, spec 14.5) a defect is not caught either, so that the
+/// defect of a release stays the result of the run (`[task.cause]`). `unwind_ops` sets the
+/// `unwinding` cell when it unwinds the whole run, and the entry clears it before each test.
+///
+/// A `Cause` is an object of one slot, the failure (an error value) or the defect (a String), and
+/// its kind in the header's `aux` word: 0 `Fail`, 1 `Die`, 2 `Interrupt` (the order of
+/// `CauseKind`). The type's field (`raise`) only makes `E` an error set and is never called; the
+/// debug display shows it as `<fn>`. Code that loads the field gets the reference in the slot, so
+/// counting it stays sound. An `Exit` is the same object `Value::Make` builds for `Success` and
+/// `Failure`, with the same descriptors.
+///
+/// The module is only part of the output when the program uses one of these operations, so the
+/// bytes of the other programs do not change.
+///
+/// Pending: the port of `emit/runtime/fiber/attempt.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.attempt
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "fiber/attempt.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("cause_new", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("attempt_caught", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("exit_success", [.I32, .I64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("attempt_resume", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("cause_to_string", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("cause_raise", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/fiber/attempt.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// The kinds of a cause (`CauseKind`): Fail, then Die.
+pub const CAUSE_FAIL: i32 = 0
+pub const CAUSE_DIE: i32 = 1
+
+/// The descriptor of `Success(value)` for a value of `repr`, the one `Value.Make` uses. Called by
+/// the lowering of `Exit.attempt`.
+pub fn success_desc(mut b: emela.codegen_wasm.emit.Builder, repr: emela.lir.Repr) -> u32 {
+    b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "Success", show: .None, refs: [repr == .Ref], stride: 0 })
+}
+
+/// The descriptor of an attempt's frame: the resume function, the `Success` descriptor (in the
+/// state slot) and the next frame. Called by the lowering of `Exit.attempt`.
+pub fn frame_desc(mut b: emela.codegen_wasm.emit.Builder) -> u32 {
+    b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "attempt", show: .None, refs: [false, false, true], stride: 0 })
+}

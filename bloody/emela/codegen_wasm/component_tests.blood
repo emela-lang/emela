@@ -1,0 +1,34 @@
+/// The embedded WIT and the wrapper against the oracle (not Rust tests: the Rust crate reads the
+/// files with `include_str!` and gets `wit-component`'s output by construction).
+namespace emela.codegen_wasm.component.tests
+
+test "the embedded WIT files equal the crate's" {
+    provide { std.sys.Host } {
+        let dir = "../crates/emela-codegen-wasm/wit"
+        let files = [
+            ("deps/random.wit", emela.codegen_wasm.component.RANDOM),
+            ("deps/clocks.wit", emela.codegen_wasm.component.CLOCKS),
+            ("deps/sockets.wit", emela.codegen_wasm.component.SOCKETS),
+            ("deps/filesystem.wit", emela.codegen_wasm.component.FILESYSTEM),
+            ("deps/cli.wit", emela.codegen_wasm.component.CLI),
+            ("deps/http.wit", emela.codegen_wasm.component.HTTP),
+            ("emela.wit", emela.codegen_wasm.component.WORLD),
+            ("service.wit", emela.codegen_wasm.component.SERVICE_WORLD)
+        ]
+        for f in files {
+            // Out of date: run `bloody/emela/codegen_wasm/tools/embed_wit.sh`.
+            assert std.sys.Fs.read_text("$dir/${f.0}")? == f.1
+        }
+    }
+}
+
+test "wrap gives the oracle's component for the oracle's core module" {
+    provide { std.sys.Host } {
+        let src = "fn main() {\n  dbg(1)\n}\n"
+        let component = emela.codegen_wasm.tests.common.oracle_component("component_wrap", src)?
+        let core = emela.codegen_wasm.tests.common.main_module(component)
+        let optional = emela.codegen_wasm.component.OptionalImports { environment: false, random: false, clock: false, monotonic_clock: false, filesystem: false, service: false }
+        let ours = emela.codegen_wasm.component.wrap(core, optional)
+        assert ours == .Ok(component)
+    }
+}

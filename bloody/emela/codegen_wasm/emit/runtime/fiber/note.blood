@@ -1,0 +1,6 @@
+/// The notes of the other failures of a group, added to its first cause (`[task.group]`).
+///
+/// Pending: the port of `emit/runtime/fiber/note.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.note

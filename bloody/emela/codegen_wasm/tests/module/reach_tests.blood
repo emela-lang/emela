@@ -1,0 +1,126 @@
+/// Reachability in the emitted component: an operation no reachable code performs is a stub
+/// body, and a host interface only its body would use is not imported (the Rust
+/// `tests/module/reach.rs`).
+///
+/// This is the regression the design note reported: the WASM backend walked the Flow IR for the
+/// imports and the Heap IR for body pruning, so an unused handler-operation body could be emitted
+/// (and call a trap stub) while the import it needed was pruned. Both decisions now read
+/// `emela.lir.analysis.reach`.
+namespace emela.codegen_wasm.tests.module.reach
+
+/// Whether any function body of the component's core module has an `i32.const value`.
+///
+/// The Rust helper walks every `CodeSectionEntry` of `Parser::parse_all`, which descends into the
+/// core modules of the component; this reads the bodies of every core module of the component and
+/// of its nested components.
+priv fn any_body_has_const(bytes: [u8], value: i32) -> bool needs { std.r#test.Asserts } {
+    let parsed = try {
+        bwasm.read.parse(bytes)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("the component does not parse: ${e.to_text()}")
+            return false
+        }
+    }
+    match parsed {
+        .Module(m) => module_has_const(m, value)
+        .Component(c) => component_has_const(c, value)
+    }
+}
+
+/// Whether a body of a core module of `c` or of a component nested in it has an `i32.const value`.
+priv fn component_has_const(c: bwasm.read.Component, value: i32) -> bool {
+    // A stack of components instead of recursion.
+    let todo: Vec<bwasm.read.Component> = [c.clone()]
+    while !todo.is_empty() {
+        let next = todo.pop() catch { NotFound { .. } => return false }
+        for s in next.sections {
+            match s {
+                .CoreModule(m) => {
+                    if module_has_const(m, value) {
+                        return true
+                    }
+                }
+                .Component(inner) => todo.push(inner.clone())
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// Whether a body of `m` has an `i32.const value`.
+priv fn module_has_const(m: bwasm.read.Module, value: i32) -> bool {
+    for body in m.code {
+        for ins in body.code.instructions {
+            if ins is .I32Const(v) && v == value {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// `Ping.pong` returns `1234567`, a value no other part of the probe program uses. If its body is
+/// emitted, the constant is in the module; a stub is `unreachable` and has no constant.
+///
+/// Skipped while the IR function bodies are pending: every body is a stub then, so the test would
+/// pass without checking anything.
+@skip("pending: IR lowering (phase 2)")
+test "an_unperformed_operation_body_is_a_stub" {
+    let bytes = emela.codegen_wasm.tests.common.compile_checked(r##"
+import Std.Console.{Console, SystemConsole}
+
+effect Ping {
+  fn ping() -> Int
+  fn pong() -> Int
+}
+
+handler Pinging: Ping {
+  fn ping() { 1 }
+  fn pong() { 1234567 }
+}
+
+fn main() {
+  with SystemConsole {
+    console = use Console
+    console.print_line("start")
+    with Pinging {
+      n = (use Ping).ping()
+      console.print_line("#{n}")
+    }
+  }
+}
+"##)
+    std.r#test.assert_msg(!any_body_has_const(bytes, 1234567), "the body of the unperformed operation leaked into the module")
+    std.r#test.assert_msg(any_body_has_const(bytes, 1), "the performed operation runs")
+}
+
+/// A program that only reads the clock does not import the monotonic clock: the `sleep` operation
+/// of `SystemClock` is built by the handler but never performed, so neither its body nor the host
+/// interface it alone would use is emitted.
+test "a_host_only_an_unperformed_operation_uses_is_not_imported" {
+    let bytes = emela.codegen_wasm.tests.common.compile_checked(r##"
+import Std.Clock.{Clock, SystemClock}
+
+fn main() {
+  with SystemClock {
+    dbg((use Clock).now())
+  }
+}
+"##)
+    let imports = emela.codegen_wasm.tests.common.component_imports(bytes)
+    let monotonic = false
+    let system_clock = false
+    for i in imports {
+        if i.contains("monotonic") {
+            monotonic = true
+        }
+        if i.contains("clocks/system-clock") {
+            system_clock = true
+        }
+    }
+    let listed = std.text.join(imports, ", ")
+    std.r#test.assert_msg(!monotonic, "the unused sleep host leaked into the imports: [$listed]")
+    std.r#test.assert_msg(system_clock, "the used now host is imported: [$listed]")
+}

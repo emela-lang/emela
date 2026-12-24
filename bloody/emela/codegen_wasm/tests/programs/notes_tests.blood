@@ -1,0 +1,203 @@
+/// `show_failure` outside a fiber program (spec 10.6, 14.3). A program that suspends without
+/// using fibers has no notes cell (`fiber::prepare` leaves it 0 when the fiber runtime is not
+/// used); the display must not read address 0 (the scratch area) as a notes list
+/// (`tests/programs/notes.rs`).
+namespace emela.codegen_wasm.tests.programs.notes
+
+/// Whether `wasmtime` can be started. Without it a run test returns early; under CI
+/// [[emela.codegen_wasm.tests.common.wasmtime]] fails the test instead, which is the check made
+/// here.
+priv fn check_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.r#test.Asserts } {
+    emela.codegen_wasm.tests.common.wasmtime().is_some()
+}
+
+/// The program waits on a host subtask, then fails: the wait writes its handle into the scratch
+/// area at `WAITBUF`, which address 0 aliases.
+priv const SUSPENDING_WITHOUT_FIBERS: str = r#"
+import Std.Clock.{Clock, SystemClock}
+
+error Boom
+
+fn main() {
+  with SystemClock {
+    (use Clock).sleep(1)
+    fail Boom
+  }
+}
+"#
+
+/// What the component's core module contains: the number of imported functions and the bodies of
+/// its defined functions, in index order.
+priv struct CoreModule {
+    fn_imports: u32
+    bodies: Vec<Vec<bwasm.Instruction>>
+}
+
+/// The component nests its main module first; the shim and fixup modules after it have their own
+/// index spaces, so only the first core module is read
+/// ([[emela.codegen_wasm.tests.common.main_module]]).
+priv fn core_module(bytes: [u8]) -> CoreModule needs { std.r#test.Asserts } {
+    let main = emela.codegen_wasm.tests.common.main_module(bytes)
+    let m = try {
+        bwasm.read.parse_module(main)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            return CoreModule { fn_imports: 0, bodies: [] }
+        }
+    }
+    let fn_imports: u32 = 0
+    for import in m.import_list() {
+        if import.ty is .Function(_) {
+            fn_imports += 1
+        }
+    }
+    let bodies: Vec<Vec<bwasm.Instruction>> = []
+    for body in m.code {
+        bodies.push(body.code.instructions.clone())
+    }
+    CoreModule { fn_imports, bodies }
+}
+
+/// Whether `ops` reads address 0 as a value (`i32.const 0; i32.load`), the bug of a missing notes
+/// cell: address 0 is the scratch area.
+priv fn reads_address_zero(ops: [bwasm.Instruction]) -> bool {
+    if ops.len() < 2 {
+        return false
+    }
+    for i in 0..ops.len() - 1 {
+        if ops[i] == bwasm.Instruction.I32Const(0) && ops[i + 1] is .I32Load(memarg) && memarg.offset == 0 {
+            return true
+        }
+    }
+    false
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime fiber")
+test "a_suspending_program_without_fibers_has_no_notes_list_at_address_zero" {
+    let output = emela.codegen_wasm.tests.common.to_output(SUSPENDING_WITHOUT_FIBERS)
+    let module = core_module(output.module)
+    // The display function: it loads the descriptor's `show` slot (offset 20) and calls it.
+    let shows: Vec<u64> = []
+    for i in 0..module.bodies.len() {
+        let loads_show = false
+        let calls_indirect = false
+        for op in module.bodies[i] {
+            if op is .I32Load(memarg) && memarg.offset == 20 {
+                loads_show = true
+            }
+            if op is .CallIndirect { .. } {
+                calls_indirect = true
+            }
+        }
+        if loads_show && calls_indirect {
+            shows.push(i)
+        }
+    }
+    std.r#test.assert_msg(!shows.is_empty(), "show_failure was not emitted")
+    for show in shows {
+        for op in module.bodies[show] {
+            let .Call(function_index) = op else { continue }
+            if function_index < module.fn_imports {
+                continue
+            }
+            let body = module.bodies[(function_index - module.fn_imports).to_u64()]
+            std.r#test.assert_msg(!reads_address_zero(body), "show_failure calls function $function_index, which reads address 0 as the notes list")
+        }
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi")
+test "a_suspending_program_without_fibers_displays_its_error" {
+    provide { std.sys.Host } {
+        if !check_wasmtime() { return }
+        let bytes = emela.codegen_wasm.tests.common.compile_checked(SUSPENDING_WITHOUT_FIBERS)
+        let run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("notes-no-fibers")?, bytes)?
+        std.r#test.assert_msg(run.code == 1, run.stderr)
+        assert run.stderr == "error: Boom\n"
+    }
+}
+
+/// A test whose failure has a note, and whose error's `show` raises a defect: the test result must
+/// not append the note to a message while the defect is pending (spec 14.3).
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber, runtime protocol")
+test "a_failing_show_does_not_turn_notes_into_a_test_message" {
+    let src = r#"
+import Std.Task.{Task}
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+error Boom(text: String)
+
+impl Boom: Show {
+  fn show(self) { panic("show failed") }
+}
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res: Name {
+  init { Self }
+  fn name() { "res" }
+  release { panic("second") }
+}
+
+fn spin(n: Int) -> () uses { Tick } {
+  if n == 0 {
+    ()
+  } else {
+    (use Tick).tick()
+    spin(n - 1)
+  }
+}
+
+fn once() -> Exit[(), Boom] uses { Async } {
+  with Ticks {
+    Exit.attempt(|| {
+      with tasks = Task.Group {
+        tasks.start(|| {
+          spin(1000)
+          fail Boom(text: "boom")
+        })
+        tasks.start(|| with Res { spin(100000) })
+        spin(100000)
+        ()
+      }
+    })
+  }
+}
+
+@test
+fn failing_show() -> () fails Boom uses { Async } {
+  once() match {
+    Success(_) -> ()
+    Failure(c) -> Cause.raise(c)
+  }
+}
+"#
+    provide { std.sys.Host } {
+        let bytes = match emela.codegen_wasm.tests.common.to_wasm_tests(src, ["failing_show"]) {
+            .Ok(bytes) => bytes
+            .Err(e) => {
+                std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(e)}")
+                return
+            }
+        }
+        emela.codegen_wasm.tests.common.assert_valid(bytes)
+        let run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("notes-failing-show")?, bytes)?
+        // The defect from `show` is reported as this test's error message and cleared (the C
+        // runtime's `em_test_result` does the same), so the test runner sees a normal result.
+        std.r#test.assert_msg(run.code == 0, "stdout=${run.stdout} stderr=${run.stderr}")
+        std.r#test.assert_msg(run.stdout.contains("\"message\":\"show failed\""), run.stdout)
+        std.r#test.assert_msg(!run.stdout.contains("note: another task also failed"), run.stdout)
+    }
+}

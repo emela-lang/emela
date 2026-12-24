@@ -1,0 +1,133 @@
+/// `Std.Http.serve` on WASI 0.3 (`wasi:http/types`, `[lib.http-service]`).
+///
+/// The component exports `handle` of `wasi:http/handler@0.3.0` (`emit_entry`). Each call serves
+/// one request to its end before it returns: the launch runs until `serve` has the response,
+/// `task.return` hands it to the host and the body and the trailers are written (`http_answer`),
+/// and then the launch goes on with the tasks the app started with Spawn (`[target.wasm.output]`).
+/// Every wait (the request body, the response body, the trailers, and those of the tasks) blocks
+/// the task with `waitable-set.wait`, like the file system runtime. A task lifted with a callback runs alone in its instance, and one that blocks
+/// in `waitable-set.wait` keeps the instance, so the host starts the next `handle` only after this
+/// one returned: requests are served one after another, which `[lib.http-service]` allows (the
+/// host MAY call again before an earlier call returned; it is not required to). One request at a
+/// time is also why the request and the response live in this module's cells: the `Received` and
+/// `Draft` values of `http.emel` only stand for them, and `Incoming` and `Outgoing` are boxes of
+/// the resource handles (`http_box`).
+///
+/// The request is read whole by `http_read`: its method, the URL `<scheme>://<authority><path>`
+/// (`http` when the host gives no scheme, `[target.wasm.output]`), the headers as received (names
+/// and values; `http.emel` puts them in the client's form), and the body. Header values are
+/// bytes; they are read as Latin-1, as the Headers of the JS Fetch API read them. The strings the
+/// host returns through `cabi_realloc` go to an arena that is reused for every request, so serving
+/// does not grow the heap.
+///
+/// Pending: the port of `emit/runtime/wasi/http.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.http
+
+/// The cells and static data of the HTTP runtime.
+@derive(Eq)
+pub struct Plan {
+    /// A result area for the host calls (up to `option<scheme>`, a `result` or a pair).
+    pub buf: u32
+    /// The request being served: method, URL and body strings, whether the body is UTF-8, and the
+    /// headers (a raw block of `[name, value]` string pairs) and their count.
+    pub method: u32
+    pub url: u32
+    pub body: u32
+    pub text: u32
+    pub headers: u32
+    pub count: u32
+    /// The response being built: its `fields`, status and body string, then the `response`, the
+    /// writable ends of its body stream and trailers future, and the readable end of the future
+    /// `response.new` returns.
+    pub fields: u32
+    pub status: u32
+    pub out_body: u32
+    pub response: u32
+    pub body_writer: u32
+    pub trailers_writer: u32
+    pub sent: u32
+    /// Whether the launch has answered (`http_answer`), so that the `http_respond` after the
+    /// launch has nothing left to do.
+    pub answered: u32
+    /// The arena `cabi_realloc` bumps while a request is read (`canon`): its next free byte (0
+    /// when the arena is not in use), its start and its end.
+    pub arena_cur: u32
+    pub arena_start: u32
+    pub arena_end: u32
+    pub raw_desc: u32
+    pub empty: u32
+    /// The method names by `method` discriminant (`get` to `patch`), then the schemes.
+    pub methods: u32
+    pub http: u32
+    pub https: u32
+    pub separator: u32
+    pub slash: u32
+}
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/http.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("http_alloc_raw", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_box", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_utf8", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_wait_code", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_latin1", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_option_str", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_reset", [], []),
+        emela.codegen_wasm.emit.runtime.sig("http_read_body", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("http_read", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_text", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_method", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_url", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_body", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_header_count", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_header_name", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_received_header_value", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_new_draft", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_draft_header", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_finish_draft", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("http_respond", [], []),
+        emela.codegen_wasm.emit.runtime.sig("http_answer", [.I32, .I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/http.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_std_host { h => h.is_http() }
+}
+
+/// Allocates the runtime's cells, descriptors and static strings and sets the plan. Runs in
+/// `runtime.register`, before the runtime function indices are assigned.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    if !used(b, m) {
+        return
+    }
+    b.pending("pending: port emit/runtime/wasi/http.rs (prepare)")
+}
+
+/// Adds every host import the runtime may use. The imports are fixed before the function index
+/// space is assigned, so a runtime body never adds one.
+pub fn imports(mut b: emela.codegen_wasm.emit.Builder) {
+    b.pending("pending: port emit/runtime/wasi/http.rs (imports)")
+}
+
+/// The `task.return` of `handle`: the flattened `result<response, error-code>`.
+pub fn task_return(mut b: emela.codegen_wasm.emit.Builder) -> u32 {
+    b.host_import("[export]wasi:http/handler@0.3.0", "[task-return]handle", [.I32, .I32, .I32, .I64, .I32, .I32, .I32, .I32], [])
+}

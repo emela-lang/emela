@@ -1,0 +1,6 @@
+/// The operations of `Std.FileSystem`, each from the work directory to its outcome block.
+///
+/// Pending: the port of `emit/runtime/wasi/fs/ops.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.fs.ops

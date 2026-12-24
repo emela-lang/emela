@@ -1,0 +1,239 @@
+/// E1 step 5: a value held in WASM locals is boxed at an escape boundary and unboxed when it is
+/// read back.
+///
+/// The option is on by default since E1 step 6; these tests choose it and the boxed form
+/// explicitly. With it on, a record is a span of locals; a list head, an enum payload field, a
+/// closure capture, and an array element store a box of its scalar leaves, and a read into a
+/// value unboxes it. The same program must print the same thing, write the same standard error
+/// and exit the same way in both forms, with and without the LIR passes and with E2's inline
+/// array elements on or off.
+///
+/// The memory tests keep the option on: a read that unboxes a box owned by the list or the array
+/// must not take a reference of its own, and a temporary box made for `Array.set` must be
+/// released, so a loop that only reads and writes stays inside a fixed amount of linear memory.
+///
+/// The source language has no value of type `Any`, so the `Any` direction is exercised by a
+/// hand-built IR module in `emit::values`'s unit test rather than from a program here.
+namespace emela.codegen_wasm.tests.values.boxes
+
+/// A record read from a list head, an enum payload, a closure capture and a handler, an array
+/// element read and written (E1 step 5), and a nested record in a list.
+priv const PROGRAM: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+type Pair(left: Point, right: Point)
+
+enum Maybe {
+  Has(value: Point)
+  Nothing
+}
+
+effect Peek {
+  fn peek() -> Point
+}
+
+handler Holder(p: Point): Peek {
+  init { Self(p: Point(x: 11, y: 12)) }
+  fn peek() { self.p }
+}
+
+fn first(xs: List[Point]) -> Int {
+  List.head(xs) match {
+    Some(p) -> p.x * 10 + p.y
+    None -> -1
+  }
+}
+
+fn uint(p: Point) -> Int { p.x * 100 + p.y }
+
+fn maybe(p: Point) -> Int {
+  m = Has(value: p)
+  m match {
+    Has(value: q) -> q.x * 10 + q.y
+    Nothing -> -1
+  }
+}
+
+fn apply(f: fn() -> Int) -> Int { f() }
+
+fn capture() -> Int {
+  p = Point(x: 5, y: 6)
+  f = || p.x * 10 + p.y
+  apply(f)
+}
+
+fn peek() -> Int {
+  with Holder {
+    p = (use Peek).peek()
+    p.x * 10 + p.y
+  }
+}
+
+fn nested() -> Int {
+  ps = [Pair(left: Point(x: 1, y: 2), right: Point(x: 3, y: 4))]
+  List.head(ps) match {
+    Some(p) -> p.left.x * 10 + p.right.y
+    None -> -1
+  }
+}
+
+fn nested_array() -> Int {
+  a = Array.from_list([Pair(left: Point(x: 1, y: 2), right: Point(x: 3, y: 4))])
+  p = Array.get(a, 0) |> Option.or(Pair(left: Point(x: 0, y: 0), right: Point(x: 0, y: 0)))
+  p.left.x * 10 + p.right.y
+}
+
+fn array_ops(a: Array[Point]) -> () {
+  p = Array.get(a, 0) |> Option.or(Point(x: 0, y: 0))
+  q = Array.get(a, 9) |> Option.or(Point(x: 9, y: 9))
+  b = Array.set(a, 1, Point(x: 7, y: 8))
+  r = Array.get(b, 1) |> Option.or(Point(x: 0, y: 0))
+  dbg(uint(p))
+  dbg(uint(q))
+  dbg(uint(r))
+  dbg(List.head(Array.to_list(b)) match {
+    Some(z) -> uint(z)
+    None -> -1
+  })
+  dbg(Array.get(b, 0) match {
+    Some(z) -> uint(z)
+    None -> -1
+  })
+  ()
+}
+
+fn main() {
+  dbg(first([Point(x: 1, y: 2), Point(x: 3, y: 4)]))
+  dbg(maybe(Point(x: 3, y: 4)))
+  dbg(capture())
+  dbg(peek())
+  dbg(nested())
+  dbg(nested_array())
+  dbg([Point(x: 1, y: 2)])
+  dbg(Array.from_list([Point(x: 1, y: 2)]))
+  array_ops(Array.from_list([Point(x: 1, y: 2), Point(x: 3, y: 4)]))
+}
+"#
+
+priv const OUTPUT: str = "12\n34\n56\n122\n14\n14\n[Point(x: 1, y: 2)]\nArray.from_list([Point(x: 1, y: 2)])\n102\n909\n708\n102\n102\n"
+
+priv fn build(name: str, optimize: bool, values: bool, aggregate_arrays: bool) -> Vec<u8> needs { std.r#test.Asserts } {
+    compile_source(name, PROGRAM, optimize, emela.codegen_wasm.WasmOptions { values, aggregate_arrays })
+}
+
+/// Lowers `src` and compiles it with `optimize` and `options`, validating the module (the body
+/// the Rust `build` and `build_source` share).
+priv fn compile_source(name: str, src: str, optimize: bool, options: emela.codegen_wasm.WasmOptions) -> Vec<u8> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower([("main.emel", src.clone())], .Exported) {
+        .Ok(m) => m
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: lowering failed: ${std.text.join(errors, "\n")}")
+            return []
+        }
+    }
+    let output = match emela.codegen_wasm.compile_with_wasm_options(m, .Main, optimize, emela.lir.opt.Options.default(), options) {
+        .Ok(out) => out
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return []
+        }
+    }
+    try {
+        bwasm.validate(output.module)?
+    } catch {
+        e => std.r#test.fail_msg("$name: the module is not valid: ${e.to_text()}")
+    }
+    output.module
+}
+
+/// Runs the boxed and by-value builds and checks that they agree.
+priv fn agree(name: str, optimize: bool, aggregate_arrays: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let off = build("$name-off", optimize, false, aggregate_arrays)
+    let on = build("$name-on", optimize, true, aggregate_arrays)
+    if off == on {
+        std.r#test.fail_msg("$name: the option must change the boundary representation")
+    }
+
+    if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+        return
+    }
+    let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-off")?, off)?
+    let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-on")?, on)?
+    std.r#test.assert_eq("$name: the by-value form changed what the program prints", off_run, on_run)
+    std.r#test.assert_eq("$name: ${on_run.stderr}", on_run.code, 0)
+    std.r#test.assert_eq(name, on_run.stderr, OUTPUT)
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "escape_boundaries_agree_on_and_off" {
+    provide { std.sys.Host } {
+        agree("boxes", true, false)?
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "inline_array_elements_agree_with_escape_boundaries" {
+    provide { std.sys.Host } {
+        agree("boxes-agg", true, true)?
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "escape_boundaries_agree_without_the_lir_passes" {
+    provide { std.sys.Host } {
+        agree("boxes-noopt", false, false)?
+        agree("boxes-noopt-agg", false, true)?
+    }
+}
+
+/// The linear memory the loop may grow to: six 64 KiB pages, as in `tests/programs/memory.rs`.
+priv const LIMIT: u32 = 6 * 65536
+
+/// Reads and writes element 0 of a two-leaf record array 20 000 times with the option on. A read
+/// that dups the box the array owns, or an `Array.set` box that is not released, would leak about
+/// 32 bytes a round and exceed the limit.
+priv const ROUNDS: str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn rounds(n: Int, total: Int, a: Array[Point]) -> Int {
+  if n == 0 {
+    total
+  } else {
+    p = Array.get(a, 0) |> Option.or(Point(x: 0, y: 0))
+    b = Array.set(a, 1, Point(x: p.x + 1, y: p.y + 2))
+    q = Array.get(b, 1) |> Option.or(Point(x: 0, y: 0))
+    rounds(n - 1, total + p.x + p.y + q.x, b)
+  }
+}
+
+fn main() {
+  a = Array.from_list([Point(x: 1, y: 2), Point(x: 3, y: 4)])
+  dbg(rounds(20000, 0, a))
+}
+"#
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime text, runtime number, runtime wasi, runtime protocol")
+test "reading_and_setting_a_value_element_does_not_leak" {
+    provide { std.sys.Host } {
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        for (name, aggregate_arrays) in [("boxes-leak-boxed", false), ("boxes-leak-inline", true)] {
+            let bytes = build_source(name, ROUNDS, emela.codegen_wasm.WasmOptions { values: true, aggregate_arrays })
+            let run = emela.codegen_wasm.tests.common.run_bytes_with_command(emela.codegen_wasm.tests.common.out_dir(name)?, bytes) { mut command =>
+                std.sys.arg(mut command, "-W")
+                std.sys.arg(mut command, "max-memory-size=$LIMIT")
+                std.sys.arg(mut command, "-W")
+                std.sys.arg(mut command, "trap-on-grow-failure=n")
+            }?
+            std.r#test.assert_eq("$name: ${run.stderr}", run.code, 0)
+        }
+    }
+}
+
+priv fn build_source(name: str, src: str, options: emela.codegen_wasm.WasmOptions) -> Vec<u8> needs { std.r#test.Asserts } {
+    compile_source(name, src, true, options)
+}

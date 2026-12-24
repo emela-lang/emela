@@ -1,0 +1,6 @@
+/// Directories: making one, and the sorted names of the entries of one.
+///
+/// Pending: the port of `emit/runtime/wasi/fs/dir.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.fs.dir

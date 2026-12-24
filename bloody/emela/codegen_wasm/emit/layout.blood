@@ -1,0 +1,90 @@
+/// The single definition of the linear memory layout (scratch < static data < heap).
+///
+/// The linear memory has three regions.
+///
+/// ```text
+/// [ scratch ][ static data ][ heap -> grow ]
+/// 0          SCRATCH_END    heap_base
+/// ```
+///
+/// The boundaries of the regions are defined here, in one place. The scratch slots are declared
+/// in [[emela.codegen_wasm.emit.layout.scratch_slots]], and the end of the region (`SCRATCH_END`)
+/// is derived from that table. Adding a slot moves the end with it, so the slots never overlap
+/// the static data.
+///
+/// The Rust module declares the slots with a `scratch!` macro and checks the invariants with
+/// `const _: () = assert!(..)`; here the constants are written out, the table lists every slot,
+/// and the test in `layout_tests.blood` checks that `SCRATCH_END` is the table's aligned end.
+namespace emela.codegen_wasm.emit.layout
+
+/// The page the bump allocator grows by.
+pub const PAGE: u32 = 65536
+
+/// The event of `waitable-set.wait` (handle, payload).
+pub const WAITBUF: u32 = 0
+/// The result of the future `write-via-stream` returns.
+pub const FUTUREBUF: u32 = 8
+/// The digits of an Int (least significant first).
+pub const DIGITS: u32 = 64
+/// The newline of `debug_print`.
+pub const NEWLINE: u32 = 88
+/// The digits of an Int64.
+pub const DIGITS64: u32 = 96
+/// A short buffer for JSON escapes.
+pub const JSONBUF: u32 = 128
+/// The UTF-8 of one code point.
+pub const CPBUF: u32 = 160
+/// A list or record returned by a WASI host.
+pub const HOSTBUF: u32 = 168
+
+/// The end of the scratch region: the largest end of the slots, rounded up to 8 bytes.
+pub const SCRATCH_END: u32 = 184
+
+/// The scratch slots: name, offset and length.
+pub fn scratch_slots() -> Vec<(str, u32, u32)> {
+    [
+        ("WAITBUF", WAITBUF, 8),
+        ("FUTUREBUF", FUTUREBUF, 8),
+        ("DIGITS", DIGITS, 16),
+        ("NEWLINE", NEWLINE, 1),
+        ("DIGITS64", DIGITS64, 24),
+        ("JSONBUF", JSONBUF, 6),
+        ("CPBUF", CPBUF, 4),
+        ("HOSTBUF", HOSTBUF, 16)
+    ]
+}
+
+/// `x` rounded up to a multiple of 8.
+pub fn align8(x: u32) -> u32 {
+    (x + 7) & ~7
+}
+
+/// The start of the static data (right after the scratch region).
+pub const STATIC_START: u32 = SCRATCH_END
+
+/// The start of the heap, after the static data.
+pub fn heap_base(statics_len: u32) -> u32 {
+    std.num.max(align8(statics_len), STATIC_START) + 8
+}
+
+/// The resolved layout (used by the tests and `WasmOutput`).
+@derive(Copy, Eq, Show)
+pub struct Region {
+    pub start: u32
+    pub end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Layout {
+    pub scratch: Region
+    pub statics: Region
+    pub heap_base: u32
+}
+
+pub fn Layout.new(statics_len: u32) -> Layout {
+    Layout {
+        scratch: Region { start: 0, end: SCRATCH_END },
+        statics: Region { start: STATIC_START, end: statics_len },
+        heap_base: heap_base(statics_len)
+    }
+}

@@ -1,0 +1,46 @@
+/// WASI 0.3 host calls: `write-via-stream` on stdout/stderr and `exit-with-code`.
+///
+/// p3 has no `fd_write`: a guest creates a `stream<u8>`, hands the readable end to
+/// `wasi:cli/stdout|stderr.write-via-stream` and writes the bytes into the writable end. Each of
+/// stdout and stderr gets one stream, opened by its first write and kept for the rest of the
+/// program; `close_output` drops the writable ends and waits for the returned
+/// `future<result<_, error-code>>` before the program ends. The waits are synchronous
+/// (`waitable-set.wait`); this stage does not yield to the component-model scheduler.
+///
+/// The globals `G_STDOUT` and `G_STDERR` hold the writable end: 0 before the first write, -1 once
+/// the stream is closed (later output is dropped), and for stdout `STDOUT_LOST` once its
+/// reader closed it. `G_STDOUT_FUTURE` and `G_STDERR_FUTURE` hold
+/// the futures, and `G_WAITSET` the one waitable set the waits use (0 until the first write).
+///
+/// Pending: the port of `emit/runtime/wasi/host.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.host
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/host.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("debug_print", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("write", [.I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("write_stdout", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("write_stderr", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("exit", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("close_stdout", [], []),
+        emela.codegen_wasm.emit.runtime.sig("close_stderr", [], []),
+        emela.codegen_wasm.emit.runtime.sig("close_output", [], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/host.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

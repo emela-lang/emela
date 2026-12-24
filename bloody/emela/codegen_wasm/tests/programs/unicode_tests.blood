@@ -1,0 +1,320 @@
+/// Grapheme clusters (UAX #29, Unicode 17.0.0) in the WASM runtime (the Rust
+/// `tests/programs/unicode.rs`).
+///
+/// The runtime tables come from `data/unicode/17.0.0/`; these tests run the whole
+/// `GraphemeBreakTest.txt` through a generated program, compare representative strings with
+/// `Intl.Segmenter` on Node 24 (Unicode 17.0), and check `String.length`, `String.chars` and
+/// `String.split(s, "")`. Wasmtime and node are optional, like in the other run tests.
+namespace emela.codegen_wasm.tests.programs.unicode
+
+/// The unit separator between the graphemes in the generated expected strings. The samples do
+/// not contain it.
+priv const SEPARATOR: str = "\u{1f}"
+
+/// `c` in lowercase hex digits, without leading zeros.
+priv fn hex(c: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_hex(c, 0, .Lower)
+    b.to_str() ?? ""
+}
+
+/// A string literal for an Emela source: everything outside printable ASCII is escaped.
+priv fn literal(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            0x22 => out.push("\\\"")
+            0x5C => out.push("\\\\")
+            0x23 => out.push("\\#")
+            0x0A => out.push("\\n")
+            0x0D => out.push("\\r")
+            0x09 => out.push("\\t")
+            ascii if ascii >= 0x20 && ascii <= 0x7E => std.text.push_scalar(mut out, ascii)
+            other => out.push("\\u{${hex(other.to_u64())}}")
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// `s` quoted with its quotes, backslashes and control characters escaped, for a failure message
+/// (Rust `{:?}` of a `str`).
+priv fn debug_str(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            0x22 => out.push("\\\"")
+            0x5C => out.push("\\\\")
+            0x0A => out.push("\\n")
+            0x0D => out.push("\\r")
+            0x09 => out.push("\\t")
+            control if control < 0x20 || control == 0x7F => out.push("\\u{${hex(control.to_u64())}}")
+            other => std.text.push_scalar(mut out, other)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// `xs` as a list of quoted strings, for a failure message (Rust `{:?}` of a `Vec<String>`).
+priv fn debug_list(xs: [str]) -> str {
+    let parts: Vec<str> = []
+    for x in xs {
+        parts.push(debug_str(x))
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// The Emela function that checks one case, and the start of `main`.
+priv const CHECK_PRELUDE: str = r#"fn check(n: Int, s: String, want: String, len: Int) {
+  got = String.join(String.chars(s), "\u{1f}")
+  split = String.join(String.split(s, ""), "\u{1f}")
+  if got == want && split == want && String.length(s) == len {
+    ()
+  } else {
+    dbg(n)
+    ()
+  }
+}
+
+fn main() {
+"#
+
+/// The checks shared by the tests: each case is `(string, graphemes)`. `String.length`,
+/// `String.chars` and `String.split(s, "")` must agree with the graphemes; a failing case prints
+/// its index to stderr.
+priv fn check_program(cases: [(str, Vec<str>)]) -> str {
+    let src = CHECK_PRELUDE.clone()
+    for i in 0..cases.len() {
+        let (s, graphemes) = cases[i]
+        let want = std.text.join(graphemes, SEPARATOR)
+        src.push("  check($i, ${literal(s)}, ${literal(want)}, ${graphemes.len()})\n")
+    }
+    src.push("}\n")
+    src
+}
+
+/// Runs the generated program; on failure the index of the first bad case is in stderr.
+priv fn check_cases(cases: [(str, Vec<str>)]) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let .Some(run) = emela.codegen_wasm.tests.common.run("unicode-cases", check_program(cases))? else { return .Ok(()) }
+    if run.code != 0 {
+        return .Err("the program exited with ${run.code}: ${run.stderr}")
+    }
+    if run.stderr.is_empty() {
+        return .Ok(())
+    }
+    let index: u64 = match run.stderr.lines().get_cloned(0) {
+        .Some(line) => std.num.parse_u64(line.trim()) ?? std.u64.MAX
+        .None => std.u64.MAX
+    }
+    if index < cases.len() {
+        let case = cases[index]
+        return .Err("case $index ${debug_str(case.0)}: the runtime disagrees with the expected ${debug_list(case.1)}")
+    }
+    .Err("the program printed ${debug_str(run.stderr)}")
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+test "official_grapheme_break_test_on_wasm" {
+    provide { std.sys.Host } {
+        let cases: Vec<(str, Vec<str>)> = []
+        for graphemes in emela.codegen_wasm.tests.grapheme_break_test.cases() {
+            cases.push((std.text.join(graphemes, ""), graphemes.clone()))
+        }
+        let result = check_cases(cases)?
+        std.r#test.assert_msg(result.is_ok(), result.err() ?? "")
+    }
+}
+
+/// The strings the JS comparison uses: emoji, ZWJ sequences, flags, Indic conjuncts, combining
+/// marks, CRLF and Hangul.
+priv fn samples() -> Vec<str> {
+    [
+        "",
+        "a",
+        "abc",
+        "👍",
+        "👍🏽",
+        "e\u{301}",
+        "a\u{301}\u{302}b",
+        "👨\u{200d}👩\u{200d}👧\u{200d}👦",
+        "🏳\u{fe0f}\u{200d}🌈",
+        "🇯🇵",
+        "🇯🇵🇺🇸🇫🇷",
+        "\u{1f1e6}",
+        "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+        "क्ष",
+        "क्षत्रिय",
+        "क्\u{200d}ष",
+        "हिन्दी",
+        "한글",
+        "\u{1100}\u{1161}\u{11a8}",
+        "\u{ac00}\u{ac01}",
+        "a\r\nb",
+        "\r\n",
+        "\r\n\r\n",
+        "日本語",
+        "e\u{301}\u{200d}e",
+        "\u{0}\u{1}\u{200d}"
+    ]
+}
+
+/// The JS host (`EMELA_JS_HOST` or `node`), or `None` if it cannot be started.
+///
+/// The Rust helper caches the answer in a `OnceLock`; it is asked once per test here.
+priv fn node() -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let node = std.sys.Env.var_non_empty("EMELA_JS_HOST") ?? "node"
+    let cmd = std.sys.command(node)
+    std.sys.arg(mut cmd, "--version")
+    let ok = try {
+        let out = std.sys.Process.run_status(cmd)?
+        out.status is .Code { code: 0 }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if ok { .Some(node) } else { .None }
+}
+
+/// The script that segments the lines of stdin with `Intl.Segmenter`.
+priv const SEGMENT_SCRIPT: str = r#"
+const fs = require("fs");
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const lines = fs.readFileSync(0, "utf8").split("\n");
+lines.pop();
+const out = lines.map((line) => {
+  const s = String.fromCodePoint(...(line === "" ? [] : line.split(",").map((h) => parseInt(h, 16))));
+  return [...segmenter.segment(s)]
+    .map((part) => [...part.segment].map((c) => c.codePointAt(0).toString(16)).join(","))
+    .join(";");
+});
+console.error(process.versions.unicode);
+process.stdout.write(out.join("\n"));
+"#
+
+/// The code points of `s` in hex, separated by `,`.
+priv fn hex_code_points(s: str) -> str {
+    let parts: Vec<str> = []
+    for c in s.chars() {
+        parts.push(hex(c.to_u64()))
+    }
+    std.text.join(parts, ",")
+}
+
+/// The text of the code points written in hex and separated by `,` in `part`.
+priv fn from_hex_code_points(part: str) -> str needs { std.r#test.Asserts } {
+    let out = ""
+    for c in part.split(",") {
+        let cp = try {
+            std.num.parse_u64_radix(c, 16)?
+        } catch {
+            std.Malformed { .. } | std.Overflow { .. } => {
+                std.r#test.fail_msg("a code point: `$c`")
+                return out
+            }
+        }
+        if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+            std.r#test.fail_msg("a scalar value: `$c`")
+            return out
+        }
+        std.text.push_scalar(mut out, cp.to_u32())
+    }
+    out
+}
+
+/// Segments the samples with `Intl.Segmenter` and reads back `(string, graphemes)`.
+///
+/// The samples go to node on stdin as lines of hex code points (a sample can contain a NUL or a
+/// newline), and the graphemes come back the same way: `;` between graphemes, `,` between the
+/// code points of one grapheme.
+///
+/// The Rust helper also returns `None` when node answered `--version` but then cannot be started
+/// or reaped; here that fails the test with the `IoError`, so the test checks something before it
+/// can return without a check (the lint `conditional_assert`). A failed write to its stdin still
+/// returns `None`, as in Rust.
+priv fn segment_with_node(samples: [str]) -> Option<Vec<(str, Vec<str>)>> needs { std.sys.Env, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } fails { std.sys.IoError } {
+    let .Some(node) = node() else { return .None }
+    let lines_in: Vec<str> = []
+    for s in samples {
+        lines_in.push(hex_code_points(s))
+    }
+    let input = std.text.join(lines_in, "\n")
+    input.push("\n")
+    let cmd = std.sys.command(node)
+    std.sys.arg(mut cmd, "-e")
+    std.sys.arg(mut cmd, SEGMENT_SCRIPT)
+    let child = std.sys.spawn_stdin(cmd)?
+    let wrote = try {
+        child.write_all(std.bytes.of_str(input))?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let output = std.sys.PipeChild.close(move child)?
+    if !wrote {
+        return .None
+    }
+    if !(output.status is .Code { code: 0 }) {
+        std.r#test.fail_msg("node failed: ${output.stderr}")
+        return .None
+    }
+    let unicode = output.stderr.trim()
+    if !unicode.starts_with("17.") {
+        std.sys.Stdio.eprintln("skipping: node uses Unicode $unicode, not 17.0 (Intl.Segmenter may differ)")
+        return .None
+    }
+    let lines = output.stdout.lines()
+    if lines.len() != samples.len() {
+        std.r#test.fail_msg("node printed fewer lines")
+        return .None
+    }
+    let out: Vec<(str, Vec<str>)> = []
+    for i in 0..lines.len() {
+        let graphemes: Vec<str> = []
+        for part in lines[i].split(";") {
+            if !part.is_empty() {
+                graphemes.push(from_hex_code_points(part))
+            }
+        }
+        out.push((samples[i].clone(), graphemes))
+    }
+    .Some(out)
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+test "intl_segmenter_agrees_on_wasm" {
+    provide { std.sys.Host } {
+        let .Some(cases) = segment_with_node(samples())? else { return }
+        let result = check_cases(cases)?
+        let message = match result {
+            .Ok(_) => ""
+            .Err(e) => {
+                let table: Vec<str> = []
+                for case in cases {
+                    table.push("  ${debug_str(case.0)} -> ${debug_list(case.1)}")
+                }
+                "$e\nIntl.Segmenter said:\n${std.text.join(table, "\n")}"
+            }
+        }
+        std.r#test.assert_msg(result.is_ok(), message)
+    }
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+test "string_builtins_use_graphemes" {
+    provide { std.sys.Host } {
+        let .Some(out) = emela.codegen_wasm.tests.common.run("unicode-builtins", r#"
+fn main() {
+  dbg(String.length("👍🏽"))
+  dbg(String.chars("e\u{301}x"))
+  dbg(String.split("👨\u{200d}👩\u{200d}👧", ""))
+  dbg(String.split("🇯🇵🇺🇸", ""))
+  dbg(String.length("क्ष"))
+  dbg(String.chars("\r\n"))
+  dbg(String.split("", ""))
+  dbg(String.length(""))
+}
+"#)? else { return }
+        std.r#test.assert_msg(out.code == 0, out.stderr)
+        assert out.stderr == "1\n[\"e\u{301}\", \"x\"]\n[\"👨\u{200d}👩\u{200d}👧\"]\n[\"🇯🇵\", \"🇺🇸\"]\n1\n[\"\\r\\n\"]\n[]\n0\n"
+    }
+}

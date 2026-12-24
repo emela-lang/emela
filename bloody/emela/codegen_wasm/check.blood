@@ -1,0 +1,97 @@
+/// What the WASM target does not support yet, found on the Flow IR before the Heap IR passes.
+///
+/// The checks are split by what they inspect: the whole module and the collected diagnostics
+/// here, and external functions in `check/external.blood`. Reachability itself is
+/// target-independent and lives in `emela.lir.analysis.reach`; this module filters its external
+/// functions by the `wasm` binding. Suspending functions, `suspend fn` operations, fibers and the
+/// scopes and Deferred values of chapter 11 are supported; `suspend fn` external functions are not
+/// (they need a host callback), so a reachable call to one without a `wasm` binding is
+/// unsupported.
+namespace emela.codegen_wasm.check
+
+/// Every construct reachable from the entry (the module holds only reachable functions after
+/// monomorphisation) that the WASM target cannot compile yet. Calls to `suspend fn` external
+/// functions are reported once each, naming where they are reached.
+pub fn unsupported(m: emela.lir.Module, reach: emela.lir.analysis.reach.Reachability) -> Vec<emela.codegen_wasm.WasmError> {
+    let found = Found { errors: [], suspending: [] }
+    for f in m.functions {
+        if f.external is .Some(ext) {
+            if ext.binding("wasm").is_some() {
+                emela.codegen_wasm.check.external.external(f, mut found)
+            }
+            continue
+        }
+    }
+    // A `for` does not walk the `view Vec` that `externals` returns (`friction/codegen_wasm.md`).
+    let externals = reach.externals()
+    for k in 0..externals.len() {
+        let f = m.functions[externals[k].index()]
+        // An external with a `wasm` binding is already reported once by `check/external.blood`,
+        // so it is not named here again. The policy is the target's: the LIR analysis names every
+        // reachable external and this filter keeps the unsupported ones.
+        if f.suspends && f.external is .Some(ext) && ext.binding("wasm").is_none() {
+            found.suspending("a call to `${display_name(f.name)}`, a `suspend fn` external")
+        }
+    }
+    found.finish()
+}
+
+/// The errors met so far.
+pub struct Found {
+    pub errors: Vec<emela.codegen_wasm.WasmError>
+    /// Where a `suspend fn` external function is called.
+    pub suspending: Vec<str>
+}
+
+pub fn Found.report(mut found: Found, kind: emela.codegen_wasm.WasmErrorKind, message: str) {
+    for e in found.errors {
+        if e.message == message {
+            return
+        }
+    }
+    found.errors.push(emela.codegen_wasm.WasmError.new(kind, message))
+}
+
+pub fn Found.suspending(mut found: Found, what: str) {
+    if !found.suspending.contains(what) {
+        found.suspending.push(what.clone())
+    }
+}
+
+pub fn Found.finish(move found: Found) -> Vec<emela.codegen_wasm.WasmError> {
+    if found.suspending.is_empty() {
+        return found.errors
+    }
+    let message = "the entry calls a `suspend fn` external function, which target `wasm` does not support yet: ${list(found.suspending)}"
+    let out: Vec<emela.codegen_wasm.WasmError> = [emela.codegen_wasm.WasmError.new(.Unsupported, message)]
+    for e in move found.errors {
+        out.push(e)
+    }
+    out
+}
+
+/// `a, b, c` with at most 5 items, then the count of the rest.
+priv fn list(items: [str]) -> str {
+    let max: u64 = 5
+    let shown: Vec<str> = []
+    for i in 0..std.num.min(items.len(), max) {
+        shown.push(items[i].clone())
+    }
+    let out = std.text.join(shown, ", ")
+    if items.len() > max {
+        out.push(" and ${items.len() - max} more")
+    }
+    out
+}
+
+/// The source name of an IR function: without the suffixes of generated functions (`$closure0`)
+/// and monomorphized copies (`[Int]`).
+pub fn display_name(name: str) -> str {
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c == '$' || c == '[' {
+            return name[0..i].clone()
+        }
+    }
+    name.clone()
+}

@@ -1,0 +1,59 @@
+/// Frames, `suspend fn` operation calls and in-place unwinding.
+///
+/// The continuation scheduler, the fibers and the waits live in [`super`]; this module
+/// holds what an operation call and a captured frame need (spec 8.4, 8.7, 14.5):
+///
+/// - A frame is a heap object: the resume trampoline's table index, the resume point, the next
+///   frame and the saved variables. The frames of a captured continuation are a singly linked
+///   list, innermost first.
+/// - A `perform` record is the state of one `suspend fn` operation call: the caller's wait, the
+///   implementation's wait, whether the implementation resumed it and the value it resumed with.
+///   The `resume` value handed to the implementation is a closure whose environment is the
+///   record.
+/// - A resume while the implementation is still running continues the caller with the value after
+///   the implementation returns (in place, spec 14.5 item 3). A resume after it returned wakes the
+///   caller's wait; the wait's queue keeps the order of the wakeups.
+/// - The whole continuation and the fibers are run by `runtime::fiber`.
+///
+/// All of the statics are allocated by `emit::suspend::prepare`; the module runs on one thread.
+///
+/// Pending: the port of `emit/runtime/fiber/sched.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.sched
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "fiber/sched.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("frame_new", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("frame_push", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("frame_take", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("interrupted", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("perform_new", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("perform_end", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_void", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_i32", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_i64", [.I32, .I64], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_f64", [.I32, .F64], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_ref", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("sync_enter", [], []),
+        emela.codegen_wasm.emit.runtime.sig("sync_leave", [], []),
+        emela.codegen_wasm.emit.runtime.sig("resume_with", [.I32, .I32, .I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("where_new", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("unwind_sync", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/fiber/sched.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

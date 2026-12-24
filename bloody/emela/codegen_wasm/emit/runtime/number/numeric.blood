@@ -1,0 +1,39 @@
+/// Integer division, shifts and the float remainder.
+///
+/// Pending: the port of `emit/runtime/number/numeric.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.number.numeric
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "number/numeric.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("idiv", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("irem", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ineg", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ishl", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ishr", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("iushr", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("ldiv", [.I64, .I64], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("lrem", [.I64, .I64], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("lneg", [.I64], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("lshl", [.I64, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("lshr", [.I64, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("lushr", [.I64, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fmod", [.F64, .F64], [.F64])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/number/numeric.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
