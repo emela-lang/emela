@@ -1082,6 +1082,9 @@ priv fn CompleteTokens.is(s: CompleteTokens, i: i64, kinds: [emela.syntax.Syntax
 
 /// The innermost bracket still open.
 priv fn CompleteTokens.last_open(s: CompleteTokens) -> Option<i64> {
+    if s.open.is_empty() {
+        return .None
+    }
     s.open.get_cloned(s.open.len() - 1)
 }
 

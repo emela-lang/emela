@@ -508,3 +508,41 @@ capability `.Ffi` (emela.codegen_js.tests.run....) at emela/codegen_js/tests/run
 The hint talks about the dependency's own manifest, which already has the declaration. Workaround:
 `Dep { name: "emela.codegen_js", allow_ffi: true }` in `emela/driver/package.blood` (the form
 `pkg/ui/app` uses).
+
+## IDE: completion
+
+What got in the way while porting `ide/complete.rs`.
+
+### Pushing the elements of a returned `Vec` is reported as a call that keeps an argument
+
+```blood
+for m in complete_modules(program, analysis, imports, false) {
+    items.push(m)   // convention_mismatch: takes argument 2 by `move`, but this argument is `view`
+}
+```
+
+The loop binds views of the temporary `Vec`, so `push` cannot take them; the message names an
+argument of `complete_modules` rather than `push`. Workaround: `items.append_move(complete_modules(..))`.
+
+### `ArenaMap.get` in a `match` arm that returns is a move out of the read parameter
+
+```blood
+match program.hir.expr(expr).kind {
+    .Path(.Local(local)) => program.types.locals.get(local)   // moved_read_param: `program`
+    ...
+}
+```
+
+The same call as a statement elsewhere is accepted. Workaround: `if program.types.locals.get_view(local)
+is .Some(t) { return .Some(t.to_owned()) }`.
+
+### No closure in an `Option`
+
+The Rust `modules(imports, keep: Option<&dyn Fn(ModuleId) -> bool>)` became a `types_only: bool`
+(its only caller passes `has_types`), and the closures passed to `in_scope` became the enum
+`CompleteWant` with an `accepts` method.
+
+### `wrapping_sub` indices
+
+The Rust `Tokens` looks up `self.kind(i.wrapping_sub(1))` so that an index below zero is out of
+range. Workaround: the token indices are `i64`, and `kind(i)` answers `.None` below zero.
