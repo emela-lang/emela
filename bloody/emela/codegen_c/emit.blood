@@ -1411,8 +1411,11 @@ pub fn prim(op: emela.lir.PrimOp, ty: emela.lir.PrimTy, a: [str]) -> str {
                 .Div => "(($s)(($u)${a[0]} / ($u)${a[1]}))"
                 .Rem => "(($s)(($u)${a[0]} % ($u)${a[1]}))"
                 .Not => "(!${a[0]})"
-                // Unary minus on an unsigned type is a compile error.
-                .Neg => "(!${a[0]})"
+                // Unary minus on an unsigned type is a compile error (Rust: `unreachable!`).
+                .Neg => {
+                    assert false
+                    ""
+                }
                 _ => "(($u)${a[0]} ${op.symbol()} ($u)${a[1]})"
             }
         }

@@ -15,9 +15,10 @@ Not ported yet (milestone 2):
 
 - `emela lsp` is listed in `--help` as in Rust and fails with `emela lsp: the language server is
   not ported to the Blood implementation yet` (`emela.cli.lsp` in `main.blood`).
-- `--target native` and `--target wasm` check and lower the program as for any target, then fail
-  with `error: target \`native\` is not ported to the Blood implementation yet`
-  (`emela.cli.Backend.Unported`, `emela.cli.TestBackend.Unported`).
+- `--target wasm` checks and lowers the program as for any target, then fails with
+  `error: target \`wasm\` is not ported to the Blood implementation yet`
+  (`emela.cli.Backend.Unported`, `emela.cli.TestBackend.Unported`). `--target native` builds
+  with the C backend of `emela.driver`.
 
 ## Files
 
@@ -37,7 +38,8 @@ Not ported yet (milestone 2):
 - The status line is the service `StatusLine` (layers `Hidden`, `To(width)`) writing through
   `std.sys.Stdio`, and the fetcher's progress is the layer `Progress.Command`; the tests read
   what they wrote with `std.sys.Stdio.Capture`. The ticker is a task forked beside the work
-  (`tick_until`, `stop_ticker`).
+  (`tick_until`, `stop_ticker`); the native build's line (`Backend.Native`) has no ticker, since
+  starting cc may not happen inside a `scope` (`friction/cli.md`).
 - Files are written in place (`write_file`), as Rust's `std::fs::write` does.
 
 ## Tests
@@ -52,12 +54,11 @@ tests' `CARGO_BIN_EXE_emela`). When it is missing, the first test builds it; a s
 rebuilt, so build again after changing the code. `tests/main_tests.blood` checks that every Rust
 test file has its counterpart.
 
-Left for milestone 2 (they need the C or Wasm backend, or the language server):
+Left for milestone 2 (they need the Wasm backend or the language server):
 `cli.rs`: `lsp_over_stdio`, `run_starts_the_server_of_an_http_service`;
-`test_command.rs`: `const_memoisation_and_release_notes_agree_on_targets`;
-`target_selection.rs`: `the_native_target`, `native_tests_build_into_test_native`.
-`process.rs` runs its JS part (`every_target()` is `["js"]`); its native and wasm parts come
-with their backends.
+`test_command.rs`: `const_memoisation_and_release_notes_agree_on_targets` (ported, skipped: it
+compares js, native and wasm in one test). `process.rs` runs its JS and native parts
+(`every_target()` is `js_and_native()`); its wasm part comes with the Wasm backend.
 
 ## Oracle comparison
 
@@ -68,3 +69,6 @@ stderr, the exit status and the files written. See its docstring; run it from `b
 ```sh
 python3 emela/cli/oracle/compare.py --jobs 8
 ```
+
+`build`, `run` and `test` are compared on target `js` and, as `build-native`, `run-native` and
+`test-native`, on target `native` too (the executables cc makes are compared as files).
