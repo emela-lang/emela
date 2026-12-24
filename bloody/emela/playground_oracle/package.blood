@@ -1,0 +1,10 @@
+/// The comparison of `emela.playground` with `crates/emela-playground` (`compare.py`): the Blood
+/// driver `main.blood` and the Rust driver `src/main.rs`. A package of its own because Blood
+/// 0.0.21 refuses to build a `main` in `emela.playground` once another package depends on it.
+Package {
+    name: "emela.playground_oracle"
+    deps: [
+        Dep { name: "emela.playground", caps: [.Stdio] }
+    ]
+    caps: [.Stdio]
+}

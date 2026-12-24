@@ -7,7 +7,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
-emela-playground = { path = "../../../../crates/emela-playground" }
+emela-playground = { path = "../../../crates/emela-playground" }
 serde_json = "1"
 
 [workspace]

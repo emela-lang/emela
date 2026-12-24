@@ -1,8 +1,8 @@
-/// The Blood side of `compare.py`: the commands of `oracle/src/main.rs`, read from standard
+/// The Blood side of `compare.py`: the commands of `src/main.rs`, read from standard
 /// input, with each result printed on one line.
-namespace emela.playground.oracle
+namespace emela.playground_oracle
 
-pub fn main() -> u8 needs { std.sys.Host } {
+pub fn main() -> u8 needs { std.sys.Stdio } {
     let input = std.bytes.Bytes.new()
     let read: Option<str> = try {
         while std.sys.Stdio.read_in(mut input)? > 0 {}

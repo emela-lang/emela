@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compares the Blood port of `crates/emela-playground` with the Rust crate, byte for byte: the
-same commands go to both drivers (`main.blood` and `src/main.rs`, one command per line, one
+same commands go to both drivers (`main.blood` and `src/main.rs` here, one command per line, one
 result per line), and every result line is compared.
 
 The commands:
@@ -15,9 +15,9 @@ The commands:
 
 Run from `bloody/`:
 
-    blood build emela.playground.oracle.main -o target/playground-oracle
-    (cd emela/playground/oracle && cargo build --release)   # Cargo.lock is the repository's
-    python3 emela/playground/oracle/compare.py [--blood PATH] [--oracle PATH] [--only KIND]
+    blood build emela.playground_oracle.main -o target/playground-oracle
+    (cd emela/playground_oracle && cargo build --release)   # Cargo.lock is the repository's
+    python3 emela/playground_oracle/compare.py [--blood PATH] [--oracle PATH] [--only KIND]
         [--samples N]
 
 Prints each differing command with the first difference, then the numbers, and exits with 1 if
@@ -38,7 +38,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.normpath(os.path.join(HERE, "..", "..", "..", ".."))
+REPO = os.path.normpath(os.path.join(HERE, "..", "..", ".."))
 URI = "file:///playground/main.emel"
 
 HELLO = """import Std.Console.{Console, SystemConsole}
