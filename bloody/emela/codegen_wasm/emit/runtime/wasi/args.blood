@@ -7,14 +7,7 @@
 ///
 /// The tests and an HTTP service have no arguments (`[api.std.process]`): their output does not
 /// import `get-arguments`, and `args_count` is 0 there.
-///
-/// Pending: the port of `emit/runtime/wasi/args.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.wasi.args
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "wasi/args.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -27,16 +20,89 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/wasi/args.rs
-    []
+    match name {
+        // the element
+        "args_at" => emela.codegen_wasm.emit.runtime.i32s(1)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "args_load" => args_load(mut b, mut ins)
+        "args_count" => args_count(mut b, mut ins)
+        "args_at" => args_at(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
 
 /// Whether the module is part of the output.
 pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
     b.uses_std_host { h => h.is_args() }
+}
+
+/// Fetches the list once (nothing without the import).
+priv fn args_load(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    if !b.args_from_host() {
+        return
+    }
+    let get = b.arguments_get()
+    ins.global_get(emela.codegen_wasm.emit.G_ARGS_LOADED)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.i32_const(emela.codegen_wasm.emit.layout.HOSTBUF.to_i32())
+    ins.call(get)
+    ins.i32_const(emela.codegen_wasm.emit.layout.HOSTBUF.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.global_set(emela.codegen_wasm.emit.G_ARGS_PTR)
+    ins.i32_const((emela.codegen_wasm.emit.layout.HOSTBUF + 4).to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.global_set(emela.codegen_wasm.emit.G_ARGS_LEN)
+    ins.i32_const(1)
+    ins.global_set(emela.codegen_wasm.emit.G_ARGS_LOADED)
+    ins.end()
+}
+
+/// The number of arguments without the name of the program.
+priv fn args_count(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "args_load"))
+    // An empty list (no name either) has no arguments.
+    ins.global_get(emela.codegen_wasm.emit.G_ARGS_LEN)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.global_get(emela.codegen_wasm.emit.G_ARGS_LEN)
+    ins.i32_const(1)
+    ins.i32_sub()
+}
+
+/// `args_at(i)`: the argument at `i` (from 0), for `0 <= i < args_count()`; `""` otherwise.
+priv fn args_at(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let ELEMENT: u32 = 1
+    let empty = b.string_literal([])
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "args_count"))
+    ins.local_get(0)
+    ins.i32_le_u()
+    ins.if_(.Empty)
+    ins.i32_const(empty.to_i32())
+    ins.return_()
+    ins.end()
+    // Each element is `{ptr, len}`; the element after the name of the program.
+    ins.global_get(emela.codegen_wasm.emit.G_ARGS_PTR)
+    ins.local_get(0)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.i32_const(8)
+    ins.i32_mul()
+    ins.i32_add()
+    ins.local_set(ELEMENT)
+    ins.local_get(ELEMENT)
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_get(ELEMENT)
+    ins.i32_load(emela.codegen_wasm.emit.mem(4, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_from_raw"))
 }
