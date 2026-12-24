@@ -353,8 +353,9 @@ pub fn oracle_component(name: str, src: str) -> Vec<u8> needs { std.sys.Env, std
     std.sys.Fs.read("$dir/target/emela/wasm/main.wasm")?
 }
 
-/// The first core module of a component: the module the emitter wrote, which the component
-/// encoder keeps byte for byte (checked on 64 programs by `~/.cache/bloody-emela/wit-golden`).
+/// The first core module of a component: the module the emitter wrote, as the component encoder
+/// keeps it, with a `producers` custom section appended (see
+/// [[emela.codegen_wasm.tests.common.emitted_core]]).
 pub fn main_module(component: [u8]) -> Vec<u8> needs { std.r#test.Asserts } {
     let parsed = try {
         bwasm.read.parse(component)?
@@ -377,9 +378,35 @@ pub fn main_module(component: [u8]) -> Vec<u8> needs { std.r#test.Asserts } {
     []
 }
 
+/// The core module the emitter wrote, taken back out of the component: the component's first
+/// module without the custom sections the encoder appends after the emitter's last section (the
+/// `producers` section `wit-component` merges from the metadata). Wrapping the result again gives
+/// the same component (checked on 64 programs by `~/.cache/bloody-emela/wit-golden`).
+pub fn emitted_core(component: [u8]) -> Vec<u8> needs { std.r#test.Asserts } {
+    let module = main_module(component)
+    let parsed = try {
+        bwasm.read.parse_module(module)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("the core module does not parse: ${e.to_text()}")
+            return module
+        }
+    }
+    let cut: u64 = 0
+    for s in parsed.sections {
+        if s.id != 0 {
+            cut = std.num.max(cut, s.end)
+        }
+    }
+    if cut == 0 {
+        return module
+    }
+    std.slice.to_vec(module[0..cut])
+}
+
 /// The core module the oracle emits for `src`.
 pub fn oracle_core(name: str, src: str) -> Vec<u8> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
-    main_module(oracle_component(name, src)?)
+    emitted_core(oracle_component(name, src)?)
 }
 
 /// The differences between two core modules, section by section and body by body; empty when the

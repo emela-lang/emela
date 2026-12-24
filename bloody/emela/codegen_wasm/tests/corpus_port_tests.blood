@@ -97,7 +97,7 @@ pub fn compare_corpus() -> (u64, u64, Vec<str>) needs { std.sys.Env, std.sys.Fs,
     for p in programs()? {
         let (name, src) = p
         let .Some(component) = oracle_build(name, src)? else { continue }
-        let theirs = emela.codegen_wasm.tests.common.main_module(component)
+        let theirs = emela.codegen_wasm.tests.common.emitted_core(component)
         let core = emela.codegen_wasm.tests.common.build_core(src)
         compared += 1
         if core.module == theirs {
