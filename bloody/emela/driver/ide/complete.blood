@@ -1,0 +1,1584 @@
+/// Completion (LSP `textDocument/completion`).
+///
+/// Source being edited is syntactically broken, so the context (inside an import, after a `.`)
+/// is decided from the text before the cursor, and candidates come from the resolver and type
+/// checker results.
+namespace emela.driver
+
+@derive(Eq, Show)
+pub struct Completion {
+    pub label: str
+    pub kind: CompletionKind
+    /// A description shown beside the candidate, such as a type or module name.
+    pub detail: Option<str>
+    /// Text inserted when chosen; `.None` means `label`.
+    pub insert_text: Option<str>
+    /// The definition's `##` comment, as Markdown.
+    pub documentation: Option<str>
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum CompletionKind {
+    /// A local (parameter, binding, pattern variable).
+    Local
+    Fn
+    Const
+    /// A constructor (a type's constructor, an enum variant).
+    Ctor
+    Type
+    Enum
+    Error
+    Effect
+    Handler
+    Layer
+    Trait
+    /// An effect operation or a trait function.
+    Method
+    Field
+    Module
+    Keyword
+    /// A named argument label (`h: `).
+    Label
+}
+
+/// Keywords (spec 3.1) offered at the start of a word. `as` has no syntax of its own, so it is
+/// not offered.
+const COMPLETE_KEYWORDS: [str; 26] = [
+    "fn", "type", "enum", "error", "const", "trait", "impl", "effect", "handler", "layer",
+    "import", "pub", "opaque", "suspend", "if", "else", "match", "where", "fail", "escape", "use",
+    "with", "assert", "loop", "self", "Self",
+]
+
+/// Attributes a user can write (spec `[kw.annotation]`), offered after `@`.
+const COMPLETE_ATTRIBUTES: [str; 7] = ["external", "export", "entry", "test", "deprecated", "key", "tag"]
+
+/// Attributes allowed only in the bundled core sources (E2201, E2206), offered there only.
+const COMPLETE_CORE_ATTRIBUTES: [str; 2] = ["intrinsic", "internal"]
+
+/// The language names of `@external` and `@export` (spec `[ext.decl]`, `[ext.export]`; others
+/// are E1303).
+const COMPLETE_LANGUAGES: [str; 3] = ["js", "wasm", "c"]
+
+/// A keyword candidate (also used for attributes and language names).
+priv fn complete_keyword(name: str) -> Completion {
+    Completion { label: name.clone(), kind: .Keyword, detail: .None, insert_text: .None, documentation: .None }
+}
+
+/// Which definitions a name context offers (the Rust closures passed to `in_scope`).
+@derive(Copy, Eq)
+priv enum CompleteWant {
+    All
+    Effects
+    HandlersAndLayers
+    Errors
+    Traits
+    Types
+}
+
+priv fn CompleteWant.accepts(w: CompleteWant, kind: emela.resolve.hir.DefKind) -> bool {
+    match w {
+        .All => true
+        .Effects => kind == .Effect
+        .HandlersAndLayers => kind == .Handler || kind == .Layer
+        .Errors => kind == .Error
+        .Traits => kind == .Trait
+        .Types => complete_is_type(kind)
+    }
+}
+
+/// Filtering by the partially typed name is left to the editor.
+pub fn complete(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<Completion> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    let text: str = analysis.sources.file(file).text().to_owned()
+    let at = offset.to_u64()
+    if at > text.len() || !text.is_char_boundary(at) {
+        return []
+    }
+    let before: str = text[..at].clone()
+    if complete_lexical(analysis, module, before) is .Some(items) {
+        return items
+    }
+    let cx = CompleteContext { module, text: text.clone(), docs: Documentation.default() }
+    // Before the partially typed name.
+    let start = complete_trim_name_end(before)
+    let head: str = before[..start].clone()
+    let line_start: u64 = match complete_rfind_newline(head) {
+        .Some(i) => i + 1
+        .None => 0
+    }
+    let line: str = before[line_start..start].clone()
+    let trimmed_line = signature_trim_start(line)
+    let items: Vec<Completion> = if trimmed_line.starts_with("import ") {
+        cx.import(program, analysis, trimmed_line[7..].clone())
+    } else if head.ends_with(".") {
+        cx.after_dot(program, analysis, head[..start - 1].clone())
+    } else {
+        let word = complete_last_word(complete_trim_end(head))
+        if word == "use" || word == "uses" {
+            cx.in_scope(program, analysis, offset, .Effects)
+        } else if word == "with" {
+            cx.in_scope(program, analysis, offset, .HandlersAndLayers)
+        } else {
+            match CompleteTokens.new(head).slot() {
+                .Some(.Effect) => cx.in_scope(program, analysis, offset, .Effects)
+                .Some(.Error) => cx.in_scope(program, analysis, offset, .Errors)
+                .Some(.Trait) => cx.in_scope(program, analysis, offset, .Traits)
+                .Some(.Type) => {
+                    let found = cx.in_scope(program, analysis, offset, .Types)
+                    found.append_move(cx.type_modules(program, analysis))
+                    found
+                }
+                .None => {
+                    // At the start of a call argument, offer labels not yet written first.
+                    let found = complete_labels(program, analysis, file, offset, start, mut cx.docs)
+                    found.append_move(cx.in_scope(program, analysis, offset, .All))
+                    for k in COMPLETE_KEYWORDS {
+                        found.push(complete_keyword(k))
+                    }
+                    found
+                }
+            }
+        }
+    }
+    // For duplicate names, keep the first found (the innermost).
+    let seen: Set<str> = Set.new()
+    let out: Vec<Completion> = []
+    for item in items {
+        if seen.insert(item.label.clone()) {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+/// Contexts decided by the lexical position alone, before any name lookup: inside a comment or
+/// a string nothing is offered; after `@`, attribute names; in the first argument of
+/// `@external(` and `@export(`, language names. `.None` leaves the position to the name contexts.
+///
+/// Only the text before the cursor is lexed, so what follows (often not yet written) cannot
+/// change the answer. The lexer reports each string and interpolation still open at the end of
+/// the input with a range ending there, so the innermost open one (the one opened last) tells
+/// whether the cursor is in string text or in the code of an interpolation (`#{ }`). A
+/// single-line string closed by a line break is reported with a range ending at that break, not
+/// at the end.
+priv fn complete_lexical(analysis: Analysis, module: emela.resolve.ModuleId, before: str) -> Option<Vec<Completion>> {
+    let lexed = emela.syntax.lex(before)
+    let end = ide_len(before)
+    let in_comment = false
+    let i = lexed.tokens.len()
+    while i > 0 {
+        i -= 1
+        let t = lexed.tokens[i]
+        if t.kind == .Eof {
+            continue
+        }
+        in_comment = (t.kind == .Comment || t.kind == .DocComment) && t.range.end == end
+        break
+    }
+    let innermost: Option<emela.syntax.DiagnosticCode> = .None
+    let innermost_start: u32 = 0
+    for d in lexed.diagnostics {
+        if d.range.end != end {
+            continue
+        }
+        if d.code != .UnterminatedString && d.code != .UnterminatedInterpolation {
+            continue
+        }
+        // The last of the latest-starting ones (the Rust `max_by_key`).
+        if innermost.is_none() || d.range.start >= innermost_start {
+            innermost = .Some(d.code)
+            innermost_start = d.range.start
+        }
+    }
+    let in_string = innermost == .Some(emela.syntax.DiagnosticCode.UnterminatedString)
+    if in_comment || in_string {
+        return .Some([])
+    }
+    let head: str = before[..complete_trim_name_end(before)].clone()
+    if head.ends_with("@") {
+        let out: Vec<Completion> = []
+        for a in COMPLETE_ATTRIBUTES {
+            out.push(complete_keyword(a))
+        }
+        // `intrinsic` and `internal` outside core would only produce E2201 and E2206.
+        if analysis.modules.is_core(module) {
+            for a in COMPLETE_CORE_ATTRIBUTES {
+                out.push(complete_keyword(a))
+            }
+        }
+        return .Some(out)
+    }
+    let trimmed = complete_trim_end(head)
+    if !trimmed.ends_with("(") {
+        return .None
+    }
+    let open = complete_trim_end(trimmed[..trimmed.len() - 1].clone())
+    if open.ends_with("@external") || open.ends_with("@export") {
+        let out: Vec<Completion> = []
+        for l in COMPLETE_LANGUAGES {
+            out.push(complete_keyword(l))
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// At the start of a call argument (after `f(` or a comma, with only a partial name), the
+/// callee's labels not yet written. Choosing one inserts `label: `; the detail is the parameter
+/// type.
+priv fn complete_labels(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, start: u64, mut docs: Documentation) -> Vec<Completion> {
+    let text = analysis.sources.file(file).text()
+    let .Some(call) = call_at(program, analysis, file, offset) else {
+        return []
+    }
+    let from = call.open.to_u64() + 1
+    if from > start || start > text.len() || !text.is_char_boundary(from) || !text.is_char_boundary(start) {
+        return []
+    }
+    let args: str = text[from..start].clone()
+    let parts = split_args(args)
+    let current = parts[parts.len() - 1]
+    if !current.trim().is_empty() {
+        return []
+    }
+    let written: Vec<str> = []
+    for i in 0..parts.len() - 1 {
+        if arg_label(parts[i]) is .Some(l) {
+            written.push(l)
+        }
+    }
+    let .Some(callee) = callee_type(program, call.callee) else {
+        return []
+    }
+    let .Fn(f) = callee.ty else {
+        return []
+    }
+    // On the right of a pipe the first argument is filled by the left side, so its label is not
+    // offered.
+    let params: Vec<emela.types.Ty> = f.view().params.clone()
+    let labels = without_piped(call.piped, mut params, callee.labels)
+    let cons = program.types.ty_table.cons
+    let def = callee_def(program, call.callee)
+    let out: Vec<Completion> = []
+    for i in 0..std.num.min(labels.len(), params.len()) {
+        let .Some(label) = labels[i] else {
+            continue
+        }
+        if written.contains(label) {
+            continue
+        }
+        let documentation: Option<str> = match def {
+            .Some(d) => docs.field(program, analysis, d, label)
+            .None => .None
+        }
+        out.push(Completion {
+            label: "${label}:"
+            kind: .Label
+            documentation
+            detail: .Some(params[i].display_with(cons, callee.params))
+            insert_text: .Some("${label}: ")
+        })
+    }
+    out
+}
+
+/// The module, text and doc cache of one request (the Rust `Context`, without the program and
+/// analysis, which are passed to each method).
+priv struct CompleteContext {
+    module: emela.resolve.ModuleId
+    text: str
+    docs: Documentation
+}
+
+/// What the name left of `.` is (the Rust `Left`).
+@derive(Copy, Eq)
+priv enum CompleteLeft {
+    Module(emela.resolve.ModuleId)
+    Trait(emela.resolve.hir.DefId)
+    Enum(emela.resolve.hir.DefId)
+}
+
+/// After `import`: inside `{`, the module's pub names; before it, the next segment of the
+/// module name.
+priv fn CompleteContext.import(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, rest: str) -> Vec<Completion> {
+    if (try rest.find("{")) is .Ok(brace) {
+        let path = complete_trim_end_dots(rest[..brace].trim())
+        let name = emela.resolve.ModuleName.parse(path)
+        let .Some(target) = analysis.modules.lookup(name) else {
+            return []
+        }
+        return cx.members(program, analysis, target)
+    }
+    // For `import Http.`, the next segment of module names starting with `Http.`.
+    let typed = rest.trim().split(".")
+    let typed_len = typed.len() - 1
+    let items: Vec<Completion> = []
+    for id in analysis.modules.ids() {
+        if id == cx.module {
+            continue
+        }
+        let data = analysis.modules.data(id)
+        let segments = data.name.segments()
+        if segments.len() <= typed_len {
+            continue
+        }
+        let differs = for i in 0..typed_len {
+            if segments[i] != typed[i] {
+                break true
+            }
+        } else {
+            false
+        }
+        if differs {
+            continue
+        }
+        items.push(Completion { label: segments[typed_len].clone(), kind: .Module, documentation: .None, detail: .Some("${data.name}"), insert_text: .None })
+    }
+    items.sort_by { a, b => complete_compare(a.label, b.label) }
+    items
+}
+
+/// The byte order of two strings (the Rust `str::cmp`).
+priv fn complete_compare(a: str, b: str) -> Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        let x = a.byte(i)
+        let y = b.byte(i)
+        if x < y {
+            return .Less
+        }
+        if x > y {
+            return .Greater
+        }
+    }
+    if a.len() < b.len() {
+        return .Less
+    }
+    if a.len() > b.len() {
+        return .Greater
+    }
+    .Equal
+}
+
+/// After `.`: if the left is a run of uppercase names, the contents of a module or trait;
+/// otherwise, from the expression's type, operations of a capability value, or fields and
+/// methods.
+priv fn CompleteContext.after_dot(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, left: str) -> Vec<Completion> {
+    let start = left.len()
+    while start > 0 && (complete_is_name_byte(left.byte(start - 1)) || left.byte(start - 1) == '.') {
+        start -= 1
+    }
+    let segments = left[start..].clone().split(".")
+    let all_upper = for s in segments {
+        if s.is_empty() || !(s.byte(0) >= 'A' && s.byte(0) <= 'Z') {
+            break false
+        }
+    } else {
+        true
+    }
+    if all_upper {
+        return match cx.dot_left(program, analysis, segments) {
+            .Some(.Module(m)) => cx.members(program, analysis, m)
+            .Some(.Trait(t)) => cx.trait_fns(program, analysis, t)
+            .Some(.Enum(e)) => cx.variants(program, analysis, e)
+            .None => []
+        }
+    }
+    cx.expr_members(program, analysis, ide_len(left))
+}
+
+/// The name left of `.` (`[module.resolution]`): an imported name or core module, otherwise an
+/// enum in scope or a trait. From the second segment on, pub traits and enums of the module. A
+/// module comes first, so an enum of the name of a module is not looked at.
+priv fn CompleteContext.dot_left(cx: CompleteContext, program: TypedProgram, analysis: Analysis, segments: [str]) -> Option<CompleteLeft> {
+    if segments.is_empty() {
+        return .None
+    }
+    let first = segments[0]
+    let left: CompleteLeft = if cx.imported_module(analysis, first) is .Some(m) {
+        .Module(m)
+    } else if analysis.modules.lookup(emela.resolve.ModuleName.single(first)) is .Some(m) && analysis.modules.is_core(m) {
+        .Module(m)
+    } else if cx.enum_in_scope(program, analysis, first) is .Some(e) {
+        .Enum(e)
+    } else {
+        let .Some(t) = complete_trait_named(program, cx.module, first, false) else {
+            return .None
+        }
+        .Trait(t)
+    }
+    for i in 1..segments.len() {
+        let .Module(m) = left else {
+            return .None
+        }
+        left = match complete_trait_named(program, m, segments[i], true) {
+            .Some(t) => .Trait(t)
+            .None => {
+                let .Some(e) = complete_enum_of(program, m, segments[i]) else {
+                    return .None
+                }
+                .Enum(e)
+            }
+        }
+    }
+    .Some(left)
+}
+
+/// The enum `name` that this module can write unqualified: its own, one imported by name, or
+/// one of the Prelude.
+priv fn CompleteContext.enum_in_scope(cx: CompleteContext, program: TypedProgram, analysis: Analysis, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Some(own) = program.hir.modules.get_view(cx.module) else {
+        return .None
+    }
+    for d in own.items {
+        if complete_is_enum_named(program, d, name) {
+            return .Some(d)
+        }
+    }
+    for import in complete_imports(cx.text) {
+        if !import.1.contains(name) {
+            continue
+        }
+        if analysis.modules.lookup(import.0) is .Some(m) && complete_enum_of(program, m, name) is .Some(def) {
+            return .Some(def)
+        }
+    }
+    for d in program.hir.prelude.defs {
+        if complete_is_enum_named(program, d, name) {
+            return .Some(d)
+        }
+    }
+    .None
+}
+
+priv fn complete_is_enum_named(program: TypedProgram, def: emela.resolve.hir.DefId, name: str) -> bool {
+    let data = program.hir.def(def)
+    data.kind == .Enum && data.name == name
+}
+
+/// The pub enum `name` of `module`.
+priv fn complete_enum_of(program: TypedProgram, module: emela.resolve.ModuleId, name: str) -> Option<emela.resolve.hir.DefId> {
+    let .Some(items) = program.hir.modules.get_view(module) else {
+        return .None
+    }
+    for def in items.items {
+        let data = program.hir.def(def)
+        if data.kind == .Enum && data.name == name && data.is_pub {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The variants of the enum `def`, offered after `E.` (`[data.enum]`).
+priv fn CompleteContext.variants(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, def: emela.resolve.hir.DefId) -> Vec<Completion> {
+    let out: Vec<Completion> = []
+    if program.hir.item(def) is .Some(.Enum(e)) {
+        for v in e.variants {
+            if cx.def_item(program, analysis, v) is .Some(c) {
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+
+/// The module `B` brought in by this file's `import A.B`.
+priv fn CompleteContext.imported_module(cx: CompleteContext, analysis: Analysis, alias: str) -> Option<emela.resolve.ModuleId> {
+    for import in complete_imports(cx.text) {
+        if import.0.last() == alias {
+            return analysis.modules.lookup(import.0)
+        }
+    }
+    .None
+}
+
+/// A trait of the module or of the Prelude.
+priv fn complete_trait_named(program: TypedProgram, module: emela.resolve.ModuleId, name: str, public: bool) -> Option<emela.resolve.hir.DefId> {
+    let .Some(items) = program.hir.modules.get_view(module) else {
+        return .None
+    }
+    let candidates: Vec<emela.resolve.hir.DefId> = items.items.clone()
+    if !public {
+        for d in program.hir.prelude.defs {
+            candidates.push(d)
+        }
+    }
+    for def in candidates {
+        let data = program.hir.def(def)
+        if data.kind == .Trait && data.name == name && (!public || data.is_pub) {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The definitions of `module` in source order, each enum followed by its variants.
+priv fn complete_defs_with_variants(program: TypedProgram, module: emela.resolve.ModuleId) -> Vec<emela.resolve.hir.DefId> {
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    let .Some(items) = program.hir.modules.get_view(module) else {
+        return defs
+    }
+    for def in items.items {
+        defs.push(def)
+        if program.hir.item(def) is .Some(.Enum(e)) {
+            for v in e.variants {
+                defs.push(v)
+            }
+        }
+    }
+    defs
+}
+
+/// pub definitions of the module (names other modules can reach), including enum variants.
+priv fn CompleteContext.members(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId) -> Vec<Completion> {
+    let out: Vec<Completion> = []
+    for def in complete_defs_with_variants(program, module) {
+        if !program.hir.def(def).is_pub {
+            continue
+        }
+        if cx.def_item(program, analysis, def) is .Some(c) {
+            out.push(c)
+        }
+    }
+    out
+}
+
+priv fn CompleteContext.trait_fns(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, def: emela.resolve.hir.DefId) -> Vec<Completion> {
+    let out: Vec<Completion> = []
+    if program.hir.item(def) is .Some(.Trait(t)) {
+        for f in t.fns {
+            if cx.def_item(program, analysis, f) is .Some(c) {
+                out.push(c)
+            }
+        }
+    }
+    out
+}
+
+/// From the type of the expression ending right before `.` (`[lsp.completion]`): operations of
+/// a capability value, or fields of a type or error followed by the functions that can be called
+/// as methods.
+priv fn CompleteContext.expr_members(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, end: u32) -> Vec<Completion> {
+    // The outermost expression ending at that position (`a.b` for `a.b.`); the last of the
+    // longest (the Rust `max_by_key`).
+    let found: Option<emela.resolve.hir.ExprId> = .None
+    let found_len: u32 = 0
+    for id in program.hir.exprs.ids() {
+        let e = program.hir.expr(id)
+        if e.span.module != cx.module || e.span.range.end != end || e.kind is .Missing {
+            continue
+        }
+        if found.is_none() || e.span.range.len() >= found_len {
+            found = .Some(id)
+            found_len = e.span.range.len()
+        }
+    }
+    let .Some(expr) = found else {
+        return []
+    }
+    let .Some(ty) = cx.expr_ty(program, expr) else {
+        return []
+    }
+    let items = cx.fields_of(program, analysis, ty)
+    // Then the functions that can be called as methods (`[type.rules]`).
+    let env = complete_enclosing_params(program, cx.module, end)
+    let cons = program.types.ty_table.cons
+    for def in emela.types.methods_of(program.hir, program.types, cx.module, ty, env) {
+        let .Some(sig) = program.types.sigs.get(def) else {
+            continue
+        }
+        let .Fn(f) = sig.scheme.ty else {
+            continue
+        }
+        // The first parameter is x of `x.f(...)`.
+        let rest: Vec<emela.types.Ty> = []
+        for i in 1..f.view().params.len() {
+            rest.push(f.view().params[i].clone())
+        }
+        let called = emela.types.Ty.func_sets(rest, f.view().ret.clone(), f.view().fails.clone(), f.view().uses.clone())
+        items.push(Completion {
+            label: program.hir.def(def).name.clone()
+            kind: .Method
+            detail: .Some(called.display_with(cons, sig.scheme.params))
+            documentation: cx.docs.definition(program, analysis, def)
+            insert_text: .None
+        })
+    }
+    items
+}
+
+/// The operations of a capability value, or the fields of a type, an error or a handler.
+priv fn CompleteContext.fields_of(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, ty: emela.types.Ty) -> Vec<Completion> {
+    let out: Vec<Completion> = []
+    match ty {
+        // The operations of every effect of the capability (`[effect.use]`).
+        .Cap(effects, _) => {
+            for effect in effects {
+                for op in program.hir.effect_ops(effect.def) {
+                    if cx.def_item(program, analysis, op) is .Some(c) {
+                        out.push(c)
+                    }
+                }
+            }
+        }
+        .Named(con, _) => {
+            let def = program.types.ty_table.def(con)
+            let fields: Vec<emela.resolve.hir.FieldDef> = match program.hir.item(def) {
+                .Some(.Type(t)) => match t.fields {
+                    .Named(fields) => fields.clone()
+                    _ => return []
+                }
+                .Some(.Error(e)) => match e.fields {
+                    .Named(fields) => fields.clone()
+                    _ => return []
+                }
+                // A handler value (`self.`, spec 8.4).
+                .Some(.Handler(h)) => h.fields.clone()
+                _ => return []
+            }
+            for f in fields {
+                let detail: Option<str> = match program.hir.ty(f.ty).span {
+                    .Some(s) => complete_source_text(analysis, s)
+                    .None => .None
+                }
+                out.push(Completion {
+                    label: f.name.clone()
+                    kind: .Field
+                    documentation: cx.docs.field(program, analysis, def, f.name)
+                    detail
+                    insert_text: .None
+                })
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// The expression's type. If it is not in the type table (for `log.` or `a.b.`, the nameless
+/// `.` is `Missing` in the resolver and the left expression never reaches inference), it is
+/// computed from the left: locals and definitions use their declared types, `x.f` the field
+/// type, the capability operation's type or the method's type, and calls the return type of the
+/// callee.
+priv fn CompleteContext.expr_ty(cx: CompleteContext, program: TypedProgram, expr: emela.resolve.hir.ExprId) -> Option<emela.types.Ty> {
+    if program.types.exprs.get(expr) is .Some(ty) {
+        return .Some(ty)
+    }
+    match program.hir.expr(expr).kind {
+        .Path(.Local(local)) => {
+            if program.types.locals.get_view(local) is .Some(t) {
+                return .Some(t.to_owned())
+            }
+            return .None
+        }
+        .Path(.Def(def)) => {
+            if program.types.sigs.get(def) is .Some(sig) {
+                return .Some(sig.scheme.ty.clone())
+            }
+            return .None
+        }
+        .Field { base, name } => return cx.field_expr_ty(program, expr, base, name.name)
+        .Call { callee, .. } => {
+            let .Some(callee_ty) = cx.expr_ty(program, callee) else {
+                return .None
+            }
+            if callee_ty is .Fn(f) {
+                return .Some(f.view().ret.clone())
+            }
+            return .None
+        }
+        _ => return .None
+    }
+}
+
+/// [[emela.driver.CompleteContext.expr_ty]] of `x.name` (`expr`) with the base `x`: the
+/// capability operation's type, the field type or the method's type.
+priv fn CompleteContext.field_expr_ty(cx: CompleteContext, program: TypedProgram, expr: emela.resolve.hir.ExprId, base: emela.resolve.hir.ExprId, name: str) -> Option<emela.types.Ty> {
+    let .Some(base_ty) = cx.expr_ty(program, base) else {
+        return .None
+    }
+    if base_ty is .Cap(effects, _) {
+        for effect in effects {
+            for op in program.hir.effect_ops(effect.def) {
+                if program.hir.def(op).name == name {
+                    // Effect type parameters are replaced by the capability value's type
+                    // arguments (spec 8.1).
+                    if program.types.sigs.get(op) is .Some(sig) {
+                        return .Some(emela.types.substitute_bound(sig.scheme.ty, effect.args))
+                    }
+                    return .None
+                }
+            }
+        }
+        return .None
+    }
+    if base_ty is .Named(con, args) && complete_field_ty(program, program.types.ty_table.def(con), args, name) is .Some(t) {
+        return .Some(t)
+    }
+    cx.method_ty(program, base_ty, name, expr)
+}
+
+/// The declared type of the function `name` that a method call on a value of type `ty` calls
+/// (`[type.rules]`), for the left of `xs.map(f).`. Its type parameters are not instantiated: only
+/// the head of its return type is used.
+priv fn CompleteContext.method_ty(cx: CompleteContext, program: TypedProgram, ty: emela.types.Ty, name: str, expr: emela.resolve.hir.ExprId) -> Option<emela.types.Ty> {
+    let env = complete_enclosing_params(program, cx.module, program.hir.expr(expr).span.range.end)
+    for def in emela.types.methods_of(program.hir, program.types, cx.module, ty, env) {
+        if program.hir.def(def).name == name {
+            return match program.types.sigs.get(def) {
+                .Some(sig) => .Some(sig.scheme.ty.clone())
+                .None => .None
+            }
+        }
+    }
+    .None
+}
+
+/// The type of a named field of a type or error. Taken from the constructor's signature
+/// (parameters are field types), with type parameters replaced by `args`.
+priv fn complete_field_ty(program: TypedProgram, def: emela.resolve.hir.DefId, args: [emela.types.Ty], name: str) -> Option<emela.types.Ty> {
+    let ctor: emela.resolve.hir.DefId = match program.hir.item(def) {
+        .Some(.Type(t)) => {
+            let .Some(c) = t.ctor else {
+                return .None
+            }
+            c
+        }
+        .Some(.Error(_)) => def
+        .Some(.Handler(h)) => {
+            let .Some(c) = h.ctor else {
+                return .None
+            }
+            c
+        }
+        _ => return .None
+    }
+    let .Some(sig) = program.types.sigs.get(ctor) else {
+        return .None
+    }
+    let index: Option<u64> = for i in 0..sig.labels.len() {
+        if sig.labels[i] is .Some(l) && l == name {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(index) = index else {
+        return .None
+    }
+    let .Fn(f) = sig.scheme.ty else {
+        return .None
+    }
+    let .Some(param) = f.view().params.get_view(index) else {
+        return .None
+    }
+    .Some(emela.types.substitute_bound(param, args))
+}
+
+/// Names visible from the position: locals (innermost first), this module's definitions,
+/// imported names and modules, core modules, and the Prelude, in that order. `want` filters
+/// definitions by kind (locals and modules are offered only when nothing is filtered).
+priv fn CompleteContext.in_scope(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, offset: u32, want: CompleteWant) -> Vec<Completion> {
+    let all = want.accepts(.Fn) && want.accepts(.Type)
+    let items: Vec<Completion> = []
+    if all {
+        let params = complete_enclosing_params(program, cx.module, offset)
+        for local in complete_visible_locals(program.hir, cx.module, offset) {
+            let data = program.hir.local(local)
+            let detail: Option<str> = match program.types.locals.get_view(local) {
+                .Some(ty) => .Some(ty.display_with(program.types.ty_table.cons, params))
+                .None => .None
+            }
+            items.push(Completion { label: data.name.clone(), kind: .Local, documentation: .None, detail, insert_text: .None })
+        }
+    }
+    let defs = complete_defs_with_variants(program, cx.module)
+    let imports = complete_imports(cx.text)
+    for import in imports {
+        let .Some(target) = analysis.modules.lookup(import.0) else {
+            continue
+        }
+        if !program.hir.modules.contains(target) {
+            continue
+        }
+        for def in complete_defs_with_variants(program, target) {
+            let data = program.hir.def(def)
+            if data.is_pub && import.1.contains(data.name) {
+                defs.push(def)
+            }
+        }
+    }
+    for d in program.hir.prelude.defs {
+        defs.push(d)
+    }
+    for def in defs {
+        if !want.accepts(program.hir.def(def).kind) {
+            continue
+        }
+        if cx.def_item(program, analysis, def) is .Some(c) {
+            items.push(c)
+        }
+    }
+    if all {
+        items.append_move(complete_modules(program, analysis, move imports, false))
+    }
+    items
+}
+
+/// Imported modules, and core modules that can be written left of `.` without an import. With
+/// `types_only`, only the modules found that have a pub type, enum or error (the Rust `keep`).
+priv fn complete_modules(program: TypedProgram, analysis: Analysis, move imports: Vec<(emela.resolve.ModuleName, Vec<str>)>, types_only: bool) -> Vec<Completion> {
+    let found: Vec<(Option<emela.resolve.ModuleId>, emela.resolve.ModuleName)> = []
+    for import in imports {
+        found.push((analysis.modules.lookup(import.0), import.0.clone()))
+    }
+    for id in analysis.modules.ids() {
+        let data = analysis.modules.data(id)
+        if analysis.modules.is_core(id) && data.name.segments().len() == 1 && data.name.last() != emela.resolve.PRELUDE {
+            found.push((.Some(id), data.name.clone()))
+        }
+    }
+    let out: Vec<Completion> = []
+    for f in found {
+        if types_only {
+            let .Some(id) = f.0 else {
+                continue
+            }
+            if !complete_has_types(program, id) {
+                continue
+            }
+        }
+        out.push(Completion { label: f.1.last(), kind: .Module, documentation: .None, detail: .Some("${f.1}"), insert_text: .None })
+    }
+    out
+}
+
+/// Whether `module` has a pub type, enum or error.
+priv fn complete_has_types(program: TypedProgram, module: emela.resolve.ModuleId) -> bool {
+    let .Some(m) = program.hir.modules.get_view(module) else {
+        return false
+    }
+    for def in m.items {
+        let data = program.hir.def(def)
+        if data.is_pub && complete_is_type(data.kind) {
+            return true
+        }
+    }
+    false
+}
+
+/// The modules that can be written at the head of a type (`Shapes.Shape`): those with a pub
+/// type, enum or error.
+priv fn CompleteContext.type_modules(cx: CompleteContext, program: TypedProgram, analysis: Analysis) -> Vec<Completion> {
+    complete_modules(program, analysis, complete_imports(cx.text), true)
+}
+
+/// Definitions without a kind (impls and their functions, type parameters) are not offered. A
+/// constructor named like its type is offered as the type (they merge later since the names
+/// match).
+priv fn CompleteContext.def_item(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, def: emela.resolve.hir.DefId) -> Option<Completion> {
+    let data = program.hir.def(def)
+    let kind: CompletionKind = match data.kind {
+        .Fn => .Fn
+        .Const => .Const
+        .Ctor => .Ctor
+        .Type | .BuiltinType => .Type
+        .Enum => .Enum
+        .Error => .Error
+        .Effect => .Effect
+        .Handler | .Member => .Handler
+        .Layer => .Layer
+        .Trait => .Trait
+        .Op | .TraitFn => .Method
+        .Impl | .ImplFn | .TypeParam => return .None
+    }
+    let detail: Option<str> = match program.types.sigs.get(def) {
+        .Some(sig) => .Some(sig.scheme.display(program.types.ty_table.cons))
+        .None => .None
+    }
+    .Some(Completion { label: data.name.clone(), kind, detail, documentation: cx.docs.definition(program, analysis, def), insert_text: .None })
+}
+
+/// Type parameters of the definition whose body contains the position (names of `Bound(i)` in
+/// local types).
+priv fn complete_enclosing_params(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Vec<emela.types.TyParam> {
+    let .Some(def) = enclosing_def(program, module, offset) else {
+        return []
+    }
+    match program.types.sigs.get(def) {
+        .Some(sig) => sig.scheme.params.clone()
+        .None => []
+    }
+}
+
+priv fn complete_source_text(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<str> {
+    let .Some(file) = analysis.files.get(span.module) else {
+        return .None
+    }
+    let text = analysis.sources.file(file).text()
+    let start = span.range.start.to_u64()
+    let end = span.range.end.to_u64()
+    if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return .None
+    }
+    .Some(text[start..end].clone())
+}
+
+/// `[A-Za-z0-9_]` (the Rust `is_name_char`, which is ASCII only).
+priv fn complete_is_name_byte(c: u8) -> bool {
+    signature_is_word_byte(c)
+}
+
+/// The length of `text` without its trailing name characters (the Rust
+/// `trim_end_matches(is_name_char).len()`).
+priv fn complete_trim_name_end(text: str) -> u64 {
+    let i = text.len()
+    while i > 0 && complete_is_name_byte(text.byte(i - 1)) {
+        i -= 1
+    }
+    i
+}
+
+/// `text` without trailing whitespace (the Rust `trim_end`).
+priv fn complete_trim_end(text: str) -> str {
+    let i = text.len()
+    while i > 0 && signature_is_space(text.byte(i - 1)) {
+        i -= 1
+    }
+    text[..i].clone()
+}
+
+/// `text` without trailing dots.
+priv fn complete_trim_end_dots(text: str) -> str {
+    let i = text.len()
+    while i > 0 && text.byte(i - 1) == '.' {
+        i -= 1
+    }
+    text[..i].clone()
+}
+
+/// The position of the last newline in `text`.
+priv fn complete_rfind_newline(text: str) -> Option<u64> {
+    let i = text.len()
+    while i > 0 {
+        i -= 1
+        if text.byte(i) == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The trailing run of name characters of `text` (the Rust
+/// `rsplit(|c| !is_name_char(c)).next()`).
+priv fn complete_last_word(text: str) -> str {
+    text[complete_trim_name_end(text)..].clone()
+}
+
+/// Kinds of definitions whose names can be written as a type (`[grammar.type]`). A trait is
+/// written only in bounds, impl heads and derive, so it is not one of them.
+priv fn complete_is_type(kind: emela.resolve.hir.DefKind) -> bool {
+    kind == .Type || kind == .BuiltinType || kind == .Enum || kind == .Error
+}
+
+/// A position in a signature, a declaration head or a type where only names of one kind can be
+/// written (`[lsp.completion]`).
+@derive(Copy, Eq)
+priv enum CompleteSlot {
+    /// An item of `uses { … }`, an effect set in type arguments, or the effect after
+    /// `handler H:`.
+    Effect
+    /// After `fails`, and after `|` in its error set.
+    Error
+    /// The trait of an impl head, a supertrait, a bound of a declared type parameter, or a
+    /// derive.
+    Trait
+    /// The type of a parameter, a field, a binding or a const, a return type, a parameter of a
+    /// function type, and a type argument.
+    Type
+}
+
+/// The tokens of the text before the cursor, without trivia and newlines, and the brackets they
+/// leave open.
+///
+/// Indices are `i64` so that the Rust `wrapping_sub` lookups (an index below zero is out of
+/// range) read as plain subtraction followed by [[emela.driver.CompleteTokens.kind]].
+priv struct CompleteTokens {
+    kinds: Vec<emela.syntax.SyntaxKind>
+    texts: Vec<str>
+    /// Whether the token starts a line (a newline that is not a continuation is before it).
+    line_start: Vec<bool>
+    /// For a closing bracket, its opening bracket.
+    opener: Vec<Option<i64>>
+    /// The brackets still open at the end, outermost first.
+    open: Vec<i64>
+}
+
+priv fn CompleteTokens.new(text: str) -> CompleteTokens {
+    let tokens = CompleteTokens { kinds: [], texts: [], line_start: [], opener: [], open: [] }
+    let line_start = true
+    for token in emela.syntax.lex(text).tokens {
+        if token.kind.is_trivia() || token.kind == .Eof {
+            continue
+        }
+        if token.kind == .Newline {
+            line_start = true
+            continue
+        }
+        let index = tokens.kinds.len().to_i64()
+        let opener: Option<i64> = match token.kind {
+            .LParen | .LBrack | .LBrace | .InterpStart => {
+                tokens.open.push(index)
+                .None
+            }
+            .RParen | .RBrack | .RBrace | .InterpEnd => (try tokens.open.pop()).ok()
+            _ => .None
+        }
+        tokens.kinds.push(token.kind)
+        tokens.texts.push(text[token.range.start.to_u64()..token.range.end.to_u64()].clone())
+        tokens.line_start.push(line_start)
+        line_start = false
+        tokens.opener.push(opener)
+    }
+    tokens
+}
+
+/// The number of tokens.
+priv fn CompleteTokens.end(s: CompleteTokens) -> i64 {
+    s.kinds.len().to_i64()
+}
+
+/// The kind at `i`, if there is a token there.
+priv fn CompleteTokens.kind(s: CompleteTokens, i: i64) -> Option<emela.syntax.SyntaxKind> {
+    if i < 0 || i >= s.end() {
+        return .None
+    }
+    .Some(s.kinds[i.to_u64()])
+}
+
+/// The opening bracket of the closing bracket at `i`.
+priv fn CompleteTokens.opener_at(s: CompleteTokens, i: i64) -> Option<i64> {
+    if i < 0 || i >= s.end() {
+        return .None
+    }
+    s.opener[i.to_u64()]
+}
+
+/// Whether the kind at `i` is one of `kinds`.
+priv fn CompleteTokens.is(s: CompleteTokens, i: i64, kinds: [emela.syntax.SyntaxKind]) -> bool {
+    let .Some(k) = s.kind(i) else {
+        return false
+    }
+    for x in kinds {
+        if x == k {
+            return true
+        }
+    }
+    false
+}
+
+/// The innermost bracket still open.
+priv fn CompleteTokens.last_open(s: CompleteTokens) -> Option<i64> {
+    s.open.get_cloned(s.open.len() - 1)
+}
+
+/// The bracket around the innermost bracket still open.
+priv fn CompleteTokens.enclosing(s: CompleteTokens) -> Option<i64> {
+    if s.open.len() < 2 {
+        return .None
+    }
+    .Some(s.open[s.open.len() - 2])
+}
+
+/// The slot at the end of these tokens (of the text before the partially typed name). The source
+/// being edited does not parse, so this reads only the shape of the tokens before the cursor. A
+/// position that this shape cannot tell apart from an expression (the parameters of a lambda or
+/// of `init`, a pattern before `:`) gets `.None`, and with it the general candidates.
+///
+/// One shape is read wrongly: after a lambda whose last parameter has a function type with a
+/// `fails` clause (`|f: fn() -> A fails E| `), the body is taken as the error set.
+priv fn CompleteTokens.slot(s: CompleteTokens) -> Option<CompleteSlot> {
+    let end = s.end()
+    let last = s.kind(end - 1)
+
+    // `fails E1 | E2 | `: the clause follows a type (`[error.fails]`), which tells the contextual
+    // keyword apart from a variable named `fails`.
+    let list = s.list_before(end, .Pipe)
+    if s.word_before(list, "fails") && s.is(list - 2, [.TypeName, .UpperName, .RBrack, .RParen, .SelfTypeKw]) {
+        return .Some(.Error)
+    }
+
+    // `impl T:`, `impl T[A]:`, `trait T: A + `, `[A: B + ` in declared type parameters, and
+    // `handler H:`, `handler H(…):`, `handler H[…]:`, `handler H[…](…):`.
+    let list = s.list_before(end, .Plus)
+    let colon = list - 1
+    if s.kind(colon) == .Some(emela.syntax.SyntaxKind.Colon) {
+        let head = s.group_before(colon) ?? colon
+        let impl_head = match s.type_ref_before(head) {
+            .Some(name) => s.kind(name - 1) == .Some(emela.syntax.SyntaxKind.ImplKw)
+            .None => false
+        }
+        if impl_head || (s.kind(colon - 1) == .Some(emela.syntax.SyntaxKind.TypeName) && s.kind(colon - 2) == .Some(emela.syntax.SyntaxKind.TraitKw)) {
+            return .Some(.Trait)
+        }
+        // The type parameters of a handler come before its fields (`[grammar.decl]`).
+        let head = if s.kind(head - 1) == .Some(emela.syntax.SyntaxKind.RBrack) {
+            s.group_before(head) ?? head
+        } else {
+            head
+        }
+        if list == end && s.kind(head - 1) == .Some(emela.syntax.SyntaxKind.TypeName) && s.kind(head - 2) == .Some(emela.syntax.SyntaxKind.HandlerKw) {
+            return .Some(.Effect)
+        }
+        if s.last_open() is .Some(open) && s.declares_params(open) && s.is(colon - 1, [.TypeName, .UpperName]) && (colon - 2 == open || s.kind(colon - 2) == .Some(emela.syntax.SyntaxKind.Comma)) {
+            return .Some(.Trait)
+        }
+    }
+
+    // `derive A, B, ` after the fields or the variants of a declaration (`[trait.derive]`).
+    let list = s.list_before(end, .Comma)
+    if s.word_before(list, "derive") && s.is(list - 2, [.TypeName, .RParen, .RBrace, .RBrack]) {
+        return .Some(.Trait)
+    }
+
+    // At the start of an item inside a bracket still open.
+    if s.last_open() is .Some(open) {
+        let item = s.item_start(open, end)
+        let enclosing = s.enclosing()
+        match s.kinds[open.to_u64()] {
+            .LBrace => {
+                if item == end {
+                    if s.word_before(open, "uses") {
+                        return .Some(.Effect)
+                    }
+                    // `TaskGroup[E, { `: an effect set as a type argument.
+                    let in_args = match enclosing {
+                        .Some(e) => s.type_args(e)
+                        .None => false
+                    }
+                    if in_args && s.is(open - 1, [.LBrack, .Comma]) {
+                        return .Some(.Effect)
+                    }
+                }
+            }
+            // `List[`, `Map[K, `, and an error set `E1 | ` as a type argument.
+            .LBrack => {
+                if s.type_args(open) && (item == end || last == .Some(emela.syntax.SyntaxKind.Pipe)) {
+                    return .Some(.Type)
+                }
+            }
+            .LParen => {
+                // The parameters of a function type, `fn(A, `.
+                if item == end && s.kind(open - 1) == .Some(emela.syntax.SyntaxKind.FnKw) {
+                    return .Some(.Type)
+                }
+                // A variant with positional fields, `V(A, ` in an enum.
+                if item == end && s.variant(open - 1, enclosing) {
+                    let has_colon = for i in (open + 1).to_u64()..end.to_u64() {
+                        if s.kinds[i] == .Colon {
+                            break true
+                        }
+                    } else {
+                        false
+                    }
+                    if !has_colon {
+                        return .Some(.Type)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    match last {
+        // `name: ` in the parameters of a function, the fields of a type, an error, a handler or
+        // a variant, a binding at the start of a statement, and `const C: `. A label in a call
+        // (`f(x: `) is a value position and is not matched.
+        .Some(.Colon) => {
+            let name = end - 2
+            if name < 0 {
+                return .None
+            }
+            match s.kinds[name.to_u64()] {
+                .UpperName => {
+                    if s.kind(name - 1) == .Some(emela.syntax.SyntaxKind.ConstKw) {
+                        return .Some(.Type)
+                    }
+                    .None
+                }
+                .LowerName => {
+                    let open = s.last_open()
+                    let enclosing = s.enclosing()
+                    let field = match open {
+                        .Some(o) => s.kinds[o.to_u64()] == .LParen && (name - 1 == o || s.kind(name - 1) == .Some(emela.syntax.SyntaxKind.Comma)) && s.declares_fields(o, enclosing)
+                        .None => false
+                    }
+                    let starts = s.line_start[name.to_u64()] || (open is .Some(o) && name - 1 == o)
+                    let in_brace = match open {
+                        .Some(o) => s.kinds[o.to_u64()] == .LBrace
+                        .None => true
+                    }
+                    if field || (starts && in_brace) { .Some(.Type) } else { .None }
+                }
+                _ => .None
+            }
+        }
+        // A return type: `->` after the parameters of a function or a function type. After a
+        // pattern (`Some(x) ->` in a match arm) it is a value position.
+        .Some(.ThinArrow) => {
+            let close = end - 2
+            if close < 0 {
+                return .None
+            }
+            let .Some(open) = s.opener_at(close) else {
+                return .None
+            }
+            if s.kind(open - 1) == .Some(emela.syntax.SyntaxKind.FnKw) || s.fn_params(open) { .Some(.Type) } else { .None }
+        }
+        _ => .None
+    }
+}
+
+/// Whether the token right before `i` is the contextual keyword `word`.
+priv fn CompleteTokens.word_before(s: CompleteTokens, i: i64, word: str) -> bool {
+    let j = i - 1
+    j >= 0 && j < s.end() && s.kinds[j.to_u64()] == .LowerName && s.texts[j.to_u64()] == word
+}
+
+/// The start of the type reference (`Timeout`, `Http.Timeout`) that ends right before `end`.
+priv fn CompleteTokens.type_ref_before(s: CompleteTokens, end: i64) -> Option<i64> {
+    let start = end - 1
+    if !s.is(start, [.TypeName, .UpperName]) {
+        return .None
+    }
+    while start >= 2 && s.kinds[(start - 1).to_u64()] == .Dot && s.kinds[(start - 2).to_u64()] == .TypeName {
+        start -= 2
+    }
+    .Some(start)
+}
+
+/// The start of a run of type references each followed by `sep` (`A | B | `) that ends right
+/// before `end`; `end` itself when there is none.
+priv fn CompleteTokens.list_before(s: CompleteTokens, end: i64, sep: emela.syntax.SyntaxKind) -> i64 {
+    let start = end
+    while start > 0 && s.kinds[(start - 1).to_u64()] == sep {
+        match s.type_ref_before(start - 1) {
+            .Some(item) => start = item
+            .None => break
+        }
+    }
+    start
+}
+
+/// The opening bracket of the group that ends right before `end`.
+priv fn CompleteTokens.group_before(s: CompleteTokens, end: i64) -> Option<i64> {
+    s.opener_at(end - 1)
+}
+
+/// The start of the current item inside the bracket `open`: right after its last comma at that
+/// depth, or after `open`.
+priv fn CompleteTokens.item_start(s: CompleteTokens, open: i64, end: i64) -> i64 {
+    let i = end
+    while i > open + 1 {
+        i -= 1
+        if s.opener[i.to_u64()] is .Some(o) {
+            i = o
+        } else if s.kinds[i.to_u64()] == .Comma {
+            return i + 1
+        }
+    }
+    open + 1
+}
+
+/// Whether the bracket `open` (`[`) holds type arguments: it follows a type reference that is
+/// not the name being declared (`type Box[`, `impl Box[` declare type parameters).
+priv fn CompleteTokens.type_args(s: CompleteTokens, open: i64) -> bool {
+    if s.kind(open) != .Some(emela.syntax.SyntaxKind.LBrack) {
+        return false
+    }
+    let .Some(name) = s.type_ref_before(open) else {
+        return false
+    }
+    !s.is(name - 1, [.TypeKw, .EnumKw, .EffectKw, .ImplKw, .TraitKw, .HandlerKw])
+}
+
+/// Whether the bracket `open` (`[`) declares type parameters: `fn f[`, `type T[`, `enum T[`,
+/// `effect T[`, `impl T[` or `handler H[`.
+priv fn CompleteTokens.declares_params(s: CompleteTokens, open: i64) -> bool {
+    if s.kind(open) != .Some(emela.syntax.SyntaxKind.LBrack) {
+        return false
+    }
+    match s.kind(open - 1) {
+        .Some(.LowerName) => s.kind(open - 2) == .Some(emela.syntax.SyntaxKind.FnKw)
+        .Some(.TypeName) => s.is(open - 2, [.TypeKw, .EnumKw, .EffectKw, .ImplKw, .HandlerKw])
+        _ => false
+    }
+}
+
+/// The name before the bracket `open`, skipping declared type parameters (`f[A](`); -1 when
+/// there is none.
+priv fn CompleteTokens.name_before(s: CompleteTokens, open: i64) -> i64 {
+    if s.kind(open - 1) == .Some(emela.syntax.SyntaxKind.RBrack) {
+        return match s.opener_at(open - 1) {
+            .Some(o) => o - 1
+            .None => -1
+        }
+    }
+    open - 1
+}
+
+/// Whether the bracket `open` (`(`) holds the parameters of a declared function: `fn f(` or
+/// `fn f[A](`.
+priv fn CompleteTokens.fn_params(s: CompleteTokens, open: i64) -> bool {
+    let name = s.name_before(open)
+    s.kind(name) == .Some(emela.syntax.SyntaxKind.LowerName) && s.kind(name - 1) == .Some(emela.syntax.SyntaxKind.FnKw)
+}
+
+/// Whether the bracket `open` (`(`) holds `name: type` pairs of a declaration: the parameters of
+/// a function, or the fields of a type, an error, a handler or a variant. `enclosing` is the
+/// bracket around `open`.
+priv fn CompleteTokens.declares_fields(s: CompleteTokens, open: i64, enclosing: Option<i64>) -> bool {
+    if s.fn_params(open) || s.variant(open - 1, enclosing) {
+        return true
+    }
+    let name = s.name_before(open)
+    s.kind(name) == .Some(emela.syntax.SyntaxKind.TypeName) && s.is(name - 1, [.TypeKw, .ErrorKw, .HandlerKw])
+}
+
+/// Whether `name` is the name of a variant in the body of an enum, the bracket `enclosing`.
+priv fn CompleteTokens.variant(s: CompleteTokens, name: i64, enclosing: Option<i64>) -> bool {
+    let .Some(body) = enclosing else {
+        return false
+    }
+    if s.kind(name) != .Some(emela.syntax.SyntaxKind.TypeName) {
+        return false
+    }
+    if !(name - 1 == body || s.kind(name - 1) == .Some(emela.syntax.SyntaxKind.Comma) || s.line_start[name.to_u64()]) {
+        return false
+    }
+    if s.kind(body) != .Some(emela.syntax.SyntaxKind.LBrace) {
+        return false
+    }
+    let head = s.name_before(body)
+    s.kind(head) == .Some(emela.syntax.SyntaxKind.TypeName) && s.kind(head - 1) == .Some(emela.syntax.SyntaxKind.EnumKw)
+}
+
+/// The file's imports: module names and the names listed in braces.
+priv fn complete_imports(text: str) -> Vec<(emela.resolve.ModuleName, Vec<str>)> {
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let out: Vec<(emela.resolve.ModuleName, Vec<str>)> = []
+    for import in parse.source_file().imports(t) {
+        let .Some(path) = import.path(t) else {
+            continue
+        }
+        let segments: Vec<str> = []
+        for seg in path.segments(t) {
+            segments.push(seg.text(t).to_owned())
+        }
+        if segments.is_empty() || path.syntax.text_range(t).is_empty() {
+            continue
+        }
+        let names: Vec<str> = []
+        for n in import.names(t) {
+            names.push(n.text(t).to_owned())
+        }
+        out.push((emela.resolve.ModuleName.new(segments), names))
+    }
+    out
+}
+
+/// A local and the range where its name is visible.
+@derive(Copy)
+priv struct CompleteScope {
+    local: emela.resolve.hir.LocalId
+    range: bcst.TextRange
+}
+
+/// The locals of `params` that are names in scope: a parameter in place of a pattern (of a
+/// lambda, or of an fn of an impl or a handler) has no name in scope; the names of the pattern
+/// come from the binding at the head of the body.
+priv fn complete_named(hir: emela.resolve.hir.Program, params: [emela.resolve.hir.Param]) -> Vec<emela.resolve.hir.LocalId> {
+    let out: Vec<emela.resolve.hir.LocalId> = []
+    for p in params {
+        if hir.local(p.local).kind != .PatParam {
+            out.push(p.local)
+        }
+    }
+    out
+}
+
+priv fn complete_param_locals(params: [emela.resolve.hir.Param]) -> Vec<emela.resolve.hir.LocalId> {
+    let out: Vec<emela.resolve.hir.LocalId> = []
+    for p in params {
+        out.push(p.local)
+    }
+    out
+}
+
+priv fn complete_add(mut scopes: Vec<CompleteScope>, locals: [emela.resolve.hir.LocalId], range: bcst.TextRange) {
+    for l in locals {
+        scopes.push(CompleteScope { local: l, range })
+    }
+}
+
+/// Locals visible from the position, innermost (bound later) first. Only the innermost of each
+/// name.
+priv fn complete_visible_locals(hir: emela.resolve.hir.Program, module: emela.resolve.ModuleId, offset: u32) -> Vec<emela.resolve.hir.LocalId> {
+    let scopes: Vec<CompleteScope> = []
+    for def in hir.items.ids() {
+        let .Some(item) = hir.items.get_view(def) else {
+            continue
+        }
+        match item {
+            .Fn(f) | .TraitFn(f) => {
+                if f.body is .Some(body) {
+                    complete_add(mut scopes, complete_param_locals(f.sig.params), hir.expr(body).span.range)
+                }
+            }
+            .Handler(h) => {
+                for op in h.ops {
+                    if op.body is .Some(body) {
+                        let locals: Vec<emela.resolve.hir.LocalId> = [op.self_local]
+                        for l in complete_named(hir, op.params) {
+                            locals.push(l)
+                        }
+                        complete_add(mut scopes, locals, hir.expr(body).span.range)
+                    }
+                }
+                if h.init is .Some(body) {
+                    complete_add(mut scopes, complete_param_locals(h.init_params), hir.expr(body).span.range)
+                }
+                if h.release is .Some((local, body)) {
+                    complete_add(mut scopes, [local], hir.expr(body).span.range)
+                }
+            }
+            .Impl(i) => {
+                for f in i.fns {
+                    if f.body is .Some(body) {
+                        complete_add(mut scopes, complete_named(hir, f.params), hir.expr(body).span.range)
+                    }
+                }
+            }
+            .Layer(l) => {
+                if !l.params.is_empty() {
+                    let params = complete_param_locals(l.params)
+                    for m in l.members {
+                        if m.args is .Some(args) {
+                            complete_add(mut scopes, params, args.span.range)
+                        }
+                        complete_add(mut scopes, params, m.span.range)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for id in hir.exprs.ids() {
+        let e = hir.expr(id)
+        let span = e.span
+        if span.module != module || !span.range.contains_inclusive(offset) {
+            continue
+        }
+        match e.kind {
+            .Block(block) => {
+                for stmt in block.stmts {
+                    match stmt {
+                        .Let { pat, value, .. } => {
+                            // From after the right-hand side to the end of the block (spec 6.3).
+                            let start = hir.expr(value).span.range.end
+                            if start <= span.range.end {
+                                complete_add(mut scopes, complete_pat_locals(hir, pat), bcst.TextRange.new(start, span.range.end))
+                            }
+                        }
+                        // A local fn's name from its declaration to the end of the block, its own
+                        // body included; its parameters in its body (`[fn.local]`). A loop
+                        // expression's name only in its body (`[fn.loop]`).
+                        .LocalFn(f) => {
+                            let start = hir.local(f.local).span.range.start
+                            if hir.local(f.local).kind == .Loop {
+                                complete_add(mut scopes, [f.local], hir.expr(f.body).span.range)
+                            } else if start <= span.range.end {
+                                complete_add(mut scopes, [f.local], bcst.TextRange.new(start, span.range.end))
+                            }
+                            complete_add(mut scopes, complete_param_locals(f.sig.params), hir.expr(f.body).span.range)
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            .Lambda { params, body } => {
+                complete_add(mut scopes, complete_named(hir, params), hir.expr(body).span.range)
+            }
+            .Match { arms, .. } | .Escape { arms, .. } => {
+                for arm in arms {
+                    let range = hir.pat(arm.pat).span.range.cover(hir.expr(arm.body).span.range)
+                    complete_add(mut scopes, complete_pat_locals(hir, arm.pat), range)
+                }
+            }
+            _ => {}
+        }
+    }
+    let visible: Vec<emela.resolve.hir.LocalId> = []
+    for s in scopes {
+        if hir.local(s.local).span.module == module && s.range.contains_inclusive(offset) {
+            visible.push(s.local)
+        }
+    }
+    // Innermost (bound later) first; the sort keeps equal starts in order.
+    visible.sort_by { a, b => complete_compare_u32(hir.local(b).span.range.start, hir.local(a).span.range.start) }
+    let seen: Set<str> = Set.new()
+    let out: Vec<emela.resolve.hir.LocalId> = []
+    for l in visible {
+        if seen.insert(hir.local(l).name.clone()) {
+            out.push(l)
+        }
+    }
+    out
+}
+
+priv fn complete_compare_u32(a: u32, b: u32) -> Ordering {
+    if a < b {
+        return .Less
+    }
+    if a > b {
+        return .Greater
+    }
+    .Equal
+}
+
+priv fn complete_pat_locals(hir: emela.resolve.hir.Program, pat: emela.resolve.hir.PatId) -> Vec<emela.resolve.hir.LocalId> {
+    let locals: Vec<emela.resolve.hir.LocalId> = []
+    let stack: Vec<emela.resolve.hir.PatId> = [pat]
+    while stack.len() > 0 {
+        let .Ok(p) = try stack.pop() else {
+            break
+        }
+        match hir.pat(p).kind {
+            .Bind(local) => locals.push(local)
+            .Ctor { args: .Some(args), .. } => {
+                for a in args {
+                    stack.push(a.pat)
+                }
+            }
+            .Tuple(pats) => {
+                for x in pats {
+                    stack.push(x)
+                }
+            }
+            .List { elems, rest } => {
+                for x in elems {
+                    stack.push(x)
+                }
+                if rest is .Some(r) && r.binding is .Some(binding) {
+                    locals.push(binding)
+                }
+            }
+            _ => {}
+        }
+    }
+    locals
+}
