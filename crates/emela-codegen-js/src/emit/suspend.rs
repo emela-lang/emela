@@ -98,7 +98,7 @@ impl Emitter<'_> {
 
     /// A suspending call `call` in a generator, preceded by the yield for fairness (spec 11.1):
     /// the call spends the fiber's budget, and the fiber yields to the others when it runs out.
-    fn paused(&mut self, call: String) -> String {
+    pub(super) fn paused(&mut self, call: String) -> String {
         let spend = self.rt("$spend");
         let pause = self.rt("$pause");
         format!("({spend}() && (yield {pause}()), {call})")

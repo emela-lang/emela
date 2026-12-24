@@ -57,12 +57,23 @@ pub const UNSIGNED_INT: &str = "unsigned-int";
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
+/// The experimental feature of generators (`[intro.experimental]`): `yield`, `for` and `break`, the
+/// modules `Std.Generator` and `Std.Seq`, and the implementations of suspend fn operations that
+/// return their result instead of calling `resume`.
+pub const GENERATOR: &str = "generator";
+
 /// The experimental feature that provides the definition `name` of the bundled core, if only one
 /// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
 /// `None` for the built-in Prelude. A module that does not enable the feature does not see it:
 /// name resolution does not find it, and the exhaustiveness check does not count it as a
 /// variant.
 pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
+    if let Some([s, m]) = owner
+        && s == STD
+        && (m == "Generator" || m == "Seq")
+    {
+        return Some(GENERATOR);
+    }
     let names: &[(&str, &[&str])] = match owner {
         None => &[
             (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),

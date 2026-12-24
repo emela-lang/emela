@@ -16,11 +16,15 @@ const RECOVERY: &[SyntaxKind] = &[
     R_PAREN, R_BRACK, L_BRACE, R_BRACE, COMMA, EQ, COLON, THIN_ARROW, NEWLINE, INTERP_END,
 ];
 
-/// `"fail" expr | "assert" expr | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
+/// `"fail" expr | "assert" expr | "yield" expr | for_stmt | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
 pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let kind = match p.current() {
         FAIL_KW => FAIL_EXPR,
         ASSERT_KW => ASSERT_EXPR,
+        // `yield` has no syntax without the experimental feature `generator`; name resolution
+        // knows the features of the module and reports it there.
+        RESERVED_KW if p.at_reserved("yield") => YIELD_EXPR,
+        LOWER_NAME if at_for(p) => return Some(for_expr(p)),
         _ => {
             let mut lhs = expr_bp(p, 0)?;
             loop {
@@ -41,6 +45,38 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     p.bump();
     expr(p);
     Some(m.complete(p, kind))
+}
+
+/// Whether the name `for` here starts a `for` (Experimental `generator`): a pattern and `<-` follow
+/// on the same line. Until 0.30, `for` is also a name (`[kw.future]`). A name is never directly
+/// followed by the start of another operand, except `(` and `[`, so `<-` decides.
+fn at_for(p: &Parser<'_>) -> bool {
+    if !p.at_contextual_kw("for") {
+        return false;
+    }
+    let mut depth = 0usize;
+    for n in 1.. {
+        match p.peek(n) {
+            LEFT_ARROW if depth == 0 => return n > 1,
+            L_PAREN | L_BRACK => depth += 1,
+            R_PAREN | R_BRACK if depth > 0 => depth -= 1,
+            NEWLINE if depth == 0 => return false,
+            EOF | L_BRACE | R_BRACE | R_PAREN | R_BRACK | EQ => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// `for_stmt = "for" pattern "<-" expr block`
+fn for_expr(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump();
+    pattern(p);
+    p.expect(LEFT_ARROW);
+    expr(p);
+    block_or_error(p);
+    m.complete(p, FOR_EXPR)
 }
 
 /// `binding | effect_alias | expr`．`binding = pattern [ ":" type ] "=" expr`

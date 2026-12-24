@@ -1,7 +1,7 @@
 //! Handler bodies: init, release and the operation bodies, and the handlers that a handler's init
 //! provides to its members (`[effect.handler]`).
 
-use emela_resolve::hir::{DefId, HandlerItem, Item, Param, Res};
+use emela_resolve::hir::{DefId, HandlerItem, Item, OpForm, Param, Res};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, HandlerBody, HandlerPart};
@@ -17,7 +17,9 @@ impl BodyInfer<'_> {
     /// - `self` in release and operation bodies is the handler value. release's value is dropped.
     /// - Operation parameter and return types come from the effect operation's declaration. A
     ///   suspend fn implementation takes `resume` as its last parameter: a function taking a value
-    ///   of the operation's return type and returning `()`. The body's value is `()`.
+    ///   of the operation's return type and returning `()`. The body's value is `()`. With the
+    ///   experimental feature `generator`, it is an fn whose value is the result, and the form that
+    ///   takes `resume` is deprecated (`OpForm`).
     /// - Handlers for a host effect cannot be written (`[effect.host]`).
     pub(super) fn infer_handler(&mut self, def: DefId, item: &HandlerItem) {
         let program = self.program;
@@ -201,6 +203,24 @@ impl BodyInfer<'_> {
                 // Name resolution has reported this.
                 _ => None,
             };
+            let form = hop.form(program);
+            // With the experimental feature `generator`, an implementation of a suspend fn is an
+            // fn that returns the result, and the old form is deprecated.
+            if hop.generators && hop.is_suspend && op.is_some() {
+                let takes_resume = form == OpForm::Resume;
+                let declared = op.is_some_and(
+                    |op| matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend),
+                );
+                if declared {
+                    self.diags.push(Diagnostic {
+                        span: Some(hop.name.span),
+                        kind: DiagnosticKind::DeprecatedSuspendImpl {
+                            op: hop.name.name.clone(),
+                            takes_resume,
+                        },
+                    });
+                }
+            }
             // If the implementation's `suspend` differs from the effect's declaration, E4004. The
             // parameters and body are checked as the implementation is written, so errors do not
             // cascade.
@@ -208,6 +228,7 @@ impl BodyInfer<'_> {
                 op.map(|op| matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend));
             if let Some(declared) = declared_suspend
                 && declared != hop.is_suspend
+                && form != OpForm::Value
                 && let Some(effect) = op.and_then(|op| program.defs[op].parent)
             {
                 self.diags.push(Diagnostic {
@@ -219,7 +240,7 @@ impl BodyInfer<'_> {
                     },
                 });
             }
-            let suspend = hop.is_suspend;
+            let suspend = form == OpForm::Resume;
             // Effect type parameters are replaced with the types written in the handler head
             // for the effect that declares the operation (spec 8.1).
             let effect_args = op
@@ -354,7 +375,7 @@ impl BodyInfer<'_> {
                 body,
                 fails: f.fails.clone(),
                 resume_later,
-                suspend,
+                suspend: form != OpForm::Fn,
                 resume: (suspend && hop.params.len() == params.len())
                     .then(|| hop.params.last().map(|r| r.local))
                     .flatten(),

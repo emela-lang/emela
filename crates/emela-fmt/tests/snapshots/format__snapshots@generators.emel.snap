@@ -1,0 +1,15 @@
+---
+source: crates/emela-fmt/tests/format.rs
+assertion_line: 59
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/generators.emel
+---
+# Experimental `generator`.
+fn items(url: String) -> () uses { Yield[Item, ()], Http } {
+  for batch <- pages(url) {
+    # inside
+    for (i, item) <- List.each(batch) { if i > 3 { break } }
+    x = yield item
+    yield Some(x) # after
+  }
+}

@@ -1,5 +1,6 @@
 ---
 source: crates/emela-core/tests/lower.rs
+assertion_line: 529
 expression: "mine.join(\"\\n\\n\")"
 ---
 error enum NotFound {
@@ -112,6 +113,10 @@ error enum Std.Semaphore.NoPermits {
 
 error enum Std.Queue.QueueClosed {
   QueueClosed
+}
+
+error enum Std.Generator.Break {
+  Break
 }
 
 export fn main() -> Int fails {

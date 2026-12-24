@@ -1,0 +1,54 @@
+# Generators (`[api.std.generator]`, Experimental `generator`): a computation that stops at `yield`
+# and is continued by `next`.
+#
+# Import it with `import Std.Generator.{Generator, Yield, Yielded, Done}`:
+#
+#   with g = Generator(|_: ()| numbers()) {
+#     g.next(())
+#   }
+#
+# `yield x` is an expression that calls the operation of `Yield`. A program usually uses `for` and
+# the functions of `Std.Seq` instead of calling `next`.
+#
+# The effects and the handler are built in: the runtime holds the stopped computation. Lowering
+# turns the handler into a handler value whose operation continues it, with a release that closes
+# it (`lower/generator.rs`).
+
+## What `next` returns: the body stopped at a `yield`, or ended.
+pub enum Step[Y, A] {
+  ## The body stopped at `yield y`.
+  Yielded(Y)
+  ## The body ended with this value.
+  Done(A)
+}
+
+## Stops the computation that calls it and gives a value to the `next` that runs it. `yield x`
+## calls its operation. Only `Generator` provides it.
+@intrinsic
+pub effect Yield[Y, I] {
+  ## The operation of `yield x`: the result is the input of the next `next`.
+  suspend fn yield_(value: Y) -> I
+}
+
+## A computation run step by step. `E` and `R` are the `fails` and `uses` of its body.
+@intrinsic
+pub effect Generator[Y, I, A, E, R] {
+  ## Runs the body until it yields or ends. The first `input` is the argument of the body, and
+  ## each later one is the value of the `yield` it stopped at. Calling it after the body ended or
+  ## failed is a defect.
+  suspend fn next(input: I) -> Step[Y, A] fails E
+}
+
+## Makes a generator from `body`, which starts at the first `next`. Its release closes it: a
+## stopped body is interrupted at its `yield`, and the releases of its withs run.
+@intrinsic
+pub handler Generator[Y, I, A, E, R](body: fn(I) -> A fails E uses { Yield[Y, I], R }): Generator[
+  Y,
+  I,
+  A,
+  E,
+  R,
+]
+
+# `break` fails with this error, which the `for` around it catches. No program can name it.
+error Break

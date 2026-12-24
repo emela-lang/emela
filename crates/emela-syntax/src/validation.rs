@@ -41,7 +41,7 @@ const RESERVED_FROM_0_30: &[&str] = &[
 /// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
 /// all lower case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
 /// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
-/// W1001 does not.
+/// W1001 does not. Nor is the `for` of a `for` statement (Experimental `generator`).
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
@@ -49,7 +49,11 @@ fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
     for token in names {
         let word = token.text();
-        if word == "for" && token.parent().is_some_and(|p| p.kind() == IMPL_DECL) {
+        if word == "for"
+            && token
+                .parent()
+                .is_some_and(|p| matches!(p.kind(), IMPL_DECL | FOR_EXPR))
+        {
             continue;
         }
         out.push(Diagnostic {
