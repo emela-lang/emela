@@ -117,13 +117,19 @@ HTTP service 32):
 
 ## Regenerating
 
-The generator is a Cargo project outside the repository (`~/.cache/bloody-emela/wit-golden`):
+The generator is the Cargo project `gen/wit-golden`, pinned to the 0.261.0 crates. It needs the
+oracle (an `emela` binary built from commit `cc709495`, `$EMELA_ORACLE`) and a work directory for
+the 64 programs and their cores (`$WIT_GOLDEN_WORK`, by default
+`~/.cache/bloody-emela/wit-golden`):
 
 ```sh
-cargo gc run --release -- programs   # builds the 64 programs with the oracle, keeps their cores
+cd gen/wit-golden
+cargo gc run --release -- programs            # builds the 64 programs, keeps their cores
 cargo gc run --release -- fixtures <repo>/bloody   # writes bwit_parser/testdata and bwit_component/testdata
 ```
 
 `programs` writes one Emela program per combination, builds it with the oracle
-(`emela build --target wasm`), takes the core module out of the component and checks that
-wrapping it again gives the same component.
+(`emela build --target wasm`), takes the core module out of the component, checks that the core
+imports exactly what the combination says, and checks that wrapping the core again gives the
+oracle's component. `fixtures` checks the same for the core without its `producers` section (what
+the emitter writes) and then minimizes it.
