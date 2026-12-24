@@ -1,0 +1,248 @@
+namespace bwit_component
+
+// `encoding/world.rs`: what the component needs from the world given the module's imports and
+// exports (`ComponentWorld`), for a main module without adapters.
+
+/// How an imported function is lowered (`Lowering`).
+@derive(Eq)
+pub enum Lowering {
+    /// Lowered when the module is instantiated.
+    Direct { options: u8 }
+    /// Lowered later through the shim module's table, because it needs the module's memory or
+    /// `realloc`.
+    Indirect { sig: bwit_parser.WasmSignature, options: u8 }
+    ResourceDrop(bwit_parser.TypeId)
+}
+
+/// The functions of one imported interface (or of the world itself) that the module uses
+/// (`ImportedInterface`).
+pub struct ImportedInterface {
+    pub lowerings: bwit_parser.IndexMap<(str, bwit_parser.AbiVariant), Lowering>
+    pub interface: Option<bwit_parser.InterfaceId>
+    pub implements: Option<bwit_parser.InterfaceId>
+    pub external_id: Option<str>
+}
+
+/// `ComponentWorld`.
+pub struct ComponentWorld {
+    pub info: ValidatedModule
+    pub import_map: bwit_parser.IndexMap<Option<str>, ImportedInterface>
+    pub live_type_imports: bwit_parser.IndexMap<bwit_parser.InterfaceId, bwit_parser.IndexSet<bwit_parser.TypeId>>
+    pub exports_used: Map<bwit_parser.InterfaceId, bwit_parser.IndexSet<bwit_parser.InterfaceId>>
+}
+
+/// What the module imports, by interface (`Required`).
+priv struct Required {
+    interface_funcs: bwit_parser.IndexMap<Option<bwit_parser.InterfaceId>, bwit_parser.IndexSet<(str, bwit_parser.AbiVariant)>>
+    resource_drops: bwit_parser.IndexSet<bwit_parser.TypeId>
+}
+
+/// The imports of a validated module as `(module, field, import)`.
+pub fn ImportMap.each(m: ImportMap) -> Vec<(str, str, Import)> {
+    let out: Vec<(str, str, Import)> = []
+    for i in 0..m.names.len() {
+        let names = m.names.values[i]
+        for j in 0..names.len() {
+            out.push((m.names.keys[i].clone(), names.keys[j].clone(), names.values[j].clone()))
+        }
+    }
+    out
+}
+
+priv fn ImportedInterface.add_func(mut ii: ImportedInterface, req: Required, r: bwit_parser.Resolve, func: bwit_parser.Function) {
+    let abis: Vec<bwit_parser.AbiVariant> = []
+    if req.interface_funcs.get_view(ii.interface) is .Some(set) {
+        if set.contains((func.name.clone(), bwit_parser.AbiVariant.GuestImport)) {
+            abis.push(.GuestImport)
+        }
+        if set.contains((func.name.clone(), bwit_parser.AbiVariant.GuestImportAsync)) {
+            abis.push(.GuestImportAsync)
+        }
+    }
+    for abi in abis {
+        let options = options_for_import(r, func, abi)
+        // Memory is never imported by a module this encoder accepts, so anything needing memory
+        // or `realloc` is lowered through the shim (`options_are_available_before_instantiation`).
+        let lowering: Lowering = if options & (OPT_MEMORY | OPT_REALLOC) == 0 {
+            .Direct { options }
+        } else {
+            .Indirect { sig: r.wasm_signature(abi, func), options }
+        }
+        let _ = ii.lowerings.insert((func.name.clone(), abi), lowering)
+    }
+}
+
+priv fn ImportedInterface.add_type(mut ii: ImportedInterface, req: Required, r: bwit_parser.Resolve, id: bwit_parser.TypeId) {
+    let ty = r.types.at_view(id)
+    if !(ty.kind is .Resource) {
+        return
+    }
+    if req.resource_drops.contains(id) {
+        let name: str = "${ty.name ?? ""}_drop"
+        let _ = ii.lowerings.insert((name, bwit_parser.AbiVariant.GuestImport), .ResourceDrop(id))
+    }
+}
+
+/// `ComponentWorld::new` for a main module: classify it, then work out the imports, the
+/// exports' dependencies and the live imported types.
+pub fn ComponentWorld.new(r: bwit_parser.Resolve, world: bwit_parser.WorldId, module: [u8], exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) -> ComponentWorld fails { Error } {
+    let info = validate_module(r, world, module, exports) catch {
+        Error { message } => fail err("module was not valid: $message")
+    }
+    let w = ComponentWorld { info, import_map: bwit_parser.IndexMap.new(), live_type_imports: bwit_parser.IndexMap.new(), exports_used: Map.new() }
+    w.process_imports(r, world)
+    w.process_exports_used(r, world)
+    w.process_live_type_imports(r, world)
+    w
+}
+
+priv fn ComponentWorld.process_imports(mut w: ComponentWorld, r: bwit_parser.Resolve, world: bwit_parser.WorldId) {
+    let req = Required { interface_funcs: bwit_parser.IndexMap.new(), resource_drops: bwit_parser.IndexSet.new() }
+    for (_, _, import) in w.info.imports.each() {
+        match import {
+            .WorldFunc(_, name, abi) => req.add_func(.None, name, abi)
+            .InterfaceFunc(_, id, name, abi) => req.add_func(.Some(id), name, abi)
+            .ImportedResourceDrop(_, _, id) => {
+                let _ = req.resource_drops.insert(id)
+            }
+            _ => {}
+        }
+    }
+    let wd = r.worlds.at_view(world)
+    for j in 0..wd.imports.len() {
+        let key = wd.imports.keys[j]
+        let item = wd.imports.values[j]
+        let name = r.name_world_key(key)
+        let map_key: Option<str> = match item {
+            .Interface { .. } => .Some(name)
+            _ => .None
+        }
+        let interface_id: Option<bwit_parser.InterfaceId> = match item {
+            .Interface { id, .. } => .Some(id)
+            _ => .None
+        }
+        let implements = r.implements_interface(key, item)
+        let external_id: Option<str> = match item {
+            .Interface { .. } => r.external_id_value(key, item)
+            _ => .None
+        }
+        if !w.import_map.contains(map_key) {
+            let _ = w.import_map.insert(map_key.clone(), ImportedInterface { lowerings: bwit_parser.IndexMap.new(), interface: interface_id, implements, external_id })
+        }
+        let .Some(at) = w.import_map.get_index_of(map_key) else { continue }
+        match item {
+            .Function(func) => w.import_map.values[at].add_func(req, r, func)
+            .Type { id, .. } => w.import_map.values[at].add_type(req, r, id)
+            .Interface { id, .. } => {
+                let iface = r.interfaces.at_view(id)
+                for t in iface.types.values {
+                    w.import_map.values[at].add_type(req, r, t)
+                }
+                for f in iface.functions.values {
+                    w.import_map.values[at].add_func(req, r, f)
+                }
+            }
+        }
+    }
+}
+
+priv fn Required.add_func(mut req: Required, id: Option<bwit_parser.InterfaceId>, name: str, abi: bwit_parser.AbiVariant) {
+    if !req.interface_funcs.contains(id) {
+        let _ = req.interface_funcs.insert(id, bwit_parser.IndexSet.new())
+    }
+    if req.interface_funcs.get_index_of(id) is .Some(i) {
+        let _ = req.interface_funcs.values[i].insert((name.clone(), abi))
+    }
+}
+
+priv fn ComponentWorld.process_exports_used(mut w: ComponentWorld, r: bwit_parser.Resolve, world: bwit_parser.WorldId) {
+    let exports = r.worlds.at_view(world).exports
+    for item in exports.values {
+        let .Interface { id, .. } = item else { continue }
+        let set: bwit_parser.IndexSet<bwit_parser.InterfaceId> = bwit_parser.IndexSet.new()
+        for other in r.interface_direct_deps(id) {
+            let key: bwit_parser.WorldKey = .Interface(other)
+            if !exports.contains(key) {
+                continue
+            }
+            if set.insert(other) {
+                if w.exports_used.get_view(other) is .Some(more) {
+                    for x in more.items {
+                        let _ = set.insert(x)
+                    }
+                }
+            }
+        }
+        w.exports_used.insert(id, set)
+    }
+}
+
+priv fn add_live_imports(r: bwit_parser.Resolve, world: bwit_parser.WorldId, imports: ImportMap, mut live: bwit_parser.LiveTypes) {
+    let wd = r.worlds.at_view(world)
+    for item in wd.imports.values {
+        if item is .Type { id, .. } {
+            live.add_type_id(r, id)
+        }
+    }
+    for (_, _, import) in imports.each() {
+        match import {
+            .WorldFunc(key, _, _) => {
+                if wd.imports.get_view(key) is .Some(item) {
+                    live.add_world_item(r, item)
+                }
+            }
+            .InterfaceFunc(_, id, name, _) => {
+                if r.interfaces.at_view(id).functions.get_view(name) is .Some(f) {
+                    live.add_func(r, f)
+                }
+            }
+            .ImportedResourceDrop(_, _, ty) | .ExportedResourceDrop(_, ty) | .ExportedResourceNew(_, ty) | .ExportedResourceRep(_, ty) => live.add_type_id(r, ty)
+            .StreamNew(info) | .StreamForward(info) | .StreamDropReadable(info) | .StreamDropWritable(info) => add_payload(r, info, mut live)
+            .FutureNew(info) | .FutureForward(info) | .FutureDropReadable(info) | .FutureDropWritable(info) => add_payload(r, info, mut live)
+            .StreamRead { info, .. } | .StreamWrite { info, .. } | .StreamCancelRead { info, .. } | .StreamCancelWrite { info, .. } => add_payload(r, info, mut live)
+            .FutureRead { info, .. } | .FutureWrite { info, .. } | .FutureCancelRead { info, .. } | .FutureCancelWrite { info, .. } => add_payload(r, info, mut live)
+            .ExportedTaskReturn(_, _, func) => {
+                if func.result is .Some(t) {
+                    live.add_type(r, t)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn add_payload(r: bwit_parser.Resolve, info: PayloadInfo, mut live: bwit_parser.LiveTypes) {
+    if info.ty is .Type { id, .. } {
+        live.add_type_id(r, id)
+    }
+}
+
+priv fn ComponentWorld.process_live_type_imports(mut w: ComponentWorld, r: bwit_parser.Resolve, world: bwit_parser.WorldId) {
+    let live = bwit_parser.LiveTypes.new()
+    add_live_imports(r, world, w.info.imports, mut live)
+    let wd = r.worlds.at_view(world)
+    for item in wd.exports.values {
+        let .Interface { id, .. } = item else {
+            live.add_world_item(r, item)
+            continue
+        }
+        let used = w.exports_used.get_cloned(id) ?? bwit_parser.IndexSet.new()
+        let from_export = bwit_parser.LiveTypes.new()
+        from_export.add_world_item(r, item)
+        for ty in from_export.set.items {
+            let .Interface(owner) = r.types.at_view(ty).owner else { continue }
+            if owner != id && !used.contains(owner) {
+                live.add_type_id(r, ty)
+            }
+        }
+    }
+    for ty in live.set.items {
+        let .Interface(owner) = r.types.at_view(ty).owner else { continue }
+        if !w.live_type_imports.contains(owner) {
+            let _ = w.live_type_imports.insert(owner, bwit_parser.IndexSet.new())
+        }
+        if w.live_type_imports.get_index_of(owner) is .Some(i) {
+            let _ = w.live_type_imports.values[i].insert(ty)
+        }
+    }
+}

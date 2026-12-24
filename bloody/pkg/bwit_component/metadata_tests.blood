@@ -16,3 +16,37 @@ test "decoded metadata encodes to the same bytes" {
         }
     }
 }
+
+/// `data` as a `component-type` custom section appended to `core`.
+priv fn with_section(core: Vec<u8>, data: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(core)
+    out.push_byte(0)
+    bwasm.Section.encode(bwasm.CustomSection { name: "component-type", data: data.clone() }, mut out)
+    out.into_vec()
+}
+
+priv fn first_difference(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] != b[i] {
+            return i
+        }
+    }
+    n
+}
+
+test "the components of p00 and p63 from their metadata sections" {
+    provide { std.sys.Host } {
+        for n in ["00", "63"] {
+            let core = with_section(read_fixture("cores/p$n.wasm"), read_fixture("metadata-$n.bin"))
+            let e = ComponentEncoder.new()
+            e.module(core)?
+            e.validate(true)
+            let out = e.encode()?
+            let expected = read_fixture("component-$n.wasm")
+            assert first_difference(out, expected) == expected.len()
+            assert out.len() == expected.len()
+        }
+    }
+}

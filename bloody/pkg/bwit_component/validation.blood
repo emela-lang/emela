@@ -1,0 +1,1045 @@
+namespace bwit_component
+
+// `validation.rs`: each import and export of the core module classified against the world, for
+// the legacy name mangling (`[export]`, `[async-lower]`, `[stream-new-N]`, ...). Adapters,
+// libraries, `env` imports, `cm32p2` names and the thread intrinsics are not supported and fail
+// with a message that says so.
+
+/// The `stream` or `future` type an intrinsic is about (`PayloadType`).
+@derive(Eq, Hash)
+pub enum PayloadType {
+    Type { id: bwit_parser.TypeId, function: str }
+    UnitFuture
+    UnitStream
+}
+
+/// A `stream`/`future` intrinsic's type and where it was found (`PayloadInfo`).
+@derive(Eq, Hash)
+pub struct PayloadInfo {
+    pub name: str
+    pub ty: PayloadType
+    pub key: bwit_parser.WorldKey
+    pub interface: Option<bwit_parser.InterfaceId>
+    pub imported: bool
+}
+
+/// The payload type of the stream or future, if it has one (`PayloadInfo::payload`).
+pub fn PayloadInfo.payload(p: PayloadInfo, r: bwit_parser.Resolve) -> Option<bwit_parser.Type> {
+    let .Type { id, .. } = p.ty else {
+        return .None
+    }
+    match r.types.at_view(id).kind {
+        .Future(t) | .Stream(t) => t
+        _ => .None
+    }
+}
+
+/// What a core import is (`Import`).
+@derive(Eq)
+pub enum Import {
+    WorldFunc(bwit_parser.WorldKey, str, bwit_parser.AbiVariant)
+    InterfaceFunc(bwit_parser.WorldKey, bwit_parser.InterfaceId, str, bwit_parser.AbiVariant)
+    ImportedResourceDrop(bwit_parser.WorldKey, Option<bwit_parser.InterfaceId>, bwit_parser.TypeId)
+    ExportedResourceDrop(bwit_parser.WorldKey, bwit_parser.TypeId)
+    ExportedResourceNew(bwit_parser.WorldKey, bwit_parser.TypeId)
+    ExportedResourceRep(bwit_parser.WorldKey, bwit_parser.TypeId)
+    ExportedTaskReturn(bwit_parser.WorldKey, Option<bwit_parser.InterfaceId>, bwit_parser.Function)
+    ExportedTaskCancel
+    ContextGet { ty: bwasm.ValType, slot: u32 }
+    ContextSet { ty: bwasm.ValType, slot: u32 }
+    BackpressureInc
+    BackpressureDec
+    WaitableSetNew
+    WaitableSetWait
+    WaitableSetPoll
+    WaitableSetDrop
+    WaitableJoin
+    SubtaskDrop
+    SubtaskCancel { async_: bool }
+    StreamNew(PayloadInfo)
+    StreamRead { async_: bool, info: PayloadInfo }
+    StreamWrite { async_: bool, info: PayloadInfo }
+    StreamForward(PayloadInfo)
+    StreamCancelRead { info: PayloadInfo, async_: bool }
+    StreamCancelWrite { info: PayloadInfo, async_: bool }
+    StreamDropReadable(PayloadInfo)
+    StreamDropWritable(PayloadInfo)
+    FutureNew(PayloadInfo)
+    FutureRead { async_: bool, info: PayloadInfo }
+    FutureWrite { async_: bool, info: PayloadInfo }
+    FutureForward(PayloadInfo)
+    FutureCancelRead { info: PayloadInfo, async_: bool }
+    FutureCancelWrite { info: PayloadInfo, async_: bool }
+    FutureDropReadable(PayloadInfo)
+    FutureDropWritable(PayloadInfo)
+    ErrorContextNew { encoding: StringEncoding }
+    ErrorContextDebugMessage { encoding: StringEncoding }
+    ErrorContextDrop
+}
+
+/// The imports of a module, by module name then field name (`ImportMap`).
+pub struct ImportMap {
+    pub names: bwit_parser.IndexMap<str, bwit_parser.IndexMap<str, Import>>
+}
+
+/// What a core export is (`Export`).
+@derive(Eq)
+pub enum Export {
+    WorldFunc(bwit_parser.WorldKey, str, bwit_parser.AbiVariant)
+    WorldFuncPostReturn(bwit_parser.WorldKey)
+    InterfaceFunc(bwit_parser.WorldKey, bwit_parser.InterfaceId, str, bwit_parser.AbiVariant)
+    InterfaceFuncPostReturn(bwit_parser.WorldKey, str)
+    ResourceDtor(bwit_parser.TypeId)
+    Memory(bwasm.MemoryType)
+    GeneralPurposeRealloc
+    GeneralPurposeExportRealloc
+    GeneralPurposeImportRealloc
+    Initialize
+    ReallocForAdapter
+    WorldFuncCallback(bwit_parser.WorldKey)
+    InterfaceFuncCallback(bwit_parser.WorldKey, str)
+    IndirectFunctionTable
+    WasmTaskHook
+}
+
+/// The exports of a module (`ExportMap`).
+pub struct ExportMap {
+    pub names: bwit_parser.IndexMap<str, Export>
+}
+
+/// A module's classified imports and exports (`ValidatedModule`).
+pub struct ValidatedModule {
+    pub imports: ImportMap
+    pub exports: ExportMap
+}
+
+// ---- signatures ----
+
+priv fn to_val_type(t: bwit_parser.WasmType) -> bwasm.ValType {
+    match t {
+        .I32 | .Pointer | .Length => .I32
+        .I64 | .PointerOrI64 => .I64
+        .F32 => .F32
+        .F64 => .F64
+    }
+}
+
+priv fn val_name(t: bwasm.ValType) -> str {
+    match t {
+        .I32 => "I32"
+        .I64 => "I64"
+        .F32 => "F32"
+        .F64 => "F64"
+        .V128 => "V128"
+        .Ref(_) => "Ref"
+    }
+}
+
+priv fn vals_text(ts: [bwasm.ValType]) -> str {
+    let s = "["
+    for i in 0..ts.len() {
+        if i > 0 {
+            s.push(", ")
+        }
+        s.push(val_name(ts[i]))
+    }
+    s.push("]")
+    s
+}
+
+priv fn sig_type(sig: bwit_parser.WasmSignature) -> bwasm.FuncType {
+    let params: Vec<bwasm.ValType> = []
+    for p in sig.params {
+        params.push(to_val_type(p))
+    }
+    let results: Vec<bwasm.ValType> = []
+    for p in sig.results {
+        results.push(to_val_type(p))
+    }
+    bwasm.FuncType { params, results }
+}
+
+priv fn ft(params: [bwasm.ValType], results: [bwasm.ValType]) -> bwasm.FuncType {
+    bwasm.FuncType { params: std.slice.to_vec(params), results: std.slice.to_vec(results) }
+}
+
+/// Fails unless `ty` is `expected` (`validate_func_sig`).
+priv fn validate_func_sig(name: str, expected: bwasm.FuncType, ty: bwasm.FuncType) fails { Error } {
+    if ty != expected {
+        fail err("type mismatch for function `$name`: expected `${vals_text(expected.params)} -> ${vals_text(expected.results)}` but found `${vals_text(ty.params)} -> ${vals_text(ty.results)}`")
+    }
+}
+
+priv fn validate_func(r: bwit_parser.Resolve, ty: bwasm.FuncType, func: bwit_parser.Function, abi: bwit_parser.AbiVariant) fails { Error } {
+    validate_func_sig(func.name, sig_type(r.wasm_signature(abi, func)), ty)?
+}
+
+// ---- name helpers ----
+
+priv fn strip_prefix(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) {
+        let rest: str = s[prefix.len()..].clone()
+        .Some(rest)
+    } else {
+        .None
+    }
+}
+
+/// `[async-lower]` removed, and whether it was there.
+priv fn strip_async_lowered(name: str) -> (bool, str) {
+    match strip_prefix(name, "[async-lower]") {
+        .Some(rest) => (true, rest)
+        .None => (false, name.clone())
+    }
+}
+
+/// `prefix` (`[...-`) then the index up to `]`, and the rest (`prefixed_intrinsic`).
+priv fn prefixed_intrinsic(name: str, prefix: str) -> Option<(str, str)> {
+    let .Some(suffix) = strip_prefix(name, prefix) else {
+        return .None
+    }
+    let .Some(i) = bwit_parser.find_opt(suffix, "]") else {
+        return .None
+    }
+    let index: str = suffix[..i].clone()
+    let rest: str = suffix[i + 1..].clone()
+    .Some((index, rest))
+}
+
+priv fn match_optional_type_suffix(name: str, prefix: str) -> Option<bwasm.ValType> {
+    let .Some(tail0) = strip_prefix(name, prefix) else {
+        return .None
+    }
+    if !tail0.ends_with("]") {
+        return .None
+    }
+    let tail: str = tail0[..tail0.len() - 1].clone()
+    if tail.is_empty() {
+        return .Some(.I32)
+    }
+    match tail {
+        "-i32" => .Some(.I32)
+        "-i64" => .Some(.I64)
+        _ => .None
+    }
+}
+
+priv fn parse_context_name(name: str, prefix: str) -> Option<(bwasm.ValType, u32)> {
+    let .Some((suffix, rest)) = prefixed_intrinsic(name, prefix) else {
+        return .None
+    }
+    if !rest.is_empty() {
+        return .None
+    }
+    let (ty, slot): (bwasm.ValType, str) = if suffix.starts_with("i64-") {
+        (.I64, suffix[4..].clone())
+    } else if suffix.starts_with("i32-") {
+        (.I32, suffix[4..].clone())
+    } else {
+        (.I32, suffix.clone())
+    }
+    let n = std.num.parse_u64(slot) catch { _ => return .None }
+    .Some((ty, n.to_u32()))
+}
+
+/// The function named `name` of an interface, or of the world's imports or exports
+/// (`get_function`).
+priv fn get_function(r: bwit_parser.Resolve, world: bwit_parser.WorldId, name: str, interface: Option<bwit_parser.InterfaceId>, imported: bool) -> bwit_parser.Function fails { Error } {
+    if interface is .Some(id) {
+        let .Some(f) = r.interfaces.at_view(id).functions.get_cloned(name) else {
+            fail err("no export `$name` found")
+        }
+        return f
+    }
+    let w = r.worlds.at_view(world)
+    let key: bwit_parser.WorldKey = .Name(name.clone())
+    let item = if imported { w.imports.get_cloned(key) } else { w.exports.get_cloned(key) }
+    let .Some(.Function(f)) = item else {
+        fail err("no export `$name` found")
+    }
+    f
+}
+
+priv fn resource_test(r: bwit_parser.Resolve, world: bwit_parser.WorldId, id: Option<bwit_parser.InterfaceId>, name: str) -> Option<bwit_parser.TypeId> {
+    match id {
+        .Some(i) => {
+            let .Some(ty) = r.interfaces.at_view(i).types.get_cloned(name) else {
+                return .None
+            }
+            if r.types.at_view(ty).kind is .Resource { .Some(ty) } else { .None }
+        }
+        .None => {
+            let key: bwit_parser.WorldKey = .Name(name.clone())
+            let .Some(.Type { id: ty, .. }) = r.worlds.at_view(world).imports.get_cloned(key) else {
+                return .None
+            }
+            if r.types.at_view(ty).kind is .Resource { .Some(ty) } else { .None }
+        }
+    }
+}
+
+/// Where a payload intrinsic was found (`PayloadLookupContext`).
+priv struct Lookup {
+    world: bwit_parser.WorldId
+    id: Option<bwit_parser.InterfaceId>
+    import: bool
+    key: Option<bwit_parser.WorldKey>
+}
+
+/// The streams and futures of `func`'s parameters and result, innermost first
+/// (`Function::find_futures_and_streams`).
+pub fn find_futures_and_streams(r: bwit_parser.Resolve, func: bwit_parser.Function) -> Vec<bwit_parser.TypeId> {
+    let out: Vec<bwit_parser.TypeId> = []
+    for p in func.params {
+        find_fs(r, p.ty, mut out)
+    }
+    if func.result is .Some(t) {
+        find_fs(r, t, mut out)
+    }
+    out
+}
+
+priv fn find_fs(r: bwit_parser.Resolve, ty: bwit_parser.Type, mut out: Vec<bwit_parser.TypeId>) {
+    let .Id(id) = ty else {
+        return
+    }
+    match r.types.at_view(id).kind {
+        .Record(rec) => {
+            for f in rec.fields {
+                find_fs(r, f.ty, mut out)
+            }
+        }
+        .Tuple(t) => {
+            for x in t.types {
+                find_fs(r, x, mut out)
+            }
+        }
+        .Variant(v) => {
+            for c in v.cases {
+                if c.ty is .Some(x) {
+                    find_fs(r, x, mut out)
+                }
+            }
+        }
+        .Option(t) | .List(t) | .FixedLengthList(t, _) | .Type(t) => find_fs(r, t, mut out)
+        .Map(k, v) => {
+            find_fs(r, k, mut out)
+            find_fs(r, v, mut out)
+        }
+        .Result(res) => {
+            if res.ok is .Some(x) {
+                find_fs(r, x, mut out)
+            }
+            if res.err is .Some(x) {
+                find_fs(r, x, mut out)
+            }
+        }
+        .Future(t) | .Stream(t) => {
+            if t is .Some(x) {
+                find_fs(r, x, mut out)
+            }
+            out.push(id)
+        }
+        _ => {}
+    }
+}
+
+/// `prefixed_payload`: the payload intrinsic `prefix` of `name`, if it is one.
+priv fn prefixed_payload(r: bwit_parser.Resolve, cx: Lookup, name: str, prefix: str) -> Option<PayloadInfo> {
+    let .Some((index_or_unit, func_name)) = prefixed_intrinsic(name, prefix) else {
+        return .None
+    }
+    let ty: PayloadType = if index_or_unit == "unit" {
+        if name.starts_with("[future") { .UnitFuture } else { .UnitStream }
+    } else {
+        let index = std.num.parse_u64(index_or_unit) catch { _ => return .None }
+        let function = get_function(r, cx.world, func_name, cx.id, cx.import) catch { _ => return .None }
+        let found = find_futures_and_streams(r, function)
+        let .Some(id) = found.get_cloned(index) else {
+            return .None
+        }
+        .Type { id, function: function.name.clone() }
+    }
+    let key: bwit_parser.WorldKey = match cx.key {
+        .Some(k) => k.clone()
+        .None => .Name(name.clone())
+    }
+    .Some(PayloadInfo { name: name.clone(), ty, key, interface: cx.id, imported: cx.import })
+}
+
+priv fn async_payload(r: bwit_parser.Resolve, cx: Lookup, name: str, prefix: str) -> Option<(bool, PayloadInfo)> {
+    let (async_, clean) = strip_async_lowered(name)
+    let .Some(info) = prefixed_payload(r, cx, clean, prefix) else {
+        return .None
+    }
+    .Some((async_, info))
+}
+
+priv fn i32s(n: u64) -> Vec<bwasm.ValType> {
+    let out: Vec<bwasm.ValType> = []
+    for _ in 0..n {
+        out.push(.I32)
+    }
+    out
+}
+
+/// Classifies `name` as a WIT intrinsic (`maybe_classify_wit_intrinsic`).
+priv fn classify_intrinsic(
+    r: bwit_parser.Resolve
+    world: bwit_parser.WorldId
+    name: str
+    key_and_id: Option<(bwit_parser.WorldKey, bwit_parser.InterfaceId)>
+    ty: bwasm.FuncType
+    import: bool
+) -> Option<Import> fails { Error } {
+    let (key, id): (Option<bwit_parser.WorldKey>, Option<bwit_parser.InterfaceId>) = match key_and_id {
+        .Some((k, i)) => (.Some(k.clone()), .Some(i))
+        .None => (.None, .None)
+    }
+    if strip_prefix(name, "[resource-drop]") is .Some(resource) {
+        if resource_test(r, world, id, resource) is .Some(rid) {
+            let k: bwit_parser.WorldKey = match key {
+                .Some(x) => x.clone()
+                .None => .Name(resource.clone())
+            }
+            validate_func_sig(name, ft([.I32], []), ty)?
+            return .Some(if import { .ImportedResourceDrop(k, id, rid) } else { .ExportedResourceDrop(k, rid) })
+        }
+    }
+    if !import {
+        if strip_prefix(name, "[resource-new]") is .Some(rn) {
+            if resource_test(r, world, id, rn) is .Some(rid) {
+                let k: bwit_parser.WorldKey = match key { .Some(x) => x.clone(), .None => .Name(rn.clone()) }
+                validate_func_sig(rn, ft([.I32], [.I32]), ty)?
+                return .Some(.ExportedResourceNew(k, rid))
+            }
+        }
+        if strip_prefix(name, "[resource-rep]") is .Some(rn) {
+            if resource_test(r, world, id, rn) is .Some(rid) {
+                let k: bwit_parser.WorldKey = match key { .Some(x) => x.clone(), .None => .Name(rn.clone()) }
+                validate_func_sig(rn, ft([.I32], [.I32]), ty)?
+                return .Some(.ExportedResourceRep(k, rid))
+            }
+        }
+        if strip_prefix(name, "[task-return]") is .Some(fname) {
+            let func = get_function(r, world, fname, id, import)?
+            let k: bwit_parser.WorldKey = match key { .Some(x) => x.clone(), .None => .Name(fname.clone()) }
+            return .Some(.ExportedTaskReturn(k, id, func))
+        }
+        if name == "[task-cancel]" {
+            validate_func_sig(name, ft([], []), ty)?
+            return .Some(.ExportedTaskCancel)
+        }
+    }
+    let cx = Lookup { world, id, import, key }
+    if prefixed_payload(r, cx, name, "[future-new-") is .Some(info) {
+        validate_func_sig(name, ft([], [.I64]), ty)?
+        return .Some(.FutureNew(info))
+    }
+    if async_payload(r, cx, name, "[future-write-") is .Some((a, info)) {
+        validate_func_sig(name, bwasm.FuncType { params: i32s(2), results: i32s(1) }, ty)?
+        return .Some(.FutureWrite { async_: a, info })
+    }
+    if async_payload(r, cx, name, "[future-read-") is .Some((a, info)) {
+        validate_func_sig(name, bwasm.FuncType { params: i32s(2), results: i32s(1) }, ty)?
+        return .Some(.FutureRead { async_: a, info })
+    }
+    if async_payload(r, cx, name, "[future-cancel-write-") is .Some((a, info)) {
+        validate_func_sig(name, ft([.I32], [.I32]), ty)?
+        return .Some(.FutureCancelWrite { info, async_: a })
+    }
+    if prefixed_payload(r, cx, name, "[future-forward-") is .Some(info) {
+        validate_func_sig(name, ft([.I32, .I32], []), ty)?
+        return .Some(.FutureForward(info))
+    }
+    if async_payload(r, cx, name, "[future-cancel-read-") is .Some((a, info)) {
+        validate_func_sig(name, ft([.I32], [.I32]), ty)?
+        return .Some(.FutureCancelRead { info, async_: a })
+    }
+    if prefixed_payload(r, cx, name, "[future-drop-writable-") is .Some(info) {
+        validate_func_sig(name, ft([.I32], []), ty)?
+        return .Some(.FutureDropWritable(info))
+    }
+    if prefixed_payload(r, cx, name, "[future-drop-readable-") is .Some(info) {
+        validate_func_sig(name, ft([.I32], []), ty)?
+        return .Some(.FutureDropReadable(info))
+    }
+    if prefixed_payload(r, cx, name, "[stream-new-") is .Some(info) {
+        validate_func_sig(name, ft([], [.I64]), ty)?
+        return .Some(.StreamNew(info))
+    }
+    if async_payload(r, cx, name, "[stream-write-") is .Some((a, info)) {
+        validate_func_sig(name, bwasm.FuncType { params: i32s(3), results: i32s(1) }, ty)?
+        return .Some(.StreamWrite { async_: a, info })
+    }
+    if async_payload(r, cx, name, "[stream-read-") is .Some((a, info)) {
+        validate_func_sig(name, bwasm.FuncType { params: i32s(3), results: i32s(1) }, ty)?
+        return .Some(.StreamRead { async_: a, info })
+    }
+    if async_payload(r, cx, name, "[stream-cancel-write-") is .Some((a, info)) {
+        validate_func_sig(name, ft([.I32], [.I32]), ty)?
+        return .Some(.StreamCancelWrite { info, async_: a })
+    }
+    if prefixed_payload(r, cx, name, "[stream-forward-") is .Some(info) {
+        validate_func_sig(name, ft([.I32, .I32], []), ty)?
+        return .Some(.StreamForward(info))
+    }
+    if async_payload(r, cx, name, "[stream-cancel-read-") is .Some((a, info)) {
+        validate_func_sig(name, ft([.I32], [.I32]), ty)?
+        return .Some(.StreamCancelRead { info, async_: a })
+    }
+    if prefixed_payload(r, cx, name, "[stream-drop-writable-") is .Some(info) {
+        validate_func_sig(name, ft([.I32], []), ty)?
+        return .Some(.StreamDropWritable(info))
+    }
+    if prefixed_payload(r, cx, name, "[stream-drop-readable-") is .Some(info) {
+        validate_func_sig(name, ft([.I32], []), ty)?
+        return .Some(.StreamDropReadable(info))
+    }
+    .None
+}
+
+/// The world item a core module name refers to (`module_to_interface`, legacy names).
+priv fn module_to_interface(r: bwit_parser.Resolve, module: str, items: bwit_parser.IndexMap<bwit_parser.WorldKey, bwit_parser.WorldItem>) -> (bwit_parser.WorldKey, bwit_parser.InterfaceId) fails { Error } {
+    let bare: bwit_parser.WorldKey = .Name(module.clone())
+    if items.get_cloned(bare) is .Some(.Interface { id, .. }) {
+        return (bare, id)
+    }
+    let kind = bwit_parser.parse_component_name(module) catch {
+        _ => fail err("module requires an import interface named `$module`")
+    }
+    let .Interface { r#namespace, package, interface, version } = kind else {
+        fail err("module requires an import interface named `$module`")
+    }
+    let v: Option<bwit_parser.Version> = match version {
+        .Some(t) => .Some(bwit_parser.Version.parse(t) catch { bwit_parser.VersionError { message } => fail err(message) })
+        .None => .None
+    }
+    let pkgname = bwit_parser.PackageName { r#namespace: r#namespace.clone(), name: package.clone(), version: v.clone() }
+    if r.package_names.get_cloned(pkgname) is .Some(pkg) {
+        if r.packages.at_view(pkg).interfaces.get_cloned(interface) is .Some(id) {
+            let key: bwit_parser.WorldKey = .Interface(id)
+            if items.contains(key) {
+                return (key, id)
+            }
+            for k in items.keys {
+                if k is .Interface(i) {
+                    if r.interfaces.at_view(i).clone_of == .Some(id) {
+                        return (.Interface(i), i)
+                    }
+                }
+            }
+        }
+    }
+    for k in items.keys {
+        let .Interface(id) = k else { continue }
+        let iface = r.interfaces.at_view(id)
+        if (iface.name ?? "") != interface {
+            continue
+        }
+        let p = r.packages.at_view(iface.package ?? bwit_parser.PackageId.from_index(0))
+        if p.name.r#namespace != r#namespace || p.name.name != package {
+            continue
+        }
+        let .Some(mv) = v else { continue }
+        let .Some(pv) = p.name.version else { continue }
+        let (mc, _) = bwit_parser.version_compat_track(mv)
+        let (pc, _) = bwit_parser.version_compat_track(pv)
+        if mc == pc {
+            return (k.clone(), id)
+        }
+    }
+    fail err("module requires an import interface named `$module`")
+}
+
+/// Classifies one import (`classify` and `classify_component_model_import`).
+priv fn classify_import(r: bwit_parser.Resolve, world: bwit_parser.WorldId, module: str, name: str, ty: bwasm.FuncType) -> Import fails { Error } {
+    if module.starts_with("cm32p2") {
+        fail err("the standard32 name mangling is not supported")
+    }
+    if module == "env" || module == "__main_module__" {
+        fail err("`$module` imports are not supported")
+    }
+    let w = r.worlds.at_view(world)
+    if module == "$$root" {
+        if name == "[error-context-drop]" {
+            validate_func_sig(name, ft([.I32], []), ty)?
+            return .ErrorContextDrop
+        }
+        if name == "[backpressure-inc]" {
+            validate_func_sig(name, ft([], []), ty)?
+            return .BackpressureInc
+        }
+        if name == "[backpressure-dec]" {
+            validate_func_sig(name, ft([], []), ty)?
+            return .BackpressureDec
+        }
+        if name == "[waitable-set-new]" {
+            validate_func_sig(name, ft([], [.I32]), ty)?
+            return .WaitableSetNew
+        }
+        if match_optional_type_suffix(name, "[waitable-set-wait") is .Some(rt) {
+            validate_func_sig(name, ft([.I32, rt], [.I32]), ty)?
+            return .WaitableSetWait
+        }
+        if match_optional_type_suffix(name, "[waitable-set-poll") is .Some(rt) {
+            validate_func_sig(name, ft([.I32, rt], [.I32]), ty)?
+            return .WaitableSetPoll
+        }
+        if name == "[waitable-set-drop]" {
+            validate_func_sig(name, ft([.I32], []), ty)?
+            return .WaitableSetDrop
+        }
+        if name == "[waitable-join]" {
+            validate_func_sig(name, ft([.I32, .I32], []), ty)?
+            return .WaitableJoin
+        }
+        if name == "[subtask-drop]" {
+            validate_func_sig(name, ft([.I32], []), ty)?
+            return .SubtaskDrop
+        }
+        let (sa, sclean) = strip_async_lowered(name)
+        if sclean == "[subtask-cancel]" {
+            validate_func_sig(name, ft([.I32], [.I32]), ty)?
+            return .SubtaskCancel { async_: sa }
+        }
+        let ecn: Option<StringEncoding> = match name {
+            "[error-context-new-utf8]" => .Some(.UTF8)
+            "[error-context-new-utf16]" => .Some(.UTF16)
+            "[error-context-new-latin1+utf16]" => .Some(.CompactUTF16)
+            _ => .None
+        }
+        if ecn is .Some(encoding) {
+            validate_func_sig(name, ft([.I32, .I32], [.I32]), ty)?
+            return .ErrorContextNew { encoding }
+        }
+        let ecd: Option<StringEncoding> = match name {
+            "[error-context-debug-message-utf8]" => .Some(.UTF8)
+            "[error-context-debug-message-utf16]" => .Some(.UTF16)
+            "[error-context-debug-message-latin1+utf16]" => .Some(.CompactUTF16)
+            _ => .None
+        }
+        if ecd is .Some(encoding) {
+            validate_func_sig(name, ft([.I32, .I32], []), ty)?
+            return .ErrorContextDebugMessage { encoding }
+        }
+        if parse_context_name(name, "[context-get-") is .Some((sty, slot)) {
+            validate_func_sig(name, ft([], [sty]), ty)?
+            return .ContextGet { ty: sty, slot }
+        }
+        if parse_context_name(name, "[context-set-") is .Some((sty, slot)) {
+            validate_func_sig(name, ft([sty], []), ty)?
+            return .ContextSet { ty: sty, slot }
+        }
+        if name.starts_with("[thread-") {
+            fail err("the thread intrinsic `$name` is not supported")
+        }
+        let (async_, key_name) = strip_async_lowered(name)
+        let abi: bwit_parser.AbiVariant = if async_ { .GuestImportAsync } else { .GuestImport }
+        let key: bwit_parser.WorldKey = .Name(key_name.clone())
+        if w.imports.get_cloned(key) is .Some(.Function(func)) {
+            validate_func(r, ty, func, abi)?
+            return .WorldFunc(key, func.name.clone(), abi)
+        }
+        if classify_intrinsic(r, world, name, .None, ty, true)? is .Some(i) {
+            return i
+        }
+        if w.imports.contains(key) {
+            fail err("expected world top-level import `$name` to be a function")
+        }
+        fail err("no top-level imported function `$name` specified")
+    }
+    if module == "[export]$$root" {
+        if classify_intrinsic(r, world, name, .None, ty, false)? is .Some(i) {
+            return i
+        }
+    }
+    if strip_prefix(module, "[export]") is .Some(iname) {
+        let (key, id) = module_to_interface(r, iname, w.exports)?
+        if classify_intrinsic(r, world, name, .Some((key, id)), ty, false)? is .Some(i) {
+            return i
+        }
+        fail err("unknown function `$name`")
+    }
+    let (key, id) = module_to_interface(r, module, w.imports)?
+    let (async_, fname) = strip_async_lowered(name)
+    let abi: bwit_parser.AbiVariant = if async_ { .GuestImportAsync } else { .GuestImport }
+    if r.interfaces.at_view(id).functions.get_cloned(fname) is .Some(f) {
+        validate_func(r, ty, f, abi) catch {
+            Error { message } => fail err("failed to validate import interface `${r.name_world_key(key)}`: $message")
+        }
+        return .InterfaceFunc(key, id, f.name.clone(), abi)
+    }
+    if classify_intrinsic(r, world, name, .Some((key.clone(), id)), ty, true)? is .Some(i) {
+        return i
+    }
+    fail err("import interface `$module` is missing function `$name` that is required by the module")
+}
+
+/// The legacy core export name of a function (`Function::legacy_core_export_name`).
+priv fn legacy_core_export_name(func: bwit_parser.Function, interface: Option<str>) -> str {
+    match interface {
+        .Some(i) => "$i#${func.name}"
+        .None => func.name.clone()
+    }
+}
+
+priv fn match_wit_export(r: bwit_parser.Resolve, world: bwit_parser.WorldId, export_name: str, exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) -> Option<(bwit_parser.WorldKey, Option<bwit_parser.InterfaceId>, bwit_parser.Function)> {
+    let w = r.worlds.at_view(world)
+    for name in exports.items {
+        match w.exports.get_cloned(name) {
+            .Some(.Function(f)) => {
+                if legacy_core_export_name(f, .None) == export_name {
+                    return .Some((name.clone(), .None, f))
+                }
+            }
+            .Some(.Interface { id, .. }) => {
+                let s = r.name_world_key(name)
+                for f in r.interfaces.at_view(id).functions.values {
+                    if legacy_core_export_name(f, .Some(s.clone())) == export_name {
+                        return .Some((name.clone(), .Some(id), f.clone()))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn match_wit_resource_dtor(r: bwit_parser.Resolve, world: bwit_parser.WorldId, export_name: str, exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) -> Option<bwit_parser.TypeId> {
+    let w = r.worlds.at_view(world)
+    for name in exports.items {
+        let .Some(.Interface { id, .. }) = w.exports.get_cloned(name) else { continue }
+        let s = r.name_world_key(name)
+        let .Some(rest) = strip_prefix(export_name, s) else { continue }
+        let .Some(res) = strip_prefix(rest, "#[dtor]") else { continue }
+        let .Some(t) = r.interfaces.at_view(id).types.get_cloned(res) else { continue }
+        if r.types.at_view(t).kind is .Resource {
+            return .Some(t)
+        }
+    }
+    .None
+}
+
+/// Classifies one export (`ExportMap::classify`).
+priv fn classify_export(r: bwit_parser.Resolve, world: bwit_parser.WorldId, exports: bwit_parser.IndexSet<bwit_parser.WorldKey>, name: str, kind: bwasm.ExportKind, func_ty: Option<bwasm.FuncType>, memory: Option<bwasm.MemoryType>) -> Option<Export> fails { Error } {
+    if name == "canonical_abi_realloc" {
+        return .Some(.GeneralPurposeRealloc)
+    }
+    if name == "cabi_import_realloc" {
+        return .Some(.GeneralPurposeImportRealloc)
+    }
+    if name == "cabi_export_realloc" {
+        return .Some(.GeneralPurposeExportRealloc)
+    }
+    if name == "cabi_realloc_adapter" {
+        return .Some(.ReallocForAdapter)
+    }
+    if name.starts_with("cm32p2") {
+        fail err("the standard32 name mangling is not supported")
+    }
+    match kind {
+        .Func => {}
+        .Memory => {
+            if name == "memory" {
+                if memory is .Some(m) {
+                    return .Some(.Memory(m))
+                }
+            }
+            return .None
+        }
+        .Table => {
+            if name == "__indirect_function_table" {
+                return .Some(.IndirectFunctionTable)
+            }
+            return .None
+        }
+        _ => return .None
+    }
+    let .Some(ty) = func_ty else {
+        return .None
+    }
+    if name == "cabi_realloc" {
+        validate_func_sig(name, bwasm.FuncType { params: i32s(4), results: i32s(1) }, ty)?
+        return .Some(.GeneralPurposeRealloc)
+    }
+    if name == "_initialize" {
+        validate_func_sig(name, ft([], []), ty)?
+        return .Some(.Initialize)
+    }
+    if name == "__wasm_component_model_task_hook" {
+        fail err("the task hook export is not supported")
+    }
+    let (abi, inner): (bwit_parser.AbiVariant, str) = if strip_prefix(name, "[async-lift]") is .Some(n) {
+        (.GuestExportAsync, n)
+    } else if strip_prefix(name, "[async-lift-stackful]") is .Some(n) {
+        (.GuestExportAsyncStackful, n)
+    } else {
+        (.GuestExport, name.clone())
+    }
+    if match_wit_export(r, world, inner, exports) is .Some((key, id, f)) {
+        validate_func(r, ty, f, abi) catch {
+            Error { message } => fail err("failed to validate export for `${r.name_world_key(key)}`: $message")
+        }
+        return match id {
+            .Some(i) => .Some(.InterfaceFunc(key, i, f.name.clone(), abi))
+            .None => .Some(.WorldFunc(key, f.name.clone(), abi))
+        }
+    }
+    if strip_prefix(inner, "cabi_post_") is .Some(rest) {
+        if match_wit_export(r, world, rest, exports) is .Some((key, id, f)) {
+            let sig = r.wasm_signature(.GuestExport, f)
+            let post = bwit_parser.WasmSignature { params: sig.results.clone(), results: [], indirect_params: sig.indirect_params, retptr: sig.retptr }
+            validate_func_sig("${f.name} post-return", sig_type(post), ty)?
+            return match id {
+                .Some(_) => .Some(.InterfaceFuncPostReturn(key, f.name.clone()))
+                .None => .Some(.WorldFuncPostReturn(key))
+            }
+        }
+    }
+    if strip_prefix(name, "[callback][async-lift]") is .Some(suffix) {
+        if match_wit_export(r, world, suffix, exports) is .Some((key, id, f)) {
+            validate_func_sig(name, bwasm.FuncType { params: i32s(3), results: i32s(1) }, ty)?
+            return if id.is_some() { .Some(.InterfaceFuncCallback(key, f.name.clone())) } else { .Some(.WorldFuncCallback(key)) }
+        }
+    }
+    if match_wit_resource_dtor(r, world, inner, exports) is .Some(dtor) {
+        validate_func_sig(name, ft([.I32], []), ty)?
+        return .Some(.ResourceDtor(dtor))
+    }
+    .None
+}
+
+/// Classifies every import and export of `bytes` (`ValidatedModule::new`, `validate_module`).
+pub fn validate_module(r: bwit_parser.Resolve, world: bwit_parser.WorldId, bytes: [u8], exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) -> ValidatedModule fails { Error } {
+    let m = bwasm.read.parse_module(bytes) catch {
+        bwasm.Error { offset, message } => fail err("module was not valid: $message (at offset 0x${bwasm.hex(offset)})")
+    }
+    let ret = ValidatedModule { imports: ImportMap { names: bwit_parser.IndexMap.new() }, exports: ExportMap { names: bwit_parser.IndexMap.new() } }
+    let func_types: Vec<u32> = []
+    let memories: Vec<bwasm.MemoryType> = []
+    for imp in m.import_list() {
+        let ty_index = match imp.ty {
+            .Function(t) => t
+            .Memory(mt) => {
+                memories.push(mt)
+                fail err("failed to resolve import `${imp.module}::${imp.name}`: importing memory is not supported")
+            }
+            _ => fail err("failed to resolve import `${imp.module}::${imp.name}`: module is only allowed to import functions")
+        }
+        func_types.push(ty_index)
+        let fty = m.types[ty_index.to_u64()].clone()
+        let item = classify_import(r, world, imp.module, imp.name, fty) catch {
+            Error { message } => fail err("failed to resolve import `${imp.module}::${imp.name}`: $message")
+        }
+        if !ret.imports.names.contains(imp.module) {
+            let _ = ret.imports.names.insert(imp.module.clone(), bwit_parser.IndexMap.new())
+        }
+        let .Some(mi) = ret.imports.names.get_index_of(imp.module) else { continue }
+        if ret.imports.names.values[mi].contains(imp.name) {
+            fail err("module has duplicate import for `${imp.module}::${imp.name}`")
+        }
+        let _ = ret.imports.names.values[mi].insert(imp.name.clone(), item)
+    }
+    for f in m.functions {
+        func_types.push(f)
+    }
+    for mt in m.memories {
+        memories.push(mt)
+    }
+    for e in m.exports {
+        let fty: Option<bwasm.FuncType> = if e.kind == .Func {
+            match func_types.get_cloned(e.index.to_u64()) {
+                .Some(t) => .Some(m.types[t.to_u64()].clone())
+                .None => .None
+            }
+        } else {
+            .None
+        }
+        let mem: Option<bwasm.MemoryType> = if e.kind == .Memory { memories.get_cloned(e.index.to_u64()) } else { .None }
+        let item = classify_export(r, world, exports, e.name, e.kind, fty, mem) catch {
+            Error { message } => fail err("failed to classify export `${e.name}`: $message")
+        }
+        if item is .Some(x) {
+            let _ = ret.exports.names.insert(e.name.clone(), x)
+        }
+    }
+    ret.exports.validate(r, world, exports)?
+    ret
+}
+
+priv fn ExportMap.find_name(m: ExportMap, pred: (Export) -> bool) -> Option<str> {
+    for i in 0..m.names.len() {
+        if pred(m.names.values[i]) {
+            return .Some(m.names.keys[i].clone())
+        }
+    }
+    .None
+}
+
+/// Checks that the exports cover the world (`ExportMap::validate`).
+priv fn ExportMap.validate(m: ExportMap, r: bwit_parser.Resolve, world: bwit_parser.WorldId, exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) fails { Error } {
+    let memories: u64 = 0
+    for v in m.names.values {
+        if v is .Memory(_) {
+            memories += 1
+        }
+    }
+    if memories > 1 {
+        fail err("cannot componentize module that exports multiple memories")
+    }
+    for i in 0..m.names.len() {
+        let name = m.names.keys[i]
+        match m.names.values[i] {
+            .WorldFunc(_, _, .GuestExportAsync) => {
+                if !(m.names.get_cloned("[callback]$name") is .Some(.WorldFuncCallback(_))) {
+                    fail err("missing callback for `$name`")
+                }
+            }
+            .InterfaceFunc(_, _, _, .GuestExportAsync) => {
+                if !(m.names.get_cloned("[callback]$name") is .Some(.InterfaceFuncCallback(_, _))) {
+                    fail err("missing callback for `$name`")
+                }
+            }
+            _ => {}
+        }
+    }
+    let w = r.worlds.at_view(world)
+    for export in exports.items {
+        match w.exports.get_cloned(export) {
+            .Some(.Interface { id, .. }) => {
+                for fname in r.interfaces.at_view(id).functions.keys {
+                    let found = false
+                    for v in m.names.values {
+                        if v is .InterfaceFunc(_, iid, s, _) {
+                            if iid == id && s == fname {
+                                found = true
+                            }
+                        }
+                    }
+                    if !found {
+                        fail err("failed to find export of interface `${r.name_world_key(export)}` function `$fname`")
+                    }
+                }
+            }
+            .Some(.Function(f)) => {
+                let found = false
+                for v in m.names.values {
+                    if v is .WorldFunc(_, s, _) {
+                        if s == f.name {
+                            found = true
+                        }
+                    }
+                }
+                if !found {
+                    fail err("failed to find export of function `${f.name}`")
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---- lookups (`ExportMap` methods) ----
+
+pub fn ExportMap.post_return(m: ExportMap, key: bwit_parser.WorldKey, func: bwit_parser.Function) -> Option<str> {
+    for i in 0..m.names.len() {
+        match m.names.values[i] {
+            .WorldFuncPostReturn(k) => if k == key { return .Some(m.names.keys[i].clone()) }
+            .InterfaceFuncPostReturn(k, f) => if k == key && f == func.name { return .Some(m.names.keys[i].clone()) }
+            _ => {}
+        }
+    }
+    .None
+}
+
+pub fn ExportMap.callback(m: ExportMap, key: bwit_parser.WorldKey, func: bwit_parser.Function) -> Option<str> {
+    for i in 0..m.names.len() {
+        match m.names.values[i] {
+            .WorldFuncCallback(k) => if k == key { return .Some(m.names.keys[i].clone()) }
+            .InterfaceFuncCallback(k, f) => if k == key && f == func.name { return .Some(m.names.keys[i].clone()) }
+            _ => {}
+        }
+    }
+    .None
+}
+
+pub fn ExportMap.abi(m: ExportMap, key: bwit_parser.WorldKey, func: bwit_parser.Function) -> Option<bwit_parser.AbiVariant> {
+    for v in m.names.values {
+        match v {
+            .WorldFunc(k, f, abi) => if k == key && f == func.name { return .Some(abi) }
+            .InterfaceFunc(k, _, f, abi) => if k == key && f == func.name { return .Some(abi) }
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn ExportMap.first(m: ExportMap, which: u8) -> Option<str> {
+    for i in 0..m.names.len() {
+        let hit = match m.names.values[i] {
+            .GeneralPurposeRealloc => which == 0
+            .GeneralPurposeExportRealloc => which == 1
+            .GeneralPurposeImportRealloc => which == 2
+            .Memory(_) => which == 3
+            .Initialize => which == 4
+            .WasmTaskHook => which == 5
+            .IndirectFunctionTable => which == 6
+            _ => false
+        }
+        if hit {
+            return .Some(m.names.keys[i].clone())
+        }
+    }
+    .None
+}
+
+pub fn ExportMap.general_purpose_realloc(m: ExportMap) -> Option<str> {
+    m.first(0)
+}
+
+pub fn ExportMap.export_realloc_for(m: ExportMap, key: bwit_parser.WorldKey, func: str) -> Option<str> {
+    let _ = key.clone()
+    let _ = func.len()
+    if m.first(1) is .Some(n) {
+        return .Some(n)
+    }
+    m.general_purpose_realloc()
+}
+
+pub fn ExportMap.import_realloc_fallback(m: ExportMap) -> Option<str> {
+    if m.first(2) is .Some(n) {
+        return .Some(n)
+    }
+    m.general_purpose_realloc()
+}
+
+pub fn ExportMap.import_realloc_for(m: ExportMap, interface: Option<bwit_parser.InterfaceId>, func: str) -> Option<str> {
+    let _ = interface
+    let _ = func.len()
+    m.import_realloc_fallback()
+}
+
+pub fn ExportMap.memory(m: ExportMap) -> Option<str> {
+    m.first(3)
+}
+
+pub fn ExportMap.initialize(m: ExportMap) -> Option<str> {
+    m.first(4)
+}
+
+pub fn ExportMap.wasm_task_hook(m: ExportMap) -> Option<str> {
+    m.first(5)
+}
+
+pub fn ExportMap.resource_dtor(m: ExportMap, ty: bwit_parser.TypeId) -> Option<str> {
+    for i in 0..m.names.len() {
+        if m.names.values[i] is .ResourceDtor(t) {
+            if t == ty {
+                return .Some(m.names.keys[i].clone())
+            }
+        }
+    }
+    .None
+}

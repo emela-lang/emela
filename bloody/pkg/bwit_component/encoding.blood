@@ -1,0 +1,1323 @@
+namespace bwit_component
+
+// `encoding.rs` and `encoding/fixup.rs`: the component around one core module that exports its
+// memory (and so needs the shim and fixup modules for every lowering that uses memory). Adapters,
+// libraries, task hooks, `shim_return_call_ref` and debug names (all off by default) are not
+// supported.
+
+pub const OPT_MEMORY: u8 = 1
+pub const OPT_REALLOC: u8 = 2
+pub const OPT_STRING_ENCODING: u8 = 4
+pub const OPT_ASYNC: u8 = 8
+
+const CONTENTS_STRING: u8 = 1
+const CONTENTS_NEEDS_MEMORY: u8 = 2
+
+/// The name the shim module exports its table under (`INDIRECT_TABLE_NAME`).
+const INDIRECT_TABLE_NAME: str = "$$imports"
+
+/// What a type holds that lifting or lowering cares about (`TypeContents::for_type`).
+priv fn type_contents(r: bwit_parser.Resolve, ty: bwit_parser.Type) -> u8 {
+    match ty {
+        .String => CONTENTS_STRING
+        .Id(id) => match r.types.at_view(id).kind {
+            .Record(rec) => {
+                let c: u8 = 0
+                for f in rec.fields {
+                    c |= type_contents(r, f.ty)
+                }
+                c
+            }
+            .Tuple(t) => {
+                let c: u8 = 0
+                for x in t.types {
+                    c |= type_contents(r, x)
+                }
+                c
+            }
+            .Option(t) | .FixedLengthList(t, _) | .Type(t) => type_contents(r, t)
+            .Result(res) => opt_contents(r, res.ok) | opt_contents(r, res.err)
+            .Variant(v) => {
+                let c: u8 = 0
+                for case in v.cases {
+                    c |= opt_contents(r, case.ty)
+                }
+                c
+            }
+            .List(t) => type_contents(r, t) | CONTENTS_NEEDS_MEMORY
+            .Map(k, v) => type_contents(r, k) | type_contents(r, v) | CONTENTS_NEEDS_MEMORY
+            _ => 0
+        }
+        _ => 0
+    }
+}
+
+priv fn opt_contents(r: bwit_parser.Resolve, ty: Option<bwit_parser.Type>) -> u8 {
+    match ty {
+        .Some(t) => type_contents(r, t)
+        .None => 0
+    }
+}
+
+priv fn lower_options(c: u8) -> u8 {
+    let o: u8 = 0
+    if c & CONTENTS_NEEDS_MEMORY != 0 {
+        o |= OPT_MEMORY | OPT_REALLOC
+    }
+    if c & CONTENTS_STRING != 0 {
+        o |= OPT_MEMORY | OPT_STRING_ENCODING | OPT_REALLOC
+    }
+    o
+}
+
+priv fn lift_options(c: u8) -> u8 {
+    let o: u8 = 0
+    if c & CONTENTS_NEEDS_MEMORY != 0 {
+        o |= OPT_MEMORY
+    }
+    if c & CONTENTS_STRING != 0 {
+        o |= OPT_MEMORY | OPT_STRING_ENCODING
+    }
+    o
+}
+
+priv fn params_contents(r: bwit_parser.Resolve, func: bwit_parser.Function) -> u8 {
+    let c: u8 = 0
+    for p in func.params {
+        c |= type_contents(r, p.ty)
+    }
+    c
+}
+
+/// `RequiredOptions::for_import`.
+pub fn options_for_import(r: bwit_parser.Resolve, func: bwit_parser.Function, abi: bwit_parser.AbiVariant) -> u8 {
+    let sig = r.wasm_signature(abi, func)
+    let o = lift_options(params_contents(r, func)) | lower_options(opt_contents(r, func.result))
+    if sig.retptr || sig.indirect_params {
+        o |= OPT_MEMORY
+    }
+    if abi == .GuestImportAsync {
+        o |= OPT_ASYNC
+    }
+    o
+}
+
+/// `task_return_options_and_type`: the options of `task.return` for `func` and its signature.
+priv fn task_return_options_and_type(r: bwit_parser.Resolve, func: bwit_parser.Function) -> (u8, bwit_parser.WasmSignature) {
+    let params: Vec<bwit_parser.Param> = []
+    if func.result is .Some(t) {
+        params.push(bwit_parser.Param { name: "a", ty: t })
+    }
+    let tmp = bwit_parser.Function { name: "", kind: .Freestanding, params, result: .None }
+    let o = options_for_import(r, func, .GuestImport) & ~OPT_REALLOC
+    (o, r.wasm_signature(.GuestImport, tmp))
+}
+
+/// `RequiredOptions::for_export`.
+priv fn options_for_export(r: bwit_parser.Resolve, func: bwit_parser.Function, abi: bwit_parser.AbiVariant) -> u8 {
+    let sig = r.wasm_signature(abi, func)
+    let o = lower_options(params_contents(r, func)) | lift_options(opt_contents(r, func.result))
+    if sig.retptr || sig.indirect_params {
+        o |= OPT_MEMORY
+        if sig.indirect_params {
+            o |= OPT_REALLOC
+        }
+    }
+    if abi == .GuestExportAsync || abi == .GuestExportAsyncStackful {
+        o |= OPT_ASYNC
+        let (t, _) = task_return_options_and_type(r, func)
+        o |= t
+    }
+    o
+}
+
+/// The four payload intrinsics that move values (`PayloadFuncKind`).
+@derive(Copy, Eq, Hash)
+pub enum PayloadFuncKind {
+    FutureWrite
+    FutureRead
+    StreamWrite
+    StreamRead
+}
+
+/// `RequiredOptions::for_payload`.
+priv fn options_for_payload(r: bwit_parser.Resolve, info: PayloadInfo, kind: PayloadFuncKind, async_: bool) -> u8 {
+    let payload = info.payload(r)
+    let read = kind == .StreamRead || kind == .FutureRead
+    let params: Vec<bwit_parser.Param> = []
+    let result: Option<bwit_parser.Type> = .None
+    if read {
+        result = payload
+    } else if payload is .Some(t) {
+        params.push(bwit_parser.Param { name: "a", ty: t })
+    }
+    let f = bwit_parser.Function { name: "", kind: .Freestanding, params, result }
+    let abi: bwit_parser.AbiVariant = if async_ { .GuestImportAsync } else { .GuestImport }
+    OPT_MEMORY | options_for_import(r, f, abi)
+}
+
+/// The canonical options for `options` (`RequiredOptions::into_iter`).
+priv fn canon_options(o: u8, encoding: StringEncoding, memory: Option<u32>, realloc: Option<u32>) -> Vec<bwasm.CanonicalOption> fails { Error } {
+    let out: Vec<bwasm.CanonicalOption> = []
+    if o & OPT_MEMORY != 0 {
+        let .Some(m) = memory else {
+            fail err("module does not export a memory named `memory`")
+        }
+        out.push(.Memory(m))
+    }
+    if o & OPT_REALLOC != 0 {
+        let .Some(f) = realloc else {
+            fail err("module does not export a function named `cabi_realloc`")
+        }
+        out.push(.Realloc(f))
+    }
+    if o & OPT_STRING_ENCODING != 0 {
+        out.push(encoding.option())
+    }
+    if o & OPT_ASYNC != 0 {
+        out.push(.Async)
+    }
+    out
+}
+
+priv fn to_core(t: bwit_parser.WasmType) -> bwasm.ValType {
+    match t {
+        .I32 | .Pointer | .Length => .I32
+        .I64 | .PointerOrI64 => .I64
+        .F32 => .F32
+        .F64 => .F64
+    }
+}
+
+/// A key for a core function type: its parameter and result types as text.
+priv fn sig_key(params: [bwasm.ValType], results: [bwasm.ValType]) -> str {
+    let s = ""
+    for p in params {
+        s.push(p.to_text())
+        s.push(" ")
+    }
+    s.push("->")
+    for p in results {
+        s.push(" ")
+        s.push(p.to_text())
+    }
+    s
+}
+
+priv fn sig_vals(ts: Vec<bwit_parser.WasmType>) -> Vec<bwasm.ValType> {
+    let out: Vec<bwasm.ValType> = []
+    for t in ts {
+        out.push(to_core(t))
+    }
+    out
+}
+
+/// `import-func-x` or `import-method-r-x`: a kebab name for a function import of a shim
+/// component (`import_func_name`).
+priv fn import_func_name(f: bwit_parser.Function) -> str {
+    match f.kind {
+        .Freestanding | .AsyncFreestanding => "import-func-${f.item_name()}"
+        _ => {
+            let s = f.name.replace("[", "").replace("]", "-").replace(".", "-")
+            "import-$s"
+        }
+    }
+}
+
+// ---- shims ----
+
+/// What a shim function stands for (`ShimKind`, for the main module).
+@derive(Eq, Hash)
+priv enum ShimKind {
+    IndirectLowering { interface: Option<str>, index: u64, encoding: StringEncoding }
+    ResourceDtor { export: str }
+    PayloadFunc { info: PayloadInfo, kind: PayloadFuncKind }
+    WaitableSetWait
+    WaitableSetPoll
+    TaskReturn { interface: Option<bwit_parser.InterfaceId>, func: str, result: Option<bwit_parser.Type>, encoding: StringEncoding }
+    ErrorContextNew { encoding: StringEncoding }
+    ErrorContextDebugMessage { encoding: StringEncoding }
+    Realloc { export: str }
+}
+
+priv struct Shim {
+    options: u8
+    name: str
+    debug_name: str
+    kind: ShimKind
+    sig: bwit_parser.WasmSignature
+}
+
+priv struct Shims {
+    shims: bwit_parser.IndexMap<ShimKind, Shim>
+}
+
+priv fn Shims.push(mut s: Shims, move shim: Shim) {
+    if !s.shims.contains(shim.kind) {
+        let k = shim.kind.clone()
+        let _ = s.shims.insert(k, move shim)
+    }
+}
+
+priv fn Shims.next_name(s: Shims) -> str {
+    "${s.shims.len()}"
+}
+
+priv fn sig(move params: Vec<bwit_parser.WasmType>, move results: Vec<bwit_parser.WasmType>) -> bwit_parser.WasmSignature {
+    bwit_parser.WasmSignature { params, results, indirect_params: false, retptr: false }
+}
+
+priv fn i32w(n: u64) -> Vec<bwit_parser.WasmType> {
+    let out: Vec<bwit_parser.WasmType> = []
+    for _ in 0..n {
+        out.push(.I32)
+    }
+    out
+}
+
+/// The realloc a payload intrinsic uses (`payload_realloc_name`).
+priv fn payload_realloc_name(w: ComponentWorld, info: PayloadInfo) -> Option<str> {
+    match info.ty {
+        .Type { function, .. } => {
+            if info.imported {
+                w.info.exports.import_realloc_for(info.interface, function)
+            } else {
+                w.info.exports.export_realloc_for(info.key, function)
+            }
+        }
+        _ => .None
+    }
+}
+
+/// A shim for the `realloc` a lowering at `site` uses, when it needs one (`push_realloc`).
+/// `before` is `ReallocSite::BeforeInstantiation`; after instantiation no shim is needed
+/// without a task hook.
+priv fn Shims.push_realloc(mut s: Shims, before: bool, options: u8, export: Option<str>) {
+    if options & OPT_REALLOC == 0 || !before {
+        return
+    }
+    let .Some(e) = export else {
+        return
+    }
+    s.push(Shim {
+        name: s.next_name()
+        debug_name: "realloc-main-$e"
+        options: 0
+        kind: .Realloc { export: e.clone() }
+        sig: sig(i32w(4), i32w(1))
+    })
+}
+
+/// Collects the shims the main module needs (`Shims::append_indirect`).
+priv fn Shims.append_indirect(mut s: Shims, cx: Cx) fails { Error } {
+    let r = cx.r
+    for (module, field, import) in cx.w.info.imports.each() {
+        match import {
+            .ExportedTaskReturn(key, interface, func) => {
+                let (options, tsig) = task_return_options_and_type(r, func)
+                if options == 0 {
+                    continue
+                }
+                let .Some(encoding) = cx.metadata.export_encodings.get(r, key, func.name) else {
+                    fail err("missing component metadata for export of `$module::$field`")
+                }
+                s.push(Shim {
+                    name: s.next_name()
+                    debug_name: "task-return-${func.name}"
+                    options
+                    kind: .TaskReturn { interface, func: func.name.clone(), result: func.result, encoding }
+                    sig: tsig
+                })
+            }
+            .FutureWrite { async_, info } => s.payload_push(cx, module, async_, info, .FutureWrite, i32w(2))
+            .FutureRead { async_, info } => s.payload_push(cx, module, async_, info, .FutureRead, i32w(2))
+            .StreamWrite { async_, info } => s.payload_push(cx, module, async_, info, .StreamWrite, i32w(3))
+            .StreamRead { async_, info } => s.payload_push(cx, module, async_, info, .StreamRead, i32w(3))
+            .WaitableSetWait => s.push(Shim { name: s.next_name(), debug_name: "waitable-set.wait", options: 0, kind: .WaitableSetWait, sig: sig(i32w(2), i32w(1)) })
+            .WaitableSetPoll => s.push(Shim { name: s.next_name(), debug_name: "waitable-set.poll", options: 0, kind: .WaitableSetPoll, sig: sig(i32w(2), i32w(1)) })
+            .ErrorContextNew { encoding } => {
+                s.push(Shim { name: s.next_name(), debug_name: "error-new", options: OPT_MEMORY | OPT_STRING_ENCODING, kind: .ErrorContextNew { encoding }, sig: sig(i32w(2), i32w(1)) })
+            }
+            .ErrorContextDebugMessage { encoding } => {
+                let options = OPT_MEMORY | OPT_STRING_ENCODING | OPT_REALLOC
+                s.push(Shim { name: s.next_name(), debug_name: "error-debug-message", options, kind: .ErrorContextDebugMessage { encoding }, sig: sig(i32w(2), []) })
+                s.push_realloc(false, options, cx.w.info.exports.import_realloc_fallback())
+            }
+            .InterfaceFunc(key, _, name, abi) => s.wit_func(cx, module, field, key, name, .Some(r.name_world_key(key)), abi)?
+            .WorldFunc(key, name, abi) => s.wit_func(cx, module, field, key, name, .None, abi)?
+            _ => {}
+        }
+    }
+    for i in 0..cx.w.info.exports.names.len() {
+        let .ResourceDtor(id) = cx.w.info.exports.names.values[i] else { continue }
+        let export_name = cx.w.info.exports.names.keys[i].clone()
+        let resource: str = (r.types.at_view(id).name ?? "").clone()
+        s.push(Shim { name: s.next_name(), debug_name: "dtor-$resource", options: 0, kind: .ResourceDtor { export: export_name }, sig: sig(i32w(1), []) })
+    }
+}
+
+/// `append_indirect_payload_push`.
+priv fn Shims.payload_push(mut s: Shims, cx: Cx, module: str, async_: bool, info: PayloadInfo, kind: PayloadFuncKind, params: Vec<bwit_parser.WasmType>) {
+    let options = options_for_payload(cx.r, info, kind, async_)
+    s.push(Shim {
+        name: s.next_name()
+        debug_name: "$module-${info.name}"
+        options
+        kind: .PayloadFunc { info: info.clone(), kind }
+        sig: sig(params.clone(), i32w(1))
+    })
+    s.push_realloc(false, options, payload_realloc_name(cx.w, info))
+}
+
+/// `append_indirect_wit_func`.
+priv fn Shims.wit_func(mut s: Shims, cx: Cx, module: str, field: str, key: bwit_parser.WorldKey, name: str, interface_key: Option<str>, abi: bwit_parser.AbiVariant) fails { Error } {
+    let .Some(ii) = cx.w.import_map.get_view(interface_key) else {
+        fail err("missing import `$module`")
+    }
+    let lkey = (name.clone(), abi)
+    let .Some(index) = ii.lowerings.get_index_of(lkey) else {
+        fail err("missing lowering of `$name`")
+    }
+    match ii.lowerings.values[index] {
+        .ResourceDrop(_) => {}
+        .Direct { options } => s.push_realloc(true, options, cx.w.info.exports.import_realloc_for(ii.interface, name))
+        .Indirect { sig: wsig, options } => {
+            let .Some(encoding) = cx.metadata.import_encodings.get(cx.r, key, name) else {
+                fail err("missing component metadata for import of `$module::$field`")
+            }
+            s.push(Shim {
+                name: s.next_name()
+                debug_name: "indirect-$module-$field"
+                options
+                kind: .IndirectLowering { interface: interface_key.clone(), index, encoding }
+                sig: wsig.clone()
+            })
+            s.push_realloc(false, options, cx.w.info.exports.import_realloc_for(ii.interface, name))
+        }
+    }
+}
+
+// ---- the encoding state ----
+
+/// What the encoder reads and never changes.
+pub struct Cx {
+    pub r: bwit_parser.Resolve
+    pub world: bwit_parser.WorldId
+    pub w: ComponentWorld
+    pub metadata: ModuleMetadata
+    pub exports: bwit_parser.IndexSet<bwit_parser.WorldKey>
+    pub module: Vec<u8>
+}
+
+@derive(Eq, Hash)
+priv struct AliasKey {
+    instance: u32
+    name: str
+}
+
+/// `EncodingState`, for the main module only.
+priv struct State {
+    e: Enc
+    module_index: Option<u32>
+    instance_index: Option<u32>
+    memory_index: Option<u32>
+    shim_instance_index: Option<u32>
+    imported_funcs: bwit_parser.IndexMap<str, u32>
+    aliased_core_items: Map<AliasKey, u32>
+}
+
+priv fn State.root_import(mut st: State, interface: Option<bwit_parser.InterfaceId>) {
+    st.e.mode = .Root
+    st.e.interface = interface
+    st.e.import_types = true
+}
+
+priv fn State.root_export(mut st: State, interface: Option<bwit_parser.InterfaceId>) {
+    st.e.mode = .Root
+    st.e.interface = interface
+    st.e.import_types = false
+}
+
+priv fn State.core_alias_export(mut st: State, debug_name: Option<str>, instance: u32, name: str, kind: bwasm.ExportKind) -> u32 {
+    let key = AliasKey { instance, name: name.clone() }
+    if st.aliased_core_items.lookup(key) is .Some(i) {
+        return i
+    }
+    let i = st.e.component.core_alias_export(debug_name, instance, name, kind)
+    st.aliased_core_items.insert(key, i)
+    i
+}
+
+priv fn State.main_instance(st: State) -> u32 {
+    st.instance_index ?? 0
+}
+
+/// `hooked_core_alias_export` without task hooks.
+priv fn State.hooked_core_alias_export(mut st: State, core_name: str) -> u32 {
+    let inst = st.main_instance()
+    st.core_alias_export(.Some(core_name.clone()), inst, core_name, .Func)
+}
+
+/// `encode_imports`.
+priv fn State.encode_imports(mut st: State, cx: Cx) fails { Error } {
+    let has_funcs = false
+    for i in 0..cx.w.import_map.len() {
+        match cx.w.import_map.keys[i] {
+            .Some(name) => st.encode_interface_import(cx, name, cx.w.import_map.values[i])?
+            .None => has_funcs = true
+        }
+    }
+    let wd = cx.r.worlds.at_view(cx.world)
+    for item in wd.imports.values {
+        if item is .Type { id, .. } {
+            st.root_import(.None)
+            let _ = st.e.encode_valtype(cx.r, .Id(id))
+        }
+    }
+    if has_funcs {
+        let none: Option<str> = .None
+        if cx.w.import_map.get_view(none) is .Some(info) {
+            st.encode_root_import_funcs(cx, info)
+        }
+    }
+}
+
+/// `encode_interface_import`.
+priv fn State.encode_interface_import(mut st: State, cx: Cx, name: str, info: ImportedInterface) fails { Error } {
+    let r = cx.r
+    let .Some(id) = info.interface else {
+        return
+    }
+    st.e.mode = .Instance
+    st.e.interface = .Some(id)
+    st.e.maps = TypeEncodingMaps.new()
+    st.e.ity = bwasm.InstanceType.new()
+    if cx.w.live_type_imports.get_view(id) is .Some(live) {
+        for ty in live.items {
+            let _ = st.e.encode_valtype(r, .Id(ty))
+        }
+    }
+    let iface = r.interfaces.at_view(id)
+    for func in iface.functions.values {
+        let used = info.lowerings.contains((func.name.clone(), bwit_parser.AbiVariant.GuestImport)) || info.lowerings.contains((func.name.clone(), bwit_parser.AbiVariant.GuestImportAsync))
+        if !used {
+            continue
+        }
+        let idx = st.e.encode_func_type(r, func)
+        st.e.ity.export(extern_name(func.name.clone(), func.external_id.clone()), .Func(idx))
+    }
+    let ty = std.mem.replace(mut st.e.ity, bwasm.InstanceType.new())
+    if ty.is_empty() {
+        return
+    }
+    let type_idx = st.e.component.type_instance(.Some("ty-$name"), ty)
+    let is_interface_name = info.implements.is_none() && iface.name.is_some()
+    let iid: Option<bwit_parser.InterfaceId> = if is_interface_name { .Some(id) } else { .None }
+    let xname = interface_extern_name(r, name, iid, info.implements, info.external_id, false)
+    let instance_idx = st.e.component.import(xname, .Instance(type_idx))
+    let _ = st.e.instances.insert(id, instance_idx)
+}
+
+/// `encode_root_import_funcs`.
+priv fn State.encode_root_import_funcs(mut st: State, cx: Cx, info: ImportedInterface) {
+    let wd = cx.r.worlds.at_view(cx.world)
+    for j in 0..wd.imports.len() {
+        let .Function(func) = wd.imports.values[j] else { continue }
+        let name = cx.r.name_world_key(wd.imports.keys[j])
+        let used = info.lowerings.contains((name.clone(), bwit_parser.AbiVariant.GuestImport)) || info.lowerings.contains((name.clone(), bwit_parser.AbiVariant.GuestImportAsync))
+        if !used {
+            continue
+        }
+        st.root_import(.None)
+        let idx = st.e.encode_func_type(cx.r, func)
+        let func_idx = st.e.component.import(extern_name(name.clone(), func.external_id.clone()), .Func(idx))
+        let _ = st.imported_funcs.insert(name, func_idx)
+    }
+}
+
+/// `encode_shim_instantiation`: the shim module with one table slot per indirect lowering.
+priv fn State.encode_shim_instantiation(mut st: State, cx: Cx, mut shims: Shims, mut fixups: Fixups) fails { Error } {
+    shims.append_indirect(cx) catch {
+        Error { message } => fail err("failed to register indirect shims for main module: $message")
+    }
+    if shims.shims.is_empty() {
+        return
+    }
+    let types = bwasm.TypeSection.new()
+    let functions = bwasm.FunctionSection.new()
+    let tables = bwasm.TableSection.new()
+    let exports = bwasm.ExportSection.new()
+    let code = bwasm.CodeSection.new()
+    let sigs: bwit_parser.IndexMap<str, u32> = bwit_parser.IndexMap.new()
+    let nfuncs: u32 = 0
+    for shim in shims.shims.values {
+        let params = sig_vals(shim.sig.params)
+        let results = sig_vals(shim.sig.results)
+        let key = sig_key(params, results)
+        let type_index = match sigs.get_cloned(key) {
+            .Some(t) => t
+            .None => {
+                let t = types.len()
+                types.function(params, results)
+                let _ = sigs.insert(key, t)
+                t
+            }
+        }
+        let func_index = nfuncs
+        functions.function(type_index)
+        nfuncs += 1
+        let f = bwasm.Function.new([])
+        for i in 0..shim.sig.params.len() {
+            f.sink.local_get(i.to_u32())
+        }
+        fixups.add_shim(shim)
+        f.sink.i32_const(func_index.to_i32())
+        f.sink.call_indirect(0, type_index)
+        f.sink.end()
+        code.function(f)
+        exports.export(shim.name, .Func, func_index)
+    }
+    let n = shims.shims.len()
+    tables.table(bwasm.TableType { element_type: bwasm.FUNCREF, minimum: n, maximum: .Some(n), table64: false, shared: false })
+    exports.export(INDIRECT_TABLE_NAME, .Table, 0)
+    let shim = bwasm.Module.new()
+    shim.section(types)
+    if !functions.is_empty() {
+        shim.section(functions)
+    }
+    shim.section(tables)
+    shim.section(exports)
+    if !code.is_empty() {
+        shim.section(code)
+    }
+    shim.section(bwasm.RawCustomSection { data: base_producers().raw_custom_section() })
+    let module_index = st.e.component.core_module(.Some("wit-component-shim-module"), shim)
+    let instance = st.e.component.core_instantiate(.Some("wit-component-shim-instance"), module_index, [])
+    st.shim_instance_index = .Some(instance)
+}
+
+/// `declare_types_for_imported_intrinsics`.
+priv fn State.declare_types_for_imported_intrinsics(mut st: State, cx: Cx, shims: Shims) fails { Error } {
+    let r = cx.r
+    let wd = r.worlds.at_view(cx.world)
+    for key in cx.exports.items {
+        let .Some(.Interface { id, .. }) = wd.exports.get_cloned(key) else { continue }
+        for ty in r.interfaces.at_view(id).types.values {
+            let def = r.types.at_view(ty)
+            if def.kind is .Resource {
+                let dtor: Option<u32> = match cx.w.info.exports.resource_dtor(ty) {
+                    .Some(export) => {
+                        let kind: ShimKind = .ResourceDtor { export }
+                        let .Some(shim) = shims.shims.get_view(kind) else {
+                            fail err("missing destructor shim")
+                        }
+                        let si = st.shim_instance_index ?? 0
+                        .Some(st.core_alias_export(.Some(shim.debug_name.clone()), si, shim.name, .Func))
+                    }
+                    .None => .None
+                }
+                let rname: str = (def.name ?? "").clone()
+                let idx = st.e.component.type_resource(.Some(rname), .I32, dtor)
+                st.e.root_maps.id_to_index.insert(ty, idx)
+            } else {
+                st.root_export(.Some(id))
+                let _ = st.e.encode_valtype(r, .Id(ty))
+            }
+        }
+    }
+}
+
+/// `instantiate_main_module`.
+priv fn State.instantiate_main_module(mut st: State, cx: Cx, shims: Shims) fails { Error } {
+    let args: Vec<(str, bwasm.ModuleArg)> = []
+    let names = cx.w.info.imports.names
+    for i in 0..names.len() {
+        let module = names.keys[i]
+        let fields = names.values[i]
+        let exports: Vec<(str, bwasm.ExportKind, u32)> = []
+        for j in 0..fields.len() {
+            let (kind, index) = st.materialize_import(cx, shims, fields.values[j]) catch {
+                Error { message } => fail err("failed to satisfy import `$module::${fields.keys[j]}`: $message")
+            }
+            exports.push((fields.keys[j].clone(), kind, index))
+        }
+        let index = st.e.component.core_instantiate_exports(.Some(module.clone()), exports)
+        args.push((module.clone(), .Instance(index)))
+    }
+    let module_index = st.module_index ?? 0
+    let instance = st.e.component.core_instantiate(.Some("main"), module_index, args)
+    if st.memory_index.is_none() {
+        if cx.w.info.exports.memory() is .Some(memory) {
+            st.memory_index = .Some(st.core_alias_export(.Some("memory"), instance, memory, .Memory))
+        }
+    }
+    st.instance_index = .Some(instance)
+}
+
+priv fn State.materialize_shim_import(mut st: State, shims: Shims, kind: ShimKind) -> (bwasm.ExportKind, u32) fails { Error } {
+    let .Some(shim) = shims.shims.get_view(kind) else {
+        fail err("missing shim")
+    }
+    let si = st.shim_instance_index ?? 0
+    (.Func, st.core_alias_export(.Some(shim.debug_name.clone()), si, shim.name, .Func))
+}
+
+/// `payload_type_index`.
+priv fn State.payload_type_index(mut st: State, cx: Cx, info: PayloadInfo) -> u32 {
+    if info.imported || info.interface.is_none() {
+        st.root_import(.None)
+    } else {
+        st.root_export(info.interface)
+    }
+    match info.ty {
+        .Type { id, .. } => match st.e.encode_valtype(cx.r, .Id(id)) {
+            .Type(i) => i
+            _ => 0
+        }
+        .UnitFuture => st.e.encode_unit_future()
+        .UnitStream => st.e.encode_unit_stream()
+    }
+}
+
+/// `realloc_index`.
+priv fn State.realloc_index(mut st: State, shims: Shims, before: bool, options: u8, export: Option<str>) -> Option<u32> {
+    if options & OPT_REALLOC == 0 {
+        return .None
+    }
+    let .Some(e) = export else {
+        return .None
+    }
+    if !before {
+        let inst = st.main_instance()
+        return .Some(st.core_alias_export(.Some(e.clone()), inst, e, .Func))
+    }
+    let kind: ShimKind = .Realloc { export: e.clone() }
+    let .Some(shim) = shims.shims.get_view(kind) else {
+        return .None
+    }
+    let si = st.shim_instance_index ?? 0
+    .Some(st.core_alias_export(.Some(shim.debug_name.clone()), si, shim.name, .Func))
+}
+
+/// `encode_payload_func`.
+priv fn State.encode_payload_func(mut st: State, cx: Cx, shims: Shims, info: PayloadInfo, kind: PayloadFuncKind, options: u8, before: bool) -> u32 fails { Error } {
+    let encoding: StringEncoding = match info.ty {
+        .Type { function, .. } => {
+            let found = if info.imported {
+                cx.metadata.import_encodings.get(cx.r, info.key, function)
+            } else {
+                cx.metadata.export_encodings.get(cx.r, info.key, function)
+            }
+            found ?? .UTF8
+        }
+        _ => .UTF8
+    }
+    let realloc = payload_realloc_name(cx.w, info)
+    let realloc_index = st.realloc_index(shims, before, options, realloc)
+    let type_index = st.payload_type_index(cx, info)
+    let opts = canon_options(options, encoding, st.memory_index, realloc_index)?
+    match kind {
+        .FutureWrite => st.e.component.future_write(type_index, opts)
+        .FutureRead => st.e.component.future_read(type_index, opts)
+        .StreamWrite => st.e.component.stream_write(type_index, opts)
+        .StreamRead => st.e.component.stream_read(type_index, opts)
+    }
+}
+
+priv fn State.materialize_payload_import(mut st: State, cx: Cx, shims: Shims, info: PayloadInfo, kind: PayloadFuncKind, async_: bool) -> (bwasm.ExportKind, u32) fails { Error } {
+    let sk: ShimKind = .PayloadFunc { info: info.clone(), kind }
+    if shims.shims.contains(sk) {
+        return st.materialize_shim_import(shims, sk)?
+    }
+    let options = options_for_payload(cx.r, info, kind, async_)
+    (.Func, st.encode_payload_func(cx, shims, info, kind, options, true)?)
+}
+
+/// `lookup_resource_index`.
+priv fn State.lookup_resource_index(mut st: State, cx: Cx, id: bwit_parser.TypeId) -> u32 {
+    let ty = cx.r.types.at_view(id)
+    match ty.owner {
+        .World(_) => st.e.root_maps.id_to_index.lookup(id) ?? 0
+        .Interface(i) => {
+            let instance = st.e.instances.get_cloned(i) ?? 0
+            let name: str = (ty.name ?? "").clone()
+            st.e.component.alias_export(instance, name, .Type)
+        }
+        .None => 0
+    }
+}
+
+/// `materialize_wit_import`.
+priv fn State.materialize_wit_import(mut st: State, cx: Cx, shims: Shims, interface_key: Option<str>, name: str, key: bwit_parser.WorldKey, abi: bwit_parser.AbiVariant) -> (bwasm.ExportKind, u32) fails { Error } {
+    let .Some(import) = cx.w.import_map.get_view(interface_key) else {
+        fail err("missing import")
+    }
+    let .Some(index) = import.lowerings.get_index_of((name.clone(), abi)) else {
+        fail err("missing lowering of `$name`")
+    }
+    let idx = match import.lowerings.values[index] {
+        .Direct { options } => {
+            let func_index = match import.interface {
+                .Some(i) => {
+                    let inst = st.e.instances.get_cloned(i) ?? 0
+                    st.e.component.alias_export(inst, name, .Func)
+                }
+                .None => st.imported_funcs.get_cloned(name) ?? 0
+            }
+            let .Some(encoding) = cx.metadata.import_encodings.get(cx.r, key, name) else {
+                fail err("missing component metadata for import of `$name`")
+            }
+            let realloc = cx.w.info.exports.import_realloc_for(import.interface, name)
+            let ri = st.realloc_index(shims, true, options, realloc)
+            let opts = canon_options(options, encoding, st.memory_index, ri)?
+            st.e.component.lower_func(.Some(name.clone()), func_index, opts)
+        }
+        .Indirect { .. } => {
+            let encoding = cx.metadata.import_encodings.get(cx.r, key, name) ?? .UTF8
+            return st.materialize_shim_import(shims, .IndirectLowering { interface: interface_key.clone(), index, encoding })?
+        }
+        .ResourceDrop(id) => {
+            let ri = st.lookup_resource_index(cx, id)
+            st.e.component.resource_drop(ri)
+        }
+    }
+    (.Func, idx)
+}
+
+/// `materialize_import`.
+priv fn State.materialize_import(mut st: State, cx: Cx, shims: Shims, import: Import) -> (bwasm.ExportKind, u32) fails { Error } {
+    let r = cx.r
+    match import {
+        .ExportedResourceDrop(_, id) => (.Func, st.e.component.resource_drop(st.e.root_maps.id_to_index.lookup(id) ?? 0))
+        .ExportedResourceRep(_, id) => (.Func, st.e.component.resource_rep(st.e.root_maps.id_to_index.lookup(id) ?? 0))
+        .ExportedResourceNew(_, id) => (.Func, st.e.component.resource_new(st.e.root_maps.id_to_index.lookup(id) ?? 0))
+        .ImportedResourceDrop(key, iface, id) => {
+            let name: str = (r.types.at_view(id).name ?? "").clone()
+            let ik: Option<str> = match iface {
+                .Some(_) => .Some(r.name_world_key(key))
+                .None => .None
+            }
+            st.materialize_wit_import(cx, shims, ik, "${name}_drop", key, .GuestImport)?
+        }
+        .ExportedTaskReturn(key, interface, func) => {
+            let (options, _) = task_return_options_and_type(r, func)
+            if options == 0 || st.memory_index.is_some() {
+                if interface.is_none() {
+                    st.root_import(interface)
+                } else {
+                    st.root_export(interface)
+                }
+                let result: Option<bwasm.ComponentValType> = match func.result {
+                    .Some(t) => .Some(st.e.encode_valtype(r, t))
+                    .None => .None
+                }
+                let .Some(encoding) = cx.metadata.export_encodings.get(r, key, func.name) else {
+                    fail err("missing component metadata for export of `${func.name}`")
+                }
+                let opts = canon_options(options, encoding, st.memory_index, .None)?
+                (.Func, st.e.component.task_return(result, opts))
+            } else {
+                let encoding = cx.metadata.export_encodings.get(r, key, func.name) ?? .UTF8
+                st.materialize_shim_import(shims, .TaskReturn { interface, func: func.name.clone(), result: func.result, encoding })?
+            }
+        }
+        .BackpressureInc => (.Func, st.e.component.backpressure_inc())
+        .BackpressureDec => (.Func, st.e.component.backpressure_dec())
+        .WaitableSetWait => {
+            if st.memory_index is .Some(m) {
+                return (.Func, st.e.component.waitable_set_wait(m))
+            }
+            st.materialize_shim_import(shims, .WaitableSetWait)?
+        }
+        .WaitableSetPoll => {
+            if st.memory_index is .Some(m) {
+                return (.Func, st.e.component.waitable_set_poll(m))
+            }
+            st.materialize_shim_import(shims, .WaitableSetPoll)?
+        }
+        .SubtaskDrop => (.Func, st.e.component.subtask_drop())
+        .SubtaskCancel { async_ } => (.Func, st.e.component.subtask_cancel(async_))
+        .StreamNew(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_new(t))
+        }
+        .StreamRead { info, async_ } => st.materialize_payload_import(cx, shims, info, .StreamRead, async_)?
+        .StreamWrite { info, async_ } => st.materialize_payload_import(cx, shims, info, .StreamWrite, async_)?
+        .StreamForward(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_forward(t))
+        }
+        .StreamCancelRead { info, async_ } => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_cancel_read(t, async_))
+        }
+        .StreamCancelWrite { info, async_ } => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_cancel_write(t, async_))
+        }
+        .StreamDropReadable(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_drop_readable(t))
+        }
+        .StreamDropWritable(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.stream_drop_writable(t))
+        }
+        .FutureNew(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_new(t))
+        }
+        .FutureRead { info, async_ } => st.materialize_payload_import(cx, shims, info, .FutureRead, async_)?
+        .FutureWrite { info, async_ } => st.materialize_payload_import(cx, shims, info, .FutureWrite, async_)?
+        .FutureForward(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_forward(t))
+        }
+        .FutureCancelRead { info, async_ } => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_cancel_read(t, async_))
+        }
+        .FutureCancelWrite { info, async_ } => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_cancel_write(t, async_))
+        }
+        .FutureDropReadable(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_drop_readable(t))
+        }
+        .FutureDropWritable(info) => {
+            let t = st.payload_type_index(cx, info)
+            (.Func, st.e.component.future_drop_writable(t))
+        }
+        .ErrorContextNew { encoding } => {
+            if st.memory_index.is_some() {
+                let opts = canon_options(OPT_MEMORY | OPT_STRING_ENCODING, encoding, st.memory_index, .None)?
+                return (.Func, st.e.component.error_context_new(opts))
+            }
+            st.materialize_shim_import(shims, .ErrorContextNew { encoding })?
+        }
+        .ErrorContextDebugMessage { encoding } => st.materialize_shim_import(shims, .ErrorContextDebugMessage { encoding })?
+        .ErrorContextDrop => (.Func, st.e.component.error_context_drop())
+        .WorldFunc(key, name, abi) => st.materialize_wit_import(cx, shims, .None, name, key, abi)?
+        .InterfaceFunc(key, _, name, abi) => st.materialize_wit_import(cx, shims, .Some(r.name_world_key(key)), name, key, abi)?
+        .WaitableSetNew => (.Func, st.e.component.waitable_set_new())
+        .WaitableSetDrop => (.Func, st.e.component.waitable_set_drop())
+        .WaitableJoin => (.Func, st.e.component.waitable_join())
+        .ContextGet { ty, slot } => (.Func, st.e.component.context_get(ty, slot))
+        .ContextSet { ty, slot } => (.Func, st.e.component.context_set(ty, slot))
+        .ExportedTaskCancel => (.Func, st.e.component.task_cancel())
+    }
+}
+
+/// `encode_shim`: the core function behind one shim, defined once the main module (and its
+/// memory and realloc) exist.
+priv fn State.encode_shim(mut st: State, cx: Cx, shims: Shims, shim: Shim) -> u32 fails { Error } {
+    let r = cx.r
+    match shim.kind {
+        .IndirectLowering { interface, index, encoding } => {
+            let .Some(ii) = cx.w.import_map.get_view(interface) else {
+                fail err("missing import")
+            }
+            let (name, _) = ii.lowerings.keys[index].clone()
+            let func_index = match ii.interface {
+                .Some(id) => {
+                    let inst = st.e.instances.get_cloned(id) ?? 0
+                    st.e.component.alias_export(inst, name, .Func)
+                }
+                .None => st.imported_funcs.get_cloned(name) ?? 0
+            }
+            let realloc_export = cx.w.info.exports.import_realloc_for(ii.interface, name)
+            let realloc = st.realloc_index(shims, false, shim.options, realloc_export)
+            let opts = canon_options(shim.options, encoding, st.memory_index, realloc)?
+            st.e.component.lower_func(.Some(shim.debug_name.clone()), func_index, opts)
+        }
+        .ResourceDtor { export } => {
+            let inst = st.main_instance()
+            st.core_alias_export(.Some(export.clone()), inst, export, .Func)
+        }
+        .PayloadFunc { info, kind } => st.encode_payload_func(cx, shims, info, kind, shim.options, false)?
+        .WaitableSetWait => st.e.component.waitable_set_wait(st.memory_index ?? 0)
+        .WaitableSetPoll => st.e.component.waitable_set_poll(st.memory_index ?? 0)
+        .ErrorContextNew { encoding } => {
+            let opts = canon_options(shim.options, encoding, st.memory_index, .None)?
+            st.e.component.error_context_new(opts)
+        }
+        .ErrorContextDebugMessage { encoding } => {
+            let realloc = cx.w.info.exports.import_realloc_fallback()
+            let ri = st.realloc_index(shims, false, shim.options, realloc)
+            let opts = canon_options(shim.options, encoding, st.memory_index, ri)?
+            st.e.component.error_context_debug_message(opts)
+        }
+        .TaskReturn { interface, func, result, encoding } => {
+            if interface.is_none() {
+                st.root_import(interface)
+            } else {
+                st.root_export(interface)
+            }
+            let res: Option<bwasm.ComponentValType> = match result {
+                .Some(t) => .Some(st.e.encode_valtype(r, t))
+                .None => .None
+            }
+            let realloc = cx.w.info.exports.import_realloc_for(interface, func)
+            let inst = st.main_instance()
+            let ri: Option<u32> = match realloc {
+                .Some(name) => .Some(st.core_alias_export(.Some("realloc"), inst, name, .Func))
+                .None => .None
+            }
+            let opts = canon_options(shim.options, encoding, st.memory_index, ri)?
+            st.e.component.task_return(res, opts)
+        }
+        .Realloc { export } => {
+            let inst = st.main_instance()
+            st.core_alias_export(.Some(export.clone()), inst, export, .Func)
+        }
+    }
+}
+
+// ---- the fixup module ----
+
+/// `FixupModule` for table-filled shims and an `_initialize` start function.
+priv struct Fixups {
+    types: bwasm.TypeSection
+    type_map: bwit_parser.IndexMap<str, u32>
+    imports: bwasm.ImportSection
+    imported_instances: bwit_parser.IndexSet<str>
+    funcs: u32
+    tables: u32
+    shims_in_table: Vec<u32>
+    start_user_funcs: Vec<u32>
+}
+
+priv fn Fixups.new() -> Fixups {
+    Fixups {
+        types: bwasm.TypeSection.new()
+        type_map: bwit_parser.IndexMap.new()
+        imports: bwasm.ImportSection.new()
+        imported_instances: bwit_parser.IndexSet.new()
+        funcs: 0
+        tables: 0
+        shims_in_table: []
+        start_user_funcs: []
+    }
+}
+
+priv fn Fixups.type_intern(mut f: Fixups, params: Vec<bwasm.ValType>, results: Vec<bwasm.ValType>) -> u32 {
+    let key = sig_key(params, results)
+    if f.type_map.get_cloned(key) is .Some(t) {
+        return t
+    }
+    let t = f.types.len()
+    f.types.function(params, results)
+    let _ = f.type_map.insert(key, t)
+    t
+}
+
+priv fn Fixups.import_func(mut f: Fixups, instance: str, name: str, ty: u32) -> u32 {
+    let _ = f.imported_instances.insert(instance.clone())
+    let index = f.funcs
+    f.funcs += 1
+    f.imports.import(instance, name, .Function(ty))
+    index
+}
+
+priv fn Fixups.add_shim(mut f: Fixups, shim: Shim) {
+    let t = f.type_intern(sig_vals(shim.sig.params), sig_vals(shim.sig.results))
+    let func = f.import_func("actual", shim.name, t)
+    f.shims_in_table.push(func)
+}
+
+priv fn Fixups.add_initialize(mut f: Fixups, initialize: str) {
+    let t = f.type_intern([], [])
+    let func = f.import_func("main", initialize, t)
+    f.start_user_funcs.push(func)
+}
+
+/// `FixupModule::instantiate` and `encode`.
+priv fn Fixups.instantiate(mut f: Fixups, mut st: State, cx: Cx, shims: Shims) fails { Error } {
+    if f.start_user_funcs.is_empty() && f.shims_in_table.is_empty() {
+        return
+    }
+    let elements = bwasm.ElementSection.new()
+    if !f.shims_in_table.is_empty() {
+        let n = f.shims_in_table.len()
+        let _ = f.imported_instances.insert("shim")
+        f.imports.import("shim", INDIRECT_TABLE_NAME, .Table(bwasm.TableType { element_type: bwasm.FUNCREF, minimum: n, maximum: .Some(n), table64: false, shared: false }))
+        let table = f.tables
+        f.tables += 1
+        let t: Option<u32> = if table == 0 { .None } else { .Some(table) }
+        elements.active(t, bwasm.ConstExpr.i32_const(0), .Functions(f.shims_in_table.clone()))
+    }
+    let start: Option<u32> = if f.start_user_funcs.len() == 1 { f.start_user_funcs.get_cloned(0) } else { .None }
+    if f.start_user_funcs.len() > 1 {
+        fail err("more than one start function is not supported")
+    }
+    let m = bwasm.Module.new()
+    if !f.types.is_empty() {
+        m.section(f.types)
+    }
+    if !f.imports.is_empty() {
+        m.section(f.imports)
+    }
+    if start is .Some(s) {
+        m.section(bwasm.StartSection { function_index: s })
+    }
+    if !elements.is_empty() {
+        m.section(elements)
+    }
+    m.section(bwasm.RawCustomSection { data: base_producers().raw_custom_section() })
+    let module_index = st.e.component.core_module(.Some("wit-component-fixup"), m)
+    let args: Vec<(str, bwasm.ModuleArg)> = []
+    for name in f.imported_instances.items {
+        let index = match name {
+            "main" => st.main_instance()
+            "shim" => st.shim_instance_index ?? 0
+            _ => {
+                let actual: Vec<(str, bwasm.ExportKind, u32)> = []
+                for shim in shims.shims.values {
+                    let idx = st.encode_shim(cx, shims, shim)?
+                    actual.push((shim.name.clone(), .Func, idx))
+                }
+                st.e.component.core_instantiate_exports(.Some("actual"), actual)
+            }
+        }
+        args.push((name.clone(), .Instance(index)))
+    }
+    let _ = st.e.component.core_instantiate(.Some("fixup"), module_index, args)
+}
+
+// ---- exports ----
+
+/// `encode_lift`.
+priv fn State.encode_lift(mut st: State, cx: Cx, core_name: str, key: bwit_parser.WorldKey, func: bwit_parser.Function, ty: u32) -> u32 fails { Error } {
+    let r = cx.r
+    let core_func_index = st.hooked_core_alias_export(core_name)
+    let exports = cx.w.info.exports
+    let .Some(abi) = exports.abi(key, func) else {
+        fail err("no ABI found for ${func.name}")
+    }
+    let options = options_for_export(r, func, abi)
+    let encoding = cx.metadata.export_encodings.get(r, key, func.name) ?? .UTF8
+    let realloc_index: Option<u32> = if options & OPT_REALLOC != 0 {
+        match exports.export_realloc_for(key, func.name) {
+            .Some(name) => .Some(st.hooked_core_alias_export(name))
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    let opts = canon_options(options, encoding, st.memory_index, realloc_index)?
+    if exports.post_return(key, func) is .Some(pr) {
+        let inst = st.main_instance()
+        opts.push(.PostReturn(st.core_alias_export(.Some(pr.clone()), inst, pr, .Func)))
+    }
+    if exports.callback(key, func) is .Some(cb) {
+        let inst = st.main_instance()
+        opts.push(.Callback(st.core_alias_export(.Some(cb.clone()), inst, cb, .Func)))
+    }
+    st.e.component.lift_func(.Some(func.name.clone()), core_func_index, ty, opts)
+}
+
+/// `encode_exports` for the main module.
+priv fn State.encode_exports(mut st: State, cx: Cx) fails { Error } {
+    let r = cx.r
+    if cx.exports.is_empty() {
+        return
+    }
+    let interface_names: bwit_parser.IndexMap<bwit_parser.WorldKey, bwit_parser.IndexMap<str, str>> = bwit_parser.IndexMap.new()
+    let world_names: bwit_parser.IndexMap<str, str> = bwit_parser.IndexMap.new()
+    let names = cx.w.info.exports.names
+    for i in 0..names.len() {
+        match names.values[i] {
+            .WorldFunc(_, name, _) => {
+                let _ = world_names.insert(name.clone(), names.keys[i].clone())
+            }
+            .InterfaceFunc(key, _, name, _) => {
+                if !interface_names.contains(key) {
+                    let _ = interface_names.insert(key.clone(), bwit_parser.IndexMap.new())
+                }
+                if interface_names.get_index_of(key) is .Some(at) {
+                    let _ = interface_names.values[at].insert(name.clone(), names.keys[i].clone())
+                }
+            }
+            _ => {}
+        }
+    }
+    let wd = r.worlds.at_view(cx.world)
+    for export_name in cx.exports.items {
+        let export_string = r.name_world_key(export_name)
+        match wd.exports.get_cloned(export_name) {
+            .Some(.Function(func)) => {
+                st.root_import(.None)
+                let ty = st.e.encode_func_type(r, func)
+                let core_name = world_names.get_cloned(func.name) ?? ""
+                let idx = st.encode_lift(cx, core_name, export_name, func, ty)?
+                let _ = st.e.component.export(extern_name(export_string, func.external_id.clone()), .Func, idx, .None)
+            }
+            .Some(.Interface { id, stability, external_id, docs, span }) => {
+                let item: bwit_parser.WorldItem = .Interface { id, stability, external_id, docs, span }
+                let core_names = interface_names.get_cloned(export_name) ?? bwit_parser.IndexMap.new()
+                st.encode_interface_export(cx, export_string, export_name, item, id, core_names)?
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `encode_interface_export`: the lifted functions, then a shim component that gives the
+/// interface its types and re-exports them, instantiated and exported.
+priv fn State.encode_interface_export(mut st: State, cx: Cx, export_name: str, key: bwit_parser.WorldKey, item: bwit_parser.WorldItem, export: bwit_parser.InterfaceId, core_names: bwit_parser.IndexMap<str, str>) fails { Error } {
+    let r = cx.r
+    let iface = r.interfaces.at_view(export)
+    let imports: Vec<(str, bwasm.ComponentExportKind, u32)> = []
+    for func in iface.functions.values {
+        let core_name = core_names.get_cloned(func.name) ?? ""
+        st.root_export(.Some(export))
+        let ty = st.e.encode_func_type(r, func)
+        let func_index = st.encode_lift(cx, core_name, key, func, ty)?
+        imports.push((import_func_name(func), .Func, func_index))
+    }
+    st.e.nested = bwasm.ComponentBuilder.new()
+    st.e.maps = TypeEncodingMaps.new()
+    st.e.export_types = false
+    st.e.nested_imports = bwit_parser.IndexMap.new()
+    let types_to_import = bwit_parser.LiveTypes.new()
+    types_to_import.add_interface(r, export)
+    let exports_used = cx.w.exports_used.get_cloned(export) ?? bwit_parser.IndexSet.new()
+    for ty in types_to_import.set.items {
+        let .Interface(owner) = r.types.at_view(ty).owner else { continue }
+        if owner == export {
+            continue
+        }
+        if exports_used.contains(owner) {
+            st.root_export(.Some(export))
+        } else {
+            st.root_import(.Some(export))
+        }
+        let _ = st.e.encode_valtype(r, .Id(ty))
+        st.e.mode = .Nested
+        st.e.interface = .Some(owner)
+        let _ = st.e.encode_valtype(r, .Id(ty))
+    }
+    st.e.mode = .Nested
+    st.e.interface = .Some(export)
+    let imported_type_maps = st.e.maps.clone()
+    let resources: Map<bwit_parser.TypeId, u32> = Map.new()
+    for ty in iface.types.values {
+        if !(r.types.at_view(ty).kind is .Resource) {
+            continue
+        }
+        if st.e.encode_valtype(r, .Id(ty)) is .Type(idx) {
+            resources.insert(ty, idx)
+        }
+    }
+    for func in iface.functions.values {
+        let ty = st.e.encode_func_type(r, func)
+        let _ = st.e.nested.import(bwasm.ComponentExternName.new(import_func_name(func)), .Func(ty))
+    }
+    let reverse: Map<u32, bwit_parser.TypeId> = Map.new()
+    st.e.maps.id_to_index.for_each { id, idx => reverse.insert(idx, id) }
+    for j in 0..st.e.nested_imports.len() {
+        let name = st.e.nested_imports.keys[j].clone()
+        let idx = st.e.nested_imports.values[j]
+        let id = reverse.lookup(idx) ?? bwit_parser.TypeId.from_index(0)
+        let root_idx = st.e.root_maps.id_to_index.lookup(id) ?? 0
+        imports.push((name, .Type, root_idx))
+    }
+    st.e.nested_imports = bwit_parser.IndexMap.new()
+    st.e.maps = imported_type_maps
+    st.e.export_types = true
+    st.e.maps.func_type_map = Map.new()
+    for id in iface.types.values {
+        let ty = r.types.at_view(id)
+        if ty.kind is .Resource {
+            let rname: str = (ty.name ?? "").clone()
+            let idx = st.e.nested.export(extern_name(rname, ty.external_id.clone()), .Type, resources.lookup(id) ?? 0, .None)
+            st.e.maps.id_to_index.insert(id, idx)
+        } else {
+            let _ = st.e.encode_valtype(r, .Id(id))
+        }
+    }
+    for i in 0..iface.functions.len() {
+        let func = iface.functions.values[i]
+        let ty = st.e.encode_func_type(r, func)
+        let _ = st.e.nested.export(extern_name(func.name.clone(), func.external_id.clone()), .Func, i.to_u32(), .Some(.Func(ty)))
+    }
+    let nested = std.mem.replace(mut st.e.nested, bwasm.ComponentBuilder.new())
+    let component_index = st.e.component.component(.Some("$export_name-shim-component"), move nested)
+    let instance_index = st.e.component.instantiate(.Some("$export_name-shim-instance"), component_index, imports)
+    let xname = component_extern_name(r, key, item, false)
+    let idx = st.e.component.export(xname, .Instance, instance_index, .None)
+    let _ = st.e.instances.insert(export, idx)
+    for id in iface.types.values {
+        let _ = st.e.root_maps.id_to_index.remove(id)
+        let _ = st.e.root_maps.def_to_index.remove(r.types.at_view(id).kind)
+    }
+}
+
+// ---- the encoder ----
+
+/// Fails when two imports name semver-compatible versions of one interface, which
+/// `merge_world_imports_based_on_semver` would merge (not supported).
+priv fn check_semver_imports(r: bwit_parser.Resolve, world: bwit_parser.WorldId) fails { Error } {
+    let seen: Set<str> = Set.new()
+    for key in r.worlds.at_view(world).imports.keys {
+        let .Interface(id) = key else { continue }
+        let canonical = r.canonicalized_id_of(id) ?? ""
+        if !seen.insert(canonical.clone()) {
+            fail err("merging semver-compatible imports of `$canonical` is not supported")
+        }
+    }
+}
+
+/// Fails when an interface is both imported and exported, or depends on one that is, which
+/// `generate_nominal_type_ids` would clone (not supported).
+priv fn check_nominal_ids(r: bwit_parser.Resolve, world: bwit_parser.WorldId) fails { Error } {
+    let w = r.worlds.at_view(world)
+    let seen: Set<bwit_parser.InterfaceId> = Set.new()
+    for items in [w.imports.values.clone(), w.exports.values.clone()] {
+        for item in items {
+            let .Interface { id, .. } = item else { continue }
+            if !seen.insert(id) {
+                fail err("an interface both imported and exported is not supported")
+            }
+        }
+    }
+}
+
+/// The component of `module` (whose `component-type` sections have been read into `bindgen`)
+/// (`ComponentEncoder::encode` for one module).
+pub fn encode_component(move module: Vec<u8>, move bindgen: Bindgen, move exports: bwit_parser.IndexSet<bwit_parser.WorldKey>) -> Vec<u8> fails { Error } {
+    if module.is_empty() {
+        fail err("a module is required when encoding a component")
+    }
+    check_semver_imports(bindgen.resolve, bindgen.world)?
+    check_nominal_ids(bindgen.resolve, bindgen.world)?
+    let w = ComponentWorld.new(bindgen.resolve, bindgen.world, module, exports) catch {
+        Error { message } => fail err("failed to decode world from module: $message")
+    }
+    let cx = Cx { r: bindgen.resolve, world: bindgen.world, w, metadata: bindgen.metadata, exports, module }
+    let st = State {
+        e: Enc.new(.Root)
+        module_index: .None
+        instance_index: .None
+        memory_index: .None
+        shim_instance_index: .None
+        imported_funcs: bwit_parser.IndexMap.new()
+        aliased_core_items: Map.new()
+    }
+    st.encode_imports(cx)?
+    st.module_index = .Some(st.e.component.core_module_raw(.Some("main"), cx.module))
+    let shims = Shims { shims: bwit_parser.IndexMap.new() }
+    let fixups = Fixups.new()
+    st.encode_shim_instantiation(cx, mut shims, mut fixups)?
+    st.declare_types_for_imported_intrinsics(cx, shims)?
+    st.instantiate_main_module(cx, shims)?
+    if cx.w.info.exports.initialize() is .Some(init) {
+        fixups.add_initialize(init)
+    }
+    fixups.instantiate(mut st, cx, shims)?
+    st.encode_exports(cx)?
+    st.e.component.append_names()
+    st.e.component.raw_custom_section(base_producers().raw_custom_section())
+    std.mem.replace(mut st.e.component, bwasm.ComponentBuilder.new()).finish()
+}
