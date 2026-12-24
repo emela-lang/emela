@@ -159,6 +159,11 @@ pub trait Frontend<P> {
         []
     }
 
+    /// Code actions for `range` of `file`, from the current analysis (LSP code action).
+    fn code_actions(s: Self, program: P, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<CodeAction> {
+        []
+    }
+
     /// The signature of the call around `offset` (LSP signature help).
     fn signature_help(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<SignatureInfo> {
         .None

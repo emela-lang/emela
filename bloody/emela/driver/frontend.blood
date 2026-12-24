@@ -381,6 +381,10 @@ impl Frontend<TypedProgram> for Typecheck {
         emela.driver.semantic_tokens(program, analysis, file, range)
     }
 
+    fn code_actions(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<CodeAction> {
+        emela.driver.code_actions(program, analysis, file, range)
+    }
+
     fn signature_help(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<SignatureInfo> {
         emela.driver.signature_help(program, analysis, file, offset)
     }
