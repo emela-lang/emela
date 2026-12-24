@@ -502,3 +502,91 @@ capability `.Ffi` (emela.codegen_js.tests.run....) at emela/codegen_js/tests/run
 The hint talks about the dependency's own manifest, which already has the declaration. Workaround:
 `Dep { name: "emela.codegen_js", allow_ffi: true }` in `emela/driver/package.blood` (the form
 `pkg/ui/app` uses).
+
+## IDE: code actions
+
+What got in the way while porting `ide/actions.rs`, `ide/actions/*.rs` and
+`tests/ide/actions.rs`. Newest last.
+
+### Methods of a `priv` struct are not reachable from another file of the namespace
+
+```blood
+// actions.blood
+priv struct ActionsNames { module: emela.resolve.ModuleId }
+priv fn ActionsNames.new(module: emela.resolve.ModuleId) -> ActionsNames { .. }
+priv fn ActionsNames.writable(n: ActionsNames, def: DefId) -> bool { .. }
+
+// actions/quickfix.blood, same namespace
+let names = ActionsNames.new(module)   // trait_impl: no trait impl providing `new`
+names.writable(def)                    // dot_call: no method `.writable`
+```
+
+A `priv fn` is visible to every file of the namespace, but a `priv` method is not. Making the
+methods `pub` lets the static form `ActionsNames.writable(names, def)` through, while the dot
+call `names.writable(def)` is still `dot_call: no method` from the other file (it works in the
+file that defines them). Workaround: the Rust `Names` methods are `priv` free functions
+`actions_names_new`, `actions_names_writable`, ... that take the struct as their first argument.
+
+## IDE: completion
+
+What got in the way while porting `ide/complete.rs`.
+
+### Pushing the elements of a returned `Vec` is reported as a call that keeps an argument
+
+```blood
+for m in complete_modules(program, analysis, imports, false) {
+    items.push(m)   // convention_mismatch: takes argument 2 by `move`, but this argument is `view`
+}
+```
+
+The loop binds views of the temporary `Vec`, so `push` cannot take them; the message names an
+argument of `complete_modules` rather than `push`. Workaround: `items.append_move(complete_modules(..))`.
+
+### `ArenaMap.get` in a `match` arm that returns is a move out of the read parameter
+
+```blood
+match program.hir.expr(expr).kind {
+    .Path(.Local(local)) => program.types.locals.get(local)   // moved_read_param: `program`
+    ...
+}
+```
+
+The same call as a statement elsewhere is accepted. Workaround: `if program.types.locals.get_view(local)
+is .Some(t) { return .Some(t.to_owned()) }`.
+
+### No closure in an `Option`
+
+The Rust `modules(imports, keep: Option<&dyn Fn(ModuleId) -> bool>)` became a `types_only: bool`
+(its only caller passes `has_types`), and the closures passed to `in_scope` became the enum
+`CompleteWant` with an `accepts` method.
+
+### `wrapping_sub` indices
+
+The Rust `Tokens` looks up `self.kind(i.wrapping_sub(1))` so that an index below zero is out of
+range. Workaround: the token indices are `i64`, and `kind(i)` answers `.None` below zero.
+
+## IDE: queries
+
+What got in the way while porting `ide/{documentation,hover,signature,nav,hints,tokens,structure,links}.rs`,
+the IDE methods of `Frontend` and `tests/ide/{navigation,ide_docs}.rs`.
+
+### A static method of a generic trait cannot be called through the type parameter
+
+```blood
+pub trait Front<P> {
+    fn hover(program: P, at: u32) -> Option<str> { .None }
+}
+pub fn ask<F: Front<P>, P>(p: P) -> Option<str> {
+    F.hover(p, 1)   // not_built_yet: type arguments written on a value path are not built yet
+}
+```
+
+The Rust `Frontend` queries are static (`F::hover(&program, ..)`), and the language server calls
+them through its type parameter. Workaround: the methods take the frontend (`fn hover(s: Self,
+program: P, ..)`, called as `frontend.hover(program, ..)`). Default bodies in the trait work, so
+only `Typecheck` overrides them.
+
+### `region` is a keyword
+
+`let region = ...` is a syntax error (`region` is a keyword; use `r#region`). Workaround: another
+name (`folds`).

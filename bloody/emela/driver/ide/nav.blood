@@ -1,0 +1,776 @@
+/// Name navigation (LSP go to definition, find references, document symbols).
+///
+/// Go to definition and find references look up the resolver's reference table
+/// (`Program.refs`) and the type checker's tables of operations and method calls
+/// (`ProgramTypes.ops`, `ProgramTypes.methods`). Document symbols come from the syntax tree alone.
+namespace emela.driver
+
+/// A position in source: a navigation target or a reference.
+@derive(Copy, Eq, Hash, Show)
+pub struct NavTarget {
+    pub file: FileId
+    pub range: bcst.TextRange
+}
+
+@derive(Copy, Eq)
+priv enum NavSymbol {
+    Def(emela.resolve.hir.DefId)
+    Local(emela.resolve.hir.LocalId)
+    Module(emela.resolve.ModuleId)
+}
+
+/// A definition in the bundled core or std is a target in its module's file, which the language
+/// server maps to its copy (`[lsp.bundled-source]`). Definitions without source (builtin module
+/// functions and types, the builtin Prelude) have no target, so `.None`. A module's target is the
+/// top of its file.
+pub fn definition(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let .Some(symbol) = nav_symbol_at(program, module, offset) else {
+        return .None
+    }
+    match symbol {
+        .Def(def) => {
+            let .Some(span) = program.hir.def(def).span else {
+                return .None
+            }
+            nav_destination(analysis, span)
+        }
+        .Local(local) => nav_destination(analysis, program.hir.local(local).span)
+        .Module(m) => nav_destination(analysis, emela.resolve.hir.Span { module: m, range: bcst.TextRange.empty(0) })
+    }
+}
+
+/// With `declaration`, the definition's name is included. References inside the bundled core are
+/// excluded. Sorted by file and position.
+pub fn references(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, declaration: bool) -> Vec<NavTarget> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    let .Some(symbol) = nav_symbol_at(program, module, offset) else {
+        return []
+    }
+    let targets: Vec<NavTarget> = []
+    for span in nav_occurrences(program, symbol, declaration) {
+        if nav_target(analysis, span) is .Some(t) {
+            targets.push(t)
+        }
+    }
+    nav_sort_dedup(mut targets)
+    targets
+}
+
+/// Sorts by file, start and end, and drops repeated targets.
+priv fn nav_sort_dedup(mut targets: Vec<NavTarget>) {
+    targets.sort_by { a, b => nav_compare(a, b) }
+    targets.dedup()
+}
+
+priv fn nav_compare(a: NavTarget, b: NavTarget) -> Ordering {
+    if a.file != b.file {
+        return a.file.cmp(b.file)
+    }
+    if a.range.start != b.range.start {
+        return a.range.start.cmp(b.range.start)
+    }
+    a.range.end.cmp(b.range.end)
+}
+
+/// Same-file references, including declarations. Bindings are immutable (spec 6.3), so all
+/// occurrences are text highlights rather than reads and writes.
+pub fn document_highlights(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<bcst.TextRange> {
+    let out: Vec<bcst.TextRange> = []
+    for t in references(program, analysis, file, offset, true) {
+        if t.file == file {
+            out.push(t.range)
+        }
+    }
+    out
+}
+
+/// The outer nominal type of the name or smallest expression. No target for structural,
+/// primitive, unknown or function types, or definitions without source. A type in the bundled
+/// core or std is a target in its module's file, as for [[emela.driver.definition]].
+pub fn type_definition(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let symbol = nav_symbol_at(program, module, offset)
+    let ty: Option<emela.types.Ty> = .None
+    match symbol {
+        .Some(.Local(local)) => {
+            ty = program.types.locals.get(local)
+        }
+        .Some(.Def(def)) => {
+            let data = program.hir.def(def)
+            match data.kind {
+                .Type | .Enum | .Trait | .Error | .Handler | .Effect => {
+                    let .Some(span) = data.span else {
+                        return .None
+                    }
+                    return nav_destination(analysis, span)
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    if ty.is_none() {
+        let expr: Option<emela.resolve.hir.ExprId> = .None
+        let expr_len: u32 = 0
+        for id in program.hir.exprs.ids() {
+            let e = program.hir.expr(id)
+            if e.span.module == module && e.span.range.contains(offset) && (expr.is_none() || e.span.range.len() < expr_len) {
+                expr = .Some(id)
+                expr_len = e.span.range.len()
+            }
+        }
+        if expr is .Some(expr) {
+            ty = program.types.exprs.get(expr)
+        }
+    }
+    if ty.is_none() && symbol is .Some(.Def(def)) && program.types.sigs.get(def) is .Some(sig) {
+        ty = .Some(sig.scheme.ty.clone())
+    }
+    let .Some(ty) = ty else {
+        return .None
+    }
+    let def = match ty {
+        .Named(con, _) => program.types.ty_table.def(con)
+        // The first effect of a capability of several effects.
+        .Cap(tags, _) => {
+            let .Some(first) = tags.get_view(0) else {
+                return .None
+            }
+            first.def
+        }
+        _ => return .None
+    }
+    let .Some(span) = program.hir.def(def).span else {
+        return .None
+    }
+    nav_destination(analysis, span)
+}
+
+/// Explicit impls of a trait, or the matching methods for a trait method. An omitted default
+/// method points at the impl block. Generated/builtin impls have no source target.
+pub fn implementations(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<NavTarget> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    let .Some(.Def(def)) = nav_symbol_at(program, module, offset) else {
+        return []
+    }
+    let data = program.hir.def(def)
+    let trait_def: emela.resolve.hir.DefId = def
+    let method: Option<emela.resolve.hir.DefId> = .None
+    match data.kind {
+        .Trait => {}
+        .TraitFn => {
+            let .Some(parent) = data.parent else {
+                return []
+            }
+            trait_def = parent
+            method = .Some(def)
+        }
+        _ => return []
+    }
+    let targets: Vec<NavTarget> = []
+    for d in program.hir.items.ids() {
+        let .Some(.Impl(item)) = program.hir.items.get_view(d) else {
+            continue
+        }
+        if item.trait_ref != .Def(trait_def) {
+            continue
+        }
+        let span: Option<emela.resolve.hir.Span> = .None
+        if method is .Some(m) {
+            for f in item.fns {
+                if f.trait_fn == .Def(m) {
+                    span = .Some(f.name.span)
+                    break
+                }
+            }
+        }
+        if span.is_none() {
+            span = program.hir.def(d).span
+        }
+        if span is .Some(span) && nav_target(analysis, span) is .Some(t) {
+            targets.push(t)
+        }
+    }
+    nav_sort_dedup(mut targets)
+    targets
+}
+
+/// With `declaration`, the definition's name is included.
+priv fn nav_occurrences(program: TypedProgram, symbol: NavSymbol, declaration: bool) -> Vec<emela.resolve.hir.Span> {
+    let spans: Vec<emela.resolve.hir.Span> = []
+    for r in program.hir.refs {
+        if nav_same_symbol(program, symbol, nav_to_symbol(r.target)) {
+            spans.push(r.span)
+        }
+    }
+    // Effect operations (the `info` of `log.info`) and the functions of method calls (the `map`
+    // of `xs.map(f)`, `[lsp.navigation]`).
+    for pass in 0..2 {
+        let table = if pass == 0 { program.types.ops } else { program.types.methods }
+        for expr in table.ids() {
+            let .Some(def) = table.get(expr) else {
+                continue
+            }
+            if !nav_same_symbol(program, symbol, .Def(def)) {
+                continue
+            }
+            if program.hir.expr(expr).kind is .Field { name, .. } {
+                spans.push(name.span)
+            }
+        }
+    }
+    if declaration {
+        match symbol {
+            .Def(_) => {
+                for def in program.hir.defs.ids() {
+                    if nav_same_symbol(program, symbol, .Def(def)) && program.hir.def(def).span is .Some(span) {
+                        spans.push(span)
+                    }
+                }
+            }
+            .Local(local) => spans.push(program.hir.local(local).span)
+            .Module(_) => {}
+        }
+    }
+    spans
+}
+
+/// The range of the name to rename. `.None` for names that cannot be renamed (modules, `self`,
+/// `Self`, the bundled core, and definitions without source).
+pub fn prepare_rename(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<bcst.TextRange> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let .Some(symbol) = nav_symbol_at(program, module, offset) else {
+        return .None
+    }
+    if nav_renamable(program, analysis, symbol).is_none() {
+        return .None
+    }
+    // The range of the name at the position, whether a reference or a definition.
+    for span in nav_occurrences(program, symbol, true) {
+        if span.module == module && span.range.contains_inclusive(offset) {
+            if nav_is_self_keyword(analysis, span) {
+                return .None
+            }
+            return .Some(span.range)
+        }
+    }
+    .None
+}
+
+/// The text of `span` in its module's source, if it was read.
+priv fn nav_span_text(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<str> {
+    let .Some(file) = analysis.files.get(span.module) else {
+        return .None
+    }
+    let text = analysis.sources.file(file).text()
+    let start = span.range.start.to_u64()
+    let end = span.range.end.to_u64()
+    if end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return .None
+    }
+    .Some(text[start..end].clone())
+}
+
+/// Whether the occurrence is the keyword `Self`, which names a handler inside it
+/// (`[effect.handler]`). It is not the handler's name, so renaming neither starts from it nor
+/// rewrites it.
+priv fn nav_is_self_keyword(analysis: Analysis, span: emela.resolve.hir.Span) -> bool {
+    let .Some(text) = nav_span_text(analysis, span) else {
+        return false
+    }
+    nav_lex_one(text) == .Some(.SelfTypeKw)
+}
+
+/// The message is shown in the editor.
+@derive(Eq, Show)
+pub enum RenameError {
+    /// A name that cannot be renamed (modules, `self`, `Self`, the bundled core, definitions
+    /// without source), or no name at the position.
+    NotRenamable
+    /// The new name is not in the same lexical class as the old one (spec 2.3: lowercase name,
+    /// type name, uppercase name).
+    InvalidName { name: str, class: str }
+}
+
+/// The message the Rust `Display` writes.
+pub fn RenameError.message(e: RenameError) -> str {
+    match e {
+        .NotRenamable => "this name cannot be renamed"
+        .InvalidName { name, class } => "`${name}` is not a valid ${class}"
+    }
+}
+
+/// Replacement text for each definition and reference. Punned named arguments and field patterns
+/// (`NotFound(id:)`, `User(name:)`) keep the label and become `id: new_name`.
+pub fn rename(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, new_name: str) -> Result<Vec<(NavTarget, str)>, RenameError> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .Err(.NotRenamable)
+    }
+    let .Some(symbol) = nav_symbol_at(program, module, offset) else {
+        return .Err(.NotRenamable)
+    }
+    let .Some(kind) = nav_renamable(program, analysis, symbol) else {
+        return .Err(.NotRenamable)
+    }
+    let occurrences = nav_occurrences(program, symbol, true)
+    for span in occurrences {
+        if span.module == module && span.range.contains_inclusive(offset) && nav_is_self_keyword(analysis, span) {
+            return .Err(.NotRenamable)
+        }
+    }
+    if nav_lex_one(new_name) != .Some(kind) {
+        let class = match kind {
+            .TypeName => "type name"
+            .UpperName => "uppercase name"
+            _ => "lowercase name"
+        }
+        return .Err(.InvalidName { name: new_name.clone(), class })
+    }
+    let puns = nav_puns(program)
+    let edits: Vec<(NavTarget, str)> = []
+    for span in occurrences {
+        if nav_is_self_keyword(analysis, span) {
+            continue
+        }
+        let text: str = if puns.contains(span) {
+            let .Some(label) = nav_span_text(analysis, span) else {
+                continue
+            }
+            "${label}: ${new_name}"
+        } else {
+            new_name.clone()
+        }
+        let .Some(t) = nav_target(analysis, span) else {
+            continue
+        }
+        edits.push((t, text))
+    }
+    edits.sort_by { a, b => nav_compare_start(a.0, b.0) }
+    edits.dedup()
+    .Ok(edits)
+}
+
+/// By file, then start (the Rust key of `rename`'s sort).
+priv fn nav_compare_start(a: NavTarget, b: NavTarget) -> Ordering {
+    if a.file != b.file {
+        return a.file.cmp(b.file)
+    }
+    a.range.start.cmp(b.range.start)
+}
+
+/// If renamable, the lexical kind of the old name.
+priv fn nav_renamable(program: TypedProgram, analysis: Analysis, symbol: NavSymbol) -> Option<emela.syntax.SyntaxKind> {
+    let span = match symbol {
+        .Def(def) => {
+            let data = program.hir.def(def)
+            if data.kind == .Impl || data.kind == .BuiltinType {
+                return .None
+            }
+            let .Some(span) = data.span else {
+                return .None
+            }
+            span
+        }
+        .Local(local) => program.hir.local(local).span
+        .Module(_) => return .None
+    }
+    if analysis.files.get(span.module).is_none() {
+        return .None
+    }
+    if analysis.modules.is_core(span.module) {
+        return .None
+    }
+    let .Some(text) = nav_span_text(analysis, span) else {
+        return .None
+    }
+    let .Some(kind) = nav_lex_one(text) else {
+        return .None
+    }
+    match kind {
+        .LowerName | .TypeName | .UpperName => .Some(kind)
+        _ => .None
+    }
+}
+
+/// The kind of the token, if the text is exactly one token.
+priv fn nav_lex_one(text: str) -> Option<emela.syntax.SyntaxKind> {
+    let lexed = emela.syntax.lex(text)
+    if !lexed.diagnostics.is_empty() {
+        return .None
+    }
+    let found: Option<emela.syntax.Token> = .None
+    for t in lexed.tokens {
+        if t.kind.is_trivia() || t.kind == .Eof {
+            continue
+        }
+        if found.is_some() {
+            return .None
+        }
+        found = .Some(t)
+    }
+    let .Some(token) = found else {
+        return .None
+    }
+    if token.range.len() == ide_len(text) { .Some(token.kind) } else { .None }
+}
+
+/// Name positions of punned named arguments (`NotFound(id:)`) and field patterns
+/// (`User(name:)`).
+priv fn nav_puns(program: TypedProgram) -> Set<emela.resolve.hir.Span> {
+    let puns: Set<emela.resolve.hir.Span> = Set.new()
+    for id in program.hir.exprs.ids() {
+        let args: Vec<emela.resolve.hir.Arg> = match program.hir.expr(id).kind {
+            .Call { args, .. } => args.clone()
+            .Update { fields, .. } => fields.clone()
+            _ => continue
+        }
+        for a in args {
+            if a.punned {
+                puns.insert(program.hir.expr(a.value).span)
+            }
+        }
+    }
+    for id in program.hir.pats.ids() {
+        let .Ctor { args: .Some(args), .. } = program.hir.pat(id).kind else {
+            continue
+        }
+        for arg in args {
+            let .Some(label) = arg.label else {
+                continue
+            }
+            let p = program.hir.pat(arg.pat)
+            if p.kind is .Bind(_) && p.span == label.span {
+                puns.insert(label.span)
+            }
+        }
+    }
+    puns
+}
+
+/// Looks at references, effect operation references, definition names, and local binding sites,
+/// in that order.
+///
+/// The end of a range (a cursor right after the name) counts too. Ranges containing the position
+/// are preferred.
+priv fn nav_symbol_at(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Option<NavSymbol> {
+    let found: Vec<(bcst.TextRange, NavSymbol)> = []
+    for r in program.hir.refs {
+        if r.span.module == module && r.span.range.contains_inclusive(offset) {
+            found.push((r.span.range, nav_to_symbol(r.target)))
+        }
+    }
+    for pass in 0..2 {
+        let table = if pass == 0 { program.types.ops } else { program.types.methods }
+        for expr in table.ids() {
+            let .Some(def) = table.get(expr) else {
+                continue
+            }
+            if program.hir.expr(expr).kind is .Field { name, .. } && name.span.module == module && name.span.range.contains_inclusive(offset) {
+                found.push((name.span.range, .Def(def)))
+            }
+        }
+    }
+    for def in program.hir.defs.ids() {
+        let data = program.hir.def(def)
+        // An impl's span covers the whole block, not a definition name.
+        if data.kind != .Impl && data.span is .Some(span) && span.module == module && span.range.contains_inclusive(offset) {
+            found.push((span.range, .Def(def)))
+        }
+    }
+    for local in program.hir.locals.ids() {
+        let span = program.hir.local(local).span
+        if span.module == module && span.range.contains_inclusive(offset) {
+            found.push((span.range, .Local(local)))
+        }
+    }
+    for f in found {
+        if f.0.contains(offset) {
+            return .Some(f.1)
+        }
+    }
+    match found.get_view(0) {
+        .Some(f) => .Some(f.1)
+        .None => .None
+    }
+}
+
+/// Definitions sharing a name position (a type and its constructor, an error tag and its
+/// constructor) count as the same.
+priv fn nav_same_symbol(program: TypedProgram, a: NavSymbol, b: NavSymbol) -> bool {
+    match (a, b) {
+        (.Def(x), .Def(y)) => {
+            let sx = program.hir.def(x).span
+            x == y || (sx.is_some() && sx == program.hir.def(y).span)
+        }
+        _ => a == b
+    }
+}
+
+priv fn nav_to_symbol(target: emela.resolve.hir.RefTarget) -> NavSymbol {
+    match target {
+        .Def(def) => .Def(def)
+        .Local(local) => .Local(local)
+        .Module(module) => .Module(module)
+    }
+}
+
+/// The target of a definition to go to: in the bundled core and std too
+/// (`[lsp.bundled-source]`). `.None` for modules that were not read.
+priv fn nav_destination(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<NavTarget> {
+    let .Some(file) = analysis.files.get(span.module) else {
+        return .None
+    }
+    .Some(NavTarget { file, range: span.range })
+}
+
+/// The target of an occurrence to list (references, implementations, rename): `.None` for the
+/// bundled core and std, which these leave out (`[lsp.navigation]`), and for modules that were
+/// not read.
+priv fn nav_target(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<NavTarget> {
+    if analysis.modules.is_core(span.module) {
+        return .None
+    }
+    nav_destination(analysis, span)
+}
+
+/// A declaration in the file. `range` covers the whole declaration (including doc comments and
+/// annotations); `selection` is the name.
+@derive(Eq, Show)
+pub struct DocumentSymbol {
+    pub name: str
+    pub kind: SymbolKind
+    pub range: bcst.TextRange
+    pub selection: bcst.TextRange
+    pub children: Vec<DocumentSymbol>
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SymbolKind {
+    Fn
+    Type
+    Enum
+    Variant
+    Error
+    Const
+    Effect
+    /// An effect operation.
+    Op
+    Handler
+    Layer
+    Trait
+    Impl
+    /// A fn inside a trait, impl or handler.
+    Method
+    Field
+    /// A local fn (`[fn.local]`), a child of the function it is in. Not a workspace symbol,
+    /// since nothing outside its block can refer to it.
+    LocalFn
+}
+
+/// Declarations in source order. Declarations that parsed are returned even with syntax errors;
+/// those whose name cannot be read are skipped.
+pub fn document_symbols(text: str) -> Vec<DocumentSymbol> {
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let out: Vec<DocumentSymbol> = []
+    for item in parse.source_file().items(t) {
+        if nav_item_symbol(item, t) is .Some(s) {
+            out.push(s)
+        }
+    }
+    out
+}
+
+/// A flat workspace symbol with its containing declaration or module.
+@derive(Eq, Show)
+pub struct WorkspaceSymbol {
+    pub name: str
+    pub kind: SymbolKind
+    pub target: NavTarget
+    pub container: str
+}
+
+/// All project modules, excluding dependencies and bundled core/std. Matching is a
+/// case-insensitive substring of the declaration's name.
+pub fn workspace_symbols(analysis: Analysis, query: str) -> Vec<WorkspaceSymbol> {
+    let lowered = std.text.lower(query)
+    let out: Vec<WorkspaceSymbol> = []
+    for module in analysis.files.ids() {
+        let .Some(file) = analysis.files.get(module) else {
+            continue
+        }
+        if analysis.modules.is_core(module) || analysis.modules.is_dependency(module) {
+            continue
+        }
+        let symbols = document_symbols(analysis.sources.file(file).text().to_owned())
+        nav_flatten(symbols, file, "${analysis.module(module).name}", lowered, mut out)
+    }
+    out
+}
+
+priv fn nav_flatten(symbols: [DocumentSymbol], file: FileId, container: str, query: str, mut out: Vec<WorkspaceSymbol>) {
+    for symbol in symbols {
+        if symbol.kind == .LocalFn {
+            continue
+        }
+        if std.text.lower(symbol.name).contains(query) {
+            out.push(WorkspaceSymbol { name: symbol.name.clone(), kind: symbol.kind, target: NavTarget { file, range: symbol.selection }, container: container.clone() })
+        }
+        nav_flatten(symbol.children, file, symbol.name, query, mut out)
+    }
+}
+
+priv fn nav_item_symbol(item: emela.syntax.ast.Item, t: bcst.Tree) -> Option<DocumentSymbol> {
+    match item {
+        .Import(_) => .None
+        .Fn(f) => {
+            let .Some(name) = f.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(f.syntax, name, t, .Fn, nav_local_fns(f.syntax, t)))
+        }
+        .Type(d) => {
+            let .Some(name) = d.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(d.syntax, name, t, .Type, nav_fields(d.field_list(t), t)))
+        }
+        .Error(e) => {
+            let .Some(name) = e.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(e.syntax, name, t, .Error, nav_fields(e.field_list(t), t)))
+        }
+        .Enum(e) => {
+            let .Some(name) = e.name(t) else {
+                return .None
+            }
+            let variants: Vec<DocumentSymbol> = []
+            for v in e.variants(t) {
+                if v.name(t) is .Some(n) {
+                    variants.push(nav_symbol(v.syntax, n, t, .Variant, nav_fields(v.field_list(t), t)))
+                }
+            }
+            .Some(nav_symbol(e.syntax, name, t, .Enum, variants))
+        }
+        .Const(c) => {
+            let .Some(name) = c.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(c.syntax, name, t, .Const, []))
+        }
+        .Effect(e) => {
+            let .Some(name) = e.name(t) else {
+                return .None
+            }
+            let ops: Vec<DocumentSymbol> = []
+            for op in e.ops(t) {
+                if op.name(t) is .Some(n) {
+                    ops.push(nav_symbol(op.syntax, n, t, .Op, []))
+                }
+            }
+            // Handler members (`[effect.decl]`).
+            for m in e.members(t) {
+                if m.name(t) is .Some(n) {
+                    ops.push(nav_symbol(m.syntax, n, t, .Handler, []))
+                }
+            }
+            .Some(nav_symbol(e.syntax, name, t, .Effect, ops))
+        }
+        .Handler(h) => nav_handler_symbol(h, t)
+        .Layer(l) => {
+            let .Some(name) = l.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(l.syntax, name, t, .Layer, []))
+        }
+        .Trait(d) => {
+            let .Some(name) = d.name(t) else {
+                return .None
+            }
+            .Some(nav_symbol(d.syntax, name, t, .Trait, nav_methods(d.fns(t), t)))
+        }
+        .Impl(i) => {
+            // There is no name token, so the heading `impl User: Show` is the name and the trait
+            // name is the selection.
+            let .Some(trait_ref) = i.trait_ref(t) else {
+                return .None
+            }
+            let name = match i.self_ty(t) {
+                .Some(ty) => "impl ${ty.text(t)}: ${trait_ref.syntax.text(t)}"
+                .None => "impl ${trait_ref.syntax.text(t)}"
+            }
+            .Some(DocumentSymbol { name, kind: .Impl, range: i.syntax.text_range(t), selection: trait_ref.syntax.text_range(t), children: nav_methods(i.fns(t), t) })
+        }
+    }
+}
+
+/// A handler with its fields, operations and inner handlers (`[effect.handler]`).
+priv fn nav_handler_symbol(h: emela.syntax.ast.HandlerDecl, t: bcst.Tree) -> Option<DocumentSymbol> {
+    let children = nav_fields(h.field_list(t), t)
+    children.append_cloned(nav_methods(h.fns(t), t))
+    for inner in h.inner_handlers(t) {
+        if nav_handler_symbol(inner, t) is .Some(s) {
+            children.push(s)
+        }
+    }
+    let .Some(name) = h.name(t) else {
+        return .None
+    }
+    .Some(nav_symbol(h.syntax, name, t, .Handler, children))
+}
+
+priv fn nav_symbol(node: emela.syntax.SyntaxNode, name: emela.syntax.SyntaxToken, t: bcst.Tree, kind: SymbolKind, move children: Vec<DocumentSymbol>) -> DocumentSymbol {
+    DocumentSymbol { name: name.text(t).to_owned(), kind, range: node.text_range(t), selection: name.text_range(t), children }
+}
+
+priv fn nav_fields(list: Option<emela.syntax.ast.FieldList>, t: bcst.Tree) -> Vec<DocumentSymbol> {
+    let .Some(fields) = list else {
+        return []
+    }
+    let out: Vec<DocumentSymbol> = []
+    for f in fields.fields(t) {
+        if f.name(t) is .Some(n) {
+            out.push(nav_symbol(f.syntax, n, t, .Field, []))
+        }
+    }
+    out
+}
+
+priv fn nav_methods(fns: [emela.syntax.ast.FnDecl], t: bcst.Tree) -> Vec<DocumentSymbol> {
+    let out: Vec<DocumentSymbol> = []
+    for f in fns {
+        if f.name(t) is .Some(n) {
+            out.push(nav_symbol(f.syntax, n, t, .Method, nav_local_fns(f.syntax, t)))
+        }
+    }
+    out
+}
+
+/// The local fns inside `node` that no other local fn inside it encloses, in source order, each
+/// with the local fns inside it as children.
+priv fn nav_local_fns(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Vec<DocumentSymbol> {
+    let out: Vec<DocumentSymbol> = []
+    for child in node.children(t) {
+        if child.kind(t) == .LocalFn {
+            let f = emela.syntax.ast.LocalFn { syntax: child }
+            if f.name(t) is .Some(name) {
+                out.push(nav_symbol(child, name, t, .LocalFn, nav_local_fns(child, t)))
+            }
+        } else {
+            out.append_cloned(nav_local_fns(child, t))
+        }
+    }
+    out
+}
