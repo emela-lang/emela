@@ -1,12 +1,5 @@
 /// Integer division, shifts and the float remainder.
-///
-/// Pending: the port of `emit/runtime/number/numeric.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.number.numeric
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "number/numeric.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -29,11 +22,188 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/number/numeric.rs
-    []
+    match name {
+        "ishl" | "ishr" | "iushr" | "lshl" | "lshr" | "lushr" => emela.codegen_wasm.emit.runtime.i32s(2)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "idiv" | "irem" | "ineg" => int_binop(mut ins, name)
+        "ishl" | "ishr" | "iushr" => ishift(mut b, mut ins, name)
+        "ldiv" | "lrem" | "lneg" => l_int_binop(mut ins, name)
+        "lshl" | "lshr" | "lushr" => lshift(mut b, mut ins, name)
+        "fmod" => fmod(mut ins)
+        _ => return false
+    }
+    true
+}
+
+// ---- numeric helpers ----
+
+/// `0 - local 0` (the Rust closure `neg` of `int_binop`).
+priv fn neg32(mut ins: bwasm.Sink) {
+    ins.i32_const(0)
+    ins.local_get(0)
+    ins.i32_sub()
+}
+
+/// `0 - local 0` (the Rust closure `neg` of `l_int_binop`).
+priv fn neg64(mut ins: bwasm.Sink) {
+    ins.i64_const(0)
+    ins.local_get(0)
+    ins.i64_sub()
+}
+
+priv fn int_binop(mut ins: bwasm.Sink, name: str) {
+    match name {
+        "ineg" => neg32(mut ins)
+        "idiv" => {
+            ins.local_get(1)
+            ins.i32_const(-1)
+            ins.i32_eq()
+            ins.if_(.Result(.I32))
+            neg32(mut ins)
+            ins.else_()
+            ins.local_get(0)
+            ins.local_get(1)
+            ins.i32_div_s()
+            ins.end()
+        }
+        "irem" => {
+            ins.local_get(1)
+            ins.i32_const(-1)
+            ins.i32_eq()
+            ins.if_(.Result(.I32))
+            ins.i32_const(0)
+            ins.else_()
+            ins.local_get(0)
+            ins.local_get(1)
+            ins.i32_rem_s()
+            ins.end()
+        }
+        _ => {}
+    }
+}
+
+priv fn l_int_binop(mut ins: bwasm.Sink, name: str) {
+    match name {
+        "lneg" => neg64(mut ins)
+        "ldiv" => {
+            ins.local_get(1)
+            ins.i64_const(-1)
+            ins.i64_eq()
+            ins.if_(.Result(.I64))
+            neg64(mut ins)
+            ins.else_()
+            ins.local_get(0)
+            ins.local_get(1)
+            ins.i64_div_s()
+            ins.end()
+        }
+        "lrem" => {
+            ins.local_get(1)
+            ins.i64_const(-1)
+            ins.i64_eq()
+            ins.if_(.Result(.I64))
+            ins.i64_const(0)
+            ins.else_()
+            ins.local_get(0)
+            ins.local_get(1)
+            ins.i64_rem_s()
+            ins.end()
+        }
+        _ => {}
+    }
+}
+
+priv fn ishift(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, name: str) {
+    negative_shift(mut b, mut ins, .I32)
+    ins.local_get(1)
+    ins.i32_const(32)
+    ins.i32_ge_u()
+    ins.if_(.Result(.I32))
+    match name {
+        "ishr" => {
+            ins.local_get(0)
+            ins.i32_const(31)
+            ins.i32_shr_s()
+        }
+        _ => ins.i32_const(0)
+    }
+    ins.else_()
+    ins.local_get(0)
+    ins.local_get(1)
+    match name {
+        "ishl" => ins.i32_shl()
+        "ishr" => ins.i32_shr_s()
+        _ => ins.i32_shr_u()
+    }
+    ins.end()
+}
+
+priv fn lshift(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, name: str) {
+    negative_shift(mut b, mut ins, .I64)
+    ins.local_get(1)
+    ins.i32_const(64)
+    ins.i32_ge_u()
+    ins.if_(.Result(.I64))
+    match name {
+        "lshr" => {
+            ins.local_get(0)
+            ins.i64_const(63)
+            ins.i64_shr_s()
+        }
+        _ => ins.i64_const(0)
+    }
+    ins.else_()
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.i64_extend_i32_u()
+    match name {
+        "lshl" => ins.i64_shl()
+        "lshr" => ins.i64_shr_s()
+        _ => ins.i64_shr_u()
+    }
+    ins.end()
+}
+
+/// Raises `negative shift amount: <by>` when the shift amount is negative, then returns a dummy.
+priv fn negative_shift(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, ret: emela.lir.Repr) {
+    ins.local_get(1)
+    ins.i32_const(0)
+    ins.i32_lt_s()
+    ins.if_(.Empty)
+    let shown: u32 = 2
+    let msg: u32 = 3
+    let prefix = b.string_literal(std.bytes.of_str("negative shift amount: "))
+    ins.local_get(1)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "int_to_string"))
+    ins.local_set(shown)
+    ins.i32_const(prefix.to_i32())
+    ins.local_get(shown)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_append"))
+    ins.local_set(msg)
+    // `raise` and `str_append` borrow their arguments.
+    ins.local_get(msg)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "raise"))
+    for l in [shown, msg] {
+        ins.local_get(l)
+        ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "drop"))
+    }
+    emela.codegen_wasm.emit.dummy_return(mut ins, ret)
+    ins.end()
+}
+
+priv fn fmod(mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.local_get(0)
+    ins.local_get(1)
+    ins.f64_div()
+    ins.f64_trunc()
+    ins.local_get(1)
+    ins.f64_mul()
+    ins.f64_sub()
 }

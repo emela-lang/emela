@@ -19,23 +19,22 @@
 /// The buffers live in one static block (`prepare`), allocated only when the program uses a
 /// Float builtin, so modules without Float keep their bytes.
 ///
-/// Pending: the port of `emit/runtime/number/float/mod.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
+/// The Rust submodules `display`, `limbs` and `parse` see this module's items through
+/// `use super::*`; here they name the shared helpers and constants below by their qualified
+/// names, so those are `pub`.
 namespace emela.codegen_wasm.emit.runtime.number.float
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "number/float/mod.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
     [
+        // Exact decimal helpers (base 10^9 limbs, then ASCII digits).
         emela.codegen_wasm.emit.runtime.sig("limbs_mul", [.I64, .I32], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("dec_build", [.I64, .I32, .I32], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("dec_cmp", [.I32, .I32, .I32, .I32, .I32, .I32], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("float_pow10", [.I32], [.F64]),
         emela.codegen_wasm.emit.runtime.sig("float_bounds", [.F64], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("float_some", [.F64, .I32, .I32], [.I32]),
+        // The builtins.
         emela.codegen_wasm.emit.runtime.sig("float_to_int", [.F64, .F64], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("float_floor", [.F64], [.I32]),
         emela.codegen_wasm.emit.runtime.sig("float_ceil", [.F64], [.I32]),
@@ -48,30 +47,241 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/number/float/mod.rs
-    []
+    match name {
+        "limbs_mul" => [(2, .I64), (1, .I32)]
+        "dec_build" => [(2, .I64), (8, .I32)]
+        "dec_cmp" => emela.codegen_wasm.emit.runtime.i32s(6)
+        "float_pow10" => [(1, .I32), (2, .F64)]
+        "float_bounds" => [(3, .I64), (7, .I32)]
+        "float_some" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "float_to_int" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "float_round" => [(2, .F64)]
+        "float_to_string" => [(3, .I64), (25, .I32)]
+        "float_parse" => [(6, .I64), (19, .I32), (1, .F64)]
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "limbs_mul" => emela.codegen_wasm.emit.runtime.number.float.limbs.limbs_mul(mut b, mut ins)
+        "dec_build" => emela.codegen_wasm.emit.runtime.number.float.limbs.dec_build(mut b, mut ins)
+        "dec_cmp" => emela.codegen_wasm.emit.runtime.number.float.limbs.dec_cmp(mut ins)
+        "float_pow10" => emela.codegen_wasm.emit.runtime.number.float.limbs.pow10(mut ins)
+        "float_bounds" => emela.codegen_wasm.emit.runtime.number.float.limbs.bounds(mut b, mut ins)
+        "float_some" => emela.codegen_wasm.emit.runtime.number.float.limbs.some(mut b, mut ins)
+        "float_to_int" => to_int(mut b, mut ins)
+        "float_floor" => round_to_int(mut b, mut ins, "floor")
+        "float_ceil" => round_to_int(mut b, mut ins, "ceil")
+        "float_round" => round_half_away(mut b, mut ins)
+        "float_truncate" => round_to_int(mut b, mut ins, "trunc")
+        "float_to_string" => emela.codegen_wasm.emit.runtime.number.float.display.to_string(mut b, mut ins)
+        "float_parse" => emela.codegen_wasm.emit.runtime.number.float.parse.parse(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
+
+// ---- when the module is needed ----
 
 /// The builtins this runtime implements.
 pub fn implemented(op: emela.core.Builtin) -> bool {
     op is .FloatToString | .FloatParse | .FloatFloor | .FloatCeil | .FloatRound | .FloatTruncate
 }
 
-/// Whether reachable code uses a builtin of this runtime.
+/// Whether reachable code reaches a Float builtin that this module implements.
 pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
     b.reaches_builtin(m) { op => implemented(op) }
 }
 
-// The static buffers: the limbs, the decimal digits of x, its bounds and the input, the quotient,
-// the output and the metadata (`AREA_*` in Rust; the bodies port the offsets).
-priv const AREA_SIZE: u32 = 96 * 4 + 872 * 4 + 32 + 48 + 16
+// ---- the buffers ----
+
+/// Limbs of a base 10^9 big integer. The exact decimal of the smallest subnormal times `5^1075`
+/// is 767 digits (86 limbs); the extra room is for carries.
+pub const LIMBS: u32 = 96
+/// Bytes for one decimal digit string: more than 767, the longest exact expansion.
+pub const DIGITS: u32 = 872
+
+pub const AREA_LIMBS: u32 = 0
+pub const AREA_X: u32 = LIMBS * 4
+pub const AREA_LO: u32 = AREA_X + DIGITS
+pub const AREA_HI: u32 = AREA_LO + DIGITS
+pub const AREA_IN: u32 = AREA_HI + DIGITS
+pub const AREA_Q: u32 = AREA_IN + DIGITS
+pub const AREA_OUT: u32 = AREA_Q + 32
+/// The digit count and decimal exponent of the lower and upper midpoints.
+pub const AREA_META: u32 = AREA_OUT + 48
+pub const AREA_SIZE: u32 = AREA_META + 16
 
 /// Reserves the block and remembers its address on the builder.
 pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
     b.float_area = b.alloc_static(AREA_SIZE)
+}
+
+// ---- small emitters ----
+
+pub const U32_SIZE: u32 = 4
+pub const I64_MASK: i64 = 0x000f_ffff_ffff_ffff
+
+pub fn area(b: emela.codegen_wasm.emit.Builder, offset: u32) -> i32 {
+    (b.float_area + offset).to_i32()
+}
+
+/// Pushes `base + local[index] * width`.
+pub fn elem(mut ins: bwasm.Sink, base: i32, index: u32, width: u32) {
+    ins.i32_const(base)
+    ins.local_get(index)
+    if width != 1 {
+        ins.i32_const(width.to_i32())
+        ins.i32_mul()
+    }
+    ins.i32_add()
+}
+
+pub fn load_u8(mut ins: bwasm.Sink, base: i32, index: u32) {
+    elem(mut ins, base, index, 1)
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+pub fn store_u8(mut ins: bwasm.Sink, base: i32, index: u32, value: u8) {
+    elem(mut ins, base, index, 1)
+    ins.i32_const(value.to_i32())
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+/// Pushes the byte at source index `i` of the string in param local `str`.
+pub fn src_byte(mut ins: bwasm.Sink, str: u32, i: u32) {
+    ins.local_get(str)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+/// Pushes the byte at `str[i + k]`.
+pub fn src_byte_at(mut ins: bwasm.Sink, str: u32, i: u32, k: u32) {
+    ins.local_get(str)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    if k != 0 {
+        ins.i32_const(k.to_i32())
+        ins.i32_add()
+    }
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+pub fn bump(mut ins: bwasm.Sink, index: u32) {
+    ins.local_get(index)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(index)
+}
+
+// ---- Float -> Int ----
+
+/// The range check and the conversion (`[target.number]`): NaN and anything outside Int is a
+/// defect.
+priv fn to_int(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let shown: u32 = 2
+    let head: u32 = 3
+    let msg: u32 = 4
+    ins.local_get(1)
+    ins.f64_const(-2147483648.0)
+    ins.f64_ge()
+    ins.local_get(1)
+    ins.f64_const(2147483647.0)
+    ins.f64_le()
+    ins.i32_and()
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    let prefix = b.string_literal(std.bytes.of_str("cannot convert "))
+    let suffix = b.string_literal(std.bytes.of_str(" to Int"))
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "float_to_string"))
+    ins.local_set(shown)
+    ins.i32_const(prefix.to_i32())
+    ins.local_get(shown)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_append"))
+    ins.local_set(head)
+    ins.local_get(head)
+    ins.i32_const(suffix.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_append"))
+    ins.local_set(msg)
+    // `raise` and `str_append` borrow their arguments.
+    ins.local_get(msg)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "raise"))
+    for l in [shown, head, msg] {
+        ins.local_get(l)
+        ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "drop"))
+    }
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(1)
+    ins.i32_trunc_f64_s()
+}
+
+priv fn round_to_int(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, how: str) {
+    ins.local_get(0)
+    ins.local_get(0)
+    match how {
+        "floor" => ins.f64_floor()
+        "ceil" => ins.f64_ceil()
+        _ => ins.f64_trunc()
+    }
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "float_to_int"))
+}
+
+/// Ties away from zero (`[target.number]`), unlike `f64.nearest` (ties to even).
+priv fn round_half_away(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let a: u32 = 1
+    let f: u32 = 2
+    // `a` is the magnitude.
+    ins.local_get(0)
+    ins.f64_abs()
+    ins.local_set(a)
+    ins.local_get(a)
+    ins.f64_floor()
+    ins.local_set(f)
+    ins.local_get(a)
+    ins.local_get(f)
+    ins.f64_sub()
+    ins.f64_const(0.5)
+    ins.f64_ge()
+    ins.if_(.Result(.F64))
+    ins.local_get(f)
+    ins.f64_const(1.0)
+    ins.f64_add()
+    ins.else_()
+    ins.local_get(f)
+    ins.end()
+    ins.local_set(f)
+    // Back to the input's sign (this also keeps `-0.0`).
+    ins.local_get(0)
+    ins.f64_const(0.0)
+    ins.f64_lt()
+    ins.if_(.Empty)
+    ins.local_get(f)
+    ins.f64_neg()
+    ins.local_set(f)
+    ins.end()
+    ins.local_get(0)
+    ins.local_get(f)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "float_to_int"))
+}
+
+/// Turns an equality with the kept prefix into "greater" when a nonzero digit was dropped.
+pub fn apply_sticky(mut ins: bwasm.Sink, cmp: u32, trunc: u32) {
+    ins.local_get(cmp)
+    ins.i32_eqz()
+    ins.local_get(trunc)
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(cmp)
+    ins.end()
 }
