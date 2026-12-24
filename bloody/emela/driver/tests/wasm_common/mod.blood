@@ -1,0 +1,124 @@
+/// Helpers shared by the WASM corpus and example harnesses (the Rust `tests/wasm_common/mod.rs`).
+namespace emela.driver.tests.wasm_common
+
+/// The oldest wasmtime the tests run on: they need WASI 0.3.
+priv const WASMTIME_MIN_MAJOR: u32 = 49
+
+/// `wasmtime 49` or later (`EMELA_WASMTIME` or `wasmtime`), because the tests need WASI 0.3.
+/// Writes why to stderr when it is not.
+pub fn have_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let wasmtime = emela.driver.wasmtime_program()
+    let ran: Result<emela.driver.RunOutput, emela.driver.ChildError> = provide { emela.driver.ProgramSettings.Unset } {
+        try emela.driver.run_child(std.sys.argv_command([wasmtime.clone(), "--version"]), .Capture)
+    }
+    let output = match ran {
+        .Ok(output) if output.code == 0 => output
+        _ => {
+            std.sys.Stdio.eprintln("skipping: cannot start `$wasmtime`")
+            return false
+        }
+    }
+    let text = "${lossy(output.stdout)}${lossy(output.stderr)}"
+    let major: Option<u32> = .None
+    for word in text.split_whitespace() {
+        if !word.is_empty() && word.byte(0) >= '0' && word.byte(0) <= '9' {
+            let first = word.split(".")[0]
+            major = match (try std.num.parse_u64(first)).ok() {
+                .Some(n) if n <= std.u32.MAX.to_u64() => .Some(n.to_u32())
+                _ => .None
+            }
+            break
+        }
+    }
+    match major {
+        .Some(found) if found >= WASMTIME_MIN_MAJOR => true
+        .Some(found) => {
+            std.sys.Stdio.eprintln("skipping: wasmtime 49 or later is required, found $found (${text.trim()})")
+            false
+        }
+        .None => {
+            std.sys.Stdio.eprintln("skipping: cannot read the version of `$wasmtime` (${text.trim()})")
+            false
+        }
+    }
+}
+
+/// `bytes` as text, with every byte sequence that is not UTF-8 replaced by U+FFFD (Rust's
+/// `String::from_utf8_lossy`).
+pub fn lossy(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// One diagnostic as `CODE message`, where the code is shown as Rust's `Debug` of an
+/// `Option<String>` shows it (`Some("E5201")` or `None`).
+pub fn message(d: emela.driver.Diagnostic) -> str {
+    let code: str = match d.code {
+        .Some(c) => "Some(\"$c\")"
+        .None => "None"
+    }
+    "$code ${d.message}"
+}
+
+/// The diagnostics of an analysis, one `CODE message` per line.
+pub fn messages(analysis: emela.driver.Analysis) -> str {
+    let lines: Vec<str> = []
+    for d in analysis.diagnostics {
+        lines.push(message(d))
+    }
+    std.text.join(lines, "\n")
+}
+
+/// A directory under `tmp` that nothing creates yet (the Rust `out_dir`, a fresh directory under
+/// the system's temporary directory). The caller may create it or let the driver do so; removing
+/// `tmp` removes it.
+pub fn out_dir(tmp: std.r#test.TempDir, kind: str, name: str) -> str {
+    std.path.join(tmp.path(), "emela-driver-wasm-$kind-$name")
+}
+
+pub fn matches_any(text: str, needles: [str]) -> bool {
+    for needle in needles {
+        if text.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+/// The longest one node/wasmtime run may take, in nanoseconds (see
+/// [[emela.driver.ProgramSettings.Timeout]]). A program that hangs is killed and fails its own
+/// test instead of hanging CI.
+pub const PROGRAM_TIMEOUT: emela.driver.Nanos = 60_000_000_000
+
+/// A project's `Pome.toml` for a program that enables experimental features with lines
+/// `# experimental: <name>` (`[intro.experimental]`): an `[experimental]` table with each name
+/// set to true, or nothing.
+pub fn experimental_manifest(src: str) -> str {
+    let out = ""
+    for line in rust_lines(src) {
+        if line.starts_with("# experimental: ") {
+            if out.is_empty() {
+                out.push("[experimental]\n")
+            }
+            out.push("${line["# experimental: ".len()..].trim()} = true\n")
+        }
+    }
+    out
+}
+
+/// Rust's `str::lines`: the lines of `text` without their `\n` or `\r\n`, and no last empty line
+/// after a final line ending.
+pub fn rust_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            let end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
+            out.push(text[start..end].clone())
+            start = i + 1
+        }
+    }
+    if start < text.len() {
+        out.push(text[start..].clone())
+    }
+    out
+}

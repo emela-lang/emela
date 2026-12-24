@@ -32,7 +32,6 @@ priv fn main_not_ported() -> Vec<str> {
         "wasm_corpus.rs",
         "wasm_parity.rs",
         "targets/c.rs",
-        "targets/wasm.rs",
         "targets/wasm_examples.rs",
     ]
 }
