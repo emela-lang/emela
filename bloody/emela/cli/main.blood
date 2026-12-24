@@ -5,7 +5,7 @@
 /// stdio, environment and file system implicitly; here they are services: `main` provides the
 /// host and the commands name what they need.
 ///
-/// The targets `native` and `wasm` are not ported yet (milestone 2): their backends are
+/// The target `wasm` is not ported yet (milestone 2): its backends are
 /// [[emela.cli.Backend.Unported]] and [[emela.cli.TestBackend.Unported]], which report that as an
 /// error once the program has been checked, so every diagnostic before the backend is the same as
 /// the Rust binary's. `emela lsp` is not ported either ([[emela.cli.lsp]]).
@@ -176,6 +176,10 @@ pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimen
         let frontend = emela.driver.Lower.default().with_target(target).with_optimize(optimize)
         let built: emela.driver.Built = match target {
             .Js => provide { emela.driver.Backend.Js } { emela.driver.build(input, mut frontend, out) }
+            .Native => match status_width() {
+                .Some(w) => provide { StatusLine.To(w), emela.driver.Backend.C(native(optimize)), Backend.Native } { emela.driver.build(input, mut frontend, out) }
+                .None => provide { StatusLine.Hidden, emela.driver.Backend.C(native(optimize)), Backend.Native } { emela.driver.build(input, mut frontend, out) }
+            }
             _ => provide { Backend.Unported(target) } { emela.driver.build(input, mut frontend, out) }
         }
         report(built.analysis)
@@ -191,6 +195,10 @@ pub fn run(path: str, out_dir: Option<str>, flag: Option<TargetArg>, args: Vec<s
         provide { emela.driver.ProgramSettings.Unset } {
             match target {
                 .Js => provide { emela.driver.Backend.Js } { run_with(input, options, target, optimize) }
+                .Native => match status_width() {
+                    .Some(w) => provide { StatusLine.To(w), emela.driver.Backend.C(native(optimize)), Backend.Native } { run_with(input, options, target, optimize) }
+                    .None => provide { StatusLine.Hidden, emela.driver.Backend.C(native(optimize)), Backend.Native } { run_with(input, options, target, optimize) }
+                }
                 _ => provide { Backend.Unported(target) } { run_with(input, options, target, optimize) }
             }
         }
@@ -249,6 +257,10 @@ pub fn r#test(path: str, filter: Option<str>, out_dir: Option<str>, flag: Option
         provide { emela.driver.ProgramSettings.Unset } {
             match target {
                 .Js => provide { emela.driver.TestBackend.Js } { test_with(input, options, target, optimize) }
+                .Native => match status_width() {
+                    .Some(w) => provide { StatusLine.To(w), emela.driver.TestBackend.C(native(optimize)), TestBackend.Native } { test_with(input, options, target, optimize) }
+                    .None => provide { StatusLine.Hidden, emela.driver.TestBackend.C(native(optimize)), TestBackend.Native } { test_with(input, options, target, optimize) }
+                }
                 _ => provide { TestBackend.Unported(target) } { test_with(input, options, target, optimize) }
             }
         }
@@ -476,6 +488,49 @@ priv fn resolve_input(path: str, tests: bool, experimental: Vec<str>) -> emela.d
         input.dependencies = dependencies
     }
     input
+}
+
+/// The native backend of the CLI (the Rust `Native(CoreC::default().with_optimize(optimize))`).
+priv fn native(optimize: bool) -> emela.driver.CoreC {
+    emela.driver.CoreC.default().with_optimize(optimize)
+}
+
+/// [[emela.driver.Backend.C]] with progress while the C compiler runs: the only slow step of a
+/// native build (the Rust `Native`). The status line is stopped inside `finish`, so it is gone
+/// before the diagnostics and the program write anything.
+///
+/// The spinner does not turn while cc runs: the ticker would be a task forked beside the
+/// compile, and the compile, which starts a process, may not run inside a `scope`
+/// (`friction/cli.md`). The line shows the first frame until cc ends.
+pub layer Backend.Native: emela.driver.Backend needs { emela.driver.Backend, StatusLine, std.sys.Clock, std.sys.Env } {
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
+        let cc = emela.driver.cc_command().0
+        let started = std.sys.Clock.now()
+        StatusLine.set("compiling C with $cc")
+        let built = emela.driver.Backend.finish(out_dir, entry)
+        if built.is_ok() {
+            StatusLine.keep("compiled C with $cc (${seconds(std.sys.Clock.now() - started)})")
+        }
+        StatusLine.stop()
+        built
+    }
+    ..
+}
+
+/// [[emela.cli.Backend.Native]] for tests.
+pub layer TestBackend.Native: emela.driver.TestBackend needs { emela.driver.TestBackend, StatusLine, std.sys.Clock, std.sys.Env } {
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
+        let cc = emela.driver.cc_command().0
+        let started = std.sys.Clock.now()
+        StatusLine.set("compiling C with $cc")
+        let built = emela.driver.TestBackend.finish(out_dir, entry)
+        if built.is_ok() {
+            StatusLine.keep("compiled C with $cc (${seconds(std.sys.Clock.now() - started)})")
+        }
+        StatusLine.stop()
+        built
+    }
+    ..
 }
 
 /// The backend of a target that is not ported yet (milestone 2): the program is checked and
