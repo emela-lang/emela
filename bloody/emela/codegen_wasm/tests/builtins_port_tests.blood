@@ -1,0 +1,116 @@
+/// The port's own check of the lowering of `Builtin` (`emit/builtins.blood`) against the oracle:
+/// the IR bodies of programs that use the builtins are the oracle's. Not a Rust test (the Rust
+/// `emit/builtins.rs` has none); see `PORTING.md`.
+///
+/// Only the bodies of the IR functions are compared. The runtime bodies that are still pending
+/// differ, and so does the static data they would write after the IR bodies; neither moves an IR
+/// body, whose static addresses come before.
+namespace emela.codegen_wasm.tests.builtins_port
+
+/// The programs: inline ones for the numeric and `Option` builtins and the cell of `State.run`,
+/// and the pure programs the C backend shares with the WASM parity tests for strings, Bytes and
+/// arrays.
+priv fn programs() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let out: Vec<(str, str)> = [
+        ("numeric", NUMERIC)
+        ("options", OPTIONS)
+        ("floats", FLOATS)
+        ("strings", STRINGS)
+    ]
+    for name in ["array", "array_map_range", "array_set_negative", "option_array", "bytes", "ascii_case", "graphemes"] {
+        let src = std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/$name.emel") catch {
+            std.Malformed { .. } => {
+                std.r#test.fail_msg("$name.emel is not UTF-8")
+                ""
+            }
+            _ => ?
+        }
+        out.push((name.clone(), src))
+    }
+    out
+}
+
+priv const NUMERIC: str = r#"
+fn main() {
+  a = 0 - 17
+  dbg(Int.shift_left(1, 33))
+  dbg(Int.shift_right(a, 2))
+  dbg(Int.shift_right_unsigned(a, 28))
+  dbg(Int.bit_xor(Int.bit_and(12, 10), Int.bit_or(a, 3)))
+  dbg(Int.bit_not(a))
+  big = Int64.from_int(2147483647) * Int64.from_int(3)
+  dbg(Int64.to_string(Int64.shift_left(big, 2)))
+  dbg(Int64.to_string(Int64.shift_right(-big, 3)))
+  dbg(Int64.to_string(Int64.shift_right_unsigned(-big, 60)))
+  dbg(Int64.to_string(Int64.bit_and(big, Int64.bit_or(big, Int64.bit_xor(big, Int64.bit_not(big))))))
+  dbg(Int64.to_int(big))
+  dbg(Float.from_int(a))
+}
+"#
+
+priv const OPTIONS: str = r#"
+import Std.State.{State}
+
+fn main() {
+  (_, final) = State.run([], || {
+    st = use State[List[String]]
+    st.update(|xs| List.append(xs, ["x"]))
+  })
+  dbg(final)
+  a = 0 - 17
+  dbg(Int.parse("42") escape { ParseError(_) -> 0 })
+  dbg(Int.checked_add(a, 2))
+  dbg(Int.checked_sub(a, 2))
+  big = Int64.from_int(a)
+  dbg(Int64.checked_add(big, big))
+  dbg(Int64.checked_sub(big, big))
+  dbg(String.from_code_point(65))
+}
+"#
+
+priv const FLOATS: str = r#"
+fn main() {
+  x = Float.parse("2.5") escape { ParseError(_) -> 0.0 }
+  dbg(Float.floor(x))
+  dbg(Float.ceil(x))
+  dbg(Float.round(x))
+  dbg(Float.truncate(x))
+  dbg(Float.to_string(x))
+}
+"#
+
+priv const STRINGS: str = r#"
+fn main() {
+  s = Int.to_string(0 - 17)
+  dbg(String.length(s))
+  dbg(String.byte_size(s))
+  dbg(String.append(s, "x"))
+  dbg(String.contains(s, "1"))
+  dbg(String.starts_with(s, "-"))
+  dbg(String.ends_with(s, "7"))
+  dbg(String.split(s, "1"))
+  dbg(List.join(["a", s], ","))
+  dbg(String.trim(s))
+  dbg(String.chars(s))
+  dbg(String.code_points(s))
+}
+"#
+
+@skip("pending: emit/lower.rs")
+test "port: the IR bodies that use builtins match the oracle" {
+    provide { std.sys.Host } {
+        let failures: Vec<str> = []
+        for p in programs()? {
+            let core = emela.codegen_wasm.tests.common.build_core(p.1)
+            let theirs = emela.codegen_wasm.tests.common.oracle_core("builtins_${p.0}", p.1)?
+            for d in emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime) {
+                if d.starts_with("the body of") && !d.contains("(runtime ") {
+                    failures.push("${p.0}: $d")
+                }
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}
