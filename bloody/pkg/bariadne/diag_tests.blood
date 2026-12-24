@@ -97,7 +97,7 @@ priv fn parse_cases(text: str) -> Vec<Case> {
                 compact: f[3] == "1",
                 underlines: f[4] == "1",
                 multiline_arrows: f[5] == "1",
-                tab_width: num(f[6]),
+                tab_width: TabWidth(num(f[6])),
                 char_set: if f[7] == "1" { CharSet.Ascii } else { CharSet.Unicode },
                 index_type: if f[8] == "1" { IndexType.Byte } else { IndexType.Char },
                 color: f[9] == "1",
