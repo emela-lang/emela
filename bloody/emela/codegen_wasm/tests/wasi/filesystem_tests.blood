@@ -159,7 +159,6 @@ priv fn has_store8(ops: [bwasm.Instruction], call_pos: u64, params: i32, offset:
 ///
 /// The Rust test reads the first core module of the component (the module the emitter wrote);
 /// here that is [[emela.codegen_wasm.tests.common.main_module]].
-@skip("pending: runtime wasi")
 test "open_at_packs_flags_at_canonical_abi_offsets" {
     let bytes = emela.codegen_wasm.tests.common.compile_checked(
         "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    _ = (use FileSystem).read_text(\"a.txt\")\n  }\n}\n",
@@ -320,7 +319,6 @@ test "removing_a_symlink_removes_the_link" {
     }
 }
 
-@skip("pending: runtime wasi")
 test "file_system_is_only_imported_when_used" {
     let imports = component_imports(emela.codegen_wasm.tests.common.compile_checked(
         "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    (use FileSystem).exists(\"x\")\n  }\n}\n",
