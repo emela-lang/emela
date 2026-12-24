@@ -11,22 +11,22 @@ pub const WASM_ENTRY_FILE: str = "main.wasm"
 /// The Rust `CoreWasm` is the backend itself; here the backend is the pair of layers
 /// [[emela.driver.Backend.Wasm]] and [[emela.driver.TestBackend.Wasm]], and this struct holds
 /// their settings, built the same way (`CoreWasm.default().with_optimize(false)`).
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct CoreWasm {
     /// Whether the LIR optimisation passes run (`emela.lir.to_heap_with_options`). On by default.
-    priv optimize: bool
+    pub optimize: bool = true
     /// Which LIR passes run (see [[emela.lir.opt.Options]]). The default: the M3 memory passes
     /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
     /// closure SRA; drop specialisation, reuse and record SRA do not.
-    priv lir_options: emela.lir.opt.Options
+    pub lir_options: emela.lir.opt.Options = emela.lir.opt.Options.default()
     /// The emitter's representation choices (see [[emela.codegen_wasm.WasmOptions]]). The default
     /// holds eligible records and tuples by value (E1 step 6);
     /// [[emela.codegen_wasm.WasmOptions.boxed]] is the representation from before step 6.
-    priv wasm_options: emela.codegen_wasm.WasmOptions
+    pub wasm_options: emela.codegen_wasm.WasmOptions = emela.codegen_wasm.WasmOptions.default()
 }
 
 pub fn CoreWasm.default() -> CoreWasm {
-    CoreWasm { optimize: true, lir_options: emela.lir.opt.Options.default(), wasm_options: emela.codegen_wasm.WasmOptions.default() }
+    CoreWasm {}
 }
 
 /// Turns the LIR optimisation passes on or off (`emela build --no-opt`).

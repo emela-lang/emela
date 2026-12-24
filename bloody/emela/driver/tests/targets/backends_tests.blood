@@ -4,8 +4,7 @@
 /// does. That is the semantic conflict a rebase of one target's work over such a rename runs into
 /// even though git reports no textual conflict.
 ///
-/// The C backend is not ported: only the JS and WASM layers are checked, and
-/// `every_optimized_target_has_an_optimize_switch` checks the WASM switch only.
+/// Every backend is checked: JS, C and WASM.
 namespace emela.driver.tests.targets.backends
 
 /// Fails to compile unless the layer provided around the call implements the output stage of
@@ -30,6 +29,14 @@ test "every_target_uses_the_target_agnostic_traits" {
         }
         assert backend == .Node
         assert test_backend == .Node
+        let c = provide { emela.driver.Backend.C(emela.driver.CoreC.default()) } {
+            backends_is_backend()
+        }
+        let c_test = provide { emela.driver.TestBackend.C(emela.driver.CoreC.default()) } {
+            backends_is_test_backend()
+        }
+        assert c == .Native
+        assert c_test == .Native
         let wasm = provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()) } {
             backends_is_backend()
         }
@@ -44,8 +51,10 @@ test "every_target_uses_the_target_agnostic_traits" {
 /// Every target whose output runs the LIR optimisation passes has the switch for them, on by
 /// default (T01).
 test "every_optimized_target_has_an_optimize_switch" {
+    assert emela.driver.CoreC.default().optimize
+    let c = emela.driver.CoreC.default().with_optimize(false)
+    assert !c.optimize
+    assert emela.driver.CoreWasm.default().optimize
     let wasm = emela.driver.CoreWasm.default().with_optimize(false)
-    provide { emela.driver.Backend.Wasm(wasm) } {
-        assert backends_is_backend() == .Wasmtime
-    }
+    assert !wasm.optimize
 }

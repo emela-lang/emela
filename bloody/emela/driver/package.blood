@@ -1,9 +1,8 @@
 /// The port of `crates/emela-driver`: the pipeline from sources to output (module collection,
 /// parsing, name resolution, type checking, lowering and the JS backend), the collection and
 /// rendering of diagnostics, the project and its `Pome.toml`, the commands that are not a
-/// stage of the pipeline (`fmt`, `new`, `doc`, `doctor`), and the queries of the language server.
-/// The Wasm backend is plugged in (its emitter is ported in `emela.codegen_wasm`); the C backend
-/// comes later.
+/// stage of the pipeline (`fmt`, `new`, `doc`, `doctor`), the queries of the language server, and
+/// the C backend of the native target and the Wasm backend (whose emitter is `emela.codegen_wasm`).
 Package {
     name: "emela.driver"
     deps: [
@@ -16,7 +15,8 @@ Package {
         Dep { name: "emela.types" }
         Dep { name: "emela.core" }
         Dep { name: "emela.codegen_js", allow_ffi: true }
-        Dep { name: "emela.lir" }
+        Dep { name: "emela.lir", allow_ffi: true }
+        Dep { name: "emela.codegen_c" }
         Dep { name: "emela.codegen_wasm" }
         Dep { name: "emela.pome" }
         Dep { name: "bdebug_fmt" }

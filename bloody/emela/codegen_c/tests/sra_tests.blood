@@ -1,0 +1,87 @@
+/// Behavioural tests for the scalar replacement of tuples in the C backend: the tuple form and its
+/// handwritten scalar form print the same, with the LIR optimisation on and off (`tests/sra.rs`).
+/// Every run has the leak check on, so a replaced tuple must not leak or free a field.
+namespace emela.codegen_c.tests.sra
+
+/// Lowers `src` and builds it to C, with the LIR optimisation on or off.
+priv fn run_lir(mut tc: emela.codegen_c.tests.common.Toolchain, name: str, src: str, optimize: bool) -> emela.codegen_c.tests.common.Run needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
+    let core = emela.codegen_c.tests.common.lower(src)
+    let out = match emela.codegen_c.compile_with(core, .Main, optimize) {
+        .Ok(out) => out
+        .Err(e) => {
+            std.r#test.fail_msg("C compilation failed: $e")
+            return emela.codegen_c.tests.common.Run { stdout: "", stderr: "", code: -1 }
+        }
+    }
+    emela.codegen_c.tests.common.build_and_run(mut tc, emela.codegen_c.tests.common.out_dir(name), out, ["-O1"])
+}
+
+priv fn same(got: emela.codegen_c.tests.common.Run, expected: emela.codegen_c.tests.common.Run, what: str) needs { std.r#test.Asserts } {
+    if got != expected {
+        std.r#test.fail_msg("$what: SRA changed the observable behaviour: $got vs $expected")
+    }
+}
+
+test "a_non_escaping_tuple_matches_its_scalar_form" {
+    provide { std.sys.Host } {
+        let tc = emela.codegen_c.tests.common.require()
+        let prelude = emela.codegen_c.tests.common.PRELUDE
+        let tuple = "$prelude
+fn add(a: Int, b: Int) -> Int {
+  t = (a * 2, b + 1)
+  (x, y) = t
+  x + y
+}
+
+fn main() {
+  print(Int.to_string(add(3, 4)))
+}
+"
+        let scalar = "$prelude
+fn add(a: Int, b: Int) -> Int {
+  x = a * 2
+  y = b + 1
+  x + y
+}
+
+fn main() {
+  print(Int.to_string(add(3, 4)))
+}
+"
+        let on = run_lir(mut tc, "sra-tuple-on", tuple, true)
+        let off = run_lir(mut tc, "sra-tuple-off", tuple, false)
+        let manual = run_lir(mut tc, "sra-scalar", scalar, true)
+        assert on.code == 0 && on.stderr == ""
+        same(on, off, "the tuple with optimisation off")
+        same(on, manual, "the handwritten scalar form")
+    }
+}
+
+test "the_field_evaluation_order_is_kept" {
+    provide { std.sys.Host } {
+        let tc = emela.codegen_c.tests.common.require()
+        let prelude = emela.codegen_c.tests.common.PRELUDE
+        let tuple = "$prelude
+fn f() -> Int {
+  print(\"f\")
+  1
+}
+
+fn g() -> Int {
+  print(\"g\")
+  2
+}
+
+fn main() {
+  t = (f(), g())
+  (a, b) = t
+  print(Int.to_string(a + b))
+}
+"
+        let on = run_lir(mut tc, "sra-order-on", tuple, true)
+        let off = run_lir(mut tc, "sra-order-off", tuple, false)
+        assert on.code == 0 && on.stderr == ""
+        assert on.stdout == "f\ng\n3\n"
+        same(on, off, "the tuple with optimisation off")
+    }
+}

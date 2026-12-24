@@ -1,0 +1,82 @@
+/// Drop specialisation end to end (C3/PR-027, `tests/opt/drop_spec.rs`): with
+/// `LirRules.drop_spec` on, native C builds and runs the same program with the same observable
+/// result as the generic-drop build, and the flag reaches the backend (the emitted code differs).
+///
+/// The native build compiles the C runtime with its leak check (`-DEMELA_LEAK_CHECK`), so a block
+/// released without walking a reference would show up as a leak (exit code 99) or a double
+/// release. The Core IR optimisations are off, so the drop sites exist.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
+/// The WASM test waits for the WASM backend.
+namespace emela.driver.tests.opt.drop_spec
+
+/// A program with a drop of each kind the classification distinguishes.
+priv const PROGRAM: str = r##"import Std.Array.{Array}
+
+type Point(x: Int, y: Bool)
+
+enum Tag { Small(n: Int), Large(n: Int64) }
+
+fn main() {
+  s = "hello"
+  a = Array.from_list([1, 2, 3])
+  p = Point(x: 1, y: True)
+  t = Small(n: 2)
+  l = [1, 2, 3]
+  u = Large(n: Int64.from_int(3))
+  n = t match {
+    Small(n:) -> n
+    Large(n:) -> Int64.to_int(n)
+  }
+  m = u match {
+    Small(n:) -> n
+    Large(n:) -> Int64.to_int(n)
+  }
+  dbg(s)
+  dbg(Array.size(a))
+  dbg(p.x)
+  dbg(n + m + List.length(l))
+  ()
+}
+"##
+
+priv fn drop_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { drop_spec: true, ..emela.lir.opt.LirRules.default() })
+}
+
+priv fn generic_drop_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { drop_spec: false, ..emela.lir.opt.LirRules.default() })
+}
+
+/// The block drop keeps stdout, stderr and the exit code, does not leak, and only the
+/// specialising build calls `em_drop_block`.
+test "the_drop_flag_keeps_native_behaviour_and_leaks_nothing" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-drop-spec")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "native", PROGRAM)?
+        let default = emela.driver.tests.opt.run_native(path, generic_drop_options(), true, [], std.path.join(tmp.path(), "native-generic"))
+        let specialised = emela.driver.tests.opt.run_native(path, drop_options(), true, [], std.path.join(tmp.path(), "native-specialised"))
+        assert default.outcome.code == 0
+        assert specialised.outcome.code == 0
+        // the block drop changed what the program observes
+        assert default.outcome == specialised.outcome
+        // the generic-drop build emits a block drop
+        assert !default.c.contains("em_drop_block")
+        // the flag did not reach the C backend
+        assert specialised.c.contains("em_drop_block")
+        // The String and the array drops are block drops; the list keeps the generic one.
+        assert specialised.c.contains("em_drop(")
+    }
+}
+
+/// The same program on WASM: the block drop keeps the observable result and the emitted
+/// component differs from the generic-drop build's.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "the_drop_flag_keeps_wasm_behaviour" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}

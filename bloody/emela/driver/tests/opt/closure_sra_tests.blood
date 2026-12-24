@@ -1,0 +1,71 @@
+/// Closure scalar replacement end to end (C5/PR-043, closure half, `tests/opt/closure_sra.rs`):
+/// with `LirRules.devirt` and `LirRules.sra_closures` on, native C builds and runs the same
+/// program with the same observable result as the build without them, allocates the closure
+/// record no more, and the emitted code differs (the specialisation reached the backend).
+///
+/// The native build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`) and with the
+/// allocation report (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
+/// The WASM test waits for the WASM backend.
+namespace emela.driver.tests.opt.closure_sra
+
+/// A loop that makes a closure over a scalar and calls it once per iteration.
+priv const PROGRAM: str = r##"fn step(i: Int, limit: Int, total: Int) -> Int {
+  if limit <= i {
+    total
+  } else {
+    base = i * 2
+    f = |x: Int| x + base + i
+    step(i + 1, limit, total + f(1))
+  }
+}
+
+fn main() {
+  dbg(step(0, 1000, 0))
+  ()
+}
+"##
+
+priv fn closure_sra_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { devirt: true, sra_closures: true, ..emela.lir.opt.LirRules.default() })
+}
+
+priv fn no_closure_sra_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { devirt: false, sra_closures: false, ..emela.lir.opt.LirRules.default() })
+}
+
+/// Closure SRA keeps stdout, stderr and the exit code, leaks nothing, removes one allocation site
+/// from the C source and allocates one closure record less per iteration.
+test "closure_sra_keeps_native_behaviour_and_allocates_less" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-closure-sra")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "native-c", PROGRAM)?
+        let off = emela.driver.tests.opt.run_native(path, no_closure_sra_options(), true, ["-DEMELA_ALLOC_STATS"], std.path.join(tmp.path(), "native-off"))
+        let on = emela.driver.tests.opt.run_native(path, closure_sra_options(), true, ["-DEMELA_ALLOC_STATS"], std.path.join(tmp.path(), "native-on"))
+        assert off.outcome.code == 0
+        assert on.outcome.code == 0
+        // closure SRA changed stdout
+        assert off.outcome.stdout == on.outcome.stdout
+        // stderr differs only in the allocation report.
+        assert !off.outcome.stderr.contains("leak check")
+        assert !on.outcome.stderr.contains("leak check")
+        // closure SRA did not reach the C backend
+        assert off.c != on.c
+        // closure SRA should remove exactly one `em_alloc` site
+        assert emela.driver.tests.opt.alloc_sites(off.c) == emela.driver.tests.opt.alloc_sites(on.c) + 1
+        // closure SRA should save one allocation per iteration (1000)
+        assert emela.driver.tests.opt.allocations(off.outcome.stderr) == emela.driver.tests.opt.allocations(on.outcome.stderr) + 1000
+    }
+}
+
+/// The same program on WASM: closure SRA keeps the observable result and changes the component.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "closure_sra_keeps_wasm_behaviour" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}

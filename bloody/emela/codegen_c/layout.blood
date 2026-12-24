@@ -1,0 +1,336 @@
+/// Records and tuples held by value in the C output: the prototype of `Repr::Agg`.
+///
+/// A record (the one-variant enum that `type Body(…)` makes) or a tuple whose fields are all
+/// 8-byte scalars, or such aggregates, is emitted as a C struct and held **by value**: a local is
+/// the struct, a parameter and a result are passed by value, and an array of the type holds the
+/// structs inline (one allocation for the whole array, no object per element). The alternative,
+/// which every other value keeps, is a heap object with a header and a count.
+///
+/// Whether a value is a pointer or its bytes is implementation-defined memory representation, so
+/// this needs no proposal (`[target.unspecified]`); only the number of allocations and the timing
+/// of running out of memory change, and those are implementation-defined too.
+///
+/// # Where the layout is chosen
+///
+/// Here, in the C backend, at the point of emission, and not in the LIR. The Heap IR keeps
+/// saying `Repr.Ref` for these values and does not change; the wasm and JS backends, the
+/// verifiers, the dumps and the Core and LIR passes do not change either. The reasons:
+///
+/// - It is a C layout decision. The IR's `Repr` is shared by three backends whose layouts differ
+///   (wasm would use a stride in linear memory, JS would keep objects).
+/// - `Repr` is `Copy`, small, and used for `em_word` slots, state-machine frames, boxing and
+///   builtin signatures. An aggregate cannot go in an `em_word`, so a LIR `Repr.Agg` would have
+///   to teach all of those places, in all three backends, what to do with it, to save what this
+///   module saves in one.
+/// - The existing escape analysis and SRA are not reused because they are not needed: a value
+///   that escapes is boxed at the boundary where it becomes a reference (see below), so nothing
+///   has to deopt. SRA still runs on non-escaping tuples in the LIR, before this.
+///
+/// # The boxed form
+///
+/// A value of such a type still has to be a heap reference in three places: a list element, a
+/// closure environment slot, and the field of an enum value (`Some(body)`, `Any`). There the
+/// emitter boxes it: a heap object whose slots are the bytes of the struct, one 8-byte slot per 8
+/// bytes. Every field is exactly 8 bytes wide (a 32-bit scalar is padded) or a nested struct of
+/// 8-byte fields, so a box and a struct have the same layout, and boxing and unboxing are
+/// `memcpy`. A box is made only where a reference is needed: a `Body` that lives in an `Array`,
+/// in locals and in loops is never boxed.
+///
+/// # What is not held by value
+///
+/// A type is held by value only if the whole program uses it in ways the emitter converts. The
+/// following keep the boxed representation for the type:
+///
+/// - a value live across a suspension point: a state-machine frame slots values as words;
+/// - an argument of a fiber or runtime operation, or of a `Cell`;
+/// - the result of a `const fn`, whose cache is a word;
+/// - a type with a field that is not a scalar or such an aggregate (`String`, `List`, a
+///   multi-variant enum, `Any`, …): that field is a reference.
+///
+/// # The C shape
+///
+/// ```c
+/// typedef struct { double f0; double f1; } em_a3;
+/// _Static_assert(sizeof(em_a3) == 16, "the layout of Body");
+/// ```
+///
+/// Fields are `f0`, `f1`, … in field-definition order; the padding after a 32-bit field is `p0`,
+/// `p1`, …. The names the program uses for them are not in the C: they are in the comment of the
+/// declaration.
+///
+/// The Rust `Values<'m>` borrows the Core module; here the methods that need it take it as a
+/// parameter.
+namespace emela.codegen_c.layout
+
+/// A type held by value, and the C struct that holds it.
+pub struct Layout {
+    /// The C typedef name (`em_a3`).
+    pub c_ty: str
+    /// The members of the struct, in order, including the padding after a 32-bit field.
+    priv fields: Vec<Field>
+    /// The member of each field, in field-definition order.
+    priv names: Vec<str>
+    /// The size in bytes: a multiple of 8, and `8 * slots()`.
+    pub size: u64
+    /// The constructor tag of a box of this type (0: it has one variant).
+    pub tag: u32
+    /// The name of a box of this type, for the allocation report.
+    pub name: str
+}
+
+priv struct Field {
+    /// `double`, `int64_t`, `int32_t`, or the typedef of a nested layout.
+    c_ty: str
+    /// `f3`, or `p3` for the padding after `f3`.
+    name: str
+}
+
+/// The number of 8-byte slots the bytes of a value take: the slots of its box.
+pub fn Layout.slots(l: Layout) -> u64 {
+    l.size / 8
+}
+
+/// The C member that holds field `i`.
+pub fn Layout.member(l: Layout, index: u64) -> str {
+    l.names[index].clone()
+}
+
+/// `{a, b, …}`, the initializer of the struct from the values of its fields in order (the
+/// padding after a 32-bit field is 0).
+pub fn Layout.init(l: Layout, values: [str]) -> str {
+    let out = "{"
+    let next: u64 = 0
+    for i in 0..l.fields.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        if l.fields[i].name.starts_with("p") {
+            out.push("0")
+        } else if next < values.len() {
+            out.push(values[next])
+            next += 1
+        } else {
+            out.push("0")
+        }
+    }
+    out.push("}")
+    out
+}
+
+/// The types of a module that are held by value, with their layouts.
+pub struct Values {
+    priv layouts: Vec<Layout> = []
+    /// The layout of each type that was asked for (`None`: held as it was).
+    priv of: Map<emela.core.TypeId, Option<u64>> = Map.new()
+    /// The types the module uses in a way that cannot be converted.
+    priv excluded: Set<emela.core.TypeId> = Set.new()
+    /// The types whose layout is being built, to stop at a type that would contain itself.
+    priv building: Set<emela.core.TypeId> = Set.new()
+}
+
+/// The layouts of `m`, for the types that the whole module uses in a way the emitter converts
+/// (see the module documentation).
+pub fn Values.new(m: emela.lir.Module) -> Values {
+    let values = Values { excluded: excluded(m) }
+    // The variables and the results are every type the emitter has to name.
+    for f in m.functions {
+        for var in f.vars {
+            let _ = values.layout(m.core, var.ty)
+        }
+        let _ = values.layout(m.core, f.ret)
+    }
+    values
+}
+
+/// No layouts: every value keeps its boxed representation (a test compiles a program this way to
+/// compare the two).
+pub fn Values.none() -> Values {
+    Values {}
+}
+
+/// The index of the layout of `ty`, if it is held by value.
+pub fn Values.index(v: Values, ty: emela.core.TypeId) -> Option<u64> {
+    match v.of.lookup(ty) {
+        .Some(known) => known
+        .None => .None
+    }
+}
+
+pub fn Values.get(v: Values, index: u64) -> view Layout from { v } {
+    v.layouts[index]
+}
+
+/// The C declarations of the struct types.
+pub fn Values.declare(v: Values, mut w: emela.codegen_c.writer.Writer) {
+    if v.layouts.is_empty() {
+        return
+    }
+    w.comment("Records and tuples held by value (spec 16.4: the representation is implementation-defined).")
+    for l in v.layouts {
+        let members: Vec<str> = []
+        for f in l.fields {
+            members.push("${f.c_ty} ${f.name};")
+        }
+        w.raw("typedef struct { ${std.text.join(members, " ")} } ${l.c_ty};")
+        let name = ""
+        let at: u64 = 0
+        while at < l.name.len() {
+            let d = std.text.decode_char(l.name, at)
+            if emela.codegen_c.names.is_ascii_alphanumeric(d.c) {
+                name.push(l.name[at..at + d.len])
+            } else {
+                name.push("_")
+            }
+            at += d.len
+        }
+        w.raw("_Static_assert(sizeof(${l.c_ty}) == ${l.size}, \"the layout of $name\");")
+    }
+    w.blank()
+}
+
+/// The layout of `ty`, built on first use. It is not held by value if the module uses it in a way
+/// the emitter cannot convert, or if a field has no 8-byte form.
+priv fn Values.layout(mut v: Values, core: emela.core.Module, ty: emela.core.TypeId) -> Option<u64> {
+    if v.of.lookup(ty) is .Some(known) {
+        return known
+    }
+    if v.excluded.contains(ty) || v.building.contains(ty) {
+        v.of.insert(ty, .None)
+        return .None
+    }
+    let _ = v.building.insert(ty)
+    let built = v.build(core, ty)
+    let _ = v.building.remove(ty)
+    let index: Option<u64> = match built {
+        .Some(l) => {
+            v.layouts.push(l)
+            .Some(v.layouts.len() - 1)
+        }
+        .None => .None
+    }
+    v.of.insert(ty, index)
+    index
+}
+
+/// The layout of `ty`, or `None` if it is not a record or tuple that can be held by value.
+priv fn Values.build(mut v: Values, core: emela.core.Module, ty: emela.core.TypeId) -> Option<Layout> {
+    let name: str = ""
+    let fields: Vec<emela.core.TypeId> = []
+    match core.ty(ty) {
+        .Tuple(elems) => {
+            name = "tuple"
+            fields = elems.clone()
+        }
+        .Enum(id, args) => {
+            let def = core.enums[id.index()]
+            // A record: one variant with fields. An enum with several variants needs a tag,
+            // which this prototype does not give a value form.
+            if def.error || def.external || def.variants.len() != 1 {
+                return .None
+            }
+            let variant = def.variants[0]
+            if variant.fields.is_empty() {
+                return .None
+            }
+            for t in variant.tys {
+                let resolved = match core.ty(t) {
+                    .Param(i) if i < args.len() => args[i]
+                    _ => t
+                }
+                fields.push(resolved)
+            }
+            name = variant.name.clone()
+        }
+        _ => return .None
+    }
+    let members: Vec<Field> = []
+    let names: Vec<str> = []
+    let size: u64 = 0
+    for at in 0..fields.len() {
+        let .Some((c_ty, pad, width)) = v.field(core, fields[at]) else {
+            return .None
+        }
+        // Every field starts at a multiple of 8 (a scalar is 8 bytes, or 4 with the padding after
+        // it; a nested layout is a multiple of 8), and C needs no padding before one.
+        names.push("f$at")
+        members.push(Field { c_ty, name: "f$at" })
+        if pad {
+            members.push(Field { c_ty: "int32_t", name: "p$at" })
+        }
+        size += width
+    }
+    if members.is_empty() {
+        return .None
+    }
+    let index = v.layouts.len()
+    .Some(Layout { c_ty: "em_a$index", fields: members, names, size, tag: 0, name })
+}
+
+/// The C type of one field, whether it needs padding after it, and the bytes it takes (a
+/// multiple of 8); `None` if the field has no such form.
+priv fn Values.field(mut v: Values, core: emela.core.Module, ty: emela.core.TypeId) -> Option<(str, bool, u64)> {
+    match emela.lir.repr_of(core, ty) {
+        .I32 => .Some(("int32_t", true, 8))
+        .I64 => .Some(("int64_t", false, 8))
+        .F64 => .Some(("double", false, 8))
+        // A nested record or tuple, held inline. Anything else is a reference, which has no place
+        // in a value.
+        .Ref => {
+            let .Some(index) = v.layout(core, ty) else {
+                return .None
+            }
+            let nested = v.layouts[index]
+            .Some((nested.c_ty.clone(), false, nested.size))
+        }
+        .Void => .None
+    }
+}
+
+/// The types of `m` that the emitter cannot convert, so they keep the boxed representation (see
+/// the module documentation).
+priv fn excluded(m: emela.lir.Module) -> Set<emela.core.TypeId> {
+    let out: Set<emela.core.TypeId> = Set.new()
+    for f in m.functions {
+        if f.constant {
+            let _ = out.insert(f.ret)
+        }
+        for stmt in f.stmts {
+            let .Let { dst, value, on_suspend, .. } = stmt else {
+                continue
+            }
+            if on_suspend is .Some(edge) {
+                for v in edge.saved {
+                    let _ = out.insert(f.var(v).ty)
+                }
+            }
+            // A word comes back from a fiber operation, a runtime operation, a suspension and a
+            // suspending effect operation; none of them can hold a value.
+            let word_result = value is .Fiber { .. } || value is .Runtime { .. } || value is .Call { suspends: true, .. }
+            if word_result && dst is .Some(d) {
+                let _ = out.insert(f.var(d).ty)
+            }
+            if value is .Call { callee: .Op { effect, op, .. }, .. } {
+                let def = m.core.effects[effect.index()].ops[op]
+                if def.suspend {
+                    let _ = out.insert(def.ret)
+                }
+            }
+            let args: Vec<emela.lir.Operand> = match value {
+                .Fiber { args, .. } | .Runtime { args, .. } => args.clone()
+                .Builtin { op: .CellNew, args } | .Builtin { op: .CellSet, args } => args.clone()
+                _ => continue
+            }
+            for o in args {
+                if o is .Var(v) {
+                    let _ = out.insert(f.var(v).ty)
+                    // A fiber operation calls the closure it is given through the runtime, which
+                    // passes the result as a word and a representation.
+                    if m.core.ty(f.var(v).ty) is .Fn(ft) {
+                        let _ = out.insert(ft.ret)
+                    }
+                }
+            }
+        }
+    }
+    out
+}

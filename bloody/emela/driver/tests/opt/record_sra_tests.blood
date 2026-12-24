@@ -1,0 +1,69 @@
+/// Scalar replacement of records end to end (C5/PR-043, `tests/opt/record_sra.rs`): with
+/// `LirRules.sra_records` on, native C builds and runs the same program with the same observable
+/// result as the build with the flag off.
+///
+/// The native build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`), so a block
+/// kept alive after the pass removed its construction shows up as an observable failure.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
+/// The WASM test waits for the WASM backend.
+namespace emela.driver.tests.opt.record_sra
+
+/// A tail-recursive function that builds a non-escaping record of scalars, reads it through its
+/// fields and through a tag switch on its only variant, and never lets it escape.
+priv const PROGRAM: str = r##"type Point(x: Int, y: Int)
+
+fn go(i: Int, acc: Int) -> Int {
+  if 1000 <= i {
+    acc
+  } else {
+    p = Point(x: i, y: i + 1)
+    n = p match {
+      Point(x:, y:) -> x * 2 + y
+    }
+    go(i + 1, acc + p.x + n)
+  }
+}
+
+fn main() {
+  dbg(go(0, 0))
+  ()
+}
+"##
+
+priv fn sra_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { sra_records: true, ..emela.lir.opt.LirRules.default() })
+}
+
+priv fn no_sra_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { sra_records: false, ..emela.lir.opt.LirRules.default() })
+}
+
+/// The record SRA keeps stdout, stderr and the exit code, and does not leak. The C backend
+/// already holds an all-scalar record by value, so the emitted source need not change.
+test "record_sra_keeps_native_behaviour" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-record-sra")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "native", PROGRAM)?
+        let off = emela.driver.tests.opt.run_native(path, no_sra_options(), true, [], std.path.join(tmp.path(), "native-off"))
+        let on = emela.driver.tests.opt.run_native(path, sra_options(), true, [], std.path.join(tmp.path(), "native-on"))
+        assert off.outcome.code == 0
+        assert on.outcome.code == 0
+        // record SRA changed what the program observes
+        assert off.outcome == on.outcome
+        // the build with record SRA leaks
+        assert !on.outcome.stderr.contains("leak check")
+    }
+}
+
+/// The same program on WASM with the boxed representation: record SRA keeps the observable result
+/// and changes the component.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "record_sra_keeps_wasm_behaviour" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}

@@ -1,45 +1,80 @@
 /// Concurrency (spec chapter 11) through the `emela run` and `emela test` paths. Runs source
 /// through lowering, codegen-js and node, checking the behavior of the chapter 11 examples
-/// (spec 11.2, 11.3, 11.5, 11.7, 11.8).
-///
-/// The Rust tests also run every program on the native target (the runtime with its leak check)
-/// when cc starts, and assert that it gives the same result as JS. The C backend is not ported, so
-/// only the JS side runs here; the expected values are the ones the Rust tests state.
+/// (spec 11.2, 11.3, 11.5, 11.7, 11.8). When cc starts, every program also runs on the native
+/// target (the runtime with its leak check) and must give the same result (spec chapter 16).
 ///
 /// Time advances with SystemClock's real timers. Wait times differ widely, and only the order of
 /// events is checked.
 namespace emela.driver.tests.runtime.task
 
 /// What a program did: (exit code, stdout, stderr).
+@derive(Eq, Show)
 priv struct TaskRan {
     code: i32
     stdout: str
     stderr: str
 }
 
+/// The C backend with the runtime's leak check, or `None` (with a message) without cc.
+pub fn task_c_backend() -> Option<emela.driver.CoreC> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping C: cannot start the C compiler `$cc`")
+        return .None
+    }
+    flags.push("-DEMELA_LEAK_CHECK")
+    .Some(emela.driver.CoreC.with_cc(cc, flags))
+}
+
 /// Fails the test for every diagnostic other than W4401: the programs may still write `use E` as
 /// an expression (deprecated).
-priv fn task_only_deprecated_use(analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
+priv fn task_only_deprecated_use(target: str, analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
     for d in analysis.diagnostics {
         if d.code != .Some(emela.driver.code.DEPRECATED_USE) {
-            std.r#test.fail_msg("js: ${d.code ?? "-"} ${d.message}")
+            std.r#test.fail_msg("$target: ${d.code ?? "-"} ${d.message}")
         }
     }
 }
 
-/// Runs main with `emela run` on JS (the Rust `run_main`, without its C side).
-priv fn task_run_main(main: str) -> TaskRan needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, emela.driver.Diagnostic } {
+/// Runs main with `emela run` on JS, and on C when cc starts (the results must agree).
+priv fn task_run_main(main: str) -> TaskRan needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, emela.driver.Diagnostic } {
+    let js = task_run_main_on(main, .None)?
+    if task_c_backend() is .Some(c) {
+        let native = task_run_main_on(main, .Some(c))?
+        if js != native {
+            std.r#test.fail_msg("JS and C differ\nJS: $js\nC: $native")
+        }
+    }
+    js
+}
+
+/// Runs main on JS (`backend` `None`) or on C with `backend`.
+priv fn task_run_main_on(main: str, backend: Option<emela.driver.CoreC>) -> TaskRan needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, emela.driver.Diagnostic } {
     let dir = std.r#test.TempDir.with_prefix("emela-driver-task")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
-    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+    let target: emela.driver.Target = if backend.is_some() { .Native } else { .Js }
+    let label = target.name()
+    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs) } {
         let input = emela.driver.Input.resolve("app")?
         let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
-        let frontend = emela.driver.Lower.default().with_target(.Js)
-        let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
-        task_only_deprecated_use(ran.analysis)
+        let frontend = emela.driver.Lower.default().with_target(target)
+        let ran = match backend {
+            .Some(c) => provide { emela.driver.Backend.C(c) } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
+            .None => provide { emela.driver.Backend.Js } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
+        }
+        task_only_deprecated_use(label, ran.analysis)
         let .Some(out) = ran.output else {
-            std.r#test.fail_msg("js: the program did not run")
+            std.r#test.fail_msg("$label: the program did not run")
             return TaskRan { code: -1, stdout: "", stderr: "" }
         }
         TaskRan { code: out.code, stdout: std.text.from_utf8(out.stdout)?, stderr: std.text.from_utf8(out.stderr)? }
@@ -53,20 +88,36 @@ priv struct TaskOutcome {
     outcome: emela.driver.TestOutcome
 }
 
-/// Runs with `emela test` on JS (the Rust `run_tests`, without its C side). Returns the name and
-/// outcome per test.
-priv fn task_run_tests(main: str) -> Vec<TaskOutcome> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+/// Runs with `emela test` on JS, and on C when cc starts (the results must agree). Returns the
+/// name and outcome per test.
+priv fn task_run_tests(main: str) -> Vec<TaskOutcome> needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let js = task_run_tests_on(main, .None)?
+    if task_c_backend() is .Some(c) {
+        let native = task_run_tests_on(main, .Some(c))?
+        if js != native {
+            std.r#test.fail_msg("JS and C differ\nJS: $js\nC: $native")
+        }
+    }
+    js
+}
+
+priv fn task_run_tests_on(main: str, backend: Option<emela.driver.CoreC>) -> Vec<TaskOutcome> needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
     let dir = std.r#test.TempDir.with_prefix("emela-driver-task")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
-    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.TestBackend.Js } {
+    let target: emela.driver.Target = if backend.is_some() { .Native } else { .Js }
+    let label = target.name()
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs) } {
         let input = emela.driver.Input.resolve("app")?
         let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
-        let frontend = emela.driver.LowerTests.default().with_target(.Js)
-        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
-        task_only_deprecated_use(tested.analysis)
+        let frontend = emela.driver.LowerTests.default().with_target(target)
+        let tested = match backend {
+            .Some(c) => provide { emela.driver.TestBackend.C(c) } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+            .None => provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+        }
+        task_only_deprecated_use(label, tested.analysis)
         let .Some(report) = tested.report else {
-            std.r#test.fail_msg("js: the tests did not run")
+            std.r#test.fail_msg("$label: the tests did not run")
             return []
         }
         let out: Vec<TaskOutcome> = []
