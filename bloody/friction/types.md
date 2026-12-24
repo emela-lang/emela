@@ -40,10 +40,6 @@ pub fn TyCons.tag_name(c: TyCons, def: DefId) -> Option<str> {
 `emela.resolve.ArenaMap.get` returns an owned copy, but the checker sees the result as moved out
 of `c`. Workaround: `match c.tags.get_view(def) { .Some(n) => .Some(n.to_owned()) .None => .None }`.
 
-## `match try f() { .. }` does not parse
-
-The scrutinee needs parentheses: `match (try c.unify_inner(e, a, v)) { .Ok(_) => .. }`.
-
 ## No derived `Debug`
 
 The tests print diagnostics with Rust's `{:?}` (`CapabilityLeak { cap: "x", from: With,

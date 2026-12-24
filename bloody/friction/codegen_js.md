@@ -42,14 +42,6 @@ The Rust `Emitter<'m>` holds `m: &'m Module`. Workaround: every method takes the
 the emitter (`e.value(m, x)`); this also avoids `aliased_call_arguments` when a method reads the
 module and changes the emitter.
 
-## `match try f() {` does not parse
-
-```blood
-match try name.find("[") { .Ok(at) => .., .Err(_) => .. }   // syntax_error
-```
-
-Workaround: `match (try name.find("[")) { .. }`.
-
 ## Returning a slice of a read parameter
 
 `fn source_name(name: str) -> str { match .. { .Ok(at) => name[0..at] .. } }` is refused
@@ -134,12 +126,5 @@ e.close(move body, "}")
 Workaround: the checks of an invalid IR move to the entry as `requires` (`variants_typed`,
 `escape_arms_valid`), before any block is open.
 
-## `requires` cannot read a `move` linear parameter
-
-```blood
-pub fn Emitter.dedent(mut e: Emitter, move b: Block) requires e.indent == b.depth + 1 { .. }
-// linear_not_consumed: `b`
-```
-
-The same clause on a borrowed `b: Block` (`Emitter.middle`) is accepted. Workaround: `dedent`
-destructures the block first and checks the depth with `assert`.
+Fixed in Blood 0.0.21: the example is accepted. The checks stay `requires` at the entry, which
+states them better.

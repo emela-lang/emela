@@ -161,16 +161,14 @@ priv fn constructed(e: Expr, mut out: Set<EnumId>) {
 calls a helper that calls the function (`constructed_child`, `may_suspend_child`; `emela/core`'s
 `tail.rename_child` is the same trick).
 
-## from_core: `match try f() {` does not parse
-
-`match try l.expr(e) { .Ok(v) => .. }` is `syntax_error: expected a newline or ';'`.
-Workaround: `match (try l.expr(e)) { .. }`.
-
 ## from_core: Rust names that are Blood keywords
 
 `fail` (a parameter of the pattern compiler and a saved local), `assert` (`Lower::assert`), `is`
 (a local), `test` (locals). Workaround: `fail_to`, `saved_fail`, `assert_`, `is_`, `cond_op`,
 `entry`.
+
+Fixed in Blood 0.0.21 for `fail`, `is` and `assert`, which can now name locals, parameters and
+methods (`test` is still a keyword). The renamed helpers (`fail_to`, `assert_`, `is_`) stay.
 
 ## from_core: Payloads of an owned enum matched by `move` stay borrowed
 
@@ -192,6 +190,9 @@ match move p {                                     // p: Piece, owned
 Workarounds: a plain `match` and `.clone()` of what is kept (patterns are small); `let .Some(r) =
 rest else { .. }` after testing the guard first (it consumes the owned local); and two `match move`
 in a row instead of an alternative pattern nested two levels deep.
+
+In Blood 0.0.21 the first example (an inner `match move` without a guard) is accepted; a guard or a
+nested or-pattern still keeps the bindings as views.
 
 ## opt-analysis: A `for` does not walk a `view Vec` that `Map.get_view` gives
 

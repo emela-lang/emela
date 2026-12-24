@@ -41,10 +41,16 @@ while cur is .Let { body, .. } { cur = body }   // LenderKilled
 Workaround: a stateful loop carries the view:
 `loop (cur: view Expr = e) { match cur { .Let { body, .. } => continue(body), _ => break .. } }`.
 
+In Blood 0.0.21 the example is still refused, and with a counter in the loop (`d += 1` after `cur =
+body`) `blood load` does not end (it was stopped after 90 seconds).
+
 ## A view two indexings deep cannot be returned
 
 `fn Module.variant(m: Module, c: CtorRef) -> view VariantDef from { m } { m.enums[i].variants[j] }`
 is `view_escapes`; one indexing (`m.functions[i]`) is accepted. Workaround: return a copy.
+
+Fixed in Blood 0.0.21: `m.enums[i].variants[j]` can be returned as `view VariantDef from { m }`.
+`Module.variant` still returns a copy (37 callers would need `.to_owned()` where they keep it).
 
 ## Pushing a field of `p` into another field of `mut p`
 
@@ -52,6 +58,8 @@ is `view_escapes`; one indexing (`m.functions[i]`) is accepted. Workaround: retu
 `v.expect(t, v.t.m.locals[i].ty, "value")` is `aliased_call_arguments`, although the read and the
 written places are disjoint fields. Workaround: compute the read side into a local first, with
 `.clone()` for a `str`.
+
+Fixed in Blood 0.0.21: both calls are accepted in place. The locals that remain are harmless.
 
 ## No addresses of values
 
@@ -391,6 +399,8 @@ let chosen = match in_with {
 
 Workaround: annotate the `let` (`let chosen: Option<(emela.core.Local, bool)> = ..`).
 
+Fixed in Blood 0.0.21: the arms take the type from the `match` without the annotation.
+
 ### `fail` is a keyword; `$` in a constant string
 
 The Rust helper `fn fail(ctor)` is `fail_error` here. The hidden operation `"$cell"` is written
@@ -531,6 +541,8 @@ for head in heads {
 The elements are owned copies and `cx.ty` does not touch `heads`, yet the loop is refused.
 Workaround: `for head in move heads` (the vector is not used afterwards).
 
+Fixed in Blood 0.0.21. `for head in move heads` stays: the vector is not used afterwards.
+
 ### Every HIR item is copied before lowering it
 
 The Rust `Lowerer` copies `self.hir` (a `&'a Program`) into a local and matches on its items while
@@ -649,6 +661,10 @@ predicates the tests use (`Node.Div`, `Node.Dbg`).
 inputs have no counterpart. Workaround: a `priv fn zeta() -> emela.core.opt.Rules` (and
 `priv fn program() -> Vec<(str, str)>`) called where the constant was named.
 
+Fixed in Blood 0.0.21: `const ZETA: Rules = Rules { zeta: true, ..Rules.none() }` and a `const`
+array of tuples are accepted (a slice type `[(str, str)]` is still `view_escapes`). The test helpers
+stay functions.
+
 ## Group tests-b: `tests/analysis/{effect,properties}`, `tests/fusion/*`
 
 What got in the way while porting the integration tests of the effect analysis, the analysis
@@ -673,11 +689,6 @@ Rust one byte for byte.
 
 `lower_files([("main.emel", source)])` inside `fn module(source: str)` is `moved_read_param`: the
 tuple owns its fields. Workaround: `source.clone()` in the tuple.
-
-### `match try f() { .. }` is a syntax error
-
-`match try name.find("$$") {` stops the load with "expected a newline or ';'". Workaround:
-`match (try name.find("$$")) {`.
 
 ### Only a test can provide `std.sys.Host`
 

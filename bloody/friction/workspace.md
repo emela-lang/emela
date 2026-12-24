@@ -15,6 +15,9 @@ Workaround: develop general-purpose packages under `pkg/` and split `pkg/` out i
 snapshot difference. Workaround: `binsta.check` writes the full actual output to
 `target/snapshots/<name>.actual` and puts the first differing line at the front of the message.
 
+Fixed in Blood 0.0.21: the message keeps about 16 KB and then says how much was cut. The `.actual`
+file stays, since it is what a snapshot is updated from.
+
 ## `blood build` leaves out `*_spec.blood` files
 
 Blood counts `*_spec.blood`, `*_test.blood`, `tests.blood` and files under `tests/` as test files
