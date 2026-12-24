@@ -1,0 +1,221 @@
+/// The emitted `main.wasm` is a WASI 0.3 component exporting `wasi:cli/run@0.3.0`, and its
+/// process outcomes are unchanged (0 on success, 1 for an error reaching main, 101 for a defect)
+/// (`tests/wasi/component.rs`).
+namespace emela.codegen_wasm.tests.wasi.component
+
+/// The imports of the command world, in the order the component lists them. They are the ones
+/// spec `[target.wasm.output]` fixes: stdout, stderr and exit. `wasi:cli/types@0.3.0` is here
+/// because `write-via-stream` of stdout and stderr returns a future of an `error-code`, which that
+/// interface defines. A host of `Std.Platform` is added only when the entry reaches it, so this
+/// program uses none.
+priv fn command_imports() -> Vec<str> {
+    [
+        "wasi:cli/exit@0.3.0",
+        "wasi:cli/types@0.3.0",
+        "wasi:cli/stdout@0.3.0",
+        "wasi:cli/stderr@0.3.0",
+    ]
+}
+
+/// The export of a command component (spec `[target.wasm.output]`).
+priv fn command_exports() -> Vec<str> {
+    ["wasi:cli/run@0.3.0"]
+}
+
+/// The `wasi:cli/run@0.3.0` program used by the ABI snapshots.
+priv const PLATFORM_CONSOLE: str = r#"
+import Std.Console.{Console}
+import Std.Platform.{Platform}
+
+fn main() {
+  with Platform {
+    (use Console).print_line("platform")
+  }
+}
+"#
+
+test "command_world_imports_and_exports_are_stable" {
+    // The component's own interface, not the imports and exports of the shims `wit-component`
+    // nests inside it (`[task-return]run`, the inner `run`).
+    let bytes = emela.codegen_wasm.tests.common.compile_checked(PLATFORM_CONSOLE)
+    assert emela.codegen_wasm.tests.common.component_imports(bytes) == command_imports()
+    assert emela.codegen_wasm.tests.common.component_exports(bytes) == command_exports()
+}
+
+test "the_same_source_gives_the_same_bytes" {
+    // The import set and the function indices are built from maps; compiling twice must not
+    // depend on their iteration order (spec `[target.wasm.output]`, determinism).
+    assert emela.codegen_wasm.tests.common.compile_checked(PLATFORM_CONSOLE) == emela.codegen_wasm.tests.common.compile_checked(PLATFORM_CONSOLE)
+}
+
+/// The sort of a component export of an instance.
+priv const SORT_INSTANCE: u8 = 0x05
+
+/// The name and sort of every export of `c` and of the components it nests (the Rust test walks
+/// every payload with `Parser::parse_all`, which descends into nested components).
+priv fn all_exports(c: bwasm.read.Component, mut out: Vec<(str, u8)>) fails { bwasm.Error } {
+    for s in c.sections {
+        match s {
+            .Raw { id, data, .. } => {
+                if id == 11 {
+                    export_section(data, mut out)?
+                }
+            }
+            .Component(nested) => all_exports(nested, mut out)?
+            .CoreModule(_) => {}
+        }
+    }
+}
+
+/// Reads a component export section: per entry a name (`0x00` or `0x01`, then the string), the
+/// sort (a core sort after `0x00`) and index, then an optional type ascription.
+priv fn export_section(data: [u8], mut out: Vec<(str, u8)>) fails { bwasm.Error } {
+    let c = bwasm.read.Cursor { pos: 0, end: data.len() }
+    let count = bwasm.read.var_u32(data, mut c)?
+    for _ in 0..count {
+        let _ = bwasm.read.byte(data, mut c)?
+        let name = bwasm.read.name(data, mut c)?
+        let sort = bwasm.read.byte(data, mut c)?
+        if sort == 0x00 {
+            let _ = bwasm.read.byte(data, mut c)?
+        }
+        let _ = bwasm.read.var_u32(data, mut c)?
+        if bwasm.read.byte(data, mut c)? == 0x01 {
+            extern_desc(data, mut c)?
+        }
+        out.push((name, sort))
+    }
+}
+
+/// Skips an `externdesc`. The output's exports ascribe instances, functions and types.
+priv fn extern_desc(data: [u8], mut c: bwasm.read.Cursor) fails { bwasm.Error } {
+    let sort = bwasm.read.byte(data, mut c)?
+    match sort {
+        0x00 => {
+            let _ = bwasm.read.byte(data, mut c)?
+            let _ = bwasm.read.var_u32(data, mut c)?
+        }
+        0x01 | 0x04 | 0x05 => {
+            let _ = bwasm.read.var_u32(data, mut c)?
+        }
+        0x03 => {
+            if bwasm.read.byte(data, mut c)? == 0x00 {
+                let _ = bwasm.read.var_u32(data, mut c)?
+            }
+        }
+        _ => fail bwasm.read.error(c.pos, "unsupported externdesc 0x${bwasm.hex(sort.to_u64())} in a test component")
+    }
+}
+
+test "output_is_a_wasm_component" {
+    let bytes = emela.codegen_wasm.tests.common.compile_checked("fn main() { dbg(1) }\n")
+    let is_component = false
+    let exports_run = false
+    let parsed: Result<(), str> = try {
+        if bwasm.read.parse(bytes)? is .Component(c) {
+            is_component = true
+            let exports: Vec<(str, u8)> = []
+            all_exports(c, mut exports)?
+            for e in exports {
+                if e.0 == "wasi:cli/run@0.3.0" {
+                    assert e.1 == SORT_INSTANCE
+                    exports_run = true
+                }
+            }
+        }
+        .Ok(())
+    } catch {
+        e => .Err(e.to_text())
+    }
+    if parsed is .Err(message) {
+        std.r#test.fail_msg("the component does not parse: $message")
+    }
+    std.r#test.assert_msg(is_component, "main.wasm must be a component, not a core module")
+    std.r#test.assert_msg(exports_run, "the component must export wasi:cli/run@0.3.0")
+    emela.codegen_wasm.tests.common.assert_valid(bytes)
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime text, runtime wasi, runtime protocol")
+test "exit_codes_are_zero_one_and_101" {
+    provide { std.sys.Host } {
+        let .Some(ok) = emela.codegen_wasm.tests.common.run("exit-0", "fn main() { dbg(1) }\n")? else { return }
+        std.r#test.assert_msg(ok.code == 0, ok.stderr)
+
+        let .Some(failure) = emela.codegen_wasm.tests.common.run(
+            "exit-1",
+            "error Nope(why: String) derive Show\nfn fail_it() -> Int fails Nope { fail Nope(why: \"no\") }\nfn main() { dbg(fail_it()) }\n",
+        )? else { return }
+        assert failure.code == 1
+        assert failure.stderr == "error: Nope(why: \"no\")\n"
+
+        // Without Show, only the name of the error is shown ([dyn.error]); the process outcome is the
+        // same.
+        let .Some(named) = emela.codegen_wasm.tests.common.run(
+            "exit-1-name",
+            "error Nope\nfn fail_it() -> Int fails Nope { fail Nope }\nfn main() { dbg(fail_it()) }\n",
+        )? else { return }
+        assert named.code == 1
+        assert named.stdout == ""
+        assert named.stderr == "error: Nope\n"
+
+        let .Some(defect) = emela.codegen_wasm.tests.common.run("exit-101", "fn main() { assert 1 + 1 == 3 }\n")? else { return }
+        assert defect.code == 101
+        std.r#test.assert_msg(defect.stderr.starts_with("defect: assertion failed"), defect.stderr)
+    }
+}
+
+/// More than a pipe buffer: the host cannot accept the whole stream at once, so `write` must wait
+/// on its waitable set and resume. The reader sleeps first so the pipe is full while the guest is
+/// in the wait.
+///
+/// The Rust test drains stderr on another thread while the parent waits with a timeout. Here
+/// `spawn_io` keeps stderr in a pipe that nothing reads for the first 100 ms, and `close` drains
+/// it while waiting; the command's 60 s budget makes a deadlock in the stream wait fail the test
+/// rather than hang the whole run.
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+test "large_output_waits_for_the_stream" {
+    provide { std.sys.Host } {
+        // Empty without wasmtime (a `let .Some(wt) = .. else { return }` trips `conditional_assert`).
+        let wt = emela.codegen_wasm.tests.common.wasmtime() ?? ""
+        if wt.is_empty() {
+            return
+        }
+        let text_bytes = std.bytes.Bytes.with_capacity(1000000)
+        for _ in 0..1000000 {
+            text_bytes.push_byte('x')
+        }
+        let text = text_bytes.to_str()?
+        let source = "fn main() { dbg(\"$text\") }\n"
+        let bytes = emela.codegen_wasm.tests.common.compile_checked(source)
+        let dir = emela.codegen_wasm.tests.common.out_dir("large-output")?
+        std.sys.Fs.write("$dir/main.wasm", bytes)?
+        let cmd = std.sys.command(wt)
+        std.sys.arg(mut cmd, "run")
+        std.sys.arg(mut cmd, "-S")
+        std.sys.arg(mut cmd, "p3=y")
+        std.sys.arg(mut cmd, "main.wasm")
+        std.sys.in_dir(mut cmd, dir)
+        cmd.timeout_ns = 60 * 1000000000
+        let options = std.sys.SpawnOptions.piped()
+        options.stdout = .Null
+        options.stderr = .Capture
+        let child = std.sys.spawn_io(cmd, options)?
+        std.sys.Clock.sleep(std.time.Duration { ns: 100 * 1000000 })
+        let out = child.close()?
+        std.r#test.assert_msg(!out.timed_out, "the large output timed out")
+        std.r#test.assert_msg(out.status is .Code { code: 0 }, "wasmtime did not exit with 0")
+        let written = out.stderr
+        assert written.len() == text.len() + 3
+        assert written.byte(0) == '"'
+        assert written.byte(written.len() - 2) == '"'
+        assert written.byte(written.len() - 1) == '\n'
+        let all_x = true
+        for i in 1..written.len() - 2 {
+            if written.byte(i) != 'x' {
+                all_x = false
+                break
+            }
+        }
+        assert all_x
+    }
+}
