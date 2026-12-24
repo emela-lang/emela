@@ -21,7 +21,6 @@ priv fn main_not_ported() -> Vec<str> {
     [
         // Out of scope: the IDE.
         "ide/ide_docs.rs",
-        "ide/navigation.rs",
         // Out of scope: the optimisation passes.
         "opt/borrow_opt.rs",
         "opt/closure_sra.rs",
