@@ -30,7 +30,7 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
 
 fn boom() -> Int fails Boom { fail Boom }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     with d = Deferred[Int], names = Deferred[List[String]], done = Deferred[()] {
       with tasks = Task.Group {

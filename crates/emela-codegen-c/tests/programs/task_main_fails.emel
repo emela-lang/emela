@@ -31,7 +31,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn main() -> () fails Boom uses { Async, Io } {
+fn main() -> () fails Boom uses { Async } {
   with Ticks {
     with tasks = Task.Group {
       tasks.start(|| {

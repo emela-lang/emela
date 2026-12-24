@@ -65,7 +65,7 @@ fn nap(ms: Int) -> () uses { Clock, Io } {
   print("slept #{ms}")
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   # In place: values of every representation, an error, a defect.
   dbg(Exit.attempt(|| 1 + 1))
   dbg(Exit.attempt(|| "s"))

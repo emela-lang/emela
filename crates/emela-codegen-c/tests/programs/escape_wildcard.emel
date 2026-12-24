@@ -58,7 +58,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   print(describe(1))
   print(describe(3))
   print(describe(4))

@@ -32,7 +32,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     # At most 2 of the 5 tasks hold a permit at once.
     ns = with s = Semaphore(permits: 2) {

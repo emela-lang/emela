@@ -68,7 +68,7 @@ fn show[A](exit: Exit[A, Boom]) -> () {
 }
 
 ## `[task.background]`: a background does not close.
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     # A task starts a sibling after the body has ended, and that one starts another. The release
     # waits for the tasks started while it waits.

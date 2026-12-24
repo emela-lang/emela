@@ -44,7 +44,7 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
 
 fn boom() -> Int fails Boom { fail Boom }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks, Outer {
     total = with tasks = Task.Group {
       a = tasks.start(|| fetch(1, 60))

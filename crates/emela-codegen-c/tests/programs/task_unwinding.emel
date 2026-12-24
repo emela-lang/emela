@@ -80,7 +80,7 @@ fn deep(n: Int) -> Int uses { Tick } {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     # Ending the with of a group interrupts its tasks; the release waits for their releases.
     with tasks = Task.Group {

@@ -67,7 +67,7 @@ fn show[A](exit: Exit[A, Boom]) -> () {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     # The release waits for the tasks without interrupting them; the value is the body's.
     v = with bg = Task.Background(on_failure: report) {

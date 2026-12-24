@@ -231,7 +231,7 @@ fn twice(p: Point) -> Meter uses { Wait } {
   Meter(v: m.v + shift(Point(x: 1, f: 1.0)).v)
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Waiter {
     p = Point(x: 1, f: 3.0)
     m = shift(p)
@@ -322,7 +322,7 @@ fn pair() -> Pair uses { Wait } {
   Pair(a: n, b: n + 1)
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Waiter {
     p = pair()
     dbg(p.a)
@@ -376,7 +376,7 @@ fn mixed(m: Mix) -> Int uses { Wait, Io } {
   m.n + Int64.to_int(m.big) + n
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Waiter {
     dbg(work(Point(x: 3, y: 4)))
     dbg(local())
@@ -508,7 +508,7 @@ fn waits(p: Point) -> Int uses { Wait } {
   p.x + p.y + n
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Res {
     with Ignores {
       dbg("never #{waits(Point(x: 3, y: 4))}")
@@ -552,7 +552,7 @@ handler Asker: Ask {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Asker {
     dbg((use Ask).ask(Point(x: 1, y: 3)))
     ()
@@ -657,7 +657,7 @@ handler Asker: Ask {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Asker {
     q = (use Ask).ask(Point(x: 1, y: 2))
     dbg(q.x)
@@ -685,7 +685,7 @@ import Std.Cause.{Cause}
 
 type Point(x: Int, y: Int)
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   e = Exit.attempt(|| Point(x: 1, y: 2))
   e match {
     Success(p) -> {
@@ -741,7 +741,7 @@ fn walk(n: Int, w: Wide) -> Int uses { Wait } {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Waiter {
     dbg(walk(800, Wide(a: 1, b: 1, c: 1, d: 1, e: 1, f: 1, g: 1, h: 1, i: 1, j: 1)))
     ()

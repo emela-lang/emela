@@ -61,7 +61,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     r = with tasks = Task.Group {
       tasks.start(|| with Res { spin(100000) })

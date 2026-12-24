@@ -38,7 +38,7 @@ fn drain[A](q: use Queue[A], acc: List[A]) -> List[A] uses { Async } {
   }
 }
 
-fn main() -> () fails QueueClosed uses { Async, Io } {
+fn main() -> () fails QueueClosed uses { Async } {
   with Ticks {
     # A queue of capacity 1 with several producers: the values come out in the order the offers
     # started.

@@ -30,7 +30,7 @@ fn fail_late() -> String fails Empty uses { Tick } {
 
 ## An interruption is not an error, so an arm `_` does not handle it (`[error.escape]`,
 ## `[task.cause]`).
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     with tasks = Task.Group {
       with stop = Task.Group {

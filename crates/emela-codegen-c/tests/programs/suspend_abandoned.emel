@@ -48,7 +48,7 @@ handler SlowRes: Name {
 
 ## Nothing resumes the continuations waiting for the Deferred: when the run stalls, every fiber
 ## unwinds as interrupted and runs its releases from the inside (spec 14.5).
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks, Res {
     with d = Deferred[()] {
       with tasks = Task.Group {

@@ -740,7 +740,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async } {
   if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   dbg(rounds(50, 0))
   ()
 }
@@ -769,7 +769,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async } {
   if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   dbg(rounds(400, 0))
   ()
 }
@@ -806,7 +806,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async, Clock } {
   if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
@@ -867,7 +867,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async } {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   dbg(rounds(3000, 0))
   ()
 }
@@ -950,7 +950,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async, Clock } {
   if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
@@ -1014,7 +1014,7 @@ fn rounds(n: Int, total: Int) -> Int uses { Async } {
   if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   dbg(rounds(2000, 0) > 0)
   ()
 }

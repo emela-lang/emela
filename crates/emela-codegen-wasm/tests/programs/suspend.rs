@@ -41,7 +41,7 @@ fn total(n: Int) -> Int uses { Tick } {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Ticks {
     dbg(total(4))
     ()
@@ -77,7 +77,7 @@ handler Resumes: Values {
   suspend fn unit(resume) { resume(()) }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Resumes {
     dbg((use Values).int())
     dbg((use Values).long())
@@ -184,7 +184,7 @@ handler Res: Name {
   release { dbg("release res") }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Res {
     with Ignores {
       dbg("never #{(use Wait).wait()}")
@@ -384,7 +384,7 @@ handler ResOuter: Name {
   release { dbg("release outer") }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Stuck, Middles, Outers {
     dbg((use Outer).outer())
     ()
@@ -444,7 +444,7 @@ handler Boom: Name {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   with Stuck, Outers {
     dbg((use Outer).outer())
     ()

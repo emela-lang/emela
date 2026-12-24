@@ -14,7 +14,7 @@ handler QueueSink[M](queue: use Queue[M]): Sink[M] {
   }
 }
 
-fn main() -> () fails QueueClosed uses { Async, Io } {
+fn main() -> () fails QueueClosed uses { Async } {
   with ints = Queue(capacity: 2), names = Queue(capacity: 1) {
     with sink = QueueSink(queue: ints) {
       sink.put(1)

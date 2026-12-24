@@ -98,7 +98,7 @@ fn shown() -> () {
   }
 }
 
-fn main() -> () uses { Async, Io } {
+fn main() -> () uses { Async } {
   permits()
   defects()
   interrupted()
