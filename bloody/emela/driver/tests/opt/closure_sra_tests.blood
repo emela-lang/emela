@@ -6,8 +6,8 @@
 /// The native build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`) and with the
 /// allocation report (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured.
 ///
-/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
+/// Needs a C compiler (`EMELA_CC` or `cc`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); a test is
+/// skipped with a message when its toolchain is missing.
 namespace emela.driver.tests.opt.closure_sra
 
 /// A loop that makes a closure over a scalar and calls it once per iteration.
