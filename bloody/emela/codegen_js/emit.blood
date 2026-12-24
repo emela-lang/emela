@@ -310,9 +310,8 @@ pub fn Emitter.indented(mut e: Emitter) -> Block {
 }
 
 /// Ends the block: the following lines are indented as before it. Blocks end innermost first.
-pub fn Emitter.dedent(mut e: Emitter, move b: Block) {
+pub fn Emitter.dedent(mut e: Emitter, move b: Block) requires e.indent == b.depth + 1 {
     let Block { depth } = b
-    assert e.indent == depth + 1
     e.indent = depth
 }
 
