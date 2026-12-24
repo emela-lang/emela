@@ -188,7 +188,7 @@ priv fn corpus_run_wasm(name: str, src: str) -> Result<CorpusOutcome, emela.driv
 priv fn corpus_expected(name: str, path: str) -> CorpusOutcome needs { std.sys.Fs, std.r#test.Asserts } {
     let expected_path = "${path[..path.len() - ".emel".len()]}.expected"
     let text = std.sys.Fs.read_text(expected_path) catch {
-        _ => {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
             std.r#test.fail_msg("$name.expected is missing")
             return CorpusOutcome { code: 0, stdout: "", stderr: "" }
         }
