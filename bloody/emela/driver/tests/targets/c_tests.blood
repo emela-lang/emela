@@ -33,7 +33,7 @@ priv fn c_project(main: str) -> emela.driver.MemoryFiles {
 }
 
 /// Builds and runs `main` on the native target with `backend`.
-priv fn run_c(name: str, main: str, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.RunOutput>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+priv fn run_c(name: str, main: str, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.RunOutput>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
     let dir = c_temp(name)?
     defer std.r#test.TempDir.close_quiet(move dir)
     provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(c_project(main)), emela.driver.Backend.C(backend) } {
@@ -85,7 +85,7 @@ priv fn outcomes(report: Option<emela.driver.TestReport>) -> Vec<(str, emela.dri
 }
 
 /// Runs the tests of the in-memory project with `main` on `target` (the C backend `backend`).
-priv fn test_memory(name: str, main: str, target: emela.driver.Target, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.TestReport>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+priv fn test_memory(name: str, main: str, target: emela.driver.Target, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.TestReport>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, emela.driver.Diagnostic } {
     let dir = c_temp(name)?
     defer std.r#test.TempDir.close_quiet(move dir)
     let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
