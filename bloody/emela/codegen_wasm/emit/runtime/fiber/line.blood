@@ -1,0 +1,133 @@
+/// Semaphores and Queues (`[task.semaphore]`, `[task.queue]`), on the scheduler of
+/// `runtime::fiber`.
+///
+/// This is the WASM counterpart of the section "Semaphore and Queue" of the C runtime
+/// (`crates/emela-codegen-c/src/emela_runtime.c`), so that all targets wake fibers in the same
+/// order:
+///
+/// - Fibers wait in first-in first-out lines. A line is a chain of entry records (a head that
+///   counts the first entry, each entry counting the next, and a raw tail). An entry counts the
+///   wait of its fiber and, for a fiber waiting to offer, the value it offers. A Queue keeps its
+///   values in entries without a wait.
+/// - A fiber given what it waits for (permits, a value, the news that the queue is closed) is
+///   taken out of the line and woken with `fb_wait_served`: an interruption that arrives after
+///   that takes effect at its next suspension point.
+/// - A fiber interrupted while it waits leaves its line when its wait is dropped (`fb_drop_wait`
+///   calls `fb_line_leave` with the wait's `W_OWNER`), and a semaphore then serves its line again.
+/// - A Semaphore or a Queue belongs to no scope: the with of its built-in handler bounds its
+///   lifetime, and a fiber that can use it is in a scope inside that with, so none waits on it
+///   when the with ends (`[task.semaphore]`, `[task.queue]`).
+/// - A wait in a line counts its owner, so the record lives while a fiber waits on it. The wait
+///   forgets it when woken or dropped, which breaks the cycle through the line.
+///
+/// Pending: the port of `emit/runtime/fiber/line.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.line
+
+/// The descriptors and messages of Semaphores and Queues.
+@derive(Copy, Eq)
+pub struct Plan {
+    /// Whether the program has Semaphore or Queue operations; without them none of this is
+    /// emitted.
+    pub used: bool
+    pub semaphore_desc: u32
+    pub queue_desc: u32
+    pub entry_desc: u32
+    pub some_ref: u32
+    pub some_val: u32
+    pub none: u32
+    pub msg_semaphore_permits: u32
+    pub msg_needs: [u32; 2]
+    pub msg_asked: [u32; 2]
+    pub msg_permits_of: u32
+    pub msg_capacity: u32
+}
+
+/// The plan of a program without Semaphores or Queues (Rust `Plan::default()`).
+pub fn Plan.default() -> Plan {
+    Plan {
+        used: false
+        semaphore_desc: 0
+        queue_desc: 0
+        entry_desc: 0
+        some_ref: 0
+        some_val: 0
+        none: 0
+        msg_semaphore_permits: 0
+        msg_needs: [0, 0]
+        msg_asked: [0, 0]
+        msg_permits_of: 0
+        msg_capacity: 0
+    }
+}
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "fiber/line.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("fb_semaphore", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_queue", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_acquire", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_try_acquire", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_release", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_available", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_offer", [.I32, .I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_take", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_try_offer", [.I32, .I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_queue_poll", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_queue_size", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_queue_close", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_leave", [.I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_cell_new", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_push", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_shift", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_remove", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_wait", [.I32, .I32, .I32, .I64, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_line_wake", [.I32, .I32, .I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_entry_new", [.I32, .I32, .I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_sem_check", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_sem_serve", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_qcell_put", [.I32, .I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_qcell_shift", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_some_new", [.I32, .I64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_raise_count", [.I32, .I32, .I32, .I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/fiber/line.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the program has Semaphore or Queue operations.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    if !emela.codegen_wasm.emit.suspend.used(m) {
+        return false
+    }
+    for f in m.functions {
+        for s in f.stmts {
+            if s is .Let { value: .Fiber { op, .. }, .. } && op is .Semaphore | .Queue | .Acquire | .TryAcquire | .Release | .Available | .Offer | .Take | .TryOffer | .QueuePoll | .Size | .Close {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The plan of the Semaphores and Queues. Called by `fiber.prepare`.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> Plan {
+    if !used(b, m) {
+        return Plan.default()
+    }
+    b.pending("pending: port emit/runtime/fiber/line.rs (prepare)")
+    Plan.default()
+}

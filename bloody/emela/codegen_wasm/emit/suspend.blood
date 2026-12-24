@@ -1,0 +1,264 @@
+/// Suspending functions, their state machines and the frames of a captured continuation (the Rust
+/// `emit/suspend.rs`).
+///
+/// A suspending function is compiled twice: as an ordinary wrapper (which the IR calls and the
+/// closure table holds), and as the body of a state machine taking its frame pointer after its
+/// parameters. Each suspension point (`on_suspend`) gets a resume point; when the value comes back
+/// suspended, the body allocates a frame holding the resume point and the variables the edge
+/// saves, pushes it onto the continuation being captured and returns. The runtime resumes a frame
+/// by calling the function's trampoline, which enters the state machine with the frame; the body
+/// restores the saved variables, frees the frame and continues at the resume point.
+///
+/// Phase 1 of the port has what the index space and the runtime need: the plan, `used`, `reserve`
+/// and `prepare`. Emitting the machines (`emit_machines` and below) is pending and comes with the
+/// IR lowering (`PORTING.md`, phase 2).
+///
+/// The frames and the scheduler live in `runtime.fiber.sched`; this module only reads the Heap IR.
+namespace emela.codegen_wasm.emit.suspend
+
+/// The extra definitions of one state machine.
+@derive(Copy, Eq)
+pub struct MachinePlan {
+    /// The function whose body is the state machine.
+    pub id: emela.lir.FnId
+    /// The state-machine body: its parameters then the frame pointer.
+    pub body: u32
+    /// The trampoline's table index (stored in a frame).
+    pub table: u32
+}
+
+/// The suspend runtime's statics and the extra definitions of the state machines.
+pub struct Plan {
+    pub chain_head: u32
+    pub chain_tail: u32
+    pub in_mode: u32
+    pub in_word: u32
+    pub out_mode: u32
+    pub out_word: u32
+    /// The outermost operation of the current suspension cascade (see
+    /// `runtime.fiber.async_bridge`).
+    pub pending: u32
+    /// The innermost active operation, whose implementation the event resumes (see
+    /// `runtime.fiber.async_bridge`).
+    pub sleep_op: u32
+    pub sync_depth: u32
+    /// The descriptor of a `perform` record (the state of an operation call).
+    pub perform_desc: u32
+    /// The descriptor of a resume closure (slot 1 is the `perform`).
+    pub resume_desc: u32
+    /// The static `interrupted` value (compared by pointer, like the C runtime).
+    pub interrupted: u32
+    /// The descriptor of an interruption (a static one, or one of a scope's body).
+    pub interrupted_desc: u32
+    /// The static piece of the resume diagnostic.
+    pub twice_prefix: u32
+    /// Whether the run unwinds as interrupted (`runtime.fiber.attempt`). Allocated only when the
+    /// program uses `Exit.attempt` or `Std.Cause`, so other programs keep their bytes.
+    pub unwinding: u32
+    /// The table index of `attempt_resume`, when some attempt's function may suspend.
+    pub attempt_table: u32
+    /// The resume functions' table indices, by `repr_index`.
+    pub resume_table: [u32; 5]
+    pub machines: Vec<MachinePlan>
+}
+
+pub fn repr_index(r: emela.lir.Repr) -> u64 {
+    match r {
+        .Void => 0
+        .I32 => 1
+        .I64 => 2
+        .F64 => 3
+        .Ref => 4
+    }
+}
+
+pub fn Plan.resume_table_of(p: Plan, r: emela.lir.Repr) -> u32 {
+    p.resume_table[repr_index(r)]
+}
+
+/// The machine of `id`, if it is one. `machines` is filled in function-arena order.
+pub fn Plan.machine(p: Plan, id: emela.lir.FnId) -> Option<MachinePlan> {
+    let lo: u64 = 0
+    let hi = p.machines.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let at = p.machines[mid].id
+        if at == id {
+            return .Some(p.machines[mid])
+        }
+        if at < id {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// Whether a function is emitted as a state machine: a suspending function with suspension points.
+pub fn is_machine(f: emela.lir.Function) -> bool {
+    if !f.suspends || f.body.is_none() {
+        return false
+    }
+    for s in f.stmts {
+        if s is .Let { on_suspend: .Some(_), .. } {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether the program needs the suspend runtime at all: any suspending function, or any value
+/// that may suspend (a `suspend fn` operation, a suspending call, a fairness yield).
+pub fn used(m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        if f.suspends {
+            return true
+        }
+        for s in f.stmts {
+            if s is .Let { value, .. } && emela.lir.may_suspend(value) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Reserves the state-machine bodies and their trampolines. They come right after the IR functions
+/// and before the runtime, so the runtime's function indices do not move.
+pub fn reserve(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    // A state-machine body takes the function's parameters (flattened like the wrapper's, so a
+    // by-value parameter is its scalar leaves) then the frame pointer, and returns the same
+    // results as the wrapper. Its trampoline takes only the frame.
+    let machines: Vec<MachinePlan> = []
+    for i in 0..m.functions.len() {
+        let f = m.functions[i]
+        if !is_machine(f) {
+            continue
+        }
+        let (machine_params, results) = b.signature(m, f)
+        machine_params.push(.I32)
+        let ty = b.ty(machine_params, results)
+        let body = b.imports.len().to_u32() + b.defs.len().to_u32()
+        b.defs.push(ty)
+        let ty = b.ty([.I32], [])
+        let trampoline = b.imports.len().to_u32() + b.defs.len().to_u32()
+        b.defs.push(ty)
+        let table = b.table_funcs.len().to_u32()
+        b.table_funcs.push(trampoline)
+        machines.push(MachinePlan { id: emela.lir.FnId.from_index(i), body, table })
+    }
+    if b.sus is .Some(_) {
+        // `reserve` runs once, before `prepare`; the plan only exists if it ran already.
+        let .Some(plan) = std.mem.take(mut b.sus) else { return }
+        b.sus = .Some(Plan { machines, ..plan })
+    } else {
+        // `prepare` runs after this; remember the machines for it.
+        b.sus = .Some(Plan {
+            chain_head: 0
+            chain_tail: 0
+            in_mode: 0
+            in_word: 0
+            out_mode: 0
+            out_word: 0
+            pending: 0
+            sleep_op: 0
+            sync_depth: 0
+            perform_desc: 0
+            resume_desc: 0
+            interrupted: 0
+            interrupted_desc: 0
+            twice_prefix: 0
+            unwinding: 0
+            attempt_table: 0
+            resume_table: [0, 0, 0, 0, 0]
+            machines
+        })
+    }
+}
+
+/// Allocates the runtime's statics and descriptors and appends the resume functions to the closure
+/// table. Runs after `runtime.register` (their indices are known) and before any body.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    let chain_head = b.alloc_static(4)
+    let chain_tail = b.alloc_static(4)
+    let in_mode = b.alloc_static(4)
+    let in_word = b.alloc_static(8)
+    let out_mode = b.alloc_static(4)
+    let out_word = b.alloc_static(8)
+    // The outermost perform of the current suspension cascade.
+    let pending = b.alloc_static(4)
+    // The innermost active perform record.
+    let sleep_op = b.alloc_static(4)
+    let sync_depth = b.alloc_static(4)
+    let perform_desc = b.desc(emela.codegen_wasm.emit.DescKey {
+        kind: 0
+        tag: 0
+        enum_id: -1
+        name: "perform"
+        show: .None
+        // used, phase, where, now mode, now word, caller chain, has caller, sync, impl chain, next
+        // outer operation, previous main, representation, name prefix, descriptor, open,
+        // orphaned, then the fiber, the continuation and the operation call of the caller to
+        // unwind
+        refs: [false, false, true, false, false, true, false, false, true, false, false, false, false, false, false, false, true, true, true]
+        stride: 0
+    })
+    let resume_desc = b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "resume", show: .None, refs: [false, true], stride: 0 })
+    let interrupted_desc = b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "interrupted", show: .None, refs: [true], stride: 0 })
+    let interrupted = b.nullary(interrupted_desc)
+    let twice_prefix = b.string_literal(std.bytes.of_str("resume called twice in "))
+    let resume_table: [u32; 5] = [0, 0, 0, 0, 0]
+    let names = ["resume_void", "resume_i32", "resume_i64", "resume_f64", "resume_ref"]
+    for i in 0..5 {
+        let index = b.rt(names[i])
+        let table = b.table_funcs.len().to_u32()
+        b.table_funcs.push(index)
+        resume_table[i] = table
+    }
+    let unwinding: u32 = if b.uses_attempt(m) { b.alloc_static(4) } else { 0 }
+    let attempt_table: u32 = if b.attempt_suspends(m) {
+        let index = b.rt("attempt_resume")
+        b.table_funcs.push(index)
+        b.table_funcs.len().to_u32() - 1
+    } else {
+        0
+    }
+    let .Some(plan) = std.mem.take(mut b.sus) else { return }
+    b.sus = .Some(Plan {
+        chain_head
+        chain_tail
+        in_mode
+        in_word
+        out_mode
+        out_word
+        pending
+        sleep_op
+        sync_depth
+        perform_desc
+        resume_desc
+        interrupted
+        interrupted_desc
+        twice_prefix
+        unwinding
+        attempt_table
+        resume_table
+        machines: plan.machines
+    })
+}
+
+/// Emits the body and the trampoline of every state machine, in reservation order.
+pub fn emit_machines(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    let .Some(plan) = b.sus else { return }
+    if plan.machines.is_empty() {
+        return
+    }
+    // pending: port emit/suspend.rs (the bodies and trampolines below `emit_machines`). Each
+    // reserved definition gets a trapping body so that the module keeps its shape.
+    let n = plan.machines.len()
+    b.pending("pending: port emit/suspend.rs")
+    for _ in 0..n {
+        b.bodies.push(emela.codegen_wasm.emit.runtime.stub())
+        b.bodies.push(emela.codegen_wasm.emit.runtime.stub())
+    }
+}

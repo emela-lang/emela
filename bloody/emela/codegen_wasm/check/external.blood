@@ -1,0 +1,15 @@
+/// External functions with `@external(wasm, ...)`.
+namespace emela.codegen_wasm.check.external
+
+/// An external function with `@external(wasm, ...)`. The WASI 0.3 component can only import the
+/// interfaces of its WIT world and custom host WIT is not implemented, so every such function is
+/// unsupported except the bundled `Std` externals the runtime implements; one written in a
+/// program is unsupported even when it names the same WASI function. It is reported once, not
+/// again for being a `suspend fn` or taking a callback.
+pub fn external(f: emela.lir.Function, mut found: emela.codegen_wasm.check.Found) {
+    if emela.codegen_wasm.std_host.classify(f).is_some() {
+        return
+    }
+    let name = emela.codegen_wasm.check.display_name(f.name)
+    found.report(.Unsupported, "external function `$name` has a `wasm` import, which the WASI 0.3 component target does not support yet")
+}

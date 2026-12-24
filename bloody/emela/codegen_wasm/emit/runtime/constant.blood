@@ -1,0 +1,44 @@
+/// The memoisation of a const (spec 5.6).
+///
+/// A const's wrapper (`emit::Builder::const_wrapper`) returns the remembered value itself and
+/// otherwise asks `const_enter` whether to evaluate the body. The first reference evaluates it and the wrapper stores the value in the cell, then calls
+/// `const_leave`; a failure is wrapped as `while evaluating const NAME: …` and remembered, so that
+/// later references raise the same defect without evaluating again. A reference to the const
+/// while it is being evaluated is a self-reference: it raises a defect that no const remembers.
+///
+/// A cell is static data (see `CONST_*` in `emit`): state, value, defect, and the self-reference
+/// and wrapped-defect messages. Its state is 0 (not evaluated), 1 (being evaluated), 2 (the value)
+/// or 3 (the defect). References keep their own count: the cell owns one and each use gets a
+/// duplicate.
+///
+/// The self-reference message has 1 in its `aux` word (bit 0; the bits above it are the location
+/// of a failed assert, see `defect`). The marker travels with the defect
+/// (`defect_take`, a release note and `defect_resume` all keep the string), unlike a global flag:
+/// nested cleanups can take and restore several defects.
+///
+/// Pending: the port of `emit/runtime/constant.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.constant
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "constant.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("const_enter", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("const_leave", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/constant.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

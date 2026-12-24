@@ -1,0 +1,36 @@
+/// Defects and retirement.
+///
+/// A defect is a String. Its `aux` word holds what travels with it through `defect_take`, a note
+/// and `defect_resume`: bit 0 marks a const's self-reference defect (spec 5.6), and the bits above
+/// it are the address of the location of a failed assert (`raise_at`, spec 13.2), a static String,
+/// whose address is a multiple of 8.
+///
+/// Pending: the port of `emit/runtime/defect.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.defect
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "defect.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("raise", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("raise_at", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("defect_take", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("defect_resume", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("retire", [.I32, .I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/defect.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

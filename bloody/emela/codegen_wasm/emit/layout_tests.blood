@@ -1,0 +1,12 @@
+/// The invariants the Rust module checks at compile time.
+namespace emela.codegen_wasm.emit.layout.tests
+
+test "scratch_end_is_the_aligned_end_of_the_slots" {
+    let m: u32 = 0
+    for slot in emela.codegen_wasm.emit.layout.scratch_slots() {
+        m = std.num.max(m, slot.1 + slot.2)
+    }
+    assert emela.codegen_wasm.emit.layout.SCRATCH_END == emela.codegen_wasm.emit.layout.align8(m)
+    assert emela.codegen_wasm.emit.layout.STATIC_START % 8 == 0
+    assert emela.codegen_wasm.emit.layout.STATIC_START >= emela.codegen_wasm.emit.layout.SCRATCH_END
+}

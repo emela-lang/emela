@@ -1,0 +1,910 @@
+/// The emitter: Heap IR (stage `RefCounted`) to WebAssembly.
+///
+/// The Heap IR already says everything the backend needs: the evaluation order (ANF), where
+/// control goes (structured statements, failure and defect landings) and when references are
+/// added and given up (`dup` and `drop`). The emitter follows it mechanically, like the C
+/// emitter:
+///
+/// - Every IR variable is a wasm local. A compound statement's `dst` is its local; `yield` sets
+///   it, `break` sets the block's and branches, `recur` sets the loop variables and branches to
+///   the loop head. Compound statements do not use wasm block result types: assigning the `dst`
+///   keeps the code in the same shape as the C emitter's.
+/// - A call's defect landing is `if (em_defect != 0) { … }` after the call, and its failure
+///   landing `if (em_failure != 0) { … }`. `unwind` and `fail` return a dummy value.
+/// - Heap objects have descriptors (`em_d…`) per shape: the tag, whether it is an error value and
+///   which slots hold references (for `drop`). Constructors without fields, string literals and
+///   closures without captures are static objects (rc == 0), which reference counting skips.
+/// - The runtime (Perceus `dup`/`drop`, the allocator, strings, the numeric conversions and the
+///   WASI host calls) is emitted into the same module (see `emit/runtime/`).
+///
+/// The lowering is split by feature: this file has the entry point, the `Builder` skeleton, the
+/// operands and the value of a `let`; `imports` adds the WASI imports, `statics` the static data,
+/// `bodies` the function bodies and the assembled module, and `lower` the IR statements and the
+/// rest of the values; `builtins` lowers `Builtin`; `external` handles the host imports and their
+/// stubs; `runtimeop` lowers `RuntimeOp`; `suspend` emits the state machines of suspending
+/// functions and begins a `suspend fn` operation call.
+///
+/// The Rust `Builder<'m>` borrows the module (`m: &'m Module`). A Blood struct holds no view, so
+/// here every method that reads the module takes it as a parameter next to the builder
+/// (`b.signature(m, f)`), the convention of `emela.codegen_js.emit`.
+namespace emela.codegen_wasm.emit
+
+/// What the generated `wasi:cli/run@0.3.0` export runs.
+pub enum Run {
+    /// The entry's `main` (its monomorphized copy).
+    Main(Option<emela.lir.FnId>)
+    /// Test functions, with their names.
+    Tests(Vec<(str, emela.lir.FnId)>)
+    /// The fn of an HTTP service that `@entry(Http.serve)` made (its monomorphized copy), called
+    /// by the exported `handle` of `wasi:http/handler@0.3.0` with the request
+    /// (`emit/runtime/wasi/http.blood`).
+    Service(Option<emela.lir.FnId>)
+}
+
+/// The functions the output calls first.
+pub fn Run.roots(r: Run) -> Vec<emela.lir.FnId> {
+    match r {
+        .Main(main) | .Service(main) => {
+            if main is .Some(id) {
+                [id]
+            } else {
+                []
+            }
+        }
+        .Tests(tests) => {
+            let out: Vec<emela.lir.FnId> = []
+            for t in tests {
+                out.push(t.1)
+            }
+            out
+        }
+    }
+}
+
+/// Replaces the roots with their indices after `emela.lir.analysis.reach.prune_functions`, in the
+/// same order as [[emela.codegen_wasm.emit.Run.roots]] returned them.
+pub fn Run.set_roots(mut r: Run, roots: [emela.lir.FnId]) {
+    match r {
+        .Main(main) => {
+            if main.is_some() && roots.len() > 0 {
+                r = .Main(.Some(roots[0]))
+            }
+        }
+        .Service(main) => {
+            if main.is_some() && roots.len() > 0 {
+                r = .Service(.Some(roots[0]))
+            }
+        }
+        .Tests(tests) => {
+            let out: Vec<(str, emela.lir.FnId)> = []
+            for i in 0..tests.len() {
+                // A test is a root, so `prune_functions` returns one index per test.
+                out.push((tests[i].0.clone(), roots[i]))
+            }
+            r = .Tests(out)
+        }
+    }
+}
+
+/// The WASI 0.3 imports shared by the two output interfaces.
+@derive(Copy, Eq)
+pub struct OutputImports {
+    pub write: u32
+    pub stream_new: u32
+    pub stream_write: u32
+    pub stream_drop_writable: u32
+    pub future_read: u32
+    pub future_drop_readable: u32
+}
+
+/// Emits the Heap IR module `m` and wraps the core module into the component.
+pub fn emit(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.WasmOptions) -> Result<emela.codegen_wasm.WasmOutput, Vec<emela.codegen_wasm.WasmError>> {
+    let core = emit_core(m, entry, options)?
+    let module = match emela.codegen_wasm.component.wrap(core.module, core.optional) {
+        .Ok(bytes) => bytes
+        .Err(e) => {
+            return .Err([emela.codegen_wasm.WasmError.new(.Internal, "internal error in the WASM component: $e")])
+        }
+    }
+    .Ok(emela.codegen_wasm.WasmOutput { module, layout: core.layout })
+}
+
+/// The core module before [[emela.codegen_wasm.component.wrap]] makes it a component, with what
+/// the wrapper needs to know.
+///
+/// The Rust `emit` builds this and wraps it in one function. The port splits it so that a test can
+/// compare the core module with the oracle's (the first module of its component, which the
+/// component keeps byte for byte) while the component encoder is pending, and so that the runtime
+/// can be ported one subtree at a time: `pending` names the parts still to port that the output
+/// reached (see `PORTING.md`).
+pub struct CoreOutput {
+    pub module: Vec<u8>
+    pub layout: emela.codegen_wasm.emit.layout.Layout
+    pub optional: emela.codegen_wasm.component.OptionalImports
+    /// The pending parts of the port that this output reached, in the order they were met
+    /// (`pending: port <file>`). Empty once the port is complete.
+    pub pending: Vec<str>
+}
+
+/// Emits the core module of `m` (see [[emela.codegen_wasm.emit.CoreOutput]]).
+pub fn emit_core(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.WasmOptions) -> Result<CoreOutput, Vec<emela.codegen_wasm.WasmError>> {
+    // The Rust emitter asserts this; a Heap IR of an earlier stage is a bug of the caller.
+    assert m.stage == .RefCounted
+    let b = Builder.new(m, options, entry.roots())
+    b.build(m, entry)?
+    let (module, layout) = b.finish()
+    let optional = emela.codegen_wasm.component.OptionalImports {
+        environment: b.uses_env() || b.args_from_host()
+        random: b.uses_random()
+        clock: b.uses_clock()
+        monotonic_clock: b.uses_std_host { h => h.is_monotonic() }
+        filesystem: b.uses_std_host { h => h.is_fs() }
+        service: b.service
+    }
+    .Ok(CoreOutput { module, layout, optional, pending: b.pending })
+}
+
+/// The shape of a heap object made by the program.
+@derive(Eq, Hash)
+pub struct DescKey {
+    /// 0 = fields, 1 = string (variable size), 2 = array (variable size, `runtime/array.blood`).
+    pub kind: u32
+    pub tag: u32
+    /// The enum index of an error value, or -1.
+    pub enum_id: i32
+    pub name: str
+    pub show: Option<u32>
+    pub refs: Vec<bool>
+    /// The element stride in 8-byte slots. Only an array descriptor (kind 2) keeps it, at
+    /// `DESC_STRIDE`; every other kind writes 0 and stays `DESC_SIZE` bytes. Scalar elements keep
+    /// a stride of 1, so their arrays are unchanged.
+    pub stride: u32
+}
+
+/// The wasm value type of a representation. There is no value of `Repr.Void`.
+pub fn val(r: emela.lir.Repr) -> bwasm.ValType {
+    match r {
+        .I32 => .I32
+        .I64 => .I64
+        .F64 => .F64
+        .Ref => .I32
+        .Void => {
+            // Rust: `unreachable!("no value of the void representation")`.
+            assert false
+            .I32
+        }
+    }
+}
+
+/// The wasm value type of a representation, or none for `Repr.Void`.
+pub fn repr_val(r: emela.lir.Repr) -> Option<bwasm.ValType> {
+    if r == .Void {
+        .None
+    } else {
+        .Some(val(r))
+    }
+}
+
+/// [[emela.codegen_wasm.emit.repr_val]] as a list of zero or one value types.
+pub fn repr_vals(r: emela.lir.Repr) -> Vec<bwasm.ValType> {
+    if r == .Void {
+        []
+    } else {
+        [val(r)]
+    }
+}
+
+/// The index of a representation in the runtime's thunk tables and the fiber operations' repr
+/// argument (the order of `emit.suspend.repr_index`).
+pub fn repr_code(r: emela.lir.Repr) -> i32 {
+    match r {
+        .Void => 0
+        .I32 => 1
+        .I64 => 2
+        .F64 => 3
+        .Ref => 4
+    }
+}
+
+// ---- global indices ----
+pub const G_HEAP: u32 = 0
+/// Head of the free list for blocks larger than `MAX_CLASS` (256 bytes).
+///
+/// Invariants maintained by `alloc` and `free_large` (`runtime/alloc.blood`):
+/// - Every block on the list has size `> MAX_CLASS` and is a multiple of 8 bytes.
+/// - Blocks are ordered by ascending unsigned address (`prev < next`).
+/// - No two blocks on the list are adjacent (`prev + prev.size < next`).
+/// - Each free block stores its byte size at `[q + 0]` (non-zero, so never mistaken for static
+///   data with `rc == 0`) and its next-block pointer at `[q + 4]`.
+pub const G_FREE: u32 = 1
+pub const G_DEFECT: u32 = 2
+pub const G_FAILURE: u32 = 3
+/// Set while a suspending function unwinds.
+pub const G_SUSPENDING: u32 = 4
+pub const G_STRDESC: u32 = 5
+/// The output streams and the waitable set of the WASI 0.3 host calls (`runtime/wasi/host.blood`).
+pub const G_STDOUT: u32 = 6
+pub const G_STDOUT_FUTURE: u32 = 7
+pub const G_STDERR: u32 = 8
+pub const G_STDERR_FUTURE: u32 = 9
+pub const G_WAITSET: u32 = 10
+/// The value of `G_STDOUT` once a write found standard output closed by its reader (`DROPPED`);
+/// -1 is a stream the program closed itself, at its end.
+pub const STDOUT_LOST: i32 = -2
+/// The name of the handler retired last (spec 14.4: the release note names it).
+pub const G_LAST_RETIRED: u32 = 11
+/// Whether `Std.Env` has fetched the environment list, and the list's pointer and length. The
+/// WIT contract makes `get-environment` a value import, so the list is fetched once per command.
+pub const G_ENV_LOADED: u32 = 12
+pub const G_ENV_PTR: u32 = 13
+pub const G_ENV_LEN: u32 = 14
+/// Whether `Std.Process` has fetched the argument list, and the list's pointer and length (the
+/// first element, the name of the program, included). `get-arguments` is a value import too.
+pub const G_ARGS_LOADED: u32 = 15
+pub const G_ARGS_PTR: u32 = 16
+pub const G_ARGS_LEN: u32 = 17
+pub const GLOBALS: u32 = 18
+
+/// Object header: rc at 0, `aux` at 4, the descriptor pointer at 8, the size of a heap object's
+/// block at 12, slots at 16. A `rc` of 0 marks static data (never counted).
+pub const HDR: u32 = 16
+
+// A const's cell (spec 5.6; see `runtime/constant.blood`). The state is 0 (not evaluated), 1
+// (being evaluated), 2 (the value is in the cell) or 3 (the defect is in the cell). The last two
+// words hold the static strings the runtime needs: the self-reference message and the prefix of
+// the wrapped defect.
+pub const CONST_STATE: u32 = 0
+pub const CONST_VALUE: u32 = 8
+pub const CONST_DEFECT: u32 = 16
+pub const CONST_SELF: u32 = 20
+pub const CONST_PREFIX: u32 = 24
+pub const CONST_CELL_SIZE: u32 = 32
+pub const DESC_KIND: u32 = 0
+pub const DESC_NSLOTS: u32 = 4
+pub const DESC_TAG: u32 = 8
+pub const DESC_ENUM: u32 = 12
+pub const DESC_REFS: u32 = 16
+pub const DESC_SHOW: u32 = 20
+pub const DESC_NAME: u32 = 24
+pub const DESC_NAMELEN: u32 = 28
+pub const DESC_SIZE: u32 = 32
+/// The element stride of an array in 8-byte slots, after `DESC_SIZE`. Only an array descriptor
+/// has it (E2); a descriptor of any other kind keeps `DESC_SIZE` bytes, so no other output moves.
+pub const DESC_STRIDE: u32 = 32
+/// The descriptor kind of an array.
+pub const DESC_KIND_ARRAY: u32 = 2
+
+/// The state of one emission.
+///
+/// The Rust maps keyed by `&'static str` (`rt`, `rt_used`, `rt_data`) are keyed by `str` here;
+/// `rt_calls` is a `RefCell` in Rust because the runtime's `rt(b, name)` takes `&Builder`, and is a
+/// plain field here because every runtime body takes `mut b`. No output depends on the iteration
+/// order of a map or set of the builder.
+pub struct Builder {
+    /// The representation options (see [[emela.codegen_wasm.WasmOptions]]).
+    pub options: emela.codegen_wasm.WasmOptions
+    /// The records and tuples held by value in locals (E1). Empty unless `options.values`.
+    pub values: emela.codegen_wasm.emit.values.Values
+    pub types: Vec<(Vec<bwasm.ValType>, Vec<bwasm.ValType>)>
+    /// The index of each type in `types`, by [[emela.codegen_wasm.emit.type_key]] (`bwasm.ValType`
+    /// has no `Hash`).
+    pub type_map: Map<str, u32>
+    pub imports: Vec<(str, str, u32)>
+    /// The index of each import in `imports`, by `module` and `name` joined with a NUL.
+    pub import_map: Map<str, u32>
+    pub defs: Vec<u32>
+    pub fn_index: Vec<u32>
+    pub fn_table: Vec<u32>
+    pub table_funcs: Vec<u32>
+    pub rt: Map<str, u32>
+    /// The runtime functions the IR bodies call. A runtime module's `setup` reads it to leave out
+    /// static data the program never reaches.
+    pub rt_used: Set<str>
+    /// The IR functions whose body the entry can run, from
+    /// `emela.lir.analysis.reach.Reachability` on the Heap IR. The runtime gates read it so that a
+    /// feature only reachable code uses is emitted.
+    pub reachable: Set<emela.lir.FnId>
+    /// The runtime functions the runtime body being emitted calls. `runtime.emit` reads it to trim
+    /// the runtimes whose entry points are independent (see `runtime.RuntimeModule.trimmable`).
+    pub rt_calls: Set<str>
+    /// The `show` function of each error enum (spec 10.6), as a table index for the descriptor.
+    pub error_shows: Map<emela.core.EnumId, u32>
+    pub entry_index: u32
+    pub callback_index: u32
+    pub str_desc: u32
+    /// The descriptors of a list cell whose head is a reference, and one whose head is a word (the
+    /// runtime's `String.split` / `String.code_points` build lists).
+    pub cons_ref_desc: u32
+    pub cons_val_desc: u32
+    /// The static buffers of the Float runtime (allocated only when the program uses Float).
+    pub float_area: u32
+    pub data: Vec<u8>
+    /// The static data of the runtime modules, by name (written by their `setup`).
+    pub rt_data: Map<str, u32>
+    pub descs: Map<DescKey, u32>
+    pub strs: Map<Vec<u8>, u32>
+    pub nullary: Map<u32, u32>
+    pub static_closures: Map<emela.lir.FnId, u32>
+    /// The function index of a const's body (the wrapper has `fn_index`).
+    pub const_inits: Map<emela.lir.FnId, u32>
+    /// The static cell of a const.
+    pub const_cells: Map<emela.lir.FnId, u32>
+    pub errors: Vec<emela.codegen_wasm.WasmError>
+    pub bodies: Vec<bwasm.Function>
+    /// The trapping bodies of the hosts the entry cannot reach, emitted after the IR functions.
+    pub traps: Vec<bwasm.Function>
+    /// The external functions resolved to a supported WASI 0.3 host, with their runtime wrapper.
+    pub std_hosts: Vec<(emela.lir.FnId, emela.codegen_wasm.std_host.StdHost)>
+    /// The suspend runtime's cells and per-function entries, when the program suspends.
+    pub sus: Option<emela.codegen_wasm.emit.suspend.Plan>
+    /// The file system runtime's cells, when the program uses `Std.FileSystem`.
+    pub fs_plan: Option<emela.codegen_wasm.emit.runtime.wasi.fs.Plan>
+    pub http_plan: Option<emela.codegen_wasm.emit.runtime.wasi.http.Plan>
+    /// Whether the output is an HTTP service (`Run.Service`): it exports `handle` of
+    /// `wasi:http/handler@0.3.0` instead of `run` of `wasi:cli/run@0.3.0`.
+    pub service: bool
+    /// Whether the output runs the tests (`Run.Tests`).
+    pub tests: bool
+    /// The fiber scheduler's cells and descriptors, when the program suspends.
+    pub fiber_plan: Option<emela.codegen_wasm.emit.runtime.fiber.Plan>
+    /// Port only: the parts of the port that are still pending and that this emission reached
+    /// (see [[emela.codegen_wasm.emit.Builder.pending]]). Goes away with the last of them.
+    pub pending: Vec<str>
+}
+
+pub fn Builder.new(m: emela.lir.Module, options: emela.codegen_wasm.WasmOptions, roots: [emela.lir.FnId]) -> Builder {
+    let n = m.functions.len()
+    let fn_index: Vec<u32> = []
+    let fn_table: Vec<u32> = []
+    for _ in 0..n {
+        fn_index.push(0)
+        fn_table.push(0)
+    }
+    let data: Vec<u8> = []
+    for _ in 0..emela.codegen_wasm.emit.layout.STATIC_START {
+        data.push(0)
+    }
+    let b = Builder {
+        options
+        values: emela.codegen_wasm.emit.values.Values.none()
+        types: []
+        type_map: Map.new()
+        imports: []
+        import_map: Map.new()
+        defs: []
+        fn_index
+        fn_table
+        table_funcs: []
+        rt: Map.new()
+        rt_used: Set.new()
+        reachable: Set.new()
+        rt_calls: Set.new()
+        error_shows: Map.new()
+        entry_index: 0
+        callback_index: 0
+        str_desc: 0
+        cons_ref_desc: 0
+        cons_val_desc: 0
+        float_area: 0
+        data
+        rt_data: Map.new()
+        descs: Map.new()
+        strs: Map.new()
+        nullary: Map.new()
+        static_closures: Map.new()
+        const_inits: Map.new()
+        const_cells: Map.new()
+        errors: []
+        bodies: []
+        traps: []
+        std_hosts: []
+        sus: .None
+        fs_plan: .None
+        http_plan: .None
+        service: false
+        tests: false
+        fiber_plan: .None
+        pending: []
+    }
+    if options.values {
+        b.values = emela.codegen_wasm.emit.values.Values.new(mut b, m, roots)
+    }
+    b.str_desc = b.string_desc()
+    b.cons_ref_desc = b.list_desc(true)
+    b.cons_val_desc = b.list_desc(false)
+    b
+}
+
+/// Port only: records that the emission reached a part of the port that is still pending.
+///
+/// A pending runtime function gets a body that traps (`unreachable`), and a pending step of the
+/// emitter does nothing, so the module still validates and the parts already ported can be
+/// compared with the oracle; [[emela.codegen_wasm.emit.CoreOutput]] lists what was pending. Each
+/// `what` is recorded once.
+pub fn Builder.pending(mut b: Builder, what: str) {
+    if !b.pending.contains(what) {
+        b.pending.push(what.clone())
+    }
+}
+
+/// The representation of `ty`.
+pub fn Builder.repr(b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> emela.lir.Repr {
+    emela.lir.repr_of(m.core, ty)
+}
+
+/// The layout of `ty` if the local-only slice holds it by value, or `None` if the boxed
+/// representation stays.
+pub fn Builder.layout(b: Builder, ty: emela.core.TypeId) -> Option<u64> {
+    b.values.index(ty)
+}
+
+/// The scalar leaves of `ty` if it is held by value.
+pub fn Builder.leaves(b: Builder, ty: emela.core.TypeId) -> Option<Vec<emela.lir.Repr>> {
+    let .Some(i) = b.layout(ty) else { return .None }
+    .Some(b.values.get(i).leaves.clone())
+}
+
+/// Whether any type of the module is held by value. A function whose module has none needs no
+/// scratch local for a box (E1 step 5).
+pub fn Builder.has_values(b: Builder) -> bool {
+    b.values.any()
+}
+
+pub fn Builder.internal(mut b: Builder, message: str) {
+    b.errors.push(emela.codegen_wasm.WasmError.new(.Internal, "internal error in the WASM emitter: $message"))
+}
+
+/// The key of a function type in `Builder.type_map`.
+pub fn type_key(params: [bwasm.ValType], results: [bwasm.ValType]) -> str {
+    let key = ""
+    for p in params {
+        key.push(p.to_text())
+        key.push(" ")
+    }
+    key.push("->")
+    for r in results {
+        key.push(" ")
+        key.push(r.to_text())
+    }
+    key
+}
+
+/// The index of the function type, added the first time it is asked for.
+pub fn Builder.ty(mut b: Builder, params: Vec<bwasm.ValType>, results: Vec<bwasm.ValType>) -> u32 {
+    let key = type_key(params, results)
+    if b.type_map.lookup(key) is .Some(i) {
+        return i
+    }
+    let i = b.types.len().to_u32()
+    b.types.push((params.clone(), results.clone()))
+    b.type_map.insert(key, i)
+    i
+}
+
+/// Appends a WASI 0.3 import, or returns the index of the one already there.
+///
+/// Imports are assigned before the IR functions get their indices. A new host import is added by
+/// calling this in the same early phase (`build`), never in the middle of the function index
+/// space.
+pub fn Builder.host_import(mut b: Builder, module: str, name: str, params: Vec<bwasm.ValType>, results: Vec<bwasm.ValType>) -> u32 {
+    let key = import_key(module, name)
+    if b.import_map.lookup(key) is .Some(i) {
+        return i
+    }
+    let ty = b.ty(params, results)
+    let i = b.imports.len().to_u32()
+    b.imports.push((module.clone(), name.clone(), ty))
+    b.import_map.insert(key, i)
+    i
+}
+
+/// The key of an import in `Builder.import_map`.
+pub fn import_key(module: str, name: str) -> str {
+    "$module\u{0}$name"
+}
+
+/// Whether a supported WASI host is used (and so its runtime wrapper and import are needed).
+pub fn Builder.uses_std_host(b: Builder, which: emela.codegen_wasm.std_host.StdHost -> bool) -> bool {
+    for entry in b.std_hosts {
+        if which(entry.1) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether reachable code has a `Builtin` that `used` accepts. The runtime gates read it so a
+/// feature that only unreachable code uses is not emitted.
+pub fn Builder.reaches_builtin(b: Builder, m: emela.lir.Module, used: emela.core.Builtin -> bool) -> bool {
+    for i in 0..m.functions.len() {
+        if !b.reachable.contains(emela.lir.FnId.from_index(i)) {
+            continue
+        }
+        for stmt in m.functions[i].stmts {
+            if stmt is .Let { value: .Builtin { op, .. }, .. } && used(op) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn Builder.uses_console(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_console() }
+}
+
+pub fn Builder.uses_env(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_env() }
+}
+
+/// Whether the arguments come from `get-arguments`. The tests and an HTTP service have none
+/// (`[api.std.process]`), so their output does not import it.
+pub fn Builder.args_from_host(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_args() } && !b.tests && !b.service
+}
+
+pub fn Builder.uses_random(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_random() }
+}
+
+pub fn Builder.uses_clock(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_clock() }
+}
+
+pub fn Builder.uses_sleep(b: Builder) -> bool {
+    b.uses_std_host { h => h.is_sleep() }
+}
+
+/// Whether reachable code uses an Array builtin. A program without arrays keeps the same bytes:
+/// the functions of `runtime.array` are left out, and so is the branch of `drop` for arrays.
+pub fn Builder.uses_arrays(b: Builder, m: emela.lir.Module) -> bool {
+    b.reaches_builtin(m) { op =>
+        op is .ArrayFromList | .ArrayToList | .ArraySize | .ArrayGet | .ArrayGetOr | .ArrayLoadUnchecked | .ArraySet | .ArraySlice | .ArrayConcat | .ArrayMapRange
+    }
+}
+
+/// Whether the program uses `Exit.attempt` or an operation of `Std.Cause`, the only concurrency
+/// operations the target supports (`check.value`).
+pub fn Builder.uses_attempt(b: Builder, m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        for s in f.stmts {
+            if s is .Let { value: .Fiber { .. }, .. } {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether some `Exit.attempt` runs a function that may suspend, so the scheduler needs the
+/// resume function of its frame.
+pub fn Builder.attempt_suspends(b: Builder, m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        for s in f.stmts {
+            if s is .Let { value: .Fiber { op: .Attempt { suspends: true, .. }, .. }, .. } {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// Whether the program forks, scopes or shares a Deferred: the operations that need the
+/// scheduler. `Exit.attempt` and the operations of `Std.Cause` run on the current fiber and need
+/// none of this.
+pub fn Builder.uses_fibers(b: Builder, m: emela.lir.Module) -> bool {
+    for f in m.functions {
+        for s in f.stmts {
+            if s is .Let { value: .Fiber { op, .. }, .. } && !(op is .Attempt { .. } | .CauseKind { .. } | .CauseToString | .CauseRaise { .. }) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// The cell that says the run already ended, when the program has the fiber runtime.
+pub fn Builder.run_over_cell(b: Builder) -> Option<u32> {
+    if b.fiber_plan is .Some(p) {
+        .Some(p.run_over)
+    } else {
+        .None
+    }
+}
+
+/// The wasm parameters and results of `f`. A parameter held by value is its leaves, and a result
+/// held by value is one wasm result per leaf (multi-value). The layout predicate keeps a function
+/// whose signature another calling convention sees (the entry, an external host, a fiber thunk,
+/// the table, an exporting thunk) boxed, so the flattened form is used by every call of a function
+/// type that agrees on it: a direct `call`, `call_indirect`, a lifted closure, an operation
+/// implementation, and a suspending function's wrapper, body and trampoline.
+pub fn Builder.signature(b: Builder, m: emela.lir.Module, f: emela.lir.Function) -> (Vec<bwasm.ValType>, Vec<bwasm.ValType>) {
+    let params: Vec<bwasm.ValType> = []
+    for p in f.params {
+        let var = f.vars[p.index()]
+        match b.leaves(var.ty) {
+            .Some(leaves) => {
+                for r in leaves {
+                    params.push(val(r))
+                }
+            }
+            .None => params.push(val(var.repr))
+        }
+    }
+    let results: Vec<bwasm.ValType> = match b.leaves(f.ret) {
+        .Some(leaves) => {
+            let out: Vec<bwasm.ValType> = []
+            for r in leaves {
+                out.push(val(r))
+            }
+            out
+        }
+        .None => repr_vals(b.repr(m, f.ret))
+    }
+    (params, results)
+}
+
+pub fn Builder.fn_ty(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function) -> u32 {
+    let (params, results) = b.signature(m, f)
+    b.ty(params, results)
+}
+
+/// Reserves a trapping stub per wasm signature for the externals the entry cannot reach, and
+/// points their indices at it.
+///
+/// A handler constructor builds a closure for every operation of its effect, whether the entry
+/// performs the operation or not, so the emitted bodies contain calls to those hosts. Emitting the
+/// import would carry a host the program never uses, and the body of the call cannot run because
+/// only performing the operation reaches it. The stub keeps the calls valid without the import
+/// (spec `[target.wasm.output]`).
+pub fn Builder.reserve_traps(mut b: Builder, m: emela.lir.Module, ids: [emela.lir.FnId]) {
+    let traps: Map<u32, u32> = Map.new()
+    for id in ids {
+        let f = m.functions[id.index()]
+        let params: Vec<bwasm.ValType> = []
+        for p in f.params {
+            params.push(val(f.vars[p.index()].repr))
+        }
+        let ty = b.ty(params, repr_vals(b.repr(m, f.ret)))
+        let index = match traps.lookup(ty) {
+            .Some(index) => index
+            .None => {
+                let index = b.imports.len().to_u32() + b.defs.len().to_u32()
+                b.defs.push(ty)
+                b.traps.push(emela.codegen_wasm.emit.runtime.stub())
+                traps.insert(ty, index)
+                index
+            }
+        }
+        b.fn_index[id.index()] = index
+    }
+}
+
+pub fn Builder.imported(b: Builder, m: emela.lir.Module, id: emela.lir.FnId) -> bool {
+    let f = m.functions[id.index()]
+    if f.external is .Some(e) {
+        e.binding("wasm").is_some()
+    } else {
+        false
+    }
+}
+
+/// Whether the entry reaches the body of `f`. Every function keeps its index (a call, a closure
+/// record or the table names it); only the body of an unreachable one is left out. The roots that
+/// are not calls stay: a const is evaluated from its own cell, an error's `show` function is named
+/// by its descriptor, and the trapping stubs of the hosts are reserved separately
+/// (`reserve_traps`). A static closure and a table entry are reached through the
+/// `MakeClosure`/`FnRef` that names them, which the walk follows.
+pub fn Builder.keeps_body(b: Builder, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function) -> bool {
+    if b.reachable.contains(id) || f.constant {
+        return true
+    }
+    for entry in m.error_shows {
+        if entry.1 == id {
+            return true
+        }
+    }
+    false
+}
+
+/// Emits the whole module into the builder, or returns every error met on the way.
+pub fn Builder.build(mut b: Builder, m: emela.lir.Module, entry: Run) -> Result<(), Vec<emela.codegen_wasm.WasmError>> {
+    // The runtime gates read which functions the entry reaches. The analysis is the LIR's
+    // (emela.lir), walked here on the Heap IR: a closure body is its own function at this stage
+    // and a handler operation's body is deferred until it is performed. The same set decides which
+    // host imports are emitted, so a body pruned here never needs an import the analysis did not
+    // count.
+    let reach = emela.lir.analysis.reach.Reachability.walk(m, entry.roots())
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        if reach.is_called(id) {
+            b.reachable.insert(id)
+        }
+    }
+    b.service = entry is .Service(_)
+    b.tests = entry is .Tests(_)
+    // The imports (the WASI host and the externals with a wasm binding) take the lowest indices. A
+    // supported `Std` host is a runtime wrapper instead; it is resolved after the runtime
+    // functions have their indices.
+    let unreachable_hosts: Vec<emela.lir.FnId> = []
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let f = m.functions[i]
+        let .Some(ext) = f.external else { continue }
+        let .Some(binding) = ext.binding("wasm") else { continue }
+        match emela.codegen_wasm.std_host.classify(f) {
+            .Some(host) if reach.is_called(id) => b.std_hosts.push((id, host))
+            // A host the entry cannot reach is in the module because a handler it builds bundles
+            // the external (`Process` of `Std.Process` bundles several system handlers). It is
+            // never called, so neither its runtime wrapper nor its import is emitted (spec
+            // `[target.wasm.output]`). Its trapping stub is reserved for a call in an emitted
+            // body; an operation body that is only referenced, not called, is a stub too, so it
+            // cannot call the host.
+            .Some(_) => unreachable_hosts.push(id)
+            .None => b.external_import(m, id, f, binding)
+        }
+    }
+    // The WASI 0.3 host calls the runtime always uses (their indices must be fixed before the
+    // function index space is assigned). The environment, random and clock imports are only added
+    // when the program uses them.
+    if b.uses_env() {
+        b.environment_get()
+    }
+    if b.args_from_host() {
+        b.arguments_get()
+    }
+    if b.uses_random() {
+        b.random_u64()
+    }
+    if b.uses_clock() {
+        b.system_clock_now()
+    }
+    if b.uses_std_host({ h => h.is_monotonic() }) {
+        b.monotonic_wait_for()
+        // A `$root` intrinsic, not a WIT import: used to drop a completed or cancelled subtask.
+        // Only the real monotonic clock starts one.
+        b.subtask_drop()
+    }
+    if b.uses_std_host({ h => h.is_fs() }) {
+        // The file system runtime waits on its own subtasks and stream operations.
+        b.subtask_drop()
+        emela.codegen_wasm.emit.runtime.wasi.fs.imports(mut b)
+    }
+    b.exit_with_code()
+    b.output_imports("wasi:cli/stdout@0.3.0")
+    b.output_imports("wasi:cli/stderr@0.3.0")
+    b.waitable_set_new()
+    b.waitable_set_wait()
+    b.waitable_set_drop()
+    b.waitable_join()
+    if b.service {
+        emela.codegen_wasm.emit.runtime.wasi.http.imports(mut b)
+    } else {
+        b.task_return()
+    }
+    // The IR definitions, in arena order (the entries of the table are the IR functions). A const
+    // gets two: the wrapper callers see, then its body (`_init`).
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        if b.imported(m, id) {
+            continue
+        }
+        let f = m.functions[i]
+        let ty = b.fn_ty(m, f)
+        let index = b.imports.len().to_u32() + b.defs.len().to_u32()
+        b.fn_index[i] = index
+        b.fn_table[i] = b.table_funcs.len().to_u32()
+        b.table_funcs.push(index)
+        b.defs.push(ty)
+        if f.constant {
+            b.const_cell(id, f)
+            let init = b.imports.len().to_u32() + b.defs.len().to_u32()
+            b.const_inits.insert(id, init)
+            b.defs.push(ty)
+        }
+    }
+    // The error `show` functions, as table indices (their descriptors point at them). A Show impl
+    // item always has a body (the `impl_item` production in [grammar.decl]), so its function is
+    // never imported and the loop above gives it an index in the table.
+    for shown in m.error_shows {
+        b.error_shows.insert(shown.0, b.fn_table[shown.1.index()])
+    }
+    // The stubs of the hosts the entry cannot reach. They are definitions like the IR functions
+    // (one per distinct signature), so the calls in the emitted handler bodies validate; the calls
+    // can never run.
+    b.reserve_traps(m, unreachable_hosts)
+    // The state machines of suspending functions: their extra definitions come right after the IR
+    // functions, before the runtime (so the runtime indices do not move).
+    if emela.codegen_wasm.emit.suspend.used(m) {
+        emela.codegen_wasm.emit.suspend.reserve(mut b, m)
+    }
+    emela.codegen_wasm.emit.runtime.register(mut b, m)
+    // A supported `Std` host calls its runtime wrapper directly.
+    for i in 0..b.std_hosts.len() {
+        let (id, host) = b.std_hosts[i]
+        let name = host.runtime_name()
+        let index = match b.rt.lookup(name) {
+            .Some(index) => index
+            .None => {
+                b.errors.push(emela.codegen_wasm.WasmError.new(.Internal, "internal error: missing runtime function `$name`"))
+                0
+            }
+        }
+        b.fn_index[id.index()] = index
+    }
+    if emela.codegen_wasm.emit.suspend.used(m) {
+        emela.codegen_wasm.emit.suspend.prepare(mut b, m)
+        emela.codegen_wasm.emit.runtime.fiber.prepare(mut b, m)
+    }
+    // The async-lifted `wasi:cli/run@0.3.0#run` export (or `handle` of
+    // `wasi:http/handler@0.3.0`, which takes the request) and its callback. Both return the
+    // component-model status code.
+    let params: Vec<bwasm.ValType> = if b.service { [.I32] } else { [] }
+    let ty = b.ty(params, [.I32])
+    b.entry_index = b.imports.len().to_u32() + b.defs.len().to_u32()
+    b.defs.push(ty)
+    let ty = b.ty([.I32, .I32, .I32], [.I32])
+    b.callback_index = b.imports.len().to_u32() + b.defs.len().to_u32()
+    b.defs.push(ty)
+
+    b.emit_ir_bodies(m)
+    emela.codegen_wasm.emit.suspend.emit_machines(mut b, m)
+    emela.codegen_wasm.emit.runtime.emit(mut b, m)
+    b.emit_entry(m, entry)
+    b.emit_callback(m)
+    if b.errors.is_empty() {
+        .Ok(())
+    } else {
+        .Err(std.mem.take(mut b.errors))
+    }
+}
+
+/// The index of the runtime function `name`, recorded as used by the IR bodies.
+pub fn Builder.rt(mut b: Builder, name: str) -> u32 {
+    b.rt_used.insert(name.clone())
+    match b.rt.lookup(name) {
+        .Some(index) => index
+        .None => {
+            b.errors.push(emela.codegen_wasm.WasmError.new(.Internal, "internal error: missing runtime function `$name`"))
+            0
+        }
+    }
+}
+
+/// The memory argument of a load or store at `offset` with an alignment of `align_bytes`.
+pub fn mem(offset: u32, align_bytes: u32) -> bwasm.MemArg {
+    bwasm.MemArg { offset: offset.to_u64(), align: align_bytes.trailing_zeros(), memory_index: 0 }
+}
+
+/// Returns a dummy value of `ret` (after `unwind` or `fail`).
+pub fn dummy_return(mut ins: bwasm.Sink, ret: emela.lir.Repr) {
+    match ret {
+        .Void => ins.return_()
+        .I32 | .Ref => {
+            ins.i32_const(0)
+            ins.return_()
+        }
+        .I64 => {
+            ins.i64_const(0)
+            ins.return_()
+        }
+        .F64 => {
+            ins.f64_const(0.0)
+            ins.return_()
+        }
+    }
+}
+
+/// [[emela.codegen_wasm.emit.dummy_return]] for a function whose result is a span of leaves (one
+/// wasm result each).
+pub fn dummy_return_values(mut ins: bwasm.Sink, leaves: [emela.lir.Repr]) {
+    for r in leaves {
+        match r {
+            .Void => {}
+            .I32 | .Ref => ins.i32_const(0)
+            .I64 => ins.i64_const(0)
+            .F64 => ins.f64_const(0.0)
+        }
+    }
+    ins.return_()
+}

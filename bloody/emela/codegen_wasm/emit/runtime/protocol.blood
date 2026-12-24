@@ -1,0 +1,31 @@
+/// Failures and the test result protocol (spec 13.4).
+///
+/// Pending: the port of `emit/runtime/protocol.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.protocol
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "protocol.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("show_failure", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("json_string", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("test_result", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("test_done", [], []),
+        emela.codegen_wasm.emit.runtime.sig("finish", [], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/protocol.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

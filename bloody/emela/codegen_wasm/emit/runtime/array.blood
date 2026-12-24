@@ -1,0 +1,97 @@
+/// Array (`[api.std.array]`). An array is an object of kind 2: slot 0 holds the length n (an
+/// `i32`), then n elements. An element is one 8-byte word by default (an `i32` or a reference in
+/// the low 4 bytes, an `i64` or `f64` in all 8), or several slots when the element is an
+/// all-scalar record or tuple stored inline (E2). The descriptor's `refs[0]` says whether the
+/// elements are references, and its field after the usual descriptor size is the element stride
+/// in 8-byte slots. Scalar elements keep a stride of 1, so their arrays behave as before.
+///
+/// The program never sees an array change: `array_set` writes in place only into an array whose
+/// count is 1, which its caller has given up (the Heap IR moves the last reference into the call,
+/// `heap::rc` in `emela-lir`); any other array is copied first. Every function borrows its
+/// arguments except `array_set` (and `array_set_agg`), which consumes the array.
+///
+/// The `_agg` functions handle an inline all-scalar element. The IR still represents such an
+/// element as a reference, so `array_get_agg`, `array_get_or_agg`, `array_load_unchecked_agg`
+/// and `array_to_list_agg` allocate a box of the element's slots; construction, `set`, `slice`
+/// and `concat` copy the box's slots into the array. The emitter does not call
+/// `array_get_or_agg` or `array_load_unchecked_agg` when the read's destination is held by value
+/// (E2 step 3): it loads each scalar leaf straight into the destination's locals, with no box.
+/// `Array.get` keeps `array_get_agg` because its `Option` payload is one reference, and
+/// `Array.to_list` keeps `array_to_list_agg` because a list head is a reference. Elements with a
+/// reference have no inline form (there is no per-field drop map).
+///
+/// Pending: the port of `emit/runtime/array.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.array
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "array.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("array_from_list", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_new", [.I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_to_list", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_get", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_set", [.I32, .I32, .I64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_copy", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_slice", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_concat", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_from_list_agg", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_to_list_agg", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_get_agg", [.I32, .I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_set_agg", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_get_or_agg", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("array_load_unchecked_agg", [.I32, .I32, .I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/array.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Pushes the address of element `i` (a local, 0-based) of the array in local `a`.
+///
+/// The element stride is the array descriptor's (E2): one slot for a scalar, the scalar leaves of
+/// an all-scalar record or tuple stored inline. Called by the lowering of the array builtins.
+pub fn elem_at(mut ins: bwasm.Sink, a: u32, i: u32) {
+    ins.local_get(a)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 8).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    stride_of(mut ins, a)
+    ins.i32_mul()
+    ins.i32_const(3)
+    ins.i32_shl()
+    ins.i32_add()
+}
+
+/// Pushes the element stride of the array in local `a`, in 8-byte slots.
+pub fn stride_of(mut ins: bwasm.Sink, a: u32) {
+    ins.local_get(a)
+    ins.i32_load(emela.codegen_wasm.emit.mem(8, 4))
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.DESC_STRIDE, 4))
+}
+
+/// Pushes whether the elements of the array in local `a` are references (`refs[0]` of its
+/// descriptor).
+pub fn elems_are_refs(mut ins: bwasm.Sink, a: u32) {
+    ins.local_get(a)
+    ins.i32_load(emela.codegen_wasm.emit.mem(8, 4))
+    refs_of_desc(mut ins)
+}
+
+/// Replaces the descriptor on the stack with its `refs[0]`.
+pub fn refs_of_desc(mut ins: bwasm.Sink) {
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.DESC_REFS, 4))
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}

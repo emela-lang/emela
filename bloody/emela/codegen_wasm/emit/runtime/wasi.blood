@@ -1,0 +1,8 @@
+/// The WASI 0.3 host calls and the `Std` handlers over them: the output streams and the exit, the
+/// Console, the environment and the arguments, the clocks, random numbers, the canonical ABI
+/// helpers, TCP, the file system and the HTTP service.
+///
+/// Pending: the port of `emit/runtime/wasi/mod.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi

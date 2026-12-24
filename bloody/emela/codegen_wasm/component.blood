@@ -1,0 +1,77 @@
+/// Wraps the emitted core module into a WASI 0.3 (p3) component (the Rust `component.rs`).
+///
+/// The core module is written by `emit`; this module embeds the WIT world (exporting
+/// `wasi:cli/run@0.3.0` and declaring stdout/stderr/exit plus the environment, random, system
+/// clock, monotonic clock and file system) into it and lets the component encoder build the
+/// component. The wrapper only carries the interfaces the core module actually references, so an
+/// unused one is not an output import. The WIT files (`crates/emela-codegen-wasm/wit/`) are
+/// compiled into the binary, so an installed compiler does not need them on disk.
+///
+/// Pending: the Rust module uses `wit-parser` and `wit-component`, which `pkg/bwit_parser` and
+/// `pkg/bwit_component` replace (branch `bloody/m2-wit`). Until they are merged,
+/// [[emela.codegen_wasm.component.wrap]] fails with `pending: bwit_component`, and the tests
+/// that need a component are skipped. The core module itself is testable without it
+/// ([[emela.codegen_wasm.emit.emit_core]]).
+namespace emela.codegen_wasm.component
+
+/// The optional interfaces to add to the command world. The runtime always uses stdout, stderr
+/// and exit; the environment, random, system clock, monotonic clock and file system are only
+/// imported by a program whose `Std` handlers use them, so a hello-style program does not carry
+/// them. The monotonic clock is the sleep host alone; `TestClock` needs no host timer. The file
+/// system is `SystemFileSystem` alone (the test handler is pure Emela).
+@derive(Copy, Eq, Show)
+pub struct OptionalImports {
+    pub environment: bool
+    pub random: bool
+    pub clock: bool
+    pub monotonic_clock: bool
+    pub filesystem: bool
+    /// An HTTP service: the world of `wit/service.wit` instead of the command world.
+    pub service: bool
+}
+
+/// The combination as a number from 0 to 63 (the index of the Rust cache of resolved worlds, and
+/// the program number of the golden data in `~/.cache/bloody-emela/wit-golden`).
+pub fn OptionalImports.bits(o: OptionalImports) -> u64 {
+    let bits: u64 = 0
+    if o.environment { bits |= 1 }
+    if o.random { bits |= 2 }
+    if o.clock { bits |= 4 }
+    if o.monotonic_clock { bits |= 8 }
+    if o.filesystem { bits |= 16 }
+    if o.service { bits |= 32 }
+    bits
+}
+
+/// The marker in `wit/emela.wit` where the used optional imports are inserted.
+pub const OPTIONAL_MARKER: str = "  // @optional-imports"
+
+/// The import lines the combination adds at [[emela.codegen_wasm.component.OPTIONAL_MARKER]], with
+/// the trailing newline trimmed (`world_source` in Rust inserts `imports.trim_end()`).
+pub fn optional_import_lines(optional: OptionalImports) -> str {
+    let imports = ""
+    if optional.environment {
+        imports.push("  import wasi:cli/environment@0.3.0;\n")
+    }
+    if optional.random {
+        imports.push("  import wasi:random/random@0.3.0;\n")
+    }
+    if optional.clock {
+        imports.push("  import wasi:clocks/system-clock@0.3.0;\n")
+    }
+    if optional.monotonic_clock {
+        imports.push("  import wasi:clocks/monotonic-clock@0.3.0;\n")
+    }
+    if optional.filesystem {
+        imports.push("  import wasi:filesystem/types@0.3.0;\n")
+        imports.push("  import wasi:filesystem/preopens@0.3.0;\n")
+    }
+    imports.trim_end()
+}
+
+/// Wraps `core` (the encoded core module) into a component.
+///
+/// Pending: `pkg/bwit_component` (see the module documentation).
+pub fn wrap(core: [u8], optional: OptionalImports) -> Result<Vec<u8>, str> {
+    .Err("pending: bwit_component")
+}

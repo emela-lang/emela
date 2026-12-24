@@ -1,0 +1,10 @@
+/// The port of `crates/emela-codegen-wasm`: emits WebAssembly from the Heap IR (Perceus reference
+/// counting on linear memory and the state-machine transform), with the runtime emitted into the
+/// same module, and wraps it into a WASI 0.3 component. `PORTING.md` maps the Rust modules to the
+/// files here and says what is still pending.
+Package {
+    name: "emela.codegen_wasm"
+    deps: [Dep { name: "emela.core" }, Dep { name: "emela.lir" }, Dep { name: "bwasm" }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+    test_caps: [.Fs, .Process, .Env]
+}

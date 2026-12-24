@@ -1,0 +1,6 @@
+/// Causes and the end of a strand: how a fiber or the run settles its result.
+///
+/// Pending: the port of `emit/runtime/fiber/strand.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.strand

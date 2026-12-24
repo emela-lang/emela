@@ -1,0 +1,76 @@
+/// External functions crossing the WASM boundary as host imports (the Rust `emit/external.rs`).
+namespace emela.codegen_wasm.emit
+
+pub fn Builder.external_import(mut b: Builder, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function, binding: emela.core.ExternalBinding) {
+    let (module, name) = match binding.host {
+        .Import { module, name } => {
+            let module_name = match module {
+                .Named(n) | .File(n) | .Bundled(n) => n.clone()
+            }
+            (module_name, name.clone())
+        }
+        .Global(_) => {
+            b.internal("`@external(wasm, ...)` of `${f.name}` is not a module/name import")
+            return
+        }
+    }
+    let params: Vec<bwasm.ValType> = []
+    for p in f.params {
+        let ty = f.vars[p.index()].ty
+        match host_val(m, ty) {
+            .Some(v) => params.push(v)
+            .None => {
+                b.host_type_error(m, f, ty)
+                return
+            }
+        }
+    }
+    let results: Vec<bwasm.ValType> = match host_val(m, f.ret) {
+        .Some(v) => [v]
+        .None => []
+    }
+    let ty = b.ty(params, results)
+    let key = import_key(module, name)
+    if b.import_map.lookup(key) is .Some(i) {
+        b.fn_index[id.index()] = i
+        return
+    }
+    let index = b.imports.len().to_u32()
+    b.imports.push((module, name, ty))
+    b.import_map.insert(key, index)
+    b.fn_index[id.index()] = index
+}
+
+/// The wasm value type a host value of `ty` crosses as, if it can cross.
+pub fn host_val(m: emela.lir.Module, ty: emela.core.TypeId) -> Option<bwasm.ValType> {
+    match m.core.ty(ty) {
+        // An unsigned value is its bits (`emela.lir.repr_of`).
+        .Int | .UInt8 | .UInt | .Bool => .Some(.I32)
+        .Int64 | .UInt64 => .Some(.I64)
+        .Float => .Some(.F64)
+        _ => .None
+    }
+}
+
+pub fn Builder.host_type_error(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, ty: emela.core.TypeId) {
+    let name = emela.lir.core_ty(m.core, ty)
+    let callback = m.core.ty(ty) is .Fn(_)
+    if callback {
+        b.errors.push(emela.codegen_wasm.WasmError.new(.Callback, "external function `${f.name}` takes a callback, which target `wasm` does not support yet"))
+    } else {
+        b.errors.push(emela.codegen_wasm.WasmError.new(.Unsupported, "external function `${f.name}` uses the type $name, which cannot cross to WASM"))
+    }
+}
+
+pub fn Builder.external_stub(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function) -> bwasm.Function {
+    let msg = "external function `${emela.codegen_wasm.check.display_name(f.name)}` is not available on this target"
+    let s = b.string_literal(std.bytes.of_str(msg))
+    let ret = b.repr(m, f.ret)
+    let func = bwasm.Function.new([])
+    func.sink.i32_const(s.to_i32())
+    let raise = b.rt("raise")
+    func.sink.call(raise)
+    dummy_return(mut func.sink, ret)
+    func.sink.end()
+    func
+}

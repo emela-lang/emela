@@ -1,0 +1,257 @@
+/// Static data (descriptors, string literals, nullary constructors, closures without captures) and
+/// the value types of calls (the Rust `emit/statics.rs`).
+///
+/// Descriptors are created on demand by shape (`DescKey`). A new lowering builds the descriptor it
+/// needs with `desc` (and a static value with `nullary` or `string_literal`); there is no central
+/// table to extend.
+///
+/// `operand_val_types` and `assign_result` take the function context of the IR lowering, and
+/// come with it (`PORTING.md`, phase 2).
+namespace emela.codegen_wasm.emit
+
+/// Appends `size` zero bytes of static data, 8-byte aligned, and returns their offset.
+pub fn Builder.alloc_static(mut b: Builder, size: u32) -> u32 {
+    let len = b.data.len().to_u32()
+    let align = (8 - len % 8) % 8
+    for _ in 0..align + size {
+        b.data.push(0)
+    }
+    let off = b.data.len().to_u32() - size
+    // Rust: `debug_assert!(off >= STATIC_START, "static data below the scratch area")`.
+    assert off >= emela.codegen_wasm.emit.layout.STATIC_START
+    off
+}
+
+/// Writes `v` little-endian at `off` of the static data.
+pub fn Builder.write_u32(mut b: Builder, off: u32, v: u32) {
+    let o = off.to_u64()
+    b.data[o] = (v & 0xff).to_u8()
+    b.data[o + 1] = ((v >> 8) & 0xff).to_u8()
+    b.data[o + 2] = ((v >> 16) & 0xff).to_u8()
+    b.data[o + 3] = ((v >> 24) & 0xff).to_u8()
+}
+
+/// The offset of a static string object: rc == 0, no slots, the length in the first word and the
+/// utf-8 bytes after it.
+pub fn Builder.string_literal(mut b: Builder, bytes: [u8]) -> u32 {
+    b.string_object(bytes, true)
+}
+
+/// A string literal that no other use shares, so that the runtime can mark its `aux` word (the
+/// self-reference message of a const, spec 5.6).
+pub fn Builder.unique_string_literal(mut b: Builder, bytes: [u8]) -> u32 {
+    b.string_object(bytes, false)
+}
+
+pub fn Builder.string_object(mut b: Builder, bytes: [u8], shared: bool) -> u32 {
+    let key: Vec<u8> = std.slice.to_vec(bytes)
+    if shared && b.strs.lookup(key) is .Some(o) {
+        return o
+    }
+    let n = bytes.len().to_u32()
+    let o = b.alloc_static(HDR + 4 + n + 1)
+    let desc = b.string_desc()
+    b.write_u32(o + 8, desc)
+    b.write_u32(o + HDR, n)
+    let start = (o + HDR + 4).to_u64()
+    for i in 0..bytes.len() {
+        b.data[start + i] = bytes[i]
+    }
+    if shared {
+        b.strs.insert(key, o)
+    }
+    o
+}
+
+/// The static cell of a const: its state, its value and defect, and the two messages the runtime
+/// wraps with (spec 5.6).
+pub fn Builder.const_cell(mut b: Builder, id: emela.lir.FnId, f: emela.lir.Function) {
+    let name = emela.codegen_wasm.check.display_name(f.name)
+    let prefix = b.string_literal(std.bytes.of_str("while evaluating const $name: "))
+    // The marker in `aux` travels with the defect (through `defect_take`, notes and
+    // `defect_resume`). The string is unique to this const, so marking it cannot affect a user
+    // string with the same bytes.
+    let self_ref = b.unique_string_literal(std.bytes.of_str("const $name refers to itself while being evaluated"))
+    b.write_u32(self_ref + 4, 1)
+    let cell = b.alloc_static(CONST_CELL_SIZE)
+    b.write_u32(cell + CONST_SELF, self_ref)
+    b.write_u32(cell + CONST_PREFIX, prefix)
+    b.const_cells.insert(id, cell)
+}
+
+pub fn Builder.string_desc(mut b: Builder) -> u32 {
+    b.desc(DescKey { kind: 1, tag: 0, enum_id: -1, name: "String", show: .None, refs: [], stride: 0 })
+}
+
+/// The descriptor of a list cell (`{head, tail}`), whose head is a reference or a word.
+pub fn Builder.list_desc(mut b: Builder, head_ref: bool) -> u32 {
+    b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name: "list", show: .None, refs: [head_ref, true], stride: 0 })
+}
+
+pub fn Builder.desc(mut b: Builder, key: DescKey) -> u32 {
+    // `from_core` gives every constructed error enum a show function (its Show, or the derived
+    // name when the type does not satisfy Show), and `build` maps it to a table index, so a
+    // language-produced error's descriptor always has one. `show_failure` relies on that.
+    assert key.enum_id < 0 || key.show.is_some()
+    if b.descs.lookup(key) is .Some(o) {
+        return o
+    }
+    let o = b.alloc_static(if key.kind == DESC_KIND_ARRAY { DESC_SIZE + 4 } else { DESC_SIZE })
+    let refs: u32 = if key.refs.is_empty() {
+        0
+    } else {
+        let r = b.alloc_static(key.refs.len().to_u32())
+        for i in 0..key.refs.len() {
+            b.data[r.to_u64() + i] = if key.refs[i] { 1 } else { 0 }
+        }
+        r
+    }
+    let name = std.bytes.of_str(key.name)
+    let name_ptr: u32 = 0
+    let name_len: u32 = 0
+    if !name.is_empty() {
+        name_ptr = b.alloc_static(name.len().to_u32())
+        for i in 0..name.len() {
+            b.data[name_ptr.to_u64() + i] = name[i]
+        }
+        name_len = name.len().to_u32()
+    }
+    b.write_u32(o + DESC_KIND, key.kind)
+    b.write_u32(o + DESC_NSLOTS, key.refs.len().to_u32())
+    b.write_u32(o + DESC_TAG, key.tag)
+    b.write_u32(o + DESC_ENUM, key.enum_id.to_u32())
+    b.write_u32(o + DESC_REFS, refs)
+    b.write_u32(o + DESC_SHOW, key.show ?? std.u32.MAX)
+    b.write_u32(o + DESC_NAME, name_ptr)
+    b.write_u32(o + DESC_NAMELEN, name_len)
+    if key.kind == DESC_KIND_ARRAY {
+        b.write_u32(o + DESC_STRIDE, key.stride)
+    }
+    b.descs.insert(key.clone(), o)
+    o
+}
+
+/// If `ty` is Prelude's `Option[A]`, the descriptor of `Some` (its field as a word), the static
+/// `None` object, and the representation of the `Some` field. The runtime's `Int.parse` and
+/// friends build the option with these.
+pub fn Builder.option_parts(mut b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> Option<(u32, u32, emela.lir.Repr)> {
+    let .Some(option) = m.core.option else { return .None }
+    let field = match m.core.ty(ty) {
+        .Enum(id, args) if id == option && args.len() == 1 => args[0]
+        _ => return .None
+    }
+    let repr = b.repr(m, field)
+    let (some, none) = b.option_consts(repr == .Ref)
+    .Some((some, none, repr))
+}
+
+/// The descriptor of Prelude's `Some` whose field is a reference (`field_ref`) or another word,
+/// and the static `None` object (the same for every field).
+pub fn Builder.option_consts(mut b: Builder, field_ref: bool) -> (u32, u32) {
+    let some = b.desc(DescKey { kind: 0, tag: emela.core.OPTION_SOME.to_u32(), enum_id: -1, name: "Some", show: .None, refs: [field_ref], stride: 0 })
+    let none_desc = b.desc(DescKey { kind: 0, tag: emela.core.OPTION_NONE.to_u32(), enum_id: -1, name: "None", show: .None, refs: [], stride: 0 })
+    let none = b.nullary(none_desc)
+    (some, none)
+}
+
+/// The representation of the elements of the array type `ty` (`[api.std.array]`).
+pub fn Builder.array_elem_repr(b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> emela.lir.Repr {
+    match m.core.ty(ty) {
+        .Array(elem) => b.repr(m, elem)
+        _ => .Ref
+    }
+}
+
+/// The layout of the element of the array type `ty` when it is an all-scalar record or tuple
+/// stored inline (E2), or `None` when the elements stay one-word values or references.
+///
+/// This ignores the local-only exclusions of `values.Values`: an array element can be stored
+/// inline even when the same type is a function parameter, a result or a list head.
+pub fn Builder.inline_array_elem(b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> Option<emela.codegen_wasm.emit.values.Layout> {
+    if !b.options.aggregate_arrays {
+        return .None
+    }
+    match m.core.ty(ty) {
+        .Array(elem) => emela.codegen_wasm.emit.values.all_scalar(m.core, elem)
+        _ => .None
+    }
+}
+
+/// The descriptor of the box made when an inline array element is read as a reference (E2). Its
+/// slots are the element's scalar leaves and it has no references, exactly what `Value.Make` gives
+/// a boxed all-scalar record or tuple.
+pub fn Builder.inline_array_elem_desc(mut b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> Option<u32> {
+    let .Some(layout) = b.inline_array_elem(m, ty) else { return .None }
+    let refs: Vec<bool> = []
+    for _ in 0..layout.slots() {
+        refs.push(false)
+    }
+    .Some(b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name: layout.name.clone(), show: .None, refs, stride: 0 }))
+}
+
+/// The descriptor of an array of type `ty` (`runtime/array.blood`): kind 2, with `refs[0]` telling
+/// whether the elements are references and the element stride in slots.
+///
+/// A scalar array keeps a stride of 1 (one 8-byte word). An array of an all-scalar record or tuple
+/// stores the element inline, one slot per scalar leaf, so `refs[0]` is false whatever the IR
+/// representation of the element is.
+pub fn Builder.array_desc(mut b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> u32 {
+    let inline = b.inline_array_elem(m, ty)
+    let stride: u32 = if inline is .Some(layout) { layout.slots().to_u32() } else { 1 }
+    let elem_ref = inline.is_none() && b.array_elem_repr(m, ty) == .Ref
+    b.desc(DescKey { kind: DESC_KIND_ARRAY, tag: 0, enum_id: -1, name: "Array", show: .None, refs: [elem_ref], stride })
+}
+
+/// A static object (rc == 0) of the descriptor, with no fields.
+pub fn Builder.nullary(mut b: Builder, desc: u32) -> u32 {
+    if b.nullary.lookup(desc) is .Some(o) {
+        return o
+    }
+    let o = b.alloc_static(HDR)
+    b.write_u32(o + 8, desc)
+    b.nullary.insert(desc, o)
+    o
+}
+
+/// A static closure record (rc == 0) without captures.
+pub fn Builder.static_closure(mut b: Builder, m: emela.lir.Module, function: emela.lir.FnId) -> u32 {
+    if b.static_closures.lookup(function) is .Some(o) {
+        return o
+    }
+    let name = emela.codegen_wasm.check.display_name(m.functions[function.index()].name)
+    let desc = b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name, show: .None, refs: [false], stride: 0 })
+    let o = b.alloc_static(HDR + 8)
+    b.write_u32(o + 8, desc)
+    let table = b.fn_table[function.index()]
+    b.write_u32(o + HDR, table)
+    b.static_closures.insert(function, o)
+    o
+}
+
+pub fn Builder.fn_index_of(b: Builder, id: emela.lir.FnId) -> u32 {
+    b.fn_index[id.index()]
+}
+
+/// The type index of a call with the given parameter and result representations.
+pub fn Builder.call_ty(mut b: Builder, params: [emela.lir.Repr], ret: emela.lir.Repr) -> u32 {
+    let ps: Vec<bwasm.ValType> = []
+    for r in params {
+        ps.push(val(r))
+    }
+    b.ty(ps, repr_vals(ret))
+}
+
+/// The wasm result types of a call returning `ty`, and the leaves to store when the result is
+/// held by value.
+pub fn Builder.result_val_types(b: Builder, m: emela.lir.Module, ty: emela.core.TypeId) -> (Vec<bwasm.ValType>, Option<Vec<emela.lir.Repr>>) {
+    match b.leaves(ty) {
+        .Some(leaves) => {
+            let vals: Vec<bwasm.ValType> = []
+            for r in leaves {
+                vals.push(val(r))
+            }
+            (vals, .Some(leaves))
+        }
+        .None => (repr_vals(b.repr(m, ty)), .None)
+    }
+}

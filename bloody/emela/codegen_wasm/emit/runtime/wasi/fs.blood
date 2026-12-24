@@ -1,0 +1,131 @@
+/// `Std.FileSystem` on WASI 0.3 (`wasi:filesystem`).
+///
+/// The p3 interface is descriptor based: the guest gets the preopened work directory from
+/// `wasi:filesystem/preopens.get-directories`, opens paths relative to it with
+/// `descriptor.open-at`, and moves bytes through `stream`s (`read-via-stream`,
+/// `write-via-stream`, `append-via-stream`, `read-directory`). The `open-at`, `stat-at` and the
+/// other path operations are `async func`s, so the runtime calls their `[async-lower]` form,
+/// joins the subtask to a waitable set and waits with `waitable-set.wait` until the host reports
+/// it completed. The stream and future operations are waited on the same way. The waits block the
+/// current task; nothing else runs during a file operation, but the host event loop keeps
+/// driving it. A parked guest scheduler would have to carry the result of a multi-call operation
+/// across the suspension, which the Emela host functions cannot express: each is one call.
+///
+/// The host functions return the same outcome object as the JS and C host files: the error name,
+/// a message, the text and the listed names. `file_system.emel`'s handler turns the name into the
+/// matching Emela error, so the classification (not found, permission, a directory, ...) is what
+/// this module decides. WASI `error-code`s are mapped per operation, like the JS `classify` and
+/// the C `emela_fs_classify` tables.
+///
+/// The outcome block and the strings it names are not reference counted and are not freed: a
+/// command is short lived and the WASM target has no leak check, so this matches the JS handler
+/// (whose `release` is a no-op too). Only paths relative to the preopened directory are
+/// supported; an absolute path fails with the WASI `not-permitted` code, which is classified as
+/// `FileAccessDenied`.
+///
+/// Pending: the port of `emit/runtime/wasi/fs/mod.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.fs
+
+/// The scratch cells and static data of the file system runtime.
+@derive(Copy, Eq)
+pub struct Plan {
+    /// The preopened work directory's descriptor (0 until fetched).
+    pub root: u32
+    /// The error index of the last operation (0 is success).
+    pub err: u32
+    /// The message string of the last outcome.
+    pub msg: u32
+    /// The text string of the last outcome.
+    pub text: u32
+    /// The names array of the last listing, and its length and capacity.
+    pub names: u32
+    pub count: u32
+    pub cap: u32
+    /// The `descriptor-type` discriminant of the last `stat-at`.
+    pub ty: u32
+    /// A result area for the async-lowered calls (up to a `descriptor-stat`).
+    pub buf: u32
+    /// The indirect parameters of `open-at`.
+    pub params: u32
+    /// One chunk of `read-directory` entries (16 records of 24 bytes).
+    pub dirbuf: u32
+    /// A descriptor for raw (non-reference-counted) byte and pointer blocks.
+    pub raw_desc: u32
+    /// The descriptor of an outcome block (five reference-free slots).
+    pub outcome_desc: u32
+    /// The static empty string.
+    pub empty: u32
+    /// The eight error names, by error index.
+    pub err_table: u32
+}
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/fs/mod.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("fs_alloc_raw", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_utf8", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_root", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_await", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_wait_code", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_reset", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fs_classify", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_open", [.I32, .I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_stat", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_read_all", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_write_all", [.I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fs_mkdir", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_names_push", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fs_names_sort", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_read_text", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_write_text", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_append_text", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_exists", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_is_directory", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_list_directory", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_create_directory", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_remove", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome_error", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome_message", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome_text", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome_name_count", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_outcome_name_at", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fs_release_outcome", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/fs/mod.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_std_host { h => h.is_fs() }
+}
+
+/// Allocates the runtime's cells, descriptors and static strings and sets the plan. Runs in
+/// `runtime.register`, before the runtime function indices are assigned.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    if !used(b, m) {
+        return
+    }
+    b.pending("pending: port emit/runtime/wasi/fs/mod.rs (prepare)")
+}
+
+/// Adds every host import the runtime may use. The imports are fixed before the function index
+/// space is assigned, so a runtime body never adds one.
+pub fn imports(mut b: emela.codegen_wasm.emit.Builder) {
+    b.pending("pending: port emit/runtime/wasi/fs/mod.rs (imports)")
+}

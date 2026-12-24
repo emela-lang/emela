@@ -1,0 +1,6 @@
+/// Forks, joins, Deferred values, fairness yields, holds and interruptions of a fiber.
+///
+/// Pending: the port of `emit/runtime/fiber/deferred.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.deferred
