@@ -225,9 +225,9 @@ priv fn fields_of(core: emela.core.Module, ty: emela.core.TypeId) -> Option<(str
 /// layouts of `values` when `allow_nested`.
 ///
 /// The Rust function takes the flattening as a closure (`Values.layout`, or one that rejects
-/// every nested value for [[emela.codegen_wasm.emit.values.all_scalar]]); a closure that captures
-/// `values` mutably is not a value Blood passes on, so the layouts are the parameter and
-/// `allow_nested` false never reads them.
+/// every nested value for [[emela.codegen_wasm.emit.values.all_scalar]]). Here the layouts are a
+/// parameter, so the recursion `Values.layout` → `build_layout` → `Values.layout` is plain calls;
+/// with `allow_nested` false they are never read.
 priv fn build_layout(core: emela.core.Module, ty: emela.core.TypeId, allow_nested: bool, mut values: Values) -> Option<Layout> {
     let .Some((name, fields)) = fields_of(core, ty) else {
         return .None
