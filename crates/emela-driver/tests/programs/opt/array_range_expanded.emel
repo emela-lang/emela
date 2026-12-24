@@ -1,0 +1,36 @@
+# The hand-written expansion of `array_range_fused.emel`.
+error Stop(at: Int)
+
+fn total_from(i: Int, hi: Int, acc: Int) -> Int {
+  if i < hi { total_from(i + 1, hi, acc * 3 + i) } else { acc }
+}
+fn total(lo: Int, hi: Int) -> Int { total_from(lo, hi, 1) }
+fn squares(lo: Int, hi: Int) -> List[Int] {
+  if lo < hi { [lo * lo, ..squares(lo + 1, hi)] } else { [] }
+}
+fn until(i: Int, hi: Int, stop: Int, acc: Int) -> Int fails Stop {
+  if i < hi {
+    dbg(i)
+    if i == stop { fail Stop(at: acc) } else { until(i + 1, hi, stop, acc + i) }
+  } else {
+    acc
+  }
+}
+fn caught(lo: Int, hi: Int, stop: Int) -> Int {
+  until(lo, hi, stop, 0) escape {
+    Stop(at) -> 0 - at
+  }
+}
+fn main() {
+  dbg(total(0, dbg(5)))
+  dbg(total(dbg(-2), 2))
+  dbg(total(3, dbg(3)))
+  dbg(total(dbg(4), 1))
+  dbg(squares(dbg(-2), 3))
+  dbg(squares(dbg(3), 3))
+  dbg(squares(dbg(5), 2))
+  dbg(caught(0, 4, 9))
+  dbg(caught(0, 4, 2))
+  dbg(caught(4, 0, 2))
+  ()
+}

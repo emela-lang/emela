@@ -993,6 +993,42 @@ impl<'m> Builder<'m> {
         ins.local_get(box_ref);
     }
 
+    /// Boxes a value of type `ty` whose leaves are on the stack in field order, as a call returns
+    /// them, and leaves the box reference on the stack in their place. Returns the local that also
+    /// holds it, until the next box is made.
+    fn box_leaves(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        ty: TypeId,
+        leaves: &[Repr],
+    ) -> Option<u32> {
+        let (Some(desc), Some(box_ref)) = (self.box_desc(ty), cx.box_ref) else {
+            let name = cx.f.name.clone();
+            self.internal(format!("a result cannot be boxed in {name}"));
+            return None;
+        };
+        ins.i32_const(leaves.len() as i32);
+        ins.i32_const(desc as i32);
+        let alloc = self.rt("alloc");
+        ins.call(alloc);
+        ins.local_set(box_ref);
+        for (k, &r) in leaves.iter().enumerate().rev() {
+            // The first scratch local of a reference also holds an `Int` leaf: that of an i32 is
+            // the position in the loop of `map_range`.
+            let leaf = match r {
+                Repr::I32 | Repr::Ref => cx.scratch(Repr::Ref, 0),
+                _ => cx.scratch(r, 0),
+            };
+            ins.local_set(leaf);
+            ins.local_get(box_ref);
+            ins.local_get(leaf);
+            Self::store_mem(ins, HDR + k as u32 * 8, r);
+        }
+        ins.local_get(box_ref);
+        Some(box_ref)
+    }
+
     /// Copies the leaves of the box on top of the stack into the locals of the value in `dst`.
     /// The box reference is borrowed; it is left in the box local and not dropped here.
     fn unbox_top(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, dst: VarId) {

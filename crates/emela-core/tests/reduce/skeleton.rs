@@ -26,6 +26,7 @@ use support::lower_files_with;
 /// - η: `g` is a wrapper called twice, so β leaves it to η, and its callee is recursive (a loop),
 ///   which δ does not expand;
 /// - ι: the `Some(1)` match selects its arm;
+/// - rebuild: `turn` puts the pair together again that it took apart;
 /// - δ: the direct call `double(21)` is expanded;
 /// - fold: `1 + 2` is a literal operation;
 /// - algebra: `True && (1 < 2)` has a constant side after folding.
@@ -40,6 +41,12 @@ fn countdown(n: Int) -> Int {
   if n <= 0 { 0 } else { n + countdown(n - 1) }
 }
 
+fn turn(p: (Int, Int)) -> (Int, Int) {
+  p match {
+    (a, b) -> if a > b { (b, a) } else { (a, b) }
+  }
+}
+
 fn main() {
   base = 10
   f = |x| x + base
@@ -51,6 +58,9 @@ fn main() {
   dbg(Some(1) match {
     Some(x) -> x
     None -> 0
+  })
+  dbg(turn((3, 4)) match {
+    (a, _) -> a
   })
   dbg(1 + 2)
   dbg(True && (1 < 2))
@@ -108,6 +118,7 @@ fn default_rules_are_every_implemented_rule() {
     assert!(default.beta, "{default:?}");
     assert!(default.eta, "{default:?}");
     assert!(default.iota, "{default:?}");
+    assert!(default.rebuild, "{default:?}");
     assert!(default.delta, "{default:?}");
     assert!(default.fold, "{default:?}");
     assert!(default.algebra, "{default:?}");
@@ -133,6 +144,7 @@ fn counter(stats: &Stats, name: &str) -> u32 {
         "beta" => stats.beta,
         "eta" => stats.eta,
         "iota" => stats.iota,
+        "rebuild" => stats.rebuild,
         "delta" => stats.delta,
         "fold" => stats.constant,
         "algebra" => stats.algebra,
@@ -145,7 +157,9 @@ fn counter(stats: &Stats, name: &str) -> u32 {
 #[test]
 fn every_implemented_rule_fires_on_the_corpus() {
     let stats = run_rules(Rules::default());
-    for name in ["zeta", "beta", "eta", "iota", "delta", "fold", "algebra"] {
+    for name in [
+        "zeta", "beta", "eta", "iota", "rebuild", "delta", "fold", "algebra",
+    ] {
         assert!(
             counter(&stats, name) > 0,
             "`{name}` did not fire on the corpus: {stats:?}"
@@ -162,11 +176,12 @@ type TurnOff = fn(&mut Rules);
 /// the pipeline converging and leaves that rule's counter at zero.
 #[test]
 fn each_implemented_rule_can_be_turned_off() {
-    let cases: [(&str, TurnOff); 7] = [
+    let cases: [(&str, TurnOff); 8] = [
         ("zeta", |r| r.zeta = false),
         ("beta", |r| r.beta = false),
         ("eta", |r| r.eta = false),
         ("iota", |r| r.iota = false),
+        ("rebuild", |r| r.rebuild = false),
         ("delta", |r| r.delta = false),
         ("fold", |r| r.fold = false),
         ("algebra", |r| r.algebra = false),

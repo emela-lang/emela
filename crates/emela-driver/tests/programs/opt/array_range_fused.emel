@@ -1,0 +1,35 @@
+# A mutation pair for `array_fold` and `array_map` over an array of a range.
+import Std.Array.{Array}
+
+error Stop(at: Int)
+
+fn total(lo: Int, hi: Int) -> Int {
+  Array.fold(List.range(lo, hi) |> Array.from_list, 1, |acc, i| acc * 3 + i)
+}
+fn squares(lo: Int, hi: Int) -> List[Int] {
+  Array.to_list(Array.map(Array.from_list(List.range(lo, hi)), |i| i * i))
+}
+fn until(lo: Int, hi: Int, stop: Int) -> Int fails Stop {
+  Array.fold(Array.from_list(List.range(lo, hi)), 0, |acc, i| {
+    dbg(i)
+    if i == stop { fail Stop(at: acc) } else { acc + i }
+  })
+}
+fn caught(lo: Int, hi: Int, stop: Int) -> Int {
+  until(lo, hi, stop) escape {
+    Stop(at) -> 0 - at
+  }
+}
+fn main() {
+  dbg(total(0, dbg(5)))
+  dbg(total(dbg(-2), 2))
+  dbg(total(3, dbg(3)))
+  dbg(total(dbg(4), 1))
+  dbg(squares(dbg(-2), 3))
+  dbg(squares(dbg(3), 3))
+  dbg(squares(dbg(5), 2))
+  dbg(caught(0, 4, 9))
+  dbg(caught(0, 4, 2))
+  dbg(caught(4, 0, 2))
+  ()
+}

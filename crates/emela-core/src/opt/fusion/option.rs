@@ -141,7 +141,7 @@ fn fuse_option_or(m: &Module, e: &Expr, core_fns: &FxHashMap<FnId, CoreFn>) -> O
 /// representation, whatever it is instantiated with later.
 ///
 /// The other types without representation are those a value cannot have: `()` and `Never`.
-fn has_repr(m: &Module, ty: TypeId) -> bool {
+pub(super) fn has_repr(m: &Module, ty: TypeId) -> bool {
     !matches!(m.ty(ty), Type::Unit | Type::Never | Type::Param(_))
 }
 

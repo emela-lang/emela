@@ -108,6 +108,11 @@ impl Writer {
         self.func(&format!("static {sig}"), body);
     }
 
+    /// `static inline SIG { body }`.
+    pub(crate) fn inline_func(&mut self, sig: &str, body: impl FnOnce(&mut Self)) {
+        self.func(&format!("static inline {sig}"), body);
+    }
+
     /// An expression statement: `expr;`.
     pub(crate) fn stmt(&mut self, expr: &str) {
         self.line(&format!("{expr};"));

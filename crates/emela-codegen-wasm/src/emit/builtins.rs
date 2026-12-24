@@ -400,7 +400,17 @@ impl<'m> Builder<'m> {
                     ins.i32_add();
                 }
                 // `f(lo + at)`: the closure, its argument, then the function's table index.
-                let ty = self.call_ty(&[Repr::Ref, Repr::I32], elem);
+                let leaves = match self.core().ty(cx.f.vars[dst].ty) {
+                    Type::Array(t) => self.leaves(*t).map(|l| (*t, l.to_vec())),
+                    _ => None,
+                };
+                let ty = match &leaves {
+                    Some((_, leaves)) => {
+                        let results = leaves.iter().map(|&r| val(r)).collect();
+                        self.ty(vec![val(Repr::Ref), val(Repr::I32)], results)
+                    }
+                    None => self.call_ty(&[Repr::Ref, Repr::I32], elem),
+                };
                 ins.local_get(fun);
                 self.operand(cx, ins, &args[0]);
                 ins.local_get(at);
@@ -408,6 +418,11 @@ impl<'m> Builder<'m> {
                 ins.local_get(fun);
                 ins.i32_load(mem(HDR, 4));
                 ins.call_indirect(0, ty);
+                // A result held by value comes back as its leaves: box them, so that the element
+                // is one reference as below. The box is released with the array on a defect, since
+                // the array never gets it.
+                let result_box =
+                    leaves.and_then(|(t, leaves)| self.box_leaves(cx, ins, t, &leaves));
                 if let Some(layout) = &inline {
                     // The closure returns a box of the element. Keep it while a defect is
                     // checked (a defect returns 0, which must not be dereferenced), copy its
@@ -420,8 +435,12 @@ impl<'m> Builder<'m> {
                     ins.local_get(out);
                     ins.local_get(at);
                     ins.i32_store(mem(HDR, 4));
-                    ins.local_get(out);
                     let drop = self.rt("drop");
+                    if let Some(b) = result_box {
+                        ins.local_get(b);
+                        ins.call(drop);
+                    }
+                    ins.local_get(out);
                     ins.call(drop);
                     ins.br(2);
                     ins.end();
@@ -458,8 +477,12 @@ impl<'m> Builder<'m> {
                     ins.local_get(out);
                     ins.local_get(at);
                     ins.i32_store(mem(HDR, 4));
-                    ins.local_get(out);
                     let drop = self.rt("drop");
+                    if let Some(b) = result_box {
+                        ins.local_get(b);
+                        ins.call(drop);
+                    }
+                    ins.local_get(out);
                     ins.call(drop);
                     ins.br(2);
                     ins.end();
@@ -474,6 +497,8 @@ impl<'m> Builder<'m> {
             }
             // Consumes the array (`heap::rc`); the value goes as an 8-byte word.
             ArraySet => {
+                // A `()` has no representation and is not among the arguments; its word is 0.
+                let value = args.get(2);
                 let agg = match &args[0] {
                     Operand::Var(v) => self.inline_array_elem(cx.f.vars[*v].ty).is_some(),
                     Operand::Const(_) => false,
@@ -481,14 +506,14 @@ impl<'m> Builder<'m> {
                 // A value held in locals is boxed for the call and the box is released after it;
                 // the array keeps its own reference (`array_set` dups it) or copies the slots
                 // (`array_set_agg`).
-                let boxed = match &args[2] {
-                    Operand::Var(v) => cx.aggregate(*v).is_some(),
-                    Operand::Const(_) => false,
+                let boxed = match value {
+                    Some(Operand::Var(v)) => cx.aggregate(*v).is_some(),
+                    Some(Operand::Const(_)) | None => false,
                 };
                 self.operand(cx, ins, &args[0]);
                 self.operand(cx, ins, &args[1]);
                 if boxed {
-                    let Operand::Var(v) = &args[2] else {
+                    let Some(Operand::Var(v)) = value else {
                         unreachable!()
                     };
                     let v = *v;
@@ -521,7 +546,7 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, dst, Repr::Ref);
                     return;
                 }
-                match Self::operand_repr(cx.f, &args[2]) {
+                match value.map_or(Repr::Void, |v| Self::operand_repr(cx.f, v)) {
                     Repr::I32 | Repr::Ref => {
                         self.operand(cx, ins, &args[2]);
                         ins.i64_extend_i32_u();
