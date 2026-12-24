@@ -429,6 +429,7 @@ fn only(id: LawId) -> Laws {
         LawId::ArrayMap => laws.array_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }
@@ -452,6 +453,7 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,
         LawId::StringConcat => stats.string_concat,
+        LawId::ArrayCompose => stats.array_compose,
         LawId::ArrayPipeline => 0,
     }
 }
@@ -540,11 +542,12 @@ fn apply(source: &str, laws: Laws) -> (Module, u32, Stats) {
     (module, applied, stats)
 }
 
-/// The laws whose equation is pinned in another test file, because their right-hand side is the
-/// shape lowering already produces: `string_builder.rs` compares the string law's append chain
+/// The laws whose equation is pinned in another test file. The right-hand side of the string law is
+/// the shape lowering already produces: `string_builder.rs` compares the string law's append chain
 /// with the interpolation that is already one `Expr::Concat`, which the `expansion` here cannot
-/// express (a program the law would leave untouched with the fused token absent).
-const PINNED_ELSEWHERE: [LawId; 1] = [LawId::StringConcat];
+/// express (a program the law would leave untouched with the fused token absent). `compose.rs` has
+/// `array_compose`, which [`fusion::run`] does not call.
+const PINNED_ELSEWHERE: [LawId; 2] = [LawId::StringConcat, LawId::ArrayCompose];
 
 /// Every implemented law has a case here or in the file named for it, and that case makes its
 /// registered body fire: the registry has no entry that no test exercises, and no case names a law

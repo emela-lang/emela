@@ -248,9 +248,12 @@ use crate::ir::{Expr, FnId, Lit, Module};
 
 pub mod analysis;
 pub mod ceval;
+pub mod elementwise;
 pub mod fusion;
 pub mod r#loop;
 pub mod reduce;
+#[cfg(test)]
+mod testing;
 
 /// The result of one reduction rule over one module.
 ///
@@ -303,6 +306,18 @@ pub struct Rules {
     /// Common subexpression elimination of a straight-line `let` chain (A12/PR-041). Off in
     /// [`Rules::default`] until the M5 integration.
     pub cse: bool,
+    /// Names for the parts of a `let`-bound value. This rule and the four after it run only after
+    /// monomorphisation, in the group [`elementwise`].
+    pub flatten: bool,
+    /// A field of a known constructor is its argument.
+    pub project: bool,
+    /// Copy propagation into the loops of `ArrayMapRange`.
+    pub copy: bool,
+    /// Removal of a `let` that is not read and does nothing.
+    pub dead: bool,
+    /// Removal of an index test that is always true, because the index counts a loop over an array
+    /// of the same size.
+    pub in_range: bool,
 }
 
 impl Rules {
@@ -319,6 +334,11 @@ impl Rules {
             algebra: true,
             bounds: true,
             cse: true,
+            flatten: true,
+            project: true,
+            copy: true,
+            dead: true,
+            in_range: true,
         }
     }
 
@@ -335,6 +355,11 @@ impl Rules {
             algebra: false,
             bounds: false,
             cse: false,
+            flatten: false,
+            project: false,
+            copy: false,
+            dead: false,
+            in_range: false,
         }
     }
 }
@@ -356,6 +381,11 @@ impl Default for Rules {
             algebra: true,
             bounds: false,
             cse: false,
+            flatten: true,
+            project: true,
+            copy: true,
+            dead: true,
+            in_range: true,
         }
     }
 }
@@ -495,6 +525,21 @@ pub struct Stats {
     pub bounds: u32,
     /// Common subexpressions removed by [`reduce::cse`] (A12/PR-041).
     pub cse: u32,
+    /// Bindings moved in front of the `let` whose value they were in, and arguments of a
+    /// `let`-bound constructor that got a name. This counter and the five after it are those of
+    /// the group [`elementwise`], which runs once, after monomorphisation.
+    pub flatten: u32,
+    /// Reads of a field of a known constructor replaced by its argument.
+    pub project: u32,
+    /// Copies propagated by the group, also into the loops of `ArrayMapRange`.
+    pub copy: u32,
+    /// Bindings removed because nothing reads them and their value does nothing.
+    pub dead: u32,
+    /// Index tests removed because the index counts a loop over an array of the same size.
+    pub in_range: u32,
+    /// Loops over an array composed into the loop that read the array they built: one loop and
+    /// one array less each.
+    pub array_compose: u32,
     /// Sites a rule examined and left alone: a failed precondition, or an analysis that answered
     /// `Unknown`. A deopt is not a rewrite and does not keep the fixed-point loop going.
     pub deopt: u32,
@@ -542,6 +587,12 @@ impl Stats {
         self.algebra += other.algebra;
         self.bounds += other.bounds;
         self.cse += other.cse;
+        self.flatten += other.flatten;
+        self.project += other.project;
+        self.copy += other.copy;
+        self.dead += other.dead;
+        self.in_range += other.in_range;
+        self.array_compose += other.array_compose;
         self.deopt += other.deopt;
         self.passes += other.passes;
     }
@@ -583,6 +634,12 @@ impl Stats {
             && self.algebra == 0
             && self.bounds == 0
             && self.cse == 0
+            && self.flatten == 0
+            && self.project == 0
+            && self.copy == 0
+            && self.dead == 0
+            && self.in_range == 0
+            && self.array_compose == 0
     }
 }
 
@@ -721,34 +778,49 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     stats
 }
 
-/// Runs `array_get_match`, ζ and δ reduction once each on a monomorphic module: the stage after
-/// monomorphisation.
+/// Runs the stage after monomorphisation: the laws `array_get_match` and `array_map`, ζ and δ
+/// reduction, the group [`elementwise`] and the compile-time evaluation, once each, on a
+/// monomorphic module.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
-/// ids. Every rule keeps its existing budget, and there is no fixed-point loop. The caller merges
-/// the returned [`Stats`] with the counters of [`run`]. [`Stats::passes`] stays zero: it counts
-/// sweeps of [`run_with`], not stages.
+/// ids. Every rule keeps its existing budget, and there is no fixed-point loop over the stage. The
+/// caller merges the returned [`Stats`] with the counters of [`run`]. [`Stats::passes`] stays zero:
+/// it counts sweeps of [`run_with`], not stages. `options` turns single rules and laws off; the
+/// compile-time evaluation has no flag.
 ///
-/// The fusion law comes first, so that δ measures and copies a body without the `Some`. ζ runs
-/// only when the law changed something: it removes the copies of the array and the index the law
-/// binds, which would otherwise count a reference per read.
+/// The fusion laws come first, so that δ measures and copies a body without the `Some` and the
+/// call. ζ runs only when one of them changed something: it removes the copies of the array and
+/// the index they bind, which would otherwise count a reference per read.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
 /// it was copied) is eligible. The [`CoreFns`] map must be rebuilt for the monomorphic function
 /// ids, or the reserved bundled functions would become candidates; see the module's
 /// "After monomorphisation" section.
-pub(crate) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns) -> Stats {
-    let mut stats = fusion::array_get_match(m, core_fns);
-    if stats.array_get_match > 0 {
+///
+/// The group [`elementwise`] follows δ, which has copied the operations of a library into the
+/// function that chains them. The compile-time evaluation is last, so it also evaluates what the
+/// group leaves closed.
+pub(crate) fn after_monomorphization(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    options: Options,
+) -> Stats {
+    let rules = options.rules;
+    let mut stats = fusion::after_monomorphization(m, core_fns, options.laws);
+    if !stats.is_empty() && rules.zeta {
         let done = reduce::zeta(m);
         stats.zeta += done.applied;
         stats.deopt += done.deopt;
         check(m);
     }
-    let done = reduce::delta(m, core_fns);
-    stats.delta += done.applied;
-    stats.deopt += done.deopt;
+    if rules.delta {
+        let done = reduce::delta(m, core_fns);
+        stats.delta += done.applied;
+        stats.deopt += done.deopt;
+        check(m);
+    }
+    stats.merge(elementwise::run(m, options));
     check(m);
     stats.ceval += ceval::ceval(m);
     check(m);

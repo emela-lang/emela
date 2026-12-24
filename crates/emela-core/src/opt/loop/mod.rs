@@ -280,7 +280,7 @@ fn outside(index: &Expr, bound: &FxHashSet<Local>) -> bool {
 }
 
 /// The `(index, array)` of the bounds test `(i >= 0) && (i < Array.size(a))`.
-fn in_range(cond: &Expr) -> Option<(Expr, Local)> {
+pub(in crate::opt) fn in_range(cond: &Expr) -> Option<(Expr, Local)> {
     let Expr::Binary {
         op: BinOp::And,
         ty: OpTy::Bool,

@@ -1,0 +1,1026 @@
+//! Which arrays are as long as the loop that reads them: classes of equal sizes.
+//!
+//! `ArrayMapRange(0, n, f)` calls `f` with every `i` from 0 up to `n`. An index test
+//! `(i >= 0) && (i < Array.size(a))` in `f` is always true when `Array.size(a)` equals `n`. The
+//! analysis proves such equalities from the checks the program makes before the loop.
+//!
+//! # Contract
+//!
+//! ```text
+//! Analysis ID: AnalysisId::Sizes
+//! Domain / lattice: a partition of the terms of one function body into classes of equal values,
+//!                   with a mark on the classes known to be at least 0. A term is a value, a
+//!                   literal of type Int, a field of a term or the size of a term. The finest
+//!                   partition without marks is the top element: it says nothing.
+//! Transfer: `let x = v` makes x the term of v when v is a variable, an Int literal, a field read
+//!           or an Array.size, and a new term otherwise. ArrayMapRange(0, n, f) has the size n
+//!           when n is marked, and Array.set(a, i, v) has the size of a. A test `x == y` on Int
+//!           that is known to have been true joins the classes of x and y (see "What a test
+//!           says").
+//! Soundness: two terms in one class have the same value, and a marked class is at least 0, at
+//!            every point the walk reaches with that state. Every value is immutable, so what
+//!            holds when a lambda is made or a loop starts still holds inside it.
+//! Deopt (unknown): a term the walk knows nothing about is alone in its class. A consumer finds no
+//!                  entry in SizeFacts and keeps the test.
+//! Consumers: reduce::in_range and the fusion law array_compose.
+//! ```
+//!
+//! # Terms
+//!
+//! Two reads of the same field of the same value are one term, wherever they are: `a.values` in
+//! the check before the loop and `a.values` in the loop are the same array. A pattern
+//! `Vector(values)` reads the field too.
+//!
+//! The analysis knows nothing about user types. That `rows * columns` is the size of the array of
+//! a matrix is a rule of the library that made the matrix, not a fact of the program, so it is
+//! only known where the program tests it.
+//!
+//! # What a test says
+//!
+//! After `if x == y { … } else { e }`, x and y are equal when `e` never returns: it panics, fails,
+//! or passes control on with `recur`. The branch that returns also leaves what it learned itself.
+//! `!=` is the same with the branches exchanged, `&&` says both tests in the branch where it is
+//! true, `||` denies both where it is false, `!` exchanges them, and `assert` is a test whose other
+//! branch never returns. A test that was bound to a variable first says the same.
+//!
+//! What is learned in a branch, a lambda, a loop, the right side of `&&` or `||`, or a body that an
+//! `escape` or a `with` guards holds only there.
+//!
+//! # What is reported
+//!
+//! [`SizeFacts::in_range`] is asked with an array and the counter of an `ArrayMapRange`. It is
+//! decided with what is known when the loop starts, not with what a test inside the loop adds, so
+//! the answer holds in every iteration and at every point of it. A consumer may therefore move the
+//! read of the element to the start of the iteration.
+//!
+//! # Not done
+//!
+//! Only equalities are tracked: `i + 1 < n`, the smaller of two sizes and the counter of a
+//! `loop` need an order on the terms. A `loop` over an array is a possible consumer; it needs the
+//! bound of its counter, which [`super::ranges`] works out for a loop with a literal bound.
+
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::intrinsics::Builtin;
+use crate::ir::{
+    AssertCond, BinOp, Callee, CtorRef, Expr, FnId, Lit, Local, Module, OpTy, Pat, TypeId, UnOp,
+};
+
+use super::{Analysis, AnalysisId, Fact};
+
+/// What the analysis proved about one function body.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SizeFacts {
+    in_range: FxHashSet<(Local, Local)>,
+    exact: FxHashSet<Local>,
+}
+
+impl SizeFacts {
+    /// Whether `0 <= index < Array.size(array)` in every iteration of the `ArrayMapRange` that
+    /// counts `index`.
+    pub fn in_range(&self, array: Local, index: Local) -> bool {
+        self.in_range.contains(&(array, index))
+    }
+
+    /// Whether `array` is bound to an `ArrayMapRange(0, n, f)` with `n >= 0`, so that it has
+    /// exactly `n` elements.
+    pub fn is_exact(&self, array: Local) -> bool {
+        self.exact.contains(&array)
+    }
+
+    /// Whether nothing was proved.
+    pub fn is_empty(&self) -> bool {
+        self.in_range.is_empty() && self.exact.is_empty()
+    }
+}
+
+/// The analysis of sizes.
+pub struct Sizes;
+
+impl Analysis for Sizes {
+    type Output = Fact<FxHashMap<FnId, SizeFacts>>;
+
+    const ID: AnalysisId = AnalysisId::Sizes;
+
+    /// The facts of every function. A function about which nothing was proved has empty facts, so
+    /// the result is always `Known`.
+    fn analyze(&self, m: &Module) -> Self::Output {
+        Fact::Known(
+            m.functions
+                .iter()
+                .map(|(f, function)| (f, of_body(m, &function.body)))
+                .collect(),
+        )
+    }
+}
+
+/// The facts of every function of `m` (see the module contract).
+pub fn analyze(m: &Module) -> Fact<FxHashMap<FnId, SizeFacts>> {
+    Sizes.analyze(m)
+}
+
+/// The facts of one function body. A pass that holds the body of a function calls this.
+pub fn of_body(m: &Module, body: &Expr) -> SizeFacts {
+    let mut walk = Walk {
+        m,
+        terms: Terms::default(),
+        values: FxHashMap::default(),
+        tests: FxHashMap::default(),
+        counters: FxHashSet::default(),
+        asked: Vec::new(),
+        facts: SizeFacts::default(),
+    };
+    walk.expr(body);
+    walk.facts
+}
+
+/// Whether `e` never returns to the expression around it: it ends in a defect or a failure, or
+/// passes control on with `recur`. False when that is not known.
+pub(in crate::opt) fn never_returns(m: &Module, e: &Expr) -> bool {
+    match e {
+        Expr::Builtin {
+            op: Builtin::Panic | Builtin::Todo | Builtin::AssertFail,
+            ..
+        }
+        | Expr::Fail(_)
+        | Expr::Recur(_) => true,
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            ..
+        } => m.functions[*f].ret == TypeId::NEVER,
+        Expr::Let { .. } => {
+            let mut e = e;
+            while let Expr::Let { value, body, .. } = e {
+                if never_returns(m, value) {
+                    return true;
+                }
+                e = body;
+            }
+            never_returns(m, e)
+        }
+        Expr::If { then, else_, .. } => never_returns(m, then) && never_returns(m, else_),
+        Expr::Match { arms, .. } => arms.iter().all(|arm| never_returns(m, &arm.body)),
+        _ => false,
+    }
+}
+
+/// A value the walk can compare with another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct Term(u32);
+
+/// A term that is made of others, so that writing it twice gives the same term.
+#[derive(PartialEq, Eq, Hash)]
+enum Key {
+    Int(i32),
+    Size(Term),
+    Field(Term, CtorRef, usize),
+}
+
+/// The terms and their classes: a union-find structure whose joins can be undone.
+#[derive(Default)]
+struct Terms {
+    /// The next term towards the representative of the class; a representative names itself.
+    parent: Vec<Term>,
+    /// A bound on the height of the tree under a representative.
+    rank: Vec<u32>,
+    /// Whether the class of a representative is known to be at least 0.
+    natural: Vec<bool>,
+    made: FxHashMap<Key, Term>,
+    joins: Vec<Join>,
+}
+
+/// What one join changed.
+struct Join {
+    child: Term,
+    root: Term,
+    rank: u32,
+    natural: bool,
+}
+
+/// A point to return to with [`Terms::undo`].
+#[derive(Clone, Copy)]
+struct Mark(usize);
+
+impl Terms {
+    /// A new term, equal to no other.
+    fn fresh(&mut self, natural: bool) -> Term {
+        let t = Term(self.parent.len() as u32);
+        self.parent.push(t);
+        self.rank.push(0);
+        self.natural.push(natural);
+        t
+    }
+
+    fn make(&mut self, key: Key, natural: bool) -> Term {
+        if let Some(&t) = self.made.get(&key) {
+            return t;
+        }
+        let t = self.fresh(natural);
+        self.made.insert(key, t);
+        t
+    }
+
+    fn int(&mut self, n: i32) -> Term {
+        self.make(Key::Int(n), n >= 0)
+    }
+
+    fn size(&mut self, array: Term) -> Term {
+        self.make(Key::Size(array), true)
+    }
+
+    fn field(&mut self, base: Term, ctor: CtorRef, index: usize) -> Term {
+        self.make(Key::Field(base, ctor, index), false)
+    }
+
+    /// The representative of the class of `t`. Joins go by rank, so the path is short; it is not
+    /// shortened further, because a join must stay easy to undo.
+    fn find(&self, mut t: Term) -> Term {
+        while self.parent[t.0 as usize] != t {
+            t = self.parent[t.0 as usize];
+        }
+        t
+    }
+
+    fn equal(&self, a: Term, b: Term) -> bool {
+        self.find(a) == self.find(b)
+    }
+
+    fn is_natural(&self, t: Term) -> bool {
+        self.natural[self.find(t).0 as usize]
+    }
+
+    /// Records that `a` and `b` have the same value.
+    fn join(&mut self, a: Term, b: Term) {
+        let (a, b) = (self.find(a), self.find(b));
+        if a == b {
+            return;
+        }
+        let (child, root) = if self.rank[a.0 as usize] < self.rank[b.0 as usize] {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let (c, r) = (child.0 as usize, root.0 as usize);
+        self.joins.push(Join {
+            child,
+            root,
+            rank: self.rank[r],
+            natural: self.natural[r],
+        });
+        self.parent[c] = root;
+        self.natural[r] |= self.natural[c];
+        if self.rank[c] == self.rank[r] {
+            self.rank[r] += 1;
+        }
+    }
+
+    fn mark(&self) -> Mark {
+        Mark(self.joins.len())
+    }
+
+    /// Takes back every join since `mark`. The terms made since then stay, alone in their class.
+    fn undo(&mut self, mark: Mark) {
+        while self.joins.len() > mark.0 {
+            let Some(join) = self.joins.pop() else { break };
+            let r = join.root.0 as usize;
+            self.parent[join.child.0 as usize] = join.child;
+            self.rank[r] = join.rank;
+            self.natural[r] = join.natural;
+        }
+    }
+}
+
+/// A read of an array at a counter, to be decided when the walk is back at the start of the loop.
+struct Asked {
+    array: Local,
+    size: Term,
+    index: Local,
+    counter: Term,
+}
+
+/// The walk over one body, in evaluation order.
+struct Walk<'a> {
+    m: &'a Module,
+    terms: Terms,
+    /// The term of each local. One that has none yet gets a new term when it is read.
+    values: FxHashMap<Local, Term>,
+    /// The values of the locals of type Bool.
+    tests: FxHashMap<Local, &'a Expr>,
+    /// The counters of the enclosing `ArrayMapRange`s that start at 0 or above and whose end is a
+    /// term.
+    counters: FxHashSet<Term>,
+    asked: Vec<Asked>,
+    facts: SizeFacts,
+}
+
+impl<'a> Walk<'a> {
+    fn value(&mut self, x: Local) -> Term {
+        if let Some(&t) = self.values.get(&x) {
+            return t;
+        }
+        let t = self.terms.fresh(false);
+        self.values.insert(x, t);
+        t
+    }
+
+    fn bind(&mut self, x: Local, value: Option<Term>) {
+        match value {
+            Some(t) => {
+                self.values.insert(x, t);
+            }
+            None => {
+                self.values.remove(&x);
+            }
+        }
+    }
+
+    /// Walks a part of the body whose joins hold only in it.
+    fn within(&mut self, f: impl FnOnce(&mut Self)) {
+        let mark = self.terms.mark();
+        f(self);
+        self.terms.undo(mark);
+    }
+
+    /// Walks `e` and returns the term of its value, if the walk has one for it.
+    fn expr(&mut self, e: &'a Expr) -> Option<Term> {
+        match e {
+            Expr::Let { .. } => return self.lets(e),
+            Expr::If { cond, then, else_ } => return self.branches(cond, then, else_),
+            Expr::Builtin { op, args, .. } => return self.builtin(*op, args),
+            Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.expr(lhs);
+                self.within(|w| {
+                    w.assume(lhs, *op == BinOp::And);
+                    w.expr(rhs);
+                });
+                if let Some((Expr::Var(i), a)) = crate::opt::r#loop::in_range(e) {
+                    self.ask(a, i);
+                }
+            }
+            Expr::Match { scrutinee, arms } => {
+                let value = self.expr(scrutinee);
+                for arm in arms {
+                    self.within(|w| {
+                        w.pattern(&arm.pat, value);
+                        if let Some(guard) = &arm.guard {
+                            w.expr(guard);
+                        }
+                        w.expr(&arm.body);
+                    });
+                }
+            }
+            Expr::Lambda { params, body, .. } => {
+                for &p in params {
+                    self.bind(p, None);
+                }
+                self.within(|w| {
+                    w.expr(body);
+                });
+            }
+            Expr::Loop { vars, inits, body } => {
+                for init in inits {
+                    self.expr(init);
+                }
+                // A variable stands for its value in any one iteration, not for its init.
+                for &x in vars {
+                    self.bind(x, None);
+                }
+                self.within(|w| {
+                    w.expr(body);
+                });
+            }
+            Expr::Escape { body, arms } => {
+                self.within(|w| {
+                    w.expr(body);
+                });
+                for arm in arms {
+                    self.within(|w| {
+                        w.pattern(&arm.pat, None);
+                        if let Some(guard) = &arm.guard {
+                            w.expr(guard);
+                        }
+                        w.expr(&arm.body);
+                    });
+                }
+            }
+            Expr::With { binds, body } => {
+                for b in binds {
+                    let value = self.expr(&b.value);
+                    self.bind(b.var, value);
+                    if let Some(release) = &b.release {
+                        self.within(|w| {
+                            w.expr(&release.body);
+                        });
+                    }
+                }
+                self.within(|w| {
+                    w.expr(body);
+                });
+            }
+            Expr::Assert(assert) => {
+                self.children(e);
+                match &assert.cond {
+                    AssertCond::Compare {
+                        op,
+                        op_ty,
+                        lhs,
+                        rhs,
+                        ..
+                    } => self.compare(*op, *op_ty, lhs, rhs, true),
+                    AssertCond::Bool(test) => self.assume(test, true),
+                    AssertCond::Shown { .. } => {}
+                }
+            }
+            _ => self.children(e),
+        }
+        self.term(e)
+    }
+
+    fn children(&mut self, e: &'a Expr) {
+        e.for_each_child(&mut |c| {
+            self.expr(c);
+        });
+    }
+
+    /// Walks a chain of `let`s in a loop, so that a long one does not deepen the stack.
+    fn lets(&mut self, mut e: &'a Expr) -> Option<Term> {
+        while let Expr::Let { var, value, body } = e {
+            let term = self.expr(value);
+            self.bind(*var, term);
+            if self.m.locals[*var].ty == TypeId::BOOL {
+                self.tests.insert(*var, value);
+            }
+            if let Expr::Builtin {
+                op: Builtin::ArrayMapRange,
+                args,
+                ..
+            } = &**value
+                && self.end(args).is_some()
+            {
+                self.facts.exact.insert(*var);
+            }
+            e = body;
+        }
+        self.expr(e)
+    }
+
+    /// The term `n` when `args` are those of an `ArrayMapRange(0, n, f)` with `n >= 0`.
+    fn end(&mut self, args: &[Expr]) -> Option<Term> {
+        let [Expr::Lit(Lit::Int(0)), hi, _] = args else {
+            return None;
+        };
+        let hi = self.term(hi)?;
+        self.terms.is_natural(hi).then_some(hi)
+    }
+
+    fn builtin(&mut self, op: Builtin, args: &'a [Expr]) -> Option<Term> {
+        match (op, args) {
+            (Builtin::ArraySize, [a]) => {
+                let a = match self.expr(a) {
+                    Some(a) => a,
+                    None => self.terms.fresh(false),
+                };
+                Some(self.terms.size(a))
+            }
+            (Builtin::ArraySet, [a, i, v]) => {
+                let a = self.expr(a);
+                self.expr(i);
+                self.expr(v);
+                let made = self.terms.fresh(false);
+                if let Some(a) = a {
+                    let (new, old) = (self.terms.size(made), self.terms.size(a));
+                    self.terms.join(new, old);
+                }
+                Some(made)
+            }
+            (Builtin::ArrayMapRange, [lo, hi, f]) => {
+                let lo = self.expr(lo);
+                let hi = self.expr(hi);
+                match f {
+                    Expr::Lambda { params, body, .. } if params.len() == 1 => {
+                        self.counted(params[0], lo, hi, body);
+                    }
+                    f => {
+                        self.expr(f);
+                    }
+                }
+                let made = self.terms.fresh(false);
+                if let Some(n) = self.end(args) {
+                    let size = self.terms.size(made);
+                    self.terms.join(size, n);
+                }
+                Some(made)
+            }
+            (Builtin::ArrayLoadUnchecked, [a, i]) => {
+                self.expr(a);
+                self.expr(i);
+                if let (Expr::Var(a), Expr::Var(i)) = (a, i) {
+                    self.ask(*a, *i);
+                }
+                None
+            }
+            (Builtin::ArrayGetOr, [a, i, d]) => {
+                self.expr(a);
+                self.expr(i);
+                self.expr(d);
+                if let (Expr::Var(a), Expr::Var(i)) = (a, i) {
+                    self.ask(*a, *i);
+                }
+                None
+            }
+            (_, args) => {
+                for a in args {
+                    self.expr(a);
+                }
+                None
+            }
+        }
+    }
+
+    /// Walks the body of an `ArrayMapRange(lo, hi, |i| body)` and answers what was asked about `i`
+    /// in it.
+    fn counted(&mut self, i: Local, lo: Option<Term>, hi: Option<Term>, body: &'a Expr) {
+        let counter = self.terms.fresh(false);
+        self.values.insert(i, counter);
+        let end = match (lo, hi) {
+            (Some(lo), Some(hi)) if self.terms.is_natural(lo) => Some(hi),
+            _ => None,
+        };
+        let first = self.asked.len();
+        if end.is_some() {
+            self.counters.insert(counter);
+        }
+        self.within(|w| {
+            w.expr(body);
+        });
+        let Some(end) = end else {
+            return;
+        };
+        self.counters.remove(&counter);
+        // The state is the one at the start of the loop again.
+        for asked in self.asked.split_off(first) {
+            if asked.counter != counter {
+                self.asked.push(asked);
+            } else if self.terms.equal(asked.size, end) {
+                self.facts.in_range.insert((asked.array, asked.index));
+            }
+        }
+    }
+
+    /// Asks whether `i` is a position of `a`, if `i` is a counter.
+    fn ask(&mut self, a: Local, i: Local) {
+        let counter = self.value(i);
+        if !self.counters.contains(&counter) {
+            return;
+        }
+        let a_term = self.value(a);
+        let size = self.terms.size(a_term);
+        self.asked.push(Asked {
+            array: a,
+            size,
+            index: i,
+            counter,
+        });
+    }
+
+    fn branches(&mut self, cond: &'a Expr, then: &'a Expr, else_: &'a Expr) -> Option<Term> {
+        self.expr(cond);
+        let other = |w: &mut Self, branch: &'a Expr, holds: bool| {
+            w.within(|w| {
+                w.assume(cond, holds);
+                w.expr(branch);
+            });
+        };
+        match (never_returns(self.m, then), never_returns(self.m, else_)) {
+            // What comes after runs only when the returning branch did, so it keeps its joins.
+            (false, true) => {
+                other(self, else_, false);
+                self.assume(cond, true);
+                self.expr(then)
+            }
+            (true, false) => {
+                other(self, then, true);
+                self.assume(cond, false);
+                self.expr(else_)
+            }
+            _ => {
+                other(self, then, true);
+                other(self, else_, false);
+                None
+            }
+        }
+    }
+
+    /// Records what `test` being `holds` says.
+    fn assume(&mut self, test: &'a Expr, holds: bool) {
+        match test {
+            Expr::Binary {
+                op: op @ (BinOp::And | BinOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                if holds == (*op == BinOp::And) {
+                    self.assume(lhs, holds);
+                    self.assume(rhs, holds);
+                }
+            }
+            Expr::Binary { op, ty, lhs, rhs } => self.compare(*op, *ty, lhs, rhs, holds),
+            Expr::Unary {
+                op: UnOp::Not,
+                operand,
+                ..
+            } => self.assume(operand, !holds),
+            Expr::Var(x) => {
+                if let Some(&test) = self.tests.get(x) {
+                    self.assume(test, holds);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn compare(&mut self, op: BinOp, ty: OpTy, lhs: &Expr, rhs: &Expr, holds: bool) {
+        let equal = match op {
+            BinOp::Eq => holds,
+            BinOp::Ne => !holds,
+            _ => false,
+        };
+        if !equal || ty != OpTy::Int {
+            return;
+        }
+        if let (Some(a), Some(b)) = (self.term(lhs), self.term(rhs)) {
+            self.terms.join(a, b);
+        }
+    }
+
+    /// Binds the variables of a pattern that matched `value`. The fields of a constructor are the
+    /// terms a field read gives.
+    fn pattern(&mut self, p: &Pat, value: Option<Term>) {
+        match p {
+            Pat::Bind(x) => self.bind(*x, value),
+            Pat::Ctor { ctor, fields } => {
+                for (k, field) in fields.iter().enumerate() {
+                    let term = value.map(|v| self.terms.field(v, *ctor, k));
+                    self.pattern(field, term);
+                }
+            }
+            Pat::Tuple(parts) => {
+                for part in parts {
+                    self.pattern(part, None);
+                }
+            }
+            Pat::List { elems, rest } => {
+                for part in elems.iter().chain(rest.as_deref()) {
+                    self.pattern(part, None);
+                }
+            }
+            Pat::Wild | Pat::Lit(_) => {}
+        }
+    }
+
+    /// The term of an expression that only reads: a variable, a literal, a field or a size. The
+    /// walk has been through `e`, so the `let`s in front of it are bound.
+    fn term(&mut self, mut e: &Expr) -> Option<Term> {
+        while let Expr::Let { body, .. } = e {
+            e = body;
+        }
+        match e {
+            Expr::Var(x) => Some(self.value(*x)),
+            Expr::Lit(Lit::Int(n)) => Some(self.terms.int(*n)),
+            Expr::Field { base, ctor, index } => {
+                let base = self.term(base)?;
+                Some(self.terms.field(base, *ctor, *index))
+            }
+            Expr::Builtin {
+                op: Builtin::ArraySize,
+                args,
+                ..
+            } => {
+                let array = self.term(args.first()?)?;
+                Some(self.terms.size(array))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::*;
+    use crate::ir::Assert;
+    use crate::opt::testing::{Arrays, eq, ne, panic, require};
+
+    /// Two arrays, a flag and a loop that counts up to `Array.size(x)` and reads `y`.
+    struct Two {
+        a: Arrays,
+        x: Local,
+        y: Local,
+        flag: Local,
+        i: Local,
+    }
+
+    impl Two {
+        fn new() -> Self {
+            let mut a = Arrays::new();
+            let (x, y, i) = (a.array("x"), a.array("y"), a.int("i"));
+            let flag = a.m.local("flag", TypeId::BOOL);
+            Two { a, x, y, flag, i }
+        }
+
+        fn same(&self) -> Expr {
+            eq(self.a.size(var(self.x)), self.a.size(var(self.y)))
+        }
+
+        fn differ(&self) -> Expr {
+            ne(self.a.size(var(self.x)), self.a.size(var(self.y)))
+        }
+
+        /// The loop.
+        fn read(&mut self) -> Expr {
+            let body = self.a.load(self.y, self.i);
+            let hi = self.a.size(var(self.x));
+            self.a.map_range(int(0), hi, self.i, body)
+        }
+
+        /// The facts of `body` as the body of a function of `x`, `y` and `flag` that returns `ret`.
+        fn facts(mut self, ret: TypeId, body: Expr) -> SizeFacts {
+            let f = self
+                .a
+                .define("f", vec![self.x, self.y, self.flag], ret, body);
+            if let Err(errors) = crate::ir::verify(&self.a.m) {
+                panic!("{errors:?}");
+            }
+            of_body(&self.a.m, &self.a.m.functions[f].body)
+        }
+
+        /// Whether `y` is known to be as long as the loop after `check`, a value of type `()`.
+        fn known_after(mut self, check: Expr) -> bool {
+            let ret = self.a.floats();
+            let read = self.read();
+            let body = self.a.then(check, read);
+            let (y, i) = (self.y, self.i);
+            self.facts(ret, body).in_range(y, i)
+        }
+    }
+
+    /// Every way to write the check makes the sizes equal after it.
+    #[test]
+    fn a_check_that_panics_otherwise_makes_the_sizes_equal() {
+        type Check = fn(&mut Two) -> Expr;
+        let checks: &[(&str, Check)] = &[
+            ("==", |t| require(t.same())),
+            ("!=", |t| if_(t.differ(), panic("no"), unit())),
+            ("not", |t| {
+                if_(unary(UnOp::Not, OpTy::Bool, t.same()), panic("no"), unit())
+            }),
+            ("and", |t| {
+                require(bin(BinOp::And, OpTy::Bool, var(t.flag), t.same()))
+            }),
+            ("or", |t| {
+                if_(
+                    bin(BinOp::Or, OpTy::Bool, var(t.flag), t.differ()),
+                    panic("no"),
+                    unit(),
+                )
+            }),
+            ("nested", |t| {
+                if_(var(t.flag), require(t.same()), panic("no"))
+            }),
+            ("bound to a variable", |t| {
+                let ok = t.a.m.local("ok", TypeId::BOOL);
+                let_(ok, t.same(), require(var(ok)))
+            }),
+            ("the panic before the end of the branch", |t| {
+                let never = t.a.m.local("_", TypeId::UNIT);
+                if_(t.same(), unit(), let_(never, panic("no"), unit()))
+            }),
+        ];
+        for (name, check) in checks {
+            let mut t = Two::new();
+            let check = check(&mut t);
+            assert!(t.known_after(check), "{name}");
+        }
+    }
+
+    /// A check that lets the program go on when the sizes differ says nothing.
+    #[test]
+    fn a_check_that_returns_says_nothing() {
+        type Check = fn(&mut Two) -> Expr;
+        let checks: &[(&str, Check)] = &[
+            ("none", |_| unit()),
+            ("both branches return", |t| if_(t.same(), unit(), unit())),
+            ("the sizes differ", |t| require(t.differ())),
+            ("only one side of or", |t| {
+                require(bin(BinOp::Or, OpTy::Bool, var(t.flag), t.same()))
+            }),
+            ("only in one branch", |t| {
+                if_(var(t.flag), require(t.same()), unit())
+            }),
+            ("the size of one of them is a number", |t| {
+                require(eq(t.a.size(var(t.y)), int(3)))
+            }),
+        ];
+        for (name, check) in checks {
+            let mut t = Two::new();
+            let check = check(&mut t);
+            assert!(!t.known_after(check), "{name}");
+        }
+    }
+
+    /// `assert Array.size(x) == Array.size(y)` is a check.
+    #[test]
+    fn an_assert_is_a_check() {
+        let t = Two::new();
+        let check = Expr::Assert(Box::new(Assert {
+            cond: AssertCond::Compare {
+                op: BinOp::Eq,
+                op_ty: OpTy::Int,
+                ty: TypeId::INT,
+                lhs: t.a.size(var(t.x)),
+                rhs: t.a.size(var(t.y)),
+            },
+            text: String::new(),
+            location: None,
+        }));
+        assert!(t.known_after(check));
+    }
+
+    /// A branch knows its own test, and the other one does not.
+    #[test]
+    fn a_fact_of_a_branch_stays_in_it() {
+        let mut t = Two::new();
+        let ret = t.a.floats();
+        let (first, second) = (t.i, t.a.int("i"));
+        let in_then = t.read();
+        t.i = second;
+        let in_else = t.read();
+        let body = if_(t.same(), in_then, in_else);
+        let y = t.y;
+        let facts = t.facts(ret, body);
+        assert!(facts.in_range(y, first));
+        assert!(!facts.in_range(y, second));
+    }
+
+    /// What an `escape` guards may stop before the check: neither its arms nor what follows know it.
+    #[test]
+    fn a_check_an_escape_guards_is_not_known_after_it() {
+        let t = Two::new();
+        let check = escape(require(t.same()), vec![arm(Pat::Wild, unit())]);
+        assert!(!t.known_after(check));
+    }
+
+    /// A test inside the loop does not count: the answer holds at the start of the iteration.
+    #[test]
+    fn a_test_inside_the_loop_does_not_count() {
+        let mut t = Two::new();
+        let ret = t.a.floats();
+        let element = if_(t.same(), t.a.load(t.y, t.i), float(0.0));
+        let hi = t.a.size(var(t.x));
+        let body = t.a.map_range(int(0), hi, t.i, element);
+        let (y, i) = (t.y, t.i);
+        assert!(!t.facts(ret, body).in_range(y, i));
+    }
+
+    /// Two reads of the same field are one array, a pattern reads the field too, and the fields of
+    /// two records are two arrays.
+    #[test]
+    fn a_field_is_one_value_wherever_it_is_read() {
+        let mut a = Arrays::new();
+        let (u, v) = (a.record("u"), a.record("v"));
+        let (xs, ys, zs, i) = (a.array("xs"), a.array("ys"), a.array("zs"), a.int("i"));
+        let sum = bin(
+            BinOp::Add,
+            OpTy::Float,
+            a.load(ys, i),
+            bin(BinOp::Add, OpTy::Float, a.load(xs, i), a.load(zs, i)),
+        );
+        let element = let_(ys, a.values(u), sum);
+        let hi = a.size(a.values(u));
+        let made = a.map_range(int(0), hi, i, element);
+        let body = match_(
+            var(u),
+            vec![arm(
+                p_ctor(a.vector, vec![Pat::Bind(xs)]),
+                let_(zs, a.values(v), made),
+            )],
+        );
+        let ret = a.floats();
+        let f = a.define("f", vec![u, v], ret, body);
+        let facts = of_body(&a.m, &a.m.functions[f].body);
+        assert!(facts.in_range(ys, i), "the field read again in the loop");
+        assert!(facts.in_range(xs, i), "the field a pattern bound");
+        assert!(!facts.in_range(zs, i), "the field of another record");
+    }
+
+    /// The facts about `let b = ArrayMapRange(lo, hi, |j| 0.0)` and a loop `from..to` that reads it.
+    fn made(
+        lo: Expr,
+        hi: impl Fn(&Arrays, Local) -> Expr,
+        from: Expr,
+        to: impl Fn(&Arrays, Local, Local) -> Expr,
+    ) -> (bool, bool) {
+        let mut a = Arrays::new();
+        let (b, n, i, j) = (a.array("b"), a.int("n"), a.int("i"), a.int("j"));
+        let (hi, to) = (hi(&a, n), to(&a, b, n));
+        let producer = a.map_range(lo, hi, j, float(0.0));
+        let read = a.load(b, i);
+        let consumer = a.map_range(from, to, i, read);
+        let ret = a.floats();
+        let f = a.define("f", vec![n], ret, let_(b, producer, consumer));
+        let facts = of_body(&a.m, &a.m.functions[f].body);
+        (facts.is_exact(b), facts.in_range(b, i))
+    }
+
+    /// `ArrayMapRange(0, n, f)` has n elements when n is not negative, and max(0, n) otherwise.
+    #[test]
+    fn the_size_of_a_mapped_range() {
+        let size = |a: &Arrays, b: Local, _: Local| a.size(var(b));
+        let four = |_: &Arrays, _: Local| int(4);
+        assert_eq!(made(int(0), four, int(0), size), (true, true));
+        assert_eq!(made(int(0), four, int(0), |_, _, _| int(4)), (true, true));
+        assert_eq!(made(int(0), four, int(0), |_, _, _| int(5)), (true, false));
+        // The sign of n is not known: only the size of the array itself is a bound for it.
+        let n = |_: &Arrays, n: Local| var(n);
+        assert_eq!(made(int(0), n, int(0), size), (false, true));
+        assert_eq!(made(int(0), n, int(0), |_, _, n| var(n)), (false, false));
+        assert_eq!(made(int(0), |_, _| int(-1), int(0), size), (false, true));
+        // Position p of a range that starts at 1 holds f(p + 1).
+        assert_eq!(made(int(1), four, int(0), size), (false, true));
+        // The counter may start above 0, not below it.
+        assert_eq!(made(int(0), four, int(1), size), (true, true));
+        assert_eq!(made(int(0), four, int(-1), size), (true, false));
+    }
+
+    /// `Array.set` keeps the size.
+    #[test]
+    fn a_written_array_has_the_same_size() {
+        let mut a = Arrays::new();
+        let (x, y, i) = (a.array("x"), a.array("y"), a.int("i"));
+        let written = a.set(var(x), int(0), float(1.0));
+        let read = a.load(y, i);
+        let hi = a.size(var(x));
+        let body = let_(y, written, a.map_range(int(0), hi, i, read));
+        let ret = a.floats();
+        let f = a.define("f", vec![x], ret, body);
+        assert!(of_body(&a.m, &a.m.functions[f].body).in_range(y, i));
+    }
+
+    /// A loop variable starts as its init and changes, so it is not the init's value.
+    #[test]
+    fn a_loop_variable_is_not_its_init() {
+        let mut t = Two::new();
+        let ret = t.a.floats();
+        let v = t.a.array("v");
+        let hi = t.a.size(var(t.x));
+        let element = t.a.load(v, t.i);
+        let body = Expr::Loop {
+            vars: vec![v],
+            inits: vec![var(t.x)],
+            body: Box::new(t.a.map_range(int(0), hi, t.i, element)),
+        };
+        let i = t.i;
+        assert!(!t.facts(ret, body).in_range(v, i));
+    }
+
+    /// The counter of an outer loop is asked about in an inner one and answered for its own loop.
+    #[test]
+    fn the_counter_of_an_outer_loop() {
+        let mut t = Two::new();
+        let ret = t.a.floats();
+        let (j, row) = (t.a.int("j"), t.a.array("row"));
+        let inner = t.a.load(t.x, t.i);
+        let inner = t.a.map_range(int(0), int(2), j, inner);
+        let hi = t.a.size(var(t.x));
+        let element = let_(row, inner, float(0.0));
+        let body = t.a.map_range(int(0), hi, t.i, element);
+        let (x, i) = (t.x, t.i);
+        let facts = t.facts(ret, body);
+        assert!(facts.in_range(x, i));
+        assert!(!facts.in_range(x, j));
+    }
+
+    /// Undoing a join takes the mark and the class back, and leaves an earlier join alone.
+    #[test]
+    fn a_join_can_be_undone() {
+        let mut terms = Terms::default();
+        let (a, b, n) = (terms.fresh(false), terms.fresh(false), terms.int(3));
+        terms.join(a, b);
+        assert!(!terms.is_natural(a));
+        let mark = terms.mark();
+        terms.join(b, n);
+        assert!(terms.equal(a, n));
+        assert!(terms.is_natural(a));
+        terms.undo(mark);
+        assert!(terms.equal(a, b));
+        assert!(!terms.equal(a, n));
+        assert!(!terms.is_natural(a));
+        assert!(terms.is_natural(n));
+    }
+}

@@ -104,6 +104,7 @@ fn only(id: LawId) -> Laws {
         LawId::RangeMap => laws.range_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }
@@ -126,7 +127,7 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::RangeFold => stats.range_fold,
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,
-        LawId::ArrayPipeline | LawId::StringConcat => 0,
+        LawId::ArrayPipeline | LawId::StringConcat | LawId::ArrayCompose => 0,
     }
 }
 
