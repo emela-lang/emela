@@ -65,3 +65,166 @@ test "port: the ported runtime bodies match the oracle" {
         }
     }
 }
+
+priv const PRINT_C: str = "@external(c, \"./print.c\", \"emela_test_print\")\nfn print(s: String) -> () uses {}"
+priv const PRINT_DBG: str = "fn print(s: String) -> () {\n  _ = dbg(s)\n  ()\n}"
+
+/// Programs that suspend: groups, backgrounds and Deferred values, Semaphores and Queues (the C
+/// backend's test programs, which run on WASM too), `Exit.attempt` across a suspension, and the
+/// two clocks' sleeps.
+priv fn fiber_programs() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<(str, str)> = []
+    for name in ["task_background_open", "task_deferred", "task_queue", "task_semaphore", "task_notes", "attempt_interrupted", "suspend_dropped"] {
+        let src = std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/$name.emel")?
+        // Their `print` is a C external; on WASM it shows its line with `dbg`.
+        let printed = src.replace(PRINT_C, PRINT_DBG)
+        out.push((name.clone(), printed))
+    }
+    for p in inline_fiber_programs() {
+        out.push(p.clone())
+    }
+    out
+}
+
+priv fn inline_fiber_programs() -> Vec<(str, str)> {
+    [
+        ("fiber_attempt", r#"
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+fn spin(n: Int) -> () uses { Tick } {
+  if n == 0 { () } else {
+    (use Tick).tick()
+    spin(n - 1)
+  }
+}
+
+fn main() {
+  with Ticks {
+    Exit.attempt(|| spin(10)) match {
+      Success(_) -> dbg("success")
+      Failure(c) -> dbg(Cause.to_string(c))
+    }
+  }
+}
+"#),
+        ("fiber_sleep", r#"
+import Std.Clock.{Clock, SystemClock, TestClock}
+import Std.Instant.{Instant}
+import Std.State.{State}
+
+fn main() {
+  with SystemClock {
+    (use Clock).sleep(1)
+  }
+  (_, end) = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
+    with TestClock {
+      (use Clock).sleep(10)
+    }
+  })
+  dbg(Instant.to_unix_milliseconds(end))
+}
+"#)
+    ]
+}
+
+/// The runtime functions of the fiber subtree.
+priv fn fiber_runtime() -> Vec<str> {
+    let names: Vec<str> = []
+    for s in emela.codegen_wasm.emit.runtime.fiber.funcs() { names.push(s.name.clone()) }
+    for s in emela.codegen_wasm.emit.runtime.fiber.sched.funcs() { names.push(s.name.clone()) }
+    for s in emela.codegen_wasm.emit.runtime.fiber.line.funcs() { names.push(s.name.clone()) }
+    for s in emela.codegen_wasm.emit.runtime.fiber.attempt.funcs() { names.push(s.name.clone()) }
+    for s in emela.codegen_wasm.emit.runtime.fiber.async_bridge.funcs() { names.push(s.name.clone()) }
+    names
+}
+
+/// The runtime functions of the fiber subtree whose bodies hold the address of static data they
+/// allocate themselves (a String, or a descriptor that the IR bodies also make): that address
+/// moves with the static data of what is emitted before them, the IR bodies (phase 2).
+priv fn fiber_static_holders() -> Vec<str> {
+    ["attempt_caught", "cause_to_string", "fb_cause_string", "fb_note", "fb_notes_add"]
+}
+
+/// Whether the bodies of function `index` of two parsed modules are the same but for the values of
+/// their `i32.const` instructions.
+priv fn same_but_constants(a: bwasm.read.Module, b: bwasm.read.Module, index: u32) -> bool {
+    let imported = a.import_list().len()
+    let i = index.to_u64() - imported
+    if i >= a.code.len() || i >= b.code.len() {
+        return false
+    }
+    let x = a.code[i].code.instructions.clone()
+    let y = b.code[i].code.instructions.clone()
+    if a.code[i].locals != b.code[i].locals || x.len() != y.len() {
+        return false
+    }
+    for k in 0..x.len() {
+        if x[k] != y[k] && !(x[k] is .I32Const(_) && y[k] is .I32Const(_)) {
+            return false
+        }
+    }
+    true
+}
+
+/// The index of the runtime function `name` in `runtime`.
+priv fn runtime_index(runtime: [(str, u32)], name: str) -> Option<u32> {
+    for r in runtime {
+        if r.0 == name {
+            return .Some(r.1)
+        }
+    }
+    .None
+}
+
+/// The bodies of the fiber runtime match the oracle's; those of `fiber_static_holders` but for the
+/// static addresses they hold.
+@timeout(ms: 600000)
+test "port: the fiber runtime bodies match the oracle" {
+    provide { std.sys.Host } {
+        let names = fiber_runtime()
+        let failures: Vec<str> = []
+        let compared: Set<str> = Set.new()
+        for p in fiber_programs()? {
+            let core = emela.codegen_wasm.tests.common.build_core(p.1)
+            for r in core.runtime {
+                compared.insert(r.0.clone())
+            }
+            let theirs = emela.codegen_wasm.tests.common.oracle_core("port_${p.0}", p.1)?
+            let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
+            let (ours_m, theirs_m) = (bwasm.read.parse_module(core.module)?, bwasm.read.parse_module(theirs)?)
+            for d in diff {
+                for name in names {
+                    if d.ends_with("(runtime $name) differs") {
+                        let masked = fiber_static_holders().contains(name) && runtime_index(core.runtime, name) is .Some(index) && same_but_constants(ours_m, theirs_m, index)
+                        if !masked {
+                            failures.push("${p.0}: $d")
+                        }
+                    }
+                }
+            }
+            for what in core.pending {
+                if what.contains("fiber") {
+                    failures.push("${p.0}: $what")
+                }
+            }
+        }
+        // Every body of the subtree was compared in one of the programs.
+        for name in names {
+            if !compared.contains(name) {
+                failures.push("no program emits $name")
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}
