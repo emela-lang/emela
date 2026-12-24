@@ -95,7 +95,12 @@ pub fn Server.workspace_symbols(mut s: Server, p: blsp.WorkspaceSymbolParams) ->
     found.sort_by { a, b => symbol_order(a, b) }
     let out: Vec<blsp.SymbolInformation> = []
     for symbol in move found {
-        let duplicate = if out.get_view(out.len() - 1) is .Some(last) { last.location == symbol.location && last.name == symbol.name } else { false }
+        let duplicate = false
+        if !out.is_empty() {
+            if out.get_view(out.len() - 1) is .Some(last) {
+                duplicate = last.location == symbol.location && last.name == symbol.name
+            }
+        }
         if !duplicate {
             out.push(symbol)
         }
