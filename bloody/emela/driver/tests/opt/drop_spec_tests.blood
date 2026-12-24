@@ -77,5 +77,6 @@ test "the_drop_flag_keeps_native_behaviour_and_leaks_nothing" {
 /// component differs from the generic-drop build's.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "the_drop_flag_keeps_wasm_behaviour" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }

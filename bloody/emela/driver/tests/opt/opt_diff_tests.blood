@@ -208,7 +208,8 @@ test "opt_fixtures_are_the_same_with_and_without_optimisation_on_native" {
 /// The same on WASM.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }
 
 /// The same on JS: the switch reaches the Core IR passes; the JS backend has no LIR stage.
@@ -253,7 +254,8 @@ test "examples_are_the_same_with_and_without_optimisation" {
 /// (`array`, `array_map_range`, `core_bool`), on WASM.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "wasm_programs_are_the_same_with_and_without_optimisation" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }
 
 /// An optimisation must keep the output of the program it rewrites: the four combinations of the

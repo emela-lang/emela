@@ -64,5 +64,6 @@ test "record_sra_keeps_native_behaviour" {
 /// and changes the component.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "record_sra_keeps_wasm_behaviour" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }

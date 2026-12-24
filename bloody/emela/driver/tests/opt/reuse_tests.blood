@@ -127,7 +127,8 @@ test "reuse_keeps_native_behaviour_and_allocates_less" {
 /// The same program on WASM: reuse keeps the observable result and changes the component.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "reuse_keeps_wasm_behaviour" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }
 
 /// A record with a reference field: the native build releases the old field before it writes the
@@ -145,5 +146,6 @@ test "reuse_releases_a_reference_field" {
 /// component.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "reuse_releases_a_reference_field_on_wasm" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }

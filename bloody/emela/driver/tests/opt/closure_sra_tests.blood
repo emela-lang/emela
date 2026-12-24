@@ -66,5 +66,6 @@ test "closure_sra_keeps_native_behaviour_and_allocates_less" {
 /// The same program on WASM: closure SRA keeps the observable result and changes the component.
 @skip("pending: wasm backend (CoreWasm is not ported)")
 test "closure_sra_keeps_wasm_behaviour" {
-    std.r#test.fail_msg("needs CoreWasm, the WASM backend of the driver")
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
 }
