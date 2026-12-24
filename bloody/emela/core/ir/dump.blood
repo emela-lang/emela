@@ -395,22 +395,22 @@ priv fn Printer.expr(mut p: Printer, e: emela.core.Expr) {
             p.out.push("fn(${std.text.join(ps, ", ")}) -> ")
             // The parameters show whether it takes the evidence table; the flags are written only
             // where the type says more than the lambda does.
-            match p.m.ty(ty) {
+            // The text is built before writing: `p.m.ty(ty)` lends from `p`, and writing to `p.out`
+            // while that loan is live is refused.
+            let text: str = match p.m.ty(ty) {
                 .Fn(f) => {
-                    let text: str = p.ty(f.ret)
-                    p.out.push(text)
+                    let t: str = p.ty(f.ret)
                     if f.fails {
-                        p.out.push(" fails")
+                        t.push(" fails")
                     }
                     if f.suspends && !suspends {
-                        p.out.push(" may_suspend")
+                        t.push(" may_suspend")
                     }
+                    t
                 }
-                _ => {
-                    let text: str = "<not a function: ${p.ty(ty)}>"
-                    p.out.push(text)
-                }
+                _ => "<not a function: ${p.ty(ty)}>"
             }
+            p.out.push(text)
             p.out.push(" ")
             p.braced(body)
         }
