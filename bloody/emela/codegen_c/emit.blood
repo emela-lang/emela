@@ -1,0 +1,1434 @@
+/// The emitter: Heap IR (stage `RefCounted`) to C.
+///
+/// The Heap IR already says everything the C needs: the evaluation order (ANF), where control
+/// goes (structured statements, failure and defect landings), and when references are added and
+/// given up (`dup` and `drop`). The emitter follows it mechanically:
+///
+/// - Every IR variable is a C local (`v12`) declared at the top of its function. Values that
+///   leave a compound statement through `yield` or `break` are assigned to its destination,
+///   followed by a `goto` to the label after the statement; `recur` assigns the loop variables
+///   and jumps to the loop head.
+/// - A call's defect landing is `if (em_defect != NULL) { … }` after the call, and its failure
+///   landing `if (em_failure != NULL) { … }`. `unwind` and `fail` return a dummy value.
+/// - Heap objects get descriptors (`em_d3`) per shape: the constructor tag, the enum of an error
+///   value, and which slots hold references. Constructors without fields, string literals and
+///   closures without captures are static objects, which reference counting skips.
+/// - A record or a tuple whose fields are all 8-byte scalars (or such aggregates) is held by
+///   value, as a C struct: `emela.codegen_c.layout` decides which types are, and the emitter
+///   holds every value of a type in that form. It boxes the value where the Heap IR makes it a
+///   reference (a list element, a closure environment slot, a field of an enum value, `Any`), so
+///   the IR's `Repr.Ref` and its `dup` and `drop` still describe the program.
+///
+/// [[emela.codegen_c.emit.CTy]] is the C type of a value: a scalar by representation, or the
+/// struct of a layout.
+///
+/// The Rust `Emitter<'m>` borrows the module and `Cx<'a>` the function being emitted; a Blood
+/// struct holds no view, so here the methods take the module (`m`) and the function (`f`) as
+/// parameters next to the emitter and the context.
+namespace emela.codegen_c.emit
+
+/// What the generated `main` runs.
+pub enum Run {
+    /// The entry's `main` (its monomorphized copy), if any, and the exported fns (their copies)
+    /// with their host names (`[target.native.export]`).
+    Main(Option<emela.lir.FnId>, Vec<(emela.lir.FnId, Vec<str>)>)
+    /// Test functions, with their names.
+    Tests(Vec<(str, emela.lir.FnId)>)
+}
+
+/// The functions the output calls first: `main`, then the exports, or the tests in order.
+pub fn Run.roots(r: Run) -> Vec<emela.lir.FnId> {
+    let out: Vec<emela.lir.FnId> = []
+    match r {
+        .Main(main, exports) => {
+            if main is .Some(id) {
+                out.push(id)
+            }
+            for (id, _) in exports {
+                out.push(id)
+            }
+        }
+        .Tests(tests) => {
+            for (_, id) in tests {
+                out.push(id)
+            }
+        }
+    }
+    out
+}
+
+/// Replaces the roots with their indices after `emela.lir.analysis.reach.prune_functions`, in
+/// the same order as [[emela.codegen_c.emit.Run.roots]] returned them.
+pub fn Run.set_roots(mut r: Run, roots: [emela.lir.FnId]) {
+    let next: u64 = 0
+    let old = std.mem.replace(mut r, Run.Tests([]))
+    r = match move old {
+        .Main(main, exports) => {
+            let new_main: Option<emela.lir.FnId> = .None
+            if main.is_some() {
+                new_main = .Some(roots[next])
+                next += 1
+            }
+            let new_exports: Vec<(emela.lir.FnId, Vec<str>)> = []
+            for (_, names) in exports {
+                new_exports.push((roots[next], names.clone()))
+                next += 1
+            }
+            Run.Main(new_main, new_exports)
+        }
+        .Tests(tests) => {
+            let renamed: Vec<(str, emela.lir.FnId)> = []
+            for (name, _) in tests {
+                renamed.push((name.clone(), roots[next]))
+                next += 1
+            }
+            Run.Tests(renamed)
+        }
+    }
+}
+
+pub fn emit(m: emela.lir.Module, entry: Run, values: bool) -> Result<emela.codegen_c.COutput, Vec<emela.codegen_c.CError>> {
+    assert m.stage == .RefCounted
+    let fn_names: Vec<str> = []
+    for i in 0..m.functions.len() {
+        fn_names.push(emela.codegen_c.names.function(i, m.functions[i].name))
+    }
+    let error_shows: Map<emela.core.EnumId, emela.lir.FnId> = Map.new()
+    for (enum_id, show) in m.error_shows {
+        error_shows.insert(enum_id, show)
+    }
+    let e = Emitter {
+        fn_names
+        values: if values { emela.codegen_c.layout.Values.new(m) } else { emela.codegen_c.layout.Values.none() }
+        error_shows
+    }
+    let types = emela.codegen_c.writer.Writer.new()
+    e.values.declare(mut types)
+    e.types = types
+    let protos = emela.codegen_c.writer.Writer.new()
+    let bodies = emela.codegen_c.writer.Writer.new()
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let f = m.functions[i]
+        protos.static_proto(e.signature(m, id, f, if f.constant { "_init" } else { "" }))
+        if f.constant {
+            protos.static_proto(e.signature(m, id, f, ""))
+        }
+        if is_machine(f) {
+            let name = e.fn_names[i].clone()
+            protos.static_proto(e.machine_signature(m, id, f))
+            protos.static_proto(emela.codegen_c.writer.signature("em_word", "${name}_resume", ["em_ref", "em_word"]))
+        }
+    }
+    for i in 0..m.functions.len() {
+        let id = emela.lir.FnId.from_index(i)
+        let f = m.functions[i]
+        if f.external is .Some(ext) {
+            e.external(m, mut bodies, id, f, ext)
+        } else {
+            e.function(m, mut bodies, id, f)
+        }
+        bodies.blank()
+    }
+    match entry {
+        .Main(main, exports) => {
+            e.c_exports(m, mut bodies, exports)
+            e.c_main(m, mut bodies, main)
+        }
+        .Tests(tests) => e.c_test_main(m, mut bodies, tests)
+    }
+    if !e.errors.is_empty() {
+        return .Err(std.mem.take(mut e.errors))
+    }
+    let out = emela.codegen_c.writer.Writer.new()
+    out.comment("Generated by Emela.")
+    out.include(emela.codegen_c.RUNTIME_H_FILE)
+    out.blank()
+    out.append(e.types)
+    if !e.host_protos.is_empty() {
+        out.comment("Host functions (spec 12.4).")
+        out.append(e.host_protos)
+        out.blank()
+    }
+    out.append(protos)
+    out.blank()
+    out.append(e.statics)
+    out.blank()
+    out.append(bodies)
+    let bundled: Vec<(str, str)> = []
+    for file in m.core.bundled_files {
+        if e.bundled.contains(file.path) {
+            bundled.push((file.path.clone(), file.contents.clone()))
+        }
+    }
+    .Ok(emela.codegen_c.COutput { main: out.finish(), bundled, host_files: std.mem.take(mut e.host_files) })
+}
+
+/// The shape of a heap object made by the program.
+@derive(Eq, Hash)
+pub struct DescKey {
+    pub tag: u32
+    /// The enum index of an error value, or -1.
+    pub enum_id: i32
+    pub name: str
+    pub show: Option<emela.lir.FnId>
+    pub refs: Vec<bool>
+    /// The size of a value held by value, whose box this is; 0 for any other object.
+    pub value_size: u32
+}
+
+pub struct Emitter {
+    pub fn_names: Vec<str>
+    /// The types that are held by value, and their C structs.
+    pub values: emela.codegen_c.layout.Values
+    pub descs: Map<DescKey, u64> = Map.new()
+    /// The descriptor of an array of a value layout, by layout.
+    pub array_descs: Map<u64, u64> = Map.new()
+    pub lits: Map<str, u64> = Map.new()
+    /// Static objects of constructors without fields, by descriptor.
+    pub nullary: Map<u64, u64> = Map.new()
+    /// Static closure records without captures, by function.
+    pub closures: Map<emela.lir.FnId, u64> = Map.new()
+    /// Descriptors, literals and other static data, in order of first use.
+    pub statics: emela.codegen_c.writer.Writer = emela.codegen_c.writer.Writer.new()
+    /// The declarations of the struct types, before every use.
+    pub types: emela.codegen_c.writer.Writer = emela.codegen_c.writer.Writer.new()
+    pub host_protos: emela.codegen_c.writer.Writer = emela.codegen_c.writer.Writer.new()
+    pub host_names: Set<str> = Set.new()
+    pub bundled: Vec<str> = []
+    pub host_files: Vec<str> = []
+    /// The const functions, for the cleanup at exit.
+    pub consts: Vec<emela.lir.FnId> = []
+    /// The `show` of each error enum's descriptor (`emela.lir.Module.error_shows`), which shows a
+    /// failure that reaches the entry.
+    pub error_shows: Map<emela.core.EnumId, emela.lir.FnId>
+    pub errors: Vec<emela.codegen_c.CError> = []
+}
+
+/// Where a `yield` goes: the destination of the enclosing statement and the label after it.
+pub struct Yield {
+    pub dst: Option<emela.lir.VarId>
+    pub end: str
+    /// Whether the end of the sequence is right before the label, so that its final `yield`
+    /// needs no `goto`.
+    pub falls: bool
+}
+
+pub fn Yield.new(dst: Option<emela.lir.VarId>, end: str) -> Yield {
+    Yield { dst, end: end.clone(), falls: false }
+}
+
+pub fn Yield.falling(y: Yield) -> Yield {
+    Yield { dst: y.dst, end: y.end.clone(), falls: true }
+}
+
+/// The function being emitted (without the function itself, which the methods take next to it).
+pub struct Cx {
+    /// What `unwind` and `fail` return in this function.
+    pub dummy: Option<str>
+    /// The body, one level in.
+    pub w: emela.codegen_c.writer.Writer
+    /// Blocks by label: their destination and end label.
+    pub labels: Map<emela.lir.LabelId, Yield> = Map.new()
+    /// The enclosing loops, innermost last: their variables and head label.
+    pub loops: Vec<(Vec<emela.lir.VarId>, str)> = []
+    pub used_labels: Set<str> = Set.new()
+    /// For a suspending function emitted as a state machine, its C name (its resume function is
+    /// `name_resume`).
+    pub machine: Option<str>
+    /// The resume points met so far.
+    pub resumes: Vec<ResumePoint> = []
+}
+
+/// A resume point of a state machine: what the frame of `state` restores, and where the input
+/// goes.
+pub struct ResumePoint {
+    pub state: u32
+    pub saved: Vec<emela.lir.VarId>
+    pub dst: Option<emela.lir.VarId>
+}
+
+/// Whether the function is emitted as a state machine: a suspending function with suspension
+/// points.
+pub fn is_machine(f: emela.lir.Function) -> bool {
+    if !f.suspends || f.body.is_none() {
+        return false
+    }
+    for s in f.stmts {
+        if s is .Let { on_suspend: .Some(_), .. } {
+            return true
+        }
+    }
+    false
+}
+
+/// The entry of a state machine with a frame: restores the saved variables of the frame's state,
+/// frees the frame, takes the input as the suspended value's result and jumps after it.
+priv fn resume_dispatch(mut w: emela.codegen_c.writer.Writer, f: emela.lir.Function, resumes: [ResumePoint]) {
+    w.if_begin("em_fr != NULL")
+    w.switch_begin("em_fr->slots[1].i")
+    for r in resumes {
+        w.case_open("${r.state}")
+        for i in 0..r.saved.len() {
+            let v = r.saved[i]
+            w.assign(var(v), "em_fr->${slot(i + 3, f.var(v).repr)}")
+        }
+        w.stmt("em_frame_free(em_fr)")
+        if r.dst is .Some(d) {
+            w.assign(var(d), "em_in.${acc(f.var(d).repr)}")
+        }
+        w.goto("em_r${r.state}")
+        w.case_end()
+    }
+    w.default_open()
+    w.stmt("em_unreachable()")
+    w.case_end()
+    w.switch_end()
+    w.end()
+}
+
+pub fn Cx.goto(mut cx: Cx, label: str) {
+    let _ = cx.used_labels.insert(label.clone())
+    cx.w.goto(label)
+}
+
+/// The label line, if anything jumps to it.
+pub fn Cx.label(mut cx: Cx, label: str) {
+    if cx.used_labels.contains(label) {
+        cx.w.label(label)
+    }
+}
+
+/// What `unwind` and `fail` return.
+pub fn Cx.dummy_return(mut cx: Cx) {
+    cx.w.ret(cx.dummy.clone())
+}
+
+/// The C type of a value: a scalar by representation, or the struct of a layout
+/// (`emela.codegen_c.layout`).
+@derive(Copy, Eq)
+pub enum CTy {
+    Scalar(emela.lir.Repr)
+    Agg(u64)
+}
+
+pub fn CTy.is_void(t: CTy) -> bool {
+    t == CTy.Scalar(.Void)
+}
+
+pub fn CTy.repr(t: CTy) -> emela.lir.Repr {
+    match t {
+        .Scalar(r) => r
+        .Agg(_) => .Ref
+    }
+}
+
+/// The value `unwind`, `fail` and failed conversions return in a function returning `t`.
+pub fn dummy(t: CTy, values: emela.codegen_c.layout.Values) -> Option<str> {
+    match t {
+        .Scalar(.Void) => .None
+        .Scalar(_) => .Some("0")
+        .Agg(i) => .Some("(${values.get(i).c_ty}){0}")
+    }
+}
+
+/// `slots[i].a`: the member of a slot holding a value of the representation.
+pub fn slot(i: u64, r: emela.lir.Repr) -> str {
+    "slots[$i].${acc(r)}"
+}
+
+/// `(em_word){.a = value}`: a word holding a value of the representation.
+pub fn word_of(r: emela.lir.Repr, value: str) -> str {
+    "(em_word){.${acc(r)} = $value}"
+}
+
+pub fn var(v: emela.lir.VarId) -> str {
+    "v${v.index()}"
+}
+
+pub fn cty(r: emela.lir.Repr) -> str {
+    match r {
+        .I32 => "int32_t"
+        .I64 => "int64_t"
+        .F64 => "double"
+        .Ref => "em_ref"
+        .Void => "void"
+    }
+}
+
+/// The member of `em_word` holding a value of the representation.
+pub fn acc(r: emela.lir.Repr) -> str {
+    match r {
+        .I32 => "i"
+        .I64 => "l"
+        .F64 => "f"
+        .Ref => "p"
+        .Void => "l"
+    }
+}
+
+priv fn stmt_label(s: emela.lir.StmtId, what: str) -> str {
+    "s${s.index()}_$what"
+}
+
+pub fn Emitter.repr(e: Emitter, m: emela.lir.Module, ty: emela.core.TypeId) -> emela.lir.Repr {
+    emela.lir.repr_of(m.core, ty)
+}
+
+/// The C type of a value of the Core type `ty`: the struct of a value layout, or the scalar of
+/// its representation (`emela.codegen_c.layout`).
+pub fn Emitter.ct(e: Emitter, m: emela.lir.Module, ty: emela.core.TypeId) -> CTy {
+    match e.values.index(ty) {
+        .Some(i) => .Agg(i)
+        .None => .Scalar(emela.lir.repr_of(m.core, ty))
+    }
+}
+
+/// The C type of `ct`.
+pub fn Emitter.cty(e: Emitter, ct: CTy) -> str {
+    match ct {
+        .Scalar(r) => emela.codegen_c.emit.cty(r)
+        .Agg(i) => e.values.get(i).c_ty.clone()
+    }
+}
+
+/// [[emela.codegen_c.emit.Emitter.cty]] of a Core type.
+pub fn Emitter.ty_cty(e: Emitter, m: emela.lir.Module, ty: emela.core.TypeId) -> str {
+    e.cty(e.ct(m, ty))
+}
+
+/// An initializer of that type that is readable without a value: `{0, 0, …}` for a struct. A
+/// braced list is not an expression in C, so this goes only in a declaration; anywhere else the
+/// empty value is [[emela.codegen_c.emit.Emitter.zero_expr]].
+pub fn Emitter.zero(e: Emitter, ct: CTy) -> str {
+    match ct {
+        .Agg(i) => e.values.get(i).init([])
+        .Scalar(_) => "0"
+    }
+}
+
+/// [[emela.codegen_c.emit.Emitter.zero]] as an expression: a compound literal
+/// `(em_a3){0, 0, …}` for a struct.
+pub fn Emitter.zero_expr(e: Emitter, ct: CTy) -> str {
+    match ct {
+        .Agg(_) => "(${e.cty(ct)})${e.zero(ct)}"
+        .Scalar(.Ref) => "NULL"
+        .Scalar(_) => e.zero(ct)
+    }
+}
+
+/// The boxed form of a value of layout `i` (`em_box_value`): a heap object whose slots are the
+/// bytes of the value, for the places where the IR wants a reference.
+pub fn Emitter.box_of(mut e: Emitter, value: str, i: u64) -> str {
+    let desc = e.layout_desc(i)
+    emela.codegen_c.writer.call("em_box_value", ["&$value", "&em_d$desc"])
+}
+
+/// The descriptor of a box of layout `i` (the shape it would have as a heap object).
+pub fn Emitter.layout_desc(mut e: Emitter, i: u64) -> u64 {
+    let l = e.values.get(i)
+    let tag = l.tag
+    let name = l.name.clone()
+    let n = l.slots()
+    let value_size = l.size.to_u32()
+    let refs: Vec<bool> = []
+    for _ in 0..n {
+        refs.push(false)
+    }
+    e.desc(DescKey { tag, enum_id: -1, name, show: .None, refs, value_size })
+}
+
+/// The descriptor of an array whose element is layout `i`.
+pub fn Emitter.array_desc(mut e: Emitter, i: u64) -> u64 {
+    if e.array_descs.lookup(i) is .Some(n) {
+        return n
+    }
+    let n = e.array_descs.len()
+    let size = e.values.get(i).size
+    e.statics.decl("static const uint8_t", "em_ar$n[]", .Some("{0}"))
+    e.statics.decl("static const em_desc", "em_ad$n", .Some(emela.codegen_c.writer.init_list(["EM_KIND_ARRAY", "0", "0", "-1", "\"Array\"", "NULL", "em_ar$n", "$size"])))
+    e.array_descs.insert(i, n)
+    n
+}
+
+pub fn Emitter.internal(mut e: Emitter, message: str) {
+    e.errors.push(emela.codegen_c.CError.new(.Internal, "internal error in the C emitter: $message"))
+}
+
+/// `RET name(PARAMS)`.
+pub fn Emitter.signature(e: Emitter, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function, suffix: str) -> str {
+    let params: Vec<str> = []
+    for p in f.params {
+        params.push(emela.codegen_c.writer.param(e.ty_cty(m, f.var(p).ty), var(p)))
+    }
+    emela.codegen_c.writer.signature(e.ty_cty(m, f.ret), "${e.fn_names[id.index()]}$suffix", params)
+}
+
+pub fn Emitter.operand(mut e: Emitter, o: emela.lir.Operand) -> str {
+    match o {
+        .Var(v) => var(v)
+        .Const(c) => e.constant(c)
+    }
+}
+
+/// The operands, rendered.
+pub fn Emitter.operands(mut e: Emitter, os: [emela.lir.Operand]) -> Vec<str> {
+    let out: Vec<str> = []
+    for o in os {
+        out.push(e.operand(o))
+    }
+    out
+}
+
+/// A `switch` key as C: a variant number or a literal.
+pub fn Emitter.case_key(mut e: Emitter, key: emela.lir.CaseKey) -> str {
+    match key {
+        .Variant(k) => "$k"
+        .Lit(c) => e.constant(c)
+    }
+}
+
+pub fn Emitter.constant(mut e: Emitter, c: emela.lir.Const) -> str {
+    match c {
+        .Int(n) => emela.codegen_c.names.int32(n)
+        .Int64(n) => emela.codegen_c.names.int64(n)
+        .Float(x) => emela.codegen_c.names.float(x)
+        .Bool(b) => if b { "1" } else { "0" }
+        .String(s) => e.literal(s)
+        .Unit => "0"
+    }
+}
+
+pub fn operand_repr(f: emela.lir.Function, o: emela.lir.Operand) -> emela.lir.Repr {
+    match o {
+        .Var(v) => f.var(v).repr
+        .Const(c) => c.repr()
+    }
+}
+
+/// The Core type of an operand (the type of a constant is its own).
+pub fn operand_ty(f: emela.lir.Function, o: emela.lir.Operand) -> emela.core.TypeId {
+    match o {
+        .Var(v) => f.var(v).ty
+        .Const(c) => match c {
+            .Int(_) => emela.core.TypeId.INT
+            .Int64(_) => emela.core.TypeId.INT64
+            .Float(_) => emela.core.TypeId.FLOAT
+            .Bool(_) => emela.core.TypeId.BOOL
+            .String(_) => emela.core.TypeId.STRING
+            .Unit => emela.core.TypeId.UNIT
+        }
+    }
+}
+
+/// A static string object.
+pub fn Emitter.literal(mut e: Emitter, bytes: str) -> str {
+    let n = match e.lits.lookup(bytes) {
+        .Some(n) => n
+        .None => {
+            let n = e.lits.len()
+            e.lits.insert(bytes.clone(), n)
+            e.statics.decl("static struct { em_hdr hdr; int64_t len; char bytes[${bytes.len() + 1}]; }", "em_s$n", .Some(emela.codegen_c.writer.init_list(["EM_STATIC_HDR(&em_desc_string)", "${bytes.len()}", emela.codegen_c.names.string_literal(bytes)])))
+            n
+        }
+    }
+    "((em_ref)&em_s$n)"
+}
+
+/// The descriptor's C name.
+pub fn Emitter.desc(mut e: Emitter, key: DescKey) -> u64 {
+    if e.descs.lookup(key) is .Some(n) {
+        return n
+    }
+    let n = e.descs.len()
+    let refs: str = if key.refs.is_empty() {
+        "NULL"
+    } else {
+        let flags: Vec<str> = []
+        for r in key.refs {
+            flags.push(if r { "1" } else { "0" })
+        }
+        e.statics.decl("static const uint8_t", "em_r$n[]", .Some(emela.codegen_c.writer.init_list(flags)))
+        "em_r$n"
+    }
+    let show: str = match key.show {
+        .Some(f) => e.fn_names[f.index()].clone()
+        .None => "NULL"
+    }
+    let init: Vec<str> = ["EM_KIND_FIELDS", "${key.refs.len()}", "${key.tag}", "${key.enum_id}", emela.codegen_c.names.string_literal(key.name), show, refs]
+    // Only the box of a value has a size to give (`fin` stays 0, as it is for the shapes the
+    // program makes); every other descriptor keeps the shorter form.
+    if key.value_size != 0 {
+        init.push("${key.value_size}")
+    }
+    e.statics.decl("static const em_desc", "em_d$n", .Some(emela.codegen_c.writer.init_list(init)))
+    e.descs.insert(key.clone(), n)
+    n
+}
+
+pub fn Emitter.function(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, id: emela.lir.FnId, f: emela.lir.Function) {
+    let .Some(body) = f.body else {
+        e.internal("fn ${f.name} has no body")
+        return
+    }
+    let ret = e.ct(m, f.ret)
+    let machine: Option<str> = if is_machine(f) { .Some(e.fn_names[id.index()].clone()) } else { .None }
+    let cx = Cx { dummy: dummy(ret, e.values), w: emela.codegen_c.writer.Writer.indented(1), machine: machine.clone() }
+    e.seq(m, f, mut cx, body, .None)
+    let sig = match machine {
+        .Some(_) => e.machine_signature(m, id, f)
+        .None => e.signature(m, id, f, if f.constant { "_init" } else { "" })
+    }
+    out.comment(f.name)
+    out.static_func_begin(sig)
+    for i in 0..f.vars.len() {
+        let v = emela.lir.VarId.from_index(i)
+        if f.params.contains(v) {
+            continue
+        }
+        let data = f.vars[i]
+        out.decl(e.ty_cty(m, data.ty), var(v), .Some(e.zero(e.ct(m, data.ty))))
+    }
+    if machine.is_some() {
+        resume_dispatch(mut out, f, cx.resumes)
+    }
+    out.append(cx.w)
+    out.end()
+    if machine is .Some(name) {
+        e.machine_wrappers(m, mut out, id, f, name, ret)
+    }
+    if f.constant {
+        e.const_wrapper(m, mut out, id, f, ret)
+    }
+}
+
+/// `RET name_sm(em_ref em_fr, em_word em_in, PARAMS)`: the body of a suspending function,
+/// entered without a frame by the function itself and with one by the driver loop.
+pub fn Emitter.machine_signature(e: Emitter, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function) -> str {
+    let params: Vec<str> = [emela.codegen_c.writer.param("em_ref", "em_fr"), emela.codegen_c.writer.param("em_word", "em_in")]
+    for p in f.params {
+        params.push(emela.codegen_c.writer.param(e.ty_cty(m, f.var(p).ty), var(p)))
+    }
+    emela.codegen_c.writer.signature(e.ty_cty(m, f.ret), "${e.fn_names[id.index()]}_sm", params)
+}
+
+/// The function itself (entering the state machine without a frame) and its resume function for
+/// the driver loop (entering it with a frame and the input, returning the result as a word).
+pub fn Emitter.machine_wrappers(e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, id: emela.lir.FnId, f: emela.lir.Function, name: str, ret: CTy) {
+    let machine = "${name}_sm"
+    let args: Vec<str> = ["NULL", "(em_word){.l = 0}"]
+    for p in f.params {
+        args.push(var(p))
+    }
+    let enter = emela.codegen_c.writer.call(machine, args)
+    out.static_func_begin(e.signature(m, id, f, ""))
+    if ret.is_void() {
+        out.stmt(enter)
+    } else {
+        out.ret(.Some(enter))
+    }
+    out.end()
+    let zeros: Vec<str> = ["fr", "in"]
+    for p in f.params {
+        zeros.push(e.zero_expr(e.ct(m, f.var(p).ty)))
+    }
+    let resume = emela.codegen_c.writer.call(machine, zeros)
+    let sig = emela.codegen_c.writer.signature("em_word", "${name}_resume", [emela.codegen_c.writer.param("em_ref", "fr"), emela.codegen_c.writer.param("em_word", "in")])
+    out.static_func_begin(sig)
+    out.decl("em_word", "out", .None)
+    out.assign("out.l", "0")
+    if ret.is_void() {
+        out.stmt(resume)
+    } else {
+        out.assign("out.${acc(ret.repr())}", resume)
+    }
+    out.ret(.Some("out"))
+    out.end()
+}
+
+/// The function a const's callers call: evaluates the body once and remembers the value or the
+/// defect (spec 5.6).
+pub fn Emitter.const_wrapper(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, id: emela.lir.FnId, f: emela.lir.Function, ret_ty: CTy) {
+    let .Scalar(ret) = ret_ty else {
+        // A type held by value is never the result of a const fn (see `layout.excluded`).
+        e.internal("the const fn ${f.name} returns a value")
+        return
+    }
+    let n = id.index()
+    let name = e.fn_names[n].clone()
+    e.statics.decl("static em_const", "em_c$n", .Some(emela.codegen_c.writer.init_list(["0", "{0}", if ret == .Ref { "true" } else { "false" }, "NULL", emela.codegen_c.names.string_literal(f.name)])))
+    let cell = "&em_c$n"
+    let enter = "!${emela.codegen_c.writer.call("em_const_enter", [cell.clone(), "&w"])}"
+    let leave = emela.codegen_c.writer.call("em_const_leave", [cell, "w"])
+    let no_args: Vec<str> = []
+    let init = emela.codegen_c.writer.call("${name}_init", no_args)
+    out.static_func_begin(e.signature(m, id, f, ""))
+    out.decl("em_word", "w", .None)
+    if ret == .Void {
+        out.if_return(enter, .None)
+        out.stmt(init)
+        out.assign("w.l", "0")
+        out.stmt(leave)
+    } else {
+        let a = acc(ret)
+        out.if_return(enter, .Some("w.$a"))
+        out.decl(cty(ret), "v", .Some(init))
+        out.assign("w.l", "0")
+        out.assign("w.$a", "v")
+        out.stmt(leave)
+        out.ret(.Some("v"))
+    }
+    out.end()
+    e.consts.push(id)
+}
+
+pub fn Emitter.seq(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, id: emela.lir.SeqId, y: Option<Yield>) {
+    let seq = f.seq(id)
+    let i: u64 = 0
+    while i < seq.stmts.len() {
+        if i + 1 < seq.stmts.len() && e.owned_append(f, mut cx, seq.stmts[i], seq.stmts[i + 1]) {
+            i += 2
+            continue
+        }
+        e.stmt(m, f, mut cx, seq.stmts[i])
+        i += 1
+    }
+    e.term(m, f, mut cx, seq.term, y)
+}
+
+pub fn Emitter.term(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, term: emela.lir.Term, y: Option<Yield>) {
+    match term {
+        .Yield(v) => {
+            let .Some(target) = y else {
+                e.internal("yield without a target in ${f.name}")
+                return
+            }
+            if target.dst is .Some(dst) && v is .Some(v) {
+                let v = e.operand(v)
+                cx.w.assign(var(dst), v)
+            }
+            if !target.falls {
+                cx.goto(target.end)
+            }
+        }
+        .Return(v) => match v {
+            .Some(v) => {
+                let v = e.operand(v)
+                cx.w.ret(.Some(v))
+            }
+            .None => cx.dummy_return()
+        }
+        .Fail(v) => {
+            let v = e.operand(v)
+            cx.w.assign("em_failure", v)
+            cx.dummy_return()
+        }
+        .Break { label, value } => {
+            let .Some(target) = cx.labels.lookup(label) else {
+                e.internal("break to an unknown label in ${f.name}")
+                return
+            }
+            if target.dst is .Some(dst) && value is .Some(v) {
+                let v = e.operand(v)
+                cx.w.assign(var(dst), v)
+            }
+            cx.goto(target.end)
+        }
+        .Recur(args) => {
+            if cx.loops.is_empty() {
+                e.internal("recur outside a loop in ${f.name}")
+                return
+            }
+            let (vars, head) = cx.loops[cx.loops.len() - 1].clone()
+            // Parallel assignment: the new values may read the old ones.
+            let values = e.operands(args)
+            cx.w.block_begin()
+            for i in 0..vars.len() {
+                let ty = e.ty_cty(m, f.var(vars[i]).ty)
+                cx.w.decl(ty, "t$i", .Some(values[i].clone()))
+            }
+            for i in 0..vars.len() {
+                cx.w.assign(var(vars[i]), "t$i")
+            }
+            cx.goto(head)
+            cx.w.end()
+        }
+        .Unwind => cx.dummy_return()
+        .Unreachable => cx.w.stmt("em_unreachable()")
+        .Defect(_, _) => e.internal("defect left in ${f.name}")
+    }
+}
+
+/// `dst = String.append(a, b)` directly followed by the drop of `a`: the append consumes `a`
+/// instead, so a uniquely owned `a` grows in place (`em_string_append_owned`) and a loop that
+/// appends to an accumulator is linear instead of quadratic. The pair is emitted as one call; the
+/// drop of `a` happens inside it, at the same point, and nothing between the two statements
+/// observes `a`. Returns false, emitting nothing, for any other pair.
+pub fn Emitter.owned_append(mut e: Emitter, f: emela.lir.Function, mut cx: Cx, first: emela.lir.StmtId, second: emela.lir.StmtId) -> bool {
+    let .Let { dst: .Some(dst), value: .Builtin { op: .StringAppend, args }, on_defect: .None, on_suspend: .None } = f.stmt(first) else {
+        return false
+    }
+    if args.len() != 2 {
+        return false
+    }
+    let .Var(a) = args[0] else {
+        return false
+    }
+    let b = args[1]
+    let drops_a = match f.stmt(second) {
+        .Drop(d) => d == a
+        _ => false
+    }
+    if !drops_a || b == emela.lir.Operand.Var(a) || dst == a || f.reuse.contains(first) {
+        return false
+    }
+    let b = e.operand(b)
+    cx.w.assign(var(dst), emela.codegen_c.writer.call("em_string_append_owned", [var(a), b]))
+    true
+}
+
+pub fn Emitter.stmt(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, id: emela.lir.StmtId) {
+    match f.stmt(id) {
+        .Let { dst, value, on_defect, on_suspend } => {
+            // Suspending code called where nothing may suspend runs in place (spec 8.7).
+            let sync = !f.suspends && emela.lir.may_suspend(value)
+            if sync {
+                cx.w.stmt("em_sync_enter()")
+            }
+            match f.reuse.lookup(id) {
+                // Perceus reuse (C4/PR-042): write the new fields into the old block instead of
+                // allocating a new one.
+                .Some(old) => e.reuse_make(m, f, mut cx, dst, old, value)
+                .None => e.value(m, f, mut cx, dst, value)
+            }
+            if sync {
+                cx.w.stmt("em_sync_leave()")
+            }
+            if on_suspend is .Some(edge) {
+                e.suspend_edge(f, mut cx, edge, dst)
+            }
+            if on_defect is .Some(landing) {
+                cx.w.if_begin("em_defect != NULL")
+                e.seq(m, f, mut cx, landing, .None)
+                cx.w.end()
+            }
+            let on_fail: Option<emela.lir.OnFail> = match value {
+                .Call { on_fail, .. } | .Fiber { on_fail, .. } => on_fail
+                _ => .None
+            }
+            match on_fail {
+                .Some(.Handle { error, body }) => {
+                    cx.w.if_begin("em_failure != NULL")
+                    cx.w.assign(var(error), "em_failure")
+                    cx.w.assign("em_failure", "NULL")
+                    e.seq(m, f, mut cx, body, .None)
+                    cx.w.end()
+                }
+                .Some(_) => e.internal("Flow IR failure edge in ${f.name}")
+                .None => {}
+            }
+        }
+        .If { dst, cond, then, else_ } => {
+            let y = Yield.new(dst, stmt_label(id, "end"))
+            let cond = e.operand(cond)
+            cx.w.if_begin(cond)
+            e.seq(m, f, mut cx, then, .Some(y.clone()))
+            cx.w.else_begin()
+            e.seq(m, f, mut cx, else_, .Some(y.falling()))
+            cx.w.end()
+            cx.label(y.end)
+        }
+        .Switch { dst, on, cases, default } => {
+            let y = Yield.new(dst, stmt_label(id, "end"))
+            let scrutinee: str = match on {
+                .Tag(v) => {
+                    if e.values.index(f.var(v).ty).is_some() {
+                        // A value held by value has one constructor, so its tag is 0.
+                        "0"
+                    } else if f.var(v).repr == .Ref {
+                        emela.codegen_c.writer.call("em_tag", [var(v)])
+                    } else {
+                        var(v)
+                    }
+                }
+                .Lit(v) => var(v)
+            }
+            cx.w.switch_begin(scrutinee)
+            for case in cases {
+                // Several keys of one case share its body: C lists their labels one after the
+                // other before it.
+                let last = case.keys.len() - 1
+                for k in 0..last {
+                    let key = e.case_key(case.keys[k])
+                    cx.w.case_label(key)
+                }
+                let key = e.case_key(case.keys[last])
+                cx.w.case_begin(key)
+                e.seq(m, f, mut cx, case.body, .Some(y.clone()))
+                cx.w.end()
+            }
+            match default {
+                .Some(d) => {
+                    cx.w.default_begin()
+                    e.seq(m, f, mut cx, d, .Some(y.clone()))
+                    cx.w.end()
+                }
+                .None => cx.w.default_stmt("em_unreachable()")
+            }
+            cx.w.switch_end()
+            cx.label(y.end)
+        }
+        .Loop { dst, vars, inits, body } => {
+            for i in 0..vars.len() {
+                let init = e.operand(inits[i])
+                cx.w.assign(var(vars[i]), init)
+            }
+            let y = Yield.new(dst, stmt_label(id, "end")).falling()
+            let head = stmt_label(id, "head")
+            cx.loops.push((vars.clone(), head.clone()))
+            // The body goes to a separate writer, so that whether the head label is used is known
+            // before it is written (the Rust `capture`).
+            let aside = cx.w.aside()
+            let saved = std.mem.replace(mut cx.w, aside)
+            cx.w.block_begin()
+            e.seq(m, f, mut cx, body, .Some(y.clone()))
+            cx.w.end()
+            let text = std.mem.replace(mut cx.w, saved)
+            let _ = cx.loops.pop() ?? (Vec.new(), "")
+            cx.label(head)
+            cx.w.append(text)
+            cx.label(y.end)
+        }
+        .Block { dst, label, body } => {
+            let y = Yield.new(dst, stmt_label(id, "end"))
+            cx.labels.insert(label, y.clone())
+            cx.w.block_begin()
+            e.seq(m, f, mut cx, body, .Some(y.falling()))
+            cx.w.end()
+            cx.label(y.end)
+        }
+        .Protect { .. } => e.internal("protect left in ${f.name}")
+        .Dup(v) => e.count(f, mut cx, "em_dup", v)
+        .Drop(v) => {
+            // Drop specialisation (C3/PR-027): a value whose payload holds no reference and whose
+            // type has no finalizer gives its block back without walking it.
+            let op: str = match f.drop_kinds.lookup(id) {
+                .Some(.Block) => "em_drop_block"
+                _ => "em_drop"
+            }
+            e.count(f, mut cx, op, v)
+        }
+    }
+}
+
+/// A suspension edge: when the value came back suspended, the function pushes a frame with the
+/// state and the saved variables onto the continuation and returns. Its resume point, where the
+/// frame's entry jumps with the input, is right after (before the landings).
+pub fn Emitter.suspend_edge(mut e: Emitter, f: emela.lir.Function, mut cx: Cx, edge: emela.lir.Suspend, dst: Option<emela.lir.VarId>) {
+    let .Some(name) = cx.machine.clone() else {
+        e.internal("a suspension edge outside a state machine in ${f.name}")
+        return
+    }
+    let refs: Vec<bool> = [false, false, true]
+    for v in edge.saved {
+        refs.push(f.var(v).repr == .Ref)
+    }
+    let desc = e.desc(DescKey { tag: 0, enum_id: -1, name: emela.codegen_c.check.display_name(f.name), show: .None, refs, value_size: 0 })
+    cx.w.if_begin("em_suspending")
+    let frame = emela.codegen_c.writer.call("em_frame_new", ["&em_d$desc", "${name}_resume", "${edge.state}", "${edge.saved.len()}"])
+    cx.w.decl("em_ref", "fr", .Some(frame))
+    for i in 0..edge.saved.len() {
+        let v = edge.saved[i]
+        let r = f.var(v).repr
+        cx.w.assign("fr->slots[${i + 3}]", word_of(r, var(v)))
+    }
+    cx.w.stmt("em_frame_push(fr)")
+    cx.dummy_return()
+    cx.w.end()
+    cx.w.label_at_margin("em_r${edge.state}")
+    cx.resumes.push(ResumePoint { state: edge.state, saved: edge.saved.clone(), dst })
+}
+
+/// `dst = <expression>;`, or the expression alone without a destination.
+pub fn assign(mut cx: Cx, dst: Option<emela.lir.VarId>, expr: str) {
+    match dst {
+        .Some(d) => cx.w.assign(var(d), expr)
+        .None => cx.w.stmt(expr)
+    }
+}
+
+/// `(em_word){.i = x}` for a slot: a scalar, or a box of a value held by value.
+pub fn Emitter.word(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, o: emela.lir.Operand) -> str {
+    let ct = e.ct(m, operand_ty(f, o))
+    let v = e.operand(o)
+    match ct {
+        .Scalar(r) => word_of(r, v)
+        .Agg(i) => "(em_word){.p = ${e.box_of(v, i)}}"
+    }
+}
+
+/// `em_dup(v)` or `em_drop(v)`, unless the value is held by value: then it owns no reference and
+/// there is nothing to count.
+pub fn Emitter.count(e: Emitter, f: emela.lir.Function, mut cx: Cx, op: str, v: emela.lir.VarId) {
+    if e.values.index(f.var(v).ty).is_none() {
+        cx.w.stmt(emela.codegen_c.writer.call(op, [var(v)]))
+    }
+}
+
+/// Allocates an object of `desc` with `args` in its slots (consumed: the IR passes their
+/// references on).
+pub fn Emitter.alloc(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, desc: u64, first: Option<str>, args: [emela.lir.Operand]) {
+    let n = args.len() + if first.is_some() { 1 } else { 0 }
+    let .Some(d) = dst else {
+        e.internal("allocation without a destination in ${f.name}")
+        return
+    }
+    let target = var(d)
+    cx.w.assign(target, emela.codegen_c.writer.call("em_alloc", ["&em_d$desc", "$n"]))
+    let slot: u64 = 0
+    if first is .Some(word) {
+        cx.w.assign("$target->slots[0]", word)
+        slot = 1
+    }
+    for a in args {
+        let w = e.word(m, f, a)
+        cx.w.assign("$target->slots[$slot]", w)
+        slot += 1
+    }
+}
+
+/// Which slots of an object made from `args` hold references. Taken from the arguments'
+/// representations: after monomorphisation they are fixed per type.
+pub fn refs_of(f: emela.lir.Function, args: [emela.lir.Operand]) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for a in args {
+        out.push(operand_repr(f, a) == .Ref)
+    }
+    out
+}
+
+/// `dst = (struct){args}`: a record or tuple held by value, without an allocation.
+pub fn Emitter.aggregate(mut e: Emitter, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, i: u64, args: [emela.lir.Operand]) {
+    let .Some(d) = dst else {
+        e.internal("aggregate without a destination in ${f.name}")
+        return
+    }
+    let values = e.operands(args)
+    let init = e.values.get(i).init(values)
+    let c_ty = e.values.get(i).c_ty.clone()
+    cx.w.assign(var(d), "($c_ty)$init")
+}
+
+/// The `Make` `dst = …` of a statement whose old block is reused (C4/PR-042): the destination
+/// becomes the old variable, every old field that holds a reference is released, and the new
+/// fields are written into the same object.
+///
+/// `opt.reuse` proved that the old variable has exactly one use, the removed drop, so no argument
+/// reads the old block and no other variable reaches it. A reference field is released with the
+/// drop the old block's own release would have run, before the new field is stored: the slot owns
+/// one reference and the new argument owns another (the `Make` consumes it), so the release
+/// cannot free the argument's value, even when both denote the same object. The constructor and
+/// the type are the same, so the descriptor, the tag, the number of slots and the reference slots
+/// are the ones the object already has; a value held by value is a struct copy, exactly as
+/// without reuse (a nullary constructor is static data, which both values already are).
+pub fn Emitter.reuse_make(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, old: emela.lir.VarId, value: emela.lir.Value) {
+    let .Make { ctor, args } = value else {
+        e.internal("a reuse of a value that is not a `make` in ${f.name}")
+        return
+    }
+    let .Some(d) = dst else {
+        e.internal("reuse without a destination in ${f.name}")
+        return
+    }
+    if emela.lir.enum_repr(m.core, ctor.enum_id) == .I32 {
+        // The representation is the tag itself: there is no block.
+        cx.w.assign(var(d), var(old))
+        return
+    }
+    if e.values.index(f.var(d).ty) is .Some(i) {
+        // Held by value: no allocation to reuse; the copy is the whole statement.
+        e.aggregate(f, mut cx, .Some(d), i, args)
+        return
+    }
+    cx.w.assign(var(d), var(old))
+    // The old slots own one reference each: give each back with the drop the removed `drop`
+    // would have run, in slot order, before the slot is overwritten.
+    for s in e.ref_slots(m, f, old, ctor.enum_id, ctor.variant) {
+        cx.w.stmt(emela.codegen_c.writer.call("em_drop", ["${var(d)}->slots[$s].p"]))
+    }
+    for s in 0..args.len() {
+        let w = e.word(m, f, args[s])
+        cx.w.assign("${var(d)}->slots[$s]", w)
+    }
+}
+
+/// The slots of the object of `old` that hold a reference, in slot order, from the fields of the
+/// constructor's variant and the type arguments of the object's type.
+///
+/// The descriptor was made from the same field representations (`Value.Make` marks a slot a
+/// reference when its argument is `Repr.Ref`, and the verifier takes an argument's representation
+/// from the field type), so these are the slots the old block's drop would release.
+pub fn Emitter.ref_slots(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, old: emela.lir.VarId, enum_id: emela.core.EnumId, variant: u64) -> Vec<u64> {
+    let core = m.core
+    let reprs: Option<Vec<emela.lir.Repr>> = match core.ty(f.var(old).ty) {
+        .Enum(id, args) if id == enum_id => {
+            let def = core.enums[enum_id.index()]
+            if variant < def.variants.len() {
+                let out: Vec<emela.lir.Repr> = []
+                for t in def.variants[variant].tys {
+                    out.push(emela.lir.repr_of_subst(core, t, args))
+                }
+                .Some(out)
+            } else {
+                .None
+            }
+        }
+        _ => .None
+    }
+    let .Some(reprs) = reprs else {
+        e.internal("a reuse of an unexpected value in ${f.name}")
+        return []
+    }
+    let out: Vec<u64> = []
+    for i in 0..reprs.len() {
+        if reprs[i] == .Ref {
+            out.push(i)
+        }
+    }
+    out
+}
+
+/// The representation of the first type argument of the enum type `ty` (`Exit[A, E]`,
+/// `Option[A]`), of the elements of the array type `ty`, or of the value of the function type
+/// `ty`.
+pub fn Emitter.inner_repr(e: Emitter, m: emela.lir.Module, ty: emela.core.TypeId) -> emela.lir.Repr {
+    match m.core.ty(ty) {
+        .Enum(_, args) => if args.is_empty() { .Void } else { e.repr(m, args[0]) }
+        .Array(elem) => e.repr(m, elem)
+        .Fn(ft) => e.repr(m, ft.ret)
+        _ => .Ref
+    }
+}
+
+/// The layout of the elements of the array type `ty`, if they are held by value.
+pub fn Emitter.elem_of(e: Emitter, m: emela.lir.Module, f: emela.lir.Function, o: emela.lir.Operand) -> Option<u64> {
+    let .Array(elem) = m.core.ty(operand_ty(f, o)) else {
+        return .None
+    }
+    e.values.index(elem)
+}
+
+/// The `ref` argument of a word array read, which is told whether its elements are references
+/// instead of reading that from the array's descriptor (`emela_runtime.h`). Arrays are typed, so
+/// the element type of the variable settles it; `arr` is the rendered array operand, which is
+/// used only when it is not a variable. A read of an array whose elements are held by value does
+/// not come here: it takes the `_agg` path, which copies the element out.
+pub fn Emitter.elem_refs(e: Emitter, m: emela.lir.Module, f: emela.lir.Function, args: [emela.lir.Operand], arr: str) -> str {
+    if args.is_empty() {
+        return "EM_ARRAY_REFS($arr)"
+    }
+    match args[0] {
+        .Var(v) => if e.inner_repr(m, f.var(v).ty) == .Ref { "true" } else { "false" }
+        // There is no array constant, so this is not reached today; reading the descriptor in
+        // the argument is what the runtime did before the flag existed.
+        _ => "EM_ARRAY_REFS($arr)"
+    }
+}
+
+/// The descriptor of an array of `ty` (values are held inline; other elements are words,
+/// references or not).
+pub fn Emitter.array_of(mut e: Emitter, m: emela.lir.Module, ty: Option<emela.core.TypeId>) -> str {
+    let elem: Option<emela.core.TypeId> = match ty {
+        .Some(array) => match m.core.ty(array) {
+            .Array(elem) => .Some(elem)
+            _ => .None
+        }
+        .None => .None
+    }
+    if elem is .Some(el) && e.values.index(el) is .Some(i) {
+        let n = e.array_desc(i)
+        return "&em_ad$n"
+    }
+    if elem is .Some(el) && e.repr(m, el) == .Ref {
+        "&em_desc_array_ref"
+    } else {
+        "&em_desc_array_val"
+    }
+}
+
+/// The descriptor of a box of layout `i`, as a C expression.
+pub fn Emitter.elem_desc(mut e: Emitter, i: u64) -> str {
+    let n = e.layout_desc(i)
+    "&em_d$n"
+}
+
+/// The word an operation returns, unpacked into the destination.
+priv fn fiber_word(f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, expr: str) {
+    match dst {
+        .Some(d) => cx.w.assign(var(d), "$expr.${acc(f.var(d).repr)}")
+        .None => cx.w.stmt("(void)$expr")
+    }
+}
+
+/// `name(a0, REPR)`: an operation told the representation of the value it moves.
+priv fn op_call(name: str, a: [str], r: emela.lir.Repr) -> str {
+    emela.codegen_c.writer.call(name, [a[0].clone(), repr_code(r)])
+}
+
+/// The type of argument `i` if it is a variable.
+priv fn arg_ty(f: emela.lir.Function, args: [emela.lir.Operand], i: u64) -> Option<emela.core.TypeId> {
+    if i >= args.len() {
+        return .None
+    }
+    match args[i] {
+        .Var(v) => .Some(f.var(v).ty)
+        _ => .None
+    }
+}
+
+/// A concurrency operation: a call of the runtime (spec chapter 11). The runtime moves values of
+/// any type, so it is told their representation.
+pub fn Emitter.fiber(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, op: emela.core.FiberOp, args: [emela.lir.Operand]) {
+    let a = e.operands(args)
+    let dst_repr: emela.lir.Repr = match dst {
+        .Some(d) => f.var(d).repr
+        .None => .Void
+    }
+    let dst_ty: Option<emela.core.TypeId> = match dst {
+        .Some(d) => .Some(f.var(d).ty)
+        .None => .None
+    }
+    match op {
+        .Scope { background, .. } => {
+            let r: emela.lir.Repr = match arg_ty(f, args, 0) {
+                .Some(t) => e.inner_repr(m, t)
+                .None => .Void
+            }
+            let flag: str = if background { "true" } else { "false" }
+            fiber_word(f, mut cx, dst, emela.codegen_c.writer.call("em_fiber_scope", [a[0].clone(), repr_code(r), flag]))
+        }
+        .Fork => assign(mut cx, dst, emela.codegen_c.writer.call("em_fiber_fork", a.slice(0, 2)))
+        .Deferred => assign(mut cx, dst, emela.codegen_c.writer.call("em_fiber_deferred", a.slice(0, 0)))
+        .Join => fiber_word(f, mut cx, dst, op_call("em_fiber_join", a, dst_repr))
+        .Attempt { .. } => {
+            let r: emela.lir.Repr = match arg_ty(f, args, 0) {
+                .Some(t) => e.inner_repr(m, t)
+                .None => .Void
+            }
+            assign(mut cx, dst, op_call("em_fiber_attempt", a, r))
+        }
+        .Complete => {
+            let r: emela.lir.Repr = if args.len() > 1 { operand_repr(f, args[1]) } else { .Void }
+            let w: str = if args.len() > 1 && r != .Void { e.word(m, f, args[1]) } else { "(em_word){.l = 0}" }
+            assign(mut cx, dst, emela.codegen_c.writer.call("em_deferred_complete", [a[0].clone(), w, repr_code(r)]))
+        }
+        .DeferredAwait => fiber_word(f, mut cx, dst, op_call("em_deferred_await", a, dst_repr))
+        .Poll => {
+            let r: emela.lir.Repr = match dst_ty {
+                .Some(t) => e.inner_repr(m, t)
+                .None => .Void
+            }
+            assign(mut cx, dst, op_call("em_deferred_poll", a, r))
+        }
+        .CauseKind { .. } => assign(mut cx, dst, emela.codegen_c.writer.call("em_cause_kind", a.slice(0, 1)))
+        .CauseToString => assign(mut cx, dst, emela.codegen_c.writer.call("em_cause_to_string", a.slice(0, 1)))
+        .CauseRaise { .. } => cx.w.stmt(emela.codegen_c.writer.call("em_cause_raise", a.slice(0, 1)))
+        .Semaphore => assign(mut cx, dst, emela.codegen_c.writer.call("em_fiber_semaphore", a.slice(0, 1)))
+        .Queue => assign(mut cx, dst, emela.codegen_c.writer.call("em_fiber_queue", a.slice(0, 1)))
+        .Acquire => cx.w.stmt(emela.codegen_c.writer.call("em_semaphore_acquire", a.slice(0, 2)))
+        .TryAcquire => assign(mut cx, dst, emela.codegen_c.writer.call("em_semaphore_try_acquire", a.slice(0, 2)))
+        .Release => cx.w.stmt(emela.codegen_c.writer.call("em_semaphore_release", a.slice(0, 2)))
+        .Available => assign(mut cx, dst, emela.codegen_c.writer.call("em_semaphore_available", a.slice(0, 1)))
+        .Offer | .TryOffer => {
+            // A value without representation is passed as the zero word, as for complete.
+            let r: emela.lir.Repr = if args.len() > 1 { operand_repr(f, args[1]) } else { .Void }
+            let w: str = if args.len() > 1 && r != .Void { e.word(m, f, args[1]) } else { "(em_word){.l = 0}" }
+            let offer = op is .Offer
+            let name: str = if offer { "em_queue_offer" } else { "em_queue_try_offer" }
+            let call = emela.codegen_c.writer.call(name, [a[0].clone(), w, repr_code(r)])
+            if offer {
+                fiber_word(f, mut cx, dst, call)
+            } else {
+                assign(mut cx, dst, call)
+            }
+        }
+        .Take => {
+            let r: emela.lir.Repr = match dst_ty {
+                .Some(t) => e.inner_repr(m, t)
+                .None => .Void
+            }
+            fiber_word(f, mut cx, dst, op_call("em_queue_take", a, r))
+        }
+        .QueuePoll => {
+            let r: emela.lir.Repr = match dst_ty {
+                .Some(t) => e.inner_repr(m, t)
+                .None => .Void
+            }
+            assign(mut cx, dst, op_call("em_queue_poll", a, r))
+        }
+        .Size => assign(mut cx, dst, emela.codegen_c.writer.call("em_queue_size", a.slice(0, 1)))
+        .Close => cx.w.stmt(emela.codegen_c.writer.call("em_queue_close", a.slice(0, 1)))
+    }
+}
+
+pub fn Emitter.nullary(mut e: Emitter, desc: u64) -> str {
+    let n = match e.nullary.lookup(desc) {
+        .Some(n) => n
+        .None => {
+            let n = e.nullary.len()
+            e.nullary.insert(desc, n)
+            e.statics.decl("static em_hdr", "em_n$n", .Some("EM_STATIC_HDR(&em_d$desc)"))
+            n
+        }
+    }
+    "((em_ref)&em_n$n)"
+}
+
+pub fn Emitter.static_closure(mut e: Emitter, m: emela.lir.Module, function: emela.lir.FnId) -> str {
+    let n = match e.closures.lookup(function) {
+        .Some(n) => n
+        .None => {
+            let n = e.closures.len()
+            e.closures.insert(function, n)
+            let desc = e.desc(DescKey { tag: 0, enum_id: -1, name: emela.codegen_c.check.display_name(m.functions[function.index()].name), show: .None, refs: [false], value_size: 0 })
+            let fn_word = "{.fn = (em_fnptr)${e.fn_names[function.index()]}}"
+            e.statics.decl("static struct { em_hdr hdr; em_word fn; }", "em_k$n", .Some(emela.codegen_c.writer.init_list(["EM_STATIC_HDR(&em_d$desc)", fn_word])))
+            n
+        }
+    }
+    "((em_ref)&em_k$n)"
+}
+
+pub fn Emitter.call(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, callee: emela.lir.Callee, args: [emela.lir.Operand]) {
+    let a = e.operands(args)
+    match callee {
+        .Direct(g) => {
+            let call = emela.codegen_c.writer.call(e.fn_names[g.index()], a)
+            assign(mut cx, dst, call)
+        }
+        .Indirect(c) => {
+            let .Fn(fty) = m.core.ty(f.var(c).ty) else {
+                e.internal("calling a value that is not a function in ${f.name}")
+                return
+            }
+            let ret = e.ct(m, fty.ret)
+            let call = e.closure_call(m, var(c), ret, f, args, a)
+            assign(mut cx, dst, call)
+        }
+        .Op { handler, effect, op } => {
+            let def = m.core.effects[effect.index()].ops[op]
+            let ret = e.ct(m, def.ret)
+            let h = var(handler)
+            let closure = "$h->slots[${op + 1}].p"
+            cx.w.block_begin()
+            if def.suspend {
+                // The implementation takes a resume function value last and returns nothing; the
+                // value to continue with comes from `em_perform_end`.
+                let name = emela.codegen_c.names.string_literal(def.name)
+                let resume = emela.codegen_c.writer.call("em_resume_new", [h, name, repr_code_of(ret)])
+                cx.w.decl("em_ref", "rs", .Some(resume))
+                let a2 = a.clone()
+                a2.push("rs")
+                let args2: Vec<emela.lir.Operand> = []
+                for o in args {
+                    args2.push(o.clone())
+                }
+                args2.push(.Const(.String("")))
+                let call = e.closure_call(m, closure, .Scalar(.Void), f, args2, a2)
+                cx.w.stmt(call)
+                cx.w.decl("em_word", "pw", .Some("em_perform_end(rs)"))
+                match dst {
+                    .Some(d) => cx.w.assign(var(d), "pw.${acc(ret.repr())}")
+                    .None => cx.w.stmt("(void)pw")
+                }
+            } else {
+                let call = e.closure_call(m, closure, ret, f, args, a)
+                assign(mut cx, dst, call)
+            }
+            cx.w.end()
+        }
+    }
+}
+
+/// Calls the closure record `closure` with itself as the environment, then `args`. The C function
+/// pointer is cast to the types of this call: a parameter or result held by value is the struct,
+/// like a direct call.
+pub fn Emitter.closure_call(e: Emitter, m: emela.lir.Module, closure: str, ret: CTy, f: emela.lir.Function, args: [emela.lir.Operand], a: [str]) -> str {
+    let params: Vec<str> = ["em_ref"]
+    for o in args {
+        params.push(e.ty_cty(m, operand_ty(f, o)))
+    }
+    let call_args: Vec<str> = [closure.clone()]
+    for x in a {
+        call_args.push(x.clone())
+    }
+    "((${e.cty(ret)} (*)(${std.text.join(params, ", ")}))em_closure_fn($closure))(${std.text.join(call_args, ", ")})"
+}
+
+/// The runtime's constant for a representation (`EM_REPR_I32`).
+pub fn repr_code_of(t: CTy) -> str {
+    repr_code(t.repr())
+}
+
+pub fn repr_code(r: emela.lir.Repr) -> str {
+    match r {
+        .I32 => "EM_REPR_I32"
+        .I64 => "EM_REPR_I64"
+        .F64 => "EM_REPR_F64"
+        .Ref => "EM_REPR_REF"
+        .Void => "EM_REPR_VOID"
+    }
+}
+
+pub fn prim(op: emela.lir.PrimOp, ty: emela.lir.PrimTy, a: [str]) -> str {
+    match ty {
+        .I32 | .I64 => {
+            let p: str = if ty == .I32 { "em_i" } else { "em_l" }
+            match op {
+                .Add => "${p}add(${a[0]}, ${a[1]})"
+                .Sub => "${p}sub(${a[0]}, ${a[1]})"
+                .Mul => "${p}mul(${a[0]}, ${a[1]})"
+                .Div => "${p}div(${a[0]}, ${a[1]})"
+                .Rem => "${p}rem(${a[0]}, ${a[1]})"
+                .Neg => "${p}neg(${a[0]})"
+                .Not => "(!${a[0]})"
+                _ => "(${a[0]} ${op.symbol()} ${a[1]})"
+            }
+        }
+        // An unsigned value is its bits in the signed C type of its representation
+        // (`emela.lir.repr_of`). Unsigned arithmetic in C wraps modulo 2^n, so the operations run
+        // on the unsigned type of the width and the result goes back as bits; a UInt8 keeps its
+        // low 8 bits, taken while the value is unsigned so that it fits the signed type before
+        // the conversion. The divisor is not 0 (the Heap IR tests it first).
+        .U8 | .U32 | .U64 => {
+            let s: str = if ty == .U64 { "int64_t" } else { "int32_t" }
+            let u: str = if ty == .U64 { "uint64_t" } else { "uint32_t" }
+            let mask: str = if ty == .U8 { " & 0xFF" } else { "" }
+            match op {
+                .Add => "(($s)(((($u)${a[0]}) + (($u)${a[1]}))$mask))"
+                .Sub => "(($s)(((($u)${a[0]}) - (($u)${a[1]}))$mask))"
+                .Mul => "(($s)(((($u)${a[0]}) * (($u)${a[1]}))$mask))"
+                .Div => "(($s)(($u)${a[0]} / ($u)${a[1]}))"
+                .Rem => "(($s)(($u)${a[0]} % ($u)${a[1]}))"
+                .Not => "(!${a[0]})"
+                // Unary minus on an unsigned type is a compile error (Rust: `unreachable!`).
+                .Neg => {
+                    assert false
+                    ""
+                }
+                _ => "(($u)${a[0]} ${op.symbol()} ($u)${a[1]})"
+            }
+        }
+        .F64 => match op {
+            .Rem => "em_fmod(${a[0]}, ${a[1]})"
+            .Neg => "(-${a[0]})"
+            .Not => "(!${a[0]})"
+            _ => "(${a[0]} ${op.symbol()} ${a[1]})"
+        }
+        .String => match op {
+            .Eq => "em_str_eq(${a[0]}, ${a[1]})"
+            .Ne => "(!em_str_eq(${a[0]}, ${a[1]}))"
+            _ => "(em_str_cmp(${a[0]}, ${a[1]}) ${op.symbol()} 0)"
+        }
+    }
+}

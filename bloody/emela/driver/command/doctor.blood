@@ -497,29 +497,18 @@ pub fn cc_probe() -> str {
 }
 
 /// The `#include <...>` lines of the runtime's sources (`emela.h`, `emela_runtime.h`, then
-/// `emela_runtime.c` with the Unicode sources appended), each once, in order. Rust reads them
-/// from the sources it embeds; until `emela-codegen-c` is ported they are written here, and the
-/// test `runtime_headers_match_the_c_sources` reads the C sources to keep the two the same.
+/// `emela_runtime.c` with the Unicode sources appended), each once, in order.
 pub fn runtime_headers() -> Vec<str> {
-    [
-        "#include <stdbool.h>",
-        "#include <stddef.h>",
-        "#include <stdint.h>",
-        "#include <errno.h>",
-        "#include <fcntl.h>",
-        "#include <inttypes.h>",
-        "#include <math.h>",
-        "#include <poll.h>",
-        "#include <pthread.h>",
-        "#include <signal.h>",
-        "#include <stdio.h>",
-        "#include <stdlib.h>",
-        "#include <string.h>",
-        "#include <time.h>",
-        "#include <unistd.h>",
-        "#include <malloc/malloc.h>",
-        "#include <malloc.h>",
-    ]
+    let lines: Vec<str> = []
+    for source in [emela.codegen_c.EMELA_H, emela.codegen_c.RUNTIME_H, emela.codegen_c.RUNTIME_C] {
+        for line in std.text.lines(source) {
+            let l = bdebug_fmt.trim(line).clone()
+            if l.starts_with("#include <") && !lines.contains(l) {
+                lines.push(l)
+            }
+        }
+    }
+    lines
 }
 
 pub fn git_spec() -> DoctorSpec {

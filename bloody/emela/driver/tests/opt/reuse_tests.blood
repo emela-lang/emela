@@ -1,0 +1,151 @@
+/// Perceus reuse end to end (C4/PR-042, `tests/opt/reuse.rs`): with `LirRules.reuse` on, native C
+/// builds and runs the same program with the same observable result as the build without reuse,
+/// allocates fewer objects, and the emitted code differs (the reuse reached the backend).
+///
+/// The native build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`) and with the
+/// allocation report (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured.
+///
+/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
+/// The WASM tests wait for the WASM backend.
+namespace emela.driver.tests.opt.reuse
+
+/// A function that builds a record whose only use is its drop, then the record it returns.
+priv const PROGRAM: str = r##"enum Slot {
+  Full(x: Int, y: Int)
+  Empty
+}
+
+# A record with only scalar fields: the C backend holds it by value, so it has no block to reuse
+# there; the LIR still marks it and the C backend emits the same struct copy. WASM allocates it.
+type Body(v: Int, w: Int)
+
+fn rebuild(i: Int) -> Slot {
+  j = i + 1
+  stale = Full(x: 0, y: 0)
+  r = Full(x: j, y: i)
+  r
+}
+
+fn rebuild_body(i: Int) -> Body {
+  k = i + 1
+  stale = Body(v: 0, w: 0)
+  r = Body(v: k, w: i)
+  r
+}
+
+fn go(i: Int, total: Int) -> Int {
+  if 1000 <= i {
+    total
+  } else {
+    p = rebuild(i)
+    b = rebuild_body(i)
+    n = p match {
+      Full(x:, y:) -> x + y
+      Empty -> 0
+    }
+    go(i + 1, total + n + b.v)
+  }
+}
+
+fn main() {
+  dbg(go(0, 0))
+  ()
+}
+"##
+
+/// A record with a reference field (`name`) rebuilt in a tail function.
+priv const REFERENCE_PROGRAM: str = r##"type Tagged(name: String, n: Int)
+
+fn rebuild(i: Int) -> Tagged {
+  j = i + 1
+  old_name = "old #{j}"
+  new_name = "new #{j + 1000}"
+  stale = Tagged(name: old_name, n: 0)
+  r = Tagged(name: new_name, n: i)
+  r
+}
+
+fn go(i: Int, total: Int) -> Int {
+  if 1000 <= i {
+    total
+  } else {
+    t = rebuild(i)
+    go(i + 1, total + t.n + String.byte_size(t.name))
+  }
+}
+
+fn main() {
+  dbg(go(0, 0))
+  ()
+}
+"##
+
+priv fn reuse_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { reuse: true, ..emela.lir.opt.LirRules.default() })
+}
+
+priv fn no_reuse_options() -> emela.lir.opt.Options {
+    emela.driver.tests.opt.options(emela.lir.opt.LirRules { reuse: false, ..emela.lir.opt.LirRules.default() })
+}
+
+/// Runs `program` both ways and checks what both reuse tests check: the same stdout, no leak, one
+/// `em_alloc` site and 1000 allocations fewer, and the counts of `name` in the report.
+priv fn reuse_checks(program: str, label: str, name: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-reuse")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let path = emela.driver.tests.opt.source_in(tmp, label, program)?
+    let off = emela.driver.tests.opt.run_native(path, no_reuse_options(), true, ["-DEMELA_ALLOC_STATS"], std.path.join(tmp.path(), "$label-off"))
+    let on = emela.driver.tests.opt.run_native(path, reuse_options(), true, ["-DEMELA_ALLOC_STATS"], std.path.join(tmp.path(), "$label-on"))
+    assert off.outcome.code == 0
+    assert on.outcome.code == 0
+    // reuse changed stdout
+    assert off.outcome.stdout == on.outcome.stdout
+    // The leak check fails the run with exit 99; any defect would have failed the run above.
+    assert !off.outcome.stderr.contains("leak check")
+    assert !on.outcome.stderr.contains("leak check")
+    // reuse did not reach the C backend
+    assert off.c != on.c
+    // the reuse should remove exactly one `em_alloc` site
+    assert emela.driver.tests.opt.alloc_sites(off.c) == emela.driver.tests.opt.alloc_sites(on.c) + 1
+    // reuse should save one allocation per call (1000)
+    assert emela.driver.tests.opt.allocations(off.outcome.stderr) == emela.driver.tests.opt.allocations(on.outcome.stderr) + 1000
+    // the report shows the old and new counts of the record
+    assert off.outcome.stderr.contains("emela-alloc $name 2000") && on.outcome.stderr.contains("emela-alloc $name 1000")
+}
+
+/// The reuse keeps stdout, stderr and the exit code, leaks nothing, removes one allocation site
+/// from the C source and allocates one object less per call.
+test "reuse_keeps_native_behaviour_and_allocates_less" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        reuse_checks(PROGRAM, "native-c", "Full")?
+    }
+}
+
+/// The same program on WASM: reuse keeps the observable result and changes the component.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "reuse_keeps_wasm_behaviour" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}
+
+/// A record with a reference field: the native build releases the old field before it writes the
+/// new one, so it allocates one object less per call, reads the same output, and leaks nothing.
+test "reuse_releases_a_reference_field" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_cc() {
+            return
+        }
+        reuse_checks(REFERENCE_PROGRAM, "native-ref", "Tagged")?
+    }
+}
+
+/// The reference-field program on WASM: the reuse keeps the observable result and changes the
+/// component.
+@skip("pending: wasm backend (CoreWasm is not ported)")
+test "reuse_releases_a_reference_field_on_wasm" {
+    // needs CoreWasm, the WASM backend of the driver
+    assert false
+}

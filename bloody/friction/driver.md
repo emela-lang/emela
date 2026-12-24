@@ -594,3 +594,13 @@ only `Typecheck` overrides them.
 
 `let region = ...` is a syntax error (`region` is a keyword; use `r#region`). Workaround: another
 name (`folds`).
+
+## A new dependency on a package with `ffi` needs `allow_ffi` on every path to it
+
+Adding `Dep { name: "emela.lir" }` to `emela.driver` and `emela.codegen_c` (for the C backend)
+made `blood check emela/lir` fail on its own tests: `cannot provide std.test.TrapChild: package
+does not declare capability .Ffi`, although `emela/lir/package.blood` declares its `ffi`
+symbols. Every package that depends on `emela.lir`, directly or through another (`emela.cli`
+through `emela.driver`), has to say `allow_ffi: true`, as `emela.codegen_js` already needed.
+Workaround: `Dep { name: "emela.lir", allow_ffi: true }` in `emela.codegen_c`, `emela.driver` and
+`emela.cli`.

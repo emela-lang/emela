@@ -3,8 +3,8 @@
 /// `tests/process.rs`). The programs are in `../crates/emela-cli/tests/process/`, read in place.
 ///
 /// The Rust file runs JS always, C when the C compiler starts and WASM when wasmtime 49 or later
-/// starts. The Blood CLI has ported only target `js` so far, so [[emela.cli.tests.process.js_and_native]]
-/// and [[emela.cli.tests.process.every_target]] are `["js"]`. SystemStdin is not available on
+/// starts. The Blood CLI has not ported target `wasm` yet, so
+/// [[emela.cli.tests.process.every_target]] is [[emela.cli.tests.process.js_and_native]]. SystemStdin is not available on
 /// WASM yet (`[target.wasm.external]`), so standard input is checked on JS and C. Stdout and
 /// Stderr are checked on every target.
 ///
@@ -18,16 +18,37 @@ namespace emela.cli.tests.process
 /// A minute in nanoseconds: how long the tests wait for a program or a chunk of its output.
 priv const MINUTE_NS: u64 = 60_000_000_000
 
-/// JS, and native when cc starts. Native is added in milestone 2, when its backend is ported to
-/// the Blood implementation.
-priv fn js_and_native() -> Vec<str> {
-    ["js"]
+/// Whether the C compiler starts (`emela.driver.cc_command`).
+priv fn have_cc() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping C: cannot start the C compiler `$cc`")
+    }
+    ok
 }
 
-/// JS, native when cc starts, and WASM when wasmtime starts. Native and WASM are added in
-/// milestone 2, when their backends are ported to the Blood implementation.
-priv fn every_target() -> Vec<str> {
-    ["js"]
+/// JS, and native when cc starts.
+priv fn js_and_native() -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let targets: Vec<str> = ["js"]
+    if have_cc() {
+        targets.push("native")
+    }
+    targets
+}
+
+/// JS, native when cc starts, and WASM when wasmtime starts. WASM is added with its backend
+/// (milestone 2).
+priv fn every_target() -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    js_and_native()
 }
 
 /// The program `process/<file>` (the Rust `include_str!("process/<file>")`).

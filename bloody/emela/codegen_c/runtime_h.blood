@@ -1,0 +1,600 @@
+/// `crates/emela-codegen-c/src/emela_runtime.h`, verbatim, written by `tools/embed.sh` (the Rust crate's
+/// `include_str!`).
+namespace emela.codegen_c
+
+/// The C runtime header, written next to the output as [[emela.codegen_c.RUNTIME_H_FILE]].
+pub const RUNTIME_H: str = r##"/* The Emela C runtime (target c, spec 16, 16.5).
+ *
+ * The generated `main.c` includes only this header, so that the prototypes it writes for host
+ * functions (`@external(c, ...)`, spec 12.4) do not clash with the C library headers.
+ *
+ * Values:
+ *
+ * - Int and Bool are `int32_t`, Int64 is `int64_t`, Float is `double`, and the tag of an enum
+ *   whose constructors take no arguments is an `int32_t`.
+ * - Everything else is a reference (`em_ref`) to a heap object, or NULL for the empty list.
+ *
+ * Every heap object starts with a 16-byte header:
+ *
+ *     offset 0: uint32_t rc     reference count; 0 marks static data, which is never counted
+ *     offset 4: uint32_t aux    on a defect: bit 0 marks a const's self-reference defect, and
+ *                               the bits above it number the location of a failed assert
+ *                               (`em_raise_at`); 0 otherwise
+ *     offset 8: em_desc *desc   what the object is: its kind, constructor tag, slot count and
+ *                               which slots hold references
+ *
+ * followed by 8-byte slots (`em_word`). Static data is marked by a count of 0 (as in Roc), so
+ * string literals, constructors without fields and closures without captures cost neither an
+ * allocation nor counting, and `em_dup` / `em_drop` need no other test. While an object is being
+ * freed, or is free in a size-class bin (fixed-size objects of at most 256 bytes; see
+ * `em_alloc`), its first 8 bytes hold the link of the free list or bin, so freeing never recurses
+ * (long lists and deep enums).
+ *
+ * Strings are UTF-8 with their length in slot 0 and the bytes (with a terminating NUL that is
+ * not part of the string) from slot 1. Lists are cons cells (slot 0 the head, slot 1 the tail).
+ * Arrays have their length in slot 0 and an element per slot from slot 1; an element of an array
+ * of records or tuples held by value takes `value_size` bytes of the slots instead of one. Records
+ * and tuples themselves are held by value by the program, and boxed (a heap object whose slots are
+ * the bytes of the value) only where a reference is needed.
+ * Closures are `{function pointer, captures...}`. Handlers are `{retired flag, operations...}`.
+ *
+ * Single-threaded (only the completions of `emela.h` may come from other threads, through a locked
+ * inbox): no atomics. Defects and failures are passed back through the pending slots
+ * `em_defect` and `em_failure`, which callers test after each call that may set them. They hold a
+ * value only while a call returns (never at a suspension point), so one pair serves every fiber.
+ * An interruption is pending as a defect of its own kind (spec 11.4). */
+#ifndef EMELA_RUNTIME_H
+#define EMELA_RUNTIME_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "emela.h"
+
+typedef struct em_obj em_obj;
+typedef em_obj *em_ref;
+typedef void (*em_fnptr)(void);
+
+typedef union em_word {
+  int32_t i;
+  int64_t l;
+  double f;
+  em_ref p;
+  void *h;
+  em_fnptr fn;
+} em_word;
+
+enum {
+  /* Fixed slots; `refs` says which hold references. Enums, tuples, records, cons cells,
+   * closures, handlers, cells and boxes. */
+  EM_KIND_FIELDS = 0,
+  /* Slot 0 the byte length, then the UTF-8 bytes and a NUL. */
+  EM_KIND_STRING = 1,
+  /* An evidence table (spec 16.5): slot 0 the binding count n, then n pairs of an effect index
+   * and a handler. */
+  EM_KIND_EVIDENCE = 2,
+  /* A host value of an `@external type` (spec 12.3) in slot 0. Never freed by Emela. Boxed
+   * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
+   * bytes written as a count. */
+  EM_KIND_HOST = 3,
+  /* An object of the runtime (a fiber, a scope, a Deferred, a Semaphore, a Queue, a resume): `fin` releases what it
+   * holds before it is freed. */
+  EM_KIND_RUNTIME = 4,
+  /* An Array (`[api.std.array]`): slot 0 the length n, then the n elements. `refs[0]` is 1 if
+   * the elements are references. */
+  EM_KIND_ARRAY = 5,
+};
+
+typedef struct em_desc {
+  uint32_t kind;
+  uint32_t nfields;
+  /* The constructor index of an enum value. */
+  uint32_t tag;
+  /* The enum index of an error value (`is_error`); -1 otherwise. */
+  int32_t enum_id;
+  /* The constructor or handler name. */
+  const char *name;
+  /* For an error value: shows it (consumes the argument). Used for `error: ...` at exit. */
+  em_ref (*show)(em_ref);
+  /* Per slot, 1 if it holds a reference. */
+  const uint8_t *refs;
+  /* For a record or tuple that the emitter holds by value (`em_a3` in `main.c`): the size in
+   * bytes of one value, a multiple of 8. It is the size of the box of the value and the size of
+   * one element of an array of it; 0 where the object is not such a value. */
+  uint32_t value_size;
+  /* For EM_KIND_RUNTIME: releases what the object holds. */
+  void (*fin)(em_ref);
+} em_desc;
+
+typedef struct em_hdr {
+  union {
+    struct {
+      uint32_t rc;
+      uint32_t aux;
+    } h;
+    em_obj *next;
+  } u;
+  const em_desc *desc;
+} em_hdr;
+
+struct em_obj {
+  em_hdr hdr;
+  em_word slots[];
+};
+
+/* The static header of a constant object (string literals, constructors without fields,
+ * closures without captures). The emitter declares each static object as a struct of its own
+ * shape and the runtime reads it as an `em_obj`, which is why the C is compiled with
+ * -fno-strict-aliasing (`[target.native.cc]`). */
+#define EM_STATIC_HDR(desc) {{{0, 0}}, (desc)}
+
+/* ---- Reference counting ---- */
+
+void em_free(em_ref o);
+/* Frees the block of a value whose payload holds no reference and has no finalizer (drop
+ * specialisation, C3/PR-027): the same block release as `em_free`, without the descriptor switch
+ * or the worklist. The caller checked that the count reached zero. */
+void em_free_block(em_ref o);
+
+static inline void em_dup(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0) o->hdr.u.h.rc++;
+}
+
+static inline void em_drop(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && --o->hdr.u.h.rc == 0) em_free(o);
+}
+
+/* `em_drop` for a value whose type proves that its block holds no reference and has no
+ * finalizer. Static data (`rc == 0`) is still never touched. */
+static inline void em_drop_block(em_ref o) {
+  if (o != NULL && o->hdr.u.h.rc != 0 && --o->hdr.u.h.rc == 0) em_free_block(o);
+}
+
+em_ref em_alloc(const em_desc *desc, size_t nslots);
+
+/* ---- Pending defect and failure ---- */
+
+/* The pending defect (a String), or NULL. */
+extern em_ref em_defect;
+/* The pending failure (an error value), or NULL. */
+extern em_ref em_failure;
+
+/* RuntimeOp::Defect: makes the message (borrowed) the pending defect. */
+void em_raise(em_ref msg);
+void em_raise_cstr(const char *msg);
+/* RuntimeOp::DefectAt: em_raise for a failed assert, whose defect carries the location `at` (a
+ * static String) outside its message (spec 13.2). */
+void em_raise_at(em_ref msg, em_ref at);
+/* RuntimeOp::DefectTake and DefectResume. */
+em_ref em_defect_take(void);
+void em_defect_resume(em_ref d);
+/* RuntimeOp::Retire: remembers the name of the handler released last, for the note of a
+ * release that fails while another defect unwinds (14.4). */
+void em_retire(em_ref handler, em_ref name);
+
+_Noreturn void em_unreachable(void);
+
+/* ---- Constants (spec 5.6) ---- */
+
+typedef struct em_const {
+  /* 0 not evaluated, 1 being evaluated, 2 has the value, 3 has the defect. */
+  int state;
+  em_word value;
+  bool ref;
+  em_ref defect;
+  const char *name;
+} em_const;
+
+/* The part of `em_const_enter` that is not inline: every state, including 2. */
+bool em_const_enter_slow(em_const *c, em_word *out);
+/* Returns true if the caller must evaluate the const (state was 0, now 1). Otherwise the value
+ * (dup'ed) or the defect is ready: `*out` has the value, or a defect is pending. The generated
+ * accessor calls this at every reference to the const, so the common case (state 2, the value is
+ * ready) is inline and makes no call into the runtime. */
+static inline bool em_const_enter(em_const *c, em_word *out) {
+  if (c->state == 2) {
+    *out = c->value;
+    if (c->ref) em_dup(c->value.p);
+    return false;
+  }
+  return em_const_enter_slow(c, out);
+}
+/* After the evaluation: remembers the value, or the pending defect (annotated with the name). */
+void em_const_leave(em_const *c, em_word value);
+void em_const_release(em_const *c);
+
+/* ---- Objects ---- */
+
+static inline uint32_t em_tag(em_ref o) { return o->hdr.desc->tag; }
+
+static inline int32_t em_is_error(em_ref o, int32_t enum_id) {
+  return o->hdr.desc->enum_id == enum_id;
+}
+
+static inline em_fnptr em_closure_fn(em_ref c) { return c->slots[0].fn; }
+
+extern const em_desc em_desc_string;
+extern const em_desc em_desc_cons_val;
+extern const em_desc em_desc_cons_ref;
+extern const em_desc em_desc_box_val;
+extern const em_desc em_desc_cell_val;
+extern const em_desc em_desc_cell_ref;
+
+static inline em_ref em_cons(em_word head, bool ref, em_ref tail) {
+  em_ref c = em_alloc(ref ? &em_desc_cons_ref : &em_desc_cons_val, 2);
+  c->slots[0] = head;
+  c->slots[1].p = tail;
+  return c;
+}
+
+/* Evidence tables. `em_ev_new` consumes `base` (or NULL) and leaves `n` bindings to set. */
+em_ref em_ev_new(em_ref base, int64_t n);
+/* Sets binding `i` of the `n` that `em_ev_new` left (consumes `h`). */
+static inline void em_ev_set(em_ref ev, int64_t n, int64_t i, int32_t effect, em_ref h) {
+  int64_t k = ev->slots[0].l - n + i;
+  ev->slots[1 + 2 * k].i = effect;
+  ev->slots[2 + 2 * k].p = h;
+}
+em_ref em_ev_lookup(em_ref ev, int32_t effect);
+
+/* Boxes for `Any` and for host values. */
+em_ref em_box(em_word w);
+em_ref em_host_box(void *h);
+static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
+
+/* The bytes of a box of a value the emitter holds by value (a record or tuple in an `em_word`):
+ * a box has the bytes of the value in its slots, so this is the value. */
+static inline void em_unbox_value(void *out, em_ref o) {
+  unsigned char *to = out;
+  const unsigned char *from = (const unsigned char *)o->slots;
+  for (uint32_t i = 0; i < o->hdr.desc->value_size; i++) to[i] = from[i];
+}
+
+/* ---- Integers (spec 16.1): wrapping, without undefined behavior ---- */
+
+static inline int32_t em_iadd(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
+static inline int32_t em_isub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
+static inline int32_t em_imul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
+static inline int32_t em_ineg(int32_t a) { return (int32_t)(0u - (uint32_t)a); }
+/* The divisor is not 0 (the Heap IR tests it first). INT_MIN / -1 wraps. */
+static inline int32_t em_idiv(int32_t a, int32_t b) { return b == -1 ? em_ineg(a) : a / b; }
+static inline int32_t em_irem(int32_t a, int32_t b) { return b == -1 ? 0 : a % b; }
+
+static inline int64_t em_ladd(int64_t a, int64_t b) { return (int64_t)((uint64_t)a + (uint64_t)b); }
+static inline int64_t em_lsub(int64_t a, int64_t b) { return (int64_t)((uint64_t)a - (uint64_t)b); }
+static inline int64_t em_lmul(int64_t a, int64_t b) { return (int64_t)((uint64_t)a * (uint64_t)b); }
+static inline int64_t em_lneg(int64_t a) { return (int64_t)(0u - (uint64_t)a); }
+static inline int64_t em_ldiv(int64_t a, int64_t b) { return b == -1 ? em_lneg(a) : a / b; }
+static inline int64_t em_lrem(int64_t a, int64_t b) { return b == -1 ? 0 : a % b; }
+
+double em_fmod(double a, double b);
+
+/* Shifts: a negative amount is a defect; an amount at or above the width shifts every bit out. */
+int32_t em_ishl(int32_t a, int32_t by);
+int32_t em_ishr(int32_t a, int32_t by);
+int32_t em_iushr(int32_t a, int32_t by);
+int64_t em_lshl(int64_t a, int32_t by);
+int64_t em_lshr(int64_t a, int32_t by);
+int64_t em_lushr(int64_t a, int32_t by);
+
+/* ---- Builtins (arguments borrowed, results owned) ---- */
+
+int32_t em_str_eq(em_ref a, em_ref b);
+/* Code point order (the same as UTF-8 byte order): negative, 0 or positive. */
+int32_t em_str_cmp(em_ref a, em_ref b);
+/* `String.length`: the number of grapheme clusters (emela_unicode.c). */
+int32_t em_string_length(em_ref s);
+int32_t em_string_byte_size(em_ref s);
+em_ref em_string_append(em_ref a, em_ref b);
+em_ref em_string_append_owned(em_ref a, em_ref b);
+/* The parts joined in order in one allocation (at least two): each part is borrowed and the result
+ * is owned. At most one non-empty part returns a reference to that part, as `em_string_append`. */
+em_ref em_string_concat(const em_ref *parts, size_t n);
+int32_t em_string_contains(em_ref s, em_ref sub);
+int32_t em_string_starts_with(em_ref s, em_ref prefix);
+int32_t em_string_ends_with(em_ref s, em_ref suffix);
+em_ref em_string_split(em_ref s, em_ref sep);
+/* `String.chars`: one String per grapheme cluster (emela_unicode.c). */
+em_ref em_string_chars(em_ref s);
+em_ref em_string_join(em_ref parts, em_ref sep);
+em_ref em_string_trim(em_ref s);
+em_ref em_string_code_points(em_ref s);
+em_ref em_string_from_code_point(int32_t n);
+/* `String.ascii_lower` and `String.ascii_upper`, the builtins under `to_ascii_lowercase` and
+ * `to_ascii_uppercase`: only the ASCII letters change case, and every other byte, including each
+ * byte of a multi-byte UTF-8 sequence, is copied as it is, so the result has the byte length of
+ * the argument. */
+em_ref em_string_ascii_lower(em_ref s);
+em_ref em_string_ascii_upper(em_ref s);
+/* A Bytes (`[api.std.bytes]`) is an EM_KIND_STRING object whose bytes need not be UTF-8. */
+em_ref em_bytes_from_list(em_ref xs);
+em_ref em_bytes_to_list(em_ref b);
+em_ref em_bytes_get(em_ref b, int32_t index);
+em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
+em_ref em_bytes_concat(em_ref parts);
+/* The same object, owned once more: `encode_utf8`, and `decode_utf8` of bytes already checked. */
+em_ref em_bytes_same(em_ref b);
+/* Arrays (`[api.std.array]`). `desc` is the descriptor of the array to make: its `refs[0]` says
+ * whether the elements are references, and its `value_size` is the size of one element where the
+ * elements are values (0: one `em_word`). Every function borrows its arguments except
+ * `em_array_set`, which consumes the array: it writes in place when that was the last reference
+ * (a count of 1), and copies otherwise. */
+extern const em_desc em_desc_array_val;
+extern const em_desc em_desc_array_ref;
+em_ref em_array_from_list(em_ref xs, const em_desc *desc);
+/* A new array of `n` elements, uninitialized: what `$Array.map_range` fills. `desc` is the
+ * descriptor of the array to make, as for `em_array_from_list`, so that an array of values gets
+ * the size of one element. Its loop writes each element before the next call; a defect from the
+ * mapped function stops the loop there, shortens the array to the elements already written and
+ * releases it, so no unwritten slot is ever released. An element type with no representation
+ * writes nothing, and such an array has no reference elements to drop. */
+em_ref em_array_new(int64_t n, const em_desc *desc);
+em_ref em_array_to_list(em_ref a);
+/* An array is an EM_KIND_ARRAY object: slot 0 the length n, then the n elements, one after
+ * another in the slots. An element is one `em_word`, or, in an array of a record or tuple that the
+ * emitter holds by value, the bytes of the value: `value_size` in the array's descriptor says
+ * which. The layout and the word reads are here rather than in `emela_runtime.c` because a
+ * program's inner loops call them once per element. Through a call, neither the length nor a
+ * bounds test folds into the loop around it, and neither the C compiler nor the LIR can then
+ * hoist or merge them.
+ *
+ * These reads are for an array whose elements are one `em_word`. An array of values held by value
+ * is read by the `_agg` functions below, which copy the element out; the emitter picks between
+ * the two from the element type (`layout::element`).
+ *
+ * The reads are told whether their elements are references (`ref`) instead of reading that from
+ * the descriptor, as `em_array_get` and `em_array_set` still do: the caller knows the element type
+ * statically, and the flag lets the inlined body omit a load and a branch per element. An array is
+ * made with a descriptor that says the same (`em_array_from_list`, `em_array_concat`), so both
+ * ways agree. */
+#define EM_ARRAY_LEN(a) ((a)->slots[0].l)
+#define EM_ARRAY_REFS(a) ((a)->hdr.desc->refs[0] != 0)
+static inline int32_t em_array_size(em_ref a) { return (int32_t)EM_ARRAY_LEN(a); }
+em_ref em_array_get(em_ref a, int32_t index);
+/* The Core IR fusion of `Option.or(Array.get(a, index), d)`. `d` is borrowed; a reference
+ * result (the element or `d`) is owned once more. */
+static inline em_word em_array_get_or(em_ref a, int32_t index, bool ref, em_word d) {
+  if (index < 0 || index >= EM_ARRAY_LEN(a)) {
+    if (ref) em_dup(d.p);
+    return d;
+  }
+  if (ref) em_dup(a->slots[1 + index].p);
+  return a->slots[1 + index];
+}
+/* The Core IR fusion of `match Array.get(a, index)`: the caller has checked that `index` is in
+ * range. A reference result is owned once more. */
+static inline em_word em_array_load_unchecked(em_ref a, int32_t index, bool ref) {
+  if (ref) em_dup(a->slots[1 + index].p);
+  return a->slots[1 + index];
+}
+em_ref em_array_set(em_ref a, int32_t index, em_word value);
+em_ref em_array_slice(em_ref a, int32_t from, int32_t to);
+em_ref em_array_concat(em_ref parts, const em_desc *desc);
+/* The same for an array whose elements are records or tuples held by value (`em_a3` in
+ * `main.c`): the bytes of each element are stored inline. `elem` is the descriptor of one element,
+ * for the box that takes it out of the array (a box is an object whose slots are the bytes). */
+em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem);
+em_ref em_array_to_list_agg(em_ref a, const em_desc *elem);
+void em_array_get_or_agg(em_ref a, int32_t index, const void *d, void *out);
+void em_array_load_unchecked_agg(em_ref a, int32_t index, void *out);
+em_ref em_array_set_agg(em_ref a, int32_t index, const void *value);
+/* The box of a value held by value: slots that are the bytes of the value. */
+em_ref em_box_value(const void *value, const em_desc *desc);
+em_ref em_int_to_string(int32_t n);
+em_ref em_int_parse(em_ref s);
+em_ref em_int_checked_add(int32_t a, int32_t b);
+em_ref em_int_checked_sub(int32_t a, int32_t b);
+em_ref em_int64_to_string(int64_t n);
+em_ref em_int64_checked_add(int64_t a, int64_t b);
+em_ref em_int64_checked_sub(int64_t a, int64_t b);
+/* The unsigned types (`[api.uint8]`, `[api.uint]`, `[api.uint64]`). A UInt8 or a UInt is held as
+ * its bits in an `int32_t`, and a UInt64 in an `int64_t`. */
+em_ref em_uint_to_string(int32_t n);
+em_ref em_uint64_to_string(int64_t n);
+/* `parse` of UInt8 and UInt: decimal digits with an optional `+`, at most `max`. */
+em_ref em_uint_parse(em_ref s, uint32_t max);
+em_ref em_uint64_parse(em_ref s);
+/* `Some(n)` if `lo <= n <= hi`, else `None`; for the conversions that give an Option. */
+em_ref em_int_in_range(int32_t n, int32_t lo, int32_t hi);
+em_ref em_int64_to_uint_in_range(int64_t n, int64_t lo, int64_t hi);
+/* `Some(n)` if `n` is not negative as an `int64_t`: `UInt64.from_int64` and `UInt64.to_int64`. */
+em_ref em_int64_if_nonnegative(int64_t n);
+em_ref em_uint64_to_uint(int64_t n);
+em_ref em_uint8_checked_add(int32_t a, int32_t b);
+em_ref em_uint_checked_add(int32_t a, int32_t b);
+em_ref em_uint_checked_sub(int32_t a, int32_t b);
+em_ref em_uint64_checked_add(int64_t a, int64_t b);
+em_ref em_uint64_checked_sub(int64_t a, int64_t b);
+em_ref em_float_to_string(double x);
+em_ref em_float_parse(em_ref s);
+int32_t em_float_floor(double x);
+int32_t em_float_ceil(double x);
+int32_t em_float_round(double x);
+int32_t em_float_truncate(double x);
+em_ref em_show_string(em_ref s);
+void em_debug_print(em_ref s);
+/* Writes `n` bytes, and `\n` when `newline`, to standard output or standard error, handling a
+ * closed one as `[api.std.process]` says. Also called by the bundled `std/console.c` and
+ * `std/process.c`, which declare them, since they are not part of `emela.h`. */
+void em_write_stdout(const char *bytes, size_t n, bool newline);
+void em_write_stderr(const char *bytes, size_t n, bool newline);
+
+/* ---- The host boundary (spec 12.4, 12.5) ---- */
+
+/* The bytes of a String for C, or NULL (with a pending defect) if it contains U+0000. */
+const char *em_cstr(em_ref s);
+/* A String from a host string (`malloc`ed, freed here); invalid UTF-8 becomes U+FFFD. NULL is a
+ * defect naming the external function. */
+em_ref em_from_host_string(char *s, const char *function);
+/* The bytes and the number of bytes of a Bytes, for a host function's two parameters. */
+const uint8_t *em_bytes_data(em_ref b);
+size_t em_bytes_len(em_ref b);
+/* A Bytes from a host's `em_bytes` (`data` is `malloc`ed, freed here). A NULL `data` with a
+ * length, and a length above 2^31 - 1, are defects naming the external function, and return
+ * NULL. */
+em_ref em_from_host_bytes(em_bytes r, const char *function);
+
+/* ---- `suspend fn` external functions (spec 12.6) ----
+ *
+ * The wrapper of such a function makes a task (`em_task_new`, with the kind of host value it
+ * returns and the function's name), calls the host function with it and then calls
+ * `em_task_end`: if the task was completed in place, that returns the value (or leaves a defect
+ * pending); otherwise it starts a suspension that waits for the completion. */
+
+enum {
+  EM_HOST_UNIT = 0,
+  EM_HOST_INT = 1,
+  EM_HOST_INT64 = 2,
+  EM_HOST_FLOAT = 3,
+  EM_HOST_BOOL = 4,
+  EM_HOST_STRING = 5,
+  EM_HOST_HANDLE = 6,
+  EM_HOST_BYTES = 7,
+  EM_HOST_UINT8 = 8,
+  EM_HOST_UINT = 9,
+  EM_HOST_UINT64 = 10,
+};
+
+em_task *em_task_new(int32_t kind, const char *function);
+/* Keeps `s` (a String or Bytes argument, borrowed) alive until the task is freed after its
+ * completion: the host may use its bytes until then (spec 12.4). */
+void em_task_keep(em_task *task, em_ref s);
+em_word em_task_end(em_task *task);
+
+/* ---- Suspension (spec 14.5; the Heap IR's state machines) ----
+ *
+ * A suspending function returns as usual, or comes back suspended: then `em_suspending` is set
+ * and each suspending function on the way out pushes a frame of its own (`em_frame_push`) onto
+ * the continuation being captured, innermost first, and returns. The runtime's driver loop takes
+ * the continuation and later resumes it frame by frame: it pops a frame and calls its resume
+ * function with the input (a value; a failure or defect in the pending slots), so resuming never
+ * nests on the C stack.
+ *
+ * A frame is an object of `3 + n` slots: slot 0 its resume function, slot 1 the state (the
+ * resume point), slot 2 the next (outer) frame, then the n saved variables. */
+
+/* Whether a suspension is bubbling up. */
+extern bool em_suspending;
+
+/* The value representations, for the runtime functions that move values of any type. */
+enum { EM_REPR_VOID = 0, EM_REPR_I32 = 1, EM_REPR_I64 = 2, EM_REPR_F64 = 3, EM_REPR_REF = 4 };
+
+typedef em_word (*em_resume_fn)(em_ref frame, em_word in);
+
+em_ref em_frame_new(const em_desc *desc, em_resume_fn resume, int32_t state, size_t nsaved);
+/* Pushes the frame onto the continuation being captured (as the outermost so far). */
+void em_frame_push(em_ref frame);
+/* Frees a frame whose saved variables were moved out: only the shell, since only the
+ * continuation points to a frame. A frame dropped without being resumed goes through `em_drop`. */
+void em_frame_free(em_ref frame);
+
+/* A suspending call in a non-suspending function (spec 8.7). If it comes back suspended, the
+ * continuation will never be resumed: it is unwound at once as interrupted (spec 14.5), and the
+ * interruption is the pending defect. */
+void em_sync_enter(void);
+void em_sync_leave(void);
+
+/* RuntimeOp::Yield and YieldPerform: the fairness yield before a suspending call (spec 11.1). */
+void em_yield(bool perform);
+/* RuntimeOp::Hold and Unhold: a release that may suspend is not interrupted (spec 11.4). */
+void em_hold(void);
+void em_unhold(void);
+
+/* A call of a `suspend fn` operation: `em_resume_new` makes the resume function value passed as
+ * the implementation's last argument (the caller keeps a second reference), and after the call
+ * `em_perform_end` returns the value to continue with (or a pending failure or defect), or
+ * starts a suspension. Consumes the caller's reference. */
+em_ref em_resume_new(em_ref handler, const char *op, int32_t repr);
+em_word em_perform_end(em_ref resume);
+
+/* ---- Fibers (spec chapter 11) ----
+ *
+ * Arguments are borrowed. `repr` is the representation of the value type `A`. */
+
+em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
+em_ref em_fiber_fork(em_ref scope, em_ref f);
+em_ref em_fiber_deferred(void);
+em_word em_fiber_join(em_ref fiber, int32_t repr);
+em_ref em_fiber_attempt(em_ref f, int32_t repr);
+int32_t em_deferred_complete(em_ref d, em_word value, int32_t repr);
+em_word em_deferred_await(em_ref d, int32_t repr);
+em_ref em_deferred_poll(em_ref d, int32_t repr);
+em_ref em_fiber_semaphore(int32_t permits);
+em_ref em_fiber_queue(int32_t capacity);
+void em_semaphore_acquire(em_ref s, int32_t n);
+int32_t em_semaphore_try_acquire(em_ref s, int32_t n);
+void em_semaphore_release(em_ref s, int32_t n);
+int32_t em_semaphore_available(em_ref s);
+em_word em_queue_offer(em_ref q, em_word value, int32_t repr);
+em_word em_queue_take(em_ref q, int32_t repr);
+int32_t em_queue_try_offer(em_ref q, em_word value, int32_t repr);
+em_ref em_queue_poll(em_ref q, int32_t repr);
+int32_t em_queue_size(em_ref q);
+void em_queue_close(em_ref q);
+int32_t em_cause_kind(em_ref c);
+em_ref em_cause_to_string(em_ref c);
+void em_cause_raise(em_ref c);
+
+/* Runs `entry` (main or a test function, returning a value of representation `repr`) as the
+ * root fiber of a run until the run ends (spec 14.5). Afterwards a failure or defect that ended
+ * it is pending (an interruption is a defect of its own kind). */
+void em_run(em_word (*entry)(void), int32_t repr);
+
+/* ---- The program ---- */
+
+/* Starts the runtime. Later calls do nothing: an exported function called before main starts it
+ * (`[target.native.export]`). `argv[1]` and after are the arguments that `Args` of `Std.Process`
+ * returns; the test executable passes none (`[cmd.test.output]`). */
+void em_start(int argc, char **argv);
+
+/* ---- Exported functions (`[target.native.export]`) ----
+ *
+ * The C function of an exported function calls `em_export_enter`, stores its arguments, runs a
+ * thunk with `em_run` (one launch) and then calls `em_export_leave`. The thunk converts the
+ * arguments, calls the Emela function and converts its value back, so a defect while converting
+ * is a defect of the launch. */
+
+/* A call while a launch is running on this thread is a defect, reported as main's defect is
+ * (`defect: ...`, exit code 101). Otherwise starts the runtime if it has not started. */
+void em_export_enter(const char *function);
+/* Ends the process as main's end does if the launch ended with a defect. */
+void em_export_leave(void);
+/* A String from a string the host owns (copied; invalid UTF-8 becomes U+FFFD). NULL is a defect
+ * naming the exported function, and returns NULL. */
+em_ref em_from_export_string(const char *s, const char *function);
+/* A `malloc`ed NUL-terminated copy of `s` for the host, consuming `s`. U+0000 is a defect, and
+ * returns NULL. */
+char *em_to_export_string(em_ref s);
+/* A Bytes from bytes the host owns (copied). A NULL `data` with a length, and a length above
+ * 2^31 - 1, are defects naming the exported function, and return NULL. */
+em_ref em_from_export_bytes(const uint8_t *data, size_t len, const char *function);
+/* A `malloc`ed copy of `b` for the host (NULL `data` for no bytes), consuming `b`. */
+em_bytes em_to_export_bytes(em_ref b);
+/* Reports how the test function that just returned ended, as a line of the test runner protocol
+ * on stdout, and clears a pending defect or failure. */
+void em_test_result(const char *name);
+void em_test_done(void);
+/* Ends the run: reports a pending defect (`defect: ...`, 101) or failure (`error: ...`, 1),
+ * releases what the runtime holds and, with the environment variable EMELA_LEAK_CHECK set (or
+ * the runtime compiled with -DEMELA_LEAK_CHECK), reports live allocations (exit code 99).
+ * Returns the exit code: otherwise 0, or the `ExitCode` that main returned (`em_set_exit_code`).
+ * `cleanup` releases the program's const values. */
+int em_exit(void (*cleanup)(void));
+
+/* ---- Measurement builds ----
+ *
+ * Two preprocessor definitions add diagnostics for measurements to the runtime's compilation (a
+ * build passes them to the C compiler, for example in EMELA_CC_ARGS). Neither is part of the
+ * language; a normal build has neither.
+ *
+ * - `-DEMELA_LEAK_CHECK` makes the leak check of `em_exit` unconditional. Without it the check
+ *   runs only when the environment variable EMELA_LEAK_CHECK is set.
+ * - `-DEMELA_ALLOC_STATS` counts the objects allocated for each descriptor name and, at exit,
+ *   prints the counts on standard error, the most numerous first and ties by name, then their
+ *   total: one `emela-alloc NAME COUNT` line per name and a last `emela-alloc-total COUNT`. The
+ *   report is a diagnostic, so the build pays for it: a table and a call in `em_alloc` that a
+ *   normal build does not have. */
+
+#endif
+"##
