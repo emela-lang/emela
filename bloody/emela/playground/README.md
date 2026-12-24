@@ -19,6 +19,7 @@ let replies = session.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initializ
 | `tests/main.rs` | `tests/main_tests.blood` |
 | `tests/api.rs` | `tests/api_tests.blood` |
 | `tests/lsp.rs` | `tests/lsp_tests.blood` |
+| (none) | `oracle/` (the comparison with the Rust crate) |
 
 ## Differences from the Rust code
 
@@ -42,3 +43,10 @@ The JSON is the Rust crate's, byte for byte. The shape follows Blood:
 ```sh
 blood test emela/playground
 ```
+
+## Oracle comparison
+
+`oracle/compare.py` sends the same commands (`check`, `format`, `compile`, and language server
+sessions) to `oracle/main.blood` and to the Rust crate driven by `oracle/src/main.rs`, and
+compares every result byte for byte; see its docstring. The one known difference is the message
+of an `InvalidParams` error, which comes from `emela.lsp` and `blsp`.
