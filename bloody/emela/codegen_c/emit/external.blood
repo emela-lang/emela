@@ -1,0 +1,245 @@
+/// External functions (spec 12.4): how their values cross to C and the bodies that call the host.
+namespace emela.codegen_c.emit
+
+/// How an external function's value crosses to C (spec 12.4).
+@derive(Copy, Eq)
+pub enum HostTy {
+    Int
+    Int64
+    /// The unsigned types cross as the C unsigned types of their width; inside, a value is its
+    /// bits in the signed type of its representation (`emela.lir.repr_of`).
+    UInt8
+    UInt
+    UInt64
+    Float
+    Bool
+    String
+    /// Two C parameters, the bytes and their number, and `em_bytes` as a return value.
+    Bytes
+    Unit
+    Handle
+}
+
+/// The C types of the parameters a value of this type takes, in order.
+pub fn HostTy.params(t: HostTy) -> Vec<str> {
+    match t {
+        .Int => ["int32_t"]
+        .Int64 => ["int64_t"]
+        .UInt8 => ["uint8_t"]
+        .UInt => ["uint32_t"]
+        .UInt64 => ["uint64_t"]
+        .Float => ["double"]
+        .Bool => ["bool"]
+        .String => ["const char *"]
+        .Bytes => ["const uint8_t *", "size_t"]
+        .Unit => ["void"]
+        .Handle => ["void *"]
+    }
+}
+
+pub fn HostTy.ret(t: HostTy) -> str {
+    match t {
+        .String => "char *"
+        .Bytes => "em_bytes"
+        _ => t.params()[0].clone()
+    }
+}
+
+/// The cast that turns a C value of this type into its bits in the representation, for an
+/// unsigned type; empty for the others.
+pub fn HostTy.to_bits(t: HostTy) -> str {
+    match t {
+        .UInt8 | .UInt => "(int32_t)"
+        .UInt64 => "(int64_t)"
+        _ => ""
+    }
+}
+
+/// The cast that turns the bits of a value of this type back into the C type, for an unsigned
+/// type; empty for the others. The inverse of [[emela.codegen_c.emit.HostTy.to_bits]].
+pub fn HostTy.to_c(t: HostTy) -> str {
+    match t {
+        .UInt8 => "(uint8_t)"
+        .UInt => "(uint32_t)"
+        .UInt64 => "(uint64_t)"
+        _ => ""
+    }
+}
+
+/// The suffixes of the names of the C parameters a value of this type takes, in order.
+pub fn HostTy.suffixes(t: HostTy) -> Vec<str> {
+    match t {
+        .Bytes => ["_data", "_len"]
+        _ => [""]
+    }
+}
+
+/// An external function: converts the arguments for C, calls the host function and converts the
+/// result back (spec 12.4). The arguments are borrowed.
+pub fn Emitter.external(mut e: Emitter, m: emela.lir.Module, mut out: emela.codegen_c.writer.Writer, id: emela.lir.FnId, f: emela.lir.Function, ext: emela.core.External) {
+    out.comment("external ${f.name}")
+    let sig = e.signature(m, id, f, "")
+    out.static_func_begin(sig)
+    e.external_body(m, mut out, f, ext)
+    out.end()
+}
+
+pub fn Emitter.external_body(mut e: Emitter, m: emela.lir.Module, mut w: emela.codegen_c.writer.Writer, f: emela.lir.Function, ext: emela.core.External) {
+    let ret = e.repr(m, f.ret)
+    let dummy = dummy(.Scalar(ret), e.values)
+    let .Some(binding) = ext.binding("c") else {
+        let msg = "external function `${emela.codegen_c.check.display_name(f.name)}` is not available on this target"
+        w.stmt(emela.codegen_c.writer.call("em_raise_cstr", [emela.codegen_c.names.string_literal(msg)]))
+        w.ret(dummy)
+        return
+    }
+    let host: str = match binding.host {
+        .Global(name) => name.clone()
+        .Import { module, name } => {
+            match module {
+                .Bundled(path) => {
+                    if !e.bundled.contains(path) {
+                        e.bundled.push(path.clone())
+                    }
+                }
+                .File(path) => {
+                    if !e.host_files.contains(path) {
+                        e.host_files.push(path.clone())
+                    }
+                }
+                .Named(_) => {}
+            }
+            name.clone()
+        }
+    }
+    if !emela.codegen_c.names.is_c_identifier(host) {
+        e.errors.push(emela.codegen_c.CError.new(.Unsupported, "`$host` in `@external(c, ...)` of `${f.name}` is not a C function name"))
+    }
+    let params: Vec<(emela.lir.VarId, HostTy)> = []
+    for p in f.params {
+        match e.host_ty(m, f.var(p).ty) {
+            .Some(t) => params.push((p, t))
+            .None => {
+                e.host_type_error(m, f, f.var(p).ty)
+                return
+            }
+        }
+    }
+    let ret_ty: HostTy = if f.ret == emela.core.TypeId.UNIT || f.ret == emela.core.TypeId.NEVER {
+        .Unit
+    } else {
+        match e.host_ty(m, f.ret) {
+            .Some(t) => t
+            .None => {
+                e.host_type_error(m, f, f.ret)
+                return
+            }
+        }
+    }
+    if e.host_names.insert(host.clone()) {
+        let ps: Vec<str> = []
+        for (_, t) in params {
+            for x in t.params() {
+                ps.push(x.clone())
+            }
+        }
+        // A `suspend fn` takes the task last and completes it later (spec 12.6).
+        if f.suspends {
+            ps.push("em_task *")
+        }
+        let r: str = if f.suspends { "void" } else { ret_ty.ret() }
+        e.host_protos.extern_proto(emela.codegen_c.writer.signature(r, host, ps))
+    }
+    let host_args: Vec<str> = []
+    for i in 0..params.len() {
+        let (p, t) = params[i]
+        let v = var(p)
+        match t {
+            .String => {
+                let c = "c$i"
+                w.decl("const char *", c, .Some(emela.codegen_c.writer.call("em_cstr", [v])))
+                w.if_return("$c == NULL", dummy)
+                host_args.push(c)
+            }
+            // The runtime's own bytes, without a copy (`[ext.boundary]`).
+            .Bytes => {
+                host_args.push(emela.codegen_c.writer.call("em_bytes_data", [v.clone()]))
+                host_args.push(emela.codegen_c.writer.call("em_bytes_len", [v]))
+            }
+            .Bool => host_args.push("($v != 0)")
+            .Handle => host_args.push(emela.codegen_c.writer.call("em_host_get", [v]))
+            _ => host_args.push("${t.to_c()}$v")
+        }
+    }
+    let name = emela.codegen_c.names.string_literal(emela.codegen_c.check.display_name(f.name))
+    if f.suspends {
+        let kind: str = match ret_ty {
+            .Unit => "EM_HOST_UNIT"
+            .Int => "EM_HOST_INT"
+            .Int64 => "EM_HOST_INT64"
+            .UInt8 => "EM_HOST_UINT8"
+            .UInt => "EM_HOST_UINT"
+            .UInt64 => "EM_HOST_UINT64"
+            .Float => "EM_HOST_FLOAT"
+            .Bool => "EM_HOST_BOOL"
+            .String => "EM_HOST_STRING"
+            .Bytes => "EM_HOST_BYTES"
+            .Handle => "EM_HOST_HANDLE"
+        }
+        w.decl("em_task *", "task", .Some(emela.codegen_c.writer.call("em_task_new", [kind, name])))
+        // The host may use the bytes of a String or Bytes argument until the task completes,
+        // after the waiting fiber has been interrupted and its frames dropped the arguments too
+        // (`[ext.boundary]`), so the task holds a reference to each.
+        for (p, t) in params {
+            if t == .String || t == .Bytes {
+                w.stmt(emela.codegen_c.writer.call("em_task_keep", ["task", var(p)]))
+            }
+        }
+        host_args.push("task")
+        w.stmt(emela.codegen_c.writer.call(host, host_args))
+        if ret == .Void {
+            w.stmt("em_task_end(task)")
+        } else {
+            w.ret(.Some("em_task_end(task).${acc(ret)}"))
+        }
+        return
+    }
+    let host_call = emela.codegen_c.writer.call(host, host_args)
+    match ret_ty {
+        .Unit => {
+            w.stmt(host_call)
+            w.ret(dummy)
+        }
+        .String => w.ret(.Some(emela.codegen_c.writer.call("em_from_host_string", [host_call, name])))
+        .Bytes => w.ret(.Some(emela.codegen_c.writer.call("em_from_host_bytes", [host_call, name])))
+        .Bool => w.ret(.Some("$host_call ? 1 : 0"))
+        .Handle => w.ret(.Some(emela.codegen_c.writer.call("em_host_box", [host_call])))
+        _ => w.ret(.Some("${ret_ty.to_bits()}$host_call"))
+    }
+}
+
+pub fn Emitter.host_ty(e: Emitter, m: emela.lir.Module, ty: emela.core.TypeId) -> Option<HostTy> {
+    match m.core.ty(ty) {
+        .Int => .Some(.Int)
+        .Int64 => .Some(.Int64)
+        .UInt8 => .Some(.UInt8)
+        .UInt => .Some(.UInt)
+        .UInt64 => .Some(.UInt64)
+        .Float => .Some(.Float)
+        .Bool => .Some(.Bool)
+        .String => .Some(.String)
+        .Bytes => .Some(.Bytes)
+        .Unit | .Never => .Some(.Unit)
+        .Enum(id, _) if m.core.enums[id.index()].external => .Some(.Handle)
+        _ => .None
+    }
+}
+
+pub fn Emitter.host_type_error(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, ty: emela.core.TypeId) {
+    let name = emela.lir.core_ty(m.core, ty)
+    if m.core.ty(ty) is .Fn(_) {
+        e.errors.push(emela.codegen_c.CError.new(.Callback, "external function `${f.name}` takes a callback, which target `native` does not support yet"))
+    } else {
+        e.errors.push(emela.codegen_c.CError.new(.Unsupported, "external function `${f.name}` uses the type $name, which cannot cross to C"))
+    }
+}

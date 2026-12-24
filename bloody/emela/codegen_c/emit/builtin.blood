@@ -1,0 +1,310 @@
+/// Builtin operations, emitted inline or as calls into the runtime.
+namespace emela.codegen_c.emit
+
+pub fn Emitter.builtin(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, op: emela.core.Builtin, args: [emela.lir.Operand]) {
+    let a = e.operands(args)
+    let expr: str = match op {
+        .StringLength => emela.codegen_c.writer.call("em_string_length", a)
+        .StringByteSize => emela.codegen_c.writer.call("em_string_byte_size", a)
+        .StringAppend => emela.codegen_c.writer.call("em_string_append", a)
+        .StringContains => emela.codegen_c.writer.call("em_string_contains", a)
+        .StringStartsWith => emela.codegen_c.writer.call("em_string_starts_with", a)
+        .StringEndsWith => emela.codegen_c.writer.call("em_string_ends_with", a)
+        .StringSplit => emela.codegen_c.writer.call("em_string_split", a)
+        .StringChars => emela.codegen_c.writer.call("em_string_chars", a)
+        .StringJoin => emela.codegen_c.writer.call("em_string_join", a)
+        .StringTrim => emela.codegen_c.writer.call("em_string_trim", a)
+        .StringCodePoints => emela.codegen_c.writer.call("em_string_code_points", a)
+        .StringFromCodePoint => emela.codegen_c.writer.call("em_string_from_code_point", a)
+        .StringAsciiLower => emela.codegen_c.writer.call("em_string_ascii_lower", a)
+        .StringAsciiUpper => emela.codegen_c.writer.call("em_string_ascii_upper", a)
+        // A Bytes has the representation of a String (a byte length and the bytes), so the size
+        // and the steps between text and bytes are those of a String.
+        .BytesSize => emela.codegen_c.writer.call("em_string_byte_size", a)
+        .BytesFromList => emela.codegen_c.writer.call("em_bytes_from_list", a)
+        .BytesToList => emela.codegen_c.writer.call("em_bytes_to_list", a)
+        .BytesGet => emela.codegen_c.writer.call("em_bytes_get", a)
+        .BytesSlice => emela.codegen_c.writer.call("em_bytes_slice", a)
+        .BytesConcat => emela.codegen_c.writer.call("em_bytes_concat", a)
+        .BytesEncodeUtf8 | .BytesDecodeValidUtf8 => emela.codegen_c.writer.call("em_bytes_same", a)
+        // Arrays (`[api.std.array]`): the runtime reads from an array's descriptor whether its
+        // elements are references, and an array of a value holds the structs inline, so the
+        // descriptor also says the size of one.
+        .ArrayFromList | .ArrayConcat => {
+            let dst_ty: Option<emela.core.TypeId> = match dst {
+                .Some(d) => .Some(f.var(d).ty)
+                .None => .None
+            }
+            let desc = e.array_of(m, dst_ty)
+            let name: str = if op == .ArrayFromList { "em_array_from_list" } else { "em_array_concat" }
+            emela.codegen_c.writer.call(name, [a[0].clone(), desc])
+        }
+        .ArrayToList => match e.elem_of(m, f, args[0]) {
+            .Some(i) => {
+                let elem = e.elem_desc(i)
+                emela.codegen_c.writer.call("em_array_to_list_agg", [a[0].clone(), elem])
+            }
+            .None => emela.codegen_c.writer.call("em_array_to_list", a)
+        }
+        .ArraySize => emela.codegen_c.writer.call("em_array_size", a)
+        .ArrayGet => match e.elem_of(m, f, args[0]) {
+            .Some(i) => {
+                let elem = e.elem_desc(i)
+                emela.codegen_c.writer.call("em_array_get_agg", [a[0].clone(), a[1].clone(), elem])
+            }
+            .None => emela.codegen_c.writer.call("em_array_get", a)
+        }
+        // The Core IR fusions of `Option.or(Array.get(..), d)` and `match Array.get(..)`. They
+        // return a word, unpacked into the destination's representation; a value is written to
+        // the destination directly.
+        .ArrayGetOr => match e.elem_of(m, f, args[0]) {
+            .Some(_) => {
+                let .Some(d) = dst else {
+                    e.internal("get_or without a destination in ${f.name}")
+                    return
+                }
+                let default = e.operand(args[2])
+                cx.w.stmt(emela.codegen_c.writer.call("em_array_get_or_agg", [a[0].clone(), a[1].clone(), "&$default", "&${var(d)}"]))
+                return
+            }
+            .None => {
+                // A word array: `ref` is the static answer the inline read would otherwise read
+                // from the descriptor (see `elem_refs`).
+                let refs = e.elem_refs(m, f, args, a[0].clone())
+                let default = e.word(m, f, args[2])
+                let value = emela.codegen_c.writer.call("em_array_get_or", [a[0].clone(), a[1].clone(), refs, default])
+                match dst {
+                    .Some(d) => "$value.${acc(f.var(d).repr)}"
+                    .None => value
+                }
+            }
+        }
+        .ArrayLoadUnchecked => match e.elem_of(m, f, args[0]) {
+            .Some(_) => {
+                let .Some(d) = dst else {
+                    e.internal("a load without a destination in ${f.name}")
+                    return
+                }
+                cx.w.stmt(emela.codegen_c.writer.call("em_array_load_unchecked_agg", [a[0].clone(), a[1].clone(), "&${var(d)}"]))
+                return
+            }
+            .None => {
+                let refs = e.elem_refs(m, f, args, a[0].clone())
+                let value = emela.codegen_c.writer.call("em_array_load_unchecked", [a[0].clone(), a[1].clone(), refs])
+                match dst {
+                    .Some(d) => "$value.${acc(f.var(d).repr)}"
+                    .None => value
+                }
+            }
+        }
+        // Consumes the array (`heap.rc`); the value is passed as a word, or as the struct.
+        .ArraySet => match e.elem_of(m, f, args[0]) {
+            .Some(_) => {
+                let value = e.operand(args[2])
+                emela.codegen_c.writer.call("em_array_set_agg", [a[0].clone(), a[1].clone(), "&$value"])
+            }
+            .None => {
+                let value = e.word(m, f, args[2])
+                emela.codegen_c.writer.call("em_array_set", [a[0].clone(), a[1].clone(), value])
+            }
+        }
+        // The Core IR fusion of `Array.from_list(List.map(List.range(lo, hi), f))`: one array,
+        // filled by calling `f` for each position. `f` is pure and takes one `Int`, so the
+        // closure call is the environment and that value, returning the element's
+        // representation. `em_array_new` leaves the elements uninitialized, so a defect from `f`
+        // stops the loop at the first one, shortens the array to the elements already written and
+        // releases it: nothing else releases the destination of a statement that defects, because
+        // a destination is not live before its own statement. Nothing else leaves the loop early
+        // (`f` neither fails nor suspends, and the builtin has no interruption point).
+        .ArrayMapRange => {
+            let .Some(d) = dst else {
+                e.internal("`ArrayMapRange` without a destination in ${f.name}")
+                return
+            }
+            let .Array(elem_ty) = m.core.ty(f.var(d).ty) else {
+                e.internal("`ArrayMapRange` without an array destination in ${f.name}")
+                return
+            }
+            // The element is the type argument of the array: a record or tuple held by value
+            // gives a struct to the closure and a stride to the array; a type parameter that
+            // became `()` after monomorphization has no representation, so the loop calls `f` for
+            // each position and stores nothing (the slots stay zero).
+            let elem = e.ct(m, elem_ty)
+            let elem_c = e.cty(elem)
+            let desc = e.array_of(m, .Some(f.var(d).ty))
+            let array = var(d)
+            let lo = "${array}_lo"
+            let hi = "${array}_hi"
+            let fun = "${array}_f"
+            let count = "${array}_n"
+            let i = "${array}_i"
+            // The count is 64-bit, as in the runtime's array functions: `hi - lo` is exact there
+            // even for a range longer than `Int.MAX` (which cannot be an array anyway, and is out
+            // of memory). The argument stays an `Int` by wrapping, as `i + 1` does.
+            let step = "(($elem_c (*)(em_ref, int32_t))em_closure_fn($fun))($fun, (int32_t)((uint32_t)$lo + (uint32_t)$i))"
+            cx.w.block_begin()
+            cx.w.decl("int32_t", lo, .Some(a[0].clone()))
+            cx.w.decl("int32_t", hi, .Some(a[1].clone()))
+            cx.w.decl("em_ref", fun, .Some(a[2].clone()))
+            cx.w.decl("int64_t", count, .Some("(int64_t)$hi - (int64_t)$lo"))
+            cx.w.decl("int64_t", i, .Some("0"))
+            cx.w.if_begin("$count < 0")
+            cx.w.assign(count, "0")
+            cx.w.end()
+            cx.w.assign(array, emela.codegen_c.writer.call("em_array_new", [count.clone(), desc]))
+            cx.w.for_begin("$i = 0", "$i < $count", "$i++")
+            match elem {
+                .Scalar(.Void) => cx.w.stmt(step)
+                // One element per slot, of an array that the descriptor sized.
+                .Scalar(r) => cx.w.assign("$array->slots[1 + $i].${acc(r)}", step)
+                // The bytes of the value, one after another from slot 1.
+                .Agg(_) => cx.w.assign("(($elem_c *)&$array->slots[1])[$i]", step)
+            }
+            // A defect from `f` (nobody wrote it into the type) ends the loop where it happens:
+            // the elements from `i` on were never written, so the length becomes the count
+            // written. The array is the statement's destination, which a landing does not own on
+            // the defect path (a destination is not live before its own statement), so the array
+            // is released here, and the landing unwinds without it.
+            cx.w.if_begin("em_defect != NULL")
+            cx.w.assign("$array->slots[0].l", i)
+            cx.w.stmt(emela.codegen_c.writer.call("em_drop", [array]))
+            cx.w.stmt("break")
+            cx.w.end()
+            cx.w.end()
+            cx.w.end()
+            return
+        }
+        .ArraySlice => emela.codegen_c.writer.call("em_array_slice", a)
+        .IntToString => emela.codegen_c.writer.call("em_int_to_string", a)
+        .IntParse => emela.codegen_c.writer.call("em_int_parse", a)
+        .IntCheckedAdd => emela.codegen_c.writer.call("em_int_checked_add", a)
+        .IntCheckedSub => emela.codegen_c.writer.call("em_int_checked_sub", a)
+        // An unsigned value is its bits (`emela.lir.repr_of`), so the bitwise operations are
+        // those of the signed types, and inverting a UInt8 keeps its low 8 bits.
+        .IntBitAnd | .Int64BitAnd | .UInt8BitAnd | .UIntBitAnd | .UInt64BitAnd => "(${a[0]} & ${a[1]})"
+        .IntBitOr | .Int64BitOr | .UInt8BitOr | .UIntBitOr | .UInt64BitOr => "(${a[0]} | ${a[1]})"
+        .IntBitXor | .Int64BitXor | .UInt8BitXor | .UIntBitXor | .UInt64BitXor => "(${a[0]} ^ ${a[1]})"
+        .IntBitNot | .Int64BitNot | .UIntBitNot | .UInt64BitNot => "(~${a[0]})"
+        .UInt8BitNot => "(~${a[0]} & 0xFF)"
+        // A constant amount below the width is the C operator: no negative amount to reject and
+        // no clamping to do. Left shifts and unsigned right shifts go through the unsigned type,
+        // where C defines every result.
+        .IntShiftLeft => if const_amount(args, 32) { "(int32_t)((uint32_t)${a[0]} << ${a[1]})" } else { emela.codegen_c.writer.call("em_ishl", a) }
+        .IntShiftRight => if const_amount(args, 32) { "(${a[0]} >> ${a[1]})" } else { emela.codegen_c.writer.call("em_ishr", a) }
+        .IntShiftRightUnsigned => if const_amount(args, 32) { "(int32_t)((uint32_t)${a[0]} >> ${a[1]})" } else { emela.codegen_c.writer.call("em_iushr", a) }
+        .Int64ShiftLeft => if const_amount(args, 64) { "(int64_t)((uint64_t)${a[0]} << ${a[1]})" } else { emela.codegen_c.writer.call("em_lshl", a) }
+        .Int64ShiftRight => if const_amount(args, 64) { "(${a[0]} >> ${a[1]})" } else { emela.codegen_c.writer.call("em_lshr", a) }
+        .Int64ShiftRightUnsigned => if const_amount(args, 64) { "(int64_t)((uint64_t)${a[0]} >> ${a[1]})" } else { emela.codegen_c.writer.call("em_lushr", a) }
+        .Int64FromInt => "(int64_t)${a[0]}"
+        .Int64ToString => emela.codegen_c.writer.call("em_int64_to_string", a)
+        .Int64ToInt => "(int32_t)(uint32_t)(uint64_t)${a[0]}"
+        .Int64CheckedAdd => emela.codegen_c.writer.call("em_int64_checked_add", a)
+        .Int64CheckedSub => emela.codegen_c.writer.call("em_int64_checked_sub", a)
+        // A UInt8 is below 256, so shifting it left by 8 or more leaves no low bits, and shifting
+        // it right as a 32-bit value fills with 0.
+        .UInt8ShiftLeft => "(em_ishl(${a[0]}, ${a[1]}) & 0xFF)"
+        .UInt8ShiftRight | .UIntShiftRight => emela.codegen_c.writer.call("em_iushr", a)
+        .UIntShiftLeft => emela.codegen_c.writer.call("em_ishl", a)
+        .UInt64ShiftLeft => emela.codegen_c.writer.call("em_lshl", a)
+        .UInt64ShiftRight => emela.codegen_c.writer.call("em_lushr", a)
+        .UInt8ToInt | .UIntFromIntBits | .UIntToIntBits | .UInt64FromInt64Bits | .UInt64ToInt64Bits => "(${a[0]})"
+        .UInt8FromInt => emela.codegen_c.writer.call("em_int_in_range", [a[0].clone(), "0", "255"])
+        .UInt8FromIntBits => "(${a[0]} & 0xFF)"
+        .UInt8ToString => emela.codegen_c.writer.call("em_int_to_string", a)
+        .UInt8Parse => emela.codegen_c.writer.call("em_uint_parse", [a[0].clone(), "255"])
+        .UInt8CheckedAdd => emela.codegen_c.writer.call("em_uint8_checked_add", a)
+        .UInt8CheckedSub | .UIntCheckedSub => emela.codegen_c.writer.call("em_uint_checked_sub", a)
+        .UIntToInt64 | .UInt64FromUInt => "(int64_t)(uint32_t)${a[0]}"
+        .UIntFromInt64 => emela.codegen_c.writer.call("em_int64_to_uint_in_range", [a[0].clone(), "0", "4294967295LL"])
+        .UIntToString => emela.codegen_c.writer.call("em_uint_to_string", a)
+        .UIntParse => emela.codegen_c.writer.call("em_uint_parse", [a[0].clone(), "4294967295u"])
+        .UIntCheckedAdd => emela.codegen_c.writer.call("em_uint_checked_add", a)
+        .UInt64ToUInt => emela.codegen_c.writer.call("em_uint64_to_uint", a)
+        // Not negative as an Int64 is below 2^63 as a UInt64.
+        .UInt64FromInt64 | .UInt64ToInt64 => emela.codegen_c.writer.call("em_int64_if_nonnegative", a)
+        .UInt64ToString => emela.codegen_c.writer.call("em_uint64_to_string", a)
+        .UInt64Parse => emela.codegen_c.writer.call("em_uint64_parse", a)
+        .UInt64CheckedAdd => emela.codegen_c.writer.call("em_uint64_checked_add", a)
+        .UInt64CheckedSub => emela.codegen_c.writer.call("em_uint64_checked_sub", a)
+        .FloatToString => emela.codegen_c.writer.call("em_float_to_string", a)
+        .FloatFromInt => "(double)${a[0]}"
+        .FloatParse => emela.codegen_c.writer.call("em_float_parse", a)
+        .FloatFloor => emela.codegen_c.writer.call("em_float_floor", a)
+        .FloatCeil => emela.codegen_c.writer.call("em_float_ceil", a)
+        .FloatRound => emela.codegen_c.writer.call("em_float_round", a)
+        .FloatTruncate => emela.codegen_c.writer.call("em_float_truncate", a)
+        .CellNew => {
+            let .Some(d) = dst else {
+                return
+            }
+            let content: emela.lir.Repr = if args.is_empty() { .Void } else { operand_repr(f, args[0]) }
+            let w: str = if args.is_empty() { "(em_word){.l = 0}" } else { e.word(m, f, args[0]) }
+            let desc: str = if content == .Ref { "&em_desc_cell_ref" } else { "&em_desc_cell_val" }
+            cx.w.assign(var(d), emela.codegen_c.writer.call("em_alloc", [desc, "1"]))
+            cx.w.assign("${var(d)}->slots[0]", w)
+            if content == .Ref {
+                cx.w.stmt(emela.codegen_c.writer.call("em_dup", a.slice(0, 1)))
+            }
+            return
+        }
+        .CellGet => {
+            if dst is .Some(d) {
+                let r = f.var(d).repr
+                cx.w.assign(var(d), "${a[0]}->${slot(0, r)}")
+                if r == .Ref {
+                    cx.w.stmt(emela.codegen_c.writer.call("em_dup", [var(d)]))
+                }
+            }
+            return
+        }
+        .CellSet => {
+            if args.len() < 2 {
+                return
+            }
+            match operand_repr(f, args[1]) {
+                .Ref => {
+                    cx.w.stmt(emela.codegen_c.writer.call("em_dup", a.slice(1, 2)))
+                    cx.w.block_begin()
+                    cx.w.decl("em_ref", "old", .Some("${a[0]}->slots[0].p"))
+                    cx.w.assign("${a[0]}->slots[0].p", a[1].clone())
+                    cx.w.stmt("em_drop(old)")
+                    cx.w.end()
+                }
+                .Void => {}
+                r => cx.w.assign("${a[0]}->${slot(0, r)}", a[1].clone())
+            }
+            return
+        }
+        .Panic | .Todo | .AssertFail | .Dbg | .Inspect | .ShowNested | .ShowString | .DebugPrint => {
+            e.internal("builtin ${left_builtin_name(op)} left in ${f.name}")
+            return
+        }
+    }
+    assign(mut cx, dst, expr)
+}
+
+/// The Rust `Debug` name of the builtins the Heap IR passes remove.
+priv fn left_builtin_name(op: emela.core.Builtin) -> str {
+    match op {
+        .Panic => "Panic"
+        .Todo => "Todo"
+        .AssertFail => "AssertFail"
+        .Dbg => "Dbg"
+        .Inspect => "Inspect"
+        .ShowNested => "ShowNested"
+        .ShowString => "ShowString"
+        .DebugPrint => "DebugPrint"
+        _ => "?"
+    }
+}
+
+/// Whether the shift amount (the second argument) is a constant from 0 to below `width`.
+priv fn const_amount(args: [emela.lir.Operand], width: i32) -> bool {
+    if args.len() < 2 {
+        return false
+    }
+    match args[1] {
+        .Const(.Int(by)) => by >= 0 && by < width
+        _ => false
+    }
+}

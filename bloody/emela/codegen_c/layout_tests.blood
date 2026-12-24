@@ -1,0 +1,128 @@
+/// The Rust tests leak the module so that `Values<'static>` can borrow it; here the layouts and
+/// the module are returned together, and the module is passed where the Rust code reads it.
+namespace emela.codegen_c.layout.tests
+
+/// The layouts of a module with one function holding a value of each of `types`.
+priv fn values_with(move core: emela.core.Module, types: [emela.core.TypeId]) -> emela.codegen_c.layout.Values {
+    let m = emela.lir.Module.new(move core)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    for ty in types {
+        let _ = b.assign("v", ty, .Const(.Unit))
+    }
+    b.term(.Return(.None))
+    let f = b.finish()
+    let _ = m.add(f)
+    emela.codegen_c.layout.Values.new(m)
+}
+
+priv fn record(mut core: emela.core.Module, name: str, fields: Vec<(str, emela.core.TypeId)>) -> emela.core.TypeId {
+    let def = emela.core.EnumDef {
+        name: name.clone()
+        params: 0
+        variants: [emela.core.VariantDef.named(name, fields)]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    core.types.enum_type(id, [])
+}
+
+priv fn declared(values: emela.codegen_c.layout.Values) -> str {
+    let w = emela.codegen_c.writer.Writer.new()
+    values.declare(mut w)
+    w.finish()
+}
+
+test "a_record_of_floats_is_held_by_value" {
+    let core = emela.core.Module.new()
+    let ty = record(mut core, "Body", [("x", emela.core.TypeId.FLOAT), ("y", emela.core.TypeId.FLOAT), ("mass", emela.core.TypeId.FLOAT)])
+    let values = values_with(move core, [ty])
+    let .Some(i) = values.index(ty) else {
+        assert false
+        return
+    }
+    let l = values.get(i)
+    assert l.c_ty == "em_a0"
+    assert l.size == 24
+    assert l.slots() == 3
+    assert l.name == "Body"
+}
+
+test "a_32_bit_field_is_padded_to_a_slot" {
+    let core = emela.core.Module.new()
+    let ty = record(mut core, "Mixed", [("n", emela.core.TypeId.INT), ("f", emela.core.TypeId.FLOAT)])
+    let values = values_with(move core, [ty])
+    let .Some(i) = values.index(ty) else {
+        assert false
+        return
+    }
+    assert values.get(i).size == 16
+    let text = declared(values)
+    assert text.contains("typedef struct { int32_t f0; int32_t p0; double f1; } em_a0;")
+    assert text.contains("_Static_assert(sizeof(em_a0) == 16, \"the layout of Mixed\");")
+}
+
+test "a_nested_record_is_held_inline" {
+    let core = emela.core.Module.new()
+    let inner = record(mut core, "Point", [("x", emela.core.TypeId.INT), ("y", emela.core.TypeId.INT)])
+    let ty = record(mut core, "Pair", [("left", inner), ("right", inner), ("n", emela.core.TypeId.INT)])
+    let values = values_with(move core, [ty])
+    let .Some(i) = values.index(ty) else {
+        assert false
+        return
+    }
+    // Two 16-byte points and a padded Int.
+    assert values.get(i).size == 40
+    let text = declared(values)
+    assert text.contains("typedef struct { em_a0 f0; em_a0 f1; int32_t f2; int32_t p2; } em_a1;")
+}
+
+test "a_tuple_is_held_by_value" {
+    let core = emela.core.Module.new()
+    let ty = core.tuple([emela.core.TypeId.INT, emela.core.TypeId.FLOAT])
+    let values = values_with(move core, [ty])
+    let .Some(i) = values.index(ty) else {
+        assert false
+        return
+    }
+    let l = values.get(i)
+    assert l.size == 16 && l.name == "tuple"
+}
+
+test "a_field_that_is_a_reference_keeps_the_box" {
+    let core = emela.core.Module.new()
+    let ty = record(mut core, "Named", [("name", emela.core.TypeId.STRING)])
+    let values = values_with(move core, [ty])
+    assert values.index(ty).is_none()
+}
+
+test "an_enum_with_several_variants_keeps_the_box" {
+    let core = emela.core.Module.new()
+    let def = emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]), emela.core.VariantDef.unit("Empty")]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    let ty = core.types.enum_type(id, [])
+    let values = values_with(move core, [ty])
+    assert values.index(ty).is_none()
+}
+
+test "a_value_in_a_cell_keeps_the_box" {
+    // A cell stores its content as a word, so the whole program holds the record boxed.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let cell = core.types.cell(rec)
+    let m = emela.lir.Module.new(move core)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    let p = b.assign("p", rec, .Const(.Unit))
+    let _ = b.assign("c", cell, .Builtin { op: .CellNew, args: [.Var(p)] })
+    b.term(.Return(.None))
+    let f = b.finish()
+    let _ = m.add(f)
+    let values = emela.codegen_c.layout.Values.new(m)
+    assert values.index(rec).is_none()
+}

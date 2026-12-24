@@ -1,0 +1,11 @@
+/// The port of `crates/emela-codegen-c`: emits C11 from the Heap IR (the native target, Tier 2),
+/// with the C runtime embedded as text.
+///
+/// The tests compile the output with the C compiler of the machine (`EMELA_CC` or `cc`) and run
+/// it, so they need processes, the file system and the environment.
+Package {
+    name: "emela.codegen_c"
+    deps: [Dep { name: "emela.core" }, Dep { name: "emela.lir" }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+    test_caps: [.Fs, .Process, .Env]
+}
