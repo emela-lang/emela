@@ -73,7 +73,7 @@ priv fn suspend_run_on(src: str, target: emela.driver.Target) -> Result<SuspendO
 }
 
 /// Whether `program --version` starts and succeeds (the Rust `have`).
-priv fn suspend_have(program: str) -> bool needs { std.sys.Env, std.sys.Process } {
+priv fn suspend_have(program: str) -> bool needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "--version")
     match (try std.sys.run_bytes(cmd, 0)) {
