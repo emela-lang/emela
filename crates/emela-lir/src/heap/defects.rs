@@ -166,6 +166,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::ArrayGet
         | Builtin::ArrayGetOr
         | Builtin::ArrayLoadUnchecked
+        | Builtin::ArrayStoreUnchecked
         | Builtin::ArraySlice
         | Builtin::ArrayConcat
         | Builtin::BytesFromList

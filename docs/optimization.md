@@ -39,7 +39,8 @@ Monomorphic Core IR (after monomorphisation)
                     compile-time evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
-                    passes: SRA of tuples, rc cleanup with the borrow
+                    passes: loops over arrays without the tests that are
+                    known to hold (before reference counting), SRA of tuples, rc cleanup with the borrow
                     elision, DCE, borrow inference, switch normalisation,
                     and closure devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
@@ -242,6 +243,43 @@ Measured on `a.add(b.scale(k)).sub(c)` of vectors of `Float` that are generic ov
 The time the compiler takes does not change measurably for an array literal of 12,000 numbers, nor
 for a chain of 400 operations.
 
+### Loops over arrays without the tests of every turn
+
+A turn of a loop over arrays tests each position, and before each `Array.set` whether anything else
+holds the array. `array_loops` (LIR) computes in front of the loop for how many turns these tests
+are known to hold, and runs those turns in a second loop without them. The old loop does the rest,
+with every test, so a position outside of an array is still the same defect in the same turn. An
+array that the loop writes in every turn is taken once, in front of the new loop, and then written in
+place. An array made from the numbers of a range is filled by such a loop too.
+
+Which of the two loops runs is decided at run time, by a test that is fixed at compile time and
+whose two sides give the same result, as for the unswitch. The operations of a turn stay in order,
+and so does each sum of `Float`s: the loop gets faster because the C compiler can turn it into SIMD
+instructions, which it cannot do for a loop with tests. GCC does that at `-O2` only with another cost
+model, so the C source of a program with such a loop asks for it.
+
+The same bits on every target also need a product that is rounded before it is added, which is the
+flag `-ffp-contract=off` of the C compiler and not a matter of this pass.
+
+Measured on the dense linear algebra of a library written in Emela, `n` by `n` matrices of `Float`,
+in µs before and after (the least CPU time of 7 to 14 runs; arm64 with clang 21, x86-64 with gcc 13):
+
+| | arm64, n = 3 | n = 8 | n = 64 | x86-64, n = 3 | n = 8 | n = 64 |
+|---|---|---|---|---|---|---|
+| matrix product | 0.076, 0.061 | 0.379, 0.162 | 142, 23.1 | 0.133, 0.129 | 0.745, 0.350 | 315, 68.2 |
+| sum | 0.039, 0.024 | 0.151, 0.038 | 8.66, 0.586 | 0.076, 0.045 | 0.255, 0.067 | 13.3, 1.92 |
+| Cholesky and solve | 0.179, 0.178 | 0.565, 0.465 | 42.5, 9.79 | 0.317, 0.333 | 1.03, 0.848 | 89.1, 24.0 |
+| LU and solve | 0.183, 0.185 | 0.932, 0.687 | 135, 24.3 | 0.361, 0.378 | 1.72, 1.27 | 290, 57.0 |
+
+The checks in front of a loop cost about as much as the tests of a few turns, so a loop of three
+turns can lose: about 5% above.
+
+The pass adds code. Of the 128 programs of `crates/emela-codegen-c/tests/programs` that existed before
+it and build without a flag, six change, and all of them together grow by less than 0.1% in C source
+and in machine code. The largest growth is 22.8% of C source and 0.5% of machine code
+(`owned_updates`, a small program of loops that write arrays). The benchmark above, which is loops
+over arrays throughout, grows by 6.6% in machine code with clang and by 31% in C source.
+
 ## Terms
 
 | Term | Meaning |
@@ -253,6 +291,7 @@ for a chain of 400 operations.
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
 | rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
 | split | A loop variable that is an enum of numbers is replaced by its tag and its fields. |
+| turn | One run of the body of a loop, from one `recur` to the next. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
 | RC | Reference counting: `dup` and `drop` make ownership explicit; rc cleanup removes a pair that only borrows. |
@@ -293,7 +332,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse of a uniquely owned, same-constructor record, whose old reference fields it releases first (C4/PR-042) is opt-in, and record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse of a uniquely owned, same-constructor record, whose old reference fields it releases first (C4/PR-042) is opt-in, and record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |

@@ -368,17 +368,45 @@ static inline em_word em_array_get_or(em_ref a, int32_t index, bool ref, em_word
   if (ref) em_dup(a->slots[1 + index].p);
   return a->slots[1 + index];
 }
+/* The position of an element that is read or written without a test, because the compiler has
+ * proved that it is in range and, for a write, that nothing else holds the array. A build with
+ * `EM_CHECK_ARRAYS` (the tests of the compiler) looks, and stops at a wrong proof. */
+#ifdef EM_CHECK_ARRAYS
+int32_t em_proved_read(em_ref a, int32_t index);
+int32_t em_proved_write(em_ref a, int32_t index);
+#define EM_READ_AT(a, index) em_proved_read((a), (index))
+#define EM_WRITE_AT(a, index) em_proved_write((a), (index))
+#else
+#define EM_READ_AT(a, index) (index)
+#define EM_WRITE_AT(a, index) (index)
+#endif
 /* The Core IR fusion of `match Array.get(a, index)`: the caller has checked that `index` is in
  * range. A reference result is owned once more. */
 static inline em_word em_array_load_unchecked(em_ref a, int32_t index, bool ref) {
-  if (ref) em_dup(a->slots[1 + index].p);
-  return a->slots[1 + index];
+  if (ref) em_dup(a->slots[1 + EM_READ_AT(a, index)].p);
+  return a->slots[1 + EM_READ_AT(a, index)];
 }
 em_ref em_array_set(em_ref a, int32_t index, em_word value);
 /* Whether `Array.set` may write in place: `index` is in range and nothing else holds the array.
  * The emitter tests this inline and calls the runtime for the copy and for the defect. */
 static inline bool em_array_owned_at(em_ref a, int32_t index) {
   return index >= 0 && index < EM_ARRAY_LEN(a) && a->hdr.u.h.rc == 1;
+}
+/* The elements of an array of Float or Int64, as numbers rather than as the words that hold them.
+ * A loop over the words reads and writes a member of a union, and GCC then gives up on finding out
+ * whether two arrays overlap, which it has to know to run several turns of the loop at once. The
+ * bytes are the same either way (`-fno-strict-aliasing` is among the flags). */
+#define EM_ARRAY_F64(a) ((double *)&(a)->slots[1])
+#define EM_ARRAY_I64(a) ((int64_t *)&(a)->slots[1])
+/* `max(0, hi - lo)`, the number of positions from `lo` to `hi`. */
+static inline int64_t em_range_size(int32_t lo, int32_t hi) {
+  return hi > lo ? (int64_t)hi - (int64_t)lo : 0;
+}
+/* The array held by the result alone: `a` when nothing else holds it, and a copy otherwise. What
+ * a loop that writes the array in place asks once, before it starts. Consumes `a`. */
+em_ref em_array_own_copy(em_ref a);
+static inline em_ref em_array_own(em_ref a) {
+  return a->hdr.u.h.rc == 1 ? a : em_array_own_copy(a);
 }
 /* Element `index` of an array of values whose C size is `size`, a constant for the C compiler. */
 static inline void *em_array_at_agg(em_ref a, int32_t index, size_t size) {

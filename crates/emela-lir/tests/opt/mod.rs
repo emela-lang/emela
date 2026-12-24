@@ -1,5 +1,6 @@
 //! Tests of the LIR optimisation passes (`emela_lir::opt`).
 
+mod array_loops;
 mod borrow_call;
 mod closure_sra;
 mod dce;

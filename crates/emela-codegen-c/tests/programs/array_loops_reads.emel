@@ -1,0 +1,245 @@
+# Loops over arrays, each called with ranges that fit the array, that are empty, that are too long
+# by one element and that wrap. A loop that runs its first turns without testing every position has
+# to give the same results and the same defects as one that tests them all.
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+fn at[T](values: Array[T], index: Int) -> T {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn tried(f: fn() -> String) -> String {
+  Exit.attempt(f) match {
+    Success(s) -> s
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn numbers(n: Int) -> Array[Float] {
+  Array.from_list(List.map(List.range(0, n), |i| Float.from_int(i * i % 7) + 0.5))
+}
+
+fn ints(n: Int) -> Array[Int] {
+  Array.from_list(List.map(List.range(0, n), |i| i * i % 11 - 3))
+}
+
+# The loop ends at an equal number.
+fn sum_to(a: Array[Float], lo: Int, hi: Int) -> Float {
+  loop go(i: lo, s: 0.0) { if i == hi { s } else { go(i + 1, s + at(a, i)) } }
+}
+
+# The loop ends at a number that is not below.
+fn sum_below(a: Array[Float], lo: Int, hi: Int) -> Float {
+  loop go(i: lo, s: 0.0) { if i < hi { go(i + 1, s + at(a, i)) } else { s } }
+}
+
+fn sum_up_to(a: Array[Float], lo: Int, hi: Int) -> Float {
+  loop go(i: lo, s: 0.0) { if i > hi { s } else { go(i + 1, s + at(a, i)) } }
+}
+
+# The position is the counter and a number that does not change.
+fn sum_from(a: Array[Float], base: Int, n: Int) -> Float {
+  loop go(k: 0, s: 0.0) { if k < n { go(k + 1, s + at(a, base + k)) } else { s } }
+}
+
+# Two arrays, or one array twice.
+fn dot(a: Array[Float], i: Int, b: Array[Float], j: Int, n: Int) -> Float {
+  loop go(k: 0, s: 0.0) { if k == n { s } else { go(k + 1, s + at(a, i + k) * at(b, j + k)) } }
+}
+
+# Four elements in a turn, and the rest one at a time.
+fn dot4(a: Array[Float], b: Array[Float], n: Int) -> Float {
+  loop go(k: 0, p: 0.0, q: 0.0, r: 0.0, s: 0.0) {
+    if k + 4 <= n {
+      go(
+        k + 4,
+        p + at(a, k) * at(b, k),
+        q + at(a, k + 1) * at(b, k + 1),
+        r + at(a, k + 2) * at(b, k + 2),
+        s + at(a, k + 3) * at(b, k + 3),
+      )
+    } else if k < n {
+      go(k + 1, p + at(a, k) * at(b, k), q, r, s)
+    } else {
+      p + q + r + s
+    }
+  }
+}
+
+# The size of the array is the end.
+fn total(a: Array[Int]) -> Int {
+  loop go(i: 0, s: 0) { if i == Array.size(a) { s } else { go(i + 1, s * 3 + at(a, i)) } }
+}
+
+# Every second element, and the elements of a column.
+fn sum_stride(a: Array[Float], first: Int, stride: Int, n: Int) -> Float {
+  loop go(k: 0, s: 0.0) { if k == n { s } else { go(k + 1, s + at(a, first + k * stride)) } }
+}
+
+fn sum_by_two(a: Array[Float], n: Int) -> Float {
+  loop go(k: 0, s: 0.0) { if k < n { go(k + 2, s + at(a, k)) } else { s } }
+}
+
+# From the end.
+fn sum_down(a: Array[Float], n: Int) -> Float {
+  loop go(i: n - 1, s: 0.0) { if i < 0 { s } else { go(i - 1, s + at(a, i)) } }
+}
+
+# An element that does not move.
+fn scaled_sum(a: Array[Float], k: Int, n: Int) -> Float {
+  loop go(i: 0, s: 0.0) { if i == n { s } else { go(i + 1, s + at(a, i) * at(a, k)) } }
+}
+
+# A position is read only in some turns.
+fn sum_some(a: Array[Float], mask: Array[Int], n: Int) -> Float {
+  loop go(i: 0, s: 0.0) {
+    if i == n { s } else { go(i + 1, if at(mask, i) > 0 { s + at(a, i) } else { s }) }
+  }
+}
+
+# A position outside of the array ends the loop and is no defect, also in the first turn.
+fn sum_present(a: Array[Float], lo: Int, hi: Int) -> (Int, Float) {
+  loop go(i: lo, s: 0.0) {
+    if i >= hi {
+      (i, s)
+    } else {
+      Array.get(a, i) match {
+        Some(x) -> go(i + 1, s + x)
+        None    -> (-1 - i, s)
+      }
+    }
+  }
+}
+
+# A position that does not depend on the counter alone.
+fn gather(a: Array[Float], places: Array[Int], n: Int) -> Float {
+  loop go(i: 0, s: 0.0) { if i == n { s } else { go(i + 1, s + at(a, at(places, i))) } }
+}
+
+# Two counters.
+fn sum_diagonal(a: Array[Float], n: Int, columns: Int) -> Float {
+  loop go(i: 0, p: 0, s: 0.0) {
+    if i == n { s } else { go(i + 1, p + columns + 1, s + at(a, p)) }
+  }
+}
+
+# Two counters with the same step.
+fn dot_apart(a: Array[Float], b: Array[Float], i: Int, j: Int, hi: Int) -> Float {
+  loop go(i: i, j: j, s: 0.0) {
+    if i == hi { s } else { go(i + 1, j + 1, s + at(a, i) * at(b, j)) }
+  }
+}
+
+fn all_ranges(name: String, f: fn(Int, Int) -> String) {
+  ranges = [
+    (0, 0),
+    (0, 1),
+    (0, 9),
+    (0, 10),
+    (0, 11),
+    (3, 7),
+    (7, 3),
+    (9, 10),
+    (10, 10),
+    (10, 11),
+    (11, 11),
+    (-1, 4),
+    (-1, -1),
+    (-3, -1),
+    (5, 2147483647),
+    (2147483647, 2147483647),
+    (2147483646, 2147483647),
+    (-2147483647 - 1, -2147483647 - 1),
+    (-2147483647 - 1, 0),
+  ]
+  List.each(ranges, |r| {
+    (lo, hi) = r
+    dbg("#{name} #{lo} #{hi}: #{tried(|| f(lo, hi))}")
+    ()
+  })
+}
+
+fn number(s: String) -> Int {
+  Int.parse(s) escape { _ -> 0 }
+}
+
+fn main() {
+  a = numbers(number("10"))
+  b = numbers(number("12"))
+  c = ints(number("10"))
+  all_ranges(
+    "sum_to",
+    |lo, hi| if hi < lo { "skipped" } else { Float.to_string(sum_to(a, lo, hi)) },
+  )
+  all_ranges("sum_below", |lo, hi| Float.to_string(sum_below(a, lo, hi)))
+  all_ranges(
+    "sum_up_to",
+    |lo, hi| if hi == 2147483647 { "skipped" } else { Float.to_string(sum_up_to(a, lo, hi)) },
+  )
+  all_ranges("sum_from", |lo, hi| Float.to_string(sum_from(a, lo, hi)))
+  all_ranges("dot", |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(dot(a, lo, b, 1, hi)) })
+  all_ranges(
+    "dot same",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(dot(a, lo, a, 0, hi)) },
+  )
+  all_ranges(
+    "dot4",
+    |_, hi| if hi > 2147483640 { "skipped" } else { Float.to_string(dot4(a, b, hi)) },
+  )
+  all_ranges(
+    "stride",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(sum_stride(a, lo, 2, hi)) },
+  )
+  all_ranges(
+    "stride back",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(sum_stride(a, lo, -1, hi)) },
+  )
+  all_ranges(
+    "stride none",
+    |lo, hi| if hi < 0 || hi > 100 { "skipped" } else { Float.to_string(sum_stride(a, lo, 0, hi)) },
+  )
+  all_ranges(
+    "stride wide",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(sum_stride(a, lo, 1073741824, hi)) },
+  )
+  all_ranges(
+    "by two",
+    |_, hi| if hi > 2147483640 { "skipped" } else { Float.to_string(sum_by_two(a, hi)) },
+  )
+  all_ranges(
+    "down",
+    |_, hi| if hi == -2147483647 - 1 { "skipped" } else { Float.to_string(sum_down(a, hi)) },
+  )
+  all_ranges(
+    "scaled",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(scaled_sum(a, lo, hi)) },
+  )
+  all_ranges("present", |lo, hi| {
+    (i, s) = sum_present(a, lo, hi)
+    "#{i} #{s}"
+  })
+  all_ranges("some", |_, hi| if hi < 0 { "skipped" } else { Float.to_string(sum_some(a, c, hi)) })
+  all_ranges(
+    "gather",
+    |_, hi| if hi < 0 {
+      "skipped"
+    } else {
+      Float.to_string(gather(a, Array.from_list(List.map(List.range(0, 10), |i| i * 3 % 10)), hi))
+    },
+  )
+  all_ranges(
+    "diagonal",
+    |lo, hi| if hi < 0 { "skipped" } else { Float.to_string(sum_diagonal(a, hi, lo)) },
+  )
+  all_ranges(
+    "apart",
+    |lo, hi| if hi < lo { "skipped" } else { Float.to_string(dot_apart(a, b, lo, 2, hi)) },
+  )
+  dbg(total(c))
+  dbg(total(ints(number("0"))))
+  ()
+}

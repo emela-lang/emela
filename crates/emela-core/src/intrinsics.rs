@@ -250,6 +250,11 @@ pub enum Builtin {
     /// `match Array.get(a, index) { … }` makes (`opt::fusion::option`); the caller has checked that
     /// `index` is in range. A reference result is owned once more.
     ArrayLoadUnchecked,
+    /// `$Array.store_unchecked(a, index, value)`: `a` with the element at `index` replaced, written
+    /// into `a` itself. Only the low IR makes it (`emela_lir::opt::array_loops`), for elements that
+    /// are numbers, where it has proved that `index` is in range and that nothing else holds `a`.
+    /// It consumes `a` and returns the same array, so it neither copies nor raises a defect.
+    ArrayStoreUnchecked,
     /// `$Array.map_range(lo, hi, f)`: the array of `f(i)` for each `i` in `lo..hi`, in ascending
     /// order. What the Core IR pass that fuses
     /// `Array.from_list(List.map(List.range(lo, hi), f))` makes (`opt::fusion::list`); it builds neither
@@ -674,6 +679,15 @@ impl Builtin {
             Builtin::ArrayLoadUnchecked => BuiltinInfo {
                 ty_params: 1,
                 ..info(Some("$Array"), "load_unchecked", &[ARR, Int], Param(0))
+            },
+            Builtin::ArrayStoreUnchecked => BuiltinInfo {
+                ty_params: 1,
+                ..info(
+                    Some("$Array"),
+                    "store_unchecked",
+                    &[ARR, Int, Param(0)],
+                    ARR,
+                )
             },
             // The type arguments are the element type `A` and the type of `f`: `Sig` cannot write a
             // function parameter, so it is a type parameter of this row.
