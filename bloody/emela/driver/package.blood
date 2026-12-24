@@ -15,7 +15,7 @@ Package {
         Dep { name: "emela.types" }
         Dep { name: "emela.core" }
         Dep { name: "emela.codegen_js", allow_ffi: true }
-        Dep { name: "emela.lir" }
+        Dep { name: "emela.lir", allow_ffi: true }
         Dep { name: "emela.codegen_c" }
         Dep { name: "emela.pome" }
         Dep { name: "bdebug_fmt" }

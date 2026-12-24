@@ -508,3 +508,13 @@ capability `.Ffi` (emela.codegen_js.tests.run....) at emela/codegen_js/tests/run
 The hint talks about the dependency's own manifest, which already has the declaration. Workaround:
 `Dep { name: "emela.codegen_js", allow_ffi: true }` in `emela/driver/package.blood` (the form
 `pkg/ui/app` uses).
+
+## A new dependency on a package with `ffi` needs `allow_ffi` on every path to it
+
+Adding `Dep { name: "emela.lir" }` to `emela.driver` and `emela.codegen_c` (for the C backend)
+made `blood check emela/lir` fail on its own tests: `cannot provide std.test.TrapChild: package
+does not declare capability .Ffi`, although `emela/lir/package.blood` declares its `ffi`
+symbols. Every package that depends on `emela.lir`, directly or through another (`emela.cli`
+through `emela.driver`), has to say `allow_ffi: true`, as `emela.codegen_js` already needed.
+Workaround: `Dep { name: "emela.lir", allow_ffi: true }` in `emela.codegen_c`, `emela.driver` and
+`emela.cli`.
