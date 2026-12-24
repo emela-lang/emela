@@ -15,7 +15,7 @@
 namespace emela.driver.tests.main
 
 /// The Rust test files (relative to `crates/emela-driver/tests`) without a Blood counterpart yet.
-/// The C and Wasm targets, the IDE and the optimisation passes are out of the first scope of the
+/// The C and Wasm targets and the IDE are out of the first scope of the
 /// port; the others are ported by other branches.
 priv fn main_not_ported() -> Vec<str> {
     [
@@ -23,14 +23,6 @@ priv fn main_not_ported() -> Vec<str> {
         "ide/actions.rs",
         "ide/ide_docs.rs",
         "ide/navigation.rs",
-        // Out of scope: the optimisation passes.
-        "opt/borrow_opt.rs",
-        "opt/closure_sra.rs",
-        "opt/drop_spec.rs",
-        "opt/opt_diff.rs",
-        "opt/prune.rs",
-        "opt/record_sra.rs",
-        "opt/reuse.rs",
         // Out of scope: the C and Wasm targets, and what compares the targets.
         "parity.rs",
         "wasm_corpus.rs",
