@@ -281,7 +281,7 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::QueuePoll
         | FiberOp::Size
         | FiberOp::Close
-        | FiberOp::Label
+        | FiberOp::Label { .. }
         | FiberOp::Since
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString

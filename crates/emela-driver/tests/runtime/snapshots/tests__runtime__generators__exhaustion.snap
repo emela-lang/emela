@@ -6,26 +6,45 @@ exit 0
 --- stdout
 got 1
 released body
-waits: defect: deadlock in Task.Group
+waits: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `await` of `d`
 released inner task
-stopped: defect: deadlock in Task.Group
+stopped: defect: deadlock
 note: the body waits in `take` of `q`
 note: a task waits in `await` of `d`
 moves: 71
-resumed: defect: deadlock in Task.Group
+resumed: defect: deadlock
 note: the body waits in `await` of `d`
-caller: defect: deadlock in Task.Group
+caller: defect: deadlock
 note: the body waits in `await` of `d`
 slept
 at once: 0
 tasks: 1
-two calls: defect: deadlock in Task.Group
+two calls: defect: deadlock
+note: the body waits in `join`
+note: the body waits in `await` of `d`
+note: a task waits in `next` of `g`
+released generator
+next: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `await` of `d`
-note: a task waits in `next` of `g`
-in place: defect: deadlock in Deferred
+again: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+slept
+driver: 7
+continued: 8
+opened inside: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+closing: defect: deadlock
+note: the body waits in `await` of `d`
+in std: defect: deadlock
+note: the body waits in `await` of `d`
+note: a task waits in `Task.race`
+note: a task waits in `await` of `d`
+in place: defect: deadlock
 note: the body waits in `await` of `d`
 --- stderr
 5

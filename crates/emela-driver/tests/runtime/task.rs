@@ -865,7 +865,7 @@ fn sleeps() {
             (
                 "deadlock".to_owned(),
                 TestOutcome::Defect(
-                    "deadlock in Task.Group\nnote: the body waits in `join`\n\
+                    "deadlock\nnote: the body waits in `join`\n\
                      note: a task waits in `take` of `a`"
                         .into()
                 )

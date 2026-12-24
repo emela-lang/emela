@@ -1362,7 +1362,9 @@ static em_ref *em_locations = NULL;
 static uint32_t em_location_count = 0;
 
 #define EM_AUX_SELF_REFERENCE 1u
-#define EM_AUX_LOCATION(aux) ((aux) >> 1)
+/* The defect of a global exhaustion (`em_root_host_done`). */
+#define EM_AUX_GLOBAL 2u
+#define EM_AUX_LOCATION(aux) ((aux) >> 2)
 
 void em_raise_at(em_ref msg, em_ref at) {
   uint32_t n = 0;
@@ -1381,7 +1383,7 @@ void em_raise_at(em_ref msg, em_ref at) {
   }
   /* A new string, so that marking it cannot affect another use of the message. */
   em_ref d = em_str_from(EM_STR_BYTES(msg), EM_STR_LEN(msg));
-  d->hdr.u.h.aux = n << 1;
+  d->hdr.u.h.aux = n << 2;
   em_raise(d);
   em_drop(d);
 }
@@ -2133,12 +2135,12 @@ typedef struct em_wait {
   void (*leave)(struct em_wait *w);
   em_ref owner;
   /* For `em_exhaustion` (`em_wait_on`): the operation waited for (a static string), the age of what
-   * answers it, the name of its capability (a String, counted) and of its handler (a static
-   * string). `counts`: only the program can answer it, so it counts in the scopes around it. */
+   * answers it, and the name of its capability (a String, counted), or with `std` of the function of
+   * std that made it. `counts`: only the program can answer it, so it counts in the scopes around it. */
   const char *op;
   int64_t seq;
   em_ref label;
-  const char *driver;
+  bool std;
   bool counts;
   struct em_wait *prev, *next;
 } em_wait;
@@ -2216,13 +2218,17 @@ struct em_scope {
   int64_t seq, from;
   size_t total, blocked;
   bool exhausted;
+  /* The function of std that made it (a String, counted), or NULL. */
+  em_ref label;
 };
 
 /* What the exhaustion knows of a Deferred, a Semaphore or a Queue: its age and its name (a String,
- * counted, or NULL). The first field of each of them, since `em_fiber_label` takes any. */
+ * counted, or NULL), or with `std` the function of std that made it. The first field of each of them,
+ * since `em_fiber_label` takes any. */
 typedef struct em_cell {
   int64_t seq;
   em_ref label;
+  bool std;
 } em_cell;
 
 typedef struct em_deferred {
@@ -2311,13 +2317,12 @@ struct em_root {
   int64_t pauses;
   /* The rest is used only with `em_exhaustion` (`$Root`). The root fiber (counted by `fibers` until
    * it ends); the tasks started by the running fiber, which become able to run when it stops; the
-   * scopes that may be exhausted (their objects counted); whether the queue waits for a turn of the
-   * event loop; and whether the defect of a global exhaustion is unwinding the root fiber. */
+   * scopes that may be exhausted (their objects counted); and whether the queue waits for a turn of
+   * the event loop. */
   em_fiber *main;
   em_queue started;
   em_vec suspects;
   bool paused;
-  bool dying;
 };
 
 bool em_suspending = false;
@@ -2426,10 +2431,10 @@ static void em_wait_unref(em_wait *w) {
 }
 
 /* The wait `w` is for the operation `op`, answered by something of age `seq`. */
-static void em_wait_on(em_wait *w, const char *op, int64_t seq, em_ref label, const char *driver) {
+static void em_wait_on(em_wait *w, const char *op, int64_t seq, em_ref label, bool std) {
   w->op = op;
   w->seq = seq;
-  w->driver = driver;
+  w->std = std;
   if (label != NULL) em_dup(label);
   w->label = label;
   w->counts = em_exhaustion;
@@ -2894,7 +2899,9 @@ static void em_cont_job(em_wait *w, em_input in, bool served) {
     em_input_drop(in);
     return;
   }
-  if (em_cur == w->fiber) {
+  /* The defect of a global exhaustion is queued (`cont` of `$advance`). */
+  bool global = in.mode == EM_THROW && (in.value.p->hdr.u.h.aux & EM_AUX_GLOBAL) != 0;
+  if (em_cur == w->fiber && !global) {
     em_ref chain = w->chain;
     em_perform *impl = w->impl;
     w->chain = NULL;
@@ -3947,7 +3954,8 @@ static void em_root_ended(em_root *r, em_input in) {
 static void em_root_cut(em_root *r, em_scope *scope);
 static bool em_inside(em_fiber *f, em_scope *scope);
 static void em_suspect(em_root *r, em_scope *s);
-static void em_root_exhaust(em_root *r, em_scope *s, em_ref defect);
+static size_t em_waits_len(em_root *r);
+static void em_root_exhaust(em_root *r, em_scope *s, em_ref defect, size_t before);
 static void em_scope_failed(em_scope *s, em_ref cause);
 
 static void em_root_interrupt(em_root *r) {
@@ -4015,7 +4023,7 @@ static void em_root_settle(em_root *r) {
     memset(&r->suspects, 0, sizeof r->suspects);
     for (size_t i = 0; i < suspects.len; i++) {
       em_scope *s = suspects.items[i];
-      if (!r->over && !s->ended && s->blocked == s->total) em_root_exhaust(r, s, NULL);
+      if (!r->over && !s->ended && s->blocked == s->total) em_root_exhaust(r, s, NULL, em_waits_len(r));
       em_drop(s->self);
     }
     em_vec_free(&suspects);
@@ -4038,17 +4046,22 @@ static bool em_listed(em_wait *w, em_scope *scope) {
   return !(p != NULL && p->impl_open && p->impl_wait != NULL && p->impl_wait->live);
 }
 
-/* The note of a wait for the operation `op`. */
-static void em_note(em_buf *b, const char *who, const char *op, em_ref label, const char *name) {
+/* The note of the wait `w` (`$exhausted`). */
+static void em_note(em_buf *b, const char *who, em_wait *w) {
+  em_perform *p = w->on_drop;
   em_buf_puts(b, "\nnote: ");
   em_buf_puts(b, who);
   em_buf_puts(b, " waits in `");
-  em_buf_puts(b, op);
-  em_buf_puts(b, "`");
-  if (label == NULL && name == NULL) return;
-  em_buf_puts(b, " of `");
-  if (label != NULL) em_buf_put(b, EM_STR_BYTES(label), EM_STR_LEN(label));
-  else em_buf_puts(b, name);
+  if (w->label == NULL || !w->std) {
+    em_buf_puts(b, p != NULL ? p->op : w->op);
+    if (p == NULL && w->label == NULL) {
+      em_buf_puts(b, "`");
+      return;
+    }
+    em_buf_puts(b, "` of `");
+  }
+  if (p != NULL) em_buf_puts(b, p->handler);
+  else em_buf_put(b, EM_STR_BYTES(w->label), EM_STR_LEN(w->label));
   em_buf_puts(b, "`");
 }
 
@@ -4072,12 +4085,7 @@ static em_ref em_exhausted(em_root *r, const char *message, const char *function
       em_buf_puts(&b, "`");
       continue;
     }
-    const char *who = w->fiber == body ? "the body" : "a task";
-    if (w->on_drop != NULL) {
-      em_note(&b, who, w->on_drop->op, NULL, w->on_drop->handler);
-    } else {
-      em_note(&b, who, w->op, w->label, NULL);
-    }
+    em_note(&b, w->fiber == body ? "the body" : "a task", w);
   }
   if (n > EM_NOTES) {
     char more[64];
@@ -4094,15 +4102,13 @@ static size_t em_waits_len(em_root *r) {
 }
 
 /* Closes the exhausted scope, which ends with `defect` (taken; NULL: a local exhaustion)
- * (`$Root#exhaust`, `$Scope#close`). */
-static void em_root_exhaust(em_root *r, em_scope *s, em_ref defect) {
-  size_t before = em_waits_len(r);
+ * (`$Root#exhaust`, `$Scope#close`). `before` is how many waits there were. */
+static void em_root_exhaust(em_root *r, em_scope *s, em_ref defect, size_t before) {
   em_dup(s->self);
   if (!s->exhausted) {
     s->exhausted = true;
     if (defect == NULL) {
-      defect = em_exhausted(r, s->background ? "deadlock in Task.Background" : "deadlock in Task.Group",
-                            NULL, s, s->fiber);
+      defect = em_exhausted(r, "deadlock", NULL, s, s->fiber);
     }
     em_scope_failed(s, em_cause_new(EM_CAUSE_DIE, defect));
     if (s->background) {
@@ -4119,30 +4125,54 @@ static void em_root_exhaust(em_root *r, em_scope *s, em_ref defect) {
   em_drop(s->self);
 }
 
-/* The launch stalled while something still waits (`$Root#hostDone`). */
-static void em_root_host_done(em_root *r) {
-  const char *function = NULL;
-  em_wait *wait = NULL;
-  for (em_wait *w = r->first_wait; w != NULL; w = w->next) {
-    if (!em_listed(w, NULL)) continue;
-    if (w->task != NULL && function == NULL) function = w->task->function;
-    if (w->fiber == r->main) wait = w;
+/* The run is exhausted, and nothing waits for the host: closes every fiber that waits, and raises the
+ * defect at `wait`, where the root fiber waits (`$Root#closeAll`). */
+static void em_root_close_all(em_root *r, em_wait *wait) {
+  size_t before = em_waits_len(r);
+  em_ref defect = em_exhausted(r, "deadlock", NULL, NULL, r->main);
+  defect->hdr.u.h.aux = EM_AUX_GLOBAL;
+  for (size_t i = 0; i < r->fibers.len; i++) {
+    em_fiber *f = r->fibers.items[i];
+    if (f != NULL && f != r->main) em_interrupt_fiber(f, NULL);
   }
-  em_ref defect = em_exhausted(r, function == NULL ? "deadlock" : "the host will not complete",
-                               function, NULL, r->main);
   em_scope *s = r->main->inner;
-  r->running = true;
-  r->dying = true;
-  if (wait != NULL) {
-    /* What the host may still hold of the wait is told first: the task will not be delivered. */
-    if (wait->task != NULL) em_task_cancel(wait->task);
-    em_cont(wait, em_in_ref(EM_THROW, defect));
-  } else if (s != NULL && s->body_done) {
-    em_root_exhaust(r, s, defect);
-  } else {
+  if (wait == NULL) {
     em_drop(defect);
     em_root_interrupt(r);
+  } else if (wait->closing && s != NULL) {
+    em_root_exhaust(r, s, defect, before);
+  } else {
+    em_cont(wait, em_in_ref(EM_THROW, defect));
   }
+}
+
+/* The launch stalled while something still waits (`$Root#hostDone`). */
+static void em_root_host_done(em_root *r) {
+  /* The waits for the host (counted), and the defect of each, which lists all of them. */
+  em_vec hosts = {NULL, 0, 0}, defects = {NULL, 0, 0};
+  em_wait *wait = NULL;
+  for (em_wait *w = r->first_wait; w != NULL; w = w->next) {
+    em_perform *p = w->on_drop;
+    bool impl_waits = p != NULL && p->impl_open && p->impl_wait != NULL && p->impl_wait->live;
+    if (w->fiber == r->main && !impl_waits) wait = w;
+    if (w->task == NULL || !em_listed(w, NULL)) continue;
+    em_ref defect = em_exhausted(r, "the host will not complete", w->task->function, NULL, r->main);
+    defect->hdr.u.h.aux = EM_AUX_GLOBAL;
+    em_wait_ref(w);
+    em_vec_push(&hosts, w);
+    em_vec_push(&defects, defect);
+  }
+  r->running = true;
+  for (size_t i = 0; i < hosts.len; i++) {
+    em_wait *w = hosts.items[i];
+    /* What the host may still hold of the wait is told first: the task will not be delivered. */
+    em_task_cancel(w->task);
+    em_cont(w, em_in_ref(EM_THROW, defects.items[i]));
+    em_wait_unref(w);
+  }
+  if (hosts.len == 0) em_root_close_all(r, wait);
+  em_vec_free(&hosts);
+  em_vec_free(&defects);
   r->running = false;
   em_drain(r);
 }
@@ -4152,6 +4182,18 @@ void em_fiber_label(em_ref o, em_ref name) {
   em_dup(name);
   em_drop(c->label);
   c->label = name;
+}
+
+void em_fiber_label_std(em_ref o, em_ref name) {
+  if (o->hdr.desc == &em_desc_scope) {
+    em_scope *s = em_scope_of(o);
+    em_dup(name);
+    em_drop(s->label);
+    s->label = name;
+    return;
+  }
+  em_fiber_label(o, name);
+  ((em_cell *)o->slots[0].h)->std = true;
 }
 
 void em_fiber_since(em_ref so, em_ref mark) {
@@ -4513,11 +4555,9 @@ static em_ref em_sync_exhausted(em_wait *w) {
   em_perform *p = w->on_drop;
   /* The implementation of the operation waits itself. */
   if (p != NULL && p->impl_wait != NULL && p->impl_wait->live) return em_sync_exhausted(p->impl_wait);
-  const char *driver = p != NULL ? p->handler : w->driver;
   em_buf b = {NULL, 0, 0};
-  em_buf_puts(&b, "deadlock in ");
-  em_buf_puts(&b, driver);
-  em_note(&b, "the body", p != NULL ? p->op : w->op, w->label, p != NULL ? driver : NULL);
+  em_buf_puts(&b, "deadlock");
+  em_note(&b, "the body", w);
   return em_buf_finish(&b);
 }
 
@@ -4610,6 +4650,7 @@ static const em_desc em_desc_attempt = {EM_KIND_FIELDS, 4, 0, -1, "Exit.attempt"
 static void em_scope_fin(em_ref o) {
   em_scope *s = em_scope_of(o);
   em_drop(s->first);
+  em_drop(s->label);
   em_wait_unref(s->closer);
   em_ivec_free(&s->children);
   em_rt_free(s);
@@ -4702,8 +4743,8 @@ static em_word em_scope_body_done(em_ref so, int32_t repr, em_input in) {
   s->body_done = true;
   if (!s->background) s->closed = true;
   bool interrupted = in.mode == EM_THROW && em_is_interrupted(in.value.p);
-  /* Nothing can wake the tasks of a background either at a global exhaustion (`em_root::dying`). */
-  bool dying = in.mode == EM_THROW && f->root->dying;
+  /* Nothing can wake the tasks of a background either at a global exhaustion. */
+  bool dying = in.mode == EM_THROW && (in.value.p->hdr.u.h.aux & EM_AUX_GLOBAL) != 0;
   if (!s->background) {
     if (in.mode == EM_FAIL) {
       em_dup(in.value.p);
@@ -4723,7 +4764,7 @@ static em_word em_scope_body_done(em_ref so, int32_t repr, em_input in) {
   f->holds++;
   if (s->background) f->waiting = s;
   em_wait *w = em_wait_new(EM_WAIT_FIBER, true);
-  em_wait_on(w, NULL, s->seq, NULL, NULL);
+  em_wait_on(w, NULL, s->seq, NULL, false);
   em_wait_ref(w);
   em_wait_unref(s->closer);
   s->closer = w;
@@ -4834,7 +4875,8 @@ em_word em_fiber_join(em_ref h, int32_t repr) {
   em_fiber *c = em_fiber_of(h);
   if (c->ended) return em_input_put(em_watch_settle(c, EM_VERB_JOIN, repr));
   em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
-  em_wait_on(w, "join", c->scope == NULL ? 0 : c->scope->seq, NULL, NULL);
+  em_scope *s = c->scope;
+  em_wait_on(w, "join", s == NULL ? 0 : s->seq, s == NULL ? NULL : s->label, s != NULL);
   em_watch_add(&c->watchers, w, EM_VERB_JOIN, repr);
   em_suspend_on(w);
   return em_zero();
@@ -4850,7 +4892,8 @@ static em_ref em_attempt_finish(int32_t repr, em_input in) {
         em_defect = in.value.p;
         return NULL;
       }
-      if (em_cur != NULL) em_cur->root->dying = false;
+      /* The program goes on, so raising it again later is an ordinary defect. */
+      if ((in.value.p->hdr.u.h.aux & EM_AUX_GLOBAL) != 0) in.value.p->hdr.u.h.aux &= ~EM_AUX_GLOBAL;
       v.p = em_cause_new(EM_CAUSE_DIE, in.value.p);
       return em_exit_new(1, v, true);
     case EM_FAIL:
@@ -4938,7 +4981,7 @@ em_word em_deferred_await(em_ref o, int32_t repr) {
     return d->value;
   }
   em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
-  em_wait_on(w, "await", d->cell.seq, d->cell.label, "Deferred");
+  em_wait_on(w, "await", d->cell.seq, d->cell.label, d->cell.std);
   em_watch_add(&d->waiters, w, EM_VERB_DEFERRED, repr);
   em_suspend_on(w);
   return em_zero();
@@ -5033,7 +5076,7 @@ static void em_line_wait(em_line *v, em_ref owner, void (*leave)(em_wait *), int
                          em_word value, bool ref, const char *op) {
   em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
   em_cell *cell = owner->slots[0].h;
-  em_wait_on(w, op, cell->seq, cell->label, owner->hdr.desc->name);
+  em_wait_on(w, op, cell->seq, cell->label, cell->std);
   em_wait_ref(w);
   em_line_push(v, w, n, value, ref);
   w->leave = leave;

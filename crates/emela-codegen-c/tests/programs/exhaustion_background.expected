@@ -3,8 +3,8 @@ exit: 101
 task ended
 body
 defect: the body
-note: the release of handler Task.Background also failed: deadlock in Task.Background
+note: the release of handler Task.Background also failed: deadlock
 note: a task waits in `await` of `d`
 --- stderr
-defect: deadlock in Task.Background
+defect: deadlock
 note: a task waits in `await` of `d`

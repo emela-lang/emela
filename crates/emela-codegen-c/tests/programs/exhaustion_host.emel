@@ -1,6 +1,7 @@
 # experimental: generator
-# Global exhaustion: the host will not complete what a task waits for. `Exit.attempt` observes the
-# defect, and the program can go on.
+# Global exhaustion: the host will not complete what a task waits for. Each task that waits for the
+# host gets the defect at the call of the external function, and `Exit.attempt` observes it. When none
+# does, what waits is closed, and `main` gets the defect where it waits.
 import Std.Cause.{Cause}
 import Std.Deferred.{Deferred}
 import Std.Exit.{Exit, Failure, Success}
@@ -14,17 +15,34 @@ fn print(s: String) -> () uses {}
 @external(c, "./never.c", "emela_test_never")
 suspend fn never() -> ()
 
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+suspend fn silent() -> ()
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
 effect Host {
   suspend fn ask() -> ()
+  suspend fn ask_other() -> ()
+  suspend fn nap(ms: Int) -> Int
 }
 
 handler Hosts: Host {
   fn ask() { never() }
+  fn ask_other() { silent() }
+  fn nap(ms) { sleep(ms) }
 }
 
 fn ask() -> () uses { Host } {
   h <- Host
   h.ask()
+}
+
+fn ask_other() -> () uses { Host } {
+  h <- Host
+  h.ask_other()
 }
 
 effect Mark {
@@ -35,6 +53,24 @@ handler Released(name: String): Mark {
   init(name: String) { Self(name:) }
   fn mark() { () }
   release { print("released #{self.name}") }
+}
+
+## Raises the defect it caught again after it started a task: the program went on, so the release waits
+## for the task.
+fn raised() -> () uses { Async, Host } {
+  with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
+    Exit.attempt(|| ask()) match {
+      Success(_) -> ()
+      Failure(c) -> {
+        bg.start(|| {
+          h <- Host
+          _ = h.nap(5)
+          print("task ended")
+        })
+        Cause.raise(c)
+      }
+    }
+  }
 }
 
 fn attempt(name: String, f: fn() -> () uses { Async, Host }) -> () uses { Async, Host } {
@@ -54,18 +90,47 @@ fn main() {
         t.join()
       }
     })
+    # Both tasks get a defect: the first is the result, the other a note.
+    attempt("siblings", || {
+      with group = Task.Group {
+        _ = group.start(|| ask())
+        group.start(|| ask_other()).join()
+      }
+    })
+    # A task that observes its own defect goes on, and so does its group.
+    attempt("observed", || {
+      with group = Task.Group {
+        t = group.start(|| {
+          attempt("task", || ask())
+          print("task goes on")
+        })
+        t.join()
+      }
+    })
     # Not inside a group, so no driver finds it before the host does.
     attempt("deferred", || {
       with d = Deferred[()] {
         with group = Task.Group { group.start(|| d.await()).join() }
       }
     })
+    # The task is closed before `main` gets the defect.
+    with d = Deferred[()] {
+      with group = Task.Group {
+        _ = group.start(|| with Released("waiting") { d.await() })
+        Exit.attempt(|| d.await()) match {
+          Success(_) -> print("closed: ended")
+          Failure(c) -> print("closed: #{Cause.to_string(c)}")
+        }
+        print("main goes on")
+      }
+    }
     attempt("background", || {
       with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
         bg.start(|| ask())
         print("body")
       }
     })
+    attempt("raised", || raised())
     with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
       bg.start(|| ask())
       with Released("main") { ask() }

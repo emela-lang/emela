@@ -390,7 +390,7 @@ impl<'a> Typer<'a> {
             FiberOp::Acquire
             | FiberOp::Release
             | FiberOp::Close
-            | FiberOp::Label
+            | FiberOp::Label { .. }
             | FiberOp::Since
             | FiberOp::GeneratorClose => TypeId::UNIT,
             FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {

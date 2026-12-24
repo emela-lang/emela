@@ -74,6 +74,7 @@ const SKIPPED: &[Skipped] = &[
             "exhaustion_group",
             "exhaustion_immediate",
             "exhaustion_release",
+            "exhaustion_std",
         ],
     },
     Skipped {

@@ -1239,7 +1239,7 @@ impl Checker<'_> {
                     | FiberOp::Acquire
                     | FiberOp::Release
                     | FiberOp::Close
-                    | FiberOp::Label
+                    | FiberOp::Label { .. }
                     | FiberOp::Since
                     | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
                     FiberOp::Scope { .. }

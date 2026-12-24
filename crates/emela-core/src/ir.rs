@@ -1586,8 +1586,10 @@ pub enum FiberOp {
     Close,
     /// Names the runtime object of a Deferred, a Semaphore or a Queue for the notes of an
     /// exhaustion (`Module::exhaustion`). `[object, name]`, where `name` is a String: the name of
-    /// its with item, or its effect when the item has none. The value is `()`.
-    Label,
+    /// its with item, or its effect when the item has none. With `std`, `name` is the public
+    /// function of std that makes the object, and the notes show it instead of the operation; the
+    /// object may then also be the run-time scope of a group or a background. The value is `()`.
+    Label { std: bool },
     /// Tells the run-time scope of a group or a background which objects the same with made
     /// (`Module::exhaustion`). `[scope, mark]`, where `mark` is a Deferred made before the first
     /// item of the with. A wait for an object made after it is answered inside the scope. The
@@ -1640,7 +1642,7 @@ impl FiberOp {
             | FiberOp::Release
             | FiberOp::Offer
             | FiberOp::TryOffer
-            | FiberOp::Label
+            | FiberOp::Label { .. }
             | FiberOp::Since
             | FiberOp::GeneratorNext
             | FiberOp::Yield => 2,
@@ -1673,7 +1675,7 @@ impl FiberOp {
             | FiberOp::Close
             | FiberOp::Complete
             | FiberOp::Poll
-            | FiberOp::Label
+            | FiberOp::Label { .. }
             | FiberOp::Since
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
@@ -1716,7 +1718,8 @@ impl FiberOp {
             FiberOp::QueuePoll => "queue_poll",
             FiberOp::Size => "size",
             FiberOp::Close => "close",
-            FiberOp::Label => "label",
+            FiberOp::Label { std: false } => "label",
+            FiberOp::Label { std: true } => "label_std",
             FiberOp::Since => "since",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",

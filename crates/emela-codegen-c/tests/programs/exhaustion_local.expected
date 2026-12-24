@@ -4,11 +4,11 @@ released closed task
 closing: 1
 released task
 released body
-unnamed: defect: deadlock in Task.Group
+unnamed: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `take` of `Queue[Int]`
 note: a task waits in `Permits` of `sem`
-many: defect: deadlock in Task.Group
+many: defect: deadlock
 note: the body waits in `await` of `d`
 note: a task waits in `offer` of `q`
 note: a task waits in `offer` of `q`
@@ -20,19 +20,19 @@ note: a task waits in `offer` of `q`
 note: a task waits in `offer` of `q`
 note: a task waits in `offer` of `q`
 note: and 2 more tasks wait
-stuck: defect: deadlock in Task.Group
+stuck: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `await` of `d`
 slept
 inner: 20
-outside: defect: deadlock in Task.Group
+outside: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `join`
 note: a task waits in `await` of `d`
 note: a task waits in `take` of `q`
 offered: 7
 released around
-held: defect: deadlock in Task.Group
+held: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `take` of `never`
 note: a task waits in `take` of `never`

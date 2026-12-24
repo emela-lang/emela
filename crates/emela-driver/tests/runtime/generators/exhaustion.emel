@@ -1,5 +1,5 @@
-# The proposal `exhaustion` with generators: what the body of a generator waits for is a wait of the
-# task that calls `next`, and the tasks of a stopped body go on.
+# The proposal `exhaustion` with generators: a generator whose `next` waits is a driver, and the tasks
+# of a stopped body go on.
 import Std.Cause.{Cause}
 import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
@@ -7,6 +7,7 @@ import Std.Deferred.{Deferred}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Generator.{Done, Generator, Yielded}
 import Std.Queue.{Queue, QueueClosed}
+import Std.Seq
 import Std.Task.{Task}
 
 effect Mark {
@@ -172,7 +173,8 @@ fn tasks() -> Int uses { Async } {
   }
 }
 
-## Two calls of `next` wait. The first is listed as what the body waits for.
+## Two calls of `next` wait. The first is listed as what the body of the generator waits for, which is
+## code of the body of the with, whichever task runs it.
 fn two_calls() -> Int uses { Async } {
   with d = Deferred[Int], group = Task.Group {
     with g = Generator(|_: ()| {
@@ -191,6 +193,111 @@ fn two_calls() -> Int uses { Async } {
         }).join()
       }
     }
+  }
+}
+
+## Everything inside the generator waits inside it: the caller of `next` gets the defect at once,
+## whatever runs outside, after the releases of the body. The next call gives the same.
+fn driver() -> Int uses { Async, Clock, Console } {
+  with outer = Task.Group {
+    slow = outer.start(|| {
+      clock <- Clock
+      clock.sleep(20)
+      say("slept")
+      7
+    })
+    with g = Generator(|_: ()| {
+      with d = Deferred[Int], Released("generator") {
+        yield 1
+        with inner = Task.Group { inner.start(|| d.await()).join() }
+      }
+    }) {
+      _ = g.next(())
+      show(
+        "next",
+        Exit.attempt(|| {
+          _ = g.next(())
+          0
+        }),
+      )
+      show(
+        "again",
+        Exit.attempt(|| {
+          _ = g.next(())
+          0
+        }),
+      )
+    }
+    slow.join()
+  }
+}
+
+## A stopped generator is not exhausted: its task waits for what the next `next` gives.
+fn continued() -> Int uses { Async, Clock } {
+  with g = Generator(|_: ()| {
+    with d = Deferred[Int] {
+      with inner = Task.Group {
+        t = inner.start(|| d.await())
+        yield 1
+        _ = d.complete(8)
+        t.join()
+      }
+    }
+  }) {
+    _ = g.next(())
+    clock <- Clock
+    clock.sleep(5)
+    g.next(()) match {
+      Yielded(_) -> 0
+      Done(n)    -> n
+    }
+  }
+}
+
+## The body of the generator opened the with that is exhausted, and another task runs it.
+fn opened_inside() -> Int uses { Async } {
+  with g = Generator(|_: ()| {
+    with d = Deferred[Int], inner = Task.Group {
+      yield 0
+      inner.start(|| d.await()).join()
+    }
+  }) {
+    _ = g.next(())
+    with other = Task.Group {
+      other.start(|| {
+        _ = g.next(())
+        0
+      }).join()
+    }
+  }
+}
+
+## The release of a generator whose body waits in a release for what only the body made.
+fn closing() -> Int uses { Async, Console } {
+  with g = Generator(|_: ()| {
+    with d = Deferred[Int] {
+      with Waiting(d) { yield 1 }
+    }
+  }) {
+    _ = g.next(())
+    0
+  }
+}
+
+handler Waiting(d: use Deferred[Int]): Mark {
+  init(d: use Deferred[Int]) { Self(d:) }
+  fn mark() { () }
+  release { _ = self.d.await() }
+}
+
+## A generator inside a function of std.
+fn in_std() -> Int uses { Async } {
+  with d = Deferred[Int], group = Task.Group {
+    _ = group.start(|| Task.race([|| d.await()]))
+    Seq.to_list(|| {
+      yield 1
+      yield d.await()
+    }).length()
   }
 }
 
@@ -216,6 +323,11 @@ fn main() {
     show("at once", Exit.attempt(|| at_once()))
     show("tasks", Exit.attempt(|| tasks()))
     show("two calls", Exit.attempt(|| two_calls()))
+    show("driver", Exit.attempt(|| driver()))
+    show("continued", Exit.attempt(|| continued()))
+    show("opened inside", Exit.attempt(|| opened_inside()))
+    show("closing", Exit.attempt(|| closing()))
+    show("in std", Exit.attempt(|| in_std()))
     show("in place", Exit.attempt(|| in_place()))
   }
 }

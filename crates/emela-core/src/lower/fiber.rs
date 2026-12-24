@@ -358,6 +358,10 @@ impl Lowerer<'_> {
             },
             None => inner,
         };
+        let inner = match self.std_function().filter(|_| self.module.exhaustion) {
+            Some(function) => self.labelled(scope, true, function, inner),
+            None => inner,
+        };
         let inner_ty = self.module.func(FnType {
             params: vec![TypeId::FIBER_SCOPE],
             ret,

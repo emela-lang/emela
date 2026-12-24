@@ -889,11 +889,27 @@ fn main() -> Int uses { Async } {
     assert!(with.exhaustion);
     let text = dump(&with);
     assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 0, "{text}");
     assert_eq!(text.matches("fiber#since").count(), 1, "{text}");
     assert!(
         text.contains("\"d\"") && text.contains("\"Queue[Int]\""),
         "{text}"
     );
+
+    // What a public function of std makes is named after the function, its group included.
+    let std = lower_files(&[(
+        "main.emel",
+        "\
+# experimental: generator
+import Std.Task.{Task}
+
+fn main() -> Int uses { Async } { Task.race([|| 1]) }
+",
+    )]);
+    let text = dump(&std);
+    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 2, "{text}");
+    assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
 }
 
 /// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time

@@ -143,20 +143,44 @@ impl Lowerer<'_> {
         let cell = self.module.local(&name.to_lowercase(), cell_ty);
         let mut handler = self.cell_handler(name, effect, cell)?;
         if self.module.exhaustion {
-            handler = Expr::Let {
-                var: self.module.local("_", TypeId::UNIT),
-                value: Box::new(Expr::Fiber {
-                    op: FiberOp::Label,
-                    args: vec![Expr::Var(cell), Expr::Lit(Lit::String(shown.to_owned()))],
-                }),
-                body: Box::new(handler),
+            let (std, name) = match self.std_function() {
+                Some(function) => (true, function),
+                None => (false, shown.to_owned()),
             };
+            handler = self.labelled(cell, std, name, handler);
         }
         Some(Expr::Let {
             var: cell,
             value: Box::new(Expr::Fiber { op: make, args }),
             body: Box::new(handler),
         })
+    }
+
+    /// `rest` after `FiberOp::Label` of `object`.
+    pub(super) fn labelled(&mut self, object: Local, std: bool, name: String, rest: Expr) -> Expr {
+        Expr::Let {
+            var: self.module.local("_", TypeId::UNIT),
+            value: Box::new(Expr::Fiber {
+                op: FiberOp::Label { std },
+                args: vec![Expr::Var(object), Expr::Lit(Lit::String(name))],
+            }),
+            body: Box::new(rest),
+        }
+    }
+
+    /// The function being lowered as a program calls it (`Task.race`), if it is a public function
+    /// of std: the notes of an exhaustion show it for a wait of what it makes.
+    pub(super) fn std_function(&self) -> Option<String> {
+        let def = &self.hir.defs[self.current_def?];
+        let DefModule::Source(module) = def.module else {
+            return None;
+        };
+        if !self.hir.modules.get(module)?.is_core || !def.is_pub {
+            return None;
+        }
+        let module = self.modules[module].name.to_string();
+        let module = module.rsplit('.').next()?;
+        Some(format!("{module}.{}", def.name))
     }
 
     /// The type of the runtime object of the capabilities of `effect`.

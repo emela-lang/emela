@@ -513,6 +513,9 @@ em_ref em_fiber_fork(em_ref scope, em_ref f);
 extern bool em_exhaustion;
 /* Names a Deferred, a Semaphore or a Queue for the notes of an exhaustion. */
 void em_fiber_label(em_ref o, em_ref name);
+/* The same for what the public function `name` of std makes, a scope included: the notes show the
+ * function instead of the operation. */
+void em_fiber_label_std(em_ref o, em_ref name);
 /* The with of the scope `so` began when the Deferred `mark` was made. */
 void em_fiber_since(em_ref so, em_ref mark);
 em_ref em_fiber_deferred(void);
