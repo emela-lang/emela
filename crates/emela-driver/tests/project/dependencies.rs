@@ -541,3 +541,30 @@ fn main() {
         ]
     );
 }
+
+/// `[data.basic]`: a module that does not enable `unsigned-int` does not find the functions of
+/// the core module `UInt` by a method call either, on a UInt from a Pome that enables it. The
+/// functions of traits are found as for any other type.
+#[test]
+fn methods_of_unsigned_int_values_are_hidden() {
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", ""),
+        (
+            "app/src/main.emel",
+            "import Quince\n\nfn main() {\n  n = Quince.seconds()\n  dbg(n.show())\n  dbg(n.to_int64())\n  ()\n}\n",
+        ),
+        ("deps/quince/Pome.toml", ""),
+        (
+            "deps/quince/src/lib.emel",
+            "pub fn seconds() -> UInt { 3 }\n\npub fn wide() -> Int64 { seconds().to_int64() }\n",
+        ),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    let mut deps = dependencies(None, COMPILER);
+    deps.pomes[0].experimental = Features::new([emela_resolve::UNSIGNED_INT]);
+    assert_eq!(
+        diagnostics(&fs, deps),
+        ["E3107 type `UInt` has no field or function `to_int64`"]
+    );
+}
