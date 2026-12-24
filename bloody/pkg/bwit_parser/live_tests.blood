@@ -1,0 +1,67 @@
+namespace bwit_parser
+
+// The tests of `live.rs`.
+
+/// The names of the live types of type `ty` in the last interface of `wit`.
+priv fn live_names(wit: str, ty: str) -> Vec<str> fails { Error } {
+    let r = Resolve.new()
+    let _ = r.push_str("test.wit", wit)?
+    let .Some(iid) = r.interfaces.last_id() else {
+        return ["<no interface>"]
+    }
+    let .Some(id) = r.interfaces.at_view(iid).types.get_cloned(ty) else {
+        return ["<no type>"]
+    }
+    let live = LiveTypes.new()
+    live.add_type_id(r, id)
+    let out: Vec<str> = []
+    for t in live.set.items {
+        if r.types.at_view(t).name is .Some(n) {
+            out.push(n.clone())
+        }
+    }
+    out
+}
+
+test "no_deps" {
+    let types = live_names("
+                package foo:bar;
+
+                interface foo {
+                    type t = u32;
+                }
+            ", "t")?
+    assert types == ["t"]
+}
+
+test "one_dep" {
+    let types = live_names("
+                package foo:bar;
+
+                interface foo {
+                    type t = u32;
+                    type u = t;
+                }
+            ", "u")?
+    assert types == ["t", "u"]
+}
+
+test "chain" {
+    let types = live_names("
+                package foo:bar;
+
+                interface foo {
+                    resource t1;
+                    record t2 {
+                        x: t1,
+                    }
+                    variant t3 {
+                        x(t2),
+                    }
+                    flags t4 { a }
+                    enum t5 { a }
+                    type t6 = tuple<t5, t4, t3>;
+                }
+            ", "t6")?
+    assert types == ["t5", "t4", "t1", "t2", "t3", "t6"]
+}

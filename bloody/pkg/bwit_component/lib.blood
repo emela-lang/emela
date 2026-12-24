@@ -1,0 +1,50 @@
+namespace bwit_component
+
+/// Builds a component from a core module that carries its world in `component-type` sections
+/// (`ComponentEncoder`): `new`, `module`, `validate`, `encode`.
+pub struct ComponentEncoder {
+    priv module: Vec<u8>
+    priv metadata: Bindgen
+    priv main_module_exports: bwit_parser.IndexSet<bwit_parser.WorldKey>
+    priv validate: bool
+}
+
+pub fn ComponentEncoder.new() -> ComponentEncoder {
+    ComponentEncoder { module: [], metadata: Bindgen.default(), main_module_exports: bwit_parser.IndexSet.new(), validate: false }
+}
+
+/// Sets the core module (`ComponentEncoder::module`): its `component-type` sections are read
+/// and merged into the encoder's world, and the producers they name are added to the module.
+pub fn ComponentEncoder.module(mut e: ComponentEncoder, module: [u8]) fails { Error } {
+    let (stripped, metadata) = decode_metadata(module)?
+    let wasm: Vec<u8> = match stripped {
+        .Some(b) => b
+        .None => std.slice.to_vec(module)
+    }
+    e.module = match metadata.producers {
+        .Some(p) => p.add_to_wasm(wasm) catch {
+            bwasm.Error { message, .. } => fail err(message)
+        }
+        .None => wasm
+    }
+    let exports = e.metadata.merge(move metadata) catch {
+        Error { message } => fail err("failed merge WIT metadata for module with previous metadata: $message")
+    }
+    for k in exports.items {
+        let _ = e.main_module_exports.insert(k.clone())
+    }
+}
+
+/// Asks for the output to be validated (`ComponentEncoder::validate`). The output is the same
+/// either way; this encoder does not run a component validator, see the README.
+pub fn ComponentEncoder.validate(mut e: ComponentEncoder, validate: bool) {
+    e.validate = validate
+}
+
+/// The component (`ComponentEncoder::encode`).
+pub fn ComponentEncoder.encode(mut e: ComponentEncoder) -> Vec<u8> fails { Error } {
+    let module = std.mem.replace(mut e.module, [])
+    let metadata = std.mem.replace(mut e.metadata, Bindgen.default())
+    let exports = std.mem.replace(mut e.main_module_exports, bwit_parser.IndexSet.new())
+    encode_component(move module, move metadata, move exports)?
+}

@@ -1,0 +1,254 @@
+namespace bwit_parser
+
+/// A semantic version (`semver::Version`): `major.minor.patch`, an optional pre-release after
+/// `-` and optional build metadata after `+`. `pre` and `build` keep their text without the
+/// leading `-` or `+`; empty means absent.
+@derive(Eq, Hash)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+    pub pre: str = ""
+    pub build: str = ""
+}
+
+pub fn Version.new(major: u64, minor: u64, patch: u64) -> Version {
+    Version { major, minor, patch }
+}
+
+/// The text of the version, as `semver` displays it.
+pub fn Version.to_text(v: Version) -> str {
+    let s = "${v.major}.${v.minor}.${v.patch}"
+    if !v.pre.is_empty() {
+        s.push("-")
+        s.push(v.pre)
+    }
+    if !v.build.is_empty() {
+        s.push("+")
+        s.push(v.build)
+    }
+    s
+}
+
+impl std.Show for Version {
+    fn show(v: Self, mut s: str) {
+        s.push(v.to_text())
+    }
+}
+
+/// Why a version did not parse: the message `semver::Error` displays.
+pub struct VersionError {
+    pub message: str
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_ident_byte(c: u8) -> bool {
+    is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-'
+}
+
+/// Which part of a version a parse was reading, for `semver`'s messages.
+@derive(Copy, Eq)
+priv enum Pos {
+    Major
+    Minor
+    Patch
+    Pre
+    Build
+}
+
+priv fn pos_name(p: Pos) -> str {
+    match p {
+        .Major => "major version number"
+        .Minor => "minor version number"
+        .Patch => "patch version number"
+        .Pre => "pre-release identifier"
+        .Build => "build metadata"
+    }
+}
+
+/// Reads a numeric part at `at`, answering the number and where it ends.
+priv fn numeric(text: str, at: u64, pos: Pos) -> (u64, u64) fails { VersionError } {
+    let i = at
+    if i >= text.len() {
+        fail VersionError { message: "unexpected end of input while parsing ${pos_name(pos)}" }
+    }
+    let c = text.byte(i)
+    if !is_digit(c) {
+        fail VersionError { message: "unexpected character ${show_char(text, i)} while parsing ${pos_name(pos)}" }
+    }
+    if c == '0' && i + 1 < text.len() && is_digit(text.byte(i + 1)) {
+        fail VersionError { message: "invalid leading zero in ${pos_name(pos)}" }
+    }
+    let n: u64 = 0
+    while i < text.len() && is_digit(text.byte(i)) {
+        let d = (text.byte(i) - '0').to_u64()
+        if n > (std.u64.MAX - d) / 10 {
+            fail VersionError { message: "value of ${pos_name(pos)} exceeds u64::MAX" }
+        }
+        n = n * 10 + d
+        i += 1
+    }
+    (n, i)
+}
+
+priv fn show_char(text: str, i: u64) -> str {
+    let d = std.text.decode_char(text, i)
+    let s = "'"
+    s.push(text[i..i + d.len].clone())
+    s.push("'")
+    s
+}
+
+/// Reads dot-separated identifiers (a pre-release or build metadata) at `at`.
+priv fn idents(text: str, at: u64, pos: Pos) -> (str, u64) fails { VersionError } {
+    let i = at
+    let start = at
+    loop {
+        let seg = i
+        while i < text.len() && is_ident_byte(text.byte(i)) {
+            i += 1
+        }
+        if i == seg {
+            if i >= text.len() {
+                fail VersionError { message: "empty identifier segment in ${pos_name(pos)}" }
+            }
+            let c = text.byte(i)
+            if c == '.' || c == '+' {
+                fail VersionError { message: "empty identifier segment in ${pos_name(pos)}" }
+            }
+            fail VersionError { message: "unexpected character ${show_char(text, i)} while parsing ${pos_name(pos)}" }
+        }
+        if pos == .Pre {
+            let all_digits = true
+            for j in seg..i {
+                if !is_digit(text.byte(j)) {
+                    all_digits = false
+                }
+            }
+            if all_digits && i - seg > 1 && text.byte(seg) == '0' {
+                fail VersionError { message: "invalid leading zero in ${pos_name(pos)}" }
+            }
+        }
+        if i < text.len() && text.byte(i) == '.' {
+            i += 1
+            continue
+        }
+        break
+    }
+    (text[start..i].clone(), i)
+}
+
+/// Parses `text` as `semver::Version::parse` does.
+pub fn Version.parse(text: str) -> Version fails { VersionError } {
+    if text.is_empty() {
+        fail VersionError { message: "empty string, expected a semver version" }
+    }
+    let (major, i) = numeric(text, 0, .Major)?
+    if i >= text.len() || text.byte(i) != '.' {
+        if i >= text.len() {
+            fail VersionError { message: "unexpected end of input while parsing major version number" }
+        }
+        fail VersionError { message: "unexpected character ${show_char(text, i)} after major version number" }
+    }
+    let (minor, j) = numeric(text, i + 1, .Minor)?
+    if j >= text.len() || text.byte(j) != '.' {
+        if j >= text.len() {
+            fail VersionError { message: "unexpected end of input while parsing minor version number" }
+        }
+        fail VersionError { message: "unexpected character ${show_char(text, j)} after minor version number" }
+    }
+    let (patch, k) = numeric(text, j + 1, .Patch)?
+    let v = Version { major, minor, patch }
+    let at = k
+    if at < text.len() && text.byte(at) == '-' {
+        let (pre, next) = idents(text, at + 1, .Pre)?
+        v.pre = pre
+        at = next
+    }
+    if at < text.len() && text.byte(at) == '+' {
+        let (build, next) = idents(text, at + 1, .Build)?
+        v.build = build
+        at = next
+    }
+    if at < text.len() {
+        let after = if !v.build.is_empty() {
+            "build metadata"
+        } else if !v.pre.is_empty() {
+            "pre-release identifier"
+        } else {
+            "patch version number"
+        }
+        fail VersionError { message: "unexpected character ${show_char(text, at)} after $after" }
+    }
+    v
+}
+
+/// Compares one dot-separated identifier list as semver precedence does: numeric identifiers
+/// compare as numbers and sort before alphanumeric ones, and a longer list wins a tie.
+priv fn cmp_idents(a: str, b: str) -> Ordering {
+    let xs = a.split(".")
+    let ys = b.split(".")
+    let n = std.num.min(xs.len(), ys.len())
+    for i in 0..n {
+        let x = xs[i]
+        let y = ys[i]
+        let xn = std.num.parse_u64(x) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
+        let yn = std.num.parse_u64(y) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
+        let x_num = xn != std.u64.MAX || x == "18446744073709551615"
+        let y_num = yn != std.u64.MAX || y == "18446744073709551615"
+        let o = if x_num && y_num {
+            xn.cmp(yn)
+        } else if x_num {
+            Ordering.Less
+        } else if y_num {
+            Ordering.Greater
+        } else {
+            x.cmp(y)
+        }
+        if o != Ordering.Equal {
+            return o
+        }
+    }
+    xs.len().cmp(ys.len())
+}
+
+/// The order `semver::Version` implements: by major, minor and patch; a version with a
+/// pre-release sorts before the same version without one; then the build metadata.
+pub fn Version.cmp(a: Version, b: Version) -> Ordering {
+    let o = a.major.cmp(b.major)
+    if o != Ordering.Equal {
+        return o
+    }
+    let o2 = a.minor.cmp(b.minor)
+    if o2 != Ordering.Equal {
+        return o2
+    }
+    let o3 = a.patch.cmp(b.patch)
+    if o3 != Ordering.Equal {
+        return o3
+    }
+    let o4 = if a.pre == b.pre {
+        Ordering.Equal
+    } else if a.pre.is_empty() {
+        Ordering.Greater
+    } else if b.pre.is_empty() {
+        Ordering.Less
+    } else {
+        cmp_idents(a.pre, b.pre)
+    }
+    if o4 != Ordering.Equal {
+        return o4
+    }
+    if a.build == b.build {
+        Ordering.Equal
+    } else if a.build.is_empty() {
+        Ordering.Less
+    } else if b.build.is_empty() {
+        Ordering.Greater
+    } else {
+        cmp_idents(a.build, b.build)
+    }
+}

@@ -1,0 +1,24 @@
+/// The queries of the language server (`[lsp]`): completion, hover, navigation, code actions,
+/// hints, semantic tokens, structure and links, and the doc comments they show (the Rust
+/// `ide/mod.rs`).
+///
+/// The queries are free functions of `emela.driver` over the [[emela.driver.TypedProgram]], the
+/// only program they read. The trait [[emela.driver.Frontend]] has one method per query with a
+/// default that returns nothing, which [[emela.driver.Typecheck]] overrides by calling them.
+namespace emela.driver
+
+/// The module whose source is `file` (the Rust `module_of` of `nav.rs` and `complete.rs`, and the
+/// lookup at the start of most queries).
+priv fn ide_module_of(analysis: Analysis, file: FileId) -> Option<emela.resolve.ModuleId> {
+    for m in analysis.files.ids() {
+        if analysis.files.get(m) == .Some(file) {
+            return .Some(m)
+        }
+    }
+    .None
+}
+
+/// The length of `text` as a text offset (the Rust `TextSize::of`).
+priv fn ide_len(text: str) -> u32 {
+    text.len().to_u32()
+}

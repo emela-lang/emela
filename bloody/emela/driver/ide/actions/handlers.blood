@@ -1,0 +1,183 @@
+/// Quick fixes for the declarations of handlers (`[effect.handler]`, `[lsp.code-action]`).
+namespace emela.driver
+
+/// E4001: the missing operations, at the end of the handler body, in the order of the
+/// diagnostic. Each takes the parameter names of the effect's declaration, `resume` last for a
+/// suspend fn, and has the body `todo()`. Missing handler members are not stubbed: an inner
+/// handler needs fields and an init that only its author can choose.
+priv fn handlers_missing_operations(program: TypedProgram, module: emela.resolve.ModuleId, range: bcst.TextRange, root: emela.syntax.SyntaxNode, t: bcst.Tree, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let span = emela.resolve.hir.Span { module, range }
+    let ops: Option<Vec<str>> = for d in program.types.diags {
+        if d.kind is .MissingHandlerOps { ops, .. } && d.span == .Some(span) {
+            break .Some(ops.clone())
+        }
+    } else {
+        .None
+    }
+    let .Some(ops) = ops else {
+        return .None
+    }
+    let .Some(handler) = handlers_handler_at(program.hir, module, range) else {
+        return .None
+    }
+    let .Some(.Handler(h)) = program.hir.item(handler) else {
+        return .None
+    }
+    let stubs: Vec<str> = []
+    for name in ops {
+        let .Some(op) = handlers_declared_op(program.hir, h, name) else {
+            continue
+        }
+        let .Some(.Op(item)) = program.hir.item(op) else {
+            continue
+        }
+        let params: Vec<str> = []
+        for p in item.sig.params {
+            params.push(program.hir.local(p.local).name.clone())
+        }
+        let keyword = if item.sig.is_suspend {
+            // `resume` is the conventional name; any other is allowed.
+            let resume: Option<str> = if !params.contains("resume") {
+                .Some("resume")
+            } else if !params.contains("k") {
+                .Some("k")
+            } else {
+                .None
+            }
+            let .Some(resume) = resume else {
+                continue
+            }
+            params.push(resume)
+            "suspend fn"
+        } else {
+            "fn"
+        }
+        stubs.push("${keyword} ${name}(${std.text.join(params, ", ")}) { todo() }")
+    }
+    if stubs.is_empty() {
+        return .None
+    }
+    let .Some(list) = handlers_item_list(root, t, range) else {
+        return .None
+    }
+    let .Some(edit) = edit_append(list, t, .None, stubs, text) else {
+        return .None
+    }
+    .Some(("Implement missing operations", [edit]))
+}
+
+/// E4006: `init { Self(f: todo(), ...) }` at the start of the handler body. Not offered for an
+/// inner handler, whose init takes the parameters of its handler member (E4011).
+priv fn handlers_missing_init(hir: emela.resolve.hir.Program, module: emela.resolve.ModuleId, range: bcst.TextRange, root: emela.syntax.SyntaxNode, t: bcst.Tree, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let .Some(handler) = handlers_handler_at(hir, module, range) else {
+        return .None
+    }
+    let .Some(.Handler(h)) = hir.item(handler) else {
+        return .None
+    }
+    if h.member.is_some() || h.fields.is_empty() {
+        return .None
+    }
+    let fields: Vec<str> = []
+    for f in h.fields {
+        fields.push("${f.name}: todo()")
+    }
+    let init = "init { Self(${std.text.join(fields, ", ")}) }"
+    let .Some(list) = handlers_item_list(root, t, range) else {
+        return .None
+    }
+    let open: Option<emela.syntax.SyntaxElement> = for e in list.children_with_tokens(t) {
+        if e.kind(t) == .LBrace {
+            break .Some(e)
+        }
+    } else {
+        .None
+    }
+    let .Some(open) = open else {
+        return .None
+    }
+    let at = open.text_range(t).end
+    let newline = edit_newline(text)
+    let base = edit_indent(text, list.text_range(t).start)
+    let inner: str = match list.first_child(t) {
+        .Some(n) => {
+            let i = edit_indent(text, n.text_range(t).start)
+            if i.len() > base.len() { i } else { "${base}  " }
+        }
+        .None => "${base}  "
+    }
+    let after: str = text[at.to_u64()..].clone()
+    let rest = edit_trim_start(after, true)
+    let inserted = "${newline}${inner}${init}"
+    if rest.starts_with("}") {
+        inserted.push("${newline}${base}")
+    } else if !rest.starts_with("\n") && !rest.starts_with("\r\n") {
+        inserted.push("${newline}${inner}")
+    }
+    let trimmed = (after.len() - rest.len()).to_u32()
+    let replaced = if rest.starts_with("}") || rest.starts_with("\n") || rest.starts_with("\r") {
+        bcst.TextRange.empty(at)
+    } else {
+        bcst.TextRange.at(at, trimmed)
+    }
+    .Some(("Add `init`", [(replaced, inserted)]))
+}
+
+/// The handler whose name is at `range`: the span of a handler's definition is its name.
+priv fn handlers_handler_at(hir: emela.resolve.hir.Program, module: emela.resolve.ModuleId, range: bcst.TextRange) -> Option<emela.resolve.hir.DefId> {
+    let span = emela.resolve.hir.Span { module, range }
+    for def in hir.defs.ids() {
+        let data = hir.def(def)
+        if data.kind != .Handler || data.span != .Some(span) {
+            continue
+        }
+        if hir.item(def) is .Some(.Handler(_)) {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The operation named `name` among the effects after the handler's colon.
+priv fn handlers_declared_op(hir: emela.resolve.hir.Program, handler: emela.resolve.hir.HandlerItem, name: str) -> Option<emela.resolve.hir.DefId> {
+    for effect in handler.effects {
+        let .Def(effect) = effect.res else {
+            continue
+        }
+        let .Some(.Effect(e)) = hir.item(effect) else {
+            continue
+        }
+        for op in e.ops {
+            if hir.def(op).name == name {
+                return .Some(op)
+            }
+        }
+    }
+    .None
+}
+
+/// The body of the handler declaration whose name is at `range`.
+priv fn handlers_item_list(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<emela.syntax.SyntaxNode> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .HandlerDecl {
+            continue
+        }
+        let named = for e in n.children_with_tokens(t) {
+            if e.kind(t) == .TypeName && e.text_range(t) == range {
+                break true
+            }
+        } else {
+            false
+        }
+        if !named {
+            continue
+        }
+        for c in n.children(t) {
+            if c.kind(t) == .ItemList {
+                return .Some(c)
+            }
+        }
+        return .None
+    }
+    .None
+}

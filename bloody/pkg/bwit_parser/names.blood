@@ -1,0 +1,203 @@
+namespace bwit_parser
+
+// The part of `wasmparser::names` that WIT resolution uses: kebab names and the
+// "strongly unique" equivalence of plain component names (`KebabStr`, `ComponentName`,
+// `PlainName`). Interface, dependency, URL and hash names never come out of WIT text, so they
+// compare by their exact text here.
+
+/// Whether `s` is a kebab name: `-`-separated words, each all lowercase or all uppercase ASCII
+/// letters with digits after the first character of the name (`KebabStr::is_kebab_case`).
+pub fn is_kebab_case(s: str) -> bool {
+    let lower = false
+    let upper = false
+    let is_first = true
+    let has_digit = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let is_lower = c >= 'a' && c <= 'z'
+        let is_upper = c >= 'A' && c <= 'Z'
+        let is_digit = c >= '0' && c <= '9'
+        if is_lower && !lower && !upper {
+            lower = true
+        } else if is_upper && !lower && !upper {
+            upper = true
+        } else if is_digit && !lower && !upper && !is_first {
+            has_digit = true
+        } else if is_lower && lower {
+            // continues a lowercase word
+        } else if is_upper && upper {
+            // continues an uppercase word
+        } else if is_digit && (lower || upper) {
+            has_digit = true
+        } else if c == '-' && (lower || upper || has_digit) {
+            lower = false
+            upper = false
+            is_first = false
+            has_digit = false
+        } else {
+            return false
+        }
+    }
+    !s.is_empty() && !s.ends_with("-")
+}
+
+/// The characters strong uniqueness compares: `-` dropped and ASCII lowercased
+/// (`KebabStr::canonical_chars`).
+pub fn canonical_kebab(s: str) -> str {
+    let out = ""
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        let c: u32 = d.c
+        if c != '-' {
+            if c >= 'A' && c <= 'Z' {
+                out.push_char(std.text.Char(c + 32))
+            } else {
+                out.push(s[pos..pos + d.len].clone())
+            }
+        }
+        pos += d.len
+    }
+    out
+}
+
+/// `KebabStr::new(s)` compared by strong uniqueness: the canonical form of a kebab name, or
+/// `.None` when `s` is not one.
+pub fn kebab_key(s: str) -> Option<str> {
+    if is_kebab_case(s) {
+        .Some(canonical_kebab(s))
+    } else {
+        .None
+    }
+}
+
+/// A component name parsed for strong uniqueness (`ComponentName`): `raw` as written and `key`,
+/// equal for two names exactly when the component model calls them the same.
+pub struct ComponentName {
+    pub raw: str
+    pub key: str
+    /// For a `[set]` plain name, the `[get]` name it requires (`PlainName::getter_for_setter`).
+    pub getter: Option<str>
+}
+
+priv fn strip(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) {
+        .Some(s[prefix.len()..].clone())
+    } else {
+        .None
+    }
+}
+
+/// The canonical form of a plain name without its annotations (`PlainName::canonicalized`).
+priv fn plain_key(unannotated: str, is_constructor: bool, is_setter: bool) -> str {
+    let lower = canonical_kebab(unannotated)
+    if (try lower.find(".")).ok() is .Some(dot) {
+        let a: str = lower[0..dot].clone()
+        let b: str = lower[dot + 1..].clone()
+        if a == b {
+            return a
+        }
+    }
+    if is_constructor {
+        "[constructor]$lower"
+    } else if is_setter {
+        "[set]$lower"
+    } else {
+        lower
+    }
+}
+
+/// Parses `name` as `ComponentName::new_with_features` does with every feature on, failing
+/// with the message of `wasmparser`'s error.
+pub fn ComponentName.parse(name: str) -> ComponentName fails { VersionError } {
+    if name.contains(":") || name.starts_with("unlocked-dep=") || name.starts_with("locked-dep=") || name.starts_with("url=") || name.starts_with("integrity=") {
+        return ComponentName { raw: name.clone(), key: "other:$name", getter: .None }
+    }
+    let rest = name.clone()
+    // 0: none, 1: constructor, 2: method, 3: static
+    let rf: u8 = 0
+    if strip(rest, "[constructor]") is .Some(r) {
+        rf = 1
+        rest = r
+    } else if strip(rest, "[method]") is .Some(r2) {
+        rf = 2
+        rest = r2
+    } else if strip(rest, "[static]") is .Some(r3) {
+        rf = 3
+        rest = r3
+    }
+    // 0: none, 1: get, 2: set
+    let ak: u8 = 0
+    if strip(rest, "[get]") is .Some(r4) {
+        ak = 1
+        rest = r4
+    } else if strip(rest, "[set]") is .Some(r5) {
+        ak = 2
+        rest = r5
+    }
+    let unannotated = rest.clone()
+    if rf == 1 && ak != 0 {
+        fail VersionError { message: "names with [constructor] cannot contain [get] or [set]" }
+    }
+    if rf == 2 || rf == 3 {
+        let dot = rest.find(".") catch {
+            NotFound => fail VersionError { message: "failed to find `.` character" }
+        }
+        let resource: str = rest[0..dot].clone()
+        if !is_kebab_case(resource) {
+            fail VersionError { message: "`$resource` is not in kebab case" }
+        }
+        rest = rest[dot + 1..].clone()
+    }
+    if !is_kebab_case(rest) {
+        fail VersionError { message: "`$rest` is not in kebab case" }
+    }
+    let getter: Option<str> = if ak == 2 {
+        let prefix = if rf == 2 { "[method]" } else if rf == 3 { "[static]" } else { "" }
+        .Some("$prefix[get]$unannotated")
+    } else {
+        .None
+    }
+    ComponentName { raw: name.clone(), key: "plain:${plain_key(unannotated, rf == 1, ak == 2)}", getter }
+}
+
+/// The names of one scope (an interface, or a world's imports or exports), checked for strong
+/// uniqueness as they are defined (`NameScope`).
+pub struct NameScope {
+    /// The first name defined for each key, with its span.
+    pub names: IndexMap<str, (ComponentName, Span)>
+    pub raw_names: Set<str>
+}
+
+pub fn NameScope.new() -> NameScope {
+    NameScope { names: IndexMap.new(), raw_names: Set.new() }
+}
+
+/// Defines an already-mangled name in this scope (`NameScope::define`).
+pub fn NameScope.define(mut s: NameScope, name: str, span: Span) -> () fails { ParseError } {
+    let cn = ComponentName.parse(name) catch {
+        VersionError { message } => fail ParseError.syntax(span, "name `$name` is not a valid component name: $message")
+    }
+    if s.names.get_view(cn.key) is .Some(entry) {
+        let prev = entry.0
+        if prev.raw == name {
+            fail ParseError.syntax(span, "duplicate name `$name`")
+        }
+        fail ParseError.syntax(span, "name `$name` conflicts with previous name `${prev.raw}`")
+    }
+    let key = cn.key.clone()
+    let _ = s.names.insert(key, (cn, span))
+    let _ = s.raw_names.insert(name.clone())
+}
+
+/// Checks that every setter of this scope has its getter (`NameScope::check_setters`).
+pub fn NameScope.check_setters(s: NameScope) -> () fails { ParseError } {
+    for entry in s.names.values {
+        let (cn, span) = entry
+        if cn.getter is .Some(getter) {
+            if !s.raw_names.contains(getter) {
+                fail ParseError.syntax(span, "setter `${cn.raw}` has no corresponding getter `$getter`")
+            }
+        }
+    }
+}

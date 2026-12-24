@@ -1,0 +1,7 @@
+/// `bwit_parser`: WIT (WebAssembly Interface Types) packages parsed and resolved as `wit-parser`
+/// 0.261 does, with the same data model and the same error messages. No capabilities, no FFI.
+Package {
+    name: "bwit_parser"
+    deps: [Dep { name: "bwasm" }]
+    test_deps: [Dep { name: "binsta", caps: [.Fs] }]
+}

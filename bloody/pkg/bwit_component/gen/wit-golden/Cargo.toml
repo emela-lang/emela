@@ -1,0 +1,18 @@
+[package]
+name = "wit-golden"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+wit-parser = "=0.261.0"
+wit-component = "=0.261.0"
+wasmparser = "=0.261.0"
+wasm-encoder = "=0.261.0"
+wasm-metadata = "=0.261.0"
+wasmprinter = "=0.261.0"
+anyhow = "1"
+sha2 = "0.10"
+serde_json = "1"
+
+[workspace]

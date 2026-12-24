@@ -1,0 +1,445 @@
+namespace bwit_parser
+
+// Errors (`ast/error.rs`, `resolve/error.rs`) and their rendering against a `SourceMap`.
+
+/// Why a WIT package did not parse (`ParseErrorKind`).
+@derive(Eq)
+pub enum ParseError {
+    Lex(LexError)
+    Syntax { span: Span, message: str }
+    ItemNotFound { span: Span, name: str, kind: str, hint: Option<str> }
+    TypeCycle { span: Span, name: str, kind: str }
+}
+
+pub fn ParseError.syntax(span: Span, message: str) -> ParseError {
+    ParseError.Syntax { span, message: message.clone() }
+}
+
+pub fn ParseError.span(e: ParseError) -> Span {
+    match e {
+        .Lex(l) => {
+            let p = l.position()
+            Span.new(p, p + 1)
+        }
+        .Syntax { span, .. } => span
+        .ItemNotFound { span, .. } => span
+        .TypeCycle { span, .. } => span
+    }
+}
+
+/// The message `impl Display for ParseErrorKind` writes.
+pub fn ParseError.message(e: ParseError) -> str {
+    match e {
+        .Lex(l) => l.message()
+        .Syntax { message, .. } => message.clone()
+        .ItemNotFound { kind, name, hint, .. } => {
+            let s = "$kind `$name` does not exist"
+            if hint is .Some(h) {
+                s.push("\n")
+                s.push(h)
+            }
+            s
+        }
+        .TypeCycle { kind, name, .. } => "$kind `$name` depends on itself"
+    }
+}
+
+/// The same error with its spans moved by `offset` (`ParseError::adjust_spans`).
+pub fn ParseError.adjusted(e: ParseError, offset: u32) -> ParseError {
+    match e {
+        .Lex(l) => .Lex(l.adjusted(offset))
+        .Syntax { span, message } => {
+            let s = span
+            s.adjust(offset)
+            .Syntax { span: s, message: message.clone() }
+        }
+        .ItemNotFound { span, name, kind, hint } => {
+            let s = span
+            s.adjust(offset)
+            .ItemNotFound { span: s, name: name.clone(), kind: kind.clone(), hint: hint.clone() }
+        }
+        .TypeCycle { span, name, kind } => {
+            let s = span
+            s.adjust(offset)
+            .TypeCycle { span: s, name: name.clone(), kind: kind.clone() }
+        }
+    }
+}
+
+/// The message with its source line, as `ParseError::render` writes it.
+pub fn ParseError.render(e: ParseError, map: SourceMap) -> str {
+    map.highlight_span(e.span(), e.message()) ?? e.message()
+}
+
+/// Why packages could not be resolved together (`ResolveErrorKind`).
+@derive(Eq)
+pub enum ResolveError {
+    PackageNotFound { span: Span, requested: PackageName, known: Vec<PackageName> }
+    WorldNotFound { span: Span, requested: str, package: PackageName }
+    InterfaceNotFound { span: Span, requested: str, package: PackageName }
+    InvalidTransitiveDependency { span: Span, name: str }
+    DuplicatePackage { name: PackageName, span1: Span, span2: Span }
+    PackageCycle { package: PackageName, span: Span }
+    ItemShadowing { span: Span, item_type: str, name: str }
+    StabilityMismatch { span: Span, from: Stability, into: Stability }
+    Semantic { span: Span, message: str }
+}
+
+pub fn ResolveError.semantic(span: Span, message: str) -> ResolveError {
+    ResolveError.Semantic { span, message: message.clone() }
+}
+
+pub fn ResolveError.span(e: ResolveError) -> Span {
+    match e {
+        .PackageNotFound { span, .. } => span
+        .WorldNotFound { span, .. } => span
+        .InterfaceNotFound { span, .. } => span
+        .InvalidTransitiveDependency { span, .. } => span
+        .PackageCycle { span, .. } => span
+        .ItemShadowing { span, .. } => span
+        .StabilityMismatch { span, .. } => span
+        .Semantic { span, .. } => span
+        .DuplicatePackage { span1, .. } => span1
+    }
+}
+
+/// The message `impl Display for ResolveErrorKind` writes.
+pub fn ResolveError.message(e: ResolveError) -> str {
+    match e {
+        .PackageNotFound { requested, known, .. } => {
+            if known.is_empty() {
+                "package '${requested.to_text()}' not found"
+            } else {
+                let s = "package '${requested.to_text()}' not found. known packages:"
+                for k in known {
+                    s.push("\n    ")
+                    s.push(k.to_text())
+                }
+                s
+            }
+        }
+        .WorldNotFound { requested, package, .. } => "world '$requested' not found in package '${package.to_text()}'"
+        .InterfaceNotFound { requested, package, .. } => "interface '$requested' not found in package '${package.to_text()}'"
+        .InvalidTransitiveDependency { name, .. } => "interface `$name` transitively depends on an interface in incompatible ways"
+        .DuplicatePackage { name, .. } => "package `${name.to_text()}` is defined in two different locations"
+        .PackageCycle { package, .. } => "package `${package.to_text()}` creates a dependency cycle"
+        .ItemShadowing { item_type, name, .. } => "$item_type of `$name` shadows previously ${item_type}ed items"
+        .StabilityMismatch { from, into, .. } => "mismatch in stability from '${from.debug()}' to '${into.debug()}'"
+        .Semantic { message, .. } => message.clone()
+    }
+}
+
+/// The message with its source line, as `ResolveError::render` writes it.
+pub fn ResolveError.render(e: ResolveError, map: SourceMap) -> str {
+    let msg = e.message()
+    match e {
+        .DuplicatePackage { name, span1, span2 } => {
+            "package `${name.to_text()}` is defined in two different locations:\n  * ${map.render_location(span1)}\n  * ${map.render_location(span2)}"
+        }
+        _ => map.highlight_span(e.span(), msg) ?? msg
+    }
+}
+
+/// `semver::Version`'s `Debug` form.
+pub fn Version.debug(v: Version) -> str {
+    let s = "Version { major: ${v.major}, minor: ${v.minor}, patch: ${v.patch}"
+    if !v.pre.is_empty() {
+        s.push(", pre: Prerelease(\"${v.pre}\")")
+    }
+    if !v.build.is_empty() {
+        s.push(", build: BuildMetadata(\"${v.build}\")")
+    }
+    s.push(" }")
+    s
+}
+
+priv fn debug_opt_version(v: Option<Version>) -> str {
+    match v {
+        .Some(x) => "Some(${x.debug()})"
+        .None => "None"
+    }
+}
+
+/// `Stability`'s derived `Debug` form.
+pub fn Stability.debug(s: Stability) -> str {
+    match s {
+        .Unknown => "Unknown"
+        .Unstable { feature, deprecated } => "Unstable { feature: ${debug_str(feature)}, deprecated: ${debug_opt_version(deprecated)} }"
+        .Stable { since, deprecated } => "Stable { since: ${since.debug()}, deprecated: ${debug_opt_version(deprecated)} }"
+    }
+}
+
+/// `{:?}` of a string: quoted, with `"` and `\` escaped.
+pub fn debug_str(s: str) -> str {
+    let out = "\""
+    let pos: u64 = 0
+    while pos < s.len() {
+        let d = std.text.decode_char(s, pos)
+        let c: u32 = d.c
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else {
+            out.push(s[pos..pos + d.len].clone())
+        }
+        pos += d.len
+    }
+    out.push("\"")
+    out
+}
+
+/// One layer of an error chain.
+@derive(Eq)
+pub enum ErrorLayer {
+    Parse(ParseError)
+    Resolve(ResolveError)
+    Message(str)
+}
+
+/// A failure of `push_str` or `select_world`: a chain of layers, outermost first, as an
+/// `anyhow::Error` with context holds them.
+@derive(Eq)
+pub struct Error {
+    pub layers: Vec<ErrorLayer>
+}
+
+pub fn Error.message(m: str) -> Error {
+    Error { layers: [ErrorLayer.Message(m.clone())] }
+}
+
+pub fn Error.from_parse(move e: ParseError) -> Error {
+    Error { layers: [ErrorLayer.Parse(e)] }
+}
+
+pub fn Error.from_resolve(move e: ResolveError) -> Error {
+    Error { layers: [ErrorLayer.Resolve(e)] }
+}
+
+/// The same error with `m` as its new outermost layer (`anyhow::Context`).
+pub fn Error.context(e: Error, m: str) -> Error {
+    let layers: Vec<ErrorLayer> = [ErrorLayer.Message(m.clone())]
+    for l in e.layers {
+        layers.push(l.clone())
+    }
+    Error { layers }
+}
+
+priv fn ErrorLayer.text(l: ErrorLayer) -> str {
+    match l {
+        .Parse(p) => p.message()
+        .Resolve(r) => r.message()
+        .Message(m) => m.clone()
+    }
+}
+
+/// What `format!("{e}")` writes: the outermost layer.
+pub fn Error.to_text(e: Error) -> str {
+    if e.layers.get_view(0) is .Some(l) {
+        l.text()
+    } else {
+        ""
+    }
+}
+
+/// What `format!("{e:#}")` writes: every layer, joined by `: `.
+pub fn Error.to_text_alternate(e: Error) -> str {
+    let parts: Vec<str> = []
+    for l in e.layers {
+        parts.push(l.text())
+    }
+    std.text.join(parts, ": ")
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) {
+        s.push(e.to_text())
+    }
+}
+
+/// Every layer rendered with its source line where it has one, joined by `: `
+/// (`render_anyhow_error`).
+pub fn Error.render(e: Error, map: SourceMap) -> str {
+    let parts: Vec<str> = []
+    for l in e.layers {
+        parts.push(match l {
+            .Parse(p) => p.render(map)
+            .Resolve(r) => r.render(map)
+            .Message(m) => m.clone()
+        })
+    }
+    std.text.join(parts, ": ")
+}
+
+// ---- SourceMap (`ast.rs`) ----
+
+pub fn SourceMap.new() -> SourceMap {
+    SourceMap {}
+}
+
+/// Appends `contents` named `path` (`SourceMap::push_str`). A newline is added so a span one byte
+/// past the end still points into this source.
+pub fn SourceMap.push_str(mut m: SourceMap, path: str, contents: str) {
+    let text = contents.clone()
+    text.push("\n")
+    let new_offset = m.offset + std.arena.narrow_u32(text.len())
+    m.sources.push(Source { offset: m.offset, path: path.clone(), contents: text })
+    m.offset = new_offset
+}
+
+/// Appends every source of `other` and answers the offset its spans must move by
+/// (`SourceMap::append`).
+pub fn SourceMap.append(mut m: SourceMap, move other: SourceMap) -> u32 {
+    let base = m.offset
+    for src in move other.sources {
+        m.sources.push(Source { offset: src.offset + base, path: src.path, contents: src.contents })
+    }
+    m.offset += other.offset
+    base
+}
+
+priv fn SourceMap.source_index_for_offset(m: SourceMap, start: u32) -> u64 {
+    // binary search by offset: the last source whose offset is <= start
+    let lo: u64 = 0
+    let hi = m.sources.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if m.sources[mid].offset <= start {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    if lo == 0 {
+        0
+    } else {
+        lo - 1
+    }
+}
+
+/// The 0-based line and column of byte `rel` in `contents` (`Source::linecol`).
+priv fn linecol(contents: str, rel: u64) -> (u64, u64) {
+    let cur: u64 = 0
+    let i: u64 = 0
+    let start: u64 = 0
+    while start < contents.len() {
+        let end = contents.find_from("\n", start) ?? contents.len()
+        let len = end - start
+        if cur + len + 1 > rel {
+            return (i, rel - cur)
+        }
+        cur += len + 1
+        i += 1
+        start = end + 1
+    }
+    (count_lines(contents), 0)
+}
+
+/// `str::lines().count()`.
+priv fn count_lines(s: str) -> u64 {
+    if s.is_empty() {
+        return 0
+    }
+    let n: u64 = 0
+    let start: u64 = 0
+    while start < s.len() {
+        let end = s.find_from("\n", start) ?? s.len()
+        n += 1
+        start = end + 1
+    }
+    n
+}
+
+/// `str::lines().nth(n)`, without a trailing `\r`.
+priv fn nth_line(s: str, n: u64) -> str {
+    let i: u64 = 0
+    let start: u64 = 0
+    while start < s.len() {
+        let end = s.find_from("\n", start) ?? s.len()
+        if i == n {
+            let line: str = s[start..end].clone()
+            if line.ends_with("\r") {
+                return line[0..line.len() - 1].clone()
+            }
+            return line
+        }
+        i += 1
+        start = end + 1
+    }
+    ""
+}
+
+priv fn pad_left(s: str, width: u64) -> str {
+    let out = ""
+    let n = char_count(s)
+    let i = n
+    while i < width {
+        out.push(" ")
+        i += 1
+    }
+    out.push(s)
+    out
+}
+
+/// `err` with the line `span` starts on and a marker under the span (`highlight_span`), or
+/// `.None` for an unknown span.
+pub fn SourceMap.highlight_span(m: SourceMap, span: Span, err: str) -> Option<str> {
+    if !span.is_known() {
+        return .None
+    }
+    .Some(m.highlight_err(span.start, .Some(span.end), err))
+}
+
+priv fn SourceMap.highlight_err(m: SourceMap, start: u32, end: Option<u32>, err: str) -> str {
+    let src = m.sources[m.source_index_for_offset(start)]
+    let rel_start = (start - src.offset).to_u64()
+    let (line0, col0) = linecol(src.contents, rel_start)
+    let snippet = nth_line(src.contents, line0)
+    let line = line0 + 1
+    let col = col0 + 1
+    if snippet.len() > 500 {
+        return "${src.path}:$line:$col: $err"
+    }
+    let msg = "$err\n     --> ${src.path}:$line:$col\n      |\n ${pad_left("$line", 4)} | $snippet\n      | ${pad_left("^", col)}"
+    if end is .Some(e) {
+        let rel_end = (e - src.offset).to_u64()
+        if rel_start <= rel_end && rel_end <= src.contents.len() && src.contents.is_char_boundary(rel_start) && src.contents.is_char_boundary(rel_end) {
+            let part: view str = src.contents[rel_start..rel_end]
+            let n = char_count(part)
+            let k: u64 = 1
+            while k < n {
+                msg.push("-")
+                k += 1
+            }
+        }
+    }
+    msg
+}
+
+/// `file:line:col` of `span`, or `<unknown>` (`render_location`).
+pub fn SourceMap.render_location(m: SourceMap, span: Span) -> str {
+    if !span.is_known() {
+        return "<unknown>"
+    }
+    let src = m.sources[m.source_index_for_offset(span.start)]
+    let rel = (span.start - src.offset).to_u64()
+    let (line, col) = linecol(src.contents, rel)
+    "${src.path}:${line + 1}:${col + 1}"
+}
+
+/// The number of characters in `s`.
+pub fn char_count(s: str) -> u64 {
+    let n: u64 = 0
+    let pos: u64 = 0
+    while pos < s.len() {
+        pos += std.text.decode_char(s, pos).len
+        n += 1
+    }
+    n
+}

@@ -1,0 +1,141 @@
+namespace bwit_component
+
+// `encoding/wit.rs`: a world written as a component type (`encode_world`).
+
+/// The extern name of a world import or export (`component_extern_name`).
+pub fn component_extern_name(r: bwit_parser.Resolve, key: bwit_parser.WorldKey, item: bwit_parser.WorldItem, canonical_names: bool) -> bwasm.ComponentExternName {
+    let interface: Option<bwit_parser.InterfaceId> = match key {
+        .Interface(id) => .Some(id)
+        .Name(_) => .None
+    }
+    interface_extern_name(r, r.name_world_key(key), interface, r.implements_interface(key, item), r.external_id_value(key, item), canonical_names)
+}
+
+/// The name of an import or export named `name` (`interface_extern_name`): with canonical
+/// names an interface is named by its canonical id and the rest of its version goes in the
+/// version suffix.
+pub fn interface_extern_name(
+    r: bwit_parser.Resolve
+    name: str
+    interface: Option<bwit_parser.InterfaceId>
+    implements: Option<bwit_parser.InterfaceId>
+    external_id: Option<str>
+    canonical_names: bool
+) -> bwasm.ComponentExternName {
+    if canonical_names {
+        let n: str = match interface {
+            .Some(id) => r.canonicalized_id_of(id) ?? ""
+            .None => name.clone()
+        }
+        let imp: Option<str> = match implements {
+            .Some(id) => r.canonicalized_id_of(id)
+            .None => .None
+        }
+        let which: Option<bwit_parser.InterfaceId> = if interface.is_some() { interface } else { implements }
+        let suffix: Option<str> = match which {
+            .Some(id) => r.version_suffix_of(id)
+            .None => .None
+        }
+        return bwasm.ComponentExternName { name: n, implements: imp, external_id: external_id.clone(), version_suffix: suffix }
+    }
+    let imp: Option<str> = match implements {
+        .Some(id) => r.id_of(id)
+        .None => .None
+    }
+    bwasm.ComponentExternName { name: name.clone(), implements: imp, external_id: external_id.clone() }
+}
+
+/// Starts an instance type: the maps so far are kept aside (`push_instance`).
+priv fn Enc.push_instance(mut e: Enc) {
+    e.saved_maps = .Some(std.mem.replace(mut e.maps, TypeEncodingMaps.new()))
+    e.in_instance = true
+    e.ity = bwasm.InstanceType.new()
+}
+
+/// Ends the instance type and answers it (`pop_instance`).
+priv fn Enc.pop_instance(mut e: Enc) -> bwasm.InstanceType {
+    if std.mem.replace(mut e.saved_maps, .None) is .Some(m) {
+        e.maps = m
+    }
+    e.in_instance = false
+    std.mem.replace(mut e.ity, bwasm.InstanceType.new())
+}
+
+/// Writes interface `interface` as an instance type in the outer type (`encode_instance`).
+priv fn Enc.encode_instance(mut e: Enc, r: bwit_parser.Resolve, interface: bwit_parser.InterfaceId) -> u32 {
+    e.push_instance()
+    let iface = r.interfaces.at_view(interface)
+    let type_order: bwit_parser.IndexSet<bwit_parser.TypeId> = bwit_parser.IndexSet.new()
+    for id in iface.types.values {
+        let _ = e.encode_valtype(r, .Id(id))
+        let _ = type_order.insert(id)
+    }
+    // Functions of resources first, in the order their resources were written; the rest after
+    // (a stable sort).
+    let order: Vec<(u64, u64)> = []
+    for i in 0..iface.functions.len() {
+        let rank = match iface.functions.values[i].kind.resource() {
+            .Some(id) => type_order.get_index_of(id) ?? type_order.len()
+            .None => type_order.len()
+        }
+        order.push((rank, i))
+    }
+    order.sort()
+    for (_, i) in order {
+        let name: str = iface.functions.keys[i].clone()
+        let func = iface.functions.values[i]
+        let ty = e.encode_func_type(r, func)
+        e.ity.export(extern_name(name, func.external_id.clone()), .Func(ty))
+    }
+    let instance = e.pop_instance()
+    let idx = e.outer.type_count()
+    e.outer.instance(instance)
+    e.import_map.insert(interface, e.instance_count)
+    e.instance_count += 1
+    idx
+}
+
+/// Writes `world` as a component type (`encode_world`).
+pub fn encode_world(r: bwit_parser.Resolve, world_id: bwit_parser.WorldId, canonical_names: bool) -> bwasm.ComponentType {
+    let e = Enc.new(.World)
+    let world = r.worlds.at_view(world_id)
+    for j in 0..world.imports.len() {
+        let key = world.imports.keys[j]
+        let item = world.imports.values[j]
+        let ty: bwasm.ComponentTypeRef = match item {
+            .Interface { id, .. } => {
+                e.interface = .Some(id)
+                .Instance(e.encode_instance(r, id))
+            }
+            .Function(f) => {
+                e.interface = .None
+                .Func(e.encode_func_type(r, f))
+            }
+            .Type { id, .. } => {
+                e.interface = .None
+                e.import_types = true
+                let _ = e.encode_valtype(r, .Id(id))
+                e.import_types = false
+                continue
+            }
+        }
+        e.outer.import(component_extern_name(r, key, item, canonical_names), ty)
+    }
+    for j in 0..world.exports.len() {
+        let key = world.exports.keys[j]
+        let item = world.exports.values[j]
+        let ty: bwasm.ComponentTypeRef = match item {
+            .Interface { id, .. } => {
+                e.interface = .Some(id)
+                .Instance(e.encode_instance(r, id))
+            }
+            .Function(f) => {
+                e.interface = .None
+                .Func(e.encode_func_type(r, f))
+            }
+            .Type { .. } => continue
+        }
+        e.outer.export(component_extern_name(r, key, item, canonical_names), ty)
+    }
+    std.mem.replace(mut e.outer, bwasm.ComponentType.new())
+}

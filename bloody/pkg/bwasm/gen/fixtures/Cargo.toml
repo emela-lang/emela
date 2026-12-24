@@ -6,6 +6,7 @@ name = "wasm-fixtures"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "wasm-fixtures"
 
 [dependencies]
 wasmparser = "=0.261.0"

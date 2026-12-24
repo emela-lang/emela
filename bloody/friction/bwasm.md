@@ -50,3 +50,18 @@ Workaround: a test must reach the call.
 
 `let got = try { .Some(read.var_u32(..)?) } catch { e => .None }` is refused with `dot_call: the
 leading-dot call .Some has no expected type here`. Workaround: `let got: Option<u32> = ...`.
+
+## `blood check pkg/X` does not check `*_tests.blood`
+
+A test helper that moved a read parameter into a struct (`ComponentExternName { implements, .. }`
+with `implements: Option<str>` a read parameter) passed `blood check pkg/bwasm`; `blood test`
+then refused the three tests that reach it with `moved_read_param`. Workaround: run `blood test`
+on the package before trusting `check`, and clone the parameter (`implements.clone()`).
+
+## A closure-returning encoder has no counterpart, so the component type encoders take values
+
+`wasm-encoder`'s `ty()`, `defined_type()`, `function()` and `ComponentBuilder::type_defined`
+return an encoder that borrows the section until it is used. Blood cannot keep that borrow in a
+returned value. Workaround: `bwasm.ComponentDefinedType`, `bwasm.ComponentFuncType` and
+`bwasm.Canon` are values handed to one method of the owner (`it.defined_type(def)`,
+`b.type_defined(name, def)`), which writes the same bytes.

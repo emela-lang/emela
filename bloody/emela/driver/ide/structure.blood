@@ -1,0 +1,162 @@
+/// Syntax-only folding and selection ranges, including incomplete programs.
+namespace emela.driver
+
+@derive(Copy, Eq, Show)
+pub enum FoldKind {
+    Region
+    Imports
+    Comment
+}
+
+@derive(Copy, Eq, Show)
+pub struct FoldRange {
+    pub range: bcst.TextRange
+    pub kind: FoldKind
+}
+
+/// Multiline bodies and consecutive imports and comments. Blank lines break runs.
+pub fn folding_ranges(text: str) -> Vec<FoldRange> {
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let root = parse.syntax()
+    let index = bline_index.LineIndex.new(text)
+    let ranges: Vec<FoldRange> = []
+    for node in root.descendants(t) {
+        let kind = node.kind(t)
+        let folds = match kind {
+            .BlockExpr | .MatchArmList | .VariantList | .ItemList => true
+            .FieldList => match node.parent(t) {
+                .Some(p) => p.kind(t) == .TypeDecl || p.kind(t) == .ErrorDecl || p.kind(t) == .HandlerDecl
+                .None => false
+            }
+            _ => false
+        }
+        if folds {
+            ranges.push(FoldRange { range: node.text_range(t), kind: .Region })
+        }
+    }
+    let imports: Vec<bcst.TextRange> = []
+    for n in root.children(t) {
+        if n.kind(t) != .Import {
+            continue
+        }
+        for e in n.children_with_tokens(t) {
+            if e.kind(t) == .ImportKw {
+                imports.push(bcst.TextRange.new(e.text_range(t).start, n.text_range(t).end))
+                break
+            }
+        }
+    }
+    structure_runs(text, index, imports, .Imports, mut ranges)
+    let comments: Vec<bcst.TextRange> = []
+    for e in root.descendants_with_tokens(t) {
+        let k = e.kind(t)
+        if k == .Comment || k == .DocComment {
+            comments.push(e.text_range(t))
+        }
+    }
+    structure_runs(text, index, comments, .Comment, mut ranges)
+    let out: Vec<FoldRange> = []
+    for r in ranges {
+        if index.line_col(r.range.start).line < index.line_col(r.range.end).line {
+            out.push(r)
+        }
+    }
+    out.sort_by { a, b => structure_compare(a.range, b.range) }
+    out.dedup()
+    out
+}
+
+/// By start, then end.
+priv fn structure_compare(a: bcst.TextRange, b: bcst.TextRange) -> Ordering {
+    if a.start != b.start {
+        return a.start.cmp(b.start)
+    }
+    a.end.cmp(b.end)
+}
+
+/// Each run of at least two `ranges` on consecutive lines with only whitespace between them.
+priv fn structure_runs(text: str, index: bline_index.LineIndex, ranges: [bcst.TextRange], kind: FoldKind, mut out: Vec<FoldRange>) {
+    let run: Option<bcst.TextRange> = .None
+    let count: u64 = 0
+    for range in ranges {
+        if run is .Some(previous) {
+            if index.line_col(range.start).line == index.line_col(previous.end).line + 1 && previous.end <= range.start && structure_all_whitespace(text[previous.end.to_u64()..range.start.to_u64()].clone()) {
+                run = .Some(bcst.TextRange.new(previous.start, range.end))
+                count += 1
+                continue
+            }
+            if count > 1 {
+                out.push(FoldRange { range: previous, kind })
+            }
+        }
+        run = .Some(range)
+        count = 1
+    }
+    if run is .Some(range) && count > 1 {
+        out.push(FoldRange { range, kind })
+    }
+}
+
+/// Whether every character of `text` is whitespace (the Rust `char::is_whitespace`).
+priv fn structure_all_whitespace(text: str) -> bool {
+    for c in text.chars() {
+        if !structure_is_whitespace(c) {
+            return false
+        }
+    }
+    true
+}
+
+/// Unicode `White_Space`, as Rust's `char::is_whitespace`.
+priv fn structure_is_whitespace(c: u32) -> bool {
+    (c >= 9 && c <= 13) || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000
+}
+
+/// Token then enclosing syntax nodes, innermost first, without duplicate ranges. At token
+/// boundaries prefer the token to the right, except for trivia.
+pub fn selection_ranges(text: str, offsets: [u32]) -> Vec<Vec<bcst.TextRange>> {
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let root = parse.syntax()
+    let out: Vec<Vec<bcst.TextRange>> = []
+    for offset in offsets {
+        out.push(structure_selection(root, t, offset))
+    }
+    out
+}
+
+priv fn structure_selection(root: emela.syntax.SyntaxNode, t: bcst.Tree, offset: u32) -> Vec<bcst.TextRange> {
+    if !root.text_range(t).contains_inclusive(offset) {
+        return []
+    }
+    let tokens: Vec<emela.syntax.SyntaxToken> = match root.raw.token_at_offset(t, offset) {
+        .None => []
+        .Single(a) => [emela.syntax.SyntaxToken { raw: a }]
+        .Between(a, b) => [emela.syntax.SyntaxToken { raw: a }, emela.syntax.SyntaxToken { raw: b }]
+    }
+    let token: Option<emela.syntax.SyntaxToken> = .None
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        if !tokens[i].kind(t).is_trivia() {
+            token = .Some(tokens[i])
+            break
+        }
+    }
+    if token.is_none() && !tokens.is_empty() {
+        token = .Some(tokens[tokens.len() - 1])
+    }
+    let ranges: Vec<bcst.TextRange> = match token {
+        .Some(token) => {
+            let rs: Vec<bcst.TextRange> = [token.text_range(t)]
+            for n in token.parent_ancestors(t) {
+                rs.push(n.text_range(t))
+            }
+            rs
+        }
+        .None => [root.text_range(t)]
+    }
+    ranges.dedup()
+    ranges
+}

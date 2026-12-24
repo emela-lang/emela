@@ -1,0 +1,366 @@
+/// Inlay hints (LSP `textDocument/inlayHint`).
+///
+/// Shows types, E (error sets) and R (effect sets) that are not written in source, inline (spec
+/// 9.3).
+namespace emela.driver
+
+/// Shows `label` after `offset`.
+@derive(Eq, Show)
+pub struct InlayHint {
+    pub offset: u32
+    pub label: str
+    pub kind: HintKind
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum HintKind {
+    /// Types of bindings and parameters (`: Int`).
+    Type
+    /// E and R of calls (`fails NotFound uses { Logger }`).
+    Effect
+    /// Omitted annotations of fns (`-> Int fails NotFound`).
+    Signature
+}
+
+/// Hints within `range` of `file`, in position order.
+pub fn inlay_hints(program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<InlayHint> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    let hints: Vec<InlayHint> = []
+    hints_signatures(program, module, analysis.sources.file(file).text().to_owned(), mut hints)
+    hints_bodies(program, module, mut hints)
+    hints_item_type_args(program, module, mut hints)
+    let out: Vec<InlayHint> = []
+    for h in hints {
+        if range.contains_inclusive(h.offset) {
+            out.push(h.clone())
+        }
+    }
+    out.sort_by { a, b => a.offset.cmp(b.offset) }
+    out
+}
+
+/// Omitted annotations of top-level fns and local fns ([[emela.driver.hints_signature]]). Hidden
+/// sets are shown as is (as in hover).
+priv fn hints_signatures(program: TypedProgram, module: emela.resolve.ModuleId, text: str, mut hints: Vec<InlayHint>) {
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    for item in parse.source_file().items(t) {
+        let .Fn(f) = item else {
+            continue
+        }
+        if f.body(t).is_none() {
+            continue
+        }
+        let .Some(name) = f.name(t) else {
+            continue
+        }
+        let def: Option<emela.resolve.hir.DefId> = .None
+        for d in program.hir.defs.ids() {
+            let data = program.hir.def(d)
+            if data.kind == .Fn && data.span is .Some(s) && s.module == module && s.range == name.text_range(t) {
+                def = .Some(d)
+                break
+            }
+        }
+        let .Some(def) = def else {
+            continue
+        }
+        let .Some(.Fn(item)) = program.hir.item(def) else {
+            continue
+        }
+        let .Some(sig) = program.types.sigs.get(def) else {
+            continue
+        }
+        let .Fn(fn_ty) = sig.scheme.ty else {
+            continue
+        }
+        hints_signature(program, f.syntax, t, item.sig, fn_ty.view(), sig.scheme.params, mut hints)
+    }
+    hints_local_fn_signatures(program, module, parse, mut hints)
+}
+
+/// Omitted annotations of local fns (`[fn.local]`), as for top-level fns. Their types use the type
+/// parameters of the enclosing definition.
+priv fn hints_local_fn_signatures(program: TypedProgram, module: emela.resolve.ModuleId, parse: emela.syntax.Parse, mut hints: Vec<InlayHint>) {
+    let sigs: Vec<(bcst.TextRange, emela.resolve.hir.FnSig, emela.resolve.hir.LocalId)> = []
+    for id in program.hir.exprs.ids() {
+        let expr = program.hir.expr(id)
+        if expr.span.module != module {
+            continue
+        }
+        if expr.kind is .Block(block) {
+            for stmt in block.stmts {
+                if stmt is .LocalFn(f) {
+                    sigs.push((program.hir.local(f.local).span.range, f.sig.clone(), f.local))
+                }
+            }
+        }
+    }
+    let t = parse.tree
+    for node in parse.syntax().descendants(t) {
+        if node.kind(t) != .LocalFn {
+            continue
+        }
+        let f = emela.syntax.ast.LocalFn { syntax: node }
+        let .Some(name) = f.name(t) else {
+            continue
+        }
+        let found: Option<(emela.resolve.hir.FnSig, emela.resolve.hir.LocalId)> = .None
+        for s in sigs {
+            if s.0 == name.text_range(t) {
+                found = .Some((s.1.clone(), s.2))
+                break
+            }
+        }
+        let .Some((sig, local)) = found else {
+            continue
+        }
+        let .Some(.Fn(fn_ty)) = program.types.locals.get_view(local) else {
+            continue
+        }
+        let params = hints_params(program, module, name.text_range(t).start)
+        hints_signature(program, node, t, sig, fn_ty.view(), params, mut hints)
+    }
+}
+
+/// The end of the first child of `node` of `kind`.
+priv fn hints_end_of(node: emela.syntax.SyntaxNode, t: bcst.Tree, kind: emela.syntax.SyntaxKind) -> Option<u32> {
+    for n in node.children(t) {
+        if n.kind(t) == kind {
+            return .Some(n.text_range(t).end)
+        }
+    }
+    .None
+}
+
+/// `-> T fails E uses { R }` after the parameters of `node` (a FN_DECL or LOCAL_FN) if its return
+/// type is omitted (E and R only when not empty), or `uses { R }` if only the uses clause is
+/// omitted.
+priv fn hints_signature(program: TypedProgram, node: emela.syntax.SyntaxNode, t: bcst.Tree, sig: emela.resolve.hir.FnSig, fn_ty: emela.types.FnTy, params: [emela.types.TyParam], mut hints: Vec<InlayHint>) {
+    let cons = program.types.ty_table.cons
+    let .Some(after_params) = hints_end_of(node, t, .ParamList) else {
+        return
+    }
+    let uses: Option<str> = if sig.uses.is_none() && !fn_ty.uses.is_empty() {
+        .Some("uses ${fn_ty.uses.display_uses(cons, params)}")
+    } else {
+        .None
+    }
+    if sig.ret.is_none() {
+        let label = "-> ${fn_ty.ret.display_with(cons, params)}"
+        if !fn_ty.fails.is_empty() {
+            label.push(" fails ${fn_ty.fails.display_with(cons, params)}")
+        }
+        if uses is .Some(u) {
+            label.push(" ${u}")
+        }
+        hints.push(InlayHint { offset: after_params, label, kind: .Signature })
+    } else if uses is .Some(u) {
+        let at = hints_end_of(node, t, .FailsClause) ?? hints_end_of(node, t, .RetType) ?? after_params
+        hints.push(InlayHint { offset: at, label: u, kind: .Signature })
+    }
+}
+
+/// Inside bodies: types of unannotated bindings, lambda parameters, and parameters of handler
+/// operations and impl functions; and E and R of calls in statement position (statements,
+/// right-hand sides of bindings, block tails).
+priv fn hints_bodies(program: TypedProgram, module: emela.resolve.ModuleId, mut hints: Vec<InlayHint>) {
+    let locals: Vec<emela.resolve.hir.LocalId> = []
+    let calls: Vec<emela.resolve.hir.ExprId> = []
+    for id in program.hir.exprs.ids() {
+        let expr = program.hir.expr(id)
+        // The fns `@entry` makes have empty spans and no source to show hints in.
+        if expr.span.module != module || expr.span.range.is_empty() {
+            continue
+        }
+        match expr.kind {
+            .Block(block) => {
+                for stmt in block.stmts {
+                    match stmt {
+                        .Let { pat, ty, value } => {
+                            if ty.is_none() && program.hir.pat(pat).kind is .Bind(local) {
+                                locals.push(local)
+                            }
+                            calls.push(value)
+                        }
+                        // Its signature is shown by `hints_local_fn_signatures`.
+                        .LocalFn(_) => {}
+                        .Expr(e) => calls.push(e)
+                    }
+                }
+                // The call that starts a loop expression (`[fn.loop]`) is not written.
+                let starts_loop = block.stmts.len() == 1 && block.stmts[0] is .LocalFn(f) && program.hir.local(f.local).kind == .Loop
+                if !starts_loop && block.tail is .Some(tail) {
+                    calls.push(tail)
+                }
+            }
+            .Lambda { params, .. } => {
+                for p in params {
+                    if p.ty.is_none() {
+                        locals.push(p.local)
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    // Parameters of handler operations and impl functions may omit types (the declaration
+    // determines them).
+    for d in program.hir.items.ids() {
+        let params: Vec<emela.resolve.hir.Param> = []
+        match program.hir.items.get_view(d) {
+            .Some(.Handler(h)) => {
+                for op in h.ops {
+                    params.append_cloned(op.params)
+                }
+            }
+            .Some(.Impl(i)) => {
+                for f in i.fns {
+                    params.append_cloned(f.params)
+                }
+            }
+            _ => continue
+        }
+        for p in params {
+            if p.ty.is_none() && program.hir.local(p.local).span.module == module {
+                locals.push(p.local)
+            }
+        }
+    }
+    for local in locals {
+        hints_local_type(program, module, local, mut hints)
+    }
+    for expr in calls {
+        hints_call_effects(program, module, expr, mut hints)
+    }
+}
+
+/// Capability values (values of `use X`) and unknown types are not shown.
+priv fn hints_local_type(program: TypedProgram, module: emela.resolve.ModuleId, local: emela.resolve.hir.LocalId, mut hints: Vec<InlayHint>) {
+    let data = program.hir.local(local)
+    let .Some(ty) = program.types.locals.get_view(local) else {
+        return
+    }
+    if !hints_shows(ty) {
+        return
+    }
+    let params = hints_params(program, module, data.span.range.start)
+    hints.push(InlayHint { offset: data.span.range.end, label: ": ${ty.display_with(program.types.ty_table.cons, params)}", kind: .Type })
+}
+
+/// Calls including pipes. Nothing is shown if both are empty.
+priv fn hints_call_effects(program: TypedProgram, module: emela.resolve.ModuleId, expr: emela.resolve.hir.ExprId, mut hints: Vec<InlayHint>) {
+    let e = program.hir.expr(expr)
+    let is_call = match e.kind {
+        .Call { .. } => true
+        .Binary { op: .Pipe, .. } => true
+        _ => false
+    }
+    if !is_call {
+        return
+    }
+    let errors: emela.types.Row = program.types.errors.get(expr) ?? emela.types.Row.empty()
+    let effects: emela.types.Row = program.types.effects.get(expr) ?? emela.types.Row.empty()
+    if errors.is_empty() && effects.is_empty() {
+        return
+    }
+    let params = hints_params(program, module, e.span.range.start)
+    let cons = program.types.ty_table.cons
+    let parts: Vec<str> = []
+    if !errors.is_empty() {
+        parts.push("fails ${errors.display_with(cons, params)}")
+    }
+    if !effects.is_empty() {
+        parts.push("uses ${effects.display_uses(cons, params)}")
+    }
+    hints.push(InlayHint { offset: e.span.range.end, label: std.text.join(parts, " "), kind: .Effect })
+}
+
+/// The type arguments of a handler with type parameters at an item of a `with`, of a layer or on
+/// the right of `by`, when they are not written (`[UserId, User]` after `InMemoryRepo`,
+/// `[lsp.inlay-hint]`). Not shown when they contain undetermined or broken types; those
+/// generalized into the enclosing definition are its type parameters.
+priv fn hints_item_type_args(program: TypedProgram, module: emela.resolve.ModuleId, mut hints: Vec<InlayHint>) {
+    for item in item_args_in(program, module) {
+        if item.written {
+            continue
+        }
+        let args = generalized_args(program, item.owner, item.args)
+        let all = for a in args {
+            if !hints_determined(a) {
+                break false
+            }
+        } else {
+            true
+        }
+        if !all {
+            continue
+        }
+        let params = hints_params(program, module, item.range.start)
+        let shown: Vec<str> = []
+        for a in args {
+            shown.push(a.display_with(program.types.ty_table.cons, params))
+        }
+        hints.push(InlayHint { offset: item.range.end, label: "[${std.text.join(shown, ", ")}]", kind: .Type })
+    }
+}
+
+/// Type parameters of the definition whose body contains the position (names of `Bound(i)`).
+priv fn hints_params(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Vec<emela.types.TyParam> {
+    let .Some(def) = enclosing_def(program, module, offset) else {
+        return []
+    }
+    match program.types.sigs.get(def) {
+        .Some(sig) => sig.scheme.params.clone()
+        .None => []
+    }
+}
+
+/// No inference variable or broken type in `ty`.
+priv fn hints_determined(ty: emela.types.Ty) -> bool {
+    match ty {
+        .Var(_) | .Error => false
+        _ => {
+            let ok = true
+            ty.for_each_child { c =>
+                ok = ok && hints_determined_child(c)
+            }
+            ok
+        }
+    }
+}
+
+/// [[emela.driver.hints_determined]] for the closure of `for_each_child`, which cannot call the
+/// function that passed it.
+priv fn hints_determined_child(ty: emela.types.Ty) -> bool {
+    hints_determined(ty)
+}
+
+/// Capability values, inference variables and broken types are not shown.
+priv fn hints_shows(ty: emela.types.Ty) -> bool {
+    match ty {
+        .Cap(_, _) | .Var(_) | .Error => false
+        .Fn(f) => {
+            for p in f.view().params {
+                if !hints_shows(p) {
+                    return false
+                }
+            }
+            hints_shows(f.view().ret)
+        }
+        .Tuple(tys) | .Named(_, tys) => {
+            for t in tys {
+                if !hints_shows(t) {
+                    return false
+                }
+            }
+            true
+        }
+        .List(t) => hints_shows(t.view())
+        // Sets passed as type arguments to named types (`Handler[E, R]`).
+        .Set(_, _) => true
+        .Prim(_) | .Never | .Bound(_) => true
+    }
+}

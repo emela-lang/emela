@@ -1,0 +1,846 @@
+namespace bwit_parser
+
+// The WIT lexer (`ast/lex.rs`). A `Tokenizer` is a position in its input; cloning it to look
+// ahead is copying the position (`save`/`restore`), since the input itself never changes.
+
+/// A token kind (`Token`).
+@derive(Copy, Eq)
+pub enum Token {
+    Whitespace
+    Comment
+    Equals
+    Comma
+    Colon
+    Period
+    Semicolon
+    LeftParen
+    RightParen
+    LeftBrace
+    RightBrace
+    LessThan
+    GreaterThan
+    RArrow
+    Star
+    At
+    Slash
+    Plus
+    Minus
+    StringLiteral
+    Use
+    Type
+    Func
+    U8
+    U16
+    U32
+    U64
+    S8
+    S16
+    S32
+    S64
+    F32
+    F64
+    Char
+    Record
+    Resource
+    Own
+    Borrow
+    Flags
+    Variant
+    Enum
+    Bool
+    String_
+    Option_
+    Result_
+    Future
+    Stream
+    ErrorContext
+    List
+    Map
+    Underscore
+    As
+    From_
+    Static
+    Interface
+    Tuple
+    Import
+    Export
+    World
+    Package
+    Constructor
+    Async
+    Id
+    ExplicitId
+    Integer
+    Include
+    With
+}
+
+/// How a token is named in messages (`Token::describe`).
+pub fn Token.describe(t: Token) -> str {
+    match t {
+        .Whitespace => "whitespace"
+        .Comment => "a comment"
+        .Equals => "'='"
+        .Comma => "','"
+        .Colon => "':'"
+        .Period => "'.'"
+        .Semicolon => "';'"
+        .LeftParen => "'('"
+        .RightParen => "')'"
+        .LeftBrace => "'{'"
+        .RightBrace => "'}'"
+        .LessThan => "'<'"
+        .GreaterThan => "'>'"
+        .Use => "keyword `use`"
+        .Type => "keyword `type`"
+        .Func => "keyword `func`"
+        .U8 => "keyword `u8`"
+        .U16 => "keyword `u16`"
+        .U32 => "keyword `u32`"
+        .U64 => "keyword `u64`"
+        .S8 => "keyword `s8`"
+        .S16 => "keyword `s16`"
+        .S32 => "keyword `s32`"
+        .S64 => "keyword `s64`"
+        .F32 => "keyword `f32`"
+        .F64 => "keyword `f64`"
+        .Char => "keyword `char`"
+        .Own => "keyword `own`"
+        .Borrow => "keyword `borrow`"
+        .Resource => "keyword `resource`"
+        .Record => "keyword `record`"
+        .Flags => "keyword `flags`"
+        .Variant => "keyword `variant`"
+        .Enum => "keyword `enum`"
+        .Bool => "keyword `bool`"
+        .String_ => "keyword `string`"
+        .Option_ => "keyword `option`"
+        .Result_ => "keyword `result`"
+        .Future => "keyword `future`"
+        .Stream => "keyword `stream`"
+        .ErrorContext => "keyword `error-context`"
+        .List => "keyword `list`"
+        .Map => "keyword `map`"
+        .Underscore => "keyword `_`"
+        .Id => "an identifier"
+        .ExplicitId => "an '%' identifier"
+        .RArrow => "`->`"
+        .Star => "`*`"
+        .At => "`@`"
+        .Slash => "`/`"
+        .Plus => "`+`"
+        .Minus => "`-`"
+        .As => "keyword `as`"
+        .From_ => "keyword `from`"
+        .Static => "keyword `static`"
+        .Interface => "keyword `interface`"
+        .Tuple => "keyword `tuple`"
+        .Import => "keyword `import`"
+        .Export => "keyword `export`"
+        .World => "keyword `world`"
+        .Package => "keyword `package`"
+        .Constructor => "keyword `constructor`"
+        .Integer => "an integer"
+        .Include => "keyword `include`"
+        .With => "keyword `with`"
+        .Async => "keyword `async`"
+        .StringLiteral => "a string literal"
+    }
+}
+
+priv fn keyword(s: str) -> Token {
+    match s {
+        "use" => .Use
+        "type" => .Type
+        "func" => .Func
+        "u8" => .U8
+        "u16" => .U16
+        "u32" => .U32
+        "u64" => .U64
+        "s8" => .S8
+        "s16" => .S16
+        "s32" => .S32
+        "s64" => .S64
+        "f32" => .F32
+        "f64" => .F64
+        "char" => .Char
+        "resource" => .Resource
+        "own" => .Own
+        "borrow" => .Borrow
+        "record" => .Record
+        "flags" => .Flags
+        "variant" => .Variant
+        "enum" => .Enum
+        "bool" => .Bool
+        "string" => .String_
+        "option" => .Option_
+        "result" => .Result_
+        "future" => .Future
+        "stream" => .Stream
+        "error-context" => .ErrorContext
+        "list" => .List
+        "map" => .Map
+        "_" => .Underscore
+        "as" => .As
+        "from" => .From_
+        "static" => .Static
+        "interface" => .Interface
+        "tuple" => .Tuple
+        "world" => .World
+        "import" => .Import
+        "export" => .Export
+        "package" => .Package
+        "constructor" => .Constructor
+        "include" => .Include
+        "with" => .With
+        "async" => .Async
+        _ => .Id
+    }
+}
+
+/// A lexing failure (`lex::Error`); every variant carries the byte position, in the spans of the
+/// source map, where it was found.
+@derive(Eq)
+pub enum LexError {
+    ControlCodepoint(u32, u32)
+    DeprecatedCodepoint(u32, u32)
+    ForbiddenCodepoint(u32, u32)
+    InvalidCharInId(u32, u32)
+    IdPartEmpty(u32)
+    Unexpected(u32, u32)
+    UnterminatedComment(u32)
+    Wanted { at: u32, expected: str, found: str }
+    InvalidUnicodeValue(u32, u32)
+    InvalidStringElement(u32, u32)
+    InvalidStringEscape(u32, u32)
+    WantedChar(u32, u32)
+    UnexpectedEof(u32)
+    /// The text is the `Utf8Error` message of Rust (`invalid utf-8 sequence of 1 bytes from index 0`).
+    InvalidUtf8(u32, str)
+    NumberTooBig(u32)
+    LoneUnderscore(u32)
+    InvalidHexDigit(u32, u32)
+}
+
+pub fn LexError.position(e: LexError) -> u32 {
+    match e {
+        .ControlCodepoint(at, _) | .DeprecatedCodepoint(at, _) | .ForbiddenCodepoint(at, _) => at
+        .InvalidCharInId(at, _) | .Unexpected(at, _) | .InvalidUnicodeValue(at, _) => at
+        .InvalidStringElement(at, _) | .InvalidStringEscape(at, _) | .WantedChar(at, _) => at
+        .InvalidHexDigit(at, _) | .InvalidUtf8(at, _) => at
+        .IdPartEmpty(at) | .UnterminatedComment(at) | .UnexpectedEof(at) => at
+        .NumberTooBig(at) | .LoneUnderscore(at) => at
+        .Wanted { at, .. } => at
+    }
+}
+
+/// The same error moved by `offset` (`Error::adjust_position`).
+pub fn LexError.adjusted(e: LexError, offset: u32) -> LexError {
+    match e {
+        .ControlCodepoint(at, c) => .ControlCodepoint(at + offset, c)
+        .DeprecatedCodepoint(at, c) => .DeprecatedCodepoint(at + offset, c)
+        .ForbiddenCodepoint(at, c) => .ForbiddenCodepoint(at + offset, c)
+        .InvalidCharInId(at, c) => .InvalidCharInId(at + offset, c)
+        .IdPartEmpty(at) => .IdPartEmpty(at + offset)
+        .Unexpected(at, c) => .Unexpected(at + offset, c)
+        .UnterminatedComment(at) => .UnterminatedComment(at + offset)
+        .Wanted { at, expected, found } => .Wanted { at: at + offset, expected: expected.clone(), found: found.clone() }
+        .InvalidUnicodeValue(at, v) => .InvalidUnicodeValue(at + offset, v)
+        .InvalidStringElement(at, c) => .InvalidStringElement(at + offset, c)
+        .InvalidStringEscape(at, c) => .InvalidStringEscape(at + offset, c)
+        .WantedChar(at, c) => .WantedChar(at + offset, c)
+        .UnexpectedEof(at) => .UnexpectedEof(at + offset)
+        .InvalidUtf8(at, m) => .InvalidUtf8(at + offset, m.clone())
+        .NumberTooBig(at) => .NumberTooBig(at + offset)
+        .LoneUnderscore(at) => .LoneUnderscore(at + offset)
+        .InvalidHexDigit(at, c) => .InvalidHexDigit(at + offset, c)
+    }
+}
+
+/// The message `impl Display for lex::Error` writes.
+pub fn LexError.message(e: LexError) -> str {
+    match e {
+        .ControlCodepoint(_, c) => "Control code '${escape_unicode(c)}'"
+        .DeprecatedCodepoint(_, c) => "Codepoint ${debug_escape_unicode(c)} is discouraged by Unicode"
+        .ForbiddenCodepoint(_, c) => "Input contains bidirectional override codepoint ${debug_escape_unicode(c)}"
+        .Unexpected(_, c) => "unexpected character ${debug_char(c)}"
+        .UnterminatedComment(_) => "unterminated block comment"
+        .Wanted { expected, found, .. } => "expected $expected, found $found"
+        .InvalidCharInId(_, c) => "invalid character in identifier ${debug_char(c)}"
+        .IdPartEmpty(_) => "identifiers must have characters between '-'s"
+        .InvalidUnicodeValue(_, v) => "invalid unicode value 0x${hex_lower(v.to_u64())}"
+        .InvalidStringElement(_, c) => "invalid string character ${debug_char(c)}"
+        .InvalidStringEscape(_, c) => "invalid string escape ${debug_char(c)}"
+        .WantedChar(_, c) => "expected character ${debug_char(c)}"
+        .UnexpectedEof(_) => "unexpected end of file"
+        .InvalidUtf8(_, m) => "invalid UTF-8: $m"
+        .NumberTooBig(_) => "number is too big to fit in a u32"
+        .LoneUnderscore(_) => "trailing underscore in number"
+        .InvalidHexDigit(_, c) => "invalid hex digit ${debug_char(c)}"
+    }
+}
+
+/// Lowercase hexadecimal digits without a prefix.
+pub fn hex_lower(v: u64) -> str {
+    if v == 0 {
+        return "0"
+    }
+    let digits: Vec<u8> = []
+    let x = v
+    while x != 0 {
+        let d: u8 = (x & 0xf).to_u8()
+        digits.push(if d < 10 { '0' + d } else { 'a' + d - 10 })
+        x = x >> 4
+    }
+    digits.reverse()
+    std.text.from_utf8(digits) ?? ""
+}
+
+/// `\u{..}`, the text `char::escape_unicode` writes.
+pub fn escape_unicode(c: u32) -> str {
+    "\\u{${hex_lower(c.to_u64())}}"
+}
+
+/// `"\\u{..}"`: the debug form of the text `escape_unicode` writes.
+priv fn debug_escape_unicode(c: u32) -> str {
+    "\"\\\\u{${hex_lower(c.to_u64())}}\""
+}
+
+/// Whether Rust's `char::escape_debug` prints `c` as a `\u{..}` escape: control and other
+/// non-printable code points.
+priv fn needs_unicode_escape(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c < 0xa0) || c == 0xad || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff
+}
+
+/// `'c'`, the text `{:?}` writes for a `char`.
+pub fn debug_char(c: u32) -> str {
+    let s = "'"
+    if c == '\t' {
+        s.push("\\t")
+    } else if c == '\n' {
+        s.push("\\n")
+    } else if c == '\r' {
+        s.push("\\r")
+    } else if c == '\'' {
+        s.push("\\'")
+    } else if c == '\\' {
+        s.push("\\\\")
+    } else if c == 0 {
+        s.push("\\0")
+    } else if needs_unicode_escape(c) {
+        s.push(escape_unicode(c))
+    } else if std.text.Char.check(c) is .Some(ch) {
+        s.push_char(ch)
+    }
+    s.push("'")
+    s
+}
+
+/// A byte range of tokens over one source (`Tokenizer`). `pos` is the byte offset of the next
+/// character in `input`; `span_offset` is where `input` starts in the spans.
+pub struct Tokenizer {
+    pub input: str
+    pub span_offset: u32
+    pub pos: u64
+}
+
+/// One character read by the tokenizer: its offset in `input`, the code point (a `\r\n` pair reads
+/// as one `\n`, as `CrlfFold` does) and the offset of the next character.
+@derive(Copy)
+priv struct Read {
+    at: u64
+    c: u32
+    next: u64
+}
+
+priv fn read_at(input: str, pos: u64) -> Option<Read> {
+    if pos >= input.len() {
+        return .None
+    }
+    let d = std.text.decode_char(input, pos)
+    let c: u32 = d.c
+    if c == '\r' && pos + 1 < input.len() && input.byte(pos + 1) == '\n' {
+        return .Some(Read { at: pos, c: '\n', next: pos + 2 })
+    }
+    .Some(Read { at: pos, c, next: pos + d.len })
+}
+
+priv fn is_xid_start(c: u32) -> bool {
+    if c < 0x80 {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    }
+    if std.text.Char.check(c) is .Some(ch) {
+        std.text.is_alphabetic(ch)
+    } else {
+        false
+    }
+}
+
+priv fn is_xid_continue(c: u32) -> bool {
+    if c < 0x80 {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+    }
+    if std.text.Char.check(c) is .Some(ch) {
+        std.text.is_alphanumeric(ch)
+    } else {
+        false
+    }
+}
+
+/// Any XID start, `_` or `-` (`is_keylike_start`). Outside ASCII, `Alphabetic` stands in for
+/// `XID_Start`.
+priv fn is_keylike_start(c: u32) -> bool {
+    is_xid_start(c) || c == '_' || c == '-'
+}
+
+/// Any XID continue or `-` (`is_keylike_continue`). Outside ASCII, `Alphanumeric` stands in for
+/// `XID_Continue`.
+priv fn is_keylike_continue(c: u32) -> bool {
+    is_xid_continue(c) || c == '-'
+}
+
+priv fn is_control(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c < 0xa0)
+}
+
+priv fn detect_invalid_input(input: str) -> () fails { LexError } {
+    let pos: u64 = 0
+    while pos < input.len() {
+        let d = std.text.decode_char(input, pos)
+        let c: u32 = d.c
+        let at = std.arena.narrow_u32(pos)
+        if c == '\n' || c == '\r' || c == '\t' {
+            // allowed
+        } else if c == 0x202a || c == 0x202b || c == 0x202c || c == 0x202d || c == 0x202e || c == 0x2066 || c == 0x2067 || c == 0x2068 || c == 0x2069 {
+            fail LexError.ForbiddenCodepoint(at, c)
+        } else if c == 0x149 || c == 0x673 || c == 0xf77 || c == 0xf79 || c == 0x17a3 || c == 0x17a4 || c == 0x17b4 || c == 0x17b5 {
+            fail LexError.DeprecatedCodepoint(at, c)
+        } else if is_control(c) {
+            fail LexError.ControlCodepoint(at, c)
+        }
+        pos += d.len
+    }
+}
+
+/// A tokenizer over `input`, whose first byte is at `span_offset` in the spans. Fails on
+/// forbidden code points, and skips a leading byte order mark.
+pub fn Tokenizer.new(input: str, span_offset: u32) -> Tokenizer fails { LexError } {
+    detect_invalid_input(input)?
+    let t = Tokenizer { input: input.clone(), span_offset, pos: 0 }
+    t.eatc(0xfeff)
+    t
+}
+
+/// Consumes `c` if it is next.
+pub fn Tokenizer.eatc(mut t: Tokenizer, c: u32) -> bool {
+    if read_at(t.input, t.pos) is .Some(r) && r.c == c {
+        t.pos = r.next
+        return true
+    }
+    false
+}
+
+priv fn Tokenizer.next_char(mut t: Tokenizer) -> Option<Read> {
+    let r = read_at(t.input, t.pos)
+    if r is .Some(x) {
+        t.pos = x.next
+    }
+    r
+}
+
+priv fn Tokenizer.peek_char(t: Tokenizer) -> Option<Read> {
+    read_at(t.input, t.pos)
+}
+
+/// The span offset of byte `pos` of the input.
+priv fn Tokenizer.offset_of(t: Tokenizer, pos: u64) -> u32 {
+    t.span_offset + std.arena.narrow_u32(pos)
+}
+
+/// The text of `span`, which must lie in this tokenizer's input (`get_span`).
+pub fn Tokenizer.get_span(t: Tokenizer, span: Span) -> str {
+    let start = (span.start - t.span_offset).to_u64()
+    let end = (span.end - t.span_offset).to_u64()
+    t.input[start..end].clone()
+}
+
+/// The identifier `span` names, validated (`parse_id`).
+pub fn Tokenizer.parse_id(t: Tokenizer, span: Span) -> str fails { LexError } {
+    let s = t.get_span(span)
+    validate_id(span.start, s)?
+    s
+}
+
+/// The identifier after the `%` of an explicit identifier (`parse_explicit_id`).
+pub fn Tokenizer.parse_explicit_id(t: Tokenizer, span: Span) -> str fails { LexError } {
+    let s = t.get_span(span)
+    let id: str = s[1..].clone()
+    validate_id(span.start, id)?
+    id
+}
+
+/// The next token that is not whitespace or a comment, or `.None` at the end.
+pub fn Tokenizer.next(mut t: Tokenizer) -> Option<(Span, Token)> fails { LexError } {
+    loop {
+        let r = t.next_raw()?
+        if r is .Some((_, tok)) && (tok == Token.Whitespace || tok == Token.Comment) {
+            continue
+        }
+        break r
+    }
+}
+
+/// The next token, whitespace and comments included (`next_raw`).
+pub fn Tokenizer.next_raw(mut t: Tokenizer) -> Option<(Span, Token)> fails { LexError } {
+    let .Some(first) = t.next_char() else {
+        return .None
+    }
+    let ch = first.c
+    let start = t.offset_of(first.at)
+    let token: Token = if ch == '\n' || ch == '\t' || ch == ' ' {
+        while t.eatc(' ') || t.eatc('\t') || t.eatc('\n') {}
+        .Whitespace
+    } else if ch == '/' {
+        if t.eatc('/') {
+            while t.next_char() is .Some(r) {
+                if r.c == '\n' {
+                    break
+                }
+            }
+            .Comment
+        } else if t.eatc('*') {
+            let depth: u64 = 1
+            while depth > 0 {
+                let .Some(r) = t.next_char() else {
+                    fail LexError.UnterminatedComment(start)
+                }
+                if r.c == '/' && t.eatc('*') {
+                    depth += 1
+                } else if r.c == '*' && t.eatc('/') {
+                    depth -= 1
+                }
+            }
+            .Comment
+        } else {
+            .Slash
+        }
+    } else if ch == '=' {
+        .Equals
+    } else if ch == ',' {
+        .Comma
+    } else if ch == ':' {
+        .Colon
+    } else if ch == '.' {
+        .Period
+    } else if ch == ';' {
+        .Semicolon
+    } else if ch == '(' {
+        .LeftParen
+    } else if ch == ')' {
+        .RightParen
+    } else if ch == '{' {
+        .LeftBrace
+    } else if ch == '}' {
+        .RightBrace
+    } else if ch == '<' {
+        .LessThan
+    } else if ch == '>' {
+        .GreaterThan
+    } else if ch == '*' {
+        .Star
+    } else if ch == '@' {
+        .At
+    } else if ch == '-' {
+        if t.eatc('>') {
+            .RArrow
+        } else {
+            .Minus
+        }
+    } else if ch == '+' {
+        .Plus
+    } else if ch == '%' {
+        if t.peek_char() is .Some(r) && is_keylike_start(r.c) {
+            t.pos = r.next
+            while t.peek_char() is .Some(r2) && is_keylike_continue(r2.c) {
+                t.pos = r2.next
+            }
+        }
+        .ExplicitId
+    } else if ch == '"' {
+        let _ = t.expect_string_literal(start)?
+        .StringLiteral
+    } else if is_keylike_start(ch) {
+        while t.peek_char() is .Some(r) && is_keylike_continue(r.c) {
+            t.pos = r.next
+        }
+        let text: view str = t.input[first.at..t.pos]
+        keyword(text.to_owned())
+    } else if ch >= '0' && ch <= '9' {
+        while t.peek_char() is .Some(r) && r.c >= '0' && r.c <= '9' {
+            t.pos = r.next
+        }
+        .Integer
+    } else {
+        fail LexError.Unexpected(start, ch)
+    }
+    let end = t.offset_of(t.pos)
+    .Some((Span.new(start, end), token))
+}
+
+/// Consumes `expected` if it is the next token.
+pub fn Tokenizer.eat(mut t: Tokenizer, expected: Token) -> bool fails { LexError } {
+    let save = t.pos
+    let next = t.next()?
+    let matched = if next is .Some((_, found)) { found == expected } else { false }
+    if !matched {
+        t.pos = save
+    }
+    matched
+}
+
+/// Consumes the next token, which must be `expected`, and answers its span.
+pub fn Tokenizer.expect(mut t: Tokenizer, expected: Token) -> Span fails { LexError } {
+    match t.next()? {
+        .Some((span, found)) => {
+            if expected == found {
+                span
+            } else {
+                fail LexError.Wanted { at: span.start, expected: expected.describe(), found: found.describe() }
+            }
+        }
+        .None => fail LexError.Wanted { at: t.offset_of(t.input.len()), expected: expected.describe(), found: "eof" }
+    }
+}
+
+pub fn Tokenizer.expect_semicolon(mut t: Tokenizer) -> () fails { LexError } {
+    let _ = t.expect(.Semicolon)?
+}
+
+/// The empty span at the end of the input.
+pub fn Tokenizer.eof_span(t: Tokenizer) -> Span {
+    let end = t.offset_of(t.input.len())
+    Span.new(end, end)
+}
+
+priv fn Tokenizer.expect_any_char(mut t: Tokenizer) -> Read fails { LexError } {
+    let end = t.eof_span().end
+    let .Some(r) = t.next_char() else {
+        fail LexError.UnexpectedEof(end)
+    }
+    r
+}
+
+priv fn Tokenizer.expect_char(mut t: Tokenizer, expected: u32) -> () fails { LexError } {
+    let r = t.expect_any_char()?
+    if r.c != expected {
+        fail LexError.WantedChar(std.arena.narrow_u32(r.at), expected)
+    }
+}
+
+priv fn is_hex_digit(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn to_hex(c: u32) -> u32 {
+    if c >= 'a' && c <= 'f' {
+        c - 'a' + 10
+    } else if c >= 'A' && c <= 'F' {
+        c - 'A' + 10
+    } else {
+        c - '0'
+    }
+}
+
+/// The value of the string literal at `span` (`string_literal`).
+pub fn Tokenizer.string_literal(t: Tokenizer, span: Span) -> str fails { LexError } {
+    let text = t.get_span(span)
+    let rest: str = text[1..].clone()
+    let inner = Tokenizer.new(rest, span.start + 1)?
+    inner.expect_string_literal(span.start + 1)?
+}
+
+priv fn push_utf8(mut buf: Vec<u8>, c: u32) {
+    if c < 0x80 {
+        buf.push(c.to_u8())
+    } else if c < 0x800 {
+        buf.push((0xc0 | (c >> 6)).to_u8())
+        buf.push((0x80 | (c & 0x3f)).to_u8())
+    } else if c < 0x10000 {
+        buf.push((0xe0 | (c >> 12)).to_u8())
+        buf.push((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        buf.push((0x80 | (c & 0x3f)).to_u8())
+    } else {
+        buf.push((0xf0 | (c >> 18)).to_u8())
+        buf.push((0x80 | ((c >> 12) & 0x3f)).to_u8())
+        buf.push((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        buf.push((0x80 | (c & 0x3f)).to_u8())
+    }
+}
+
+priv fn Tokenizer.expect_string_literal(mut t: Tokenizer, start: u32) -> str fails { LexError } {
+    let buf: Vec<u8> = []
+    loop {
+        let r = t.expect_any_char()?
+        let pos = std.arena.narrow_u32(r.at)
+        let c = r.c
+        if c == '"' {
+            break
+        }
+        if c == '\\' {
+            let r2 = t.expect_any_char()?
+            let pos2 = std.arena.narrow_u32(r2.at)
+            let c2 = r2.c
+            if c2 == '"' {
+                buf.push('"')
+            } else if c2 == '\'' {
+                buf.push('\'')
+            } else if c2 == 't' {
+                buf.push('\t')
+            } else if c2 == 'n' {
+                buf.push('\n')
+            } else if c2 == 'r' {
+                buf.push('\r')
+            } else if c2 == '\\' {
+                buf.push('\\')
+            } else if c2 == 'u' {
+                t.expect_char('{')?
+                let n = t.eat_hexnum()?
+                if n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff) {
+                    fail LexError.InvalidUnicodeValue(pos2, n)
+                }
+                push_utf8(mut buf, n)
+                t.expect_char('}')?
+            } else if is_hex_digit(c2) {
+                let d2 = t.eat_hexdigit()?
+                buf.push((to_hex(c2) * 16 + d2.1).to_u8())
+            } else {
+                fail LexError.InvalidStringEscape(pos2, c2)
+            }
+            continue
+        }
+        if c < 0x20 || c == 0x7f {
+            fail LexError.InvalidStringElement(pos, c)
+        }
+        push_utf8(mut buf, c)
+    }
+    let bytes = buf.clone()
+    std.text.from_utf8(buf) catch {
+        std.Malformed { .. } => fail LexError.InvalidUtf8(start, utf8_error(bytes))
+    }
+}
+
+/// The message of Rust's `Utf8Error` for the first invalid sequence of `bytes`.
+priv fn utf8_error(bytes: Vec<u8>) -> str {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        let need: u64 = if b < 0x80 {
+            0
+        } else if b >= 0xc2 && b <= 0xdf {
+            1
+        } else if b >= 0xe0 && b <= 0xef {
+            2
+        } else if b >= 0xf0 && b <= 0xf4 {
+            3
+        } else {
+            return "invalid utf-8 sequence of 1 bytes from index $i"
+        }
+        let j: u64 = 1
+        while j <= need {
+            if i + j >= bytes.len() {
+                return "incomplete utf-8 byte sequence from index $i"
+            }
+            let c = bytes[i + j]
+            if c < 0x80 || c > 0xbf {
+                return "invalid utf-8 sequence of $j bytes from index $i"
+            }
+            j += 1
+        }
+        i += need + 1
+    }
+    "invalid utf-8"
+}
+
+priv fn Tokenizer.eat_hexnum(mut t: Tokenizer) -> u32 fails { LexError } {
+    let first = t.eat_hexdigit()?
+    let pos = first.0
+    let last_underscore = false
+    let n: u64 = first.1.to_u64()
+    loop {
+        if t.eatc('_') {
+            last_underscore = true
+            continue
+        }
+        let save = t.pos
+        let r = t.expect_any_char()?
+        t.pos = save
+        if !is_hex_digit(r.c) {
+            break
+        }
+        last_underscore = false
+        t.pos = r.next
+        n = n * 16 + to_hex(r.c).to_u64()
+        if n > std.u32.MAX.to_u64() {
+            fail LexError.NumberTooBig(std.arena.narrow_u32(r.at))
+        }
+    }
+    if last_underscore {
+        fail LexError.LoneUnderscore(pos)
+    }
+    n.to_u32()
+}
+
+priv fn Tokenizer.eat_hexdigit(mut t: Tokenizer) -> (u32, u32) fails { LexError } {
+    let r = t.expect_any_char()?
+    let pos = std.arena.narrow_u32(r.at)
+    if is_hex_digit(r.c) {
+        (pos, to_hex(r.c))
+    } else {
+        fail LexError.InvalidHexDigit(pos, r.c)
+    }
+}
+
+/// Checks that `id` is a WIT identifier: `-`-separated parts, each all lowercase or all
+/// uppercase ASCII letters and digits, the first starting with a letter (`validate_id`).
+pub fn validate_id(start: u32, id: str) -> () fails { LexError } {
+    if id.is_empty() {
+        fail LexError.IdPartEmpty(start)
+    }
+    let parts = id.split("-")
+    for idx in 0..parts.len() {
+        let part = parts[idx]
+        if part.is_empty() {
+            fail LexError.IdPartEmpty(start)
+        }
+        let first_char: u32 = std.text.decode_char(part, 0).c
+        let first_alpha = (first_char >= 'a' && first_char <= 'z') || (first_char >= 'A' && first_char <= 'Z')
+        if idx == 0 && !first_alpha {
+            fail LexError.InvalidCharInId(start, first_char)
+        }
+        // 0: unknown, 1: lower, 2: upper
+        let case: u8 = 0
+        let pos: u64 = 0
+        while pos < part.len() {
+            let d = std.text.decode_char(part, pos)
+            let ch: u32 = d.c
+            pos += d.len
+            if ch >= '0' && ch <= '9' {
+                // digits are fine in either case
+            } else if ch >= 'A' && ch <= 'Z' {
+                if case == 0 {
+                    case = 2
+                } else if case == 1 {
+                    fail LexError.InvalidCharInId(start, ch)
+                }
+            } else if ch >= 'a' && ch <= 'z' {
+                if case == 0 {
+                    case = 1
+                } else if case == 2 {
+                    fail LexError.InvalidCharInId(start, ch)
+                }
+            } else {
+                fail LexError.InvalidCharInId(start, ch)
+            }
+        }
+    }
+}

@@ -1,0 +1,84 @@
+/// Semantic tokens (LSP `textDocument/semanticTokens`).
+///
+/// Only capability values (locals bound to `use X`, spec 8.2) and effect aliases (`x <- X`) are
+/// marked, where they are bound and where they are used. Other names are left to the editor's
+/// syntax highlighting.
+namespace emela.driver
+
+@derive(Copy, Eq, Show)
+pub struct SemanticToken {
+    pub range: bcst.TextRange
+    pub kind: TokenKind
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum TokenKind {
+    /// A local holding a capability value (`log = use Logger`), or an effect alias
+    /// (`log <- Logger`).
+    Capability
+}
+
+/// Tokens of `file` that overlap `range`, in position order.
+pub fn semantic_tokens(program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<SemanticToken> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    // A local is a capability value if its type is one. If type checking gave up on it, a binding
+    // whose right-hand side is `use X` still counts.
+    let capabilities: Set<emela.resolve.hir.LocalId> = Set.new()
+    for local in program.types.locals.ids() {
+        if program.types.locals.get_view(local) is .Some(.Cap(_, _)) {
+            capabilities.insert(local)
+        }
+    }
+    for id in program.hir.exprs.ids() {
+        let .Block(block) = program.hir.expr(id).kind else {
+            continue
+        }
+        for stmt in block.stmts {
+            if stmt is .Let { pat, value, .. } && program.hir.pat(pat).kind is .Bind(local) && program.hir.expr(value).kind is .Use { .. } {
+                capabilities.insert(local)
+            }
+        }
+    }
+    for local in program.hir.locals.ids() {
+        if program.hir.local(local).kind == .EffectAlias {
+            capabilities.insert(local)
+        }
+    }
+    let ranges: Vec<bcst.TextRange> = []
+    for local in capabilities.items_view() {
+        let span = program.hir.local(local).span
+        if span.module == module {
+            ranges.push(span.range)
+        }
+    }
+    for id in program.hir.exprs.ids() {
+        let expr = program.hir.expr(id)
+        if expr.span.module != module {
+            continue
+        }
+        let marked = match expr.kind {
+            .Path(.Local(local)) => capabilities.contains(local)
+            // A reference to an effect alias is lowered to its own `use X`.
+            .Use { .. } => program.hir.alias_uses.get_view(id) is .Some(.Some(_))
+            _ => false
+        }
+        if marked {
+            ranges.push(expr.span.range)
+        }
+    }
+    let kept: Vec<bcst.TextRange> = []
+    for r in ranges {
+        if !r.is_empty() && r.intersect(range).is_some() {
+            kept.push(r)
+        }
+    }
+    kept.sort_by { a, b => structure_compare(a, b) }
+    kept.dedup()
+    let out: Vec<SemanticToken> = []
+    for r in kept {
+        out.push(SemanticToken { range: r, kind: .Capability })
+    }
+    out
+}
