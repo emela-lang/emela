@@ -1292,6 +1292,42 @@ pub fn Expr.take(mut e: Expr) -> Expr {
     std.mem.replace(mut e, Expr.Lit(Lit.Unit))
 }
 
+/// One binding of a `let` chain that [[emela.core.Expr.take_lets]] took apart.
+///
+/// Port-only: the Rust passes recurse through a `let`'s body, and a `let` chain is as long as the
+/// block it was lowered from. Blood's stack holds a few thousand frames, so a pass that rewrites a
+/// chain in place takes it apart, works on the values and the innermost body, and puts it back
+/// ([[emela.core.Expr.put_lets]]).
+pub struct LetBinding {
+    pub var: Local
+    pub value: Expr
+}
+
+/// Takes the chain of `let`s at the top of `e` apart: returns the bindings, outermost first, and
+/// leaves the innermost body (the first expression that is not a `let`) in `e`.
+pub fn Expr.take_lets(mut e: Expr) -> Vec<LetBinding> {
+    let lets: Vec<LetBinding> = []
+    while e is .Let { .. } {
+        let old = e.take()
+        e = match move old {
+            .Let { var, value, body } => {
+                lets.push(LetBinding { var, value })
+                body
+            }
+            other => other
+        }
+    }
+    lets
+}
+
+/// Wraps `e` in the bindings [[emela.core.Expr.take_lets]] took, the first outermost.
+pub fn Expr.put_lets(mut e: Expr, move lets: Vec<LetBinding>) {
+    while (try lets.pop()).ok() is .Some(b) {
+        let body = e.take()
+        e = Expr.Let { var: b.var, value: b.value, body }
+    }
+}
+
 /// Applies `f` to every direct subexpression (not patterns), not necessarily in evaluation
 /// order.
 ///
