@@ -1,0 +1,384 @@
+/// A JSON reader that accepts and refuses exactly what `serde_json` 1.0 refuses when it reads a
+/// `&str` (`serde_json::from_str`, buffering the value as `serde`'s untagged enums do), with the
+/// same error and the same place: `lsp-server` reports both when a body is malformed.
+///
+/// The rules are those of `serde_json`'s `Deserializer::deserialize_any`, `SeqAccess`,
+/// `MapAccess`, `parse_integer` and `StrRead::parse_str`:
+///
+/// - An error found on a byte already read is placed after it (`error`); one found on the next
+///   byte, before reading it, is placed after that byte (`peek_error`, capped at the end).
+///   `position_of_index` turns the place into a 1-based line and the bytes since the line began.
+/// - Whitespace is space, tab, `\n` and `\r`. An object's keys must be strings; a trailing comma,
+///   a missing colon or comma, a value that does not start a JSON value and a misspelled
+///   `true`/`false`/`null` each have their own message.
+/// - Numbers: one leading `0`, a fraction and an exponent need a digit; a number that does not fit
+///   an `f64` is `number out of range` (see `number_error_at`).
+/// - Strings: a control character (below `0x20`), an unknown escape, a `\u` escape that is not
+///   four hex digits, and surrogates that do not pair are refused.
+/// - Nesting deeper than 127 arrays and objects is `recursion limit exceeded`, at the bracket.
+namespace blsp
+
+/// A value read: its kind, where its text starts and ends, the text of a string (unescaped) or a
+/// number, and its parts (items, or keys and values in turn).
+priv struct JNode {
+    kind: u8
+    start: u64
+    end: u64
+    text: str
+    kids: Vec<u64>
+}
+
+priv const J_NULL: u8 = 0
+priv const J_TRUE: u8 = 1
+priv const J_FALSE: u8 = 2
+priv const J_NUMBER: u8 = 3
+priv const J_STRING: u8 = 4
+priv const J_ARRAY: u8 = 5
+priv const J_OBJECT: u8 = 6
+
+/// A syntax error: `serde_json`'s message and the byte offset of its place.
+priv struct JsonError {
+    code: str
+    at: u64
+}
+
+priv struct JsonReader {
+    i: u64
+    /// `serde_json`'s `remaining_depth`.
+    depth: u64
+    nodes: Vec<JNode>
+}
+
+/// One JSON value read from the front of `s`.
+priv struct JsonDoc {
+    nodes: Vec<JNode>
+    root: u64
+    /// Where the value ends.
+    end: u64
+}
+
+/// Reads one value from the front of `s`.
+priv fn read_json(s: str) -> JsonDoc fails { JsonError } {
+    let r: JsonReader = JsonReader { i: 0, depth: 128, nodes: [] }
+    let root: u64 = r.value(s)?
+    JsonDoc { nodes: r.nodes, root, end: r.i }
+}
+
+/// Where `serde_json`'s `Deserializer::end` places `trailing characters` after a value that ends
+/// at `end`, if anything but whitespace follows.
+priv fn trailing_at(s: str, end: u64) -> Option<u64> {
+    let i: u64 = end
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
+            return .Some(std.num.min<u64>(s.len(), i + 1))
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The error placed after the byte just read.
+priv fn JsonReader.err(r: JsonReader, code: str) -> JsonError {
+    JsonError { code: code.clone(), at: r.i }
+}
+
+/// The error placed after the next byte.
+priv fn JsonReader.peek_err(r: JsonReader, s: str, code: str) -> JsonError {
+    JsonError { code: code.clone(), at: std.num.min<u64>(s.len(), r.i + 1) }
+}
+
+/// Skips whitespace and returns the next byte, if any.
+priv fn JsonReader.ws(mut r: JsonReader, s: str) -> Option<u8> {
+    while r.i < s.len() {
+        let c: u8 = s.byte(r.i)
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' {
+            return .Some(c)
+        }
+        r.i += 1
+    }
+    .None
+}
+
+priv fn JsonReader.push(mut r: JsonReader, kind: u8, start: u64, move text: str, move kids: Vec<u64>) -> u64 {
+    r.nodes.push(JNode { kind, start, end: r.i, text, kids })
+    r.nodes.len() - 1
+}
+
+/// Reads one value (`deserialize_any`) and returns its node.
+priv fn JsonReader.value(mut r: JsonReader, s: str) -> u64 fails { JsonError } {
+    let .Some(c) = r.ws(s) else { fail r.peek_err(s, "EOF while parsing a value") }
+    let start: u64 = r.i
+    if c == 'n' || c == 't' || c == 'f' {
+        r.i += 1
+        let rest: str = if c == 'n' { "ull" } else if c == 't' { "rue" } else { "alse" }
+        for k in 0..rest.len() {
+            if r.i >= s.len() {
+                fail r.err("EOF while parsing a value")
+            }
+            let got: u8 = s.byte(r.i)
+            r.i += 1
+            if got != rest.byte(k) {
+                fail r.err("expected ident")
+            }
+        }
+        let kind: u8 = if c == 'n' { J_NULL } else if c == 't' { J_TRUE } else { J_FALSE }
+        return r.push(kind, start, "", [])
+    }
+    if c == '-' || is_digit(c) {
+        if c == '-' {
+            r.i += 1
+        }
+        r.number(s)?
+        if number_error_at(s, start, r.i) is .Some(at) {
+            fail JsonError { code: "number out of range", at }
+        }
+        let digits: str = s[start..r.i].clone()
+        return r.push(J_NUMBER, start, digits, [])
+    }
+    if c == '"' {
+        r.i += 1
+        let text: str = r.string(s)?
+        return r.push(J_STRING, start, text, [])
+    }
+    if c == '[' || c == '{' {
+        r.depth -= 1
+        if r.depth == 0 {
+            fail r.peek_err(s, "recursion limit exceeded")
+        }
+        r.i += 1
+        let kids: Vec<u64> = if c == '[' { r.items(s)? } else { r.members(s)? }
+        r.depth += 1
+        // The closing bracket that ended the loop.
+        r.i += 1
+        return r.push(if c == '[' { J_ARRAY } else { J_OBJECT }, start, "", kids)
+    }
+    fail r.peek_err(s, "expected value")
+}
+
+/// The digits of a number after its sign (`parse_integer`, `parse_decimal`, `parse_exponent`).
+priv fn JsonReader.number(mut r: JsonReader, s: str) fails { JsonError } {
+    let n: u64 = s.len()
+    if r.i >= n {
+        fail r.err("EOF while parsing a value")
+    }
+    let first: u8 = s.byte(r.i)
+    r.i += 1
+    if first == '0' {
+        if r.i < n && is_digit(s.byte(r.i)) {
+            fail r.peek_err(s, "invalid number")
+        }
+    } else if is_digit(first) {
+        while r.i < n && is_digit(s.byte(r.i)) {
+            r.i += 1
+        }
+    } else {
+        fail r.err("invalid number")
+    }
+    if r.i < n && s.byte(r.i) == '.' {
+        r.i += 1
+        let digits: u64 = 0
+        while r.i < n && is_digit(s.byte(r.i)) {
+            r.i += 1
+            digits += 1
+        }
+        if digits == 0 {
+            if r.i < n {
+                fail r.peek_err(s, "invalid number")
+            }
+            fail r.peek_err(s, "EOF while parsing a value")
+        }
+    }
+    if r.i < n && (s.byte(r.i) == 'e' || s.byte(r.i) == 'E') {
+        r.i += 1
+        if r.i < n && (s.byte(r.i) == '+' || s.byte(r.i) == '-') {
+            r.i += 1
+        }
+        if r.i >= n {
+            fail r.err("EOF while parsing a value")
+        }
+        let d: u8 = s.byte(r.i)
+        r.i += 1
+        if !is_digit(d) {
+            fail r.err("invalid number")
+        }
+        while r.i < n && is_digit(s.byte(r.i)) {
+            r.i += 1
+        }
+    }
+}
+
+/// The rest of a string after its opening quote, unescaped (`parse_str`).
+priv fn JsonReader.string(mut r: JsonReader, s: str) -> str fails { JsonError } {
+    let n: u64 = s.len()
+    let out: str = ""
+    let seg: u64 = r.i
+    loop {
+        while r.i < n {
+            let c: u8 = s.byte(r.i)
+            if c == '"' || c == '\\' || c < 0x20 {
+                break
+            }
+            r.i += 1
+        }
+        if r.i >= n {
+            fail r.err("EOF while parsing a string")
+        }
+        let c: u8 = s.byte(r.i)
+        if c == '"' {
+            out.push(s[seg..r.i])
+            r.i += 1
+            return out
+        }
+        if c != '\\' {
+            r.i += 1
+            fail r.err("control character (\\u0000-\\u001F) found while parsing a string")
+        }
+        out.push(s[seg..r.i])
+        r.i += 1
+        r.escape(s, mut out)?
+        seg = r.i
+    }
+}
+
+/// An escape after its backslash (`parse_escape`, `parse_unicode_escape`).
+priv fn JsonReader.escape(mut r: JsonReader, s: str, mut out: str) fails { JsonError } {
+    if r.i >= s.len() {
+        fail r.err("EOF while parsing a string")
+    }
+    let ch: u8 = s.byte(r.i)
+    r.i += 1
+    if ch == '"' { out.push("\"") }
+    else if ch == '\\' { out.push("\\") }
+    else if ch == '/' { out.push("/") }
+    else if ch == 'b' { out.push_scalar(8) }
+    else if ch == 'f' { out.push_scalar(12) }
+    else if ch == 'n' { out.push("\n") }
+    else if ch == 'r' { out.push("\r") }
+    else if ch == 't' { out.push("\t") }
+    else if ch == 'u' {
+        let first: u32 = r.hex4(s)?
+        if first >= 0xDC00 && first <= 0xDFFF {
+            fail r.err("lone leading surrogate in hex escape")
+        }
+        if first < 0xD800 || first > 0xDBFF {
+            out.push_scalar(first)
+            return
+        }
+        for expected in ["\\", "u"] {
+            if r.i >= s.len() {
+                fail r.err("EOF while parsing a string")
+            }
+            let got: u8 = s.byte(r.i)
+            r.i += 1
+            if got != expected.byte(0) {
+                fail r.err("unexpected end of hex escape")
+            }
+        }
+        let second: u32 = r.hex4(s)?
+        if second < 0xDC00 || second > 0xDFFF {
+            fail r.err("lone leading surrogate in hex escape")
+        }
+        out.push_scalar((((first - 0xD800) << 10) | (second - 0xDC00)) + 0x10000)
+    } else {
+        fail r.err("invalid escape")
+    }
+}
+
+/// Four hex digits (`decode_hex_escape`).
+priv fn JsonReader.hex4(mut r: JsonReader, s: str) -> u32 fails { JsonError } {
+    if r.i + 4 > s.len() {
+        r.i = s.len()
+        fail r.err("EOF while parsing a string")
+    }
+    let v: u32 = 0
+    let bad: bool = false
+    for k in 0..4 {
+        let d: u64 = hex_value(s.byte(r.i + k))
+        if d > 15 {
+            bad = true
+        } else {
+            v = v * 16 + d.to_u32()
+        }
+    }
+    r.i += 4
+    if bad {
+        fail r.err("invalid escape")
+    }
+    v
+}
+
+/// The items of an array after its `[`, leaving `i` at the `]` (`SeqAccess`).
+priv fn JsonReader.items(mut r: JsonReader, s: str) -> Vec<u64> fails { JsonError } {
+    let kids: Vec<u64> = []
+    loop {
+        let .Some(c) = r.ws(s) else { fail r.peek_err(s, "EOF while parsing a list") }
+        if c == ']' {
+            break
+        }
+        if !kids.is_empty() {
+            if c != ',' {
+                fail r.peek_err(s, "expected `,` or `]`")
+            }
+            r.i += 1
+            match r.ws(s) {
+                .Some(']') => fail r.peek_err(s, "trailing comma"),
+                .None => fail r.peek_err(s, "EOF while parsing a value"),
+                _ => {}
+            }
+        }
+        kids.push(r.value(s)?)
+    }
+    kids
+}
+
+/// The members of an object after its `{`, leaving `i` at the `}` (`MapAccess`).
+priv fn JsonReader.members(mut r: JsonReader, s: str) -> Vec<u64> fails { JsonError } {
+    let kids: Vec<u64> = []
+    loop {
+        let .Some(c) = r.ws(s) else { fail r.peek_err(s, "EOF while parsing an object") }
+        if c == '}' {
+            break
+        }
+        if kids.is_empty() {
+            if c != '"' {
+                fail r.peek_err(s, "key must be a string")
+            }
+        } else {
+            if c != ',' {
+                fail r.peek_err(s, "expected `,` or `}`")
+            }
+            r.i += 1
+            match r.ws(s) {
+                .Some('"') => {}
+                .Some('}') => fail r.peek_err(s, "trailing comma"),
+                .None => fail r.peek_err(s, "EOF while parsing a value"),
+                _ => fail r.peek_err(s, "key must be a string"),
+            }
+        }
+        let start: u64 = r.i
+        r.i += 1
+        let key: str = r.string(s)?
+        kids.push(r.push(J_STRING, start, key, []))
+        match r.ws(s) {
+            .Some(':') => r.i += 1,
+            .Some(_) => fail r.peek_err(s, "expected `:`"),
+            .None => fail r.peek_err(s, "EOF while parsing an object"),
+        }
+        kids.push(r.value(s)?)
+    }
+    kids
+}
+
+/// `serde_json`'s line (from 1) and column (bytes since the line began) of `at`.
+priv fn line_column(s: str, at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..at {
+        if s.byte(i) == '\n' {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    (line, at - line_start)
+}

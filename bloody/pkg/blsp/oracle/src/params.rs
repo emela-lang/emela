@@ -104,3 +104,43 @@ pub fn bodies() {
         }
     }
 }
+
+/// One line per message `lsp-server` reads: `request <id> <method>`, `response <id> result`,
+/// `response <id> error <code>`, `notification <method>` (ids and methods as JSON).
+fn summary(m: &Message) -> String {
+    let id = |id: &lsp_server::RequestId| serde_json::to_string(id).unwrap();
+    match m {
+        Message::Request(r) => format!("request {} {}", id(&r.id), serde_json::to_string(&r.method).unwrap()),
+        Message::Response(r) => match &r.response_result {
+            Ok(_) => format!("response {} result", id(&r.id)),
+            Err(e) => format!("response {} error {}", id(&r.id), e.code),
+        },
+        Message::Notification(n) => format!("notification {}", serde_json::to_string(&n.method).unwrap()),
+    }
+}
+
+/// Reads byte streams, one per line in hex, as `lsp-server`'s reader does (`Message::read` until
+/// the end or an error) and prints what it reads, as a JSON string: the summaries of the messages,
+/// then `end` or the error, joined with ` | `.
+pub fn streams() {
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let bytes: Vec<u8> = (0..line.len()).step_by(2).map(|i| u8::from_str_radix(&line[i..i + 2], 16).unwrap()).collect();
+        let mut cur = std::io::Cursor::new(bytes);
+        let mut out = Vec::new();
+        loop {
+            match Message::read(&mut cur) {
+                Ok(Some(m)) => out.push(summary(&m)),
+                Ok(None) => {
+                    out.push("end".to_string());
+                    break;
+                }
+                Err(e) => {
+                    out.push(e.to_string());
+                    break;
+                }
+            }
+        }
+        println!("{}", serde_json::to_string(&out.join(" | ")).unwrap());
+    }
+}

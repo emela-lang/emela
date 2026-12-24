@@ -45,6 +45,7 @@ fn main() {
         "params-stdin" => params::stdin(),
         "escapes" => params::escapes(),
         "bodies-stdin" => params::bodies(),
+        "streams-stdin" => params::streams(),
         _ => panic!("which"),
     }
 }

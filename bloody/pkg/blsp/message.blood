@@ -204,132 +204,197 @@ pub enum Message {
     Notification(Notification)
 }
 
-/// The members of a body that decide what message it is.
-@derive(std.Json)
-priv struct Envelope {
-    @std.Json(omit_empty: true) id: Option<Any> = .None
-    @std.Json(omit_empty: true) method: Option<Any> = .None
-    @std.Json(omit_empty: true) params: Option<Any> = .None
-    @std.Json(raw: true, omit_empty: true) result: str = ""
-    @std.Json(omit_empty: true) error: Option<Any> = .None
+/// `lsp-server`'s error for a malformed body: the `Debug` of the `serde_json::Error` (its message,
+/// line and column) and of the body.
+priv fn payload_error(text: str, code: str, line: u64, column: u64) -> ProtocolError {
+    ProtocolError { message: "malformed LSP payload `Error(${debug_str(code)}, line: $line, column: $column)`: ${debug_str(text)}" }
 }
 
-priv fn malformed(text: str, why: str) -> ProtocolError {
-    ProtocolError { message: "malformed LSP payload (${why}): ${text}" }
-}
-
-/// Reads one message from a body.
+/// Reads one message from a body, as `lsp-server` does: `serde_json::from_str::<Message>`.
 ///
-/// A number that `serde_json` cannot hold in an `f64` (`1e400`) makes the body malformed, as it
-/// does for `lsp-server`, with its message: ``malformed LSP payload `Error("number out of
-/// range", line: 1, column: 73)`: "<the body, as Rust's Debug writes it>"``.
+/// The body is read as JSON by `JsonReader` (`serde_json`'s syntax and its errors), then matched
+/// against `lsp-server`'s untagged `Message`: a `Request` (`id` and `method`), else a `Response`
+/// (`id` and the first of `result` or `error`), else a `Notification` (`method`), each as `serde`
+/// derives them: unknown keys are ignored, a known key given twice fails the variant, an `id` is
+/// an `i32` or a string, `params` is anything (absent or `null` is no params), and a `Request` or
+/// a `Notification` also reads from an array of its fields in order. A body that matches none is
+/// `data did not match any variant of untagged enum Message` (without a place: line 0, column
+/// 0); after a match, anything but whitespace left is `trailing characters`. The error is
+/// ``malformed LSP payload `Error("expected value", line: 1, column: 1)`: "<the body, as Rust's
+/// Debug writes it>"``.
 pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
-    let out_of_range: Option<(u64, u64)> = number_out_of_range(text)
-    let env: Envelope = try {
-        std.json.decode<Envelope>(text)?
-    } catch {
-        std.json.Bad { at, field, expected, found } => {
-            if out_of_range is .Some((start, end)) && start < at {
-                fail number_out_of_range_error(text, end)
-            }
-            let bad = std.json.Bad { at, field, expected, found }
-            fail malformed(text, bad.format())
-        },
-    }
-    if out_of_range is .Some((_, end)) {
-        fail number_out_of_range_error(text, end)
-    }
-    let id: Option<RequestId> = match env.id {
-        .Some(raw) => try {
-            .Some(std.json.decode<RequestId>(raw.json)?)
-        } catch {
-            std.json.Bad { .. } => .None,
-        },
-        .None => .None,
-    }
-    let method: Option<str> = match env.method {
-        .Some(raw) => try {
-            .Some(std.json.decode<str>(raw.json)?)
-        } catch {
-            std.json.Bad { .. } => .None,
-        },
-        .None => .None,
-    }
-    let params: Any = env.params ?? Any.null()
-    if id is .Some(rid) {
-        if method is .Some(m) {
-            return .Request(Request { id: rid.clone(), method: m.clone(), params })
+    let doc: JsonDoc = read_json(text) catch {
+        JsonError { code, at } => {
+            let (line, column) = line_column(text, at)
+            fail payload_error(text, code, line, column)
         }
-        if !env.result.is_empty() {
-            let result: Any = try {
-                Any.parse(env.result)?
-            } catch {
-                std.json.Bad { .. } => fail malformed(text, "bad result"),
-            }
-            return .Response(Response { id: rid.clone(), result: .Ok(result) })
-        }
-        if env.error is .Some(raw) {
-            let error: jsonrpc.RpcError = try {
-                let e: jsonrpc.RpcError = std.json.decode<jsonrpc.RpcError>(raw.json)?
-                let data: Option<str> = match e.data {
-                    .Some(d) => .Some(Any.parse(d)?.json),
-                    .None => .None,
+    }
+    let .Some(m) = match_message(text, doc.nodes, doc.root) else {
+        fail payload_error(text, "data did not match any variant of untagged enum Message", 0, 0)
+    }
+    if trailing_at(text, doc.end) is .Some(at) {
+        let (line, column) = line_column(text, at)
+        fail payload_error(text, "trailing characters", line, column)
+    }
+    m
+}
+
+/// The fields of a `Request`, `Response`, `Notification` or `ResponseError` read from an object
+/// or an array: the node of each named field, or `.None` when the variant fails.
+priv fn fields_of(nodes: Vec<JNode>, node: u64, names: Vec<str>, from_array: bool, required: u64) -> Option<Vec<Option<u64>>> {
+    let out: Vec<Option<u64>> = []
+    for _ in names {
+        out.push(.None)
+    }
+    let v: view JNode = nodes[node]
+    if v.kind == J_OBJECT {
+        let k: u64 = 0
+        while k < v.kids.len() {
+            let key: view str = nodes[v.kids[k]].text
+            for f in 0..names.len() {
+                if names[f] == key {
+                    if out[f] is .Some(_) {
+                        return .None
+                    }
+                    out[f] = .Some(v.kids[k + 1])
                 }
-                jsonrpc.RpcError { code: e.code, message: e.message.clone(), data }
-            } catch {
-                std.json.Bad { .. } => fail malformed(text, "bad error object"),
             }
-            return .Response(Response { id: rid.clone(), result: .Err(error) })
+            k += 2
+        }
+    } else if v.kind == J_ARRAY && from_array {
+        if v.kids.len() < required || v.kids.len() > names.len() {
+            return .None
+        }
+        for f in 0..v.kids.len() {
+            out[f] = .Some(v.kids[f])
+        }
+    } else {
+        return .None
+    }
+    for f in 0..required {
+        if out[f] is .None {
+            return .None
         }
     }
-    if method is .Some(m) {
-        return .Notification(Notification { method: m.clone(), params })
-    }
-    fail malformed(text, "neither a request, a response nor a notification")
+    .Some(out)
 }
 
-/// `lsp-server`'s error for a body where `serde_json` stops at `at` with `number out of range`:
-/// the `Debug` of `serde_json::Error` (line and column of `at`, counted in bytes) and of the body.
-priv fn number_out_of_range_error(text: str, at: u64) -> ProtocolError {
-    let line: u64 = 1
-    let line_start: u64 = 0
-    for i in 0..at {
-        if text.byte(i) == '\n' {
-            line += 1
-            line_start = i + 1
+/// An `i32` (`id`, `code`): an integer in range, not a float.
+priv fn int32_of(nodes: Vec<JNode>, node: u64) -> Option<i32> {
+    let v: view JNode = nodes[node]
+    if v.kind != J_NUMBER {
+        return .None
+    }
+    match classify(v.text) {
+        .Unsigned(n) => if n <= std.i32.MAX.to_u64() { .Some(n.to_i64().to_i32()) } else { .None },
+        .Signed(n) => if n >= std.i32.MIN.to_i64() { .Some(n.to_i32()) } else { .None },
+        .Float(_) => .None,
+    }
+}
+
+/// A `RequestId`: an `i32` or a string (`IdRepr`, untagged).
+priv fn id_of(nodes: Vec<JNode>, node: u64) -> Option<RequestId> {
+    if int32_of(nodes, node) is .Some(n) {
+        return .Some(.Int(n))
+    }
+    let v: view JNode = nodes[node]
+    if v.kind == J_STRING {
+        return .Some(.Str(v.text.clone()))
+    }
+    .None
+}
+
+/// A value as `Any`: its text, re-encoded.
+priv fn any_of(text: str, nodes: Vec<JNode>, node: u64) -> Any {
+    let v: view JNode = nodes[node]
+    Any.parse(text[v.start..v.end]) ?? Any.null()
+}
+
+/// Params: absent or `null` is no params.
+priv fn params_of(text: str, nodes: Vec<JNode>, node: Option<u64>) -> Any {
+    match node {
+        .Some(p) => any_of(text, nodes, p),
+        .None => Any.null(),
+    }
+}
+
+priv fn match_message(text: str, nodes: Vec<JNode>, root: u64) -> Option<Message> {
+    if fields_of(nodes, root, ["id", "method", "params"], true, 2) is .Some(f) {
+        let .Some(id_node) = f[0] else { return .None }
+        let .Some(method_node) = f[1] else { return .None }
+        if id_of(nodes, id_node) is .Some(id) && nodes[method_node].kind == J_STRING {
+            return .Some(.Request(Request { id, method: nodes[method_node].text.clone(), params: params_of(text, nodes, f[2]) }))
         }
     }
-    let column: u64 = at - line_start
-    ProtocolError { message: "malformed LSP payload `Error(\"number out of range\", line: $line, column: $column)`: ${debug_str(text)}" }
-}
-
-/// The first number in `text`, in reading order, that `serde_json` refuses as out of range:
-/// where it starts and where `serde_json` stops with the error. Strings are skipped.
-priv fn number_out_of_range(text: str) -> Option<(u64, u64)> {
-    let n: u64 = text.len()
-    let i: u64 = 0
-    while i < n {
-        let c: u8 = text.byte(i)
-        if c == '"' {
-            i += 1
-            while i < n && text.byte(i) != '"' {
-                i += if text.byte(i) == '\\' { 2 } else { 1 }
-            }
-            i += 1
-        } else if c == '-' || is_digit(c) {
-            let end: u64 = i + 1
-            while end < n && (is_digit(text.byte(end)) || text.byte(end) == '.' || text.byte(end) == 'e' || text.byte(end) == 'E' || text.byte(end) == '+' || text.byte(end) == '-') {
-                end += 1
-            }
-            if number_error_at(text, i, end) is .Some(at) {
-                return .Some((i, at))
-            }
-            i = end
-        } else {
-            i += 1
+    if match_response(text, nodes, root) is .Some(r) {
+        return .Some(.Response(r))
+    }
+    if fields_of(nodes, root, ["method", "params"], true, 1) is .Some(f) {
+        let .Some(method_node) = f[0] else { return .None }
+        if nodes[method_node].kind == J_STRING {
+            return .Some(.Notification(Notification { method: nodes[method_node].text.clone(), params: params_of(text, nodes, f[1]) }))
         }
     }
     .None
+}
+
+/// A `Response`: read only from an object; `id`, then the first `result` or `error` among the
+/// other keys (a flattened externally tagged enum).
+priv fn match_response(text: str, nodes: Vec<JNode>, root: u64) -> Option<Response> {
+    let v: view JNode = nodes[root]
+    if v.kind != J_OBJECT {
+        return .None
+    }
+    let id: Option<RequestId> = .None
+    let outcome: Option<u64> = .None
+    let k: u64 = 0
+    while k < v.kids.len() {
+        let key: view str = nodes[v.kids[k]].text
+        let value: u64 = v.kids[k + 1]
+        if key == "id" {
+            if id is .Some(_) {
+                return .None
+            }
+            let .Some(i) = id_of(nodes, value) else { return .None }
+            id = .Some(i)
+        } else if (key == "result" || key == "error") && outcome is .None {
+            outcome = .Some(v.kids[k])
+        }
+        k += 2
+    }
+    let .Some(rid) = id else { return .None }
+    let .Some(key_node) = outcome else { return .None }
+    let value: u64 = key_node + 0
+    // The value follows its key in the object.
+    let value_node: u64 = value_after(nodes, root, value)
+    if nodes[key_node].text == "result" {
+        return .Some(Response { id: rid, result: .Ok(any_of(text, nodes, value_node)) })
+    }
+    let .Some(f) = fields_of(nodes, value_node, ["code", "message", "data"], true, 2) else { return .None }
+    let .Some(code_node) = f[0] else { return .None }
+    let .Some(message_node) = f[1] else { return .None }
+    let .Some(code) = int32_of(nodes, code_node) else { return .None }
+    if nodes[message_node].kind != J_STRING {
+        return .None
+    }
+    let data: Option<str> = match f[2] {
+        .Some(d) => if nodes[d].kind == J_NULL { .None } else { .Some(any_of(text, nodes, d).json) },
+        .None => .None,
+    }
+    .Some(Response { id: rid, result: .Err(jsonrpc.RpcError { code, message: nodes[message_node].text.clone(), data }) })
+}
+
+/// The value node that follows the key node `key` among `object`'s members.
+priv fn value_after(nodes: Vec<JNode>, object: u64, key: u64) -> u64 {
+    let kids: view Vec<u64> = nodes[object].kids
+    let k: u64 = 0
+    while k < kids.len() {
+        if kids[k] == key {
+            return kids[k + 1]
+        }
+        k += 2
+    }
+    key
 }
 
 /// Writes `m` as a body.

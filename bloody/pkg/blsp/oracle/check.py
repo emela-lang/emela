@@ -7,7 +7,8 @@ appears verbatim in one of the package's `*_tests.blood` files; checks every
 `check_params_error("method", r#"params"#, r#"expected"#)` in `params_tests.blood` and every
 `check_body_error(r#"body"#, r#"expected"#)` in `message_tests.blood` against what this crate
 reads from the same params or body; and checks that `params_table.blood` and
-`testdata/params.tsv` are up to date (`params_table.py`, `params_cases.py`). Run from anywhere:
+`testdata/params.tsv` and `testdata/streams.tsv` are up to date (`params_table.py`,
+`params_cases.py`, `streams_cases.py`). Run from anywhere:
 
     python3 pkg/blsp/oracle/check.py
 """
@@ -54,6 +55,6 @@ for (b, e), r in zip(bodies, got):
 print(f"{len(bodies)} bodies checked")
 
 stale = 0
-for script in ["params_table.py", "params_cases.py"]:
+for script in ["params_table.py", "params_cases.py", "streams_cases.py"]:
     stale += subprocess.run([sys.executable, os.path.join(here, script), "--check"]).returncode != 0
 sys.exit(1 if missing or wrong or stale else 0)

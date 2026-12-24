@@ -26,7 +26,9 @@ any result differs.
 
 Malformed params (`invalid_params_cases`) check that `InvalidParams` errors carry `serde_json`'s
 message, that notifications `lsp-types` refuses are ignored, and that params it accepts in an
-unusual shape (structs written as arrays, duplicate keys) are handled.
+unusual shape (structs written as arrays, duplicate keys) are handled; bodies that are not JSON
+or not a message are ignored, and messages written as arrays or with a duplicate `id` are read
+as `lsp-server` reads them.
 """
 
 import argparse
@@ -325,6 +327,12 @@ def invalid_params_cases(lines, labels):
     s.emit("send", '{"jsonrpc":"2.0","id":"r4","method":"workspace/symbol","params":{"query":"m","x":' + "9" * 400 + '}}')
     s.emit("send", '{"jsonrpc":"2.0","id":1e400,"method":"workspace/symbol","params":{"query":"m"}}')
     s.emit("send", '{"jsonrpc":"2.0","id":"r5","method":"workspace/symbol","params":{"query":"m","x":[1.7976931348623157e308,1e-400,0e2147483648]}}')
+    # Bodies that are not JSON or not a message, and messages in unusual shapes.
+    for text in ['', 'x', '{}', '[1,]', '{"method":"m"} x', '{"id":1,"error":{"code":1}}', '{"method":"\\q"}',
+                 '[' * 130 + ']' * 130, '[90,"textDocument/documentSymbol",{"textDocument":{"uri":"' + URI + '"}}]',
+                 '{"jsonrpc":"2.0","id":91,"id":92,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"' + URI + '"}}}',
+                 '["textDocument/documentSymbol",{"textDocument":{"uri":"' + URI + '"}}]', '{"jsonrpc":"2.0","id":93,"method":"workspace/symbol","params":{"query":"m"}}\n ']:
+        s.emit("send", text)
     s.request("shutdown")
 
 

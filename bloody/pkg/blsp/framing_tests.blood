@@ -143,3 +143,70 @@ test "messages split at random points come out whole" (seed: u64, mut random: st
     assert got == bodies
     f.finish()?
 }
+
+/// What `lsp-server`'s reader would make of `bytes`, in the form `oracle/streams_cases.py`
+/// writes: a summary per message, then `end` or the error.
+priv fn read_stream(bytes: [u8]) -> str {
+    let f: Framer = Framer.new()
+    f.push(bytes)
+    let out: Vec<str> = []
+    let ended: str = try {
+        loop {
+            let .Some(body) = f.next()? else {
+                f.finish()?
+                break "end"
+            }
+            out.push(summarize(Message.parse(body)?))
+        }
+    } catch {
+        ProtocolError { message } => message,
+    }
+    out.push(ended)
+    std.text.join(out, " | ")
+}
+
+priv fn summarize(m: Message) -> str {
+    match m {
+        .Request(r) => "request ${std.json.encode<RequestId>(r.id)} ${std.json.encode<str>(r.method)}",
+        .Response(r) => match r.result {
+            .Ok(_) => "response ${std.json.encode<RequestId>(r.id)} result",
+            .Err(e) => "response ${std.json.encode<RequestId>(r.id)} error ${e.code}",
+        },
+        .Notification(n) => "notification ${std.json.encode<str>(n.method)}",
+    }
+}
+
+priv fn unhex(s: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i + 1 < s.len() {
+        out.push((hex_value(s.byte(i)) * 16 + hex_value(s.byte(i + 1))).to_u8())
+        i += 2
+    }
+    out
+}
+
+test "streams read as lsp-server reads them" {
+    provide { std.sys.Host } {
+        let text: str = std.sys.Fs.read_text(binsta.locate("blsp/testdata/streams.tsv"))?
+        let bad: u64 = 0
+        let total: u64 = 0
+        for line in text.lines() {
+            let parts: Vec<str> = line.split("\t")
+            let expected: str = std.json.decode<str>(parts[1])?
+            let got: str = read_stream(unhex(parts[0]))
+            total += 1
+            if got != expected {
+                if bad < 40 {
+                    dbg("${parts[0]}\n  got:      $got\n  expected: $expected")
+                }
+                bad += 1
+            }
+        }
+        if bad > 0 {
+            dbg("$bad of $total streams differ")
+        }
+        assert total > 0
+        assert bad == 0
+    }
+}
