@@ -141,7 +141,7 @@ Workaround (`emit/runtime/text/unicode.blood`): an enum of the tables with `Tabl
 
 `'a'.to_i32() - 'A'.to_i32()` is `untyped_literal` (the literal has no type before the call).
 Workarounds: pass the literal to a typed parameter (`fn ascii(c: u8) -> i32 { c.to_i32() }`,
-`ascii('"')` for Rust's `b'"' as i32`). `std.text.decode_char(s, at).c` is a refined `u32`
+`ascii('"')` for Rust's `b'"' as i32`; `protocol.blood` names it `ch`). `std.text.decode_char(s, at).c` is a refined `u32`
 (`std.text.Char`) with no `to_u32()`; `let cp: u32 = d.c` widens it.
 
 ## The WASI runtime (`emit/runtime/wasi/**`)
