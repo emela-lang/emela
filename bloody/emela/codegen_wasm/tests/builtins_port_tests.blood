@@ -17,7 +17,8 @@ priv fn programs() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asserts } f
         ("floats", FLOATS)
         ("strings", STRINGS)
     ]
-    for name in ["array", "array_map_range", "array_set_negative", "option_array", "bytes", "ascii_case", "graphemes"] {
+    // `option_array` forks tasks, so it needs the fiber runtime's plan: see the test below.
+    for name in ["array", "array_map_range", "array_set_negative", "bytes", "ascii_case", "graphemes"] {
         let src = std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/$name.emel") catch {
             std.Malformed { .. } => {
                 std.r#test.fail_msg("$name.emel is not UTF-8")
@@ -96,11 +97,25 @@ fn main() {
 }
 "#
 
-@skip("pending: emit/lower.rs")
 test "port: the IR bodies that use builtins match the oracle" {
     provide { std.sys.Host } {
+        compare(programs()?)?
+    }
+}
+
+@skip("pending: runtime fiber (fiber.prepare)")
+test "port: the IR bodies of a program with tasks that uses builtins match the oracle" {
+    provide { std.sys.Host } {
+        let src = std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/option_array.emel")?
+        compare([("option_array", src)])?
+    }
+}
+
+/// Fails with every IR body (not a runtime body) of the programs that differs from the oracle's.
+priv fn compare(programs: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    {
         let failures: Vec<str> = []
-        for p in programs()? {
+        for p in programs {
             let core = emela.codegen_wasm.tests.common.build_core(p.1)
             let theirs = emela.codegen_wasm.tests.common.oracle_core("builtins_${p.0}", p.1)?
             for d in emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime) {
