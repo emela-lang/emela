@@ -119,12 +119,12 @@ pub fn flags_count(n: u64) -> u64 {
 /// The flat core signature of `func` under `variant` (`Resolve::wasm_signature`).
 pub fn Resolve.wasm_signature(r: Resolve, variant: AbiVariant, func: Function) -> WasmSignature {
     let params = FlatTypes.new(MAX_FLAT_PARAMS + 1)
-    let ok = true
-    for p in func.params {
+    let ok = for p in func.params {
         if !r.push_flat(p.ty, mut params) {
-            ok = false
-            break
+            break false
         }
+    } else {
+        true
     }
     let max = if variant == .GuestImportAsync { MAX_FLAT_ASYNC_PARAMS } else { MAX_FLAT_PARAMS }
     let indirect_params = !ok || params.cur > max
