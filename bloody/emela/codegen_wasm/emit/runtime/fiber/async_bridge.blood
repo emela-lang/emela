@@ -15,13 +15,9 @@
 /// The virtual time itself stays in TestClock's `State[Instant]`; this module only starts the
 /// sleeps.
 ///
-/// Pending: the port of `emit/runtime/fiber/async_bridge.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
+/// The registration hooks are in `fiber.async_bridge`; the bodies are in the namespace of `fiber`
+/// (see the doc of `fiber.blood`).
 namespace emela.codegen_wasm.emit.runtime.fiber.async_bridge
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "fiber/async_bridge.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -33,13 +29,20 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/fiber/async_bridge.rs
-    []
+    match name {
+        "sleep_start" => [(3, .I32), (1, .I64)]
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "sleep_start" => emela.codegen_wasm.emit.runtime.fiber.bridge_sleep_start(mut b, mut ins)
+        "clock_when_stalled" => emela.codegen_wasm.emit.runtime.fiber.clock_when_stalled(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
 
 /// Whether the module is part of the output.
@@ -49,3 +52,93 @@ pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
 
 /// Nothing to allocate: the sleep cells belong to the fiber runtime.
 pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {}
+
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+/// The canonical ABI status codes of an asynchronous lower (low four bits of the packed word).
+priv const STATUS_RETURNED: i32 = 2
+
+/// `sleep_start(ms)`: start `wait-for(ms * 1_000_000)`. Zero and negative milliseconds are
+/// clamped to zero, as in `clock.mjs` and `clock.c`. When the wait has not elapsed yet, the
+/// subtask is joined to a waitable set and the calling continuation suspends on a host wait.
+priv fn bridge_sleep_start(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let PACKED: u32 = 1
+    if !b.uses_std_host({ h => h.is_monotonic() }) {
+        // Only the TestClock hook is used: this program has no monotonic-clock import.
+        ins.unreachable()
+        return
+    }
+    let CODE: u32 = 2
+    let HANDLE: u32 = 3
+    let NS: u32 = 4
+    let wait_set = plan(b).wait_set
+    let wait_for = b.monotonic_wait_for()
+    let set_new = b.waitable_set_new()
+    let join = b.waitable_join()
+    ins.local_get(0)
+    ins.i32_const(0)
+    ins.i32_lt_s()
+    ins.if_(.Result(.I32))
+    ins.i32_const(0)
+    ins.else_()
+    ins.local_get(0)
+    ins.end()
+    ins.i64_extend_i32_u()
+    ins.i64_const(1_000_000)
+    ins.i64_mul()
+    ins.local_set(NS)
+    ins.local_get(NS)
+    ins.call(wait_for)
+    ins.local_set(PACKED)
+    ins.local_get(PACKED)
+    ins.i32_const(0xF)
+    ins.i32_and()
+    ins.local_set(CODE)
+    ins.local_get(PACKED)
+    ins.i32_const(4)
+    ins.i32_shr_u()
+    ins.local_set(HANDLE)
+    // The wait already elapsed: nothing suspends.
+    ins.local_get(CODE)
+    ins.i32_const(STATUS_RETURNED)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.return_()
+    ins.end()
+    // Only STARTING and STARTED have a subtask to wait for.
+    ins.local_get(CODE)
+    ins.i32_const(2)
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.i32_const(wait_set.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.i32_const(wait_set.to_i32())
+    ins.call(set_new)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.end()
+    ins.local_get(HANDLE)
+    ins.i32_const(wait_set.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.call(join)
+    ins.local_get(HANDLE)
+    let sleep = b.rt("fb_sleep_start")
+    ins.call(sleep)
+    ins.else_()
+    // START_CANCELLED (3) or RETURN_CANCELLED (4): the subtask will not be waited for, so its
+    // handle is dropped instead of leaked.
+    let drop_subtask = b.subtask_drop()
+    ins.local_get(HANDLE)
+    ins.call(drop_subtask)
+    ins.end()
+}
+
+/// `clock_when_stalled(at)`: register a TestClock sleeper. The virtual time itself stays in
+/// TestClock's `State[Instant]`; the scheduler wakes the earliest sleeper when nothing can go on.
+priv fn clock_when_stalled(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    let sleep = b.rt("fb_test_sleep")
+    ins.call(sleep)
+}
+

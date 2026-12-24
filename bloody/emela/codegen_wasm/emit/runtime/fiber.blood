@@ -31,15 +31,205 @@
 /// (`sched`), the Semaphores and Queues (`line`), `Exit.attempt` (`attempt`) and the host's
 /// asynchronous calls (`async_bridge`), then the fiber runtime itself from `interrupt` to `sleep`.
 ///
-/// Pending: the port of `emit/runtime/fiber/mod.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
+/// Blood has no imports, and the Rust submodules see one another's items through `use super::*`.
+/// So the bodies, the record layouts and the helpers of every file of `fiber/` are in this one
+/// namespace; only the registration hooks of `sched`, `line`, `attempt` and `async_bridge` (their
+/// `funcs`, `locals`, `emit`, `used`, `prepare`) and the items other subtrees name stay in the
+/// namespace of their file. Names that two Rust modules both use get a prefix here.
 namespace emela.codegen_wasm.emit.runtime.fiber
 
 /// Raw: the run's list of fibers (the field of a fiber record that `wasi.console` reads to flush
-/// the output of every fiber). The other offsets of the fiber records come with the port of this
-/// file.
+/// the output of every fiber).
 pub const F_NEXTF: u32 = emela.codegen_wasm.emit.HDR + 136
+
+
+/// The kinds of a cause, `fiber.attempt`'s (Rust `use attempt::{CAUSE_DIE, CAUSE_FAIL}`).
+priv const CAUSE_FAIL: i32 = emela.codegen_wasm.emit.runtime.fiber.attempt.CAUSE_FAIL
+priv const CAUSE_DIE: i32 = emela.codegen_wasm.emit.runtime.fiber.attempt.CAUSE_DIE
+/// How an interrupted fiber ended. It is never a value of `CauseKind` (an interruption is not a
+/// cause, `[task.cause]`).
+priv const CAUSE_INTERRUPT: i32 = 2
+/// The `perform` record's result representation as `fb_settled_impl` reads it: Rust's
+/// `fiber/mod.rs` `P_REPR`, which the glob import of `fiber/strand.rs` sees instead of
+/// `sched::P_REPR` (`HDR + 88`). `HDR + 80` is the slot `sched` names `P_PREVMAIN`; the offset is
+/// kept so that the bytes are the oracle's.
+priv const FIBER_P_REPR: u32 = emela.codegen_wasm.emit.HDR + 80
+
+// ---- the fiber record ----
+
+priv const F_SCOPE: u32 = emela.codegen_wasm.emit.HDR // Ref: the scope it was forked into (0 for the root)
+priv const F_FLAGS: u32 = emela.codegen_wasm.emit.HDR + 8
+priv const F_HOLDS: u32 = emela.codegen_wasm.emit.HDR + 16
+priv const F_SCOPES: u32 = emela.codegen_wasm.emit.HDR + 24
+priv const F_BUDGET: u32 = emela.codegen_wasm.emit.HDR + 32
+priv const F_CAUSE: u32 = emela.codegen_wasm.emit.HDR + 40 // Ref: a Cause, or 0 for a value
+priv const F_RESMODE: u32 = emela.codegen_wasm.emit.HDR + 48
+priv const F_RESREF: u32 = emela.codegen_wasm.emit.HDR + 56
+priv const F_RESWORD: u32 = emela.codegen_wasm.emit.HDR + 64 // i64
+priv const F_RESVAL: u32 = emela.codegen_wasm.emit.HDR + 72 // Ref: the value when it is a reference
+priv const F_WAITER: u32 = emela.codegen_wasm.emit.HDR + 80 // raw: the wait it is parked on
+priv const F_WHEAD: u32 = emela.codegen_wasm.emit.HDR + 88
+priv const F_WTAIL: u32 = emela.codegen_wasm.emit.HDR + 96
+priv const F_PHEAD: u32 = emela.codegen_wasm.emit.HDR + 104 // pending interruptions (list nodes)
+priv const F_PTAIL: u32 = emela.codegen_wasm.emit.HDR + 112
+priv const F_UHEAD: u32 = emela.codegen_wasm.emit.HDR + 120 // scopes whose body unwinds by an interruption
+priv const F_UTAIL: u32 = emela.codegen_wasm.emit.HDR + 128
+// F_NEXTF (HDR + 136, raw: the run's list of fibers) is public, above.
+priv const F_PREVF: u32 = emela.codegen_wasm.emit.HDR + 144
+priv const F_ITEM: u32 = emela.codegen_wasm.emit.HDR + 152 // raw: the scope's list of children
+priv const F_ITEMPREV: u32 = emela.codegen_wasm.emit.HDR + 160
+priv const F_REPR: u32 = emela.codegen_wasm.emit.HDR + 168
+priv const F_WAITING: u32 = emela.codegen_wasm.emit.HDR + 176 // raw: the background scope whose release waits on this fiber
+priv const F_SLOTS: i32 = 23
+
+/// `F_FLAGS`: the fiber ended, unwinds as interrupted, or is in the run's list.
+priv const FF_ENDED: i32 = 1
+priv const FF_UNWINDING: i32 = 2
+priv const FF_LISTED: i32 = 4
+/// The representation index of `Repr::Ref` (see `emit::suspend::repr_index`).
+priv const R_REF: i32 = 4
+/// The budget of suspending calls before a fairness yield (spec 11.1; the C runtime's
+/// `EM_BUDGET`).
+priv const BUDGET: i32 = 1000
+
+// ---- the scope record ----
+
+priv const S_FIBER: u32 = emela.codegen_wasm.emit.HDR // raw: the fiber its body runs on
+priv const S_DEPTH: u32 = emela.codegen_wasm.emit.HDR + 8
+priv const S_FLAGS: u32 = emela.codegen_wasm.emit.HDR + 16
+priv const S_FIRST: u32 = emela.codegen_wasm.emit.HDR + 24 // Ref: the first failure (a Cause)
+priv const S_CHEAD: u32 = emela.codegen_wasm.emit.HDR + 32 // raw: children that have not ended
+priv const S_CTAIL: u32 = emela.codegen_wasm.emit.HDR + 40
+priv const S_CLOSER: u32 = emela.codegen_wasm.emit.HDR + 48 // raw: the wait for the last child
+priv const S_SLOTS: i32 = 7
+
+/// No more starts (a group only): the body ended or a task failed. A background does not close
+/// (`[task.background]`).
+priv const SF_CLOSED: i32 = 1
+priv const SF_BODY_DONE: i32 = 2
+priv const SF_ENDED: i32 = 4
+/// A background (`[task.background]`): its tasks are not interrupted when the body ends or a task
+/// fails.
+priv const SF_BACKGROUND: i32 = 8
+/// A background whose with was interrupted from outside after its body ended (the body unwound by
+/// an interruption, or one arrived while the release waits). While the body runs,
+/// `fb_scope_interrupted` looks at the fiber instead.
+priv const SF_INTERRUPTED: i32 = 16
+
+// ---- the Deferred record ----
+
+priv const D_FULL: u32 = emela.codegen_wasm.emit.HDR
+priv const D_ISREF: u32 = emela.codegen_wasm.emit.HDR + 8
+priv const D_WORD: u32 = emela.codegen_wasm.emit.HDR + 16 // i64
+priv const D_VAL: u32 = emela.codegen_wasm.emit.HDR + 24 // Ref
+priv const D_WHEAD: u32 = emela.codegen_wasm.emit.HDR + 32
+priv const D_WTAIL: u32 = emela.codegen_wasm.emit.HDR + 40
+priv const D_SLOTS: i32 = 6
+
+// ---- the wait record ----
+
+priv const W_CHAIN: u32 = emela.codegen_wasm.emit.HDR // Ref: the continuation, once suspended
+priv const W_FIBER: u32 = emela.codegen_wasm.emit.HDR + 8 // Ref
+priv const W_KIND: u32 = emela.codegen_wasm.emit.HDR + 16
+priv const W_VERB: u32 = emela.codegen_wasm.emit.HDR + 24
+priv const W_REPR: u32 = emela.codegen_wasm.emit.HDR + 32
+priv const W_TARGET: u32 = emela.codegen_wasm.emit.HDR + 40 // raw: the fiber, deferred or scope
+priv const W_PREV: u32 = emela.codegen_wasm.emit.HDR + 48 // raw: the run's list
+priv const W_NEXT: u32 = emela.codegen_wasm.emit.HDR + 56
+priv const W_LIVE: u32 = emela.codegen_wasm.emit.HDR + 64
+priv const W_ONDROP: u32 = emela.codegen_wasm.emit.HDR + 72 // Ref: the operation call whose implementation it waits for
+priv const W_END: u32 = emela.codegen_wasm.emit.HDR + 80
+priv const W_FLAGS: u32 = emela.codegen_wasm.emit.HDR + 88
+priv const W_AT: u32 = emela.codegen_wasm.emit.HDR + 96 // i64: the TestClock time a sleeper waits for
+priv const W_SEQ: u32 = emela.codegen_wasm.emit.HDR + 104
+priv const W_HPREV: u32 = emela.codegen_wasm.emit.HDR + 112
+priv const W_HNEXT: u32 = emela.codegen_wasm.emit.HDR + 120
+/// raw: the target's (a fiber's or a Deferred's) list of waiters. The run's list uses
+/// `W_PREV`/`W_NEXT`, so a wait in both does not overwrite either list.
+priv const W_TPREV: u32 = emela.codegen_wasm.emit.HDR + 128
+priv const W_TNEXT: u32 = emela.codegen_wasm.emit.HDR + 136
+/// Ref: the operation call whose strand this continuation is (`W_END == WE_IMPL`).
+priv const W_IMPL: u32 = emela.codegen_wasm.emit.HDR + 144
+/// Ref: the Semaphore or Queue in whose line the wait is (`WK_LINE`, `runtime::fiber::line`). Dropping
+/// the wait takes it out of the line; a wait that is woken only forgets the owner, since whoever
+/// served it already took it out.
+priv const W_OWNER: u32 = emela.codegen_wasm.emit.HDR + 152
+priv const W_SLOTS: i32 = 20
+
+/// What a wait waits for.
+priv const WK_FIBER: i32 = 0 // join of a task
+priv const WK_DEFERRED: i32 = 1
+priv const WK_PAUSE: i32 = 2 // a fairness yield
+priv const WK_CLOSER: i32 = 3 // a scope waiting for its children
+priv const WK_CALLER: i32 = 4 // a caller waiting for an operation implementation
+priv const WK_HOST: i32 = 5 // a host timer
+priv const WK_TEST: i32 = 6 // a TestClock sleeper
+priv const WK_LINE: i32 = 7 // a line of a Semaphore or Queue (`runtime::fiber::line`)
+/// The verb of a wait registered on a fiber.
+priv const WV_JOIN: i32 = 0
+
+/// `W_FLAGS`: the wait is in its target's list, in the run's list, or is a scope closing (not
+/// cut short when the run is unwound, spec 14.5).
+priv const WF_TARGET: i32 = 1
+priv const WF_ROOT: i32 = 2
+priv const WF_CLOSING: i32 = 4
+priv const WF_HOST: i32 = 8
+priv const WF_TEST: i32 = 16
+
+/// `W_END`: whose continuation it is.
+priv const WE_MAIN: i32 = 0
+priv const WE_IMPL: i32 = 1
+/// The caller chain of a suspending call inside a non-suspending function (spec 8.7).
+priv const WE_SYNC: i32 = 2
+
+// ---- interruption nodes ----
+//
+// A pending interruption is the scope whose body it unwinds, or a node with a 0 target for the
+// whole fiber. The lists keep the order the interruptions arrived; only the outermost scope is
+// delivered next (`deliver`).
+
+priv const N_NEXT: u32 = emela.codegen_wasm.emit.HDR
+priv const N_TARGET: u32 = emela.codegen_wasm.emit.HDR + 8 // Ref
+priv const N_SLOTS: i32 = 2
+
+// ---- the queue's job records ----
+//
+// A job is a tagged union: its kind says which of the fields are live. A wake does not allocate
+// for it: the run's queue and the later list take slots from a static ring, and only a full ring
+// falls back to a heap job. The ring is threaded as a free list through `J_NEXT`; a slot goes
+// back to it only when the job is fully drained (`fb_job_free`), so a queued job is never
+// overwritten. Both storages have the same layout, so the `J_*` offsets address either; the
+// address tells which one a job used (the ring is static data below the heap).
+
+priv const J_KIND: u32 = emela.codegen_wasm.emit.HDR
+priv const J_END: u32 = emela.codegen_wasm.emit.HDR + 8
+priv const J_FIBER: u32 = emela.codegen_wasm.emit.HDR + 16 // Ref
+priv const J_CHAIN: u32 = emela.codegen_wasm.emit.HDR + 24 // Ref: the continuation, or the closure of a begin
+priv const J_PERF: u32 = emela.codegen_wasm.emit.HDR + 32 // Ref: the operation call of an implementation continuation
+priv const J_MODE: u32 = emela.codegen_wasm.emit.HDR + 40
+priv const J_WORD: u32 = emela.codegen_wasm.emit.HDR + 48 // i64
+priv const J_NEXT: u32 = emela.codegen_wasm.emit.HDR + 56
+/// The representation of a value-mode word, so an interruption that replaces it can release a
+/// reference (see `drain`).
+priv const J_REPR: u32 = emela.codegen_wasm.emit.HDR + 60
+priv const J_SLOTS: i32 = 8
+/// The job slots the run's queue and later list share: the static job ring's capacity. When every
+/// slot is in use, `queue_push` makes the job on the heap instead, so a full ring never drops a
+/// job (see `fb_job_free`).
+priv const JOB_ENTRIES: u32 = 64
+/// The bytes of a ring slot: the header and the eight job slots, so a ring slot and a heap job
+/// have the same layout.
+priv const JOB_BYTES: u32 = emela.codegen_wasm.emit.HDR + J_SLOTS.to_u32() * 8
+
+priv const JK_RESUME: i32 = 0
+priv const JK_BEGIN: i32 = 1
+priv const JK_INTERRUPT: i32 = 2
+/// A fairness yield: `J_CHAIN` is the pause wait to resume from (the C runtime's `EM_JOB_GO`).
+priv const JK_GO: i32 = 3
+/// A wake of a fiber that was given what it waited for in a line of a Semaphore or Queue
+/// (`fb_wait_served`, the C runtime's `em_job::served`): it resumes with its value even when an
+/// interruption arrived after the wake, which then takes effect at its next suspension point.
+priv const JK_SERVED: i32 = 4
 
 /// The statics and descriptors the fiber runtime uses.
 @derive(Eq)
@@ -102,9 +292,6 @@ pub struct Plan {
     /// The Semaphores and Queues (`runtime.fiber.line`).
     pub line: emela.codegen_wasm.emit.runtime.fiber.line.Plan
 }
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "fiber/mod.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -193,13 +380,324 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/fiber/mod.rs
-    []
+    match name {
+        "fb_root_begin" | "fb_root_run" | "fb_finish_run" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_drain" => [(8, .I32), (1, .I64), (2, .I32)]
+        "fb_begin" => [(7, .I32), (1, .I64)]
+        "fb_advance" => [(8, .I32), (1, .I64)]
+        "fb_suspended" => emela.codegen_wasm.emit.runtime.i32s(6)
+        "fb_strand_end" => [(3, .I32), (1, .I64)]
+        "fb_cause_string" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "fb_watch_settle" => [(5, .I32), (1, .I64)]
+        "fb_finish" => [(7, .I32), (1, .I64)]
+        "fb_settled_impl" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_run_result" => emela.codegen_wasm.emit.runtime.i32s(2)
+        "fb_cause_new" => emela.codegen_wasm.emit.runtime.i32s(2)
+        "fb_scope" => [(6, .I32), (1, .I64)]
+        "fb_fork" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_join" => [(5, .I32), (1, .I64)]
+        "fb_deferred" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_complete" => [(5, .I32), (1, .I64)]
+        "fb_deferred_await" => emela.codegen_wasm.emit.runtime.i32s(6)
+        "fb_poll" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_yield" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_hold" | "fb_unhold" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_interrupt_here" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_is_interrupted" => emela.codegen_wasm.emit.runtime.i32s(2)
+        "fb_deliver" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_interrupt_fiber" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_wait_new" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_wait_wake" | "fb_wait_served" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_wait_chain" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_job_free" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_watch_add" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_watch_remove" => emela.codegen_wasm.emit.runtime.i32s(6)
+        "fb_unlink_wait" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_drop_wait" => emela.codegen_wasm.emit.runtime.i32s(8)
+        "fb_impl_ended" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "fb_queue_push" | "fb_later_push" => emela.codegen_wasm.emit.runtime.i32s(9)
+        "fb_later_move" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "fb_scope_body_resume" => [(3, .I32), (1, .I64)]
+        "fb_scope_close_resume" => [(6, .I32), (1, .I64)]
+        "fb_scope_failed" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_scope_interrupted" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "fb_scope_child_ended" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_scope_finish" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_scope_body_done" => emela.codegen_wasm.emit.runtime.i32s(10)
+        "fb_pending_has" | "fb_unwinds_has" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_interrupted_new" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "fb_pending_push" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_pending_clear" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_pending_remove" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_note" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_notes_of" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_notes_add" => emela.codegen_wasm.emit.runtime.i32s(7)
+        "fb_notes_clear" => emela.codegen_wasm.emit.runtime.i32s(3)
+        "fb_idle" => emela.codegen_wasm.emit.runtime.i32s(8)
+        "fb_sleep_start" => emela.codegen_wasm.emit.runtime.i32s(4)
+        "fb_test_sleep" => emela.codegen_wasm.emit.runtime.i32s(5)
+        "fb_wake_test" => emela.codegen_wasm.emit.runtime.i32s(6)
+        "fb_root_interrupt" => emela.codegen_wasm.emit.runtime.i32s(6)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "fb_root_begin" => root_begin(mut b, mut ins)
+        "fb_root_run" => root_run(mut b, mut ins)
+        "fb_finish_run" => finish_run(mut b, mut ins)
+        "fb_drain" => drain(mut b, mut ins)
+        "fb_begin" => begin(mut b, mut ins)
+        "fb_advance" => advance(mut b, mut ins)
+        "fb_suspended" => suspended(mut b, mut ins)
+        "fb_strand_end" => strand_end(mut b, mut ins)
+        "fb_finish" => finish(mut b, mut ins)
+        "fb_settled_impl" => settled_impl(mut b, mut ins)
+        "fb_run_result" => run_result(mut b, mut ins)
+        "fb_cause_string" => cause_string(mut b, mut ins)
+        "fb_watch_settle" => watch_settle(mut b, mut ins)
+        "fb_cause_new" => cause_new(mut b, mut ins)
+        "fb_scope" => scope_(mut b, mut ins)
+        "fb_fork" => fork(mut b, mut ins)
+        "fb_join" => join(mut b, mut ins)
+        "fb_deferred" => deferred(mut b, mut ins)
+        "fb_complete" => complete(mut b, mut ins)
+        "fb_deferred_await" => deferred_await(mut b, mut ins)
+        "fb_poll" => poll(mut b, mut ins)
+        "fb_yield" => yield_(mut b, mut ins)
+        "fb_hold" => hold(mut b, mut ins)
+        "fb_unhold" => unhold(mut b, mut ins)
+        "fb_interrupting" => interrupting(mut b, mut ins)
+        "fb_is_unwinding" => is_unwinding(mut b, mut ins)
+        "fb_deliver" => deliver(mut b, mut ins)
+        "fb_interrupt_here" => interrupt_here(mut b, mut ins)
+        "fb_interrupt_fiber" => interrupt_fiber(mut b, mut ins)
+        "fb_is_interrupted" => is_interrupted(mut b, mut ins)
+        "fb_wait_new" => wait_new(mut b, mut ins)
+        "fb_wait_wake" => wait_wake(mut b, mut ins, false)
+        "fb_wait_served" => wait_wake(mut b, mut ins, true)
+        "fb_wait_chain" => wait_chain(mut b, mut ins)
+        "fb_job_free" => job_free(mut b, mut ins)
+        "fb_watch_add" => watch_add(mut b, mut ins)
+        "fb_watch_remove" => watch_remove(mut b, mut ins)
+        "fb_queue_push" => queue_push(mut b, mut ins, plan(b).qhead, plan(b).qtail)
+        "fb_later_push" => queue_push(mut b, mut ins, plan(b).lhead, plan(b).ltail)
+        "fb_later_move" => later_move(mut b, mut ins)
+        "fb_scope_body_resume" => scope_body_resume(mut b, mut ins)
+        "fb_scope_close_resume" => scope_close_resume(mut b, mut ins)
+        "fb_scope_failed" => scope_failed(mut b, mut ins)
+        "fb_scope_interrupted" => scope_interrupted(mut b, mut ins)
+        "fb_scope_child_ended" => scope_child_ended(mut b, mut ins)
+        "fb_scope_finish" => scope_finish(mut b, mut ins)
+        "fb_scope_body_done" => scope_body_done(mut b, mut ins)
+        "fb_pending_has" => pending_has(mut b, mut ins)
+        "fb_unwinds_has" => unwinds_has(mut b, mut ins)
+        "fb_interrupted_new" => interrupted_new(mut b, mut ins)
+        "fb_pending_push" => pending_push(mut b, mut ins)
+        "fb_pending_clear" => pending_clear(mut b, mut ins)
+        "fb_pending_remove" => pending_remove(mut b, mut ins)
+        "fb_scope_of" => scope_of(mut b, mut ins)
+        "fb_fiber_of" => fiber_of(mut b, mut ins)
+        "fb_note" => note(mut b, mut ins)
+        "fb_notes_of" => notes_of(mut b, mut ins)
+        "fb_notes_add" => notes_add(mut b, mut ins)
+        "fb_notes_clear" => notes_clear(mut b, mut ins)
+        "fb_call_i32" => call0(mut b, mut ins, .I32)
+        "fb_call_i64" => call0(mut b, mut ins, .I64)
+        "fb_call_f64" => call0(mut b, mut ins, .F64)
+        "fb_call_ref" => call0(mut b, mut ins, .Ref)
+        "fb_call_void" => call0(mut b, mut ins, .Void)
+        "fb_call1_i32" => call1(mut b, mut ins, .I32)
+        "fb_call1_i64" => call1(mut b, mut ins, .I64)
+        "fb_call1_f64" => call1(mut b, mut ins, .F64)
+        "fb_call1_ref" => call1(mut b, mut ins, .Ref)
+        "fb_call1_void" => call1(mut b, mut ins, .Void)
+        "fb_sleep_start" => sleep_start(mut b, mut ins)
+        "fb_test_sleep" => test_sleep(mut b, mut ins)
+        "fb_idle" => idle(mut b, mut ins)
+        "fb_has_waits" => has_waits(mut b, mut ins)
+        "fb_wake_test" => wake_test(mut b, mut ins)
+        "fb_root_interrupt" => root_interrupt(mut b, mut ins)
+        "fb_unlink_wait" => unlink_wait(mut b, mut ins)
+        "fb_drop_wait" => drop_wait(mut b, mut ins)
+        "fb_impl_ended" => impl_ended(mut b, mut ins)
+        "fb_orphan_interrupting" => orphan_interrupting(mut b, mut ins)
+        _ => return false
+    }
+    true
+}
+
+// ---- small emission helpers ----
+
+priv fn c(mut ins: bwasm.Sink, v: i32) {
+    ins.i32_const(v)
+}
+
+priv fn g(mut ins: bwasm.Sink, l: u32) {
+    ins.local_get(l)
+}
+
+priv fn ldl(mut ins: bwasm.Sink, l: u32, off: u32) {
+    ins.local_get(l)
+    ins.i32_load(emela.codegen_wasm.emit.mem(off, 4))
+}
+
+priv fn stl(mut ins: bwasm.Sink, l: u32, off: u32, v: u32) {
+    ins.local_get(l)
+    ins.local_get(v)
+    ins.i32_store(emela.codegen_wasm.emit.mem(off, 4))
+}
+
+priv fn st_const(mut ins: bwasm.Sink, l: u32, off: u32, v: i32) {
+    ins.local_get(l)
+    ins.i32_const(v)
+    ins.i32_store(emela.codegen_wasm.emit.mem(off, 4))
+}
+
+priv fn call(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, name: str) {
+    let f = b.rt(name)
+    ins.call(f)
+}
+
+priv fn dropv(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, l: u32) {
+    ins.local_get(l)
+    call(mut b, mut ins, "drop")
+}
+
+priv fn raise_msg(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, msg: u32) {
+    ins.i32_const(msg.to_i32())
+    call(mut b, mut ins, "raise")
+}
+
+/// Stores a reference (dup'ed) in a slot.
+priv fn st_dup(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, base: u32, off: u32, src: u32) {
+    ins.local_get(src)
+    call(mut b, mut ins, "dup")
+    ins.local_get(base)
+    ins.local_get(src)
+    ins.i32_store(emela.codegen_wasm.emit.mem(off, 4))
+}
+
+/// The plan of the fiber runtime; only bodies of a program that has it call this.
+priv fn plan(b: emela.codegen_wasm.emit.Builder) -> Plan {
+    let .Some(p) = b.fiber_plan else {
+        assert false
+        return plan_or_zero(b)
+    }
+    p.clone()
+}
+
+/// The cells of the suspend runtime the fiber bodies read (Rust `sched::cell`). Rust passes a
+/// closure that picks a field of `suspend::Plan`; that plan holds a `Vec`, so here the fields are
+/// copied into a record of their own.
+@derive(Copy)
+priv struct SusCells {
+    chain_head: u32
+    chain_tail: u32
+    in_mode: u32
+    in_word: u32
+    out_mode: u32
+    out_word: u32
+    sync_depth: u32
+    perform_desc: u32
+    resume_desc: u32
+    interrupted: u32
+    interrupted_desc: u32
+    twice_prefix: u32
+    unwinding: u32
+}
+
+priv fn sus(b: emela.codegen_wasm.emit.Builder) -> SusCells {
+    let .Some(p) = b.sus else {
+        assert false
+        return SusCells { chain_head: 0, chain_tail: 0, in_mode: 0, in_word: 0, out_mode: 0, out_word: 0, sync_depth: 0, perform_desc: 0, resume_desc: 0, interrupted: 0, interrupted_desc: 0, twice_prefix: 0, unwinding: 0 }
+    }
+    SusCells {
+        chain_head: p.chain_head
+        chain_tail: p.chain_tail
+        in_mode: p.in_mode
+        in_word: p.in_word
+        out_mode: p.out_mode
+        out_word: p.out_word
+        sync_depth: p.sync_depth
+        perform_desc: p.perform_desc
+        resume_desc: p.resume_desc
+        interrupted: p.interrupted
+        interrupted_desc: p.interrupted_desc
+        twice_prefix: p.twice_prefix
+        unwinding: p.unwinding
+    }
+}
+
+/// `i32.const` of a cell's (or a descriptor's) address (Rust `i32_const_cell` and `sic`, which
+/// take a closure that picks the field).
+priv fn cu(mut ins: bwasm.Sink, cell: u32) {
+    ins.i32_const(cell.to_i32())
+}
+
+/// The plan of the fiber runtime, or one of zeros without it (Rust
+/// `b.fiber_plan.as_ref().map(..).unwrap_or(0)`).
+priv fn plan_or_zero(b: emela.codegen_wasm.emit.Builder) -> Plan {
+    if b.fiber_plan is .Some(p) {
+        return p.clone()
+    }
+    Plan {
+        cur_fiber: 0
+        cur_main: 0
+        cur_impl: 0
+        stepping: 0
+        susp_wait: 0
+        fhead: 0
+        ftail: 0
+        whead: 0
+        wtail: 0
+        qhead: 0
+        qtail: 0
+        lhead: 0
+        ltail: 0
+        job_ring: 0
+        job_free: 0
+        pauses: 0
+        run_mode: 0
+        run_word: 0
+        run_over: 0
+        live_waits: 0
+        orphan: 0
+        fiber_desc: 0
+        scope_desc: 0
+        deferred_desc: 0
+        waiter_desc: 0
+        node_desc: 0
+        job_desc: 0
+        interrupted_desc: 0
+        scope_body_table: 0
+        scope_close_table: 0
+        call_table: 0
+        call1_table: 0
+        notes: 0
+        host_head: 0
+        host_tail: 0
+        test_head: 0
+        test_tail: 0
+        test_seq: 0
+        wait_set: 0
+        cause_desc: 0
+        note_desc: 0
+        scope_body_desc: 0
+        scope_close_desc: 0
+        msg_scope_fork: 0
+        note_background: 0
+        failed_after: 0
+        note_other: 0
+        line: emela.codegen_wasm.emit.runtime.fiber.line.Plan.default()
+    }
+}
+
+/// A descriptor of a runtime record: fields only, no enum, no display.
+priv fn record_desc(mut b: emela.codegen_wasm.emit.Builder, name: str, refs: Vec<bool>) -> u32 {
+    b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: name.clone(), show: .None, refs: refs.clone(), stride: 0 })
 }
 
 /// Allocates the fiber runtime's cells and descriptors, appends its thunks to the closure table and
@@ -208,5 +706,105 @@ pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
     if !emela.codegen_wasm.emit.suspend.used(m) {
         return
     }
-    b.pending("pending: port emit/runtime/fiber/mod.rs (prepare)")
+    let cells: Vec<u32> = []
+    for _ in 0..26 {
+        cells.push(b.alloc_static(4))
+    }
+    let fiber_desc = record_desc(mut b, "Fiber", [true, false, false, false, false, true, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false])
+    let scope_desc = record_desc(mut b, "Scope", [false, false, false, true, false, false, false])
+    let deferred_desc = record_desc(mut b, "Deferred", [false, false, false, true, false, false])
+    let waiter_desc = record_desc(mut b, "wait", [true, true, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, true, true])
+    let node_desc = record_desc(mut b, "interruption", [false, true])
+    let job_desc = record_desc(mut b, "job", [false, false, true, true, true, false, false, false])
+    let cause_desc = record_desc(mut b, "Cause", [true])
+    let note_desc = record_desc(mut b, "note", [true, true, false])
+    let scope_body_desc = record_desc(mut b, "Task.Group", [false, false, true, true, false])
+    // Slots 0..7. Slot 6 is `RESVAL`: it shares its word with the high half of the i64 `WORD` in
+    // slot 5, and only one of the two is live (the body's representation chooses). Slot 7 is the
+    // i32 `MODE`, not a reference.
+    let scope_close_desc = record_desc(mut b, "Task.Group", [false, false, true, true, false, false, true, false])
+    for name in ["fb_call_void", "fb_call_i32", "fb_call_i64", "fb_call_f64", "fb_call_ref"] {
+        let index = b.rt(name)
+        b.table_funcs.push(index)
+    }
+    let call_table = b.table_funcs.len().to_u32() - 5
+    for name in ["fb_call1_void", "fb_call1_i32", "fb_call1_i64", "fb_call1_f64", "fb_call1_ref"] {
+        let index = b.rt(name)
+        b.table_funcs.push(index)
+    }
+    let call1_table = b.table_funcs.len().to_u32() - 5
+    for name in ["fb_scope_body_resume", "fb_scope_close_resume"] {
+        let index = b.rt(name)
+        b.table_funcs.push(index)
+    }
+    let scope_body_table = b.table_funcs.len().to_u32() - 2
+    let scope_close_table = scope_body_table + 1
+    let notes = if b.uses_fibers(m) { b.alloc_static(8) } else { 0 }
+    let msg_scope_fork = b.string_literal(std.bytes.of_str("task group was used after it closed"))
+    let note_background = b.string_literal(std.bytes.of_str("\nnote: the release of handler Task.Background also failed: "))
+    let failed_after = b.string_literal(std.bytes.of_str(" failed after resume: "))
+    let note_other = b.string_literal(std.bytes.of_str("note: another task also failed: "))
+    let line = emela.codegen_wasm.emit.runtime.fiber.line.prepare(mut b, m)
+    // The job ring and its free list. The queue takes a slot per wake instead of allocating; a
+    // run releases every job before the next one starts (`finish_run`), so the list is ready then.
+    let job_ring = b.alloc_static(JOB_ENTRIES * JOB_BYTES)
+    let free: u32 = 0
+    for k in 0..JOB_ENTRIES {
+        let slot = job_ring + (JOB_ENTRIES - 1 - k) * JOB_BYTES
+        b.write_u32(slot + J_NEXT, free)
+        free = slot
+    }
+    let job_free = b.alloc_static(4)
+    b.write_u32(job_free, free)
+    let interrupted_desc = if b.sus is .Some(p) { p.interrupted_desc } else { 0 }
+    b.fiber_plan = .Some(Plan {
+        cur_fiber: cells[0]
+        cur_main: cells[1]
+        cur_impl: cells[25]
+        stepping: cells[20]
+        susp_wait: cells[2]
+        fhead: cells[3]
+        ftail: cells[4]
+        whead: cells[5]
+        wtail: cells[6]
+        qhead: cells[7]
+        qtail: cells[8]
+        lhead: cells[21]
+        ltail: cells[22]
+        job_ring
+        job_free
+        pauses: cells[9]
+        run_mode: cells[23]
+        run_word: cells[24]
+        run_over: cells[10]
+        live_waits: cells[11]
+        orphan: cells[12]
+        host_head: cells[13]
+        host_tail: cells[14]
+        test_head: cells[15]
+        test_tail: cells[16]
+        test_seq: cells[17]
+        wait_set: cells[18]
+        fiber_desc
+        scope_desc
+        deferred_desc
+        waiter_desc
+        node_desc
+        job_desc
+        interrupted_desc
+        scope_body_table
+        scope_close_table
+        call_table
+        call1_table
+        notes
+        cause_desc
+        note_desc
+        scope_body_desc
+        scope_close_desc
+        msg_scope_fork
+        note_background
+        failed_after
+        note_other
+        line
+    })
 }

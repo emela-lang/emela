@@ -1,6 +1,266 @@
 /// The notes of the other failures of a group, added to its first cause (`[task.group]`).
 ///
-/// Pending: the port of `emit/runtime/fiber/note.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
-namespace emela.codegen_wasm.emit.runtime.fiber.note
+/// In the namespace of `fiber` (see the doc of `fiber.blood`).
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+
+/// `fb_note(first, other)`: add `note: another task also failed: ...` to the first cause
+/// (`[task.group]`). Both causes are borrowed.
+priv fn note(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let SHOWN: u32 = 2
+    let NOTE: u32 = 3
+    let D: u32 = 4
+    let TMP: u32 = 5
+    let prefix = plan(b).note_other
+    let newline = b.string_literal(std.bytes.of_str("\n"))
+    g(mut ins, 1)
+    let string = b.rt("fb_cause_string")
+    ins.call(string)
+    ins.local_set(SHOWN)
+    c(mut ins, prefix.to_i32())
+    g(mut ins, SHOWN)
+    let append = b.rt("str_append")
+    ins.call(append)
+    ins.local_set(NOTE)
+    dropv(mut b, mut ins, SHOWN)
+    ldl(mut ins, 0, 4)
+    c(mut ins, CAUSE_FAIL)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    // The error slot of the first cause (the note is keyed by the error it becomes).
+    g(mut ins, 0)
+    c(mut ins, emela.codegen_wasm.emit.HDR.to_i32())
+    ins.i32_add()
+    g(mut ins, NOTE)
+    let add = b.rt("fb_notes_add")
+    ins.call(add)
+    ins.else_()
+    ldl(mut ins, 0, 4)
+    c(mut ins, CAUSE_DIE)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ldl(mut ins, 0, emela.codegen_wasm.emit.HDR)
+    ins.local_set(D)
+    g(mut ins, D)
+    c(mut ins, newline.to_i32())
+    ins.call(append)
+    ins.local_set(TMP)
+    g(mut ins, TMP)
+    g(mut ins, NOTE)
+    ins.call(append)
+    ins.local_set(D)
+    // The defect keeps its markers (`aux`).
+    g(mut ins, D)
+    ldl(mut ins, 0, emela.codegen_wasm.emit.HDR)
+    ins.i32_load(emela.codegen_wasm.emit.mem(4, 4))
+    ins.i32_store(emela.codegen_wasm.emit.mem(4, 4))
+    // Drop the old defect and the intermediate string.
+    g(mut ins, TMP)
+    call(mut b, mut ins, "drop")
+    ldl(mut ins, 0, emela.codegen_wasm.emit.HDR)
+    call(mut b, mut ins, "drop")
+    stl(mut ins, 0, emela.codegen_wasm.emit.HDR, D)
+    ins.end()
+    ins.end()
+    dropv(mut b, mut ins, NOTE)
+}
+
+/// `fb_notes_of(error) -> String`: the notes of a failure (a new reference), or 0.
+priv fn notes_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let E: u32 = 1
+    let head = plan(b).notes
+    // A program without the fiber runtime has no notes cell; 0 is the scratch area, not a list.
+    // The check is compile-time so the emitted function never reads address 0.
+    if head == 0 {
+        c(mut ins, 0)
+        ins.return_()
+        return
+    }
+    ins.i32_const(head.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(E)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, E)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ldl(mut ins, E, emela.codegen_wasm.emit.HDR)
+    g(mut ins, 0)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ldl(mut ins, E, emela.codegen_wasm.emit.HDR + 8)
+    call(mut b, mut ins, "dup")
+    ldl(mut ins, E, emela.codegen_wasm.emit.HDR + 8)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, E, emela.codegen_wasm.emit.HDR + 16)
+    ins.local_set(E)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(0)
+}
+
+/// `fb_notes_add(slot, note)`: attach a note to the error held in `slot` (a cause's error slot).
+/// `slot` is updated to a copy when the error is static (a constructor with `rc == 0`), so the
+/// notes stay with this failure; `note` is borrowed.
+priv fn notes_add(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let E: u32 = 2
+    let COPY: u32 = 3
+    let N: u32 = 4
+    let LINE: u32 = 5
+    let NEXT: u32 = 6
+    let I: u32 = 7
+    let D: u32 = 8
+    let head = plan(b).notes
+    let desc = plan(b).note_desc
+    let append = b.rt("str_append")
+    // A static error is copied first, and the cause's slot is updated, so later notes of this
+    // failure find the copy (the C runtime's `em_notes_add`).
+    ldl(mut ins, 0, 0)
+    ins.local_set(E)
+    ldl(mut ins, E, 0)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ldl(mut ins, E, 8)
+    ins.local_set(D)
+    ldl(mut ins, D, emela.codegen_wasm.emit.DESC_NSLOTS)
+    ins.local_set(N)
+    g(mut ins, N)
+    g(mut ins, D)
+    call(mut b, mut ins, "alloc")
+    ins.local_set(COPY)
+    c(mut ins, 0)
+    ins.local_set(I)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, I)
+    g(mut ins, N)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    g(mut ins, COPY)
+    c(mut ins, emela.codegen_wasm.emit.HDR.to_i32())
+    ins.i32_add()
+    g(mut ins, I)
+    c(mut ins, 8)
+    ins.i32_mul()
+    ins.i32_add()
+    g(mut ins, E)
+    c(mut ins, emela.codegen_wasm.emit.HDR.to_i32())
+    ins.i32_add()
+    g(mut ins, I)
+    c(mut ins, 8)
+    ins.i32_mul()
+    ins.i32_add()
+    ins.i64_load(emela.codegen_wasm.emit.mem(0, 8))
+    ins.i64_store(emela.codegen_wasm.emit.mem(0, 8))
+    ldl(mut ins, D, emela.codegen_wasm.emit.DESC_REFS)
+    g(mut ins, I)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.if_(.Empty)
+    g(mut ins, E)
+    c(mut ins, emela.codegen_wasm.emit.HDR.to_i32())
+    ins.i32_add()
+    g(mut ins, I)
+    c(mut ins, 8)
+    ins.i32_mul()
+    ins.i32_add()
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    call(mut b, mut ins, "dup")
+    ins.end()
+    g(mut ins, I)
+    c(mut ins, 1)
+    ins.i32_add()
+    ins.local_set(I)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(0)
+    g(mut ins, COPY)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    g(mut ins, COPY)
+    ins.local_set(E)
+    ins.end()
+    // An existing entry: append a line, releasing the note string it replaces.
+    ins.i32_const(head.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(NEXT)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, NEXT)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ldl(mut ins, NEXT, emela.codegen_wasm.emit.HDR)
+    g(mut ins, E)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ldl(mut ins, NEXT, emela.codegen_wasm.emit.HDR + 8)
+    let nl = b.string_literal(std.bytes.of_str("\n"))
+    c(mut ins, nl.to_i32())
+    ins.call(append)
+    ins.local_set(LINE)
+    g(mut ins, LINE)
+    g(mut ins, 1)
+    ins.call(append)
+    ins.local_set(I)
+    g(mut ins, LINE)
+    call(mut b, mut ins, "drop")
+    ldl(mut ins, NEXT, emela.codegen_wasm.emit.HDR + 8)
+    call(mut b, mut ins, "drop")
+    stl(mut ins, NEXT, emela.codegen_wasm.emit.HDR + 8, I)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, NEXT, emela.codegen_wasm.emit.HDR + 16)
+    ins.local_set(NEXT)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // Push the entry at the head of the list.
+    c(mut ins, 3)
+    c(mut ins, desc.to_i32())
+    call(mut b, mut ins, "alloc")
+    ins.local_set(COPY)
+    st_dup(mut b, mut ins, COPY, emela.codegen_wasm.emit.HDR, E)
+    st_dup(mut b, mut ins, COPY, emela.codegen_wasm.emit.HDR + 8, 1)
+    ins.i32_const(head.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(NEXT)
+    stl(mut ins, COPY, emela.codegen_wasm.emit.HDR + 16, NEXT)
+    ins.i32_const(head.to_i32())
+    g(mut ins, COPY)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+}
+
+/// `fb_notes_clear()`: release every note entry at the end of a run.
+priv fn notes_clear(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let E: u32 = 0
+    let NEXT: u32 = 1
+    let head = plan(b).notes
+    // No fiber runtime: nothing was ever recorded, and 0 is the scratch area. Emit no read.
+    if head == 0 {
+        ins.return_()
+        return
+    }
+    ins.i32_const(head.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(E)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, E)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ldl(mut ins, E, emela.codegen_wasm.emit.HDR + 16)
+    ins.local_set(NEXT)
+    dropv(mut b, mut ins, E)
+    g(mut ins, NEXT)
+    ins.local_set(E)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.i32_const(head.to_i32())
+    c(mut ins, 0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    let _ = (E, NEXT)
+}
+

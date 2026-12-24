@@ -21,13 +21,9 @@
 /// The module is only part of the output when the program uses one of these operations, so the
 /// bytes of the other programs do not change.
 ///
-/// Pending: the port of `emit/runtime/fiber/attempt.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
+/// The registration hooks and the items the lowering calls are in `fiber.attempt`; the bodies are
+/// in the namespace of `fiber` (see the doc of `fiber.blood`).
 namespace emela.codegen_wasm.emit.runtime.fiber.attempt
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "fiber/attempt.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -43,13 +39,33 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/fiber/attempt.rs
-    []
+    match name {
+        // cause
+        "cause_new" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // cause, exit
+        "attempt_caught" => emela.codegen_wasm.emit.runtime.i32s(2)
+        // exit
+        "exit_success" => emela.codegen_wasm.emit.runtime.i32s(1)
+        // desc, mode, exit
+        "attempt_resume" => emela.codegen_wasm.emit.runtime.i32s(3)
+        // shown, result
+        "cause_to_string" => emela.codegen_wasm.emit.runtime.i32s(2)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "cause_new" => emela.codegen_wasm.emit.runtime.fiber.attempt_cause_new(mut b, mut ins)
+        "attempt_caught" => emela.codegen_wasm.emit.runtime.fiber.attempt_caught(mut b, mut ins)
+        "exit_success" => emela.codegen_wasm.emit.runtime.fiber.exit_success(mut b, mut ins)
+        "attempt_resume" => emela.codegen_wasm.emit.runtime.fiber.attempt_resume(mut b, mut ins)
+        "cause_to_string" => emela.codegen_wasm.emit.runtime.fiber.cause_to_string(mut b, mut ins)
+        "cause_raise" => emela.codegen_wasm.emit.runtime.fiber.cause_raise(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
 
 /// The kinds of a cause (`CauseKind`): Fail, then Die.
@@ -67,3 +83,272 @@ pub fn success_desc(mut b: emela.codegen_wasm.emit.Builder, repr: emela.lir.Repr
 pub fn frame_desc(mut b: emela.codegen_wasm.emit.Builder) -> u32 {
     b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "attempt", show: .None, refs: [false, false, true], stride: 0 })
 }
+
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+/// The `aux` word of an object header, which holds the kind of a cause.
+priv const AUX: u32 = 4
+
+priv fn cause_desc(mut b: emela.codegen_wasm.emit.Builder) -> u32 {
+    b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: "Cause", show: .None, refs: [true], stride: 0 })
+}
+
+/// The descriptor of `Failure(cause)`, the one `Value::Make` uses (`Exit` is not an error enum).
+priv fn failure_desc(mut b: emela.codegen_wasm.emit.Builder) -> u32 {
+    b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 1, enum_id: -1, name: "Failure", show: .None, refs: [true], stride: 0 })
+}
+
+/// `cause_new(kind, value) -> Cause`: takes `value`.
+priv fn attempt_cause_new(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let C: u32 = 2
+    let desc = cause_desc(mut b)
+    ins.i32_const(1)
+    ins.i32_const(desc.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_tee(C)
+    ins.local_get(0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(AUX, 4))
+    ins.local_get(C)
+    ins.local_get(1)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_get(C)
+}
+
+/// Leaves `Failure(cause)` of the cause made of `kind` and the pending value in `global`, which
+/// it clears. `c` and `exit` are temporaries.
+priv fn failure_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, kind: i32, global: u32, c: u32, exit: u32) {
+    let desc = failure_desc(mut b)
+    ins.i32_const(kind)
+    ins.global_get(global)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "cause_new"))
+    ins.local_set(c)
+    ins.i32_const(0)
+    ins.global_set(global)
+    ins.i32_const(1)
+    ins.i32_const(desc.to_i32())
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_tee(exit)
+    ins.local_get(c)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_get(exit)
+}
+
+/// `attempt_caught() -> Exit or 0`: after the function of an attempt returned, `Failure` of the
+/// pending failure or defect, which it takes; 0 when there is none, or when the pending defect is
+/// not caught (an interruption, or any defect while the run unwinds as interrupted).
+priv fn attempt_caught(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let C: u32 = 0
+    let EXIT: u32 = 1
+    if b.uses_console() {
+        // What unwinds after a write to a standard output closed by its reader is not caught
+        // (`console::stdout_lost`).
+        ins.global_get(emela.codegen_wasm.emit.G_STDOUT)
+        ins.i32_const(emela.codegen_wasm.emit.STDOUT_LOST)
+        ins.i32_eq()
+        ins.if_(.Empty)
+        ins.i32_const(0)
+        ins.return_()
+        ins.end()
+    }
+    if b.fiber_plan is .Some(fp) {
+        let run_over = fp.run_over
+        // A defect that ended the run (a failure or defect after the operation implementation
+        // resumed, spec 14.5) is not caught: it is the run's result.
+        ins.i32_const(run_over.to_i32())
+        ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+        ins.if_(.Empty)
+        ins.i32_const(0)
+        ins.return_()
+        ins.end()
+    }
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.if_(.Empty)
+    if b.sus.is_some() {
+        if b.fiber_plan.is_some() {
+            // An interruption, and any defect while the fiber unwinds as interrupted, is not
+            // caught (spec 11.5).
+            ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+            let f = b.rt("fb_is_interrupted")
+            ins.call(f)
+            let cur = plan_or_zero(b).cur_fiber
+            ins.i32_const(cur.to_i32())
+            ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+            ins.if_(.Result(.I32))
+            ins.i32_const(cur.to_i32())
+            ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+            let g = b.rt("fb_is_unwinding")
+            ins.call(g)
+            ins.else_()
+            ins.i32_const(0)
+            ins.end()
+            ins.i32_or()
+        } else {
+            let interrupted = sus(b).interrupted
+            let unwinding = sus(b).unwinding
+            ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+            ins.i32_const(interrupted.to_i32())
+            ins.i32_eq()
+            ins.i32_const(unwinding.to_i32())
+            ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+            ins.i32_or()
+        }
+        ins.if_(.Empty)
+        ins.i32_const(0)
+        ins.return_()
+        ins.end()
+    }
+    failure_of(mut b, mut ins, CAUSE_DIE, emela.codegen_wasm.emit.G_DEFECT, C, EXIT)
+    ins.return_()
+    ins.end()
+    ins.global_get(emela.codegen_wasm.emit.G_FAILURE)
+    ins.if_(.Empty)
+    failure_of(mut b, mut ins, CAUSE_FAIL, emela.codegen_wasm.emit.G_FAILURE, C, EXIT)
+    ins.return_()
+    ins.end()
+    ins.i32_const(0)
+}
+
+/// `exit_success(desc, word) -> Exit`: `Success` of the value in `word` (as its representation
+/// stores it in a slot), which it takes.
+priv fn exit_success(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let E: u32 = 2
+    ins.i32_const(1)
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "alloc"))
+    ins.local_tee(E)
+    ins.local_get(1)
+    ins.i64_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 8))
+    ins.local_get(E)
+}
+
+/// `attempt_resume(frame)`: the resume function of an attempt's frame. The input is the result
+/// of the attempt's function; the output is its `Exit`, or the defect that is not caught.
+priv fn attempt_resume(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let DESC: u32 = 1
+    let MODE: u32 = 2
+    let EXIT: u32 = 3
+    if b.sus.is_none() {
+        // Only a frame pushed by a suspending attempt reaches this, and then the suspend runtime
+        // is there.
+        ins.unreachable()
+        return
+    }
+    let in_mode = sus(b).in_mode
+    let in_word = sus(b).in_word
+    let out_mode = sus(b).out_mode
+    let out_word = sus(b).out_word
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(F_STATE, 4))
+    ins.local_set(DESC)
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "drop"))
+    ins.i32_const(in_mode.to_i32())
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_set(MODE)
+    ins.local_get(MODE)
+    ins.i32_const(2)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.i32_const(in_word.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.end()
+    ins.local_get(MODE)
+    ins.i32_const(1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.i32_const(in_word.to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.global_set(emela.codegen_wasm.emit.G_FAILURE)
+    ins.end()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "attempt_caught"))
+    ins.local_tee(EXIT)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.if_(.Empty)
+    // Not caught: the defect goes on to the next frame.
+    ins.i32_const(out_mode.to_i32())
+    ins.i32_const(2)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.i32_const(out_word.to_i32())
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.i32_const(0)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.return_()
+    ins.end()
+    ins.local_get(DESC)
+    ins.i32_const(in_word.to_i32())
+    ins.i64_load(emela.codegen_wasm.emit.mem(0, 8))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "exit_success"))
+    ins.local_set(EXIT)
+    ins.end()
+    ins.i32_const(out_mode.to_i32())
+    ins.i32_const(0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    ins.i32_const(out_word.to_i32())
+    ins.local_get(EXIT)
+    ins.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+}
+
+/// `cause_to_string(cause) -> String`: `error: ...` or `defect: ...`. Borrows the cause.
+priv fn cause_to_string(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let SHOWN: u32 = 1
+    let RESULT: u32 = 2
+    let error = b.string_literal(std.bytes.of_str("error: "))
+    let defect = b.string_literal(std.bytes.of_str("defect: "))
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(AUX, 4))
+    ins.i32_const(CAUSE_FAIL)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    // `show_failure` borrows the error; the cause keeps its own reference.
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "show_failure"))
+    ins.local_tee(SHOWN)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    // In a failure cause, `show_failure` is null only when showing raised a defect; the cause
+    // then shows as `error: ` and the defect stays pending, so the program reports it at the end
+    // (a `defect:` line and exit 101), unlike a test result, which reports and clears it.
+    ins.i32_const(error.to_i32())
+    ins.return_()
+    ins.end()
+    ins.i32_const(error.to_i32())
+    ins.local_get(SHOWN)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_append"))
+    ins.local_set(RESULT)
+    ins.local_get(SHOWN)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "drop"))
+    ins.local_get(RESULT)
+    ins.return_()
+    ins.end()
+    ins.i32_const(defect.to_i32())
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_append"))
+}
+
+/// `cause_raise(cause)`: `Fail` leaves its error as the pending failure, and `Die` raises its
+/// defect again (the same String, so its markers stay). Borrows the cause.
+priv fn cause_raise(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(AUX, 4))
+    ins.i32_const(CAUSE_FAIL)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "dup"))
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.global_set(emela.codegen_wasm.emit.G_FAILURE)
+    ins.return_()
+    ins.end()
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "raise"))
+}
+

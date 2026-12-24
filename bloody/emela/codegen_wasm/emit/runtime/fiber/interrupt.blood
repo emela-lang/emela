@@ -1,6 +1,337 @@
 /// The records' intrusive lists and the delivery of interruptions.
 ///
-/// Pending: the port of `emit/runtime/fiber/interrupt.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
-namespace emela.codegen_wasm.emit.runtime.fiber.interrupt
+/// In the namespace of `fiber` (see the doc of `fiber.blood`).
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+
+// ---- records and intrusive lists ----
+
+/// `fb_scope_of(o)`: the scope record is the Scope value itself.
+priv fn scope_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+}
+
+/// `fb_fiber_of(o)`: the fiber record is the Fiber handle itself.
+priv fn fiber_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+}
+
+/// The nodes of the pending and unwinding interruption lists, appended in arrival order.
+priv fn push_node(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, f: u32, target: u32, head: u32, tail: u32, n: u32) {
+    let node: u32 = n
+    let desc = plan(b).node_desc
+    c(mut ins, N_SLOTS)
+    c(mut ins, desc.to_i32())
+    call(mut b, mut ins, "alloc")
+    ins.local_set(node)
+    st_const(mut ins, node, N_NEXT, 0)
+    g(mut ins, target)
+    ins.if_(.Empty)
+    st_dup(mut b, mut ins, node, N_TARGET, target)
+    ins.else_()
+    st_const(mut ins, node, N_TARGET, 0)
+    ins.end()
+    ldl(mut ins, f, tail)
+    ins.if_(.Empty)
+    ldl(mut ins, f, tail)
+    g(mut ins, node)
+    ins.i32_store(emela.codegen_wasm.emit.mem(N_NEXT, 4))
+    ins.else_()
+    stl(mut ins, f, head, node)
+    ins.end()
+    stl(mut ins, f, tail, node)
+}
+
+/// `fb_pending_has(f, target) -> i32`: whether an interruption of `target` (0: the whole fiber)
+/// is pending.
+priv fn pending_has(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let P: u32 = 2
+    ldl(mut ins, 0, F_PHEAD)
+    ins.local_set(P)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, P)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ldl(mut ins, P, N_TARGET)
+    g(mut ins, 1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    c(mut ins, 1)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, P, N_NEXT)
+    ins.local_set(P)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    c(mut ins, 0)
+}
+
+/// `fb_pending_push(f, target)`: add an interruption to the pending list (target is borrowed).
+priv fn pending_push(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    push_node(mut b, mut ins, 0, 1, F_PHEAD, F_PTAIL, 4)
+}
+
+/// `fb_unwinds_has(f, target) -> i32`: whether `target` is in the unwinding list.
+priv fn unwinds_has(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let P: u32 = 2
+    ldl(mut ins, 0, F_UHEAD)
+    ins.local_set(P)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    g(mut ins, P)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ldl(mut ins, P, N_TARGET)
+    g(mut ins, 1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    c(mut ins, 1)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, P, N_NEXT)
+    ins.local_set(P)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    c(mut ins, 0)
+}
+
+/// `fb_pending_clear(f)`: drop every pending interruption and every scope that unwinds.
+priv fn pending_clear(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let N: u32 = 2
+    let NEXT: u32 = 3
+    for head in [F_PHEAD, F_UHEAD] {
+        ldl(mut ins, 0, head)
+        ins.local_set(N)
+        ins.block(.Empty)
+        ins.loop_(.Empty)
+        g(mut ins, N)
+        ins.i32_eqz()
+        ins.br_if(1)
+        ldl(mut ins, N, N_NEXT)
+        ins.local_set(NEXT)
+        dropv(mut b, mut ins, N)
+        g(mut ins, NEXT)
+        ins.local_set(N)
+        ins.br(0)
+        ins.end()
+        ins.end()
+        st_const(mut ins, 0, head, 0)
+    }
+    st_const(mut ins, 0, F_PTAIL, 0)
+    st_const(mut ins, 0, F_UTAIL, 0)
+}
+
+/// `fb_pending_remove(f, target)`: remove every node of `target` from the pending and the
+/// unwinding lists.
+priv fn pending_remove(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let N: u32 = 2
+    let NEXT: u32 = 3
+    let PREV: u32 = 4
+    for (head, tail) in [(F_PHEAD, F_PTAIL), (F_UHEAD, F_UTAIL)] {
+        c(mut ins, 0)
+        ins.local_set(PREV)
+        ldl(mut ins, 0, head)
+        ins.local_set(N)
+        ins.block(.Empty)
+        ins.loop_(.Empty)
+        g(mut ins, N)
+        ins.i32_eqz()
+        ins.br_if(1)
+        ldl(mut ins, N, N_NEXT)
+        ins.local_set(NEXT)
+        ldl(mut ins, N, N_TARGET)
+        g(mut ins, 1)
+        ins.i32_eq()
+        ins.if_(.Empty)
+        g(mut ins, PREV)
+        ins.if_(.Empty)
+        stl(mut ins, PREV, N_NEXT, NEXT)
+        ins.else_()
+        stl(mut ins, 0, head, NEXT)
+        ins.end()
+        g(mut ins, NEXT)
+        ins.if_(.Empty)
+        ins.else_()
+        stl(mut ins, 0, tail, PREV)
+        ins.end()
+        dropv(mut b, mut ins, N)
+        ins.else_()
+        g(mut ins, N)
+        ins.local_set(PREV)
+        ins.end()
+        g(mut ins, NEXT)
+        ins.local_set(N)
+        ins.br(0)
+        ins.end()
+        ins.end()
+    }
+}
+
+/// `fb_interrupting(f) -> i32`: whether an interruption is ready to be delivered (spec 11.4: not
+/// during a release).
+priv fn interrupting(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ldl(mut ins, 0, F_HOLDS)
+    ins.if_(.Empty)
+    c(mut ins, 0)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, F_FLAGS)
+    c(mut ins, FF_UNWINDING)
+    ins.i32_and()
+    ins.if_(.Empty)
+    c(mut ins, 1)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, F_PHEAD)
+    ins.if_(.Empty)
+    c(mut ins, 1)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, F_UHEAD)
+    ins.i32_eqz()
+    ins.i32_eqz()
+}
+
+/// `fb_is_unwinding(f) -> i32`: whether the fiber is already unwinding as interrupted.
+priv fn is_unwinding(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ldl(mut ins, 0, F_FLAGS)
+    c(mut ins, FF_UNWINDING)
+    ins.i32_and()
+    ins.if_(.Empty)
+    c(mut ins, 1)
+    ins.return_()
+    ins.end()
+    ldl(mut ins, 0, F_UHEAD)
+    ins.i32_eqz()
+    ins.i32_eqz()
+}
+
+/// `fb_interrupted_new(scope) -> Ref`: an interruption of `scope`'s body (0: the whole fiber).
+priv fn interrupted_new(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let I: u32 = 1
+    let desc = plan(b).interrupted_desc
+    c(mut ins, 1)
+    c(mut ins, desc.to_i32())
+    call(mut b, mut ins, "alloc")
+    ins.local_set(I)
+    g(mut ins, 0)
+    ins.if_(.Empty)
+    st_dup(mut b, mut ins, I, emela.codegen_wasm.emit.HDR, 0)
+    ins.else_()
+    st_const(mut ins, I, emela.codegen_wasm.emit.HDR, 0)
+    ins.end()
+    g(mut ins, I)
+}
+
+/// Pushes `scope` and calls `fb_interrupted_new`.
+priv fn new_interruption(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, scope: u32) {
+    g(mut ins, scope)
+    call(mut b, mut ins, "fb_interrupted_new")
+}
+
+/// `fb_is_interrupted(x) -> i32`: whether `x` is an interruption. A scope's interruption is a
+/// fresh object, so the descriptor decides, not the pointer.
+priv fn is_interrupted(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let desc = plan(b).interrupted_desc
+    g(mut ins, 0)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    c(mut ins, 0)
+    ins.return_()
+    ins.end()
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(8, 4))
+    c(mut ins, desc.to_i32())
+    ins.i32_eq()
+}
+
+/// `fb_deliver(f) -> Ref`: take the outermost pending interruption and return it as the defect.
+priv fn deliver(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let TARGET: u32 = 1
+    let N: u32 = 2
+    let BEST: u32 = 3
+    let MIN: u32 = 4
+    let NEXT: u32 = 5
+    let F: u32 = 6
+    // A whole-fiber interruption overrides everything.
+    ldl(mut ins, 0, F_FLAGS)
+    c(mut ins, FF_UNWINDING)
+    ins.i32_and()
+    ins.if_(.Empty)
+    c(mut ins, 0)
+    ins.local_set(TARGET)
+    ins.else_()
+    g(mut ins, 0)
+    c(mut ins, 0)
+    call(mut b, mut ins, "fb_pending_has")
+    ins.if_(.Empty)
+    c(mut ins, 0)
+    ins.local_set(TARGET)
+    ins.else_()
+    // The outermost scope of the pending and unwinding lists (the smallest depth).
+    c(mut ins, 0)
+    ins.local_set(MIN)
+    c(mut ins, 0)
+    ins.local_set(TARGET)
+    for head in [F_PHEAD, F_UHEAD] {
+        ldl(mut ins, 0, head)
+        ins.local_set(N)
+        ins.block(.Empty)
+        ins.loop_(.Empty)
+        g(mut ins, N)
+        ins.i32_eqz()
+        ins.br_if(1)
+        ldl(mut ins, N, N_TARGET)
+        ins.local_set(BEST)
+        g(mut ins, BEST)
+        ins.if_(.Empty)
+        g(mut ins, TARGET)
+        ins.i32_eqz()
+        ldl(mut ins, BEST, S_DEPTH)
+        g(mut ins, MIN)
+        ins.i32_lt_s()
+        ins.i32_or()
+        ins.if_(.Empty)
+        g(mut ins, BEST)
+        ins.local_set(TARGET)
+        ldl(mut ins, BEST, S_DEPTH)
+        ins.local_set(MIN)
+        ins.end()
+        ins.end()
+        ldl(mut ins, N, N_NEXT)
+        ins.local_set(NEXT)
+        g(mut ins, NEXT)
+        ins.local_set(N)
+        ins.br(0)
+        ins.end()
+        ins.end()
+    }
+    ins.end()
+    ins.end()
+    g(mut ins, TARGET)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    // The whole fiber: forget every narrower interruption and remember that it unwinds.
+    ldl(mut ins, 0, F_FLAGS)
+    c(mut ins, FF_UNWINDING)
+    ins.i32_or()
+    ins.local_set(F)
+    stl(mut ins, 0, F_FLAGS, F)
+    g(mut ins, 0)
+    call(mut b, mut ins, "fb_pending_clear")
+    c(mut ins, 0)
+    ins.local_set(TARGET)
+    ins.else_()
+    // A scope's body unwinds: it moves from pending to unwinding, so the scope boundary can
+    // clear it when the body is done.
+    g(mut ins, 0)
+    g(mut ins, TARGET)
+    call(mut b, mut ins, "fb_pending_remove")
+    push_node(mut b, mut ins, 0, TARGET, F_UHEAD, F_UTAIL, 6)
+    ins.end()
+    new_interruption(mut b, mut ins, TARGET)
+}
+

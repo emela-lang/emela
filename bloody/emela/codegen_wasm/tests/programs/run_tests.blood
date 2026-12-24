@@ -774,7 +774,7 @@ test "a_failed_assert_shows_floats" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber, runtime array")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime array")
 test "option_and_array_get_fusions" {
     // The Core IR passes turn `Option.or(Array.get(a, i), d)` into `ArrayGetOr` and
     // `match Array.get(a, i)` into a bounds test and `ArrayLoadUnchecked`. Both must agree with
@@ -862,7 +862,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
 test "list_fold_and_map_over_a_range" {
     // The range fusion turns `List.fold(List.range(lo, hi), …)` and `List.map(List.range(lo,
     // hi), …)` into loops. The values, the evaluation order and a failing or suspending `f` must

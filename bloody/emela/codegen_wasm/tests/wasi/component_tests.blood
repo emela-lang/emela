@@ -172,7 +172,7 @@ test "exit_codes_are_zero_one_and_101" {
 /// `spawn_io` keeps stderr in a pipe that nothing reads for the first 100 ms, and `close` drains
 /// it while waiting; the command's 60 s budget makes a deadlock in the stream wait fail the test
 /// rather than hang the whole run.
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
 test "large_output_waits_for_the_stream" {
     provide { std.sys.Host } {
         // Empty without wasmtime (a `let .Some(wt) = .. else { return }` trips `conditional_assert`).
