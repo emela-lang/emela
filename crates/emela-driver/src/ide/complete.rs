@@ -519,6 +519,8 @@ impl Context<'_> {
             Ty::Cap(effects, _) => effects
                 .iter()
                 .flat_map(|effect| hir.effect_ops(effect.def))
+                // The operation of `Yield` has no name that can be written (`[api.std.generator]`).
+                .filter(|&&op| hir.defs[op].name != "yield")
                 .filter_map(|&op| self.def_item(op))
                 .collect(),
             Ty::Named(con, _) => {

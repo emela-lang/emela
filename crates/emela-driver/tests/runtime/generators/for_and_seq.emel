@@ -43,7 +43,7 @@ fn sum() -> Int fails Bad {
     loop go(acc: 0) {
       g.next(()) match {
         Yielded(x) -> go(acc + x)
-        Done(_) -> acc
+        Done(_)    -> acc
       }
     }
   }

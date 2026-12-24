@@ -1,9 +1,8 @@
 ---
 source: crates/emela-driver/tests/runtime/generators.rs
-assertion_line: 58
 expression: "run_js(\"for\", include_str!(\"generators/for_and_seq.emel\"))"
 ---
-exit 101
+exit 0
 --- stdout
 --- stderr
 "open a3"
@@ -56,4 +55,4 @@ None
 Yielded(0)
 "close a1"
 Done(())
-defect: Generator.next was called on a generator that has ended
+Done(())

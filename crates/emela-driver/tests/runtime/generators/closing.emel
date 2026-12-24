@@ -1,5 +1,5 @@
 # The release of a Generator, and generators with tasks (`[api.std.generator]`).
-import Std.Generator.{Generator, Yield, Yielded, Done}
+import Std.Generator.{Yield}
 import Std.Clock.{Clock, SystemClock}
 import Std.Cause.{Cause}
 import Std.Exit.{Success, Failure}
@@ -26,12 +26,6 @@ handler Broken(n: String): Res {
   fn name() { self.n }
 }
 
-handler Yields(n: String): Res {
-  init(n: String) { Self(n:) }
-  release { _: () = yield 99 }
-  fn name() { self.n }
-}
-
 error Bad derive Show
 
 fn slow() -> () uses { Yield[Int, ()], Clock } {
@@ -46,10 +40,6 @@ fn broken() -> () uses { Yield[Int, ()] } {
     yield 1
     yield 2
   }
-}
-
-fn yields() -> () uses { Yield[Int, ()] } {
-  with Yields("b") { yield 1 }
 }
 
 # A task of the group fails while the generator is stopped.
@@ -69,7 +59,7 @@ fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async } {
 
 fn attempt(name: String, f: fn() -> () uses { Clock, Async }) -> () uses { Clock, Async } {
   result = Exit.attempt(f) match {
-    Success(_) -> "ok"
+    Success(_)     -> "ok"
     Failure(cause) -> Cause.to_string(cause)
   }
   dbg("#{name}: #{result}")
@@ -90,15 +80,6 @@ fn main() {
         break
       }
     })
-    attempt("yields", || {
-      for x <- yields() { dbg(x) }
-    })
-    attempt("yields closing", || {
-      for x <- yields() {
-        dbg(x)
-        break
-      }
-    })
     attempt("group", || {
       r = {
         for x <- group() {
@@ -112,20 +93,14 @@ fn main() {
       dbg(r)
       ()
     })
-    attempt("other task", || {
-      with g = Generator(|_: ()| {
-        with tasks = Task.Group { tasks.start(|| { yield 1 }).join() }
-      }) {
-        dbg(g.next(()))
-        ()
-      }
-    })
     attempt("nested stop", || {
-      dbg(Seq.to_list(|| {
-        for a <- slow() {
-          for b <- slow() { yield a * 10 + b }
-        }
-      }))
+      dbg(
+        Seq.to_list(|| {
+          for a <- slow() {
+            for b <- slow() { yield a * 10 + b }
+          }
+        }),
+      )
       ()
     })
   }

@@ -1074,9 +1074,18 @@ impl Program {
     /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
     /// the core was not read.
     pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[module], name)
+    }
+
+    /// The definition `name` of the bundled module `Std.<module>`.
+    pub fn std_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[crate::STD, module], name)
+    }
+
+    fn def_in(&self, module: &[&str], name: &str) -> Option<DefId> {
         self.modules
             .values()
-            .find(|m| m.is_core && m.name.segments() == [module])?
+            .find(|m| m.is_core && m.name.segments() == module)?
             .items
             .iter()
             .copied()

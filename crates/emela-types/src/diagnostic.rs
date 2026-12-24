@@ -355,6 +355,8 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
+    /// Yield in the R of the release of `handler` (E4016, Experimental `generator`).
+    ReleaseYields { handler: SmolStr },
     /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
     /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
     /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
