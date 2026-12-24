@@ -1,0 +1,29 @@
+/// Writing a file the way Rust's `std::fs::write` does, for every place where the Rust crates
+/// call it (the driver's output, `emela fmt` and `emela new`, the cache of Pomes, the bundled
+/// standard library of the language server, the probe of `emela doctor`).
+///
+/// It lives in `emela.pome` because that is the lowest package that all those writers depend on;
+/// it is not about Pomes. `std.sys.Fs.write` does not fit: it writes a temporary file with mode
+/// `0600` and renames it over the path, so a new file is `rw-------` whatever the umask, an
+/// existing file loses its mode and inode, and a read-only file is replaced instead of failing
+/// with `Permission denied`.
+namespace emela.pome.fs
+
+/// Writes `bytes` to the file at `path` as `std::fs::write` does: opens it write-only, creating
+/// it and truncating it (`O_WRONLY | O_CREAT | O_TRUNC`), and writes the bytes in place.
+///
+/// - A new file gets the mode `0o666` less the process umask (`rw-r--r--` under umask 022).
+/// - An existing file keeps its mode, owner and inode; a link is followed.
+/// - A file without write permission fails with `Permission denied` and is left as it is.
+/// - A failure while writing leaves the file truncated or partly written, as in Rust.
+///
+/// An error from closing the file is dropped: Rust's `File` ignores it when it is dropped.
+/// Under `std.sys.MemFs` the mode is ignored (the layer keeps no permission bits).
+pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    let wrote: Result<(), std.sys.IoError> = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close_quiet(move fd)
+    if wrote is .Err(e) {
+        fail e
+    }
+}
