@@ -1,6 +1,64 @@
-/// Incomplete impl diagnostics (spec 10.1–10.2). Stub generation (`insert_stubs`) is part of the
-/// IDE and not ported yet.
+/// Incomplete impl diagnostics and stub generation (spec 10.1–10.2).
 namespace emela.driver
+
+/// E3301: stubs `fn name(params) { todo() }` for the trait functions the impl whose header is at
+/// `range` leaves out, after its last function.
+priv fn impls_insert_stubs(hir: emela.resolve.hir.Program, module: emela.resolve.ModuleId, range: bcst.TextRange, tree: emela.syntax.ast.SourceFile, t: bcst.Tree, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let decl: Option<emela.syntax.ast.ImplDecl> = for i in tree.items(t) {
+        if i is .Impl(d) && impls_header_range(d, t) == .Some(range) {
+            break .Some(d)
+        }
+    } else {
+        .None
+    }
+    let .Some(decl) = decl else {
+        return .None
+    }
+    let node = decl.syntax
+    let list: Option<emela.syntax.SyntaxNode> = for n in node.children(t) {
+        if n.kind(t) == .ItemList {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(list) = list else {
+        return .None
+    }
+    let node_range = node.text_range(t)
+    let stubs: Vec<str> = []
+    let found = false
+    for def in hir.items.ids() {
+        let .Some(span) = hir.def(def).span else {
+            continue
+        }
+        let .Some(.Impl(item)) = hir.items.get_view(def) else {
+            continue
+        }
+        if span.module != module || span.range != node_range {
+            continue
+        }
+        found = true
+        for m in impls_missing_methods(hir, item) {
+            let .Some(.TraitFn(f)) = hir.item(m) else {
+                continue
+            }
+            let params: Vec<str> = []
+            for p in f.sig.params {
+                params.push(hir.local(p.local).name.clone())
+            }
+            stubs.push("fn ${hir.def(m).name}(${std.text.join(params, ", ")}) { todo() }")
+        }
+        break
+    }
+    if !found || stubs.is_empty() {
+        return .None
+    }
+    let .Some(edit) = edit_append(list, t, .Some(.FnDecl), stubs, text) else {
+        return .None
+    }
+    .Some(("Implement missing trait methods", [edit]))
+}
 
 /// E3301 for each impl that leaves out a trait function without a default implementation, at
 /// the impl's header (`impl User: Show`). `parses` are the trees of the modules that were read
