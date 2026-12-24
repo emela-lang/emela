@@ -503,6 +503,10 @@ The hint talks about the dependency's own manifest, which already has the declar
 `Dep { name: "emela.codegen_js", allow_ffi: true }` in `emela/driver/package.blood` (the form
 `pkg/ui/app` uses).
 
+The same holds for `emela.lir` (its `mid_rejects_a_flow_module`): `emela/codegen_wasm` depended on
+it with a plain `Dep` and `blood load .` refused the lir test, in 0.0.19 and 0.0.21 alike. Every
+package that depends on `emela.lir` or `emela.codegen_js` needs `allow_ffi: true` on that `Dep`.
+
 ## IDE: code actions
 
 What got in the way while porting `ide/actions.rs`, `ide/actions/*.rs` and
