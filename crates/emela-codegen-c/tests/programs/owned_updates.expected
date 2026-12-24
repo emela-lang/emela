@@ -6,6 +6,9 @@ Array.from_list([0, 2, 4, 6, 8])
 Array.from_list([0, 2, 4, 6, 8])
 Array.from_list([0, 2, 4, 6, 8])
 Array.from_list([1, 1, 2, 3])
+(Array.from_list([99, 2, 4, 6, 8]), Array.from_list([0, 2, 4, 6, 8]))
+0
+Array.from_list([0, 0, 0, 0, 0])
 "x"
 "x01234"
 "x01234012"
