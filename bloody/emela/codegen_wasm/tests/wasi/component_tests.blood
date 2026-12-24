@@ -135,7 +135,7 @@ test "output_is_a_wasm_component" {
     emela.codegen_wasm.tests.common.assert_valid(bytes)
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime text, runtime wasi, runtime protocol")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
 test "exit_codes_are_zero_one_and_101" {
     provide { std.sys.Host } {
         let .Some(ok) = emela.codegen_wasm.tests.common.run("exit-0", "fn main() { dbg(1) }\n")? else { return }
@@ -172,7 +172,7 @@ test "exit_codes_are_zero_one_and_101" {
 /// `spawn_io` keeps stderr in a pipe that nothing reads for the first 100 ms, and `close` drains
 /// it while waiting; the command's 60 s budget makes a deadlock in the stream wait fail the test
 /// rather than hang the whole run.
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "large_output_waits_for_the_stream" {
     provide { std.sys.Host } {
         // Empty without wasmtime (a `let .Some(wt) = .. else { return }` trips `conditional_assert`).
