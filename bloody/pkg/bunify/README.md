@@ -40,3 +40,10 @@ values are merged as `merge(value of a, value of b)`. This is the rule of the Ru
 0.14; the tests replay a random sequence of 400 operations recorded from `ena` and compare every
 root and value. A property test checks random operations against a naive model of the classes,
 and that a rollback restores every root and value.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `ena`; their notices are in `NOTICE.md`.

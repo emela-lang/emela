@@ -1,12 +1,5 @@
 /// Showing values: strings and the integer conversions.
-///
-/// Pending: the port of `emit/runtime/text/show.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.text.show
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "text/show.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -19,19 +12,526 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/text/show.rs
-    []
+    match name {
+        // n, i, j, p, b, esc, dig
+        "show_string" => emela.codegen_wasm.emit.runtime.i32s(7)
+        // neg, u, i, p, len, j
+        "int_to_string" => emela.codegen_wasm.emit.runtime.i32s(6)
+        // neg, i, p, len, j / u
+        "int64_to_string" => [(5, .I32), (1, .I64)]
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "show_string" => show_string(mut b, mut ins)
+        "int_to_string" => int_to_string(mut b, mut ins)
+        "int64_to_string" => int64_to_string(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
 
-/// The decimal digits of the Int64 (or, unsigned, UInt64) in local 0, as a new String.
+/// Shows a string inside a value: `"` at both ends, escaping `\"`, `\\`, `\n`, `\t`, `\r` and
+/// `\#` (before `#{`), and any other control character as `\u{...}` (spec 10.6).
+priv fn show_string(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 1
+    let i: u32 = 2
+    let j: u32 = 3
+    let p: u32 = 4
+    let byte: u32 = 5
+    let esc: u32 = 6
+    let dig: u32 = 7
+    // First pass: the output length.
+    ins.i32_const(2)
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_ge_u()
+    ins.br_if(1)
+    src_byte(mut ins, i)
+    ins.local_set(byte)
+    classify_byte(mut ins, byte, i, esc)
+    // The byte itself.
+    ins.local_get(n)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(n)
+    ins.local_get(esc)
+    ins.i32_const(1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    // The backslash in front of it.
+    ins.local_get(n)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(n)
+    ins.else_()
+    ins.local_get(esc)
+    ins.i32_const(2)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    // `\u{...}`: `\u{`, `}` and one or two hex digits.
+    ins.local_get(n)
+    ins.i32_const(4)
+    ins.i32_add()
+    ins.local_get(byte)
+    ins.i32_const(0x10)
+    ins.i32_ge_u()
+    ins.i32_add()
+    ins.local_set(n)
+    ins.end()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(n)
+    ins.i64_extend_i32_u()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(p)
+    // Opening quote.
+    ins.i32_const(0)
+    ins.local_set(j)
+    put_byte(mut ins, p, j, ascii('"'))
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_ge_u()
+    ins.br_if(1)
+    src_byte(mut ins, i)
+    ins.local_set(byte)
+    classify_byte(mut ins, byte, i, esc)
+    // Both escapes start with a backslash.
+    ins.local_get(esc)
+    ins.i32_const(0)
+    ins.i32_ne()
+    ins.if_(.Empty)
+    put_byte(mut ins, p, j, ascii('\\'))
+    ins.end()
+    ins.local_get(esc)
+    ins.i32_const(1)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    // The second character: the control characters get a letter, the rest stand for themselves.
+    ins.local_get(byte)
+    ins.i32_const(ascii('\n'))
+    ins.i32_eq()
+    ins.if_(.Empty)
+    put_byte(mut ins, p, j, ascii('n'))
+    ins.else_()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\t'))
+    ins.i32_eq()
+    ins.if_(.Empty)
+    put_byte(mut ins, p, j, ascii('t'))
+    ins.else_()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\r'))
+    ins.i32_eq()
+    ins.if_(.Empty)
+    put_byte(mut ins, p, j, ascii('r'))
+    ins.else_()
+    put_local(mut ins, p, j, byte)
+    ins.end()
+    ins.end()
+    ins.end()
+    ins.else_()
+    ins.local_get(esc)
+    ins.i32_const(2)
+    ins.i32_eq()
+    ins.if_(.Empty)
+    put_byte(mut ins, p, j, ascii('u'))
+    put_byte(mut ins, p, j, ascii('{'))
+    // One digit for 0x0–0xF, two for 0x10–0x7F.
+    ins.local_get(byte)
+    ins.i32_const(0x10)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(byte)
+    ins.i32_const(4)
+    ins.i32_shr_u()
+    ins.local_set(dig)
+    put_hex_digit(mut ins, p, j, dig)
+    ins.end()
+    ins.local_get(byte)
+    ins.i32_const(0x0f)
+    ins.i32_and()
+    ins.local_set(dig)
+    put_hex_digit(mut ins, p, j, dig)
+    put_byte(mut ins, p, j, ascii('}'))
+    ins.else_()
+    put_local(mut ins, p, j, byte)
+    ins.end()
+    ins.end()
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(i)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    // Closing quote.
+    put_byte(mut ins, p, j, ascii('"'))
+    ins.local_get(p)
+}
+
+/// Classifies the byte in local `byte` at source index `i` into local `esc`: 0 for a byte shown as
+/// itself, 1 for a two-character escape, and 2 for `\u{...}` (the string is param 0).
+priv fn classify_byte(mut ins: bwasm.Sink, byte: u32, i: u32, esc: u32) {
+    ins.i32_const(0)
+    ins.local_set(esc)
+    // `"`, `\`, `\n`, `\t` and `\r`: a backslash and one character.
+    ins.local_get(byte)
+    ins.i32_const(ascii('"'))
+    ins.i32_eq()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\\'))
+    ins.i32_eq()
+    ins.i32_or()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\n'))
+    ins.i32_eq()
+    ins.i32_or()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\t'))
+    ins.i32_eq()
+    ins.i32_or()
+    ins.local_get(byte)
+    ins.i32_const(ascii('\r'))
+    ins.i32_eq()
+    ins.i32_or()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(esc)
+    ins.else_()
+    // Any other control character (`\t`, `\n` and `\r` are above).
+    ins.local_get(byte)
+    ins.i32_const(0x1f)
+    ins.i32_le_u()
+    ins.local_get(byte)
+    ins.i32_const(0x7f)
+    ins.i32_eq()
+    ins.i32_or()
+    ins.if_(.Empty)
+    ins.i32_const(2)
+    ins.local_set(esc)
+    ins.else_()
+    // `#` right before `{`, which would start an interpolation.
+    ins.local_get(byte)
+    ins.i32_const(ascii('#'))
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    src_byte_at(mut ins)
+    ins.i32_const(ascii('{'))
+    ins.i32_eq()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(esc)
+    ins.end()
+    ins.end()
+    ins.end()
+    ins.end()
+    ins.end()
+}
+
+/// Stores the ASCII byte `value` at `P + J` and advances `J`.
+priv fn put_byte(mut ins: bwasm.Sink, p: u32, j: u32, value: i32) {
+    dst_byte(mut ins, p, j)
+    ins.i32_const(value)
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+}
+
+/// Stores the byte in local `v` at `P + J` and advances `J`.
+priv fn put_local(mut ins: bwasm.Sink, p: u32, j: u32, v: u32) {
+    dst_byte(mut ins, p, j)
+    ins.local_get(v)
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+}
+
+/// Stores the hex digit in local `d` (0–15) at `P + J` and advances `J`, lower case.
+priv fn put_hex_digit(mut ins: bwasm.Sink, p: u32, j: u32, d: u32) {
+    dst_byte(mut ins, p, j)
+    ins.local_get(d)
+    ins.i32_const(ascii('0'))
+    ins.i32_add()
+    ins.local_get(d)
+    ins.i32_const(10)
+    ins.i32_ge_u()
+    ins.i32_const(ascii('a') - ascii('0') - 10)
+    ins.i32_mul()
+    ins.i32_add()
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+}
+
+/// Pushes the byte at the string's index already on the stack (the string is param 0).
+priv fn src_byte_at(mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+/// Pushes the byte at the source string's index `I` (the string is param 0).
+priv fn src_byte(mut ins: bwasm.Sink, i: u32) {
+    ins.local_get(0)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(i)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+}
+
+/// Pushes the address of the destination string's index `J` (the string is local `p`).
+priv fn dst_byte(mut ins: bwasm.Sink, p: u32, j: u32) {
+    ins.local_get(p)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(j)
+    ins.i32_add()
+}
+
+priv fn int_to_string(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let neg: u32 = 1
+    let u: u32 = 2
+    let i: u32 = 3
+    let p: u32 = 4
+    let len: u32 = 5
+    let j: u32 = 6
+    ins.i32_const(0)
+    ins.local_set(neg)
+    ins.local_get(0)
+    ins.i32_const(0)
+    ins.i32_lt_s()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(neg)
+    ins.end()
+    ins.local_get(neg)
+    ins.if_(.Result(.I32))
+    ins.i32_const(0)
+    ins.local_get(0)
+    ins.i32_sub()
+    ins.else_()
+    ins.local_get(0)
+    ins.end()
+    ins.local_set(u)
+    ins.i32_const((emela.codegen_wasm.emit.layout.DIGITS + 16).to_i32())
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(i)
+    ins.local_get(i)
+    ins.local_get(u)
+    ins.i32_const(10)
+    ins.i32_rem_u()
+    ins.i32_const(48)
+    ins.i32_add()
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(u)
+    ins.i32_const(10)
+    ins.i32_div_u()
+    ins.local_set(u)
+    ins.local_get(u)
+    ins.i32_eqz()
+    ins.br_if(1)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(neg)
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(i)
+    ins.local_get(i)
+    ins.i32_const(ascii('-'))
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.end()
+    ins.i32_const((emela.codegen_wasm.emit.layout.DIGITS + 16).to_i32())
+    ins.local_get(i)
+    ins.i32_sub()
+    ins.local_set(len)
+    ins.local_get(len)
+    ins.i64_extend_i32_u()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(p)
+    ins.i32_const(0)
+    ins.local_set(j)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(j)
+    ins.local_get(len)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(p)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(j)
+    ins.i32_add()
+    ins.local_get(i)
+    ins.local_get(j)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(p)
+}
+
+priv fn int64_to_string(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    int64_digits(mut b, mut ins, true)
+}
+
+/// The decimal digits of the `i64` in param 0, read in two's complement with a `-` if negative
+/// when `signed`, and as unsigned otherwise (`UInt64.to_string`). The locals are those of
+/// `int64_to_string`.
 ///
 /// Called by `number.unsigned` for `uint64_to_string`.
 pub fn int64_digits(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, signed: bool) {
-    b.pending("pending: port emit/runtime/text/show.rs")
-    ins.unreachable()
+    let neg: u32 = 1
+    let i: u32 = 2
+    let p: u32 = 3
+    let len: u32 = 4
+    let j: u32 = 5
+    let u: u32 = 6
+    if signed {
+        ins.local_get(0)
+        ins.i64_const(0)
+        ins.i64_lt_s()
+        ins.local_set(neg)
+        ins.local_get(neg)
+        ins.if_(.Result(.I64))
+        ins.i64_const(0)
+        ins.local_get(0)
+        ins.i64_sub()
+        ins.else_()
+        ins.local_get(0)
+        ins.end()
+    } else {
+        ins.local_get(0)
+    }
+    ins.local_set(u)
+    ins.i32_const((emela.codegen_wasm.emit.layout.DIGITS64 + 24).to_i32())
+    ins.local_set(i)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(i)
+    ins.local_get(i)
+    ins.local_get(u)
+    ins.i64_const(10)
+    ins.i64_rem_u()
+    ins.i32_wrap_i64()
+    ins.i32_const(48)
+    ins.i32_add()
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(u)
+    ins.i64_const(10)
+    ins.i64_div_u()
+    ins.local_set(u)
+    ins.local_get(u)
+    ins.i64_eqz()
+    ins.br_if(1)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    if signed {
+        ins.local_get(neg)
+        ins.if_(.Empty)
+        ins.local_get(i)
+        ins.i32_const(1)
+        ins.i32_sub()
+        ins.local_set(i)
+        ins.local_get(i)
+        ins.i32_const(ascii('-'))
+        ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+        ins.end()
+    }
+    ins.i32_const((emela.codegen_wasm.emit.layout.DIGITS64 + 24).to_i32())
+    ins.local_get(i)
+    ins.i32_sub()
+    ins.local_set(len)
+    ins.local_get(len)
+    ins.i64_extend_i32_u()
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "str_new"))
+    ins.local_set(p)
+    ins.i32_const(0)
+    ins.local_set(j)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(j)
+    ins.local_get(len)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(p)
+    ins.i32_const((emela.codegen_wasm.emit.HDR + 4).to_i32())
+    ins.i32_add()
+    ins.local_get(j)
+    ins.i32_add()
+    ins.local_get(i)
+    ins.local_get(j)
+    ins.i32_add()
+    ins.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    ins.i32_store8(emela.codegen_wasm.emit.mem(0, 1))
+    ins.local_get(j)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(j)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(p)
+}
+
+/// The code of an ASCII character as the immediate of `i32.const` (Rust `b'c' as i32`).
+priv fn ascii(c: u8) -> i32 {
+    c.to_i32()
 }

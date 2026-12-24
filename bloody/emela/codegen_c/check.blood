@@ -1,0 +1,63 @@
+/// What the native target does not support yet, found on the Flow IR before the Heap IR passes.
+///
+/// The check runs after monomorphisation from the entry, so it only sees what the entry reaches
+/// (`[target.native.unsupported]`).
+namespace emela.codegen_c.check
+
+/// Every construct reachable from the entry (the module holds only reachable functions after
+/// monomorphisation) that the native target cannot compile yet.
+pub fn unsupported(m: emela.lir.Module) -> Vec<emela.codegen_c.CError> {
+    let found: Vec<emela.codegen_c.CError> = []
+    for f in m.functions {
+        if f.external is .Some(ext) {
+            if ext.binding("c").is_some() {
+                external(m, f, mut found)
+            }
+        }
+    }
+    found
+}
+
+/// Adds the error unless one with the same message is already there.
+priv fn report(mut found: Vec<emela.codegen_c.CError>, kind: emela.codegen_c.CErrorKind, message: str) {
+    for e in found {
+        if e.message == message {
+            return
+        }
+    }
+    found.push(emela.codegen_c.CError { kind, message: message.clone() })
+}
+
+/// An external function with `@external(c, ...)`: E5201 for callbacks and E5204 for Arrays,
+/// whose C form is not decided yet (`[ext.boundary]`). A `suspend fn` external function completes
+/// its task later (spec 12.6).
+priv fn external(m: emela.lir.Module, f: emela.lir.Function, mut found: Vec<emela.codegen_c.CError>) {
+    let name = display_name(f.name)
+    let checked: Vec<(emela.core.TypeId, str)> = []
+    for p in f.params {
+        checked.push((f.var(p).ty, "takes"))
+    }
+    checked.push((f.ret, "returns"))
+    for (ty, verb) in checked {
+        match m.core.ty(ty) {
+            .Fn(_) => report(mut found, .Callback, "external function `$name` $verb a callback, which target `native` does not support yet")
+            .Array(_) => {
+                let shown = emela.lir.core_ty(m.core, ty)
+                report(mut found, .BoundaryType, "external function `$name` $verb `$shown`, which target `native` does not support yet")
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The source name of an IR function: without the suffixes of generated functions (`$$closure0`)
+/// and monomorphized copies (`[Int]`).
+pub fn display_name(name: str) -> str {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '$' || b == '[' {
+            return name[0..i].clone()
+        }
+    }
+    name.clone()
+}

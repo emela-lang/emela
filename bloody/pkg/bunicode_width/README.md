@@ -31,3 +31,10 @@ controls as 0, another Unicode version); use this package when the numbers must 
 writes `testdata/`: the width of every code point through the public API, and the width of every
 sequence in Unicode's `emoji-test.txt` plus 4000 random strings over the characters the sequence
 rules look at. The tests compare all of them.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `unicode-width` and Unicode Character Database; their notices are in `NOTICE.md`.

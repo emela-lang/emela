@@ -175,3 +175,10 @@ python3 gen/opcodes.py
 cd gen/fixtures && cargo run --release > ../../fixtures_tests.blood
 cargo run --release --bin component > ../../component_fixtures_tests.blood
 ```
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `wasm-encoder` and `wasmparser`; their notices are in `NOTICE.md`.

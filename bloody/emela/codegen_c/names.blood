@@ -1,0 +1,107 @@
+/// C names and literals.
+namespace emela.codegen_c.names
+
+/// A C identifier for the IR function `index` named `name`: `e12_show_List_Int_`. The index makes
+/// it unique; the name is for reading.
+pub fn function(index: u64, name: str) -> str {
+    let out = "e${index}_"
+    let at: u64 = 0
+    let taken: u64 = 0
+    while at < name.len() && taken < 48 {
+        let d = std.text.decode_char(name, at)
+        if is_ascii_alphanumeric(d.c) {
+            out.push(name[at..at + d.len])
+        } else {
+            out.push("_")
+        }
+        at += d.len
+        taken += 1
+    }
+    out
+}
+
+/// Rust's `char::is_ascii_alphanumeric`.
+pub fn is_ascii_alphanumeric(c: u32) -> bool {
+    let zero: u32 = '0'
+    let nine: u32 = '9'
+    is_ascii_alphabetic(c) || (c >= zero && c <= nine)
+}
+
+/// Rust's `char::is_ascii_alphabetic`.
+priv fn is_ascii_alphabetic(c: u32) -> bool {
+    let a: u32 = 'a'
+    let z: u32 = 'z'
+    let upper_a: u32 = 'A'
+    let upper_z: u32 = 'Z'
+    (c >= a && c <= z) || (c >= upper_a && c <= upper_z)
+}
+
+/// Whether `name` can be used as a C identifier (a host function name, spec 12.1).
+pub fn is_c_identifier(name: str) -> bool {
+    if name.is_empty() {
+        return false
+    }
+    let underscore: u32 = '_'
+    let first = name.byte(0).to_u32()
+    if !(is_ascii_alphabetic(first) || first == underscore) {
+        return false
+    }
+    for i in 1..name.len() {
+        let c = name.byte(i).to_u32()
+        if !(is_ascii_alphanumeric(c) || c == underscore) {
+            return false
+        }
+    }
+    true
+}
+
+/// A C string literal holding exactly `bytes`. Bytes other than printable ASCII are written as
+/// three-digit octal escapes, which cannot run into the following characters.
+pub fn string_literal(bytes: str) -> str {
+    let out = "\""
+    for i in 0..bytes.len() {
+        let b = bytes.byte(i)
+        if b == '"' {
+            out.push("\\\"")
+        } else if b == '\\' {
+            out.push("\\\\")
+        } else if b == '?' {
+            // `?` could start a trigraph.
+            out.push("\\077")
+        } else if b >= 0x20 && b <= 0x7e {
+            out.push(bytes[i..i + 1])
+        } else {
+            out.push("\\")
+            out.push(octal3(b))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// Three octal digits (`{b:03o}`).
+priv fn octal3(b: u8) -> str {
+    let n = b.to_u64()
+    "${n / 64}${(n / 8) % 8}${n % 8}"
+}
+
+pub fn int32(n: i32) -> str {
+    if n == std.i32.MIN { "(-2147483647 - 1)" } else { "$n" }
+}
+
+pub fn int64(n: i64) -> str {
+    if n == std.i64.MIN { "(-INT64_C(9223372036854775807) - 1)" } else { "INT64_C($n)" }
+}
+
+pub fn float(x: f64) -> str {
+    if x.is_nan() {
+        return "(0.0 / 0.0)"
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { "(1.0 / 0.0)" } else { "(-1.0 / 0.0)" }
+    }
+    // Rust's shortest round-trip form, which C reads back exactly.
+    let s = ""
+    s.push_f64_shortest(x)
+    if s.contains(".") || s.contains("e") || s.contains("E") { s } else { "$s.0" }
+}

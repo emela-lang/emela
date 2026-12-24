@@ -4,8 +4,8 @@
 /// does. That is the semantic conflict a rebase of one target's work over such a rename runs into
 /// even though git reports no textual conflict.
 ///
-/// The C and WASM backends are not ported: only the JS layers are checked, and the Rust test
-/// `every_optimized_target_has_an_optimize_switch` (about C and WASM only) is left out.
+/// The WASM backend is not ported: the JS and C layers are checked, and the WASM halves come with
+/// the WASM backend.
 namespace emela.driver.tests.targets.backends
 
 /// Fails to compile unless the layer provided around the call implements the output stage of
@@ -30,5 +30,22 @@ test "every_target_uses_the_target_agnostic_traits" {
         }
         assert backend == .Node
         assert test_backend == .Node
+        let c = provide { emela.driver.Backend.C(emela.driver.CoreC.default()) } {
+            backends_is_backend()
+        }
+        let c_test = provide { emela.driver.TestBackend.C(emela.driver.CoreC.default()) } {
+            backends_is_test_backend()
+        }
+        assert c == .Native
+        assert c_test == .Native
     }
+}
+
+/// Every target whose output runs the LIR optimisation passes has the switch for them, on by
+/// default (T01). The WASM half (`CoreWasm::default().with_optimize(false)`) comes with the WASM
+/// backend.
+test "every_optimized_target_has_an_optimize_switch" {
+    assert emela.driver.CoreC.default().optimize
+    let c = emela.driver.CoreC.default().with_optimize(false)
+    assert !c.optimize
 }

@@ -1,0 +1,119 @@
+/// The C emitted for small programs, checked by snapshot (`tests/snapshots.rs`).
+namespace emela.codegen_c.tests.snapshots
+
+priv fn c_of(src: str) -> str needs { std.r#test.Asserts } {
+    emela.codegen_c.tests.common.to_c_ok("${emela.codegen_c.tests.common.PRELUDE}$src").main
+}
+
+priv fn snap(name: str) -> str {
+    "../crates/emela-codegen-c/tests/snapshots/snapshots__$name.snap"
+}
+
+test "loops_and_arithmetic" {
+    provide { std.sys.Host } {
+        binsta.check(snap("loops_and_arithmetic"), c_of(r##"
+fn sum(n: Int, acc: Int) -> Int {
+  if n == 0 { acc } else { sum(n - 1, acc + n / 2) }
+}
+
+fn main() { print(Int.to_string(sum(10, 0))) }
+"##))
+    }
+}
+
+test "enums_lists_and_matching" {
+    provide { std.sys.Host } {
+        binsta.check(snap("enums_lists_and_matching"), c_of(r##"
+enum Shape {
+  Circle(Float)
+  Empty
+}
+
+fn count(xs: List[Shape]) -> Int {
+  xs match {
+    [] -> 0
+    [Circle(_), ..rest] -> 1 + count(rest)
+    [Empty, ..rest] -> count(rest)
+  }
+}
+
+fn main() { print("#{count([Circle(1.0), Empty])}") }
+"##))
+    }
+}
+
+test "closures_and_handlers" {
+    provide { std.sys.Host } {
+        binsta.check(snap("closures_and_handlers"), c_of(r##"
+effect Ask {
+  fn ask() -> Int
+}
+
+handler Fixed(n: Int): Ask {
+  init { Self(n: 2) }
+  release { print("bye") }
+  fn ask() { self.n }
+}
+
+fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
+
+fn main() {
+  with Fixed {
+    k = (use Ask).ask()
+    print("#{twice(|x| x * k, 3)}")
+  }
+}
+"##))
+    }
+}
+
+test "failures_and_constants" {
+    provide { std.sys.Host } {
+        binsta.check(snap("failures_and_constants"), c_of(r##"
+error Missing(key: String)
+
+const DEFAULT = "none"
+
+fn find(key: String) -> String fails Missing {
+  if key == "" { fail Missing(key:) }
+  key
+}
+
+fn main() {
+  print(find("a") escape { Missing(_) -> DEFAULT })
+  print(find(""))
+}
+"##))
+    }
+}
+
+test "suspending_functions_and_tasks" {
+    let src = r##"
+effect Clock {
+  suspend fn sleep(ms: Int) -> Int
+}
+
+handler Instant: Clock {
+  suspend fn sleep(ms, resume) { resume(ms + 1) }
+}
+
+fn nap(ms: Int) -> Int uses { Clock } {
+  n = (use Clock).sleep(ms)
+  n + ms
+}
+
+fn main() -> () uses { Async } {
+  with Instant {
+    total = with tasks = Task.Group {
+      a = tasks.start(|| nap(1))
+      nap(2) + a.join()
+    }
+    print("#{total}")
+  }
+}
+"##
+    provide { std.sys.Host } {
+        let c = emela.codegen_c.tests.common.to_c_ok("import Std.Task.{Task}\n${emela.codegen_c.tests.common.PRELUDE}$src").main
+        binsta.check(snap("suspending_functions_and_tasks"), c)
+    }
+}

@@ -15,8 +15,7 @@ provide { std.sys.Host, emela.driver.FileSystem.Os } {
 }
 ```
 
-Not ported yet (milestone 2): the C and Wasm backends (`backend/c.rs` and `backend/wasm.rs`, of
-which `backend/c.blood` holds only what `doctor` needs).
+Not ported yet (milestone 2): the Wasm backend (`backend/wasm.rs`).
 
 ## The API the command line uses
 
@@ -60,7 +59,11 @@ codes are `emela.driver.code.X`.
   `library_only`, `diagnostics`, `host_roots`) and `has_errors()`, `error_count()`,
   `experimental(module)`, `bundled_sources()`, `bundled_path(file)`, `bundled_file(path)`.
 - Backends are layers of the service `Backend` (the Rust `Backend<P>` trait: Blood traits cannot
-  do IO): `Backend.Js` (the Rust `CoreJs`), `Backend.NoJs`. `build(input, mut frontend, out_dir)
+  do IO): `Backend.Js` (the Rust `CoreJs`), `Backend.NoJs`, and `Backend.C(core_c)` for the
+  native target (the Rust `CoreC`: `CoreC.default()`, `.with_cc(cc, flags)`,
+  `.with_optimize(b)`, `.with_lir_options(o)`; the layer keeps the C sources between `emit` and
+  `finish`, and needs `std.sys.Process, std.sys.Env`). `build_executable`, `run_native`,
+  `cc_command`, `C_ENTRY_FILE`, `C_EXECUTABLE`. `build(input, mut frontend, out_dir)
   -> Built { analysis, entry: Option<str> }` needs `FileSystem, Backend, std.sys.Fs`.
 - `run(input, mut frontend, RunOptions { out_dir, js_host, args, output }, before_start) -> Ran {
   analysis, output: Option<RunOutput> }`; `before_start` is a closure
@@ -72,7 +75,7 @@ codes are `emela.driver.code.X`.
   `ProgramSettings`: `ProgramSettings.Unset` (the default), `.Cwd(dir)`, `.Timeout(ns)`.
 - `r#test(input, mut frontend, TestOptions { out_dir, js_host, filter, output, reporter, color },
   before_node) -> Tested { analysis, report: Option<TestReport> }` (`test` is a Blood keyword).
-  Needs `TestBackend` (`TestBackend.Js`, `.NoJs`) and writes the report to `std.sys.Stdio` (the
+  Needs `TestBackend` (`TestBackend.Js`, `.NoJs`, `.C(core_c)`) and writes the report to `std.sys.Stdio` (the
   Rust `&mut dyn Write`). `Reporter` (`Plain`, `Pretty`, `Agent`, `Reporter.detect(ReporterContext { in_agent,
   stdout_is_terminal })`), `runs_in_agent()` (needs `std.sys.Env`), `AGENT_ENV_VARS`, `TestReport` (`passed`, `failed`, `is_ok`,
   `exit_code`), `TEST_FAILURE_EXIT_CODE`, `default_test_out_dir(input)`,

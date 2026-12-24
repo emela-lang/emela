@@ -82,3 +82,10 @@ RUSTC_BOOTSTRAP=1 rustc --edition 2021 -O -o /tmp/gen_expected tools/gen_expecte
 
 To move to a new Rust release, rerun both generators with that toolchain, update the version
 test in `unicode_tests.blood`, and run `blood test pkg/bdebug_fmt`.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of Rust standard library (`core::fmt`, `core::unicode`, `str::trim`) and Unicode Character Database; their notices are in `NOTICE.md`.

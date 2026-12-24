@@ -1,0 +1,209 @@
+/// Programs compiled to C, built with cc and run (`tests/run.rs`). Each `tests/programs/NAME.emel`
+/// has the output of the JS target in `NAME.expected` (the exit code, stdout and stderr, written by
+/// running the program with `emela run`), and the C build must give the same. Every run checks for
+/// leaked allocations, and runs again with ASan and UBSan when cc supports them.
+///
+/// The Rust harness is libtest-mimic, one trial per program (`programs_behave_as_on_js::NAME`);
+/// here one test walks every program and reports each one that fails before failing.
+namespace emela.codegen_c.tests.run
+
+priv const PROGRAMS: str = "../crates/emela-codegen-c/tests/programs"
+
+priv struct Expected {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+priv fn parse_expected(text: str) -> Option<Expected> {
+    let head_end = (try text.find("\n--- stdout\n")).ok() ?? return .None
+    let head = text[0..head_end]
+    let rest = text[head_end + 12..]
+    let split = (try rest.find("--- stderr\n")).ok() ?? return .None
+    let code_text: str = if head.starts_with("exit: ") { head[6..].clone() } else { head.clone() }
+    let code = (try std.num.parse_i64(code_text)).ok() ?? return .None
+    .Some(Expected { code: code.to_i32(), stdout: rest[0..split].clone(), stderr: rest[split + 11..].clone() })
+}
+
+/// The programs of `tests/programs`, sorted by name.
+priv fn programs() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let entries = std.sys.Fs.list(PROGRAMS) ?? []
+    for e in entries {
+        if e.name.ends_with(".emel") {
+            out.push((e.name[0..e.name.len() - 5].clone(), "$PROGRAMS/${e.name}"))
+        }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// The program `name` at `path`, built plainly and with the sanitizers in its own directory, gives
+/// its `.expected` result. Returns why not.
+priv fn program_behaves_as_on_js(mut tc: emela.codegen_c.tests.common.Toolchain, name: str, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
+    let src = std.sys.Fs.read_text(path) ?? return .Some("cannot read $path")
+    let expected_text = std.sys.Fs.read_text("${path[0..path.len() - 5]}.expected") ?? return .Some("$name.expected is missing")
+    let .Some(expected) = parse_expected(expected_text) else {
+        return .Some("$name.expected is malformed")
+    }
+    let got = emela.codegen_c.tests.common.run(mut tc, name, src)
+    if got.code == expected.code && got.stdout == expected.stdout && got.stderr == expected.stderr {
+        return .None
+    }
+    .Some("\n$name: expected exit ${expected.code}\n${expected.stdout}${expected.stderr}\ngot exit ${got.code}\n${got.stdout}${got.stderr}")
+}
+
+test "programs_behave_as_on_js" {
+    provide { std.sys.Host } {
+        let tc = emela.codegen_c.tests.common.require()
+        let all = programs()
+        assert !all.is_empty()
+        let failures: Vec<str> = []
+        for (name, path) in all {
+            if program_behaves_as_on_js(mut tc, name, path) is .Some(why) {
+                failures.push(why)
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg("${failures.len()} of ${all.len()} programs differ:${std.text.join(failures, "\n")}")
+        }
+    }
+}
+
+/// The message of the only error compiling `src` (after the prelude) to C.
+priv fn error_of(src: str) -> (emela.codegen_c.CErrorKind, str) needs { std.r#test.Asserts } {
+    match emela.codegen_c.tests.common.to_c("${emela.codegen_c.tests.common.PRELUDE}$src") {
+        .Ok(_) => {
+            std.r#test.fail_msg("compiling should fail")
+            (.Internal, "")
+        }
+        .Err(errors) => {
+            assert errors.len() == 1
+            (errors[0].kind, errors[0].message.clone())
+        }
+    }
+}
+
+/// A string literal for an Emela source: everything outside printable ASCII is escaped.
+priv fn literal(s: str) -> str {
+    let out = "\""
+    let at: u64 = 0
+    while at < s.len() {
+        let d = std.text.decode_char(s, at)
+        let c = d.c
+        if c == 0x22 {
+            out.push("\\\"")
+        } else if c == 0x5c {
+            out.push("\\\\")
+        } else if c == 0x23 {
+            out.push("\\#")
+        } else if c >= 0x20 && c <= 0x7e {
+            out.push(s[at..at + d.len])
+        } else {
+            out.push("\\u{${hex(c.to_u64())}}")
+        }
+        at += d.len
+    }
+    out.push("\"")
+    out
+}
+
+/// `{:x}`.
+priv fn hex(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    if n == 0 {
+        return "0"
+    }
+    let out = ""
+    let x = n
+    while x > 0 {
+        let d = x % 16
+        out = "${digits[d..d + 1]}$out"
+        x /= 16
+    }
+    out
+}
+
+/// Every case of the official `GraphemeBreakTest.txt` (Unicode 17.0.0), the file the WASM runtime
+/// is tested with: `String.length`, `String.chars` and `String.split(s, "")` (with the separator
+/// known only at run time) agree with the graphemes of the case. A failing case prints its index.
+test "official_grapheme_break_test" {
+    provide { std.sys.Host } {
+        let tc = emela.codegen_c.tests.common.require()
+        let cases = grapheme_break_cases()
+        let src = "fn sep(n: Int) -> String { if n < 0 { \",\" } else { \"\" } }\n\nfn check(n: Int, s: String, want: String, len: Int) {\n  got = String.join(String.chars(s), \"\\u{1f}\")\n  split = String.join(String.split(s, sep(n)), \"\\u{1f}\")\n  if got == want && split == want && String.length(s) == len {\n    ()\n  } else {\n    print(Int.to_string(n))\n  }\n}\n\nfn main() {\n"
+        for i in 0..cases.len() {
+            let graphemes = cases[i]
+            src.push("  check($i, ${literal(std.text.join(graphemes, ""))}, ${literal(std.text.join(graphemes, "\u{1f}"))}, ${graphemes.len()})\n")
+        }
+        src.push("}\n")
+        let got = emela.codegen_c.tests.common.run(mut tc, "grapheme_break_test", "${emela.codegen_c.tests.common.PRELUDE}$src")
+        let failed: Vec<str> = []
+        for line in got.stdout.lines() {
+            let n = std.num.parse_u64(line) ?? 0
+            failed.push("case $n: ${bdebug_fmt_cases(cases[n])}")
+        }
+        if !(got.code == 0 && got.stderr.is_empty() && failed.is_empty()) {
+            std.r#test.fail_msg("exit ${got.code}, stderr ${got.stderr}, ${failed.len()} of ${cases.len()} cases failed:\n${std.text.join(failed, "\n")}")
+        }
+    }
+}
+
+priv fn bdebug_fmt_cases(graphemes: [str]) -> str {
+    let parts: Vec<str> = []
+    for g in graphemes {
+        parts.push("\"$g\"")
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// Every case of the file, as the graphemes of the line in order
+/// (`crates/emela-codegen-wasm/tests/common/grapheme_break_test.rs`).
+priv fn grapheme_break_cases() -> Vec<Vec<str>> needs { std.sys.Fs, std.r#test.Asserts } {
+    let text = std.sys.Fs.read_text("../crates/emela-codegen-wasm/data/unicode/17.0.0/GraphemeBreakTest.txt") ?? ""
+    // The vendored test file must be Unicode 17.0.0.
+    assert text.contains("GraphemeBreakTest-17.0.0.txt")
+    let cases: Vec<Vec<str>> = []
+    for raw in text.lines() {
+        let line: str = match (try raw.find("#")).ok() {
+            .Some(at) => raw[0..at].trim()
+            .None => raw.trim()
+        }
+        if line.is_empty() {
+            continue
+        }
+        let graphemes: Vec<str> = []
+        let current = ""
+        for token in line.split(" ") {
+            if token.is_empty() || token == "×" {
+                continue
+            }
+            if token == "÷" {
+                // A break: the cluster so far ends. The first marker comes before any code point.
+                if !current.is_empty() {
+                    graphemes.push(std.mem.take(mut current))
+                }
+                continue
+            }
+            let cp = std.num.parse_u64_radix(token, 16) ?? 0
+            std.text.push_char(mut current, std.text.Char(cp.to_u32()))
+        }
+        // A test line ends with a break.
+        assert current.is_empty()
+        cases.push(graphemes)
+    }
+    // The test file must have all 766 cases.
+    assert cases.len() == 766
+    cases
+}
+
+test "callbacks_to_c_are_rejected" {
+    let (kind, message) = error_of(r#"
+@external(c, "emela_on")
+fn on(f: fn(Int) -> Int) -> () uses {}
+
+fn main() { on(|x| x) }
+"#)
+    assert kind == .Callback
+    assert message == "external function `on` takes a callback, which target `native` does not support yet"
+}

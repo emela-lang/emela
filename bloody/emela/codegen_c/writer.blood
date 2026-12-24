@@ -1,0 +1,318 @@
+/// A writer of C source text.
+///
+/// The emitter says which C construct it writes (a prototype, a declaration, an `if`, a `goto`)
+/// and the writer lays it out: one statement per line, two spaces per level of nesting. The
+/// expressions inside stay strings, built with the helpers at the end of this file
+/// ([[emela.codegen_c.writer.call]], [[emela.codegen_c.writer.signature]],
+/// [[emela.codegen_c.writer.init_list]]) or by the emitter.
+///
+/// Compound statements come in two forms: with a closure for the body (`func`, `if_`, `block`)
+/// when the body only writes, and as `*_begin` / `end` pairs when the body goes back into the
+/// emitter, which holds the writer too.
+namespace emela.codegen_c.writer
+
+/// C source being written, and the current nesting.
+pub struct Writer {
+    priv out: str = ""
+    priv indent: u64 = 0
+}
+
+pub fn Writer.new() -> Writer {
+    Writer {}
+}
+
+/// A writer whose lines start `indent` levels in (a function body).
+pub fn Writer.indented(indent: u64) -> Writer {
+    Writer { out: "", indent }
+}
+
+/// An empty writer at the same nesting, for a part written aside and appended later.
+pub fn Writer.aside(w: Writer) -> Writer {
+    Writer.indented(w.indent)
+}
+
+pub fn Writer.is_empty(w: Writer) -> bool {
+    w.out.is_empty()
+}
+
+/// Appends what `other` wrote, as it is.
+pub fn Writer.append(mut w: Writer, other: Writer) {
+    w.out.push(other.out)
+}
+
+pub fn Writer.finish(move w: Writer) -> str {
+    w.out
+}
+
+priv fn Writer.line(mut w: Writer, text: str) {
+    for _ in 0..w.indent {
+        w.out.push("  ")
+    }
+    w.out.push(text)
+    w.out.push("\n")
+}
+
+/// `head {`, nesting what follows until [[emela.codegen_c.writer.Writer.end]].
+priv fn Writer.open(mut w: Writer, head: str) {
+    w.line("$head {")
+    w.indent += 1
+}
+
+/// The `}` closing the innermost `*_begin`.
+pub fn Writer.end(mut w: Writer) {
+    w.indent -= 1
+    w.line("}")
+}
+
+pub fn Writer.blank(mut w: Writer) {
+    w.out.push("\n")
+}
+
+/// `/* text */`. A `*/` in the text is broken up.
+pub fn Writer.comment(mut w: Writer, text: str) {
+    w.line("/* ${text.replace("*/", "* /")} */")
+}
+
+/// `#include "file"`.
+pub fn Writer.include(mut w: Writer, file: str) {
+    w.line("#include \"$file\"")
+}
+
+/// A line of C that the other methods do not cover (a `typedef`).
+pub fn Writer.raw(mut w: Writer, text: str) {
+    w.line(text)
+}
+
+/// `static SIG;`.
+pub fn Writer.static_proto(mut w: Writer, sig: str) {
+    w.line("static $sig;")
+}
+
+/// `extern SIG;`.
+pub fn Writer.extern_proto(mut w: Writer, sig: str) {
+    w.line("extern $sig;")
+}
+
+/// `SIG { body }`.
+pub fn Writer.func(mut w: Writer, sig: str, body: (mut Writer) -> ()) {
+    w.open(sig)
+    body(mut w)
+    w.end()
+}
+
+/// `SIG {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.func_begin(mut w: Writer, sig: str) {
+    w.open(sig)
+}
+
+/// `static SIG { body }`.
+pub fn Writer.static_func(mut w: Writer, sig: str, body: (mut Writer) -> ()) {
+    w.open("static $sig")
+    body(mut w)
+    w.end()
+}
+
+/// `static SIG {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.static_func_begin(mut w: Writer, sig: str) {
+    w.open("static $sig")
+}
+
+/// An expression statement: `expr;`.
+pub fn Writer.stmt(mut w: Writer, expr: str) {
+    w.line("$expr;")
+}
+
+/// `lhs = rhs;`.
+pub fn Writer.assign(mut w: Writer, lhs: str, rhs: str) {
+    w.line("$lhs = $rhs;")
+}
+
+/// `TY name = init;`, or `TY name;` without an initializer. A pointer type (`char *`) is
+/// written next to the name.
+pub fn Writer.decl(mut w: Writer, ty: str, name: str, init: Option<str>) {
+    let sep: str = if ty.ends_with("*") { "" } else { " " }
+    match init {
+        .Some(value) => w.line("$ty$sep$name = $value;")
+        .None => w.line("$ty$sep$name;")
+    }
+}
+
+/// `return value;`, or `return;`.
+pub fn Writer.ret(mut w: Writer, value: Option<str>) {
+    match value {
+        .Some(v) => w.line("return $v;")
+        .None => w.line("return;")
+    }
+}
+
+/// `goto label;`.
+pub fn Writer.goto(mut w: Writer, label: str) {
+    w.line("goto $label;")
+}
+
+/// `label:;`, at the current nesting.
+pub fn Writer.label(mut w: Writer, label: str) {
+    w.line("$label:;")
+}
+
+/// `label:;` at the start of the line, where it stands out (a resume point).
+pub fn Writer.label_at_margin(mut w: Writer, label: str) {
+    w.out.push("$label:;\n")
+}
+
+/// `if (cond) { then }`.
+pub fn Writer.if_(mut w: Writer, cond: str, then: (mut Writer) -> ()) {
+    w.if_begin(cond)
+    then(mut w)
+    w.end()
+}
+
+/// `if (cond) return value;` on one line.
+pub fn Writer.if_return(mut w: Writer, cond: str, value: Option<str>) {
+    match value {
+        .Some(v) => w.line("if ($cond) return $v;")
+        .None => w.line("if ($cond) return;")
+    }
+}
+
+/// `if (cond) {`, up to [[emela.codegen_c.writer.Writer.else_begin]] or
+/// [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.if_begin(mut w: Writer, cond: str) {
+    w.open("if ($cond)")
+}
+
+/// `for (init; cond; step) { body }`.
+pub fn Writer.for_(mut w: Writer, init: str, cond: str, step: str, body: (mut Writer) -> ()) {
+    w.open("for ($init; $cond; $step)")
+    body(mut w)
+    w.end()
+}
+
+/// `for (init; cond; step) {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.for_begin(mut w: Writer, init: str, cond: str, step: str) {
+    w.open("for ($init; $cond; $step)")
+}
+
+/// `} else {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.else_begin(mut w: Writer) {
+    w.indent -= 1
+    w.open("} else")
+}
+
+/// `{ body }`: a block for its own declarations.
+pub fn Writer.block(mut w: Writer, body: (mut Writer) -> ()) {
+    w.block_begin()
+    body(mut w)
+    w.end()
+}
+
+/// `{`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.block_begin(mut w: Writer) {
+    w.line("{")
+    w.indent += 1
+}
+
+/// `switch (scrutinee) { cases }`. The cases are at the nesting of the `switch`.
+pub fn Writer.switch(mut w: Writer, scrutinee: str, cases: (mut Writer) -> ()) {
+    w.switch_begin(scrutinee)
+    cases(mut w)
+    w.switch_end()
+}
+
+/// `switch (scrutinee) {`, up to [[emela.codegen_c.writer.Writer.switch_end]].
+pub fn Writer.switch_begin(mut w: Writer, scrutinee: str) {
+    w.line("switch ($scrutinee) {")
+}
+
+/// The `}` closing a `switch`.
+pub fn Writer.switch_end(mut w: Writer) {
+    w.line("}")
+}
+
+/// `case key:` without a block, for a case a later label still opens.
+pub fn Writer.case_label(mut w: Writer, key: str) {
+    w.line("case $key:")
+}
+
+/// `case key:` and the body below it, falling through at its end.
+pub fn Writer.case(mut w: Writer, key: str, body: (mut Writer) -> ()) {
+    w.line("case $key:")
+    w.indent += 1
+    body(mut w)
+    w.indent -= 1
+}
+
+/// `case key:`, the body below it written until [[emela.codegen_c.writer.Writer.case_end]].
+pub fn Writer.case_open(mut w: Writer, key: str) {
+    w.line("case $key:")
+    w.indent += 1
+}
+
+/// The end of a case opened with [[emela.codegen_c.writer.Writer.case_open]] or
+/// [[emela.codegen_c.writer.Writer.default_open]]: no line, the nesting goes back.
+pub fn Writer.case_end(mut w: Writer) {
+    w.indent -= 1
+}
+
+/// `case key: {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.case_begin(mut w: Writer, key: str) {
+    w.open("case $key:")
+}
+
+/// `default:` and the body below it.
+pub fn Writer.default_case(mut w: Writer, body: (mut Writer) -> ()) {
+    w.line("default:")
+    w.indent += 1
+    body(mut w)
+    w.indent -= 1
+}
+
+/// `default:`, the body below it written until [[emela.codegen_c.writer.Writer.case_end]].
+pub fn Writer.default_open(mut w: Writer) {
+    w.line("default:")
+    w.indent += 1
+}
+
+/// `default: {`, up to [[emela.codegen_c.writer.Writer.end]].
+pub fn Writer.default_begin(mut w: Writer) {
+    w.open("default:")
+}
+
+/// `default: expr;` on one line.
+pub fn Writer.default_stmt(mut w: Writer, expr: str) {
+    w.line("default: $expr;")
+}
+
+/// `name(a, b)`.
+pub fn call(name: str, args: [str]) -> str {
+    "$name(${join(args)})"
+}
+
+/// `RET name(PARAMS)`, with `void` for no parameters.
+pub fn signature(ret: str, name: str, params: [str]) -> str {
+    let joined = join(params)
+    let shown: str = if joined.is_empty() { "void" } else { joined }
+    "$ret $name($shown)"
+}
+
+/// `TY name`, a parameter.
+pub fn param(ty: str, name: str) -> str {
+    "$ty $name"
+}
+
+/// `{a, b}`, an initializer.
+pub fn init_list(items: [str]) -> str {
+    "{${join(items)}}"
+}
+
+/// The items separated by `, `.
+pub fn join(items: [str]) -> str {
+    let out = ""
+    for i in 0..items.len() {
+        if i > 0 {
+            out.push(", ")
+        }
+        out.push(items[i])
+    }
+    out
+}
