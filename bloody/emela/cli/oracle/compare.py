@@ -15,7 +15,8 @@ Cases:
   `run` (when the oracle's build succeeds; not for `NOT_RUN`), `test` (when there are `@test`
   functions); the same `build`, `run` and `test` with `--target native` (commands `build-native`,
   `run-native` and `test-native`: the C compiler of the machine builds both outputs, and the
-  executable is compared too); projects also get `doc`, `doc --format md --out-dir docs` and
+  executable is compared too); the same with `--target wasm` (`build-wasm`, `run-wasm` and
+  `test-wasm`: the component is compared, and runs with the machine's wasmtime); projects also get `doc`, `doc --format md --out-dir docs` and
   `doctor`. A file's
   lines `# experimental: <name>` add `--experimental-<name>` to check, build, run and test. A
   file's case directory is a copy of the directory that holds it, so its imports resolve;
@@ -304,12 +305,15 @@ def input_cases():
             Case("doctor", rel, ["doctor", "--format", "json"], p),
         ]
         cases.append(Case("build-native", rel, ["build", "--target", "native"], p))
+        cases.append(Case("build-wasm", rel, ["build", "--target", "wasm"], p))
         if not not_run(p):
             cases.append(Case("run", rel, ["run"], p, timeout=TIMEOUT, repeat=True))
             cases.append(Case("run-native", rel, ["run", "--target", "native"], p, timeout=TIMEOUT, repeat=True))
+            cases.append(Case("run-wasm", rel, ["run", "--target", "wasm"], p, timeout=TIMEOUT, repeat=True))
         if has_tests(p):
             cases.append(Case("test", rel, ["test"], p, timeout=TIMEOUT, repeat=True))
             cases.append(Case("test-native", rel, ["test", "--target", "native"], p, timeout=TIMEOUT, repeat=True))
+            cases.append(Case("test-wasm", rel, ["test", "--target", "wasm"], p, timeout=TIMEOUT, repeat=True))
     for f in files:
         rel = os.path.relpath(f, REPO)
         src = os.path.dirname(f)
@@ -325,14 +329,19 @@ def input_cases():
             Case("fmt", rel, ["fmt", "--check", "-"], None, stdin=text),
             Case("build", rel, ["build", name, "--target", "js"] + flags, src),
             Case("build-native", rel, ["build", name, "--target", "native"] + flags, src),
+            Case("build-wasm", rel, ["build", name, "--target", "wasm"] + flags, src),
         ]
         if not not_run(f):
             cases.append(Case("run", rel, ["run", name] + flags, src, timeout=TIMEOUT, repeat=True))
             cases.append(Case("run-native", rel, ["run", name, "--target", "native"] + flags, src,
                               timeout=TIMEOUT, repeat=True))
+            cases.append(Case("run-wasm", rel, ["run", name, "--target", "wasm"] + flags, src,
+                              timeout=TIMEOUT, repeat=True))
         if has_tests(f):
             cases.append(Case("test", rel, ["test", name] + flags, src, timeout=TIMEOUT, repeat=True))
             cases.append(Case("test-native", rel, ["test", name, "--target", "native"] + flags, src,
+                              timeout=TIMEOUT, repeat=True))
+            cases.append(Case("test-wasm", rel, ["test", name, "--target", "wasm"] + flags, src,
                               timeout=TIMEOUT, repeat=True))
     return cases
 

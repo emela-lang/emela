@@ -5,10 +5,9 @@
 /// stdio, environment and file system implicitly; here they are services: `main` provides the
 /// host and the commands name what they need.
 ///
-/// The target `wasm` is not ported yet (milestone 2): its backends are
-/// [[emela.cli.Backend.Unported]] and [[emela.cli.TestBackend.Unported]], which report that as an
-/// error once the program has been checked, so every diagnostic before the backend is the same as
-/// the Rust binary's.
+/// Each target picks its backend where the Rust binary does: `js` [[emela.driver.Backend.Js]],
+/// `native` [[emela.driver.Backend.C]] (with a status line while the C compiler runs) and `wasm`
+/// [[emela.driver.Backend.Wasm]], and their test counterparts.
 namespace emela.cli
 
 /// The exit status of a command that reported errors.
@@ -180,7 +179,7 @@ pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimen
                 .Some(w) => provide { StatusLine.To(w), emela.driver.Backend.C(native(optimize)), Backend.Native } { emela.driver.build(input, mut frontend, out) }
                 .None => provide { StatusLine.Hidden, emela.driver.Backend.C(native(optimize)), Backend.Native } { emela.driver.build(input, mut frontend, out) }
             }
-            _ => provide { Backend.Unported(target) } { emela.driver.build(input, mut frontend, out) }
+            .Wasm => provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { emela.driver.build(input, mut frontend, out) }
         }
         report(built.analysis)
     }
@@ -199,7 +198,7 @@ pub fn run(path: str, out_dir: Option<str>, flag: Option<TargetArg>, args: Vec<s
                     .Some(w) => provide { StatusLine.To(w), emela.driver.Backend.C(native(optimize)), Backend.Native } { run_with(input, options, target, optimize) }
                     .None => provide { StatusLine.Hidden, emela.driver.Backend.C(native(optimize)), Backend.Native } { run_with(input, options, target, optimize) }
                 }
-                _ => provide { Backend.Unported(target) } { run_with(input, options, target, optimize) }
+                .Wasm => provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { run_with(input, options, target, optimize) }
             }
         }
     }
@@ -261,7 +260,7 @@ pub fn r#test(path: str, filter: Option<str>, out_dir: Option<str>, flag: Option
                     .Some(w) => provide { StatusLine.To(w), emela.driver.TestBackend.C(native(optimize)), TestBackend.Native } { test_with(input, options, target, optimize) }
                     .None => provide { StatusLine.Hidden, emela.driver.TestBackend.C(native(optimize)), TestBackend.Native } { test_with(input, options, target, optimize) }
                 }
-                _ => provide { TestBackend.Unported(target) } { test_with(input, options, target, optimize) }
+                .Wasm => provide { emela.driver.TestBackend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { test_with(input, options, target, optimize) }
             }
         }
     }
@@ -539,50 +538,6 @@ pub layer TestBackend.Native: emela.driver.TestBackend needs { emela.driver.Test
         built
     }
     ..
-}
-
-/// The backend of a target that is not ported yet (milestone 2): the program is checked and
-/// lowered as for any target, and emitting it is an error.
-pub layer Backend.Unported(target: emela.driver.Target): emela.driver.Backend {
-    fn emit(module: emela.core.Module, analysis: emela.driver.Analysis) -> Result<emela.driver.BuildOutput, Vec<emela.driver.Diagnostic>> {
-        .Err([unported(target)])
-    }
-
-    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
-        .Ok(entry.clone())
-    }
-
-    fn runner() -> emela.driver.Runner {
-        if target == .Wasm { .Wasmtime } else { .Native }
-    }
-}
-
-/// [[emela.cli.Backend.Unported]] for tests.
-pub layer TestBackend.Unported(target: emela.driver.Target): emela.driver.TestBackend {
-    fn test_names(program: emela.driver.TestModule) -> Vec<str> {
-        let names: Vec<str> = []
-        for t in program.tests {
-            names.push(t.name.clone())
-        }
-        names
-    }
-
-    fn emit_tests(program: emela.driver.TestModule, selected: Vec<u64>, analysis: emela.driver.Analysis) -> Result<emela.driver.BuildOutput, Vec<emela.driver.Diagnostic>> {
-        .Err([unported(target)])
-    }
-
-    fn finish(out_dir: str, entry: str) -> Result<str, Vec<emela.driver.Diagnostic>> {
-        .Ok(entry.clone())
-    }
-
-    fn runner() -> emela.driver.Runner {
-        if target == .Wasm { .Wasmtime } else { .Native }
-    }
-}
-
-/// The error of a target whose backend is not ported yet.
-pub fn unported(target: emela.driver.Target) -> emela.driver.Diagnostic {
-    emela.driver.Diagnostic.error("target `${target.name()}` is not ported to the Blood implementation yet")
 }
 
 /// Writes `text` to the file at `path`, creating it or truncating it in place (Rust's

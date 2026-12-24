@@ -606,3 +606,32 @@ symbols. Every package that depends on `emela.lir`, directly or through another 
 through `emela.driver`), has to say `allow_ffi: true`, as `emela.codegen_js` already needed.
 Workaround: `Dep { name: "emela.lir", allow_ffi: true }` in `emela.codegen_c`, `emela.driver` and
 `emela.cli`.
+
+## Wasm backend
+
+What got in the way while porting `backend/wasm.rs`, `tests/targets/wasm{,_examples}.rs`,
+`tests/wasm_{corpus,parity}.rs` and the WASM halves of `tests/opt/*`.
+
+### `blood test` accepts what `blood check` refuses: returning a borrowed `for` element
+
+```blood
+priv fn skip_of(name: str) -> Option<Skipped> {
+    for skip in all_skips() {
+        if skip.names.contains(name) {
+            return .Some(skip)   // refused by check: `skip` is a `for` element the loop borrows
+        }
+    }
+    .None
+}
+```
+
+`blood test` on the file ran and passed the tests that call it; only `blood check` / `blood lint`
+refused the definition. Workaround: `return .Some(skip.clone())`. Run `blood check` on a test
+file before committing it, not only `blood test`.
+
+### Output files are written with mode 0600
+
+`write_files` writes with `std.sys.Fs.write`, which leaves `main.wasm` (and `main.mjs`, `main.c`,
+...) as `rw-------`; the oracle's `fs::write` gives `rw-r--r--` under umask 022. The contents
+match, the mode bits do not (the CLI comparison script compares contents only). No workaround
+yet: `std.sys` has no way to create a file honouring the umask.

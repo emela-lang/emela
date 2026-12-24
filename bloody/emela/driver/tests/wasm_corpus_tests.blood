@@ -1,0 +1,282 @@
+/// The native target's acceptance corpus (`crates/emela-codegen-c/tests/programs`) run on the WASM
+/// target.
+///
+/// Each `NAME.emel` has `NAME.expected`, the exit code, stdout and stderr of the JS target. The
+/// WASM run must give the same result. The corpus declares `print` with `@external(js, ...)` and
+/// `@external(c, ...)`. The WASM target supports only the externals of `Std`, so this harness
+/// replaces the declaration with a function that prints through `Std.Console` and
+/// `SystemConsole`, just as the C test's helper provides the C implementation.
+///
+/// The target does not support every feature of the corpus yet. The skips are grouped by feature
+/// below, so a program is skipped for one known reason rather than by one growable blocklist.
+/// `skipped_programs_still_fail` reruns every skipped program: one that now matches its
+/// `.expected` fails the test, so a skip cannot outlive the feature it waits for. It also checks
+/// that the failure still has the expected message, so a skip cannot hide a different bug.
+///
+/// Needs wasmtime 49 or later (`EMELA_WASMTIME` or `wasmtime`); the tests are skipped with a
+/// message when it cannot start or is older.
+///
+/// The Rust harness is libtest-mimic (`harness = false`) with one trial per program
+/// (`programs_behave_as_on_js::NAME`); here `programs_behave_as_on_js` is one test that runs every
+/// program and reports every one that fails.
+namespace emela.driver.tests.wasm_corpus
+
+/// One feature the WASM target does not have yet, and the corpus programs that use it.
+priv struct CorpusSkipped {
+    /// The feature the programs need (shown in the skip message).
+    feature: str
+    /// Why the WASM target cannot run them yet.
+    reason: str
+    /// A diagnostic or runtime message that must still appear while the feature is missing. Each
+    /// names this feature (its own diagnostic, or its missing host function), so a failure from
+    /// another missing feature does not keep the skip.
+    expected_failures: Vec<str>
+    programs: Vec<str>
+}
+
+/// The corpus programs whose feature the WASM target does not support yet.
+priv fn corpus_skipped() -> Vec<CorpusSkipped> {
+    [
+        // The program's own `sleep` is a custom `suspend fn` external with no WASM host (the
+        // `Std.Clock` host only covers the bundled handler), and its races need fibers.
+        CorpusSkipped {
+            feature: "custom sleep host and fiber"
+            reason: "the program's `sleep` has no WASM host, and its races need fibers"
+            expected_failures: ["has no `@external(wasm, ...)` for target `wasm`"]
+            programs: ["suspend_external"]
+        },
+        // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
+        // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
+        CorpusSkipped {
+            feature: "custom external host"
+            reason: "the program's own external functions have no WASM host"
+            expected_failures: ["has no `@external(wasm, ...)` for target `wasm`"]
+            programs: ["unsigned_external"]
+        },
+    ]
+}
+
+/// What a program did: its exit code, stdout and stderr (the Rust `Outcome` tuple, and the
+/// `Expected` it is compared with).
+@derive(Eq, Show)
+priv struct CorpusOutcome {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+/// `exit: N`, `--- stdout`, `--- stderr`: the format the C corpus test parses.
+priv fn corpus_parse_expected(text: str) -> CorpusOutcome needs { std.r#test.Asserts } {
+    let .Some((head, rest)) = corpus_split_once(text, "\n--- stdout\n") else {
+        std.r#test.fail_msg("an exit line")
+        return CorpusOutcome { code: 0, stdout: "", stderr: "" }
+    }
+    let .Some((stdout, stderr)) = corpus_split_once(rest, "--- stderr\n") else {
+        std.r#test.fail_msg("a stderr section")
+        return CorpusOutcome { code: 0, stdout: "", stderr: "" }
+    }
+    let number: str = if head.starts_with("exit: ") { head["exit: ".len()..].clone() } else { head.clone() }
+    let code: i32 = match (try std.num.parse_i64(number)).ok() {
+        .Some(n) if n >= std.i32.MIN.to_i64() && n <= std.i32.MAX.to_i64() => n.to_i32()
+        _ => {
+            std.r#test.fail_msg("an exit code")
+            0
+        }
+    }
+    CorpusOutcome { code, stdout, stderr }
+}
+
+/// Rust's `str::split_once`.
+priv fn corpus_split_once(text: str, sep: str) -> Option<(str, str)> {
+    match (try text.find(sep)).ok() {
+        .Some(at) => .Some((text[..at].clone(), text[at + sep.len()..].clone()))
+        .None => .None
+    }
+}
+
+/// The corpus directory.
+priv const CORPUS_DIR: str = "../crates/emela-codegen-c/tests/programs"
+
+/// The corpus programs (name, path), sorted by name.
+priv fn corpus_programs() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(CORPUS_DIR)? {
+        if entry.name.ends_with(".emel") && entry.name.len() > ".emel".len() {
+            names.push(entry.name[..entry.name.len() - ".emel".len()].clone())
+        }
+    }
+    names.sort()
+    assert !names.is_empty()
+    let programs: Vec<(str, str)> = []
+    for name in names {
+        programs.push((name.clone(), "$CORPUS_DIR/$name.emel"))
+    }
+    programs
+}
+
+priv fn corpus_skip_of(name: str) -> Option<CorpusSkipped> {
+    for skip in corpus_skipped() {
+        if skip.programs.contains(name) {
+            return .Some(skip.clone())
+        }
+    }
+    .None
+}
+
+/// Replaces the corpus `print` external with a function that writes the line through
+/// `Std.Console` (whose WASI 0.3 stdout host the WASM target provides) and imports `Std.Console`.
+/// Programs without `print` (for example `core_bool`) are returned unchanged.
+priv fn corpus_with_wasm_print(src: str) -> str {
+    let lines = emela.driver.tests.wasm_common.rust_lines(src)
+    let has_print = for line in lines {
+        if line.starts_with("fn print(") {
+            break true
+        }
+    } else {
+        false
+    }
+    if !has_print {
+        return src.clone()
+    }
+    let out = "import Std.Console.{Console, SystemConsole}\n"
+    let attributes: Vec<str> = []
+    for line in lines {
+        if line.starts_with("@external(") {
+            attributes.push(line.clone())
+            continue
+        }
+        if line.starts_with("fn print(") {
+            out.push("fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n")
+        } else {
+            for attribute in attributes {
+                out.push(attribute)
+                out.push("\n")
+            }
+            out.push(line)
+            out.push("\n")
+        }
+        attributes.clear()
+    }
+    out
+}
+
+/// Runs `src` on the WASM target, or returns the diagnostics that stopped it.
+priv fn corpus_run_wasm(name: str, src: str) -> Result<CorpusOutcome, emela.driver.Analysis> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm-corpus")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    // A program enables experimental features with lines `# experimental: <name>`
+    // (`[intro.experimental]`).
+    let manifest = emela.driver.tests.wasm_common.experimental_manifest(src)
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", manifest), ("app/src/main.emel", src.clone())])
+    let options = emela.driver.RunOptions { out_dir: emela.driver.tests.wasm_common.out_dir(tmp, "corpus", name), js_host: emela.driver.wasmtime_program(), args: [], output: .Capture }
+    let ran = provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()), emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Timeout(emela.driver.tests.wasm_common.PROGRAM_TIMEOUT) } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Lower.default().with_target(.Wasm)
+        emela.driver.run(input, mut frontend, options) { _, _ => () }
+    }
+    match ran.output {
+        .Some(output) if !ran.analysis.has_errors() => .Ok(CorpusOutcome {
+            code: output.code
+            stdout: emela.driver.tests.wasm_common.lossy(output.stdout)
+            stderr: emela.driver.tests.wasm_common.lossy(output.stderr)
+        })
+        _ => .Err(ran.analysis)
+    }
+}
+
+/// The `.expected` file of the program at `path` (`NAME.emel`).
+priv fn corpus_expected(name: str, path: str) -> CorpusOutcome needs { std.sys.Fs, std.r#test.Asserts } {
+    let expected_path = "${path[..path.len() - ".emel".len()]}.expected"
+    let text = std.sys.Fs.read_text(expected_path) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            std.r#test.fail_msg("$name.expected is missing")
+            return CorpusOutcome { code: 0, stdout: "", stderr: "" }
+        }
+    }
+    corpus_parse_expected(text)
+}
+
+/// The program `name` at `path` gives its `.expected` result on the WASM target: `.None`, or why
+/// not (the Rust `program_behaves_as_on_js`, which panics with the message).
+priv fn corpus_program_behaves_as_on_js(name: str, path: str) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed, emela.driver.Diagnostic } {
+    let src = std.sys.Fs.read_text(path)?
+    let expected = corpus_expected(name, path)
+    match corpus_run_wasm(name, corpus_with_wasm_print(src))? {
+        .Ok(got) => if got == expected {
+            .None
+        } else {
+            .Some("\n$name: expected exit ${expected.code}\n${expected.stdout}${expected.stderr}\ngot exit ${got.code}\n${got.stdout}${got.stderr}")
+        }
+        .Err(analysis) => .Some("\n$name: WASM did not build:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+    }
+}
+
+/// Every corpus program that is not skipped gives its `.expected` result on the WASM target.
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
+test "programs_behave_as_on_js" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.wasm_common.have_wasmtime() {
+            return
+        }
+        let failures: Vec<str> = []
+        // A skipped program is not a test of its own: `skipped_programs_still_fail` runs it.
+        for program in corpus_programs()? {
+            if corpus_skip_of(program.0).is_some() {
+                continue
+            }
+            if corpus_program_behaves_as_on_js(program.0, program.1)? is .Some(failure) {
+                failures.push(failure)
+            }
+        }
+        std.test.assert_msg(failures.is_empty(), std.text.join(failures, "\n\n"))
+    }
+}
+
+/// Every skip names a corpus program, and no skipped program matches its `.expected` yet: once it
+/// does, the feature landed and the entry must be removed from the skips. A program that now
+/// fails for a different reason also fails the test, so the skip stays tied to its feature.
+test "skipped_programs_still_fail" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.wasm_common.have_wasmtime() {
+            return
+        }
+        let failures: Vec<str> = []
+        for skip in corpus_skipped() {
+            for name in skip.programs {
+                let path = "$CORPUS_DIR/$name.emel"
+                if !std.sys.Fs.exists(path)? {
+                    failures.push("$name (${skip.feature}) is not in the corpus: remove it from the skip list")
+                    continue
+                }
+                let src = corpus_with_wasm_print(std.sys.Fs.read_text(path)?)
+                let expected = corpus_expected(name, path)
+                match corpus_run_wasm(name, src)? {
+                    .Ok(got) if got == expected => failures.push("$name now matches its expected output on WASM: the ${skip.feature} skip is stale")
+                    .Ok(got) => {
+                        let text = "${got.stdout}${got.stderr}"
+                        if !emela.driver.tests.wasm_common.matches_any(text, skip.expected_failures) {
+                            failures.push("$name (${skip.feature}) still fails, but not with the expected message:\n$text")
+                        }
+                    }
+                    .Err(analysis) => {
+                        let diagnostics = emela.driver.tests.wasm_common.messages(analysis)
+                        if !emela.driver.tests.wasm_common.matches_any(diagnostics, skip.expected_failures) {
+                            failures.push("$name (${skip.feature}) still fails, but not with the expected message:\n$diagnostics")
+                        }
+                    }
+                }
+            }
+        }
+        std.test.assert_msg(failures.is_empty(), "\n${std.text.join(failures, "\n\n")}")
+    }
+}
+
+/// Every skip category names its feature and the failure that must still be present, so an entry
+/// cannot be an unexplained exclusion.
+test "skip_categories_are_explained" {
+    for skip in corpus_skipped() {
+        assert !skip.feature.is_empty()
+        assert !skip.reason.is_empty()
+        assert !skip.expected_failures.is_empty()
+    }
+}

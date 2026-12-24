@@ -9,7 +9,7 @@
 /// inline the read-only function before the LIR stage.
 ///
 /// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM test waits for the WASM backend.
+/// The WASM tests run with emela.driver.CoreWasm and wait for emela.codegen_wasm.
 namespace emela.driver.tests.opt.borrow_opt
 
 /// A read-only function over a heap list, called twice with the same argument.
@@ -133,9 +133,25 @@ test "the_narrowed_signature_keeps_native_behaviour_and_leaks_nothing" {
 }
 
 /// The same program on WASM: the borrow build keeps the observable result and the emitted
-/// component differs from the owned build's. It needs `CoreWasm`.
-@skip("pending: wasm backend (CoreWasm is not ported)")
+/// component differs from the owned build's.
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "the_borrow_flag_keeps_wasm_behaviour" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-borrow-opt")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "wasm", PROGRAM)?
+        let default = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(owned_options()), std.path.join(tmp.path(), "wasm-owned"))
+        let borrow = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(borrow_options()), std.path.join(tmp.path(), "wasm-borrow"))
+        // the default build fails
+        assert default.outcome.code == 0
+        // the borrow build fails
+        assert borrow.outcome.code == 0
+        // the borrow build changed what the program observes
+        assert default.outcome == borrow.outcome
+        // the borrow flag did not reach the WASM backend
+        assert default.wasm != borrow.wasm
+    }
 }

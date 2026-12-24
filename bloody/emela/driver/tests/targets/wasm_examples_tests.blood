@@ -1,0 +1,320 @@
+/// The examples (`examples/*`) on the JS and the WASM target (spec chapter 16: every target gives
+/// the same observable result). Each run compares the exit code, stdout and stderr, and each
+/// example's `@test` results must agree too. This mirrors `parity.rs` (JS against C) for WASM
+/// without repeating the inline programs of `wasm_parity.rs`.
+///
+/// The examples whose features the WASM target does not have yet are grouped by feature below.
+/// `skipped_examples_still_fail` runs them on WASM (and, once the run matches JS, their tests)
+/// and checks that the expected failure is still present: an example that now matches JS makes
+/// the test fail, and one that fails for another reason does too, so a skip cannot outlive its
+/// feature or hide a different bug.
+///
+/// Needs node (`EMELA_JS_HOST` or `node`) and wasmtime 49 or later (`EMELA_WASMTIME` or `wasmtime`);
+/// without wasmtime the tests are skipped with a message.
+namespace emela.driver.tests.targets.wasm_examples
+
+/// One feature the WASM target does not have yet, and the examples that use it.
+priv struct ExamplesSkipped {
+    feature: str
+    reason: str
+    /// A diagnostic or runtime message that must still appear while the feature is missing. Each
+    /// names this feature (its missing host function, or its own diagnostic), so a failure from
+    /// another missing feature does not keep the skip.
+    expected_failures: Vec<str>
+    examples: Vec<str>
+}
+
+/// The examples whose feature the WASM target does not support yet.
+///
+/// `http` also uses Console, which is available now; it stays skipped for its own feature below.
+priv fn examples_skipped() -> Vec<ExamplesSkipped> {
+    [ExamplesSkipped {
+        feature: "http"
+        reason: "the client of Std.Http (SystemHttp) has no WASM host yet"
+        expected_failures: ["external function `host_request` has no `@external(wasm, ...)` for target `wasm`"]
+        examples: ["http"]
+    }]
+}
+
+/// The directory of the examples.
+priv const EXAMPLES_DIR: str = "../examples"
+
+/// What a run did: its exit code, stdout and stderr (the Rust `Outcome` tuple).
+@derive(Eq, Show)
+priv struct ExamplesOutcome {
+    code: i32
+    stdout: str
+    stderr: str
+}
+
+/// The Rust `Debug` of the `(code, stdout, stderr)` tuple, for the failure messages.
+priv fn examples_show(o: ExamplesOutcome) -> str {
+    "(${o.code}, ${std.text.show(o.stdout)}, ${std.text.show(o.stderr)})"
+}
+
+/// The Rust `Debug` of a list of `(name, outcome)` test results, for the failure messages.
+priv fn examples_show_tests(results: Vec<(str, emela.driver.TestOutcome)>) -> str {
+    let parts: Vec<str> = []
+    for r in results {
+        parts.push("(${std.text.show(r.0)}, ${std.text.show(r.1)})")
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// A fresh temporary working directory for the child node/wasmtime process (the Rust
+/// `in_temp_cwd`). Each call gets its own directory, so examples that write files cannot see or
+/// delete each other's files; removing `tmp` removes it.
+priv fn examples_cwd(tmp: std.r#test.TempDir, name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = emela.driver.tests.wasm_common.out_dir(tmp, "examples-cwd", name)
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+/// Runs the project at `path` on `target`: its exit code, stdout and stderr, or the diagnostics
+/// that stopped it. The child runs in a fresh working directory.
+priv fn examples_run_on(path: str, target: emela.driver.Target, name: str) -> Result<ExamplesOutcome, emela.driver.Analysis> needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm-examples")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let cwd = examples_cwd(tmp, "run-${target.name()}-$name")?
+    let js_host: str = if target == .Wasm { emela.driver.wasmtime_program() } else { emela.driver.js_host_program() }
+    let options = emela.driver.RunOptions { out_dir: emela.driver.tests.wasm_common.out_dir(tmp, "examples", "$name-${target.name()}"), js_host, args: [], output: .Capture }
+    let ran = provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(emela.driver.tests.wasm_common.PROGRAM_TIMEOUT) } {
+        let input = emela.driver.Input.resolve(path)?
+        let frontend = emela.driver.Lower.default().with_target(target)
+        match target {
+            .Wasm => provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()) } {
+                emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+            // This test compares js and wasm.
+            _ => provide { emela.driver.Backend.Js } {
+                emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+        }
+    }
+    match ran.output {
+        .Some(output) if !ran.analysis.has_errors() => .Ok(ExamplesOutcome {
+            code: output.code
+            stdout: emela.driver.tests.wasm_common.lossy(output.stdout)
+            stderr: emela.driver.tests.wasm_common.lossy(output.stderr)
+        })
+        _ => .Err(ran.analysis)
+    }
+}
+
+/// The test results of the project at `path` on `target`, as (name, outcome).
+priv fn examples_test_on(path: str, target: emela.driver.Target, name: str) -> Result<Vec<(str, emela.driver.TestOutcome)>, emela.driver.Analysis> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm-examples")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let cwd = examples_cwd(tmp, "test-${target.name()}-$name")?
+    let js_host: str = if target == .Wasm { emela.driver.wasmtime_program() } else { emela.driver.js_host_program() }
+    let options = emela.driver.TestOptions { out_dir: emela.driver.tests.wasm_common.out_dir(tmp, "examples", "$name-test-${target.name()}"), js_host, filter: .None, output: .Capture, reporter: .Plain, color: false }
+    let tested = provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.ProgramSettings.Cwd(cwd.clone()), emela.driver.ProgramSettings.Timeout(emela.driver.tests.wasm_common.PROGRAM_TIMEOUT) } {
+        let input = emela.driver.Input.resolve(path)?
+        let frontend = emela.driver.LowerTests.default().with_target(target)
+        match target {
+            .Wasm => provide { emela.driver.TestBackend.Wasm(emela.driver.CoreWasm.default()) } {
+                emela.driver.r#test(input, mut frontend, options) { _ => () }
+            }
+            // This test compares js and wasm.
+            _ => provide { emela.driver.TestBackend.Js } {
+                emela.driver.r#test(input, mut frontend, options) { _ => () }
+            }
+        }
+    }
+    match tested.report {
+        .Some(report) if !tested.analysis.has_errors() => {
+            let results: Vec<(str, emela.driver.TestOutcome)> = []
+            for r in report.results {
+                results.push((r.name.clone(), r.outcome.clone()))
+            }
+            .Ok(results)
+        }
+        _ => .Err(tested.analysis)
+    }
+}
+
+/// The examples (name, directory): the directories of `examples/` with a `Pome.toml`, sorted.
+priv fn examples_list() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asserts } fails { std.sys.IoError } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(EXAMPLES_DIR)? {
+        if std.sys.Fs.exists("$EXAMPLES_DIR/${entry.name}/Pome.toml")? {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort()
+    assert !names.is_empty()
+    let dirs: Vec<(str, str)> = []
+    for name in names {
+        dirs.push((name.clone(), "$EXAMPLES_DIR/$name"))
+    }
+    dirs
+}
+
+/// Examples that are HTTP services: `emela run` starts a server that does not end, so only their
+/// `@test` results are compared here. `http_service_tests.blood` compares the servers.
+priv fn examples_services() -> Vec<str> {
+    ["http-service"]
+}
+
+priv fn examples_skip_of(name: str) -> Option<ExamplesSkipped> {
+    for skip in examples_skipped() {
+        if skip.examples.contains(name) {
+            return .Some(skip.clone())
+        }
+    }
+    .None
+}
+
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
+test "examples_run_the_same_on_js_and_wasm" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.wasm_common.have_wasmtime() {
+            return
+        }
+        let failures: Vec<str> = []
+        for example in examples_list()? {
+            let name = example.0
+            let dir = example.1
+            if examples_skip_of(name) is .Some(skip) {
+                std.sys.Stdio.eprintln("skipping $name (${skip.feature}): ${skip.reason}")
+                continue
+            }
+            if examples_services().contains(name) {
+                continue
+            }
+            let js = match examples_run_on(dir, .Js, name)? {
+                .Ok(js) => js
+                .Err(analysis) => {
+                    std.r#test.fail_msg("$name does not run on JS:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+                    return
+                }
+            }
+            match examples_run_on(dir, .Wasm, name)? {
+                .Ok(on_wasm) if on_wasm == js => {}
+                .Ok(on_wasm) => failures.push("$name: JS gives ${examples_show(js)}\nWASM gives ${examples_show(on_wasm)}")
+                .Err(analysis) => failures.push("$name does not build on WASM:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+            }
+        }
+        std.test.assert_msg(failures.is_empty(), "\n${std.text.join(failures, "\n\n")}")
+    }
+}
+
+@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
+test "example_tests_give_the_same_results_on_js_and_wasm" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.wasm_common.have_wasmtime() {
+            return
+        }
+        let failures: Vec<str> = []
+        for example in examples_list()? {
+            let name = example.0
+            let dir = example.1
+            if examples_skip_of(name).is_some() {
+                continue
+            }
+            let js = match examples_test_on(dir, .Js, name)? {
+                .Ok(js) => js
+                .Err(analysis) => {
+                    std.r#test.fail_msg("the tests of $name fail on JS:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+                    return
+                }
+            }
+            match examples_test_on(dir, .Wasm, name)? {
+                .Ok(on_wasm) if on_wasm == js => {}
+                .Ok(on_wasm) => failures.push("$name: JS gives ${examples_show_tests(js)}\nWASM gives ${examples_show_tests(on_wasm)}")
+                .Err(analysis) => failures.push("the tests of $name do not build on WASM:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+            }
+        }
+        std.test.assert_msg(failures.is_empty(), "\n${std.text.join(failures, "\n\n")}")
+    }
+}
+
+/// The `@test` results on WASM that differ from JS, one `name: outcome` per line, so a skip can
+/// check the failure is its own.
+priv fn examples_differing_tests(js: Vec<(str, emela.driver.TestOutcome)>, wasm: Vec<(str, emela.driver.TestOutcome)>) -> str {
+    let lines: Vec<str> = []
+    for result in wasm {
+        if !js.contains(result) {
+            lines.push("${result.0}: ${std.text.show(result.1)}")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Every skip names an example, and one that now runs (and whose tests run) on WASM makes this
+/// fail: once the run and the `@test` results agree with JS, the feature landed and the entry
+/// must be removed from the skips. A different failure also fails, so the skip stays tied to its
+/// feature.
+test "skipped_examples_still_fail" {
+    provide { std.sys.Host } {
+        if !emela.driver.tests.wasm_common.have_wasmtime() {
+            return
+        }
+        let failures: Vec<str> = []
+        for skip in examples_skipped() {
+            for name in skip.examples {
+                let dir = "$EXAMPLES_DIR/$name"
+                if !std.sys.Fs.exists("$dir/Pome.toml")? {
+                    failures.push("$name (${skip.feature}) is not an example: remove it from the skip list")
+                    continue
+                }
+                let on_wasm = match examples_run_on(dir, .Wasm, name)? {
+                    .Err(analysis) => {
+                        let message = emela.driver.tests.wasm_common.messages(analysis)
+                        if !emela.driver.tests.wasm_common.matches_any(message, skip.expected_failures) {
+                            failures.push("$name (${skip.feature}) fails for another reason:\n$message")
+                        }
+                        continue
+                    }
+                    .Ok(on_wasm) => on_wasm
+                }
+                let js = match examples_run_on(dir, .Js, name)? {
+                    .Ok(js) => js
+                    .Err(analysis) => {
+                        std.r#test.fail_msg("$name does not run on JS:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+                        return
+                    }
+                }
+                if on_wasm != js {
+                    let text = "${on_wasm.stdout}${on_wasm.stderr}"
+                    if !emela.driver.tests.wasm_common.matches_any(text, skip.expected_failures) {
+                        failures.push("$name (${skip.feature}) fails for another reason:\n$text")
+                    }
+                    continue
+                }
+
+                // The run matches JS; the tests must match too for the skip to be stale.
+                let wasm_tests = examples_test_on(dir, .Wasm, name)?
+                let js_tests = match examples_test_on(dir, .Js, name)? {
+                    .Ok(js_tests) => js_tests
+                    .Err(analysis) => {
+                        std.r#test.fail_msg("the tests of $name do not run on JS:\n${emela.driver.tests.wasm_common.messages(analysis)}")
+                        return
+                    }
+                }
+                let text = match wasm_tests {
+                    .Ok(on_wasm_tests) if on_wasm_tests == js_tests => {
+                        failures.push("$name now matches JS on WASM (run and @test): the ${skip.feature} skip is stale")
+                        continue
+                    }
+                    .Ok(on_wasm_tests) => examples_differing_tests(js_tests, on_wasm_tests)
+                    .Err(analysis) => emela.driver.tests.wasm_common.messages(analysis)
+                }
+                if !emela.driver.tests.wasm_common.matches_any(text, skip.expected_failures) {
+                    failures.push("$name (${skip.feature}) tests fail for another reason:\n$text")
+                }
+            }
+        }
+        std.test.assert_msg(failures.is_empty(), "\n${std.text.join(failures, "\n\n")}")
+    }
+}
+
+/// Every skip category names its feature and the failure that must still be present, so an entry
+/// cannot be an unexplained exclusion.
+test "skip_categories_are_explained" {
+    for skip in examples_skipped() {
+        assert !skip.feature.is_empty()
+        assert !skip.reason.is_empty()
+        assert !skip.expected_failures.is_empty()
+    }
+}
