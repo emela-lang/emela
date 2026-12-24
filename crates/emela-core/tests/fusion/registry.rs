@@ -15,14 +15,15 @@ use emela_core::opt::{CoreFn, CoreFns, Options, Stats};
 use emela_core::{Module, dump, opt};
 use support::lower_files_with;
 
-/// A program each implemented law fires on: `Option.or`, a `match Array.get`, a fold and a map
-/// over a range, an array built from a mapped range, a chain of `String.append` calls, the three
-/// pipelines of D3/PR-030, a fold over a filter, a filter over a map, the two
-/// array pipelines of D4/PR-031, and a filter of an array through a list.
+/// A program each implemented law fires on: `Option.or`, a `match Array.get`, the same two on
+/// `Bytes.get`, a fold and a map over a range, an array built from a mapped range, a chain of
+/// `String.append` calls, the three pipelines of D3/PR-030, a fold over a filter, a filter over a
+/// map, the two array pipelines of D4/PR-031, and a filter of an array through a list.
 const PROGRAM: &[(&str, &str)] = &[(
     "main.emel",
     "\
 import Std.Array.{Array}
+import Std.Bytes.{Bytes}
 
 fn inc(x: Int) -> Int {
   x + 1
@@ -36,6 +37,12 @@ fn main() {
   xs = Array.from_list([1, 2, 3])
   dbg(Array.get(xs, 1) |> Option.or(0))
   dbg(Array.get(xs, 9) match {
+    Some(x) -> x
+    None -> -1
+  })
+  ab = Bytes.encode_utf8(\"ab\")
+  dbg(Bytes.get(ab, 1) |> Option.or(0))
+  dbg(Bytes.get(ab, 2) match {
     Some(x) -> x
     None -> -1
   })
@@ -56,9 +63,11 @@ fn main() {
 )];
 
 /// Every law that runs in the sweeps, in pipeline order. All of them are on in `Laws::default`.
-const IMPLEMENTED: [LawId; 16] = [
+const IMPLEMENTED: [LawId; 18] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
+    LawId::BytesOptionOr,
+    LawId::BytesGetMatch,
     LawId::MapMap,
     LawId::FoldFilter,
     LawId::FoldMap,
@@ -76,7 +85,7 @@ const IMPLEMENTED: [LawId; 16] = [
 ];
 
 /// The laws of the sweeps that are on in [`Laws::default`]: all of them.
-const DEFAULT_ON: [LawId; 16] = IMPLEMENTED;
+const DEFAULT_ON: [LawId; 18] = IMPLEMENTED;
 
 /// The laws that run once after monomorphisation. They are on in [`Laws::default`] too, and their
 /// own tests are in `compose.rs`.
@@ -86,9 +95,11 @@ const AFTER_MONOMORPHIZATION: [LawId; 1] = [LawId::ArrayCompose];
 const RESERVED: [LawId; 1] = [LawId::ArrayPipeline];
 
 /// The registry order: the laws in pipeline order, then the reserved ones.
-const REGISTRY_ORDER: [LawId; 18] = [
+const REGISTRY_ORDER: [LawId; 20] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
+    LawId::BytesOptionOr,
+    LawId::BytesGetMatch,
     LawId::MapMap,
     LawId::FoldFilter,
     LawId::FoldMap,
@@ -143,6 +154,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
@@ -168,6 +181,8 @@ fn counter(stats: Stats, id: LawId) -> Option<u32> {
     Some(match id {
         LawId::OptionOr => stats.option_or,
         LawId::ArrayGetMatch => stats.array_get_match,
+        LawId::BytesOptionOr => stats.bytes_option_or,
+        LawId::BytesGetMatch => stats.bytes_get_match,
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,

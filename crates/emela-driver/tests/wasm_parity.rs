@@ -1277,6 +1277,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/bytes.emel"),
     ),
     (
+        "bytes_get",
+        include_str!("../../emela-codegen-c/tests/programs/bytes_get.emel"),
+    ),
+    (
         "bytes_hex_defect",
         include_str!("../../emela-codegen-c/tests/programs/bytes_hex_defect.emel"),
     ),

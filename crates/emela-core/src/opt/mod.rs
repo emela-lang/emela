@@ -27,6 +27,8 @@
 //! | `loop::unswitch` | [`Stats::hoist`] | Loop unswitching (A9/PR-018) |
 //! | `fusion::run`: `option_or` | [`Stats::option_or`] | Option fusion |
 //! | `fusion::run`: `array_get_match` | [`Stats::array_get_match`] | Option fusion |
+//! | `fusion::run`: `bytes_option_or` | [`Stats::bytes_option_or`] | Option fusion |
+//! | `fusion::run`: `bytes_get_match` | [`Stats::bytes_get_match`] | Option fusion |
 //! | `fusion::run`: `map_map` | [`Stats::map_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `fold_map` | [`Stats::fold_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `filter_map` | [`Stats::filter_map`] | filter fusion (D3/PR-030) |
@@ -461,6 +463,11 @@ pub struct Stats {
     pub split_vars: u32,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` rewritten to a bounds test and a load.
     pub array_get_match: u32,
+    /// `Option.or(Bytes.get(b, i), d)` rewritten to the internal `BytesGetOr`.
+    pub bytes_option_or: u32,
+    /// `match Bytes.get(b, i) { Some(x) -> …; None -> … }` rewritten to a `match` on a
+    /// `BytesGetOr`.
+    pub bytes_get_match: u32,
     /// `List.fold(List.range(lo, hi), init, f)` rewritten to a loop over an integer counter.
     pub range_fold: u32,
     /// `List.map(List.range(lo, hi), f)` rewritten to a loop that no longer builds the range's
@@ -561,6 +568,8 @@ impl Stats {
         self.split_vars += other.split_vars;
         self.option_or += other.option_or;
         self.array_get_match += other.array_get_match;
+        self.bytes_option_or += other.bytes_option_or;
+        self.bytes_get_match += other.bytes_get_match;
         self.range_fold += other.range_fold;
         self.range_map += other.range_map;
         self.map_range += other.map_range;
@@ -608,6 +617,8 @@ impl Stats {
             && self.split_vars == 0
             && self.option_or == 0
             && self.array_get_match == 0
+            && self.bytes_option_or == 0
+            && self.bytes_get_match == 0
             && self.range_fold == 0
             && self.range_map == 0
             && self.map_range == 0
@@ -915,6 +926,26 @@ mod tests {
         assert_eq!(total.bounds, 8);
         assert_eq!(total.cse, 9);
         assert!(!total.is_empty());
+    }
+
+    /// A run that only fuses reads of bytes changed something, so the fixed-point loop goes on.
+    #[test]
+    fn a_fused_read_of_a_byte_is_a_rewrite() {
+        let mut total = Stats::default();
+        for read in [
+            Stats {
+                bytes_option_or: 1,
+                ..Stats::default()
+            },
+            Stats {
+                bytes_get_match: 2,
+                ..Stats::default()
+            },
+        ] {
+            assert!(!read.is_empty(), "{read:?}");
+            total.merge(read);
+        }
+        assert_eq!((total.bytes_option_or, total.bytes_get_match), (1, 2));
     }
 
     /// A deopt is not a rewrite: it does not make a run non-empty and it does not keep the

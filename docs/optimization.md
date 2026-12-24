@@ -21,7 +21,7 @@ Core IR (target-neutral, before monomorphisation)
   1 reductions      β ζ η ι δ, reuse of a matched value, constant folding,
                     algebra
   2 fusion          range / map / fold / filter over List and Array, Option
-                    and Array.get, strings
+                    and Array.get or Bytes.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables,
                     split of a loop variable of numbers;
                     loop-invariant motion and induction variables are
@@ -175,6 +175,17 @@ The C backend writes an element of an array in place without a call when the arr
 marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
 machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
 by less than 0.01% with clang 21.
+
+A read of a `Bytes` makes no `Option` where the program takes it apart at once.
+`Option.or(Bytes.get(b, i), d)` is one read that gives `d` out of range (`bytes_option_or`). A
+`match` on `Bytes.get(b, i)` with the two arms `Some(x)` and `None`, without a guard, is a `match`
+on the read that gives -1 out of range (`bytes_get_match`): a byte is 0 to 255. `Bytes.decode_utf8`
+and the comparison of two `Bytes` read their bytes this way.
+
+On JS one shape loses: a loop over a long `Bytes` that reads with `Option.or` and makes nested
+records in each iteration. In the code that V8 compiles from the middle of such a loop it no longer
+removes the records, as in the same loop over an `Array`. Reading 10,000,000 bytes once goes from
+about 140 to 250 ms (x86-64, Node 26).
 
 ### One loop for a chain of array operations
 

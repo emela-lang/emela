@@ -1771,6 +1771,12 @@ export function $bytesGet(b, i) {
   return i >= 0 && i < b.length ? { $tag: 0, $0: b[i] } : $None;
 }
 
+// The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`: `d` has already been
+// evaluated. One comparison tests both ends: `>>> 0` makes a negative `i` larger than any size.
+export function $bytesGetOr(b, i, d) {
+  return (i >>> 0) < b.length ? b[i] : d;
+}
+
 // Both ends are clamped to 0 to the size; empty if `from` is not less than `to`.
 export function $bytesSlice(b, from, to) {
   const f = Math.min(Math.max(from, 0), b.length);
