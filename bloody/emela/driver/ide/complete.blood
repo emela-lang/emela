@@ -532,6 +532,26 @@ priv fn complete_defs_with_variants(program: TypedProgram, module: emela.resolve
     defs
 }
 
+/// The definitions of `module` in source order, then the variants of its enums (the order in
+/// which the Rust code lists the names an import can bring).
+priv fn complete_defs_then_variants(program: TypedProgram, module: emela.resolve.ModuleId) -> Vec<emela.resolve.hir.DefId> {
+    let defs: Vec<emela.resolve.hir.DefId> = []
+    let .Some(items) = program.hir.modules.get_view(module) else {
+        return defs
+    }
+    for def in items.items {
+        defs.push(def)
+    }
+    for def in items.items {
+        if program.hir.item(def) is .Some(.Enum(e)) {
+            for v in e.variants {
+                defs.push(v)
+            }
+        }
+    }
+    defs
+}
+
 /// pub definitions of the module (names other modules can reach), including enum variants.
 priv fn CompleteContext.members(mut cx: CompleteContext, program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId) -> Vec<Completion> {
     let out: Vec<Completion> = []
@@ -804,7 +824,7 @@ priv fn CompleteContext.in_scope(mut cx: CompleteContext, program: TypedProgram,
         if !program.hir.modules.contains(target) {
             continue
         }
-        for def in complete_defs_with_variants(program, target) {
+        for def in complete_defs_then_variants(program, target) {
             let data = program.hir.def(def)
             if data.is_pub && import.1.contains(data.name) {
                 defs.push(def)
