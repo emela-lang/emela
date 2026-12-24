@@ -248,7 +248,25 @@ priv fn is_candidate(m: emela.core.Module, f: emela.core.FnId, core_fns: emela.c
 }
 
 /// Whether `e` has a node the copy cannot reproduce faithfully.
+///
+/// The Rust function recurses into every child; a `let` chain is walked in a loop here, each value
+/// before the body (see [[emela.core.opt.reduce.subst.size]]).
 priv fn forbidden(e: emela.core.Expr) -> bool {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                if forbidden(value) {
+                    return true
+                }
+                continue(body)
+            }
+            _ => return forbidden_node(cur)
+        }
+    }
+}
+
+/// [[emela.core.opt.reduce.delta.forbidden]] for an expression that is not a `let`.
+priv fn forbidden_node(e: emela.core.Expr) -> bool {
     match e {
         // The empty evidence table, which a copy without effects passes to a function value
         // (every function value takes a table): it binds no handler.
@@ -273,8 +291,31 @@ priv fn forbidden(e: emela.core.Expr) -> bool {
 priv fn forbidden_child(e: emela.core.Expr) -> bool { forbidden(e) }
 
 /// The number of expression nodes in `e`.
+///
+/// The Rust function recurses into every child; a `let` chain is counted in a loop here (see
+/// [[emela.core.opt.reduce.subst.size]]).
 priv fn node_count(e: emela.core.Expr) -> u64 {
-    let count: u64 = 1
+    let count: u64 = 0
+    loop (cur: view emela.core.Expr = e) {
+        count += 1
+        match cur {
+            .Let { value, body, .. } => {
+                count += node_count(value)
+                continue(body)
+            }
+            _ => {
+                count += node_count_children(cur)
+                break
+            }
+        }
+    }
+    count
+}
+
+/// The node counts of the children of `e`, added up. (A closure passed to `for_each_child` cannot
+/// borrow the loop's cursor, so the call is its own function.)
+priv fn node_count_children(e: emela.core.Expr) -> u64 {
+    let count: u64 = 0
     e.for_each_child { c => count += node_count_child(c) }
     count
 }
@@ -288,7 +329,22 @@ priv fn node_count_child(e: emela.core.Expr) -> u64 { node_count(e) }
 /// and was rejected for a reason a caller can act on. A direct call to a bundled, external or trait
 /// function, or an indirect call, is not counted; those are left as calls by design. Counting here
 /// is one set lookup per call node, and a deopt does not keep the fixed-point loop going.
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values handled in a loop, outermost first, before the
+/// innermost body: the order of the recursion.
 priv fn rewrite(mut m: emela.core.Module, mut e: emela.core.Expr, facts: Facts, mut stats: emela.core.opt.RuleStats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(mut m, mut b.value, facts, mut stats)
+    }
+    rewrite_node(mut m, mut e, facts, mut stats)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.reduce.delta.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(mut m: emela.core.Module, mut e: emela.core.Expr, facts: Facts, mut stats: emela.core.opt.RuleStats) {
     e.for_each_child_mut { c => rewrite_child(mut m, mut c, facts, mut stats) }
     // A const whose initializer is a literal: evaluating it cannot raise a defect or refer to
     // itself, and it gives the same value every time, so the guarded cell is not observable and
@@ -702,7 +758,26 @@ priv fn call_graph(m: emela.core.Module) -> Vec<Vec<u64>> {
     graph
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is walked in a
+/// loop, each value before the body: the order of the recursion.
 priv fn collect_calls(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<u64>) {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                collect_calls(m, value, mut out)
+                continue(body)
+            }
+            _ => {
+                collect_calls_node(m, cur, mut out)
+                break
+            }
+        }
+    }
+}
+
+/// [[emela.core.opt.reduce.delta.collect_calls]] for an expression that is not a `let`.
+priv fn collect_calls_node(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<u64>) {
     match e {
         .Call { callee: .Direct { f, .. }, .. } => push_targets(m, f, mut out)
         // A function value called at once is a direct call too, and it may name a trait function.

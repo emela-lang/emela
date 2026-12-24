@@ -101,8 +101,31 @@ priv fn all_trivial(es: [emela.core.Expr]) -> bool {
 ///
 /// This is the size measure the β and δ budgets read, and the non-increase assertion of the rules
 /// that must not grow the program.
+///
+/// The Rust function recurses into every child. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is counted in a loop.
 pub fn size(e: emela.core.Expr) -> u32 {
-    let count: u32 = 1
+    let count: u32 = 0
+    loop (cur: view emela.core.Expr = e) {
+        count += 1
+        match cur {
+            .Let { value, body, .. } => {
+                count += size(value)
+                continue(body)
+            }
+            _ => {
+                count += size_children(cur)
+                break
+            }
+        }
+    }
+    count
+}
+
+/// The sizes of the children of `e`, added up. (A closure passed to `for_each_child` cannot
+/// borrow the loop's cursor, so the call is its own function.)
+priv fn size_children(e: emela.core.Expr) -> u32 {
+    let count: u32 = 0
     e.for_each_child { c => count += size_child(c) }
     count
 }
@@ -139,14 +162,23 @@ pub fn fresh_like(mut m: emela.core.Module, old: emela.core.Local) -> emela.core
 /// This is the tree half of an alpha-renaming. `freshen` uses the same walk and renames the
 /// binder positions too; a caller that renames a range of locals (the range fusion) only has reads
 /// to change.
+///
+/// The Rust function recurses into every child. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values renamed in a loop.
 pub fn rename(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rename(mut b.value, map)
+    }
     if e is .Var(l) {
         if map.lookup(l) is .Some(new) {
             e = .Var(new)
         }
-        return
+    } else {
+        e.for_each_child_mut { c => rename_child(mut c, map) }
     }
-    e.for_each_child_mut { c => rename_child(mut c, map) }
+    e.put_lets(move lets)
 }
 
 priv fn rename_child(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
@@ -176,9 +208,28 @@ pub fn freshen(mut m: emela.core.Module, mut e: emela.core.Expr) -> u32 {
     map.len().to_u32()
 }
 
+/// The Rust function recurses into every child; a `let` chain is walked in a loop here (see
+/// [[emela.core.opt.reduce.subst.size]]), binding each variable before its value is walked, which
+/// is the pre-order the recursion allocates in.
 priv fn collect_binders(mut m: emela.core.Module, e: emela.core.Expr, mut map: Map<emela.core.Local, emela.core.Local>) {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { var, value, body } => {
+                bind(mut m, mut map, var)
+                collect_binders(mut m, value, mut map)
+                continue(body)
+            }
+            _ => {
+                collect_binders_node(mut m, cur, mut map)
+                break
+            }
+        }
+    }
+}
+
+/// [[emela.core.opt.reduce.subst.collect_binders]] for an expression that is not a `let`.
+priv fn collect_binders_node(mut m: emela.core.Module, e: emela.core.Expr, mut map: Map<emela.core.Local, emela.core.Local>) {
     match e {
-        .Let { var, .. } => bind(mut m, mut map, var)
         .Lambda { params, .. } => {
             for p in params {
                 bind(mut m, mut map, p)
@@ -242,14 +293,27 @@ priv fn bind(mut m: emela.core.Module, mut map: Map<emela.core.Local, emela.core
     map.insert(old, new)
 }
 
+/// The Rust function recurses into every child. A `let` chain is taken apart here
+/// ([[emela.core.Expr.take_lets]]) and its bindings renamed in a loop (see
+/// [[emela.core.opt.reduce.subst.size]]).
 priv fn freshen_tree(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        b.var = renamed_local(b.var, map)
+        freshen_tree(mut b.value, map)
+    }
+    freshen_tree_node(mut e, map)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.reduce.subst.freshen_tree]] for an expression that is not a `let`.
+priv fn freshen_tree_node(mut e: emela.core.Expr, map: Map<emela.core.Local, emela.core.Local>) {
     let old = e.take()
     let renamed: emela.core.Expr = match move old {
         .Var(l) => {
             e = .Var(renamed_local(l, map))
             return
         }
-        .Let { var, value, body } => emela.core.Expr.Let { var: renamed_local(var, map), value, body }
         .Lambda { params, ty, body, suspends } => emela.core.Expr.Lambda { params: renamed_locals(params, map), ty, body, suspends }
         .Loop { vars, inits, body } => emela.core.Expr.Loop { vars: renamed_locals(vars, map), inits, body }
         .With { binds, body } => {
@@ -353,13 +417,21 @@ pub fn subst(mut m: emela.core.Module, mut e: emela.core.Expr, var: emela.core.L
     Subst { replaced, fresh: 0, deopt: false }
 }
 
+/// The Rust function recurses into every child. A `let` chain is taken apart here
+/// ([[emela.core.Expr.take_lets]]) and its values replaced in a loop (see
+/// [[emela.core.opt.reduce.subst.size]]).
 priv fn replace(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr, mut replaced: u32) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        replace(mut b.value, var, value, mut replaced)
+    }
     if e is .Var(v) && v == var {
         e = value.clone()
         replaced += 1
-        return
+    } else {
+        e.for_each_child_mut { c => replace_child(mut c, var, value, mut replaced) }
     }
-    e.for_each_child_mut { c => replace_child(mut c, var, value, mut replaced) }
+    e.put_lets(move lets)
 }
 
 priv fn replace_child(mut e: emela.core.Expr, var: emela.core.Local, value: emela.core.Expr, mut replaced: u32) {

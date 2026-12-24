@@ -330,7 +330,27 @@ priv fn recursive_functions(m: emela.core.Module) -> Vec<bool> {
 /// A direct call of a trait function is a may-call to every impl `Module.dispatch` records for
 /// it, because monomorphization picks one by the type of `Self`. A call through a function value
 /// that is an `Expr.Fn` is a direct call as well, and it may be a trait function.
+///
+/// The Rust function recurses into every child. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is walked in a loop:
+/// each value, then the body, which is the order the recursion visits them.
 priv fn collect_direct_calls(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<emela.core.FnId>) {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                collect_direct_calls(m, value, mut out)
+                continue(body)
+            }
+            _ => {
+                collect_direct_calls_node(m, cur, mut out)
+                break
+            }
+        }
+    }
+}
+
+/// [[emela.core.opt.analysis.effect.collect_direct_calls]] for an expression that is not a `let`.
+priv fn collect_direct_calls_node(m: emela.core.Module, e: emela.core.Expr, mut out: Vec<emela.core.FnId>) {
     match e {
         .Call { callee: .Direct { f, .. }, .. } => emela.core.opt.analysis.callgraph.direct_targets(m, f, mut out)
         .Call { callee: .Indirect(.Fn { f, .. }), .. } => emela.core.opt.analysis.callgraph.direct_targets(m, f, mut out)
@@ -425,7 +445,31 @@ priv fn join_exprs(m: emela.core.Module, callees: EffectSummaries, exprs: [emela
 }
 
 /// The summary of `e` (the Rust `Walker::expr`).
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so this one joins the
+/// summaries of the values along the chain in a loop and hands the first expression that is not a
+/// `let` to [[emela.core.opt.analysis.effect.walk_node]]. The join is commutative, so the summary
+/// is the same.
 priv fn walk(m: emela.core.Module, callees: EffectSummaries, e: emela.core.Expr, mode: Mode) -> EffectSummary {
+    let summary = EffectSummary.pure()
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                summary.join_assign(walk(m, callees, value, mode))
+                continue(body)
+            }
+            _ => {
+                summary.join_assign(walk_node(m, callees, cur, mode))
+                break
+            }
+        }
+    }
+    summary
+}
+
+/// The summary of `e`, which [[emela.core.opt.analysis.effect.walk]] has found is not a `let`.
+priv fn walk_node(m: emela.core.Module, callees: EffectSummaries, e: emela.core.Expr, mode: Mode) -> EffectSummary {
     match e {
         .Lit(_) | .Var(_) | .Fn { .. } => EffectSummary.pure()
         // The allocation of a lambda is pure; its body runs when something calls it. The body

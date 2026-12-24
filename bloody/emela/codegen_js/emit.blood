@@ -430,17 +430,37 @@ pub fn Emitter.via_tmp(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr)
     t
 }
 
+/// The Rust function recurses into a `let`'s body. A `let` chain is as long as the block it was
+/// lowered from, and Blood's stack holds a few thousand frames, so the chain is emitted in a loop,
+/// one `const` per binding, and the first expression that is not a `let` goes to
+/// [[emela.codegen_js.emit.Emitter.value_node]].
 pub fn Emitter.value(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) -> str {
+    loop (cur: view emela.core.Expr = x) {
+        match cur {
+            .Let { var, value, body } => {
+                e.binding(m, var, value)
+                continue(body)
+            }
+            _ => break e.value_node(m, cur)
+        }
+    }
+}
+
+/// `const name = value;` for one binding of a `let` chain.
+priv fn Emitter.binding(mut e: Emitter, m: emela.core.Module, var: emela.core.Local, value: emela.core.Expr) {
+    let v = e.value(m, value)
+    let name = local(m, var)
+    e.line("const $name = $v;")
+}
+
+/// [[emela.codegen_js.emit.Emitter.value]] for an expression that is not a `let`.
+priv fn Emitter.value_node(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr) -> str {
     match x {
         .Lit(lit) => lit_js(lit)
         .Var(l) => local(m, l)
         .Fn { f, .. } => e.fn_js(f)
-        .Let { var, value, body } => {
-            let v = e.value(m, value)
-            let name = local(m, var)
-            e.line("const $name = $v;")
-            e.value(m, body)
-        }
+        // `value` hands every `let` to the loop.
+        .Let { .. } => e.value(m, x)
         .Call { callee, args, fails, suspends } => {
             let call = e.call(m, callee, args, suspends)
             if fails { e.checked(call) } else { call }
@@ -996,14 +1016,26 @@ pub fn Emitter.function_body(mut e: Emitter, m: emela.core.Module, body: emela.c
     inner
 }
 
+/// The Rust function recurses into a `let`'s body; the chain is emitted in a loop here, as in
+/// [[emela.codegen_js.emit.Emitter.value]].
 pub fn Emitter.stmt(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, dest: Dest) {
-    match x {
-        .Let { var, value, body } => {
-            let v = e.value(m, value)
-            let name = local(m, var)
-            e.line("const $name = $v;")
-            e.stmt(m, body, dest)
+    loop (cur: view emela.core.Expr = x) {
+        match cur {
+            .Let { var, value, body } => {
+                e.binding(m, var, value)
+                continue(body)
+            }
+            _ => {
+                e.stmt_node(m, cur, dest)
+                break
+            }
         }
+    }
+}
+
+/// [[emela.codegen_js.emit.Emitter.stmt]] for an expression that is not a `let`.
+priv fn Emitter.stmt_node(mut e: Emitter, m: emela.core.Module, x: emela.core.Expr, dest: Dest) {
+    match x {
         .If { cond, then, else_ } => {
             if is_simple(x) {
                 let v = e.value(m, x)

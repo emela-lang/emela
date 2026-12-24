@@ -71,7 +71,22 @@ pub fn invariant_vars(mut m: emela.core.Module) -> emela.core.opt.Stats {
 
 /// Rewrites the loops in `e`, the inner ones first; `depth` is the lambda depth of `e` (see
 /// `reduce.zeta.Owners`).
+///
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is taken apart
+/// ([[emela.core.Expr.take_lets]]) and its values rewritten in a loop, outermost first, before the
+/// innermost body: the order of the recursion.
 priv fn rewrite(m: emela.core.Module, mut e: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
+    let lets = e.take_lets()
+    for b in mut lets {
+        rewrite(m, mut b.value, owners, depth, mut stats)
+    }
+    rewrite_node(m, mut e, owners, depth, mut stats)
+    e.put_lets(move lets)
+}
+
+/// [[emela.core.opt.loop.invariant.rewrite]] for an expression that is not a `let`.
+priv fn rewrite_node(m: emela.core.Module, mut e: emela.core.Expr, owners: emela.core.opt.reduce.zeta.Owners, depth: u32, mut stats: emela.core.opt.Stats) {
     let inner = if e is .Lambda { .. } { depth + 1 } else { depth }
     e.for_each_child_mut { c => rewrite_child(m, mut c, owners, inner, mut stats) }
     if !(e is .Loop { .. }) {

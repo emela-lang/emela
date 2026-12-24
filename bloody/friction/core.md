@@ -822,3 +822,64 @@ priv fn P.show(mut p: P, i: u64) {
 Accepted by 0.0.19. The view borrows what `p.m` points at, not `p`, so writing `p.out` cannot
 invalidate it, but 0.0.21 counts the write as killing the lender. Workaround: build the text from
 the view first and write it once after the `match` (`emela.core.ir.dump.Printer.expr`, `.Lambda`).
+
+### Moving a child out of an enum cell copies the child
+
+```blood
+pub enum E {
+    Lit(i64)
+    Let { var: u32, value: E, body: E }
+}
+
+pub fn peel(move e: E) -> u64 {
+    let n: u64 = 0
+    loop {
+        match move e {
+            .Let { body, .. } => {
+                n += 1
+                e = body
+            }
+            _ => break
+        }
+    }
+    n
+}
+// 1,000 lets: 15 ms; 2,000: 64 ms; 4,000: 238 ms
+```
+
+Each `match move` (or `let .Let { .. } = move old else`) that moves `body` out costs as much as
+the size of `body`, so taking a chain apart one node at a time is quadratic. Building the same
+chain (`e = E.Let { .., body: move e }`) and reading it through a `view` are linear. A first
+`Expr.take_lets` that took a `let` chain apart this way spent 92% of a 1,000-`let` wasm build
+(6.7 s; the oracle takes 0.8 s; the recursive passes it replaced, which rebuild every node
+through `Expr.for_each_child_mut`, took 7.2 s). Workaround: `Expr.take_lets` reads the chain
+through a view and copies each value and the innermost body once (0.6 s).
+
+### A closure passed to a method of the loop's view cursor
+
+```blood
+loop (cur: view Expr = e) {
+    match cur {
+        .Let { value, body, .. } => {
+            count += size(value)
+            continue(body)
+        }
+        _ => {
+            cur.for_each_child { c => count += size_child(c) }   // live_view / view_escapes on `body`
+            break
+        }
+    }
+}
+```
+
+The closure in the `_` arm makes the checker report the `continue(body)` of the other arm. A
+plain call in its place (`count += size_children(cur)`) is accepted. Workaround: a `priv` helper
+that takes the node and calls `for_each_child` (`emela.core.opt.reduce.subst.size_children`).
+
+### `.clone()` of a view bound by `_` or by a catch-all pattern is still a view
+
+In the loop above, `_ => { tail = cur.clone(); break }` and `other => { tail = other.clone() }` are
+refused (`expected emela.core.Expr, found view emela.core.Expr`), and so is a `let tail: Expr =
+loop (cur: view Expr = e) { .. break .. }` whose value is a clone. A field bound by the same
+`match` (`value.clone()`) is owned. Workaround: a helper whose parameter borrows and returns
+`e.clone()` (`emela.core.copy_of`).
