@@ -87,3 +87,13 @@ derives `Eq`) are `dot_call` refusals; `Vec` has both. Workaround: a bounds test
   (`tests/values/.blood/store-main`) instead of using the workspace's.
 - With several people editing one checkout, a load error in someone's half-written file stops
   `blood check` of every other file (and the command still exits 0).
+
+## A character literal has no type as a method receiver (runtime core)
+
+```blood
+ins.i32_const('"'.to_i32())  // untyped_literal: the character literal has no type from its slot
+```
+
+The Rust bodies write `'"' as i32` throughout `protocol.rs`. Workaround: a helper whose parameter
+types the literal (`priv fn ch(c: u8) -> i32 { c.to_i32() }`, then `ins.i32_const(ch('"'))`).
+
