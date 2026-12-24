@@ -136,7 +136,8 @@ pub struct ProgramTypes {
 
 /// The functions that can be called as methods on a value of type `ty` from `module`, with any
 /// name, once the program is checked: the fns of the module of its head first, in declaration
-/// order, then the functions of the traits. Empty unless the head of `ty` is a named type
+/// order, then the functions of the traits. The fns of an experimental feature that `module` does
+/// not enable are not among them (`[data.basic]`). Empty unless the head of `ty` is a named type
 /// (`[lsp.completion]`). `env` are the type parameters `Ty::Bound(i)` stands for.
 pub fn methods_of(
     program: &Program,
@@ -158,6 +159,7 @@ pub fn methods_of(
             };
             if data.kind == DefKind::Fn
                 && (data.is_pub || owner == module)
+                && !program.hides_experimental(module, def)
                 && first.and_then(|t| head_def(program, &types.ty_table, t)) == Some(head)
             {
                 found.push(def);

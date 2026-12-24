@@ -924,15 +924,17 @@ pub struct ModuleItems {
     /// in braces, and the Prelude's it does not shadow. A method call looks up the functions of
     /// these traits only (`[type.rules]`). Sorted by definition.
     pub traits: Vec<DefId>,
-    /// The module enables the experimental feature `option-error-operators`, or is part of the
-    /// bundled core (`[intro.experimental]`).
-    pub option_error_operators: bool,
-    /// The module enables the experimental feature `unsigned-int`, or is part of the bundled
-    /// core (`[intro.experimental]`).
-    pub unsigned_int: bool,
-    /// The module enables the experimental feature `generator`, or is part of the bundled core
-    /// (`[intro.experimental]`).
-    pub generator: bool,
+    /// The experimental features enabled for the module (`[intro.experimental]`). Read through
+    /// [`ModuleItems::sees_feature`], since the bundled core sees every feature.
+    pub features: Vec<SmolStr>,
+}
+
+impl ModuleItems {
+    /// Whether the module sees what the experimental feature `name` provides: it enables the
+    /// feature, or is part of the bundled core (`[intro.experimental]`).
+    pub fn sees_feature(&self, name: &str) -> bool {
+        self.is_core || self.features.iter().any(|f| f == name)
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -981,6 +983,39 @@ pub struct Program {
 }
 
 impl Program {
+    /// Whether `def` is a definition of the bundled core that only an experimental feature
+    /// provides, and `module` does not see that feature (`[intro.experimental]`,
+    /// [`crate::experimental_feature`]). For `module`, `def` is as if it were not declared:
+    /// name resolution, the lookup of a method call (`[type.rules]`) and completion skip it.
+    pub fn hides_experimental(&self, module: ModuleId, def: DefId) -> bool {
+        let data = &self.defs[def];
+        let feature = match data.module {
+            DefModule::Prelude => crate::experimental_feature(None, &data.name),
+            DefModule::Source(owner) => self
+                .modules
+                .get(owner)
+                .filter(|owner| owner.is_core)
+                .and_then(|owner| {
+                    crate::experimental_feature(Some(owner.name.segments()), &data.name)
+                }),
+            _ => None,
+        };
+        feature.is_some_and(|feature| self.lacks_feature(module, feature))
+    }
+
+    /// Whether the bundled core module `name` is one that only `unsigned-int` provides, and
+    /// `module` does not see that feature (`[intro.experimental]`).
+    pub fn hides_core_module(&self, module: ModuleId, name: &str) -> bool {
+        crate::UNSIGNED_INT_MODULES.contains(&name)
+            && self.lacks_feature(module, crate::UNSIGNED_INT)
+    }
+
+    fn lacks_feature(&self, module: ModuleId, feature: &str) -> bool {
+        self.modules
+            .get(module)
+            .is_some_and(|items| !items.sees_feature(feature))
+    }
+
     /// The built-in handler with the name of `effect`, if it has one (`[module.resolution]`).
     pub fn twin_handler(&self, effect: DefId) -> Option<DefId> {
         self.twin_handlers.get(effect).copied()

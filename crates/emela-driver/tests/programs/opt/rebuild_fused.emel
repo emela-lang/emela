@@ -1,0 +1,62 @@
+# A mutation pair for `rebuild`: a match that puts together again what it took apart.
+type Pt(x: Float, y: Float)
+
+enum Outcome[A, E] { Good(value: A), Bad(why: E) }
+
+enum Shape { Dot, Circle(at: Pt, r: Float), Tagged(id: Int, on: Bool) }
+
+fn numbers(text: String) -> Float {
+  Float.parse(text) escape {
+    ParseError(_) -> 0.0
+  }
+}
+fn lowest(xs: List[Float]) -> Option[(Int, Float)] {
+  (_, best) = List.fold(xs, (0, None), |acc, x| {
+    (i, best) = acc
+    next = best match {
+      None       -> Some((i, x))
+      Some(pair) -> {
+        (at, low) = pair
+        if x < low { Some((i, x)) } else { Some((at, low)) }
+      }
+    }
+    (i + 1, next)
+  })
+  best
+}
+fn keep(s: Shape, grow: Bool) -> Shape {
+  s match {
+    Dot -> Dot
+    Circle(at, r) -> if grow { Circle(at: at, r: r * 2.0) } else { Circle(at: at, r: r) }
+    Tagged(id, on) -> if grow { Tagged(id: id, on: !on) } else { Tagged(id: id, on: on) }
+  }
+}
+fn zero(p: (Float, Int)) -> (Float, Int) {
+  p match {
+    (0.0, n) -> (0.0, n)
+    (x, n)   -> (x, n)
+  }
+}
+fn retyped(r: Outcome[Int, Bool]) -> Outcome[String, Bool] {
+  r match {
+    Good(n)  -> Good("#{n}")
+    Bad(e) -> Bad(e)
+  }
+}
+fn main() {
+  dbg(lowest([numbers("2.5"), numbers("NaN"), numbers("-0.0"), numbers("0.0"), numbers("7.0")]))
+  dbg(lowest([numbers("NaN"), numbers("1.0")]))
+  dbg(lowest([]))
+  c = Circle(at: Pt(x: numbers("1.5"), y: numbers("-0.0")), r: numbers("NaN"))
+  dbg(keep(c, False))
+  dbg(keep(c, True))
+  dbg(keep(Tagged(id: dbg(4), on: True), False))
+  dbg(keep(Tagged(id: dbg(4), on: True), True))
+  dbg(keep(Dot, False))
+  (z, _) = zero((numbers("-0.0"), dbg(1)))
+  dbg(1.0 / z)
+  dbg(zero((numbers("3.0"), dbg(1))))
+  dbg(retyped(Bad(dbg(True))))
+  dbg(retyped(Good(dbg(3))))
+  ()
+}

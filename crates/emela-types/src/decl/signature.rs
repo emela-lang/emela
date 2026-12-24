@@ -353,7 +353,7 @@ fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut
     };
     let generator = matches!(
         program.defs[def].module,
-        DefModule::Source(m) if program.modules[m].generator
+        DefModule::Source(m) if program.modules[m].sees_feature(emela_resolve::GENERATOR)
     );
     let async_ = program.prelude_def("Async");
     let io = program.prelude_def("Io");

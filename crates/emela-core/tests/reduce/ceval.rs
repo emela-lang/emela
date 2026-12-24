@@ -233,3 +233,77 @@ fn main() {
     assert!(!has_lit(main, &Lit::Int(4)), "{}", dump(&m));
     assert!(!has_lit(main, &Lit::Int(2)), "{}", dump(&m));
 }
+
+/// Sorting a constant array writes each element in place while it is evaluated. With a copy of the
+/// array per element, the copies of these 1,500 elements would take more fuel than there is, and
+/// nothing would be evaluated.
+#[test]
+fn a_loop_that_writes_an_array_is_evaluated_without_copying_it() {
+    let elems = (0..1500)
+        .map(|i| (i * 7919 % 20011).to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        "\
+import Std.Array.{{Array}}
+
+fn at(a: Array[Int], i: Int) -> Int {{
+  Array.get(a, i) |> Option.or(-1)
+}}
+
+fn main() {{
+  a = Array.from_list([{elems}])
+  dbg(at(Array.sort_by(a, Ord.compare), 1499))
+  dbg(at(a, 1))
+  ()
+}}
+"
+    );
+    let files = [("main.emel", source.as_str())];
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.ceval >= 1, "{stats:?}");
+    // The array that was sorted keeps its order.
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(7919)), "{}", dump(&m));
+    let largest = (0..1500).map(|i| i * 7919 % 20011).max().unwrap();
+    assert!(has_lit(main, &Lit::Int(largest)), "{}", dump(&m));
+}
+
+/// `Array.map` of a constant array is evaluated also when it was fused into a loop over positions,
+/// and an array that is written keeps its value where it is read again.
+#[test]
+fn a_mapped_and_a_written_array_are_evaluated() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn at(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) |> Option.or(-1)
+}
+
+fn shift(a: Array[Int], old: Int, i: Int) -> Int {
+  if i >= Array.size(a) {
+    old
+  } else {
+    shift(Array.set(a, i, at(a, i) + 1), old * 10 + at(a, i), i + 1)
+  }
+}
+
+fn main() {
+  a = Array.map(Array.from_list([1, 2, 3, 4]), |x| x + 1)
+  dbg(Array.fold(a, 0, |s, x| s * 10 + x))
+  dbg(shift(a, 0, 0) * 100 + at(a, 0))
+  big = Array.from_list(List.filter(Array.to_list(a), |x| x > 3))
+  dbg(Array.fold(big, 0, |s, x| s * 10 + x) + 7000)
+  ()
+}
+",
+    )];
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.ceval >= 1, "{stats:?}");
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(2345)), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(234_502)), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(7045)), "{}", dump(&m));
+}

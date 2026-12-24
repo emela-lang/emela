@@ -199,3 +199,65 @@ fn unknown() {
 "#
     ));
 }
+
+/// What the method calls below are made on: `Dynamic.uint` is a function of the experimental
+/// feature `unsigned-int`, and `Width.uint` has the same name.
+const DYNAMIC_UINT: &str = r#"
+import Std.Dynamic.{Dynamic}
+
+trait Width {
+  fn uint(self) -> String
+}
+
+impl Dynamic: Width {
+  fn uint(self) { "width" }
+}
+
+fn call(d: Dynamic) {
+  d.uint()
+}
+"#;
+
+/// `[data.basic]`: a method call does not find a function of an experimental feature that the
+/// module does not enable, as if it were not declared. It is E3107, and a function of a trait
+/// with the same name is called.
+#[test]
+fn a_method_call_does_not_find_a_function_of_a_disabled_feature() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+import Std.Dynamic.{Dynamic}
+
+fn hidden(d: Dynamic) {
+  d.uint()
+}
+
+fn not_called(d: Dynamic) {
+  d.uint
+}
+
+fn stable(d: Dynamic) {
+  d.int()
+}
+"#
+    ));
+    insta::assert_snapshot!(render_bodies(DYNAMIC_UINT));
+}
+
+/// With the feature enabled, the function is found, and the function of the trait makes the call
+/// ambiguous (E3110).
+#[test]
+fn a_method_call_finds_a_function_of_an_enabled_feature() {
+    insta::assert_snapshot!(render_bodies(
+        r#"
+# experimental: unsigned-int
+import Std.Dynamic.{Dynamic}
+
+fn found(d: Dynamic) {
+  d.uint()
+}
+"#
+    ));
+    insta::assert_snapshot!(render_bodies(&format!(
+        "# experimental: unsigned-int\n{DYNAMIC_UINT}"
+    )));
+}

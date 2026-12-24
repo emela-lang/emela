@@ -892,7 +892,7 @@ impl BodyInfer<'_> {
             _ => None,
         };
         let enabled = def.is_none_or(|def| match program.defs[def].module {
-            DefModule::Source(m) => program.modules[m].generator,
+            DefModule::Source(m) => program.modules[m].sees_feature(emela_resolve::GENERATOR),
             _ => true,
         });
         let is = |e: &RowElem, def| matches!(e, RowElem::Tag(t) if Some(t.def) == def);

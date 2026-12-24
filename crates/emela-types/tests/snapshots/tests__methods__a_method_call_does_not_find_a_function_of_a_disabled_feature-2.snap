@@ -1,0 +1,6 @@
+---
+source: crates/emela-types/tests/methods.rs
+expression: render_bodies(DYNAMIC_UINT)
+---
+call: fn(Dynamic) -> String
+  d: Dynamic

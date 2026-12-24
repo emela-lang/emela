@@ -97,6 +97,9 @@ fn only(id: LawId) -> Laws {
         LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
+        LawId::ArrayFilter => laws.array_filter = true,
+        LawId::ArrayFold => laws.array_fold = true,
+        LawId::ArrayMap => laws.array_map = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
@@ -111,6 +114,9 @@ fn counter(stats: Stats, id: LawId) -> u32 {
     match id {
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
+        LawId::ArrayFilter => stats.array_filter,
+        LawId::ArrayFold => stats.array_fold,
+        LawId::ArrayMap => stats.array_map,
         _ => 0,
     }
 }
@@ -834,4 +840,45 @@ fn main() {
         emela_core::verify_monomorphic(&mono).is_ok(),
         "the fused generic lambda does not survive monomorphization"
     );
+}
+
+/// The array of a range is a counter: the fold and the map over it make neither the list nor the
+/// array. A range held by a variable that is read again is a value and stays.
+#[test]
+fn a_fold_and_a_map_over_the_array_of_a_range_count() {
+    let source = "\
+import Std.Array.{Array}
+
+fn total(n: Int) -> Int {
+  Array.fold(List.range(2, n) |> Array.from_list, 0, |acc, i| acc + i)
+}
+
+fn squares(n: Int) -> Array[Int] {
+  Array.map(Array.from_list(List.range(2, n)), |i| i * i)
+}
+
+fn kept(n: Int) -> Int {
+  is = Array.from_list(List.range(2, n))
+  Array.fold(is, 0, |acc, i| acc + i) + Array.size(is)
+}
+
+fn main() {
+  dbg(total(5))
+  dbg(Array.size(squares(5)))
+  dbg(kept(5))
+}
+";
+    let mut laws = only(LawId::ArrayFold);
+    laws.array_map = true;
+    let (module, applied, stats) = apply(source, laws);
+    assert_eq!(applied, 3, "{stats:?}");
+    for name in ["total", "squares"] {
+        let f = function_dump(&module, name);
+        assert!(!f.contains("List.range"), "{f}");
+        assert!(!f.contains("from_list"), "{f}");
+        assert!(!f.contains("load_unchecked"), "{f}");
+    }
+    let kept = function_dump(&module, "kept");
+    assert!(kept.contains("List.range"), "{kept}");
+    assert!(kept.contains("load_unchecked"), "{kept}");
 }

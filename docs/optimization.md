@@ -18,19 +18,24 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 
 ```text
 Core IR (target-neutral, before monomorphisation)
-  1 reductions      β ζ η ι δ, constant folding, algebra
-  2 fusion          range / map / fold / filter, Option and Array.get, strings
+  1 reductions      β ζ η ι δ, reuse of a matched value, constant folding,
+                    algebra
+  2 fusion          range / map / fold / filter over List and Array, Option
+                    and Array.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables;
                     loop-invariant motion and induction variables are
                     reserved
   4 analyses        effects and defects, uses, call graph, ranges
 Monomorphic Core IR (after monomorphisation)
-  5 δ stage         one δ-only pass over the monomorphic copies: the rule of
-                    1 with the same budget, run where a callee that was
-                    effect-polymorphic before (a higher-order wrapper) is
+  5 δ stage         one pass over the monomorphic copies: the fusion of a
+                    match on Array.get, whose element type is concrete only
+                    here, with ζ for the bindings it leaves, and then δ, the
+                    rule of 1 with the same budget, run where a callee that
+                    was effect-polymorphic before (a higher-order wrapper) is
                     concrete. The CoreFns identity map is rebuilt through
                     Monomorphized::origins, so the reserved bundled functions
-                    stay calls. No other rule or fusion law runs here.
+                    stay calls. No other rule or fusion law runs here;
+                    compile-time evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: SRA of tuples, rc cleanup with the borrow
@@ -114,7 +119,8 @@ implements the operations with the targets' semantics and stops at anything else
 that reaches the host, a failure, a suspension, a defect, a `with` that has a release, a builtin it
 does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
 not change; only running time, code size and compile time do. Calls of self-recursive functions are
-remembered by their arguments within one evaluation, until a cell is made.
+remembered by their arguments within one evaluation, until a cell is made. An `Array.set` writes in
+place when nothing else holds the array, as at run time, and a copy takes fuel by its length.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
@@ -135,6 +141,24 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
   JS; 300,000 values through a `Queue`: 6.05 s to 0.01 s on C and 6.24 s to 0.15 s on JS.
 
+### Arrays without lists, boxes or options
+
+An `Array` is a function of its positions, so the traversals of the std become loops over a counter
+(`array_fold`, `array_filter`, `array_map`), and `Array.sort_by` merges between two arrays. None of
+them makes a `List`. The array of a `List.range` that only such a traversal reads is the counter
+itself.
+
+A fold that keeps the best element takes its accumulator apart and puts it together again for each
+element. A constructor of exactly the fields that an enclosing `match` bound is replaced by the
+matched value (`rebuild`), so only a better element allocates. The rule is limited to plain data:
+using the matched value keeps it alive, and a field that is an array would then be held twice, which
+turns an `Array.set` in place into a copy.
+
+The C backend writes an element of an array in place without a call when the array is held once, and
+marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
+machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
+by less than 0.01% with clang 21.
+
 ## Terms
 
 | Term | Meaning |
@@ -144,6 +168,7 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
 | η reduction | `λx. f x` becomes `f` when `x` does not occur in `f` and the calling conventions agree. |
 | ι reduction | A `match` on a known constructor takes the matching arm and binds its fields. |
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
+| rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
 | RC | Reference counting: `dup` and `drop` make ownership explicit; rc cleanup removes a pair that only borrows. |
@@ -176,8 +201,8 @@ changing behaviour is not.
 
 | Where | What |
 |---|---|
-| [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the δ-only stage after monomorphisation. |
-| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
+| [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
+| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch and the removal of loop-invariant loop variables; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges. |
