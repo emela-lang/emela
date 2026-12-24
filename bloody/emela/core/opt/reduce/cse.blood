@@ -235,15 +235,15 @@ priv fn rewrite_chain(
     summaries: emela.core.opt.analysis.effect.EffectSummaries,
     mut stats: emela.core.opt.RuleStats,
 ) {
+    // The Rust loop moves one `let` out at a time; moving a child out of an enum cell copies it, so
+    // that would copy the rest of the chain at every step. `take_lets` copies each part once.
     let stmts: Vec<(emela.core.Local, emela.core.Expr)> = []
     let current = e.take()
-    while current is .Let { .. } {
-        let old = current.take()
-        if old is .Let { var, value, body } {
-            rewrite(mut m, mut value, summaries, mut stats)
-            stmts.push((var, value))
-            current = body
-        }
+    let lets = current.take_lets()
+    for b in move lets {
+        let value = b.value
+        rewrite(mut m, mut value, summaries, mut stats)
+        stmts.push((b.var, value))
     }
     let tail = current
     rewrite(mut m, mut tail, summaries, mut stats)
