@@ -38,7 +38,7 @@ priv fn run_limited(name: str, src: str, stderr: str) needs { std.sys.Env, std.s
     std.r#test.assert_eq_str(name, run.stderr, stderr)
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "dropping_a_closure_frees_what_it_captured" {
     // Each round drops a closure whose environment holds a list of 100 cells: the cells are freed
     // after the environment, not only the environment itself.
@@ -65,7 +65,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "small_blocks_cross_the_bin_boundary" {
     // The allocator keeps one bin per block size up to 256 bytes. A string of 220 bytes needs a
     // 256-byte block (the last bin); 221 bytes needs 264 (the first-fit list). Freeing and
@@ -93,7 +93,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "a_finished_operation_call_frees_its_record" {
     // A `suspend fn` operation call makes a perform record and its resume function; both are
     // freed once the call returns. The name of the operation for diagnostics is not built unless
@@ -131,7 +131,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "a_sleeping_operation_call_reuses_its_memory" {
     // A call that sleeps also makes frames and a queued continuation, of other sizes than the
     // perform record; a block reused for a smaller object is given back whole.
@@ -174,7 +174,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "attempts_free_their_exits_and_causes" {
     // Each round makes an `Exit` of every kind, a `Cause` with its error or defect and the text of
     // the cause, in place and across a suspension (the attempt's frame); all of them are freed.
@@ -226,7 +226,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "interpolating_a_list_stays_in_linear_memory" {
     // Structural `show$List` collects the shown elements and joins them in one pass with
     // `List.join` instead of concatenating onto an accumulator on every element (#960): repeating
@@ -559,7 +559,7 @@ fn main() {
     std.r#test.assert_msg(quiet_args == [0, 1], "the reservations do not ask for both the line and the quiet trap")
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "exhausting_the_memory_ends_the_program_abruptly" {
     provide { std.sys.Host } {
         if !check_wasmtime() { return }
@@ -579,7 +579,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "exit_attempt_does_not_catch_an_allocation_failure" {
     provide { std.sys.Host } {
         if !check_wasmtime() { return }
@@ -603,7 +603,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "an_allocation_failure_in_cabi_realloc_traps_without_writing" {
     provide { std.sys.Host } {
         if !check_wasmtime() { return }
@@ -655,7 +655,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi, runtime array")
 test "a_map_range_past_the_largest_array_is_out_of_memory" {
     provide { std.sys.Host } {
         if !check_wasmtime() { return }
@@ -681,7 +681,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "short_lived_fibers_reuse_their_records" {
     // Fifty scopes of twenty children each: every child, its handle, its join request and its
     // frames are freed when the scope ends, so a thousand fibers run in the fixed memory. The
@@ -709,7 +709,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "many_short_lived_fibers_keep_the_same_bound" {
     // Eight times the rounds of the test above with no growth in the bound: a fiber record, its
     // join request and its frames are freed when the scope ends, so the run stays in six pages.
@@ -736,7 +736,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "suspended_children_reuse_their_records" {
     // Every child suspends before it returns, so the begin job's reference to it is the one the
     // suspension keeps alive; releasing it at the suspension keeps the run in the same six pages.
@@ -777,7 +777,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "a_failed_scope_releases_the_body_input" {
     // The body fails after its child ended, so the scope records the body's failure as its first
     // failure (`S_FIRST`) and the body input is released when the scope finishes.  A body input of
@@ -830,7 +830,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "a_resuspended_implementation_reuses_its_record" {
     // The implementation sleeps, is woken, then sleeps again before it resumes the caller: each
     // suspension settles the same perform record, and its reference is released when the
@@ -875,7 +875,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime number, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "a_closing_scope_releases_its_closer_wait" {
     // The body returns while its child still sleeps, so the scope waits for the child on a
     // closer wait; waking that wait must release the scope's own reference to it, or every
@@ -915,7 +915,7 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
 test "semaphores_and_queues_free_their_values_and_lines" {
     // Two thousand rounds, each with a Queue of capacity 2 that passes twenty Strings from a
     // producer to the body (so offerers wait in its line), a Queue closed with Strings left in it,
@@ -997,7 +997,7 @@ fn main() {
 }
 "#
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime wasi, runtime array")
 test "an_inline_array_of_records_fits_where_the_boxes_do_not" {
     // 10k `Point`s. The inline form is one array of 10k two-slot elements (160 KiB) plus one
     // transient box; the boxed form also keeps 10k boxes of 32 bytes (320 KiB), which does not
@@ -1039,7 +1039,7 @@ fn main() {
 }
 "#
 
-@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime number, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), values (phase 2), runtime alloc, runtime wasi, runtime array")
 test "inline_arrays_reuse_memory_across_set_slice_and_concat" {
     // Repeated `set` writes in place (the array is the last reference), and a slice+concat builds
     // new arrays and frees the old ones, so the peak stays far below the limit.
@@ -1052,7 +1052,7 @@ test "inline_arrays_reuse_memory_across_set_slice_and_concat" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "growing_string_append_coalesces_freed_blocks" {
     // Appending 1 KiB 50 times produces a 50 KiB string, while the cumulative allocations exceed
     // 1.2 MiB (> LIMIT). Without coalescing in `G_FREE`, freed blocks > 256 B are never reused and
@@ -1076,7 +1076,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "growing_bytes_append_coalesces_freed_blocks" {
     provide { std.sys.Host } {
         run_limited("memory-growing-bytes-append", r#"
@@ -1100,7 +1100,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime number, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi, runtime array")
 test "growing_array_append_coalesces_freed_blocks" {
     provide { std.sys.Host } {
         run_limited("memory-growing-array-append", r#"
@@ -1120,7 +1120,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "small_allocations_split_coalesced_free_blocks" {
     // Each step grows a > 256 B string via the `str_append` intrinsic (which frees no small
     // objects into the size-class bins) and allocates a long-lived 32 B `Link` node. Once the
@@ -1164,7 +1164,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "coalescing_merges_both_left_and_right_neighbors" {
     // Allocates three adjacent 64 KiB strings `a`, `b`, `c` (192 KiB total), frees the middle `b`
     // first and then `a` (right-coalesce into `b`) and `c` (left-coalesce into `a..b`), then
@@ -1219,7 +1219,7 @@ priv fn i64_add_before_str_new(ops: [bwasm.Instruction], str_new: u32) -> bool {
     false
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
 test "string_lengths_are_checked_and_summed_in_64_bits" {
     // Interpolation of three pieces lowers to one concatenation, so `main` calls `str_new` with
     // the sum of their lengths. `str_append` is emitted for every program, and the Bytes import
