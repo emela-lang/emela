@@ -8,7 +8,7 @@
 /// The targets `native` and `wasm` are not ported yet (milestone 2): their backends are
 /// [[emela.cli.Backend.Unported]] and [[emela.cli.TestBackend.Unported]], which report that as an
 /// error once the program has been checked, so every diagnostic before the backend is the same as
-/// the Rust binary's. `emela lsp` is not ported either ([[emela.cli.lsp]]).
+/// the Rust binary's.
 namespace emela.cli
 
 /// The exit status of a command that reported errors.
@@ -446,11 +446,19 @@ pub fn doctor(path: str, flag: Option<TargetArg>, format: DoctorFormatArg) -> u8
     code
 }
 
-/// `emela lsp` is milestone 2: the language server (`emela-lsp` on `pkg/blsp`) is not ported yet.
-/// The command exists, with the help of the Rust binary, and fails here.
-pub fn lsp() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("emela lsp: the language server is not ported to the Blood implementation yet")
-    DIAGNOSTIC_FAILURE
+/// `emela lsp` (`[lsp]`): the language server over standard input and output. It checks with the
+/// same frontend as `check`, so the diagnostics are the same.
+pub fn lsp() -> u8 needs { std.sys.Host } {
+    let result = provide { emela.driver.FileSystem.Os } {
+        emela.lsp.run_stdio(VERSION, .Typecheck)
+    }
+    match result {
+        .Ok(_) => 0
+        .Err(e) => {
+            std.sys.Stdio.eprintln("emela lsp: $e")
+            1
+        }
+    }
 }
 
 /// The input of check, build, run, test and doc, with the project's dependencies from

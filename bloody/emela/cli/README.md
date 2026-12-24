@@ -13,8 +13,6 @@ target/emela run ../examples/hello
 
 Not ported yet (milestone 2):
 
-- `emela lsp` is listed in `--help` as in Rust and fails with `emela lsp: the language server is
-  not ported to the Blood implementation yet` (`emela.cli.lsp` in `main.blood`).
 - `--target native` and `--target wasm` check and lower the program as for any target, then fail
   with `error: target \`native\` is not ported to the Blood implementation yet`
   (`emela.cli.Backend.Unported`, `emela.cli.TestBackend.Unported`).
@@ -53,7 +51,7 @@ rebuilt, so build again after changing the code. `tests/main_tests.blood` checks
 test file has its counterpart.
 
 Left for milestone 2 (they need the C or Wasm backend, or the language server):
-`cli.rs`: `lsp_over_stdio`, `run_starts_the_server_of_an_http_service`;
+`cli.rs`: `run_starts_the_server_of_an_http_service`;
 `test_command.rs`: `const_memoisation_and_release_notes_agree_on_targets`;
 `target_selection.rs`: `the_native_target`, `native_tests_build_into_test_native`.
 `process.rs` runs its JS part (`every_target()` is `["js"]`); its native and wasm parts come
