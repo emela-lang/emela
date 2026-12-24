@@ -104,3 +104,10 @@ produces them there).
 `wit-parser` 0.261 (`bwit_component/gen/wit-golden`, see its README:
 `cargo gc run --release -- fixtures <bloody dir>`); the WIT
 files are vendored from wasmtime's p3 WIT (Apache-2.0 WITH LLVM-exception, `testdata/wit/LICENSE`).
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `wit-parser`; their notices are in `NOTICE.md`.

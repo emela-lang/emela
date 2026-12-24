@@ -92,3 +92,10 @@ Elements: `kind`, `text_range`, `text`, `id`, `parent`, `into_node`, `into_token
 ```sh
 blood test pkg/bcst
 ```
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `rowan`; their notices are in `NOTICE.md`.

@@ -27,3 +27,10 @@ Lines and columns start at 0, offsets and columns are `u32`, and a line ends aft
 
 The answers, including where they are `.None`, are those of the Rust crate `line-index` 0.1.2;
 the tests compare every query over a set of edge-case texts against a report recorded from it.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `line-index`; their notices are in `NOTICE.md`.

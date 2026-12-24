@@ -84,3 +84,10 @@ Run it on aarch64 with the toolchain whose std uses hashbrown 0.17.1.
 A property test runs random inserts, removals, reserves, retains and clears against a `std.Map`
 and checks the table's invariants after every step: the mirrored control bytes, a key and a value
 exactly in the full buckets, and the item count within the capacity.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `rustc-hash`, `hashbrown` and Rust standard library (`std::collections::HashMap`); their notices are in `NOTICE.md`.

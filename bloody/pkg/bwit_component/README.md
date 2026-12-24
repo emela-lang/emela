@@ -133,3 +133,10 @@ cargo gc run --release -- fixtures <repo>/bloody   # writes bwit_parser/testdata
 imports exactly what the combination says, and checks that wrapping the core again gives the
 oracle's component. `fixtures` checks the same for the core without its `producers` section (what
 the emitter writes) and then minimizes it.
+
+## License
+
+Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
+(`LICENSE-APACHE`), at your option.
+
+This package is a port of `wit-component` and `wasm-metadata`; their notices are in `NOTICE.md`.
