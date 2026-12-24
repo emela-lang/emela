@@ -1,0 +1,205 @@
+/// The port's own checks of the WASI runtime (`emit/runtime/wasi/**`) against the oracle: the
+/// bodies of its functions are the oracle's. Not a Rust test; see `PORTING.md`.
+///
+/// A body that holds a static address matches only when everything allocated before it matches
+/// (see `PORTING.md`, Testing). The cells of the file system and HTTP runtimes come first (their
+/// `prepare`), so their bodies are compared byte for byte; a body with a static the runtime
+/// emission allocates (a string literal, the cache cell of `env`, a descriptor) is compared but
+/// for those addresses until the static data before it is ported.
+namespace emela.codegen_wasm.tests.wasi_port
+
+/// How a body is compared with the oracle's.
+@derive(Copy, Eq)
+priv enum Match {
+    /// Byte for byte.
+    Exact
+    /// Instruction for instruction, except the operands of `i32.const`s that are static addresses
+    /// on both sides (between the end of the scratch region and 1 MiB): the static data before the
+    /// body is not all ported yet, so its addresses move.
+    Statics
+}
+
+/// Whether `x` may be a static address.
+priv fn is_static(x: i32) -> bool {
+    x >= emela.codegen_wasm.emit.layout.STATIC_START.to_i32() && x < 1048576
+}
+
+/// Whether two instruction lists are the same but for static addresses.
+priv fn same_but_statics(x: [bwasm.Instruction], y: [bwasm.Instruction]) -> bool {
+    if x.len() != y.len() {
+        return false
+    }
+    for i in 0..x.len() {
+        if x[i] == y[i] {
+            continue
+        }
+        if x[i] is .I32Const(u) && y[i] is .I32Const(v) && is_static(u) && is_static(v) {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+/// The core module of `src` lowered as `emela build --target wasm` lowers it, with the entry
+/// exports of the entry module added first (`emela.types.add_entry_exports`, which the driver
+/// runs): without them a program with `@entry(Http.serve)` is not an HTTP service.
+/// [[emela.codegen_wasm.tests.common.build_core]] lowers through the Core test support, which
+/// leaves them out; this is the same lowering with them.
+priv fn service_core(src: str) -> emela.codegen_wasm.emit.CoreOutput needs { std.r#test.Asserts } {
+    let r = emela.core.tests.support.resolve_files([("main.emel", src.clone())], emela.core.core_sources())
+    let export_diags = emela.types.add_entry_exports(mut r.program, .Some(r.entry))
+    assert export_diags.is_empty()
+    let types = emela.types.check_program(r.program)
+    let shown_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    for id in r.modules.ids() {
+        let file = r.modules.file(id)
+        if file.starts_with("src") {
+            shown_paths.insert(id, emela.resolve.shown_path(file))
+        }
+    }
+    let bundled: Vec<(str, str)> = []
+    for b in emela.core.bundled_files() {
+        bundled.push(b.clone())
+    }
+    let no_tests: Vec<emela.resolve.hir.DefId> = []
+    let no_paths: emela.resolve.ArenaMap<emela.resolve.ModuleId, str> = emela.resolve.ArenaMap.new()
+    let input = emela.core.LowerInput {
+        hir: r.program,
+        types,
+        modules: r.modules,
+        sources: r.texts,
+        entry: .Some(r.entry),
+        tests: no_tests,
+        paths: no_paths,
+        shown_paths,
+        bundled_files: bundled,
+        language: .Some("wasm"),
+    }
+    let m = match emela.core.lower_with(input, .Exported, true) {
+        .Ok(l) => l.module
+        .Err(_) => {
+            std.r#test.fail_msg("lowering failed")
+            emela.core.Module.new()
+        }
+    }
+    emela.codegen_wasm.tests.common.core_of(m, .Main)
+}
+
+/// The differences of the runtime bodies `exact` (compared byte for byte) and `statics` (but for
+/// static addresses) between our core module for `src` and the oracle's. The other sections are
+/// the compiler's (the index space) or move with the static data, so only the bodies are compared.
+priv fn body_diffs(name: str, src: str, exact: [str], statics: [str]) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let core = if src.contains("@entry(Http.serve)") { service_core(src) } else { emela.codegen_wasm.tests.common.build_core(src) }
+    let theirs = emela.codegen_wasm.tests.common.oracle_core("wasi_port_$name", src)?
+    let out: Vec<str> = []
+    let parsed = try {
+        (bwasm.read.parse_module(core.module)?, bwasm.read.parse_module(theirs)?)
+    } catch {
+        e => {
+            out.push("$name: a module does not parse: ${e.to_text()}")
+            return out
+        }
+    }
+    let (a, b) = parsed
+    let a_imports = a.import_list().len().to_u32()
+    let b_imports = b.import_list().len().to_u32()
+    let names: Vec<(str, Match)> = []
+    for f in exact {
+        names.push((f.clone(), .Exact))
+    }
+    for f in statics {
+        names.push((f.clone(), .Statics))
+    }
+    for entry in names {
+        let f = entry.0.clone()
+        let how = entry.1
+        let found: Option<u32> = .None
+        for r in core.runtime {
+            if r.0 == f {
+                found = .Some(r.1)
+            }
+        }
+        let .Some(index) = found else {
+            out.push("$name: the program has no runtime function $f")
+            continue
+        }
+        if index < a_imports || index < b_imports || index - a_imports >= a.code.len().to_u32() || index - b_imports >= b.code.len().to_u32() {
+            out.push("$name: runtime function $f ($index) has no body on both sides")
+            continue
+        }
+        let x = a.code[(index - a_imports).to_u64()]
+        let y = b.code[(index - b_imports).to_u64()]
+        if x.locals != y.locals {
+            out.push("$name: the locals of $f differ")
+        } else if x.code.instructions != y.code.instructions {
+            if how == .Exact || !same_but_statics(x.code.instructions, y.code.instructions) {
+                out.push("$name: the body of $f differs")
+            }
+        }
+    }
+    out
+}
+
+/// Fails with every difference of the bodies `exact` (byte for byte) and `statics` (but for static
+/// addresses) for `src`.
+priv fn check(name: str, src: str, exact: [str], statics: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let failures = body_diffs(name, src, exact, statics)?
+    if !failures.is_empty() {
+        std.r#test.fail_msg(std.text.join(failures, "\n"))
+    }
+}
+
+test "port: wasi bodies match the oracle: hello" {
+    provide { std.sys.Host } {
+        check("hello", "fn main() {\n  dbg(1)\n}\n", ["debug_print", "write", "write_stdout", "write_stderr", "exit", "close_stdout", "close_stderr", "close_output"], [])?
+    }
+}
+
+test "port: wasi bodies match the oracle: console" {
+    provide { std.sys.Host } {
+        check("console", "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    c = use Console\n    c.print_line(\"one\")\n    c.print_error_line(\"two\")\n  }\n}\n", ["print_line", "print_error_line", "print_stdout", "print_stderr", "write_stdout"], ["stdout_lost"])?
+    }
+}
+
+test "port: wasi bodies match the oracle: env" {
+    provide { std.sys.Host } {
+        check("env", "import Std.Env.{Env, SystemEnv}\n\nfn main() {\n  with SystemEnv {\n    dbg((use Env).get(\"A\"))\n    dbg((use Env).get(\"B\"))\n  }\n}\n", ["env_hash", "env_key_eq", "env_has", "str_from_raw", "cabi_realloc"], ["env_find", "env_build", "env_get"])?
+    }
+}
+
+test "port: wasi bodies match the oracle: args" {
+    provide { std.sys.Host } {
+        check("args", "import Std.Process.{Args, Process}\n\nfn main() {\n  with Process {\n    dbg((use Args).list())\n  }\n}\n", ["args_load", "args_count", "str_from_raw", "cabi_realloc"], ["args_at"])?
+    }
+}
+
+test "port: wasi bodies match the oracle: random" {
+    provide { std.sys.Host } {
+        check("random", "import Std.Random.{Random, SystemRandom}\n\nfn main() {\n  with SystemRandom {\n    dbg((use Random).int())\n    dbg((use Random).float())\n  }\n}\n", ["random_int", "random_float"], [])?
+    }
+}
+
+test "port: wasi bodies match the oracle: process" {
+    provide { std.sys.Host } {
+        check("process", "import Std.Env.{Env}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process {\n    dbg((use Env).get(\"A\"))\n  }\n}\n", ["tcp_release_registry"], ["tcp_open_registry"])?
+    }
+}
+
+test "port: wasi bodies match the oracle: fs" {
+    provide { std.sys.Host } {
+        check("fs", "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    fs.create_directory(\"d/x\")\n    fs.write_text(\"d/a.txt\", \"a\")\n    fs.append_text(\"d/a.txt\", \"b\")\n    dbg(fs.read_text(\"d/a.txt\"))\n    dbg(fs.list_directory(\"d\"))\n    dbg(fs.exists(\"d/x\"))\n    dbg(fs.is_directory(\"d/x\"))\n    fs.remove(\"d/a.txt\")\n  }\n}\n", ["fs_alloc_raw", "fs_utf8", "fs_root", "fs_await", "fs_wait_code", "fs_reset", "fs_classify", "fs_open", "fs_stat", "fs_read_all", "fs_write_all", "fs_mkdir", "fs_names_push", "fs_names_sort", "fs_outcome", "fs_read_text", "fs_write_text", "fs_append_text", "fs_exists", "fs_is_directory", "fs_list_directory", "fs_create_directory", "fs_remove", "fs_outcome_error", "fs_outcome_message", "fs_outcome_text", "fs_outcome_name_count", "fs_outcome_name_at", "fs_release_outcome"], [])?
+    }
+}
+
+test "port: wasi bodies match the oracle: http" {
+    provide { std.sys.Host } {
+        check("http", "import Std.Http\nimport Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\n\n@entry(Http.serve)\npub fn app(request: Request) -> Response {\n  Response.new(200, request.url)\n    |> Response.add_header(\"x\", List.length(request.headers) |> Int.to_string)\n}\n", ["http_alloc_raw", "http_box", "http_utf8", "http_wait_code", "http_latin1", "http_option_str", "http_reset", "http_read_body", "http_read", "http_received_text", "http_received_method", "http_received_url", "http_received_body", "http_received_header_count", "http_received_header_name", "http_received_header_value", "http_new_draft", "http_draft_header", "http_finish_draft", "http_respond", "http_answer", "cabi_realloc"], [])?
+    }
+}
+
+test "port: wasi bodies match the oracle: clock" {
+    provide { std.sys.Host } {
+        check("clock", "import Std.Clock.{Clock, SystemClock}\nimport Std.Instant.{Instant}\n\nfn main() {\n  with SystemClock {\n    dbg(Instant.to_unix_milliseconds((use Clock).now()))\n  }\n}\n", ["clock_now"], [])?
+    }
+}

@@ -3,14 +3,7 @@
 /// The host returns `instant { seconds: s64, nanoseconds: u32 }` through a pointer. The result is
 /// Unix epoch milliseconds, `seconds * 1000 + nanoseconds / 1_000_000` (the division truncates).
 /// `Std.Clock.sleep` and the TestClock's idle hook are in `runtime::fiber::async_bridge`.
-///
-/// Pending: the port of `emit/runtime/wasi/clock.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.wasi.clock
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "wasi/clock.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -21,13 +14,27 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/wasi/clock.rs
     []
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    if name != "clock_now" {
+        return false
+    }
+    ins.i32_const(emela.codegen_wasm.emit.layout.HOSTBUF.to_i32())
+    ins.call(b.system_clock_now())
+    ins.i32_const(emela.codegen_wasm.emit.layout.HOSTBUF.to_i32())
+    ins.i64_load(emela.codegen_wasm.emit.mem(0, 8))
+    ins.i64_const(1000)
+    ins.i64_mul()
+    ins.i32_const((emela.codegen_wasm.emit.layout.HOSTBUF + 8).to_i32())
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.i64_extend_i32_u()
+    ins.i64_const(1000000)
+    ins.i64_div_u()
+    ins.i64_add()
+    true
 }
 
 /// Whether the module is part of the output.

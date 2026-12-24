@@ -144,3 +144,21 @@ Workarounds: pass the literal to a typed parameter (`fn ascii(c: u8) -> i32 { c.
 `ascii('"')` for Rust's `b'"' as i32`; `protocol.blood` names it `ch`). `std.text.decode_char(s, at).c` is a refined `u32`
 (`std.text.Char`) with no `to_u32()`; `let cp: u32 = d.c` widens it.
 
+## The WASI runtime (`emit/runtime/wasi/**`)
+
+- A `const` inside a function is a `syntax_error` ("inside a function a constant is a `let`").
+  The Rust bodies name their locals with `const H: u32 = 2`; the port writes `let H: u32 = 2`
+  (an upper-case `let` is accepted and not linted).
+- `x.to_i32()` on a `u32` is a plain `cast` intrinsic whose docs do not say what happens at
+  `>= 2^31`. Constants with the top bit set (FNV-1a's offset basis `0x811c9dc5` in `env_hash`)
+  are written `.cast_signed()`, the documented bit reinterpretation of Rust's `as i32`.
+- `ins.i32_const('/'.to_i32())` is `untyped_literal`: a character literal has no type before the
+  call. Workaround: `priv const SLASH: u32 = '/'`.
+- `for s in [1, 2] { ins.local_get(s) }` is `untyped_literal` though `local_get` takes a `u32`;
+  write `[1u32, 2]`.
+- `m.insert(KEY, v)` with `priv const KEY: str` is a `convention_mismatch` (the map keeps the
+  key); write `KEY.clone()`.
+- The Rust `replace(ins, drop, cell, |ins| { .. })` and the `count_loop` closure of
+  `http_latin1` emit code around a closure's code. A closure cannot be a local, so each became a
+  pair of helpers (`replace_start` + the caller's code + `i32.store`; `count_loop_start` /
+  `count_loop_end`).
