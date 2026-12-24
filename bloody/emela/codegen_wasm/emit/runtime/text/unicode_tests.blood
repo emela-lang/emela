@@ -1,0 +1,253 @@
+/// A reference implementation of the rules, over the same tables, checked against every case of
+/// the official `GraphemeBreakTest.txt` (the Rust `#[cfg(test)] mod tests` of
+/// `emit/runtime/text/unicode.rs`).
+///
+/// It checks the tables and the reading of the rules without wasmtime. The emitted `grapheme_end`
+/// is checked against the same cases by `tests/programs/unicode_tests.blood`.
+namespace emela.codegen_wasm.emit.runtime.text.unicode.tests
+
+/// The `Grapheme_Cluster_Break` table as a list (a `const` array cannot be returned as a view).
+priv fn gcb_table() -> Vec<(u32, u32, u8)> {
+    std.slice.to_vec(emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB)
+}
+
+/// The `Extended_Pictographic` table as a list.
+priv fn ext_pict_table() -> Vec<(u32, u32, u8)> {
+    std.slice.to_vec(emela.codegen_wasm.emit.runtime.text.unicode_tables.EXTENDED_PICTOGRAPHIC)
+}
+
+/// The `Indic_Conjunct_Break` table as a list.
+priv fn incb_table() -> Vec<(u32, u32, u8)> {
+    std.slice.to_vec(emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB)
+}
+
+/// The class of `cp` in a table, or 0 when no range has it (Rust `binary_search_by`).
+priv fn class(ranges: [(u32, u32, u8)], cp: u32) -> u8 {
+    let lo: u64 = 0
+    let hi = ranges.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let (first, last, c) = ranges[mid]
+        if cp < first {
+            hi = mid
+        } else if cp > last {
+            lo = mid + 1
+        } else {
+            return c
+        }
+    }
+    0
+}
+
+/// The property tables, read once per test.
+priv struct Tables {
+    gcb: Vec<(u32, u32, u8)>
+    ext_pict: Vec<(u32, u32, u8)>
+    incb: Vec<(u32, u32, u8)>
+}
+
+priv fn Tables.load() -> Tables {
+    Tables { gcb: gcb_table(), ext_pict: ext_pict_table(), incb: incb_table() }
+}
+
+priv fn Tables.gcb_of(t: Tables, cp: u32) -> u8 {
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        return if (cp - 0xAC00) % 28 == 0 {
+            emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LV
+        } else {
+            emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LVT
+        }
+    }
+    class(t.gcb, cp)
+}
+
+priv fn Tables.ext_pict(t: Tables, cp: u32) -> bool {
+    class(t.ext_pict, cp) != 0
+}
+
+priv fn Tables.incb_of(t: Tables, cp: u32) -> u8 {
+    class(t.incb, cp)
+}
+
+/// The state the rules carry from the code points already in the cluster.
+@derive(Copy)
+priv struct State {
+    prev: u8
+    /// GB11: 0 none, 1 after `Extended_Pictographic Extend*`, 2 after its ZWJ.
+    ep: u8
+    /// GB12/GB13: the length of the regional indicator run ending at `prev`.
+    ri: u8
+    /// GB9c: 0 none, 1 after a consonant, 2 after a consonant and a linker.
+    chain: u8
+}
+
+priv fn state_after(t: Tables, cp: u32) -> State {
+    let prev = t.gcb_of(cp)
+    State {
+        prev
+        ep: if t.ext_pict(cp) { 1 } else { 0 }
+        ri: if prev == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_REGIONAL_INDICATOR { 1 } else { 0 }
+        chain: if t.incb_of(cp) == emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_CONSONANT { 1 } else { 0 }
+    }
+}
+
+priv fn control(cls: u8) -> bool {
+    cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CONTROL || cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CR || cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LF
+}
+
+/// Whether GB3 to GB13 say "no break" between the state `st` and the code point `cp` of class
+/// `cls` and `InCB` `cur`.
+priv fn no_break(t: Tables, st: State, cp: u32, cls: u8, cur: u8) -> bool {
+    let cr: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CR
+    let lf: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LF
+    let l: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_L
+    let v: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_V
+    let tt: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_T
+    let lv: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LV
+    let lvt: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LVT
+    let extend: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_EXTEND
+    let zwj: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_ZWJ
+    let spacing_mark: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_SPACING_MARK
+    let prepend: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_PREPEND
+    let ri: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_REGIONAL_INDICATOR
+    let consonant: u8 = emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_CONSONANT
+    if st.prev == cr && cls == lf {
+        return true
+    }
+    if control(st.prev) || control(cls) {
+        return false
+    }
+    // GB6: L x (L | V | LV | LVT)
+    (st.prev == l && (cls == l || cls == v || cls == lv || cls == lvt))
+        // GB7: (LV | V) x (V | T)
+        || ((st.prev == lv || st.prev == v) && (cls == v || cls == tt))
+        // GB8: (LVT | T) x T
+        || ((st.prev == lvt || st.prev == tt) && cls == tt)
+        // GB9: x (Extend | ZWJ). GB9a: x SpacingMark. GB9b: Prepend x
+        || cls == extend || cls == zwj || cls == spacing_mark
+        || st.prev == prepend
+        // GB9c: a consonant after a consonant and a linker
+        || (cur == consonant && st.chain == 2)
+        // GB11: Extended_Pictographic Extend* ZWJ x Extended_Pictographic
+        || (st.ep == 2 && t.ext_pict(cp))
+        // GB12/GB13: an even number of regional indicators before this one
+        || (st.prev == ri && cls == ri && st.ri % 2 == 1)
+}
+
+/// The byte offsets where the clusters of `s` start, ending with `s.len()`.
+priv fn boundaries(t: Tables, s: str) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    if s.is_empty() {
+        return out
+    }
+    let first = std.text.decode_char(s, 0)
+    let first_cp: u32 = first.c
+    let st = state_after(t, first_cp)
+    let off = first.len
+    while off < s.len() {
+        let d = std.text.decode_char(s, off)
+        let cp: u32 = d.c
+        let cls = t.gcb_of(cp)
+        let cur = t.incb_of(cp)
+        if !no_break(t, st, cp, cls, cur) {
+            out.push(off)
+            st = state_after(t, cp)
+            off += d.len
+            continue
+        }
+        st.ep = if t.ext_pict(cp) || (cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_EXTEND && st.ep == 1) {
+            1
+        } else if cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_ZWJ && st.ep == 1 {
+            2
+        } else {
+            0
+        }
+        st.ri = if cls == emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_REGIONAL_INDICATOR { st.ri + 1 } else { 0 }
+        st.chain = if cur == emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_CONSONANT {
+            1
+        } else if st.chain >= 1 && (cur == emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_LINKER || cur == emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_EXTEND) {
+            if cur == emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_LINKER { 2 } else { st.chain }
+        } else {
+            0
+        }
+        st.prev = cls
+        off += d.len
+    }
+    out.push(s.len())
+    out
+}
+
+/// `xs` as `[a, b, c]` for a failure message (Rust `{:?}`).
+priv fn debug_offsets(xs: [u64]) -> str {
+    let parts: Vec<str> = []
+    for x in xs {
+        parts.push("$x")
+    }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+test "grapheme_break_test_17_0_0" {
+    provide { std.sys.Host } {
+        let t = Tables.load()
+        let failures: Vec<str> = []
+        let cases = emela.codegen_wasm.tests.grapheme_break_test.cases()
+        for n in 0..cases.len() {
+            let graphemes = cases[n]
+            let s = std.text.join(graphemes, "")
+            let want: Vec<u64> = [0]
+            let end: u64 = 0
+            for g in graphemes {
+                end += g.len()
+                want.push(end)
+            }
+            let got = boundaries(t, s)
+            if got != want {
+                failures.push("case $n: ${std.text.show(s)}: want ${debug_offsets(want)}, got ${debug_offsets(got)}")
+            }
+        }
+        std.r#test.assert_msg(failures.is_empty(), "${failures.len()} of ${cases.len()} cases failed:\n${std.text.join(failures, "\n")}")
+    }
+}
+
+test "property_tables_are_sorted_and_disjoint" {
+    let tables = [("GCB", gcb_table()), ("Extended_Pictographic", ext_pict_table()), ("InCB", incb_table())]
+    for entry in tables {
+        let (name, ranges) = entry
+        for i in 1..ranges.len() {
+            let (_, last, _) = ranges[i - 1]
+            let (first, _, _) = ranges[i]
+            std.r#test.assert_msg(last < first, "$name is not sorted and disjoint at entry $i")
+        }
+    }
+}
+
+test "ascii_shortcuts_agree_with_the_tables" {
+    // `gcb_of` computes ASCII without the table.
+    let gcb = gcb_table()
+    for cp in 0..0x80 {
+        let c = cp.to_u32()
+        let want: u8 = if c == 0x0D {
+            emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CR
+        } else if c == 0x0A {
+            emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LF
+        } else if c < 0x20 || c == 0x7F {
+            emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CONTROL
+        } else {
+            0
+        }
+        std.r#test.assert_msg(class(gcb, c) == want, "GCB of $c")
+    }
+    // `lookup` answers 0 below the first range without a search; that must cover ASCII.
+    let (ep_first, _, _) = emela.codegen_wasm.emit.runtime.text.unicode_tables.EXTENDED_PICTOGRAPHIC[0]
+    let (incb_first, _, _) = emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB[0]
+    assert ep_first >= 0x80
+    assert incb_first >= 0x80
+}
+
+test "extended_pictographic_class_is_one" {
+    // `grapheme_end` uses the class as the 0/1 property without comparing it.
+    for r in ext_pict_table() {
+        let (_, _, c) = r
+        assert c == 1
+    }
+}

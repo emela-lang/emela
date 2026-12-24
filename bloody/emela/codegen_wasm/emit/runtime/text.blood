@@ -1,7 +1,5 @@
 /// Strings and the text builtins: lists and UTF-8, showing values, ASCII case, grapheme clusters
 /// and Bytes.
 ///
-/// Pending: the port of `emit/runtime/text/mod.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
+/// The Rust `text/mod.rs` only declares the submodules; this file keeps its namespace.
 namespace emela.codegen_wasm.emit.runtime.text
