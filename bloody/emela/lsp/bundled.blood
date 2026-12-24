@@ -1,0 +1,274 @@
+/// The copies of the sources of the bundled core and std (`[lsp.bundled-source]`).
+///
+/// ```text
+/// <root>/<version>/core/list.emel     a copy, read-only
+/// <root>/<version>/std/console.emel
+/// <root>/.tmp-<version>-<pid>/        being written, renamed to <version> when whole
+/// <root>/.old-<version>-<pid>/        a replaced directory, being removed
+/// ```
+///
+/// `<root>` is `~/.emela/bundled`. The directory of a version is written whole and renamed into
+/// place, so another server that reads it sees it either whole or not at all.
+namespace emela.lsp
+
+/// Where the server writes the copies, and the version they are of.
+@derive(Eq, Show)
+pub struct Bundled {
+    /// `.None` when there is no home directory: every write then fails.
+    priv root: Option<str>
+    priv version: str
+}
+
+/// The copies of `version` go to `root/<version>/`.
+pub fn Bundled.new(root: str, version: str) -> Bundled {
+    Bundled { root: .Some(root.clone()), version: version.clone() }
+}
+
+/// Under `~/.emela/bundled/`, next to the cache of Pomes (`[pome.fetch]`). `version` is the
+/// string that `emela --version` prints.
+pub fn Bundled.in_home(version: str) -> Bundled needs { std.sys.Env } {
+    let home: Option<str> = match std.sys.Env.var("HOME") {
+        .Some(h) => .Some(h)
+        .None => std.sys.Env.var("USERPROFILE")
+    }
+    let root: Option<str> = match home {
+        .Some(h) => .Some(emela.resolve.path.join(emela.resolve.path.join(h, ".emela"), "bundled"))
+        .None => .None
+    }
+    Bundled { root, version: version.clone() }
+}
+
+/// Where a path is with respect to the copies.
+@derive(Eq, Show)
+pub enum Place {
+    /// Under the directory of the running version, at this relative path.
+    Copy(str)
+    /// Under `<root>` but not in the directory of the running version.
+    Other
+    Outside
+}
+
+/// The state of the copies while the server runs.
+pub struct Copies {
+    priv bundled: Bundled
+    /// Whether the directory was found or written equal to the bundled sources since the server
+    /// started. It is compared only once: only this server writes it after that.
+    priv ready: bool
+    /// Whether a failure to write was reported on standard error.
+    priv reported: bool
+}
+
+pub fn Copies.new(bundled: Bundled) -> Copies {
+    Copies { bundled: bundled.clone(), ready: false, reported: false }
+}
+
+pub fn Copies.dir(c: Copies) -> Option<str> {
+    match c.bundled.root {
+        .Some(root) => .Some(emela.resolve.path.join(root, c.bundled.version))
+        .None => .None
+    }
+}
+
+/// Where `path` is. A path is compared both as the editor sent it and as the file system in scope
+/// normalizes it (symlinks resolved, [[emela.lsp.normalize]]).
+pub fn Copies.place(c: Copies, path: str) -> Place needs { emela.driver.FileSystem } {
+    let .Some(root) = c.bundled.root else {
+        return .Outside
+    }
+    let resolved_root = normalize(root)
+    let resolved = normalize(path)
+    let rest: Option<str> = match emela.resolve.path.strip_prefix(path, root) {
+        .Some(r) => .Some(r)
+        .None => emela.resolve.path.strip_prefix(resolved, resolved_root)
+    }
+    let .Some(rest) = rest else {
+        return .Outside
+    }
+    match emela.resolve.path.strip_prefix(rest, c.bundled.version) {
+        .Some(rel) if !rel.is_empty() => .Copy(rel)
+        _ => .Other
+    }
+}
+
+/// The directory of copies of the running version, written from `sources` (relative path, text)
+/// if it is missing or differs. `.None` if it cannot be written: the reason goes to standard
+/// error the first time, and the next call tries again.
+pub fn Copies.ensure(mut c: Copies, sources: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let dir = c.dir()
+    if c.ready {
+        return dir
+    }
+    let result: Result<(), str> = match (c.bundled.root, dir) {
+        (.Some(root), .Some(d)) => write_copies(root, d, c.bundled.version, sources)
+        _ => .Err("cannot find the home directory")
+    }
+    match result {
+        .Ok(_) => {
+            c.ready = true
+            dir
+        }
+        .Err(reason) => {
+            if !c.reported {
+                c.reported = true
+                std.sys.Stdio.eprintln("emela lsp: cannot write the sources of the bundled core and std: $reason")
+            }
+            .None
+        }
+    }
+}
+
+/// Leaves `dir` alone if it already holds exactly `sources`; otherwise writes them to a
+/// temporary directory beside it and renames that into its place.
+priv fn write_copies(root: str, dir: str, version: str, sources: Vec<(str, str)>) -> Result<(), str> needs { std.sys.Fs } {
+    if holds(dir, sources) {
+        return .Ok(())
+    }
+    if (try std.sys.Fs.make_dir_all(root)) is .Err(e) {
+        return .Err(io_err(root, e))
+    }
+    let pid = std.os.current_pid()
+    let tmp = emela.resolve.path.join(root, ".tmp-$version-$pid")
+    if exists_nofollow(tmp) {
+        if (try make_writable_and_remove(tmp)) is .Err(e) {
+            return .Err(io_err(tmp, e))
+        }
+    }
+    if write_tree(tmp, sources) is .Err(e) {
+        let _ = (try make_writable_and_remove(tmp)).is_ok()
+        return .Err(e)
+    }
+    // A directory cannot be renamed over another that is not empty, so the old one is moved
+    // aside first. In between, the directory is missing, never partly written.
+    let old = emela.resolve.path.join(root, ".old-$version-$pid")
+    let replaced = exists_nofollow(dir)
+    if replaced {
+        if (try std.sys.Fs.rename(dir, old)) is .Err(e) {
+            let _ = (try make_writable_and_remove(tmp)).is_ok()
+            return .Err(io_err(dir, e))
+        }
+    }
+    let renamed = try std.sys.Fs.rename(tmp, dir)
+    if replaced {
+        let _ = (try make_writable_and_remove(old)).is_ok()
+    }
+    match renamed {
+        .Ok(_) => .Ok(())
+        .Err(e) => {
+            let _ = (try make_writable_and_remove(tmp)).is_ok()
+            // Another server put the same sources in place first.
+            if holds(dir, sources) { .Ok(()) } else { .Err(io_err(dir, e)) }
+        }
+    }
+}
+
+/// Writes `sources` into the new directory `tmp` and makes it read-only.
+priv fn write_tree(tmp: str, sources: Vec<(str, str)>) -> Result<(), str> needs { std.sys.Fs } {
+    if (try std.sys.Fs.create_dir(tmp)) is .Err(e) {
+        return .Err(io_err(tmp, e))
+    }
+    for (rel, text) in sources {
+        let file = emela.resolve.path.join(tmp, rel)
+        if parent_and_name(file) is .Some((parent, _)) {
+            if (try std.sys.Fs.make_dir_all(parent)) is .Err(e) {
+                return .Err(io_err(parent, e))
+            }
+        }
+        if (try std.sys.write_text(file, text)) is .Err(e) {
+            return .Err(io_err(file, e))
+        }
+    }
+    match (try make_read_only(tmp)) {
+        .Ok(_) => .Ok(())
+        .Err(e) => .Err(io_err(tmp, e))
+    }
+}
+
+priv fn exists_nofollow(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(path)).is_ok()
+}
+
+/// Whether `dir` holds exactly the files of `sources` with their texts, and nothing else but
+/// directories.
+priv fn holds(dir: str, sources: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
+    let found: u64 = 0
+    let stack: Vec<str> = [dir.clone()]
+    while (try stack.pop()) is .Ok(d) {
+        let .Ok(entries) = try std.sys.Fs.list(d) else {
+            return false
+        }
+        for entry in entries {
+            let path = emela.resolve.path.join(d, entry.name)
+            match entry.kind {
+                .Dir => stack.push(path)
+                .File => {
+                    let .Some(rel) = emela.resolve.path.strip_prefix(path, dir) else {
+                        return false
+                    }
+                    let expected: Option<str> = .None
+                    for (r, text) in sources {
+                        if r == rel {
+                            expected = .Some(text.clone())
+                            break
+                        }
+                    }
+                    let .Some(text) = expected else {
+                        return false
+                    }
+                    let .Ok(bytes) = try std.sys.Fs.read(path) else {
+                        return false
+                    }
+                    if bytes != std.bytes.of_str(text) {
+                        return false
+                    }
+                    found += 1
+                }
+                _ => return false
+            }
+        }
+    }
+    found == sources.len()
+}
+
+/// Files 0444 and directories 0555, as in the cache of Pomes.
+priv fn make_read_only(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(dir)? {
+        let path = emela.resolve.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            make_read_only(path)?
+        }
+        set_mode(path, if entry.kind is .Dir { 0o555 } else { 0o444 })?
+    }
+    set_mode(dir, 0o555)?
+}
+
+/// Directories 0755 and files 0644, then removes the tree.
+priv fn make_writable_and_remove(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_writable(dir)?
+    std.sys.Fs.remove_tree(dir)?
+}
+
+priv fn make_writable(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    set_mode(dir, 0o755)?
+    for entry in std.sys.Fs.list(dir)? {
+        let path = emela.resolve.path.join(dir, entry.name)
+        if entry.kind is .Dir {
+            make_writable(path)?
+        } else {
+            set_mode(path, 0o644)?
+        }
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let changed = try std.sys.set_file_mode(fd, mode)
+    std.sys.Fs.close_quiet(move fd)
+    if changed is .Err(e) {
+        fail e
+    }
+}
+
+/// `<path>: <error>`, with the error as Rust's `io::Error` displays it.
+priv fn io_err(path: str, e: std.sys.IoError) -> str {
+    "$path: ${emela.driver.io_message(e.kind)}"
+}

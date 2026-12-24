@@ -1,9 +1,8 @@
 /// Integration tests that run `emela` as a process (the Rust `tests/cli.rs`).
 ///
 /// Each test makes its project in a temporary directory (the Rust `Project`) and runs the
-/// executable with [[emela.cli.tests.emela]]. Two Rust tests are left for milestone 2, since they
-/// need `emela lsp` or the Wasm backend: `lsp_over_stdio` and
-/// `run_starts_the_server_of_an_http_service`.
+/// executable with [[emela.cli.tests.emela]]. One Rust test is left for milestone 2, since it
+/// needs the Wasm backend: `run_starts_the_server_of_an_http_service`.
 namespace emela.cli.tests.cli
 
 /// The files of the Rust `BROKEN` project: a syntax error, an unknown token in a module and a file
@@ -965,5 +964,77 @@ test "doctor_names_the_js_host_and_reports_emela_node" {
         expect(run.stdout.contains("  ok       bun 1.4.4 ($host)"), describe(run))
         let run = emela.cli.tests.emela_with_env(project.path(), ["doctor", "--target", "js"], [("EMELA_JS_HOST", host.clone())])?
         expect(!run.stderr.contains("W9101"), describe(run))
+    }
+}
+
+/// Sends one framed message to the server's standard input.
+priv fn lsp_send(mut child: std.sys.IoChild, body: str) fails { std.sys.IoError } {
+    child.write_all("Content-Length: ${body.len()}\r\n\r\n$body")?
+}
+
+/// Reads the next framed message from the server's standard output, waiting up to 10 seconds
+/// for each chunk; `buffer` keeps what was read past it.
+priv fn lsp_recv(mut child: std.sys.IoChild, mut buffer: str) -> str fails { std.sys.IoError } {
+    loop {
+        if (try buffer.find("\r\n\r\n")) is .Ok(end) {
+            let length: u64 = 0
+            let header: str = buffer[0..end].clone()
+            for line in header.split("\r\n") {
+                if line.starts_with("Content-Length: ") {
+                    length = std.num.parse_u64(line["Content-Length: ".len()..].trim()) ?? 0
+                }
+            }
+            let start = end + 4
+            if buffer.len() >= start + length {
+                let body: str = buffer[start..start + length].clone()
+                buffer = buffer[start + length..].clone()
+                return body
+            }
+        }
+        let chunk = std.bytes.Bytes.new()
+        let n = child.read_stdout_within(mut chunk, 10_000_000_000)?
+        if n == 0 {
+            return ""
+        }
+        buffer.push(chunk.to_str() ?? "")
+    }
+}
+
+/// The Rust test's conversation: initialize, initialized, shutdown and exit. Returns the bodies
+/// of the initialize response, the first publishDiagnostics and the shutdown response.
+priv fn lsp_conversation(mut child: std.sys.IoChild, root: str) -> Vec<str> fails { std.sys.IoError } {
+    let buffer = ""
+    let got: Vec<str> = []
+    lsp_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{},\"rootUri\":\"$root\"}}")?
+    got.push(lsp_recv(mut child, mut buffer)?)
+    lsp_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")?
+    got.push(lsp_recv(mut child, mut buffer)?)
+    lsp_send(mut child, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}")?
+    got.push(lsp_recv(mut child, mut buffer)?)
+    lsp_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}")?
+    got
+}
+
+test "lsp_over_stdio" {
+    provide { std.sys.Host } {
+        let project = std.r#test.TempDir.with_prefix("emela-cli-lsp")?
+        defer std.r#test.TempDir.close_quiet(move project)
+        emela.cli.tests.write_files(project.path(), [("Pome.toml", ""), ("src/main.emel", "const X = $$\n")])?
+        let cmd = std.sys.argv_command([emela.cli.tests.emela_exe(), "lsp"])
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let child = std.sys.spawn_io(cmd, options)?
+        // Pasting the path would put `\` into the JSON string on Windows.
+        let root = emela.lsp.path_to_uri(project.path()) ?? ""
+        let talked = try lsp_conversation(mut child, root)
+        let exit = child.wait()?
+        let got = talked?
+        assert got.len() == 3
+        assert got[0].contains("\"textDocumentSync\"")
+        let published = got[1]
+        expect(published.contains("textDocument/publishDiagnostics"), published)
+        expect(published.contains("\"code\":\"E1005\""), published)
+        expect(published.contains("src/main.emel"), published)
+        assert got[2].contains("\"id\":2")
+        assert exit == .Code { code: 0 }
     }
 }

@@ -1,0 +1,379 @@
+/// Go to the definitions in the bundled core and std (`[lsp.navigation]`,
+/// `[lsp.bundled-source]`).
+///
+/// The server's file system is in memory, as in Rust; the copies go to the real file system,
+/// under a temporary directory that stands for `~/.emela/bundled/` (the Rust `Root`). Its
+/// contents are made writable again before it is removed.
+namespace emela.lsp.tests.server.bundled
+
+/// The version the tests give the server, as `emela --version` would print it.
+priv const VERSION: str = "0.0.0+test"
+
+priv const MAIN: str = "/app/main.emel"
+
+priv const SRC: str = "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(\"hi\")\n    List.map([1], |x| x)\n  }\n}\n"
+
+/// The sources of the bundled core and std, relative to `bloody/`.
+priv const LIB: str = "../crates/emela-core/lib"
+
+/// The sources under `crates/emela-core/lib/`, as (path relative to it, text): what the server
+/// is to write.
+priv fn lib_sources() -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for (rel, text) in tree(LIB) {
+        if rel.ends_with(".emel") {
+            out.push((rel.clone(), text.clone()))
+        }
+    }
+    out
+}
+
+/// Every file under `dir`, as (`/`-separated path relative to it, text), sorted.
+priv fn tree(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let stack: Vec<str> = [dir.clone()]
+    while (try stack.pop()) is .Ok(d) {
+        let entries = (try std.sys.Fs.list(d)).ok() ?? []
+        for entry in entries {
+            let path = emela.resolve.path.join(d, entry.name)
+            if entry.kind is .Dir {
+                stack.push(path)
+            } else {
+                let rel = emela.resolve.path.strip_prefix(path, dir) ?? path
+                let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
+                out.push((rel, text))
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The names in `dir`, in listing order.
+priv fn names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for entry in (try std.sys.Fs.list(dir)).ok() ?? [] {
+        out.push(entry.name.clone())
+    }
+    out
+}
+
+/// `<tmp>/bundled`, standing for `~/.emela/bundled/`.
+priv fn bundled_root(tmp: std.r#test.TempDir) -> str {
+    emela.resolve.path.join(tmp.path(), "bundled")
+}
+
+priv fn copies(tmp: std.r#test.TempDir) -> str {
+    emela.resolve.path.join(bundled_root(tmp), VERSION)
+}
+
+/// The URI path component (after `file://`) of a copy, as `uri` expects.
+priv fn copy(tmp: std.r#test.TempDir, rel: str) -> str {
+    uri_path(emela.resolve.path.join(copies(tmp), rel))
+}
+
+priv fn uri_path(path: str) -> str {
+    emela.lsp.tests.server.strip_file(emela.lsp.path_to_uri(path) ?? "")
+}
+
+/// Makes everything under `path` writable again (files 0644, directories 0755), ignoring
+/// failures, so that the temporary directory can be removed.
+priv fn make_writable(path: str) needs { std.sys.Fs } {
+    let .Ok(meta) = try std.sys.Fs.lstat(path) else {
+        return
+    }
+    if meta.kind is .Symlink {
+        return
+    }
+    let is_dir = meta.kind is .Dir
+    let _ = (try set_mode(path, if is_dir { 0o755 } else { 0o644 })).is_ok()
+    if is_dir {
+        for entry in (try std.sys.Fs.list(path)).ok() ?? [] {
+            make_writable(emela.resolve.path.join(path, entry.name))
+        }
+    }
+}
+
+priv fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let changed = try std.sys.set_file_mode(fd, mode)
+    std.sys.Fs.close_quiet(move fd)
+    if changed is .Err(e) {
+        fail e
+    }
+}
+
+/// The permission bits of `path`.
+priv fn mode(path: str) -> u32 needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(s) => s.mode.to_u32() & 0o777
+        .Err(_) => 0
+    }
+}
+
+priv fn close_root(move tmp: std.r#test.TempDir) needs { std.sys.Fs } {
+    make_writable(tmp.path())
+    std.r#test.TempDir.close_quiet(move tmp)
+}
+
+priv fn start(tmp: std.r#test.TempDir) -> emela.lsp.tests.server.Client needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    emela.lsp.tests.server.Client.initialize_bundled(.None, .Some(emela.lsp.Bundled.new(bundled_root(tmp), VERSION)), .Typecheck)
+}
+
+/// The (line, column) of the first occurrence of `needle` in `text`, plus `skip` columns.
+priv fn find(text: str, needle: str, skip: u32) -> (u32, u32) {
+    let at: u64 = (try text.find(needle)).ok() ?? 0
+    let line: u32 = 0
+    let start: u64 = 0
+    for i in 0..at {
+        if text.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    (line, (at - start).to_u32() + skip)
+}
+
+/// The location of the name `name`, found as `before` followed by it, in the copy `rel`.
+priv fn name_in(tmp: std.r#test.TempDir, rel: str, before: str, name: str) -> Option<blsp.Location> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(emela.resolve.path.join(copies(tmp), rel))).ok() ?? lib_text(rel)
+    let (line, column) = find(text, "$before$name", before.len().to_u32())
+    copy_location(tmp, rel, (line, column), (line, column + name.len().to_u32()))
+}
+
+/// A location in a copy, with its URI spelled as the server spells it (`+` escaped).
+priv fn copy_location(tmp: std.r#test.TempDir, rel: str, start: (u32, u32), end: (u32, u32)) -> Option<blsp.Location> {
+    .Some(blsp.Location { uri: emela.lsp.path_to_uri(emela.resolve.path.join(copies(tmp), rel)) ?? "", range: emela.lsp.tests.server.range(start, end) })
+}
+
+priv fn lib_text(rel: str) -> str needs { std.sys.Fs } {
+    (try std.sys.Fs.read_text(emela.resolve.path.join(LIB, rel))).ok() ?? ""
+}
+
+priv fn type_definition(mut client: emela.lsp.tests.server.Client, path: str, line: u32, character: u32) -> Option<blsp.Location> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = client.request(blsp.method.TYPE_DEFINITION, emela.lsp.tests.server.position(path, line, character))
+    client.result<Option<blsp.Location>>(id)?
+}
+
+priv fn is_under(u: str, dir: str) -> bool {
+    match emela.lsp.uri_to_path(u) {
+        .Some(path) => emela.resolve.path.strip_prefix(path, dir).is_some()
+        .None => false
+    }
+}
+
+/// `[lsp.navigation]`: a definition in the bundled std or core is a location in its copy, under
+/// `<root>/<version>/` at the path of its module (`[lsp.bundled-source]`).
+test "definition_goes_to_the_copy_of_the_bundled_source" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let client = start(root)
+        let console = "std/console.emel"
+        let (line, column) = find(SRC, "SystemConsole {", 0)
+        assert client.definition(MAIN, line, column + 2)? == name_in(root, console, "pub handler ", "SystemConsole")
+        let (line, column) = find(SRC, "<- Console", 3)
+        assert client.definition(MAIN, line, column + 2)? == name_in(root, console, "pub effect ", "Console")
+        let (line, column) = find(SRC, "print_line", 0)
+        assert client.definition(MAIN, line, column + 2)? == name_in(root, console, "  fn ", "print_line")
+        // Core modules are under `core/`.
+        let (line, column) = find(SRC, "map(", 0)
+        assert client.definition(MAIN, line, column + 1)? == name_in(root, "core/list.emel", "pub fn ", "map")
+        // A module is the start of its file.
+        let (line, column) = find(SRC, "Console.{", 0)
+        assert client.definition(MAIN, line, column + 1)? == copy_location(root, console, (0, 0), (0, 0))
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: the first jump writes the whole of core and std, each file as it is
+/// bundled, and nothing else: no `.mjs` or `.c`, no temporary directory left beside it.
+test "the_whole_of_core_and_std_is_written" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let client = start(root)
+        std.r#test.assert_msg(!(std.sys.Fs.exists(bundled_root(root)) ?? false), "written before any jump")
+        let (line, column) = find(SRC, "map(", 0)
+        assert client.definition(MAIN, line, column + 1)?.is_some()
+        assert tree(copies(root)) == lib_sources()
+        assert names(bundled_root(root)) == [VERSION]
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: files 0444, directories 0555.
+test "the_copies_are_read_only" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let client = start(root)
+        let (line, column) = find(SRC, "map(", 0)
+        assert client.definition(MAIN, line, column + 1)?.is_some()
+        for dir in [copies(root), emela.resolve.path.join(copies(root), "std"), emela.resolve.path.join(copies(root), "std/http")] {
+            std.r#test.assert_msg(mode(dir) == 0o555, dir)
+        }
+        for (rel, _) in lib_sources() {
+            std.r#test.assert_msg(mode(emela.resolve.path.join(copies(root), rel)) == 0o444, rel)
+        }
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: a directory that differs from the bundled sources (a changed file, a
+/// file too many) is replaced as a whole. Directories of other versions are not removed.
+test "a_directory_that_differs_is_written_again" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        // The directory of an older version is left as it is.
+        let old = emela.resolve.path.join(bundled_root(root), "0.0.0+old")
+        std.sys.Fs.make_dir_all(old)?
+        std.sys.write_text(emela.resolve.path.join(old, "stale.emel"), "")?
+        let dir = copies(root)
+        std.sys.Fs.make_dir_all(emela.resolve.path.join(dir, "std"))?
+        std.sys.write_text(emela.resolve.path.join(dir, "std/console.emel"), "# stale\n")?
+        std.sys.write_text(emela.resolve.path.join(dir, "extra.emel"), "")?
+        for path in [emela.resolve.path.join(dir, "std/console.emel"), emela.resolve.path.join(dir, "extra.emel")] {
+            set_mode(path, 0o444)?
+        }
+        for d in [emela.resolve.path.join(dir, "std"), dir.clone()] {
+            set_mode(d, 0o555)?
+        }
+        let client = start(root)
+        let (line, column) = find(SRC, "SystemConsole {", 0)
+        assert client.definition(MAIN, line, column + 2)? == name_in(root, "std/console.emel", "pub handler ", "SystemConsole")
+        assert tree(copies(root)) == lib_sources()
+        let entries = names(bundled_root(root))
+        entries.sort()
+        assert entries == ["0.0.0+old", VERSION]
+        assert tree(old) == [("stale.emel", "")]
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: when the directory cannot be written, the request returns `null`, and
+/// the next request that needs the copies tries again.
+test "a_directory_that_cannot_be_written_is_tried_again" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        // A file where the directory of copies would go.
+        std.sys.write_text(bundled_root(root), "")?
+        let client = start(root)
+        let (line, column) = find(SRC, "map(", 0)
+        assert client.definition(MAIN, line, column + 1)? == .None
+        assert client.definition(MAIN, line, column + 1)? == .None
+        // A definition in the program itself does not need the copies.
+        let (local, at) = find(SRC, "|x| x", 5)
+        assert client.definition(MAIN, local, at)? == emela.lsp.tests.server.location(MAIN, (local, at - 4), (local, at - 3))
+        std.sys.Fs.remove(bundled_root(root))?
+        assert client.definition(MAIN, line, column + 1)? == name_in(root, "core/list.emel", "pub fn ", "map")
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: without a directory for the copies (the compiler for the browser), a
+/// definition in the bundled core is `null`.
+test "without_a_directory_the_bundled_definitions_are_null" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        let (line, column) = find(SRC, "map(", 0)
+        assert client.definition(MAIN, line, column + 1)? == .None
+        client.shutdown()
+    }
+}
+
+/// `[lsp.navigation]`: typeDefinition of a capability value goes to its effect, and of a value
+/// of a bundled type to the type, in the copies.
+test "type_definition_goes_to_the_copy" {
+    let src = "import Std.Console.{Console, SystemConsole}\n\nfn main() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(\"hi\")\n  }\n  found = Some(1)\n  found\n}\n"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, src.clone())])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let client = start(root)
+        let (line, column) = find(src, "console.print_line", 2)
+        assert type_definition(mut client, MAIN, line, column)? == name_in(root, "std/console.emel", "pub effect ", "Console")
+        let (line, column) = find(src, "  found\n", 4)
+        assert type_definition(mut client, MAIN, line, column)? == name_in(root, "core/prelude.emel", "pub enum ", "Option")
+        client.shutdown()
+    }
+}
+
+/// `[lsp.bundled-source]`: an opened copy is the bundled module its path names. Its contents are
+/// not read, it is not checked and gets no diagnostics, and definition, typeDefinition and hover
+/// answer from the bundled module, so a jump goes on into the other copies. `didChange` is
+/// ignored.
+test "an_opened_copy_answers_from_the_bundled_module" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let client = start(root)
+        let (line, column) = find(SRC, "SystemConsole {", 0)
+        let handler = client.definition(MAIN, line, column + 2)?
+        let console = copy(root, "std/console.emel")
+        let handler_uri: str = match handler {
+            .Some(l) => l.uri.clone()
+            .None => ""
+        }
+        assert emela.lsp.uri_to_path(handler_uri) == .Some(emela.resolve.path.join(copies(root), "std/console.emel"))
+        // The editor's buffer is not read: the server answers from the module in the binary.
+        client.open(console, 1, "")
+        let text = lib_text("std/console.emel")
+        // From the handler to the effect it implements.
+        let (line, column) = find(text, "SystemConsole: Console", 15)
+        assert client.definition(console, line, column + 1)? == name_in(root, "std/console.emel", "pub effect ", "Console")
+        // Into another copy.
+        let (line, column) = find(text, "Std.State.{State}", 11)
+        assert client.definition(console, line, column + 1)? == name_in(root, "std/state.emel", "pub effect ", "State")
+        let (line, column) = find(text, "st.update", 0)
+        assert type_definition(mut client, console, line, column + 1)? == name_in(root, "std/state.emel", "pub effect ", "State")
+        let (line, column) = find(text, "pub effect Console", 11)
+        let hover = emela.lsp.tests.server.hover_text(client.hover(console, line, column + 1)?)
+        std.r#test.assert_msg(hover.contains("Console"), hover)
+        // A change in the editor changes nothing.
+        client.change(console, 2, "fn broken( {\n")
+        let (line, column) = find(text, "SystemConsole: Console", 15)
+        assert client.definition(console, line, column + 1)? == name_in(root, "std/console.emel", "pub effect ", "Console")
+        // The copies are not in references, and references are not answered in a copy.
+        let (line, column) = find(SRC, "map(", 0)
+        let references = client.references(MAIN, line, column + 1, true)? ?? []
+        for (path, _) in references {
+            std.r#test.assert_msg(path == MAIN, path)
+        }
+        let (line, column) = find(text, "fn print_line(text) {", 3)
+        assert client.references(console, line, column, true)? == .None
+        client.close(console)
+        let dir = copies(root)
+        client.shutdown_with { n =>
+            assert n.method == blsp.method.PUBLISH_DIAGNOSTICS
+            let params = n.params.decode<blsp.PublishDiagnosticsParams>() ?? blsp.PublishDiagnosticsParams { uri: "", diagnostics: [] }
+            std.r#test.assert_msg(!is_under(params.uri, dir), params.uri)
+        }
+    }
+}
+
+/// `[lsp.bundled-source]`: a document under the directory of another version gets no checks and
+/// no answers.
+test "a_copy_of_another_version_gets_no_answers" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(MAIN, SRC)])) } {
+        let root = std.r#test.TempDir.with_prefix("emela-lsp-bundled")?
+        defer close_root(move root)
+        let other_dir = emela.resolve.path.join(emela.resolve.path.join(bundled_root(root), "0.0.1+other"), "std")
+        std.sys.Fs.make_dir_all(other_dir)?
+        let text = lib_text("std/console.emel")
+        let other_path = emela.resolve.path.join(other_dir, "console.emel")
+        std.sys.write_text(other_path, text)?
+        let other = uri_path(other_path)
+        let client = start(root)
+        client.open(other, 1, text)
+        let (line, column) = find(text, "SystemConsole: Console", 15)
+        assert client.definition(other, line, column + 1)? == .None
+        assert client.hover(other, line, column + 1)? == .None
+        let bundled = bundled_root(root)
+        client.shutdown_with { n =>
+            let params = n.params.decode<blsp.PublishDiagnosticsParams>() ?? blsp.PublishDiagnosticsParams { uri: "", diagnostics: [] }
+            std.r#test.assert_msg(!is_under(params.uri, bundled), params.uri)
+        }
+    }
+}

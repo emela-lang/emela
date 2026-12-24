@@ -1,0 +1,120 @@
+namespace emela.lsp.convert_tests
+
+test "columns_are_utf16" {
+    // `あ` is 3 bytes in UTF-8 and 1 unit in UTF-16; `😀` is 4 bytes and 2 units.
+    let text = "let あ😀 = $$\n"
+    let index = bline_index.LineIndex.new(text)
+    let dollar = text.find("$$")?.to_u32()
+    assert emela.lsp.position(index, dollar) == blsp.Position { line: 0, character: 10 }
+    assert emela.lsp.position(index, text.len().to_u32()) == blsp.Position { line: 1, character: 0 }
+}
+
+priv fn span(file: emela.driver.FileId, start: u32, end: u32) -> emela.driver.Span {
+    emela.driver.Span.new(file, bcst.TextRange.new(start, end))
+}
+
+test "labels_notes_and_locations" {
+    let sources = emela.driver.SourceDb.new()
+    let a = sources.add("/p/src/a.emel", "let 日 = 1\n")
+    let b = sources.add("/p/src/b.emel", "x\ny\n")
+    let d = emela.driver.Diagnostic.warning("w")
+        .with_code("W3101")
+        .with_span(span(a, 4, 7))
+        .with_label(span(b, 2, 3), "here")
+        .with_note("n1")
+        .with_note("n2")
+    let (path, lsp) = emela.lsp.diagnostic(d, sources, "/anchor") { p => emela.lsp.path_to_uri(p) }
+    assert path == "/p/src/a.emel"
+    assert lsp.range.start == blsp.Position.new(0, 4)
+    assert lsp.range.end == blsp.Position.new(0, 5)
+    assert lsp.severity == .Some(blsp.DiagnosticSeverity.WARNING)
+    assert lsp.code == .Some(.String("W3101"))
+    assert lsp.message == "w\nnote: n1\nnote: n2"
+    assert lsp.related_information == .Some([blsp.DiagnosticRelatedInformation {
+        location: blsp.Location {
+            uri: "file:///p/src/b.emel"
+            range: blsp.Range.new(blsp.Position.new(1, 0), blsp.Position.new(1, 1))
+        }
+        message: "here"
+    }])
+
+    let whole = emela.driver.Diagnostic.error("e").at(.File(b))
+    let (path, lsp) = emela.lsp.diagnostic(whole, sources, "/anchor") { p => emela.lsp.path_to_uri(p) }
+    assert path == "/p/src/b.emel"
+    assert lsp.range == blsp.Range.zero()
+    assert lsp.code == .None
+    assert lsp.related_information == .None
+    let dir = emela.driver.Diagnostic.error("e").at(.Path("/p/src/Bad"))
+    assert emela.lsp.diagnostic(dir, sources, "/anchor") { p => emela.lsp.path_to_uri(p) }.0 == "/p/src/Bad"
+    let nowhere = emela.driver.Diagnostic.error("e")
+    assert emela.lsp.diagnostic(nowhere, sources, "/anchor") { p => emela.lsp.path_to_uri(p) }.0 == "/anchor"
+}
+
+test "uri_round_trip" {
+    let path = "/tmp/my project (1)/日本.emel"
+    assert emela.lsp.path_to_uri(path) is .Some(_)
+    let .Some(uri) = emela.lsp.path_to_uri(path) else {
+        std.r#test.fail_msg("no URI")
+        return
+    }
+    assert uri == "file:///tmp/my%20project%20%281%29/%E6%97%A5%E6%9C%AC.emel"
+    assert emela.lsp.uri_to_path(uri) == .Some(path)
+    assert emela.lsp.uri_to_path("file://localhost/a/b.emel") == .Some("/a/b.emel")
+    assert emela.lsp.uri_to_path("untitled:Untitled-1") == .None
+}
+
+/// Tested on every platform, since the Windows conversion is plain string handling.
+test "windows_paths_become_uri_paths" {
+    let cases: Vec<(str, Option<str>)> = [
+        ("C:\\Users\\x\\src\\main.emel", .Some("/C:/Users/x/src/main.emel")),
+        // `canonicalize` returns verbatim paths.
+        ("\\\\?\\C:\\Users\\x\\src\\main.emel", .Some("/C:/Users/x/src/main.emel")),
+        ("d:\\", .Some("/d:/")),
+        // A rooted path without a drive, as the tests' in-memory files join them.
+        ("/app\\src\\main.emel", .Some("/app/src/main.emel")),
+        ("\\app\\src\\main.emel", .Some("/app/src/main.emel")),
+        // UNC, device and relative paths are not converted.
+        ("\\\\server\\share\\a.emel", .None),
+        ("\\\\?\\UNC\\server\\share\\a.emel", .None),
+        ("\\\\.\\COM1", .None),
+        ("src\\main.emel", .None),
+        ("C:src\\main.emel", .None),
+        ("C:", .None),
+    ]
+    for (path, expected) in cases {
+        std.r#test.assert_msg(emela.lsp.windows_uri_path(path) == expected, path)
+    }
+}
+
+test "windows_uri_paths_become_paths" {
+    let cases: Vec<(str, str)> = [
+        ("/c:/Users/x/src/main.emel", "c:\\Users\\x\\src\\main.emel"),
+        ("/C:/Users/x", "C:\\Users\\x"),
+        ("/c:/", "c:\\"),
+        ("/c:", "c:\\"),
+        ("/app/src/main.emel", "\\app\\src\\main.emel"),
+        // A drive letter is a single ASCII letter.
+        ("/cd:/a", "\\cd:\\a"),
+        ("/1:/a", "\\1:\\a"),
+    ]
+    for (path, expected) in cases {
+        std.r#test.assert_msg(emela.lsp.windows_path(path) == expected, path)
+    }
+}
+
+/// The URIs VS Code and other editors send on Windows (the drive letter's case and whether `:`
+/// is encoded vary). `#[cfg(windows)]` in Rust.
+@skip("pending: Windows only (#[cfg(windows)]); the port runs on Unix hosts")
+test "windows_uri_round_trip" {
+    let cases: Vec<(str, str)> = [
+        ("file:///c%3A/Users/my%20x/main.emel", "c:\\Users\\my x\\main.emel"),
+        ("file:///C:/Users/x/main.emel", "C:\\Users\\x\\main.emel"),
+        ("file://localhost/c%3A/a.emel", "c:\\a.emel"),
+    ]
+    for (sent, path) in cases {
+        assert emela.lsp.uri_to_path(sent) == .Some(path.clone())
+    }
+    assert emela.lsp.path_to_uri("\\\\?\\C:\\Users\\my x\\日本.emel") == .Some("file:///C%3A/Users/my%20x/%E6%97%A5%E6%9C%AC.emel")
+    assert emela.lsp.path_to_uri("c:\\Users\\x\\main.emel") == .Some("file:///c%3A/Users/x/main.emel")
+    assert emela.lsp.path_to_uri("\\\\server\\share\\a.emel") == .None
+}

@@ -1,0 +1,169 @@
+/// Doc comments in hover and completion.
+namespace emela.lsp.tests.server.docs
+
+/// Requests an IDE result at a substring in the main file, keeping documentation fields: the
+/// result of the response, as JSON.
+priv fn doc_query(mut client: emela.lsp.tests.server.Client, method: str, text: str, needle: str, within: u64) -> blsp.Any needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } {
+    let found = text.find(needle) ?? 0
+    let prefix: str = text[0..found + within].clone()
+    let line: u32 = 0
+    let start: u64 = 0
+    for i in 0..prefix.len() {
+        if prefix.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    let character = bline_index.WideEncoding.Utf16.measure(prefix[start..]).to_u32()
+    let id = client.request(method, emela.lsp.tests.server.position(emela.lsp.tests.server.MAIN, line, character))
+    match client.response(id).result {
+        .Ok(v) => v.clone()
+        .Err(e) => {
+            emela.lsp.tests.server.fail_with("an error response: ${e.message}")
+            blsp.Any.null()
+        }
+    }
+}
+
+priv fn markup(value: str) -> Option<blsp.Documentation> {
+    .Some(.MarkupContent(blsp.MarkupContent { kind: .Markdown, value: value.clone() }))
+}
+
+/// The hover's Markdown, or `.None` for `null`.
+priv fn hover_value(result: blsp.Any) -> Option<str> fails { std.json.Bad } {
+    let hover = result.decode<Option<blsp.Hover>>()?
+    match hover {
+        .Some(h) => match h.contents {
+            .Markup(m) => .Some(m.value.clone())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+/// The documentation of the first signature.
+priv fn signature_doc(result: blsp.Any) -> Option<blsp.Documentation> fails { std.json.Bad } {
+    let help = result.decode<blsp.SignatureHelp>()?
+    help.signatures[0].documentation.clone()
+}
+
+/// The documentation of the completion item labelled `label`; fails the test when there is none.
+priv fn item_doc(result: blsp.Any, label: str) -> Option<blsp.Documentation> needs { std.sys.Stdio } fails { std.json.Bad } {
+    let .Array(items) = result.decode<blsp.CompletionResponse>()? else {
+        emela.lsp.tests.server.fail_with("not an array")
+        return .None
+    }
+    for i in items {
+        if i.label == label {
+            return i.documentation.clone()
+        }
+    }
+    emela.lsp.tests.server.fail_with("no item `$label`")
+    .None
+}
+
+priv fn highlight_ranges(result: blsp.Any) -> Vec<blsp.Range> fails { std.json.Bad } {
+    let out: Vec<blsp.Range> = []
+    for h in result.decode<Vec<blsp.DocumentHighlight>>()? {
+        out.push(h.range)
+    }
+    out
+}
+
+test "doc_comments_are_markdown_and_follow_unsaved_changes" {
+    let main = emela.lsp.tests.server.MAIN
+    let text = "## Doubles **値**.\n##\n##     double(2)\nfn double(value: Int) -> Int { value * 2 }\nfn main() -> Int { double(1) }\n"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([("/app/Pome.toml", ""), (main.clone(), text.clone())])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        client.open(main, 1, text)
+        let doc = "Doubles **値**.\n\n    double(2)"
+        let hover = doc_query(mut client, blsp.method.HOVER, text, "double(1)", 0).decode<Option<blsp.Hover>>()?
+        let .Some(h) = hover else {
+            std.r#test.fail_msg("no hover")
+            return
+        }
+        let .Markup(m) = h.contents else {
+            std.r#test.fail_msg("not markup")
+            return
+        }
+        assert m.kind == .Markdown
+        assert m.value == "```emela\ndouble: fn(Int) -> Int\n```\n\n---\n\n$doc"
+        let help = doc_query(mut client, blsp.method.SIGNATURE_HELP, text, "double(1)", 7).decode<blsp.SignatureHelp>()?
+        assert help.signatures[0].documentation == markup(doc)
+        // There is no parameter-doc convention; the whole Markdown remains on the signature.
+        let params = help.signatures[0].parameters ?? []
+        assert params[0].documentation == .None
+        let items = doc_query(mut client, blsp.method.COMPLETION, text, "double(1)", 0)
+        assert item_doc(items, "double")? == markup(doc)
+
+        let changed = text.replace("Doubles **値**.", "Updated docs.")
+        client.change(main, 2, changed)
+        let help = doc_query(mut client, blsp.method.SIGNATURE_HELP, changed, "double(1)", 7)
+        assert signature_doc(help)? == markup("Updated docs.\n\n    double(2)")
+        let no_doc = "# Ordinary comment.\nfn double(value: Int) -> Int { value * 2 }\nfn main() -> Int { double(1) }\n"
+        client.change(main, 3, no_doc)
+        let hover = doc_query(mut client, blsp.method.HOVER, no_doc, "double(1)", 0)
+        assert hover_value(hover)? == .Some("```emela\ndouble: fn(Int) -> Int\n```")
+        let items = doc_query(mut client, blsp.method.COMPLETION, no_doc, "double(1)", 0)
+        assert item_doc(items, "double")? == .None
+        client.shutdown()
+    }
+}
+
+test "docs_use_definition_spans_across_modules_and_std" {
+    let main = emela.lsp.tests.server.MAIN
+    let text = "import Alpha\nimport Beta\nimport Std.Duration\nfn main() -> Int {\n  Alpha.same(1)\n  Beta.same(2)\n  Duration.to_seconds(Duration.milliseconds(1))\n  0\n}\n"
+    let alpha = "## Alpha's docs.\npub fn same(n: Int) -> Int { n }\n"
+    let beta = "## Beta's docs.\npub fn same(n: Int) -> Int { n }\n"
+    let files = [("/app/Pome.toml", ""), (main.clone(), text.clone()), ("/app/src/alpha.emel", alpha.clone()), ("/app/src/beta.emel", beta)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        let cases: Vec<(str, str, u64, str)> = [
+            ("Alpha.same(1)", "same", 6, "Alpha's docs."),
+            ("Beta.same(2)", "same", 5, "Beta's docs."),
+            ("Duration.to_seconds(", "to_seconds", 9, "Truncates toward zero."),
+        ]
+        for (needle, name, within, doc) in cases {
+            let hover = hover_value(doc_query(mut client, blsp.method.HOVER, text, needle, within))? ?? ""
+            std.r#test.assert_msg(hover.ends_with("\n\n---\n\n$doc"), hover)
+            let help = doc_query(mut client, blsp.method.SIGNATURE_HELP, text, needle, within + name.len() + 1)
+            assert signature_doc(help)? == markup(doc)
+            let items = doc_query(mut client, blsp.method.COMPLETION, text, needle, within)
+            assert item_doc(items, name)? == markup(doc)
+        }
+        // Reading the definition uses the overlay too, not the dependency's disk contents.
+        client.open("/app/src/alpha.emel", 1, alpha.replace("Alpha's docs.", "Unsaved docs."))
+        let help = doc_query(mut client, blsp.method.SIGNATURE_HELP, text, "Alpha.same(1)", 11)
+        assert signature_doc(help)? == markup("Unsaved docs.")
+        client.shutdown()
+    }
+}
+
+test "docs_coexist_with_highlights_and_completion_based_quickfixes" {
+    let main = emela.lsp.tests.server.MAIN
+    let text = "## Returns a count.\nfn count(value: Int) -> Int { value }\n## A record.\ntype Point(value: Int)\ntrait Read { fn read(self) -> Int }\n## Implements reading.\nimpl Point: Read {\n  ## Reads the field.\n  fn read(self) { self.value }\n}\nfn main() -> Int { count(1) }\nfn broken() -> Int { cont(2) }\n"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([("/app/Pome.toml", ""), (main.clone(), text.clone())])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        let hover = hover_value(doc_query(mut client, blsp.method.HOVER, text, "count(1)", 0))? ?? ""
+        assert hover.ends_with("\n\n---\n\nReturns a count.")
+        let highlights = highlight_ranges(doc_query(mut client, blsp.method.DOCUMENT_HIGHLIGHT, text, "count(1)", 0))?
+        assert highlights == [emela.lsp.tests.server.range((1, 3), (1, 8)), emela.lsp.tests.server.range((10, 19), (10, 24))]
+        let items = doc_query(mut client, blsp.method.COMPLETION, text, "cont(2)", 0)
+        assert item_doc(items, "count")? == markup("Returns a count.")
+        let fixes = client.quickfixes(main, (11, 21), (11, 21))?
+        assert fixes.len() == 1
+        let changes = (fixes[0].edit ?? blsp.WorkspaceEdit {}).changes ?? Map.new()
+        let edits = changes.lookup(emela.lsp.tests.server.uri(main)) ?? []
+        assert edits[0].new_text == "count"
+
+        // Impl methods use their own docs, while local names still resolve through symbol_at.
+        let hover = hover_value(doc_query(mut client, blsp.method.HOVER, text, "fn read(self) {", 3))? ?? ""
+        assert hover.ends_with("\n\n---\n\nReads the field.")
+        let highlights = highlight_ranges(doc_query(mut client, blsp.method.DOCUMENT_HIGHLIGHT, text, "fn read(self) {", 8))?
+        assert highlights == [emela.lsp.tests.server.range((8, 10), (8, 14)), emela.lsp.tests.server.range((8, 18), (8, 22))]
+        let empty = doc_query(mut client, blsp.method.DOCUMENT_HIGHLIGHT, text, "impl Point: Read {", 20)
+        assert empty.json == "[]"
+        assert doc_query(mut client, blsp.method.HOVER, text, "impl Point: Read {", 20).is_null()
+        client.shutdown()
+    }
+}
