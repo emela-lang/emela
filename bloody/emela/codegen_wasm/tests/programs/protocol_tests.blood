@@ -1,0 +1,97 @@
+/// A `Show` that itself raises a defect ([test.command], [dyn.error]): the test result protocol
+/// and the end of `main` (`tests/programs/protocol.rs`).
+namespace emela.codegen_wasm.tests.programs.protocol
+
+/// Whether `wasmtime` can be started. Without it a run test returns early; under CI
+/// [[emela.codegen_wasm.tests.common.wasmtime]] fails the test instead, which is the check made
+/// here.
+priv fn check_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.r#test.Asserts } {
+    emela.codegen_wasm.tests.common.wasmtime().is_some()
+}
+
+/// An error whose `Show` raises a defect instead of returning a display.
+priv const SHOW_DEFECTS: str = r#"
+error Evil
+
+impl Evil: Show {
+  fn show(self) {
+    panic("show failed")
+  }
+}
+"#
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi, runtime protocol")
+test "a_show_defect_is_reported_for_its_test_and_cleared" {
+    // Showing the error of a test raises a defect. The defect is the message of that test's
+    // result and is cleared there, so the next test is not reported as a defect ([test.command]).
+    provide { std.sys.Host } {
+        if !check_wasmtime() { return }
+        let tests = r#"
+@test
+fn fails_with_evil() {
+  fail Evil
+}
+
+@test
+fn passes_after() {
+  assert 1 + 1 == 2
+}
+"#
+        let src = "${SHOW_DEFECTS}${tests}"
+        let bytes = match emela.codegen_wasm.tests.common.to_wasm_tests(src, ["fails_with_evil", "passes_after"]) {
+            .Ok(bytes) => bytes
+            .Err(e) => {
+                std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(e)}")
+                return
+            }
+        }
+        emela.codegen_wasm.tests.common.assert_valid(bytes)
+        let run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("show-defect-test-protocol")?, bytes)?
+        std.r#test.assert_msg(run.code == 0, run.stderr)
+        std.r#test.assert_msg(run.stdout.contains("\x1eemela-test {\"event\":\"result\",\"name\":\"fails_with_evil\",\"outcome\":\"error\",\"message\":\"show failed\"}"), run.stdout)
+        std.r#test.assert_msg(run.stdout.contains("\x1eemela-test {\"event\":\"result\",\"name\":\"passes_after\",\"outcome\":\"ok\"}"), run.stdout)
+    }
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+test "a_show_defect_at_the_end_of_main_is_dropped" {
+    // At the end of `main` the failure has already been chosen, so a defect raised while showing
+    // it is dropped: the line is `error: ` with no display, and the exit code stays 1. This is
+    // the C runtime's `em_exit` behavior (the spec does not fix the case).
+    provide { std.sys.Host } {
+        let main = r#"
+fn main() {
+  fail Evil
+}
+"#
+        let .Some(run) = emela.codegen_wasm.tests.common.run("show-defect-main", "${SHOW_DEFECTS}${main}")? else { return }
+        std.r#test.assert_msg(run.code == 1, run.stderr)
+        assert run.stdout == ""
+        assert run.stderr == "error: \n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+test "a_show_defect_while_showing_a_cause_is_reported_at_the_end" {
+    // `Cause.to_string` is called after the attempt has ended, so no attempt frame catches the
+    // defect its `show` raises. The cause shows as `error: ` and the defect stays pending, so the
+    // program reports it as a `defect:` line and exits with 101 ([api.std.cause], [dyn.error]).
+    provide { std.sys.Host } {
+        let imports = r#"
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+"#
+        let main = r#"
+fn main() {
+  Exit.attempt(|| fail Evil) match {
+    Success(_) -> dbg("success")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+}
+"#
+        let .Some(run) = emela.codegen_wasm.tests.common.run("show-defect-cause", "${imports}${SHOW_DEFECTS}${main}")? else { return }
+        std.r#test.assert_msg(run.code == 101, run.stderr)
+        assert run.stdout == ""
+        assert run.stderr == "\"error: \"\ndefect: show failed\n"
+    }
+}
