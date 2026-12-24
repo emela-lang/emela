@@ -1,0 +1,48 @@
+# The hand-written expansion of `vector_chain_fused.emel`: each chain is one loop, with the checks of
+# the sizes in front of it and no array between the operations.
+import Std.Array.{Array}
+
+type Vector(values: Array[Float])
+
+fn at(values: Array[Float], index: Int) -> Float {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn chain(a: Vector, b: Vector, k: Float) -> Vector {
+  if Array.size(a.values) != Array.size(b.values) { panic("sizes") }
+  x = a.values
+  y = b.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| (at(x, i) + at(y, i) * k) * 0.5)))
+}
+
+fn twice(a: Vector, b: Vector, k: Float) -> Vector {
+  if Array.size(a.values) != Array.size(b.values) { panic("sizes") }
+  x = a.values
+  y = b.values
+  Vector(
+    Array.from_list(
+      List.range(0, Array.size(x)).map(|i| {
+        t = at(y, i) * k
+        at(x, i) + t + t
+      }),
+    ),
+  )
+}
+
+fn numbers(text: List[String]) -> Vector {
+  Vector(Array.from_list(text.map(|s| Float.parse(s) escape { _ -> 0.0 })))
+}
+
+fn main() {
+  a = numbers(["1.5", "-2.25", "0.1"])
+  b = numbers(["0.3", "7.0", "-0.7"])
+  none = numbers([])
+  dbg(chain(a, b, 1.1))
+  dbg(chain(none, none, 1.1))
+  dbg(twice(a, b, 1.1))
+  dbg((a, b))
+  ()
+}
