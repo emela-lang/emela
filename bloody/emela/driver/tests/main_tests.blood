@@ -29,7 +29,6 @@ priv fn main_not_ported() -> Vec<str> {
         "opt/reuse.rs",
         // Out of scope: the C and Wasm targets, and what compares the targets.
         "parity.rs",
-        "wasm_corpus.rs",
         "wasm_parity.rs",
         "targets/c.rs",
         "targets/wasm_examples.rs",
