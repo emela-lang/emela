@@ -1,0 +1,216 @@
+/// Reuses the result of a check while nothing it read has changed.
+///
+/// After an edit the editor asks for diagnostics, semantic tokens, inlay hints, code actions and
+/// highlights of the same contents, and each one used to check the project from scratch. A check
+/// reads files only through [[emela.driver.FileSystem]] (the bundled core comes from the
+/// frontend), so it is a function of what it read: [[emela.lsp.Recorder]] notes every answer the
+/// file system gave, and an entry is reused only if the file system gives the same answers again.
+/// The answer is then the one a new check would give, so requests still see the contents at that
+/// point (`[lsp.project]`), whether or not the client reports changes on disk.
+///
+/// The Rust `get_or_check` takes the check as a closure and hands it the recording file system.
+/// A Blood closure keeps the services of the place it is written, so it would not read through a
+/// layer provided inside `get_or_check`. The caller runs the check itself instead:
+///
+/// ```blood
+/// if !cache.reuse(input) {
+///     let log = emela.lsp.Recorder.start()
+///     let checked = provide { emela.lsp.Recorder(log) } { check(input) }
+///     cache.insert(input, emela.lsp.Recorder.finish(move log), move checked)
+/// }
+/// let checked = cache.front()
+/// ```
+namespace emela.lsp
+
+/// The entries kept: the inputs a session alternates between (a project and a few standalone
+/// files) without holding on to every file ever opened.
+pub const CACHE_CAPACITY: u64 = 8
+
+/// The result of checking one input.
+pub struct Checked<P> {
+    pub analysis: emela.driver.Analysis
+    /// `.None` when the check produced no program (e.g. an import cycle).
+    pub program: Option<P>
+}
+
+priv struct Entry<P> {
+    input: emela.driver.Input
+    reads: Vec<Read>
+    checked: Checked<P>
+}
+
+/// The results of the last checks, most recently used first.
+pub struct CheckCache<P> {
+    priv entries: Vec<Entry<P>>
+}
+
+pub fn CheckCache.new<P: std.Storable>() -> CheckCache<P> {
+    CheckCache { entries: [] }
+}
+
+/// Whether the cached check of `input` can be reused: every read it made gives the same answer
+/// on the file system in scope now. A reused entry becomes the most recent ([[emela.lsp.CheckCache.front]]);
+/// one that cannot be reused is dropped.
+pub fn CheckCache.reuse<P: std.Storable>(mut c: CheckCache<P>, input: emela.driver.Input) -> bool needs { emela.driver.FileSystem } {
+    let found: Option<Entry<P>> = .None
+    let rest: Vec<Entry<P>> = []
+    for entry in move std.mem.take(mut c.entries) {
+        if found.is_none() && entry.input == input {
+            found = .Some(entry)
+        } else {
+            rest.push(entry)
+        }
+    }
+    c.entries = rest
+    let .Some(entry) = found else {
+        return false
+    }
+    for read in entry.reads {
+        if !read.same() {
+            return false
+        }
+    }
+    c.entries = front_then(move entry, move std.mem.take(mut c.entries))
+    true
+}
+
+priv fn front_then<P: std.Storable>(move first: Entry<P>, move rest: Vec<Entry<P>>) -> Vec<Entry<P>> {
+    let out: Vec<Entry<P>> = [first]
+    for e in move rest {
+        if out.len() < CACHE_CAPACITY {
+            out.push(e)
+        }
+    }
+    out
+}
+
+/// Keeps a new check of `input` with the reads it made, as the most recent entry.
+pub fn CheckCache.insert<P: std.Storable>(mut c: CheckCache<P>, input: emela.driver.Input, move reads: Vec<Read>, move checked: Checked<P>) {
+    c.entries = front_then(Entry { input: input.clone(), reads, checked }, move std.mem.take(mut c.entries))
+}
+
+/// The most recent check. There must be one (after `reuse` answered `true`, or `insert`).
+pub fn CheckCache.front<P: std.Storable>(c: CheckCache<P>) -> view Checked<P> from { c } requires !c.entries.is_empty() {
+    c.entries[0].checked
+}
+
+/// One question a check asked the file system, with its answer. Errors are kept as their
+/// messages, which can end up in diagnostics.
+@derive(Eq, Show)
+pub enum Read {
+    Dir(str, Result<Vec<emela.resolve.DirEntry>, str>)
+    File(str, Result<str, str>)
+    Absolute(str, Result<str, str>)
+    IsFile(str, bool)
+    IsDir(str, bool)
+}
+
+/// Whether the file system in scope gives the same answer now.
+priv fn Read.same(r: Read) -> bool needs { emela.driver.FileSystem } {
+    match r {
+        .Dir(path, answer) => read_dir_answer(path) == answer
+        .File(path, answer) => file_answer(path) == answer
+        .Absolute(path, answer) => absolute_answer(path) == answer
+        .IsFile(path, answer) => emela.driver.FileSystem.is_file(path) == answer
+        .IsDir(path, answer) => emela.driver.FileSystem.is_dir(path) == answer
+    }
+}
+
+/// Sorted, since a listing may come in any order.
+priv fn read_dir_answer(dir: str) -> Result<Vec<emela.resolve.DirEntry>, str> needs { emela.driver.FileSystem } {
+    match (try emela.driver.FileSystem.read_dir(dir)) {
+        .Ok(entries) => {
+            entries.sort_by { a, b => a.name.cmp(b.name) }
+            .Ok(entries)
+        }
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+priv fn file_answer(path: str) -> Result<str, str> needs { emela.driver.FileSystem } {
+    match (try emela.driver.FileSystem.read_to_string(path)) {
+        .Ok(text) => .Ok(text)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+priv fn absolute_answer(path: str) -> Result<str, str> needs { emela.driver.FileSystem } {
+    match (try emela.driver.FileSystem.absolute(path)) {
+        .Ok(p) => .Ok(p)
+        .Err(e) => .Err(e.message.clone())
+    }
+}
+
+/// Where [[emela.lsp.Recorder]] notes the reads of one check.
+pub fn Recorder.start() -> std.sync.Shared<std.sync.Mutex<Vec<Read>>> {
+    std.sync.Shared.new_mutex<Vec<Read>>([])
+}
+
+/// The reads noted, in order; releases the log.
+pub fn Recorder.finish(move log: std.sync.Shared<std.sync.Mutex<Vec<Read>>>) -> Vec<Read> {
+    let reads: Vec<Read> = std.sync.Shared.with_mutex(log) { mut v => std.mem.replace(mut v, []) }
+    std.sync.Shared.release_mutex(move log)
+    reads
+}
+
+priv fn note(log: std.sync.Shared<std.sync.Mutex<Vec<Read>>>, move read: Read) {
+    std.sync.Shared.with_mutex(log) { mut v => v.push(read.clone()) }
+}
+
+/// Passes reads through to the file system in scope and notes each answer in `log`.
+pub layer Recorder(log: std.sync.Shared<std.sync.Mutex<Vec<Read>>>): emela.driver.FileSystem needs { emela.driver.FileSystem } {
+    fn read_dir(dir: str) -> Vec<emela.resolve.DirEntry> fails { emela.resolve.SourceFsError } {
+        let result = try emela.driver.FileSystem.read_dir(dir)
+        let answer: Result<Vec<emela.resolve.DirEntry>, str> = match result {
+            .Ok(entries) => {
+                let sorted = entries.clone()
+                sorted.sort_by { a, b => a.name.cmp(b.name) }
+                .Ok(sorted)
+            }
+            .Err(e) => .Err(e.message.clone())
+        }
+        note(log, .Dir(dir.clone(), answer))
+        match move result {
+            .Ok(entries) => entries
+            .Err(e) => fail e
+        }
+    }
+
+    fn absolute(path: str) -> str fails { emela.driver.IoError } {
+        let result = try emela.driver.FileSystem.absolute(path)
+        let answer: Result<str, str> = match result {
+            .Ok(p) => .Ok(p.clone())
+            .Err(e) => .Err(e.message.clone())
+        }
+        note(log, .Absolute(path.clone(), answer))
+        match move result {
+            .Ok(p) => p
+            .Err(e) => fail e
+        }
+    }
+
+    fn read_to_string(path: str) -> str fails { emela.driver.IoError } {
+        let result = try emela.driver.FileSystem.read_to_string(path)
+        let answer: Result<str, str> = match result {
+            .Ok(text) => .Ok(text.clone())
+            .Err(e) => .Err(e.message.clone())
+        }
+        note(log, .File(path.clone(), answer))
+        match move result {
+            .Ok(text) => text
+            .Err(e) => fail e
+        }
+    }
+
+    fn is_file(path: str) -> bool {
+        let answer = emela.driver.FileSystem.is_file(path)
+        note(log, .IsFile(path.clone(), answer))
+        answer
+    }
+
+    fn is_dir(path: str) -> bool {
+        let answer = emela.driver.FileSystem.is_dir(path)
+        note(log, .IsDir(path.clone(), answer))
+        answer
+    }
+}

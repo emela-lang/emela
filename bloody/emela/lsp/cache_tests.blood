@@ -1,0 +1,47 @@
+namespace emela.lsp.cache_tests
+
+priv fn input() -> emela.driver.Input fails { emela.driver.Diagnostic } {
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("/p/main.emel", "")])) } {
+        emela.driver.Input.resolve("/p/main.emel")?
+    }
+}
+
+/// Reads the entry and counts the checks (the Rust test's `check` closure, run by the caller as
+/// `emela.lsp.CheckCache` expects). Returns the program of the entry used.
+priv fn get(mut cache: emela.lsp.CheckCache<str>, input: emela.driver.Input, mut count: u64) -> str needs { emela.driver.FileSystem } {
+    if !cache.reuse(input) {
+        count += 1
+        let log = emela.lsp.Recorder.start()
+        let text: str = provide { emela.lsp.Recorder(log) } {
+            emela.driver.FileSystem.read_to_string("/p/main.emel") ?? ""
+        }
+        cache.insert(input, emela.lsp.Recorder.finish(move log), emela.lsp.Checked { analysis: emela.driver.Analysis.default(), program: .Some(text) })
+    }
+    cache.front().program.clone() ?? ""
+}
+
+test "reuses_while_reads_are_unchanged" {
+    let cache = emela.lsp.CheckCache.new<str>()
+    let count: u64 = 0
+    let input = input()?
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("/p/main.emel", "a")])) } {
+        let first = get(mut cache, input, mut count)
+        let second = get(mut cache, input, mut count)
+        assert count == 1
+        assert first == second
+    }
+}
+
+test "checks_again_when_a_read_changes" {
+    let cache = emela.lsp.CheckCache.new<str>()
+    let count: u64 = 0
+    let input = input()?
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("/p/main.emel", "a")])) } {
+        let _ = get(mut cache, input, mut count)
+    }
+    provide { emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new([("/p/main.emel", "b")])) } {
+        let checked = get(mut cache, input, mut count)
+        assert count == 2
+        assert checked == "b"
+    }
+}
