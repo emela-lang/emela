@@ -121,7 +121,8 @@ that reaches the host, a failure, a suspension, a defect, a `with` that has a re
 does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
 not change; only running time, code size and compile time do. Calls of self-recursive functions are
 remembered by their arguments within one evaluation, until a cell is made. An `Array.set` writes in
-place when nothing else holds the array, as at run time, and a copy takes fuel by its length.
+place when nothing else holds the array, as at run time. A copy and an `Array.repeat` take fuel by
+their length.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
@@ -147,7 +148,7 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
 An `Array` is a function of its positions, so the traversals of the std become loops over a counter
 (`array_fold`, `array_filter`, `array_map`), and `Array.sort_by` merges between two arrays. None of
 them makes a `List`. The array of a `List.range` that only such a traversal reads is the counter
-itself.
+itself. `Array.repeat` fills its array with a builtin, so it makes no `List` either.
 
 A fold that keeps the best element takes its accumulator apart and puts it together again for each
 element. A constructor of exactly the fields that an enclosing `match` bound is replaced by the

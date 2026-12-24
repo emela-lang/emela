@@ -811,6 +811,16 @@ em_ref em_array_from_list(em_ref xs, const em_desc *desc) {
   return a;
 }
 
+em_ref em_array_fill(em_word value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  for (int64_t i = 1; i <= n; i++) a->slots[i] = value;
+  if (desc->refs[0] != 0) {
+    for (int64_t i = 0; i < n; i++) em_dup(value.p);
+  }
+  return a;
+}
+
 /* A new array of `n` elements, uninitialized: what `$Array.map_range` fills. Its loop writes each
  * element before the next call; a defect from the mapped function stops the loop there, shortens
  * the array to the elements already written and releases it, so no uninitialized slot is ever
@@ -889,6 +899,20 @@ em_ref em_array_concat(em_ref parts, const em_desc *desc) {
 }
 
 /* ---- Arrays of values held by value ---- */
+
+em_ref em_array_fill_agg(const void *value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  char *elems = em_array_at(a, 0);
+  size_t size = desc->value_size;
+  size_t end = (size_t)n * size;
+  if (n > 0) memcpy(elems, value, size);
+  /* The bytes written so far are copied behind themselves until the array is full. */
+  for (size_t done = size; done < end; done *= 2) {
+    memcpy(elems + done, elems, done < end - done ? done : end - done);
+  }
+  return a;
+}
 
 em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem) {
   if (index < 0 || index >= EM_ARRAY_LEN(a)) return EM_NONE;

@@ -210,13 +210,47 @@ fn main() {
 }
 "#;
 
+/// Makes an array of one two-leaf record 20 000 times. The box that carries the record into
+/// `Array.repeat` must be released, and so must the reference that each element holds.
+const REPEATS: &str = r#"
+import Std.Array.{Array}
+
+type Point(x: Int, y: Int)
+
+fn rounds(n: Int, total: Int) -> Int {
+  if n == 0 {
+    total
+  } else {
+    a = Array.repeat(Point(x: n, y: total), 3)
+    p = Array.get(a, 2) |> Option.or(Point(x: 0, y: 0))
+    rounds(n - 1, p.y + Array.size(a))
+  }
+}
+
+fn main() {
+  # A count known only at run time, so that the compiler does not evaluate the loop.
+  dbg(rounds(dbg(20000), 0))
+}
+"#;
+
 #[test]
 fn reading_and_setting_a_value_element_does_not_leak() {
+    does_not_leak("boxes-leak", ROUNDS);
+}
+
+#[test]
+fn an_array_of_one_value_does_not_leak() {
+    does_not_leak("boxes-leak-repeat", REPEATS);
+}
+
+/// Runs `src` within `LIMIT` bytes of linear memory, with boxed and with inline array elements.
+fn does_not_leak(name: &str, src: &str) {
     let Some(_) = wasmtime() else { return };
-    for (name, aggregate_arrays) in [("boxes-leak-boxed", false), ("boxes-leak-inline", true)] {
+    for (elements, aggregate_arrays) in [("boxed", false), ("inline", true)] {
+        let name = &format!("{name}-{elements}");
         let bytes = build_source(
             name,
-            ROUNDS,
+            src,
             WasmOptions {
                 values: true,
                 aggregate_arrays,

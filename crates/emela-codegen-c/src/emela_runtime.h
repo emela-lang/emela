@@ -319,6 +319,8 @@ em_ref em_bytes_same(em_ref b);
 extern const em_desc em_desc_array_val;
 extern const em_desc em_desc_array_ref;
 em_ref em_array_from_list(em_ref xs, const em_desc *desc);
+/* `count` copies of `value`, or none if `count` is negative. */
+em_ref em_array_fill(em_word value, int32_t count, const em_desc *desc);
 /* A new array of `n` elements, uninitialized: what `$Array.map_range` fills. `desc` is the
  * descriptor of the array to make, as for `em_array_from_list`, so that an array of values gets
  * the size of one element. Its loop writes each element before the next call; a defect from the
@@ -379,6 +381,7 @@ em_ref em_array_concat(em_ref parts, const em_desc *desc);
 /* The same for an array whose elements are records or tuples held by value (`em_a3` in
  * `main.c`): the bytes of each element are stored inline. `elem` is the descriptor of one element,
  * for the box that takes it out of the array (a box is an object whose slots are the bytes). */
+em_ref em_array_fill_agg(const void *value, int32_t count, const em_desc *desc);
 em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem);
 em_ref em_array_to_list_agg(em_ref a, const em_desc *elem);
 void em_array_get_or_agg(em_ref a, int32_t index, const void *d, void *out);

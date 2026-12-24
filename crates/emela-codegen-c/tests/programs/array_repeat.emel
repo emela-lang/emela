@@ -1,0 +1,81 @@
+# `Array.repeat(value, count)` for every representation of an element. The tests run this on JS and
+# C (with the leak check) and on WASM.
+import Std.Array.{Array}
+
+type Point(x: Float, y: Float)
+
+const SEVENS: Array[Int] = Array.repeat(7, 5)
+
+# A generic function: the element can be `()`, which has no representation.
+fn copies[A](value: A, count: Int) -> Array[A] {
+  Array.repeat(value, count)
+}
+
+# Every copy is the same value; writing one position leaves the others alone.
+fn with_row(rows: Array[Array[Int]], i: Int, row: Array[Int]) -> Array[Array[Int]] {
+  Array.set(rows, i, row)
+}
+
+fn applied(make: fn(Int, Int) -> Array[Int]) -> Array[Int] {
+  make(4, 2)
+}
+
+# The value and the count are evaluated once each, in that order, also when nothing is made.
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler Console: Log {
+  fn log(msg) {
+    dbg(msg)
+    ()
+  }
+}
+
+fn traced[A](name: String, x: A) -> A uses { Log } {
+  log <- Log
+  log.log(name)
+  x
+}
+
+fn traced_copies(count: Int) -> Array[String] uses { Log } {
+  Array.repeat(traced("value", "v"), traced("count", count))
+}
+
+fn main() {
+  dbg(SEVENS)
+  # The other counts are known only at run time, so the compiler makes none of these arrays.
+  one = dbg(1)
+  dbg(copies(1, one - 1))
+  dbg(copies(1, one - 4))
+  dbg(copies(1, one))
+  dbg(copies(0.5, one + 1))
+  dbg(copies(one == 1, one + 1))
+  dbg(copies(Int64.shift_left(Int64.from_int(one), 40), one + 1))
+  dbg(copies("s", one + 1))
+  dbg(copies([1, 2], one + 1))
+  dbg(copies(Point(1.5, 2.5), one - 1))
+  dbg(copies(Point(1.5, 2.5), one))
+  points = copies(Point(1.5, 2.5), one + 4)
+  dbg(Array.set(points, 3, Point(3.5, 4.5)))
+  dbg(points)
+  dbg(copies(Some(Point(1.5, 2.5)), one + 1))
+  dbg(copies((1, "a"), one + 1))
+  dbg(Array.map(copies(|x| x + 1, one + 2), |f| f(1)))
+
+  dbg(copies((), one + 2))
+  dbg(Array.size(copies((), one + 3)))
+
+  zeros = copies(copies(0, one + 2), one + 1)
+  dbg(with_row(zeros, 1, Array.set(copies(0, one + 2), 2, 9)))
+  dbg(zeros)
+
+  dbg(applied(Array.repeat))
+
+  with Console {
+    dbg(traced_copies(one + 1))
+    dbg(traced_copies(one - 1))
+    dbg(traced_copies(one - 2))
+  }
+  ()
+}

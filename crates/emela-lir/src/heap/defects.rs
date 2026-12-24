@@ -161,6 +161,7 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::StringAsciiUpper
         | Builtin::ArrayFromList
         | Builtin::ArrayToList
+        | Builtin::ArrayFill
         | Builtin::ArraySize
         | Builtin::ArrayGet
         | Builtin::ArrayGetOr

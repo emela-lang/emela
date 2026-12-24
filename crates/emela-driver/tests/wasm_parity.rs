@@ -1303,6 +1303,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/array.emel"),
     ),
     (
+        "array_repeat",
+        include_str!("../../emela-codegen-c/tests/programs/array_repeat.emel"),
+    ),
+    (
         "array_set_defect",
         include_str!("../../emela-codegen-c/tests/programs/array_set_defect.emel"),
     ),

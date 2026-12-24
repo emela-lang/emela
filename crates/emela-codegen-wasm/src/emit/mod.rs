@@ -490,6 +490,7 @@ impl<'m> Builder<'m> {
             matches!(
                 op,
                 Builtin::ArrayFromList
+                    | Builtin::ArrayFill
                     | Builtin::ArrayToList
                     | Builtin::ArraySize
                     | Builtin::ArrayGet

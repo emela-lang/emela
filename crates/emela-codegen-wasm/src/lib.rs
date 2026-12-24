@@ -101,9 +101,9 @@ pub struct WasmOptions {
     ///
     /// Off by default. It changes the array descriptor's element stride and the array runtime,
     /// but not the IR: an element is still represented as a reference. Construction (`from_list`,
-    /// `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and never
-    /// allocate one box per element. Elements that contain a reference are rejected (there is no
-    /// per-field drop map).
+    /// `fill`, `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and
+    /// never allocate one box per element. Elements that contain a reference are rejected (there is
+    /// no per-field drop map).
     ///
     /// With `values` also on, `ArrayGetOr` and `ArrayLoadUnchecked` whose destination is held by
     /// value read the element directly: the bounds test is the same as the boxed lowering's (none
