@@ -655,5 +655,5 @@ priv fn write(file: str, text: str) -> () needs { std.sys.Fs } fails { PomeError
         .Some(st) => st.mode.to_u32() & 0o7777,
         .None => 0o644,
     }
-    emela.pome.fetch.write_atomic(file, std.bytes.of_str(text), mode) catch { e => fail PomeError.Io(e.message) }
+    emela.pome.fetch.write_atomic(file, std.bytes.of_str(text), mode, file) catch { e => fail PomeError.Io(e.message) }
 }

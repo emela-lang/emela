@@ -68,6 +68,33 @@ priv fn io_err(path: str, e: std.sys.IoError) -> CacheError {
     CacheError { message: "$path: ${io_error_text(e)}" }
 }
 
+/// The Rust crate's `tempfile` error for a temporary file or directory: the `io::Error`, then
+/// ` at path ` and the path as Rust's `Debug` quotes it (only `"` and `\` are escaped here; the
+/// cache's paths have no control characters).
+pub fn temp_error_text(e: std.sys.IoError, path: str) -> str {
+    let quoted = path.replace("\\", "\\\\").replace("\"", "\\\"")
+    "${io_error_text(e)} at path \"$quoted\""
+}
+
+/// A name the shape of `tempfile`'s: `prefix` and six random ASCII letters and digits, the
+/// `n`th try from `seed` (a [[std.sys.Fs.temp_seed]]). The letters differ from the Rust
+/// binary's, which are random too.
+pub fn temp_name(prefix: str, seed: (i32, u64), n: u64) -> str {
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    // splitmix64, so that neighbouring tries do not share letters.
+    let z: u64 = seed.1.wrapping_add(seed.0.cast_unsigned().to_u64()).wrapping_add((n + 1).wrapping_mul(0x9e3779b97f4a7c15))
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb)
+    z = z ^ (z >> 31)
+    let out = prefix.clone()
+    for _ in 0..6 {
+        let i = z % 62
+        out.push(alphabet[i..i + 1])
+        z = z / 62
+    }
+    out
+}
+
 priv fn parent_of(path: str) -> str {
     match (try path.rfind("/")).ok() {
         .Some(0) => "/",
@@ -127,11 +154,15 @@ priv fn staged_dir(parent: str, files: [(str, Vec<u8>)]) -> str needs { std.sys.
 
 /// Writes a file atomically.
 pub fn Cache.put_file(_c: Cache, file: str, content: [u8]) -> () needs { std.sys.Fs } fails { CacheError } {
-    write_atomic(file, content, 0o600)?
+    write_atomic(file, content, 0o600, parent_of(file))?
 }
 
 /// Writes `file` through a new file beside it, renamed over it, with the permission bits `mode`.
-pub fn write_atomic(file: str, content: [u8], mode: u32) -> () needs { std.sys.Fs } fails { CacheError } {
+/// The messages are the Rust crate's around `tempfile::NamedTempFile`: when the temporary file
+/// cannot be made, `<made_at>: <error> at path "<temporary file>"` (`put_file` names the
+/// directory, the project's `write` names the file); when it cannot be written, the same with
+/// `file`; when its mode cannot be set or it cannot be renamed, `<file>: <error>`.
+pub fn write_atomic(file: str, content: [u8], mode: u32, made_at: str) -> () needs { std.sys.Fs } fails { CacheError } {
     let parent = parent_of(file)
     if !parent.is_empty() {
         std.sys.Fs.make_dir_all(parent) catch { e => fail io_err(parent, e) }
@@ -139,16 +170,18 @@ pub fn write_atomic(file: str, content: [u8], mode: u32) -> () needs { std.sys.F
     let seed = std.sys.Fs.temp_seed(file)
     let n: u64 = 0
     loop {
-        let name = path_join(parent, ".tmp${seed.0}-${seed.1 + n}")
+        let name = path_join(parent, temp_name(".tmp", seed, n))
         let opened = try std.sys.Fs.open(name, .CreateNew)
         match opened {
             .Ok(fd) => {
-                let written = try {
-                    std.sys.Fs.write_all(fd, content)?
-                    std.sys.set_file_mode(fd, mode)?
-                }
+                let written = try std.sys.Fs.write_all(fd, content)
+                let changed: Result<(), std.sys.IoError> = if written.is_ok() { try std.sys.set_file_mode(fd, mode) } else { .Ok(()) }
                 std.sys.Fs.close_quiet(move fd)
                 if written is .Err(e) {
+                    let _ = removed(name)
+                    fail CacheError { message: "$file: ${temp_error_text(e, name)}" }
+                }
+                if changed is .Err(e) {
                     let _ = removed(name)
                     fail io_err(file, e)
                 }
@@ -165,7 +198,7 @@ pub fn write_atomic(file: str, content: [u8], mode: u32) -> () needs { std.sys.F
                     n += 1
                     continue
                 }
-                fail io_err(parent, e)
+                fail CacheError { message: "$made_at: ${temp_error_text(e, name)}" }
             }
         }
     }
@@ -185,7 +218,7 @@ priv fn temp_dir_in(parent: str, prefix: str) -> str needs { std.sys.Fs } fails 
     let seed = std.sys.Fs.temp_seed(prefix)
     let n: u64 = 0
     loop {
-        let dir = path_join(parent, "$prefix${seed.0}-${seed.1 + n}")
+        let dir = path_join(parent, temp_name(prefix, seed, n))
         let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
         match made {
             .Ok(_) => return dir,
@@ -194,7 +227,7 @@ priv fn temp_dir_in(parent: str, prefix: str) -> str needs { std.sys.Fs } fails 
                     n += 1
                     continue
                 }
-                fail io_err(parent, e)
+                fail CacheError { message: "$parent: ${temp_error_text(e, dir)}" }
             }
         }
     }

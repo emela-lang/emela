@@ -63,7 +63,7 @@ priv fn temp_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { FetchError }
     let seed = std.sys.Fs.temp_seed("pome")
     let n: u64 = 0
     loop {
-        let dir = path_join(base, ".tmp${seed.0}-${seed.1 + n}")
+        let dir = path_join(base, temp_name(".tmp", seed, n))
         let made = try std.sys.Fs.create_dir_mode(dir, 0o700)
         match made {
             .Ok(_) => return dir,
@@ -72,7 +72,7 @@ priv fn temp_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { FetchError }
                     n += 1
                     continue
                 }
-                fail FetchError.Cache(io_error_text(e))
+                fail FetchError.Cache(temp_error_text(e, dir))
             }
         }
     }
