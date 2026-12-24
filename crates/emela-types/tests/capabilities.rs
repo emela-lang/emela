@@ -591,8 +591,7 @@ fn taken_out() uses { Async } {
 ///
 /// 1. A handler with a capability field and a type parameter: each item decides the hidden set of
 ///    the field together with the type arguments. The R of `b.read()` has `b` only: `x` is in the
-///    hidden set of `b`, and calling an operation of the field through `self` adds nothing to the
-///    R of the caller (`[effect.handler]`).
+///    hidden set of `b`, which is in the R of the with that opens it (`[type.rules]`).
 /// 2. `self` (of type `Box[A]`) is passed as `use Cell[A]`.
 /// 3. A capability made by a `with` inside init cannot be put in a field of `Self(...)` (E4405).
 /// 4. A capability as a type argument (`A = use Counter`): used inside the `with` that made it,
@@ -683,9 +682,10 @@ fn into_outer() {
 "#));
 }
 
-/// A capability held in a field of a handler belongs to a with around the handler's
-/// (`[effect.handler]`). Passing it, or a value that records it, to a capability parameter of an
-/// operation called through the field does not make it a requirement of the handler either:
+/// A capability held in a field of a handler belongs to a with around the handler's, which
+/// removes it from R (`[effect.use]`). So does passing it, or a value that records it, to a
+/// capability parameter of an operation called through the field, without leaving a set of the
+/// field in R:
 /// whether the value comes from an operation of the field or from a field, whether the field is
 /// bound to a local variable first, in release, with the handler opened by an unnamed item, and
 /// for a value of type `use E` (#866). Each fn is `uses {}`.

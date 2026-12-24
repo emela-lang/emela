@@ -1,0 +1,26 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nhandler Idle(c: use Counter): Probe {\n  init(c: use Counter) { Self(c:) }\n  fn get() { 0 }\n}\n\nhandler Two(c: use Counter, s: use Slow): Probe {\n  init(s: use Slow, c: use Counter) { Self(c:, s:) }\n  fn get() { 0 }\n}\n\ntype Id(n: Int) uses Pool\n\neffect Pool {\n  fn make() -> Id\n}\n\nhandler Held(id: Id): Probe {\n  init(id: Id) { Self(id:) }\n  fn get() { 0 }\n}\n\ntype Pair(a: use Counter, b: use Counter)\n\nhandler Record(p: Pair): Probe {\n  init(p: Pair) { Self(p:) }\n  fn get() { self.p.a.next() }\n}\n\nhandler Dropped(n: Int): Probe {\n  init(c: use Counter) { Self(n: 0) }\n  fn get() { self.n }\n}\n\neffect Label of Probe\n\nfn holder(c: use Counter) { || with Holder(c:) { 0 } }\n\nfn idle(c: use Counter) { with Idle(c:) { 0 } }\n\nfn two(c: use Counter, s: use Slow) { with t = Two(c:, s:) { t.get() } }\n\nfn held(id: Id) { with Held(id:) { 0 } }\n\nfn record(a: use Counter, b: use Counter) { with Record(p: Pair(a:, b:)) { 0 } }\n\nfn dropped(c: use Counter) { with Dropped(c:) { 0 } }\n\nfn labelled(c: use Counter) {\n  with Label by Holder(c:) {\n    l <- Label\n    l.get()\n  }\n}\n\nfn removed() {\n  with c = Fixed {\n    f = || with Holder(c:) { 0 }\n    f()\n  }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+holder: fn(use Counter) -> fn() -> Int uses { c }
+  c: use Counter
+idle: fn(use Counter) -> Int uses { c }
+  c: use Counter
+two: fn(use Counter, use Slow) -> Int uses { c, s }
+  c: use Counter
+  s: use Slow
+  t: use Probe
+held: fn(Id) -> Int uses { id }
+  id: Id
+record: fn(use Counter, use Counter) -> Int uses { a, b }
+  a: use Counter
+  b: use Counter
+dropped: fn(use Counter) -> Int
+  c: use Counter
+labelled: fn(use Counter) -> Int uses { c }
+  c: use Counter
+removed: fn() -> Int
+  c: use Counter + Slow
+  f: fn() -> Int uses { c }

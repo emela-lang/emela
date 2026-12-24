@@ -93,6 +93,8 @@ pub(crate) struct BodyTypes {
     /// Dependencies of the group's handlers (the union of the R of init, release and the
     /// operation bodies).
     pub(crate) handler_uses: Vec<(DefId, Row)>,
+    /// The capabilities that the init of the group's handlers gives their fields.
+    pub(crate) handler_fields: Vec<(DefId, Row)>,
     /// The init E of the group's handlers.
     pub(crate) handler_fails: Vec<(DefId, Row)>,
     /// `with` expressions → handlers in initialization order (layers expanded, later handlers
@@ -166,6 +168,8 @@ struct LocalFnInfo {
 pub(crate) struct HandlerFacts<'a> {
     /// Dependencies (the union of the R of init, release and the operation bodies).
     pub(crate) uses: &'a ArenaMap<DefId, Row>,
+    /// The capabilities that init gives the fields ([`BodyInfer::handler_field_caps`]).
+    pub(crate) fields: &'a ArenaMap<DefId, Row>,
     /// init's E, which goes into the E of `with` (spec 9.4).
     pub(crate) fails: &'a ArenaMap<DefId, Row>,
     /// The type arguments of the members of layers (`[effect.layer]`).
@@ -218,6 +222,11 @@ pub(crate) struct BodyInfer<'a> {
     local_fns: SparseMap<LocalId, LocalFnInfo>,
     /// Set variables for the dependencies and the init E of the group's handlers.
     pending_handlers: Vec<(DefId, RowVar, RowVar)>,
+    /// Handlers of the group → the set variable of [`Self::handler_field_caps`].
+    pending_fields: Vec<(DefId, RowVar)>,
+    /// Handlers of the group → the hidden sets of the handler value that init makes, which are
+    /// the sets of its fields.
+    made_sets: FxHashMap<DefId, Vec<Row>>,
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
@@ -374,14 +383,25 @@ pub(crate) struct BodyInfer<'a> {
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
 }
 
-/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
-/// `exclude_quant` is set, without `CapId::Quant` / `CapId::Skolem`).
+/// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
+/// `keep` keeps.
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
-    exclude_quant: bool,
+    keep: Keep,
+}
+
+/// The elements of a solution that a [`RowDiff`] keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    All,
+    /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
+    /// sets inside the parameters of a function type in the type of a captured value.
+    NotQuantified,
+    /// Only `Bound(i)`: in an init, the capability sets of its parameters.
+    Params,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -451,6 +471,8 @@ impl<'a> BodyInfer<'a> {
             quantified_lambdas: FxHashMap::default(),
             local_fns: SparseMap::new(),
             pending_handlers: Vec::new(),
+            pending_fields: Vec::new(),
+            made_sets: FxHashMap::default(),
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
             in_init: None,
@@ -572,6 +594,8 @@ impl<'a> BodyInfer<'a> {
             let uses = self.ctx.new_row_var();
             let fails = self.ctx.new_row_var();
             self.pending_handlers.push((def, uses, fails));
+            let fields = self.ctx.new_effect_row_var();
+            self.pending_fields.push((def, fields));
             return;
         }
         let (ty, params) = match program.item(def) {
@@ -965,6 +989,10 @@ impl<'a> BodyInfer<'a> {
             .iter()
             .map(|&(h, v, _)| (h, self.ctx.resolve_row(&Row::var(v))))
             .collect();
+        let handler_fields = std::mem::take(&mut self.pending_fields)
+            .into_iter()
+            .map(|(h, v)| (h, self.ctx.resolve_row(&Row::var(v))))
+            .collect();
         let handler_fails = pending_handlers
             .iter()
             .map(|&(h, _, v)| (h, self.ctx.resolve_row(&Row::var(v))))
@@ -1003,6 +1031,7 @@ impl<'a> BodyInfer<'a> {
             bound_item_redirects: self.bound_item_redirects,
             methods: self.methods,
             handler_uses,
+            handler_fields,
             handler_fails,
             with_handlers: self.with_handlers,
             with_args: self.with_args,
@@ -1942,6 +1971,9 @@ struct ImmediateObligation {
     span: Span,
     /// The referenced definition (`RowElem::Bound` in `row` refers to its type parameters).
     owner: Option<DefId>,
+    /// Whether the reference is in the init of the handler `owner`, where `RowElem::Bound` in
+    /// `row` refers to the sets of init's parameters.
+    in_init: bool,
     source: crate::diagnostic::ImmediateSource,
     /// For a callback of an external function: whether its parameter is `@borrowed`, so that
     /// capabilities may be in its R (`[ext.boundary]`).

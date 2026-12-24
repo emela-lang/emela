@@ -90,6 +90,13 @@ impl BodyInfer<'_> {
                 // The sets of the fields are decided by what the init gives them; the fields
                 // given cannot record a capability of a with inside the init (E4405).
                 let made = self.fresh_hidden_caps(def, &handler_ty);
+                if let (Ty::Named(_, args), Some(caps)) = (&made, self.ty_table.decl_caps(def)) {
+                    let sets = args[caps.visible..].iter().filter_map(|a| match a {
+                        Ty::Set(SetKind::Caps, row) => Some(row.clone()),
+                        _ => None,
+                    });
+                    self.made_sets.insert(def, sets.collect());
+                }
                 self.check_expr(init, &made);
                 self.in_init = None;
                 self.handler_parts.push(HandlerPart {
@@ -495,6 +502,19 @@ impl BodyInfer<'_> {
         }
         match self.pending_handlers.iter().find(|(h, _, _)| *h == handler) {
             Some(&(_, v, _)) => Row::var(v),
+            None => Row::empty(),
+        }
+    }
+
+    /// The capabilities that the init of `handler` gives its fields, as the sets of init's
+    /// parameters (`Bound(i)`): computed in an earlier group, or a set variable within this
+    /// group. Empty for a handler without init.
+    pub(super) fn handler_field_caps(&self, handler: DefId) -> Row {
+        if let Some(row) = self.handler_facts.fields.get(handler) {
+            return row.clone();
+        }
+        match self.pending_fields.iter().find(|(h, _)| *h == handler) {
+            Some(&(_, v)) => Row::var(v),
             None => Row::empty(),
         }
     }

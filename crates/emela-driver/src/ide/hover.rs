@@ -583,9 +583,12 @@ pub(crate) fn handler_text(
             fails.unwrap_or_default()
         ));
     }
-    if let Some(deps) = types.handler_uses.get(def)
-        && !deps.is_empty()
-    {
+    // requires(H) (`[type.rules]`).
+    let deps = [&types.handler_uses, &types.handler_fields]
+        .into_iter()
+        .filter_map(|rows| rows.get(def))
+        .fold(emela_types::Row::empty(), |all, row| all.union(row));
+    if !deps.is_empty() {
         let deps = deps.map_tys(inst);
         let cap_names = types
             .sigs

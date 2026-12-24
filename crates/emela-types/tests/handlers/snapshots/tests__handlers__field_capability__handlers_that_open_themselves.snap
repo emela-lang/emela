@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nhandler Again(c: use Counter, n: Int): Probe {\n  init(n: Int, c: use Counter) { Self(c:, n:) }\n  fn get() { if self.n < 3 { again(self.c, self.c, self.n + 1) } else { 0 } }\n}\n\nfn again(other: use Counter, c: use Counter, n: Int) {\n  with a = Again(n:, c:) { a.get() }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+again: fn(use Counter, use Counter, Int) -> Int uses { c }
+  other: use Counter
+  c: use Counter
+  n: Int
+  a: use Probe

@@ -90,9 +90,15 @@ pub struct ProgramTypes {
     /// instantiated type and its `type_args` and `type_rows`, as a `Path` to it would, and the
     /// `calls` of the call put x first, as a pipe does.
     pub methods: ArenaMap<ExprId, DefId>,
-    /// A handler's dependencies (the union of the R of init, release and the operation bodies;
-    /// "deps(H)" in spec 9.4). Only for inferred handlers.
+    /// A handler's dependencies: the union of the R of init, release and the operation bodies, the
+    /// part of requires(H) (`[type.rules]`) that a handler needs provided to run, which lowering
+    /// passes it. The rest is `handler_fields`. Only for inferred handlers.
     pub handler_uses: ArenaMap<DefId, Row>,
+    /// The capabilities that a handler's init gives its fields, as the capability sets of init's
+    /// parameters (`Bound(i)`): the part of requires(H) that the fields hold as values, so that
+    /// nothing is passed for it. A field whose type has a type parameter counts at each item, by
+    /// the type argument ([`crate::decl::layer::field_type_caps`]). Only for inferred handlers.
+    pub handler_fields: ArenaMap<DefId, Row>,
     /// The E of a handler's init, which goes into the E of `with` (spec 9.4). Only for inferred
     /// handlers.
     pub handler_fails: ArenaMap<DefId, Row>,

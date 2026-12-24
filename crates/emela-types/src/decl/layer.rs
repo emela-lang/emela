@@ -21,7 +21,7 @@ use smol_str::SmolStr;
 use crate::decl::lower::{Omitted, Scope, TyTable};
 use crate::decl::signature::{Signatures, is_label};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{Row, RowElem, Tag, Ty, TyCons, substitute_bound};
+use crate::ty::{CapId, Row, RowElem, Tag, Ty, TyCons, caps_in, substitute, substitute_bound};
 
 /// What provides an effect listed in `with`: a handler, or the provider of an effect already in
 /// scope (a label in `with AuditLog`, or the right of `by` in `with AuditLog by Console`, issue
@@ -1147,8 +1147,9 @@ pub struct LayerInfo {
     pub uses: Row,
 }
 
-/// Checks layer declarations and returns their expansions. `handler_uses` and `handler_fails`
-/// hold the dependencies and init errors of handlers already inferred, `layer_ty_args` the type
+/// Checks layer declarations and returns their expansions. `handler_uses`, `handler_fields`
+/// and `handler_fails` hold the dependencies, the capabilities given to the fields and the init
+/// errors of handlers already inferred, `layer_ty_args` the type
 /// arguments of the members of each layer (`[effect.layer]`), `layer_members` the opened handler
 /// member items, and `layer_cap_args` the capability-set arguments passed to handlers or nested
 /// layers.
@@ -1158,6 +1159,7 @@ pub(crate) fn check_layers(
     sigs: &Signatures,
     ty_table: &TyTable,
     handler_uses: &ArenaMap<DefId, Row>,
+    handler_fields: &ArenaMap<DefId, Row>,
     handler_fails: &ArenaMap<DefId, Row>,
     layer_ty_args: &ArenaMap<DefId, Vec<Vec<Ty>>>,
     layer_members: &ArenaMap<DefId, Vec<Option<LayerMemberOpened>>>,
@@ -1358,6 +1360,20 @@ pub(crate) fn check_layers(
                         let f = instantiate_row(f, &e.ty_args, &e.cap_rows);
                         fails.extend(&f);
                     }
+                    // The capabilities in the fields (`[type.rules]`): no item of the layer
+                    // provides them, since they come from its arguments.
+                    if let Some(f) = handler_fields.get(*h) {
+                        uses.extend(&instantiate_row(f, &e.ty_args, &e.cap_rows));
+                    }
+                    let (caps, in_fn_params) =
+                        field_type_caps(program, sigs, ty_table, *h, &e.ty_args);
+                    uses.extend(&caps);
+                    for c in in_fn_params.elems() {
+                        if !matches!(c, RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)))
+                        {
+                            uses.insert(c.clone());
+                        }
+                    }
                 }
                 Supplier::Member { .. } => {
                     if let Some(f) = &e.member_fails {
@@ -1407,6 +1423,38 @@ pub(crate) fn instantiate_row(row: &Row, ty_args: &[Ty], cap_rows: &[Row]) -> Ro
         return row.clone();
     }
     crate::ty::substitute_row(row, ty_args, cap_rows)
+}
+
+/// The capabilities that the fields of `handler` record through its type parameters, at an item
+/// with the type arguments `ty_args` (`[type.rules]`): `Keep[A](v: A)` opened with a capability
+/// for v has it in a field. The hidden sets of the fields, which init decides, are not included
+/// (`ProgramTypes::handler_fields`). The second set is that of the parameters of function types
+/// ([`caps_in`]).
+pub(crate) fn field_type_caps(
+    program: &Program,
+    sigs: &Signatures,
+    ty_table: &TyTable,
+    handler: DefId,
+    ty_args: &[Ty],
+) -> (Row, Row) {
+    let (mut out, mut in_fn_params) = (Row::empty(), Row::empty());
+    if !ty_args.is_empty()
+        && let Some(Item::Handler(item)) = program.item(handler)
+        && let Some(Ty::Fn(f)) = item
+            .ctor
+            .and_then(|c| sigs.get(c))
+            .map(|sig| &sig.scheme.ty)
+    {
+        let sets = ty_table
+            .con(handler)
+            .map_or(0, |id| ty_table.cons[id].params.len());
+        let hidden = vec![Row::empty(); sets];
+        for field in &f.params {
+            let ty = substitute(field, ty_args, &hidden);
+            caps_in(&ty, false, &mut out, &mut in_fn_params);
+        }
+    }
+    (out, in_fn_params)
 }
 
 /// The effect name for diagnostics; `State[Int]` if it has type arguments.

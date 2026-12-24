@@ -32,7 +32,7 @@ use super::{BodyInfer, ImmediateObligation};
 use crate::decl::lower::{TyTable, is_immediate_effect};
 use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, SuspendingCall};
-use crate::ty::{CapElem, IMMEDIATE, Row, RowElem, Ty, TyParam};
+use crate::ty::{CapElem, IMMEDIATE, Row, RowElem, Tag, Ty, TyParam};
 
 impl BodyInfer<'_> {
     /// A reference to `def` instantiated type parameters `params` with the sets `rows`. Records
@@ -73,6 +73,7 @@ impl BodyInfer<'_> {
                 row: row.clone(),
                 span,
                 owner: self.current,
+                in_init: self.in_init.is_some(),
                 source,
                 borrowed,
                 allowed_external,
@@ -104,6 +105,8 @@ impl BodyInfer<'_> {
         for ob in std::mem::take(&mut self.immediates) {
             let row = self.ctx.resolve_row(&ob.row);
             let params = ob.owner.map(|d| self.def_params(d)).unwrap_or_default();
+            // The handler whose fields `Bound(i)` names.
+            let fields = ob.owner.filter(|_| !ob.in_init);
             let mut effects: Vec<SmolStr> = Vec::new();
             let mut sets: Vec<SmolStr> = Vec::new();
             // The R of a callback cannot contain an effect, since the host passes no handlers
@@ -151,6 +154,16 @@ impl BodyInfer<'_> {
                         caps.push(c.name.clone());
                     }
                 }
+                for e in row.elems() {
+                    if let Some(p) = self.field_set(fields, e) {
+                        let field = p.name.trim_start_matches("C(").trim_end_matches(')');
+                        let field = field.split(',').next().unwrap_or(field);
+                        let name = SmolStr::new(format!("self.{field}"));
+                        if !caps.contains(&name) {
+                            caps.push(name);
+                        }
+                    }
+                }
                 if !caps.is_empty() {
                     self.diags.push(Diagnostic {
                         span: Some(ob.span),
@@ -187,6 +200,16 @@ impl BodyInfer<'_> {
                             effects.push(program.defs[effect.def].name.clone());
                         }
                     }
+                    // So does a capability in a field of the handler.
+                    e if self.field_set(fields, e).is_some() => {
+                        for effect in self.deciding_effects(fields, e) {
+                            let name = &program.defs[effect.def].name;
+                            if !is_immediate_effect(program, effect.def) && !effects.contains(name)
+                            {
+                                effects.push(name.clone());
+                            }
+                        }
+                    }
                     RowElem::Bound(i) => match params.get(*i as usize) {
                         Some(p) if p.bounds.iter().any(|b| b == IMMEDIATE) => {}
                         Some(p) => sets.push(p.name.clone()),
@@ -214,7 +237,38 @@ impl BodyInfer<'_> {
     }
 }
 
-impl BodyInfer<'_> {
+impl<'a> BodyInfer<'a> {
+    /// The set of a field that `elem` is in an operation body or the release of the handler
+    /// `fields` ([`Self::field_sets`]).
+    fn field_set(&self, fields: Option<DefId>, elem: &RowElem) -> Option<&'a TyParam> {
+        let (Some(handler), RowElem::Bound(i)) = (fields, elem) else {
+            return None;
+        };
+        if !matches!(self.program.item(handler), Some(Item::Handler(_))) {
+            return None;
+        }
+        let ty_table = self.ty_table;
+        let visible = ty_table.decl_caps(handler)?.visible;
+        let params = &ty_table.cons[ty_table.con(handler)?].params;
+        params.get(*i as usize).filter(|_| *i as usize >= visible)
+    }
+
+    /// The effects that decide whether a call with `elem` in its R may suspend: an effect, or
+    /// the effect of a capability (`[effect.use]`). Those of the declared type for a capability
+    /// in a field of the handler `fields`.
+    fn deciding_effects<'e>(&self, fields: Option<DefId>, elem: &'e RowElem) -> &'e [Tag]
+    where
+        'a: 'e,
+    {
+        match elem.effect_tag() {
+            Some(tag) => std::slice::from_ref(tag),
+            None => self
+                .field_set(fields, elem)
+                .and_then(|p| p.caps.as_deref())
+                .unwrap_or_default(),
+        }
+    }
+
     /// Checks that fn operation implementation bodies do not suspend (E4303, spec 8.1). For an fn
     /// operation, "the caller continues as soon as the handler returns a value", so callers are
     /// emitted assuming no suspension. Call after sets are solved.
@@ -228,11 +282,13 @@ impl BodyInfer<'_> {
     /// `suspend` are checked the same way (`[effect.decl]`).
     pub(super) fn check_fn_op_bodies(&mut self) {
         let program = self.program;
-        let mut bodies: Vec<(DefId, Option<usize>, ExprId)> = self
+        // The last is the handler whose fields `Bound(i)` names: not in an init.
+        type Body = (DefId, Option<usize>, ExprId, Option<DefId>);
+        let mut bodies: Vec<Body> = self
             .handler_bodies
             .iter()
             .filter(|b| !b.suspend)
-            .map(|b| (b.handler, Some(b.index), b.body))
+            .map(|b| (b.handler, Some(b.index), b.body, Some(b.handler)))
             .collect();
         bodies.extend(
             self.handler_parts
@@ -249,26 +305,25 @@ impl BodyInfer<'_> {
                         )
                     )
                 })
-                .map(|p| (p.handler, None, p.body)),
+                .map(|p| (p.handler, None, p.body, p.release.then_some(p.handler))),
         );
-        for (handler, index, body) in bodies {
+        for (handler, index, body, fields) in bodies {
             let Some(Item::Handler(h)) = program.item(handler) else {
                 continue;
             };
             // If the body's R is Immediate, the body does not suspend even if it contains calls
             // that may (inside a `with` of a handler that resumes immediately), so pass without
-            // looking at the calls. Handlers have no type parameters, so only tags in R matter.
+            // looking at the calls.
             let row = self
                 .expr_effects
                 .get(body)
                 .cloned()
                 .map(|r| self.ctx.resolve_row(&r));
             let immediate = row.is_some_and(|r| {
-                r.elems().iter().all(|e| match e {
-                    RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
-                        is_immediate_effect(program, effect.def)
-                    }
-                    _ => true,
+                r.elems().iter().all(|e| {
+                    self.deciding_effects(fields, e)
+                        .iter()
+                        .all(|effect| is_immediate_effect(program, effect.def))
                 })
             });
             if immediate {
@@ -306,7 +361,7 @@ impl BodyInfer<'_> {
                     } if !matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) => Some(*rhs),
                     _ => None,
                 };
-                if let Some(call) = callee.and_then(|c| self.suspending_call(c)) {
+                if let Some(call) = callee.and_then(|c| self.suspending_call(c, fields)) {
                     self.diags.push(Diagnostic {
                         span: Some(program.exprs[expr].span),
                         kind: report(call),
@@ -337,7 +392,9 @@ impl BodyInfer<'_> {
     /// - A call of a function or function value may suspend if the callee type's R is not
     ///   Immediate. Not suspending is never inferred from the function's body, since signatures
     ///   carry no suspension marker.
-    fn suspending_call(&mut self, callee: ExprId) -> Option<SuspendingCall> {
+    ///
+    /// `fields` is the handler whose operation body or release has the call.
+    fn suspending_call(&mut self, callee: ExprId, fields: Option<DefId>) -> Option<SuspendingCall> {
         let program = self.program;
         if let Some(&member) = self.member_opens.get(callee) {
             return self.suspending_member(member);
@@ -375,7 +432,11 @@ impl BodyInfer<'_> {
         };
         let row = self.ctx.resolve_row(&f.uses);
         let mut effects: Vec<SmolStr> = Vec::new();
-        for effect in row.effect_tags() {
+        let deciding = row
+            .elems()
+            .iter()
+            .flat_map(|e| self.deciding_effects(fields, e));
+        for effect in deciding {
             let name = &program.defs[effect.def].name;
             if !is_immediate_effect(program, effect.def) && !effects.contains(name) {
                 effects.push(name.clone());
@@ -653,12 +714,13 @@ impl BodyInfer<'_> {
     /// call inside a lambda runs where the lambda is called, so it is checked as a call of a
     /// function value there.
     pub(super) fn check_suspend_after_resume(&mut self) {
-        let bodies: Vec<(ExprId, LocalId)> = self
+        let bodies: Vec<(DefId, ExprId, LocalId)> = self
             .handler_bodies
             .iter()
-            .filter_map(|b| Some((b.body, b.resume?)))
+            .filter_map(|b| Some((b.handler, b.body, b.resume?)))
             .collect();
-        for (body, resume) in bodies {
+        for (handler, body, resume) in bodies {
+            self.current = Some(handler);
             self.after_resume(body, resume, None);
         }
     }
@@ -788,7 +850,7 @@ impl BodyInfer<'_> {
         let Some((resume, passed)) = state else {
             return;
         };
-        if let Some(why) = self.suspending_call(callee) {
+        if let Some(why) = self.suspending_call(callee, self.current) {
             self.diags.push(Diagnostic {
                 span: Some(call),
                 kind: DiagnosticKind::SuspendAfterResume {

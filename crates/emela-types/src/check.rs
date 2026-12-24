@@ -110,6 +110,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         members: ArenaMap::default(),
         methods: ArenaMap::default(),
         handler_uses: ArenaMap::default(),
+        handler_fields: ArenaMap::default(),
         handler_fails: ArenaMap::default(),
         with_handlers: ArenaMap::default(),
         layers: ArenaMap::default(),
@@ -134,6 +135,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
             &sigs,
             HandlerFacts {
                 uses: &types.handler_uses,
+                fields: &types.handler_fields,
                 fails: &types.handler_fails,
                 layer_ty_args: &types.layer_ty_args,
                 layer_members: &types.layer_members,
@@ -202,6 +204,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
             .methods
             .extend(body.methods.iter().map(|(id, &def)| (id, def)));
         types.handler_uses.extend(body.handler_uses);
+        types.handler_fields.extend(body.handler_fields);
         types.handler_fails.extend(body.handler_fails);
         types
             .with_handlers
@@ -248,6 +251,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &sigs,
         &types.ty_table,
         &types.handler_uses,
+        &types.handler_fields,
         &types.handler_fails,
         &types.layer_ty_args,
         &types.layer_members,

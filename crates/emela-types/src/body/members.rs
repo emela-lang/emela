@@ -91,48 +91,23 @@ impl BodyInfer<'_> {
             self.ctx
                 .add_subset_of(SetKind::Caps, caps, row, Origin::Lambda);
         }
-        // A capability held in a field of the handler outlives the handler: it belongs to a
-        // `with` around the handler's, or to a handler member its init opened (`[effect.use]`,
-        // `[effect.handler]`). It is not a requirement of the handler: its element is the
-        // handler's `self`, which the end of the body removes. It still counts as its effect for
-        // whether the body may suspend (E4303). In release, a suspend fn called that way makes
-        // Async a requirement, so that leaving the `with` shows that it may suspend. The field
-        // may have been bound to a local variable first (`p = self.pool`): its set is still the
-        // field's (#866).
-        let uses = match (self.field_capability(base), self.current) {
-            (Some(field), Some(handler)) => {
-                let in_release = match program.item(handler) {
-                    Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
-                        let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
-                        body.module == at.module && body.range.contains_range(at.range)
-                    }),
-                    _ => false,
-                };
-                let mut row = Row::from_elems([RowElem::Cap(CapElem {
-                    id: CapId::SelfOf(handler),
-                    name: SmolStr::new(field),
-                    tag: tag.clone(),
-                })]);
-                let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
-                if in_release
-                    && suspend
-                    && let Some(async_) = program.prelude_def("Async")
-                {
-                    row.insert(RowElem::Tag(Tag::new(async_)));
-                }
-                row
-            }
-            // The capabilities the receiver may be (`[effect.use]`): each counts as the effect
-            // of the operation for whether the call may suspend. The name of an effect is the
-            // effect.
-            _ => self.receiver_uses(base, tag),
-        };
+        // The capabilities the receiver may be (`[effect.use]`): each counts as the effect of
+        // the operation for whether the call may suspend. The name of an effect is the effect.
+        // In release, calling a suspend fn of a capability held in a field also makes Async a
+        // requirement of the handler, so that the R of the `with` shows that leaving it may
+        // suspend. The field may have been bound to a local variable first (`p = self.pool`,
+        // #866).
+        let mut uses = self.receiver_uses(base, tag);
+        if self.is_field_capability(base)
+            && self.in_release(expr)
+            && matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend)
+            && let Some(async_) = program.prelude_def("Async")
+        {
+            uses.insert(RowElem::Tag(Tag::new(async_)));
+        }
         match ty {
-            // The capabilities passed to the operation's capability parameters are in R too. A
-            // set of a field of the handler among them (`self.pool.read(self.id)`) is removed at
-            // the end of the body, as the field's capability is (`end_self`, #866).
+            // The capabilities passed to the operation's capability parameters are in R too.
             Some(Ty::Fn(f)) => {
-                let mut uses = uses;
                 uses.extend(&f.uses);
                 Ty::func_sets(f.params, f.ret, f.fails, uses)
             }
@@ -149,24 +124,34 @@ impl BodyInfer<'_> {
             .unwrap_or_default()
     }
 
-    /// Whether `expr` is a capability held in a field of the handler, and its name: a field of
-    /// the implicit `self` (`self.inner`), or a local variable bound to one (`p` after
-    /// `p = self.inner`). The type of such a local variable has a set variable whose solution is
-    /// not known yet, so the binding is followed instead.
-    pub(super) fn field_capability(&self, expr: ExprId) -> Option<SmolStr> {
+    /// Whether `expr` is a capability held in a field of the handler: a field of the implicit
+    /// `self` (`self.inner`), or a local variable bound to one (`p` after `p = self.inner`). The
+    /// type of such a local variable has a set variable whose solution is not known yet, so the
+    /// binding is followed instead.
+    fn is_field_capability(&self, expr: ExprId) -> bool {
         let program = self.program;
         match &program.exprs[expr].kind {
-            ExprKind::Field { base, name } => match program.exprs[*base].kind {
-                ExprKind::Path(Res::Local(l)) if program.locals[l].kind == LocalKind::SelfParam => {
-                    Some(SmolStr::new(format!("self.{}", name.name)))
-                }
-                _ => None,
-            },
+            ExprKind::Field { base, .. } => matches!(
+                program.exprs[*base].kind,
+                ExprKind::Path(Res::Local(l)) if program.locals[l].kind == LocalKind::SelfParam
+            ),
             ExprKind::Path(Res::Local(l)) => self
                 .let_values
                 .get(l)
-                .and_then(|&value| self.field_capability(value)),
-            _ => None,
+                .is_some_and(|&value| self.is_field_capability(value)),
+            _ => false,
+        }
+    }
+
+    /// Whether `expr` is in the release of the handler being inferred.
+    fn in_release(&self, expr: ExprId) -> bool {
+        let program = self.program;
+        match self.current.and_then(|def| program.item(def)) {
+            Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
+                let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
+                body.module == at.module && body.range.contains_range(at.range)
+            }),
+            _ => false,
         }
     }
 

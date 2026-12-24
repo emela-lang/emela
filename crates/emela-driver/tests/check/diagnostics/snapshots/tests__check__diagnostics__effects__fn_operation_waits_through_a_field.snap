@@ -1,0 +1,32 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4303]: operation `put_int` of `IntSink` is a `suspend fn` and may suspend, but operation `run` is not a `suspend fn`
+    ╭─[ main.emel:34:7 ]
+    │
+ 34 │       s.put_int(1)
+    │       ──────┬─────  
+    │             ╰─────── 
+────╯
+   = help: declare `run` as a `suspend fn` in the effect
+
+error[E4303]: operation `put_int` of `IntSink` is a `suspend fn` and may suspend, but operation `run` is not a `suspend fn`
+    ╭─[ main.emel:35:7 ]
+    │
+ 35 │       s.put_int(2)
+    │       ──────┬─────  
+    │             ╰─────── 
+────╯
+   = help: declare `run` as a `suspend fn` in the effect
+
+error[E4303]: calling `fill_queue` may suspend because it uses effect `Queue`, but operation `fill` is not a `suspend fn`
+    ╭─[ main.emel:39:15 ]
+    │
+ 39 │   fn fill() { fill_queue(self.q) }
+    │               ─────────┬────────  
+    │                        ╰────────── 
+────╯
+   = help: declare `fill` as a `suspend fn` in the effect, or call the `fn` operations of `Queue` directly instead of through a function
+
+3 errors

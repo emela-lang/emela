@@ -1,0 +1,79 @@
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+
+effect IntSink {
+  suspend fn put_int(message: Int) -> () fails QueueClosed
+}
+
+effect Counter {
+  fn next() -> Int
+}
+
+effect Cell[A] {
+  fn read() -> A
+}
+
+# The capabilities in the fields of these handlers are in the R of the withs that open them.
+handler IntQueueSink(queue: use Queue[Int]): IntSink {
+  init(queue: use Queue[Int]) { Self(queue:) }
+
+  suspend fn put_int(message, resume) {
+    self.queue.offer(message)
+    resume(())
+  }
+}
+
+handler Fixed(n: Int): Counter {
+  init(n: Int) { Self(n:) }
+
+  fn next() { self.n }
+}
+
+handler Plus(c: use Counter, by: Int): Counter {
+  init(c: use Counter, by: Int) { Self(c:, by:) }
+
+  # Opens another handler with its own field.
+  fn next() {
+    with p = Fixed(n: self.by), k = Keep(v: self.c) { p.next() + k.read().next() }
+  }
+}
+
+handler Keep[A](v: A): Cell[A] {
+  init(v: A) { Self(v:) }
+
+  fn read() { self.v }
+}
+
+layer Added(c: use Counter) {
+  Plus(c:, by: 10)
+}
+
+fn fill(q: use Queue[Int]) {
+  with IntQueueSink(queue: q) {
+    s <- IntSink
+    s.put_int(1)
+    s.put_int(2)
+  }
+}
+
+fn through_layer(c: use Counter) {
+  with Added(c:) {
+    c <- Counter
+    c.next()
+  }
+}
+
+fn apply[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
+
+fn main() -> () fails QueueClosed {
+  with q = Queue[Int](capacity: 1), group = Task.Group {
+    _ = group.start(|| fill(q))
+    a = q.take()
+    b = q.take()
+    _ = dbg((a, b))
+  }
+  with c = Fixed(n: 1) {
+    _ = dbg(through_layer(c))
+    _ = dbg(apply(|| with p = Plus(c:, by: 100) { p.next() }))
+  }
+}

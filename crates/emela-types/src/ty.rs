@@ -1287,3 +1287,45 @@ pub(crate) fn cap_param_name(name: &str) -> &str {
         .map(|n| n.split(',').next().unwrap_or(n))
         .unwrap_or(name)
 }
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types, and the capabilities in the R of its function types. In R, the
+/// name of an effect is the effect.
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
+/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
+pub(crate) fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
+    match ty {
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            target.extend(&caps.names_as_effects());
+            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        Ty::Fn(f) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            for c in f.uses.caps() {
+                if !matches!(c.id, CapId::Quant(_)) {
+                    target.insert(RowElem::Cap(c.clone()));
+                }
+            }
+            for p in &f.params {
+                caps_in(p, true, out, fn_param_out);
+            }
+            caps_in(&f.ret, in_fn_param, out, fn_param_out);
+            f.fails
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+            f.uses
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
+    }
+}
