@@ -140,8 +140,12 @@ pub fn rename(e: &mut Expr, map: &FxHashMap<Local, Local>) {
 ///
 /// Locals are globally unique, so there is nothing to shadow: one old→new map collected in a first
 /// walk is the whole renaming, and a local bound inside `e` cannot occur free outside it. The walk
-/// allocates one local per binder, in pre-order, and does not change a type. Returns the number of
-/// fresh locals allocated.
+/// allocates one local per bound local, in pre-order, and does not change a type. Returns the
+/// number of fresh locals allocated.
+///
+/// The exception are the two branches of a loop the unswitch has copied ([`crate::opt::r#loop`]):
+/// they bind the same locals. Neither is in the scope of the other, so they share the fresh ones
+/// too.
 pub fn freshen(m: &mut Module, e: &mut Expr) -> u32 {
     let mut map = FxHashMap::default();
     collect_binders(m, e, &mut map);
@@ -188,12 +192,7 @@ fn collect_pat_binders(m: &mut Module, p: &Pat, map: &mut FxHashMap<Local, Local
 /// A local is bound at most once in a module, so a second entry is a broken module rather than a
 /// shadowing that the renaming would have to resolve.
 fn bind(m: &mut Module, map: &mut FxHashMap<Local, Local>, old: Local) {
-    let new = fresh_like(m, old);
-    let previous = map.insert(old, new);
-    debug_assert!(
-        previous.is_none(),
-        "a local is bound at most once in a module"
-    );
+    map.entry(old).or_insert_with(|| fresh_like(m, old));
 }
 
 fn freshen_tree(e: &mut Expr, map: &FxHashMap<Local, Local>) {
@@ -761,6 +760,34 @@ mod tests {
             old.iter()
                 .all(|l| !first_locals.contains(l) && !second_locals.contains(l))
         );
+    }
+
+    /// Two branches that bind the same local, as the unswitch leaves them, share the fresh one.
+    #[test]
+    fn branches_that_share_a_binder_share_the_fresh_one() {
+        let mut m = Module::new();
+        let c = m.local("c", TypeId::BOOL);
+        let x = m.local("x", TypeId::INT);
+        let branch = |n| Box::new(let_(x, Expr::Lit(Lit::Int(n)), Expr::Var(x)));
+        let mut body = Expr::If {
+            cond: Box::new(Expr::Var(c)),
+            then: branch(1),
+            else_: branch(2),
+        };
+        assert_eq!(freshen(&mut m, &mut body), 1);
+        let Expr::If { then, else_, .. } = &body else {
+            unreachable!("the shape of the body does not change")
+        };
+        for (branch, n) in [(then, 1), (else_, 2)] {
+            let Expr::Let { var, .. } = &**branch else {
+                unreachable!("the shape of the branches does not change")
+            };
+            assert_ne!(*var, x);
+            assert_eq!(
+                **branch,
+                let_(*var, Expr::Lit(Lit::Int(n)), Expr::Var(*var))
+            );
+        }
     }
 
     /// A freshened body is still well typed, so the copy may be placed in a module.
