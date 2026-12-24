@@ -173,7 +173,7 @@ priv fn write_tree(tmp: str, sources: Vec<(str, str)>) -> Result<(), str> needs 
                 return .Err(io_err(parent, e))
             }
         }
-        if (try std.sys.write_text(file, text)) is .Err(e) {
+        if (try emela.pome.fs.write(file, std.bytes.of_str(text))) is .Err(e) {
             return .Err(io_err(file, e))
         }
     }

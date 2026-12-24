@@ -441,7 +441,7 @@ pub fn compile_probe(cc: str, args: [str]) -> Option<str> needs { std.sys.Proces
 priv fn compile_probe_in(cc: str, args: [str], dir: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } {
     let out = try {
         std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text(emela.resolve.path.join(dir, PROBE_FILE), cc_probe())?
+        emela.pome.fs.write(emela.resolve.path.join(dir, PROBE_FILE), std.bytes.of_str(cc_probe()))?
         let sources: Vec<str> = [PROBE_FILE]
         std.sys.run_bytes(cc_invocation(cc, args, dir, sources), 0)?
     } catch {

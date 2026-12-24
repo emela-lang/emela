@@ -48,8 +48,15 @@ one. On a read-only file it succeeds, where Rust's `std::fs::write` fails with `
 std.sys.write_text("ro.emel", "x")?   // succeeds although `ro.emel` is mode 444
 ```
 
-Workaround: `emela.cli.write_file` opens the file with `std.sys.Fs.open(path, .Truncate)`, writes
-with `std.sys.Fs.write_all` and closes it, which fails like `open(2)` does.
+It also makes a new file `rw-------` whatever the umask (the temporary file is `0600`), where
+Rust's gives `0o666` less the umask. `std.sys.Fs.open(path, .Truncate)` writes in place but
+creates with the fixed mode `0o644` before the umask, so under umask 002 a new file is
+`rw-r--r--` where Rust's is `rw-rw-r--`.
+
+Workaround: `emela.pome.fs.write` opens the file with
+`std.sys.Fs.open_mode_os(OsPath.from_str(path), .Truncate, 0o666)`, writes with
+`std.sys.Fs.write_all` and closes it, which is `open(2)` with Rust's flags and mode. Every writer
+that Rust gives `std::fs::write` uses it.
 
 ### No mutable globals for "build once" in tests
 

@@ -622,10 +622,3 @@ priv fn skip_of(name: str) -> Option<Skipped> {
 `blood test` on the file ran and passed the tests that call it; only `blood check` / `blood lint`
 refused the definition. Workaround: `return .Some(skip.clone())`. Run `blood check` on a test
 file before committing it, not only `blood test`.
-
-### Output files are written with mode 0600
-
-`write_files` writes with `std.sys.Fs.write`, which leaves `main.wasm` (and `main.mjs`, `main.c`,
-...) as `rw-------`; the oracle's `fs::write` gives `rw-r--r--` under umask 022. The contents
-match, the mode bits do not (the CLI comparison script compares contents only). No workaround
-yet: `std.sys` has no way to create a file honouring the umask.

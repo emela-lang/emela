@@ -46,5 +46,3 @@ and callers are in `refactor/<area>.md`.
 - `emela.pome`: move the TOML document model (`edit/document`, `toml_write`) to a general `pkg/`
   package; `Config.from_env(home) needs { std.sys.Env }` instead of a closure; use the `Fetching`
   bundle in the driver.
-- The driver's `write_files` replaces files the way `std.sys.write_text` does; check whether it should
-  fail on a read-only output file as Rust's `fs::write` does (the CLI's `fmt` was fixed for this).

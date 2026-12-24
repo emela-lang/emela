@@ -89,8 +89,10 @@ priv fn join(a: str, b: str) -> str {
     emela.pome.fetch.path_join(a, b)
 }
 
+/// Whether `path` is a file, through a link (Rust's `Path::is_file`): a `Pome.toml` or
+/// `Pome.lock` that is a link to a file counts.
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    match (try std.sys.Fs.stat(path)).ok() {
+    match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() {
         .Some(st) => st.kind is .File,
         .None => false,
     }
@@ -649,11 +651,12 @@ priv fn read(file: str) -> str needs { std.sys.Fs } fails { PomeError } {
 
 /// Writes next to the file and renames, so a reader never sees half a file. A temporary file is
 /// private (0600); the new file keeps the permissions of the file it replaces, and a new file
-/// is 0644.
+/// is 0644. The permissions are read through a link (Rust's `fs::metadata`), so a `Pome.toml`
+/// that is a link becomes a file with the permissions of the file it pointed at.
 priv fn write(file: str, text: str) -> () needs { std.sys.Fs } fails { PomeError } {
-    let mode: u32 = match (try std.sys.Fs.stat(file)).ok() {
+    let mode: u32 = match (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))).ok() {
         .Some(st) => st.mode.to_u32() & 0o7777,
         .None => 0o644,
     }
-    emela.pome.fetch.write_atomic(file, std.bytes.of_str(text), mode) catch { e => fail PomeError.Io(e.message) }
+    emela.pome.fetch.write_atomic(file, std.bytes.of_str(text), mode, file) catch { e => fail PomeError.Io(e.message) }
 }

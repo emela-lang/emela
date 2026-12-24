@@ -38,7 +38,8 @@ Not ported yet (milestone 2):
   what they wrote with `std.sys.Stdio.Capture`. The ticker is a task forked beside the work
   (`tick_until`, `stop_ticker`); the native build's line (`Backend.Native`) has no ticker, since
   starting cc may not happen inside a `scope` (`friction/cli.md`).
-- Files are written in place (`write_file`), as Rust's `std::fs::write` does.
+- Files are written in place (`emela.pome.fs.write`), as Rust's `std::fs::write` does: a new file is
+  `0o666` less the umask, an existing one keeps its mode, a read-only one fails.
 
 ## Tests
 
@@ -62,7 +63,10 @@ compares js, native and wasm in one test). `process.rs` runs its JS and native p
 
 `oracle/compare.py` runs the same command lines with `target/emela` and the oracle built from the
 reference commit, on copies of the repository's `.emel` files and projects, and compares stdout,
-stderr, the exit status and the files written. See its docstring; run it from `bloody/`:
+stderr, the exit status and the files written with their permission bits (the case directory and
+the cache of Pomes), under umask 022 or `--umask`. The `modes` cases put files and output with
+other modes, read-only, or in read-only directories before `fmt`, `build` and `new`. See its
+docstring; run it from `bloody/`:
 
 ```sh
 python3 emela/cli/oracle/compare.py --jobs 8

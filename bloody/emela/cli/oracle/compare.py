@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares the Blood `emela` executable with the oracle at the level of the command line: the
 same command lines, on copies of the same inputs, in the same directories, compared byte for
-byte on stdout, stderr, the exit status and every file under the case directory afterwards.
+byte on stdout, stderr, the exit status and every file under the case directory and the Pome
+cache afterwards, with the permission bits of every file and directory there.
 
 The driver's comparisons (`emela/driver/oracle/`) check its API; this checks the CLI layer on
 top of it: argument parsing, help, version and usage errors, what each command prints and
@@ -21,13 +22,16 @@ Cases:
   lines `# experimental: <name>` add `--experimental-<name>` to check, build, run and test. A
   file's case directory is a copy of the directory that holds it, so its imports resolve;
 - `--help`, `-h`, `help ...` and `--version` of every command, usage errors (`USAGE`);
-- `new`, `doc --std`, `doctor`, and the `pome` subcommands that work offline.
+- `new`, `doc --std`, `doctor`, and the `pome` subcommands that work offline;
+- `fmt`, `build`, `doc` and `new` over files and output that are already there with other modes,
+  read-only, or in a read-only directory (command `modes`).
 
 Each case runs in `<work>/cases/<n>/`: the input is copied there, the oracle runs, the result is
 recorded, the directory is made again from the input, and the Blood executable runs, so both
 print the same paths. Both are started through a link named `emela` (clap prints the file name
 of argv[0]). The environment of both: the variables of coding agents removed, `NO_COLOR=1`,
-`EMELA_POMEPROXY=off`, and `EMELA_POME_CACHE` in the work directory. Stdin is the null device
+`EMELA_POMEPROXY=off`, and `EMELA_POME_CACHE` in the work directory (emptied before each run).
+Both run under the umask `--umask` (022 unless given). Stdin is the null device
 unless the case gives one. `run` and `test` have a timeout; the oracle runs them twice, and a
 program whose two runs differ or that runs past the timeout is not comparable.
 
@@ -35,9 +39,12 @@ Run from `bloody/` after `blood build emela.cli.main -o target/emela`:
 
     python3 emela/cli/oracle/compare.py [--blood PATH] [--oracle PATH] [--work DIR]
         [--only SUBSTRING] [--command NAME] [--jobs N] [--timeout SECONDS] [--lines N]
+        [--umask OCTAL]
 
 Prints each differing case with a diff, the cases that are not comparable (with the differences
 that are expected, `EXPECTED`), then the numbers per command, and exits with 1 if any differs.
+The six random characters of a temporary name in a `tempfile` error (` at path ".../.tmpXXXXXX"`)
+are not compared.
 """
 
 import concurrent.futures
@@ -72,6 +79,7 @@ COMMAND = take_option("--command")
 JOBS = int(take_option("--jobs", str(os.cpu_count() or 4)))
 TIMEOUT = int(take_option("--timeout", "30"))
 LINES = int(take_option("--lines", "20"))
+UMASK = int(take_option("--umask", "022"), 8)
 
 # Programs whose run is not compared, with the reason (paths from the repository).
 NOT_RUN = {
@@ -192,8 +200,9 @@ def ignore_generated(_dir, names):
     return [n for n in names if n in ("target", "node_modules") or n.startswith(".")]
 
 
-def make(case, d):
-    shutil.rmtree(d, ignore_errors=True)
+def make(case, d, cache):
+    remove_tree(d)
+    remove_tree(cache)
     if case.source:
         shutil.copytree(case.source, d, ignore=ignore_generated, symlinks=True)
     else:
@@ -202,8 +211,23 @@ def make(case, d):
         case.setup(d)
 
 
+def remove_tree(d):
+    """Removes `d` even where it is read-only (the cache of Pomes, the `modes` cases)."""
+    if not os.path.lexists(d):
+        return
+    for root, dirs, _ in os.walk(d):
+        for name in dirs:
+            p = os.path.join(root, name)
+            if not os.path.islink(p):
+                os.chmod(p, 0o755)
+    if not os.path.islink(d):
+        os.chmod(d, 0o755)
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def run(binary, case, d, env):
-    """(status, stdout, stderr, tree), or None past the timeout."""
+    """(status, stdout, stderr, tree), or None past the timeout. The tree holds the case
+    directory and, under `<cache>/`, the cache of Pomes."""
     proc = subprocess.Popen([binary] + case.argv, cwd=os.path.join(d, case.cwd), env=env,
                             stdin=subprocess.PIPE if case.stdin is not None else subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -213,22 +237,31 @@ def run(binary, case, d, env):
         os.killpg(proc.pid, 9)
         proc.communicate()
         return None
-    return proc.returncode, out, err, tree(d)
+    files = tree(d)
+    files.update(tree(env["EMELA_POME_CACHE"], "<cache>/"))
+    return proc.returncode, out, err, files
 
 
-def tree(d):
+def tree(d, prefix=""):
+    """Each path under `d` (with `prefix`): (permission bits, contents). A link has no bits and
+    is compared by where it points (it may point at a directory); a directory has no contents.
+    A file the walk cannot read (a read-only directory of the cache) is read as nothing."""
     out = {}
     for root, dirs, files in os.walk(d):
         for name in dirs + files:
             p = os.path.join(root, name)
+            rel = prefix + os.path.relpath(p, d)
             if os.path.islink(p):
-                # A link is compared by where it points; it may point at a directory.
-                out[os.path.relpath(p, d) + " ->"] = os.readlink(p).encode()
+                out[rel + " ->"] = (None, os.readlink(p).encode())
             elif os.path.isfile(p):
-                with open(p, "rb") as f:
-                    out[os.path.relpath(p, d)] = f.read()
+                mode = os.stat(p).st_mode & 0o7777
+                try:
+                    with open(p, "rb") as f:
+                        out[rel] = (mode, f.read())
+                except OSError as e:
+                    out[rel] = (mode, ("unreadable: %s" % e.strerror).encode())
             elif name in dirs:
-                out[os.path.relpath(p, d) + "/"] = b""
+                out[rel + "/"] = (os.stat(p).st_mode & 0o7777, b"")
     return out
 
 
@@ -243,43 +276,53 @@ def diff(label, want, got):
     return out
 
 
+# A temporary file or directory named in a `tempfile` error ends in six random characters.
+TEMP_NAME = re.compile(rb'( at path "[^"]*/\.tmp-?)[A-Za-z0-9]{6}"')
+
+
 def compare(want, got):
     out = []
     if want[0] != got[0]:
         out.append("  status: oracle %d, blood %d" % (want[0], got[0]))
-    if want[1] != got[1]:
-        out += diff("stdout", want[1], got[1])
-    if want[2] != got[2]:
-        out += diff("stderr", want[2], got[2])
+    for i, label in [(1, "stdout"), (2, "stderr")]:
+        a = TEMP_NAME.sub(rb'\1XXXXXX"', want[i])
+        b = TEMP_NAME.sub(rb'\1XXXXXX"', got[i])
+        if a != b:
+            out += diff(label, a, b)
     a, b = want[3], got[3]
     for name in sorted(set(a) | set(b)):
         if name not in a:
             out.append("  only blood writes %s" % name)
         elif name not in b:
             out.append("  only the oracle writes %s" % name)
-        elif a[name] != b[name]:
-            out += diff(name, a[name], b[name])
+        else:
+            if a[name][0] != b[name][0]:
+                out.append("  mode of %s: oracle %04o, blood %04o" % (name, a[name][0], b[name][0]))
+            if a[name][1] != b[name][1]:
+                out += diff(name, a[name][1], b[name][1])
     return out
 
 
 def run_case(work, n, case):
     """("agree" | "differ" | "nc", details)."""
     d = os.path.join(work, "cases", str(n))
-    env = environment(os.path.join(work, "cache", str(n)))
+    cache = os.path.join(work, "cache", str(n))
+    env = environment(cache)
     oracle = os.path.join(work, "bin", "oracle", "emela")
     blood = os.path.join(work, "bin", "blood", "emela")
-    make(case, d)
+    make(case, d, cache)
     want = run(oracle, case, d, env)
     if want is None:
         return "nc", "the oracle runs past %ds" % case.timeout
     if case.repeat:
-        make(case, d)
+        make(case, d, cache)
         again = run(oracle, case, d, env)
         if again is None or again != want:
             return "nc", "two runs of the oracle differ"
-    make(case, d)
+    make(case, d, cache)
     got = run(blood, case, d, env)
-    shutil.rmtree(d, ignore_errors=True)
+    remove_tree(d)
+    remove_tree(cache)
     if got is None:
         return "differ", ["  blood runs past %ds" % case.timeout]
     out = compare(want, got)
@@ -354,6 +397,68 @@ def write(d, files):
             f.write(text)
 
 
+def chmod(d, modes):
+    for path, mode in modes.items():
+        os.chmod(os.path.join(d, path), mode)
+
+
+def mode_cases():
+    messy = "fn  main()  {\n  ()\n}\n"
+    main = {"main.emel": messy}
+    js = "target/emela/js"
+    stale = dict(main)
+    stale[js + "/main.mjs"] = "stale\n"
+    cases = []
+    for label, files, modes, argv in [
+        ("fmt keeps 0640", main, {"main.emel": 0o640}, ["fmt", "main.emel"]),
+        ("fmt keeps 0600", main, {"main.emel": 0o600}, ["fmt", "main.emel"]),
+        ("fmt of a read-only file", main, {"main.emel": 0o444}, ["fmt", "main.emel"]),
+        ("fmt in a read-only directory", {"src/main.emel": messy, "Pome.toml": ""}, {"src": 0o555}, ["fmt"]),
+        ("build keeps 0600", stale, {js + "/main.mjs": 0o600}, ["build", "main.emel", "--target", "js"]),
+        ("build keeps 0755", stale, {js + "/main.mjs": 0o755}, ["build", "main.emel", "--target", "js"]),
+        ("build over a read-only file", stale, {js + "/main.mjs": 0o444}, ["build", "main.emel", "--target", "js"]),
+        ("build into a read-only directory", stale, {js: 0o555}, ["build", "main.emel", "--target", "js"]),
+        ("build under a read-only directory", main, {".": 0o555}, ["build", "main.emel", "--target", "js"]),
+        ("build-wasm over a read-only file", dict(main, **{"target/emela/wasm/main.wasm": ""}),
+         {"target/emela/wasm/main.wasm": 0o444}, ["build", "main.emel", "--target", "wasm"]),
+        ("build-native keeps 0600", dict(main, **{"target/emela/native/main.c": ""}),
+         {"target/emela/native/main.c": 0o600}, ["build", "main.emel", "--target", "native"]),
+        ("new in a read-only directory", {"keep.txt": ""}, {".": 0o555}, ["new", "hello"]),
+        ("doc over a read-only page", {"Pome.toml": "", "src/lib.emel": "/// One.\npub fn one() -> Int { 1 }\n",
+                                       "docs/index.md": ""},
+         {"docs/index.md": 0o444}, ["doc", "--format", "md", "--out-dir", "docs"]),
+        ("doc keeps 0600", {"Pome.toml": "", "src/lib.emel": "/// One.\npub fn one() -> Int { 1 }\n",
+                            "docs/index.md": ""},
+         {"docs/index.md": 0o600}, ["doc", "--format", "md", "--out-dir", "docs"]),
+    ]:
+        cases.append(Case("modes", label, argv,
+                          setup=lambda d, f=files, m=modes: (write(d, f), chmod(d, m))))
+    # `Pome.toml` and `Pome.lock` rewritten by `pome`: through a link, read-only, and kept modes.
+    app = "[pome]\nname = \"github.com/me/app\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n\n[dependencies]\n\n[replace]\n\"github.com/acme/value\" = { path = \"../value\" }\n"
+    value = {"value/Pome.toml": "[pome]\nname = \"github.com/acme/value\"\nversion = \"0.1.0\"\nemela = \"0.21.0\"\n",
+             "value/src/lib.emel": "pub fn answer() -> Int { 7 }\n"}
+
+    def linked(d, mode):
+        write(d, dict(value, **{"app/real.toml": app, "app/src/main.emel": "fn main() {}\n"}))
+        os.symlink("real.toml", os.path.join(d, "app/Pome.toml"))
+        chmod(d, {"app/real.toml": mode})
+
+    def plain(d, modes):
+        write(d, dict(value, **{"app/Pome.toml": app, "app/src/main.emel": "fn main() {}\n"}))
+        chmod(d, modes)
+
+    add = ["pome", "add", "github.com/acme/value@v0.1.0"]
+    for label, setup, argv in [
+        ("pome add through a linked manifest", lambda d: linked(d, 0o640), add),
+        ("pome install through a linked manifest", lambda d: linked(d, 0o640), ["pome", "install"]),
+        ("pome add keeps 0600", lambda d: plain(d, {"app/Pome.toml": 0o600}), add),
+        ("pome add over a read-only manifest", lambda d: plain(d, {"app/Pome.toml": 0o444}), add),
+        ("pome add in a read-only project", lambda d: plain(d, {"app": 0o555}), add),
+    ]:
+        cases.append(Case("modes", label, argv, cwd="app", setup=setup))
+    return cases
+
+
 def fixed_cases():
     cases = [Case("usage", " ".join(a) or "(none)", a) for a in USAGE]
     cases.append(Case("lsp", "lsp", ["lsp"], stdin=b""))
@@ -416,6 +521,7 @@ def fixed_cases():
 
 
 def main():
+    os.umask(UMASK)
     work = os.path.abspath(WORK or tempfile.mkdtemp(prefix="emela-cli-compare-"))
     os.makedirs(work, exist_ok=True)
     for side, binary in [("oracle", ORACLE), ("blood", BLOOD)]:
@@ -425,7 +531,7 @@ def main():
         if os.path.lexists(link):
             os.remove(link)
         os.symlink(binary, link)
-    cases = fixed_cases() + input_cases()
+    cases = fixed_cases() + mode_cases() + input_cases()
     if ONLY:
         cases = [c for c in cases if ONLY in c.label or ONLY in " ".join(c.argv)]
     if COMMAND:

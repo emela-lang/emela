@@ -21,3 +21,43 @@ test "a failed put_dir leaves no temporary directory" {
         assert left == []
     }
 }
+
+/// Not a Rust test: temporary names have the shape of `tempfile`'s, a prefix and six letters or
+/// digits, and the tries from one seed differ.
+test "temporary names have the shape of tempfile's" {
+    let seed: (i32, u64) = (7, 42)
+    let first = temp_name(".tmp", seed, 0)
+    let second = temp_name(".tmp", seed, 1)
+    assert first.len() == 10
+    assert first.starts_with(".tmp")
+    assert first != second
+    for b in std.bytes.of_str(first[4..]) {
+        assert (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+    }
+}
+
+/// Not a Rust test: a temporary file that cannot be made is reported as the Rust crate's
+/// `tempfile` error, naming the temporary file.
+test "a temporary file that cannot be made names its path" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("pome")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let dir = path_join(t.path(), "ro")
+        std.sys.Fs.create_dir_mode(dir, 0o555)?
+        let file = path_join(dir, "Pome.toml")
+        let written = try write_atomic(file, std.bytes.of_str("x"), 0o644, file)
+        let fd = std.sys.Fs.open(dir, .Read)?
+        let chmod = try std.sys.set_file_mode(fd, 0o755)
+        std.sys.Fs.close_quiet(move fd)
+        chmod?
+        match written {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                let head = "$file: Permission denied (os error 13) at path \"$dir/.tmp"
+                assert e.message.starts_with(head)
+                assert e.message.len() == head.len() + 7
+                assert e.message.ends_with("\"")
+            }
+        }
+    }
+}
