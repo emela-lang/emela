@@ -35,6 +35,9 @@ struct LoopCtx {
     /// The loop variables that hold an array the loop owns once it has copied it (see
     /// [`linear_arrays`]), with the JS flag that says whether it has.
     owned: Vec<(Local, String)>,
+    /// Whether the arguments of a `Recur` of the loop are being emitted. Only an `Array.set` among
+    /// them may write in place: an expression that ends the loop may still read the array.
+    recurring: bool,
 }
 
 pub(crate) struct Emitter<'m> {
@@ -411,12 +414,13 @@ impl Emitter<'_> {
                 }
                 let f = self.rt(builtins::runtime_name(*op));
                 let call = format!("{f}({})", vs.join(", "));
-                // `Array.set` of an array the innermost loop owns: the first one copies it (and
-                // the loop owns the copy), every later one writes into it.
+                // `Array.set` that a `Recur` passes on, of an array the innermost loop owns: the
+                // first one copies it (and the loop owns the copy), every later one writes into it.
                 let owned = match (op, args.first()) {
                     (Builtin::ArraySet, Some(Expr::Var(v))) => self
                         .loops
                         .last()
+                        .filter(|l| l.recurring)
                         .and_then(|l| l.owned.iter().find(|(o, _)| o == v))
                         .map(|(_, flag)| flag.clone()),
                     _ => None,
@@ -927,6 +931,7 @@ impl Emitter<'_> {
                     label: label.clone(),
                     cells,
                     owned,
+                    recurring: false,
                 });
                 self.stmt(body, dest);
                 self.loops.pop();
@@ -938,7 +943,9 @@ impl Emitter<'_> {
             }
             Expr::Recur(args) => {
                 let es: Vec<&Expr> = args.iter().collect();
+                self.set_recurring(true);
                 let vs = self.values_in_order(&es);
+                self.set_recurring(false);
                 let ctx = self.loops.last().expect("invalid IR: Recur outside a Loop");
                 assert_eq!(
                     ctx.cells.len(),
@@ -962,6 +969,12 @@ impl Emitter<'_> {
                 self.emit_dest(dest, &v);
             }
         }
+    }
+
+    /// Sets [`LoopCtx::recurring`] of the innermost loop.
+    fn set_recurring(&mut self, recurring: bool) {
+        let ctx = self.loops.last_mut();
+        ctx.expect("invalid IR: Recur outside a Loop").recurring = recurring;
     }
 
     fn match_(&mut self, scrutinee: &Expr, arms: &[Arm], dest: &Dest) {
@@ -1448,7 +1461,7 @@ const RESERVED: &[&str] = &[
 /// - as the array of an `Array.set` that is the `k`-th argument of a `Recur` of this loop, or as
 ///   that argument itself, with no read of `v` evaluated after it in the `Recur`;
 /// - anywhere in an expression in tail position that ends the loop (no `Recur` of this loop in
-///   it), since no write follows it.
+///   it), since nothing in it writes in place: an `Array.set` there makes a copy.
 ///
 /// Every `Recur` of this loop passes `v` itself or `Array.set(v, …)` at position `k`. Then the
 /// array a `Recur` passes on is either the one the iteration started with or the result of the
