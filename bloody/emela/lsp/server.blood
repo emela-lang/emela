@@ -1198,9 +1198,9 @@ priv fn Serve.await_initialized(mut s: Serve, move m: blsp.Message) needs { emel
         s.finish(.Err("expected initialized notification, got: ${debug_message(m)}"))
         return
     }
-    let params = s.params.decode<blsp.InitializeParams>() catch {
-        e => {
-            s.finish(.Err(e.format()))
+    let params = s.params.read_params<blsp.InitializeParams>(blsp.method.INITIALIZE) catch {
+        blsp.ParamsError { message } => {
+            s.finish(.Err(message))
             return
         }
     }
@@ -1255,13 +1255,13 @@ pub fn Session.handle(mut s: Session, move m: blsp.Message) -> Vec<blsp.Message>
     if m is .Request(r) {
         if !s.initialized {
             let response = if r.method == blsp.method.INITIALIZE {
-                match (try r.params.decode<blsp.InitializeParams>()) {
+                match (try r.params.read_params<blsp.InitializeParams>(r.method)) {
                     .Ok(params) => {
                         s.server.set_workspace(params)
                         s.initialized = true
                         blsp.Response.ok<blsp.InitializeResult>(r.id.clone(), blsp.InitializeResult { capabilities: capabilities() })
                     }
-                    .Err(e) => blsp.Response.error(r.id.clone(), blsp.ERROR_INVALID_PARAMS, "invalid params: ${e.format()}")
+                    .Err(e) => blsp.Response.error(r.id.clone(), blsp.ERROR_INVALID_PARAMS, "invalid params: ${e.message}")
                 }
             } else {
                 blsp.Response.error(r.id.clone(), blsp.ERROR_SERVER_NOT_INITIALIZED, "the server is not initialized")
