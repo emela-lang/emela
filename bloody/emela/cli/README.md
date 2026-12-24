@@ -63,7 +63,10 @@ compares js, native and wasm in one test). `process.rs` runs its JS and native p
 
 `oracle/compare.py` runs the same command lines with `target/emela` and the oracle built from the
 reference commit, on copies of the repository's `.emel` files and projects, and compares stdout,
-stderr, the exit status and the files written. See its docstring; run it from `bloody/`:
+stderr, the exit status and the files written with their permission bits (the case directory and
+the cache of Pomes), under umask 022 or `--umask`. The `modes` cases put files and output with
+other modes, read-only, or in read-only directories before `fmt`, `build` and `new`. See its
+docstring; run it from `bloody/`:
 
 ```sh
 python3 emela/cli/oracle/compare.py --jobs 8
