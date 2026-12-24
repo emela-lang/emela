@@ -18,7 +18,7 @@ specific to this package.
 | Suspend plan | `emit/suspend.rs` (`Plan`, `used`, `reserve`, `prepare`) | ported; `emit_machines` and below pending |
 | Runtime registration | `emit/runtime/mod.rs` | ported (`emit/runtime.blood`) |
 | Runtime tables and gates | every `FUNCS`, `used`, `implemented`, the `Plan`s | ported in each runtime file |
-| Runtime bodies | `emit/runtime/**` | `defect`, `notes`, `constant`, `number/`, `fiber/`, `text/` ported (bodies checked against the oracle by `tests/port_*_tests.blood`); `alloc`, `array`, `protocol`, `wasi/` pending |
+| Runtime bodies | `emit/runtime/**` | `defect`, `notes`, `constant`, `alloc`, `array`, `protocol`, `number/`, `fiber/`, `text/` ported (bodies checked against the oracle by `tests/port_*_tests.blood`); `wasi/` pending |
 | IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | pending (phase 2) |
 
 What "ported" means is checked against the oracle: for programs that need nothing pending, the
