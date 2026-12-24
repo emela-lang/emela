@@ -1,0 +1,40 @@
+/// `Std.Tcp` on WASI 0.3: the registry of `SystemTcp`.
+///
+/// The init and the release of `SystemTcp` are reached by every `with Process` (`[ext.decl]`), so
+/// their host functions are implemented here before the operations are. The operations have no
+/// `wasm` binding yet, so a registry never holds a connection: `tcp_open_registry` gives a heap
+/// object with one plain slot (left 0, for the state of the registry), and
+/// `tcp_release_registry` has nothing to close. The object is freed by reference counting, like
+/// any other value.
+///
+/// Pending: the port of `emit/runtime/wasi/tcp.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.tcp
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/tcp.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("tcp_open_registry", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("tcp_release_registry", [.I32], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/tcp.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_std_host { h => h.is_tcp() }
+}

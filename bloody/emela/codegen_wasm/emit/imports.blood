@@ -1,0 +1,65 @@
+/// The WASI 0.3 imports of the module, each added when first used (the Rust `emit/imports.rs`).
+namespace emela.codegen_wasm.emit
+
+pub fn Builder.environment_get(mut b: Builder) -> u32 {
+    // The result is a `list<tuple<string, string>>`, returned through a pointer.
+    b.host_import("wasi:cli/environment@0.3.0", "get-environment", [.I32], [])
+}
+
+pub fn Builder.arguments_get(mut b: Builder) -> u32 {
+    // The result is a `list<string>`, returned through a pointer.
+    b.host_import("wasi:cli/environment@0.3.0", "get-arguments", [.I32], [])
+}
+
+pub fn Builder.random_u64(mut b: Builder) -> u32 {
+    b.host_import("wasi:random/random@0.3.0", "get-random-u64", [], [.I64])
+}
+
+pub fn Builder.system_clock_now(mut b: Builder) -> u32 {
+    // The `instant` record is returned through a pointer.
+    b.host_import("wasi:clocks/system-clock@0.3.0", "now", [.I32], [])
+}
+
+pub fn Builder.monotonic_wait_for(mut b: Builder) -> u32 {
+    b.host_import("wasi:clocks/monotonic-clock@0.3.0", "[async-lower]wait-for", [.I64], [.I32])
+}
+
+pub fn Builder.subtask_drop(mut b: Builder) -> u32 {
+    b.host_import("$$root", "[subtask-drop]", [.I32], [])
+}
+
+pub fn Builder.exit_with_code(mut b: Builder) -> u32 {
+    b.host_import("wasi:cli/exit@0.3.0", "exit-with-code", [.I32], [])
+}
+
+pub fn Builder.task_return(mut b: Builder) -> u32 {
+    b.host_import("[export]wasi:cli/run@0.3.0", "[task-return]run", [.I32], [])
+}
+
+pub fn Builder.waitable_set_new(mut b: Builder) -> u32 {
+    b.host_import("$$root", "[waitable-set-new]", [], [.I32])
+}
+
+pub fn Builder.waitable_set_wait(mut b: Builder) -> u32 {
+    b.host_import("$$root", "[waitable-set-wait]", [.I32, .I32], [.I32])
+}
+
+pub fn Builder.waitable_set_drop(mut b: Builder) -> u32 {
+    b.host_import("$$root", "[waitable-set-drop]", [.I32], [])
+}
+
+pub fn Builder.waitable_join(mut b: Builder) -> u32 {
+    b.host_import("$$root", "[waitable-join]", [.I32, .I32], [])
+}
+
+/// `write-via-stream` and the stream/future intrinsics it introduces, for one of the two output
+/// interfaces (`wasi:cli/stdout@0.3.0` or `wasi:cli/stderr@0.3.0`).
+pub fn Builder.output_imports(mut b: Builder, interface: str) -> OutputImports {
+    let write = b.host_import(interface, "write-via-stream", [.I32], [.I32])
+    let stream_new = b.host_import(interface, "[stream-new-0]write-via-stream", [], [.I64])
+    let stream_write = b.host_import(interface, "[async-lower][stream-write-0]write-via-stream", [.I32, .I32, .I32], [.I32])
+    let stream_drop_writable = b.host_import(interface, "[stream-drop-writable-0]write-via-stream", [.I32], [])
+    let future_read = b.host_import(interface, "[async-lower][future-read-1]write-via-stream", [.I32, .I32], [.I32])
+    let future_drop_readable = b.host_import(interface, "[future-drop-readable-1]write-via-stream", [.I32], [])
+    OutputImports { write, stream_new, stream_write, stream_drop_writable, future_read, future_drop_readable }
+}

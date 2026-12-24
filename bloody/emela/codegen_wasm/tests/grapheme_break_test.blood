@@ -1,0 +1,87 @@
+/// The cases of the official `GraphemeBreakTest.txt` (Unicode 17.0.0) (the Rust
+/// `tests/common/grapheme_break_test.rs`).
+///
+/// Shared by the unit test of the reference rules (`emit/runtime/text/unicode.blood`) and the e2e
+/// test of the runtime (`tests/programs/unicode_tests.blood`), so the file is parsed and counted in
+/// one place.
+///
+/// The Rust module embeds the file with `include_str!`; Blood has no counterpart, so the file is
+/// read at test time, relative to `bloody/` (the working directory of `blood test`). The Rust
+/// asserts fail the test here with `std.r#test.fail_msg`.
+namespace emela.codegen_wasm.tests.grapheme_break_test
+
+/// The vendored test file, relative to `bloody/`.
+priv const PATH: str = "../crates/emela-codegen-wasm/data/unicode/17.0.0/GraphemeBreakTest.txt"
+
+/// Every case of the file, as the graphemes of the line in order.
+pub fn cases() -> Vec<Vec<str>> needs { std.sys.Fs, std.r#test.Asserts } {
+    let cases: Vec<Vec<str>> = []
+    let text = try {
+        std.sys.Fs.read_text(PATH)?
+    } catch {
+        std.sys.IoError { .. } => {
+            std.r#test.fail_msg("cannot read $PATH")
+            return cases
+        }
+        std.Malformed { .. } => {
+            std.r#test.fail_msg("$PATH is not UTF-8")
+            return cases
+        }
+    }
+    if !text.contains("GraphemeBreakTest-17.0.0.txt") {
+        std.r#test.fail_msg("the vendored test file is not Unicode 17.0.0")
+        return cases
+    }
+    for raw in text.lines() {
+        let line = before_comment(raw).trim()
+        if line.is_empty() {
+            continue
+        }
+        let graphemes: Vec<str> = []
+        let current = ""
+        for token in line.replace("\t", " ").split(" ") {
+            if token.is_empty() {
+                continue
+            }
+            match token {
+                // A break: the cluster so far ends. The first marker comes before any code point.
+                "÷" => {
+                    if !current.is_empty() {
+                        graphemes.push(std.mem.take(mut current))
+                    }
+                }
+                "×" => {}
+                hex => {
+                    let cp = try {
+                        std.num.parse_u64_radix(hex, 16)?
+                    } catch {
+                        std.Malformed { .. } | std.Overflow { .. } => {
+                            std.r#test.fail_msg("a code point: `$hex`")
+                            return cases
+                        }
+                    }
+                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+                        std.r#test.fail_msg("a scalar value: `$hex`")
+                        return cases
+                    }
+                    std.text.push_scalar(mut current, cp.to_u32())
+                }
+            }
+        }
+        if !current.is_empty() {
+            std.r#test.fail_msg("a test line ends with a break")
+            return cases
+        }
+        cases.push(graphemes)
+    }
+    if cases.len() != 766 {
+        std.r#test.fail_msg("the test file must have all 766 cases (found ${cases.len()})")
+    }
+    cases
+}
+
+/// The part of `line` before its first `#` (Rust `line.split('#').next()`).
+priv fn before_comment(line: str) -> str {
+    let at = line.find("#") ?? line.len()
+    line[0..at].clone()
+}

@@ -1,0 +1,43 @@
+/// `Std.Console` and the writes of SystemStdout and SystemStderr (`Std.Process`) on WASI 0.3: text
+/// to stdout/stderr, on the one stream the runtime holds for each (`runtime/wasi/host.rs`).
+///
+/// `print_line` and `print_error_line` write the text, then a newline; `print_stdout` and
+/// `print_stderr` write the text as is (SystemStdout and SystemStderr add the newline of their
+/// `print_line` to the text). The p3 writes are synchronous (the runtime waits for the stream's
+/// future), so stdout written before a write to stderr has already been consumed and the order is
+/// kept without an explicit flush. A write error is ignored.
+///
+/// Pending: the port of `emit/runtime/wasi/console.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.console
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/console.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("print_line", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("print_error_line", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("print_stdout", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("print_stderr", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("stdout_lost", [], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/console.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_console()
+}

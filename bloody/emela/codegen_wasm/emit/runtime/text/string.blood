@@ -1,0 +1,45 @@
+/// Strings, lists and UTF-8 helpers.
+///
+/// Pending: the port of `emit/runtime/text/string.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.text.string
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "text/string.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("str_new", [.I64], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_eq", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_cmp", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_append", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_byte_size", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_contains", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_starts_with", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_ends_with", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_find", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_slice", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_split", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_join", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_trim", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("str_code_points", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("copy_range", [.I32, .I32, .I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("cons", [.I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("utf8_len", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("utf8_cp", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("is_white_space", [.I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/text/string.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}

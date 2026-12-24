@@ -1,0 +1,84 @@
+/// Records and tuples that the WASM backend may hold by value in WASM locals (E1, steps 1–5), the
+/// Rust `emit/values.rs`.
+///
+/// Phase 1 of the port has the data types and the read side; the analysis that decides the
+/// layouts (`Values.new`, `all_scalar`) is pending and comes with the IR lowering (`PORTING.md`,
+/// phase 2). Until then every value keeps its boxed representation and an emission with
+/// `WasmOptions.values` on records `pending: port emit/values.rs`.
+namespace emela.codegen_wasm.emit.values
+
+/// The scalar leaves of a value, in field order.
+pub struct Layout {
+    /// The record, tuple or variant name (for diagnostics and tests).
+    pub name: str
+    /// The flattened leaves. A nested value expands in place.
+    pub leaves: Vec<emela.lir.Repr>
+    /// The leaf range of each field, in field-definition order.
+    pub fields: Vec<FieldSpan>
+}
+
+/// The number of 8-byte slots the value would occupy in a box: one per leaf.
+pub fn Layout.slots(l: Layout) -> u64 {
+    l.leaves.len()
+}
+
+/// The first leaf and the number of leaves of field `index`.
+pub fn Layout.field(l: Layout, index: u64) -> FieldSpan {
+    l.fields[index]
+}
+
+@derive(Copy, Eq)
+pub struct FieldSpan {
+    pub start: u64
+    pub len: u64
+}
+
+/// The types of a module that can be held by value, with their layouts.
+///
+/// The Rust `Values<'m>` borrows the Core module; the port keeps only what it computed.
+pub struct Values {
+    pub layouts: Vec<Layout>
+    /// The layout of each type that was asked for (`None`: held as it was).
+    pub of: Map<emela.core.TypeId, Option<u64>>
+    /// The types the module uses in a way that this local-only slice cannot convert.
+    pub excluded: Set<emela.core.TypeId>
+    /// The types whose layout is being built, to stop at a type that would contain itself.
+    pub building: Set<emela.core.TypeId>
+}
+
+/// The layouts of `m`, for the types the whole module uses in a way the emitter converts.
+///
+/// `roots` are the functions the entry calls directly before any IR body (the monomorphized
+/// `main`, or the test functions): their signatures are not flattened, because the entry thunk
+/// calls them with the boxed form.
+pub fn Values.new(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, roots: [emela.lir.FnId]) -> Values {
+    b.pending("pending: port emit/values.rs")
+    Values.none()
+}
+
+/// No layouts: every value keeps its boxed representation.
+pub fn Values.none() -> Values {
+    Values { layouts: [], of: Map.new(), excluded: Set.new(), building: Set.new() }
+}
+
+/// The index of the layout of `ty`, if it is held by value.
+pub fn Values.index(v: Values, ty: emela.core.TypeId) -> Option<u64> {
+    v.of.lookup(ty) ?? .None
+}
+
+pub fn Values.get(v: Values, index: u64) -> view Layout from { v } {
+    v.layouts[index]
+}
+
+/// Whether any type of the module is held by value. A function with no such type needs no scratch
+/// local for a box.
+pub fn Values.any(v: Values) -> bool {
+    !v.layouts.is_empty()
+}
+
+/// The layout of `ty` when it is a record or tuple whose leaves are all scalars, whatever the
+/// module does with it (an inline array element, E2).
+pub fn all_scalar(core: emela.core.Module, ty: emela.core.TypeId) -> Option<Layout> {
+    // pending: port emit/values.rs
+    .None
+}

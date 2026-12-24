@@ -1,0 +1,158 @@
+/// `@external(wasm, ...)` is not available on the WASI 0.3 component target yet: a component
+/// can only import interfaces declared in its WIT world, and custom host WIT is not implemented
+/// (`tests/wasi/external.rs`).
+namespace emela.codegen_wasm.tests.wasi.external
+
+/// The errors of compiling `src`, failing the test when it compiles (`expect_err(why)`).
+priv fn compile_errors(src: str, why: str) -> Vec<emela.codegen_wasm.WasmError> needs { std.r#test.Asserts } {
+    match emela.codegen_wasm.tests.common.to_wasm(src) {
+        .Ok(_) => {
+            std.r#test.fail_msg(why)
+            []
+        }
+        .Err(errors) => errors
+    }
+}
+
+/// Whether some error is an unsupported `wasm` import about `name` (written with its backquotes).
+priv fn has_unsupported_import(errors: [emela.codegen_wasm.WasmError], name: str) -> bool {
+    for error in errors {
+        if error.kind == .Unsupported && error.message.contains(name) && error.message.contains("`wasm` import") {
+            return true
+        }
+    }
+    false
+}
+
+/// The errors whose message names `name` (written with its backquotes).
+priv fn errors_about(errors: [emela.codegen_wasm.WasmError], name: str) -> Vec<emela.codegen_wasm.WasmError> {
+    let about: Vec<emela.codegen_wasm.WasmError> = []
+    for error in errors {
+        if error.message.contains(name) {
+            about.push(error.clone())
+        }
+    }
+    about
+}
+
+test "a_program_naming_a_wasi_host_is_diagnosed" {
+    // Only the bundled `Std` externals are runtime wrappers. A program's own binding to the same
+    // WASI function is not, whatever its shape.
+    let errors = compile_errors(
+        r#"
+effect Randomish {
+  fn next() -> Int
+}
+
+@external(wasm, "wasi:random/random@0.3.0", "get-random-u64")
+fn host_random() -> Int
+
+handler FromWasi: Randomish {
+  fn next() { host_random() }
+}
+
+fn main() {
+  with FromWasi {
+    dbg((use Randomish).next())
+  }
+}
+"#,
+        "a program's own WASI binding is not supported",
+    )
+    std.r#test.assert_msg(has_unsupported_import(errors, "`host_random`"), "expected an unsupported wasm import diagnostic, got ${emela.codegen_wasm.tests.common.messages(errors)}")
+}
+
+test "wasm_externals_are_diagnosed" {
+    let errors = compile_errors(
+        r#"
+effect Clock {
+  fn now() -> Int
+}
+
+@external(wasm, "env", "now")
+fn host_now() -> Int
+
+handler WasmClock: Clock {
+  fn now() { host_now() }
+}
+
+fn main() {
+  with WasmClock { dbg((use Clock).now()) }
+}
+"#,
+        "a reachable wasm import must not compile to a component",
+    )
+    std.r#test.assert_msg(has_unsupported_import(errors, "`host_now`"), "expected an unsupported wasm import diagnostic, got ${emela.codegen_wasm.tests.common.messages(errors)}")
+}
+
+test "a_wasm_external_is_reported_once" {
+    let errors = compile_errors(
+        r#"
+effect Host {
+  fn each(f: fn(Int) -> ()) -> ()
+  suspend fn wait() -> ()
+}
+
+@external(wasm, "env", "each")
+fn host_each(f: fn(Int) -> ()) -> ()
+
+@external(wasm, "env", "wait")
+suspend fn host_wait() -> ()
+
+handler WasmHost: Host {
+  fn each(f) { host_each(f) }
+  suspend fn wait(resume) { resume(host_wait()) }
+}
+
+fn main() {
+  with WasmHost {
+    (use Host).each(|_x| ())
+    (use Host).wait()
+  }
+}
+"#,
+        "a reachable wasm import must not compile to a component",
+    )
+    for name in ["host_each", "host_wait"] {
+        let about = errors_about(errors, "`$name`")
+        std.r#test.assert_msg(about.len() == 1, "`$name`: ${emela.codegen_wasm.tests.common.messages(errors)}")
+        if about.len() == 1 {
+            assert about[0].kind == .Unsupported
+        }
+    }
+}
+
+test "the_scheduler_hook_is_not_a_user_host" {
+    // `emela:runtime/scheduler@0.1.0`/`when-stalled` is the bundled TestClock's idle hook, not a
+    // WIT import. The runtime implements it only for the bundled declaration, so a program's own
+    // binding to the same name is an unsupported `wasm` import, reported once.
+    let errors = compile_errors(
+        r#"
+@external(wasm, "emela:runtime/scheduler@0.1.0", "when-stalled")
+suspend fn poke(at: Int64) -> ()
+
+effect Hook {
+  suspend fn stall() -> ()
+}
+
+handler Hooked: Hook {
+  suspend fn stall(resume) {
+    poke(Int64.from_int(5))
+    resume(())
+  }
+}
+
+fn main() {
+  with Hooked {
+    (use Hook).stall()
+  }
+}
+"#,
+        "a user binding to the scheduler hook must not compile",
+    )
+    let about = errors_about(errors, "`poke`")
+    std.r#test.assert_msg(about.len() == 1, emela.codegen_wasm.tests.common.messages(errors))
+    if about.len() == 1 {
+        assert about[0].kind == .Unsupported
+    }
+}

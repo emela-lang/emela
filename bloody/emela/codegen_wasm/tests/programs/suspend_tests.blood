@@ -1,0 +1,538 @@
+/// Suspending programs: in-place resumes, the values `resume` carries, a dropped continuation
+/// and a second resume (spec 8.4, 8.7, 14.5). Skipped without `wasmtime` (the Rust
+/// `tests/programs/suspend.rs`).
+///
+/// Fibers are not implemented yet; the only host that resumes a continuation later is
+/// `Std.Clock.sleep` (see `tests/wasi/clock_tests.blood`). A continuation that nothing can resume is
+/// unwound as interrupted, which runs its `with` releases.
+namespace emela.codegen_wasm.tests.programs.suspend
+
+/// Runs `src`, expecting exit code `code`.
+priv fn run_code(name: str, src: str, code: i32) -> Option<emela.codegen_wasm.tests.common.Run> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    let .Some(run) = emela.codegen_wasm.tests.common.run(name, src)? else { return .None }
+    std.r#test.assert_msg(run.code == code, "$name: exited with ${run.code}, not $code: ${run.stderr}")
+    .Some(run)
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "in_place_resume_continues_the_caller" {
+    provide { std.sys.Host } {
+        // A handler that resumes in place: the caller does not suspend, and the value continues
+        // through a recursive suspending function (if, calls, suspension edges).
+        let .Some(run) = run_code("suspend-inline", r#"
+effect Tick {
+  suspend fn tick() -> Int
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) {
+    resume(3)
+  }
+}
+
+fn total(n: Int) -> Int uses { Tick } {
+  if n == 0 { 0 } else {
+    x = (use Tick).tick()
+    x + total(n - 1)
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Ticks {
+    dbg(total(4))
+    ()
+  }
+}
+"#, 0)? else { return }
+        assert run.stderr == "12\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "resumes_carry_every_representation" {
+    provide { std.sys.Host } {
+        // The resume closure has one entry per representation of the operation's result.
+        let .Some(run) = run_code("suspend-values", r#"
+effect Values {
+  suspend fn int() -> Int
+  suspend fn long() -> Int64
+  suspend fn float() -> Float
+  suspend fn text() -> String
+  suspend fn unit() -> ()
+}
+
+handler Resumes: Values {
+  suspend fn int(resume) { resume(41) }
+  suspend fn long(resume) { resume(Int64.from_int(42)) }
+  suspend fn float(resume) { resume(1.5) }
+  suspend fn text(resume) { resume("ok") }
+  suspend fn unit(resume) { resume(()) }
+}
+
+fn main() -> () uses { Async } {
+  with Resumes {
+    dbg((use Values).int())
+    dbg((use Values).long())
+    dbg((use Values).float())
+    dbg((use Values).text())
+    (use Values).unit()
+    dbg("done")
+    ()
+  }
+}
+"#, 0)? else { return }
+        assert run.stderr == "41\n42\n1.5\n\"ok\"\n\"done\"\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "a_dropped_continuation_in_a_non_suspending_function_is_interrupted" {
+    provide { std.sys.Host } {
+        // Nothing can resume it (spec 8.7): the continuation unwinds at once as interrupted and the
+        // handler releases run (spec 14.5).
+        let .Some(run) = run_code("suspend-dropped", r#"
+effect Wait {
+  suspend fn wait() -> Int
+}
+
+handler Ignores: Wait {
+  suspend fn wait(resume) {
+    dbg("not resuming")
+    ()
+  }
+}
+
+handler Now: Wait {
+  suspend fn wait(resume) { resume(7) }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res(label: String): Name {
+  init { Self(label: "res") }
+  fn name() { self.label }
+  release { dbg("release #{self.label}") }
+}
+
+fn waits() -> Int uses { Wait, Name } {
+  n = (use Wait).wait()
+  dbg("after wait #{n}")
+  n
+}
+
+fn main() {
+  with Now, Res {
+    dbg("now #{waits()}")
+  }
+  with Res {
+    with Ignores {
+      dbg("never #{waits()}")
+    }
+  }
+}
+"#, 130)? else { return }
+        assert run.stderr == "\"after wait 7\"\n\"now 7\"\n\"release res\"\n\"not resuming\"\n\"release res\"\ninterrupted\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+test "a_dropped_continuation_in_a_suspending_main_stalls" {
+    provide { std.sys.Host } {
+        // The main continuation suspends and the run stalls: every waiting continuation is unwound
+        // as interrupted, from the inside (its releases run).
+        let .Some(run) = run_code("suspend-stall", r#"
+effect Wait {
+  suspend fn wait() -> Int
+}
+
+handler Ignores: Wait {
+  suspend fn wait(resume) {
+    dbg("not resuming")
+    ()
+  }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res: Name {
+  init { Self }
+  fn name() { "res" }
+  release { dbg("release res") }
+}
+
+fn main() -> () uses { Async } {
+  with Res {
+    with Ignores {
+      dbg("never #{(use Wait).wait()}")
+    }
+    dbg("after with")
+  }
+  dbg("done")
+  ()
+}
+"#, 130)? else { return }
+        assert run.stderr == "\"not resuming\"\n\"release res\"\ninterrupted\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "a_failure_after_resume_is_a_defect" {
+    provide { std.sys.Host } {
+        // The implementation resumed, so its later failure cannot go to the caller: it ends the
+        // program with a defect that shows the error (spec 14.5).
+        let .Some(run) = run_code("suspend-after-resume", r#"
+error Nope
+
+effect Late {
+  suspend fn late() -> Int fails Nope
+}
+
+handler FailsLate: Late {
+  suspend fn late(resume) {
+    resume(1)
+    dbg("after resume")
+    fail Nope
+  }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res: Name {
+  init { Self }
+  fn name() { "res" }
+  release { dbg("release res") }
+}
+
+fn main() {
+  with Res, FailsLate {
+    r = (use Late).late() escape { Nope -> -1 }
+    dbg("got #{r}")
+  }
+  dbg("not reached")
+  ()
+}
+"#, 101)? else { return }
+        assert run.stderr == "\"after resume\"\n\"release res\"\ndefect: operation `late` of handler `FailsLate` failed after resume: Nope\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime text, runtime wasi")
+test "cause_to_string_shows_the_name_of_an_error_without_show" {
+    provide { std.sys.Host } {
+        // `Cause.to_string` uses the display of an error reaching main ([dyn.error],
+        // `[api.std.cause]`): the name only when the error's type does not satisfy Show, and the
+        // inspect display when it does.
+        let .Some(run) = run_code("cause-name", r#"
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+error Nope
+error Retry(after: fn() -> Int)
+error Shown(why: String) derive Show
+
+fn show_cause[A, E](e: Exit[A, E]) {
+  e match {
+    Success(_) -> dbg("success")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+}
+
+fn main() {
+  show_cause(Exit.attempt(|| fail Nope))
+  show_cause(Exit.attempt(|| fail Retry(after: || 1)))
+  show_cause(Exit.attempt(|| fail Shown(why: "no")))
+}
+"#, 0)? else { return }
+        assert run.stderr == "\"error: Nope\"\n\"error: Retry\"\n\"error: Shown(why: \\\"no\\\")\"\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "a_second_resume_is_a_defect" {
+    provide { std.sys.Host } {
+        let .Some(run) = run_code("suspend-twice", r#"
+effect Twice {
+  suspend fn twice() -> Int
+}
+
+handler TwiceResumer: Twice {
+  suspend fn twice(resume) {
+    resume(1)
+    resume(2)
+  }
+}
+
+fn main() {
+  with TwiceResumer {
+    dbg("got #{(use Twice).twice()}")
+  }
+}
+"#, 101)? else { return }
+        assert run.stderr == "defect: resume called twice in operation `twice` of handler `TwiceResumer`\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+test "a_waiting_operation_inside_a_waiting_implementation_is_unwound" {
+    provide { std.sys.Host } {
+        // Each implementation waits on the next operation and the innermost never resumes. Every
+        // implementation's continuation is unwound as interrupted, from the inside (spec 14.2, 14.5).
+        let .Some(run) = run_code("suspend-nested-waits", r#"
+effect Inner {
+  suspend fn inner() -> Int
+}
+
+handler Stuck: Inner {
+  suspend fn inner(resume) {
+    dbg("inner never resumes")
+    ()
+  }
+}
+
+effect Middle {
+  suspend fn middle() -> Int
+}
+
+handler Middles: Middle {
+  suspend fn middle(resume) {
+    with ResMiddle {
+      resume((use Inner).inner())
+    }
+  }
+}
+
+effect Outer {
+  suspend fn outer() -> Int
+}
+
+handler Outers: Outer {
+  suspend fn outer(resume) {
+    with ResOuter {
+      resume((use Middle).middle())
+    }
+  }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler ResMiddle: Name {
+  init { Self }
+  fn name() { "middle" }
+  release { dbg("release middle") }
+}
+
+handler ResOuter: Name {
+  init { Self }
+  fn name() { "outer" }
+  release { dbg("release outer") }
+}
+
+fn main() -> () uses { Async } {
+  with Stuck, Middles, Outers {
+    dbg((use Outer).outer())
+    ()
+  }
+}
+"#, 130)? else { return }
+        assert run.stderr == "\"inner never resumes\"\n\"release middle\"\n\"release outer\"\ninterrupted\n"
+    }
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime wasi, runtime fiber")
+test "a_defect_in_an_unwound_implementation_replaces_the_interruption" {
+    provide { std.sys.Host } {
+        // The implementation's continuation is unwound before the caller's, and its release's defect
+        // stays the result when the caller is unwound as interrupted afterwards (spec 14.4).
+        let .Some(run) = run_code("suspend-impl-release-defect", r#"
+effect Wait {
+  suspend fn wait() -> Int
+}
+
+handler Stuck: Wait {
+  suspend fn wait(resume) {
+    dbg("never resumes")
+    ()
+  }
+}
+
+effect Outer {
+  suspend fn outer() -> Int
+}
+
+handler Outers: Outer {
+  suspend fn outer(resume) {
+    with Boom {
+      resume((use Wait).wait())
+    }
+  }
+}
+
+effect Name {
+  fn name() -> String
+}
+
+handler Boom: Name {
+  init { Self }
+  fn name() { "boom" }
+  release {
+    dbg("release boom")
+    panic("release boom")
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Stuck, Outers {
+    dbg((use Outer).outer())
+    ()
+  }
+}
+"#, 101)? else { return }
+        assert run.stderr == "\"never resumes\"\n\"release boom\"\ndefect: release boom\n"
+    }
+}
+
+/// The program of `an_interrupted_test_is_reported`.
+priv const INTERRUPTED_TEST_SRC: str = r#"
+effect Wait {
+  suspend fn wait() -> Int
+}
+
+handler Ignores: Wait {
+  suspend fn wait(resume) { () }
+}
+
+@test
+fn interrupted_one() -> () uses { Async } {
+  with Ignores {
+    dbg((use Wait).wait())
+    ()
+  }
+}
+
+@test
+fn passes_after() {
+  assert 1 + 1 == 2
+}
+"#
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber, runtime protocol")
+test "an_interrupted_test_is_reported" {
+    provide { std.sys.Host } {
+        // A test whose continuation is unwound as interrupted: the runner's protocol reports the
+        // `interrupted` outcome (spec 13.4, 14.5).
+        if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+            return
+        }
+        let bytes = match emela.codegen_wasm.tests.common.to_wasm_tests(INTERRUPTED_TEST_SRC, ["interrupted_one", "passes_after"]) {
+            .Ok(bytes) => bytes
+            .Err(errors) => {
+                std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+                return
+            }
+        }
+        emela.codegen_wasm.tests.common.assert_valid(bytes)
+        let run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("suspend-test-protocol")?, bytes)?
+        std.r#test.assert_msg(run.code == 0, run.stderr)
+        std.r#test.assert_msg(run.stdout.contains("\u{1e}emela-test {\"event\":\"result\",\"name\":\"interrupted_one\",\"outcome\":\"interrupted\"}"), run.stdout)
+        std.r#test.assert_msg(run.stdout.contains("\u{1e}emela-test {\"event\":\"result\",\"name\":\"passes_after\",\"outcome\":\"ok\"}"), run.stdout)
+        std.r#test.assert_msg(run.stdout.contains("\u{1e}emela-test {\"event\":\"done\"}"), run.stdout)
+    }
+}
+
+/// The resource handler [[emela.codegen_wasm.tests.programs.suspend.many_points]] puts around the
+/// work when asked to.
+priv const MANY_POINTS_RELEASE: str = r#"
+effect Name {
+  fn name() -> String
+}
+
+handler Res: Name {
+  init { Self }
+  fn name() { "res" }
+  release { dbg("release res") }
+}
+"#
+
+/// A suspending function with `points` suspension points, optionally inside a `with` whose release
+/// prints (the shape that copies a cleanup into every defect landing). Returns the source and the
+/// value it prints.
+priv fn many_points(points: u64, with_release: bool) -> (str, i32) needs { std.r#test.Asserts } {
+    if points == 0 {
+        std.r#test.fail_msg("points > 0")
+        return ("", 0)
+    }
+    let body = ""
+    for i in 0..points {
+        body.push("  v$i = (use Tick).tick() + $i\n")
+    }
+    let last = points - 1
+    let name = if with_release { MANY_POINTS_RELEASE } else { "" }
+    let work = if with_release {
+        "  with Res {\n$body    v$last\n  }"
+    } else {
+        "$body  v$last"
+    }
+    // The last binding is `tick() + (points - 1)`, and every `tick` resumes with 1.
+    let total = points.to_i32()
+    let src = "effect Tick {\n  suspend fn tick() -> Int\n}\n\nhandler Ticks: Tick {\n  suspend fn tick(resume) { resume(1) }\n}\n$name\nfn work() -> Int uses { Tick } {\n$work\n}\n\nfn main() {\n  with Ticks {\n    dbg(work())\n  }\n}\n"
+    (src, total)
+}
+
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime fiber")
+test "many_suspension_points_run" {
+    provide { std.sys.Host } {
+        // A defect landing runs in place and a fairness yield needs no state, so 300 points do not
+        // make a deeply nested dispatch that an engine takes seconds to compile.
+        let (src, total) = many_points(300, true)
+        let .Some(run) = emela.codegen_wasm.tests.common.run("suspend-many", src)? else { return }
+        std.r#test.assert_msg(run.code == 0, run.stderr)
+        std.r#test.assert_msg(run.stderr.contains("$total\n"), run.stderr)
+        std.r#test.assert_msg(run.stderr.contains("\"release res\""), run.stderr)
+    }
+}
+
+// The Rust tests below run on a thread with a 16 MiB stack (`with_large_stack`): the 1,000+
+// binding programs recurse deeply through lowering and codegen in debug builds, which overflows
+// Windows's default 1 MiB main-thread stack. The Blood tests run on the test's own stack.
+
+/// Compiling a program that is valid without its state machines checks nothing about them, so the
+/// test waits for them.
+@skip("pending: state machines (phase 2)")
+test "a_thousand_suspension_points_compile" {
+    // Compilation only: running it would spend the test budget in the engine's compiler.
+    let (src, _) = many_points(1000, false)
+    let result = emela.codegen_wasm.tests.common.to_wasm(src)
+    let message = match result {
+        .Ok(_) => ""
+        .Err(errors) => "WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}"
+    }
+    std.r#test.assert_msg(result.is_ok(), message)
+    if result is .Ok(bytes) {
+        emela.codegen_wasm.tests.common.assert_valid(bytes)
+    }
+}
+
+@skip("pending: state machines (phase 2)")
+test "a_huge_state_machine_is_diagnosed" {
+    // One block per state makes the engine's compile time and memory grow sharply, so a machine
+    // past the limit is refused with a diagnostic instead of exhausting the compiler.
+    let (src, _) = many_points(1100, false)
+    let result = emela.codegen_wasm.tests.common.to_wasm(src)
+    std.r#test.assert_msg(result.is_err(), "a machine past the state limit must be refused")
+    let .Err(errors) = result else { return }
+    let found = false
+    for error in errors {
+        if error.kind == .Unsupported && error.message.contains("states") && error.message.contains("limit") {
+            found = true
+        }
+    }
+    std.r#test.assert_msg(found, emela.codegen_wasm.tests.common.messages(errors))
+}

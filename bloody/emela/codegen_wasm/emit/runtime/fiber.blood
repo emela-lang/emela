@@ -1,0 +1,212 @@
+/// Fibers, scopes, Deferred values and the run's scheduler (spec chapter 11, 14.5).
+///
+/// This is the WASM counterpart of the C runtime's fiber machinery
+/// (`crates/emela-codegen-c/src/emela_runtime.c`), so that all targets switch fibers in the same
+/// order:
+///
+/// - A run (main or one test) is a scheduler of fibers on one thread. The root of a run is a
+///   fiber of its own, so that an empty run can interrupt it like any other. A fiber is a counted
+///   object holding its scope, how it ended, its value or cause, the wait it is parked on, the
+///   fibers waiting for it, and its pending interruptions.
+/// - A suspension starts at a request (a `wait` object): a fairness yield, a `suspend fn`
+///   operation that is not resumed in place, or a fiber operation that waits. The request makes
+///   the frames bubble up; the driver attaches the captured continuation to it. Waking a wait
+///   continues it as a queued job, in the order the wakeups happened.
+/// - An interruption is delivered as the pending defect (an `interrupted` object), so the defect
+///   landings of the Heap IR unwind it and run the releases. A continuation abandoned while
+///   suspended is resumed with one.
+/// - The run-time scope of a group closes when its body returns a value or a task fails: the
+///   remaining tasks are interrupted and the scope waits for them (`closer`), then the first
+///   failure (or the body's result) ends the scope (`[task.group]`). That of a background waits
+///   for its tasks without interrupting them, unless an interruption reaches it
+///   (`[task.background]`).
+///
+/// Every runtime record is an ordinary counted object, so `alloc` / `drop` free them. Only the
+/// links between records (target lists, the run's lists, the queue) are raw, so no reference
+/// cycle keeps a record alive. The scheduler runs on one thread and resumes one continuation at a
+/// time; the order of the queue is the order of the wakeups, so a run is repeatable.
+///
+/// This module holds the layouts of the records, the plan of statics and the emission helpers.
+/// The runtime functions are in its submodules, by what they handle: frames and operation calls
+/// (`sched`), the Semaphores and Queues (`line`), `Exit.attempt` (`attempt`) and the host's
+/// asynchronous calls (`async_bridge`), then the fiber runtime itself from `interrupt` to `sleep`.
+///
+/// Pending: the port of `emit/runtime/fiber/mod.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber
+
+/// Raw: the run's list of fibers (the field of a fiber record that `wasi.console` reads to flush
+/// the output of every fiber). The other offsets of the fiber records come with the port of this
+/// file.
+pub const F_NEXTF: u32 = emela.codegen_wasm.emit.HDR + 136
+
+/// The statics and descriptors the fiber runtime uses.
+@derive(Eq)
+pub struct Plan {
+    pub cur_fiber: u32
+    pub cur_main: u32
+    /// The operation call whose implementation the running continuation is, or 0 (raw).
+    pub cur_impl: u32
+    /// 1 while a continuation runs (`em_cur` in the C runtime); the event loop resumes a
+    /// continuation by queueing it, not inside the wake.
+    pub stepping: u32
+    pub susp_wait: u32
+    pub fhead: u32
+    pub ftail: u32
+    pub whead: u32
+    pub wtail: u32
+    pub qhead: u32
+    pub qtail: u32
+    /// Jobs that wait for a turn of the host event loop, after the queue empties (the C runtime's
+    /// `later`; every 16th fairness yield goes here).
+    pub lhead: u32
+    pub ltail: u32
+    /// The job ring's base and the head of its free list (`J_NEXT` links a free slot to the next).
+    pub job_ring: u32
+    pub job_free: u32
+    pub pauses: u32
+    /// The run's result: 0 for a value, 1 for a failure, 2 for a defect. A strand that finishes
+    /// after the run ended must not take it out of `G_DEFECT`/`G_FAILURE`.
+    pub run_mode: u32
+    pub run_word: u32
+    pub run_over: u32
+    pub live_waits: u32
+    pub orphan: u32
+    pub fiber_desc: u32
+    pub scope_desc: u32
+    pub deferred_desc: u32
+    pub waiter_desc: u32
+    pub node_desc: u32
+    pub job_desc: u32
+    pub interrupted_desc: u32
+    pub scope_body_table: u32
+    pub scope_close_table: u32
+    pub call_table: u32
+    pub call1_table: u32
+    pub notes: u32
+    pub host_head: u32
+    pub host_tail: u32
+    pub test_head: u32
+    pub test_tail: u32
+    pub test_seq: u32
+    pub wait_set: u32
+    pub cause_desc: u32
+    pub note_desc: u32
+    pub scope_body_desc: u32
+    pub scope_close_desc: u32
+    pub msg_scope_fork: u32
+    pub note_background: u32
+    pub failed_after: u32
+    pub note_other: u32
+    /// The Semaphores and Queues (`runtime.fiber.line`).
+    pub line: emela.codegen_wasm.emit.runtime.fiber.line.Plan
+}
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "fiber/mod.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("fb_root_begin", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_root_run", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_finish_run", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_drain", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_begin", [.I32, .I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_advance", [.I32, .I32, .I32, .I32, .I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_suspended", [.I32, .I32, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_strand_end", [.I32, .I32, .I32, .I64, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_finish", [.I32, .I32, .I64], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_settled_impl", [.I32, .I32, .I64], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_run_result", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_cause_string", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_watch_settle", [.I32, .I32], [.I32, .I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_cause_new", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope", [.I32, .I32, .I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_fork", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_join", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_deferred", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_complete", [.I32, .I64, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_deferred_await", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_poll", [.I32, .I32, .I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_yield", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_hold", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_unhold", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_interrupting", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_is_unwinding", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_deliver", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_interrupt_here", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_interrupt_fiber", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_is_interrupted", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_wait_new", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_wait_wake", [.I32, .I32, .I64], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_wait_served", [.I32, .I32, .I64], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_wait_chain", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_job_free", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_watch_add", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_watch_remove", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_queue_push", [.I32, .I32, .I32, .I32, .I32, .I64, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_later_push", [.I32, .I32, .I32, .I32, .I32, .I64, .I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_later_move", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_body_resume", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_close_resume", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_failed", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_interrupted", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_child_ended", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_finish", [.I32, .I32, .I64, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_body_done", [.I32, .I32, .I64, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_pending_has", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_unwinds_has", [.I32, .I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_interrupted_new", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_pending_push", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_pending_clear", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_pending_remove", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_scope_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_fiber_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_note", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_notes_of", [.I32], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_notes_add", [.I32, .I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_notes_clear", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_call_i32", [.I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call_i64", [.I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call_f64", [.I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call_ref", [.I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call_void", [.I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call1_i32", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call1_i64", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call1_f64", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call1_ref", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_call1_void", [.I32, .I32], [.I64]),
+        emela.codegen_wasm.emit.runtime.sig("fb_sleep_start", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_test_sleep", [.I64], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_idle", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_has_waits", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_wake_test", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("fb_root_interrupt", [], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_unlink_wait", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_drop_wait", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_impl_ended", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("fb_orphan_interrupting", [.I32, .I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/fiber/mod.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Allocates the fiber runtime's cells and descriptors, appends its thunks to the closure table and
+/// sets `Builder.fiber_plan`. Runs after `suspend.prepare`, before any body.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    if !emela.codegen_wasm.emit.suspend.used(m) {
+        return
+    }
+    b.pending("pending: port emit/runtime/fiber/mod.rs (prepare)")
+}

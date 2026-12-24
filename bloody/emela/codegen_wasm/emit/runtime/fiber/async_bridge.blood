@@ -1,0 +1,51 @@
+/// The bridge between the runtime's waits and the component model's asynchronous imports.
+///
+/// `Std.Clock.sleep` on `SystemClock` is an `@external suspend fn` lowered to
+/// `wasi:clocks/monotonic-clock.wait-for` (spec 8.7). The canonical ABI's asynchronous lower
+/// returns the status of a subtask in a packed word (`status | handle << 4`): `RETURNED` means the
+/// wait already elapsed, otherwise the subtask is joined to the waitable set and the scheduler
+/// waits on it only when it has no continuation left to run. Waiting happens inside the
+/// async-lifted `run` export, so the guest never spins while the host is idle. The wait itself is
+/// an ordinary wait of the fiber scheduler (`runtime::fiber`): the sleeper is what `fb_idle` wakes
+/// when the set reports its handle, and an interruption drops it, which drops the subtask (and so
+/// cancels the timer).
+///
+/// `TestClock` uses the same suspension machinery without a host timer: `when-stalled` records the
+/// time the sleeper waits for, and the scheduler's idle hook wakes the earliest sleeper (spec 8.8).
+/// The virtual time itself stays in TestClock's `State[Instant]`; this module only starts the
+/// sleeps.
+///
+/// Pending: the port of `emit/runtime/fiber/async_bridge.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.fiber.async_bridge
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "fiber/async_bridge.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("sleep_start", [.I32], []),
+        emela.codegen_wasm.emit.runtime.sig("clock_when_stalled", [.I64], [])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/fiber/async_bridge.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_sleep()
+}
+
+/// Nothing to allocate: the sleep cells belong to the fiber runtime.
+pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {}

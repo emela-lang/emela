@@ -1,0 +1,84 @@
+/// The notes of a second defect (spec 14.4).
+///
+/// If a defect is already pending, the later one does not replace it: the first stays the result
+/// and the later one is appended to its message as
+///
+/// ```text
+/// note: the release of handler <name> also failed: <message>
+/// ```
+///
+/// Notes come in the order they happened, one per line. A release that raises a defect names the
+/// handler retired last (`retire` stores it in `G_LAST_RETIRED`).
+namespace emela.codegen_wasm.emit.runtime.notes
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("note_release", [.I32, .I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    emela.codegen_wasm.emit.runtime.i32s(2)
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    match name {
+        "note_release" => note_release(mut b, mut ins)
+        _ => return false
+    }
+    true
+}
+
+/// `(first, later) -> String`: `first` with the release note for `later` appended. Neither
+/// argument is consumed; the result is a new reference.
+priv fn note_release(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let tmp: u32 = 2
+    let next: u32 = 3
+    let before = b.string_literal(std.bytes.of_str("\nnote: the release of handler "))
+    let after = b.string_literal(std.bytes.of_str(" also failed: "))
+    let append = emela.codegen_wasm.emit.runtime.rt(mut b, "str_append")
+    let drop = emela.codegen_wasm.emit.runtime.rt(mut b, "drop")
+    // tmp = append(first, "\nnote: the release of handler ")
+    ins.local_get(0)
+    ins.i32_const(before.to_i32())
+    ins.call(append)
+    ins.local_set(tmp)
+    // The handler name, if a handler was retired (it always is before a release's defect).
+    ins.global_get(emela.codegen_wasm.emit.G_LAST_RETIRED)
+    ins.if_(.Empty)
+    ins.local_get(tmp)
+    ins.global_get(emela.codegen_wasm.emit.G_LAST_RETIRED)
+    ins.call(append)
+    ins.local_set(next)
+    ins.local_get(tmp)
+    ins.call(drop)
+    ins.local_get(next)
+    ins.local_set(tmp)
+    ins.end()
+    // tmp = append(tmp, " also failed: ")
+    ins.local_get(tmp)
+    ins.i32_const(after.to_i32())
+    ins.call(append)
+    ins.local_set(next)
+    ins.local_get(tmp)
+    ins.call(drop)
+    ins.local_get(next)
+    ins.local_set(tmp)
+    // result = append(tmp, later)
+    ins.local_get(tmp)
+    ins.local_get(1)
+    ins.call(append)
+    ins.local_set(next)
+    ins.local_get(tmp)
+    ins.call(drop)
+    // Keep the first defect's self-reference marker (spec 5.6): a note does not change what the
+    // first defect is. `str_new` gave `next` a zero `aux`.
+    ins.local_get(next)
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(4, 4))
+    ins.i32_store(emela.codegen_wasm.emit.mem(4, 4))
+    ins.local_get(next)
+}

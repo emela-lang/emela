@@ -1,0 +1,382 @@
+/// The WASM runtime, emitted into the same module as the program (the Rust `emit/runtime/mod.rs`).
+///
+/// It holds the Perceus allocator (`alloc`, `dup`, `drop` with the iterative free list), the
+/// string and integer conversions, the evidence tables and the WASI 0.3 host calls
+/// (`write-via-stream` for `dbg` and the test output, `exit-with-code`, plus the Console, Env,
+/// Random and Clock.now wrappers). It is written with `bwasm` like the rest of the module, so the
+/// backend has no external toolchain.
+///
+/// Memory layout (see `emit/layout.blood`): a 16-byte object header (rc, aux, descriptor,
+/// padding) then 8-byte slots. Static data (descriptors, string literals, nullary constructors,
+/// capture-less closures) has `rc == 0` and is never counted.
+///
+/// The runtime is split by feature. Each module owns its entries of `funcs`, its locals, its
+/// static data and its lowering; [[emela.codegen_wasm.emit.runtime.MODULES]] is the whole
+/// registration list, in definition order.
+///
+/// The Rust `RuntimeModule` is a struct of function pointers (`funcs`, `locals`, `setup`, `emit`,
+/// `used`). Blood keeps no function in a field or a `const`, so here a module is a variant of
+/// [[emela.codegen_wasm.emit.runtime.RuntimeModule]] and each hook is a `match` that calls the
+/// module's function of the same name. A module's file provides exactly these functions (see
+/// `PORTING.md`).
+namespace emela.codegen_wasm.emit.runtime
+
+/// A runtime function: its name and wasm signature (Rust: `(&str, &[ValType], &[ValType])`).
+pub struct Sig {
+    pub name: str
+    pub params: Vec<bwasm.ValType>
+    pub results: Vec<bwasm.ValType>
+}
+
+/// One entry of a module's `funcs()`.
+pub fn sig(name: str, params: [bwasm.ValType], results: [bwasm.ValType]) -> Sig {
+    Sig { name: name.clone(), params: std.slice.to_vec(params), results: std.slice.to_vec(results) }
+}
+
+/// One runtime module: its functions, the locals of each, its static data and its lowering.
+@derive(Copy, Eq)
+pub enum RuntimeModule {
+    Alloc
+    TextString
+    NumberOption
+    TextShow
+    WasiHost
+    Defect
+    Protocol
+    NumberNumeric
+    NumberFloat
+    TextUnicode
+    Constant
+    Notes
+    WasiConsole
+    WasiEnv
+    WasiArgs
+    WasiCanon
+    WasiRandom
+    WasiClock
+    FiberSched
+    FiberAsyncBridge
+    WasiFs
+    WasiTcp
+    FiberAttempt
+    WasiHttp
+    TextBytes
+    Fiber
+    Array
+    FiberLine
+    /// Appended last, so a program that does not change ASCII case keeps every function index
+    /// (and the bytes) of the modules before this one.
+    TextAscii
+    /// Drop specialisation's block drop (C3/PR-027), also appended last: a program without a
+    /// specialised drop keeps every function index (and the bytes) of the modules before this one.
+    AllocDropBlock
+    /// The unsigned integer types, appended last for the same reason: a program that does not use
+    /// them keeps every function index (and the bytes) of the modules before this one.
+    NumberUnsigned
+}
+
+/// Every runtime module, in definition order.
+///
+/// A new feature (Float, the file system, scheduling, ...) adds its own module with `funcs`,
+/// `locals`, `setup` and `emit`, and appends one entry here. The order of the existing entries
+/// must not change, so function indices and the emitted bytes stay stable.
+pub const MODULES: [RuntimeModule; 31] = [
+    .Alloc, .TextString, .NumberOption, .TextShow, .WasiHost, .Defect, .Protocol, .NumberNumeric,
+    .NumberFloat, .TextUnicode, .Constant, .Notes, .WasiConsole, .WasiEnv, .WasiArgs, .WasiCanon,
+    .WasiRandom, .WasiClock, .FiberSched, .FiberAsyncBridge, .WasiFs, .WasiTcp, .FiberAttempt,
+    .WasiHttp, .TextBytes, .Fiber, .Array, .FiberLine, .TextAscii, .AllocDropBlock, .NumberUnsigned
+]
+
+/// The module's functions, in index order.
+pub fn RuntimeModule.funcs(r: RuntimeModule) -> Vec<Sig> {
+    match r {
+        .Alloc => emela.codegen_wasm.emit.runtime.alloc.funcs()
+        .TextString => emela.codegen_wasm.emit.runtime.text.string.funcs()
+        .NumberOption => emela.codegen_wasm.emit.runtime.number.option.funcs()
+        .TextShow => emela.codegen_wasm.emit.runtime.text.show.funcs()
+        .WasiHost => emela.codegen_wasm.emit.runtime.wasi.host.funcs()
+        .Defect => emela.codegen_wasm.emit.runtime.defect.funcs()
+        .Protocol => emela.codegen_wasm.emit.runtime.protocol.funcs()
+        .NumberNumeric => emela.codegen_wasm.emit.runtime.number.numeric.funcs()
+        .NumberFloat => emela.codegen_wasm.emit.runtime.number.float.funcs()
+        .TextUnicode => emela.codegen_wasm.emit.runtime.text.unicode.funcs()
+        .Constant => emela.codegen_wasm.emit.runtime.constant.funcs()
+        .Notes => emela.codegen_wasm.emit.runtime.notes.funcs()
+        .WasiConsole => emela.codegen_wasm.emit.runtime.wasi.console.funcs()
+        .WasiEnv => emela.codegen_wasm.emit.runtime.wasi.env.funcs()
+        .WasiArgs => emela.codegen_wasm.emit.runtime.wasi.args.funcs()
+        .WasiCanon => emela.codegen_wasm.emit.runtime.wasi.canon.funcs()
+        .WasiRandom => emela.codegen_wasm.emit.runtime.wasi.random.funcs()
+        .WasiClock => emela.codegen_wasm.emit.runtime.wasi.clock.funcs()
+        .FiberSched => emela.codegen_wasm.emit.runtime.fiber.sched.funcs()
+        .FiberAsyncBridge => emela.codegen_wasm.emit.runtime.fiber.async_bridge.funcs()
+        .WasiFs => emela.codegen_wasm.emit.runtime.wasi.fs.funcs()
+        .WasiTcp => emela.codegen_wasm.emit.runtime.wasi.tcp.funcs()
+        .FiberAttempt => emela.codegen_wasm.emit.runtime.fiber.attempt.funcs()
+        .WasiHttp => emela.codegen_wasm.emit.runtime.wasi.http.funcs()
+        .TextBytes => emela.codegen_wasm.emit.runtime.text.bytes.funcs()
+        .Fiber => emela.codegen_wasm.emit.runtime.fiber.funcs()
+        .Array => emela.codegen_wasm.emit.runtime.array.funcs()
+        .FiberLine => emela.codegen_wasm.emit.runtime.fiber.line.funcs()
+        .TextAscii => emela.codegen_wasm.emit.runtime.text.ascii.funcs()
+        .AllocDropBlock => emela.codegen_wasm.emit.runtime.alloc.drop_block_funcs()
+        .NumberUnsigned => emela.codegen_wasm.emit.runtime.number.unsigned.funcs()
+    }
+}
+
+/// The locals of the module's function `name`, after its parameters.
+pub fn RuntimeModule.locals(r: RuntimeModule, name: str) -> Vec<(u32, bwasm.ValType)> {
+    match r {
+        .Alloc => emela.codegen_wasm.emit.runtime.alloc.locals(name)
+        .TextString => emela.codegen_wasm.emit.runtime.text.string.locals(name)
+        .NumberOption => emela.codegen_wasm.emit.runtime.number.option.locals(name)
+        .TextShow => emela.codegen_wasm.emit.runtime.text.show.locals(name)
+        .WasiHost => emela.codegen_wasm.emit.runtime.wasi.host.locals(name)
+        .Defect => emela.codegen_wasm.emit.runtime.defect.locals(name)
+        .Protocol => emela.codegen_wasm.emit.runtime.protocol.locals(name)
+        .NumberNumeric => emela.codegen_wasm.emit.runtime.number.numeric.locals(name)
+        .NumberFloat => emela.codegen_wasm.emit.runtime.number.float.locals(name)
+        .TextUnicode => emela.codegen_wasm.emit.runtime.text.unicode.locals(name)
+        .Constant => emela.codegen_wasm.emit.runtime.constant.locals(name)
+        .Notes => emela.codegen_wasm.emit.runtime.notes.locals(name)
+        .WasiConsole => emela.codegen_wasm.emit.runtime.wasi.console.locals(name)
+        .WasiEnv => emela.codegen_wasm.emit.runtime.wasi.env.locals(name)
+        .WasiArgs => emela.codegen_wasm.emit.runtime.wasi.args.locals(name)
+        .WasiCanon => emela.codegen_wasm.emit.runtime.wasi.canon.locals(name)
+        .WasiRandom => emela.codegen_wasm.emit.runtime.wasi.random.locals(name)
+        .WasiClock => emela.codegen_wasm.emit.runtime.wasi.clock.locals(name)
+        .FiberSched => emela.codegen_wasm.emit.runtime.fiber.sched.locals(name)
+        .FiberAsyncBridge => emela.codegen_wasm.emit.runtime.fiber.async_bridge.locals(name)
+        .WasiFs => emela.codegen_wasm.emit.runtime.wasi.fs.locals(name)
+        .WasiTcp => emela.codegen_wasm.emit.runtime.wasi.tcp.locals(name)
+        .FiberAttempt => emela.codegen_wasm.emit.runtime.fiber.attempt.locals(name)
+        .WasiHttp => emela.codegen_wasm.emit.runtime.wasi.http.locals(name)
+        .TextBytes => emela.codegen_wasm.emit.runtime.text.bytes.locals(name)
+        .Fiber => emela.codegen_wasm.emit.runtime.fiber.locals(name)
+        .Array => emela.codegen_wasm.emit.runtime.array.locals(name)
+        .FiberLine => emela.codegen_wasm.emit.runtime.fiber.line.locals(name)
+        .TextAscii => emela.codegen_wasm.emit.runtime.text.ascii.locals(name)
+        .AllocDropBlock => emela.codegen_wasm.emit.runtime.alloc.drop_block_locals(name)
+        .NumberUnsigned => emela.codegen_wasm.emit.runtime.number.unsigned.locals(name)
+    }
+}
+
+/// Writes the module's static data before any runtime body is emitted, and records the offsets in
+/// `Builder.rt_data` for the lowering to read. Only `alloc` and `text.unicode` have static data of
+/// their own; the cells of the scheduler, the file system and HTTP are allocated by their `prepare`.
+pub fn RuntimeModule.setup(r: RuntimeModule, mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    match r {
+        .Alloc => emela.codegen_wasm.emit.runtime.alloc.setup(mut b, m)
+        .TextUnicode => emela.codegen_wasm.emit.runtime.text.unicode.setup(mut b, m)
+        _ => {}
+    }
+}
+
+/// Emits the body of the module's function `name`; false if the module does not know it.
+pub fn RuntimeModule.emit(r: RuntimeModule, mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    match r {
+        .Alloc | .AllocDropBlock => emela.codegen_wasm.emit.runtime.alloc.emit(mut b, m, name, mut ins)
+        .TextString => emela.codegen_wasm.emit.runtime.text.string.emit(mut b, m, name, mut ins)
+        .NumberOption => emela.codegen_wasm.emit.runtime.number.option.emit(mut b, m, name, mut ins)
+        .TextShow => emela.codegen_wasm.emit.runtime.text.show.emit(mut b, m, name, mut ins)
+        .WasiHost => emela.codegen_wasm.emit.runtime.wasi.host.emit(mut b, m, name, mut ins)
+        .Defect => emela.codegen_wasm.emit.runtime.defect.emit(mut b, m, name, mut ins)
+        .Protocol => emela.codegen_wasm.emit.runtime.protocol.emit(mut b, m, name, mut ins)
+        .NumberNumeric => emela.codegen_wasm.emit.runtime.number.numeric.emit(mut b, m, name, mut ins)
+        .NumberFloat => emela.codegen_wasm.emit.runtime.number.float.emit(mut b, m, name, mut ins)
+        .TextUnicode => emela.codegen_wasm.emit.runtime.text.unicode.emit(mut b, m, name, mut ins)
+        .Constant => emela.codegen_wasm.emit.runtime.constant.emit(mut b, m, name, mut ins)
+        .Notes => emela.codegen_wasm.emit.runtime.notes.emit(mut b, m, name, mut ins)
+        .WasiConsole => emela.codegen_wasm.emit.runtime.wasi.console.emit(mut b, m, name, mut ins)
+        .WasiEnv => emela.codegen_wasm.emit.runtime.wasi.env.emit(mut b, m, name, mut ins)
+        .WasiArgs => emela.codegen_wasm.emit.runtime.wasi.args.emit(mut b, m, name, mut ins)
+        .WasiCanon => emela.codegen_wasm.emit.runtime.wasi.canon.emit(mut b, m, name, mut ins)
+        .WasiRandom => emela.codegen_wasm.emit.runtime.wasi.random.emit(mut b, m, name, mut ins)
+        .WasiClock => emela.codegen_wasm.emit.runtime.wasi.clock.emit(mut b, m, name, mut ins)
+        .FiberSched => emela.codegen_wasm.emit.runtime.fiber.sched.emit(mut b, m, name, mut ins)
+        .FiberAsyncBridge => emela.codegen_wasm.emit.runtime.fiber.async_bridge.emit(mut b, m, name, mut ins)
+        .WasiFs => emela.codegen_wasm.emit.runtime.wasi.fs.emit(mut b, m, name, mut ins)
+        .WasiTcp => emela.codegen_wasm.emit.runtime.wasi.tcp.emit(mut b, m, name, mut ins)
+        .FiberAttempt => emela.codegen_wasm.emit.runtime.fiber.attempt.emit(mut b, m, name, mut ins)
+        .WasiHttp => emela.codegen_wasm.emit.runtime.wasi.http.emit(mut b, m, name, mut ins)
+        .TextBytes => emela.codegen_wasm.emit.runtime.text.bytes.emit(mut b, m, name, mut ins)
+        .Fiber => emela.codegen_wasm.emit.runtime.fiber.emit(mut b, m, name, mut ins)
+        .Array => emela.codegen_wasm.emit.runtime.array.emit(mut b, m, name, mut ins)
+        .FiberLine => emela.codegen_wasm.emit.runtime.fiber.line.emit(mut b, m, name, mut ins)
+        .TextAscii => emela.codegen_wasm.emit.runtime.text.ascii.emit(mut b, m, name, mut ins)
+        .NumberUnsigned => emela.codegen_wasm.emit.runtime.number.unsigned.emit(mut b, m, name, mut ins)
+    }
+}
+
+/// Whether the module is part of the output at all. The Float runtime is heavy (the exact decimal
+/// of `to_string`), so it is only added when the program uses a Float builtin; a module without
+/// Float keeps the same bytes.
+pub fn RuntimeModule.used(r: RuntimeModule, b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    match r {
+        .NumberFloat => emela.codegen_wasm.emit.runtime.number.float.used(b, m)
+        .WasiConsole => emela.codegen_wasm.emit.runtime.wasi.console.used(b, m)
+        .WasiEnv => emela.codegen_wasm.emit.runtime.wasi.env.used(b, m)
+        .WasiArgs => emela.codegen_wasm.emit.runtime.wasi.args.used(b, m)
+        .WasiCanon => emela.codegen_wasm.emit.runtime.wasi.canon.used(b, m)
+        .WasiRandom => emela.codegen_wasm.emit.runtime.wasi.random.used(b, m)
+        .WasiClock => emela.codegen_wasm.emit.runtime.wasi.clock.used(b, m)
+        .FiberSched | .Fiber => emela.codegen_wasm.emit.suspend.used(m)
+        .FiberAsyncBridge => emela.codegen_wasm.emit.runtime.fiber.async_bridge.used(b, m)
+        .WasiFs => emela.codegen_wasm.emit.runtime.wasi.fs.used(b, m)
+        .WasiTcp => emela.codegen_wasm.emit.runtime.wasi.tcp.used(b, m)
+        .FiberAttempt => b.uses_attempt(m)
+        .WasiHttp => emela.codegen_wasm.emit.runtime.wasi.http.used(b, m)
+        .TextBytes => emela.codegen_wasm.emit.runtime.text.bytes.used(b, m)
+        .Array => b.uses_arrays(m)
+        .FiberLine => emela.codegen_wasm.emit.runtime.fiber.line.used(b, m)
+        .TextAscii => emela.codegen_wasm.emit.runtime.text.ascii.used(b, m)
+        .AllocDropBlock => emela.codegen_wasm.emit.runtime.alloc.drop_block_used(b, m)
+        .NumberUnsigned => emela.codegen_wasm.emit.runtime.number.unsigned.used(b, m)
+        _ => true
+    }
+}
+
+/// Whether a module's bodies are gated by their call graph. These runtimes are independent entry
+/// points (a program that shows a Float does not parse one), so trimming them cannot leave a
+/// reachable call to a trap. The other modules keep every body: they share helpers, host imports
+/// or an exported function (`cabi_realloc`).
+pub fn RuntimeModule.trimmable(r: RuntimeModule) -> bool {
+    r is .NumberFloat | .TextBytes | .Array | .TextUnicode | .TextAscii
+}
+
+/// Reserves the runtime functions in the function index space.
+pub fn register(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    if emela.codegen_wasm.emit.runtime.number.float.used(b, m) {
+        emela.codegen_wasm.emit.runtime.number.float.prepare(mut b, m)
+    }
+    emela.codegen_wasm.emit.runtime.fiber.async_bridge.prepare(mut b, m)
+    emela.codegen_wasm.emit.runtime.wasi.fs.prepare(mut b, m)
+    emela.codegen_wasm.emit.runtime.wasi.http.prepare(mut b, m)
+    for module in MODULES {
+        if !module.used(b, m) {
+            continue
+        }
+        for f in module.funcs() {
+            let ty = b.ty(f.params, f.results)
+            let index = b.imports.len().to_u32() + b.defs.len().to_u32()
+            b.defs.push(ty)
+            b.rt.insert(f.name.clone(), index)
+        }
+    }
+}
+
+/// `n` i32 locals. Their indices start after the parameters; each `locals` arm names them in a
+/// comment, in index order.
+pub fn i32s(n: u32) -> Vec<(u32, bwasm.ValType)> {
+    [(n, .I32)]
+}
+
+/// The index of the runtime function `name`, called by the runtime body being emitted: an edge of
+/// the runtime call graph (see [[emela.codegen_wasm.emit.runtime.emit]]). A body that calls
+/// `b.rt(name)` instead records a root, as the IR bodies do; the two are kept apart as in Rust.
+pub fn rt(mut b: emela.codegen_wasm.emit.Builder, name: str) -> u32 {
+    b.rt_calls.insert(name.clone())
+    b.rt.lookup(name) ?? {
+        // Rust indexes the map (`b.rt[name]`) and panics on a missing name.
+        assert false
+        0
+    }
+}
+
+/// Writes the static data of every module, then emits every runtime function body, in `MODULES`
+/// order.
+///
+/// The Float, Bytes, Array, Unicode and ASCII runtimes are a set of independent entry points, so a
+/// program that calls one does not pay for the others: only the functions the emitted bodies reach
+/// from `Builder.rt_used` keep their body, and every other one becomes a trap. The function index
+/// does not move (the frame of a runtime call is decided in `register`), and the trapped ones are
+/// only named by bodies the program cannot run, so the calls validate.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    for module in MODULES {
+        module.setup(mut b, m)
+    }
+    // The runtime functions already emitted bodies name (the IR, the state machines and the
+    // runtime modules before this one). A trimmable module keeps the closure of these roots over
+    // the calls its own bodies make.
+    let roots: Set<str> = b.rt_used.clone()
+    for module in MODULES {
+        if !module.used(b, m) {
+            continue
+        }
+        let funcs = module.funcs()
+        let bodies: Vec<(str, bwasm.Function)> = []
+        let module_calls: Map<str, Set<str>> = Map.new()
+        for f in funcs {
+            // The calls a body makes are the body's edges in the runtime call graph. Clearing the
+            // set first keeps the calls of the bodies emitted before this one out of them.
+            b.rt_calls.clear()
+            let body = bwasm.Function.new(module.locals(f.name))
+            let handled = module.emit(mut b, m, f.name, mut body.sink)
+            if !handled {
+                b.internal("no lowering for runtime function `${f.name}`")
+            }
+            body.sink.end()
+            module_calls.insert(f.name.clone(), std.mem.take(mut b.rt_calls))
+            bodies.push((f.name.clone(), body))
+        }
+        let needed = reachable_runtime(roots, module_calls)
+        let trim = module.trimmable()
+        for entry in move bodies {
+            let (name, body) = entry
+            if trim && !needed.contains(name) {
+                b.bodies.push(stub())
+            } else {
+                b.bodies.push(body)
+            }
+        }
+        // The calls of the bodies the roots reach are the roots of the modules after this one (a
+        // body may name a function of a later module: the string runtime's `str_split` names the
+        // grapheme functions). A call of a body the roots do not reach stays out: the body is
+        // emitted but no reachable code runs it.
+        for name in needed.items_view() {
+            if module_calls.get_view(name) is .Some(calls) {
+                for c in calls.items_view() {
+                    roots.insert(c.clone())
+                }
+            }
+        }
+    }
+}
+
+/// The functions reachable from `roots` through the call graph `calls` of one module.
+pub fn reachable_runtime(roots: Set<str>, calls: Map<str, Set<str>>) -> Set<str> {
+    let needed: Set<str> = Set.new()
+    let work: Vec<str> = []
+    for r in roots.items_view() {
+        work.push(r.clone())
+    }
+    while (try work.pop()).ok() is .Some(name) {
+        if !needed.insert(name.clone()) {
+            continue
+        }
+        if calls.get_view(name) is .Some(next) {
+            for n in next.items_view() {
+                work.push(n.clone())
+            }
+        }
+    }
+    needed
+}
+
+/// The body of a runtime function the program cannot reach: it keeps the function's index for the
+/// calls that name it, and traps if one ever runs.
+pub fn stub() -> bwasm.Function {
+    let f = bwasm.Function.new([])
+    f.sink.unreachable()
+    f.sink.end()
+    f
+}
+
+/// Port only: the body of a runtime function whose file is not ported yet. It traps, and the
+/// emission records `pending: port emit/runtime/<file>` (see
+/// [[emela.codegen_wasm.emit.Builder.pending]]). Remove the call when the file is ported.
+pub fn pending_body(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, file: str) -> bool {
+    b.pending("pending: port emit/runtime/$file")
+    ins.unreachable()
+    true
+}

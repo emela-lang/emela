@@ -1,0 +1,343 @@
+/// E1 step 4: the ABI of an indirect, operation or closure call of a record held by value.
+///
+/// A function value's type has one signature: a parameter or result that has an `Agg` layout is
+/// flattened in a direct call, a `call_indirect`, a closure and a non-suspending effect operation
+/// alike. The option is on by default since E1 step 6; each test compares it with the boxed
+/// form explicitly, so the boxed path is still exercised.
+///
+/// The suspending paths are in `values_suspend.rs`: a suspending function and the record
+/// parameters of a suspending operation flatten, a suspending result of more than one leaf and
+/// every value that crosses a fiber thunk stay boxed.
+///
+/// Each test compiles the same program with `values` off and on, validates both modules and (when
+/// `wasmtime` is present) compares stdout, stderr and the exit code. The structural checks read the
+/// core module nested in the component.
+namespace emela.codegen_wasm.tests.values.indirect
+
+/// The signatures of the core module and the type of every `call_indirect`.
+priv struct Module {
+    types: Vec<bwasm.FuncType>
+    indirect: Vec<bwasm.FuncType>
+}
+
+/// Reads the core module nested in the component.
+priv fn module(bytes: [u8]) -> Module needs { std.r#test.Asserts } {
+    let core = emela.codegen_wasm.tests.common.main_module(bytes)
+    let parsed = try {
+        bwasm.read.parse_module(core)?
+    } catch {
+        e => {
+            std.r#test.fail_msg("wasm should parse: ${e.to_text()}")
+            return Module { types: [], indirect: [] }
+        }
+    }
+    let indirect: Vec<bwasm.FuncType> = []
+    for body in parsed.code {
+        for ins in body.code.instructions {
+            if ins is .CallIndirect { type_index, .. } {
+                indirect.push(parsed.types[type_index.to_u64()].clone())
+            }
+        }
+    }
+    Module { types: parsed.types.clone(), indirect }
+}
+
+/// Lowers `src` and compiles it with `values` and the LIR rules.
+///
+/// The Core IR optimisations are off so that the closures and their indirect calls reach the
+/// backend (they would otherwise be inlined into `main`); the LIR passes, including closure
+/// devirtualisation, still run.
+priv fn compile(name: str, src: str, values: bool, rules: emela.lir.opt.LirRules) -> Vec<u8> needs { std.r#test.Asserts } {
+    let m = match emela.core.tests.support.try_lower_off([("main.emel", src.clone())], .Exported) {
+        .Ok(m) => m
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: lowering failed: ${std.text.join(errors, "\n")}")
+            return []
+        }
+    }
+    let out = match emela.codegen_wasm.compile_with_wasm_options(m, .Main, true, emela.lir.opt.Options { rules }, emela.codegen_wasm.WasmOptions { values, ..emela.codegen_wasm.WasmOptions.default() }) {
+        .Ok(out) => out
+        .Err(errors) => {
+            std.r#test.fail_msg("$name: WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            return []
+        }
+    }
+    try {
+        bwasm.validate(out.module)?
+    } catch {
+        e => std.r#test.fail_msg("$name: the module is not valid: ${e.to_text()}")
+    }
+    out.module
+}
+
+/// Compiles `src` with the default rules, both forms.
+priv fn compile_pair(name: str, src: str) -> (Vec<u8>, Vec<u8>) needs { std.r#test.Asserts } {
+    (compile("$name-off", src, false, emela.lir.opt.LirRules.default()), compile("$name-on", src, true, emela.lir.opt.LirRules.default()))
+}
+
+/// Runs both forms and expects the same observable output, `stdout` and `stderr`.
+priv fn same_output(name: str, off: [u8], on: [u8], stdout: str, stderr: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+        return
+    }
+    let off_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-off")?, off)?
+    let on_run = emela.codegen_wasm.tests.common.run_bytes(emela.codegen_wasm.tests.common.out_dir("$name-on")?, on)?
+    std.r#test.assert_eq("$name: the by-value form changed what the program prints", off_run, on_run)
+    std.r#test.assert_eq("$name: ${on_run.stderr}", on_run.code, 0)
+    std.r#test.assert_eq("$name: stdout", on_run.stdout, stdout)
+    std.r#test.assert_eq("$name: stderr", on_run.stderr, stderr)
+}
+
+/// Whether some signature of `sigs` is `params -> results`.
+priv fn any_sig(sigs: [bwasm.FuncType], params: [bwasm.ValType], results: [bwasm.ValType]) -> bool {
+    for s in sigs {
+        if s.params.view_of() == params && s.results.view_of() == results {
+            return true
+        }
+    }
+    false
+}
+
+/// A value type as `wasmparser` debug-prints it.
+priv fn val_name(t: bwasm.ValType) -> str {
+    match t {
+        .I32 => "I32"
+        .I64 => "I64"
+        .F32 => "F32"
+        .F64 => "F64"
+        .V128 => "V128"
+        .Ref(_) => "Ref"
+    }
+}
+
+/// Signatures as `{:?}` prints a `Vec<Sig>`.
+priv fn show_sigs(sigs: [bwasm.FuncType]) -> str {
+    let out: Vec<str> = []
+    for s in sigs {
+        let params: Vec<str> = []
+        for t in s.params {
+            params.push(val_name(t))
+        }
+        let results: Vec<str> = []
+        for t in s.results {
+            results.push(val_name(t))
+        }
+        out.push("Sig { params: [${std.text.join(params, ", ")}], results: [${std.text.join(results, ", ")}] }")
+    }
+    "[${std.text.join(out, ", ")}]"
+}
+
+/// A closure taking and returning an all-scalar record and a tuple, in a direct call, an indirect
+/// call and a closure with a capture.
+priv const CLOSURES: str = r#"
+type Point(x: Int, y: Int)
+type Pair(a: Int, b: Int)
+
+fn offset(p: Point) -> Point {
+  Point(x: p.x + 10, y: p.y + 20)
+}
+
+fn chooser(n: Int) -> fn(Point) -> Pair {
+  if n == 0 {
+    |p| Pair(a: p.x + 1, b: p.y + 2)
+  } else {
+    |p| Pair(a: p.x * 2, b: p.y * 3)
+  }
+}
+
+fn main() {
+  p = Point(x: 1, y: 2)
+  q = offset(p)
+  dbg(q.x)
+  dbg(q.y)
+  r = chooser(0)(p)
+  dbg(r.a)
+  dbg(r.b)
+  s = chooser(1)(p)
+  dbg(s.a)
+  dbg(s.b)
+  k = p.x + 3
+  h = |x: Int| Point(x: x + k, y: k)
+  t = h(3)
+  dbg(t.x)
+  dbg(t.y)
+  local = |p: Point| Pair(a: p.x - k, b: p.y + k)
+  u = local(Point(x: 8, y: 9))
+  dbg(u.a)
+  dbg(u.b)
+  sw = |t: (Int, Int)| {
+    (a, b) = t
+    (b, a)
+  }
+  v = sw((7, 8))
+  (va, vb) = v
+  dbg(va)
+  dbg(vb)
+}
+"#
+
+priv const CLOSURES_OUT: str = "11\n22\n2\n4\n2\n6\n7\n4\n4\n13\n8\n7\n"
+
+/// The parameters of a flattened `Point -> Pair` closure, `(i32 env, i32, i32, i32 ev) -> (i32,
+/// i32)`: a function value takes the evidence table last.
+priv fn point_to_pair_params() -> Vec<bwasm.ValType> {
+    [.I32, .I32, .I32, .I32]
+}
+
+/// The results of a flattened `Point -> Pair` closure.
+priv fn point_to_pair_results() -> Vec<bwasm.ValType> {
+    [.I32, .I32]
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "closure_calls_flatten_the_record_and_agree_with_the_boxed_form" {
+    provide { std.sys.Host } {
+        let (off, on) = compile_pair("indirect-closures", CLOSURES)
+        if off == on {
+            std.r#test.fail_msg("the option must change an indirect call's ABI")
+        }
+
+        let off_module = module(off)
+        let on_module = module(on)
+        if any_sig(off_module.indirect, point_to_pair_params(), point_to_pair_results()) {
+            std.r#test.fail_msg("the boxed form must not have a flattened `Point -> Pair` closure call")
+        }
+        if !any_sig(on_module.indirect, point_to_pair_params(), point_to_pair_results()) {
+            std.r#test.fail_msg("the closure is called with its environment and the record's leaves: ${show_sigs(on_module.indirect)}")
+        }
+        if !any_sig(on_module.types, point_to_pair_params(), point_to_pair_results()) {
+            std.r#test.fail_msg("the lifted closure has the flattened signature")
+        }
+        same_output("indirect-closures", off, on, "", CLOSURES_OUT)?
+    }
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "a_devirtualised_closure_call_uses_the_same_flattened_signature" {
+    provide { std.sys.Host } {
+        let rules = emela.lir.opt.LirRules { devirt: true, ..emela.lir.opt.LirRules.default() }
+        let off = compile("devirt-off", CLOSURES, false, rules)
+        let on = compile("devirt-on", CLOSURES, true, rules)
+        if off == on {
+            std.r#test.fail_msg("the option must change a devirtualised call's ABI")
+        }
+
+        // `local` (and `h`) are created and only called in `main`, so the pass makes their calls
+        // direct; the closures returned by `chooser` still escape and stay indirect. The baseline has
+        // devirtualisation off, because it is on by default and would remove the same calls there.
+        let base = module(compile("devirt-base", CLOSURES, true, emela.lir.opt.LirRules { devirt: false, sra_closures: false, ..emela.lir.opt.LirRules.default() }))
+        let on_module = module(on)
+        if !(on_module.indirect.len() < base.indirect.len()) {
+            std.r#test.fail_msg("devirtualisation must remove indirect calls: ${base.indirect.len()} -> ${on_module.indirect.len()}")
+        }
+        if !any_sig(on_module.types, point_to_pair_params(), point_to_pair_results()) {
+            std.r#test.fail_msg("the devirtualised closure function has the flattened signature")
+        }
+        same_output("devirt", off, on, "", CLOSURES_OUT)?
+    }
+}
+
+/// A non-suspending operation taking and returning an all-scalar record: its implementation is a
+/// closure of the operation's function type, so it flattens with the call.
+priv const OPERATION: str = r#"
+type Point(x: Int, y: Int)
+
+effect Shift {
+  fn shift(p: Point) -> Point
+}
+
+handler Shifter: Shift {
+  fn shift(p) { Point(x: p.x + 1, y: p.y + 2) }
+}
+
+fn main() {
+  with Shifter {
+    q = (use Shift).shift(Point(x: 1, y: 2))
+    dbg(q.x)
+    dbg(q.y)
+  }
+}
+"#
+
+priv const OPERATION_OUT: str = "2\n4\n"
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "a_non_suspending_operation_flattens_its_parameters_and_result" {
+    provide { std.sys.Host } {
+        let (off, on) = compile_pair("indirect-operation", OPERATION)
+        if off == on {
+            std.r#test.fail_msg("the option must change the operation's ABI")
+        }
+
+        // The handler is one reference parameter; the record is its two leaves.
+        let expected_params: Vec<bwasm.ValType> = [.I32, .I32, .I32]
+        let expected_results: Vec<bwasm.ValType> = [.I32, .I32]
+        let off_module = module(off)
+        let on_module = module(on)
+        if any_sig(off_module.indirect, expected_params, expected_results) {
+            std.r#test.fail_msg("the boxed operation call is one reference parameter and one result")
+        }
+        if !any_sig(on_module.indirect, expected_params, expected_results) {
+            std.r#test.fail_msg("the operation is called with the handler and the record's leaves: ${show_sigs(on_module.indirect)}")
+        }
+        same_output("indirect-operation", off, on, "", OPERATION_OUT)?
+    }
+}
+
+/// The memory each program may grow to: six 64 KiB pages, as in `tests/programs/memory.rs`.
+priv const LIMIT: u32 = 2 * 65536
+
+/// An indirect call that keeps the returned record live across each recursive frame: the boxed
+/// form allocates one object per frame, the by-value form keeps the leaves in wasm locals.
+priv const RECURSION: str = r#"
+type Cell(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int, h: Int, i: Int, j: Int)
+
+fn run(f: fn(Cell) -> Cell, n: Int, p: Cell) -> Cell {
+  if n == 0 {
+    p
+  } else {
+    q = f(p)
+    r = run(f, n - 1, q)
+    Cell(a: r.a + p.a, b: r.b, c: r.c, d: r.d, e: r.e, f: r.f, g: r.g, h: r.h, i: r.i, j: r.j)
+  }
+}
+
+fn main() {
+  f = |p: Cell| Cell(a: p.a + 1, b: p.b, c: p.c, d: p.d, e: p.e, f: p.f, g: p.g, h: p.h, i: p.i, j: p.j)
+  p = Cell(a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0, h: 0, i: 0, j: 1)
+  r = run(f, 2000, p)
+  dbg(r.j)
+}
+"#
+
+priv fn run_limited(name: str, src: str, values: bool) -> Option<emela.codegen_wasm.tests.common.Run> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
+    if emela.codegen_wasm.tests.common.wasmtime().is_none() {
+        return .None
+    }
+    let bytes = compile(name, src, values, emela.lir.opt.LirRules.default())
+    let run = emela.codegen_wasm.tests.common.run_bytes_with_command(emela.codegen_wasm.tests.common.out_dir(name)?, bytes) { mut command =>
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "max-memory-size=$LIMIT")
+        std.sys.arg(mut command, "-W")
+        std.sys.arg(mut command, "trap-on-grow-failure=n")
+    }?
+    .Some(run)
+}
+
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime text, runtime number, runtime wasi, runtime protocol")
+test "an_indirect_call_live_across_recursion_uses_no_heap" {
+    provide { std.sys.Host } {
+        let .Some(boxed) = run_limited("indirect-recursion-off", RECURSION, false)? else {
+            return
+        }
+        if boxed.code == 0 {
+            std.r#test.fail_msg("the boxed form must exceed the memory limit: ${boxed.stderr}")
+        }
+        let .Some(by_value) = run_limited("indirect-recursion-on", RECURSION, true)? else {
+            std.r#test.fail_msg("wasmtime is present")
+            return
+        }
+        std.r#test.assert_eq("the by-value form: ${by_value.stderr}", by_value.code, 0)
+        std.r#test.assert_eq("stderr", by_value.stderr, "1\n")
+    }
+}

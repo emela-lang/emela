@@ -1,0 +1,42 @@
+/// The arguments of `Std.Process` on WASI 0.3: `wasi:cli/environment.get-arguments`.
+///
+/// The host returns a `list<string>` through a return pointer (`HOSTBUF`), allocated in linear
+/// memory with `cabi_realloc` (in `canon`), like `get-environment` (`runtime/wasi/env.rs`). The list is
+/// fetched once and cached in the `G_ARGS_*` globals, so every call sees the same arguments
+/// (`[api.std.process]`). Its first element is the name of the program, which `Args` leaves out.
+///
+/// The tests and an HTTP service have no arguments (`[api.std.process]`): their output does not
+/// import `get-arguments`, and `args_count` is 0 there.
+///
+/// Pending: the port of `emit/runtime/wasi/args.rs`. This file has what other files call (the
+/// registration tables, the gates and the shared types); the bodies are pending, see
+/// `emela/codegen_wasm/PORTING.md`.
+namespace emela.codegen_wasm.emit.runtime.wasi.args
+
+/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
+priv const FILE: str = "wasi/args.rs"
+
+/// The runtime functions of the module, in index order (Rust `FUNCS`).
+pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
+    [
+        emela.codegen_wasm.emit.runtime.sig("args_load", [], []),
+        emela.codegen_wasm.emit.runtime.sig("args_count", [], [.I32]),
+        emela.codegen_wasm.emit.runtime.sig("args_at", [.I32], [.I32])
+    ]
+}
+
+/// The locals of the runtime function `name` after its parameters.
+pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
+    // pending: port emit/runtime/wasi/args.rs
+    []
+}
+
+/// Emits the body of the runtime function `name`; false if the module has no such function.
+pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
+    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+}
+
+/// Whether the module is part of the output.
+pub fn used(b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) -> bool {
+    b.uses_std_host { h => h.is_args() }
+}
