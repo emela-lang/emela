@@ -1,0 +1,888 @@
+namespace bwit_parser
+
+// The WIT parser (the `parse` functions of `ast.rs`): tokens into an `ast.PackageFile`. Each
+// function fails with the parse error of its own step or with a lexing error, which
+// `SourceMap.parse` turns into `ParseError.Lex`.
+
+/// Getter or setter (`AccessorKind`).
+@derive(Copy, Eq)
+pub enum AccessorKind {
+    Getter
+    Setter
+}
+
+pub fn FunctionKind.accessor(k: FunctionKind) -> Option<AccessorKind> {
+    match k {
+        .Getter | .MethodGetter(_) | .StaticGetter(_) => .Some(.Getter)
+        .Setter | .MethodSetter(_) | .StaticSetter(_) => .Some(.Setter)
+        _ => .None
+    }
+}
+
+/// The deepest `package { }` nesting and the deepest type nesting the parser accepts.
+const MAX_ITEM_DEPTH: u64 = 100
+const MAX_TYPE_DEPTH: u64 = 100
+
+/// `expected X, found Y` at the found token, or at the end of the input (`err_expected`).
+priv fn err_expected(t: Tokenizer, expected: str, found: Option<(Span, Token)>) -> ParseError {
+    match found {
+        .Some((span, token)) => ParseError.syntax(span, "expected $expected, found ${token.describe()}")
+        .None => ParseError.syntax(t.eof_span(), "expected $expected, found eof")
+    }
+}
+
+/// The token after the current position, without consuming it.
+priv fn peek(mut t: Tokenizer) -> Option<(Span, Token)> fails { ParseError } {
+    let save = t.pos
+    let r = next_token(mut t)?
+    t.pos = save
+    r
+}
+
+// The lexer's operations with its errors turned into `ParseError.Lex`.
+
+priv fn next_token(mut t: Tokenizer) -> Option<(Span, Token)> fails { ParseError } {
+    t.next() catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn eat(mut t: Tokenizer, expected: Token) -> bool fails { ParseError } {
+    t.eat(expected) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn expect(mut t: Tokenizer, expected: Token) -> Span fails { ParseError } {
+    t.expect(expected) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn expect_semicolon(mut t: Tokenizer) -> () fails { ParseError } {
+    t.expect_semicolon() catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn lex_id(t: Tokenizer, span: Span) -> str fails { ParseError } {
+    t.parse_id(span) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn lex_explicit_id(t: Tokenizer, span: Span) -> str fails { ParseError } {
+    t.parse_explicit_id(span) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn lex_string(t: Tokenizer, span: Span) -> str fails { ParseError } {
+    t.string_literal(span) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn docs_of(mut t: Tokenizer) -> ast.Docs fails { ParseError } {
+    parse_docs(mut t) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+priv fn version_ids(mut t: Tokenizer, prefix: Token, mut end: Span) -> () fails { ParseError } {
+    eat_version_ids(mut t, prefix, mut end) catch {
+        e => fail ParseError.Lex(e)
+    }
+}
+
+/// A whole file: an optional `package a:b;` header and its items (`PackageFile::parse`).
+pub fn parse_package_file(mut t: Tokenizer) -> ast.PackageFile fails { ParseError } {
+    let save = t.pos
+    let docs = docs_of(mut t)?
+    let package_id: Option<ast.PackageName> = .None
+    if eat(mut t, .Package)? {
+        let name = parse_package_name(mut t, docs)?
+        if eat(mut t, .Semicolon)? {
+            package_id = .Some(name)
+        } else {
+            t.pos = save
+        }
+    } else {
+        t.pos = save
+    }
+    let decl_list = parse_decl_list_until(mut t, .None, 0)?
+    ast.PackageFile { package_id, decl_list }
+}
+
+priv fn parse_nested_package(mut t: Tokenizer, move docs: ast.Docs, attributes: Vec<ast.Attribute>, depth: u64) -> ast.PackageFile fails { ParseError } {
+    let span = expect(mut t, .Package)?
+    if !attributes.is_empty() {
+        fail ParseError.syntax(span, "cannot place attributes on nested packages")
+    }
+    if depth >= MAX_ITEM_DEPTH {
+        fail ParseError.syntax(span, "package nesting too deep")
+    }
+    let package_id = parse_package_name(mut t, docs)?
+    let _ = expect(mut t, .LeftBrace)?
+    let decl_list = parse_decl_list_until(mut t, .Some(Token.RightBrace), depth + 1)?
+    ast.PackageFile { package_id: .Some(package_id), decl_list }
+}
+
+priv fn parse_decl_list_until(mut t: Tokenizer, end: Option<Token>, depth: u64) -> ast.DeclList fails { ParseError } {
+    let items: Vec<ast.AstItem> = []
+    let docs = docs_of(mut t)?
+    loop {
+        match end {
+            .Some(e) => {
+                if eat(mut t, e)? {
+                    break
+                }
+            }
+            .None => {
+                if peek(mut t)?.is_none() {
+                    break
+                }
+            }
+        }
+        items.push(parse_ast_item(mut t, docs, depth)?)
+        docs = docs_of(mut t)?
+    }
+    ast.DeclList { items }
+}
+
+priv fn parse_ast_item(mut t: Tokenizer, docs: ast.Docs, depth: u64) -> ast.AstItem fails { ParseError } {
+    let attributes = parse_attributes(mut t)?
+    let next = peek(mut t)?
+    if next is .Some((_, tok)) {
+        if tok == Token.Interface {
+            return .Interface(parse_interface(mut t, docs.clone(), attributes)?)
+        }
+        if tok == Token.World {
+            return .World(parse_world(mut t, docs.clone(), attributes)?)
+        }
+        if tok == Token.Use {
+            return .Use(parse_toplevel_use(mut t, attributes)?)
+        }
+        if tok == Token.Package {
+            return .Package(parse_nested_package(mut t, docs.clone(), attributes, depth)?)
+        }
+    }
+    fail err_expected(t, "`world`, `interface` or `use`", next)
+}
+
+priv fn parse_package_name(mut t: Tokenizer, move docs: ast.Docs) -> ast.PackageName fails { ParseError } {
+    let ns = parse_id(mut t)?
+    let _ = expect(mut t, .Colon)?
+    let name = parse_id(mut t)?
+    let version = parse_opt_version(mut t)?
+    let end = if version is .Some((s, _)) { s.end } else { name.span.end }
+    ast.PackageName { docs, span: Span.new(ns.span.start, end), r#namespace: ns, name, version }
+}
+
+priv fn parse_toplevel_use(mut t: Tokenizer, move attributes: Vec<ast.Attribute>) -> ast.ToplevelUse fails { ParseError } {
+    let span = expect(mut t, .Use)?
+    let item = parse_use_path_ast(mut t)?
+    let as_: Option<ast.Id> = if eat(mut t, .As)? { .Some(parse_id(mut t)?) } else { .None }
+    expect_semicolon(mut t)?
+    ast.ToplevelUse { span, attributes, item, as_ }
+}
+
+priv fn parse_world(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.World fails { ParseError } {
+    let _ = expect(mut t, .World)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .LeftBrace)?
+    let items: Vec<ast.WorldItem> = []
+    loop {
+        let d = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let attrs = parse_attributes(mut t)?
+        items.push(parse_world_item(mut t, d, attrs)?)
+    }
+    ast.World { docs, attributes, name, items }
+}
+
+priv fn parse_world_item(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.WorldItem fails { ParseError } {
+    let next = peek(mut t)?
+    if next is .Some((_, tok)) {
+        match tok {
+            .Import => {
+                let _ = expect(mut t, .Import)?
+                let kind = parse_extern_kind(mut t)?
+                return .Import(ast.Extern { docs, attributes, kind })
+            }
+            .Export => {
+                let _ = expect(mut t, .Export)?
+                let kind = parse_extern_kind(mut t)?
+                return .Export(ast.Extern { docs, attributes, kind })
+            }
+            .Use => return .Use(parse_use(mut t, attributes)?)
+            .Type => return .Type(parse_typedef(mut t, docs, attributes)?)
+            .Flags => return .Type(parse_flags(mut t, docs, attributes)?)
+            .Resource => return .Type(parse_resource(mut t, docs, attributes)?)
+            .Record => return .Type(parse_record(mut t, docs, attributes)?)
+            .Variant => return .Type(parse_variant(mut t, docs, attributes)?)
+            .Enum => return .Type(parse_enum(mut t, docs, attributes)?)
+            .Include => return .Include(parse_include(mut t, attributes)?)
+            _ => {}
+        }
+    }
+    fail err_expected(t, "`import`, `export`, `include`, `use`, or type definition", next)
+}
+
+priv fn parse_extern_kind(mut t: Tokenizer) -> ast.ExternKind fails { ParseError } {
+    let start = t.pos
+    let id = parse_id(mut t)?
+    if eat(mut t, .Colon)? {
+        let after_colon = t.pos
+        let is_func = eat(mut t, .Func)?
+        t.pos = after_colon
+        let is_async = eat(mut t, .Async)?
+        t.pos = after_colon
+        let is_accessor = eat_accessor_token(mut t)?.is_some()
+        t.pos = after_colon
+        if is_func || is_async || is_accessor {
+            let f = parse_func(mut t)?
+            expect_semicolon(mut t)?
+            return .Func(id, f)
+        }
+        if eat(mut t, .Interface)? {
+            return .Interface(id, parse_interface_items(mut t)?)
+        }
+        // `label: use-path` unless the colon was part of `ns:pkg/iface`.
+        let peek_pos = t.pos
+        let is_qualified_path = (try parse_id(mut t)).is_ok() && (try eat(mut t, .Slash)).ok() == .Some(true)
+        t.pos = peek_pos
+        if !is_qualified_path {
+            let path = parse_use_path_ast(mut t)?
+            expect_semicolon(mut t)?
+            return .NamedPath(id, path)
+        }
+    }
+    t.pos = start
+    let path = parse_use_path_ast(mut t)?
+    expect_semicolon(mut t)?
+    .Path(path)
+}
+
+priv fn parse_interface(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.Interface fails { ParseError } {
+    let _ = expect(mut t, .Interface)?
+    let name = parse_id(mut t)?
+    let items = parse_interface_items(mut t)?
+    ast.Interface { docs, attributes, name, items }
+}
+
+priv fn parse_interface_items(mut t: Tokenizer) -> Vec<ast.InterfaceItem> fails { ParseError } {
+    let _ = expect(mut t, .LeftBrace)?
+    let items: Vec<ast.InterfaceItem> = []
+    loop {
+        let docs = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let attributes = parse_attributes(mut t)?
+        items.push(parse_interface_item(mut t, docs, attributes)?)
+    }
+    items
+}
+
+priv fn parse_interface_item(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.InterfaceItem fails { ParseError } {
+    let next = peek(mut t)?
+    if next is .Some((_, tok)) {
+        match tok {
+            .Type => return .TypeDef(parse_typedef(mut t, docs, attributes)?)
+            .Flags => return .TypeDef(parse_flags(mut t, docs, attributes)?)
+            .Enum => return .TypeDef(parse_enum(mut t, docs, attributes)?)
+            .Variant => return .TypeDef(parse_variant(mut t, docs, attributes)?)
+            .Resource => return .TypeDef(parse_resource(mut t, docs, attributes)?)
+            .Record => return .TypeDef(parse_record(mut t, docs, attributes)?)
+            .Id | .ExplicitId => return .Func(parse_named_func(mut t, docs, attributes)?)
+            .Use => return .Use(parse_use(mut t, attributes)?)
+            _ => {}
+        }
+    }
+    fail err_expected(t, "`type`, `resource` or `func`", next)
+}
+
+priv fn parse_use_path_ast(mut t: Tokenizer) -> ast.UsePath fails { ParseError } {
+    let id = parse_id(mut t)?
+    if eat(mut t, .Colon)? {
+        let pkg_name = parse_id(mut t)?
+        let _ = expect(mut t, .Slash)?
+        let name = parse_id(mut t)?
+        let version = parse_opt_version(mut t)?
+        let span = Span.new(id.span.start, pkg_name.span.end)
+        return .Package { id: ast.PackageName { docs: ast.Docs {}, span, r#namespace: id, name: pkg_name, version }, name }
+    }
+    .Id(id)
+}
+
+priv fn parse_use(mut t: Tokenizer, move attributes: Vec<ast.Attribute>) -> ast.Use fails { ParseError } {
+    let _ = expect(mut t, .Use)?
+    let from = parse_use_path_ast(mut t)?
+    let _ = expect(mut t, .Period)?
+    let _ = expect(mut t, .LeftBrace)?
+    let names: Vec<ast.UseName> = []
+    while !eat(mut t, .RightBrace)? {
+        let name = parse_id(mut t)?
+        let as_: Option<ast.Id> = if eat(mut t, .As)? { .Some(parse_id(mut t)?) } else { .None }
+        names.push(ast.UseName { name, as_ })
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightBrace)?
+            break
+        }
+    }
+    expect_semicolon(mut t)?
+    ast.Use { attributes, from, names }
+}
+
+priv fn parse_include(mut t: Tokenizer, move attributes: Vec<ast.Attribute>) -> ast.Include fails { ParseError } {
+    let _ = expect(mut t, .Include)?
+    let from = parse_use_path_ast(mut t)?
+    let names: Vec<ast.IncludeName> = []
+    if eat(mut t, .With)? {
+        let _ = expect(mut t, .LeftBrace)?
+        loop {
+            let _ = docs_of(mut t)?
+            if eat(mut t, .RightBrace)? {
+                break
+            }
+            let name = parse_id(mut t)?
+            let _ = expect(mut t, .As)?
+            let as_ = parse_id(mut t)?
+            names.push(ast.IncludeName { name, as_ })
+            if !eat(mut t, .Comma)? {
+                let _ = expect(mut t, .RightBrace)?
+                break
+            }
+        }
+    } else {
+        expect_semicolon(mut t)?
+    }
+    ast.Include { from, attributes, names }
+}
+
+priv fn parse_typedef(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Type)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .Equals)?
+    let ty = parse_type(mut t, 0)?
+    expect_semicolon(mut t)?
+    ast.TypeDef { docs, attributes, name, ty }
+}
+
+priv fn parse_flags(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Flags)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .LeftBrace)?
+    let flags: Vec<ast.Flag> = []
+    loop {
+        let d = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let n = parse_id(mut t)?
+        flags.push(ast.Flag { docs: d, name: n })
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightBrace)?
+            break
+        }
+    }
+    let span = name.span
+    ast.TypeDef { docs, attributes, name, ty: .Flags(ast.Flags { span, flags }) }
+}
+
+priv fn parse_resource(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Resource)?
+    let name = parse_id(mut t)?
+    let funcs: Vec<ast.ResourceFunc> = []
+    if eat(mut t, .LeftBrace)? {
+        while !eat(mut t, .RightBrace)? {
+            let d = docs_of(mut t)?
+            let attrs = parse_attributes(mut t)?
+            funcs.push(parse_resource_func(mut t, d, attrs)?)
+        }
+    } else {
+        expect_semicolon(mut t)?
+    }
+    let span = name.span
+    ast.TypeDef { docs, attributes, name, ty: .Resource(ast.Resource { span, funcs }) }
+}
+
+priv fn parse_param_list(mut t: Tokenizer) -> Vec<(ast.Id, ast.Type)> fails { ParseError } {
+    let params: Vec<(ast.Id, ast.Type)> = []
+    loop {
+        let _ = docs_of(mut t)?
+        if eat(mut t, .RightParen)? {
+            break
+        }
+        let name = parse_id(mut t)?
+        let _ = expect(mut t, .Colon)?
+        let ty = parse_type(mut t, 0)?
+        params.push((name, ty))
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightParen)?
+            break
+        }
+    }
+    params
+}
+
+priv fn parse_resource_func(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.ResourceFunc fails { ParseError } {
+    let next = peek(mut t)?
+    if next is .Some((span, tok)) {
+        if tok == Token.Constructor {
+            let _ = expect(mut t, .Constructor)?
+            let _ = expect(mut t, .LeftParen)?
+            let params = parse_param_list(mut t)?
+            let result: Option<ast.Type> = if eat(mut t, .RArrow)? { .Some(parse_type(mut t, 0)?) } else { .None }
+            expect_semicolon(mut t)?
+            return .Constructor(ast.NamedFunc {
+                docs
+                attributes
+                name: ast.Id { name: "constructor", span }
+                func: ast.Func { span, async_: false, accessor: .None, params, result }
+            })
+        }
+        if tok == Token.Id || tok == Token.ExplicitId {
+            let name = parse_id(mut t)?
+            let _ = expect(mut t, .Colon)?
+            let is_static = eat(mut t, .Static)?
+            let func = parse_func(mut t)?
+            expect_semicolon(mut t)?
+            let nf = ast.NamedFunc { docs, attributes, name, func }
+            return if is_static { .Static(nf) } else { .Method(nf) }
+        }
+    }
+    fail err_expected(t, "`constructor` or identifier", next)
+}
+
+priv fn parse_record(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Record)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .LeftBrace)?
+    let fields: Vec<ast.Field> = []
+    loop {
+        let d = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let n = parse_id(mut t)?
+        let _ = expect(mut t, .Colon)?
+        let ty = parse_type(mut t, 0)?
+        fields.push(ast.Field { docs: d, name: n, ty })
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightBrace)?
+            break
+        }
+    }
+    let span = name.span
+    ast.TypeDef { docs, attributes, name, ty: .Record(ast.Record { span, fields }) }
+}
+
+priv fn parse_variant(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Variant)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .LeftBrace)?
+    let cases: Vec<ast.Case> = []
+    loop {
+        let d = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let n = parse_id(mut t)?
+        let ty: Option<ast.Type> = .None
+        if eat(mut t, .LeftParen)? {
+            ty = .Some(parse_type(mut t, 0)?)
+            let _ = expect(mut t, .RightParen)?
+        }
+        cases.push(ast.Case { docs: d, name: n, ty })
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightBrace)?
+            break
+        }
+    }
+    let span = name.span
+    ast.TypeDef { docs, attributes, name, ty: .Variant(ast.Variant { span, cases }) }
+}
+
+priv fn parse_enum(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.TypeDef fails { ParseError } {
+    let _ = expect(mut t, .Enum)?
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .LeftBrace)?
+    let cases: Vec<ast.EnumCase> = []
+    loop {
+        let d = docs_of(mut t)?
+        if eat(mut t, .RightBrace)? {
+            break
+        }
+        let n = parse_id(mut t)?
+        cases.push(ast.EnumCase { docs: d, name: n })
+        if !eat(mut t, .Comma)? {
+            let _ = expect(mut t, .RightBrace)?
+            break
+        }
+    }
+    let span = name.span
+    ast.TypeDef { docs, attributes, name, ty: .Enum(ast.Enum { span, cases }) }
+}
+
+priv fn parse_named_func(mut t: Tokenizer, move docs: ast.Docs, move attributes: Vec<ast.Attribute>) -> ast.NamedFunc fails { ParseError } {
+    let name = parse_id(mut t)?
+    let _ = expect(mut t, .Colon)?
+    let func = parse_func(mut t)?
+    expect_semicolon(mut t)?
+    ast.NamedFunc { docs, attributes, name, func }
+}
+
+priv fn parse_func(mut t: Tokenizer) -> ast.Func fails { ParseError } {
+    let async_ = eat(mut t, .Async)?
+    let accessor: Option<(Span, AccessorKind)> = if async_ { .None } else { eat_accessor_token(mut t)? }
+    let span: Span = Span {}
+    let acc: Option<AccessorKind> = .None
+    if accessor is .Some((s, a)) {
+        span = s
+        acc = .Some(a)
+    } else {
+        span = expect(mut t, .Func)?
+    }
+    let _ = expect(mut t, .LeftParen)?
+    let params = parse_param_list(mut t)?
+    let result: Option<ast.Type> = if eat(mut t, .RArrow)? { .Some(parse_type(mut t, 0)?) } else { .None }
+    ast.Func { span, async_, accessor: acc, params, result }
+}
+
+/// Consumes `get` or `set` when a `(` follows it (`eat_accessor_token`).
+priv fn eat_accessor_token(mut t: Tokenizer) -> Option<(Span, AccessorKind)> fails { ParseError } {
+    let save = t.pos
+    let next = next_token(mut t)?
+    let .Some((span, tok)) = next else {
+        t.pos = save
+        return .None
+    }
+    if tok != Token.Id {
+        t.pos = save
+        return .None
+    }
+    let text = lex_id(t, span)?
+    let kind: AccessorKind = if text == "get" {
+        .Getter
+    } else if text == "set" {
+        .Setter
+    } else {
+        t.pos = save
+        return .None
+    }
+    let after = t.pos
+    if !eat(mut t, .LeftParen)? {
+        t.pos = save
+        return .None
+    }
+    t.pos = after
+    .Some((span, kind))
+}
+
+priv fn parse_id(mut t: Tokenizer) -> ast.Id fails { ParseError } {
+    let next = next_token(mut t)?
+    if next is .Some((span, tok)) {
+        if tok == Token.Id {
+            return ast.Id { name: lex_id(t, span)?, span }
+        }
+        if tok == Token.ExplicitId {
+            return ast.Id { name: lex_explicit_id(t, span)?, span }
+        }
+    }
+    fail err_expected(t, "an identifier or string", next)
+}
+
+priv fn parse_opt_version(mut t: Tokenizer) -> Option<(Span, Version)> fails { ParseError } {
+    if eat(mut t, .At)? {
+        .Some(parse_version(mut t)?)
+    } else {
+        .None
+    }
+}
+
+priv fn parse_version(mut t: Tokenizer) -> (Span, Version) fails { ParseError } {
+    let start = expect(mut t, .Integer)?.start
+    let _ = expect(mut t, .Period)?
+    let _ = expect(mut t, .Integer)?
+    let _ = expect(mut t, .Period)?
+    let end = expect(mut t, .Integer)?.end
+    let span = Span.new(start, end)
+    version_ids(mut t, .Minus, mut span)?
+    version_ids(mut t, .Plus, mut span)?
+    let text = t.get_span(span)
+    let v = Version.parse(text) catch {
+        VersionError { message } => fail ParseError.syntax(span, message)
+    }
+    (span, v)
+}
+
+priv fn eat_version_ids(mut t: Tokenizer, prefix: Token, mut end: Span) -> () fails { LexError } {
+    if !t.eat(prefix)? {
+        return
+    }
+    loop {
+        let save = t.pos
+        let next = t.next()?
+        if next is .Some((span, tok)) && (tok == Token.Id || tok == Token.Integer || tok == Token.Minus) {
+            end.end = span.end
+            continue
+        }
+        if next is .Some((_, tok2)) && tok2 == Token.Period {
+            let next2 = t.next()?
+            if next2 is .Some((span2, tok3)) && (tok3 == Token.Id || tok3 == Token.Integer || tok3 == Token.Minus) {
+                end.end = span2.end
+                continue
+            }
+        }
+        t.pos = save
+        break
+    }
+}
+
+/// The comments before the next token (`parse_docs`).
+pub fn parse_docs(mut t: Tokenizer) -> ast.Docs fails { LexError } {
+    let docs = ast.Docs {}
+    let started = false
+    loop {
+        let save = t.pos
+        let raw = t.next_raw()?
+        let .Some((span, token)) = raw else {
+            t.pos = save
+            break
+        }
+        if token == Token.Whitespace {
+            continue
+        }
+        if token != Token.Comment {
+            t.pos = save
+            break
+        }
+        let comment = t.get_span(span)
+        if !started {
+            if !docs.span.is_known() {
+                docs.span.end = span.start
+            }
+            docs.span.start = span.start
+            started = true
+        }
+        let trailing: u32 = 0
+        let i = comment.len()
+        while i > 0 {
+            let b = comment.byte(i - 1)
+            if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c {
+                trailing += 1
+                i -= 1
+            } else {
+                break
+            }
+        }
+        docs.span.end = span.end - trailing
+        docs.docs.push(comment)
+    }
+    docs
+}
+
+priv fn parse_type(mut t: Tokenizer, depth: u64) -> ast.Type fails { ParseError } {
+    let token = next_token(mut t)?
+    if depth >= MAX_TYPE_DEPTH {
+        let span = if token is .Some((s, _)) { s } else { t.eof_span() }
+        fail ParseError.syntax(span, "type nesting too deep")
+    }
+    let .Some((span, tok)) = token else {
+        fail err_expected(t, "a type", token)
+    }
+    match tok {
+        .U8 => .U8(span)
+        .U16 => .U16(span)
+        .U32 => .U32(span)
+        .U64 => .U64(span)
+        .S8 => .S8(span)
+        .S16 => .S16(span)
+        .S32 => .S32(span)
+        .S64 => .S64(span)
+        .F32 => .F32(span)
+        .F64 => .F64(span)
+        .Char => .Char(span)
+        .Tuple => {
+            let _ = expect(mut t, .LessThan)?
+            let types: Vec<ast.Type> = []
+            loop {
+                let _ = docs_of(mut t)?
+                if eat(mut t, .GreaterThan)? {
+                    break
+                }
+                types.push(parse_type(mut t, depth + 1)?)
+                if !eat(mut t, .Comma)? {
+                    let _ = expect(mut t, .GreaterThan)?
+                    break
+                }
+            }
+            .Tuple { span, types }
+        }
+        .Bool => .Bool(span)
+        .String_ => .String(span)
+        .List => {
+            let _ = expect(mut t, .LessThan)?
+            let ty = parse_type(mut t, depth + 1)?
+            let size: Option<u32> = .None
+            if eat(mut t, .Comma)? {
+                let number = next_token(mut t)?
+                if number is .Some((nspan, ntok)) && ntok == Token.Integer {
+                    let text = t.get_span(nspan)
+                    let n = std.num.parse_u64(text) catch {
+                        _ => std.u64.MAX
+                    }
+                    if n > std.u32.MAX.to_u64() {
+                        fail ParseError.syntax(nspan, "invalid list size: number too large to fit in target type")
+                    }
+                    size = .Some(n.to_u32())
+                } else {
+                    fail err_expected(t, "fixed-length", number)
+                }
+            }
+            let _ = expect(mut t, .GreaterThan)?
+            if size is .Some(n) {
+                .FixedLengthList { span, ty: Box.new(ty), size: n }
+            } else {
+                .List { span, ty: Box.new(ty) }
+            }
+        }
+        .Map => {
+            let _ = expect(mut t, .LessThan)?
+            let key = parse_type(mut t, depth + 1)?
+            let _ = expect(mut t, .Comma)?
+            let value = parse_type(mut t, depth + 1)?
+            let _ = expect(mut t, .GreaterThan)?
+            .Map { span, key: Box.new(key), value: Box.new(value) }
+        }
+        .Option_ => {
+            let _ = expect(mut t, .LessThan)?
+            let ty = parse_type(mut t, depth + 1)?
+            let _ = expect(mut t, .GreaterThan)?
+            .Option { span, ty: Box.new(ty) }
+        }
+        .Result_ => {
+            let ok: Option<Box<ast.Type>> = .None
+            let err: Option<Box<ast.Type>> = .None
+            if eat(mut t, .LessThan)? {
+                if eat(mut t, .Underscore)? {
+                    let _ = expect(mut t, .Comma)?
+                    err = .Some(Box.new(parse_type(mut t, depth + 1)?))
+                } else {
+                    ok = .Some(Box.new(parse_type(mut t, depth + 1)?))
+                    if eat(mut t, .Comma)? {
+                        err = .Some(Box.new(parse_type(mut t, depth + 1)?))
+                    }
+                }
+                let _ = expect(mut t, .GreaterThan)?
+            }
+            .Result { span, ok, err }
+        }
+        .Future => {
+            let ty: Option<Box<ast.Type>> = .None
+            if eat(mut t, .LessThan)? {
+                ty = .Some(Box.new(parse_type(mut t, depth + 1)?))
+                let _ = expect(mut t, .GreaterThan)?
+            }
+            .Future { span, ty }
+        }
+        .Stream => {
+            let ty: Option<Box<ast.Type>> = .None
+            if eat(mut t, .LessThan)? {
+                ty = .Some(Box.new(parse_type(mut t, depth + 1)?))
+                let _ = expect(mut t, .GreaterThan)?
+            }
+            .Stream { span, ty }
+        }
+        .ErrorContext => .ErrorContext(span)
+        .Own => {
+            let _ = expect(mut t, .LessThan)?
+            let resource = parse_id(mut t)?
+            let _ = expect(mut t, .GreaterThan)?
+            .Handle(.Own { resource })
+        }
+        .Borrow => {
+            let _ = expect(mut t, .LessThan)?
+            let resource = parse_id(mut t)?
+            let _ = expect(mut t, .GreaterThan)?
+            .Handle(.Borrow { resource })
+        }
+        .Id => .Name(ast.Id { name: lex_id(t, span)?, span })
+        .ExplicitId => .Name(ast.Id { name: lex_explicit_id(t, span)?, span })
+        _ => fail err_expected(t, "a type", token)
+    }
+}
+
+priv fn parse_attributes(mut t: Tokenizer) -> Vec<ast.Attribute> fails { ParseError } {
+    let ret: Vec<ast.Attribute> = []
+    while eat(mut t, .At)? {
+        let id = parse_id(mut t)?
+        if id.name == "since" {
+            let _ = expect(mut t, .LeftParen)?
+            eat_id(mut t, "version")?
+            let _ = expect(mut t, .Equals)?
+            let (_, version) = parse_version(mut t)?
+            let _ = expect(mut t, .RightParen)?
+            ret.push(.Since { span: id.span, version })
+        } else if id.name == "unstable" {
+            let _ = expect(mut t, .LeftParen)?
+            eat_id(mut t, "feature")?
+            let _ = expect(mut t, .Equals)?
+            let feature = parse_id(mut t)?
+            let _ = expect(mut t, .RightParen)?
+            ret.push(.Unstable { span: id.span, feature })
+        } else if id.name == "deprecated" {
+            let _ = expect(mut t, .LeftParen)?
+            eat_id(mut t, "version")?
+            let _ = expect(mut t, .Equals)?
+            let (_, version) = parse_version(mut t)?
+            let _ = expect(mut t, .RightParen)?
+            ret.push(.Deprecated { span: id.span, version })
+        } else if id.name == "external-id" {
+            let _ = expect(mut t, .LeftParen)?
+            let span = expect(mut t, .StringLiteral)?
+            let _ = expect(mut t, .RightParen)?
+            ret.push(.ExternalId { span: id.span, id: lex_string(t, span)? })
+        } else {
+            fail ParseError.syntax(id.span, "unknown attribute `${id.name}`")
+        }
+    }
+    ret
+}
+
+priv fn eat_id(mut t: Tokenizer, expected: str) -> () fails { ParseError } {
+    let id = parse_id(mut t)?
+    if id.name != expected {
+        fail ParseError.syntax(id.span, "expected `$expected`, found `${id.name}`")
+    }
+}
+
+/// A use path given as text, such as a world name passed to `select_world` (`ParsedUsePath`).
+pub enum ParsedUsePath {
+    Name(str)
+    Package(PackageName, str)
+}
+
+/// Parses `a`, `a:b/c` or `a:b/c@1.2.3` (`parse_use_path`).
+pub fn parse_use_path(s: str) -> ParsedUsePath fails { Error } {
+    let t = Tokenizer.new(s, 0) catch {
+        e => fail Error.of_parse(ParseError.Lex(e))
+    }
+    let path = parse_use_path_ast(mut t) catch {
+        e => fail Error.of_parse(e)
+    }
+    let rest = t.next() catch {
+        e3 => fail Error.of_parse(ParseError.Lex(e3))
+    }
+    if rest.is_some() {
+        fail Error.message("trailing tokens in path specifier")
+    }
+    match path {
+        .Id(id) => .Name(id.name.clone())
+        .Package { id, name } => .Package(id.package_name(), name.name.clone())
+    }
+}

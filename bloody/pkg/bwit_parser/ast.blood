@@ -1,0 +1,311 @@
+namespace bwit_parser.ast
+
+// The syntax tree of a WIT file (the types of `ast.rs`). The parser that builds it is in
+// `parse.blood`, and `ast_resolve.blood` turns it into an `UnresolvedPackage`. Names are owned
+// strings where Rust borrows from the source.
+
+/// A name as written, with its span (`Id`).
+pub struct Id {
+    pub name: str
+    pub span: bwit_parser.Span
+}
+
+/// The comments before an item, as written (`Docs`).
+pub struct Docs {
+    pub docs: Vec<str> = []
+    pub span: bwit_parser.Span = bwit_parser.Span {}
+}
+
+/// `namespace:name@version` as written (`PackageName`).
+pub struct PackageName {
+    pub docs: Docs
+    pub span: bwit_parser.Span
+    pub r#namespace: Id
+    pub name: Id
+    pub version: Option<(bwit_parser.Span, bwit_parser.Version)>
+}
+
+pub fn PackageName.package_name(p: PackageName) -> bwit_parser.PackageName {
+    bwit_parser.PackageName {
+        r#namespace: p.r#namespace.name.clone()
+        name: p.name.name.clone()
+        version: if p.version is .Some((_, v)) { .Some(v.clone()) } else { .None }
+    }
+}
+
+/// One file, or one nested `package x { }` block (`PackageFile`).
+pub struct PackageFile {
+    pub package_id: Option<PackageName>
+    pub decl_list: DeclList
+}
+
+/// Everything in a package's scope except its `package` header (`DeclList`).
+pub struct DeclList {
+    pub items: Vec<AstItem> = []
+}
+
+pub enum AstItem {
+    Interface(Interface)
+    World(World)
+    Use(ToplevelUse)
+    Package(PackageFile)
+}
+
+/// `use a:b/c as d;` at the top of a file (`ToplevelUse`).
+pub struct ToplevelUse {
+    pub span: bwit_parser.Span
+    pub attributes: Vec<Attribute>
+    pub item: UsePath
+    pub as_: Option<Id>
+}
+
+pub struct World {
+    pub docs: Docs
+    pub attributes: Vec<Attribute>
+    pub name: Id
+    pub items: Vec<WorldItem>
+}
+
+pub enum WorldItem {
+    Import(Extern)
+    Export(Extern)
+    Use(Use)
+    Type(TypeDef)
+    Include(Include)
+}
+
+/// The body of an `import` or `export` (`Import`, `Export`).
+pub struct Extern {
+    pub docs: Docs
+    pub attributes: Vec<Attribute>
+    pub kind: ExternKind
+}
+
+pub enum ExternKind {
+    Interface(Id, Vec<InterfaceItem>)
+    Path(UsePath)
+    Func(Id, Func)
+    /// `label: use-path`: a named import or export that implements an interface.
+    NamedPath(Id, UsePath)
+}
+
+pub fn ExternKind.span(k: ExternKind) -> bwit_parser.Span {
+    match k {
+        .Interface(id, _) => id.span
+        .Path(p) => match p {
+            .Id(id) => id.span
+            .Package { name, .. } => name.span
+        }
+        .Func(id, _) => id.span
+        .NamedPath(id, _) => id.span
+    }
+}
+
+pub struct Interface {
+    pub docs: Docs
+    pub attributes: Vec<Attribute>
+    pub name: Id
+    pub items: Vec<InterfaceItem>
+}
+
+/// What a `use` path names: a world, an interface, or not known yet (`WorldOrInterface`).
+@derive(Copy, Eq)
+pub enum WorldOrInterface {
+    World
+    Interface
+    Unknown
+}
+
+pub enum InterfaceItem {
+    TypeDef(TypeDef)
+    Func(NamedFunc)
+    Use(Use)
+}
+
+pub struct Use {
+    pub attributes: Vec<Attribute>
+    pub from: UsePath
+    pub names: Vec<UseName>
+}
+
+pub enum UsePath {
+    Id(Id)
+    Package { id: PackageName, name: Id }
+}
+
+pub fn UsePath.name(p: UsePath) -> Id {
+    match p {
+        .Id(id) => id.clone()
+        .Package { name, .. } => name.clone()
+    }
+}
+
+pub struct UseName {
+    pub name: Id
+    pub as_: Option<Id>
+}
+
+pub struct Include {
+    pub from: UsePath
+    pub attributes: Vec<Attribute>
+    pub names: Vec<IncludeName>
+}
+
+pub struct IncludeName {
+    pub name: Id
+    pub as_: Id
+}
+
+pub struct TypeDef {
+    pub docs: Docs
+    pub attributes: Vec<Attribute>
+    pub name: Id
+    pub ty: Type
+}
+
+/// A type as written (`ast::Type`).
+pub enum Type {
+    Bool(bwit_parser.Span)
+    U8(bwit_parser.Span)
+    U16(bwit_parser.Span)
+    U32(bwit_parser.Span)
+    U64(bwit_parser.Span)
+    S8(bwit_parser.Span)
+    S16(bwit_parser.Span)
+    S32(bwit_parser.Span)
+    S64(bwit_parser.Span)
+    F32(bwit_parser.Span)
+    F64(bwit_parser.Span)
+    Char(bwit_parser.Span)
+    String(bwit_parser.Span)
+    Name(Id)
+    List { span: bwit_parser.Span, ty: Box<Type> }
+    Map { span: bwit_parser.Span, key: Box<Type>, value: Box<Type> }
+    FixedLengthList { span: bwit_parser.Span, ty: Box<Type>, size: u32 }
+    Handle(Handle)
+    Resource(Resource)
+    Record(Record)
+    Flags(Flags)
+    Variant(Variant)
+    Tuple { span: bwit_parser.Span, types: Vec<Type> }
+    Enum(Enum)
+    Option { span: bwit_parser.Span, ty: Box<Type> }
+    Result { span: bwit_parser.Span, ok: Option<Box<Type>>, err: Option<Box<Type>> }
+    Future { span: bwit_parser.Span, ty: Option<Box<Type>> }
+    Stream { span: bwit_parser.Span, ty: Option<Box<Type>> }
+    ErrorContext(bwit_parser.Span)
+}
+
+pub fn Type.span(t: Type) -> bwit_parser.Span {
+    match t {
+        .Bool(s) | .U8(s) | .U16(s) | .U32(s) | .U64(s) | .S8(s) | .S16(s) | .S32(s) => s
+        .S64(s) | .F32(s) | .F64(s) | .Char(s) | .String(s) | .ErrorContext(s) => s
+        .Name(id) => id.span
+        .List { span, .. } => span
+        .Map { span, .. } => span
+        .FixedLengthList { span, .. } => span
+        .Handle(h) => match h {
+            .Own { resource } => resource.span
+            .Borrow { resource } => resource.span
+        }
+        .Resource(r) => r.span
+        .Record(r) => r.span
+        .Flags(f) => f.span
+        .Variant(v) => v.span
+        .Tuple { span, .. } => span
+        .Enum(e) => e.span
+        .Option { span, .. } => span
+        .Result { span, .. } => span
+        .Future { span, .. } => span
+        .Stream { span, .. } => span
+    }
+}
+
+pub enum Handle {
+    Own { resource: Id }
+    Borrow { resource: Id }
+}
+
+pub struct Resource {
+    pub span: bwit_parser.Span
+    pub funcs: Vec<ResourceFunc>
+}
+
+pub enum ResourceFunc {
+    Method(NamedFunc)
+    Static(NamedFunc)
+    Constructor(NamedFunc)
+}
+
+pub fn ResourceFunc.named_func(f: ResourceFunc) -> NamedFunc {
+    match f {
+        .Method(n) => n.clone()
+        .Static(n) => n.clone()
+        .Constructor(n) => n.clone()
+    }
+}
+
+pub struct Record {
+    pub span: bwit_parser.Span
+    pub fields: Vec<Field>
+}
+
+pub struct Field {
+    pub docs: Docs
+    pub name: Id
+    pub ty: Type
+}
+
+pub struct Flags {
+    pub span: bwit_parser.Span
+    pub flags: Vec<Flag>
+}
+
+pub struct Flag {
+    pub docs: Docs
+    pub name: Id
+}
+
+pub struct Variant {
+    pub span: bwit_parser.Span
+    pub cases: Vec<Case>
+}
+
+pub struct Case {
+    pub docs: Docs
+    pub name: Id
+    pub ty: Option<Type>
+}
+
+pub struct Enum {
+    pub span: bwit_parser.Span
+    pub cases: Vec<EnumCase>
+}
+
+pub struct EnumCase {
+    pub docs: Docs
+    pub name: Id
+}
+
+pub struct NamedFunc {
+    pub docs: Docs
+    pub attributes: Vec<Attribute>
+    pub name: Id
+    pub func: Func
+}
+
+pub struct Func {
+    pub span: bwit_parser.Span
+    pub async_: bool
+    pub accessor: Option<bwit_parser.AccessorKind>
+    pub params: Vec<(Id, Type)>
+    pub result: Option<Type>
+}
+
+/// `@since`, `@unstable`, `@deprecated` and `@external-id` (`Attribute`).
+pub enum Attribute {
+    Since { span: bwit_parser.Span, version: bwit_parser.Version }
+    Unstable { span: bwit_parser.Span, feature: Id }
+    Deprecated { span: bwit_parser.Span, version: bwit_parser.Version }
+    ExternalId { span: bwit_parser.Span, id: str }
+}

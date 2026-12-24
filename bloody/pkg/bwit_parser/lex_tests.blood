@@ -1,0 +1,114 @@
+namespace bwit_parser
+
+// The tests of `ast/lex.rs`.
+
+priv fn id_ok(s: str) -> bool {
+    (try validate_id(0, s)).is_ok()
+}
+
+test "test_validate_id" {
+    for ok in ["apple", "apple-pear", "apple-pear-grape", "a0", "a", "a-a", "bool", "APPLE", "APPLE-PEAR", "APPLE-PEAR-GRAPE", "apple-PEAR-grape", "APPLE-pear-GRAPE", "ENOENT", "is-XML", "apple-0", "a0-000-3d4a-54FF"] {
+        assert id_ok(ok)
+    }
+    for bad in ["", "0", "%", "$$", "0a", ".", "·", "a a", "_", "-", "a-", "-a", "Apple", "applE", "-apple-pear", "apple-pear-", "apple_pear", "apple.pear", "apple pear", "apple/pear", "apple|pear", "apple-Pear", "()()", "*", "apple\u{5f3}pear", "apple\u{200c}pear", "apple\u{200d}pear", "apple--pear", "_apple", "apple_", "_Znwj", "__i386", "__i386__", "Москва", "garçon-hühnervögel-Москва-東京", "a0-000-3d4A-54Ff", "😼", "\u{212b}"] {
+        assert !id_ok(bad)
+    }
+}
+
+priv fn collect(s: str) -> Vec<Token> fails { LexError } {
+    let t = Tokenizer.new(s, 0)?
+    let tokens: Vec<Token> = []
+    while t.next()? is .Some((_, tok)) {
+        tokens.push(tok)
+    }
+    tokens
+}
+
+priv fn tokens_are(s: str, expected: Vec<Token>) -> bool {
+    let r = try collect(s)
+    match r {
+        .Ok(v) => v == expected
+        .Err(_) => false
+    }
+}
+
+test "test_tokenizer" {
+    assert tokens_are("", [])
+    assert tokens_are("_", [Token.Underscore])
+    for one in ["apple", "apple-pear", "apple--pear", "apple-Pear", "apple-pear-grape", "_a_p_p_l_e_", "garçon", "hühnervögel", "москва", "東京", "garçon-hühnervögel-москва-東京", "a0", "a", "APPLE", "APPLE-PEAR", "APPLE-PEAR-GRAPE", "apple-PEAR-grape", "APPLE-pear-GRAPE", "ENOENT", "is-XML"] {
+        assert tokens_are(one, [Token.Id])
+    }
+    assert tokens_are("apple pear", [Token.Id, Token.Id])
+    assert tokens_are("%a", [Token.ExplicitId])
+    assert tokens_are("%a-a", [Token.ExplicitId])
+    assert tokens_are("%bool", [Token.ExplicitId])
+    assert tokens_are("%", [Token.ExplicitId])
+    assert tokens_are("func", [Token.Func])
+    assert tokens_are("a: func()", [Token.Id, Token.Colon, Token.Func, Token.LeftParen, Token.RightParen])
+    assert tokens_are("resource", [Token.Resource])
+    assert tokens_are("own", [Token.Own])
+    assert tokens_are("own<some-id>", [Token.Own, Token.LessThan, Token.Id, Token.GreaterThan])
+    assert tokens_are("borrow", [Token.Borrow])
+    assert tokens_are("borrow<some-id>", [Token.Borrow, Token.LessThan, Token.Id, Token.GreaterThan])
+    for bad in ["\u{149}", "\u{673}", "\u{17a3}", "\u{17a4}", "\u{202a}", "\u{2068}", "\u{0}", "\u{b}", "\u{c}", "\u{85}"] {
+        assert (try collect(bad)).is_err()
+    }
+}
+
+priv fn lex_string_literal(s: str) -> str fails { LexError } {
+    let t = Tokenizer.new(s, 0)?
+    let next = t.next()?
+    let .Some((span, tok)) = next else {
+        return "<no token>"
+    }
+    if tok != Token.StringLiteral {
+        return "<not a string>"
+    }
+    if t.next()?.is_some() {
+        return "<extra tokens>"
+    }
+    t.string_literal(span)?
+}
+
+priv fn string_ok(s: str, expected: str) -> bool {
+    let r = try lex_string_literal(s)
+    match r {
+        .Ok(v) => v == expected
+        .Err(_) => false
+    }
+}
+
+priv fn string_err(s: str, expected: LexError) -> bool {
+    let r = try lex_string_literal(s)
+    match r {
+        .Ok(_) => false
+        .Err(e) => e == expected
+    }
+}
+
+test "test_strings" {
+    assert string_ok("\"\"", "")
+    assert string_ok("\"a\"", "a")
+    assert string_ok("\"a b c\"", "a b c")
+    assert string_ok("\"\\\"\"", "\"")
+    assert string_ok("\"\\t\"", "\t")
+    assert string_ok("\"\\n\"", "\n")
+    assert string_ok("\"\\r\"", "\r")
+    assert string_ok("\"\\\\\"", "\\")
+    assert string_err("\"\\h\"", LexError.InvalidStringEscape(2, 'h'))
+    assert string_ok("\"\\00\"", "\u{0}")
+    assert string_ok("\"\\01\"", "\u{1}")
+    assert string_ok("\"\\0f\"", "\u{f}")
+    assert string_err("\"\\0_1\"", LexError.InvalidHexDigit(3, '_'))
+    assert string_err("\"\\0g\"", LexError.InvalidHexDigit(3, 'g'))
+    assert string_err("\"\\ff\"", LexError.InvalidUtf8(0, "invalid utf-8 sequence of 1 bytes from index 0"))
+    assert string_ok("\"\\u{0}\"", "\u{0}")
+    assert string_ok("\"\\u{1}\"", "\u{1}")
+    assert string_ok("\"\\u{1_2_3_f}\"", "\u{123f}")
+    assert string_err("\"\\u0000\"", LexError.WantedChar(3, '{'))
+    assert string_err("\"\\u{0h\"", LexError.WantedChar(5, '}'))
+    assert string_err("\"\\u{1_}\"", LexError.LoneUnderscore(4))
+    assert string_err("\"\\u{fffffffffffffffffffff}\"", LexError.NumberTooBig(12))
+    assert string_err("\"\\u{ffff_ffff}\"", LexError.InvalidUnicodeValue(2, std.u32.MAX))
+    assert string_err("\"\t\"", LexError.InvalidStringElement(1, '\t'))
+}
