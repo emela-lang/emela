@@ -91,6 +91,13 @@ Reading and writing follow `lsp-server` 0.10:
 - A body with an `id` and a `method` is a request; with an `id` and a `result` or `error`, a
   response; with a `method`, a notification. An `id` that is not an integer or a string reads as
   absent. `"jsonrpc"` and unknown keys are ignored and `"params": null` means no params.
+- A number that `serde_json` cannot hold in an `f64` (`1e400`, a 400-digit integer, an exponent
+  past `i32`) makes the body malformed, with `lsp-server`'s message: ``malformed LSP payload
+  `Error("number out of range", line: 1, column: 73)`: "<the body, as Rust's Debug writes
+  it>"``, the line and column (in bytes) being where `serde_json` stops. Other bodies that are
+  not JSON are malformed too, but their message is not `serde_json`'s.
+- When a body is malformed, `StdioConnection` still hands over the messages read before it; the
+  next `recv` fails, as `lsp-server`'s reader stops at it.
 - Messages are written with `"jsonrpc":"2.0"` first, then `id`, then `method` and `params` (left
   out when `null`), or `result` or `error`.
 - Header lines end in `\r\n`; a header is `Name: value`; names compare without ASCII case; headers
@@ -123,12 +130,56 @@ answered with `RequestCancelled` (-32800) instead. The drivers read every messag
 available, apply the cancels among them first (`Server.note_cancels`), and then handle them in
 order, so a request queued behind a slow one can be cancelled.
 
-Answer a request with `Server.respond`. `Request.respond { p: P => result }` decodes the params as
-`P` and answers with the result, or with `InvalidParams` when they do not decode;
-`Request.respond_result` takes a handler that returns `Result<R, jsonrpc.RpcError>`. A closure can
+Answer a request with `Server.respond`. `Request.respond { p: P => result }` reads the params as
+`P` (below) and answers with the result, or with `InvalidParams` (`invalid params: <message>`)
+when they do not read; `Request.respond_result` takes a handler that returns
+`Result<R, jsonrpc.RpcError>`. A closure can
 capture the application's state by `mut` and use the services of the code that calls the driver,
 so handlers can read files. `Server.notify`, `Server.request`, `Server.publish_diagnostics`,
 `Server.log_message`, `Server.create_progress` and `Server.progress` send to the client.
+
+## Reading params
+
+`Any.read_params<P>(method)` reads params as `lsp-types` reads the params of `method` through
+`serde_json::from_value`, and fails with the message `serde_json` reports (`ParamsError`).
+`Request.respond`, `Request.params_as` and `Notification.params_as` use it. So a server accepts
+and refuses the same params as one built on `lsp-server` and `lsp-types`, and its
+`InvalidParams` errors carry the same text:
+
+| Params | Message |
+|---|---|
+| `{}` for `textDocument/hover` | ``missing field `textDocument` `` |
+| `null` | `invalid type: null, expected struct HoverParams` |
+| `"line": "5"` | `invalid type: string "5", expected u32` |
+| `"line": -1` | ``invalid value: integer `-1`, expected u32`` |
+| `"line": 1e2` | ``invalid type: floating point `100.0`, expected u32`` |
+| `"value": "loud"` for `$/setTrace` | ``unknown variant `loud`, expected one of `off`, `messages`, `verbose` `` |
+| `"workDoneToken": true` | `data did not match any variant of untagged enum NumberOrString` |
+| `[]` for `textDocument/prepareRename` | `invalid length 0, expected struct TextDocumentPositionParams with 2 elements` |
+| `"uri": "file:///a b"` | `unexpected character at index 9` |
+
+The params of the client-to-server methods this package has types for are described in
+`params_table.blood` (generated from the `lsp-types` sources); for another method the params are
+decoded as `P` directly and the message is `std.json.Bad`'s. What the reading follows:
+
+- An object's duplicate key keeps its last value in the place of the first (`serde_json` with
+  `preserve_order`). Unknown keys are ignored.
+- A struct reads its known keys in the order of the object and fails at the first value that does
+  not read; then it reports the first missing field in declaration order, skipping `Option`s and
+  fields with defaults; then its flattened mixins (`workDoneToken`, `textDocument` and `position`
+  in `HoverParams`, ...) read the keys it left, in the same way.
+- A struct without flattened fields also reads from an array, one element per field.
+- Numbers are classified as `serde_json` parses them (`u64`, negative `i64`, else `f64`; `-0` is
+  `-0.0`), and floats are written as `serde_json` writes them.
+- A string in a message is written with Rust's `Debug` escapes (`"caf\u{301}"`).
+- An enum is a string or an object with one key whose value is `null`; an untagged union tries
+  its variants in order; `tagSupport` also reads `true` and `false`.
+- A URI must parse as `fluent-uri` 0.1.4 parses a URI reference; its errors name a byte index.
+- No message ends in `at line L column C`: `serde_json` adds that only when it parses text, and
+  params are read from a parsed value.
+
+The params are then written again in the shape `lsp-types` writes (duplicate keys merged, arrays
+turned into objects, `tagSupport: true` as an object) and decoded as `P`.
 
 ## Why not `pkg/jsonrpc` for messages
 
@@ -148,8 +199,8 @@ after `"jsonrpc"`. Framing is not in `pkg/jsonrpc` at all.
 - In `ClientCapabilities`, the per-feature capabilities of completion, signature help, document
   symbols, code actions, folding, semantic tokens, inlay hints, diagnostics, workspace symbols,
   file operations and `showMessage` are kept as `Any`; decode them with `Any.decode` into your own
-  type. `lsp-types` also reads `tagSupport: true` or `false`; `DiagnosticTagSupport` reads only
-  the object form.
+  type. `lsp-types` also reads `tagSupport: true` or `false`; `DiagnosticTagSupport` decoded
+  directly reads only the object form (`Any.read_params` turns the others into it).
 - Batches (JSON arrays of messages), which LSP does not use.
 - Concurrency: the server handles one message at a time.
 
@@ -167,9 +218,19 @@ The expected text comes from `oracle/`, a Rust program that writes each case wit
 `lsp-server`. `python3 oracle/check.py` runs it and checks that every line it prints appears
 verbatim in the tests.
 
+Reading params is checked against the oracle's `params-stdin` mode, which reads each case as
+`lsp-server` reads a message and the params with `serde_json::from_value`: the cases in
+`params_tests.blood`, and `testdata/params.tsv`, written by `oracle/params_cases.py`. That
+script builds about ten thousand cases (a valid example for every method, and every value in it
+replaced by nulls, booleans, numbers, strings, arrays and objects, removed, duplicated or written
+as an array) and commits a sample of 751: one case per method and message shape, and one accepted
+case per method and kind of change. `--full PATH` writes them all for a one-off check. `oracle/params_table.py` writes `params_table.blood` from the `lsp-types` sources;
+`check.py` also checks that both generated files are up to date.
+
 ## License
 
 Licensed under either of the MIT license (`LICENSE-MIT`) or the Apache License 2.0
 (`LICENSE-APACHE`), at your option.
 
-This package is a port of `lsp-types` and `lsp-server`; their notices are in `NOTICE.md`.
+This package is a port of `lsp-types` and `lsp-server`, and of parts of `serde`, `serde_json`,
+`fluent-uri` and the Rust standard library; their notices are in `NOTICE.md`.

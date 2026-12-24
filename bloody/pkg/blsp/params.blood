@@ -1,0 +1,915 @@
+/// Reading params as `lsp-types` 0.97 reads them through `serde_json` 1.0 (`from_value`, with
+/// `serde`'s derives), so a server gets the same params, and the same error text when they do not
+/// read, as a Rust server built on `lsp-server` and `lsp-types`.
+///
+/// `params_table.blood` describes the `lsp-types` params of the methods a client sends (structs,
+/// their flattened mixins, untagged unions, enums, options, lists, maps, URIs and numbers), and
+/// `read_params` walks the params along it as `serde` would. The walk fails with the message
+/// `serde_json` reports: the first error in the order `serde` meets them. When the walk accepts
+/// the params, it writes them again in the shape that `blsp`'s types read, which is the shape
+/// `lsp-types` writes (duplicate keys merged, structs written as arrays turned into objects,
+/// `tagSupport: true` written as an object), and that text is decoded as the Blood type.
+///
+/// The rules the walk follows, with where they come from:
+///
+/// - A JSON object keeps the last value of a duplicate key in the place of the first
+///   (`serde_json::Map` with `preserve_order`, which `emela-driver` turns on).
+/// - Numbers are classified as `serde_json` parses them: an integer that fits is a `u64`, or an
+///   `i64` when negative; anything else is an `f64`, computed by `serde_json`'s `f64_from_parts`
+///   (it is not correctly rounded without `float_roundtrip`); `-0` is the float `-0.0`.
+/// - A struct reads its known keys in the order of the object, failing at the first value that
+///   does not read, then reports the first missing field in declaration order
+///   (`missing field `x``), skipping `Option` fields and fields with `#[serde(default)]`.
+///   Unknown keys are ignored. A struct with a `#[serde(flatten)]` field passes the keys it does
+///   not know, in order, to its flattened structs and maps, which read after its own fields.
+/// - A struct without flattened fields also reads from an array, one element per field (not the
+///   struct variant of an untagged enum).
+/// - `invalid type: <what>, expected <what>` names the JSON value as `serde_json`'s
+///   `Unexpected` does (`null`, `boolean `true``, `integer `5``, `floating point `1.5``, `string
+///   "x"` with Rust's `Debug` escapes, `sequence`, `map`) and the type as its visitor does (`u32`,
+///   `a string`, `a boolean`, `a sequence`, `a map`, `struct Position`, `string or map` for an
+///   enum, `unit` for the value of an enum written as a map).
+/// - An integer out of range is `invalid value: integer `-1`, expected u32`; an enum is a string
+///   or a map with one key (`unknown variant `x`, expected one of `a`, `b`, `c``); an untagged
+///   union tries its variants in order (`data did not match any variant of untagged enum X`).
+/// - A URI must parse as `fluent-uri` 0.1.4 parses a URI reference
+///   (`unexpected character at index 3`; see `uri_check.blood`).
+/// - `serde_json` adds ` at line L column C` only to errors from parsing text; `from_value` has no
+///   position, so no message here carries one.
+namespace blsp
+
+/// Why params do not read: the message `serde_json` reports for them.
+@derive(std.Eq, std.Show)
+pub struct ParamsError {
+    pub message: str
+}
+
+/// Reads `a` as the params of `method` (a request or a notification), as `lsp-types` reads them,
+/// and decodes them as `P`.
+///
+/// For a method that `params_table.blood` does not know, the params are decoded as `P` directly
+/// and the message is `std.json.Bad`'s.
+pub fn Any.read_params<P: std.Json>(a: Any, method: str) -> P fails { ParamsError } {
+    let shapes: Shapes = Shapes.load()
+    let text: str = match shapes.method(method) {
+        .Some(root) => {
+            let v: std.json.Value = std.json.decode<std.json.Value>(a.json) catch {
+                std.json.Bad { at, field, expected, found } => {
+                    let bad = std.json.Bad { at, field, expected, found }
+                    fail ParamsError { message: bad.format() }
+                }
+            }
+            let out: str = ""
+            try {
+                walk(shapes, root, v, false, mut out)?
+            } catch {
+                Reject { message } => fail ParamsError { message },
+            }
+            out
+        }
+        .None => a.json.clone(),
+    }
+    try {
+        std.json.decode<P>(text)?
+    } catch {
+        std.json.Bad { at, field, expected, found } => {
+            let bad = std.json.Bad { at, field, expected, found }
+            fail ParamsError { message: bad.format() }
+        },
+    }
+}
+
+/// A walk that failed, with `serde_json`'s message.
+priv struct Reject {
+    message: str
+}
+
+/// The parsed table: the line of every type (indexed by its number; the primitives have none)
+/// and the methods.
+priv struct Shapes {
+    lines: Vec<str>
+    method_names: Vec<str>
+    method_types: Vec<u64>
+}
+
+/// The type numbers below `FIRST_SHAPE` are primitives.
+priv const PRIM_U32: u64 = 0
+priv const PRIM_I32: u64 = 1
+priv const PRIM_BOOL: u64 = 2
+priv const PRIM_STRING: u64 = 3
+priv const PRIM_URI: u64 = 4
+priv const PRIM_VALUE: u64 = 5
+priv const PRIM_U64: u64 = 6
+priv const FIRST_SHAPE: u64 = 7
+
+priv fn Shapes.load() -> Shapes {
+    let lines: Vec<str> = []
+    for _ in 0..FIRST_SHAPE {
+        lines.push("")
+    }
+    let method_names: Vec<str> = []
+    let method_types: Vec<u64> = []
+    for line in SHAPES.lines() {
+        if line.starts_with("m ") {
+            let parts: Vec<str> = line.split(" ")
+            method_names.push(parts[1].clone())
+            method_types.push(num(parts[2]))
+        } else if !line.is_empty() {
+            lines.push(line.clone())
+        }
+    }
+    Shapes { lines, method_names, method_types }
+}
+
+/// The type of the params of `method`.
+priv fn Shapes.method(s: Shapes, method: str) -> Option<u64> {
+    for i in 0..s.method_names.len() {
+        if s.method_names[i] == method {
+            return .Some(s.method_types[i])
+        }
+    }
+    .None
+}
+
+priv enum Shape {
+    Prim(u64)
+    Struct { name: str, fields: Vec<Field> }
+    Untagged { name: str, variants: Vec<str> }
+    Enum { name: str, variants: Vec<str> }
+    Opt(u64)
+    Seq(u64)
+    Map(u64)
+    Array { item: u64, len: u64 }
+}
+
+/// A struct field: its key (`-` when flattened), type and flags (see `params_table.blood`).
+priv struct Field {
+    key: str
+    ty: u64
+    flags: str
+}
+
+priv fn Field.has(f: Field, flag: str) -> bool {
+    f.flags.contains(flag)
+}
+
+priv fn num(s: str) -> u64 {
+    std.num.parse_u64(s) ?? 0
+}
+
+priv fn Shapes.get(s: Shapes, id: u64) -> Shape {
+    if id < FIRST_SHAPE {
+        return .Prim(id)
+    }
+    let parts: Vec<str> = s.lines[id].split(" ")
+    let kind: str = parts[1].clone()
+    if kind == "O" {
+        return .Opt(num(parts[2]))
+    }
+    if kind == "V" {
+        return .Seq(num(parts[2]))
+    }
+    if kind == "M" {
+        return .Map(num(parts[2]))
+    }
+    if kind == "A" {
+        return .Array { item: num(parts[2]), len: num(parts[3]) }
+    }
+    let name: str = parts[2].clone()
+    let rest: Vec<str> = []
+    for i in 3..parts.len() {
+        rest.push(parts[i].clone())
+    }
+    if kind == "U" {
+        return .Untagged { name, variants: rest }
+    }
+    if kind == "E" {
+        return .Enum { name, variants: rest }
+    }
+    let fields: Vec<Field> = []
+    for r in rest {
+        let f: Vec<str> = r.split(":")
+        let flags: str = if f.len() > 2 { f[2].clone() } else { "" }
+        fields.push(Field { key: f[0].clone(), ty: num(f[1]), flags })
+    }
+    .Struct { name, fields }
+}
+
+/// The members of an object as `serde_json::Map` keeps them: for each key, its first position
+/// and the index of its last value.
+priv fn members(keys: buf<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() {
+        let first: bool = for j in 0..i {
+            if keys[j] == keys[i] {
+                break false
+            }
+        } else {
+            true
+        }
+        if first {
+            let last: u64 = i
+            for j in i + 1..keys.len() {
+                if keys[j] == keys[i] {
+                    last = j
+                }
+            }
+            out.push(last)
+        }
+    }
+    out
+}
+
+/// Walks `v` as the type `id` and writes it to `out`. `content` is set where `serde` reads from
+/// its buffered `Content` (flattened fields and untagged unions) rather than from the
+/// `serde_json::Value`; the two differ only in the message for an array with extra elements.
+priv fn walk(t: Shapes, id: u64, v: std.json.Value, content: bool, mut out: str) fails { Reject } {
+    match t.get(id) {
+        .Prim(p) => walk_prim(p, v, mut out)?,
+        .Opt(inner) => {
+            if v is .Null {
+                out.push("null")
+            } else {
+                walk(t, inner, v, content, mut out)?
+            }
+        }
+        .Seq(item) => {
+            let .List { items } = v else { fail invalid_type(v, "a sequence") }
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                walk(t, item, items[i], content, mut out)?
+            }
+            out.push("]")
+        }
+        .Map(item) => {
+            let .Object { keys, values } = v else { fail invalid_type(v, "a map") }
+            out.push("{")
+            let first: bool = true
+            let ms: Vec<u64> = members(keys)
+            for i in ms {
+                if !first {
+                    out.push(",")
+                }
+                first = false
+                out.push(std.json.encode<str>(keys[i]))
+                out.push(":")
+                walk(t, item, values[i], content, mut out)?
+            }
+            out.push("}")
+        }
+        .Array { item, len } => {
+            let expected: str = "an array of length $len"
+            let .List { items } = v else { fail invalid_type(v, expected) }
+            out.push("[")
+            for i in 0..len {
+                if i >= items.len() {
+                    fail Reject { message: "invalid length $i, expected $expected" }
+                }
+                if i > 0 {
+                    out.push(",")
+                }
+                walk(t, item, items[i], content, mut out)?
+            }
+            out.push("]")
+            if items.len() > len {
+                fail too_long(items.len(), len, content)
+            }
+        }
+        .Enum { variants, .. } => walk_enum(variants, v, mut out)?,
+        .Untagged { name, variants } => {
+            for variant in variants {
+                let attempt: str = ""
+                let ok: bool = try {
+                    if variant == "-" {
+                        if !(v is .Null) {
+                            fail Reject { message: "" }
+                        }
+                        attempt.push("null")
+                    } else {
+                        walk(t, num(variant), v, true, mut attempt)?
+                    }
+                    true
+                } catch {
+                    Reject { .. } => false,
+                }
+                if ok {
+                    out.push(attempt)
+                    return
+                }
+            }
+            fail Reject { message: "data did not match any variant of untagged enum $name" }
+        }
+        .Struct { name, fields } => walk_struct(t, name, fields, v, content, mut out)?,
+    }
+}
+
+/// The message for an array with more elements than a struct or a fixed array reads.
+priv fn too_long(len: u64, read: u64, content: bool) -> Reject {
+    if content {
+        let what: str = if read == 1 { "1 element" } else { "$read elements" }
+        Reject { message: "invalid length $len, expected $what in sequence" }
+    } else {
+        Reject { message: "invalid length $len, expected fewer elements in array" }
+    }
+}
+
+priv fn walk_prim(p: u64, v: std.json.Value, mut out: str) fails { Reject } {
+    if p == PRIM_VALUE {
+        write_value(v, mut out)
+        return
+    }
+    if p == PRIM_BOOL {
+        let .Bool { value } = v else { fail invalid_type(v, "a boolean") }
+        out.push(if value { "true" } else { "false" })
+        return
+    }
+    if p == PRIM_STRING || p == PRIM_URI {
+        let .Str { value } = v else { fail invalid_type(v, "a string") }
+        if p == PRIM_URI {
+            let problem: str = uri_error(value)
+            if !problem.is_empty() {
+                fail Reject { message: problem }
+            }
+        }
+        out.push(std.json.encode<str>(value))
+        return
+    }
+    let expected: str = if p == PRIM_U32 { "u32" } else if p == PRIM_I32 { "i32" } else { "u64" }
+    let .Number { value } = v else { fail invalid_type(v, expected) }
+    match classify(value.text) {
+        .Unsigned(n) => {
+            let max: u64 = if p == PRIM_U32 { std.u32.MAX.to_u64() } else if p == PRIM_I32 { std.i32.MAX.to_u64() } else { std.u64.MAX }
+            if n > max {
+                fail Reject { message: "invalid value: integer `$n`, expected $expected" }
+            }
+        }
+        .Signed(n) => {
+            if p != PRIM_I32 || n < std.i32.MIN.to_i64() {
+                fail Reject { message: "invalid value: integer `$n`, expected $expected" }
+            }
+        }
+        .Float(_) => fail invalid_type(v, expected),
+    }
+    out.push(value.text)
+}
+
+priv fn walk_enum(variants: Vec<str>, v: std.json.Value, mut out: str) fails { Reject } {
+    match v {
+        .Str { value } => {
+            known_variant(variants, value)?
+            out.push(std.json.encode<str>(value))
+        }
+        .Object { keys, values } => {
+            let m: Vec<u64> = members(keys)
+            if m.len() != 1 {
+                fail Reject { message: "invalid value: map, expected map with a single key" }
+            }
+            let i: u64 = m[0]
+            known_variant(variants, keys[i])?
+            if !(values[i] is .Null) {
+                fail invalid_type(values[i], "unit")
+            }
+            out.push(std.json.encode<str>(keys[i]))
+        }
+        _ => fail invalid_type(v, "string or map"),
+    }
+}
+
+priv fn known_variant(variants: Vec<str>, name: str) fails { Reject } {
+    if variants.contains(name) {
+        return
+    }
+    let expected: str = if variants.len() == 1 {
+        "`${variants[0]}`"
+    } else if variants.len() == 2 {
+        "`${variants[0]}` or `${variants[1]}`"
+    } else {
+        let s: str = "one of "
+        for i in 0..variants.len() {
+            if i > 0 {
+                s.push(", ")
+            }
+            s.push("`${variants[i]}`")
+        }
+        s
+    }
+    fail Reject { message: "unknown variant `$name`, expected $expected" }
+}
+
+/// A struct, from an object or (without flattened fields) an array.
+priv fn walk_struct(t: Shapes, name: str, fields: Vec<Field>, v: std.json.Value, content: bool, mut out: str) fails { Reject } {
+    // A struct with flattened fields reads only from a map (`deserialize_map`), and so does the
+    // struct variant of an untagged enum (named `Enum::Variant`; its visitor has no `visit_seq`).
+    let map_only: bool = name.contains("::")
+    for f in fields {
+        if f.has("f") {
+            map_only = true
+        }
+    }
+    let expected: str = "struct $name"
+    // The value written for each field, or "" when it is absent.
+    let written: Vec<str> = []
+    for _ in fields {
+        written.push("")
+    }
+    match v {
+        .Object { keys, values } => {
+            // The members no field of this struct claims, for its flattened fields.
+            let rest: Vec<u64> = []
+            let ms: Vec<u64> = members(keys)
+            for i in ms {
+                let claimed: bool = false
+                for k in 0..fields.len() {
+                    if !fields[k].has("f") && fields[k].key == keys[i] {
+                        claimed = true
+                        let s: str = ""
+                        read_field(t, fields[k], values[i], content, mut s)?
+                        written[k] = s
+                    }
+                }
+                if !claimed {
+                    rest.push(i)
+                }
+            }
+            check_missing(fields, written)?
+            for k in 0..fields.len() {
+                if fields[k].has("f") {
+                    let s: str = ""
+                    read_flattened(t, fields[k].ty, keys, values, mut rest, mut s)?
+                    written[k] = s
+                }
+            }
+        }
+        .List { items } if !map_only => {
+            for k in 0..fields.len() {
+                if k < items.len() {
+                    let s: str = ""
+                    read_field(t, fields[k], items[k], content, mut s)?
+                    written[k] = s
+                } else if !fields[k].has("d") {
+                    let n: u64 = fields.len()
+                    let what: str = if n == 1 { "1 element" } else { "$n elements" }
+                    fail Reject { message: "invalid length $k, expected $expected with $what" }
+                }
+            }
+            if items.len() > fields.len() {
+                fail too_long(items.len(), fields.len(), content)
+            }
+        }
+        _ => fail invalid_type(v, expected),
+    }
+    out.push("{")
+    let first: bool = true
+    for k in 0..fields.len() {
+        if written[k].is_empty() {
+            continue
+        }
+        if !first {
+            out.push(",")
+        }
+        first = false
+        if fields[k].has("f") {
+            out.push(written[k])
+        } else {
+            out.push(std.json.encode<str>(fields[k].key))
+            out.push(":")
+            out.push(written[k])
+        }
+    }
+    out.push("}")
+}
+
+/// A field's value; an `Option` that is `null` writes nothing.
+priv fn read_field(t: Shapes, f: Field, v: std.json.Value, content: bool, mut out: str) fails { Reject } {
+    if f.has("t") {
+        // `TagSupport::deserialize_compat`: `false` and `null` are absent, `true` is an empty
+        // `valueSet`, anything else reads as `TagSupport` from the `serde_json::Value`.
+        match v {
+            .Null => {}
+            .Bool { value } => {
+                if value {
+                    out.push("{\"valueSet\":[]}")
+                }
+            }
+            _ => walk(t, f.ty, v, false, mut out)?,
+        }
+        return
+    }
+    if f.has("o") && v is .Null {
+        return
+    }
+    walk(t, f.ty, v, content, mut out)?
+}
+
+/// Fails with the first field in declaration order that is missing and has no default.
+priv fn check_missing(fields: Vec<Field>, written: Vec<str>) fails { Reject } {
+    for k in 0..fields.len() {
+        let f: view Field = fields[k]
+        if !f.has("f") && !f.has("o") && !f.has("d") && !f.has("t") && written[k].is_empty() {
+            fail Reject { message: "missing field `${f.key}`" }
+        }
+    }
+}
+
+/// A flattened field: a struct takes the members it knows from `rest` (in order); a map takes
+/// every member left.
+priv fn read_flattened(t: Shapes, id: u64, keys: buf<str>, values: buf<std.json.Value>, mut rest: Vec<u64>, mut out: str) fails { Reject } {
+    match t.get(id) {
+        .Map(item) => {
+            let first: bool = true
+            for i in rest {
+                if !first {
+                    out.push(",")
+                }
+                first = false
+                out.push(std.json.encode<str>(keys[i]))
+                out.push(":")
+                walk(t, item, values[i], true, mut out)?
+            }
+            rest.clear()
+        }
+        .Struct { name, fields } => {
+            let written: Vec<str> = []
+            for _ in fields {
+                written.push("")
+            }
+            let left: Vec<u64> = []
+            for i in rest {
+                let claimed: bool = false
+                for k in 0..fields.len() {
+                    if fields[k].key == keys[i] {
+                        claimed = true
+                        let s: str = ""
+                        read_field(t, fields[k], values[i], true, mut s)?
+                        written[k] = s
+                    }
+                }
+                if !claimed {
+                    left.push(i)
+                }
+            }
+            check_missing(fields, written)?
+            rest = left
+            let first: bool = true
+            for k in 0..fields.len() {
+                if !written[k].is_empty() {
+                    if !first {
+                        out.push(",")
+                    }
+                    first = false
+                    out.push(std.json.encode<str>(fields[k].key))
+                    out.push(":")
+                    out.push(written[k])
+                }
+            }
+        }
+        _ => fail Reject { message: "can only flatten structs and maps" },
+    }
+}
+
+/// `invalid type: <v>, expected <expected>`.
+priv fn invalid_type(v: std.json.Value, expected: str) -> Reject {
+    Reject { message: "invalid type: ${unexpected(v)}, expected $expected" }
+}
+
+/// How `serde_json` names a value in `invalid type` (its `Unexpected`, with `null` for unit).
+priv fn unexpected(v: std.json.Value) -> str {
+    match v {
+        .Null => "null",
+        .Bool { value } => if value { "boolean `true`" } else { "boolean `false`" },
+        .Number { value } => match classify(value.text) {
+            .Unsigned(n) => "integer `$n`",
+            .Signed(n) => "integer `$n`",
+            .Float(x) => "floating point `${std.json.encode<f64>(x)}`",
+        },
+        .Str { value } => "string ${debug_str(value)}",
+        .List { .. } => "sequence",
+        .Object { .. } => "map",
+    }
+}
+
+/// Writes a `serde_json::Value` as `serde_json` keeps it: duplicate keys merged, numbers as they
+/// were written.
+priv fn write_value(v: std.json.Value, mut out: str) {
+    match v {
+        .Null => out.push("null"),
+        .Bool { value } => out.push(if value { "true" } else { "false" }),
+        .Number { value } => out.push(value.text),
+        .Str { value } => out.push(std.json.encode<str>(value)),
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                write_value(items[i], mut out)
+            }
+            out.push("]")
+        }
+        .Object { keys, values } => {
+            out.push("{")
+            let first: bool = true
+            let ms: Vec<u64> = members(keys)
+            for i in ms {
+                if !first {
+                    out.push(",")
+                }
+                first = false
+                out.push(std.json.encode<str>(keys[i]))
+                out.push(":")
+                write_value(values[i], mut out)
+            }
+            out.push("}")
+        }
+    }
+}
+
+/// A JSON number as `serde_json` parses it.
+@derive(Copy)
+priv enum Num {
+    Unsigned(u64)
+    Signed(i64)
+    Float(f64)
+}
+
+/// Classifies the text of a JSON number (already valid JSON) as `serde_json`'s parser does.
+@overflow(wrap)
+priv fn classify(text: str) -> Num {
+    let positive: bool = !text.starts_with("-")
+    let i: u64 = if positive { 0 } else { 1 }
+    let n: u64 = text.len()
+    let significand: u64 = 0
+    let exponent: i64 = 0
+    let is_float: bool = false
+    // Integer digits; past `u64::MAX` the rest only scale the value.
+    while i < n && is_digit(text.byte(i)) {
+        let d: u64 = (text.byte(i) - '0').to_u64()
+        if is_float || overflows(significand, d) {
+            is_float = true
+            exponent += 1
+        } else {
+            significand = significand * 10 + d
+        }
+        i += 1
+    }
+    if i < n && text.byte(i) == '.' {
+        is_float = true
+        i += 1
+        let overflowed: bool = false
+        while i < n && is_digit(text.byte(i)) {
+            let d: u64 = (text.byte(i) - '0').to_u64()
+            if !overflowed && overflows(significand, d) {
+                overflowed = true
+            }
+            if !overflowed {
+                significand = significand * 10 + d
+                exponent -= 1
+            }
+            i += 1
+        }
+    }
+    if i < n && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        is_float = true
+        i += 1
+        let positive_exp: bool = true
+        if text.byte(i) == '+' {
+            i += 1
+        } else if text.byte(i) == '-' {
+            positive_exp = false
+            i += 1
+        }
+        let exp: i64 = 0
+        let exp_overflow: bool = false
+        while i < n && is_digit(text.byte(i)) {
+            let d: i64 = (text.byte(i) - '0').to_i64()
+            if exp >= 214748364 && (exp > 214748364 || d > 7) {
+                exp_overflow = true
+            } else {
+                exp = exp * 10 + d
+            }
+            i += 1
+        }
+        if exp_overflow {
+            // Only reached for zero or a negative exponent; the other case does not parse.
+            return .Float(if positive { 0.0 } else { -0.0 })
+        }
+        let total: i64 = if positive_exp { exponent + exp } else { exponent - exp }
+        exponent = std.num.clamp<i64>(total, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    }
+    if !is_float {
+        if positive {
+            return .Unsigned(significand)
+        }
+        if significand == 1u64 << 63 {
+            return .Signed(std.i64.MIN)
+        }
+        if significand != 0 && significand < 1u64 << 63 {
+            return .Signed(-significand.to_i64())
+        }
+        return .Float(-significand.to_f64())
+    }
+    let f: f64 = f64_from_parts(significand, exponent)
+    .Float(if positive { f } else { -f })
+}
+
+/// Where `serde_json` fails with `number out of range` on the number `text[start..end]`, if it
+/// does: after the number when its value overflows an `f64` (`f64_from_parts`), or right after the
+/// exponent digit that overflows an `i32` when the exponent is positive and the significand is not
+/// zero (`parse_exponent_overflow`).
+priv fn number_error_at(text: str, start: u64, end: u64) -> Option<u64> {
+    let i: u64 = start
+    if text.byte(i) == '-' {
+        i += 1
+    }
+    let significand: u64 = 0
+    let exponent: i64 = 0
+    let is_float: bool = false
+    let overflowed: bool = false
+    if i < end && text.byte(i) == '0' {
+        i += 1
+    } else {
+        while i < end && is_digit(text.byte(i)) {
+            let d: u64 = (text.byte(i) - '0').to_u64()
+            if !overflowed && overflows(significand, d) {
+                overflowed = true
+                is_float = true
+            }
+            if overflowed {
+                exponent += 1
+            } else {
+                significand = significand * 10 + d
+            }
+            i += 1
+        }
+    }
+    if i < end && text.byte(i) == '.' {
+        is_float = true
+        i += 1
+        let stop: bool = false
+        while i < end && is_digit(text.byte(i)) {
+            let d: u64 = (text.byte(i) - '0').to_u64()
+            if !stop && overflows(significand, d) {
+                stop = true
+            }
+            if !stop {
+                significand = significand * 10 + d
+                exponent -= 1
+            }
+            i += 1
+        }
+    }
+    if i < end && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        is_float = true
+        i += 1
+        let positive_exp: bool = true
+        if i < end && (text.byte(i) == '+' || text.byte(i) == '-') {
+            positive_exp = text.byte(i) == '+'
+            i += 1
+        }
+        if i >= end || !is_digit(text.byte(i)) {
+            return .None
+        }
+        let exp: i64 = (text.byte(i) - '0').to_i64()
+        i += 1
+        while i < end && is_digit(text.byte(i)) {
+            let d: i64 = (text.byte(i) - '0').to_i64()
+            i += 1
+            if exp >= 214748364 && (exp > 214748364 || d > 7) {
+                if significand != 0 && positive_exp {
+                    return .Some(i)
+                }
+                return .None
+            }
+            exp = exp * 10 + d
+        }
+        let total: i64 = if positive_exp { exponent + exp } else { exponent - exp }
+        exponent = std.num.clamp<i64>(total, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    }
+    if !is_float {
+        return .None
+    }
+    let f: f64 = significand.to_f64()
+    let e: i64 = exponent
+    loop {
+        let abs: i64 = if e < 0 { 0 - e } else { e }
+        if abs <= 308 {
+            if e >= 0 && std.f64.is_infinite(f * (std.num.parse_f64("1e$abs") ?? 1.0)) {
+                break .Some(i)
+            }
+            break .None
+        }
+        if f == 0.0 {
+            break .None
+        }
+        if e >= 0 {
+            break .Some(i)
+        }
+        f = f / 1e308
+        e += 308
+    }
+}
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// Whether `significand * 10 + digit` passes `u64::MAX` (`serde_json`'s `overflow!`).
+priv fn overflows(significand: u64, digit: u64) -> bool {
+    significand >= std.u64.MAX / 10 && (significand > std.u64.MAX / 10 || digit > std.u64.MAX % 10)
+}
+
+/// `serde_json`'s `f64_from_parts` without `float_roundtrip`: one multiplication or division by a
+/// power of ten, the power read as Rust reads the literal `1eN`.
+priv fn f64_from_parts(significand: u64, exponent: i64) -> f64 {
+    let f: f64 = significand.to_f64()
+    let e: i64 = exponent
+    loop {
+        let abs: i64 = if e < 0 { 0 - e } else { e }
+        if abs <= 308 {
+            let pow: f64 = std.num.parse_f64("1e$abs") ?? 1.0
+            break if e >= 0 { f * pow } else { f / pow }
+        }
+        if f == 0.0 {
+            break f
+        }
+        if e > 0 {
+            // `serde_json` refuses the number (out of range), so the message never gets here.
+            break std.f64.INFINITY
+        }
+        f = f / 1e308
+        e += 308
+    }
+}
+
+/// `s` as Rust's `Debug` writes a `str`: quoted, with `\0 \t \r \n \\ \"` and `\u{...}` for the
+/// characters in `DEBUG_ESCAPES`.
+priv fn debug_str(s: str) -> str {
+    let out: str = "\""
+    let ranges: Vec<str> = DEBUG_ESCAPES.split(" ")
+    for c in s.chars() {
+        if c == 0 {
+            out.push("\\0")
+        } else if c == 9 {
+            out.push("\\t")
+        } else if c == 13 {
+            out.push("\\r")
+        } else if c == 10 {
+            out.push("\\n")
+        } else if c == 92 {
+            out.push("\\\\")
+        } else if c == 34 {
+            out.push("\\\"")
+        } else if escaped(ranges, c) {
+            out.push("\\u{")
+            out.push(hex(c.to_u64()))
+            out.push("}")
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn escaped(ranges: Vec<str>, c: u32) -> bool {
+    let n: u64 = c.to_u64()
+    for r in ranges {
+        let parts: Vec<str> = r.split("-")
+        let lo: u64 = parse_hex(parts[0])
+        if n < lo {
+            return false
+        }
+        if n <= parse_hex(parts[1]) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn parse_hex(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        let d: u64 = if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+        n = n * 16 + d
+    }
+    n
+}
+
+priv fn hex(n: u64) -> str {
+    if n == 0 {
+        return "0"
+    }
+    let digits: str = "0123456789abcdef"
+    let out: Vec<u8> = []
+    let x: u64 = n
+    while x > 0 {
+        out.push(digits.byte(x % 16))
+        x = x / 16
+    }
+    out.reverse()
+    std.text.from_utf8(out) ?? ""
+}

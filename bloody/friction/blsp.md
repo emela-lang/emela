@@ -102,3 +102,10 @@ Workaround: leave the property to tests.
 After files change, every `blood test` re-analyses the difference from what `blood load .`
 indexed (15 to 25 s here), which hides real timing differences. Workaround: run `blood load .`
 again before timing.
+
+## A test file just written is an unknown test target once
+
+Right after regenerating a file of the package (`params_table.blood`) and writing a new test
+file, `blood test pkg/blsp/params_tests.blood` answered `refused pkg/blsp/params_tests.blood:
+unknown test target` (`refused=1`); the same command a moment later ran the file's tests. Blood
+0.0.21. Workaround: run it again, or `blood load .` first.

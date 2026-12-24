@@ -27,6 +27,7 @@ mod nav;
 mod editing;
 mod semantic;
 mod messages;
+mod params;
 fn main() {
     let which = std::env::args().nth(1).unwrap_or_default();
     match which.as_str() {
@@ -41,6 +42,9 @@ fn main() {
         "editing" => editing::run(),
         "semantic" => semantic::run(),
         "messages" => messages::run(),
+        "params-stdin" => params::stdin(),
+        "escapes" => params::escapes(),
+        "bodies-stdin" => params::bodies(),
         _ => panic!("which"),
     }
 }

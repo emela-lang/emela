@@ -251,7 +251,7 @@ pub fn serve_stdio(mut s: Server, on_event: (mut Server, move Event) -> ()) -> u
             return 1
         }
         let batch: Vec<Message> = [first]
-        batch.append_move(conn.recv_buffered()?)
+        batch.append_move(conn.recv_buffered())
         if serve_batch(mut s, move batch, on_event) is .Some(code) {
             for m in move s.take_outbox() {
                 conn.send(m)?

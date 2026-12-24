@@ -101,14 +101,14 @@ pub fn Request.new<P: std.Json>(move id: RequestId, method: str, params: P) -> R
 
 /// Decodes the params as `P`, failing with an `InvalidParams` error.
 pub fn Request.params_as<P: std.Json>(r: Request) -> P fails { jsonrpc.RpcError } {
-    decode_params<P>(r.params)?
+    decode_params<P>(r.method, r.params)?
 }
 
 /// Decodes the params as `P` and answers with what `f` returns, or with an `InvalidParams`
 /// error when they do not decode.
 pub fn Request.respond<P: std.Json, R: std.Json>(r: Request, f: P -> R) -> Response {
     let p: P = try {
-        decode_params<P>(r.params)?
+        decode_params<P>(r.method, r.params)?
     } catch {
         jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
     }
@@ -118,7 +118,7 @@ pub fn Request.respond<P: std.Json, R: std.Json>(r: Request, f: P -> R) -> Respo
 /// As `Request.respond`, for a handler that can fail with an error response.
 pub fn Request.respond_result<P: std.Json, R: std.Json>(r: Request, f: P -> Result<R, jsonrpc.RpcError>) -> Response {
     let p: P = try {
-        decode_params<P>(r.params)?
+        decode_params<P>(r.method, r.params)?
     } catch {
         jsonrpc.RpcError { code, message, data } => return Response.failed(r.id, jsonrpc.RpcError { code, message, data }),
     }
@@ -128,14 +128,13 @@ pub fn Request.respond_result<P: std.Json, R: std.Json>(r: Request, f: P -> Resu
     }
 }
 
-priv fn decode_params<P: std.Json>(params: Any) -> P fails { jsonrpc.RpcError } {
+/// Reads the params of `method` as `P` (`Any.read_params`); `InvalidParams` with the message
+/// `invalid params: <serde_json's message>` when they do not read.
+priv fn decode_params<P: std.Json>(method: str, params: Any) -> P fails { jsonrpc.RpcError } {
     try {
-        std.json.decode<P>(params.json)?
+        params.read_params<P>(method)?
     } catch {
-        std.json.Bad { at, field, expected, found } => {
-            let bad = std.json.Bad { at, field, expected, found }
-            fail jsonrpc.RpcError.invalid_params("invalid params: ${bad.format()}")
-        },
+        ParamsError { message } => fail jsonrpc.RpcError.invalid_params("invalid params: $message"),
     }
 }
 
@@ -153,7 +152,7 @@ pub fn Notification.new<P: std.Json>(method: str, params: P) -> Notification {
 
 /// Decodes the params as `P`, failing with an `InvalidParams` error.
 pub fn Notification.params_as<P: std.Json>(n: Notification) -> P fails { jsonrpc.RpcError } {
-    decode_params<P>(n.params)?
+    decode_params<P>(n.method, n.params)?
 }
 
 /// A response: the result, or an error.
@@ -220,14 +219,25 @@ priv fn malformed(text: str, why: str) -> ProtocolError {
 }
 
 /// Reads one message from a body.
+///
+/// A number that `serde_json` cannot hold in an `f64` (`1e400`) makes the body malformed, as it
+/// does for `lsp-server`, with its message: ``malformed LSP payload `Error("number out of
+/// range", line: 1, column: 73)`: "<the body, as Rust's Debug writes it>"``.
 pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
+    let out_of_range: Option<(u64, u64)> = number_out_of_range(text)
     let env: Envelope = try {
         std.json.decode<Envelope>(text)?
     } catch {
         std.json.Bad { at, field, expected, found } => {
+            if out_of_range is .Some((start, end)) && start < at {
+                fail number_out_of_range_error(text, end)
+            }
             let bad = std.json.Bad { at, field, expected, found }
             fail malformed(text, bad.format())
         },
+    }
+    if out_of_range is .Some((_, end)) {
+        fail number_out_of_range_error(text, end)
     }
     let id: Option<RequestId> = match env.id {
         .Some(raw) => try {
@@ -276,6 +286,50 @@ pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
         return .Notification(Notification { method: m.clone(), params })
     }
     fail malformed(text, "neither a request, a response nor a notification")
+}
+
+/// `lsp-server`'s error for a body where `serde_json` stops at `at` with `number out of range`:
+/// the `Debug` of `serde_json::Error` (line and column of `at`, counted in bytes) and of the body.
+priv fn number_out_of_range_error(text: str, at: u64) -> ProtocolError {
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..at {
+        if text.byte(i) == '\n' {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    let column: u64 = at - line_start
+    ProtocolError { message: "malformed LSP payload `Error(\"number out of range\", line: $line, column: $column)`: ${debug_str(text)}" }
+}
+
+/// The first number in `text`, in reading order, that `serde_json` refuses as out of range:
+/// where it starts and where `serde_json` stops with the error. Strings are skipped.
+priv fn number_out_of_range(text: str) -> Option<(u64, u64)> {
+    let n: u64 = text.len()
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = text.byte(i)
+        if c == '"' {
+            i += 1
+            while i < n && text.byte(i) != '"' {
+                i += if text.byte(i) == '\\' { 2 } else { 1 }
+            }
+            i += 1
+        } else if c == '-' || is_digit(c) {
+            let end: u64 = i + 1
+            while end < n && (is_digit(text.byte(end)) || text.byte(end) == '.' || text.byte(end) == 'e' || text.byte(end) == 'E' || text.byte(end) == '+' || text.byte(end) == '-') {
+                end += 1
+            }
+            if number_error_at(text, i, end) is .Some(at) {
+                return .Some((i, at))
+            }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    .None
 }
 
 /// Writes `m` as a body.
