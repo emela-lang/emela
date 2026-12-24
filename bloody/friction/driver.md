@@ -508,3 +508,27 @@ capability `.Ffi` (emela.codegen_js.tests.run....) at emela/codegen_js/tests/run
 The hint talks about the dependency's own manifest, which already has the declaration. Workaround:
 `Dep { name: "emela.codegen_js", allow_ffi: true }` in `emela/driver/package.blood` (the form
 `pkg/ui/app` uses).
+
+## IDE: code actions
+
+What got in the way while porting `ide/actions.rs`, `ide/actions/*.rs` and
+`tests/ide/actions.rs`. Newest last.
+
+### Methods of a `priv` struct are not reachable from another file of the namespace
+
+```blood
+// actions.blood
+priv struct ActionsNames { module: emela.resolve.ModuleId }
+priv fn ActionsNames.new(module: emela.resolve.ModuleId) -> ActionsNames { .. }
+priv fn ActionsNames.writable(n: ActionsNames, def: DefId) -> bool { .. }
+
+// actions/quickfix.blood, same namespace
+let names = ActionsNames.new(module)   // trait_impl: no trait impl providing `new`
+names.writable(def)                    // dot_call: no method `.writable`
+```
+
+A `priv fn` is visible to every file of the namespace, but a `priv` method is not. Making the
+methods `pub` lets the static form `ActionsNames.writable(names, def)` through, while the dot
+call `names.writable(def)` is still `dot_call: no method` from the other file (it works in the
+file that defines them). Workaround: the Rust `Names` methods are `priv` free functions
+`actions_names_new`, `actions_names_writable`, ... that take the struct as their first argument.
