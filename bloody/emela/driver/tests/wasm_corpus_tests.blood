@@ -117,7 +117,7 @@ priv fn corpus_programs() -> Vec<(str, str)> needs { std.sys.Fs, std.r#test.Asse
 priv fn corpus_skip_of(name: str) -> Option<CorpusSkipped> {
     for skip in corpus_skipped() {
         if skip.programs.contains(name) {
-            return .Some(skip)
+            return .Some(skip.clone())
         }
     }
     .None
