@@ -41,8 +41,9 @@
 //! capability value that started it, the tasks of an inner group start their siblings into it.
 //!
 //! With Experimental `generator`, the group is `Tasks` and waiting for a task is its operation
-//! join, called on the task (`task.join()`). The task itself is all the runtime needs, so the call
-//! is `FiberOp::Join` and the handler value has no slot for join ([`Lowerer::is_join_op`]).
+//! join, called only through the function `join` of `Std.Task`. The task itself is all the runtime
+//! needs, so the call is `FiberOp::Join` and the handler value has no slot for join
+//! ([`Lowerer::is_join_op`]).
 
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};

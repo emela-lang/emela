@@ -880,6 +880,86 @@ fn combined() -> List[Int] uses {} { Task.map([1, 2], |n| n + 1) }
     ));
 }
 
+/// `[task.group]` with `generator`: join is also a function of Std.Task, called by its qualified
+/// name, by an imported name, with `|>` and as a value. Each form requires the capability that the
+/// type of the task records, as the method call does.
+#[test]
+fn join_is_a_function() {
+    insta::assert_snapshot!(render(
+        r#"# experimental: generator
+import Std.Task
+import Std.Task.{Task, Tasks, join}
+
+fn method(t: Task[Int]) { t.join() }
+
+fn qualified(t: Task[Int]) { Task.join(t) }
+
+fn imported(t: Task[Int]) { join(t) }
+
+fn piped(t: Task[Int]) { t |> join }
+
+fn each(ts: List[Task[Int]]) { ts.map(join) }
+
+fn each_qualified(ts: List[Task[Int]]) { ts.map(Task.join) }
+
+fn closed(n: Int) -> Int uses {} {
+  with tasks = Tasks {
+    a = tasks.start(|| n)
+    b = tasks.start(|| join(a) + 1)
+    Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)
+  }
+}
+"#
+    ));
+}
+
+/// `[effect.handler]` with `generator`: a release that waits for a task or a Queue in a field does
+/// not make Async a requirement of the handler. The capability of the field shows that leaving the
+/// `with` may suspend once the capabilities of fields are requirements of the handler (proposal
+/// handler-field-capability).
+#[test]
+fn waiting_in_release_adds_no_async() {
+    insta::assert_snapshot!(render(
+        r#"# experimental: generator
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler ByTask(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { _ = self.task.join() }
+  fn total() { 1 }
+}
+
+handler ByQueue(queue: use Queue[Int]): Total {
+  init(queue: use Queue[Int]) { Self(queue:) }
+  release { _ = self.queue.take() escape { QueueClosed -> 0 } }
+  fn total() { 1 }
+}
+
+fn use_it() -> Int uses { Total } {
+  t <- Total
+  t.total()
+}
+
+fn by_task(t: Task[Int]) { with ByTask(task: t) { use_it() } }
+
+fn by_queue(q: use Queue[Int]) { with ByQueue(queue: q) { use_it() } }
+
+fn closed() -> Int uses {} {
+  with q = Queue(capacity: 1), tasks = Tasks {
+    t = tasks.start(|| 1)
+    q.try_offer(1)
+    by_task(t) + by_queue(q)
+  }
+}
+"#
+    ));
+}
+
 /// The diagnostics of `[task.group]` with `generator`: join through a capability (E4409), a task
 /// that leaves its with (E4405), a join of a task from outside in an
 /// operation declared with fn (E4303; one of a group in place does not suspend), and `poll` of

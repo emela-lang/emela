@@ -24,8 +24,7 @@
 //!   function values.
 
 use emela_resolve::hir::{
-    BinaryOp, DefId, DefKind, ExprId, ExprKind, Item, LocalId, Program, Res, Span, Stmt, StrPart,
-    WithItem,
+    BinaryOp, DefId, ExprId, ExprKind, Item, LocalId, Program, Res, Span, Stmt, StrPart, WithItem,
 };
 use smol_str::SmolStr;
 
@@ -344,10 +343,7 @@ impl BodyInfer<'_> {
         if let Some(&member) = self.member_opens.get(callee) {
             return self.suspending_member(member);
         }
-        // `task.join()` is an operation called on a value (`[task.group]`).
-        let method = self.methods.get(callee).copied();
-        let method = method.filter(|&def| program.defs[def].kind == DefKind::Op);
-        if let Some(op) = self.ops.get(callee).copied().or(method) {
+        if let Some(op) = self.ops.get(callee).copied() {
             let Some(Item::Op(o)) = program.item(op) else {
                 return None;
             };

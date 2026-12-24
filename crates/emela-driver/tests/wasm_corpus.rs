@@ -62,7 +62,7 @@ const SKIPPED: &[Skipped] = &[
         feature: "tasks in a function that does not suspend",
         reason: "a group in place needs a run of its own",
         expected_failures: &["opens a `Tasks` or `Background` where nothing suspends"],
-        programs: &["generator_tasks_in_place"],
+        programs: &["generator_task_join", "generator_tasks_in_place"],
     },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).

@@ -4,7 +4,7 @@ use emela_resolve::hir::{DefId, DefKind, DefModule, ExprId, ExprKind, Item, Res,
 use emela_types::{Tag, Ty};
 
 use crate::intrinsics::Builtin;
-use crate::ir::{Expr, FiberOp, FnId, FnType, Lit, Local, TypeId, has_builtin_show};
+use crate::ir::{Expr, FnId, FnType, Lit, Local, TypeId, has_builtin_show};
 use crate::named;
 
 use super::{Call, Lowerer, StateRun, Target, has_bound};
@@ -275,9 +275,6 @@ impl<'a> Lowerer<'a> {
                 };
                 Ok(Target::Direct(f, ty_args, self.direct_call(f, call), None))
             }
-            // `t.join()` (`[task.group]`): the operation of the Tasks that started t. The task is
-            // all the runtime needs, so the capability is not looked up.
-            Some(Item::Op(_)) if self.is_join_op(def) => Ok(Target::Fiber(FiberOp::Join)),
             Some(Item::Ctor(_) | Item::Error(_)) => match self.ctors.get(def) {
                 Some(&ctor) => {
                     let mut ty_args = self.ty_args(def, callee);

@@ -28,14 +28,18 @@ pub effect Tasks[E, R] {
   ## Starts `f` as a task. The task starts running the next time the starting task suspends. `f`
   ## may use the capability itself, to start and to join siblings.
   fn start[A](f: fn() -> A fails E uses { R }) -> Task[A]
-  ## Waits for `task` to end and returns its value. Called only as `task.join()`, which calls the
-  ## operation of the capability that started the task.
+  ## Waits for `task` to end and returns its value. Called only through the function `join`.
   suspend fn join[A](task: Task[A]) -> A
 }
 
 ## A task started by Tasks. It lives only while the capability does (`[type.rules]`).
 @external
 pub type Task[A] uses Tasks
+
+## Waits for `task` to end and returns its value: calls the operation `join` of the capability that
+## started the task. Also written `task.join()`.
+@intrinsic
+pub fn join[A](task: Task[A]) -> A
 
 ## Provides Tasks. When the body ends, closes the tasks left and waits until they have unwound. A
 ## failure of a task interrupts its siblings and fails the with.

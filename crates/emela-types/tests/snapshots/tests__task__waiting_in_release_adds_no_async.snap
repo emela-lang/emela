@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"# experimental: generator\nimport Std.Queue.{Queue, QueueClosed}\nimport Std.Task.{Task, Tasks}\n\neffect Total {\n  fn total() -> Int\n}\n\nhandler ByTask(task: Task[Int]): Total {\n  init(task: Task[Int]) { Self(task:) }\n  release { _ = self.task.join() }\n  fn total() { 1 }\n}\n\nhandler ByQueue(queue: use Queue[Int]): Total {\n  init(queue: use Queue[Int]) { Self(queue:) }\n  release { _ = self.queue.take() escape { QueueClosed -> 0 } }\n  fn total() { 1 }\n}\n\nfn use_it() -> Int uses { Total } {\n  t <- Total\n  t.total()\n}\n\nfn by_task(t: Task[Int]) { with ByTask(task: t) { use_it() } }\n\nfn by_queue(q: use Queue[Int]) { with ByQueue(queue: q) { use_it() } }\n\nfn closed() -> Int uses {} {\n  with q = Queue(capacity: 1), tasks = Tasks {\n    t = tasks.start(|| 1)\n    q.try_offer(1)\n    by_task(t) + by_queue(q)\n  }\n}\n\"#)"
+---
+use_it: fn() -> Int uses { Total }
+by_task: fn(Task[Int]) -> Int
+  t: Task[Int]
+by_queue: fn(use Queue[Int]) -> Int
+  q: use Queue[Int]
+closed: fn() -> Int
+  q: use Queue[Int]
+  tasks: use Tasks[{}, {}]
+  t: Task[Int]

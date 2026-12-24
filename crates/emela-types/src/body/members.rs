@@ -73,7 +73,8 @@ impl BodyInfer<'_> {
             );
         };
         // `tasks.join(t)`: the task and the capability would be two independent sets, so the
-        // operation is called on the task, which records its capability (`[task.group]`).
+        // operation is called only through the function `join` of the task, which records its
+        // capability (`[task.group]`).
         if let Some(bound) = self.bound_receiver(op) {
             return self.field_error(
                 name,
@@ -131,9 +132,10 @@ impl BodyInfer<'_> {
         // `[effect.handler]`). It is not a requirement of the handler: its element is the
         // handler's `self`, which the end of the body removes. It still counts as its effect for
         // whether the body may suspend (E4303). In release, a suspend fn called that way makes
-        // Async a requirement, so that leaving the `with` shows that it may suspend. The field
-        // may have been bound to a local variable first (`p = self.pool`): its set is still the
-        // field's (#866).
+        // Async a requirement, so that leaving the `with` shows that it may suspend; not with
+        // Experimental `generator`, where waiting for a task or a queue is not waiting for the
+        // host. The field may have been bound to a local variable first (`p = self.pool`): its
+        // set is still the field's (#866).
         let uses = match (self.field_capability(base), self.current) {
             (Some(field), Some(handler)) => {
                 let mut row = Row::from_elems([RowElem::Cap(CapElem {
@@ -143,6 +145,7 @@ impl BodyInfer<'_> {
                 })]);
                 let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
                 if suspend
+                    && !self.generator()
                     && self.in_release(handler, expr)
                     && let Some(async_) = program.prelude_def("Async")
                 {
@@ -193,7 +196,7 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The capability-bound type on whose values the operation `op` of a built-in effect is
+    /// The capability-bound type through whose function the operation `op` of a built-in effect is
     /// called: the type of its first parameter, bound to that effect (`join(task: Task[A])` of
     /// Tasks, `[task.group]`). `None` for an operation called through a capability.
     pub(super) fn bound_receiver(&self, op: DefId) -> Option<DefId> {
@@ -212,22 +215,6 @@ impl BodyInfer<'_> {
             return None;
         };
         (self.ty_table.bound_effect(ty) == Some(effect)).then_some(ty)
-    }
-
-    /// The operations `name` of the built-in effect that the head of `ty` is bound to, called on
-    /// a value of that type ([`Self::bound_receiver`]): `t.join()` of a `Task[A]`.
-    pub(super) fn bound_ops(&self, ty: &Ty, name: &SmolStr) -> Option<DefId> {
-        let program = self.program;
-        let Ty::Named(id, _) = ty else {
-            return None;
-        };
-        let head = self.ty_table.def(*id);
-        let effect = self.ty_table.bound_effect(head)?;
-        program
-            .effect_ops(effect)
-            .iter()
-            .copied()
-            .find(|&op| program.defs[op].name == *name && self.bound_receiver(op) == Some(head))
     }
 
     /// The name of the effect that declares the handler member `member`.

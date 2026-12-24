@@ -9,7 +9,7 @@ leaves: ∀ E, R. fn() -> Task[Int]
   tasks: use Tasks[{}, {}]
 polls: fn(use Queue[Int]) -> Option[Int] uses { q }
   q: use Queue[Int]
-`self.task.join()` SuspendingFnOp { op: "total", call: Op { effect: "Tasks", op: "join" } }
+`self.task.join()` SuspendingFnOp { op: "total", call: Fn { callee: Some("join"), effects: ["Tasks"] } }
 `self.tasks.map(|t| t.join())` SuspendingFnOp { op: "total", call: Fn { callee: Some("map"), effects: ["Tasks"] } }
 `join` BoundOpThroughCapability { op: "join", ty: "Task" }
 `tasks.start(|| 1)` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 596..601 }) }

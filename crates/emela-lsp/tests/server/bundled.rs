@@ -248,14 +248,14 @@ fn definition_goes_to_the_version_of_the_feature() {
     let (line, column) = find(src, "join()", 0);
     assert_eq!(
         client.definition(main, line, column + 1),
-        name_in(&root, task, "  suspend fn ", "join")
+        name_in(&root, task, "pub fn ", "join")
     );
     assert_eq!(tree(&root.copies()), lib_sources());
-    // Inside the copy, a task of a combinator is joined by the same operation.
+    // Inside the copy, a task of a combinator is joined by the same function.
     let (line, column) = find(&lib_text(task), "task.join())", 5);
     assert_eq!(
         client.definition(&root.copy(task), line, column + 1),
-        name_in(&root, task, "  suspend fn ", "join")
+        name_in(&root, task, "pub fn ", "join")
     );
     client.shutdown();
 }

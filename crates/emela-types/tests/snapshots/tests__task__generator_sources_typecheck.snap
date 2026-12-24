@@ -17,6 +17,7 @@ Queue.close: ∀ A. fn() -> ()
 Queue.is_closed: ∀ A. fn() -> Bool
 Tasks.start: ∀ E, R, A. fn(fn() -> A fails E uses { Tasks[E, R], R }) -> Task[A]
 Tasks.join: ∀ E, R, A. fn(Task[A]) -> A uses { task }
+Std.Task.join: ∀ A. fn(Task[A]) -> A uses { task }
 Spawn.start: ∀ E, R. fn(fn() -> () fails E uses { Spawn[E, R], R }) -> ()
 Std.Task.all: ∀ A, E, R. fn(List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { R }
 Std.Task.race: ∀ A, E, R. fn(List[fn() -> A fails E uses { R }]) -> A fails E uses { R }
