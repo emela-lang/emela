@@ -232,7 +232,7 @@ priv fn shift_body_results() -> Vec<bwasm.ValType> {
     [.I32]
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_suspending_function_flattens_its_wrapper_body_and_calls" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-function", SUSPENDING_FUNCTION)
@@ -292,7 +292,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_multi_leaf_suspending_result_keeps_the_box" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-result", SUSPENDING_RESULT)
@@ -347,7 +347,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_record_in_a_suspending_function_flattens" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-saved", SUSPENDED_VALUES)
@@ -415,7 +415,7 @@ fn main() {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_frame_saved_at_a_real_suspension_restores_its_leaves" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-frame", SAVED_FRAME)
@@ -482,7 +482,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_dropped_continuation_releases_a_saved_record" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-dropped", DROPPED_CONTINUATION)
@@ -522,7 +522,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_suspending_operation_flattens_its_parameters" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-operation", SUSPENDING_OPERATION)
@@ -576,7 +576,7 @@ fn main() {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_suspending_operation_implementation_saves_its_record" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-operation-impl", SUSPENDING_OPERATION_IMPL)
@@ -618,7 +618,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_suspending_operation_record_result_stays_boxed" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-operation-result", SUSPENDING_OPERATION_RESULT)
@@ -653,7 +653,7 @@ fn main() -> () uses { Async } {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime protocol")
 test "a_fiber_attempt_record_result_stays_boxed" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("suspend-attempt", ATTEMPT)
@@ -715,7 +715,7 @@ priv fn run_limited(name: str, bytes: [u8]) -> Option<emela.codegen_wasm.tests.c
     .Some(run)
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "a_suspended_record_uses_no_heap_where_the_box_does" {
     provide { std.sys.Host } {
         let boxed_bytes = compile("rec-off", RECURSION, false)
@@ -736,7 +736,7 @@ test "a_suspended_record_uses_no_heap_where_the_box_does" {
 }
 
 /// The LIR passes do not change what a program with flattened suspending code prints.
-@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime protocol")
 test "suspending_code_agrees_without_the_lir_passes" {
     provide { std.sys.Host } {
         let on = compile("suspend-noopt-on", SUSPENDING_FUNCTION, true)

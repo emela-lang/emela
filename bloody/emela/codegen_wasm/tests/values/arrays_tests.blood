@@ -83,7 +83,7 @@ priv fn build(src: str, aggregate_arrays: bool) -> Vec<u8> needs { std.r#test.As
     output.module
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime protocol")
 test "aggregate_arrays_on_and_off_agree" {
     provide { std.sys.Host } {
         let off = build(PROGRAM, false)
@@ -105,7 +105,7 @@ test "aggregate_arrays_on_and_off_agree" {
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime protocol")
 test "aggregate_arrays_with_by_value_locals_agree" {
     provide { std.sys.Host } {
         // Both options on: the array element is still excluded from the local value form (E1
@@ -141,7 +141,7 @@ fn main() {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime protocol")
 test "a_shared_array_is_not_mutated_by_set" {
     provide { std.sys.Host } {
         // The same program with one array read through a closure while `set` writes the other

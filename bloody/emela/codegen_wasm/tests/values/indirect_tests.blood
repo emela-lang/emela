@@ -189,7 +189,7 @@ priv fn point_to_pair_results() -> Vec<bwasm.ValType> {
     [.I32, .I32]
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime protocol")
 test "closure_calls_flatten_the_record_and_agree_with_the_boxed_form" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("indirect-closures", CLOSURES)
@@ -212,7 +212,7 @@ test "closure_calls_flatten_the_record_and_agree_with_the_boxed_form" {
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime protocol")
 test "a_devirtualised_closure_call_uses_the_same_flattened_signature" {
     provide { std.sys.Host } {
         let rules = emela.lir.opt.LirRules { devirt: true, ..emela.lir.opt.LirRules.default() }
@@ -261,7 +261,7 @@ fn main() {
 
 priv const OPERATION_OUT: str = "2\n4\n"
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime protocol")
 test "a_non_suspending_operation_flattens_its_parameters_and_result" {
     provide { std.sys.Host } {
         let (off, on) = compile_pair("indirect-operation", OPERATION)
@@ -324,7 +324,7 @@ priv fn run_limited(name: str, src: str, values: bool) -> Option<emela.codegen_w
     .Some(run)
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime protocol")
 test "an_indirect_call_live_across_recursion_uses_no_heap" {
     provide { std.sys.Host } {
         let .Some(boxed) = run_limited("indirect-recursion-off", RECURSION, false)? else {

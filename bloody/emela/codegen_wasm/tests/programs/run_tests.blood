@@ -9,7 +9,7 @@ priv fn stderr(name: str, src: str) -> Option<str> needs { std.sys.Env, std.sys.
     .Some(r.stderr)
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "integers_and_control" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("int", r#"
@@ -32,7 +32,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "enums_and_match" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("enum", r#"
@@ -69,7 +69,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "lists_recursion" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("list", r#"
@@ -88,7 +88,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "closures_capture" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("closure", r#"
@@ -104,7 +104,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "strings" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("string", r#"
@@ -118,7 +118,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "effects_and_handlers" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("effect", r#"
@@ -144,7 +144,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "errors_and_escape" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("error", r#"
@@ -166,7 +166,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "an_error_without_show_reaching_main_shows_its_name" {
     // An error whose type does not satisfy Show is shown by its name only ([dyn.error]), and the
     // program still exits with 1 rather than trapping.
@@ -186,7 +186,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "an_error_without_show_shows_only_its_name" {
     // The fields of an error whose type does not satisfy Show are not shown; only the name is
     // ([dyn.error]).
@@ -205,7 +205,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "an_error_with_show_reaching_main_keeps_its_display" {
     // An error whose type satisfies Show is shown the same way as by inspect ([trait.builtin],
     // [dyn.error]).
@@ -224,7 +224,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "strings_extended" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("strings2", "fn main() {\n  dbg(String.contains(\"hello world\", \"o w\"))\n  dbg(String.starts_with(\"hello\", \"he\"))\n  dbg(String.ends_with(\"hello\", \"lo\"))\n  dbg(String.split(\"a,b,c\", \",\"))\n  dbg(String.join([\"a\", \"b\", \"c\"], \"-\"))\n  dbg(String.trim(\"  hi  \"))\n  dbg(String.code_points(\"A\u{20AC}\"))\n  dbg(String.split(\"\", \",\"))\n  dbg(String.trim(\"\u{00A0}hi\u{2003}\"))\n  dbg(String.starts_with(\"h\u{00E9}llo\", \"h\u{00E9}\"))\n}\n")? else { return }
@@ -232,7 +232,7 @@ test "strings_extended" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "ascii_case_matches_the_other_targets" {
     // The same program as `crates/emela-codegen-c/tests/programs/ascii_case.emel`, whose
     // `.expected` is the output of the JS target: the three targets must give the same output.
@@ -252,7 +252,7 @@ test "ascii_case_matches_the_other_targets" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "string_contains_scans_every_alignment" {
     // `str_find` skips four bytes at a time until `sub[0]` matches, then confirms byte by byte.
     // The needle starts at every offset modulo four, at the last possible start, and in the
@@ -292,7 +292,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "an_unused_operation_keeps_its_runtime" {
     // The operation is never performed, so the reach walk does not reach its body. The body is
     // emitted as a trap stub, but the reachable-only gates must still leave the Float runtime out
@@ -318,7 +318,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "split_with_an_empty_separator_splits_by_graphemes" {
     // A separator that is empty only at run time reaches the runtime, which splits per grapheme
     // cluster like `String.chars` (16.2).
@@ -328,7 +328,7 @@ test "split_with_an_empty_separator_splits_by_graphemes" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "state_holds_references" {
     // Regression: `State`'s `$Cell` builtins must take their own reference, like the C runtime
     // (spec 8.8). Without the `dup` the state's value is freed too early and a second `update`
@@ -354,7 +354,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "state_through_a_handler" {
     // The same, reached through a handler operation that calls `use State` each time (the shape
     // of `TestConsole`, spec 15.2).
@@ -385,7 +385,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "state_of_a_string" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("state-string", r#"
@@ -404,7 +404,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "options_from_builtins" {
     provide { std.sys.Host } {
         let .Some(out) = stderr("options", "fn main() {\n  dbg(Int.checked_add(1, 2))\n  dbg(Int.checked_add(2147483647, 1))\n  dbg(Int.checked_add(-2147483647, -2))\n  dbg(String.from_code_point(65))\n  dbg(String.from_code_point(8364))\n  dbg(String.from_code_point(55296))\n  dbg(Int.parse(\"42\"))\n}\n")? else { return }
@@ -412,7 +412,7 @@ test "options_from_builtins" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "the_scratch_area_does_not_overlap_the_static_data" {
     // Regression: the runtime's scratch buffers used to overlap the static data (the digits of
     // `Int64.to_string` wrote over the list-cell descriptor `String.split` uses), so dropping the
@@ -424,7 +424,7 @@ test "the_scratch_area_does_not_overlap_the_static_data" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "constants_are_evaluated_once_and_remembered" {
     // `SHOWN` prints from its body: the second reference of `NEXT` must not evaluate it again
     // (spec 5.6). `GREETING` depends on `NAMES`, so the dependency is evaluated first.
@@ -448,7 +448,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "a_const_that_refers_to_itself_is_a_defect" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("const-self", "const A: Int = if True { A } else { 0 }\nfn main() { dbg(A) }\n")? else { return }
@@ -457,7 +457,7 @@ test "a_const_that_refers_to_itself_is_a_defect" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "a_const_that_fails_wraps_its_defect" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("const-broken", r#"
@@ -473,7 +473,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "nested_const_defects_get_each_name" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("const-nested", r#"
@@ -491,7 +491,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "a_failing_release_does_not_wrap_a_self_reference" {
     // The self-reference defect is the first one, and the release fails while it unwinds. It must
     // keep no name and must not be remembered (spec 5.6), even though the release appends a note
@@ -523,7 +523,7 @@ fn main() {
 // `tests/fiber.rs` (`child_failure_notes_keep_the_first`); this file covers the defect notes of
 // 14.4.
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "a_release_defect_becomes_a_note_of_the_first_defect" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("release-note", r#"
@@ -567,7 +567,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "notes_keep_the_order_the_defects_happened" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("release-notes", r#"
@@ -600,7 +600,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "all_scratch_buffers_are_stepped_in_one_program" {
     // One program touches every scratch buffer (the WASI iovec and written byte count, the digits
     // of an integer, the newline, the digits of an Int64, the JSON escape, the UTF-8 of one code
@@ -612,7 +612,7 @@ test "all_scratch_buffers_are_stepped_in_one_program" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "floats_show_like_js" {
     // The shortest round-trip digits, `.0` on a finite integral value, `-0.0` as `0.0`,
     // exponents, the infinities and NaN (spec 10.6). The values and the expected text are the
@@ -657,7 +657,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "float_rounding_to_int" {
     // Ties away from zero, -0.0 to 0, and the ends of the Int range (spec 16.1).
     provide { std.sys.Host } {
@@ -687,7 +687,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "float_parse_matches_js" {
     // `Float.parse` (spec 15.3): the forms `to_string` writes, an optional sign, `Infinity`
     // and `NaN`; anything else is `None`.
@@ -729,7 +729,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "float_parse_keeps_the_dropped_digits" {
     // `1 + 2^-53` is a midpoint; with `1e-1000` appended the input is above it, even though the
     // first 800 significant digits are the midpoint itself (the sticky bit decides the tie).
@@ -742,7 +742,7 @@ test "float_parse_keeps_the_dropped_digits" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "float_to_int_out_of_range_is_a_defect" {
     provide { std.sys.Host } {
         let cases: Vec<(str, str)> = [
@@ -764,7 +764,7 @@ test "float_to_int_out_of_range_is_a_defect" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), runtime alloc")
 test "a_failed_assert_shows_floats" {
     // `assert` shows both sides through Show (spec 10.6), so a Float is shown like `dbg` does.
     provide { std.sys.Host } {
@@ -774,7 +774,7 @@ test "a_failed_assert_shows_floats" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime array")
 test "option_and_array_get_fusions" {
     // The Core IR passes turn `Option.or(Array.get(a, i), d)` into `ArrayGetOr` and
     // `match Array.get(a, i)` into a bounds test and `ArrayLoadUnchecked`. Both must agree with
@@ -838,7 +838,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi, runtime array")
+@skip("pending: IR lowering (phase 2), runtime alloc, runtime array")
 test "array_map_range_stops_at_a_defect" {
     // The fused `Array.from_list(List.map(List.range(lo, hi), f))` calls `f` in a loop. A defect
     // is not part of `f`'s type, so the loop must stop at the first one and nothing after the
@@ -862,7 +862,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
+@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc")
 test "list_fold_and_map_over_a_range" {
     // The range fusion turns `List.fold(List.range(lo, hi), …)` and `List.map(List.range(lo,
     // hi), …)` into loops. The values, the evaluation order and a failing or suspending `f` must
