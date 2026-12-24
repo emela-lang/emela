@@ -49,10 +49,9 @@
 /// Measures: `Stats.constant`.
 /// ```
 ///
-/// Blood has `wrapping_add`, `wrapping_sub` and `wrapping_mul` but no `wrapping_div`,
-/// `wrapping_rem` or `wrapping_neg`; [[emela.core.opt.reduce.fold.wrapping_div_i32]] and its
-/// siblings write out the one case where Rust's wrapping division differs from `/` and `%`
-/// (the minimum by `-1`), and negation is `0 - x` wrapped.
+/// Blood has no `wrapping_div` or `wrapping_rem`; [[emela.core.opt.reduce.fold.wrapping_div_i32]]
+/// and its siblings write out the one case where Rust's wrapping division differs from `/` and
+/// `%` (the minimum by `-1`).
 namespace emela.core.opt.reduce.fold
 
 /// Replaces an operation whose operands are literals by its literal result.
@@ -296,8 +295,8 @@ priv fn compare_bool(op: emela.core.BinOp, a: bool, b: bool) -> Option<bool> {
 /// of the sign bit so that the result is Rust's `-a` bit for bit.
 priv fn fold_unary(op: emela.core.UnOp, ty: emela.core.OpTy, operand: emela.core.Expr) -> Outcome {
     let folded: emela.core.Lit = match (op, ty, operand) {
-        (.Neg, .Int, .Lit(.Int(a))) => .Int(std.i32.wrapping_sub(0, a))
-        (.Neg, .Int64, .Lit(.Int64(a))) => .Int64(std.i64.wrapping_sub(0, a))
+        (.Neg, .Int, .Lit(.Int(a))) => .Int(std.i32.wrapping_neg(a))
+        (.Neg, .Int64, .Lit(.Int64(a))) => .Int64(std.i64.wrapping_neg(a))
         (.Neg, .Float, .Lit(.Float(a))) => .Float(std.f64.from_bits(a.to_bits() ^ std.f64.SIGN))
         (.Not, .Bool, .Lit(.Bool(b))) => .Bool(!b)
         _ => return .Keep

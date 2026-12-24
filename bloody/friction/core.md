@@ -149,7 +149,7 @@ Workaround: `let taken = std.mem.replace(mut arm.guard, .None)` and `match move 
 What got in the way while porting `opt/reduce/{zeta,beta,eta,fold,algebra}.rs` to Blood v0.0.19.
 Newest last.
 
-### No `wrapping_div`, `wrapping_rem` or `wrapping_neg` on the signed integers
+### No `wrapping_div` or `wrapping_rem` on the signed integers (`wrapping_neg` came in 0.0.21)
 
 `std.i32` and `std.i64` have `wrapping_add`, `wrapping_sub` and `wrapping_mul`, but not the other
 three that constant folding needs. `MIN / -1` and `MIN % -1` trap even under `@overflow(wrap)`.
@@ -159,8 +159,8 @@ let q = std.i32.MIN / -1   // traps: integer_overflow
 ```
 
 Workaround (`opt/reduce/fold.blood`): `wrapping_div_i32(a, b)` returns `a` when `a == MIN && b ==
--1`, `wrapping_rem_i32(a, b)` returns `0` when `b == -1`, and negation is
-`std.i32.wrapping_sub(0, a)`. Checked against Rust's results for the edge cases (signs of `/` and
+-1`, `wrapping_rem_i32(a, b)` returns `0` when `b == -1`. (0.0.21 adds `std.i32.wrapping_neg` and
+`std.i64.wrapping_neg`, which negation now uses.) Checked against Rust's results for the edge cases (signs of `/` and
 `%`, `MIN` by `-1`, overflowing products).
 
 ### Every recursive walk needs a one-line helper
@@ -282,11 +282,10 @@ Rust module name is kept.
 Workaround: `let _ = bound.insert(local)`. Only the arm in a function whose last expression is the
 `match` is refused; the same call in a `for` body passes, so the rule is easy to miss.
 
-### No `wrapping_div`, `wrapping_rem`, `wrapping_neg` or `wrapping_shl` on `i32`/`i64`
+### No `wrapping_div`, `wrapping_rem` or `wrapping_shl` on `i32`/`i64` (`wrapping_neg` came in 0.0.21)
 
 `std.i32` has `wrapping_add`/`sub`/`mul` only. The interpreter writes `MIN / -1 = MIN` as
-`if b == -1 { std.i32.wrapping_sub(0, a) } else { a / b }`, `MIN % -1 = 0` likewise, negation as
-`wrapping_sub(0, a)`, and relies on a plain `x << n` (checked only for `n < 32`) for
+`if b == -1 { std.i32.wrapping_neg(a) } else { a / b }`, `MIN % -1 = 0` likewise, and relies on a plain `x << n` (checked only for `n < 32`) for
 `wrapping_shl`.
 
 ### No thread with a chosen stack size; deep recursion crashes at a few thousand frames
@@ -777,12 +776,6 @@ recursive enum (`t.ty(TypeId.INT) == Type.Int`). The message names the function 
 not the call in the clause, which makes the cause hard to find. Workaround: contracts use comparisons,
 arithmetic, `is` patterns and small total helpers (`TypeTable.has_fixed_types` writes
 `t.ty(TypeId.INT) is .Int`); the size checks stay `assert`s.
-
-### A constant's method in a `requires` is unsupported
-
-`requires n <= std.i32.MAX.to_u64()` fails `blood check` with "unsupported construct: requires", while
-calls of functions and methods of parameters are accepted. Workaround: the literal
-(`requires n <= 2147483647`).
 
 ### `priv` is per file, and a miss is `unbound_name`
 
