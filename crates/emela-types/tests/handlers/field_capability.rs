@@ -342,3 +342,195 @@ fn again(other: use Counter, c: use Counter, n: Int) {
 }
 "#));
 }
+
+const SOURCES: &str = r#"
+effect Sources {
+  handler Open(s: use Slow, n: Int): Slow
+}
+
+effect Boxes[T] {
+  handler Put(v: T): Probe
+}
+
+effect Pairs {
+  handler Both(c: use Counter): Counter + Probe
+}
+
+effect Input of Slow
+"#;
+
+/// An item that opens a handler member requires the capabilities that its arguments give the
+/// member's init, besides the effect or the capability it is opened through: with and without a
+/// name, on the right of `by`, for a member of several effects, and by the type argument for a
+/// parameter of a type parameter (`boxed`). An overridden item opens nothing. The name of an effect
+/// is not provided by an item of the same with (`same_with`). A plain argument adds nothing.
+#[test]
+fn members_opened_by_items() {
+    insta::assert_snapshot!(run(&format!(
+        "{SOURCES}{}",
+        r#"
+handler Steady: Slow {
+  suspend fn wait(resume) { resume(1) }
+}
+
+fn named(s: use Slow) { with x = Sources.Open(s, 1) { 0 } }
+
+fn unnamed(s: use Slow) { with Sources.Open(s, 1) { 0 } }
+
+fn through(src: use Sources, s: use Slow) { with x = src.Open(s, 1) { 0 } }
+
+fn labelled(s: use Slow) {
+  with Input by Sources.Open(s, 1) {
+    i <- Input
+    i.wait()
+  }
+}
+
+fn labelled_through(src: use Sources, s: use Slow) { with i = Input by src.Open(s, 1) { 0 } }
+
+fn several(c: use Counter) { with Pairs.Both(c) { 0 } }
+
+fn boxed(c: use Counter) { with b = Boxes.Put(c) { 0 } }
+
+fn plain() { with b = Boxes.Put(1) { 0 } }
+
+fn overridden(s: use Slow) { with Sources.Open(s, 1), Steady { 0 } }
+
+fn same_with() { with x = Sources.Open(use Slow, 1), Steady { 0 } }
+
+fn removed() {
+  with s = Fixed {
+    f = || with x = Sources.Open(s, 1) { 0 }
+    f()
+  }
+}
+"#
+    )));
+}
+
+/// The same for the items of a layer, with the capabilities that the arguments of the layer give,
+/// through a layer inside a layer too.
+#[test]
+fn members_opened_by_layers() {
+    insta::assert_snapshot!(run(&format!(
+        "{SOURCES}{}",
+        r#"
+layer ByName(s: use Slow) {
+  Sources.Open(s, 1)
+}
+
+layer Through(src: use Sources, s: use Slow) {
+  src.Open(s, 1)
+}
+
+layer Outer(first: use Counter, s: use Slow) {
+  ByName(s:),
+  Holder(c: first)
+}
+
+fn by_name(s: use Slow) { with ByName(s:) { 0 } }
+
+fn through(src: use Sources, s: use Slow) { with Through(src:, s:) { 0 } }
+
+fn outer(c: use Counter, s: use Slow) { with Outer(first: c, s:) { 0 } }
+"#
+    )));
+}
+
+/// A handler whose init opens a handler member requires the capabilities it passes on, though not
+/// the capability opened (`self.s`); so does one that passes them inside a type argument. One that
+/// passes the capability of a with inside the init requires nothing for it (`Inside`).
+#[test]
+fn members_opened_with_capabilities_in_an_init() {
+    insta::assert_snapshot!(run(&format!(
+        "{SOURCES}{}",
+        r#"
+handler ByName(s: use Slow): Probe {
+  init(s: use Slow) { Self(s: Sources.Open(s, 1)) }
+  fn get() { 0 }
+}
+
+handler Through(s: use Slow): Probe {
+  init(src: use Sources, s: use Slow) { Self(s: src.Open(s, 1)) }
+  fn get() { 0 }
+}
+
+handler Piped(s: use Slow): Probe {
+  init(s: use Slow) { Self(s: s |> Sources.Open(1)) }
+  fn get() { 0 }
+}
+
+handler Inside: Probe {
+  init {
+    with s = Fixed {
+      with x = Sources.Open(s, 1) { () }
+    }
+    Self
+  }
+  fn get() { 0 }
+}
+
+handler Generic[A](p: use Probe, n: Int): Probe {
+  init(v: A) { Self(p: Boxes.Put(v), n: 1) }
+  fn get() { self.n }
+}
+
+fn by_name(s: use Slow) { with ByName(s:) { 0 } }
+
+fn through(src: use Sources, s: use Slow) { with Through(src:, s:) { 0 } }
+
+fn piped(s: use Slow) { with Piped(s:) { 0 } }
+
+fn inside() { with Inside { 0 } }
+
+fn generic(c: use Counter) { with Generic(v: c) { 0 } }
+
+fn same_with() { with ByName(s: use Slow), Fixed { 0 } }
+"#
+    )));
+}
+
+/// Opening a handler member with a capability of a field, inside an fn operation: the body
+/// waits for it (E4303), as with a handler named in the item. A closure that opens one is not
+/// Immediate (E4302).
+#[test]
+fn members_that_wait_through_an_argument() {
+    insta::assert_snapshot!(run(&format!(
+        "{SOURCES}{}",
+        r#"
+handler Named(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() { with x = Sources.Open(self.s, 1) { x.wait() } }
+}
+
+handler Unnamed(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() {
+    with Fixed {
+      with Sources.Open(self.s, 1) {
+        s <- Slow
+        s.wait()
+      }
+    }
+  }
+}
+
+effect Quick {
+  handler Open(s: use Slow): Slow
+}
+
+handler OnlyArgument(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() { with x = Quick.Open(self.s) { x.wait() } }
+}
+
+handler Steady: Slow {
+  suspend fn wait(resume) { resume(1) }
+}
+
+fn click() -> Int uses { Quick } {
+  with s = Steady { on_click(|| with x = Quick.Open(s) { 0 }) }
+}
+"#
+    )));
+}

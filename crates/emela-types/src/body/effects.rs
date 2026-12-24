@@ -21,6 +21,9 @@
 //!   its function, and a call puts the argument's set in its place by instantiation.
 //! - A closure or a local fn also has in its R the capabilities in the types of the values it
 //!   captures (`[effect.use]`).
+//! - Opening a handler member adds the capabilities in the types of its arguments: the handler
+//!   opened may hold each of them in a field, and the type does not say which handler it is
+//!   ([`BodyInfer::member_arg_caps`]).
 //! - The `self` of a handler ([`crate::ty::CapId::SelfOf`]) is removed at the end of the body
 //!   of its operation, init or release.
 //! - The capability sets of the fields of a handler are requirements of it, whether or not its
@@ -463,7 +466,19 @@ impl BodyInfer<'_> {
         }
         // After the effects above are compared, which may determine type arguments.
         for entry in &entries {
-            let fields = self.field_caps(expr, entry);
+            let fields = match &entry.supplier {
+                Supplier::Member { item, .. } => match &entry.member_arg_caps {
+                    Some(caps) => caps.clone(),
+                    None => {
+                        let params = opened
+                            .iter()
+                            .find(|(i, _)| i == item)
+                            .map_or(&[][..], |(_, f)| &f.params);
+                        self.member_arg_caps(params)
+                    }
+                },
+                _ => self.field_caps(expr, entry),
+            };
             row.extend(&fields);
         }
         let initialized: Vec<bool> = (0..items.len())
@@ -546,14 +561,30 @@ impl BodyInfer<'_> {
         out
     }
 
+    /// The capabilities that opening a handler member adds to R besides `{ E }` or `{ c }`
+    /// (`[type.rules]`): those in the types `params` of the member's parameters, once its
+    /// arguments are checked. The handler opened is not known from the type, so each is taken to be
+    /// in one of its fields.
+    pub(super) fn member_arg_caps(&mut self, params: &[Ty]) -> Row {
+        let mut out = Row::empty();
+        let mut in_fn_params = Row::empty();
+        for ty in params {
+            let ty = self.ctx.resolve(ty);
+            caps_in(&ty, false, &mut out, &mut in_fn_params);
+        }
+        let nested = self.without_quantified(&in_fn_params);
+        out.extend(&nested);
+        out
+    }
+
     /// Records the capabilities that the init of `def` gives the fields: the sets of init's
-    /// parameters in the hidden sets of the handler value it makes. A handler member that init
-    /// opens is not one of them, and neither is the name of an effect; what they require is in
-    /// the R of init (`[type.rules]`).
+    /// parameters in the hidden sets of the handler value it makes, and in the arguments of the
+    /// handler members it opens. The handler member opened is not one of them, and neither is the
+    /// name of an effect; what they require is in the R of init (`[type.rules]`).
     fn collect_field_caps(&mut self, def: DefId) {
-        let Some(made) = self.made_sets.remove(&def) else {
-            return;
-        };
+        let mut made = self.made_sets.remove(&def).unwrap_or_default();
+        let params = self.init_open_params(def);
+        made.push(self.member_arg_caps(&params));
         let Some(&(_, dst)) = self.pending_fields.iter().find(|(h, _)| *h == def) else {
             return;
         };
@@ -590,8 +621,9 @@ impl BodyInfer<'_> {
         let rows = self.item_cap_rows(expr, entry);
         let mut out = self.instantiate_facts(given, &entry.ty_args, &rows, SetKind::Effects);
         let ty_args: Vec<Ty> = entry.ty_args.iter().map(|t| self.ctx.resolve(t)).collect();
+        let opened = self.handler_opened_params(h);
         let (caps, in_fn_params) =
-            layer::field_type_caps(self.program, self.sigs, self.ty_table, h, &ty_args);
+            layer::field_type_caps(self.program, self.sigs, self.ty_table, h, &ty_args, &opened);
         out.extend(&caps);
         let nested = self.without_quantified(&in_fn_params);
         out.extend(&nested);

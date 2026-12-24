@@ -96,6 +96,9 @@ pub(crate) struct Entry {
     /// For a handler member expanded from a layer, its requirement (`{ E }` or `{ cap }`) after
     /// substituting capability set parameters.
     pub(crate) member_uses: Option<Row>,
+    /// For a handler member expanded from a layer, the capabilities that the arguments give its
+    /// init ([`LayerMemberOpened::arg_caps`]), after the same substitution.
+    pub(crate) member_arg_caps: Option<Row>,
     /// For a handler member expanded from a layer, the E of its init.
     pub(crate) member_fails: Option<Row>,
 }
@@ -108,6 +111,9 @@ pub struct LayerMemberOpened {
     pub provider: MemberProvider,
     pub effects: Vec<Tag>,
     pub uses: Row,
+    /// The capabilities that the arguments give the member's init, which the handler opened may
+    /// hold in its fields (`[type.rules]`).
+    pub arg_caps: Row,
     pub fails: Row,
 }
 
@@ -587,6 +593,7 @@ pub(crate) fn with_entries(
                     cap_rows: Vec::new(),
                     layer_path: Vec::new(),
                     member_uses: None,
+                    member_arg_caps: None,
                     member_fails: None,
                 });
             }
@@ -633,6 +640,7 @@ pub(crate) fn with_entries(
                 cap_rows: Vec::new(),
                 layer_path: Vec::new(),
                 member_uses: None,
+                member_arg_caps: None,
                 member_fails: None,
             });
             continue;
@@ -656,6 +664,7 @@ pub(crate) fn with_entries(
                         cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
+                        member_arg_caps: None,
                         member_fails: None,
                     });
                 }
@@ -715,6 +724,7 @@ pub(crate) fn with_entries(
                                     cap_rows: cap_rows.clone(),
                                     layer_path: f.path.clone(),
                                     member_uses: None,
+                                    member_arg_caps: None,
                                     member_fails: None,
                                 });
                             }
@@ -726,6 +736,8 @@ pub(crate) fn with_entries(
                                 item: origin,
                             };
                             let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                            let arg_caps =
+                                apply_cap_subst(&opened.arg_caps, f.cap_subst.as_deref());
                             let fails = f.cap_subst.as_deref().map_or_else(
                                 || opened.fails.clone(),
                                 |s| crate::ty::substitute_row(&opened.fails, &[], s),
@@ -745,6 +757,7 @@ pub(crate) fn with_entries(
                                     cap_rows: Vec::new(),
                                     layer_path: f.path.clone(),
                                     member_uses: Some(uses.clone()),
+                                    member_arg_caps: Some(arg_caps.clone()),
                                     member_fails: Some(fails.clone()),
                                 });
                             }
@@ -767,6 +780,7 @@ pub(crate) fn with_entries(
                         cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
+                        member_arg_caps: None,
                         member_fails: None,
                     });
                 }
@@ -1160,6 +1174,7 @@ pub(crate) fn check_layers(
     ty_table: &TyTable,
     handler_uses: &ArenaMap<DefId, Row>,
     handler_fields: &ArenaMap<DefId, Row>,
+    handler_opened: &ArenaMap<DefId, Vec<u32>>,
     handler_fails: &ArenaMap<DefId, Row>,
     layer_ty_args: &ArenaMap<DefId, Vec<Vec<Ty>>>,
     layer_members: &ArenaMap<DefId, Vec<Option<LayerMemberOpened>>>,
@@ -1264,6 +1279,7 @@ pub(crate) fn check_layers(
                             cap_rows: cap_rows.clone(),
                             layer_path: f.path.clone(),
                             member_uses: None,
+                            member_arg_caps: None,
                             member_fails: None,
                         });
                     }
@@ -1281,6 +1297,7 @@ pub(crate) fn check_layers(
                         item: f.origin,
                     };
                     let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                    let arg_caps = apply_cap_subst(&opened.arg_caps, f.cap_subst.as_deref());
                     let fails = f.cap_subst.as_deref().map_or_else(
                         || opened.fails.clone(),
                         |s| crate::ty::substitute_row(&opened.fails, &[], s),
@@ -1315,6 +1332,7 @@ pub(crate) fn check_layers(
                             cap_rows: Vec::new(),
                             layer_path: f.path.clone(),
                             member_uses: Some(uses.clone()),
+                            member_arg_caps: Some(arg_caps.clone()),
                             member_fails: Some(fails.clone()),
                         });
                     }
@@ -1365,8 +1383,9 @@ pub(crate) fn check_layers(
                     if let Some(f) = handler_fields.get(*h) {
                         uses.extend(&instantiate_row(f, &e.ty_args, &e.cap_rows));
                     }
+                    let opened = handler_opened.get(*h).map_or(&[][..], Vec::as_slice);
                     let (caps, in_fn_params) =
-                        field_type_caps(program, sigs, ty_table, *h, &e.ty_args);
+                        field_type_caps(program, sigs, ty_table, *h, &e.ty_args, opened);
                     uses.extend(&caps);
                     for c in in_fn_params.elems() {
                         if !matches!(c, RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)))
@@ -1378,6 +1397,9 @@ pub(crate) fn check_layers(
                 Supplier::Member { .. } => {
                     if let Some(f) = &e.member_fails {
                         fails.extend(f);
+                    }
+                    if let Some(caps) = &e.member_arg_caps {
+                        uses.extend(caps);
                     }
                 }
                 Supplier::Effect(_) => {}
@@ -1428,14 +1450,16 @@ pub(crate) fn instantiate_row(row: &Row, ty_args: &[Ty], cap_rows: &[Row]) -> Ro
 /// The capabilities that the fields of `handler` record through its type parameters, at an item
 /// with the type arguments `ty_args` (`[type.rules]`): `Keep[A](v: A)` opened with a capability
 /// for v has it in a field. The hidden sets of the fields, which init decides, are not included
-/// (`ProgramTypes::handler_fields`). The second set is that of the parameters of function types
-/// ([`caps_in`]).
+/// (`ProgramTypes::handler_fields`). `opened` are the type parameters whose values init gives a
+/// handler member it opens (`ProgramTypes::handler_opened`), which count in the same way. The
+/// second set is that of the parameters of function types ([`caps_in`]).
 pub(crate) fn field_type_caps(
     program: &Program,
     sigs: &Signatures,
     ty_table: &TyTable,
     handler: DefId,
     ty_args: &[Ty],
+    opened: &[u32],
 ) -> (Row, Row) {
     let (mut out, mut in_fn_params) = (Row::empty(), Row::empty());
     if !ty_args.is_empty()
@@ -1453,6 +1477,9 @@ pub(crate) fn field_type_caps(
             let ty = substitute(field, ty_args, &hidden);
             caps_in(&ty, false, &mut out, &mut in_fn_params);
         }
+    }
+    for ty in opened.iter().filter_map(|&i| ty_args.get(i as usize)) {
+        caps_in(ty, false, &mut out, &mut in_fn_params);
     }
     (out, in_fn_params)
 }

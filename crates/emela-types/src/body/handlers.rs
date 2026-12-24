@@ -506,8 +506,8 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// The capabilities that the init of `handler` gives its fields, as the sets of init's
-    /// parameters (`Bound(i)`): computed in an earlier group, or a set variable within this
+    /// The capabilities that the init of `handler` gives its fields, or a handler member it
+    /// opens, as the sets of init's parameters (`Bound(i)`): computed in an earlier group, or a set variable within this
     /// group. Empty for a handler without init.
     pub(super) fn handler_field_caps(&self, handler: DefId) -> Row {
         if let Some(row) = self.handler_facts.fields.get(handler) {
@@ -517,6 +517,41 @@ impl BodyInfer<'_> {
             Some(&(_, v)) => Row::var(v),
             None => Row::empty(),
         }
+    }
+
+    /// The type parameters of `handler` in the types of the parameters of the handler members that
+    /// its init opens (`[type.rules]`): the arguments may hold a capability by the type argument of
+    /// an item, as a field `v: A` does.
+    pub(super) fn handler_opened_params(&mut self, handler: DefId) -> Vec<u32> {
+        fn params_in(ty: &Ty, out: &mut Vec<u32>) {
+            match ty {
+                Ty::Bound(i) if !out.contains(i) => out.push(*i),
+                ty => ty.for_each_child(|child| params_in(child, out)),
+            }
+        }
+        if let Some(params) = self.handler_facts.opened.get(handler) {
+            return params.clone();
+        }
+        let mut out = Vec::new();
+        for ty in self.init_open_params(handler) {
+            params_in(&self.ctx.resolve(&ty), &mut out);
+        }
+        out
+    }
+
+    /// The types of the parameters of the handler members that the init of `handler`, of this
+    /// group, opens.
+    pub(super) fn init_open_params(&mut self, handler: DefId) -> Vec<Ty> {
+        let mut out = Vec::new();
+        for (h, callee) in self.init_opens.clone() {
+            if h == handler
+                && let Some(ty) = self.exprs.get(callee).cloned()
+                && let Ty::Fn(f) = self.ctx.shallow_resolve(&ty)
+            {
+                out.extend(f.params);
+            }
+        }
+        out
     }
 
     /// `ty`, the type `def` names, with its hidden capability sets replaced by fresh set variables.
