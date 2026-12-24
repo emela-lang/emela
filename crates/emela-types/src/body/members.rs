@@ -1,9 +1,12 @@
 //! Field access, capability operations and handler members, and updates of constructors.
 
-use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, LocalKind, Res, Span};
+use emela_resolve::hir::{
+    Arg, DefId, DefModule, ExprId, ExprKind, Item, Label, LocalKind, Res, Span, TypeKind,
+};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, FieldTy, cap_effects_name};
+use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
@@ -31,14 +34,35 @@ impl BodyInfer<'_> {
             return self.infer_cap_member(expr, base, tags, name);
         }
         // A label has the operations of its base (issue #255).
-        let found = tags.iter().find_map(|t| {
-            program
-                .effect_ops(t.def)
-                .iter()
-                .copied()
-                .find(|&op| program.defs[op].name == name.name)
-                .map(|op| (t, op))
-        });
+        let find = |name: &str| {
+            tags.iter().find_map(|t| {
+                program
+                    .effect_ops(t.def)
+                    .iter()
+                    .copied()
+                    .find(|&op| program.defs[op].name == name)
+                    .map(|op| (t, op))
+            })
+        };
+        let mut found = find(&name.name);
+        // `poll` of Queue is `try_take` (Experimental `generator`, `[task.queue]`). A built-in
+        // effect has the new name only in a program that enables the feature.
+        if found.is_none()
+            && name.name == "poll"
+            && let Some((tag, op)) = find("try_take")
+            && is_intrinsic_effect(program, self.sigs.base_of(tag).def)
+        {
+            if self.generator() {
+                self.diags.push(Diagnostic {
+                    span: Some(name.span),
+                    kind: DiagnosticKind::RenamedOperation {
+                        old: name.name.clone(),
+                        new: program.defs[op].name.clone(),
+                    },
+                });
+            }
+            found = Some((tag, op));
+        }
         let Some((tag, op)) = found else {
             return self.field_error(
                 name,
@@ -48,6 +72,17 @@ impl BodyInfer<'_> {
                 },
             );
         };
+        // `tasks.join(t)`: the task and the capability would be two independent sets, so the
+        // operation is called on the task, which records its capability (`[task.group]`).
+        if let Some(bound) = self.bound_receiver(op) {
+            return self.field_error(
+                name,
+                DiagnosticKind::BoundOpThroughCapability {
+                    op: name.name.clone(),
+                    ty: program.defs[bound].name.clone(),
+                },
+            );
+        }
         self.ops.insert(expr, op);
         // The effect's type parameters come first in the operation's scheme, followed by the
         // operation's own (`start[A]`, spec 8.1), which are instantiated per reference. Through a
@@ -101,21 +136,14 @@ impl BodyInfer<'_> {
         // field's (#866).
         let uses = match (self.field_capability(base), self.current) {
             (Some(field), Some(handler)) => {
-                let in_release = match program.item(handler) {
-                    Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
-                        let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
-                        body.module == at.module && body.range.contains_range(at.range)
-                    }),
-                    _ => false,
-                };
                 let mut row = Row::from_elems([RowElem::Cap(CapElem {
                     id: CapId::SelfOf(handler),
                     name: SmolStr::new(field),
                     tag: tag.clone(),
                 })]);
                 let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
-                if in_release
-                    && suspend
+                if suspend
+                    && self.in_release(handler, expr)
                     && let Some(async_) = program.prelude_def("Async")
                 {
                     row.insert(RowElem::Tag(Tag::new(async_)));
@@ -138,6 +166,61 @@ impl BodyInfer<'_> {
             }
             _ => Ty::Error,
         }
+    }
+
+    /// Whether `expr` is written in the release of `handler`.
+    pub(super) fn in_release(&self, handler: DefId, expr: ExprId) -> bool {
+        let program = self.program;
+        match program.item(handler) {
+            Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
+                let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
+                body.module == at.module && body.range.contains_range(at.range)
+            }),
+            _ => false,
+        }
+    }
+
+    /// Whether the module being checked enables the experimental feature `generator`.
+    pub(super) fn generator(&self) -> bool {
+        matches!(self.module, DefModule::Source(m)
+            if self.program.modules.get(m).is_some_and(|items| items.generator))
+    }
+
+    /// The capability-bound type on whose values the operation `op` of a built-in effect is
+    /// called: the type of its first parameter, bound to that effect (`join(task: Task[A])` of
+    /// Tasks, `[task.group]`). `None` for an operation called through a capability.
+    pub(super) fn bound_receiver(&self, op: DefId) -> Option<DefId> {
+        let program = self.program;
+        let effect = program.defs[op].parent?;
+        if !is_intrinsic_effect(program, effect) {
+            return None;
+        }
+        let Some(Item::Op(item)) = program.item(op) else {
+            return None;
+        };
+        let TypeKind::Path {
+            res: Res::Def(ty), ..
+        } = program.types[item.sig.params.first()?.ty?].kind
+        else {
+            return None;
+        };
+        (self.ty_table.bound_effect(ty) == Some(effect)).then_some(ty)
+    }
+
+    /// The operations `name` of the built-in effect that the head of `ty` is bound to, called on
+    /// a value of that type ([`Self::bound_receiver`]): `t.join()` of a `Task[A]`.
+    pub(super) fn bound_ops(&self, ty: &Ty, name: &SmolStr) -> Option<DefId> {
+        let program = self.program;
+        let Ty::Named(id, _) = ty else {
+            return None;
+        };
+        let head = self.ty_table.def(*id);
+        let effect = self.ty_table.bound_effect(head)?;
+        program
+            .effect_ops(effect)
+            .iter()
+            .copied()
+            .find(|&op| program.defs[op].name == *name && self.bound_receiver(op) == Some(head))
     }
 
     /// The name of the effect that declares the handler member `member`.

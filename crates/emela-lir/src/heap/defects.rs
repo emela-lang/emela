@@ -254,7 +254,7 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::DeferredAwait
         | FiberOp::CauseRaise { .. }
         // A group used after it closed (`[task.group]`).
-        | FiberOp::Fork
+        | FiberOp::Fork { .. }
         // A Semaphore or Queue made with a bad size, permits asked for with a bad number, or a
         // wait that is interrupted (`[task.semaphore]`, `[task.queue]`).
         | FiberOp::Semaphore
@@ -276,6 +276,7 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::QueuePoll
         | FiberOp::Size
         | FiberOp::Close
+        | FiberOp::IsClosed
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
         | FiberOp::Release => false,

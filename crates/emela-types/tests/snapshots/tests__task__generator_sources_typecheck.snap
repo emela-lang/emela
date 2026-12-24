@@ -1,0 +1,25 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: out
+---
+Semaphore.available: fn() -> Int
+Permit.count: fn() -> Int
+Std.Semaphore.with_permit: ∀ A, E, R. fn(use Semaphore, fn() -> A fails E uses { R }) -> A fails E uses { R, s }
+Std.Semaphore.with_permits: ∀ A, E, R. fn(use Semaphore, Int, fn() -> A fails E uses { R }) -> A fails E uses { R, s }
+Std.Semaphore.try_with_permit: ∀ A, E, R. fn(use Semaphore, fn() -> A fails E uses { R }) -> Option[A] fails E uses { R, s }
+Std.Semaphore.try_with_permits: ∀ A, E, R. fn(use Semaphore, Int, fn() -> A fails E uses { R }) -> Option[A] fails E uses { R, s }
+Queue.offer: ∀ A. fn(A) -> () fails QueueClosed
+Queue.take: ∀ A. fn() -> A fails QueueClosed
+Queue.try_offer: ∀ A. fn(A) -> Bool
+Queue.try_take: ∀ A. fn() -> Option[A]
+Queue.size: ∀ A. fn() -> Int
+Queue.close: ∀ A. fn() -> ()
+Queue.is_closed: ∀ A. fn() -> Bool
+Tasks.start: ∀ E, R, A. fn(fn() -> A fails E uses { Tasks[E, R], R }) -> Task[A]
+Tasks.join: ∀ E, R, A. fn(Task[A]) -> A uses { task }
+Spawn.start: ∀ E, R. fn(fn() -> () fails E uses { Spawn[E, R], R }) -> ()
+Std.Task.all: ∀ A, E, R. fn(List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { R }
+Std.Task.race: ∀ A, E, R. fn(List[fn() -> A fails E uses { R }]) -> A fails E uses { R }
+Std.Task.both: ∀ A, B, E, R. fn(fn() -> A fails E uses { R }, fn() -> B fails E uses { R }) -> (A, B) fails E uses { R }
+Std.Task.map: ∀ A, B, E, R. fn(List[A], fn(A) -> B fails E uses { R }) -> List[B] fails E uses { R }
+Std.Task.timeout: ∀ A, E, R. fn(Int, fn() -> A fails E uses { R }) -> Option[A] fails E uses { Clock, R }

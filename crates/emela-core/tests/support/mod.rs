@@ -52,7 +52,11 @@ pub fn resolve_files<'s>(
     for (id, names) in enabled {
         modules.set_features(id, names);
     }
+    let generator = modules.any_feature(emela_resolve::GENERATOR);
     for (name, text) in core {
+        let text = &emela_core::generator_source(name)
+            .filter(|_| generator && emela_core::core_source(name) == Some(text))
+            .unwrap_or(text);
         let (id, shadowed) =
             modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));
         assert_eq!(shadowed, None);

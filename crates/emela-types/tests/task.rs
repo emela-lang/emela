@@ -787,3 +787,172 @@ fn main() {
 "#
     ));
 }
+
+// ---- Experimental `generator` ----
+
+/// `[task]` with the experimental feature `generator`: the bundled modules type-check, Tasks,
+/// Queue and Semaphore have their new operations, and no R has Async.
+#[test]
+fn generator_sources_typecheck() {
+    let (program, _, resolve_diagnostics) =
+        resolve_main("# experimental: generator\nfn unused() { () }\n");
+    assert_eq!(resolve_diagnostics, []);
+    let types = check_program_with(&program, &CheckOptions::default());
+    assert_eq!(types.diags, []);
+    let cons = &types.ty_table.cons;
+    let mut out = String::new();
+    for (def, data) in program.defs.iter() {
+        let DefModule::Source(m) = data.module else {
+            continue;
+        };
+        let module = program.modules[m].name.to_string();
+        if !["Std.Task", "Std.Queue", "Std.Semaphore"].contains(&module.as_str())
+            || !matches!(data.kind, DefKind::Fn | DefKind::Op)
+        {
+            continue;
+        }
+        if let Some(sig) = types.sigs.get(def) {
+            let owner = match data.parent {
+                Some(p) => program.defs[p].name.as_str(),
+                None => module.as_str(),
+            };
+            writeln!(out, "{owner}.{}: {}", data.name, sig.scheme.display(cons)).unwrap();
+        }
+    }
+    assert!(!out.contains("Async"), "{out}");
+    insta::assert_snapshot!(out);
+}
+
+/// `[task.group]` with `generator`: `task.join()` is the join of the capability that the type of
+/// the task records, so a function that joins a task it is given requires that capability and
+/// nothing else, and a with that provides it leaves no Async in R. Tasks join their siblings, and
+/// a task of the outer group may be joined inside the inner one.
+#[test]
+fn join_requires_the_tasks_of_the_task() {
+    insta::assert_snapshot!(render(
+        r#"# experimental: generator
+import Std.Task
+import Std.Task.{Task, Tasks}
+
+error Boom
+
+effect Log {
+  fn info(s: String) -> ()
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn wait_for(t: Task[Int]) { t.join() + 1 }
+
+fn wait_all(ts: List[Task[Int]]) { ts.map(|t| t.join()) }
+
+fn immediate(n: Int) -> Int uses {} {
+  with tasks = Tasks {
+    a = tasks.start(|| n)
+    b = tasks.start(|| a.join() + 1)
+    wait_for(a) + b.join()
+  }
+}
+
+fn fails() -> Int fails Boom uses { Log } {
+  with tasks = Tasks {
+    t = tasks.start(|| {
+      log <- Log
+      log.info("x")
+      boom()
+    })
+    t.join()
+  }
+}
+
+fn nested() -> Int uses {} {
+  with outer = Tasks {
+    a = outer.start(|| 1)
+    with inner = Tasks {
+      b = inner.start(|| a.join())
+      a.join() + b.join()
+    }
+  }
+}
+
+fn combined() -> List[Int] uses {} { Task.map([1, 2], |n| n + 1) }
+"#
+    ));
+}
+
+/// The diagnostics of `[task.group]` with `generator`: join through a capability (E4409), a task
+/// that leaves its with (E4405), a join of a task from outside in an
+/// operation declared with fn (E4303; one of a group in place does not suspend), and `poll` of
+/// Queue, which is `try_take` (W2103).
+#[test]
+fn generator_diagnostics() {
+    insta::assert_snapshot!(render(
+        r#"# experimental: generator
+import Std.Queue.{Queue}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler Waits(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  fn total() { self.task.join() }
+}
+
+handler Many(tasks: List[Task[Int]]): Total {
+  init(tasks: List[Task[Int]]) { Self(tasks:) }
+  fn total() {
+    self.tasks.map(|t| t.join())
+    1
+  }
+}
+
+handler InPlace: Total {
+  fn total() { with tasks = Tasks { tasks.start(|| 1).join() } }
+}
+
+fn through(tasks: use Tasks[{}, {}]) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn leaves() {
+  with tasks = Tasks { tasks.start(|| 1) }
+}
+
+fn polls(q: use Queue[Int]) { q.poll() }
+"#
+    ));
+}
+
+/// `[intro.experimental]`: without `generator`, `Tasks`, `try_take` and `is_closed` do not exist,
+/// and the names and operations that the feature renames have no warning.
+#[test]
+fn without_generator() {
+    insta::assert_snapshot!(render(
+        r#"
+import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task.{Task, TaskGroup, Tasks}
+
+fn old(tasks: use TaskGroup[{}, {}], q: use Queue[Int]) {
+  t = tasks.start(|| 1)
+  q.poll()
+  t.join()
+}
+
+fn new(q: use Queue[Int]) {
+  q.try_take()
+  q.is_closed()
+}
+
+fn group() {
+  with d = Deferred, tasks = Task.Group {
+    d.complete(1)
+    tasks.start(|| 1).join()
+  }
+}
+"#
+    ));
+}

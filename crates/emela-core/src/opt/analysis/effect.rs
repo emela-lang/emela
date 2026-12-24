@@ -634,7 +634,7 @@ impl<'a, 't> Walker<'a, 't> {
                     // allocation of the lambda.
                     let invoked = match op {
                         FiberOp::Scope { .. } | FiberOp::Attempt { .. } => args.first(),
-                        FiberOp::Fork => args.get(1),
+                        FiberOp::Fork { .. } => args.get(1),
                         _ => None,
                     };
                     if let Some(f) = invoked {

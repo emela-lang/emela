@@ -805,7 +805,29 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         0
     };
     let msg = |b: &mut Builder<'_>, s: &[u8]| b.string_literal(s);
-    let msg_scope_fork = msg(b, b"task group was used after it closed");
+    // Every group of a program is of one version of `Std.Task`.
+    let tasks = b.m.functions.iter().any(|(_, f)| {
+        f.stmts.iter().any(|(_, s)| {
+            matches!(
+                s,
+                Stmt::Let {
+                    value: Value::Fiber {
+                        op: FiberOp::Fork { tasks: true },
+                        ..
+                    },
+                    ..
+                }
+            )
+        })
+    });
+    let msg_scope_fork = msg(
+        b,
+        if tasks {
+            b"tasks were used after they closed"
+        } else {
+            b"task group was used after it closed"
+        },
+    );
     let note_background = msg(
         b,
         b"\nnote: the release of handler Task.Background also failed: ",

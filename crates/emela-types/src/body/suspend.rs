@@ -24,7 +24,8 @@
 //!   function values.
 
 use emela_resolve::hir::{
-    BinaryOp, DefId, ExprId, ExprKind, Item, LocalId, Program, Res, Span, Stmt, StrPart, WithItem,
+    BinaryOp, DefId, DefKind, ExprId, ExprKind, Item, LocalId, Program, Res, Span, Stmt, StrPart,
+    WithItem,
 };
 use smol_str::SmolStr;
 
@@ -252,6 +253,7 @@ impl BodyInfer<'_> {
                 .map(|p| (p.handler, None, p.body)),
         );
         for (handler, index, body) in bodies {
+            self.checked_handler = Some(handler);
             let Some(Item::Handler(h)) = program.item(handler) else {
                 continue;
             };
@@ -268,7 +270,7 @@ impl BodyInfer<'_> {
                     RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
                         is_immediate_effect(program, effect.def)
                     }
-                    _ => true,
+                    e => self.suspending_field_effects(e).is_empty(),
                 })
             });
             if immediate {
@@ -342,7 +344,10 @@ impl BodyInfer<'_> {
         if let Some(&member) = self.member_opens.get(callee) {
             return self.suspending_member(member);
         }
-        if let Some(&op) = self.ops.get(callee) {
+        // `task.join()` is an operation called on a value (`[task.group]`).
+        let method = self.methods.get(callee).copied();
+        let method = method.filter(|&def| program.defs[def].kind == DefKind::Op);
+        if let Some(op) = self.ops.get(callee).copied().or(method) {
             let Some(Item::Op(o)) = program.item(op) else {
                 return None;
             };
@@ -381,6 +386,14 @@ impl BodyInfer<'_> {
                 effects.push(name.clone());
             }
         }
+        for e in row.elems() {
+            for effect in self.suspending_field_effects(e) {
+                let name = &program.defs[effect].name;
+                if !effects.contains(name) {
+                    effects.push(name.clone());
+                }
+            }
+        }
         if effects.is_empty() {
             return None;
         }
@@ -395,6 +408,29 @@ impl BodyInfer<'_> {
 }
 
 impl BodyInfer<'_> {
+    /// The effects that are not Immediate of the capabilities in the set `e` of a field of the
+    /// handler whose body is being checked ([`BodyInfer::field_sets`]): a task or a list of tasks in a field may be joined
+    /// (Experimental `generator`, `[task.group]`). Without the feature, joining a task adds Async.
+    fn suspending_field_effects(&self, e: &RowElem) -> Vec<DefId> {
+        let (RowElem::Bound(i), Some(handler)) = (e, self.checked_handler) else {
+            return Vec::new();
+        };
+        if !self.program.modules.iter().any(|(_, m)| m.generator) {
+            return Vec::new();
+        }
+        let Some(caps) = self.ty_table.decl_caps(handler) else {
+            return Vec::new();
+        };
+        let set = (*i as usize)
+            .checked_sub(caps.visible)
+            .and_then(|i| caps.effects.get(i));
+        set.into_iter()
+            .flatten()
+            .map(|tag| tag.def)
+            .filter(|&effect| !is_immediate_effect(self.program, effect))
+            .collect()
+    }
+
     /// Why opening `member` may suspend: it is a `suspend handler` (`[effect.decl]`).
     fn suspending_member(&self, member: DefId) -> Option<SuspendingCall> {
         let program = self.program;
@@ -653,12 +689,13 @@ impl BodyInfer<'_> {
     /// call inside a lambda runs where the lambda is called, so it is checked as a call of a
     /// function value there.
     pub(super) fn check_suspend_after_resume(&mut self) {
-        let bodies: Vec<(ExprId, LocalId)> = self
+        let bodies: Vec<(DefId, ExprId, LocalId)> = self
             .handler_bodies
             .iter()
-            .filter_map(|b| Some((b.body, b.resume?)))
+            .filter_map(|b| Some((b.handler, b.body, b.resume?)))
             .collect();
-        for (body, resume) in bodies {
+        for (handler, body, resume) in bodies {
+            self.checked_handler = Some(handler);
             self.after_resume(body, resume, None);
         }
     }

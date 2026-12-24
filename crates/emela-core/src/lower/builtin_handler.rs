@@ -282,9 +282,11 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Queue, "try_offer") => fiber(FiberOp::TryOffer, vec![c(), p(0)]),
-            (Builtin::Queue, "poll") => fiber(FiberOp::QueuePoll, vec![c()]),
+            // `try_take` in the std of Experimental `generator`.
+            (Builtin::Queue, "poll" | "try_take") => fiber(FiberOp::QueuePoll, vec![c()]),
             (Builtin::Queue, "size") => fiber(FiberOp::Size, vec![c()]),
             (Builtin::Queue, "close") => fiber(FiberOp::Close, vec![c()]),
+            (Builtin::Queue, "is_closed") => fiber(FiberOp::IsClosed, vec![c()]),
             (Builtin::Semaphore, "available") => fiber(FiberOp::Available, vec![c()]),
             (Builtin::Semaphore, "Permits") => {
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;

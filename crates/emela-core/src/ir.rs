@@ -1520,10 +1520,11 @@ pub enum FiberOp {
     /// When the body unwinds by an interruption, or one arrives while the tasks are waited for,
     /// the tasks are interrupted.
     Scope { fails: bool, background: bool },
-    /// `tasks.start(f)` (`[task.group]`). `[scope, f]`, where `f` is a parameterless function
+    /// `tasks.start(f)` (`[task.group]`). `tasks` tells whether the group is a `Tasks` (Experimental
+    /// `generator`), which only its defect names. `[scope, f]`, where `f` is a parameterless function
     /// value run as a task. The value is the task. Not a suspension point (the task starts when
     /// the starting task next suspends).
-    Fork,
+    Fork { tasks: bool },
     /// The init of the built-in handler `Deferred` (`[task.deferred]`). `[]`. The value is an
     /// empty Deferred.
     Deferred,
@@ -1578,6 +1579,9 @@ pub enum FiberOp {
     Size,
     /// `close()` of a Queue (`[task.queue]`). `[queue]`. The value is `()`.
     Close,
+    /// `is_closed()` of a Queue (Experimental `generator`, `[task.queue]`). `[queue]`. The value is
+    /// a Bool.
+    IsClosed,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
     CauseKind { kind: EnumId },
     /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
@@ -1600,7 +1604,7 @@ impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
             FiberOp::Deferred => 0,
-            FiberOp::Fork
+            FiberOp::Fork { .. }
             | FiberOp::Complete
             | FiberOp::Acquire
             | FiberOp::TryAcquire
@@ -1620,7 +1624,7 @@ impl FiberOp {
             | FiberOp::Offer
             | FiberOp::Take => true,
             FiberOp::Attempt { suspends, .. } => suspends,
-            FiberOp::Fork
+            FiberOp::Fork { .. }
             | FiberOp::Deferred
             | FiberOp::Semaphore
             | FiberOp::Queue
@@ -1631,6 +1635,7 @@ impl FiberOp {
             | FiberOp::QueuePoll
             | FiberOp::Size
             | FiberOp::Close
+            | FiberOp::IsClosed
             | FiberOp::Complete
             | FiberOp::Poll
             | FiberOp::CauseKind { .. }
@@ -1651,7 +1656,7 @@ impl FiberOp {
     pub fn name(self) -> &'static str {
         match self {
             FiberOp::Scope { .. } => "scope",
-            FiberOp::Fork => "fork",
+            FiberOp::Fork { .. } => "fork",
             FiberOp::Deferred => "deferred",
             FiberOp::Join => "join",
             FiberOp::Attempt { .. } => "attempt",
@@ -1670,6 +1675,7 @@ impl FiberOp {
             FiberOp::QueuePoll => "queue_poll",
             FiberOp::Size => "size",
             FiberOp::Close => "close",
+            FiberOp::IsClosed => "is_closed",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",

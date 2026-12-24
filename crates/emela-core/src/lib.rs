@@ -22,4 +22,6 @@ pub use ir::typing::Typer;
 pub use ir::*;
 pub use lower::{LowerError, LowerInput, Lowered, Roots, lower, lower_with};
 pub use mono::{Monomorphized, monomorphize, monomorphize_from, monomorphize_traced};
-pub use sources::{PRELUDE, STD, bundled_files, core_source, core_sources, lib_dir};
+pub use sources::{
+    PRELUDE, STD, bundled_files, core_source, core_sources, generator_source, lib_dir,
+};

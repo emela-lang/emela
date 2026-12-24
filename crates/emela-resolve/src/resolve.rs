@@ -100,6 +100,9 @@ pub(crate) struct Pending {
     pub(crate) ctor: Option<DefId>,
 }
 
+/// The names that the effect and the handler `Tasks` of `Std.Task` had (`[task.group]`).
+const OLD_TASKS_NAMES: &[&str] = &["TaskGroup", "Group"];
+
 /// What the name left of `.` resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DotLeft {
@@ -154,6 +157,7 @@ pub fn resolve(
     }
     resolver.declare_externals();
     resolver.use_core_prelude();
+    resolver.keep_old_names();
     for (module, _) in modules.iter() {
         if let Some(file) = files.get(module) {
             resolver.imports(module, file);
@@ -175,6 +179,7 @@ pub fn resolve(
         lower::lower_item(&mut resolver, pending);
     }
     resolver.check_fn_field_names();
+    resolver.warn_old_names(files);
     let Resolver {
         program,
         mut diagnostics,
@@ -372,6 +377,11 @@ impl<'a> Resolver<'a> {
                     || self
                         .modules
                         .has_feature(module, crate::OPTION_ERROR_OPERATORS),
+                generator: if self.modules.is_core(module) {
+                    self.modules.any_feature(crate::GENERATOR)
+                } else {
+                    self.modules.has_feature(module, crate::GENERATOR)
+                },
                 unsigned_int: self.modules.is_core(module)
                     || self.modules.has_feature(module, crate::UNSIGNED_INT),
             },
@@ -383,6 +393,86 @@ impl<'a> Resolver<'a> {
     fn record_visible_traits(&mut self, module: ModuleId) {
         let traits = self.visible_traits(module);
         self.program.modules[module].traits = traits;
+    }
+
+    /// The bundled `Std.Task` of a program that enables `generator`, if there is one, with its
+    /// effect `Tasks` (`[task.group]`). The one without the feature has no such effect.
+    fn tasks_effect(&self) -> Option<(ModuleId, DefId)> {
+        let task = self
+            .modules
+            .lookup(&ModuleName::new([crate::STD, "Task"]))
+            .filter(|&m| self.modules.is_core(m))?;
+        let tasks = self.scopes[task].get(Ns::Type, "Tasks")?.target;
+        Some((task, tasks))
+    }
+
+    /// The names `TaskGroup` and `Group` of `Std.Task` still name `Tasks` until 0.30 (Experimental
+    /// `generator`): they are one definition, so code with the old names and code with the new one
+    /// pass the capability to each other. A reference by an old name is W2103
+    /// ([`Self::warn_old_names`]).
+    fn keep_old_names(&mut self) {
+        let Some((task, tasks)) = self.tasks_effect() else {
+            return;
+        };
+        for old in OLD_TASKS_NAMES {
+            self.scopes[task].names[Ns::Type as usize]
+                .entry((*old).into())
+                .or_insert(Entry {
+                    target: tasks,
+                    range: None,
+                    imported: false,
+                });
+        }
+    }
+
+    /// W2103 for each reference to `Tasks` by an old name, and to Deferred, in the modules that
+    /// enable `generator` (Experimental `generator`).
+    fn warn_old_names(&mut self, files: &ArenaMap<ModuleId, ast::SourceFile>) {
+        let tasks = self.tasks_effect().map(|(_, tasks)| tasks);
+        let deferred = self
+            .modules
+            .lookup(&ModuleName::new([crate::STD, "Deferred"]))
+            .filter(|&m| self.modules.is_core(m))
+            .and_then(|m| self.scopes[m].get(Ns::Type, "Deferred"))
+            .map(|e| e.target);
+        let mut found: Vec<(ModuleId, TextRange, DiagnosticKind)> = Vec::new();
+        for r in &self.program.refs {
+            let RefTarget::Def(def) = r.target else {
+                continue;
+            };
+            let module = r.span.module;
+            if self.modules.is_core(module) || !self.modules.has_feature(module, crate::GENERATOR) {
+                continue;
+            }
+            // The handler of the same name stands for its effect.
+            let names = |effect: Option<DefId>| {
+                effect.is_some_and(|e| e == def || self.program.twin_handler(e) == Some(def))
+            };
+            let kind = if names(deferred) {
+                DiagnosticKind::RemovedDeferred
+            } else if names(tasks)
+                && let Some(token) = files.get(module).and_then(|f| {
+                    f.syntax()
+                        .token_at_offset(r.span.range.start())
+                        .right_biased()
+                })
+                && OLD_TASKS_NAMES.contains(&token.text())
+            {
+                DiagnosticKind::Renamed {
+                    old: token.text().into(),
+                    new: "Tasks".into(),
+                }
+            } else {
+                continue;
+            };
+            found.push((module, r.span.range, kind));
+        }
+        // An import refers to a name once per namespace.
+        let mut seen = FxHashSet::default();
+        found.retain(|(module, range, _)| seen.insert((*module, *range)));
+        for (module, range, kind) in found {
+            self.error(module, range, kind);
+        }
     }
 
     /// If the namespace already has the name, reports a duplicate and keeps the earlier one.

@@ -98,6 +98,7 @@ pub(crate) fn used(b: &Builder<'_>) -> bool {
                             | FiberOp::QueuePoll
                             | FiberOp::Size
                             | FiberOp::Close
+                            | FiberOp::IsClosed
                     )
                 )
             })
@@ -182,6 +183,7 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
     ),
     ("fb_queue_poll", &[ValType::I32], &[ValType::I32]),
     ("fb_queue_size", &[ValType::I32], &[ValType::I32]),
+    ("fb_queue_is_closed", &[ValType::I32], &[ValType::I32]),
     ("fb_queue_close", &[ValType::I32], &[]),
     (
         "fb_line_leave",
@@ -285,6 +287,7 @@ pub(in crate::emit::runtime) fn emit(
         "fb_try_offer" => try_offer(b, ins),
         "fb_queue_poll" => queue_poll(b, ins),
         "fb_queue_size" => queue_size(b, ins),
+        "fb_queue_is_closed" => ldl(ins, 0, C_B),
         "fb_queue_close" => queue_close(b, ins),
         "fb_line_leave" => line_leave(b, ins),
         "fb_cell_new" => cell_new(b, ins),

@@ -18,6 +18,9 @@ use crate::target::Target;
 pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
     "experimental feature `option-error-operators`";
 
+/// The note of the diagnostics of the experimental feature `generator` (`[intro.experimental]`).
+pub(crate) const GENERATOR_NOTE: &str = "experimental feature `generator`";
+
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
     pub fn from_capability_leak(
@@ -554,6 +557,24 @@ impl Diagnostic {
                 Some(code::UNKNOWN_OPERATION),
                 format!("effect `{effect}` has no operation `{op}`"),
             ),
+            TypeDiagnosticKind::BoundOpThroughCapability { op, ty } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(format!("call it as `{}.{op}()`", ty.to_lowercase()));
+                (
+                    Severity::Error,
+                    Some(code::JOIN_THROUGH_CAPABILITY),
+                    format!("`{op}` is called on a `{ty}`, not through a capability"),
+                )
+            }
+            TypeDiagnosticKind::RenamedOperation { old, new } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Warning,
+                    Some(code::RENAMED_IN_STD),
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
             TypeDiagnosticKind::UnhandledEffects {
                 effects,
                 context,

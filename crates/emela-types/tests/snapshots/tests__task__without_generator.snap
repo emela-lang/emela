@@ -1,0 +1,16 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task.{Task, TaskGroup, Tasks}\n\nfn old(tasks: use TaskGroup[{}, {}], q: use Queue[Int]) {\n  t = tasks.start(|| 1)\n  q.poll()\n  t.join()\n}\n\nfn new(q: use Queue[Int]) {\n  q.try_take()\n  q.is_closed()\n}\n\nfn group() {\n  with d = Deferred, tasks = Task.Group {\n    d.complete(1)\n    tasks.start(|| 1).join()\n  }\n}\n\"#)"
+---
+old: fn(use TaskGroup[{}, {}], use Queue[Int]) -> Int uses { Async, tasks, q }
+  tasks: use TaskGroup[{}, {}]
+  q: use Queue[Int]
+  t: Task[Int]
+new: fn(use Queue[Int]) -> {unknown}
+  q: use Queue[Int]
+group: fn() -> Int uses { Async }
+  d: use Deferred[Int]
+  tasks: use TaskGroup[{}, {}]
+resolve: `Std.Task` has no `Tasks` (did you mean `Task`?)
+`try_take` UnknownOperation { effect: "Queue", op: "try_take" }
+`is_closed` UnknownOperation { effect: "Queue", op: "is_closed" }

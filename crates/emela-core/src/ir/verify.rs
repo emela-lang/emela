@@ -995,11 +995,11 @@ impl<'a> Verifier<'a> {
                 }
             }
             // `scope`, then for fork the parameterless child.
-            FiberOp::Fork => {
+            FiberOp::Fork { .. } => {
                 if let Some(t) = first {
                     self.expect(t, TypeId::FIBER_SCOPE, "scope");
                 }
-                if let (FiberOp::Fork, Some(&child)) = (op, tys.get(1)) {
+                if let Some(&child) = tys.get(1) {
                     let ok = match self.t.ty(child) {
                         Type::Fn(f) => f.params.is_empty() && !f.ev,
                         _ => false,

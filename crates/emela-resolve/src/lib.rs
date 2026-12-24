@@ -57,6 +57,11 @@ pub const UNSIGNED_INT: &str = "unsigned-int";
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
+/// The experimental feature of generators and of what is defined on them (`[intro.experimental]`).
+/// A program with a module that enables it gets other versions of some bundled modules
+/// (`emela_core::generator_source`).
+pub const GENERATOR: &str = "generator";
+
 /// The experimental feature that provides the definition `name` of the bundled core, if only one
 /// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
 /// `None` for the built-in Prelude. A module that does not enable the feature does not see it:

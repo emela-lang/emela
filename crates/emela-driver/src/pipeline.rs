@@ -460,6 +460,18 @@ pub fn check<F: Frontend>(
     for (id, names) in features {
         analysis.modules.set_features(id, names);
     }
+    // A program where a module enables `generator` gets the versions of the bundled modules made for
+    // it. Only the bundled texts are replaced: a frontend may pass its own.
+    if analysis.modules.any_feature(emela_resolve::GENERATOR) {
+        for (id, text) in core_texts.iter_mut() {
+            let name = analysis.modules[id].name.to_string();
+            if emela_core::core_source(&name) == Some(text.as_str())
+                && let Some(source) = emela_core::generator_source(&name)
+            {
+                *text = source.to_owned();
+            }
+        }
+    }
     if let Some(entry) = &input.entry {
         analysis.entry = analysis
             .modules

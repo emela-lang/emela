@@ -1,0 +1,20 @@
+exit: 130
+--- stdout
+sum 3
+map [3, 5, 7]
+race 1
+both ("a", 9)
+not cut short
+broken -1
+not cut short
+fine 1
+hand over [3, 2, 1]
+nested 8
+body
+in the background
+on_failure defect: lost
+told
+read hello again
+exit defect: inside
+--- stderr
+interrupted

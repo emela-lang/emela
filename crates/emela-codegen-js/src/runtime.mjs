@@ -943,8 +943,10 @@ export function* $scope(body, background = false) {
 // background does not close: a task started after its with was interrupted from outside is interrupted before it
 // starts running, so it ends without calling `f` and `on_failure` is not called for it (`[task.background]`). The
 // release waits for it like any other task.
-export function $fork(scope, f) {
-  if (scope.closed) throw new $Defect("task group was used after it closed");
+export function $fork(scope, f, tasks = false) {
+  if (scope.closed) {
+    throw new $Defect(tasks ? "tasks were used after they closed" : "task group was used after it closed");
+  }
   const root = scope.fiber.root;
   const child = new $Fiber(root, scope);
   scope.children.add(child);
@@ -1250,6 +1252,11 @@ export function $queuePoll(q) {
 // `size()` of a Queue (`[task.queue]`).
 export function $size(q) {
   return q.items.length;
+}
+
+// `is_closed()` of a Queue (Experimental `generator`, `[task.queue]`).
+export function $isClosed(q) {
+  return q.closed;
 }
 
 // `close()` of a Queue (`[task.queue]`). The fibers waiting to take or to offer stop with `QueueClosed`.

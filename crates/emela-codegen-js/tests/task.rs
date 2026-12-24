@@ -438,7 +438,7 @@ impl Kit {
     fn fork(&self, s: Local, body: Expr) -> Expr {
         let ty = self.thunk_ty[1];
         fiber(
-            FiberOp::Fork,
+            FiberOp::Fork { tasks: false },
             vec![var(s), suspend_lambda(vec![], ty, body)],
         )
     }
@@ -993,7 +993,7 @@ fn a_dropped_continuation_in_a_child_interrupts_only_that_child() {
     );
     m.define(inner, vec![], TypeId::UNIT, inner_body);
     let child = fiber(
-        FiberOp::Fork,
+        FiberOp::Fork { tasks: false },
         vec![var(s), lambda(vec![], k.thunk_ty[0], call(inner, vec![]))],
     );
     let body = let_(

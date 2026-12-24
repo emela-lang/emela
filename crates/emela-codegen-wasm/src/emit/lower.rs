@@ -1094,6 +1094,7 @@ impl Builder<'_> {
             | FiberOp::Take
             | FiberOp::QueuePoll
             | FiberOp::Size
+            | FiberOp::IsClosed
             | FiberOp::Close => {
                 let (name, ret) = match op {
                     FiberOp::Semaphore => ("fb_semaphore", Some(Repr::Ref)),
@@ -1105,6 +1106,7 @@ impl Builder<'_> {
                     FiberOp::Take => ("fb_take", Some(Repr::Ref)),
                     FiberOp::QueuePoll => ("fb_queue_poll", Some(Repr::Ref)),
                     FiberOp::Size => ("fb_queue_size", Some(Repr::I32)),
+                    FiberOp::IsClosed => ("fb_queue_is_closed", Some(Repr::I32)),
                     _ => ("fb_queue_close", None),
                 };
                 for a in args {
@@ -1139,6 +1141,17 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::I32);
             }
+            // A group in a function that does not suspend (Experimental `generator`: R has no
+            // Async) needs a run of its own, which this runtime does not have yet. Joining a task
+            // in place would unwind the program as interrupted instead.
+            FiberOp::Scope { .. } if !cx.f.suspends => {
+                let message = format!(
+                    "the function `{}` opens a `Tasks` or `Background` where nothing suspends, which target `wasm` does not support yet",
+                    cx.f.name
+                );
+                self.errors
+                    .push(WasmError::new(WasmErrorKind::Unsupported, message));
+            }
             FiberOp::Scope { background, .. } => {
                 let ret = self.operand_fn_ret(cx, &args[0]);
                 let repr = self.repr(ret);
@@ -1153,7 +1166,7 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign_i64(cx, ins, dst, repr);
             }
-            FiberOp::Fork => {
+            FiberOp::Fork { .. } => {
                 let ret = self.operand_fn_ret(cx, &args[1]);
                 let repr = self.repr(ret);
                 let table = self.thunk0(repr);

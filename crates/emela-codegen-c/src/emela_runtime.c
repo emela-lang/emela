@@ -2275,6 +2275,9 @@ struct em_root {
   em_input result;
   int32_t result_repr;
   em_word (*entry)(void);
+  /* Without an entry: the body of the group that the run is (`em_fiber_scope_sync`; borrowed). */
+  em_ref scope_body;
+  bool background;
   em_queue queue;
   /* Jobs that go through the host's event loop first (`setImmediate` in JS). */
   em_queue later;
@@ -2298,6 +2301,8 @@ static bool em_cur_main = false;
 static em_perform *em_cur_impl = NULL;
 static em_root *em_root_cur = NULL;
 static uint64_t em_run_id = 0;
+/* The runs so far. A nested run ends before the one around it (`em_fiber_scope_sync`). */
+static uint64_t em_runs = 0;
 
 static em_scope *em_scope_of(em_ref o) { return (em_scope *)o->slots[0].h; }
 static em_fiber *em_fiber_of(em_ref o) { return (em_fiber *)o->slots[0].h; }
@@ -2907,7 +2912,8 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
   em_cur_impl = NULL;
   em_word out;
   if (fn == NULL) {
-    out = r->entry();
+    out = r->entry != NULL ? r->entry()
+                           : em_fiber_scope(r->scope_body, r->result_repr, r->background);
   } else {
     out.p = ((em_ref (*)(em_ref))em_closure_fn(fn))(fn);
     em_drop(fn);
@@ -3887,13 +3893,27 @@ static void em_root_interrupt(em_root *r) {
   if (!r->running) em_drain(r);
 }
 
+/* Frees an ended run and the fibers left. */
+static void em_root_free(em_root *r) {
+  for (size_t i = 0; i < r->fibers.len; i++) {
+    em_fiber *f = r->fibers.items[i];
+    if (f == NULL) continue;
+    f->listed = false;
+    em_drop(f->self);
+  }
+  em_ivec_free(&r->fibers);
+  free(r->queue.items);
+  free(r->later.items);
+  em_rt_free(r);
+}
+
 void em_run(em_word (*entry)(void), int32_t repr) {
   em_root *r = em_rt_alloc(sizeof(em_root));
   r->entry = entry;
   r->result_repr = repr;
   em_root *prev = em_root_cur;
   em_root_cur = r;
-  em_run_id++;
+  em_run_id = ++em_runs;
   em_fiber *main = em_fiber_new(r, NULL);
   em_dup(main->self);
   em_job job = em_job_of(EM_JOB_ENTRY, NULL);
@@ -3930,17 +3950,51 @@ void em_run(em_word (*entry)(void), int32_t repr) {
       if (repr == EM_REPR_REF) em_drop(in.value.p);
       break;
   }
-  for (size_t i = 0; i < r->fibers.len; i++) {
-    em_fiber *f = r->fibers.items[i];
-    if (f == NULL) continue;
-    f->listed = false;
-    em_drop(f->self);
-  }
-  em_ivec_free(&r->fibers);
-  free(r->queue.items);
-  free(r->later.items);
+  em_root_free(r);
   em_root_cur = prev;
-  em_rt_free(r);
+}
+
+/* The scope of a group in a function that does not suspend (spec 8.7): R is Immediate, so the tasks
+ * wait only for each other, and a run of its own finishes them in place. What does not end that way
+ * is unwound as interrupted (spec 14.5; JS: `$sync`). A task may wake a fiber of the run around it
+ * (an operation whose handler holds a Queue): that fiber's job waits in the queue of its own run. */
+em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background) {
+  em_root *r = em_rt_alloc(sizeof(em_root));
+  r->scope_body = body;
+  r->background = background;
+  r->result_repr = repr;
+  em_root *prev = em_root_cur;
+  uint64_t prev_run = em_run_id;
+  int prev_depth = em_sync_depth;
+  em_ref prev_defect = em_sync_defect;
+  em_root_cur = r;
+  em_run_id = ++em_runs;
+  em_sync_depth = 0;
+  em_sync_defect = NULL;
+  em_fiber *main = em_fiber_new(r, NULL);
+  em_dup(main->self);
+  em_job job = em_job_of(EM_JOB_ENTRY, NULL);
+  job.fiber = main;
+  em_schedule(r, job);
+  while (!r->over) {
+    if (r->later.len > 0) {
+      em_schedule(r, em_queue_pop(&r->later));
+      continue;
+    }
+    if (r->first_wait == NULL) break;
+    em_root_interrupt(r);
+  }
+  if (!r->over) em_root_finish(r, em_in_ref(EM_THROW, em_interrupted_new(NULL)));
+  em_input in = r->result;
+  em_root_free(r);
+  em_root_cur = prev;
+  em_run_id = prev_run;
+  em_sync_depth = prev_depth;
+  em_sync_defect = prev_defect;
+  if (in.mode == EM_FAIL) em_failure = in.value.p;
+  else if (in.mode == EM_THROW) em_defect = in.value.p;
+  else return in.value;
+  return em_zero();
 }
 
 /* ---- Fairness and holds (spec 11.1, 11.4) ---- */
@@ -4442,10 +4496,11 @@ static bool em_scope_interrupted(em_scope *s) {
  * close: a task started after its with was interrupted from outside is interrupted before it
  * starts running, so it ends without calling `f` and `on_failure` is not called for it. The
  * release waits for it like any other task. */
-em_ref em_fiber_fork(em_ref so, em_ref fn) {
+em_ref em_fiber_fork(em_ref so, em_ref fn, bool tasks) {
   em_scope *s = em_scope_of(so);
   if (s->closed) {
-    em_raise_cstr("task group was used after it closed");
+    em_raise_cstr(tasks ? "tasks were used after they closed"
+                        : "task group was used after it closed");
     return NULL;
   }
   em_root *r = em_root_cur;
@@ -4929,6 +4984,8 @@ int32_t em_queue_size(em_ref o) {
   em_qcell *q = em_qcell_of(o);
   return (int32_t)em_line_len(&q->items);
 }
+
+int32_t em_queue_is_closed(em_ref o) { return em_qcell_of(o)->closed; }
 
 /* The fibers waiting to take or to offer stop with QueueClosed. */
 void em_queue_close(em_ref o) {

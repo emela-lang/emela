@@ -368,7 +368,9 @@ impl<'a> Typer<'a> {
             // `body: fn(scope) -> A` → `A`.
             FiberOp::Scope { .. } => self.fn_ret(first),
             // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
+            FiberOp::Fork { .. } | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => {
+                TypeId::ANY
+            }
             // `Task[A] -> A`, `Deferred[A] -> A`.
             FiberOp::Join | FiberOp::DeferredAwait => self.enum_arg(first, 0),
             // `fn() -> A fails E` → `Exit[A, E]`.
@@ -377,9 +379,11 @@ impl<'a> Typer<'a> {
                 self.exit_type(exit, a)
             }
             FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
-                TypeId::BOOL
-            }
+            FiberOp::Complete
+            | FiberOp::TryAcquire
+            | FiberOp::Offer
+            | FiberOp::TryOffer
+            | FiberOp::IsClosed => TypeId::BOOL,
             FiberOp::Available | FiberOp::Size => TypeId::INT,
             // `Deferred[A] -> Option[A]`, `Queue[A] -> Option[A]`.
             FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {

@@ -891,6 +891,9 @@ pub struct ModuleItems {
     /// The module enables the experimental feature `option-error-operators`, or is part of the
     /// bundled core (`[intro.experimental]`).
     pub option_error_operators: bool,
+    /// The module enables the experimental feature `generator`, or is part of the bundled core of
+    /// a program where some module does (`[intro.experimental]`).
+    pub generator: bool,
     /// The module enables the experimental feature `unsigned-int`, or is part of the bundled
     /// core (`[intro.experimental]`).
     pub unsigned_int: bool,

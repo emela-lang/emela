@@ -882,3 +882,58 @@ fn unused_derives_are_removed() {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
 }
+
+/// Experimental `generator`: the old names of `Tasks` (W2103) are rewritten everywhere in the file
+/// at once, and an import does not list the new name twice. `poll` of a Queue becomes `try_take`.
+/// Deferred is replaced by operations of Queue, so it has a warning and no edit.
+#[test]
+fn old_names_of_std_are_rewritten() {
+    let checked = |text: &str| {
+        let fs = MemoryFiles::new([
+            ("/app/Pome.toml", "[experimental]\ngenerator = true\n"),
+            ("/app/src/main.emel", text),
+        ]);
+        let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        let file = analysis
+            .sources
+            .file_id(Path::new("/app/src/main.emel"))
+            .unwrap();
+        (analysis, program.unwrap(), file)
+    };
+    let text = "import Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task\nimport Std.Task.{Group, TaskGroup}\n\nfn one(tasks: use TaskGroup) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with q = Queue(capacity: 1), tasks = Task.Group {\n    q.try_offer(one(tasks))\n    dbg(q.poll())\n  }\n  with tasks = Group { dbg(one(tasks)) }\n  with d = Deferred { dbg(d.complete(1)) }\n}\n";
+    let fix = |text: &str, needle: &str| {
+        let (analysis, program, file) = checked(text);
+        let at = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+        Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+            .into_iter()
+            .filter(|a| a.kind == CodeActionKind::QuickFix)
+            .collect::<Vec<_>>()
+    };
+    let actions = fix(text, "Group {\n    q");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `Tasks`");
+    let edited = apply(text, &actions[0]);
+    let actions = fix(&edited, "poll()");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `try_take`");
+    let edited = apply(&edited, &actions[0]);
+    assert_eq!(
+        edited,
+        text.replace("{Group, TaskGroup}", "{Tasks}")
+            .replace("use TaskGroup", "use Tasks")
+            .replace("Task.Group", "Task.Tasks")
+            .replace("= Group", "= Tasks")
+            .replace("poll()", "try_take()")
+    );
+    assert!(fix(&edited, "Deferred {").is_empty());
+    let (analysis, _, _) = checked(&edited);
+    assert!(
+        analysis
+            .diagnostics
+            .iter()
+            .all(|d| d.message == "Deferred is replaced by Queue"),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+}

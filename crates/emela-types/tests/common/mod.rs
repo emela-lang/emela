@@ -59,7 +59,11 @@ fn resolve_sources(
             .filter_map(|line| line.strip_prefix("# experimental: "))
             .map(str::trim),
     );
+    let generator = modules.any_feature(emela_resolve::GENERATOR);
     for (name, text) in emela_core::core_sources().iter().chain(extra) {
+        let text = &emela_core::generator_source(name)
+            .filter(|_| generator)
+            .unwrap_or(text);
         let (id, shadowed) =
             modules.add_core(ModuleName::parse(name), Path::new("<core>").join(name));
         assert_eq!(shadowed, None);

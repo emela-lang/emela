@@ -192,6 +192,8 @@ pub(crate) struct BodyInfer<'a> {
     /// The module of the definition being inferred, for deciding whether opaque fields are
     /// accessible.
     module: DefModule,
+    /// The handler whose bodies `suspend.rs` is checking (E4303, E4305).
+    checked_handler: Option<DefId>,
     /// Type parameters of the fn being inferred.
     type_params: Vec<DefId>,
     /// Kinds of the fn's type parameters, in the same order as `type_params`.
@@ -441,6 +443,7 @@ impl<'a> BodyInfer<'a> {
             builtins,
             current: None,
             module: DefModule::Prelude,
+            checked_handler: None,
             type_params: Vec::new(),
             param_kinds: Vec::new(),
             self_ty: None,

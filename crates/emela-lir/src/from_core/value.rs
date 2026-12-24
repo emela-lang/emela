@@ -588,16 +588,20 @@ impl<'s> Lower<'s> {
         };
         match op {
             FiberOp::Scope { .. } => fn_ret(self, first),
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
+            FiberOp::Fork { .. } | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => {
+                TypeId::ANY
+            }
             FiberOp::Join | FiberOp::DeferredAwait => enum_arg(self, first),
             FiberOp::Attempt { exit, .. } => {
                 let a = fn_ret(self, first);
                 exit_type(self, exit, a)
             }
             FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
-                TypeId::BOOL
-            }
+            FiberOp::Complete
+            | FiberOp::TryAcquire
+            | FiberOp::Offer
+            | FiberOp::TryOffer
+            | FiberOp::IsClosed => TypeId::BOOL,
             FiberOp::Available | FiberOp::Size => TypeId::INT,
             FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {
                 let a = enum_arg(self, first);

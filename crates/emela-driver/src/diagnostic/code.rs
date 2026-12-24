@@ -60,6 +60,10 @@ pub const TEST_FN_OUTSIDE_TESTS: &str = "E2204";
 pub const INTERNAL_FN_OUTSIDE_CORE: &str = "E2205";
 pub const MISPLACED_INTERNAL: &str = "E2206";
 
+/// A name of the bundled std by its old name, or Deferred, which Queue replaces (Experimental
+/// `generator`).
+pub const RENAMED_IN_STD: &str = "W2103";
+
 // E23xx: `Pome.toml` and dependencies
 pub const NO_PROJECT_FILE: &str = "E2301";
 pub const UNKNOWN_BUILD_TARGET: &str = "E2302";
@@ -216,6 +220,9 @@ pub const CAPABILITY_LEAK: &str = "E4405";
 pub const CAPABILITY_IN_OP_RESULT: &str = "E4406";
 pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
+/// The operation `join` of Tasks called through a capability (Experimental `generator`,
+/// `[task.group]`).
+pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
 /// `[effect.use]`: `use E` written as an expression is deprecated.
 pub const DEPRECATED_USE: &str = "W4401";
 

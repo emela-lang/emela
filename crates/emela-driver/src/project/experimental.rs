@@ -68,6 +68,13 @@ pub const FEATURES: &[Feature] = &[
         summary: "The unsigned integer types `UInt8`, `UInt` and `UInt64`, their core modules, \
                   and the functions of std and the variants of `Shape` for them",
     },
+    Feature {
+        name: emela_resolve::GENERATOR,
+        since: "0.29.3",
+        stage: Stage::Experimental,
+        summary: "Concurrency on State, Generator, Queue and Tasks: `Tasks` in place of \
+                  `Task.Group`, without Async, and Queue in place of Deferred",
+    },
 ];
 
 /// `capture-checking`, removed in 0.29 (`[effect.escape]`): its name is accepted with W2304.

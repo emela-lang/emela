@@ -1217,7 +1217,7 @@ impl Checker<'_> {
                 }
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
-                    FiberOp::Fork
+                    FiberOp::Fork { .. }
                     | FiberOp::Deferred
                     | FiberOp::Poll
                     | FiberOp::CauseToString
@@ -1231,6 +1231,7 @@ impl Checker<'_> {
                     | FiberOp::TryAcquire
                     | FiberOp::Offer
                     | FiberOp::TryOffer
+                    | FiberOp::IsClosed
                     | FiberOp::Available
                     | FiberOp::Size => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }

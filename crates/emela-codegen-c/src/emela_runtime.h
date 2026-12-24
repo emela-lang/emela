@@ -508,7 +508,9 @@ em_word em_perform_end(em_ref resume);
  * Arguments are borrowed. `repr` is the representation of the value type `A`. */
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
-em_ref em_fiber_fork(em_ref scope, em_ref f);
+/* The same in a function that does not suspend: the group runs to its end in place. */
+em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
+em_ref em_fiber_fork(em_ref scope, em_ref f, bool tasks);
 em_ref em_fiber_deferred(void);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
@@ -527,6 +529,7 @@ int32_t em_queue_try_offer(em_ref q, em_word value, int32_t repr);
 em_ref em_queue_poll(em_ref q, int32_t repr);
 int32_t em_queue_size(em_ref q);
 void em_queue_close(em_ref q);
+int32_t em_queue_is_closed(em_ref q);
 int32_t em_cause_kind(em_ref c);
 em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);

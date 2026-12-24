@@ -6,9 +6,13 @@ use std::path::Path;
 use emela_resolve::{DiagnosticKind, NameError, NotTail};
 use line_index::TextRange;
 
-use super::{Diagnostic, Location, NAMED_ITEM_SUGGESTION, Severity, Span};
+use super::{Diagnostic, GENERATOR_NOTE, Location, NAMED_ITEM_SUGGESTION, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::SourceDb;
+
+/// How the uses of a Deferred are written with a Queue (W2103, `[task.queue]`).
+const DEFERRED_HELP: &str = "use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for \
+                             `await`; for a stop signal, `close`, and `is_closed` at each step";
 
 impl Diagnostic {
     /// Points to a file by ID if its path is in the source table, otherwise keeps the path.
@@ -251,6 +255,24 @@ impl Diagnostic {
                     Severity::Warning,
                     code::DEPRECATED_USE,
                     format!("`use {effect}` as an expression is deprecated"),
+                )
+            }
+            DiagnosticKind::Renamed { old, new } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Warning,
+                    code::RENAMED_IN_STD,
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
+            DiagnosticKind::RemovedDeferred => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(DEFERRED_HELP.to_owned());
+                (
+                    Severity::Warning,
+                    code::RENAMED_IN_STD,
+                    "Deferred is replaced by Queue".to_owned(),
                 )
             }
             DiagnosticKind::EffectAliasAsValue { name } => {

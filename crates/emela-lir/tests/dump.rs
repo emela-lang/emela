@@ -618,7 +618,7 @@ fn closures_effects_fibers() {
         "fiber",
         handle_ty,
         Value::Fiber {
-            op: FiberOp::Fork,
+            op: FiberOp::Fork { tasks: false },
             args: vec![scope.into(), f.into()],
             on_fail: None,
         },

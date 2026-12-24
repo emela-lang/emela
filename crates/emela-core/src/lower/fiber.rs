@@ -39,6 +39,10 @@
 //! leave out. In nested groups, `use TaskGroup` finds the innermost handler, and a capability value
 //! taken out in an outer group starts into that outer group. Since a task's table holds the
 //! capability value that started it, the tasks of an inner group start their siblings into it.
+//!
+//! With Experimental `generator`, the group is `Tasks` and waiting for a task is its operation
+//! join, called on the task (`task.join()`). The task itself is all the runtime needs, so the call
+//! is `FiberOp::Join` and the handler value has no slot for join ([`Lowerer::is_join_op`]).
 
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
@@ -495,7 +499,11 @@ impl Lowerer<'_> {
             suspends: true,
         };
         let fork = Expr::Fiber {
-            op: FiberOp::Fork,
+            op: FiberOp::Fork {
+                tasks: self.module.effects[effect]
+                    .name
+                    .starts_with("Std.Task.Tasks"),
+            },
             args: vec![Expr::Var(scope), child],
         };
         // start of Spawn returns `()`, not the task.
@@ -611,6 +619,15 @@ impl Lowerer<'_> {
             }),
             _ => f,
         }
+    }
+
+    /// Whether `op` is the operation join of Tasks (Experimental `generator`, `[task.group]`).
+    pub(super) fn is_join_op(&self, op: DefId) -> bool {
+        let data = &self.hir.defs[op];
+        data.name == "join"
+            && data
+                .parent
+                .is_some_and(|effect| self.is_intrinsic_effect(effect))
     }
 
     /// Whether operation `op` on a capability value is start of TaskGroup or Spawn.

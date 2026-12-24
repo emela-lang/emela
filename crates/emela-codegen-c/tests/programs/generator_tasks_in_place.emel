@@ -1,0 +1,128 @@
+# experimental: generator
+## Experimental `generator` (`[task.group]`): `Tasks` does not require Async, so a group whose tasks
+## have an Immediate R runs to its end inside a function that does not suspend.
+
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Success, Failure}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+error Boom derive Show
+
+effect Log {
+  fn log(s: String) -> ()
+}
+
+handler ToQueue(queue: use Queue[String]): Log {
+  init(queue: use Queue[String]) { Self(queue:) }
+  fn log(s) {
+    self.queue.try_offer(s)
+    ()
+  }
+}
+
+fn sum(n: Int) -> Int uses {} {
+  with tasks = Tasks {
+    a = tasks.start(|| n)
+    b = tasks.start(|| a.join() + 1)
+    a.join() + b.join()
+  }
+}
+
+fn broken(n: Int) -> Int fails Boom uses {} {
+  with tasks = Tasks {
+    never = tasks.start(|| {
+      print("not cut short")
+      1
+    })
+    bad = tasks.start(|| if n > 0 { fail Boom } else { n })
+    bad.join() + never.join()
+  }
+}
+
+## A value moves through a full Queue between two tasks.
+fn hand_over() -> List[Int] uses {} {
+  with q = Queue(capacity: 1), tasks = Tasks {
+    tasks.start(|| {
+      List.each([1, 2, 3], |n| q.offer(n) escape { QueueClosed -> () })
+      q.close()
+    })
+    drain(q, [])
+  }
+}
+
+fn drain(q: use Queue[Int], got: List[Int]) -> List[Int] {
+  next = Some(q.take()) escape { QueueClosed -> None }
+  next match {
+    Some(n) -> drain(q, [n, ..got])
+    None    -> got
+  }
+}
+
+## Nobody offers: the wait is unwound as interrupted, which only this call sees.
+fn stuck() -> Int uses {} {
+  with q = Queue(capacity: 1), tasks = Tasks {
+    t = tasks.start(|| q.take() escape { QueueClosed -> 0 })
+    t.join()
+  }
+}
+
+fn nested(n: Int) -> Int uses {} {
+  with outer = Tasks {
+    outer.start(|| with inner = Tasks { inner.start(|| sum(n)).join() + sum(1) }).join()
+  }
+}
+
+fn background() -> () uses {} {
+  with bg = Task.Background(on_failure: |c| print("on_failure #{Cause.to_string(c)}")) {
+    bg.start(|| print("in the background"))
+    bg.start(|| panic("lost"))
+    print("body")
+  }
+}
+
+## A task of a group in place wakes a fiber of the program outside it.
+fn tell(s: String) -> () uses { Log } {
+  Task.map([s, "again"], |x| {
+    log <- Log
+    log.log(x)
+  })
+  ()
+}
+
+fn main() {
+  print("sum #{sum(1)}")
+  print("map #{Task.map([1, 2, 3], |x| sum(x))}")
+  print("race #{Task.race([|| 1, || 2])}")
+  print("both #{Task.both(|| "a", || sum(4))}")
+  print("broken #{broken(1) escape { Boom -> -1 }}")
+  print("fine #{broken(0) escape { Boom -> -1 }}")
+  print("hand over #{hand_over()}")
+  print("nested #{nested(2)}")
+  background()
+  with q = Queue(capacity: 1), tasks = Tasks {
+    reader = tasks.start(|| {
+      a = q.take() escape { QueueClosed -> "closed" }
+      b = q.take() escape { QueueClosed -> "closed" }
+      "#{a} #{b}"
+    })
+    tasks.start(
+      || with ToQueue(queue: q) {
+        tell("hello")
+        print("told")
+      },
+    )
+    print("read #{reader.join()}")
+  }
+  e = Exit.attempt(|| Task.map([1], |_| panic("inside")))
+  ended = e match {
+    Success(_) -> "ok"
+    Failure(c) -> Cause.to_string(c)
+  }
+  print("exit #{ended}")
+  print("stuck #{stuck()}")
+}

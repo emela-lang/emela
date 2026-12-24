@@ -1372,12 +1372,19 @@ impl<'m> Emitter<'m> {
             FiberOp::Scope { background, .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
                 let flag = if background { "true" } else { "false" };
-                word(
-                    cx,
-                    call("em_fiber_scope", [a[0].as_str(), repr_code(repr), flag]),
-                );
+                // In a function that does not suspend, the group is a run of its own.
+                let name = if f.suspends {
+                    "em_fiber_scope"
+                } else {
+                    "em_fiber_scope_sync"
+                };
+                word(cx, call(name, [a[0].as_str(), repr_code(repr), flag]));
             }
-            FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
+            FiberOp::Fork { tasks } => {
+                let flag = if tasks { "true" } else { "false" };
+                let e = call("em_fiber_fork", [a[0].as_str(), a[1].as_str(), flag]);
+                Self::assign(cx, dst, &e);
+            }
             FiberOp::Deferred => Self::assign(cx, dst, &call("em_fiber_deferred", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
             FiberOp::Attempt { .. } => {
@@ -1446,6 +1453,7 @@ impl<'m> Emitter<'m> {
                 Self::assign(cx, dst, &op_call("em_queue_poll", repr));
             }
             FiberOp::Size => Self::assign(cx, dst, &call("em_queue_size", &a[..1])),
+            FiberOp::IsClosed => Self::assign(cx, dst, &call("em_queue_is_closed", &a[..1])),
             FiberOp::Close => cx.w.stmt(&call("em_queue_close", &a[..1])),
         }
     }

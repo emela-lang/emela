@@ -1,0 +1,47 @@
+# Queue (`[task.queue]`): passes values between tasks in order, up to a capacity. It can be closed
+# to say that no more values will come.
+#
+# `with q = Queue(capacity: c)` makes an empty queue, and `q` is its capability:
+#
+#   with q = Queue(capacity: 100), tasks = Tasks {
+#     tasks.start(|| {
+#       jobs.each(|job| q.offer(job))
+#       q.close()
+#     })
+#     work(q)
+#   }
+#
+# The effect and the handler are built in: the runtime holds the values and the lines of waiting
+# tasks. Lowering turns the handler into a handler value whose operations are concurrency
+# operations of the Core IR.
+
+## Values of type `A` in order, up to a capacity. dbg shows the capability as `<queue>`.
+@intrinsic
+pub effect Queue[A] {
+  ## Adds `value` at the end. Waits while the queue is full. Fails with `QueueClosed` if the
+  ## queue is closed, or is closed while this waits; the value is then not added.
+  suspend fn offer(value: A) -> () fails QueueClosed
+  ## Removes the value at the front and returns it. Waits while the queue is empty. Fails with
+  ## `QueueClosed` once the queue is closed and empty.
+  suspend fn take() -> A fails QueueClosed
+  ## Adds `value` and returns True if the queue is neither full nor closed. Otherwise returns
+  ## False and adds nothing. Does not suspend.
+  fn try_offer(value: A) -> Bool
+  ## Removes the value at the front and returns it as `Some`, or returns `None` if the queue is
+  ## empty. Does not suspend.
+  fn try_take() -> Option[A]
+  ## The number of values in the queue.
+  fn size() -> Int
+  ## Closes the queue. The values in it can still be taken. Closing a closed queue does nothing.
+  fn close() -> ()
+  ## Whether the queue has been closed. Does not suspend.
+  fn is_closed() -> Bool
+}
+
+## Makes an empty queue that holds up to `capacity` values. `capacity` less than 1 is a defect.
+## Its release does nothing.
+@intrinsic
+pub handler Queue[A](capacity: Int): Queue[A]
+
+## The queue is closed (and, for `take`, empty).
+pub error QueueClosed

@@ -506,6 +506,13 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
+    /// a capability rather than on the value (E4409, Experimental `generator`, `[task.group]`).
+    /// `ty` is the type of the value.
+    BoundOpThroughCapability { op: SmolStr, ty: SmolStr },
+    /// An operation of the bundled std by its old name (W2103, Experimental `generator`,
+    /// `[task.queue]`).
+    RenamedOperation { old: SmolStr, new: SmolStr },
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
@@ -698,6 +705,7 @@ impl DiagnosticKind {
             self,
             DiagnosticKind::UnreachableArm
                 | DiagnosticKind::UnraisedError { .. }
+                | DiagnosticKind::RenamedOperation { .. }
                 | DiagnosticKind::NoErrorRaised
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }

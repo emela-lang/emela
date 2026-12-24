@@ -75,6 +75,27 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Task", include_str!("../lib/std/task.emel")),
 ];
 
+/// The bundled modules that differ when a program enables the experimental feature `generator`
+/// (`[intro.experimental]`), as (module name, source) pairs: `Tasks` in place of `Task.Group`,
+/// without Async, and `try_take` and `is_closed` of Queue. Modules not listed are the same.
+///
+/// A whole program has one version of each module, chosen by [`generator_source`]: the modules of
+/// two Pomes that pass a Queue or a group to each other name the same effect.
+const GENERATOR_SOURCES: &[(&str, &str)] = &[
+    (
+        "Std.Semaphore",
+        include_str!("../lib/experimental/generator/std/semaphore.emel"),
+    ),
+    (
+        "Std.Queue",
+        include_str!("../lib/experimental/generator/std/queue.emel"),
+    ),
+    (
+        "Std.Task",
+        include_str!("../lib/experimental/generator/std/task.emel"),
+    ),
+];
+
 /// Bundled host files as (path relative to `lib/`, contents) pairs. These are the files that
 /// `@external(js, "./x.mjs", …)` and `@external(c, "./x.c", …)` in bundled sources point to,
 /// embedded with `include_str!` like the `.emel` files (see `lib/README.md` for the procedure).
@@ -125,6 +146,15 @@ pub fn core_source(module: &str) -> Option<&'static str> {
     SOURCES.iter().find(|(m, _)| *m == module).map(|(_, s)| *s)
 }
 
+/// The source of the bundled module `module` in a program where a module enables the experimental
+/// feature `generator`, if it is not the one of [`core_source`].
+pub fn generator_source(module: &str) -> Option<&'static str> {
+    GENERATOR_SOURCES
+        .iter()
+        .find(|(m, _)| *m == module)
+        .map(|(_, s)| *s)
+}
+
 #[cfg(test)]
 mod tests {
     use emela_syntax::ast::{AstNode, FnDecl, HasAttrs};
@@ -169,7 +199,7 @@ mod tests {
 
     #[test]
     fn sources_parse_without_syntax_errors() {
-        for (module, src) in core_sources() {
+        for (module, src) in core_sources().iter().chain(GENERATOR_SOURCES) {
             let parse = parse(src);
             let intrinsics: Vec<_> = fn_decls(src)
                 .into_iter()

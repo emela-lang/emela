@@ -387,6 +387,13 @@ impl ModuleMap {
             .is_some_and(|names| names.iter().any(|n| n == name))
     }
 
+    /// Whether some module enables the experimental feature `name` ([`Self::set_features`]).
+    pub fn any_feature(&self, name: &str) -> bool {
+        self.features
+            .iter()
+            .any(|(_, names)| names.iter().any(|n| n == name))
+    }
+
     fn insert(&mut self, data: ModuleData) -> ModuleId {
         let name = data.name.clone();
         let id = self.modules.alloc(data);

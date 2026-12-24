@@ -56,6 +56,14 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["suspend_external"],
     },
+    // `Tasks` whose tasks have an Immediate R run inside a function that does not suspend
+    // (Experimental `generator`), which needs a run nested in the program's.
+    Skipped {
+        feature: "tasks in a function that does not suspend",
+        reason: "a group in place needs a run of its own",
+        expected_failures: &["opens a `Tasks` or `Background` where nothing suspends"],
+        programs: &["generator_tasks_in_place"],
+    },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
     Skipped {

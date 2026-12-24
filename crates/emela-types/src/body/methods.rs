@@ -2,7 +2,8 @@
 //!
 //! `x.f` is a field of the type of x, or an operation of a capability value. Called, `x.f(a)` can
 //! also be a method call: `M.f(x, a)` of the module M that defines the type of x, or
-//! `Trait.f(x, a)` of a trait visible by name in the calling module.
+//! `Trait.f(x, a)` of a trait visible by name in the calling module. `t.join()` of a task calls the
+//! operation of the capability that the type of t records (`[task.group]`).
 //!
 //! The callee `x.f` of a method call is typed as a reference to the function it finds: it gets
 //! that function's instantiated type, type arguments and sets (`exprs`, `type_args`,
@@ -21,7 +22,7 @@ use crate::decl::methods::{candidate_traits, defining_module, erase_args, takes_
 use crate::decl::signature::param_labels;
 use crate::decl::traits::head_def;
 use crate::diagnostic::DiagnosticKind;
-use crate::ty::Ty;
+use crate::ty::{RowElem, Tag, Ty};
 
 /// What `x.f` stands for.
 pub(super) enum Dot {
@@ -89,6 +90,7 @@ impl BodyInfer<'_> {
             return Dot::Value(self.ambiguous_method(base, &base_ty, name, true, &traits));
         }
         let mut found = self.module_methods(&base_ty, &name.name);
+        found.extend(self.bound_ops(&base_ty, &name.name));
         found.extend(self.trait_methods(&base_ty, &name.name));
         let ty = self.ctx.resolve(&base_ty);
         let kind = match (found.as_slice(), &field) {
@@ -156,6 +158,16 @@ impl BodyInfer<'_> {
             params, ret, uses, ..
         } = f;
         self.coerce_at(program.exprs[base].span, &params[0], base_ty);
+        let mut uses = uses;
+        // `self.task.join()` in a release may suspend: Async in R shows it, as for an operation
+        // on a capability in a field (`infer_op`).
+        if program.defs[def].kind == DefKind::Op
+            && self.field_capability(base).is_some()
+            && self.current.is_some_and(|h| self.in_release(h, expr))
+            && let Some(async_) = program.prelude_def("Async")
+        {
+            uses.insert(RowElem::Tag(Tag::new(async_)));
+        }
         self.callee_uses = Some(uses);
         // A fn of the same group without a declared type has no signature yet; its labels are
         // the names of its parameters.

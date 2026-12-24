@@ -966,6 +966,11 @@ impl<'a> Lowerer<'a> {
             .effect_ops(def)
             .to_vec()
             .into_iter()
+            // `join` of Tasks is a runtime operation on the task (`FiberOp::Join`), so the handler
+            // value does not carry it. It is declared after `start`, so no index changes.
+            .filter(|&op| !self.is_join_op(op))
+            .collect::<Vec<_>>()
+            .into_iter()
             .map(|op| self.op_def(owner, op, &op_args))
             .collect();
         // Handler members follow the operations (`lower/member.rs`).

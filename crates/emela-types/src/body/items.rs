@@ -151,7 +151,7 @@ impl BodyInfer<'_> {
     /// The E (`SetKind::Errors`) or the R (`SetKind::Effects`) that the built-in handler
     /// `handler` adds to its `with`, at an item with the type arguments `ty_args`: the sets of
     /// its set type parameters of that kind, and Async for the R (`[task.group]`,
-    /// `[task.background]`). The errors of the tasks of a handler whose init takes parameters
+    /// `[task.background]`) unless the module enables `generator`. The errors of the tasks of a handler whose init takes parameters
     /// (`Background(on_failure:)`) go to them, not to the `with`. `None` for other handlers.
     pub(super) fn builtin_handler_sets(
         &self,
@@ -185,6 +185,7 @@ impl BodyInfer<'_> {
             return None;
         }
         if kind == crate::ty::SetKind::Effects
+            && !self.generator()
             && let Some(async_) = program.prelude_def("Async")
         {
             row.insert(RowElem::Tag(Tag::new(async_)));

@@ -1954,3 +1954,40 @@ fn no_with() {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// The diagnostics of the experimental feature `generator` as the user sees them, each with the
+/// note of the feature (`[intro.experimental]`): the old names of Tasks, Deferred and `poll`
+/// (W2103), and join through a capability (E4409). A dependency's modules are not warned about.
+#[test]
+fn generator_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", "[experimental]\ngenerator = true\n"),
+            (
+                "app/src/main.emel",
+                r#"import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task
+import Std.Task.{TaskGroup}
+
+fn through(tasks: use TaskGroup) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn main() {
+  with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    d.complete(1)
+    q.try_offer(through(tasks))
+    q.poll()
+  }
+}
+"#,
+            ),
+        ],
+        "app",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
