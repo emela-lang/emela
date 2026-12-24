@@ -1,12 +1,20 @@
 /// The base protocol: each body is preceded by headers and a blank line, and `Content-Length`
 /// gives its length in bytes.
 ///
-/// Reading follows `lsp-server` 0.10. Every header line ends in `\r\n`; a line ending in a bare
-/// `\n` is malformed. A header is `Name: value` (split at the first `": "`), names are compared
-/// without regard to ASCII case, headers other than `Content-Length` (such as `Content-Type`) are
-/// ignored, a later `Content-Length` replaces an earlier one, and the body must be UTF-8. Input
-/// that ends between messages, or after complete header lines, is a clean end; input that ends
-/// inside a header line or a body is an error.
+/// Reading follows `lsp-server` 0.10 (`read_msg_text`), errors included, with the text its
+/// `io::Error` displays:
+///
+/// - Header lines are read up to `\n` and must be UTF-8 (`stream did not contain valid UTF-8`)
+///   and end in `\r\n` (`malformed header: "<the line, as Rust's Debug writes it>"`). A header is
+///   `Name: value`, split at the first `": "` (else `malformed header: "<the line without
+///   \r\n>"`); names are compared without ASCII case; headers other than `Content-Length` are
+///   ignored; a later `Content-Length` replaces an earlier one. Its value is read as Rust reads a
+///   `usize` (`cannot parse integer from empty string`, `invalid digit found in string`, `number
+///   too large to fit in target type`). A blank line without one is `no Content-Length`.
+/// - The body must have all its bytes (`failed to fill whole buffer`) and be UTF-8 (`invalid
+///   utf-8 sequence of 1 bytes from index 3`, `incomplete utf-8 byte sequence from index 5`).
+/// - Input that ends where a header line would start (between messages, or after complete
+///   header lines) is a clean end; input that ends inside a header line is a malformed header.
 namespace blsp
 
 /// Splits a byte stream into message bodies. Feed it bytes with `push` in chunks of any size and
@@ -32,8 +40,8 @@ pub fn Framer.buffered_len(f: Framer) -> u64 {
 /// What the headers at the front of the buffer say.
 @derive(Copy)
 priv enum HeaderScan {
-    /// More bytes are needed before the headers end.
-    Incomplete
+    /// More bytes are needed before the headers end; the unfinished line starts at `line_start`.
+    Incomplete { line_start: u64 }
     /// The headers end at `body_start` and announce a body of `length` bytes.
     Complete { body_start: u64, length: u64 }
 }
@@ -53,11 +61,11 @@ priv fn scan_headers(data: [u8]) -> HeaderScan fails { ProtocolError } {
             nl += 1
         }
         if nl >= n {
-            return .Incomplete
+            return .Incomplete { line_start }
         }
+        let line: str = header_line(data[line_start..nl + 1])?
         if nl == line_start || data[nl - 1] != '\r' {
-            let line: str = std.text.from_utf8_lossy(data[line_start..nl + 1])
-            fail frame_error("malformed header: ${std.json.encode<str>(line)}")
+            fail frame_error("malformed header: ${debug_str(line)}")
         }
         let end: u64 = nl - 1
         if end == line_start {
@@ -68,13 +76,20 @@ priv fn scan_headers(data: [u8]) -> HeaderScan fails { ProtocolError } {
         }
         let sep: u64 = find_colon_space(data, line_start, end)
         if sep >= end {
-            let line: str = std.text.from_utf8_lossy(data[line_start..nl + 1])
-            fail frame_error("malformed header: ${std.json.encode<str>(line)}")
+            let stripped: str = line[0..line.len() - 2].clone()
+            fail frame_error("malformed header: ${debug_str(stripped)}")
         }
         if std.bytes.eq_ignore_ascii_case(data, line_start, sep, "content-length") {
             length = .Some(parse_length(data, sep + 2, end)?)
         }
         line_start = nl + 1
+    }
+}
+
+/// A header line as text: `BufRead::read_line` refuses one that is not UTF-8.
+priv fn header_line(bytes: [u8]) -> str fails { ProtocolError } {
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => fail frame_error("stream did not contain valid UTF-8"),
     }
 }
 
@@ -90,27 +105,30 @@ priv fn find_colon_space(data: [u8], from: u64, to: u64) -> u64 {
     to
 }
 
-/// Parses a `Content-Length` value: decimal digits with an optional leading `+`, as Rust's
-/// `usize::from_str` accepts them.
+/// Parses a `Content-Length` value as Rust's `usize::from_str` does: decimal digits with an
+/// optional leading `+`, failing with `ParseIntError`'s text.
 priv fn parse_length(data: [u8], from: u64, to: u64) -> u64 fails { ProtocolError } {
-    let i: u64 = from
-    if i < to && data[i] == '+' {
-        i += 1
+    if from >= to {
+        fail frame_error("cannot parse integer from empty string")
     }
-    if i >= to {
-        fail frame_error("invalid Content-Length")
+    let i: u64 = from
+    if data[i] == '+' {
+        if i + 1 >= to {
+            fail frame_error("invalid digit found in string")
+        }
+        i += 1
     }
     let v: u64 = 0
     while i < to {
         let c: u8 = data[i]
         if c < '0' || c > '9' {
-            fail frame_error("invalid Content-Length")
+            fail frame_error("invalid digit found in string")
         }
         let digit: u64 = (c - '0').to_u64()
         let next: u64 = try {
             v.checked_mul(10)?.checked_add(digit)?
         } catch {
-            std.Overflow { .. } => fail frame_error("invalid Content-Length"),
+            std.Overflow { .. } => fail frame_error("number too large to fit in target type"),
         }
         v = next
         i += 1
@@ -118,12 +136,44 @@ priv fn parse_length(data: [u8], from: u64, to: u64) -> u64 fails { ProtocolErro
     v
 }
 
+/// `String::from_utf8`'s error for `bytes` (`Utf8Error`'s text), or "" when they are UTF-8.
+priv fn utf8_error(bytes: [u8]) -> str {
+    let n: u64 = bytes.len()
+    let i: u64 = 0
+    while i < n {
+        let first: u8 = bytes[i]
+        if first < 0x80 {
+            i += 1
+            continue
+        }
+        let width: u64 = if first >= 0xC2 && first <= 0xDF { 2 } else if first >= 0xE0 && first <= 0xEF { 3 } else if first >= 0xF0 && first <= 0xF4 { 4 } else { 0 }
+        if width == 0 {
+            return "invalid utf-8 sequence of 1 bytes from index $i"
+        }
+        // The range of the second byte, then 80..BF for the others.
+        let lo: u8 = if first == 0xE0 { 0xA0 } else if first == 0xF0 { 0x90 } else { 0x80 }
+        let hi: u8 = if first == 0xED { 0x9F } else if first == 0xF4 { 0x8F } else { 0xBF }
+        for k in 1..width {
+            if i + k >= n {
+                return "incomplete utf-8 byte sequence from index $i"
+            }
+            let b: u8 = bytes[i + k]
+            let ok: bool = if k == 1 { b >= lo && b <= hi } else { b >= 0x80 && b <= 0xBF }
+            if !ok {
+                return "invalid utf-8 sequence of $k bytes from index $i"
+            }
+        }
+        i += width
+    }
+    ""
+}
+
 /// Takes the next complete body, or `.None` when more bytes are needed. After a failure the
 /// buffer is dropped.
 pub fn Framer.next(mut f: Framer) -> Option<str> fails { ProtocolError } {
     errdefer f.buf.clear()
     match scan_headers(f.buf.view_of())? {
-        .Incomplete => .None,
+        .Incomplete { .. } => .None,
         .Complete { body_start, length } => {
             if f.buf.len() - body_start < length {
                 return .None
@@ -132,7 +182,7 @@ pub fn Framer.next(mut f: Framer) -> Option<str> fails { ProtocolError } {
             let body: str = try {
                 f.buf.to_str_range(body_start, end)?
             } catch {
-                std.Malformed { .. } => fail frame_error("the body is not UTF-8"),
+                std.Malformed { .. } => fail frame_error(utf8_error(f.buf.view_of()[body_start..end])),
             }
             f.buf.consume(end)
             .Some(body)
@@ -148,28 +198,25 @@ pub fn Framer.has_frame(f: Framer) -> bool {
         ProtocolError { .. } => return true,
     }
     match scan {
-        .Incomplete => false,
+        .Incomplete { .. } => false,
         .Complete { body_start, length } => f.buf.len() - body_start >= length,
     }
 }
 
-/// Checks the buffer when the stream ends: fails if it ends inside a header line or a body. The
-/// buffer is dropped either way.
+/// Checks the buffer when the stream ends: a clean end where a header line would start, else
+/// the error `lsp-server` meets (a malformed last header line, or a short body). The buffer is
+/// dropped either way.
 pub fn Framer.finish(mut f: Framer) fails { ProtocolError } {
     defer f.buf.clear()
     let data: [u8] = f.buf.view_of()
-    let n: u64 = data.len()
-    if n == 0 {
-        return
-    }
-    let ends_on_line: bool = n >= 2 && data[n - 2] == '\r' && data[n - 1] == '\n'
     match scan_headers(data)? {
-        .Incomplete => {
-            if !ends_on_line {
-                fail frame_error("the input ends inside a header")
+        .Incomplete { line_start } => {
+            if line_start < data.len() {
+                let line: str = header_line(data[line_start..data.len()])?
+                fail frame_error("malformed header: ${debug_str(line)}")
             }
         },
-        .Complete { .. } => fail frame_error("the input ends inside a body"),
+        .Complete { .. } => fail frame_error("failed to fill whole buffer"),
     }
 }
 

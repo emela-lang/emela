@@ -179,3 +179,26 @@ test "a number out of range makes the body malformed, as lsp-server reports it" 
     check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":[1e400 2]}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 74)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":[1e400 2]}}""#)
     check_body_error(r#"{"jsonrpc":"2.0","method":"m","params":{"x":1e308}}"#, r#"ok"#)
 }
+
+test "a body that is not JSON or not a message, as lsp-server reports it" {
+    check_body_error(r#""#, r#"malformed LSP payload `Error("EOF while parsing a value", line: 1, column: 0)`: """#)
+    check_body_error(r#"x"#, r#"malformed LSP payload `Error("expected value", line: 1, column: 1)`: "x""#)
+    check_body_error(r#"{"method":"m""#, r#"malformed LSP payload `Error("EOF while parsing an object", line: 1, column: 13)`: "{\"method\":\"m\"""#)
+    check_body_error(r#"{"method":"m",}"#, r#"malformed LSP payload `Error("trailing comma", line: 1, column: 15)`: "{\"method\":\"m\",}""#)
+    check_body_error(r#"{"method" "m"}"#, r#"malformed LSP payload `Error("expected `:`", line: 1, column: 11)`: "{\"method\" \"m\"}""#)
+    check_body_error(r#"{1:2}"#, r#"malformed LSP payload `Error("key must be a string", line: 1, column: 2)`: "{1:2}""#)
+    check_body_error(r#"{"a":tru}"#, r#"malformed LSP payload `Error("expected ident", line: 1, column: 9)`: "{\"a\":tru}""#)
+    check_body_error(r#"{"a":01}"#, r#"malformed LSP payload `Error("invalid number", line: 1, column: 7)`: "{\"a\":01}""#)
+    check_body_error(r#"{"a":1.e5}"#, r#"malformed LSP payload `Error("invalid number", line: 1, column: 8)`: "{\"a\":1.e5}""#)
+    check_body_error(r#"{"a":"\q"}"#, r#"malformed LSP payload `Error("invalid escape", line: 1, column: 8)`: "{\"a\":\"\\q\"}""#)
+    check_body_error(r#"{"a":"\ud800\u0041"}"#, r#"malformed LSP payload `Error("lone leading surrogate in hex escape", line: 1, column: 18)`: "{\"a\":\"\\ud800\\u0041\"}""#)
+    check_body_error(r#"{"a":"	"}"#, r#"malformed LSP payload `Error("control character (\\u0000-\\u001F) found while parsing a string", line: 1, column: 7)`: "{\"a\":\"\t\"}""#)
+    check_body_error(r#"[1 2]"#, r#"malformed LSP payload `Error("expected `,` or `]`", line: 1, column: 4)`: "[1 2]""#)
+    check_body_error(r#"{}"#, r#"malformed LSP payload `Error("data did not match any variant of untagged enum Message", line: 0, column: 0)`: "{}""#)
+    check_body_error(r#"{"id":1,"error":{"code":1}}"#, r#"malformed LSP payload `Error("data did not match any variant of untagged enum Message", line: 0, column: 0)`: "{\"id\":1,\"error\":{\"code\":1}}""#)
+    check_body_error(r#"{"method":"m"} x"#, r#"malformed LSP payload `Error("trailing characters", line: 1, column: 16)`: "{\"method\":\"m\"} x""#)
+    check_body_error(r#"{} x"#, r#"malformed LSP payload `Error("data did not match any variant of untagged enum Message", line: 0, column: 0)`: "{} x""#)
+    check_body_error(r#"[1,"m"]"#, r#"ok"#)
+    check_body_error(r#"{"id":1,"id":2,"method":"m"}"#, r#"ok"#)
+    check_body_error(r#"{"id":1,"result":1,"error":{}}"#, r#"ok"#)
+}

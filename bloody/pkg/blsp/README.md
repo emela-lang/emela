@@ -89,22 +89,30 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
 Reading and writing follow `lsp-server` 0.10:
 
 - A body with an `id` and a `method` is a request; with an `id` and a `result` or `error`, a
-  response; with a `method`, a notification. An `id` that is not an integer or a string reads as
-  absent. `"jsonrpc"` and unknown keys are ignored and `"params": null` means no params.
-- A number that `serde_json` cannot hold in an `f64` (`1e400`, a 400-digit integer, an exponent
-  past `i32`) makes the body malformed, with `lsp-server`'s message: ``malformed LSP payload
-  `Error("number out of range", line: 1, column: 73)`: "<the body, as Rust's Debug writes
-  it>"``, the line and column (in bytes) being where `serde_json` stops. Other bodies that are
-  not JSON are malformed too, but their message is not `serde_json`'s.
+  response; with a `method`, a notification. An `id` that is not an `i32` or a string makes it
+  neither a request nor a response (it can still be a notification). `"jsonrpc"` and unknown keys
+  are ignored and `"params": null` means no params.
+- A body is read as `serde_json::from_str::<Message>` reads it, errors included: JSON's syntax
+  as `serde_json` checks it (an unknown escape, a control character in a string, a trailing
+  comma, a number that does not fit an `f64`, nesting deeper than 127, ...), then `lsp-server`'s
+  untagged `Message`: a request, else a response, else a notification, as `serde` derives them
+  (a known key given twice fails a variant, an `id` is an `i32` or a string, a request or a
+  notification can also be an array of its fields in order). A malformed body fails with
+  `lsp-server`'s message: ``malformed LSP payload `Error("expected value", line: 1, column: 1)`:
+  "<the body, as Rust's Debug writes it>"``, with `serde_json`'s message and place (line from 1,
+  column in bytes; line 0 and column 0 for `data did not match any variant of untagged enum
+  Message`).
 - When a body is malformed, `StdioConnection` still hands over the messages read before it; the
   next `recv` fails, as `lsp-server`'s reader stops at it.
 - Messages are written with `"jsonrpc":"2.0"` first, then `id`, then `method` and `params` (left
   out when `null`), or `result` or `error`.
 - Header lines end in `\r\n`; a header is `Name: value`; names compare without ASCII case; headers
   other than `Content-Length` are ignored; a later `Content-Length` replaces an earlier one; the
-  length is decimal digits with an optional `+`; the body must be UTF-8. Input that ends between
-  messages or after complete header lines ends cleanly; input that ends inside a line or a body is
-  an error.
+  length is read as a Rust `usize`; the body must be UTF-8. Input that ends between messages or
+  after complete header lines ends cleanly; input that ends inside a line or a body is an error.
+  The errors are `lsp-server`'s, with the text its `io::Error` displays (`no Content-Length`,
+  `malformed header: "..."`, `invalid digit found in string`, `failed to fill whole buffer`,
+  `stream did not contain valid UTF-8`, ...; see `framing.blood`).
 
 A framing error or a body that is not a message is a `ProtocolError`, which ends `serve_stdio` as
 it ends `lsp-server`'s reader.
@@ -209,7 +217,9 @@ after `"jsonrpc"`. Framing is not in `pkg/jsonrpc` at all.
 `blood test pkg/blsp` runs the tests. Every type is checked against the exact text `lsp-types`
 writes for the same value: in both directions where `lsp-types` reads its own output back to the
 same value, and otherwise against the text it writes after reading. Framing and message reading
-are checked against what `lsp-server` reads from the same bytes, and the lifecycle end to end over
+are checked against what `lsp-server` reads from the same bytes (`testdata/streams.tsv`, written
+by `oracle/streams_cases.py`: bodies that are not JSON or not a message in every way, unusual
+messages, and broken framing), and the lifecycle end to end over
 the in-memory connection and over standard input and output (`std.sys.Stdio.Capture`). Property
 tests (`std.Tape`) check that framed bodies split at random points come out whole and that a
 generated message reads back as it was written.
