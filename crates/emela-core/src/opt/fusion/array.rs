@@ -307,6 +307,9 @@ fn fold_loop(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
 /// The call `f(x)` of the function that `c` (`Array.map` or `List.filter`) gets as its second
 /// argument, with the evidence table of `c`, its third. `None` unless `f` is a lambda literal or a
 /// reference to a top-level function, and its instantiated type is pure.
+///
+/// A copy of `Array.map` that needs no table does not take one (`crate::mono`). It calls `f`, which
+/// takes a table like every function value, with the empty one, and so does this.
 fn pure_step(m: &mut Module, c: &CoreCall<'_>, x: Local) -> Option<Expr> {
     let f_ty = param_type(m, *c.f, 1, c.ty_args);
     let Type::Fn(ft) = m.ty(f_ty) else {
@@ -315,7 +318,11 @@ fn pure_step(m: &mut Module, c: &CoreCall<'_>, x: Local) -> Option<Expr> {
     if ft.fails || ft.suspends || ft.uses {
         return None;
     }
-    let ev = ft.ev.then_some(&c.args[2]);
+    let empty = Expr::Provide {
+        base: None,
+        bindings: Vec::new(),
+    };
+    let ev = ft.ev.then_some(c.args.get(2).unwrap_or(&empty));
     match &c.args[1] {
         f @ Expr::Lambda { .. } => inlined_step(f, &[x], ev),
         Expr::Fn { f, ty_args } => {
@@ -410,9 +417,28 @@ fn filter_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr
     ))
 }
 
+/// The call of `Array.map` in `e`, with the types of the elements it reads and makes. In a
+/// monomorphic module the call has no type arguments, and no evidence table when the function is
+/// pure; the signature of the copy it calls says the types.
+fn map_call<'a>(
+    m: &Module,
+    e: &'a Expr,
+    core_fns: &CoreFns,
+) -> Option<(CoreCall<'a>, TypeId, TypeId)> {
+    if let Some(c) = core_call(e, core_fns, CoreFn::ArrayMap, 4, 3) {
+        let (elem, b) = (c.ty_args[0], c.ty_args[1]);
+        return Some((c, elem, b));
+    }
+    let c = core_call(e, core_fns, CoreFn::ArrayMap, 0, 2)?;
+    let f = &m.functions[*c.f];
+    let (Type::Array(elem), Type::Array(b)) = (m.ty(m.locals[f.params[0]].ty), m.ty(f.ret)) else {
+        return None;
+    };
+    Some((c, *elem, *b))
+}
+
 fn map_positions(m: &mut Module, e: &Expr, core_fns: &CoreFns) -> Option<Expr> {
-    let c = core_call(e, core_fns, CoreFn::ArrayMap, 4, 3)?;
-    let (elem, b) = (c.ty_args[0], c.ty_args[1]);
+    let (c, elem, b) = map_call(m, e, core_fns)?;
     if !has_repr(m, elem) || !has_repr(m, b) || c.fails || c.suspends {
         return None;
     }

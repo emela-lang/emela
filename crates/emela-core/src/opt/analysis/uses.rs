@@ -107,8 +107,13 @@ fn count_reads_of(e: &Expr, local: Local, count: &mut u32) {
 /// The map omits a local with no read, so a missing entry means zero. Locals are unique in a
 /// module, so entries of different functions cannot be confused with one another.
 pub fn of_function(m: &Module, f: FnId) -> UseCounts {
+    of_body(&m.functions[f].body)
+}
+
+/// The reads of each local in `e`. A pass that holds the body of a function calls this.
+pub fn of_body(e: &Expr) -> UseCounts {
     let mut counts = UseCounts::default();
-    count_reads(&m.functions[f].body, &mut counts);
+    count_reads(e, &mut counts);
     counts
 }
 

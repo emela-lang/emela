@@ -40,7 +40,7 @@
 
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Expr, Local, Module, Pat, StrPart, TypeId};
+use crate::ir::{Expr, Lit, Local, Module, Pat, StrPart, TypeId};
 
 /// What one [`subst`] call changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +76,47 @@ pub fn is_trivial(e: &Expr) -> bool {
         Expr::Field { base, .. } => is_trivial(base),
         Expr::Concat(parts) => parts.iter().all(|p| matches!(p, StrPart::Lit(_))),
         _ => false,
+    }
+}
+
+/// Whether `e` is an atom: a variable or a scalar literal. Reading one again costs nothing and
+/// repeats no text, so an atom may take the place of a variable that is bound to it.
+pub fn is_atom(e: &Expr) -> bool {
+    match e {
+        Expr::Var(_) => true,
+        Expr::Lit(lit) => !matches!(lit, Lit::String(_)),
+        _ => false,
+    }
+}
+
+/// Calls `f` with every local that `e` itself binds. What the children of `e` bind is not visited.
+pub fn for_each_binder(e: &Expr, f: &mut impl FnMut(Local)) {
+    match e {
+        Expr::Let { var, .. } => f(*var),
+        Expr::Lambda { params, .. } => params.iter().for_each(|&p| f(p)),
+        Expr::Loop { vars, .. } => vars.iter().for_each(|&x| f(x)),
+        Expr::With { binds, .. } => binds.iter().for_each(|b| f(b.var)),
+        Expr::Match { arms, .. } | Expr::Escape { arms, .. } => {
+            arms.iter().for_each(|arm| for_each_bound(&arm.pat, f));
+        }
+        _ => {}
+    }
+}
+
+/// Calls `f` with every local that `p` binds.
+pub fn for_each_bound(p: &Pat, f: &mut impl FnMut(Local)) {
+    match p {
+        Pat::Bind(x) => f(*x),
+        Pat::Ctor { fields: parts, .. } | Pat::Tuple(parts) => {
+            parts.iter().for_each(|p| for_each_bound(p, f));
+        }
+        Pat::List { elems, rest } => {
+            elems.iter().for_each(|p| for_each_bound(p, f));
+            if let Some(rest) = rest {
+                for_each_bound(rest, f);
+            }
+        }
+        Pat::Wild | Pat::Lit(_) => {}
     }
 }
 
