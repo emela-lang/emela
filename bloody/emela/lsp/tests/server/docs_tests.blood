@@ -115,7 +115,7 @@ test "docs_use_definition_spans_across_modules_and_std" {
     let text = "import Alpha\nimport Beta\nimport Std.Duration\nfn main() -> Int {\n  Alpha.same(1)\n  Beta.same(2)\n  Duration.to_seconds(Duration.milliseconds(1))\n  0\n}\n"
     let alpha = "## Alpha's docs.\npub fn same(n: Int) -> Int { n }\n"
     let beta = "## Beta's docs.\npub fn same(n: Int) -> Int { n }\n"
-    let files = [("/app/Pome.toml", ""), (main.clone(), text.clone()), ("/app/src/alpha.emel", alpha.clone()), ("/app/src/beta.emel", beta.clone())]
+    let files = [("/app/Pome.toml", ""), (main.clone(), text.clone()), ("/app/src/alpha.emel", alpha.clone()), ("/app/src/beta.emel", beta)]
     provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
         let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
         let cases: Vec<(str, str, u64, str)> = [
