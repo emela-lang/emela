@@ -1,0 +1,465 @@
+/// Navigation: definitions, references, highlights, symbols, document links and rename.
+namespace emela.lsp.tests.server.navigation
+
+priv const SHAPES: str = "/app/src/shapes.emel"
+
+priv const LOG: str = "/app/src/util/log.emel"
+
+/// The result of a request decoded as `T` (the Rust test's `navigation`).
+priv fn navigation<T: std.Json>(mut client: emela.lsp.tests.server.Client, method: str, params: str) -> T needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    let id = client.request(method, params)
+    client.result<T>(id)?
+}
+
+priv fn files_with(extra: [(str, str)]) -> Vec<(str, str)> {
+    let out = emela.lsp.tests.server.nav_files()
+    for f in extra {
+        out.push(f.clone())
+    }
+    out
+}
+
+priv fn text_document(path: str) -> str {
+    "{\"textDocument\":{\"uri\":${std.json.encode<str>(emela.lsp.tests.server.uri(path))}}}"
+}
+
+priv fn edit(path: str, s: (u32, u32), e: (u32, u32), text: str) -> emela.lsp.tests.server.Edit {
+    emela.lsp.tests.server.Edit { path: path.clone(), range: emela.lsp.tests.server.range(s, e), text: text.clone() }
+}
+
+priv fn at(path: str, s: (u32, u32), e: (u32, u32)) -> (str, blsp.Range) {
+    (path.clone(), emela.lsp.tests.server.range(s, e))
+}
+
+test "navigation_capabilities" {
+    let caps = emela.lsp.capabilities()
+    assert caps.document_highlight_provider == .Some(.Left(true))
+    assert caps.workspace_symbol_provider == .Some(.Left(true))
+    assert caps.folding_range_provider == .Some(.Simple(true))
+    assert caps.selection_range_provider == .Some(.Simple(true))
+    assert caps.type_definition_provider == .Some(.Simple(true))
+    assert caps.implementation_provider == .Some(.Simple(true))
+}
+
+test "highlights_are_same_file_and_include_the_binding" {
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let highlights = navigation<Vec<blsp.DocumentHighlight>>(mut client, "textDocument/documentHighlight", emela.lsp.tests.server.position(main, 17, 7))?
+        let ranges: Vec<blsp.Range> = []
+        for h in highlights {
+            ranges.push(h.range)
+            assert h.kind == .Some(blsp.DocumentHighlightKind.TEXT)
+        }
+        assert ranges == [emela.lsp.tests.server.range((1, 15), (1, 20)), emela.lsp.tests.server.range((17, 6), (17, 11))]
+        let highlights = navigation<Vec<blsp.DocumentHighlight>>(mut client, "textDocument/documentHighlight", emela.lsp.tests.server.position(main, 12, 3))?
+        let ranges: Vec<blsp.Range> = []
+        for h in highlights {
+            ranges.push(h.range)
+        }
+        assert ranges == [emela.lsp.tests.server.range((12, 2), (12, 5)), emela.lsp.tests.server.range((13, 2), (13, 5))]
+        let empty = navigation<Vec<blsp.DocumentHighlight>>(mut client, "textDocument/documentHighlight", emela.lsp.tests.server.position(main, 2, 0))?
+        assert empty.is_empty()
+        client.shutdown()
+    }
+}
+
+test "workspace_symbols_search_unopened_modules_and_unsaved_contents" {
+    let files = files_with([("/other/Pome.toml", ""), ("/other/src/lib.emel", "pub type OtherShape(id: Int)\n")])
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.driver.MemoryFiles.new(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let symbols = navigation<Vec<blsp.SymbolInformation>>(mut client, "workspace/symbol", "{\"query\":\"sHaP\"}")?
+        assert symbols.len() == 1
+        assert symbols[0].name == "Shape"
+        assert emela.lsp.tests.server.location(SHAPES, (0, 9), (0, 14)) == .Some(symbols[0].location.clone())
+        assert symbols[0].container_name == .Some("Shapes")
+        client.open(SHAPES, 1, "pub type NewShape(id: Int)\nfn broken() { missing }\n")
+        let symbols = navigation<Vec<blsp.SymbolInformation>>(mut client, "workspace/symbol", "{\"query\":\"shape\"}")?
+        assert symbols.len() == 1
+        assert symbols[0].name == "NewShape"
+        let all = navigation<Vec<blsp.SymbolInformation>>(mut client, "workspace/symbol", "{\"query\":\"\"}")?
+        for s in all {
+            std.r#test.assert_msg(s.location.uri.starts_with("file:///app/"), s.location.uri)
+        }
+        let empty = navigation<Vec<blsp.SymbolInformation>>(mut client, "workspace/symbol", "{\"query\":\"no_such_symbol\"}")?
+        assert empty.is_empty()
+        client.shutdown()
+    }
+}
+
+test "syntax_navigation_works_with_parse_only_and_utf16" {
+    let path = "/tmp/main.emel"
+    let text = "# 😀 one\r\n## two\r\nimport First\r\nimport Second\r\nfn broken() {\r\n  \"😀\"\r\n  unknown match {\r\n    _ -> 1\r\n  }\r\n}\r\nfn unfinished(\r\n"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(path.clone(), "")])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
+        client.open(path, 1, text)
+        let folds = navigation<Vec<blsp.FoldingRange>>(mut client, "textDocument/foldingRange", text_document(path))?
+        let got: Vec<(u32, u32, Option<blsp.FoldingRangeKind>)> = []
+        for f in folds {
+            got.push((f.start_line, f.end_line, f.kind))
+        }
+        assert got == [(0, 1, .Some(.Comment)), (2, 3, .Some(.Imports)), (4, 9, .Some(.Region)), (6, 8, .Some(.Region))]
+        let params = "{\"textDocument\":{\"uri\":${std.json.encode<str>(emela.lsp.tests.server.uri(path))}},\"positions\":[{\"line\":0,\"character\":4},{\"line\":5,\"character\":3},{\"line\":6,\"character\":3}]}"
+        let selections = navigation<Vec<blsp.SelectionRange>>(mut client, "textDocument/selectionRange", params)?
+        assert selections.len() == 3
+        assert selections[0].range == emela.lsp.tests.server.range((0, 0), (0, 8))
+        assert selections[1].range == emela.lsp.tests.server.range((5, 3), (5, 5))
+        assert selections[2].range == emela.lsp.tests.server.range((6, 2), (6, 9))
+        for selection in selections {
+            let current = selection.range
+            for parent in selection.parents {
+                assert position_le(parent.start, current.start) && position_le(current.end, parent.end)
+                assert parent != current
+                current = parent
+            }
+        }
+        client.change(path, 2, "fn empty() {}\n")
+        let folds = navigation<Vec<blsp.FoldingRange>>(mut client, "textDocument/foldingRange", text_document(path))?
+        assert folds.is_empty()
+        client.shutdown()
+    }
+}
+
+/// `a <= b`, as Rust's derived order on `Position` (line, then character).
+priv fn position_le(a: blsp.Position, b: blsp.Position) -> bool {
+    a.line < b.line || (a.line == b.line && a.character <= b.character)
+}
+
+test "document_links_to_external_files" {
+    assert emela.lsp.capabilities().document_link_provider == .Some(blsp.DocumentLinkOptions { resolve_provider: .Some(false) })
+    // Only the unsaved contents have the annotations, and the file has a type error.
+    let text = r#"@external(js, "./http_ffi.mjs", "fetchText")
+@external(c, "../native/foo.c", "f")
+fn fetch_text(url: String) -> String
+
+@external(js, "./missing.mjs", "g")
+@external(c, "sin")
+fn g() -> Int
+
+@external(js, """
+  ./multi.mjs
+  """, "h")
+fn h() -> Int
+
+@external(js, "./#{h()}.mjs", "i")
+@external(wasm, "http_ffi.mjs", "i")
+@external(c, "./http\u{66}fi.mjs", "i")
+fn i() -> Int
+
+@export(wasm, "./http_ffi.mjs", "run")
+pub fn run() -> Int { "not an int" }
+"#
+    let main = emela.lsp.tests.server.MAIN
+    let files = [("/app/Pome.toml", ""), (main.clone(), ""), ("/app/src/http_ffi.mjs", ""), ("/app/src/multi.mjs", ""), ("/app/native/foo.c", "")]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        client.open(main, 1, text)
+        let links = navigation<Vec<blsp.DocumentLink>>(mut client, "textDocument/documentLink", text_document(main))?
+        let got: Vec<(blsp.Range, Option<str>)> = []
+        for link in links {
+            got.push((link.range, link.target.clone()))
+        }
+        assert got == [
+            (emela.lsp.tests.server.range((0, 15), (0, 29)), .Some(emela.lsp.tests.server.uri("/app/src/http_ffi.mjs"))),
+            (emela.lsp.tests.server.range((1, 14), (1, 29)), .Some(emela.lsp.tests.server.uri("/app/native/foo.c"))),
+            (emela.lsp.tests.server.range((9, 2), (9, 13)), .Some(emela.lsp.tests.server.uri("/app/src/multi.mjs"))),
+        ]
+        client.shutdown()
+    }
+}
+
+test "type_and_implementation_navigation_with_type_errors" {
+    let data = "pub type Boxed(value: Int)\npub enum Choice { One }\npub trait Speak {\n  fn speak(self) -> String\n}\nimpl Boxed: Speak {\n  fn speak(self) { \"boxed\" }\n}\nimpl Choice: Speak {\n  fn speak(self) { \"choice\" }\n}\n"
+    let text = "import Data.{Boxed, Speak}\nfn call(item: Boxed) {\n  copy = item\n  Speak.speak(copy)\n}\nfn broken() -> Int { missing }\n"
+    let main = emela.lsp.tests.server.MAIN
+    let files = [("/app/Pome.toml", ""), (main.clone(), text), ("/app/src/data.emel", data)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let found = navigation<Option<blsp.Location>>(mut client, "textDocument/typeDefinition", emela.lsp.tests.server.position(main, 3, 15))?
+        assert found == emela.lsp.tests.server.location("/app/src/data.emel", (0, 9), (0, 14))
+        let found = navigation<Option<blsp.Location>>(mut client, "textDocument/typeDefinition", emela.lsp.tests.server.position(main, 5, 16))?
+        assert found == .None
+        let impls = navigation<Vec<blsp.Location>>(mut client, "textDocument/implementation", emela.lsp.tests.server.position(main, 3, 4))?
+        assert impls == [
+            blsp.Location { uri: emela.lsp.tests.server.uri("/app/src/data.emel"), range: emela.lsp.tests.server.range((5, 0), (7, 1)) },
+            blsp.Location { uri: emela.lsp.tests.server.uri("/app/src/data.emel"), range: emela.lsp.tests.server.range((8, 0), (10, 1)) },
+        ]
+        let methods = navigation<Vec<blsp.Location>>(mut client, "textDocument/implementation", emela.lsp.tests.server.position(main, 3, 9))?
+        assert methods == [
+            blsp.Location { uri: emela.lsp.tests.server.uri("/app/src/data.emel"), range: emela.lsp.tests.server.range((6, 5), (6, 10)) },
+            blsp.Location { uri: emela.lsp.tests.server.uri("/app/src/data.emel"), range: emela.lsp.tests.server.range((9, 5), (9, 10)) },
+        ]
+        let empty = navigation<Vec<blsp.Location>>(mut client, "textDocument/implementation", emela.lsp.tests.server.position(main, 1, 9))?
+        assert empty.is_empty()
+        client.shutdown()
+    }
+}
+
+test "definition_of_names" {
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().definition_provider == .Some(.Left(true))
+        // An effect operation (the `info` of `log.info`).
+        assert client.definition(main, 13, 7)? == emela.lsp.tests.server.location(main, (4, 5), (4, 9))
+        // From a handler's operation name to the effect's operation.
+        assert client.definition(main, 8, 6)? == emela.lsp.tests.server.location(main, (4, 5), (4, 9))
+        // A local variable.
+        assert client.definition(main, 13, 3)? == emela.lsp.tests.server.location(main, (12, 2), (12, 5))
+        assert client.definition(main, 13, 23)? == emela.lsp.tests.server.location(main, (11, 9), (11, 13))
+        // The module left of `.` goes to the top of its file; the function right of it to its
+        // definition.
+        assert client.definition(main, 13, 12)? == emela.lsp.tests.server.location(LOG, (0, 0), (0, 0))
+        assert client.definition(main, 13, 17)? == emela.lsp.tests.server.location(LOG, (0, 7), (0, 13))
+        // The import path and an imported name. `Util` is not a module, so null.
+        assert client.definition(main, 0, 13)? == emela.lsp.tests.server.location(LOG, (0, 0), (0, 0))
+        assert client.definition(main, 0, 8)? == .None
+        assert client.definition(main, 1, 16)? == emela.lsp.tests.server.location(SHAPES, (0, 9), (0, 14))
+        assert client.definition(main, 1, 23)? == emela.lsp.tests.server.location(SHAPES, (2, 7), (2, 11))
+        // Effect, handler, constructor, function. The position right after a name counts as the
+        // name.
+        assert client.definition(main, 12, 12)? == emela.lsp.tests.server.location(main, (3, 7), (3, 13))
+        assert client.definition(main, 7, 17)? == emela.lsp.tests.server.location(main, (3, 7), (3, 13))
+        assert client.definition(main, 18, 9)? == emela.lsp.tests.server.location(main, (7, 8), (7, 13))
+        assert client.definition(main, 17, 6)? == emela.lsp.tests.server.location(SHAPES, (0, 9), (0, 14))
+        assert client.definition(main, 18, 20)? == emela.lsp.tests.server.location(main, (11, 3), (11, 8))
+        assert client.definition(main, 19, 6)? == emela.lsp.tests.server.location(SHAPES, (2, 7), (2, 11))
+        // A definition's name points to itself.
+        assert client.definition(main, 11, 4)? == emela.lsp.tests.server.location(main, (11, 3), (11, 8))
+        // A type position.
+        assert client.definition(SHAPES, 2, 16)? == emela.lsp.tests.server.location(SHAPES, (0, 9), (0, 14))
+        // A position with nothing there.
+        assert client.definition(main, 2, 0)? == .None
+        client.shutdown()
+    }
+}
+
+/// The argument of `@entry` (`[ext.entry]`) goes to the entry adapter, and its module to the top
+/// of the module's file.
+test "definition_of_an_entry_adapter" {
+    let main_src = "import Http\n\n@entry(Http.serve)\nfn app(x: Int) -> Int { x }\n\nfn main() {}\n"
+    let http = "@export(js, \"default\", \"fetch\")\npub fn serve(app: fn(Int) -> Int fails {} uses {}, x: Int) -> Int { app(x) }\n"
+    let main = emela.lsp.tests.server.MAIN
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", main_src), ("/app/src/http.emel", http)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let http_path = "/app/src/http.emel"
+        assert client.definition(main, 2, 13)? == emela.lsp.tests.server.location(http_path, (1, 7), (1, 12))
+        assert client.definition(main, 2, 8)? == emela.lsp.tests.server.location(http_path, (0, 0), (0, 0))
+        // The fn that `@entry` makes has no source: hover and inlay hints do not show it.
+        let hover: str = match client.hover(main, 2, 2)? {
+            .Some(h) => std.json.encode<blsp.Hover>(h)
+            .None => "None"
+        }
+        std.r#test.assert_msg(!hover.contains("$$entry"), hover)
+        let hints = client.inlay_hints(main)? ?? []
+        for h in hints {
+            assert h.line != 2
+        }
+        client.shutdown()
+    }
+}
+
+/// The items of a with in parentheses across lines (`[effect.with]`) are resolved where they are
+/// written: a handler and a named item go to their definitions.
+test "definition_inside_with_items_in_parentheses" {
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Quiet: Log {\n  fn log(msg) { () }\n}\n\nfn main() {\n  with (\n    Quiet,\n    log = Quiet,\n  ) {\n    log.log(\"a\")\n  }\n}\n"
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([("/app/Pome.toml", ""), ("/app/src/main.emel", src)])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        // `Quiet` on line 10 and the `Quiet` of `log = Quiet` on line 11.
+        assert client.definition(main, 10, 6)? == emela.lsp.tests.server.location(main, (4, 8), (4, 13))
+        assert client.definition(main, 11, 12)? == emela.lsp.tests.server.location(main, (4, 8), (4, 13))
+        // `log` of `log.log` on line 13 goes to the named item.
+        assert client.definition(main, 13, 5)? == emela.lsp.tests.server.location(main, (11, 4), (11, 7))
+        client.shutdown()
+    }
+}
+
+/// Without a directory for the copies of the bundled core and std, their definitions have no
+/// location to go to (`[lsp.bundled-source]`).
+test "definition_of_core_is_null_without_copies" {
+    let src = "fn main() {\n  List.map([1], |x| x)\n}\n"
+    let files = [("/tmp/main.emel", src)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        assert client.definition("/tmp/main.emel", 1, 3)? == .None
+        assert client.definition("/tmp/main.emel", 1, 8)? == .None
+        // A local variable in a standalone file can be navigated.
+        assert client.definition("/tmp/main.emel", 1, 20)? == emela.lsp.tests.server.location("/tmp/main.emel", (1, 17), (1, 18))
+        // null for frontends that do not resolve names.
+        client.shutdown()
+        let client = emela.lsp.tests.server.Client.initialize(.None, .ParseOnly)
+        assert client.definition("/tmp/main.emel", 1, 24)? == .None
+        client.shutdown()
+    }
+}
+
+test "references_in_the_project" {
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().references_provider == .Some(.Left(true))
+        // A constructor with the same name as its type counts as the same thing. Includes the
+        // declaration.
+        assert client.references(SHAPES, 0, 10, true)? == .Some([at(main, (1, 15), (1, 20)), at(main, (17, 6), (17, 11)), at(SHAPES, (0, 9), (0, 14)), at(SHAPES, (2, 15), (2, 20))])
+        // Same result from a reference position. Excludes the declaration.
+        assert client.references(main, 17, 7, false)? == .Some([at(main, (1, 15), (1, 20)), at(main, (17, 6), (17, 11)), at(SHAPES, (2, 15), (2, 20))])
+        // An effect operation: the handler's implementation and calls on the capability.
+        assert client.references(main, 4, 6, false)? == .Some([at(main, (8, 5), (8, 9)), at(main, (13, 6), (13, 10))])
+        // A local variable.
+        assert client.references(main, 12, 3, true)? == .Some([at(main, (12, 2), (12, 5)), at(main, (13, 2), (13, 5))])
+        // A module: the import path and the left of `.`.
+        assert client.references(main, 13, 12, true)? == .Some([at(main, (0, 12), (0, 15)), at(main, (13, 11), (13, 14))])
+        // A position with nothing there.
+        assert client.references(main, 2, 0, true)? == .None
+        client.shutdown()
+    }
+}
+
+/// The Rust `Debug` name of a symbol kind.
+priv fn kind_name(kind: blsp.SymbolKind) -> str {
+    let names = ["File", "Module", "Namespace", "Package", "Class", "Method", "Property", "Field", "Constructor", "Enum", "Interface", "Function", "Variable", "Constant", "String", "Number", "Boolean", "Array", "Object", "Key", "Null", "EnumMember", "Struct", "Event", "Operator", "TypeParameter"]
+    let i = kind.value.to_u64()
+    if i >= 1 && i <= names.len() { names[i - 1].clone() } else { "SymbolKind(${kind.value})" }
+}
+
+/// `name Kind [children]`, as the Rust test's `outline`.
+priv fn outline(symbols: [blsp.DocumentSymbol]) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in symbols {
+        let children = outline(s.children ?? [])
+        let kind = kind_name(s.kind)
+        if children.is_empty() {
+            out.push("${s.name} $kind")
+        } else {
+            out.push("${s.name} $kind [${std.text.join(children, ", ")}]")
+        }
+    }
+    out
+}
+
+test "document_symbols_list_declarations" {
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        assert emela.lsp.capabilities().document_symbol_provider == .Some(.Left(true))
+        let symbols = client.document_symbols(main)? ?? []
+        assert outline(symbols) == ["Logger Interface [info Method]", "Quiet Class [info Method]", "greet Function", "main Function"]
+        // The range is the whole declaration; the selection range is the name.
+        assert symbols[0].range == emela.lsp.tests.server.range((3, 0), (5, 1))
+        assert symbols[0].selection_range == emela.lsp.tests.server.range((3, 7), (3, 13))
+        let symbols = client.document_symbols(SHAPES)? ?? []
+        assert outline(symbols) == ["Shape Struct [w Field, h Field]", "area Function"]
+        // An open document uses unsaved contents. Declarations that parsed are listed despite
+        // syntax errors.
+        let src = "enum Color { Red\n Green }\n\nconst MAX: Int = 3\n\ntrait Named {\n  fn name(self) -> String\n}\n\nimpl Color: Named {\n  fn name(self) { \"c\" }\n}\n\nfn broken( {\n"
+        client.open("/app/src/other.emel", 1, src)
+        assert outline(client.document_symbols("/app/src/other.emel")? ?? []) == [
+            "Color Enum [Red EnumMember, Green EnumMember]",
+            "MAX Constant",
+            "Named Interface [name Method]",
+            "impl Color: Named Namespace [name Method]",
+            "broken Function",
+        ]
+        // null for unreadable files.
+        assert client.document_symbols("/app/src/nowhere.emel")? == .None
+        while client.try_recv() is .Some(message) {
+            assert message is .Notification(_)
+        }
+        client.shutdown()
+    }
+}
+
+test "rename_across_files" {
+    let main = emela.lsp.tests.server.MAIN
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().rename_provider is .Some(.Right(blsp.RenameOptions { prepare_provider: .Some(true), .. }))
+        // A type and its constructor are renamed together, including import names.
+        assert client.rename(main, 17, 7, "Figure") == .Ok([
+            edit(main, (1, 15), (1, 20), "Figure"),
+            edit(main, (17, 6), (17, 11), "Figure"),
+            edit(SHAPES, (0, 9), (0, 14), "Figure"),
+            edit(SHAPES, (2, 15), (2, 20), "Figure"),
+        ])
+        // An effect operation: the declaration, the handler's implementation and the calls.
+        assert client.rename(main, 4, 6, "log_info") == .Ok([
+            edit(main, (4, 5), (4, 9), "log_info"),
+            edit(main, (8, 5), (8, 9), "log_info"),
+            edit(main, (13, 6), (13, 10), "log_info"),
+        ])
+        // A local variable.
+        assert client.rename(main, 11, 10, "who") == .Ok([edit(main, (11, 9), (11, 13), "who"), edit(main, (13, 22), (13, 26), "who")])
+        // Names of the wrong lexical class, and reserved words.
+        assert client.rename(main, 17, 7, "figure") == .Err("`figure` is not a valid type name")
+        assert client.rename(main, 11, 10, "match") == .Err("`match` is not a valid lowercase name")
+        // Modules cannot be renamed.
+        assert client.rename(main, 13, 12, "Logs") == .Err("this name cannot be renamed")
+        // prepareRename returns the name's range, or null if it cannot be renamed.
+        assert client.prepare_rename(main, 13, 7)? == .Some(emela.lsp.tests.server.range((13, 6), (13, 10)))
+        assert client.prepare_rename(main, 13, 12)? == .None
+        assert client.prepare_rename(main, 2, 0)? == .None
+        client.shutdown()
+    }
+}
+
+/// `[effect.handler]`: `Self` in an init names the handler. Definition goes to the handler;
+/// renaming the handler keeps `Self`, and `Self` itself cannot be renamed.
+test "self_in_init_refers_to_the_handler" {
+    let src = "effect Log {\n  fn log(msg: String) -> ()\n}\n\nhandler Tagged(tag: String): Log {\n  init { Self(tag: \"a\") }\n  fn log(msg) { () }\n}\n\nfn main() {\n  with Tagged { (use Log).log(\"x\") }\n}\n"
+    let path = "/tmp/main.emel"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(path.clone(), src)])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        assert client.definition(path, 5, 9)? == emela.lsp.tests.server.location(path, (4, 8), (4, 14))
+        assert client.rename(path, 4, 9, "Labelled") == .Ok([edit(path, (4, 8), (4, 14), "Labelled"), edit(path, (10, 7), (10, 13), "Labelled")])
+        assert client.prepare_rename(path, 5, 9)? == .None
+        assert client.rename(path, 5, 9, "Labelled") == .Err("this name cannot be renamed")
+        client.shutdown()
+    }
+}
+
+/// Shorthand named arguments and field patterns keep their labels. Names in the bundled core
+/// cannot be renamed.
+test "rename_keeps_punned_labels" {
+    let src = "error NotFound(id: Int)\n\ntype User(name: String)\n\nfn find(id: Int) -> Int fails NotFound {\n  fail NotFound(id:)\n}\n\nfn greet(u: User) -> String {\n  u match {\n    User(name:) -> name\n  }\n}\n\nfn main() {\n  List.map([1], |x| x)\n}\n"
+    let path = "/tmp/main.emel"
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory([(path.clone(), src)])) } {
+        let client = emela.lsp.tests.server.Client.initialize(.None, .Typecheck)
+        assert client.rename(path, 4, 8, "key") == .Ok([edit(path, (4, 8), (4, 10), "key"), edit(path, (5, 16), (5, 18), "id: key")])
+        assert client.rename(path, 10, 20, "who") == .Ok([edit(path, (10, 9), (10, 13), "name: who"), edit(path, (10, 19), (10, 23), "who")])
+        assert client.prepare_rename(path, 15, 8)? == .None
+        assert client.prepare_rename(path, 15, 3)? == .None
+        client.shutdown()
+    }
+}
+
+/// A method call is a reference of the function it calls (`[lsp.navigation]`), and after `.` the
+/// functions that can be called as methods follow the fields (`[lsp.completion]`).
+test "method_calls_in_navigation_and_completion" {
+    let main = emela.lsp.tests.server.MAIN
+    let nav_main = emela.lsp.tests.server.NAV_MAIN
+    let src = nav_main.replace("  area(s)\n", "  s.area()\n")
+    let files = [("/app/Pome.toml", ""), (main.clone(), src), (SHAPES, emela.lsp.tests.server.NAV_SHAPES), (LOG, emela.lsp.tests.server.NAV_LOG)]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert client.definition(main, 19, 5)? == emela.lsp.tests.server.location(SHAPES, (2, 7), (2, 11))
+        assert client.references(SHAPES, 2, 8, true)? == .Some([at(main, (1, 22), (1, 26)), at(main, (19, 4), (19, 8)), at(SHAPES, (2, 7), (2, 11))])
+        assert client.rename(main, 19, 5, "size") == .Ok([
+            edit(main, (1, 22), (1, 26), "size"),
+            edit(main, (19, 4), (19, 8), "size"),
+            edit(SHAPES, (2, 7), (2, 11), "size"),
+        ])
+        client.change(main, 2, nav_main.replace("  area(s)\n", "  s.\n"))
+        assert client.complete(main, 19, 4)? == .Some([
+            emela.lsp.tests.server.Item { label: "w", kind: blsp.CompletionItemKind.FIELD, detail: .Some("Int") },
+            emela.lsp.tests.server.Item { label: "h", kind: blsp.CompletionItemKind.FIELD, detail: .Some("Int") },
+            emela.lsp.tests.server.Item { label: "area", kind: blsp.CompletionItemKind.METHOD, detail: .Some("fn() -> Int") },
+        ])
+        // The return type of a method in a chain: `s.w.to_string()` is a String.
+        client.change(main, 3, nav_main.replace("  area(s)\n", "  s.w.to_string().\n"))
+        let items = client.complete(main, 19, 18)? ?? []
+        assert emela.lsp.tests.server.labels(items).contains("length")
+        client.shutdown()
+    }
+}
