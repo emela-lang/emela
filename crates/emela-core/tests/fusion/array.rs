@@ -105,6 +105,7 @@ fn only(id: LawId) -> Laws {
         LawId::RangeMap => laws.range_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }

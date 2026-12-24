@@ -327,6 +327,7 @@ pub fn lower_with(
         stats.merge(crate::opt::after_monomorphization(
             &mut mono.module,
             &core_fns,
+            crate::opt::Options::default(),
         ));
     }
     let tests = match roots {

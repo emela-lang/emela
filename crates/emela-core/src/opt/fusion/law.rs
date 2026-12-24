@@ -8,8 +8,8 @@
 //! can have its contract reviewed before its implementation (D3–D5).
 //!
 //! [`LAWS`] is in pipeline order: the order of the implemented laws is the order the pipeline runs
-//! them in, and the reserved laws sit where they will be inserted once they have a body (after the
-//! range laws and `string_concat`). [`super::laws`] exposes the table.
+//! them in, then `array_compose`, which runs after monomorphisation, and the reserved laws sit where
+//! they will be inserted once they have a body. [`super::laws`] exposes the table.
 //!
 //! The pipeline laws of D3/PR-030 (`map_map`, `fold_map`, `filter_map`) come before the range
 //! laws, because the call they build is the one `range_fold` and `range_map` fuse: a range pipeline
@@ -30,6 +30,18 @@ use super::LawRun;
 /// counter to decide whether the sweep changed something. A later law may fill several counters;
 /// its body decides what one application is.
 pub(super) type LawFn = fn(&mut Module, &CoreFns) -> LawRun;
+
+/// Where a law runs.
+#[derive(Debug, Clone, Copy)]
+enum Stage {
+    /// In every sweep of the pipeline before monomorphisation, through [`super::run`].
+    Sweep(LawFn),
+    /// Once, after monomorphisation, in the group [`crate::opt::elementwise`]. The group calls the
+    /// body with the function it works on and the facts it has about it, so the body is not here.
+    Monomorphic,
+    /// Nowhere yet: the law has a contract and no body.
+    Reserved,
+}
 
 /// The identity of a fusion law.
 ///
@@ -69,6 +81,9 @@ pub enum LawId {
     RangeMap,
     /// A chain of `String.append` calls to one `concat` (D5/PR-032).
     StringConcat,
+    /// An `ArrayMapRange` that reads the array of another one to one loop. The only law that runs
+    /// after monomorphisation.
+    ArrayCompose,
     /// `Array.from_list(List.map(List.filter(List.range(…), p), f))` to one array pass. Reserved:
     /// its right-hand side is the internal `Array.filter_map_range`, which does not exist yet, so
     /// this law waits for a pull request that adds it (D4's array map and fold laws are
@@ -96,12 +111,13 @@ impl LawId {
             Self::RangeMapArray => "range_map_array",
             Self::RangeMap => "range_map",
             Self::StringConcat => "string_concat",
+            Self::ArrayCompose => "array_compose",
             Self::ArrayPipeline => "array_pipeline",
         }
     }
 }
 
-/// One fusion law: its identity, its contract (plan §3.4) and its body, if it has one.
+/// One fusion law: its identity, its contract (plan §3.4) and where its body runs, if it has one.
 ///
 /// The contract lines are the fields from [`Law::theory`] to [`Law::measures`]. A law whose
 /// [`Law::implemented`] is false is registered for a later pull request: it has no body, so no
@@ -110,8 +126,8 @@ impl LawId {
 pub struct Law {
     /// The identity the flags and the reports use.
     pub id: LawId,
-    /// The body, or `None` while the law is reserved.
-    run: Option<LawFn>,
+    /// Where the law runs, with its body if [`super::run`] calls it.
+    stage: Stage,
     /// Where the equation comes from.
     pub theory: &'static str,
     /// The rewrite, as an equation.
@@ -138,12 +154,21 @@ impl Law {
 
     /// Whether the equation has a body. A reserved law is never run, whatever its flag says.
     pub const fn implemented(&self) -> bool {
-        self.run.is_some()
+        !matches!(self.stage, Stage::Reserved)
     }
 
-    /// The body, or `None` for a reserved law.
-    pub(super) fn body(&self) -> Option<LawFn> {
-        self.run
+    /// Whether the law runs once after monomorphisation, and not in the sweeps of the pipeline.
+    pub const fn after_monomorphization(&self) -> bool {
+        matches!(self.stage, Stage::Monomorphic)
+    }
+
+    /// The body [`super::run`] calls in a sweep. `None` for a law that runs after
+    /// monomorphisation and for a reserved one.
+    pub(super) const fn body(&self) -> Option<LawFn> {
+        match self.stage {
+            Stage::Sweep(body) => Some(body),
+            Stage::Monomorphic | Stage::Reserved => None,
+        }
     }
 }
 
@@ -152,7 +177,7 @@ impl Law {
 pub(super) const LAWS: &[Law] = &[
     Law {
         id: LawId::OptionOr,
-        run: Some(super::option::option_or),
+        stage: Stage::Sweep(super::option::option_or),
         theory: "Option fusion: Array.get makes an Option only for the caller to take the element \
                  or a default, and the two can be one operation (plan §2.2).",
         equation: "Option.or(Array.get(a, i), d) → Array.get_or(a, i, d)",
@@ -172,7 +197,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayGetMatch,
-        run: Some(super::option::array_get_match),
+        stage: Stage::Sweep(super::option::array_get_match),
         theory: "Option fusion: a match on Array.get tests only the bounds, so the Option can be \
                  removed by a bounds test and an unchecked load (plan §2.2).",
         equation: "match Array.get(a, i) { Some(x) -> e1; None -> e2 } → \
@@ -197,7 +222,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::MapMap,
-        run: Some(super::list::map_map),
+        stage: Stage::Sweep(super::list::map_map),
         theory: "Map fusion: a producer map and a consumer map compose into one traversal (plan \
                  §2.2, deforestation of the pipeline a list function declares).",
         equation: "List.map(List.map(xs, f), g) → List.map(xs, λx. g(f x))",
@@ -238,7 +263,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FoldFilter,
-        run: Some(super::list::fold_filter),
+        stage: Stage::Sweep(super::list::fold_filter),
         theory: "Fold and filter fusion: the filter that feeds a fold becomes a test in the fold's \
                  step (plan §2.2), so the filtered list is never built.",
         equation: "List.fold(List.filter(xs, p), init, g) → \
@@ -267,7 +292,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FoldMap,
-        run: Some(super::list::fold_map),
+        stage: Stage::Sweep(super::list::fold_map),
         theory: "Fold fusion: the map that feeds a fold is fused into the fold's step (plan §2.2), \
                  so the mapped list is never built.",
         equation: "List.fold(List.map(xs, f), init, g) → \
@@ -307,7 +332,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::MapFilter,
-        run: Some(super::list::map_filter),
+        stage: Stage::Sweep(super::list::map_filter),
         theory: "Map and filter fusion: the map that feeds a filter becomes one fold that maps each \
                  element and tests the mapped value (plan §2.2), so the mapped list is never built.",
         equation: "List.filter(List.map(xs, f), p) → \
@@ -335,7 +360,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::FilterMap,
-        run: Some(super::list::filter_map),
+        stage: Stage::Sweep(super::list::filter_map),
         theory: "Filter and map fusion: the filter that feeds a map becomes one fold that tests and \
                  maps each element (plan §2.2), the shape the library's own filter and map build.",
         equation: "List.map(List.filter(xs, p), f) → \
@@ -374,7 +399,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayMapMap,
-        run: Some(super::array::map_map),
+        stage: Stage::Sweep(super::array::map_map),
         theory: "Array map fusion: two maps of an array each walk the whole array and the first \
                  one's array is only walked by the second, so the two functions compose into one \
                  traversal (plan §2.2 and D4).",
@@ -415,7 +440,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayFoldMap,
-        run: Some(super::array::fold_map),
+        stage: Stage::Sweep(super::array::fold_map),
         theory: "Array fold fusion: the map that feeds a fold walks the array to build an array \
                  the fold then walks, so the map's function can be composed into the fold's step \
                  (plan §2.2 and D4).",
@@ -457,7 +482,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayFilter,
-        run: Some(super::array::filter),
+        stage: Stage::Sweep(super::array::filter),
         theory: "The kept elements of an array are a prefix of a copy of it: the position written \
                  never passes the position read.",
         equation: "Array.from_list(List.filter(Array.to_list(a), p)) → let a0 = a; loop \
@@ -481,7 +506,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayFold,
-        run: Some(super::array::fold),
+        stage: Stage::Sweep(super::array::fold),
         theory: "An array is a function of its positions, so a fold over it is a fold over the \
                  range of its positions; the range is then only a counter.",
         equation: "Array.fold(a, init, f) → let a0 = a; let n = Array.size(a0); let init0 = init; \
@@ -501,7 +526,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::ArrayMap,
-        run: Some(super::array::map),
+        stage: Stage::Sweep(super::array::map),
         theory: "An array is a function of its positions, so mapping it is making the array of \
                  f(a[i]) for each position.",
         equation: "Array.map(a, f) → let a0 = a; \
@@ -522,7 +547,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::RangeFold,
-        run: Some(super::list::fold),
+        stage: Stage::Sweep(super::list::fold),
         theory: "Range fusion: List.range is only consumed by the fold, so the range's list can be \
                  replaced by an integer counter (plan §2.2).",
         equation: "List.fold(List.range(lo, hi), init, f) → \
@@ -548,7 +573,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::RangeMapArray,
-        run: Some(super::list::map_array),
+        stage: Stage::Sweep(super::list::map_array),
         theory: "Range and array fusion: the range and the mapped list only feed Array.from_list, \
                  so the array can be made in one traversal (plan §2.2).",
         equation: "Array.from_list(List.map(List.range(lo, hi), f)) → Array.map_range(lo, hi, f)",
@@ -576,7 +601,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::RangeMap,
-        run: Some(super::list::map),
+        stage: Stage::Sweep(super::list::map),
         theory: "Range fusion: List.range is only consumed by the map, so the range's list can be \
                  replaced by an integer counter (plan §2.2).",
         equation: "List.map(List.range(lo, hi), f) → \
@@ -604,7 +629,7 @@ pub(super) const LAWS: &[Law] = &[
     },
     Law {
         id: LawId::StringConcat,
-        run: Some(super::string::concat),
+        stage: Stage::Sweep(super::string::concat),
         theory: "String builder fusion: a chain of String.append calls makes each intermediate \
                  string only for the next append to copy it, so the chain can become one concat \
                  (plan §2.2, D5 and E7).",
@@ -630,8 +655,46 @@ pub(super) const LAWS: &[Law] = &[
                    pins).",
     },
     Law {
+        id: LawId::ArrayCompose,
+        stage: Stage::Monomorphic,
+        theory: "Deforestation of an elementwise operation: an array that another loop only reads \
+                 at the position it is at need not be built (β for arrays: (map_range(0, n, f))[i] \
+                 = f(i)).",
+        equation: "let b = Array.map_range(0, n, λj. E) in \
+                   … Array.map_range(lo, hi, λi. C[Array.load_unchecked(b, i)]) … Array.size(b) … → \
+                   let s = n in \
+                   … Array.map_range(lo, hi, λi. let x = E[j := i] in C[x]) … s …",
+        preconditions: "The module is monomorphic. The analysis sizes proves n >= 0, and \
+                        0 <= i < Array.size(b) for every i the reader counts. E is total: the effect \
+                        analysis proves that it has no effect, failure, suspension or defect and \
+                        does not diverge. The element type, and the type of every variable E reads \
+                        or binds, hold no finalizer. b is read only by Array.size and by such loads, \
+                        each in the body of the reader itself, not in a loop or lambda in it. The \
+                        producer and the reader are in the same function body, lambda, loop \
+                        iteration or with body, and nothing that may write an array in place is \
+                        between them. If several loops read b, they have been composed into one \
+                        already. The composed body is within the budget.",
+        postconditions: "Element k of the reader's array is what it was. E is evaluated once at the \
+                         start of each iteration of the reader, however often the element is read; n \
+                         is evaluated where it was. The loop of the producer and its array are gone.",
+        preserves: "Evaluation order, effects, failures and suspension points of everything but E, \
+                    whose evaluation is not observable; the first defect; the drop points of values \
+                    with a finalizer; the operands and the order of every Float operation. The \
+                    number of evaluations of E does not grow.",
+        deopt: "A producer that starts above 0, whose length may be negative, whose element may \
+                stop the program, or that is read in any other way (returned, captured, stored, \
+                read at another position); a reader that is a loop with an accumulator; two readers \
+                that stay two loops; a write of an array or a with between the loops. A declined \
+                producer that some loop reads at its position is counted in Stats::deopt.",
+        budget: "The body of the composed loop has at most MAX_COMPOSED_NODES nodes. E is moved, \
+                 not copied, so the function does not grow by more than a let for each producer.",
+        measures: "Stats::array_compose; the pair vector_chain in \
+                   crates/emela-driver/tests/programs/opt, and the arrays allocated by the corpus \
+                   program array_compose.",
+    },
+    Law {
         id: LawId::ArrayPipeline,
-        run: None,
+        stage: Stage::Reserved,
         theory: "Array pipeline fusion: a range filtered and mapped into an array becomes one pass \
                  over the array (plan §2.2 and D4).",
         equation: "Array.from_list(List.map(List.filter(List.range(lo, hi), p), f)) → \

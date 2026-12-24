@@ -39,11 +39,14 @@
 //!
 //! What is not checked: that locals are bound before use and bound once, and `Expr::Call::fails`
 //! of direct calls (a generic function's `Function::fails` over-approximates its instantiations).
-//! [`verify_monomorphic`] checks more for the output of monomorphization.
+//! [`verify_monomorphic`] checks more for the output of monomorphization, and [`verify_body`]
+//! checks the scopes of one body.
 
 use std::fmt;
 
 use rustc_hash::FxHashMap;
+#[cfg(debug_assertions)]
+use rustc_hash::FxHashSet;
 
 use crate::ir::dump::type_name;
 use crate::ir::typing::{Typer, bin_result, lit_type, op_ty_type};
@@ -134,6 +137,135 @@ fn run(m: &Module, strict: bool) -> Result<(), Vec<VerifyError>> {
         Ok(())
     } else {
         Err(v.errors)
+    }
+}
+
+/// Checks one body of the function `f` that is not in the function at the moment: that it is well
+/// typed, as [`verify`] does, and that it binds every local once and reads each only in the scope
+/// of its binder.
+///
+/// A pass that moves bindings runs it in debug builds while it holds the body. The locals of a
+/// monomorphic module are bound once ([`crate::monomorphize`] makes one per binder); before that,
+/// two branches may bind the same local.
+#[cfg(debug_assertions)]
+pub(crate) fn verify_body(m: &Module, f: FnId, body: &Expr) -> Result<(), Vec<VerifyError>> {
+    let function = &m.functions[f];
+    let mut v = Verifier {
+        t: Typer::new(m),
+        strict: false,
+        function: function.name.clone(),
+        path: Vec::new(),
+        loops: Vec::new(),
+        errors: Vec::new(),
+    };
+    let t = v.expr(body);
+    v.expect(t, function.ret, "body");
+    let mut scopes = Scopes {
+        in_scope: function.params.iter().copied().collect(),
+        bound: function.params.iter().copied().collect(),
+        errors: Vec::new(),
+    };
+    scopes.expr(body);
+    for (l, what) in scopes.errors {
+        v.error(format!(
+            "{}%{} is {what}",
+            m.locals[l].hint,
+            u32::from(l.into_raw())
+        ));
+    }
+    if v.errors.is_empty() {
+        Ok(())
+    } else {
+        Err(v.errors)
+    }
+}
+
+/// The walk of [`verify_body`] over the binders and reads of a body.
+#[cfg(debug_assertions)]
+struct Scopes {
+    in_scope: FxHashSet<Local>,
+    /// Every local bound so far, in scope or not.
+    bound: FxHashSet<Local>,
+    errors: Vec<(Local, &'static str)>,
+}
+
+#[cfg(debug_assertions)]
+impl Scopes {
+    fn bind(&mut self, l: Local, here: &mut Vec<Local>) {
+        if !self.bound.insert(l) {
+            self.errors.push((l, "bound twice"));
+        }
+        self.in_scope.insert(l);
+        here.push(l);
+    }
+
+    fn leave(&mut self, here: Vec<Local>) {
+        for l in here {
+            self.in_scope.remove(&l);
+        }
+    }
+
+    fn expr(&mut self, e: &Expr) {
+        let mut here = Vec::new();
+        let mut e = e;
+        while let Expr::Let { var, value, body } = e {
+            self.expr(value);
+            self.bind(*var, &mut here);
+            e = body;
+        }
+        match e {
+            Expr::Var(l) => {
+                if !self.in_scope.contains(l) {
+                    self.errors
+                        .push((*l, "read outside the scope of its binder"));
+                }
+            }
+            Expr::Lambda { params, body, .. } => {
+                for &p in params {
+                    self.bind(p, &mut here);
+                }
+                self.expr(body);
+            }
+            Expr::Loop { vars, inits, body } => {
+                for init in inits {
+                    self.expr(init);
+                }
+                for &x in vars {
+                    self.bind(x, &mut here);
+                }
+                self.expr(body);
+            }
+            Expr::With { binds, body } => {
+                for b in binds {
+                    self.expr(&b.value);
+                    self.bind(b.var, &mut here);
+                    if let Some(release) = &b.release {
+                        self.expr(&release.body);
+                    }
+                }
+                self.expr(body);
+            }
+            Expr::Match {
+                scrutinee: body,
+                arms,
+            }
+            | Expr::Escape { body, arms } => {
+                self.expr(body);
+                for arm in arms {
+                    let mut here = Vec::new();
+                    crate::opt::reduce::subst::for_each_bound(&arm.pat, &mut |l| {
+                        self.bind(l, &mut here);
+                    });
+                    if let Some(guard) = &arm.guard {
+                        self.expr(guard);
+                    }
+                    self.expr(&arm.body);
+                    self.leave(here);
+                }
+            }
+            _ => e.for_each_child(&mut |c| self.expr(c)),
+        }
+        self.leave(here);
     }
 }
 

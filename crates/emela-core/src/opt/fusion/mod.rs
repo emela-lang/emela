@@ -58,12 +58,15 @@ use crate::ir::Module;
 use crate::opt::{CoreFns, PassStats, Stats};
 
 mod array;
+mod compose;
 mod forward;
 mod law;
 mod list;
 mod option;
 mod string;
 
+pub use compose::MAX_COMPOSED_NODES;
+pub(super) use compose::array_compose;
 pub use law::{Law, LawId};
 
 /// What one law changed in one sweep: the sites it rewrote and the counters it filled.
@@ -142,6 +145,9 @@ pub struct Laws {
     pub array_pipeline: bool,
     /// A chain of string concatenations to one allocation (D5/PR-032).
     pub string_concat: bool,
+    /// A loop over an array and the loop that reads the array to one loop. It runs after
+    /// monomorphisation ([`crate::opt::elementwise`]), not in [`run`].
+    pub array_compose: bool,
 }
 
 impl Laws {
@@ -165,6 +171,7 @@ impl Laws {
             range_map: true,
             array_pipeline: true,
             string_concat: true,
+            array_compose: true,
         }
     }
 
@@ -188,6 +195,7 @@ impl Laws {
             range_map: false,
             array_pipeline: false,
             string_concat: false,
+            array_compose: false,
         }
     }
 
@@ -211,6 +219,7 @@ impl Laws {
             LawId::RangeMap => self.range_map,
             LawId::ArrayPipeline => self.array_pipeline,
             LawId::StringConcat => self.string_concat,
+            LawId::ArrayCompose => self.array_compose,
         }
     }
 }
@@ -239,13 +248,22 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
     run_with_budget(m, core_fns, laws, stats, MAX_FUSIONS_PER_SWEEP)
 }
 
-/// Runs the law `array_get_match` alone, for the stage after monomorphisation. The element type of
-/// a read in a generic function is concrete only there. The other laws and the forwarding of
-/// bindings match calls of the bundled functions, which [`run`] has already seen.
-pub(super) fn array_get_match(m: &mut Module, core_fns: &CoreFns) -> Stats {
-    let done = option::array_get_match(m, core_fns);
-    super::check(m);
-    done.stats
+/// Runs the laws `array_get_match` and `array_map` once more, for the stage after monomorphisation.
+/// Both make a loop that loads elements, and decline a type parameter as the element, which may be
+/// instantiated with a type without a representation. The element type of a generic function is
+/// concrete only there. The other laws and the forwarding of bindings match calls of the bundled
+/// functions, which [`run`] has already seen.
+pub(super) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns, laws: Laws) -> Stats {
+    let mut stats = Stats::default();
+    if laws.array_get_match {
+        stats.merge(option::array_get_match(m, core_fns).stats);
+        super::check(m);
+    }
+    if laws.array_map {
+        stats.merge(array::map(m, core_fns).stats);
+        super::check(m);
+    }
+    stats
 }
 
 /// [`run`] with an explicit cap on the applications of one sweep.
@@ -269,7 +287,7 @@ pub fn run_with_budget(
     }
     for law in self::laws() {
         let Some(body) = law.body() else {
-            // Reserved: no body, whatever the flag says.
+            // Reserved, or a law of the stage after monomorphisation.
             continue;
         };
         if !laws.is_enabled(law.id) {
