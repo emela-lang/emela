@@ -3,105 +3,105 @@ namespace bwit_parser
 // The `select_world*` tests of `resolve/mod.rs`, and the messages of `select_world` and
 // `push_str` failures (taken from `wit-parser` 0.261: `{e}`, `{e:#}` and `render_error`).
 
-priv fn push(mut r: Resolve, path: str, src: str) -> PackageId fails { Error } {
+priv fn rt_push(mut r: Resolve, path: str, src: str) -> PackageId fails { Error } {
     r.push_str(path, src)?
 }
 
-priv fn selects(r: Resolve, pkgs: Vec<PackageId>, world: Option<str>) -> bool {
+priv fn rt_selects(r: Resolve, pkgs: Vec<PackageId>, world: Option<str>) -> bool {
     (try r.select_world(pkgs, world)).is_ok()
 }
 
 test "select_world" {
     let r = Resolve.new()
-    let _ = push(mut r, "test.wit", "package foo:bar@0.1.0;\n\nworld foo {}\n")?
-    let _ = push(mut r, "test.wit", "package foo:baz@0.1.0;\n\nworld foo {}\n")?
-    let _ = push(mut r, "test.wit", "package foo:baz@0.2.0;\n\nworld foo {}\n")?
-    let dummy = push(mut r, "test.wit", "package foo:dummy;\n\nworld foo {}\n")?
-    assert selects(r, [dummy], .None)
-    assert !selects(r, [dummy], .Some("xx"))
-    assert !selects(r, [dummy], .Some(""))
-    assert selects(r, [dummy], .Some("foo:bar/foo"))
-    assert selects(r, [dummy], .Some("foo:bar/foo@0.1.0"))
-    assert !selects(r, [dummy], .Some("foo:baz/foo"))
-    assert selects(r, [dummy], .Some("foo:baz/foo@0.1.0"))
-    assert selects(r, [dummy], .Some("foo:baz/foo@0.2.0"))
+    let _ = rt_push(mut r, "test.wit", "package foo:bar@0.1.0;\n\nworld foo {}\n")?
+    let _ = rt_push(mut r, "test.wit", "package foo:baz@0.1.0;\n\nworld foo {}\n")?
+    let _ = rt_push(mut r, "test.wit", "package foo:baz@0.2.0;\n\nworld foo {}\n")?
+    let dummy = rt_push(mut r, "test.wit", "package foo:dummy;\n\nworld foo {}\n")?
+    assert rt_selects(r, [dummy], .None)
+    assert !rt_selects(r, [dummy], .Some("xx"))
+    assert !rt_selects(r, [dummy], .Some(""))
+    assert rt_selects(r, [dummy], .Some("foo:bar/foo"))
+    assert rt_selects(r, [dummy], .Some("foo:bar/foo@0.1.0"))
+    assert !rt_selects(r, [dummy], .Some("foo:baz/foo"))
+    assert rt_selects(r, [dummy], .Some("foo:baz/foo@0.1.0"))
+    assert rt_selects(r, [dummy], .Some("foo:baz/foo@0.2.0"))
 }
 
 test "select_world_multiple_packages" {
     let r = Resolve.new()
-    let stuff = push(mut r, "./my-test.wit", "package test:stuff;\n\nworld foo {\n    // ...\n}\n")?
-    assert selects(r, [stuff], .None)
-    assert selects(r, [stuff], .Some("foo"))
-    let empty = push(mut r, "./my-test.wit", "package test:empty;\n")?
-    assert !selects(r, [stuff, empty], .None)
-    assert !selects(r, [stuff, empty], .Some("foo"))
-    assert !selects(r, [empty], .None)
-    assert !selects(r, [empty], .Some("foo"))
+    let stuff = rt_push(mut r, "./my-test.wit", "package test:stuff;\n\nworld foo {\n    // ...\n}\n")?
+    assert rt_selects(r, [stuff], .None)
+    assert rt_selects(r, [stuff], .Some("foo"))
+    let empty = rt_push(mut r, "./my-test.wit", "package test:empty;\n")?
+    assert !rt_selects(r, [stuff, empty], .None)
+    assert !rt_selects(r, [stuff, empty], .Some("foo"))
+    assert !rt_selects(r, [empty], .None)
+    assert !rt_selects(r, [empty], .Some("foo"))
 }
 
 test "select_world_versions" {
     let r = Resolve.new()
-    let _ = push(mut r, "./my-test.wit", "package example:distraction;\n")?
-    let v1 = push(mut r, "./my-test.wit", "package example:versions@1.0.0;\n\nworld foo { /* ... */ }\n")?
-    assert selects(r, [v1], .Some("foo"))
-    assert !selects(r, [v1], .Some("foo@1.0.0"))
-    assert selects(r, [v1], .Some("example:versions/foo"))
-    assert selects(r, [v1], .Some("example:versions/foo@1.0.0"))
-    let v2 = push(mut r, "./my-test.wit", "package example:versions@2.0.0;\n\nworld foo { /* ... */ }\n")?
-    assert !selects(r, [v1, v2], .Some("foo"))
-    assert !selects(r, [v1, v2], .Some("foo@1.0.0"))
-    assert !selects(r, [v1, v2], .Some("foo@2.0.0"))
-    assert !selects(r, [v1, v2], .Some("example:versions/foo"))
-    assert selects(r, [v1, v2], .Some("example:versions/foo@1.0.0"))
-    assert selects(r, [v1, v2], .Some("example:versions/foo@2.0.0"))
+    let _ = rt_push(mut r, "./my-test.wit", "package example:distraction;\n")?
+    let v1 = rt_push(mut r, "./my-test.wit", "package example:versions@1.0.0;\n\nworld foo { /* ... */ }\n")?
+    assert rt_selects(r, [v1], .Some("foo"))
+    assert !rt_selects(r, [v1], .Some("foo@1.0.0"))
+    assert rt_selects(r, [v1], .Some("example:versions/foo"))
+    assert rt_selects(r, [v1], .Some("example:versions/foo@1.0.0"))
+    let v2 = rt_push(mut r, "./my-test.wit", "package example:versions@2.0.0;\n\nworld foo { /* ... */ }\n")?
+    assert !rt_selects(r, [v1, v2], .Some("foo"))
+    assert !rt_selects(r, [v1, v2], .Some("foo@1.0.0"))
+    assert !rt_selects(r, [v1, v2], .Some("foo@2.0.0"))
+    assert !rt_selects(r, [v1, v2], .Some("example:versions/foo"))
+    assert rt_selects(r, [v1, v2], .Some("example:versions/foo@1.0.0"))
+    assert rt_selects(r, [v1, v2], .Some("example:versions/foo@2.0.0"))
 }
 
 test "select_world_override_qualification" {
     let r = Resolve.new()
-    let other = push(mut r, "./my-test.wit", "package example:other;\n\nworld foo { }\n")?
-    let fq = push(mut r, "./my-test.wit", "package example:fq;\n\nworld bar { }\n")?
-    assert !selects(r, [other, fq], .Some("foo"))
-    assert !selects(r, [other, fq], .Some("bar"))
-    assert selects(r, [other, fq], .Some("example:other/foo"))
-    assert selects(r, [other, fq], .Some("example:fq/bar"))
-    assert !selects(r, [other, fq], .Some("example:other/bar"))
-    assert !selects(r, [other, fq], .Some("example:fq/foo"))
+    let other = rt_push(mut r, "./my-test.wit", "package example:other;\n\nworld foo { }\n")?
+    let fq = rt_push(mut r, "./my-test.wit", "package example:fq;\n\nworld bar { }\n")?
+    assert !rt_selects(r, [other, fq], .Some("foo"))
+    assert !rt_selects(r, [other, fq], .Some("bar"))
+    assert rt_selects(r, [other, fq], .Some("example:other/foo"))
+    assert rt_selects(r, [other, fq], .Some("example:fq/bar"))
+    assert !rt_selects(r, [other, fq], .Some("example:other/bar"))
+    assert !rt_selects(r, [other, fq], .Some("example:fq/foo"))
 }
 
 test "select_world_fully_qualified" {
     let r = Resolve.new()
-    let distraction = push(mut r, "./my-test.wit", "package example:distraction;\n")?
-    let multiworld = push(mut r, "./my-test.wit", "package example:multiworld;\n\nworld foo { /* ... */ }\n\nworld bar { /* ... */ }\n")?
-    assert !selects(r, [distraction, multiworld], .None)
-    assert !selects(r, [distraction, multiworld], .Some("foo"))
-    assert selects(r, [distraction, multiworld], .Some("example:multiworld/foo"))
-    assert !selects(r, [distraction, multiworld], .Some("bar"))
-    assert selects(r, [distraction, multiworld], .Some("example:multiworld/bar"))
+    let distraction = rt_push(mut r, "./my-test.wit", "package example:distraction;\n")?
+    let multiworld = rt_push(mut r, "./my-test.wit", "package example:multiworld;\n\nworld foo { /* ... */ }\n\nworld bar { /* ... */ }\n")?
+    assert !rt_selects(r, [distraction, multiworld], .None)
+    assert !rt_selects(r, [distraction, multiworld], .Some("foo"))
+    assert rt_selects(r, [distraction, multiworld], .Some("example:multiworld/foo"))
+    assert !rt_selects(r, [distraction, multiworld], .Some("bar"))
+    assert rt_selects(r, [distraction, multiworld], .Some("example:multiworld/bar"))
 }
 
 test "select_world_packages" {
     let r = Resolve.new()
-    let wit1 = push(mut r, "./my-test.wit", "package example:wit1;\n\nworld foo {\n    // ...\n}\n")?
-    assert selects(r, [wit1], .None)
-    assert selects(r, [wit1], .Some("foo"))
-    assert selects(r, [wit1], .Some("example:wit1/foo"))
-    assert !selects(r, [wit1], .Some("bar"))
-    assert !selects(r, [wit1], .Some("example:wit2/foo"))
-    let wit2 = push(mut r, "./my-test.wit", "package example:wit2;\n\nworld foo { /* ... */ }\n")?
-    assert !selects(r, [wit1, wit2], .None)
-    assert !selects(r, [wit1, wit2], .Some("foo"))
-    assert selects(r, [wit1, wit2], .Some("example:wit1/foo"))
-    assert selects(r, [wit2], .None)
-    assert selects(r, [wit2], .Some("foo"))
-    assert selects(r, [wit2], .Some("example:wit1/foo"))
-    assert !selects(r, [wit1, wit2], .Some("bar"))
-    assert selects(r, [wit1, wit2], .Some("example:wit2/foo"))
-    assert !selects(r, [wit2], .Some("bar"))
-    assert selects(r, [wit2], .Some("example:wit2/foo"))
+    let wit1 = rt_push(mut r, "./my-test.wit", "package example:wit1;\n\nworld foo {\n    // ...\n}\n")?
+    assert rt_selects(r, [wit1], .None)
+    assert rt_selects(r, [wit1], .Some("foo"))
+    assert rt_selects(r, [wit1], .Some("example:wit1/foo"))
+    assert !rt_selects(r, [wit1], .Some("bar"))
+    assert !rt_selects(r, [wit1], .Some("example:wit2/foo"))
+    let wit2 = rt_push(mut r, "./my-test.wit", "package example:wit2;\n\nworld foo { /* ... */ }\n")?
+    assert !rt_selects(r, [wit1, wit2], .None)
+    assert !rt_selects(r, [wit1, wit2], .Some("foo"))
+    assert rt_selects(r, [wit1, wit2], .Some("example:wit1/foo"))
+    assert rt_selects(r, [wit2], .None)
+    assert rt_selects(r, [wit2], .Some("foo"))
+    assert rt_selects(r, [wit2], .Some("example:wit1/foo"))
+    assert !rt_selects(r, [wit1, wit2], .Some("bar"))
+    assert rt_selects(r, [wit1, wit2], .Some("example:wit2/foo"))
+    assert !rt_selects(r, [wit2], .Some("bar"))
+    assert rt_selects(r, [wit2], .Some("example:wit2/foo"))
 }
 
 /// `{e}` and `{e:#}` of a `select_world` failure, or `ok N`.
-priv fn select_text(r: Resolve, pkgs: Vec<PackageId>, world: Option<str>) -> str {
+priv fn rt_select_text(r: Resolve, pkgs: Vec<PackageId>, world: Option<str>) -> str {
     let res = try r.select_world(pkgs, world)
     match res {
         .Ok(w) => "ok ${w.index()}"
@@ -111,32 +111,32 @@ priv fn select_text(r: Resolve, pkgs: Vec<PackageId>, world: Option<str>) -> str
 
 test "select_world messages match wit-parser" {
     let r = Resolve.new()
-    let _ = push(mut r, "test.wit", "package foo:bar@0.1.0;\nworld foo {}\n")?
-    let _ = push(mut r, "test.wit", "package foo:baz@0.1.0;\nworld foo {}\n")?
-    let _ = push(mut r, "test.wit", "package foo:baz@0.2.0;\nworld foo {}\n")?
-    let dummy = push(mut r, "test.wit", "package foo:dummy;\nworld foo {}\n")?
-    assert select_text(r, [dummy], .None) == "ok 3"
-    assert select_text(r, [dummy], .Some("xx")) == "World `xx` not found in package `foo:dummy` || World `xx` not found in package `foo:dummy`"
-    assert select_text(r, [dummy], .Some("")) == "failed to parse world specifier `` || failed to parse world specifier ``: expected an identifier or string, found eof"
-    assert select_text(r, [dummy], .Some("foo:bar/foo")) == "ok 0"
-    assert select_text(r, [dummy], .Some("foo:baz/foo")) == "package name `foo:baz` is available at both versions 0.1.0 and 0.2.0 but which is not specified || package name `foo:baz` is available at both versions 0.1.0 and 0.2.0 but which is not specified"
-    assert select_text(r, [dummy], .Some("foo:qux/foo")) == "unknown package `foo:qux` || unknown package `foo:qux`"
-    assert select_text(r, [dummy], .Some("foo@1.0.0")) == "failed to parse world specifier `foo@1.0.0` || failed to parse world specifier `foo@1.0.0`: trailing tokens in path specifier"
-    assert select_text(r, [dummy], .Some("a b")) == "failed to parse world specifier `a b` || failed to parse world specifier `a b`: trailing tokens in path specifier"
-    assert select_text(r, [], .None) == "No main packages defined || No main packages defined"
-    assert select_text(r, [], .Some("foo")) == "No main packages defined || No main packages defined"
+    let _ = rt_push(mut r, "test.wit", "package foo:bar@0.1.0;\nworld foo {}\n")?
+    let _ = rt_push(mut r, "test.wit", "package foo:baz@0.1.0;\nworld foo {}\n")?
+    let _ = rt_push(mut r, "test.wit", "package foo:baz@0.2.0;\nworld foo {}\n")?
+    let dummy = rt_push(mut r, "test.wit", "package foo:dummy;\nworld foo {}\n")?
+    assert rt_select_text(r, [dummy], .None) == "ok 3"
+    assert rt_select_text(r, [dummy], .Some("xx")) == "World `xx` not found in package `foo:dummy` || World `xx` not found in package `foo:dummy`"
+    assert rt_select_text(r, [dummy], .Some("")) == "failed to parse world specifier `` || failed to parse world specifier ``: expected an identifier or string, found eof"
+    assert rt_select_text(r, [dummy], .Some("foo:bar/foo")) == "ok 0"
+    assert rt_select_text(r, [dummy], .Some("foo:baz/foo")) == "package name `foo:baz` is available at both versions 0.1.0 and 0.2.0 but which is not specified || package name `foo:baz` is available at both versions 0.1.0 and 0.2.0 but which is not specified"
+    assert rt_select_text(r, [dummy], .Some("foo:qux/foo")) == "unknown package `foo:qux` || unknown package `foo:qux`"
+    assert rt_select_text(r, [dummy], .Some("foo@1.0.0")) == "failed to parse world specifier `foo@1.0.0` || failed to parse world specifier `foo@1.0.0`: trailing tokens in path specifier"
+    assert rt_select_text(r, [dummy], .Some("a b")) == "failed to parse world specifier `a b` || failed to parse world specifier `a b`: trailing tokens in path specifier"
+    assert rt_select_text(r, [], .None) == "No main packages defined || No main packages defined"
+    assert rt_select_text(r, [], .Some("foo")) == "No main packages defined || No main packages defined"
     let many = "There are multiple main packages; a world must be explicitly chosen:\n  foo:bar/foo@0.1.0\n  foo:baz/foo@0.1.0\n  foo:baz/foo@0.2.0\n  foo:dummy/foo"
-    assert select_text(r, [dummy, dummy], .Some("foo")) == "$many || $many"
-    assert select_text(r, [dummy, dummy], .None) == "$many || $many"
-    let multi = push(mut r, "m.wit", "package ex:multi;\nworld a {}\nworld b {}\n")?
+    assert rt_select_text(r, [dummy, dummy], .Some("foo")) == "$many || $many"
+    assert rt_select_text(r, [dummy, dummy], .None) == "$many || $many"
+    let multi = rt_push(mut r, "m.wit", "package ex:multi;\nworld a {}\nworld b {}\n")?
     let worlds = "There are multiple worlds in `ex:multi`; one must be explicitly chosen:\n  ex:multi/a\n  ex:multi/b"
-    assert select_text(r, [multi], .None) == "$worlds || $worlds"
-    let empty = push(mut r, "e.wit", "package ex:empty;\n")?
-    assert select_text(r, [empty], .None) == "The main package `ex:empty` contains no worlds || The main package `ex:empty` contains no worlds"
+    assert rt_select_text(r, [multi], .None) == "$worlds || $worlds"
+    let empty = rt_push(mut r, "e.wit", "package ex:empty;\n")?
+    assert rt_select_text(r, [empty], .None) == "The main package `ex:empty` contains no worlds || The main package `ex:empty` contains no worlds"
 }
 
 /// `{e} || {e:#} || render_error` of a `push_str` failure.
-priv fn push_text(mut r: Resolve, path: str, src: str) -> str {
+priv fn rt_push_text(mut r: Resolve, path: str, src: str) -> str {
     let res = try r.push_str(path, src)
     match res {
         .Ok(_) => "ok"
@@ -146,8 +146,8 @@ priv fn push_text(mut r: Resolve, path: str, src: str) -> str {
 
 test "push_str messages match wit-parser" {
     let r = Resolve.new()
-    assert push_text(mut r, "a.wit", "package a:b;\ninterface i { type t = u33; }\n") == "type `u33` does not exist || type `u33` does not exist || type `u33` does not exist\n     --> a.wit:2:24\n      |\n    2 | interface i { type t = u33; }\n      |                        ^--"
-    assert push_text(mut r, "b.wit", "interface i {}\n") == "no `package` header was found in any WIT file for this package || no `package` header was found in any WIT file for this package || no `package` header was found in any WIT file for this package"
+    assert rt_push_text(mut r, "a.wit", "package a:b;\ninterface i { type t = u33; }\n") == "type `u33` does not exist || type `u33` does not exist || type `u33` does not exist\n     --> a.wit:2:24\n      |\n    2 | interface i { type t = u33; }\n      |                        ^--"
+    assert rt_push_text(mut r, "b.wit", "interface i {}\n") == "no `package` header was found in any WIT file for this package || no `package` header was found in any WIT file for this package || no `package` header was found in any WIT file for this package"
     let known = "package 'x:y' not found. known packages:\n    a:c"
-    assert push_text(mut r, "c.wit", "package a:c;\nworld w { import x:y/z; }\n") == "$known || $known || $known\n     --> c.wit:2:18\n      |\n    2 | world w { import x:y/z; }\n      |                  ^--"
+    assert rt_push_text(mut r, "c.wit", "package a:c;\nworld w { import x:y/z; }\n") == "$known || $known || $known\n     --> c.wit:2:18\n      |\n    2 | world w { import x:y/z; }\n      |                  ^--"
 }

@@ -11,11 +11,11 @@ priv fn ui_dir() -> str needs { std.sys.Fs } {
     binsta.locate("bwit_parser/testdata/ui")
 }
 
-priv fn trimmed(s: str) -> str {
+priv fn ui_trimmed(s: str) -> str {
     s.trim()
 }
 
-priv fn wit_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn ui_wit_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(dir)?
     let names: Vec<str> = []
     for e in entries {
@@ -27,7 +27,7 @@ priv fn wit_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoE
     names
 }
 
-priv fn dirs(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn ui_dirs(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(dir)?
     let names: Vec<str> = []
     for e in entries {
@@ -39,12 +39,12 @@ priv fn dirs(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError 
     names
 }
 
-priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn ui_read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.read_text(path)?
 }
 
 /// Reports the first differing line of two texts.
-priv fn diff_line(name: str, want: str, got: str) -> str {
+priv fn ui_diff_line(name: str, want: str, got: str) -> str {
     let m = binsta.first_mismatch(want, got)
     if m is .Some(x) {
         "$name:${x.line}\n    want: ${x.want}\n    got:  ${x.got}"
@@ -58,17 +58,17 @@ test "ui" {
         let dir = ui_dir()
         let failures: Vec<str> = []
         let count: u64 = 0
-        for name in wit_files(dir)? {
+        for name in ui_wit_files(dir)? {
             count += 1
             let r = Resolve.new()
             let _ = r.features.insert("active")
-            let pushed = try r.push_str("tests/ui/$name", read_text("$dir/$name")?)
+            let pushed = try r.push_str("tests/ui/$name", ui_read_text("$dir/$name")?)
             match pushed {
                 .Ok(_) => {
-                    let got = trimmed(r.to_json())
-                    let want = trimmed(read_text("$dir/$name.json")?)
+                    let got = ui_trimmed(r.to_json())
+                    let want = ui_trimmed(ui_read_text("$dir/$name.json")?)
                     if got != want {
-                        failures.push(diff_line(name, want, got))
+                        failures.push(ui_diff_line(name, want, got))
                     }
                 }
                 .Err(e) => failures.push("$name: ${r.render_error(e)}")
@@ -86,17 +86,17 @@ test "ui_directories" {
         let dir = ui_dir()
         let failures: Vec<str> = []
         let count: u64 = 0
-        for name in dirs(dir)? {
+        for name in ui_dirs(dir)? {
             count += 1
             let r = Resolve.new()
             let _ = r.features.insert("active")
             let pushed = try r.push_path("$dir/$name")
             match pushed {
                 .Ok(_) => {
-                    let got = trimmed(r.to_json())
-                    let want = trimmed(read_text("$dir/$name.wit.json")?)
+                    let got = ui_trimmed(r.to_json())
+                    let want = ui_trimmed(ui_read_text("$dir/$name.wit.json")?)
                     if got != want {
-                        failures.push(diff_line(name, want, got))
+                        failures.push(ui_diff_line(name, want, got))
                     }
                 }
                 .Err(e) => failures.push("$name: ${r.render_error(e)}")
@@ -114,7 +114,7 @@ test "parse_fail_directories" {
         let dir = "${ui_dir()}/parse-fail"
         let failures: Vec<str> = []
         let count: u64 = 0
-        for name in dirs(dir)? {
+        for name in ui_dirs(dir)? {
             count += 1
             let r = Resolve.new()
             let _ = r.features.insert("active")
@@ -122,10 +122,10 @@ test "parse_fail_directories" {
             match pushed {
                 .Ok(_) => failures.push("$name: expected test to not parse but it did")
                 .Err(e) => {
-                    let got = trimmed(r.render_error(e)).replace(dir, "tests/ui/parse-fail")
-                    let want = trimmed(read_text("$dir/$name.wit.result")?).replace("\\", "/")
+                    let got = ui_trimmed(r.render_error(e)).replace(dir, "tests/ui/parse-fail")
+                    let want = ui_trimmed(ui_read_text("$dir/$name.wit.result")?).replace("\\", "/")
                     if got != want {
-                        failures.push(diff_line(name, want, got))
+                        failures.push(ui_diff_line(name, want, got))
                     }
                 }
             }
@@ -142,18 +142,18 @@ test "parse_fail" {
         let dir = "${ui_dir()}/parse-fail"
         let failures: Vec<str> = []
         let count: u64 = 0
-        for name in wit_files(dir)? {
+        for name in ui_wit_files(dir)? {
             count += 1
             let r = Resolve.new()
             let _ = r.features.insert("active")
-            let pushed = try r.push_str("tests/ui/parse-fail/$name", read_text("$dir/$name")?)
+            let pushed = try r.push_str("tests/ui/parse-fail/$name", ui_read_text("$dir/$name")?)
             match pushed {
                 .Ok(_) => failures.push("$name: expected test to not parse but it did")
                 .Err(e) => {
-                    let got = trimmed(r.render_error(e)).replace("\\", "/")
-                    let want = trimmed(read_text("$dir/$name.result")?).replace("\\", "/")
+                    let got = ui_trimmed(r.render_error(e)).replace("\\", "/")
+                    let want = ui_trimmed(ui_read_text("$dir/$name.result")?).replace("\\", "/")
                     if got != want {
-                        failures.push(diff_line(name, want, got))
+                        failures.push(ui_diff_line(name, want, got))
                     }
                 }
             }

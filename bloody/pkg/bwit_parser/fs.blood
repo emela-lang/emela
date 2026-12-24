@@ -4,10 +4,6 @@ namespace bwit_parser
 // `*.wit` files, with its dependencies in `deps/` (each a directory or a single `.wit` file).
 // Encoded packages (`.wasm`, `.wat`) are not read: decoding is not part of this port.
 
-priv fn io_message(e: std.sys.IoError) -> str {
-    "${e}"
-}
-
 /// The entries of `dir` sorted by name, or a failure with `context`.
 priv fn sorted_entries(dir: str, context: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Error } {
     let entries = std.sys.Fs.list(dir) catch {
