@@ -594,7 +594,11 @@ impl<'s> Lower<'s> {
                 let a = fn_ret(self, first);
                 exit_type(self, exit, a)
             }
-            FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
+            FiberOp::Acquire
+            | FiberOp::Release
+            | FiberOp::Close
+            | FiberOp::Label
+            | FiberOp::Since => TypeId::UNIT,
             FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
                 TypeId::BOOL
             }

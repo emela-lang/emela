@@ -1,0 +1,112 @@
+# experimental: generator
+# Releases and implementations that wait when nothing can wake them: a release is cut short and the
+# ones outside it run, and what the implementation of an operation waits for is what the notes show.
+import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Task.{Task}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+effect Gate {
+  suspend fn pass() -> Int
+}
+
+handler Gated(d: use Deferred[Int]): Gate {
+  init(d: use Deferred[Int]) { Self(d:) }
+  suspend fn pass(resume) {
+    n = with Closing("implementation", self.d) { self.d.await() }
+    resume(n)
+  }
+  release { print("release gate") }
+}
+
+fn passes() -> Int {
+  with d = Deferred[Int] {
+    with Gated(d:) {
+      g <- Gate
+      g.pass()
+    }
+  }
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { print("released #{self.name}") }
+}
+
+## Its release does not wait, so a with of it whose R is Immediate stays so.
+handler Plain(d: use Deferred[Int]): Gate {
+  init(d: use Deferred[Int]) { Self(d:) }
+  suspend fn pass(resume) {
+    n = with Released("implementation") { self.d.await() }
+    resume(n)
+  }
+  release { print("release plain") }
+}
+
+fn in_place() -> Int {
+  with d = Deferred[Int] {
+    with Plain(d:) {
+      g <- Gate
+      g.pass()
+    }
+  }
+}
+
+fn waits() -> Int uses { Async } {
+  with d = Deferred[Int], group = Task.Group {
+    group.start(|| {
+      with Gated(d:) {
+        g <- Gate
+        g.pass()
+      }
+    }).join()
+  }
+}
+
+## Its release waits.
+handler Closing(name: String, d: use Deferred[Int]): Gate {
+  init(name: String, d: use Deferred[Int]) { Self(name:, d:) }
+  suspend fn pass(resume) { resume(1) }
+  release {
+    print("closing #{self.name}")
+    _ = self.d.await()
+    print("not reached")
+  }
+}
+
+## The task ends its body, and waits in the release of the inner handler.
+fn closes() -> Int uses { Async } {
+  with d = Deferred[Int], group = Task.Group {
+    group.start(|| {
+      with Closing("outer", d) {
+        with Closing("inner", d) {
+          g <- Gate
+          g.pass()
+        }
+      }
+    }).join()
+  }
+}
+
+fn show(name: String, exit: Exit[Int, {}]) -> () {
+  exit match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+fn main() {
+  show("in place", Exit.attempt(|| in_place()))
+  show("implementation", Exit.attempt(|| passes()))
+  show("release", Exit.attempt(|| closes()))
+  show("group", Exit.attempt(|| waits()))
+}

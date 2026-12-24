@@ -1,0 +1,21 @@
+exit: 101
+--- stdout
+released direct
+direct: defect: the host will not complete `never`
+note: a task waits for `never`
+released task
+group: defect: the host will not complete `never`
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+note: a task waits for `never`
+deferred: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+body
+background: defect: the host will not complete `never`
+note: a task waits for `never`
+released main
+--- stderr
+defect: the host will not complete `never`
+note: a task waits for `never`
+note: a task waits for `never`

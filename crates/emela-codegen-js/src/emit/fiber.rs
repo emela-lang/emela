@@ -74,6 +74,8 @@ impl Emitter<'_> {
             FiberOp::QueuePoll => ("$queuePoll", Wait::No),
             FiberOp::Size => ("$size", Wait::No),
             FiberOp::Close => ("$close", Wait::No),
+            FiberOp::Label => ("$label", Wait::No),
+            FiberOp::Since => ("$since", Wait::No),
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),

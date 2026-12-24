@@ -392,7 +392,8 @@ impl<'a> Lowerer<'a> {
                     binds.push(WithBind::new(l, Expr::Lit(Lit::Unit)));
                     continue;
                 }
-                let Some(value) = self.builtin_handler(h, own_id, args) else {
+                let shown = self.item_shown(items, &info.binds[i]);
+                let Some(value) = self.builtin_handler(h, own_id, args, &shown) else {
                     return self.unsupported("this built-in handler", span);
                 };
                 let l = self.module.local("h", handler_ty);
@@ -634,6 +635,26 @@ impl<'a> Lowerer<'a> {
         }
         let ret = self.ty(self.expr_ty(id));
         self.wrap_task_items(binds, body, ret, tasks)
+    }
+
+    /// What the notes of an exhaustion call the capability of `bind` (`Module::exhaustion`): the
+    /// name of its with item, or its effect as written in a type when it has none (an item of a
+    /// layer never has one). A type parameter in the effect is shown by its name in the source.
+    fn item_shown(&self, items: &[WithItem], bind: &emela_types::WithBind) -> String {
+        if bind.layer_path.is_empty()
+            && let Some(local) = items.get(bind.origin).and_then(|item| item.bind)
+        {
+            return self.hir.locals[local].name.to_string();
+        }
+        let params = self
+            .current_def
+            .and_then(|def| self.types.sigs.get(def))
+            .map_or(&[][..], |sig| &sig.scheme.params);
+        let cap = Ty::cap(vec![bind.effect.clone()], Row::empty());
+        let shown = cap
+            .display_with(&self.types.ty_table.cons, params)
+            .to_string();
+        shown.strip_prefix("use ").unwrap_or(&shown).to_owned()
     }
 
     /// Whether the tasks of a group or a background at an item of the with `id` may fail, and with

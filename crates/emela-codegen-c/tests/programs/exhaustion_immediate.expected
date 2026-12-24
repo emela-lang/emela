@@ -1,0 +1,11 @@
+exit: 101
+--- stdout
+init res
+release res
+defect: deadlock in Queue
+note: the body waits in `offer` of `Queue[Int]`
+init res
+release res
+--- stderr
+defect: deadlock in Deferred
+note: the body waits in `await` of `d`

@@ -101,9 +101,14 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
 /// Runs with `emela test` on JS, and on C when cc starts (the results must agree). Returns
 /// (name, outcome) per test.
 fn run_tests(name: &str, main: &str) -> Vec<(String, TestOutcome)> {
-    let js = run_tests_on(name, main, Target::Js);
+    run_tests_in(name, "", main)
+}
+
+/// [`run_tests`] in a Pome with the `Pome.toml` `pome`.
+fn run_tests_in(name: &str, pome: &str, main: &str) -> Vec<(String, TestOutcome)> {
+    let js = run_tests_on(name, pome, main, Target::Js);
     if c_backend().is_some() {
-        let c = run_tests_on(name, main, Target::Native);
+        let c = run_tests_on(name, pome, main, Target::Native);
         if js != c {
             // Written to stderr too, in case the panic message is lost.
             eprintln!("{name}: JS and C differ\nJS: {js:?}\nC: {c:?}");
@@ -113,8 +118,8 @@ fn run_tests(name: &str, main: &str) -> Vec<(String, TestOutcome)> {
     js
 }
 
-fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutcome)> {
-    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+fn run_tests_on(name: &str, pome: &str, main: &str, target: Target) -> Vec<(String, TestOutcome)> {
+    let sources = [("app/Pome.toml", pome), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = TestOptions {
@@ -811,5 +816,61 @@ fn race_takes_the_earliest() {
         started.elapsed().as_secs() < 30,
         "took {:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn exhaustion_fails_the_test() {
+    // The proposal `exhaustion` (experimental `generator`): a group whose tasks all wait for each
+    // other fails the test with a defect, and the next test still runs. Virtual time passes before
+    // the wait for a sleeper counts as an exhaustion.
+    let outcomes = run_tests_in(
+        "exhaustion",
+        "[experimental]\ngenerator = true\n",
+        r##"
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.Queue.{Queue}
+import Std.State.{State}
+import Std.Task.{Task}
+
+@test
+fn deadlock() {
+  with a = Queue[Int](1), group = Task.Group {
+    group.start(|| a.take()).join()
+  }
+}
+
+@test
+fn sleeps() {
+  (n, _) = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
+    with TestClock {
+      with a = Queue[Int](1), group = Task.Group {
+        group.start(|| {
+          clock <- Clock
+          clock.sleep(1000)
+          a.offer(1)
+        })
+        a.take()
+      }
+    }
+  })
+  assert n == 1
+}
+"##,
+    );
+    assert_eq!(
+        outcomes,
+        [
+            (
+                "deadlock".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock in Task.Group\nnote: the body waits in `join`\n\
+                     note: a task waits in `take` of `a`"
+                        .into()
+                )
+            ),
+            ("sleeps".to_owned(), TestOutcome::Passed),
+        ]
     );
 }

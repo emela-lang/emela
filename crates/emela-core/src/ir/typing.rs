@@ -376,7 +376,11 @@ impl<'a> Typer<'a> {
                 let a = self.fn_ret(first);
                 self.exit_type(exit, a)
             }
-            FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
+            FiberOp::Acquire
+            | FiberOp::Release
+            | FiberOp::Close
+            | FiberOp::Label
+            | FiberOp::Since => TypeId::UNIT,
             FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
                 TypeId::BOOL
             }

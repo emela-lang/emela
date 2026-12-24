@@ -107,13 +107,15 @@ impl Lowerer<'_> {
     }
 
     /// The handler value of the built-in handler `handler`, which provides `effect`, made with the
-    /// arguments of its init (`args`). The value binds the runtime object it makes. `None` for a
-    /// built-in handler this lowering does not know.
+    /// arguments of its init (`args`). The value binds the runtime object it makes, which the notes
+    /// of an exhaustion call `shown` (`FiberOp::Label`). `None` for a built-in handler this
+    /// lowering does not know.
     pub(super) fn builtin_handler(
         &mut self,
         handler: DefId,
         effect: EffectId,
         args: Vec<Expr>,
+        shown: &str,
     ) -> Option<Expr> {
         let which = self.builtin_of(effect)?;
         let name = self.hir.defs[handler].name.to_string();
@@ -136,14 +138,27 @@ impl Lowerer<'_> {
             lambdas.push(self.op_lambda(op.suspend, op.fails, params, op.ret, value));
         }
         let made = Expr::Fiber { op: make, args };
+        let handler = Expr::Handler {
+            name,
+            effect,
+            ops: lambdas,
+        };
+        let body = if self.module.exhaustion {
+            Expr::Let {
+                var: self.module.local("_", TypeId::UNIT),
+                value: Box::new(Expr::Fiber {
+                    op: FiberOp::Label,
+                    args: vec![Expr::Var(cell), Expr::Lit(Lit::String(shown.to_owned()))],
+                }),
+                body: Box::new(handler),
+            }
+        } else {
+            handler
+        };
         Some(Expr::Let {
             var: cell,
             value: Box::new(made),
-            body: Box::new(Expr::Handler {
-                name,
-                effect,
-                ops: lambdas,
-            }),
+            body: Box::new(body),
         })
     }
 

@@ -1,0 +1,158 @@
+# experimental: generator
+# What local exhaustion is and is not: `Exit.attempt` observes it, closing stays an interruption,
+# the releases run, and what waits outside the driver is not exhausted.
+import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Task}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Nap {
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Naps: Nap {
+  suspend fn nap(ms, resume) { resume(sleep(ms)) }
+}
+
+fn nap(ms: Int) -> Int uses { Nap } {
+  n <- Nap
+  n.nap(ms)
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { print("released #{self.name}") }
+}
+
+fn show[E](name: String, exit: Exit[Int, E]) -> () {
+  exit match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## The body ends at once: the group closes its tasks, which is not exhaustion.
+fn closing() -> Int fails QueueClosed uses { Async } {
+  with q = Queue[Int](capacity: 1), group = Task.Group {
+    _ = group.start(|| {
+      with Released("closed task") { q.take() }
+    })
+    group.start(|| 1).join()
+  }
+}
+
+## An item without a name is shown as its effect, and the releases run before the defect.
+fn unnamed() -> Int fails QueueClosed uses { Async } {
+  with Queue[Int](capacity: 1), sem = Semaphore(permits: 1), group = Task.Group {
+    t = group.start(|| {
+      with Released("task") {
+        q <- Queue[Int]
+        q.take()
+      }
+    })
+    _ = group.start(|| {
+      with sem.Permits(1) {
+        with sem.Permits(1) { 0 }
+      }
+    })
+    with Released("body") { t.join() }
+  }
+}
+
+## A task blocked on offer, and more tasks than the notes list.
+fn many() -> Int fails QueueClosed uses { Async } {
+  with q = Queue[Int](capacity: 1), d = Deferred[Int], group = Task.Group {
+    q.offer(0)
+    _ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(
+      |n| group.start(|| {
+        q.offer(n)
+        n
+      }),
+    )
+    d.await()
+  }
+}
+
+## Only the inner group is exhausted. The outer one goes on, whatever waits for the host there.
+fn inner() -> Int fails QueueClosed uses { Async, Nap } {
+  with outer = Task.Group {
+    slow = outer.start(|| {
+      n = nap(20)
+      print("slept")
+      n
+    })
+    stuck = Exit.attempt(|| {
+      with d = Deferred[Int], group = Task.Group { group.start(|| d.await()).join() }
+    })
+    show("stuck", stuck)
+    slow.join()
+  }
+}
+
+## The tasks of the inner group wait for a queue outside it, so only the outer one is exhausted.
+fn outside() -> Int fails QueueClosed uses { Async } {
+  with q = Queue[Int](capacity: 1), outer = Task.Group {
+    outer.start(|| {
+      with d = Deferred[Int], group = Task.Group {
+        _ = group.start(|| d.await())
+        group.start(|| q.take()).join()
+      }
+    }).join()
+  }
+}
+
+## The same, but the outer task offers later: nothing is exhausted.
+fn offered() -> Int fails QueueClosed uses { Async, Nap } {
+  with q = Queue[Int](capacity: 1), outer = Task.Group {
+    _ = outer.start(|| {
+      _ = nap(5)
+      q.offer(7)
+      0
+    })
+    with group = Task.Group { group.start(|| q.take()).join() }
+  }
+}
+
+## A release that waits for what no one will give is cut short, and the outer releases run.
+fn held() -> Int fails QueueClosed uses { Async } {
+  with never = Queue[Int](capacity: 1), group = Task.Group {
+    _ = group.start(|| {
+      with Released("around") {
+        with inner = Task.Background(on_failure: |_| ()) {
+          inner.start(|| {
+            _ = Exit.attempt(|| never.take())
+          })
+          0
+        }
+      }
+    })
+    group.start(|| never.take()).join()
+  }
+}
+
+fn main() {
+  with Naps {
+    show("closing", Exit.attempt(|| closing()))
+    show("unnamed", Exit.attempt(|| unnamed()))
+    show("many", Exit.attempt(|| many()))
+    show("inner", Exit.attempt(|| inner()))
+    show("outside", Exit.attempt(|| outside()))
+    show("offered", Exit.attempt(|| offered()))
+    show("held", Exit.attempt(|| held()))
+  }
+}

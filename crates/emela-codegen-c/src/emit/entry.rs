@@ -192,6 +192,7 @@ impl Emitter<'_> {
                     c_params
                 };
                 out.func(&signature(ret_ty.ret(), name, c_params), |w| {
+                    self.enable_exhaustion(w);
                     w.stmt(&call("em_export_enter", [name_lit.as_str()]));
                     for (i, (_, t)) in params.iter().enumerate() {
                         if *t != HostTy::Unit {
@@ -237,11 +238,19 @@ impl Emitter<'_> {
         self.errors.push(CError::new(CErrorKind::Unsupported, what));
     }
 
+    /// Tells the runtime that the program enables `generator` (`emela_core::Module::exhaustion`).
+    fn enable_exhaustion(&self, w: &mut Writer) {
+        if self.core().exhaustion {
+            w.assign("em_exhaustion", "true");
+        }
+    }
+
     /// `int main(int argc, char **argv)`: starts the runtime, runs `body` and exits. `start` is
     /// the call that starts the runtime.
-    pub(super) fn main_func(out: &mut Writer, start: &str, body: impl FnOnce(&mut Writer)) {
+    pub(super) fn main_func(&self, out: &mut Writer, start: &str, body: impl FnOnce(&mut Writer)) {
         let sig = signature("int", "main", ["int argc", "char **argv"]);
         out.func(&sig, |w| {
+            self.enable_exhaustion(w);
             w.stmt(start);
             body(w);
             w.ret(Some("em_exit(em_cleanup)"));
@@ -257,7 +266,7 @@ impl Emitter<'_> {
             .collect();
         // The arguments that the test runner passes are not the program's: `Args` returns `[]`
         // under `emela test` (`[cmd.test.output]`).
-        Self::main_func(out, "(void)argc; (void)argv; em_start(0, NULL)", |w| {
+        self.main_func(out, "(void)argc; (void)argv; em_start(0, NULL)", |w| {
             for ((name, _), (thunk, ret)) in tests.iter().zip(thunks) {
                 w.stmt(&call("em_run", [thunk.as_str(), repr_code_of(ret)]));
                 w.stmt(&call(
@@ -272,7 +281,7 @@ impl Emitter<'_> {
     pub(super) fn c_main(&mut self, out: &mut Writer, main: Option<FnId>) {
         self.cleanup(out);
         let thunk = main.map(|id| self.entry_thunk(out, id));
-        Self::main_func(out, "em_start(argc, argv)", |w| {
+        self.main_func(out, "em_start(argc, argv)", |w| {
             if let Some((thunk, ret)) = thunk {
                 w.stmt(&call("em_run", [thunk.as_str(), repr_code_of(ret)]));
             }

@@ -1,0 +1,23 @@
+exit: 0
+--- stdout
+released implementation
+release plain
+in place: defect: deadlock in Deferred
+note: the body waits in `await` of `d`
+closing implementation
+release gate
+implementation: defect: deadlock
+note: the body waits in `await` of `d`
+note: the release of handler Closing also failed: deadlock
+note: the body waits in `await` of `d`
+closing inner
+closing outer
+release: defect: deadlock in Task.Group
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+closing implementation
+release gate
+group: defect: deadlock in Task.Group
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+--- stderr

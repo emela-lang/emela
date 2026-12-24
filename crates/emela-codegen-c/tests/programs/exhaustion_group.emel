@@ -1,0 +1,19 @@
+# experimental: generator
+# Local exhaustion: every task of the group and its body wait for something that only the group
+# answers. The program ends with a defect that lists the waits in the order they started.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task}
+
+fn main() -> () fails QueueClosed {
+  with a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), group = Task.Group {
+    t = group.start(|| {
+      x = a.take()
+      b.offer(x)
+    })
+    _ = group.start(|| {
+      y = b.take()
+      a.offer(y)
+    })
+    t.join()
+  }
+}

@@ -62,6 +62,12 @@ pub struct Module {
     /// `Std.Http.serve` instead of `main`. Set only for the normal build (`Roots::Exported`); the
     /// backends write the host's server for it (`serve.mjs` on JS).
     pub http_service: bool,
+    /// Whether the entry enables the experimental feature `generator` (`[intro.experimental]`).
+    /// Then the runtime ends a program that can no longer run with a defect instead of
+    /// interrupting it, runs a task until it waits instead of yielding for fairness, and tells
+    /// what each task waits for. Lowering adds [`FiberOp::Label`] and [`FiberOp::Since`] only
+    /// then. The WASM backend does not have this behaviour yet and ignores the three.
+    pub exhaustion: bool,
 }
 
 /// A trait, by its index in [`Module::trait_impls`].
@@ -1578,6 +1584,15 @@ pub enum FiberOp {
     Size,
     /// `close()` of a Queue (`[task.queue]`). `[queue]`. The value is `()`.
     Close,
+    /// Names the runtime object of a Deferred, a Semaphore or a Queue for the notes of an
+    /// exhaustion (`Module::exhaustion`). `[object, name]`, where `name` is a String: the name of
+    /// its with item, or its effect when the item has none. The value is `()`.
+    Label,
+    /// Tells the run-time scope of a group or a background which objects the same with made
+    /// (`Module::exhaustion`). `[scope, mark]`, where `mark` is a Deferred made before the first
+    /// item of the with. A wait for an object made after it is answered inside the scope. The
+    /// value is `()`.
+    Since,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
     CauseKind { kind: EnumId },
     /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
@@ -1606,7 +1621,9 @@ impl FiberOp {
             | FiberOp::TryAcquire
             | FiberOp::Release
             | FiberOp::Offer
-            | FiberOp::TryOffer => 2,
+            | FiberOp::TryOffer
+            | FiberOp::Label
+            | FiberOp::Since => 2,
             _ => 1,
         }
     }
@@ -1633,6 +1650,8 @@ impl FiberOp {
             | FiberOp::Close
             | FiberOp::Complete
             | FiberOp::Poll
+            | FiberOp::Label
+            | FiberOp::Since
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
             | FiberOp::CauseRaise { .. } => false,
@@ -1670,6 +1689,8 @@ impl FiberOp {
             FiberOp::QueuePoll => "queue_poll",
             FiberOp::Size => "size",
             FiberOp::Close => "close",
+            FiberOp::Label => "label",
+            FiberOp::Since => "since",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",

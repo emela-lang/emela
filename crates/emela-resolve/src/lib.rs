@@ -54,6 +54,12 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
+/// The experimental feature of generators and of what is defined in their words
+/// (`[intro.experimental]`). For the proposal `exhaustion`, the entry enables it for the whole
+/// program: the runtime then ends a program that can no longer run with a defect, and no longer
+/// yields for fairness.
+pub const GENERATOR: &str = "generator";
+
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 

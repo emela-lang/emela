@@ -218,6 +218,7 @@ pub fn lower_with(
         cx.collect_host_exports(input.language);
         cx.module.http_service = emela_types::is_http_service(hir);
     }
+    cx.module.exhaustion = generator_enabled(input);
     cx.declare_enums();
     cx.define_ctors();
     for (_, items) in hir.modules.iter() {
@@ -338,6 +339,22 @@ pub fn lower_with(
         tests,
         stats,
     })
+}
+
+/// Whether the program enables the experimental feature `generator`: its entry does or, when a test
+/// build has no entry, the module of its first test. How tasks run and how a program that can no
+/// longer run ends belong to the whole program, so a dependency does not decide them.
+fn generator_enabled(input: &LowerInput<'_>) -> bool {
+    let module = input.entry.or_else(|| {
+        input
+            .tests
+            .first()
+            .and_then(|&def| match input.hir.defs[def].module {
+                DefModule::Source(m) => Some(m),
+                _ => None,
+            })
+    });
+    module.is_some_and(|m| input.modules.has_feature(m, emela_resolve::GENERATOR))
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering

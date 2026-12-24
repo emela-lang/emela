@@ -302,10 +302,23 @@ impl Lowerer<'_> {
     /// run-time scope (see the module documentation).
     pub(super) fn wrap_task_items(
         &mut self,
+        binds: Vec<WithBind>,
+        body: Expr,
+        ret: TypeId,
+        items: Vec<TaskItem>,
+    ) -> Expr {
+        self.wrap_later_task_items(binds, body, ret, items, true)
+    }
+
+    /// [`Self::wrap_task_items`] from one of `items` on. `first` tells whether no item of a group
+    /// or a background of the same with is before them.
+    fn wrap_later_task_items(
+        &mut self,
         mut binds: Vec<WithBind>,
         body: Expr,
         ret: TypeId,
         mut items: Vec<TaskItem>,
+        first: bool,
     ) -> Expr {
         if items.is_empty() {
             return Expr::With {
@@ -328,7 +341,23 @@ impl Lowerer<'_> {
             self.task_handler_value(&item, scope, on_failure.as_ref().map(|(l, f)| (*l, *f)));
         let mut inner = vec![WithBind::new(item.local, handler)];
         inner.extend(after);
-        let inner = self.wrap_task_items(inner, body, ret, items);
+        // The items before the first group or background of a with are answered inside it, as its
+        // own capability is (`FiberOp::Since`). Those before a later one are not: the tasks of the
+        // earlier one, which it does not run, can use them too.
+        let mark = (self.module.exhaustion && first && !binds.is_empty())
+            .then(|| self.module.local("mark", TypeId::ANY));
+        let inner = self.wrap_later_task_items(inner, body, ret, items, false);
+        let inner = match mark {
+            Some(mark) => Expr::Let {
+                var: self.module.local("_", TypeId::UNIT),
+                value: Box::new(Expr::Fiber {
+                    op: FiberOp::Since,
+                    args: vec![Expr::Var(scope), Expr::Var(mark)],
+                }),
+                body: Box::new(inner),
+            },
+            None => inner,
+        };
         let inner_ty = self.module.func(FnType {
             params: vec![TypeId::FIBER_SCOPE],
             ret,
@@ -361,9 +390,20 @@ impl Lowerer<'_> {
         if binds.is_empty() {
             return run;
         }
-        Expr::With {
+        let with = Expr::With {
             binds,
             body: Box::new(run),
+        };
+        match mark {
+            Some(mark) => Expr::Let {
+                var: mark,
+                value: Box::new(Expr::Fiber {
+                    op: FiberOp::Deferred,
+                    args: Vec::new(),
+                }),
+                body: Box::new(with),
+            },
+            None => with,
         }
     }
 

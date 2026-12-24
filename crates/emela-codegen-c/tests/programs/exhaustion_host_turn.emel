@@ -1,0 +1,46 @@
+# experimental: generator
+# Two tasks that keep waking each other do not keep the completions of the host out.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Nap {
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Naps: Nap {
+  suspend fn nap(ms, resume) { resume(sleep(ms)) }
+}
+
+fn nap(ms: Int) -> Int uses { Nap } {
+  n <- Nap
+  n.nap(ms)
+}
+
+fn forward(from: use Queue[Int], to: use Queue[Int]) -> Int fails QueueClosed {
+  to.offer(from.take())
+  forward(from, to)
+}
+
+fn main() -> () fails QueueClosed {
+  with Naps, a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1) {
+    n = Task.race(
+      [
+        || forward(a, b),
+        || {
+          a.offer(1)
+          forward(b, a)
+        },
+        || nap(5),
+      ],
+    )
+    print("#{n}")
+  }
+}

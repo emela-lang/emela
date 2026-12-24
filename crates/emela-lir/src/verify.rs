@@ -1236,7 +1236,9 @@ impl Checker<'_> {
                     FiberOp::CauseRaise { .. }
                     | FiberOp::Acquire
                     | FiberOp::Release
-                    | FiberOp::Close => Expect::Exactly(Repr::Void),
+                    | FiberOp::Close
+                    | FiberOp::Label
+                    | FiberOp::Since => Expect::Exactly(Repr::Void),
                     FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait => {
                         Expect::Unknown
                     }

@@ -64,6 +64,35 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["unsigned_external"],
     },
+    // The proposal `exhaustion` (experimental `generator`) is in the JS and native runtimes only.
+    // Each of these still behaves as without the feature.
+    Skipped {
+        feature: "exhaustion",
+        reason: "waits nothing can end are interrupted, instead of failing with a defect",
+        expected_failures: &["interrupted"],
+        programs: &[
+            "exhaustion_group",
+            "exhaustion_immediate",
+            "exhaustion_release",
+        ],
+    },
+    Skipped {
+        feature: "exhaustion: tasks switch only when they wait",
+        reason: "tasks still yield for fairness",
+        expected_failures: &["b 0\na 20000\n"],
+        programs: &["exhaustion_order"],
+    },
+    Skipped {
+        feature: "exhaustion with a custom suspending host",
+        reason: "the programs' `sleep` and `never` have no WASM host",
+        expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
+        programs: &[
+            "exhaustion_background",
+            "exhaustion_host",
+            "exhaustion_host_turn",
+            "exhaustion_local",
+        ],
+    },
 ];
 
 /// `exit: N`, `--- stdout`, `--- stderr`: the format the C corpus test parses.

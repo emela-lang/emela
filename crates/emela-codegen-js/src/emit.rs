@@ -118,6 +118,11 @@ pub(crate) fn emit_module(
         e.line("");
     }
 
+    if m.exhaustion {
+        let enable = e.rt("$useExhaustion");
+        e.line(&format!("{enable}();"));
+        e.line("");
+    }
     for (id, f) in m.functions.iter() {
         if let Some(ext) = &f.external {
             e.external_fn(id, f, ext);

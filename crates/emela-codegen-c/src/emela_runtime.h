@@ -509,6 +509,12 @@ em_word em_perform_end(em_ref resume);
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
 em_ref em_fiber_fork(em_ref scope, em_ref f);
+/* The entry enables the experimental feature `generator`: set before the program runs. */
+extern bool em_exhaustion;
+/* Names a Deferred, a Semaphore or a Queue for the notes of an exhaustion. */
+void em_fiber_label(em_ref o, em_ref name);
+/* The with of the scope `so` began when the Deferred `mark` was made. */
+void em_fiber_since(em_ref so, em_ref mark);
 em_ref em_fiber_deferred(void);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
