@@ -22,7 +22,8 @@ Sessions:
   copies of the bundled core and std, the lifecycle), written against files on disk; and params
   that `lsp-types` refuses or accepts in an unusual shape, in requests (`InvalidParams` and its
   message), notifications (ignored) and `initialize` (the server stops with the message); and
-  bodies with numbers out of range in every phase (`lsp-server`'s reader stops at them).
+  bodies with numbers out of range in every phase, bodies that are not JSON or not a message,
+  messages in unusual shapes, and broken framing (`lsp-server`'s reader stops at them).
 - `generated_cases`: the repository's projects and `.emel` files (examples, test programs, the
   laws suite, a sample of the C backend's programs). The file is opened, every request the server
   supports is sent at sampled identifiers, after dots and parentheses, and on whole ranges, the
@@ -103,7 +104,8 @@ def utf16_col(line, index):
 # Sessions
 
 class Case:
-    """A project and the steps of a session. Steps: ("send", message dict), ("raw", bytes),
+    """A project and the steps of a session. Steps: ("send", message dict), ("raw", body bytes),
+    ("bytes", bytes sent as they are, without a header),
     ("write", rel, text), ("delete", rel). `{root}` in a message is the URI of the case
     directory."""
 
@@ -192,6 +194,10 @@ def note(method, params):
 
 def raw(data):
     return lambda c: c.steps.append(("raw", data))
+
+
+def unframed(data):
+    return lambda c: c.steps.append(("bytes", data))
 
 
 def at(method, rel, line, character, **extra):
@@ -327,6 +333,21 @@ def initialize_with(params, raw_text=None):
     first = raw(raw_text) if raw_text is not None else req("initialize", params)
     return [first, note("initialized", {}), req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}),
             req("shutdown", None), note("exit", None)]
+
+
+def malformed_session(*broken):
+    """A running session that sends `broken` (body bytes, or `unframed(...)` steps) after a request,
+    then one more request; `lsp-server`'s reader stops at the first malformed input."""
+    steps = [open_("main.emel", 1, "fn main() {\n  x\n}\n"), req("textDocument/documentSymbol", {"textDocument": doc("main.emel")})]
+    for b in broken:
+        steps.append(b if callable(b) else raw(b))
+    steps.append(req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}))
+    return steps
+
+
+def at_eof(*data):
+    """A session that is initialized, then ends with `data` sent as they are."""
+    return [req("initialize", {"capabilities": {}, "rootUri": "{root}"}), note("initialized", {})] + [unframed(d) for d in data]
 
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -607,6 +628,33 @@ def manual_cases():
         Case("numbers_in_range", {"main.emel": "fn main() {}\n"}, [
             raw(b'{"jsonrpc":"2.0","id":9,"method":"workspace/symbol","params":{"query":"m","x":[1.7976931348623157e308,1e-400,0e2147483648,-0,18446744073709551616]}}'),
         ]),
+        Case("malformed_body_not_json", {"main.emel": ""}, malformed_session(b'{"jsonrpc":"2.0","method":')),
+        Case("malformed_body_expected_value", {"main.emel": ""}, malformed_session(b'x')),
+        Case("malformed_body_empty", {"main.emel": ""}, malformed_session(b'')),
+        Case("malformed_body_not_a_message", {"main.emel": ""}, malformed_session(b'{"id":1,"error":{"code":1}}')),
+        Case("malformed_body_trailing_characters", {"main.emel": ""}, malformed_session(b'{"jsonrpc":"2.0","method":"m"} {}')),
+        Case("malformed_body_control_character", {"main.emel": ""}, malformed_session(b'{"jsonrpc":"2.0","method":"m\t"}')),
+        Case("malformed_body_escape", {"main.emel": ""}, malformed_session(b'{"jsonrpc":"2.0","method":"\\ud800\\u0041"}')),
+        Case("malformed_body_lines", {"main.emel": ""}, malformed_session(b'{\n  "jsonrpc": "2.0",\n  "method": "caf\xc3\xa9",\n  "params": [1,]\n}')),
+        Case("malformed_body_recursion", {"main.emel": ""}, malformed_session(b'{"jsonrpc":"2.0","method":"m","params":' + b"[" * 130 + b"]" * 130 + b"}")),
+        Case("unusual_messages_accepted", {"main.emel": ""}, malformed_session(
+            b'[77,"textDocument/documentSymbol",{"textDocument":{"uri":"{root}/main.emel"}}]',
+            b'{"jsonrpc":"2.0","id":78,"id":79,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"{root}/main.emel"}}}',
+            b'["textDocument/didClose",{"textDocument":{"uri":"{root}/main.emel"}}]',
+            b'{"jsonrpc":"2.0","id":"x","result":1,"error":{}}')),
+        Case("framing_no_content_length", {"main.emel": ""}, malformed_session(unframed(b"Content-Type: x\r\n\r\n{}"))),
+        Case("framing_invalid_content_length", {"main.emel": ""}, malformed_session(unframed(b"Content-Length: 2x\r\n\r\n{}"))),
+        Case("framing_empty_content_length", {"main.emel": ""}, malformed_session(unframed(b"Content-Length: \r\n\r\n{}"))),
+        Case("framing_huge_content_length", {"main.emel": ""}, malformed_session(unframed(b"Content-Length: 99999999999999999999\r\n\r\n{}"))),
+        Case("framing_bare_newline", {"main.emel": ""}, malformed_session(unframed(b"Content-Length: 2\n\r\n{}"))),
+        Case("framing_header_without_colon", {"main.emel": ""}, malformed_session(unframed(b"Content-Length 2\r\n\r\n{}"))),
+        Case("framing_header_not_utf8", {"main.emel": ""}, malformed_session(unframed(b"X-\xff: 1\r\nContent-Length: 2\r\n\r\n{}"))),
+        Case("framing_body_not_utf8", {"main.emel": ""}, malformed_session(unframed(b"Content-Length: 4\r\n\r\n\"\xe2\x82\""))),
+        Case("framing_short_body_at_eof", {"main.emel": ""}, at_eof(b"Content-Length: 50\r\n\r\n{\"jsonrpc\""), initialize=False),
+        Case("framing_partial_header_at_eof", {"main.emel": ""}, at_eof(b"Content-Len"), initialize=False),
+        Case("framing_headers_then_eof", {"main.emel": ""}, at_eof(b"Content-Length: 5\r\n"), initialize=False),
+        Case("framing_error_before_initialize", {"main.emel": ""}, [unframed(b"Content-Length: x\r\n\r\n{}")], initialize=False),
+        Case("malformed_body_before_initialized", {"main.emel": ""}, [req("initialize", {"capabilities": {}}), raw(b"[1,")], root=False, initialize=False),
         Case("initialize_params_as_array_members", {"main.emel": "const X = $\n"}, initialize_with({"capabilities": {"workspace": {"didChangeWatchedFiles": [True, True]}}, "rootUri": "{root}", "trace": {"off": None}}), initialize=False),
     ]
 
@@ -653,6 +701,13 @@ class Server:
     def send(self, data):
         try:
             self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+
+    def send_bytes(self, data):
+        try:
+            self.proc.stdin.write(data)
             self.proc.stdin.flush()
         except (BrokenPipeError, OSError):
             pass
@@ -732,7 +787,10 @@ def run_session(exe, case, directory, home, expected_counts=None):
             continue
         message = step[1] if kind == "send" else None
         data = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8") if message else step[1]
-        server.send(data.replace(b"{root}", root_uri.encode()))
+        if kind == "bytes":
+            server.send_bytes(data.replace(b"{root}", root_uri.encode()))
+        else:
+            server.send(data.replace(b"{root}", root_uri.encode()))
         wanted = message.get("id") if message and "id" in message else None
         frames = []
         if expected_counts is None:
@@ -779,8 +837,8 @@ def run_session(exe, case, directory, home, expected_counts=None):
 def describe(step):
     if step[0] in ("write", "delete"):
         return f"{step[0]} {step[1]}"
-    if step[0] == "raw":
-        return "raw " + step[1][:120].decode("utf-8", "replace")
+    if step[0] in ("raw", "bytes"):
+        return step[0] + " " + step[1][:120].decode("utf-8", "replace")
     m = step[1]
     text = m.get("method", "?")
     params = m.get("params") or {}
