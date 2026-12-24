@@ -1,0 +1,230 @@
+/// Values: the right-hand side of a `let`.
+namespace emela.codegen_c.emit
+
+pub fn Emitter.value(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, dst: Option<emela.lir.VarId>, value: emela.lir.Value) {
+    match value {
+        .Const(c) => {
+            let c = e.constant(c)
+            assign(mut cx, dst, c)
+        }
+        .Prim { op, ty, args } => {
+            let a = e.operands(args)
+            assign(mut cx, dst, prim(op, ty, a))
+        }
+        .Call { callee, args, .. } => e.call(m, f, mut cx, dst, callee, args)
+        .Builtin { op, args } => e.builtin(m, f, mut cx, dst, op, args)
+        .Make { ctor, args } => {
+            let def = m.core.enums[ctor.enum_id.index()]
+            if emela.lir.enum_repr(m.core, ctor.enum_id) == .I32 {
+                assign(mut cx, dst, "${ctor.variant}")
+                return
+            }
+            // A record held by value is a struct, without an allocation.
+            if dst is .Some(d) && e.values.index(f.var(d).ty) is .Some(i) {
+                e.aggregate(f, mut cx, dst, i, args)
+                return
+            }
+            let key = DescKey {
+                tag: ctor.variant.to_u32()
+                enum_id: if def.error { ctor.enum_id.index().to_i32() } else { -1 }
+                name: def.variants[ctor.variant].name.clone()
+                show: if def.error { e.error_shows.lookup(ctor.enum_id) } else { .None }
+                refs: refs_of(f, args)
+                value_size: 0
+            }
+            let desc = e.desc(key)
+            if args.is_empty() {
+                let obj = e.nullary(desc)
+                assign(mut cx, dst, obj)
+            } else {
+                e.alloc(m, f, mut cx, dst, desc, .None, args)
+            }
+        }
+        .Field { base, index, .. } | .TupleGet { base, index } => {
+            let .Some(d) = dst else {
+                return
+            }
+            if e.values.index(f.var(base).ty) is .Some(i) {
+                // A record or tuple held by value: its member, no pointer.
+                let member = e.values.get(i).member(index)
+                cx.w.assign(var(d), "${var(base)}.$member")
+                return
+            }
+            match e.ct(m, f.var(d).ty) {
+                .Scalar(r) => cx.w.assign(var(d), "${var(base)}->${slot(index, r)}")
+                // The field of an enum value, which holds a box of the value.
+                .Agg(_) => cx.w.stmt("em_unbox_value(&${var(d)}, ${var(base)}->slots[$index].p)")
+            }
+        }
+        .Tag(v) => {
+            let expr: str = if e.values.index(f.var(v).ty).is_some() {
+                // A record has one constructor.
+                "0"
+            } else if f.var(v).repr == .Ref {
+                "(int32_t)${emela.codegen_c.writer.call("em_tag", [var(v)])}"
+            } else {
+                var(v)
+            }
+            assign(mut cx, dst, expr)
+        }
+        .Tuple(elems) => {
+            if dst is .Some(d) && e.values.index(f.var(d).ty) is .Some(i) {
+                e.aggregate(f, mut cx, dst, i, elems)
+                return
+            }
+            let desc = e.desc(DescKey { tag: 0, enum_id: -1, name: "tuple", show: .None, refs: refs_of(f, elems), value_size: 0 })
+            e.alloc(m, f, mut cx, dst, desc, .None, elems)
+        }
+        .List { elems, tail } => {
+            let .Some(d) = dst else {
+                e.internal("list without a destination in ${f.name}")
+                return
+            }
+            let tail: str = match tail {
+                .Some(t) => e.operand(t)
+                .None => "NULL"
+            }
+            cx.w.assign(var(d), tail)
+            let i = elems.len()
+            while i > 0 {
+                i -= 1
+                let el = elems[i]
+                let r = operand_repr(f, el) == .Ref
+                let w = e.word(m, f, el)
+                let flag: str = if r { "true" } else { "false" }
+                cx.w.assign(var(d), emela.codegen_c.writer.call("em_cons", [w, flag, var(d)]))
+            }
+        }
+        .ListIsEmpty(v) => assign(mut cx, dst, "(${var(v)} == NULL)")
+        .ListHead(v) => {
+            if dst is .Some(d) {
+                match e.ct(m, f.var(d).ty) {
+                    .Scalar(r) => cx.w.assign(var(d), "${var(v)}->${slot(0, r)}")
+                    .Agg(_) => cx.w.stmt("em_unbox_value(&${var(d)}, ${var(v)}->slots[0].p)")
+                }
+            }
+        }
+        .ListTail(v) => assign(mut cx, dst, "${var(v)}->slots[1].p")
+        .FnRef(_) | .Closure(_) => e.internal("unconverted closure in ${f.name}")
+        .MakeClosure { function, captures } => {
+            let fname = e.fn_names[function.index()].clone()
+            if captures.is_empty() {
+                let obj = e.static_closure(m, function)
+                assign(mut cx, dst, obj)
+                return
+            }
+            let args: Vec<emela.lir.Operand> = []
+            for c in captures {
+                args.push(.Var(c))
+            }
+            let refs: Vec<bool> = [false]
+            for r in refs_of(f, args) {
+                refs.push(r)
+            }
+            let desc = e.desc(DescKey { tag: 0, enum_id: -1, name: emela.codegen_c.check.display_name(m.functions[function.index()].name), show: .None, refs, value_size: 0 })
+            e.alloc(m, f, mut cx, dst, desc, .Some("(em_word){.fn = (em_fnptr)$fname}"), args)
+        }
+        .EnvGet { env, index } => {
+            if dst is .Some(d) {
+                match e.ct(m, f.var(d).ty) {
+                    .Scalar(r) => cx.w.assign(var(d), "${var(env)}->${slot(index + 1, r)}")
+                    .Agg(_) => cx.w.stmt("em_unbox_value(&${var(d)}, ${var(env)}->slots[${index + 1}].p)")
+                }
+            }
+        }
+        .EvLookup { ev, effect } => {
+            assign(mut cx, dst, emela.codegen_c.writer.call("em_ev_lookup", [var(ev), "${effect.index()}"]))
+        }
+        .EvExtend { base, bindings } => {
+            let .Some(d) = dst else {
+                e.internal("evidence without a destination in ${f.name}")
+                return
+            }
+            // The empty table is `NULL`, which `em_ev_new`, `em_ev_lookup`, `em_dup` and
+            // `em_drop` accept, so passing it (to a function value whose R needs no table)
+            // allocates nothing.
+            if base.is_none() && bindings.is_empty() {
+                cx.w.assign(var(d), "NULL")
+                return
+            }
+            let base: str = match base {
+                .Some(b) => var(b)
+                .None => "NULL"
+            }
+            let n = bindings.len()
+            cx.w.assign(var(d), emela.codegen_c.writer.call("em_ev_new", [base, "$n"]))
+            for i in 0..n {
+                let (effect, h) = bindings[i]
+                cx.w.stmt(emela.codegen_c.writer.call("em_ev_set", [var(d), "$n", "$i", "${effect.index()}", var(h)]))
+            }
+        }
+        .Handler { name, ops, .. } => {
+            let refs: Vec<bool> = [false]
+            for _ in ops {
+                refs.push(true)
+            }
+            let desc = e.desc(DescKey { tag: 0, enum_id: -1, name: name.clone(), show: .None, refs, value_size: 0 })
+            let args: Vec<emela.lir.Operand> = []
+            for o in ops {
+                args.push(.Var(o))
+            }
+            e.alloc(m, f, mut cx, dst, desc, .Some("(em_word){.i = 0}"), args)
+        }
+        .Fiber { op, args, .. } => e.fiber(m, f, mut cx, dst, op, args)
+        .IsError { error, enum_id } => {
+            assign(mut cx, dst, emela.codegen_c.writer.call("em_is_error", [var(error), "${enum_id.index()}"]))
+        }
+        .AsError { error, .. } => assign(mut cx, dst, var(error))
+        .Runtime { op, args } => {
+            let a = e.operands(args)
+            let none: Vec<str> = []
+            let expr = match op {
+                .ShowString => emela.codegen_c.writer.call("em_show_string", a.slice(0, 1))
+                // The parts are a compound literal, so that one String is allocated for all of
+                // them (see `em_string_concat`); it lives until the end of the enclosing block,
+                // which is longer than the call.
+                .Concat => emela.codegen_c.writer.call("em_string_concat", ["(const em_ref[]){${std.text.join(a, ", ")}}", "${a.len()}"])
+                .DebugPrint => emela.codegen_c.writer.call("em_debug_print", a.slice(0, 1))
+                .Retire => emela.codegen_c.writer.call("em_retire", a.slice(0, 2))
+                .Defect => emela.codegen_c.writer.call("em_raise", a.slice(0, 1))
+                .DefectAt => emela.codegen_c.writer.call("em_raise_at", a.slice(0, 2))
+                .DefectTake => emela.codegen_c.writer.call("em_defect_take", none)
+                .DefectResume => emela.codegen_c.writer.call("em_defect_resume", a.slice(0, 1))
+                .Hold => emela.codegen_c.writer.call("em_hold", none)
+                .Unhold => emela.codegen_c.writer.call("em_unhold", none)
+                .Yield => emela.codegen_c.writer.call("em_yield", ["false"])
+                .YieldPerform => emela.codegen_c.writer.call("em_yield", ["true"])
+            }
+            assign(mut cx, dst, expr)
+        }
+        .Coerce(v) => {
+            let .Some(d) = dst else {
+                return
+            }
+            let from = e.ct(m, f.var(v).ty)
+            let to = e.ct(m, f.var(d).ty)
+            if from == to {
+                cx.w.assign(var(d), var(v))
+                return
+            }
+            match (from, to) {
+                // A value held by value, boxed for `Any`: the box of the value inside the box of
+                // `Any`.
+                (.Agg(i), .Scalar(.Ref)) => {
+                    let boxed = e.box_of(var(v), i)
+                    cx.w.assign(var(d), emela.codegen_c.writer.call("em_box", [word_of(.Ref, boxed)]))
+                }
+                (.Scalar(.Ref), .Agg(_)) => cx.w.stmt("em_unbox_value(&${var(d)}, ${var(v)}->slots[0].p)")
+                (.Scalar(a), .Scalar(b)) => {
+                    let expr: str = if b == .Ref {
+                        emela.codegen_c.writer.call("em_box", [word_of(a, var(v))])
+                    } else {
+                        "${var(v)}->${slot(0, b)}"
+                    }
+                    cx.w.assign(var(d), expr)
+                }
+                _ => e.internal("a conversion from a value in ${f.name}")
+            }
+        }
+    }
+}
