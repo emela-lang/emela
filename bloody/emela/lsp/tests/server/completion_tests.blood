@@ -1,0 +1,538 @@
+/// Completion and signature help.
+namespace emela.lsp.tests.server.completion
+
+priv fn app(main: str) -> Vec<(str, str)> {
+    [("/app/Pome.toml", ""), (emela.lsp.tests.server.MAIN, main.clone())]
+}
+
+priv fn item(label: str, kind: blsp.CompletionItemKind, detail: Option<str>) -> emela.lsp.tests.server.Item {
+    emela.lsp.tests.server.Item { label: label.clone(), kind, detail: detail.clone() }
+}
+
+priv fn sig(label: str, params: [str], active: Option<u32>) -> Option<emela.lsp.tests.server.Signature> {
+    .Some(emela.lsp.tests.server.Signature { label: label.clone(), params: params.to_vec(), active })
+}
+
+/// The labels, failing the test for `null`.
+priv fn names(items: Option<Vec<emela.lsp.tests.server.Item>>) -> Vec<str> needs { std.sys.Stdio } {
+    let .Some(found) = items else {
+        emela.lsp.tests.server.fail_with("completion returned null")
+        return []
+    }
+    emela.lsp.tests.server.labels(found)
+}
+
+priv fn all_kind(items: [emela.lsp.tests.server.Item], kind: blsp.CompletionItemKind) -> bool {
+    for i in items {
+        if i.kind != kind {
+            return false
+        }
+    }
+    true
+}
+
+test "completion_after_dot" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert (emela.lsp.capabilities().completion_provider ?? blsp.CompletionOptions {}).trigger_characters == .Some([".", "@"])
+        let nav = emela.lsp.tests.server.NAV_MAIN
+        let m = emela.lsp.tests.server.MAIN
+        // Operations of a capability. Same candidates with or without a partially typed name.
+        client.open(m, 1, nav.replace("  log.info(Log.prefix(name))\n", "  log.\n  log.in\n"))
+        assert client.complete(m, 13, 6)? == .Some([item("info", blsp.CompletionItemKind.METHOD, .Some("fn(String) -> ()"))])
+        assert names(client.complete(m, 14, 8)?) == ["info"]
+        // A module's pub definitions.
+        client.change(m, 2, nav.replace("Log.prefix(name)", "Log."))
+        assert names(client.complete(m, 13, 15)?) == ["prefix"]
+        // A type's fields, with the declared type as detail, then its methods.
+        client.change(m, 3, nav.replace("  area(s)\n", "  s.\n"))
+        assert names(client.complete(m, 19, 4)?) == ["w", "h", "area"]
+        // core modules usable without an import.
+        client.change(m, 4, nav.replace("  area(s)\n", "  List.\n"))
+        assert names(client.complete(m, 19, 7)?).contains("map")
+        // Nothing after an expression of unknown type.
+        client.change(m, 5, nav.replace("  area(s)\n", "  1.\n"))
+        assert client.complete(m, 19, 4)? == .Some([])
+        client.shutdown()
+    }
+}
+
+test "completion_in_imports" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let nav = emela.lsp.tests.server.NAV_MAIN
+        let m = emela.lsp.tests.server.MAIN
+        client.open(m, 1, "import \n$nav")
+        // The first segment of a module path (the current module is excluded).
+        let items = client.complete(m, 0, 7)? ?? []
+        let found = emela.lsp.tests.server.labels(items)
+        assert found.contains("Shapes")
+        assert found.contains("Util")
+        assert !found.contains("Main")
+        assert all_kind(items, blsp.CompletionItemKind.MODULE)
+        // Later segments offer only module names (no function names).
+        client.change(m, 2, "import Util.\n$nav")
+        assert client.complete(m, 0, 12)? == .Some([item("Log", blsp.CompletionItemKind.MODULE, .Some("Util.Log"))])
+        // Inside braces, the module's pub names.
+        client.change(m, 3, "import Shapes.{a}\n$nav")
+        assert names(client.complete(m, 0, 16)?) == ["Shape", "area"]
+        client.shutdown()
+    }
+}
+
+test "completion_of_names_in_scope" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let nav = emela.lsp.tests.server.NAV_MAIN
+        let m = emela.lsp.tests.server.MAIN
+        // The body of greet: locals (innermost first), module definitions, imported names,
+        // modules, keywords.
+        client.open(m, 1, nav.replace("  log.info(Log.prefix(name))\n", "  log.info(Log.prefix(name))\n  n\n"))
+        let items = client.complete(m, 14, 3)? ?? []
+        let found = emela.lsp.tests.server.labels(items)
+        assert found.slice(0, 2) == ["log", "name"]
+        assert items[0].detail == .Some("use Logger")
+        assert items[1].detail == .Some("String")
+        assert !found.contains("Prelude")
+        for name in ["greet", "main", "Logger", "Quiet", "Shape", "area", "Log", "List", "Some", "match", "where"] {
+            std.r#test.assert_msg(found.contains(name), name)
+        }
+        // No locals of other functions and no names that were not imported.
+        assert !found.contains("s")
+        assert !found.contains("prefix")
+        // A variable is not visible before its binding or inside its right-hand side.
+        assert !names(client.complete(m, 12, 2)?).contains("log")
+        assert !names(client.complete(m, 12, 12)?).contains("log")
+        // Only effects after `use`; only handlers and layers after `with`.
+        let items = client.complete(m, 12, 12)? ?? []
+        assert emela.lsp.tests.server.labels(items).contains("Logger")
+        assert all_kind(items, blsp.CompletionItemKind.INTERFACE)
+        assert names(client.complete(m, 19, 7)?) == ["Quiet"]
+        // Only effects right after `uses` too (`[lsp.completion]`).
+        client.open(m, 2, "$nav\nfn later() -> () uses L\n")
+        let items = client.complete(m, 22, 23)? ?? []
+        assert emela.lsp.tests.server.labels(items).contains("Logger")
+        assert all_kind(items, blsp.CompletionItemKind.INTERFACE)
+        // In a type, the imported modules that have a pub type (`Shapes`), not the others (`Log`).
+        client.change(m, 3, "$nav\nfn later(s: S) -> ()\n")
+        let found = names(client.complete(m, 22, 12)?)
+        assert found.contains("Shapes")
+        assert found.contains("Shape")
+        assert !found.contains("Log")
+        client.shutdown()
+    }
+}
+
+test "signature_help_in_calls" {
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(emela.lsp.tests.server.nav_files())) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert (emela.lsp.capabilities().signature_help_provider ?? blsp.SignatureHelpOptions {}).trigger_characters == .Some(["(", ","])
+        let nav = emela.lsp.tests.server.NAV_MAIN
+        let m = emela.lsp.tests.server.MAIN
+        // The innermost call.
+        assert client.signature(m, 13, 22)? == sig("prefix(s: String) -> String", ["s: String"], .Some(0))
+        // An effect operation.
+        assert client.signature(m, 13, 11)? == sig("info(msg: String) -> ()", ["msg: String"], .Some(0))
+        // A constructor. The active parameter is decided by the number of commas.
+        let shape = "Shape(w: Int, h: Int) -> Shape"
+        assert client.signature(m, 17, 12)? == sig(shape, ["w: Int", "h: Int"], .Some(0))
+        assert client.signature(m, 17, 18)? == sig(shape, ["w: Int", "h: Int"], .Some(1))
+        // A partially written call, and a parameter decided by its label.
+        client.open(m, 1, nav.replace("Shape(w: 1, h: 2)", "Shape(h: 2, w:"))
+        assert client.signature(m, 17, 20)? == sig(shape, ["w: Int", "h: Int"], .Some(0))
+        // Outside a call.
+        client.change(m, 2, nav)
+        assert client.signature(m, 12, 2)? == .None
+        assert client.signature(m, 17, 23)? == .None
+        client.shutdown()
+    }
+}
+
+priv const PIPE_MAIN: str = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nfn add(a: Int, b: Int) -> Int { a + b }\n\nfn greet(s: String) {\n  log = use Logger\n  s |> log.info\n  s |> log.info()\n}\n\nfn main() {\n  xs = [1, 2, 3]\n  ys = xs |> List.map(|x| x |> add(1))\n  n = xs |> List.fold(from: 0, f: add)\n  m = 1 |> add(2) |> add(3)\n  k = add(1, 2) |> add(3)\n  with Quiet { greet(\"a\") }\n}\n"
+
+test "signature_help_on_the_right_of_a_pipe" {
+    let files = app(PIPE_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        // The left side fills the first parameter, so it is left out.
+        let add_b = sig("add(b: Int) -> Int", ["b: Int"], .Some(0))
+        let f = "f: fn(A) -> B fails E(f) uses { R(f) }"
+        assert client.signature(m, 18, 22)? == sig("map($f) -> List[B] fails E(f) uses { R(f) }", [f.clone()], .Some(0))
+        // Nested in a lambda on the right of another pipe.
+        assert client.signature(m, 18, 35)? == add_b
+        // The other parameters given by name.
+        let f = "f: fn(B, A) -> B fails E(f) uses { R(f) }"
+        let fold = "fold(from: B, $f) -> B fails E(f) uses { R(f) }"
+        let cases: Vec<(u32, u32)> = [(22, 0), (32, 1), (34, 1)]
+        for (col, active) in cases {
+            assert client.signature(m, 19, col)? == sig(fold, ["from: B", f.clone()], .Some(active))
+        }
+        // A chain of pipes.
+        assert client.signature(m, 20, 15)? == add_b
+        assert client.signature(m, 20, 25)? == add_b
+        // A call on the left of a pipe keeps all its parameters.
+        assert client.signature(m, 21, 10)? == sig("add(a: Int, b: Int) -> Int", ["a: Int", "b: Int"], .Some(0))
+        assert client.signature(m, 21, 23)? == add_b
+        // An operation of a capability value.
+        assert client.signature(m, 13, 16)? == sig("info() -> ()", [], .None)
+        // The first parameter's label is not offered.
+        let label_names: Vec<str> = []
+        for l in names(client.complete(m, 19, 22)?) {
+            if l.ends_with(":") {
+                label_names.push(l.clone())
+            }
+        }
+        assert label_names == ["from:", "f:"]
+        // Naming the first parameter is an error, so no parameter is active.
+        client.open(m, 1, PIPE_MAIN.replace("List.fold(from: 0, f: add)", "List.fold(xs: "))
+        assert client.signature(m, 19, 26)? == sig(fold, ["from: B", f.clone()], .None)
+        client.shutdown()
+    }
+}
+
+priv const MEMBER_MAIN: str = "effect ReadFile {\n  fn read() -> Int\n}\n\neffect Files {\n  handler Open(path: String, max: Int): ReadFile\n}\n\nhandler Wrap(inner: use ReadFile): ReadFile {\n  init(fs: use Files) {\n    Self(inner: fs.Open())\n  }\n\n  fn read() { self.inner.read() }\n}\n\nhandler ByName(inner: use ReadFile): ReadFile {\n  init {\n    Self(inner: Files.Open())\n  }\n\n  fn read() { self.inner.read() }\n}\n"
+
+/// A handler member opened inside an init through a capability (`fs.Open(`) has the signature
+/// help and the argument labels of the member, as when it is opened through the name of its
+/// effect (`Files.Open(`) (`[lsp.completion]`, issue #1069). Through the capability, it requires
+/// the capability, not the effect by name (`[effect.with]`), and the capability is named by the
+/// parameter of the init (`uses { fs }`), as hover names it (`[lsp.hover]`).
+test "signature_help_and_labels_of_handler_members" {
+    let files = app(MEMBER_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        // Through a capability, and through the name of the effect.
+        let cases: Vec<(u32, u32, str)> = [(10, 24, "fs"), (18, 27, "Files")]
+        for (line, character, uses) in cases {
+            let .Some(s) = client.signature(emela.lsp.tests.server.MAIN, line, character)? else {
+                std.r#test.fail_msg("no signature at $line")
+                return
+            }
+            std.r#test.assert_msg(s.label == "Open(path: String, max: Int) -> use ReadFile uses { $uses }", s.label)
+            assert s.params == ["path: String", "max: Int"]
+            assert s.active == .Some(0)
+            assert names(client.complete(emela.lsp.tests.server.MAIN, line, character)?).slice(0, 2) == ["path:", "max:"]
+        }
+        client.shutdown()
+    }
+}
+
+priv const GENERIC_MEMBER_MAIN: str = "effect ReadFile {\n  fn read() -> Int\n}\n\neffect Store[A] {\n  handler Open(key: A): ReadFile\n}\n\nhandler Wrap[A](inner: use ReadFile): ReadFile {\n  init(s: use Store[A], key: A) {\n    Self(inner: s.Open(key))\n  }\n\n  fn read() { self.inner.read() }\n}\n\nhandler MemStore[A]: Store[A] {\n  handler Open(n: Int): ReadFile {\n    init(key: A) { Self(n: 1) }\n\n    fn read() { self.n }\n  }\n}\n\neffect Maker[A] {\n  handler Make(key: A): ReadFile\n}\n\nhandler Gen[A]: Maker[A] {\n  handler Make(n: Int): ReadFile {\n    init(key: A) {\n      with s = MemStore[A] {\n        file = s.Open(key)\n        Self(n: file.read())\n      }\n    }\n\n    fn read() { self.n }\n  }\n}\n"
+
+/// Inside the init of a handler with type parameters, and of an inner handler of one, the
+/// signature help and the argument labels of a handler member opened through a capability name
+/// the handler's type parameters as declared (`[lsp.completion]`). The set of the capability is
+/// not named after them: a capability parameter of the init is named by the parameter.
+test "signature_help_and_labels_in_inits_of_generic_handlers" {
+    let files = app(GENERIC_MEMBER_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        // In `Wrap[A]`, through a capability parameter of its init, and in the inner handler
+        // `Make` of `Gen[A]`, through a capability that a with inside its init binds.
+        let cases: Vec<(u32, u32, str)> = [(10, 23, "s"), (32, 22, "s")]
+        for (line, character, uses) in cases {
+            let .Some(s) = client.signature(emela.lsp.tests.server.MAIN, line, character)? else {
+                std.r#test.fail_msg("no signature at $line")
+                return
+            }
+            std.r#test.assert_msg(s.label == "Open(key: A) -> use ReadFile uses { $uses }", s.label)
+            assert s.params == ["key: A"]
+            let items = client.complete(emela.lsp.tests.server.MAIN, line, character)? ?? []
+            assert items.get_cloned(0) == .Some(item("key:", blsp.CompletionItemKind.PROPERTY, .Some("A")))
+        }
+        client.shutdown()
+    }
+}
+
+priv const CHAIN_MAIN: str = "type Point(x: Int, y: Int)\ntype Line(from: Point, to: Point)\ntype Box[A](value: A)\n\neffect Clock {\n  fn now() -> Point\n}\n\nfn main() {\n  l = Line(from: Point(x: 1, y: 2), to: Point(x: 3, y: 4))\n  b = Box(value: l)\n  c = use Clock\n  0\n}\n"
+
+/// `CHAIN_MAIN` with `line` in place of its last expression.
+priv fn chain_with(line: str) -> str {
+    CHAIN_MAIN.replace("  0\n", "  $line\n")
+}
+
+/// `a.b.` chains. The left of a nameless `.` never reaches type inference, so its type is found
+/// by walking from the left.
+test "completion_after_dot_chains" {
+    let files = app(CHAIN_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        // A field of a field.
+        client.open(m, 1, chain_with("l.from."))
+        assert names(client.complete(m, 12, 9)?) == ["x", "y"]
+        // Fields of a generic type substitute the type arguments (`value` of `Box[Line]` is
+        // `Line`).
+        client.change(m, 2, chain_with("b.value.to."))
+        assert names(client.complete(m, 12, 13)?) == ["x", "y"]
+        // The return value of a capability's operation.
+        client.change(m, 3, chain_with("c.now()."))
+        assert names(client.complete(m, 12, 10)?) == ["x", "y"]
+        // Same with a partially typed name.
+        client.change(m, 4, chain_with("l.to.x"))
+        assert names(client.complete(m, 12, 8)?) == ["x", "y"]
+        client.shutdown()
+    }
+}
+
+/// After a handler value (`self.`), its fields are offered (spec 8.4).
+test "completion_of_handler_fields" {
+    let files = app("effect Users {\n  fn find(id: Int) -> String\n}\n\nhandler DbUsers(url: String, port: Int): Users {\n  init { Self(url: \"x\", port: 1) }\n  fn find(id) { self.url }\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert names(client.complete(emela.lsp.tests.server.MAIN, 6, 21)?) == ["url", "port"]
+        client.shutdown()
+    }
+}
+
+/// At the start of a call argument, labels not yet written come first.
+test "completion_of_argument_labels" {
+    let files = app(CHAIN_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        client.open(m, 1, chain_with("Point("))
+        let id = client.request(blsp.method.COMPLETION, emela.lsp.tests.server.position(m, 12, 8))
+        let .Some(.Array(items)) = client.result<Option<blsp.CompletionResponse>>(id)? else {
+            std.r#test.fail_msg("not an array")
+            return
+        }
+        items.sort_by { a, b => (a.sort_text ?? "").cmp(b.sort_text ?? "") }
+        let first: Vec<(str, Option<blsp.CompletionItemKind>, Option<str>, Option<str>)> = []
+        for i in items.slice(0, 2) {
+            first.push((i.label.clone(), i.kind, i.detail.clone(), i.insert_text.clone()))
+        }
+        let property: Option<blsp.CompletionItemKind> = .Some(blsp.CompletionItemKind.PROPERTY)
+        assert first == [("x:", property, .Some("Int"), .Some("x: ")), ("y:", property, .Some("Int"), .Some("y: "))]
+        // Value candidates follow.
+        let has_l = false
+        for i in items {
+            if i.label == "l" {
+                has_l = true
+            }
+        }
+        assert has_l
+        // Written labels are not offered; still offered with a partially typed name.
+        client.change(m, 2, chain_with("Line(from: Point(x: 1, y: 2), t"))
+        let items = client.complete(m, 12, 33)? ?? []
+        assert items.get_cloned(0) == .Some(item("to:", blsp.CompletionItemKind.PROPERTY, .Some("Point")))
+        assert !emela.lsp.tests.server.labels(items).contains("from:")
+        // Not offered after a label (in value position).
+        client.change(m, 3, chain_with("Point(x: "))
+        for l in names(client.complete(m, 12, 11)?) {
+            std.r#test.assert_msg(!l.ends_with(":"), l)
+        }
+        // A nested call offers the inner call's labels.
+        client.change(m, 4, chain_with("Line(from: Point("))
+        assert names(client.complete(m, 12, 19)?).slice(0, 2) == ["x:", "y:"]
+        client.shutdown()
+    }
+}
+
+/// After `@`, the attributes a user can write; in the first argument of `@external` and
+/// `@export`, the target names (`[lsp.completion]`).
+test "completion_of_attributes_and_targets" {
+    let files = app("fn main() { () }\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        let attributes = ["external", "export", "entry", "test", "deprecated", "key", "tag"]
+        client.open(m, 1, "@\nfn main() { () }\n")
+        let items = client.complete(m, 0, 1)? ?? []
+        assert emela.lsp.tests.server.labels(items) == attributes
+        assert all_kind(items, blsp.CompletionItemKind.KEYWORD)
+        // The same with a partially typed name; `intrinsic` and `internal` only in core.
+        client.change(m, 2, "@te\nfn main() { () }\n")
+        assert names(client.complete(m, 0, 3)?) == attributes
+        let targets = ["js", "wasm", "c"]
+        client.change(m, 3, "@external(\nfn f() -> ()\nfn main() { () }\n")
+        let items = client.complete(m, 0, 10)? ?? []
+        assert emela.lsp.tests.server.labels(items) == targets
+        assert all_kind(items, blsp.CompletionItemKind.KEYWORD)
+        client.change(m, 4, "@export( w, \"a\")\npub fn f() -> () { () }\nfn main() { () }\n")
+        assert names(client.complete(m, 0, 10)?) == targets
+        // Not in the later arguments, nor in the argument of `@entry`.
+        client.change(m, 5, "@external(js, \nfn f() -> ()\nfn main() { () }\n")
+        assert !names(client.complete(m, 0, 14)?).contains("wasm")
+        client.change(m, 6, "@entry(\nfn main() { () }\n")
+        assert !names(client.complete(m, 0, 7)?).contains("wasm")
+        client.shutdown()
+    }
+}
+
+/// Nothing inside a comment or a string; the inside of an interpolation is code.
+test "completion_not_in_comments_or_strings" {
+    let src = "## doc nam @\nfn main() {\n  name = \"a\"\n  # nam @\n  s = \"nam #{nam} @\"\n  t = \"abc\n  ()\n}\n"
+    let files = app(src)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        client.open(m, 1, src)
+        let places: Vec<(u32, u32)> = [(0, 10), (0, 12), (3, 7), (3, 9), (4, 10), (4, 19), (5, 10)]
+        for (line, character) in places {
+            std.r#test.assert_msg(client.complete(m, line, character)? == .Some([]), "$line:$character")
+        }
+        // Before the `#` of a comment, completion is as usual.
+        assert names(client.complete(m, 3, 2)?).contains("name")
+        // Inside `#{ }`.
+        assert names(client.complete(m, 4, 16)?).contains("name")
+        // After the closing quote.
+        assert names(client.complete(m, 4, 20)?).contains("name")
+        client.shutdown()
+    }
+}
+
+priv const CLAUSE_MAIN: str = "type Point(x: Int, y: Int)\nenum Color { Red, Green }\nerror NotFound\nerror Timeout\ntrait Named {\n  fn name(self) -> String\n}\neffect Db {\n  fn get() -> Int\n}\neffect Log {\n  fn info(msg: String) -> ()\n}\n\nfn main() {\n  p = Point(x: 1, y: 2)\n  0\n}\n"
+
+/// Writes `line` into `CLAUSE_MAIN` (an indented line before the last expression of main, any
+/// other line after the program) and completes at its `$$`.
+priv fn clause_at(mut client: emela.lsp.tests.server.Client, mut version: i32, line: str) -> Vec<emela.lsp.tests.server.Item> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError, NotFound } {
+    let src: str = if line.starts_with(" ") { CLAUSE_MAIN.replace("  0\n", "$line\n  0\n") } else { "$CLAUSE_MAIN\n$line\n" }
+    let cursor = src.find("$$")?
+    let row: u32 = 0
+    let line_start: u64 = 0
+    for i in 0..cursor {
+        if src.byte(i) == '\n' {
+            row += 1
+            line_start = i + 1
+        }
+    }
+    version += 1
+    let text: str = "${src[0..cursor]}${src[cursor + 1..]}"
+    client.change(emela.lsp.tests.server.MAIN, version, text)
+    client.complete(emela.lsp.tests.server.MAIN, row, (cursor - line_start).to_u32())? ?? []
+}
+
+/// Every name of `present` and none of `absent` is offered, and every item is of `kinds`.
+priv fn check_items(line: str, items: [emela.lsp.tests.server.Item], kinds: [blsp.CompletionItemKind], present: [str], absent: [str]) needs { std.sys.Stdio } {
+    let found = emela.lsp.tests.server.labels(items)
+    for name in present {
+        emela.lsp.tests.server.check(found.contains(name), "$line: $name missing")
+    }
+    for name in absent {
+        emela.lsp.tests.server.check(!found.contains(name), "$line: $name offered")
+    }
+    for i in items {
+        let known = false
+        for k in kinds {
+            if k == i.kind {
+                known = true
+            }
+        }
+        emela.lsp.tests.server.check(known, "$line: ${i.label} of another kind")
+    }
+}
+
+/// In clauses and types, only the names of one kind (`[lsp.completion]`). `$$` in a line marks
+/// the cursor; an indented line goes before the last expression of main, and any other line is
+/// appended after the program. About fifty checks of the project, hence the longer timeout.
+@timeout(ms: 300000)
+test "completion_in_clauses_and_types" {
+    let files = app(CLAUSE_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        client.open(emela.lsp.tests.server.MAIN, 1, CLAUSE_MAIN)
+        let version: i32 = 1
+        let effects = ["Db", "Log"]
+        let errors = ["NotFound", "Timeout"]
+        let traits = ["Named", "Show"]
+        let types = ["Point", "Color", "NotFound", "Int", "String", "List"]
+        let interface = [blsp.CompletionItemKind.INTERFACE]
+        let structs = [blsp.CompletionItemKind.STRUCT]
+        let type_kinds = [blsp.CompletionItemKind.STRUCT, blsp.CompletionItemKind.ENUM, blsp.CompletionItemKind.MODULE]
+        let not_effects = ["main", "match", "p", "NotFound", "Timeout", "Named"]
+        let not_errors = ["main", "match", "p", "Db", "Log", "Point", "Color", "Named"]
+        let not_traits = ["main", "match", "p", "Db", "Log", "Point"]
+        let not_types = ["main", "match", "p", "Db", "Log", "Named", "Red"]
+        // Inside the braces of `uses`, at any item.
+        for line in ["fn f() -> Int uses { $$", "fn f() -> Int uses { $$ }", "fn f() -> Int uses { Db, $$ }", "fn f() -> Int uses {\n  Db,\n  $$\n}", "fn f(g: fn() -> Int uses { Db, $$ }) -> Int"] {
+            check_items(line, clause_at(mut client, mut version, line)?, interface, effects, not_effects)
+        }
+        // An effect set as a type argument, the effect of a handler, also with type parameters
+        // (`[effect.handler]`).
+        for line in ["fn f(x: TaskGroup[E, { $$", "handler Quiet: $$", "handler Quiet(n: Int): $$", "handler Quiet[A]: $$", "handler Quiet[A](n: A): $$"] {
+            check_items(line, clause_at(mut client, mut version, line)?, interface, effects, not_effects)
+        }
+        // A bound of a type parameter of a handler.
+        let line = "handler Quiet[A: $$"
+        check_items(line, clause_at(mut client, mut version, line)?, interface, traits, not_traits)
+        // After `fails`, and after `|` in its error set.
+        for line in ["fn f() -> Int fails $$", "fn f() -> Int fails NotFound | $$", "fn f() -> Int fails NotFound | $$ uses { Db }", "fn f() -> Int fails NotFound\n  | $$", "fn f(g: fn() -> Int fails $$) -> Int"] {
+            check_items(line, clause_at(mut client, mut version, line)?, structs, errors, not_errors)
+        }
+        // The trait of an impl, supertraits, bounds and derive.
+        for line in ["impl Point: $$", "impl Point: $$ {\n}", "trait Tagged: $$", "trait Tagged: Named + $$", "fn f[A: $$](a: A) -> Int", "fn f[A: Named + $$](a: A) -> Int", "type Tag(a: Int) derive $$", "type Tag(a: Int) derive Eq, $$"] {
+            check_items(line, clause_at(mut client, mut version, line)?, interface, traits, not_traits)
+        }
+        // Types: parameters, fields, return types, bindings, consts and type arguments, the type
+        // arguments of an item of `with` and of the right of `by` (`[effect.with]`).
+        for line in ["fn f(a: $$", "fn f(a: Int, b: $$) -> Int", "fn f[A](a: $$", "fn f() -> $$", "fn f(a: Int) -> $$ {\n}", "fn f(g: fn($$", "fn f(g: fn(Int) -> $$", "fn f(a: List[$$", "fn f(a: Map[Int, $$", "type Tag(a: $$", "error Bad(a: Int, b: $$", "enum Shape { Dot(a: $$", "enum Shape { Dot($$", "const C: $$", "  q: $$", "  with Quiet[$$", "  with Quiet[Int, $$", "  with Audit by Quiet[$$"] {
+            check_items(line, clause_at(mut client, mut version, line)?, type_kinds, types, not_types)
+        }
+        // Value positions stay unrestricted: a named argument, a match arm, a list, a call
+        // argument.
+        for line in ["  Point(x: $$", "  match p { Point(x:, y:) -> $$ }", "  [$$", "  other($$"] {
+            let found = emela.lsp.tests.server.labels(clause_at(mut client, mut version, line)?)
+            for name in ["p", "main", "match"] {
+                std.r#test.assert_msg(found.contains(name), "$line: $name")
+            }
+        }
+        client.shutdown()
+    }
+}
+
+/// After `derive`, the derivable traits of std are offered once they are imported
+/// (`[trait.derive]`, `[lsp.completion]`).
+test "completion_of_derive_offers_the_imported_traits_of_std" {
+    let imported = "import Std.Dynamic.{Decode, Encode, ObjectKey}\nimport Std.Shape.{Shaped}\n\ntype Tag(a: Int) derive Eq, \n"
+    let files = app(imported)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        client.open(m, 1, imported)
+        let found = names(client.complete(m, 3, 28)?)
+        for name in ["Encode", "Decode", "ObjectKey", "Shaped", "Show"] {
+            std.r#test.assert_msg(found.contains(name), name)
+        }
+        client.change(m, 2, "type Tag(a: Int) derive Eq, \n")
+        let found = names(client.complete(m, 0, 28)?)
+        assert !found.contains("Encode")
+        assert found.contains("Show")
+        client.shutdown()
+    }
+}
+
+priv const VARIANTS_MAIN: str = "import Lexer\nimport Lexer.{Kind}\n\nenum Shape {\n  Circle(radius: Float)\n  Empty\n}\n\nfn main() {\n  s = Shape.Empty\n  ()\n}\n"
+
+/// The labels after `left.` in place of `Shape.Empty`.
+priv fn variants_after(mut client: emela.lsp.tests.server.Client, version: i32, left: str) -> Vec<str> needs { emela.driver.FileSystem, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process } fails { jsonrpc.RpcError } {
+    client.change(emela.lsp.tests.server.MAIN, version, VARIANTS_MAIN.replace("  s = Shape.Empty\n", "  s = $left.\n"))
+    names(client.complete(emela.lsp.tests.server.MAIN, 9, 6 + left.len().to_u32() + 1)?)
+}
+
+/// After `E.`, the variants of the enum E: one of the module, one imported by name, one of the
+/// Prelude, and one qualified by its module (`Lexer.Token.`). Hover and go to definition work on
+/// both parts of `E.V` (`[data.enum]`).
+test "variants_qualified_by_enum" {
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", VARIANTS_MAIN),
+        ("/app/src/lexer.emel", "pub enum Token {\n  Word\n  Space\n}\n\npub enum Kind {\n  Word\n  Number\n}\n"),
+    ]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let m = emela.lsp.tests.server.MAIN
+        client.open(m, 1, VARIANTS_MAIN)
+        // Hover on the variant shows its type; definition goes to the variant and to the enum.
+        let text = emela.lsp.tests.server.hover_text(client.hover(m, 9, 13)?)
+        std.r#test.assert_msg(text.contains("Shape"), text)
+        assert client.definition(m, 9, 13)? == emela.lsp.tests.server.location(m, (5, 2), (5, 7))
+        assert client.definition(m, 9, 7)? == emela.lsp.tests.server.location(m, (3, 5), (3, 10))
+        assert variants_after(mut client, 2, "Shape")? == ["Circle", "Empty"]
+        assert variants_after(mut client, 3, "Kind")? == ["Word", "Number"]
+        assert variants_after(mut client, 4, "Ordering")? == ["Less", "Equal", "Greater"]
+        assert variants_after(mut client, 5, "Lexer.Token")? == ["Word", "Space"]
+        client.shutdown()
+    }
+}

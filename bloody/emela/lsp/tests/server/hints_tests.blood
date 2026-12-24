@@ -53,6 +53,7 @@ test "semantic_tokens_mark_capability_values" {
     let files = app(CAPABILITY_MAIN)
     provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
         let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().semantic_tokens_provider is .Some(.SemanticTokensOptions(_))
         let .Some(.SemanticTokensOptions(options)) = emela.lsp.capabilities().semantic_tokens_provider else {
             std.r#test.fail_msg("no semantic tokens options")
             return
