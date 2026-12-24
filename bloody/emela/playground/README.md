@@ -19,7 +19,6 @@ let replies = session.send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initializ
 | `tests/main.rs` | `tests/main_tests.blood` |
 | `tests/api.rs` | `tests/api_tests.blood` |
 | `tests/lsp.rs` | `tests/lsp_tests.blood` |
-| (none) | `oracle/` (the comparison with the Rust crate) |
 
 ## Differences from the Rust code
 
@@ -44,9 +43,15 @@ The JSON is the Rust crate's, byte for byte. The shape follows Blood:
 blood test emela/playground
 ```
 
+## The browser
+
+`../playground_wasm` builds the package as a `wasm32-unknown-unknown` module with the JS API that
+`wasm-bindgen` generates for the Rust crate, and `crates/emela-playground/smoke.mjs` runs against
+it unchanged; see its README.
+
 ## Oracle comparison
 
-`oracle/compare.py` sends the same commands (`check`, `format`, `compile`, and language server
-sessions) to `oracle/main.blood` and to the Rust crate driven by `oracle/src/main.rs`, and
-compares every result byte for byte; see its docstring. The one known difference is the message
-of an `InvalidParams` error, which comes from `emela.lsp` and `blsp`.
+`../playground_oracle/compare.py` sends the same commands (`check`, `format`, `compile`, and
+language server sessions) to this package and to the Rust crate, and compares every result byte
+for byte; see its docstring. The one known difference is the message of an `InvalidParams`
+error, which comes from `emela.lsp` and `blsp`.
