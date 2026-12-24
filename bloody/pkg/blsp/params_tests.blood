@@ -1,0 +1,236 @@
+/// `Any.read_params` against what `serde_json::from_value` reports for `lsp-types`' params. The
+/// expected messages come from `oracle/` (`cargo run -- params-stdin`); `oracle/check.py` checks
+/// every `check_params_error` here and `testdata/params.tsv` against it.
+namespace blsp
+
+/// Checks that `params` read as the params of `method` fail with `expected`.
+priv fn check_params_error(method: str, params: str, expected: str) {
+    let message: str = try {
+        let _p: Any = Any { json: params.clone() }.read_params<Any>(method)?
+        "ok"
+    } catch {
+        ParamsError { message } => message,
+    }
+    if message != expected {
+        dbg("$method $params\n  got:      $message\n  expected: $expected")
+    }
+    assert message == expected
+}
+
+test "a missing field is named, the first in declaration order" {
+    check_params_error("textDocument/hover", r#"{}"#, r#"missing field `textDocument`"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{},"position":{"line":0,"character":0}}"#, r#"missing field `uri`"#)
+    check_params_error("textDocument/references", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":0,"character":0}}"#, r#"missing field `context`"#)
+    check_params_error("initialize", r#"{}"#, r#"missing field `capabilities`"#)
+}
+
+test "a struct reports its own missing fields before those of its flattened mixins" {
+    check_params_error("textDocument/rename", r#"{"workDoneToken":[],"newName":"n"}"#, r#"missing field `textDocument`"#)
+    check_params_error("textDocument/references", r#"{"position":{"line":0,"character":0}}"#, r#"missing field `context`"#)
+}
+
+test "params that are null or not an object" {
+    check_params_error("textDocument/hover", r#"null"#, r#"invalid type: null, expected struct HoverParams"#)
+    check_params_error("textDocument/hover", r#"5"#, r#"invalid type: integer `5`, expected struct HoverParams"#)
+    check_params_error("textDocument/prepareRename", r#"null"#, r#"invalid type: null, expected struct TextDocumentPositionParams"#)
+    check_params_error("initialize", r#"null"#, r#"invalid type: null, expected struct InitializeParams"#)
+}
+
+test "a value of the wrong type names the value and what was expected" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":"5","character":0}}"#, r#"invalid type: string "5", expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":5}}"#, r#"invalid type: integer `5`, expected a string"#)
+    check_params_error("textDocument/references", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":0,"character":0},"context":{"includeDeclaration":null}}"#, r#"invalid type: null, expected a boolean"#)
+    check_params_error("textDocument/selectionRange", r#"{"textDocument":{"uri":"file:///a"},"positions":{}}"#, r#"invalid type: map, expected a sequence"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":true}"#, r#"invalid type: boolean `true`, expected struct Position"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":[],"character":0}}"#, r#"invalid type: sequence, expected u32"#)
+    check_params_error("textDocument/didOpen", r#"{"textDocument":{"uri":"file:///a","languageId":"x","version":-1.5,"text":""}}"#, r#"invalid type: floating point `-1.5`, expected i32"#)
+}
+
+test "an integer out of range is an invalid value" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":-1,"character":0}}"#, r#"invalid value: integer `-1`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":4294967296,"character":0}}"#, r#"invalid value: integer `4294967296`, expected u32"#)
+    check_params_error("textDocument/didOpen", r#"{"textDocument":{"uri":"file:///a","languageId":"x","version":-2147483649,"text":""}}"#, r#"invalid value: integer `-2147483649`, expected i32"#)
+}
+
+test "numbers are classified and floats spelled as serde_json does" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":-0,"character":0}}"#, r#"invalid type: floating point `-0.0`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":1e2,"character":0}}"#, r#"invalid type: floating point `100.0`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":1e16,"character":0}}"#, r#"invalid type: floating point `1e+16`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":2.5e-7,"character":0}}"#, r#"invalid type: floating point `2.5e-7`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":18446744073709551616,"character":0}}"#, r#"invalid type: floating point `1.8446744073709552e+19`, expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":9007199254740993.0,"character":0}}"#, r#"invalid type: floating point `9007199254740994.0`, expected u32"#)
+}
+
+test "a string in a message is written with Rust's Debug escapes" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":"café\u0301\u200b\t\u0007\"","character":0}}"#, r#"invalid type: string "café\u{301}\u{200b}\t\u{7}\"", expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":"it's \\ \ud83d\ude00","character":0}}"#, r#"invalid type: string "it's \\ 😀", expected u32"#)
+}
+
+test "an enum is a known string, or a map with one key and a null value" {
+    check_params_error("$$/setTrace", r#"{"value":"loud"}"#, r#"unknown variant `loud`, expected one of `off`, `messages`, `verbose`"#)
+    check_params_error("$$/setTrace", r#"{"value":5}"#, r#"invalid type: integer `5`, expected string or map"#)
+    check_params_error("$$/setTrace", r#"{"value":{"of":null}}"#, r#"unknown variant `of`, expected one of `off`, `messages`, `verbose`"#)
+    check_params_error("$$/setTrace", r#"{"value":{"off":1}}"#, r#"invalid type: integer `1`, expected unit"#)
+    check_params_error("$$/setTrace", r#"{"value":{}}"#, r#"invalid value: map, expected map with a single key"#)
+    check_params_error("$$/setTrace", r#"{"value":{"off":null}}"#, r#"ok"#)
+    check_params_error("initialize", r#"{"capabilities":{"textDocument":{"hover":{"contentFormat":["html"]}}}}"#, r#"unknown variant `html`, expected `plaintext` or `markdown`"#)
+}
+
+test "an untagged union that matches no variant" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":0,"character":0},"workDoneToken":true}"#, r#"data did not match any variant of untagged enum NumberOrString"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":0,"character":0},"workDoneToken":4294967296}"#, r#"data did not match any variant of untagged enum NumberOrString"#)
+    check_params_error("textDocument/formatting", r#"{"textDocument":{"uri":"file:///a"},"options":{"tabSize":2,"insertSpaces":true,"x":null}}"#, r#"data did not match any variant of untagged enum FormattingProperty"#)
+}
+
+test "a struct without flattened fields reads from an array" {
+    // Inside a flattened struct `serde` reads from its buffered content, which counts extra elements differently.
+    check_params_error("textDocument/prepareRename", r#"[]"#, r#"invalid length 0, expected struct TextDocumentPositionParams with 2 elements"#)
+    check_params_error("textDocument/prepareRename", r#"[{"uri":"file:///a"},[1,2]]"#, r#"ok"#)
+    check_params_error("textDocument/prepareRename", r#"[{"uri":"file:///a"},[1,2],3]"#, r#"invalid length 3, expected fewer elements in array"#)
+    check_params_error("$$/cancelRequest", r#"[3]"#, r#"ok"#)
+    check_params_error("textDocument/hover", r#"[]"#, r#"invalid type: sequence, expected struct HoverParams"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":["file:///a"],"position":[1,2,3]}"#, r#"invalid length 3, expected 2 elements in sequence"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":["file:///a"],"position":[1]}"#, r#"invalid length 1, expected struct Position with 2 elements"#)
+}
+
+test "a URI must parse as fluent-uri parses it" {
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"file:///a b"}}"#, r#"unexpected character at index 9"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"file:///%4g"}}"#, r#"invalid percent-encoded octet at index 8"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"//[::1"}}"#, r#"invalid IP literal at index 2"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"//h:1:2"}}"#, r#"unexpected character at index 3"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"1a:b"}}"#, r#"unexpected character at index 0"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":"untitled:Untitled-1"}}"#, r#"ok"#)
+    check_params_error("textDocument/didClose", r#"{"textDocument":{"uri":""}}"#, r#"ok"#)
+}
+
+test "the first error in the order of the object wins" {
+    // A struct reads its own fields first, then its flattened ones.
+    check_params_error("textDocument/hover", r#"{"position":{"line":"a"},"textDocument":{"uri":1}}"#, r#"invalid type: string "a", expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":1},"position":{"line":"a"}}"#, r#"invalid type: integer `1`, expected a string"#)
+    check_params_error("textDocument/rename", r#"{"position":{"line":"x"},"newName":5}"#, r#"invalid type: integer `5`, expected a string"#)
+}
+
+test "a duplicate key keeps its last value in the place of the first" {
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":1},"position":{"line":"a"},"textDocument":{"uri":"file:///a"}}"#, r#"invalid type: string "a", expected u32"#)
+    check_params_error("textDocument/hover", r#"{"textDocument":{"uri":"file:///a"},"position":{"line":"a"},"textDocument":{"uri":1}}"#, r#"invalid type: integer `1`, expected a string"#)
+}
+
+test "tagSupport reads true and false as lsp-types' compatibility reader does" {
+    check_params_error("initialize", r#"{"capabilities":{"textDocument":{"publishDiagnostics":{"tagSupport":true}}}}"#, r#"ok"#)
+    check_params_error("initialize", r#"{"capabilities":{"textDocument":{"publishDiagnostics":{"tagSupport":false}}}}"#, r#"ok"#)
+    check_params_error("initialize", r#"{"capabilities":{"textDocument":{"publishDiagnostics":{"tagSupport":{}}}}}"#, r#"missing field `valueSet`"#)
+    check_params_error("initialize", r#"{"capabilities":{"textDocument":{"publishDiagnostics":{"tagSupport":[[1],2]}}}}"#, r#"invalid length 2, expected fewer elements in array"#)
+}
+
+test "a struct read from an array decodes with its fields" {
+    let a: Any = Any { json: "[{\"uri\":\"file:///a\"},[3,4]]" }
+    let p: TextDocumentPositionParams = a.read_params<TextDocumentPositionParams>("textDocument/prepareRename") catch {
+        ParamsError { .. } => {
+            assert false
+            return
+        }
+    }
+    assert p.text_document.uri == "file:///a"
+    assert p.position == Position { line: 3, character: 4 }
+}
+
+test "a method without a table entry decodes directly" {
+    check_params_error("custom/method", "{\"a\":1}", "ok")
+}
+
+/// Reads `params` as the params of `method` with `blsp`'s type for them: `ok`, or the message.
+priv fn read_as(method: str, params: str) -> str {
+    let a: Any = Any { json: params.clone() }
+    try {
+        if method == "initialize" {
+            let _p: InitializeParams = a.read_params<InitializeParams>(method)?
+        } else if method == "textDocument/completion" {
+            let _p: CompletionParams = a.read_params<CompletionParams>(method)?
+        } else if method == "textDocument/hover" {
+            let _p: HoverParams = a.read_params<HoverParams>(method)?
+        } else if method == "textDocument/signatureHelp" {
+            let _p: SignatureHelpParams = a.read_params<SignatureHelpParams>(method)?
+        } else if method == "textDocument/declaration" || method == "textDocument/definition" || method == "textDocument/typeDefinition" || method == "textDocument/implementation" {
+            let _p: GotoDefinitionParams = a.read_params<GotoDefinitionParams>(method)?
+        } else if method == "textDocument/references" {
+            let _p: ReferenceParams = a.read_params<ReferenceParams>(method)?
+        } else if method == "textDocument/documentHighlight" {
+            let _p: DocumentHighlightParams = a.read_params<DocumentHighlightParams>(method)?
+        } else if method == "textDocument/documentSymbol" {
+            let _p: DocumentSymbolParams = a.read_params<DocumentSymbolParams>(method)?
+        } else if method == "workspace/symbol" {
+            let _p: WorkspaceSymbolParams = a.read_params<WorkspaceSymbolParams>(method)?
+        } else if method == "textDocument/codeAction" {
+            let _p: CodeActionParams = a.read_params<CodeActionParams>(method)?
+        } else if method == "textDocument/documentLink" {
+            let _p: DocumentLinkParams = a.read_params<DocumentLinkParams>(method)?
+        } else if method == "textDocument/formatting" {
+            let _p: DocumentFormattingParams = a.read_params<DocumentFormattingParams>(method)?
+        } else if method == "textDocument/rangeFormatting" {
+            let _p: DocumentRangeFormattingParams = a.read_params<DocumentRangeFormattingParams>(method)?
+        } else if method == "textDocument/rename" {
+            let _p: RenameParams = a.read_params<RenameParams>(method)?
+        } else if method == "textDocument/prepareRename" {
+            let _p: TextDocumentPositionParams = a.read_params<TextDocumentPositionParams>(method)?
+        } else if method == "textDocument/foldingRange" {
+            let _p: FoldingRangeParams = a.read_params<FoldingRangeParams>(method)?
+        } else if method == "textDocument/selectionRange" {
+            let _p: SelectionRangeParams = a.read_params<SelectionRangeParams>(method)?
+        } else if method == "textDocument/semanticTokens/full" {
+            let _p: SemanticTokensParams = a.read_params<SemanticTokensParams>(method)?
+        } else if method == "textDocument/semanticTokens/range" {
+            let _p: SemanticTokensRangeParams = a.read_params<SemanticTokensRangeParams>(method)?
+        } else if method == "textDocument/inlayHint" {
+            let _p: InlayHintParams = a.read_params<InlayHintParams>(method)?
+        } else if method == "$/cancelRequest" {
+            let _p: CancelParams = a.read_params<CancelParams>(method)?
+        } else if method == "$/setTrace" {
+            let _p: SetTraceParams = a.read_params<SetTraceParams>(method)?
+        } else if method == "textDocument/didOpen" {
+            let _p: DidOpenTextDocumentParams = a.read_params<DidOpenTextDocumentParams>(method)?
+        } else if method == "textDocument/didChange" {
+            let _p: DidChangeTextDocumentParams = a.read_params<DidChangeTextDocumentParams>(method)?
+        } else if method == "textDocument/didSave" {
+            let _p: DidSaveTextDocumentParams = a.read_params<DidSaveTextDocumentParams>(method)?
+        } else if method == "textDocument/didClose" {
+            let _p: DidCloseTextDocumentParams = a.read_params<DidCloseTextDocumentParams>(method)?
+        } else if method == "textDocument/willSave" {
+            let _p: WillSaveTextDocumentParams = a.read_params<WillSaveTextDocumentParams>(method)?
+        } else if method == "workspace/didChangeWatchedFiles" {
+            let _p: DidChangeWatchedFilesParams = a.read_params<DidChangeWatchedFilesParams>(method)?
+        } else if method == "workspace/didChangeConfiguration" {
+            let _p: DidChangeConfigurationParams = a.read_params<DidChangeConfigurationParams>(method)?
+        } else if method == "window/workDoneProgress/cancel" {
+            let _p: WorkDoneProgressCancelParams = a.read_params<WorkDoneProgressCancelParams>(method)?
+        } else {
+            return "no type for $method"
+        }
+        "ok"
+    } catch {
+        ParamsError { message } => message,
+    }
+}
+
+test "params read as lsp-types reads them" {
+    provide { std.sys.Host } {
+        let text: str = std.sys.Fs.read_text(binsta.locate("blsp/testdata/params.tsv"))?
+        let bad: u64 = 0
+        let total: u64 = 0
+        for line in text.lines() {
+            let parts: Vec<str> = line.split("\t")
+            let expected: str = std.json.decode<str>(parts[2])?
+            let got: str = read_as(parts[0], parts[1])
+            total += 1
+            if got != expected {
+                if bad < 40 {
+                    dbg("${parts[0]} ${parts[1]}\n  got:      $got\n  expected: $expected")
+                }
+                bad += 1
+            }
+        }
+        if bad > 0 {
+            std.r#test.fail_msg("$bad of $total cases differ")
+        }
+        assert bad == 0
+    }
+}

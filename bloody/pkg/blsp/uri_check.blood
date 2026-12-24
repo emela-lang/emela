@@ -1,0 +1,363 @@
+/// Which strings `lsp-types` 0.97 accepts as a `Uri`: it parses them with `fluent-uri` 0.1.4
+/// (`Uri::parse_from`, default features: no IPvFuture, no IPv6 zone ids) and reports the parser's
+/// error as the message.
+///
+/// This is that parser (`fluent-uri`'s `parser.rs`) reduced to what decides the result: it reads a
+/// URI reference (a URI or a relative reference, RFC 3986) byte by byte and keeps no components.
+/// Its quirks stay: a percent sign must be followed by two hex digits anywhere but the scheme,
+/// a host with one colon must end in a port of digits, a host with two or more colons fails at
+/// the first, and an IP literal (`[...]`) must be an IPv6 address.
+namespace blsp
+
+/// The message `fluent-uri` gives for `s`, or "" when `s` parses.
+priv fn uri_error(s: str) -> str {
+    let p: UriParser = UriParser { pos: 0, mark: 0, error: "" }
+    p.parse_from_scheme(s)
+    p.error
+}
+
+priv struct UriParser {
+    pos: u64
+    mark: u64
+    /// The first error, as `fluent-uri`'s `ParseError` displays it.
+    error: str
+}
+
+priv const URI_SCHEME: u8 = 0
+priv const URI_USERINFO: u8 = 1
+priv const URI_REG_NAME: u8 = 2
+priv const URI_PATH: u8 = 3
+priv const URI_SEGMENT_NC: u8 = 4
+priv const URI_QUERY_FRAGMENT: u8 = 5
+
+/// Whether the ASCII byte `c` is in one of `fluent-uri`'s tables (RFC 3986's ABNF).
+priv fn uri_allows(table: u8, c: u8) -> bool {
+    let alpha: bool = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    let digit: bool = c >= '0' && c <= '9'
+    let unreserved: bool = alpha || digit || c == '-' || c == '.' || c == '_' || c == '~'
+    let sub_delim: bool = c == '!' || c == '$' || c == '&' || c == '\'' || c == '(' || c == ')' || c == '*' || c == '+' || c == ',' || c == ';' || c == '='
+    if table == URI_SCHEME {
+        return alpha || digit || c == '+' || c == '-' || c == '.'
+    }
+    if table == URI_USERINFO {
+        return unreserved || sub_delim || c == ':'
+    }
+    if table == URI_REG_NAME {
+        return unreserved || sub_delim
+    }
+    if table == URI_SEGMENT_NC {
+        return unreserved || sub_delim || c == '@'
+    }
+    let pchar: bool = unreserved || sub_delim || c == ':' || c == '@'
+    if table == URI_PATH {
+        return pchar || c == '/'
+    }
+    pchar || c == '/' || c == '?'
+}
+
+priv fn hex_value(c: u8) -> u64 {
+    if c >= '0' && c <= '9' {
+        return (c - '0').to_u64()
+    }
+    if c >= 'a' && c <= 'f' {
+        return (c - 'a').to_u64() + 10
+    }
+    if c >= 'A' && c <= 'F' {
+        return (c - 'A').to_u64() + 10
+    }
+    256
+}
+
+priv fn UriParser.fail(mut p: UriParser, at: u64, what: str) {
+    if p.error.is_empty() {
+        p.error = "$what at index $at"
+    }
+}
+
+priv fn UriParser.failed(p: UriParser) -> bool {
+    !p.error.is_empty()
+}
+
+priv fn UriParser.peek(p: UriParser, s: str, i: u64) -> Option<u8> {
+    if p.pos + i < s.len() { .Some(s.byte(p.pos + i)) } else { .None }
+}
+
+priv fn UriParser.read_str(mut p: UriParser, s: str, lit: str) -> bool {
+    if p.pos + lit.len() > s.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if s.byte(p.pos + i) != lit.byte(i) {
+            return false
+        }
+    }
+    p.pos += lit.len()
+    true
+}
+
+/// Advances over bytes of `table`, and over percent-encoded octets unless `table` is the
+/// scheme's; returns how many colons it passed (outside octets).
+priv fn UriParser.scan(mut p: UriParser, s: str, table: u8) -> u64 {
+    let i: u64 = p.pos
+    let colons: u64 = 0
+    while i < s.len() {
+        let c: u8 = s.byte(i)
+        if c == '%' && table != URI_SCHEME {
+            if i + 2 >= s.len() || hex_value(s.byte(i + 1)) > 15 || hex_value(s.byte(i + 2)) > 15 {
+                p.pos = i
+                p.fail(i, "invalid percent-encoded octet")
+                return colons
+            }
+            i += 3
+        } else if c < 128 && uri_allows(table, c) {
+            if c == ':' {
+                colons += 1
+            }
+            i += 1
+        } else {
+            break
+        }
+    }
+    p.pos = i
+    colons
+}
+
+priv fn UriParser.parse_from_scheme(mut p: UriParser, s: str) {
+    p.scan(s, URI_SCHEME)
+    if p.peek(s, 0) == .Some(':') {
+        if p.pos == 0 || !((s.byte(0) >= 'a' && s.byte(0) <= 'z') || (s.byte(0) >= 'A' && s.byte(0) <= 'Z')) {
+            p.fail(0, "unexpected character")
+            return
+        }
+        p.pos += 1
+        if p.read_str(s, "//") {
+            p.parse_from_authority(s)
+        } else {
+            p.parse_from_path(s, 0)
+        }
+        return
+    }
+    if p.pos == 0 && p.read_str(s, "//") {
+        p.parse_from_authority(s)
+        return
+    }
+    p.parse_from_path(s, 2)
+}
+
+priv fn UriParser.parse_from_authority(mut p: UriParser, s: str) {
+    p.mark = p.pos
+    let colons: u64 = p.scan(s, URI_USERINFO)
+    if p.failed() {
+        return
+    }
+    if p.peek(s, 0) == .Some('@') {
+        p.pos += 1
+        p.mark = p.pos
+        if !p.read_ip_literal(s) {
+            p.scan(s, URI_REG_NAME)
+        }
+        if p.failed() {
+            return
+        }
+        p.read_port(s)
+    } else if p.pos == p.mark {
+        if p.read_ip_literal(s) {
+            p.read_port(s)
+        }
+        if p.failed() {
+            return
+        }
+    } else if colons == 1 {
+        let i: u64 = p.pos - 1
+        loop {
+            let c: u8 = s.byte(i)
+            if !(c >= '0' && c <= '9') {
+                if c != ':' {
+                    p.fail(i, "unexpected character")
+                    return
+                }
+                break
+            }
+            i -= 1
+        }
+    } else if colons > 1 {
+        let i: u64 = p.mark
+        while s.byte(i) != ':' {
+            i += 1
+        }
+        p.fail(i, "unexpected character")
+        return
+    }
+    p.parse_from_path(s, 1)
+}
+
+/// Reads `[` IPv6address `]` when the next byte is `[`; returns whether it read a literal.
+priv fn UriParser.read_ip_literal(mut p: UriParser, s: str) -> bool {
+    if !p.read_str(s, "[") {
+        return false
+    }
+    if !p.scan_v6(s) || !p.read_str(s, "]") {
+        p.fail(p.mark, "invalid IP literal")
+    }
+    true
+}
+
+priv fn UriParser.read_port(mut p: UriParser, s: str) {
+    if p.read_str(s, ":") {
+        while p.peek(s, 0) is .Some(c) && c >= '0' && c <= '9' {
+            p.pos += 1
+        }
+    }
+}
+
+/// `fluent-uri`'s `scan_v6`: whether an IPv6 address follows, leaving `pos` where it stopped.
+priv fn UriParser.scan_v6(mut p: UriParser, s: str) -> bool {
+    let ellipsis_i: u64 = 8
+    let i: u64 = 0
+    while i < 8 {
+        // A segment: `Normal`, `Ellipsis`, `MaybeV4`, `SingleColon`, or none.
+        let colon: bool = p.read_str(s, ":")
+        if p.pos >= s.len() {
+            if colon {
+                return false
+            }
+            break
+        }
+        let first: u8 = s.byte(p.pos)
+        if hex_value(first) > 15 {
+            if colon && first == ':' {
+                p.pos += 1
+                if ellipsis_i != 8 {
+                    return false
+                }
+                ellipsis_i = i
+                continue
+            }
+            if colon {
+                return false
+            }
+            break
+        }
+        let j: u64 = 1
+        let maybe_v4: bool = false
+        let ended: bool = false
+        while j < 4 {
+            let .Some(b) = p.peek(s, j) else {
+                p.pos += j
+                ended = true
+                break
+            }
+            if hex_value(b) <= 15 {
+                j += 1
+                continue
+            }
+            if b == '.' {
+                maybe_v4 = true
+            }
+            break
+        }
+        if ended {
+            break
+        }
+        if maybe_v4 {
+            if i > 6 || colon == (i == ellipsis_i) {
+                return false
+            }
+            if !p.scan_v4(s) {
+                return false
+            }
+            i += 2
+            break
+        }
+        p.pos += j
+        if colon == (i == 0 || i == ellipsis_i) {
+            return false
+        }
+        i += 1
+    }
+    if ellipsis_i == 8 {
+        return i == 8
+    }
+    i != 8
+}
+
+priv fn UriParser.scan_v4(mut p: UriParser, s: str) -> bool {
+    if !p.scan_v4_octet(s) {
+        return false
+    }
+    for _ in 0..3 {
+        if !p.read_str(s, ".") || !p.scan_v4_octet(s) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn UriParser.scan_v4_octet(mut p: UriParser, s: str) -> bool {
+    let .Some(first) = p.peek(s, 0) else { return false }
+    if !(first >= '0' && first <= '9') {
+        return false
+    }
+    if first == '0' {
+        p.pos += 1
+        return true
+    }
+    let n: u64 = (first - '0').to_u64()
+    for i in 1..3 {
+        match p.peek(s, i) {
+            .Some(c) if c >= '0' && c <= '9' => n = n * 10 + (c - '0').to_u64(),
+            _ => {
+                p.pos += i
+                return true
+            }
+        }
+    }
+    p.pos += 3
+    n <= 255
+}
+
+/// The path (kind 0: after a scheme, 1: after an authority, 2: a relative reference without
+/// one), then the query and the fragment; anything left is an unexpected character.
+priv fn UriParser.parse_from_path(mut p: UriParser, s: str, kind: u64) {
+    if kind == 0 {
+        p.scan(s, URI_PATH)
+    } else if kind == 1 {
+        let start: u64 = p.pos
+        p.scan(s, URI_PATH)
+        if p.failed() {
+            return
+        }
+        if p.pos != start && s.byte(start) != '/' {
+            p.fail(start, "unexpected character")
+            return
+        }
+    } else {
+        p.scan(s, URI_SEGMENT_NC)
+        if p.failed() {
+            return
+        }
+        if p.peek(s, 0) == .Some(':') {
+            p.fail(p.pos, "unexpected character")
+            return
+        }
+        p.scan(s, URI_PATH)
+    }
+    if p.failed() {
+        return
+    }
+    if p.read_str(s, "?") {
+        p.scan(s, URI_QUERY_FRAGMENT)
+        if p.failed() {
+            return
+        }
+    }
+    if p.read_str(s, "#") {
+        p.scan(s, URI_QUERY_FRAGMENT)
+        if p.failed() {
+            return
+        }
+    }
+    if p.pos < s.len() {
+        p.fail(p.pos, "unexpected character")
+    }
+}
