@@ -1,0 +1,69 @@
+namespace bwit_parser
+
+// `ast/toposort.rs`: the order in which to define items so that every item comes after what it
+// depends on, ties broken by source order.
+
+/// Sorts the keys of `deps` so each comes after its dependencies; among the items ready at the
+/// same time, the one listed first in `deps` goes first. Fails on a dependency that is not a key
+/// (`ItemNotFound`) or on a cycle (`TypeCycle`).
+pub fn toposort(kind: str, deps: IndexMap<str, Vec<ast.Id>>) -> Vec<str> fails { ParseError } {
+    let n = deps.len()
+    let outbound: Vec<u64> = []
+    let reverse: Vec<Vec<u64>> = []
+    for _ in 0..n {
+        outbound.push(0)
+        reverse.push([])
+    }
+    for i in 0..n {
+        let edges = deps.values[i]
+        outbound[i] = edges.len()
+        for edge in edges {
+            let .Some(j) = deps.get_index_of(edge.name) else {
+                fail ParseError.ItemNotFound { span: edge.span, name: edge.name.clone(), kind: kind.clone(), hint: .None }
+            }
+            reverse[j].push(i)
+        }
+    }
+    let order: Vec<str> = []
+    // The ready set; the smallest index (earliest in source order) is taken first, as the
+    // `BinaryHeap` keyed by `len - i` of the Rust code does.
+    let ready: Vec<u64> = []
+    for i in 0..n {
+        if outbound[i] == 0 {
+            ready.push(i)
+        }
+    }
+    while !ready.is_empty() {
+        let best: u64 = 0
+        for k in 1..ready.len() {
+            if ready[k] < ready[best] {
+                best = k
+            }
+        }
+        let i = ready.swap_remove(best) catch { NotFound => 0 }
+        order.push(deps.keys[i].clone())
+        let rs = std.mem.take(mut reverse[i])
+        for r in rs {
+            outbound[r] -= 1
+            if outbound[r] == 0 {
+                ready.push(r)
+            }
+        }
+    }
+    if order.len() == n {
+        return order
+    }
+    for i in 0..n {
+        if outbound[i] == 0 {
+            continue
+        }
+        for dep in deps.values[i] {
+            let j = deps.get_index_of(dep.name) ?? 0
+            if outbound[j] == 0 {
+                continue
+            }
+            fail ParseError.TypeCycle { span: dep.span, name: dep.name.clone(), kind: kind.clone() }
+        }
+    }
+    order
+}

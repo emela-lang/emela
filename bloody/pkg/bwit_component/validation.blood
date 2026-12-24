@@ -543,8 +543,8 @@ priv fn module_to_interface(r: bwit_parser.Resolve, module: str, items: bwit_par
         }
         let .Some(mv) = v else { continue }
         let .Some(pv) = p.name.version else { continue }
-        let (mc, _) = bwit_parser.version_compat_track(mv)
-        let (pc, _) = bwit_parser.version_compat_track(pv)
+        let (mc, _) = bwit_parser.PackageName.version_compat_track(mv)
+        let (pc, _) = bwit_parser.PackageName.version_compat_track(pv)
         if mc == pc {
             return (k.clone(), id)
         }
