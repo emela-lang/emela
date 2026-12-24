@@ -55,9 +55,7 @@ priv fn program_behaves_as_on_js(mut tc: emela.codegen_c.tests.common.Toolchain,
 
 test "programs_behave_as_on_js" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let all = programs()
         assert !all.is_empty()
         let failures: Vec<str> = []
@@ -131,9 +129,7 @@ priv fn hex(n: u64) -> str {
 /// known only at run time) agree with the graphemes of the case. A failing case prints its index.
 test "official_grapheme_break_test" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let cases = grapheme_break_cases()
         let src = "fn sep(n: Int) -> String { if n < 0 { \",\" } else { \"\" } }\n\nfn check(n: Int, s: String, want: String, len: Int) {\n  got = String.join(String.chars(s), \"\\u{1f}\")\n  split = String.join(String.split(s, sep(n)), \"\\u{1f}\")\n  if got == want && split == want && String.length(s) == len {\n    ()\n  } else {\n    print(Int.to_string(n))\n  }\n}\n\nfn main() {\n"
         for i in 0..cases.len() {

@@ -132,7 +132,7 @@ pub fn Writer.assign(mut w: Writer, lhs: str, rhs: str) {
 pub fn Writer.decl(mut w: Writer, ty: str, name: str, init: Option<str>) {
     let sep: str = if ty.ends_with("*") { "" } else { " " }
     match init {
-        .Some(init) => w.line("$ty$sep$name = $init;")
+        .Some(value) => w.line("$ty$sep$name = $value;")
         .None => w.line("$ty$sep$name;")
     }
 }

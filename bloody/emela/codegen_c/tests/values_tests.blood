@@ -132,9 +132,7 @@ pub fn alloc_report(stderr: str) -> str {
 /// same output and exit status with it on and off, and with the LIR passes on and off.
 test "values_change_nothing_observable" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let src = "import Std.Array.{Array}\n${emela.codegen_c.tests.common.PRELUDE}$PROGRAM"
         let boxed_off = values_run(mut tc, "values-off-noopt", src, false, false)
         let boxed_on = values_run(mut tc, "values-on-noopt", src, false, true)
@@ -156,9 +154,7 @@ test "values_change_nothing_observable" {
 /// elements. A list of the same records boxes each one, because a list element is a reference.
 test "an_array_of_records_allocates_no_object_per_element" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let body = r##"
 type Body(x: Float, y: Float, mass: Float)
 
@@ -204,9 +200,7 @@ fn main() {
 /// prints the same as the boxed form.
 test "a_fixed_record_read_leaves_the_loop" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let body = r##"
 type Point(x: Int, y: Int)
 

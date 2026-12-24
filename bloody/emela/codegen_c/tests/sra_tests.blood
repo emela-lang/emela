@@ -24,9 +24,7 @@ priv fn same(got: emela.codegen_c.tests.common.Run, expected: emela.codegen_c.te
 
 test "a_non_escaping_tuple_matches_its_scalar_form" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let prelude = emela.codegen_c.tests.common.PRELUDE
         let tuple = "$prelude
 fn add(a: Int, b: Int) -> Int {
@@ -61,9 +59,7 @@ fn main() {
 
 test "the_field_evaluation_order_is_kept" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let prelude = emela.codegen_c.tests.common.PRELUDE
         let tuple = "$prelude
 fn f() -> Int {

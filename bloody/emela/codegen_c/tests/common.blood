@@ -109,11 +109,10 @@ pub fn toolchain() -> Option<Toolchain> needs { std.sys.Env, std.sys.Process, st
     }
     let cmd = std.sys.command(cc)
     std.sys.arg(mut cmd, "--version")
-    let out = std.sys.Process.run_status(cmd) catch {
-        _ => {
-            std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
-            return .None
-        }
+    let started: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = started else {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+        return .None
     }
     if !succeeded(out.status) {
         std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
@@ -122,6 +121,20 @@ pub fn toolchain() -> Option<Toolchain> needs { std.sys.Env, std.sys.Process, st
     let tc = Toolchain { cc, version: out.stdout }
     tc.sanitizers = sanitizers(tc)
     .Some(tc)
+}
+
+/// [[emela.codegen_c.tests.common.toolchain]], failing the test without a C compiler. The Rust
+/// tests return early and pass then; a Blood test whose every check sits behind such a return is
+/// refused by the lint `conditional_assert` (`friction/codegen_c.md`), so a missing cc is a
+/// failure here, as a missing node is for the JS tests.
+pub fn require() -> Toolchain needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.r#test.Asserts } {
+    match toolchain() {
+        .Some(tc) => tc
+        .None => {
+            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+            Toolchain { cc: "cc", version: "" }
+        }
+    }
 }
 
 /// A file in a cache that the test processes share, named by `stem`, a hash of the C compiler,
@@ -201,8 +214,9 @@ pub fn sanitizers(tc: Toolchain) -> Option<str> needs { std.sys.Fs, std.sys.Proc
 pub fn run_with_timeout(command: std.sys.Command, limit_ms: u64) -> Option<std.sys.Output> needs { std.sys.Process } {
     let cmd = command.clone()
     cmd.timeout_ns = limit_ms * 1000000
-    let out = std.sys.Process.run_status(cmd) catch {
-        _ => return .None
+    let started: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    let .Ok(out) = started else {
+        return .None
     }
     if out.timed_out {
         return .None

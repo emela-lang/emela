@@ -116,6 +116,7 @@ pub fn compile_with_lir(core: emela.core.Module, entry: Entry, optimize: bool, l
 /// out of memory. A test builds a program both ways to compare them.
 ///
 /// The LIR pass flags are `emela.lir.opt.Options.default()` (the M3 memory passes on).
+/// Rust takes the two flags positionally too; the lint `bool_param_flag` asks for a struct.
 pub fn compile_with_values(core: emela.core.Module, entry: Entry, optimize: bool, values: bool) -> Result<COutput, Vec<CError>> {
     compile_with_values_and_lir(core, entry, optimize, values, emela.lir.opt.Options.default())
 }

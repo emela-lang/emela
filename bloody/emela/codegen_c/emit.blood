@@ -699,16 +699,16 @@ pub fn Emitter.seq(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, m
 pub fn Emitter.term(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function, mut cx: Cx, term: emela.lir.Term, y: Option<Yield>) {
     match term {
         .Yield(v) => {
-            let .Some(y) = y else {
+            let .Some(target) = y else {
                 e.internal("yield without a target in ${f.name}")
                 return
             }
-            if y.dst is .Some(dst) && v is .Some(v) {
+            if target.dst is .Some(dst) && v is .Some(v) {
                 let v = e.operand(v)
                 cx.w.assign(var(dst), v)
             }
-            if !y.falls {
-                cx.goto(y.end)
+            if !target.falls {
+                cx.goto(target.end)
             }
         }
         .Return(v) => match v {
@@ -986,8 +986,8 @@ pub fn Emitter.alloc(mut e: Emitter, m: emela.lir.Module, f: emela.lir.Function,
     let target = var(d)
     cx.w.assign(target, emela.codegen_c.writer.call("em_alloc", ["&em_d$desc", "$n"]))
     let slot: u64 = 0
-    if first is .Some(first) {
-        cx.w.assign("$target->slots[0]", first)
+    if first is .Some(word) {
+        cx.w.assign("$target->slots[0]", word)
         slot = 1
     }
     for a in args {
@@ -1139,7 +1139,7 @@ pub fn Emitter.elem_refs(e: Emitter, m: emela.lir.Module, f: emela.lir.Function,
 /// references or not).
 pub fn Emitter.array_of(mut e: Emitter, m: emela.lir.Module, ty: Option<emela.core.TypeId>) -> str {
     let elem: Option<emela.core.TypeId> = match ty {
-        .Some(ty) => match m.core.ty(ty) {
+        .Some(array) => match m.core.ty(array) {
             .Array(elem) => .Some(elem)
             _ => .None
         }

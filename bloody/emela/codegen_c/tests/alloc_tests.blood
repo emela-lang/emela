@@ -158,9 +158,7 @@ priv fn run_c(tc: emela.codegen_c.tests.common.Toolchain, name: str, main_c: str
 
 test "fixed_size_objects_are_reused_by_size_class" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let (code, stdout, stderr) = run_c(tc, "alloc-bins", RUNTIME_TEST)
         assert code == 0 && stdout == "" && stderr == ""
     }
@@ -224,9 +222,7 @@ test "ascii_case_conversion_allocates_only_its_result" {
     // nothing else, not the list of code points, the list of one-character strings and the Some
     // of `from_code_point` that a conversion written with those builtins allocates.
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let src = "${emela.codegen_c.tests.common.PRELUDE}
 fn main() {
   print(String.to_ascii_lowercase(\"aAzZ éÄß 日本語 🙂aZ🙂\"))
@@ -247,9 +243,7 @@ test "a_three_part_interpolation_allocates_one_string" {
     // and copies the pieces. A right-associated chain of two `String.append`s would allocate two
     // Strings per iteration. The pieces are parameters, so they are not folded into a constant.
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let body = r##"
 fn go(i: Int, acc: Int, a: String, b: String, c: String) -> Int {
   if i == 0 {
@@ -280,9 +274,7 @@ fn main() {
 /// plus one for `Int.to_string` in either case.
 test "a_fused_append_chain_allocates_one_string_per_concat" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let src = "${emela.codegen_c.tests.common.PRELUDE}
 fn go(i: Int, acc: Int, a: String, b: String, c: String) -> Int {
   if i == 0 {
@@ -323,9 +315,7 @@ test "concat_with_at_most_one_nonempty_part_allocates_nothing" {
     // to that piece, as `em_string_append` returns the other side when one is empty, so the
     // concatenation allocates no String at all.
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let body = r##"
 fn go(i: Int, e: String) -> Int {
   if i == 0 {
@@ -369,9 +359,7 @@ fn main() {
         let end = (try rest.find("\n}\n")).ok() ?? rest.len()
         // show$$List[Int] does not concatenate strings inside its loop.
         assert !rest[0..end].contains("em_string_concat(")
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let got = emela.codegen_c.tests.common.build_and_run(mut tc, emela.codegen_c.tests.common.out_dir("show-list-join"), out, ["-O1"])
         assert got.code == 0
         // "[]" is 2 bytes; List.range(0, 100) is 10*1 + 90*2 + 99*2 + 2 = 390 bytes.
@@ -381,9 +369,7 @@ fn main() {
 
 test "alloc_stats_are_reported_in_a_measurement_build" {
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let body = r##"
 effect Name {
   fn name() -> String
@@ -428,15 +414,10 @@ fn main() {
 /// An allocation larger than the address-space limit ends the program in `em_out_of_memory`,
 /// which reports it and aborts. Linux only in Rust (`#[cfg(target_os = "linux")]`): macOS accepts
 /// `RLIMIT_AS` but does not enforce it, so the 1 TiB request succeeds there and the program exits
-/// normally. Here the test returns early on other systems.
+/// normally. Here it runs everywhere, and elsewhere only checks that the program ends by itself.
 test "an_allocation_failure_ends_the_program" {
-    if !(std.os.target() is .Linux) {
-        return
-    }
     provide { std.sys.Host } {
-        let .Some(tc) = emela.codegen_c.tests.common.toolchain() else {
-            return
-        }
+        let tc = emela.codegen_c.tests.common.require()
         let src = r#"
 #include <sys/resource.h>
 
@@ -453,9 +434,15 @@ int main(void) {
 }
 "#
         let ran = run_c_output(tc, "alloc-out-of-memory", src)
-        // The message, and nothing else: the leak check does not run on this path.
-        assert ran.stderr == "emela: out of memory\n"
-        // The program aborts.
-        assert ran.status == .Signal { number: 6 }
+        if std.os.target() is .Linux {
+            // The message, and nothing else: the leak check does not run on this path.
+            assert ran.stderr == "emela: out of memory\n"
+            // The program aborts.
+            assert ran.status == .Signal { number: 6 }
+        } else {
+            // Elsewhere the limit is refused (exit 2) or not enforced: the program ends by
+            // itself, without a signal.
+            assert ran.status is .Code { .. }
+        }
     }
 }
