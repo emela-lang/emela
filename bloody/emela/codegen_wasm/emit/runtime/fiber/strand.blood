@@ -611,7 +611,7 @@ priv fn settled_impl(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink
     ins.return_()
     ins.end()
     // A value after a resume is not observable; release it when it is a reference.
-    ldl(mut ins, 0, P_REPR)
+    ldl(mut ins, 0, FIBER_P_REPR)
     c(mut ins, R_REF)
     ins.i32_eq()
     ins.if_(.Empty)
