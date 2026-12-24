@@ -42,10 +42,24 @@ let json = r.to_json()                                // serde_json::to_string_p
   tree in `bwit_parser.ast`, `Resolver` and `UnresolvedPackage(Group)`, `toposort`,
   `ComponentName`/`NameScope` (strong uniqueness of names), `Cloner`.
 
-The component-model side added by `bwit_component`'s needs (see their files): `abi.blood`
-(flat types and wasm signatures), `live.blood` (`LiveTypes`), `resolve_names.blood`,
-`component_types.blood` (reading component type sections), `decoding.blood` (`decode_world`) and
-`merge.blood` (`Resolve.merge`, `merge_worlds`).
+The component-model side, which `bwit_component` builds on:
+
+- `abi.blood` (`abi.rs`): `WasmType`, `WasmSignature`, `AbiVariant`,
+  `r.wasm_signature(variant, func)` and `r.push_flat(ty, mut flat)`.
+- `live.blood` (`live.rs`): `LiveTypes` (`add_interface`, `add_world`, `add_world_item`,
+  `add_func`, `add_type`, `add_type_id`); `set.items` lists the types after what they refer to.
+- `resolve_names.blood`: `implements_interface`, `version_suffix_of`, `external_id_value`.
+- `decoding.blood` (`decoding.rs`): `decode_world(bytes) -> (Resolve, WorldId)` for a world
+  encoded by `wit-component`'s metadata (fails with `DecodeError`), and `parse_component_name`.
+  `wasmparser`'s validator records which type every index stands for; `TypeSpace` records the
+  same identities for the declarations a WIT encoding uses (aliases from `(eq i)` exports, fresh
+  resources from `(sub resource)`, outer and instance-export aliases).
+  `component_types.blood` reads the type, export and custom sections it needs
+  (`read_component_types`).
+- `merge.blood` (`Resolve::merge`, `Resolve::merge_worlds`): `r.merge(move other) -> MergeRemap`
+  and `r.merge_worlds(from, into)` for resolves that share no package name and worlds whose items
+  are interfaces named by id, which is what `wit-component` meets for one core module; anything
+  else fails with `MergeError` saying it is not supported.
 
 ## Coverage
 
@@ -57,7 +71,8 @@ setters, `@since`/`@unstable`/`@deprecated`/`@external-id`, docs), `ast/resolve.
 `resolve/mod.rs` and `resolve/fs.rs`: package sorting, `Remap::append` with feature gates,
 foreign dependencies, includes and world elaboration, `select_world` and the queries above.
 
-Not ported: reading encoded packages (`.wasm`/`.wat` in `push_path`), `importize`/`exportize`,
+Not ported: decoding of encoded packages other than a `wit-component` world (`decode`,
+`decode_reader`, `.wasm`/`.wat` in `push_path`), merging of overlapping packages, `importize`/`exportize`,
 `merge_world_imports_based_on_semver`, `wasm_import_name`/`wasm_export_name`, nominal type ids,
 `sizealign`, `ItemName`, `PackageSources`. Outside ASCII, the lexer uses Unicode
 `Alphabetic`/`Alphanumeric` where Rust uses `XID_Start`/`XID_Continue`. Interface, dependency, URL
@@ -66,7 +81,7 @@ produces them there).
 
 ## Tests
 
-`blood test pkg/bwit_parser` (21 tests):
+`blood test pkg/bwit_parser` (24 tests):
 
 - `emela_worlds_tests.blood`: the vendored WASI 0.3 WIT in `testdata/wit` with 64 world
   variants (optional imports of environment, random, clocks, file system; command or HTTP
@@ -79,9 +94,13 @@ produces them there).
   `testdata/ui`).
 - `resolve_tests.blood`: the `select_world*` tests of `resolve/mod.rs` and the exact messages
   of `select_world` and `push_str` failures; `toposort_tests.blood` and `lex_tests.blood`: the
-  unit tests of `ast/toposort.rs` and `ast/lex.rs`.
+  unit tests of `ast/toposort.rs` and `ast/lex.rs`; `live_tests.blood`: the unit tests of
+  `live.rs`.
+- `decode_world`, `merge`, `merge_worlds` and `wasm_signature` are checked by `bwit_component`'s
+  parity tests: for the 64 worlds the decoded and the merged resolves give `wit-component`'s JSON
+  and every core module validates against its world.
 
 `testdata/wit`, `resolve.txt` and `resolve-63.json` are written by a Rust program pinned to
-`wit-parser` 0.261 (`fixtures` subcommand of the golden harness kept outside the repository,
-`~/.cache/bloody-emela/wit-golden`: `cargo run --release -- fixtures <bloody dir>`); the WIT
+`wit-parser` 0.261 (`bwit_component/gen/wit-golden`, see its README:
+`cargo gc run --release -- fixtures <bloody dir>`); the WIT
 files are vendored from wasmtime's p3 WIT (Apache-2.0 WITH LLVM-exception, `testdata/wit/LICENSE`).
