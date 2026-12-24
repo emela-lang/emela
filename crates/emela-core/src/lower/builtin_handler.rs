@@ -108,7 +108,7 @@ impl Lowerer<'_> {
             "<deferred>" => "Std.Deferred.Deferred",
             "<queue>" => "Std.Queue.Queue",
             "<semaphore>" => "Std.Semaphore.Semaphore",
-            // Y, I and A: the E and R of the effect are not in the types of the runtime object.
+            // Y, I and A: the E of the effect is not in the types of the runtime object.
             "<generator>" => {
                 let ty = self.runtime_cell("Std.Generator.Generator", args[..3].to_vec());
                 return Some(OpDef::new(CELL_OP, Vec::new(), ty));
@@ -343,7 +343,7 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Generator, "next") => self.next_value(op, cell, params[0])?,
-            (Builtin::Yield, "yield_") => fiber(FiberOp::Yield, vec![c(), p(0)]),
+            (Builtin::Yield, "yield") => fiber(FiberOp::Yield, vec![c(), p(0)]),
             _ => return None,
         })
     }

@@ -182,6 +182,8 @@ pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
 /// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
 /// handler without a constructor; for the others from 0.30.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
+/// Yield in the R of a release (Experimental `generator`).
+pub const RELEASE_YIELDS: &str = "E4016";
 /// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
 /// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.

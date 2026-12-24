@@ -1594,18 +1594,18 @@ pub enum FiberOp {
     /// the body (`lower/generator.rs`). The value is a generator that has not started.
     Generator,
     /// `next(input)` of a Generator without its result (`[api.std.generator]`).
-    /// `[generator, input]`. Runs the body on the current fiber until it yields or ends. The value
-    /// is Prelude's Option: `Some` of what it yielded, `None` when it ended. A defect if the body
-    /// already ended or is running.
+    /// `[generator, input]`. Runs the body, on a fiber of its own, until it or a task inside it
+    /// yields, or until it ends. The value is Prelude's Option: `Some` of what was yielded, `None`
+    /// when it ended, also when it had ended before. Calls at the same time wait in order.
     GeneratorNext,
-    /// The value the body ended with, right after `GeneratorNext` returned `None`.
+    /// The value the body ended with, once `GeneratorNext` returned `None`.
     /// `[generator]`. `fails` tells whether the body's E is not empty. Not a suspension point.
     GeneratorResult { fails: bool },
-    /// `yield value` (`[api.std.generator]`). `[generator, value]`. Stops the body; the value is
-    /// the input of the `next` that continues it.
+    /// `yield value` (`[api.std.generator]`). `[generator, value]`. Stops the code that yields; the
+    /// value is the input of the `next` that continues it.
     Yield,
-    /// The release of a Generator (`[api.std.generator]`). `[generator]`. Unwinds a stopped body
-    /// as interrupted. The value is `()`.
+    /// The release of a Generator (`[api.std.generator]`). `[generator]`. Unwinds a body
+    /// that has not ended as interrupted. The value is `()`.
     GeneratorClose,
 }
 
