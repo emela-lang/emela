@@ -9,14 +9,28 @@
 /// carrying the state the rules need: the previous `Grapheme_Cluster_Break` class, the
 /// `Extended_Pictographic` run of GB11, the regional indicator run of GB12/GB13, and the
 /// `Indic_Conjunct_Break` chain of GB9c.
-///
-/// Pending: the port of `emit/runtime/text/unicode.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.text.unicode
 
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "text/unicode.rs"
+/// The `Grapheme_Cluster_Break` classes (the numbers in `unicode_tables`). `Other` is the
+/// default 0 and is not named.
+priv const CR: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CR.to_i32()
+priv const LF: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LF.to_i32()
+priv const CONTROL: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_CONTROL.to_i32()
+priv const EXTEND: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_EXTEND.to_i32()
+priv const ZWJ: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_ZWJ.to_i32()
+priv const REGIONAL_INDICATOR: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_REGIONAL_INDICATOR.to_i32()
+priv const PREPEND: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_PREPEND.to_i32()
+priv const SPACING_MARK: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_SPACING_MARK.to_i32()
+priv const L: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_L.to_i32()
+priv const V: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_V.to_i32()
+priv const T: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_T.to_i32()
+priv const LV: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LV.to_i32()
+priv const LVT: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB_LVT.to_i32()
+
+/// The `Indic_Conjunct_Break` classes (the numbers in `unicode_tables`).
+priv const INCB_CONSONANT: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_CONSONANT.to_i32()
+priv const INCB_LINKER: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_LINKER.to_i32()
+priv const INCB_EXTEND: i32 = emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB_EXTEND.to_i32()
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -33,16 +47,650 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/text/unicode.rs
-    []
+    match name {
+        // lo, hi, mid, start, packed
+        "unicode_class" => emela.codegen_wasm.emit.runtime.i32s(5)
+        // n, i, cp, cls, prev, ep, ri, chain, cur, brk, next_ep, ep_char
+        "grapheme_end" => emela.codegen_wasm.emit.runtime.i32s(12)
+        // n, i, count
+        "str_grapheme_count" => emela.codegen_wasm.emit.runtime.i32s(3)
+        // n, start, end, head, last, segment, cell
+        "str_grapheme_chars" => emela.codegen_wasm.emit.runtime.i32s(7)
+        _ => []
+    }
+}
+
+/// The property tables, in the order `setup` writes them (Rust `TABLES`, an array of names and
+/// ranges: Blood keeps the pair as an enum whose companions give each).
+@derive(Copy, Eq)
+priv enum Table {
+    Gcb
+    ExtendedPictographic
+    Incb
+}
+
+/// The tables in the order `setup` writes them.
+priv const TABLES: [Table; 3] = [.Gcb, .ExtendedPictographic, .Incb]
+
+/// The name of the table in `Builder.rt_data`.
+priv fn Table.name(t: Table) -> str {
+    match t {
+        .Gcb => "unicode.gcb"
+        .ExtendedPictographic => "unicode.extended_pictographic"
+        .Incb => "unicode.incb"
+    }
+}
+
+/// The number of ranges in the table. (A function cannot return a view of a `const` array of
+/// another length in each arm, so the table is read entry by entry.)
+priv fn Table.len(t: Table) -> u64 {
+    match t {
+        .Gcb => emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB.len()
+        .ExtendedPictographic => emela.codegen_wasm.emit.runtime.text.unicode_tables.EXTENDED_PICTOGRAPHIC.len()
+        .Incb => emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB.len()
+    }
+}
+
+/// The `(first, last, class)` range at `i` of the table.
+priv fn Table.range(t: Table, i: u64) -> (u32, u32, u8) {
+    match t {
+        .Gcb => emela.codegen_wasm.emit.runtime.text.unicode_tables.GCB[i]
+        .ExtendedPictographic => emela.codegen_wasm.emit.runtime.text.unicode_tables.EXTENDED_PICTOGRAPHIC[i]
+        .Incb => emela.codegen_wasm.emit.runtime.text.unicode_tables.INCB[i]
+    }
+}
+
+/// The runtime functions the IR calls that reach `grapheme_end` (`str_split` does for an empty
+/// separator). A new runtime function that calls into this module from outside is added here.
+priv const ENTRIES: [str; 3] = ["str_grapheme_count", "str_grapheme_chars", "str_split"]
+
+/// Writes the three property tables into static data and records their offsets.
+///
+/// The entries are `(first, last | class << 24)`; `last` is at most `0x10FFFF`, so the class
+/// fits in the high byte of the second word.
+///
+/// The tables are about 10 KB, so they are written only when the program calls a function in
+/// `ENTRIES`. Otherwise the grapheme functions are unreachable and read base 0.
+pub fn setup(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
+    let any = false
+    for name in ENTRIES {
+        if b.rt_used.contains(name) {
+            any = true
+        }
+    }
+    if !any {
+        return
+    }
+    for table in TABLES {
+        let off = b.alloc_static(table.len().to_u32() * 8)
+        for i in 0..table.len() {
+            let (first, last, class) = table.range(i)
+            let at = off + i.to_u32() * 8
+            b.write_u32(at, first)
+            b.write_u32(at + 4, last | (class.to_u32() << 24))
+        }
+        b.rt_data.insert(table.name(), off)
+    }
+}
+
+/// Pushes the arguments of `unicode_class` for the table and `cp` (local 0), and calls it.
+///
+/// A code point below the first range has class 0 without a search; for the
+/// `Extended_Pictographic` and `InCB` tables that covers ASCII.
+priv fn lookup(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, table: Table) {
+    let first: u32 = if table.len() > 0 {
+        let (start, _, _) = table.range(0)
+        start
+    } else {
+        0
+    }
+    if first > 0 {
+        ins.local_get(0)
+        ins.i32_const(first.to_i32())
+        ins.i32_lt_u()
+        ins.if_(.Empty)
+        ins.i32_const(0)
+        ins.return_()
+        ins.end()
+    }
+    let base = b.rt_data.lookup(table.name()) ?? 0
+    ins.i32_const(base.to_i32())
+    ins.i32_const(table.len().to_i32())
+    ins.local_get(0)
+    ins.call(emela.codegen_wasm.emit.runtime.rt(mut b, "unicode_class"))
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "unicode_class" => unicode_class(mut ins)
+        "gcb_of" => gcb_of(mut b, mut ins)
+        "ext_pict_of" => ext_pict_of(mut b, mut ins)
+        "incb_of" => incb_of(mut b, mut ins)
+        "grapheme_end" => grapheme_end(mut b, mut ins)
+        "str_grapheme_count" => str_grapheme_count(mut b, mut ins)
+        "str_grapheme_chars" => str_grapheme_chars(mut b, mut ins)
+        _ => return false
+    }
+    true
 }
 
-/// Writes the static data of the module before any runtime body is emitted.
-pub fn setup(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
-    b.pending("pending: port emit/runtime/text/unicode.rs")
+/// Pushes `local == value`.
+priv fn local_eq(mut ins: bwasm.Sink, local: u32, value: i32) {
+    ins.local_get(local)
+    ins.i32_const(value)
+    ins.i32_eq()
+}
+
+/// Pushes whether `local` is one of `values`.
+priv fn local_in(mut ins: bwasm.Sink, local: u32, values: [i32]) {
+    for i in 0..values.len() {
+        local_eq(mut ins, local, values[i])
+        if i > 0 {
+            ins.i32_or()
+        }
+    }
+}
+
+/// Pushes the class of `cp` in the table at `base` with `count` entries, or 0 if no range has it.
+///
+/// The entries are `(first, last | class << 24)`, sorted by `first`. The search finds the last
+/// entry whose `first` is at most `cp`; `cp` is in that range when it is at most `last`.
+priv fn unicode_class(mut ins: bwasm.Sink) {
+    let lo: u32 = 3
+    let hi: u32 = 4
+    let mid: u32 = 5
+    let start: u32 = 6
+    let packed: u32 = 7
+    ins.i32_const(0)
+    ins.local_set(lo)
+    ins.local_get(1)
+    ins.local_set(hi)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(lo)
+    ins.local_get(hi)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(lo)
+    ins.local_get(hi)
+    ins.i32_add()
+    ins.i32_const(1)
+    ins.i32_shr_u()
+    ins.local_set(mid)
+    // `(base + mid * 8).first`
+    ins.local_get(0)
+    ins.local_get(mid)
+    ins.i32_const(3)
+    ins.i32_shl()
+    ins.i32_add()
+    ins.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    ins.local_set(start)
+    ins.local_get(start)
+    ins.local_get(2)
+    ins.i32_le_u()
+    ins.if_(.Empty)
+    ins.local_get(mid)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(lo)
+    ins.else_()
+    ins.local_get(mid)
+    ins.local_set(hi)
+    ins.end()
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(lo)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.return_()
+    ins.end()
+    ins.local_get(lo)
+    ins.i32_const(1)
+    ins.i32_sub()
+    ins.local_set(mid)
+    // `(base + mid * 8).packed`
+    ins.local_get(0)
+    ins.local_get(mid)
+    ins.i32_const(3)
+    ins.i32_shl()
+    ins.i32_add()
+    ins.i32_load(emela.codegen_wasm.emit.mem(4, 4))
+    ins.local_set(packed)
+    ins.local_get(2)
+    ins.local_get(packed)
+    ins.i32_const(0x00FFFFFF)
+    ins.i32_and()
+    ins.i32_le_u()
+    ins.if_(.Result(.I32))
+    ins.local_get(packed)
+    ins.i32_const(24)
+    ins.i32_shr_u()
+    ins.else_()
+    ins.i32_const(0)
+    ins.end()
+}
+
+/// The `Grapheme_Cluster_Break` class of `cp` (UAX #29).
+///
+/// ASCII is computed without a search: CR, LF, `Control` below 0x20 and at 0x7F, `Other`
+/// elsewhere.
+priv fn gcb_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.local_get(0)
+    ins.i32_const(0x80)
+    ins.i32_lt_u()
+    ins.if_(.Empty)
+    ins.i32_const(CR)
+    ins.i32_const(LF)
+    ins.i32_const(CONTROL)
+    ins.i32_const(0)
+    ins.local_get(0)
+    ins.i32_const(0x20)
+    ins.i32_lt_u()
+    local_eq(mut ins, 0, 0x7F)
+    ins.i32_or()
+    ins.select()
+    local_eq(mut ins, 0, 0x0A)
+    ins.select()
+    local_eq(mut ins, 0, 0x0D)
+    ins.select()
+    ins.return_()
+    ins.end()
+    ins.local_get(0)
+    ins.i32_const(0xAC00)
+    ins.i32_ge_u()
+    ins.local_get(0)
+    ins.i32_const(0xD7A3)
+    ins.i32_le_u()
+    ins.i32_and()
+    ins.if_(.Empty)
+    // A Hangul syllable is `LV` when its index is 0 mod 28, `LVT` otherwise.
+    ins.local_get(0)
+    ins.i32_const(0xAC00)
+    ins.i32_sub()
+    ins.i32_const(28)
+    ins.i32_rem_u()
+    ins.i32_eqz()
+    ins.if_(.Result(.I32))
+    ins.i32_const(LV)
+    ins.else_()
+    ins.i32_const(LVT)
+    ins.end()
+    ins.return_()
+    ins.end()
+    lookup(mut b, mut ins, .Gcb)
+}
+
+/// The `Extended_Pictographic` property of `cp`: 1 or 0 (the class in the table is always 1).
+priv fn ext_pict_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    lookup(mut b, mut ins, .ExtendedPictographic)
+}
+
+/// The `Indic_Conjunct_Break` class of `cp`: `INCB_CONSONANT`, `INCB_LINKER`, `INCB_EXTEND` or 0.
+priv fn incb_of(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    lookup(mut b, mut ins, .Incb)
+}
+
+/// `grapheme_end(s, start)`: the byte offset where the cluster that starts at `start` ends.
+priv fn grapheme_end(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 2
+    let i: u32 = 3
+    let cp: u32 = 4
+    let cls: u32 = 5
+    let prev: u32 = 6
+    let ep: u32 = 7
+    let ri: u32 = 8
+    let chain: u32 = 9
+    let cur: u32 = 10
+    let brk: u32 = 11
+    let next_ep: u32 = 12
+    let ep_char: u32 = 13
+    let utf8_cp = emela.codegen_wasm.emit.runtime.rt(mut b, "utf8_cp")
+    let gcb_of = emela.codegen_wasm.emit.runtime.rt(mut b, "gcb_of")
+    let incb_of = emela.codegen_wasm.emit.runtime.rt(mut b, "incb_of")
+    let ext_pict_of = emela.codegen_wasm.emit.runtime.rt(mut b, "ext_pict_of")
+    let state = BreakState {
+        prev: prev,
+        cls: cls,
+        ep: ep,
+        ri: ri,
+        chain: chain,
+        cur: cur,
+        ep_char: ep_char,
+    }
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.local_get(1)
+    ins.local_set(i)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.if_(.Empty)
+    ins.local_get(n)
+    ins.return_()
+    ins.end()
+    // The state after the first code point of the cluster.
+    ins.local_get(0)
+    ins.local_get(i)
+    ins.call(utf8_cp)
+    ins.local_set(cp)
+    ins.local_get(cp)
+    ins.call(gcb_of)
+    ins.local_set(cls)
+    ins.local_get(cls)
+    ins.local_set(prev)
+    ins.local_get(cp)
+    ins.call(ext_pict_of)
+    ins.local_set(ep)
+    local_eq(mut ins, cls, REGIONAL_INDICATOR)
+    ins.local_set(ri)
+    ins.local_get(cp)
+    ins.call(incb_of)
+    ins.i32_const(INCB_CONSONANT)
+    ins.i32_eq()
+    ins.local_set(chain)
+    advance(mut ins, i, cp)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(i)
+    ins.call(utf8_cp)
+    ins.local_set(cp)
+    ins.local_get(cp)
+    ins.call(gcb_of)
+    ins.local_set(cls)
+    // The rules read `InCB` only after a consonant and a linker (GB9c), and
+    // `Extended_Pictographic` only after an emoji's ZWJ (GB11); look them up here only then.
+    lookup_when(mut ins, chain, 2, true, cp, incb_of, cur)
+    lookup_when(mut ins, ep, 2, true, cp, ext_pict_of, ep_char)
+    // GB999 breaks; the rules below say when not to.
+    ins.i32_const(1)
+    ins.local_set(brk)
+    // GB3: CR x LF.
+    local_eq(mut ins, prev, CR)
+    local_eq(mut ins, cls, LF)
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.local_set(brk)
+    ins.else_()
+    // GB4 and GB5: break before and after Control, CR and LF.
+    local_in(mut ins, prev, [CONTROL, CR, LF])
+    local_in(mut ins, cls, [CONTROL, CR, LF])
+    ins.i32_or()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(brk)
+    ins.else_()
+    no_break_rules(mut ins, state)
+    ins.if_(.Empty)
+    ins.i32_const(0)
+    ins.local_set(brk)
+    ins.end()
+    ins.end()
+    ins.end()
+    ins.local_get(brk)
+    ins.if_(.Empty)
+    ins.local_get(i)
+    ins.return_()
+    ins.end()
+    // No break: the current code point joins the cluster, so fold it into the state, with the
+    // properties the rules did not look up.
+    lookup_when(mut ins, chain, 2, false, cp, incb_of, cur)
+    lookup_when(mut ins, ep, 2, false, cp, ext_pict_of, ep_char)
+    // GB11: remember `Extended_Pictographic Extend*` and then the ZWJ.
+    ins.local_get(ep_char)
+    ins.local_set(next_ep)
+    local_eq(mut ins, cls, EXTEND)
+    local_eq(mut ins, ep, 1)
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(next_ep)
+    ins.end()
+    local_eq(mut ins, cls, ZWJ)
+    local_eq(mut ins, ep, 1)
+    ins.i32_and()
+    ins.if_(.Empty)
+    ins.i32_const(2)
+    ins.local_set(next_ep)
+    ins.end()
+    ins.local_get(next_ep)
+    ins.local_set(ep)
+    // GB12/GB13: the length of the run of regional indicators ending here.
+    local_eq(mut ins, cls, REGIONAL_INDICATOR)
+    ins.if_(.Empty)
+    ins.local_get(ri)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(ri)
+    ins.else_()
+    ins.i32_const(0)
+    ins.local_set(ri)
+    ins.end()
+    // GB9c: `Consonant [Extend Linker]* Linker [Extend Linker]*` before the next Consonant.
+    local_eq(mut ins, cur, INCB_CONSONANT)
+    ins.if_(.Empty)
+    ins.i32_const(1)
+    ins.local_set(chain)
+    ins.else_()
+    ins.local_get(chain)
+    ins.i32_const(1)
+    ins.i32_ge_u()
+    local_in(mut ins, cur, [INCB_LINKER, INCB_EXTEND])
+    ins.i32_and()
+    ins.if_(.Empty)
+    local_eq(mut ins, cur, INCB_LINKER)
+    ins.if_(.Empty)
+    ins.i32_const(2)
+    ins.local_set(chain)
+    ins.end()
+    ins.else_()
+    ins.i32_const(0)
+    ins.local_set(chain)
+    ins.end()
+    ins.end()
+    ins.local_get(cls)
+    ins.local_set(prev)
+    advance(mut ins, i, cp)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(n)
+}
+
+/// `dst = f(cp)` when `local == value` is `when`; otherwise, with `when` true, `dst = 0`.
+///
+/// The pair of calls with `when` true and then false looks the property up exactly once.
+priv fn lookup_when(mut ins: bwasm.Sink, local: u32, value: i32, when: bool, cp: u32, f: u32, dst: u32) {
+    local_eq(mut ins, local, value)
+    if !when {
+        ins.i32_eqz()
+    }
+    ins.if_(.Empty)
+    ins.local_get(cp)
+    ins.call(f)
+    ins.local_set(dst)
+    if when {
+        ins.else_()
+        ins.i32_const(0)
+        ins.local_set(dst)
+    }
+    ins.end()
+}
+
+/// The locals of `grapheme_end` that the rules read.
+@derive(Copy)
+priv struct BreakState {
+    prev: u32,
+    cls: u32,
+    /// GB11: 0 none, 1 after `Extended_Pictographic Extend*`, 2 after its ZWJ.
+    ep: u32,
+    /// GB12/GB13: the length of the regional indicator run ending at `prev`.
+    ri: u32,
+    /// GB9c: 0 none, 1 after a consonant, 2 after a consonant and a linker.
+    chain: u32,
+    cur: u32,
+    /// `Extended_Pictographic` of the current code point: 1 or 0.
+    ep_char: u32,
+}
+
+/// Pushes whether GB6 to GB13 say "no break" between `prev` and `cls`.
+priv fn no_break_rules(mut ins: bwasm.Sink, state: BreakState) {
+    let prev = state.prev
+    let cls = state.cls
+    let ep = state.ep
+    let ri = state.ri
+    let chain = state.chain
+    let cur = state.cur
+    let ep_char = state.ep_char
+    // GB6: L x (L | V | LV | LVT).
+    local_eq(mut ins, prev, L)
+    local_in(mut ins, cls, [L, V, LV, LVT])
+    ins.i32_and()
+    // GB7: (LV | V) x (V | T).
+    local_in(mut ins, prev, [LV, V])
+    local_in(mut ins, cls, [V, T])
+    ins.i32_and()
+    ins.i32_or()
+    // GB8: (LVT | T) x T.
+    local_in(mut ins, prev, [LVT, T])
+    local_eq(mut ins, cls, T)
+    ins.i32_and()
+    ins.i32_or()
+    // GB9: x (Extend | ZWJ). GB9a: x SpacingMark. GB9b: Prepend x.
+    local_in(mut ins, cls, [EXTEND, ZWJ, SPACING_MARK])
+    ins.i32_or()
+    local_eq(mut ins, prev, PREPEND)
+    ins.i32_or()
+    // GB9c: a consonant after a consonant and a linker, with only Extend/Linker between.
+    local_eq(mut ins, cur, INCB_CONSONANT)
+    local_eq(mut ins, chain, 2)
+    ins.i32_and()
+    ins.i32_or()
+    // GB11: Extended_Pictographic Extend* ZWJ x Extended_Pictographic.
+    local_eq(mut ins, ep, 2)
+    ins.local_get(ep_char)
+    ins.i32_and()
+    ins.i32_or()
+    // GB12/GB13: an even number of regional indicators before this one.
+    local_eq(mut ins, prev, REGIONAL_INDICATOR)
+    local_eq(mut ins, cls, REGIONAL_INDICATOR)
+    ins.i32_and()
+    ins.local_get(ri)
+    ins.i32_const(1)
+    ins.i32_and()
+    ins.i32_and()
+    ins.i32_or()
+}
+
+/// `i += ` the UTF-8 length of `cp`, the code point already decoded at `i`:
+/// `1 + (cp >= 0x80) + (cp >= 0x800) + (cp >= 0x10000)`.
+priv fn advance(mut ins: bwasm.Sink, i: u32, cp: u32) {
+    ins.local_get(i)
+    ins.i32_const(1)
+    ins.i32_add()
+    let bounds: [i32] = [0x80, 0x800, 0x10000]
+    for bound in bounds {
+        ins.local_get(cp)
+        ins.i32_const(bound)
+        ins.i32_ge_u()
+        ins.i32_add()
+    }
+    ins.local_set(i)
+}
+
+/// `String.length`: the number of grapheme clusters.
+priv fn str_grapheme_count(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 1
+    let i: u32 = 2
+    let count: u32 = 3
+    let grapheme_end = emela.codegen_wasm.emit.runtime.rt(mut b, "grapheme_end")
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(i)
+    ins.i32_const(0)
+    ins.local_set(count)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(i)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(i)
+    ins.call(grapheme_end)
+    ins.local_set(i)
+    ins.local_get(count)
+    ins.i32_const(1)
+    ins.i32_add()
+    ins.local_set(count)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(count)
+}
+
+/// `String.chars`: a `List[String]` with one string per grapheme cluster.
+priv fn str_grapheme_chars(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let n: u32 = 1
+    let start: u32 = 2
+    let end: u32 = 3
+    let head: u32 = 4
+    let last: u32 = 5
+    let segment: u32 = 6
+    let cell: u32 = 7
+    let grapheme_end = emela.codegen_wasm.emit.runtime.rt(mut b, "grapheme_end")
+    let str_slice = emela.codegen_wasm.emit.runtime.rt(mut b, "str_slice")
+    let cons = emela.codegen_wasm.emit.runtime.rt(mut b, "cons")
+    let cons_desc = b.cons_ref_desc
+    ins.local_get(0)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR, 4))
+    ins.local_set(n)
+    ins.i32_const(0)
+    ins.local_set(start)
+    ins.i32_const(0)
+    ins.local_set(head)
+    ins.i32_const(0)
+    ins.local_set(last)
+    ins.block(.Empty)
+    ins.loop_(.Empty)
+    ins.local_get(start)
+    ins.local_get(n)
+    ins.i32_ge_u()
+    ins.br_if(1)
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.call(grapheme_end)
+    ins.local_set(end)
+    ins.local_get(0)
+    ins.local_get(start)
+    ins.local_get(end)
+    ins.local_get(start)
+    ins.i32_sub()
+    ins.call(str_slice)
+    ins.local_set(segment)
+    ins.local_get(segment)
+    ins.i32_const(0)
+    ins.i32_const(cons_desc.to_i32())
+    ins.call(cons)
+    ins.local_set(cell)
+    emela.codegen_wasm.emit.runtime.text.string.append_cell(mut ins, head, last, cell)
+    ins.local_get(cell)
+    ins.local_set(last)
+    ins.local_get(end)
+    ins.local_set(start)
+    ins.br(0)
+    ins.end()
+    ins.end()
+    ins.local_get(head)
 }
