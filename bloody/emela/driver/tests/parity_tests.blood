@@ -103,7 +103,13 @@ priv fn entries() -> Vec<str> needs { std.sys.Fs } {
 /// files (`notes`) starts from the same state on JS and on C (the Rust `in_clean_cwd`).
 priv fn clean_cwd(before: [str]) needs { std.sys.Fs } {
     for name in entries() {
-        if !before.contains(name) {
+        let existed = false
+        for b in before {
+            if b == name {
+                existed = true
+            }
+        }
+        if !existed {
             let _ = try std.sys.Fs.remove_tree(name)
         }
     }
@@ -129,7 +135,7 @@ priv fn experimental_of(path: str) -> Vec<str> needs { std.sys.Fs } {
 /// diagnostics that stopped it.
 priv fn run_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Outcome, Stopped> needs { std.sys.Host } {
     let target: emela.driver.Target = if c.is_some() { .Native } else { .Js }
-    let dir = try std.r#test.TempDir.with_prefix("emela-driver-parity") catch {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-parity") catch {
         e => return .Err(Stopped { first_code: .None, messages: ["cannot make a directory: $e"] })
     }
     defer std.r#test.TempDir.close_quiet(move dir)
@@ -143,7 +149,7 @@ priv fn run_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Outcome, Stop
         let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
         let frontend = emela.driver.Lower.default().with_target(target)
         let ran = match c {
-            .Some(c) => provide { emela.driver.Backend.C(c) } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
+            .Some(core_c) => provide { emela.driver.Backend.C(core_c) } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
             .None => provide { emela.driver.Backend.Js } { emela.driver.run(input, mut frontend, options) { _, _ => () } }
         }
         match ran.output {
@@ -163,7 +169,7 @@ priv struct Result1 {
 /// The test results of the project at `path` on JS (`c` `None`) or on C.
 priv fn test_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Vec<Result1>, Stopped> needs { std.sys.Host } {
     let target: emela.driver.Target = if c.is_some() { .Native } else { .Js }
-    let dir = try std.r#test.TempDir.with_prefix("emela-driver-parity-test") catch {
+    let dir = std.r#test.TempDir.with_prefix("emela-driver-parity-test") catch {
         e => return .Err(Stopped { first_code: .None, messages: ["cannot make a directory: $e"] })
     }
     defer std.r#test.TempDir.close_quiet(move dir)
@@ -176,7 +182,7 @@ priv fn test_on(path: str, c: Option<emela.driver.CoreC>) -> Result<Vec<Result1>
         let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
         let frontend = emela.driver.LowerTests.default().with_target(target)
         let tested = match c {
-            .Some(c) => provide { emela.driver.TestBackend.C(c) } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
+            .Some(core_c) => provide { emela.driver.TestBackend.C(core_c) } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
             .None => provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut frontend, options) { _ => () } }
         }
         match tested.report {
@@ -227,9 +233,10 @@ priv fn report(failures: [str]) needs { std.r#test.Asserts } {
 
 test "examples_run_the_same_on_js_and_c" {
     provide { std.sys.Host } {
-        let .Some(c) = c_backend() else {
-            // Rust returns and passes; a missing cc fails here (`friction/codegen_c.md`).
-            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
             return
         }
         let all = examples()
@@ -282,6 +289,7 @@ test "examples_run_the_same_on_js_and_c" {
             }
         }
         report(failures)
+        assert failures.is_empty()
     }
 }
 
@@ -290,9 +298,10 @@ test "examples_run_the_same_on_js_and_c" {
 /// The tests use file systems in memory, not the current directory.
 test "example_tests_give_the_same_results_on_js_and_c" {
     provide { std.sys.Host } {
-        let .Some(c) = c_backend() else {
-            // Rust returns and passes; a missing cc fails here (`friction/codegen_c.md`).
-            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
             return
         }
         let failures: Vec<str> = []
@@ -315,6 +324,7 @@ test "example_tests_give_the_same_results_on_js_and_c" {
             }
         }
         report(failures)
+        assert failures.is_empty()
     }
 }
 
@@ -323,9 +333,10 @@ test "example_tests_give_the_same_results_on_js_and_c" {
 /// directory.
 test "codegen_programs_run_the_same_on_js_and_c" {
     provide { std.sys.Host } {
-        let .Some(c) = c_backend() else {
-            // Rust returns and passes; a missing cc fails here (`friction/codegen_c.md`).
-            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
             return
         }
         let all = codegen_programs()
@@ -347,6 +358,7 @@ test "codegen_programs_run_the_same_on_js_and_c" {
             }
         }
         report(failures)
+        assert failures.is_empty()
     }
 }
 
@@ -432,17 +444,19 @@ fn after_the_others() {
 }
 "##
     provide { std.sys.Host } {
-        let .Some(c) = c_backend() else {
-            // Rust returns and passes; a missing cc fails here (`friction/codegen_c.md`).
-            std.r#test.fail_msg("cannot start the C compiler (set EMELA_CC)")
+        // Rust returns and passes without cc; a missing cc fails here (`friction/codegen_c.md`).
+        let backend = c_backend()
+        assert backend.is_some()
+        let .Some(c) = backend else {
             return
         }
         let outcomes: Vec<Vec<Result1>> = []
-        for backend in [Option.None, Option.Some(c)] {
+        let backends: Vec<Option<emela.driver.CoreC>> = [.None, .Some(c)]
+        for backend in backends {
             let target: emela.driver.Target = if backend.is_some() { .Native } else { .Js }
             let dir = std.r#test.TempDir.with_prefix("emela-driver-parity-suspending")?
             defer std.r#test.TempDir.close_quiet(move dir)
-            let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main)])
+            let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
             let results: Vec<Result1> = provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Memory(move fs), emela.driver.ProgramSettings.Unset } {
                 let input = emela.driver.Input.resolve("app")?
                 let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
