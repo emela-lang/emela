@@ -2,10 +2,6 @@
 ///
 /// HIR does not retain comments. Name spans join definitions to reparsed source, including
 /// constructors sharing their type's name. Fields have no DefId, so they use their own spans.
-///
-/// Only what `emela doc` needs is ported so far ([[emela.driver.def_at]],
-/// [[emela.driver.doc_text]], [[emela.driver.module_docs]]); the rest of the Rust module belongs
-/// to the IDE.
 namespace emela.driver
 
 /// The doc comment of every declaration, variant, field and operation that has one, keyed by the
@@ -68,4 +64,218 @@ pub fn doc_text(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> str {
         lines.push(std.text.strip_prefix(line, " ") ?? line)
     }
     std.text.join(lines, "\n")
+}
+
+/// A request-local cache of [[emela.driver.module_docs]]: each queried module is parsed at most
+/// once, not once per candidate. The Rust `RefCell` is a `mut` receiver here.
+pub struct Documentation {
+    modules: Map<emela.resolve.ModuleId, Map<bcst.TextRange, str>>
+}
+
+pub fn Documentation.default() -> Documentation {
+    Documentation { modules: Map.new() }
+}
+
+/// The doc comment of `def`, at its name.
+pub fn Documentation.definition(mut d: Documentation, program: TypedProgram, analysis: Analysis, def: emela.resolve.hir.DefId) -> Option<str> {
+    let .Some(span) = program.hir.def(def).span else {
+        return .None
+    }
+    d.at(analysis, span)
+}
+
+/// The doc comment of the field `name` of `owner` (a record, constructor, error or handler).
+pub fn Documentation.field(mut d: Documentation, program: TypedProgram, analysis: Analysis, owner: emela.resolve.hir.DefId, name: str) -> Option<str> {
+    let .Some(item) = program.hir.item(owner) else {
+        return .None
+    }
+    let .Some(fields) = item_fields(item) else {
+        return .None
+    }
+    for f in fields {
+        if f.name == name {
+            return d.at(analysis, f.span)
+        }
+    }
+    .None
+}
+
+/// The doc comment of the declaration whose name is at `span`; `.None` for a blank one.
+pub fn Documentation.at(mut d: Documentation, analysis: Analysis, span: emela.resolve.hir.Span) -> Option<str> {
+    if !d.modules.contains(span.module) {
+        let docs: Map<bcst.TextRange, str> = match analysis.files.get(span.module) {
+            .Some(file) => {
+                let parse = emela.syntax.parse(analysis.sources.file(file).text().to_owned())
+                module_docs(parse.tree, parse.syntax())
+            }
+            .None => Map.new()
+        }
+        d.modules.insert(span.module, docs)
+    }
+    let .Some(docs) = d.modules.get_view(span.module) else {
+        return .None
+    }
+    let .Some(doc) = docs.get_view(span.range) else {
+        return .None
+    }
+    if doc.trim().is_empty() {
+        return .None
+    }
+    .Some(doc.to_owned())
+}
+
+/// The named fields of a record, constructor, error or handler (the Rust `fields`).
+pub fn item_fields(item: emela.resolve.hir.Item) -> Option<Vec<emela.resolve.hir.FieldDef>> {
+    match item {
+        .Type(t) => match t.fields {
+            .Named(fields) => .Some(fields.clone())
+            _ => .None
+        }
+        .Ctor(c) => match c.fields {
+            .Named(fields) => .Some(fields.clone())
+            _ => .None
+        }
+        .Error(e) => match e.fields {
+            .Named(fields) => .Some(fields.clone())
+            _ => .None
+        }
+        .Handler(h) => .Some(h.fields.clone())
+        _ => .None
+    }
+}
+
+/// The text and tree of the source of `module`, parsed again (HIR keeps no comments).
+priv fn documentation_parse(analysis: Analysis, module: emela.resolve.ModuleId) -> Option<(str, emela.syntax.Parse)> {
+    let .Some(file) = analysis.files.get(module) else {
+        return .None
+    }
+    let text: str = analysis.sources.file(file).text().to_owned()
+    let parse = emela.syntax.parse(text)
+    .Some((text, parse))
+}
+
+/// The doc comment of the local fn whose name is at `span` (`[fn.local]`). Local fns are not
+/// part of the module's API, so [[emela.driver.module_docs]], which generated documentation
+/// reads, leaves them out; only the language server shows them.
+pub fn local_fn_doc(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<str> {
+    let .Some((_, parse)) = documentation_parse(analysis, span.module) else {
+        return .None
+    }
+    let t = parse.tree
+    for node in parse.syntax().descendants(t) {
+        if node.kind(t) != .LocalFn {
+            continue
+        }
+        let f = emela.syntax.ast.LocalFn { syntax: node }
+        if f.name(t) is .Some(n) && n.text_range(t) == span.range {
+            let doc = doc_text(node, t)
+            if doc.trim().is_empty() {
+                return .None
+            }
+            return .Some(doc)
+        }
+    }
+    .None
+}
+
+/// A written function signature when type checking has not produced one yet (trait/impl
+/// functions in particular). Comments, annotations and the body are left out.
+pub fn written_signature(analysis: Analysis, span: emela.resolve.hir.Span) -> Option<str> {
+    let .Some((text, parse)) = documentation_parse(analysis, span.module) else {
+        return .None
+    }
+    let t = parse.tree
+    for node in parse.syntax().descendants(t) {
+        if node.kind(t) != .FnDecl {
+            continue
+        }
+        let decl = emela.syntax.ast.FnDecl { syntax: node }
+        let .Some(n) = decl.name(t) else {
+            continue
+        }
+        if n.text_range(t) != span.range {
+            continue
+        }
+        let keyword: Option<emela.syntax.SyntaxToken> = for k in node.child_tokens(t) {
+            if k.kind(t) == .SuspendKw || k.kind(t) == .FnKw {
+                break .Some(k)
+            }
+        } else {
+            .None
+        }
+        let .Some(keyword) = keyword else {
+            return .None
+        }
+        let start = keyword.text_range(t).start
+        let end = match decl.body(t) {
+            .Some(b) => b.syntax.text_range(t).start
+            .None => node.text_range(t).end
+        }
+        return .Some(text[start.to_u64()..end.to_u64()].trim().clone())
+    }
+    .None
+}
+
+/// Unnamed declarations have no name token to join: their docs are shown only on the header,
+/// never on an expression in the body. The range of the header, its text and the doc comment.
+pub fn unnamed_doc(analysis: Analysis, module: emela.resolve.ModuleId, offset: u32) -> Option<(bcst.TextRange, str, str)> {
+    let .Some((text, parse)) = documentation_parse(analysis, module) else {
+        return .None
+    }
+    let t = parse.tree
+    for node in parse.syntax().descendants(t) {
+        if !node.text_range(t).contains(offset) {
+            continue
+        }
+        let start: u32 = 0
+        let end: u32 = 0
+        match node.kind(t) {
+            .ImplDecl => {
+                let .Some(keyword) = documentation_token(node, t, .ImplKw) else {
+                    return .None
+                }
+                let list: Option<emela.syntax.SyntaxNode> = for c in node.children(t) {
+                    if c.kind(t) == .ItemList {
+                        break .Some(c)
+                    }
+                } else {
+                    .None
+                }
+                let .Some(list) = list else {
+                    return .None
+                }
+                start = keyword.text_range(t).start
+                end = list.text_range(t).start
+            }
+            .HandlerInit | .HandlerRelease => {
+                let .Some(keyword) = documentation_token(node, t, .LowerName) else {
+                    return .None
+                }
+                start = keyword.text_range(t).start
+                end = keyword.text_range(t).end
+            }
+            _ => continue
+        }
+        if start > end {
+            continue
+        }
+        let range = bcst.TextRange.new(start, end)
+        if range.contains(offset) {
+            let doc = doc_text(node, t)
+            if !doc.trim().is_empty() {
+                return .Some((range, text[start.to_u64()..end.to_u64()].trim().clone(), doc))
+            }
+        }
+    }
+    .None
+}
+
+/// The first token of `kind` among the children of `node`.
+priv fn documentation_token(node: emela.syntax.SyntaxNode, t: bcst.Tree, kind: emela.syntax.SyntaxKind) -> Option<emela.syntax.SyntaxToken> {
+    for k in node.child_tokens(t) {
+        if k.kind(t) == kind {
+            return .Some(k)
+        }
+    }
+    .None
 }

@@ -1,0 +1,348 @@
+/// Call signatures (LSP `textDocument/signatureHelp`).
+///
+/// Shows the callee type and labels of the innermost call containing the cursor. The active
+/// argument is found by counting commas in the text before the cursor. For a call on the right of
+/// a pipe (`x |> f(a)`), the left side fills the first argument (spec 6.7), so it is shown without
+/// the first parameter.
+namespace emela.driver
+
+/// `label` looks like `find(id: Int) -> User fails NotFound`.
+@derive(Eq, Show)
+pub struct SignatureInfo {
+    pub label: str
+    /// The callee's `##` comment, as Markdown.
+    pub documentation: Option<str>
+    /// The byte range `(start, end)` of each parameter within `label` (`id: Int`); the Rust
+    /// `Range<usize>`.
+    pub params: Vec<(u64, u64)>
+    /// The argument under the cursor; `.None` past the last parameter.
+    pub active: Option<u64>
+}
+
+pub fn signature_help(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<SignatureInfo> {
+    let text = analysis.sources.file(file).text()
+    let .Some(call) = call_at(program, analysis, file, offset) else {
+        return .None
+    }
+    let .Some(callee) = callee_type(program, call.callee) else {
+        return .None
+    }
+    let .Fn(f) = callee.ty else {
+        return .None
+    }
+    let params: Vec<emela.types.Ty> = f.view().params.clone()
+    let labels = without_piped(call.piped, mut params, callee.labels)
+    let cons = program.types.ty_table.cons
+    let label = "${callee.name}("
+    let ranges: Vec<(u64, u64)> = []
+    for i in 0..params.len() {
+        if i > 0 {
+            label.push(", ")
+        }
+        let start = label.len()
+        if labels.get_view(i) is .Some(.Some(l)) {
+            label.push("${l}: ")
+        }
+        label.push(params[i].display_with(cons, callee.params))
+        ranges.push((start, label.len()))
+    }
+    label.push(") -> ${f.view().ret.display_with(cons, callee.params)}")
+    if !f.view().fails.is_empty() {
+        label.push(" fails ${f.view().fails.display_with(cons, callee.params)}")
+    }
+    if !f.view().uses.is_empty() {
+        label.push(" uses ${f.view().uses.display_uses(cons, callee.params)}")
+    }
+    let from = call.open.to_u64() + 1
+    let to = offset.to_u64()
+    if from > to || to > text.len() || !text.is_char_boundary(from) || !text.is_char_boundary(to) {
+        return .None
+    }
+    let args: str = text[from..to].clone()
+    let active = signature_active_param(args, labels, ranges.len())
+    let documentation: Option<str> = match callee_def(program, call.callee) {
+        .Some(def) => {
+            let docs = Documentation.default()
+            docs.definition(program, analysis, def)
+        }
+        .None => .None
+    }
+    .Some(SignatureInfo { label, params: ranges, documentation, active })
+}
+
+/// A call whose parentheses contain the cursor.
+@derive(Copy)
+pub struct CallAt {
+    pub callee: emela.resolve.hir.ExprId
+    pub open: u32
+    /// Whether the call is on the right of a pipe, in which case the left value fills the first
+    /// argument (spec 6.7).
+    pub piped: bool
+}
+
+/// The innermost call whose parentheses contain the cursor. For an unclosed call, the end of its
+/// range also counts as inside.
+pub fn call_at(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<CallAt> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let text = analysis.sources.file(file).text()
+    let best: Option<(emela.resolve.hir.ExprId, emela.resolve.hir.ExprId, u32)> = .None
+    let best_len: u32 = 0
+    for id in program.hir.exprs.ids() {
+        let e = program.hir.expr(id)
+        let .Call { callee, .. } = e.kind else {
+            continue
+        }
+        if e.span.module != module {
+            continue
+        }
+        let range = e.span.range
+        let open = program.hir.expr(callee).span.range.end
+        let end = range.end.to_u64()
+        let closed = end > 0 && end <= text.len() && text.byte(end - 1) == ')'
+        let inside = open < offset && (offset < range.end || (!closed && offset == range.end))
+        if inside && (best.is_none() || range.len() < best_len) {
+            best = .Some((id, callee, open))
+            best_len = range.len()
+        }
+    }
+    let .Some((call, callee, open)) = best else {
+        return .None
+    }
+    .Some(CallAt { callee, open, piped: signature_is_piped(program, call) })
+}
+
+priv fn signature_is_piped(program: TypedProgram, call: emela.resolve.hir.ExprId) -> bool {
+    for id in program.hir.exprs.ids() {
+        if program.hir.expr(id).kind is .Binary { op: .Pipe, rhs, .. } && rhs == call {
+            return true
+        }
+    }
+    false
+}
+
+/// For a call on the right of a pipe, drops the first parameter (filled by the left value) from
+/// the parameter types and labels. The type checker prepends the left side to the positional
+/// arguments, so it fills the first parameter however named arguments are written (spec 6.2,
+/// 6.7). Returns the remaining labels; callees without labels (function values) stay empty.
+pub fn without_piped<T>(piped: bool, mut params: Vec<T>, labels: [Option<str>]) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    let skip: u64 = if piped && !params.is_empty() { 1 } else { 0 }
+    if skip == 1 {
+        let _removed: bool = (try params.remove(0)).is_ok()
+    }
+    for i in 0..labels.len() {
+        if i >= skip {
+            out.push(labels[i].clone())
+        }
+    }
+    out
+}
+
+/// The callee's name, type, type parameters and labels (the Rust tuple `Callee`).
+pub struct Callee {
+    pub name: str
+    pub ty: emela.types.Ty
+    pub params: Vec<emela.types.TyParam>
+    pub labels: Vec<Option<str>>
+}
+
+/// The callee's name, type, type parameters and labels. Looks at handler members opened through
+/// a capability, definitions (functions, constructors), effect operations, then the type of any
+/// other expression.
+pub fn callee_type(program: TypedProgram, callee: emela.resolve.hir.ExprId) -> Option<Callee> {
+    // A handler member opened through a capability (`fs.Open(p)`) requires the capability, not
+    // its effect by name (`[effect.with]`): the type is that of the expression, whose R is the
+    // set of the capability, with the member's name and parameter names.
+    if program.hir.expr(callee).kind is .Field { .. } && program.types.members.get(callee) is .Some(member) && program.types.exprs.get(callee) is .Some(ty) {
+        let labels: Vec<Option<str>> = match program.types.sigs.get(member) {
+            .Some(sig) => sig.labels.clone()
+            .None => []
+        }
+        let (ty, params) = signature_display_scope(program, callee, ty)
+        return .Some(Callee { name: program.hir.def(member).name.clone(), ty, params, labels })
+    }
+    if callee_def(program, callee) is .Some(def) && program.types.sigs.get(def) is .Some(sig) {
+        return .Some(Callee { name: program.hir.def(def).name.clone(), ty: sig.scheme.ty.clone(), params: sig.scheme.params.clone(), labels: sig.labels.clone() })
+    }
+    let name: str = match program.hir.expr(callee).kind {
+        .Path(.Local(local)) => program.hir.local(local).name.clone()
+        _ => "fn"
+    }
+    let ty: Option<emela.types.Ty> = match program.types.exprs.get(callee) {
+        .Some(t) => .Some(t)
+        .None => match program.hir.expr(callee).kind {
+            .Path(.Local(local)) => program.types.locals.get(local)
+            _ => .None
+        }
+    }
+    let .Some(ty) = ty else {
+        return .None
+    }
+    let (ty, params) = signature_display_scope(program, callee, ty)
+    .Some(Callee { name, ty, params, labels: [] })
+}
+
+/// The type `ty` of the expression `expr`, and the names of its `Bound(i)`.
+///
+/// In the body of an init, `Ty.Bound(i)` is a type parameter of the handler, or of its outer
+/// handler for an inner handler, and `RowElem.Bound(k)` is the set of a capability parameter of
+/// the init ([[emela.types.InitParams]]). The two are numbered apart, so the type parameters are
+/// moved after the sets to be named as declared, and each set is named by its parameter
+/// (`uses { fs }`), as hover names it (`[lsp.hover]`). Elsewhere, the names are the type
+/// parameters of the enclosing fn or const.
+priv fn signature_display_scope(program: TypedProgram, expr: emela.resolve.hir.ExprId, ty: emela.types.Ty) -> (emela.types.Ty, Vec<emela.types.TyParam>) {
+    let span = program.hir.expr(expr).span
+    let init_of: Option<emela.resolve.hir.DefId> = .None
+    let init_len: u64 = 0
+    for def in program.hir.defs.ids() {
+        let .Some(.Handler(h)) = program.hir.item(def) else {
+            continue
+        }
+        let .Some(body) = h.init else {
+            continue
+        }
+        let b = program.hir.expr(body).span
+        if b.module != span.module || !b.range.contains_range(span.range) {
+            continue
+        }
+        let len: u64 = match program.hir.def(def).span {
+            .Some(s) => s.range.len().to_u64()
+            .None => std.u32.MAX.to_u64()
+        }
+        if init_of.is_none() || len < init_len {
+            init_of = .Some(def)
+            init_len = len
+        }
+    }
+    if init_of is .Some(handler) {
+        let own = program.types.ty_table.handler_params(handler)
+        // An inner handler is read with the type parameters of its outer handler.
+        let params: Vec<emela.types.TyParam> = match program.hir.def(handler).parent {
+            .Some(outer) if own.is_empty() && program.hir.item(outer) is .Some(.Handler(_)) => program.types.ty_table.handler_params(outer)
+            _ => own
+        }
+        let cap_names: Vec<str> = match program.types.sigs.init_params(handler) {
+            .Some(p) => p.cap_names.clone()
+            .None => []
+        }
+        if params.is_empty() && cap_names.is_empty() {
+            return (ty.clone(), [])
+        }
+        let sets = cap_names.len()
+        let moved: Vec<emela.types.Ty> = []
+        for i in 0..params.len() {
+            moved.push(.Bound((sets + i).to_u32()))
+        }
+        let names: Vec<emela.types.TyParam> = []
+        for i in 0..cap_names.len() {
+            names.push(emela.types.TyParam.set(cap_names[i]))
+        }
+        for p in params {
+            names.push(p.clone())
+        }
+        return (emela.types.substitute_bound(ty, moved), names)
+    }
+    let params: Vec<emela.types.TyParam> = match enclosing_def(program, span.module, span.range.start) {
+        .Some(def) => match program.types.sigs.get(def) {
+            .Some(sig) => sig.scheme.params.clone()
+            .None => []
+        }
+        .None => []
+    }
+    (ty.clone(), params)
+}
+
+/// The definition of a named callee, including capability operations and handler members opened
+/// through a capability inside an init (`fs.Open(p)`).
+pub fn callee_def(program: TypedProgram, callee: emela.resolve.hir.ExprId) -> Option<emela.resolve.hir.DefId> {
+    match program.hir.expr(callee).kind {
+        .Path(.Def(def)) => .Some(def)
+        .Field { .. } => match program.types.ops.get(callee) {
+            .Some(op) => .Some(op)
+            .None => program.types.members.get(callee)
+        }
+        _ => .None
+    }
+}
+
+/// Splits the text inside the parentheses into arguments at commas outside nested brackets
+/// (ignoring strings). The last element is the argument being written.
+pub fn split_args(args: str) -> Vec<str> {
+    let depth: u64 = 0
+    let in_string = false
+    let start: u64 = 0
+    let prev: u8 = 0
+    let parts: Vec<str> = []
+    for i in 0..args.len() {
+        let c = args.byte(i)
+        if in_string {
+            if c == '"' && prev != '\\' {
+                in_string = false
+            }
+        } else if c == '"' {
+            in_string = true
+        } else if c == '(' || c == '[' || c == '{' {
+            depth += 1
+        } else if c == ')' || c == ']' || c == '}' {
+            if depth > 0 {
+                depth -= 1
+            }
+        } else if c == ',' && depth == 0 {
+            parts.push(args[start..i].clone())
+            start = i + 1
+        }
+        prev = c
+    }
+    parts.push(args[start..].clone())
+    parts
+}
+
+/// The label if the argument starts with `label:`.
+pub fn arg_label(arg: str) -> Option<str> {
+    let trimmed = signature_trim_start(arg)
+    let len: u64 = 0
+    while len < trimmed.len() && signature_is_word_byte(trimmed.byte(len)) {
+        len += 1
+    }
+    if len == 0 || !signature_trim_start(trimmed[len..].clone()).starts_with(":") {
+        return .None
+    }
+    .Some(trimmed[..len].clone())
+}
+
+/// `[A-Za-z0-9_]`.
+priv fn signature_is_word_byte(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+}
+
+/// `text` without leading whitespace (the Rust `trim_start`).
+priv fn signature_trim_start(text: str) -> str {
+    let i: u64 = 0
+    while i < text.len() && signature_is_space(text.byte(i)) {
+        i += 1
+    }
+    text[i..].clone()
+}
+
+priv fn signature_is_space(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+}
+
+/// The argument under the cursor: if the argument being written starts with `label:`, the
+/// parameter with that label (none if no such label); otherwise the number of commas outside
+/// nested brackets.
+priv fn signature_active_param(args: str, labels: [Option<str>], count: u64) -> Option<u64> {
+    let parts = split_args(args)
+    let index = parts.len() - 1
+    if !labels.is_empty() && arg_label(parts[index]) is .Some(name) {
+        for i in 0..labels.len() {
+            if labels[i] is .Some(l) && l == name {
+                return .Some(i)
+            }
+        }
+        return .None
+    }
+    if index < count { .Some(index) } else { .None }
+}
