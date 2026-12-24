@@ -17,9 +17,9 @@ impl std.Show for MergeError {
     }
 }
 
-/// Where the items of a merged resolve went (`Remap`): index `i` of each table is the new id
+/// Where the items of a merged resolve went (`MergeRemap`): index `i` of each table is the new id
 /// of the old item `i`.
-pub struct Remap {
+pub struct MergeRemap {
     pub types: Vec<TypeId>
     pub interfaces: Vec<InterfaceId>
     pub worlds: Vec<WorldId>
@@ -28,34 +28,34 @@ pub struct Remap {
     priv own_handles: Map<TypeId, TypeId>
 }
 
-pub fn Remap.map_type(r: Remap, id: TypeId) -> TypeId {
+pub fn MergeRemap.map_type(r: MergeRemap, id: TypeId) -> TypeId {
     r.types[id.index()]
 }
 
-pub fn Remap.map_interface(r: Remap, id: InterfaceId) -> InterfaceId {
+pub fn MergeRemap.map_interface(r: MergeRemap, id: InterfaceId) -> InterfaceId {
     r.interfaces[id.index()]
 }
 
-pub fn Remap.map_world(r: Remap, id: WorldId) -> WorldId {
+pub fn MergeRemap.map_world(r: MergeRemap, id: WorldId) -> WorldId {
     r.worlds[id.index()]
 }
 
-priv fn Remap.ty(r: Remap, t: Type) -> Type {
+priv fn MergeRemap.ty(r: MergeRemap, t: Type) -> Type {
     match t {
         .Id(id) => .Id(r.map_type(id))
         _ => t
     }
 }
 
-priv fn Remap.opt(r: Remap, t: Option<Type>) -> Option<Type> {
+priv fn MergeRemap.opt(r: MergeRemap, t: Option<Type>) -> Option<Type> {
     match t {
         .Some(x) => .Some(r.ty(x))
         .None => .None
     }
 }
 
-/// The kind with every type id mapped (`Remap::update_typedef`).
-priv fn Remap.kind(r: Remap, k: TypeDefKind) -> TypeDefKind {
+/// The kind with every type id mapped (`MergeRemap::update_typedef`).
+priv fn MergeRemap.kind(r: MergeRemap, k: TypeDefKind) -> TypeDefKind {
     match k {
         .Handle(h) => match h {
             .Own(t) => .Handle(.Own(r.map_type(t)))
@@ -95,8 +95,8 @@ priv fn Remap.kind(r: Remap, k: TypeDefKind) -> TypeDefKind {
 }
 
 /// A parameter or result type mapped, with a direct use of a resource turned into `own<T>`
-/// (`Remap::update_ty`).
-priv fn Remap.param_ty(mut r: Remap, mut into: Resolve, t: Type) -> Type {
+/// (`MergeRemap::update_ty`).
+priv fn MergeRemap.param_ty(mut r: MergeRemap, mut into: Resolve, t: Type) -> Type {
     let .Id(old) = t else {
         return t
     }
@@ -120,7 +120,7 @@ priv fn Remap.param_ty(mut r: Remap, mut into: Resolve, t: Type) -> Type {
     .Id(h)
 }
 
-priv fn Remap.function(mut r: Remap, mut into: Resolve, f: Function) -> Function {
+priv fn MergeRemap.function(mut r: MergeRemap, mut into: Resolve, f: Function) -> Function {
     let kind = match f.kind.resource() {
         .Some(id) => f.kind.with_resource(r.map_type(id))
         .None => f.kind
@@ -145,14 +145,14 @@ priv fn Remap.function(mut r: Remap, mut into: Resolve, f: Function) -> Function
     }
 }
 
-priv fn Remap.world_key(r: Remap, k: WorldKey) -> WorldKey {
+priv fn MergeRemap.world_key(r: MergeRemap, k: WorldKey) -> WorldKey {
     match k {
         .Name(n) => .Name(n.clone())
         .Interface(i) => .Interface(r.map_interface(i))
     }
 }
 
-priv fn Remap.world_item(mut r: Remap, mut into: Resolve, item: WorldItem) -> WorldItem {
+priv fn MergeRemap.world_item(mut r: MergeRemap, mut into: Resolve, item: WorldItem) -> WorldItem {
     match item {
         .Function(f) => .Function(r.function(mut into, f))
         .Interface { id, stability, external_id, docs, span } => {
@@ -171,13 +171,13 @@ priv fn Resolve.includes(r: Resolve, s: Stability) -> bool {
 }
 
 /// Moves everything in `from` into `into` (`Resolve::merge`), answering where each item went.
-pub fn Resolve.merge(mut into: Resolve, move from: Resolve) -> Remap fails { MergeError } {
+pub fn Resolve.merge(mut into: Resolve, move from: Resolve) -> MergeRemap fails { MergeError } {
     for name in from.package_names.keys {
         if into.package_names.contains(name) {
             fail MergeError { message: "merging two copies of package `${name.to_text()}` is not supported" }
         }
     }
-    let remap = Remap { types: [], interfaces: [], worlds: [], packages: [], own_handles: Map.new() }
+    let remap = MergeRemap { types: [], interfaces: [], worlds: [], packages: [], own_handles: Map.new() }
     let span_offset = into.source_map.offset
     let moved_types: Vec<TypeId> = []
     for i in 0..from.types.len() {
