@@ -3,7 +3,8 @@
 The port of `crates/emela-driver`: the pipeline from sources to output (module collection,
 parsing, name resolution, type checking, lowering and the JS backend), the collection and
 rendering of diagnostics, the project and its `Pome.toml`, running programs and tests on the JS
-host, and the commands that are not a stage of the pipeline (`fmt`, `new`, `doc`, `doctor`).
+host, the commands that are not a stage of the pipeline (`fmt`, `new`, `doc`, `doctor`), and the
+queries of the language server (`ide/`).
 
 ```blood
 provide { std.sys.Host, emela.driver.FileSystem.Os } {
@@ -15,9 +16,7 @@ provide { std.sys.Host, emela.driver.FileSystem.Os } {
 ```
 
 Not ported yet (milestone 2): the C and Wasm backends (`backend/c.rs` and `backend/wasm.rs`, of
-which `backend/c.blood` holds only what `doctor` needs) and the IDE features (`ide/`, of which
-`ide/actions/impls.blood`, `ide/documentation.blood` and `ide/hover.blood` hold only what `check`
-and `doc` need).
+which `backend/c.blood` holds only what `doctor` needs).
 
 ## The API the command line uses
 
@@ -94,6 +93,33 @@ codes are `emela.driver.code.X`.
   modules)`, `render_markdown(title, modules)` (both `-> Vec<OutputFile>`), `DOC_OUT_DIR`.
 - `doctor(required: Option<Target>, version, DoctorFormat, color) -> (str, u8)`: the text or JSON
   report and the exit status.
+
+## The API the language server uses
+
+The IDE queries of `ide/` (the Rust `Frontend` methods and the free functions the crate
+re-exports). Offsets are `u32` byte offsets and ranges `bcst.TextRange` (the Rust `TextSize` and
+`TextRange`).
+
+- Each query is a method of the trait `Frontend<P>` with a default that returns nothing (`.None`,
+  `[]`, `.Err(.NotRenamable)`); only `Typecheck` answers. The Rust methods are static
+  (`F::hover(&program, ..)`); here they take the frontend: `frontend.hover(program, analysis,
+  file, offset)`. They are `hover`, `definition`, `type_definition`, `implementations`,
+  `references(.., declaration)`, `document_highlights`, `prepare_rename`, `rename(.., new_name)`,
+  `complete`, `signature_help`, `inlay_hints(.., range)`, `semantic_tokens(.., range)` and
+  `code_actions(.., range)`.
+- The same queries are free functions over a `TypedProgram`, with the arguments of the Rust
+  functions in `ide/` (`emela.driver.hover(program, analysis, file, offset)`, ...).
+- Without a program: `document_symbols(text)`, `workspace_symbols(analysis, query)`,
+  `folding_ranges(text)`, `selection_ranges(text, offsets)`, and `document_links(path, text)`,
+  which needs `FileSystem` (the Rust `&dyn FileSystem` argument).
+- Results as in Rust: `HoverInfo { range, contents }`, `NavTarget { file, range }`,
+  `RenameError` (`NotRenamable`, `InvalidName { name, class }`; `.message()` is the Rust
+  `Display`), `Completion { label, kind, detail, insert_text, documentation }`, `CompletionKind`,
+  `SignatureInfo { label, documentation, params, active }` (each of `params` is a byte range
+  `(start, end)` of `label`, the Rust `Range<usize>`), `InlayHint { offset, label, kind }`,
+  `HintKind`, `SemanticToken { range, kind }`, `TokenKind`, `CodeAction { title, kind,
+  diagnostics, edits }` (each edit `(range, text)`), `CodeActionKind`, `DocumentSymbol`,
+  `SymbolKind`, `WorkspaceSymbol`, `FoldRange`, `FoldKind`, `DocumentLink { range, target }`.
 
 ## Differences from the Rust code
 

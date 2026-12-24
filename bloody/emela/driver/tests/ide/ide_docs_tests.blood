@@ -1,0 +1,282 @@
+/// Doc comments in IDE queries, including private definitions, dependencies and std.
+namespace emela.driver.tests.ide.ide_docs
+
+priv const MAIN: str = "/app/src/main.emel"
+
+/// The checked program of `files` with `dependencies`. The Rust `unwrap`s are failures of the
+/// test here.
+priv fn checked(files: Vec<(str, str)>, dependencies: emela.driver.Dependencies) -> (emela.driver.Analysis, emela.driver.TypedProgram) fails { emela.driver.Diagnostic, NotFound } {
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("/app")?
+        input.dependencies = dependencies.clone()
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        let .Some(program) = out.program else {
+            fail NotFound {}
+        }
+        (out.analysis, program)
+    }
+}
+
+priv fn at(text: str, needle: str, within: u64) -> u32 fails { NotFound } {
+    (text.find(needle)? + within).to_u32()
+}
+
+priv fn main_file(analysis: emela.driver.Analysis) -> emela.driver.FileId fails { NotFound } {
+    let .Some(file) = analysis.sources.file_id(MAIN) else {
+        fail NotFound {}
+    }
+    file
+}
+
+/// The doc part of the hover at `needle` (after the rule), or a message naming what is missing.
+priv fn hover_doc(analysis: emela.driver.Analysis, program: emela.driver.TypedProgram, text: str, needle: str, within: u64) -> str fails { NotFound } {
+    let file = main_file(analysis)?
+    let .Some(hover) = emela.driver.hover(program, analysis, file, at(text, needle, within)?) else {
+        return "no hover: ${needle}"
+    }
+    let sep = "\n\n---\n\n"
+    let .Ok(i) = try hover.contents.find(sep) else {
+        return "${needle}: ${hover}"
+    }
+    hover.contents[i + sep.len()..].clone()
+}
+
+/// The documentation of the completion labelled `name`, `.Some("<missing>")` if there is none.
+priv fn doc_of(items: [emela.driver.Completion], name: str) -> Option<str> {
+    for i in items {
+        if i.label == name {
+            return i.documentation.clone()
+        }
+    }
+    .Some("<missing ${name}>")
+}
+
+priv fn check_eq(found: Option<str>, expected: Option<str>, what: str) needs { std.test.Asserts } {
+    if found != expected {
+        std.r#test.fail_msg("${what}: found ${found}, expected ${expected}")
+    }
+    assert found == expected
+}
+
+priv const PRIVATE: str = """
+    ## A private function.
+    ##
+    ##     twice(2)
+    fn twice(x: Int) -> Int { x + x }
+
+    ## A private record.
+    type Point(
+      ## Horizontal distance.
+      x: Int,
+    )
+
+    ## A private enum.
+    enum Shape {
+      ## A point variant.
+      Dot(
+        ## Variant payload.
+        point: Point,
+      )
+    }
+
+    ## A private error.
+    error Missing(
+      ## Missing key.
+      key: Int,
+    )
+
+    ## A private effect.
+    effect Log {
+      ## Logs a value.
+      fn write(value: Int) -> ()
+    }
+
+    ## A private handler.
+    handler Silent(prefix: Int): Log {
+      ## Initializes logging.
+      init { Self(prefix: 0) }
+      ## Releases logging.
+      release { () }
+      ## Implements logging.
+      fn write(value) { () }
+    }
+
+    ## A private layer.
+    layer Logging { Silent }
+
+    ## A private trait.
+    trait Measure {
+      ## Measures the value.
+      fn measure(self) -> Int
+    }
+
+    ## Measures points.
+    impl Point: Measure {
+      ## A concrete measure.
+      fn measure(self) { self.x }
+    }
+
+    ## A private constant.
+    const LIMIT = 4
+
+    fn main() -> Int {
+      p = Point(x: LIMIT)
+      with Logging {
+        log = use Log
+        log.write(p.x)
+        twice(Measure.measure(p))
+      }
+    }
+
+    """
+
+test "private_declarations_children_and_references" {
+    let (analysis, program) = checked([("/app/Pome.toml", ""), (MAIN, PRIVATE)], emela.driver.Dependencies.default())?
+    let errors: u64 = 0
+    for d in analysis.diagnostics {
+        if d.severity == .Error {
+            errors += 1
+        }
+    }
+    assert errors == 0
+    let cases: Vec<(str, u64, str)> = [
+        ("fn twice", 3, "A private function.\n\n    twice(2)")
+        ("twice(Measure", 0, "A private function.\n\n    twice(2)")
+        ("type Point", 5, "A private record.")
+        ("Point(x: LIMIT)", 0, "A private record.")
+        ("\n  x: Int", 3, "Horizontal distance.")
+        ("p.x)", 2, "Horizontal distance.")
+        ("enum Shape", 5, "A private enum.")
+        ("Dot(", 0, "A point variant.")
+        ("point: Point", 0, "Variant payload.")
+        ("error Missing", 6, "A private error.")
+        ("key: Int", 0, "Missing key.")
+        ("effect Log", 7, "A private effect.")
+        ("fn write(value: Int)", 3, "Logs a value.")
+        ("log.write", 4, "Logs a value.")
+        ("handler Silent", 8, "A private handler.")
+        ("fn write(value)", 3, "Implements logging.")
+        ("init {", 0, "Initializes logging.")
+        ("release {", 0, "Releases logging.")
+        ("impl Point: Measure", 0, "Measures points.")
+        ("layer Logging", 6, "A private layer.")
+        ("trait Measure", 6, "A private trait.")
+        ("fn measure(self) ->", 3, "Measures the value.")
+        ("Measure.measure(p)", 8, "Measures the value.")
+        ("fn measure(self) {", 3, "A concrete measure.")
+        ("const LIMIT", 6, "A private constant.")
+    ]
+    for c in cases {
+        check_eq(.Some(hover_doc(analysis, program, PRIVATE, c.0, c.1)?), .Some(c.2.clone()), c.0)
+    }
+    let file = main_file(analysis)?
+    let items = emela.driver.complete(program, analysis, file, at(PRIVATE, "twice(Measure", 0)?)
+    let docs: Vec<(str, str)> = [
+        ("twice", "A private function.\n\n    twice(2)")
+        ("Point", "A private record.")
+        ("Dot", "A point variant.")
+        ("LIMIT", "A private constant.")
+    ]
+    for d in docs {
+        check_eq(doc_of(items, d.0), .Some(d.1.clone()), d.0)
+    }
+    let labels = emela.driver.complete(program, analysis, file, at(PRIVATE, "Point(x: LIMIT)", 6)?)
+    assert labels[0].label == "x:"
+    check_eq(labels[0].documentation, .Some("Horizontal distance."), "x:")
+    let fields = emela.driver.complete(program, analysis, file, at(PRIVATE, "p.x)", 2)?)
+    assert fields[0].label == "x"
+    check_eq(fields[0].documentation, .Some("Horizontal distance."), "x")
+    let methods = emela.driver.complete(program, analysis, file, at(PRIVATE, "Measure.measure(p)", 8)?)
+    check_eq(methods[0].documentation, .Some("Measures the value."), "measure")
+    let .Some(sig) = emela.driver.signature_help(program, analysis, file, at(PRIVATE, "log.write(p.x)", 10)?) else {
+        assert false
+        return
+    }
+    check_eq(sig.documentation, .Some("Logs a value."), "signature")
+}
+
+test "pome_and_std_docs_in_all_three_queries" {
+    let text = "import Quince\nimport Std.Duration\n\nfn main() -> Int {\n  Quince.answer(1)\n  Duration.to_seconds(Duration.milliseconds(1))\n  0\n}\n"
+    let dependencies = emela.driver.Dependencies {
+        pomes: [emela.driver.DependencyPome {
+            name: "github.com/acme/quince"
+            dir: "/deps/quince"
+            last_element: "quince"
+            module: .None
+            emela: .Some(emela.driver.COMPILER_VERSION)
+            targets: .None
+            version: "v1.0.0"
+            dependencies: []
+            experimental: emela.driver.Features.default()
+        }]
+        project: [emela.driver.DependencyRef { pome: 0, module: .None }]
+        dev: []
+        manifest: "/app/Pome.toml"
+        allow_external: []
+    }
+    let (analysis, program) = checked([("/app/Pome.toml", ""), (MAIN, text.clone()), ("/deps/quince/Pome.toml", ""), ("/deps/quince/src/lib.emel", "## From a dependency.\npub fn answer(n: Int) -> Int { n }\n")], dependencies)?
+    if analysis.has_errors() {
+        dbg("${emela.driver.render(analysis.diagnostics, analysis.sources, false)}")
+    }
+    assert !analysis.has_errors()
+    let file = main_file(analysis)?
+    let cases: Vec<(str, str, u64, str)> = [
+        ("Quince.answer(1)", "answer", 7, "From a dependency.")
+        ("Duration.to_seconds(", "to_seconds", 9, "Truncates toward zero.")
+    ]
+    for c in cases {
+        check_eq(.Some(hover_doc(analysis, program, text, c.0, c.2)?), .Some(c.3.clone()), c.0)
+        let .Some(sig) = emela.driver.signature_help(program, analysis, file, at(text, c.0, c.2 + c.1.len() + 1)?) else {
+            std.r#test.fail_msg("no signature: ${c.0}")
+            assert false
+            return
+        }
+        check_eq(sig.documentation, .Some(c.3.clone()), c.0)
+        let items = emela.driver.complete(program, analysis, file, at(text, c.0, c.2)?)
+        check_eq(doc_of(items, c.1), .Some(c.3.clone()), c.1)
+    }
+}
+
+test "empty_comments_and_shadowing_do_not_inherit_docs" {
+    let text = "## Function docs.\nfn same() -> Int { 1 }\n##   \nfn blank() -> Int { 0 }\nfn main() -> Int {\n  same = blank()\n  same\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), (MAIN, text.clone())], emela.driver.Dependencies.default())?
+    assert !analysis.has_errors()
+    let file = main_file(analysis)?
+    let offset = at(text, "  same\n", 2)?
+    let .Some(hover) = emela.driver.hover(program, analysis, file, offset) else {
+        assert false
+        return
+    }
+    assert hover.contents == "```emela\nsame: Int\n```"
+    let items = emela.driver.complete(program, analysis, file, offset)
+    let names: Vec<str> = ["same", "blank", "fn"]
+    for name in names {
+        check_eq(doc_of(items, name), .None, name)
+    }
+    let .Some(sig) = emela.driver.signature_help(program, analysis, file, at(text, "blank()\n", 6)?) else {
+        assert false
+        return
+    }
+    assert sig.documentation.is_none()
+}
+
+/// Hover over a std fn whose R is inferred in one group with another fn shows its own invisible
+/// set, not a type parameter index of the other fn, and calling it from `main` needs no effect
+/// (issue #684).
+test "hover_on_std_set_filter_shows_its_own_sets" {
+    let text = "import Std.Set\n\nfn main() {\n  _ = Set.filter(Set.from_list([1]), |x| x > 0)\n  ()\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), (MAIN, text.clone())], emela.driver.Dependencies.default())?
+    assert !analysis.has_errors()
+    let file = main_file(analysis)?
+    let .Some(hover) = emela.driver.hover(program, analysis, file, at(text, "Set.filter", 5)?) else {
+        assert false
+        return
+    }
+    let signature = hover.contents[..hover.contents.find("\n\n---\n\n")?].clone()
+    if !signature.contains("-> Set[A] fails E(f) uses { R(f) }") {
+        std.r#test.fail_msg(signature)
+    }
+    assert signature.contains("-> Set[A] fails E(f) uses { R(f) }")
+}

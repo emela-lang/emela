@@ -2,10 +2,9 @@
 /// hints, semantic tokens, structure and links, and the doc comments they show (the Rust
 /// `ide/mod.rs`).
 ///
-/// The Rust `Frontend` trait has one static method per query, which `Typecheck` implements by
-/// calling these modules and the other frontends leave at their defaults (`None`, empty). Here
-/// the queries are free functions of `emela.driver` that take the [[emela.driver.TypedProgram]]
-/// directly: the only frontend whose program they read.
+/// The queries are free functions of `emela.driver` over the [[emela.driver.TypedProgram]], the
+/// only program they read. The trait [[emela.driver.Frontend]] has one method per query with a
+/// default that returns nothing, which [[emela.driver.Typecheck]] overrides by calling them.
 namespace emela.driver
 
 /// The module whose source is `file` (the Rust `module_of` of `nav.rs` and `complete.rs`, and the

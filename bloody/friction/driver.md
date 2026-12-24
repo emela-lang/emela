@@ -570,3 +570,29 @@ The Rust `modules(imports, keep: Option<&dyn Fn(ModuleId) -> bool>)` became a `t
 
 The Rust `Tokens` looks up `self.kind(i.wrapping_sub(1))` so that an index below zero is out of
 range. Workaround: the token indices are `i64`, and `kind(i)` answers `.None` below zero.
+
+## IDE: queries
+
+What got in the way while porting `ide/{documentation,hover,signature,nav,hints,tokens,structure,links}.rs`,
+the IDE methods of `Frontend` and `tests/ide/{navigation,ide_docs}.rs`.
+
+### A static method of a generic trait cannot be called through the type parameter
+
+```blood
+pub trait Front<P> {
+    fn hover(program: P, at: u32) -> Option<str> { .None }
+}
+pub fn ask<F: Front<P>, P>(p: P) -> Option<str> {
+    F.hover(p, 1)   // not_built_yet: type arguments written on a value path are not built yet
+}
+```
+
+The Rust `Frontend` queries are static (`F::hover(&program, ..)`), and the language server calls
+them through its type parameter. Workaround: the methods take the frontend (`fn hover(s: Self,
+program: P, ..)`, called as `frontend.hover(program, ..)`). Default bodies in the trait work, so
+only `Typecheck` overrides them.
+
+### `region` is a keyword
+
+`let region = ...` is a syntax error (`region` is a keyword; use `r#region`). Workaround: another
+name (`folds`).
