@@ -425,6 +425,41 @@ impl Diagnostic {
                     format!("postfix `{op}` is an experimental operator"),
                 )
             }
+            // Without the feature the grammar has no `yield` expression (E1102), and `for` is a name
+            // that something other than the end of the statement follows (E1109).
+            DiagnosticKind::DisabledGenerator { word } => {
+                let feature = emela_resolve::GENERATOR;
+                help = Some(format!(
+                    "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
+                     or with `--experimental-{feature}`"
+                ));
+                note = Some(crate::diagnostic::GENERATOR_NOTE.to_owned());
+                let code = if *word == "for" {
+                    emela_syntax::DiagnosticCode::ExpectedStatementEnd
+                } else {
+                    emela_syntax::DiagnosticCode::ExpectedNode
+                };
+                (
+                    Severity::Error,
+                    code.as_str(),
+                    format!("`{word}` is experimental syntax"),
+                )
+            }
+            DiagnosticKind::BreakOutsideFor { in_function } => {
+                if *in_function {
+                    help = Some(
+                        "an anonymous function, a local fn and the right side of `<-` are \
+                         functions of their own; a `break` in them does not reach the `for` outside"
+                            .to_owned(),
+                    );
+                }
+                note = Some(crate::diagnostic::GENERATOR_NOTE.to_owned());
+                (
+                    Severity::Error,
+                    code::BREAK_OUTSIDE_FOR,
+                    "`break` is only allowed inside `for`".to_owned(),
+                )
+            }
             DiagnosticKind::ImplHead { head } => (
                 Severity::Error,
                 code::IMPL_HEAD,

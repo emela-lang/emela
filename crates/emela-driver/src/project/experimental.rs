@@ -72,8 +72,10 @@ pub const FEATURES: &[Feature] = &[
         name: emela_resolve::GENERATOR,
         since: "0.29.3",
         stage: Stage::Experimental,
-        summary: "The host effect `Io`, `uses { Async }` on external functions, and the \
-                  constraint `Pure` on effect sets",
+        summary: "Generators (`yield`, `for`, `break`, `Std.Generator`, `Std.Seq`), handlers that \
+                  return the result of a suspend fn operation instead of calling `resume`, the \
+                  host effect `Io`, `uses { Async }` on external functions, and the constraint \
+                  `Pure` on effect sets",
     },
 ];
 

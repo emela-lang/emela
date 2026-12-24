@@ -1,0 +1,65 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(r#\"\nimport Std.Generator.{Yield}\nimport Std.Seq\n\n@external(js, \"./h.mjs\", \"read\")\nfn read() -> Int\n\n@external(js, \"./h.mjs\", \"poll\")\nfn poll() -> Int uses { Async }\n\nfn counted() -> () uses { Yield[Int, ()] } {\n  yield 1\n  yield 2\n}\n\nfn reads() {\n  _: () = yield read()\n}\n\nfn polls() {\n  _: () = yield poll()\n}\n\nfn isolated[A, E, R: Pure](f: fn() -> A fails E uses { R }) -> A fails E uses { R } { f() }\n\nfn collected() { Seq.to_list(counted) }\n\nfn collected_reads() { Seq.to_list(reads) }\n\nfn collected_polls() { Seq.to_list(polls) }\n\nfn looped() {\n  for _ <- counted() { read() }\n}\n\nfn main() {\n  isolated(collected)\n  isolated(|| for _ <- counted() { () })\n  isolated(collected_reads)\n  isolated(collected_polls)\n  isolated(looped)\n}\n\"#)"
+---
+read: fn() -> Int uses { Io, Main.External }
+poll: fn() -> Int uses { Async, Main.External }
+counted: fn() -> () uses { Yield[Int, ()] }
+reads: fn() -> () uses { Io, Yield[Int, ()], Main.External }
+polls: fn() -> () uses { Async, Yield[Int, ()], Main.External }
+isolated: ∀ A, E, R: Pure. fn(fn() -> A fails E uses { R }) -> A fails E uses { R }
+collected: fn() -> List[Int]
+collected_reads: fn() -> List[Int] uses { Io, Main.External }
+collected_polls: fn() -> List[Int] uses { Async, Main.External }
+looped: fn() -> () uses { Io, Main.External }
+main: fn() -> () uses { Async, Main.External }
+`isolated(collected_reads)` unhandled effects Main.External (Main) [External of Main]
+`isolated` NotPure { effects: ["Io", "Main.External"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["Async", "Main.External"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["Io", "Main.External"], sets: [], param: "R", callee: "isolated" }
+--- R
+{   yield 1   yield 2 }: Yield[Int, ()]
+yield 1: Yield[Int, ()]
+yield: Yield[Int, ()]
+yield: Yield[Int, ()]
+yield 2: Yield[Int, ()]
+yield: Yield[Int, ()]
+yield: Yield[Int, ()]
+{   _: () = yield read() }: { Io, Yield[Int, ()], Main.External }
+yield read(): { Io, Yield[Int, ()], Main.External }
+yield: Yield[Int, ()]
+yield: Yield[Int, ()]
+read(): { Io, Main.External }
+{   _: () = yield poll() }: { Async, Yield[Int, ()], Main.External }
+yield poll(): { Async, Yield[Int, ()], Main.External }
+yield: Yield[Int, ()]
+yield: Yield[Int, ()]
+poll(): { Async, Main.External }
+{ f() }: '2
+f(): '2
+{ Seq.to_list(reads) }: { Io, Main.External }
+Seq.to_list(reads): { Io, Main.External }
+{ Seq.to_list(polls) }: { Async, Main.External }
+Seq.to_list(polls): { Async, Main.External }
+{   for _ <- counted() { read() } }: { Io, Main.External }
+for _ <- counted() { read() }: { Io, Main.External, _ }
+for _ <- counted() { read() }: { Io, Main.External, _ }
+for _ <- counted() { read() }: { Io, Main.External, _ }
+for _ <- counted() { read() }: { Io, Main.External }
+for: { Io, Main.External, _ }
+for: { Io, Main.External, _ }
+counted(): Yield[Int, ()]
+counted(): _
+{ read() }: { Io, Main.External }
+read(): { Io, Main.External }
+{   isolated(collected)   isolated(|| for _ <- counted() { () })   isolated(collected_reads)   isolated(collected_polls)   isolated(looped) }: { Async, Main.External }
+for _ <- counted() { () }: _
+for _ <- counted() { () }: _
+for _ <- counted() { () }: _
+for: _
+for: _
+counted(): Yield[Int, ()]
+counted(): _
+isolated(collected_reads): { Io, Main.External }
+isolated(collected_polls): { Async, Main.External }
+isolated(looped): { Io, Main.External }

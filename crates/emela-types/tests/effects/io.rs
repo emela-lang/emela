@@ -216,7 +216,7 @@ effect Wait {
 }
 
 handler SystemWait: Wait {
-  suspend fn go(resume) { resume(wait()) }
+  fn go() { wait() }
 }
 "#
     )));
@@ -327,4 +327,54 @@ fn main() {
     assert_eq!(resolved, []);
     let types = emela_types::check_program(&program);
     assert_eq!(types.diags, [], "std included");
+}
+
+/// Generators have no rule of their own for Io and Pure (`[api.std.generator]`): what the body of a
+/// `for` reaches is in R, Yield is an effect that a Pure set does not have, and the `with` of a
+/// generator that only computes leaves a Pure set.
+#[test]
+fn generators() {
+    insta::assert_snapshot!(on(r#"
+import Std.Generator.{Yield}
+import Std.Seq
+
+@external(js, "./h.mjs", "read")
+fn read() -> Int
+
+@external(js, "./h.mjs", "poll")
+fn poll() -> Int uses { Async }
+
+fn counted() -> () uses { Yield[Int, ()] } {
+  yield 1
+  yield 2
+}
+
+fn reads() {
+  _: () = yield read()
+}
+
+fn polls() {
+  _: () = yield poll()
+}
+
+fn isolated[A, E, R: Pure](f: fn() -> A fails E uses { R }) -> A fails E uses { R } { f() }
+
+fn collected() { Seq.to_list(counted) }
+
+fn collected_reads() { Seq.to_list(reads) }
+
+fn collected_polls() { Seq.to_list(polls) }
+
+fn looped() {
+  for _ <- counted() { read() }
+}
+
+fn main() {
+  isolated(collected)
+  isolated(|| for _ <- counted() { () })
+  isolated(collected_reads)
+  isolated(collected_polls)
+  isolated(looped)
+}
+"#));
 }

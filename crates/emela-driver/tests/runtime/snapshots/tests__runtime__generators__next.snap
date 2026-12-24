@@ -1,0 +1,13 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+assertion_line: 64
+expression: "run_js(\"next\", include_str!(\"generators/next.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+2
+Yielded(2)
+Yielded(20)
+Done(7)

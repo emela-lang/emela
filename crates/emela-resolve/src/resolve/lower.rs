@@ -4,6 +4,7 @@
 //! The declarations are lowered here; their types in [`types`], their bodies in [`exprs`].
 
 mod exprs;
+mod generators;
 mod loops;
 mod strings;
 mod types;
@@ -44,6 +45,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         init_of: None,
         inner_names: Vec::new(),
         call_update: None,
+        fors: Vec::new(),
     };
     let item = match &pending.item {
         ast::Item::Import(_) => return,
@@ -203,6 +205,9 @@ struct Lower<'r, 'a> {
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
     call_update: Option<(TextRange, CallUpdate)>,
+    /// The bodies of `for`s and of functions around the expression, innermost last
+    /// (Experimental `generator`, `lower/generators.rs`).
+    fors: Vec<generators::ForScope>,
 }
 
 /// The handler whose init is being lowered ([`Lower::init_of`]).
@@ -425,7 +430,7 @@ impl Lower<'_, '_> {
         let params = self.params(f.param_list(), LocalKind::Param);
         let mut sig = self.signature(f.syntax(), type_params, params, f.is_suspend());
         let is_external = f.has_annotation("external");
-        if is_external && self.r.program.modules[self.module].generator {
+        if is_external && self.has_generators() {
             self.external_waits(def, f, &mut sig);
         }
         let body = f.body().map(|b| self.block(&b));
@@ -1000,6 +1005,7 @@ impl Lower<'_, '_> {
                 let self_local = self.implicit_self(def);
                 self.push_scope();
                 let (params, lets) = self.pattern_params(f.param_list(), LocalKind::Param);
+                let generators = self.has_generators();
                 let body = f.body().map(|b| self.fn_body(&b, lets));
                 self.pop_scope();
                 self.pop_scope();
@@ -1010,6 +1016,7 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
+                    generators,
                     self_local,
                     params,
                     body,

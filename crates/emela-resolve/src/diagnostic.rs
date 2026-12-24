@@ -231,6 +231,12 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
+    /// `yield` or `for` (`word`) in a module that does not enable the experimental feature
+    /// `generator` (`[intro.experimental]`).
+    DisabledGenerator { word: &'static str },
+    /// `break` outside a `for` (Experimental `generator`, `[fn.for]`). `in_function`: a `for`
+    /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
+    BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
     /// of another kind (E2106, Experimental `option-error-operators`, `[error.escape]`).
     RejoinNotError { name: SmolStr, found: &'static str },
@@ -515,6 +521,12 @@ impl fmt::Display for DiagnosticKind {
             }
             DiagnosticKind::DisabledOperator { op } => {
                 write!(f, "postfix `{op}` is an experimental operator")
+            }
+            DiagnosticKind::DisabledGenerator { word } => {
+                write!(f, "`{word}` is experimental syntax")
+            }
+            DiagnosticKind::BreakOutsideFor { .. } => {
+                f.write_str("`break` is only allowed inside `for`")
             }
             DiagnosticKind::RejoinNotError { name, found } => {
                 write!(f, "expected an error, found {found} `{name}`")

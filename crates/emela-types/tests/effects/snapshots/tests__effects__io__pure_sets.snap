@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "on(&format!(\"{PURE}{}\",\nr#\"\nfn needs_process() -> Int uses { ProcessHost } { 1 }\n\nfn accepted() {\n  isolated(|| fold_case(\"X\"))\n  isolated(|| needs_process())\n  isolated(|| with NoLog { (use Log).info(\"x\") })\n}\n\nfn rejected() {\n  isolated(|| (use Log).info(\"x\"))\n  isolated(|| (use AuditLog).info(\"x\"))\n  isolated(|| with FileLog { (use Log).info(\"x\") })\n  isolated(host_write_x)\n  isolated(|| with SystemWait { (use Wait).go() })\n  with log = NoLog { isolated(|| log.info(\"x\")) }\n}\n\nfn host_write_x() { host_write(\"x\") }\n\neffect Wait {\n  suspend fn go() -> ()\n}\n\nhandler SystemWait: Wait {\n  suspend fn go(resume) { resume(wait()) }\n}\n\"#))"
+expression: "on(&format!(\"{PURE}{}\",\nr#\"\nfn needs_process() -> Int uses { ProcessHost } { 1 }\n\nfn accepted() {\n  isolated(|| fold_case(\"X\"))\n  isolated(|| needs_process())\n  isolated(|| with NoLog { (use Log).info(\"x\") })\n}\n\nfn rejected() {\n  isolated(|| (use Log).info(\"x\"))\n  isolated(|| (use AuditLog).info(\"x\"))\n  isolated(|| with FileLog { (use Log).info(\"x\") })\n  isolated(host_write_x)\n  isolated(|| with SystemWait { (use Wait).go() })\n  with log = NoLog { isolated(|| log.info(\"x\")) }\n}\n\nfn host_write_x() { host_write(\"x\") }\n\neffect Wait {\n  suspend fn go() -> ()\n}\n\nhandler SystemWait: Wait {\n  fn go() { wait() }\n}\n\"#))"
 ---
 host_write: fn(String) -> () uses { Io, Main.External }
 wait: fn() -> () uses { Async, Main.External }
@@ -61,6 +61,5 @@ isolated(|| log.info("x")): log
 log.info("x"): log
 { host_write("x") }: { Io, Main.External }
 host_write("x"): { Io, Main.External }
-{ resume(wait()) }: { Async, Main.External }
-resume(wait()): { Async, Main.External }
+{ wait() }: { Async, Main.External }
 wait(): { Async, Main.External }

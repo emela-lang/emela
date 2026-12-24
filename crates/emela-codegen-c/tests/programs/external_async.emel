@@ -17,11 +17,11 @@ effect Nap {
 }
 
 handler Naps: Nap {
-  suspend fn nap(ms, resume) { resume(sleep(ms)) }
+  fn nap(ms) { sleep(ms) }
 }
 
 handler FixedNap: Nap {
-  suspend fn nap(ms, resume) { resume(ms) }
+  fn nap(ms) { ms }
 }
 
 fn isolated[A, R: Pure](f: fn() -> A uses { R }) -> A uses { R } { f() }

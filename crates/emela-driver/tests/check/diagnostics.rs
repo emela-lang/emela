@@ -6,6 +6,7 @@ use emela_driver::{Analysis, Frontend, Input, MemoryFiles, check};
 
 mod effects;
 mod exports;
+mod generators;
 mod io;
 mod operators;
 mod project;

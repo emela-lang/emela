@@ -224,6 +224,8 @@
 "import" @keyword.import
 
 "loop" @keyword.repeat
+"for" @keyword.repeat
+"yield" @keyword.coroutine
 
 [
   "if"

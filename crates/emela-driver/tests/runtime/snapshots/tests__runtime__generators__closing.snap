@@ -1,0 +1,28 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+assertion_line: 72
+expression: "run_js(\"closing\", include_str!(\"generators/closing.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+"released a"
+"slow: ok"
+1
+"broken: defect: broken b"
+1
+99
+"yields: ok"
+1
+"yields closing: defect: `yield` was called while its generator was closing"
+1
+"still running"
+"Bad"
+"group: ok"
+"other task: defect: `yield` was called outside the task that runs its generator"
+"released a"
+"released a"
+"released a"
+[11, 12, 21, 22]
+"nested stop: ok"

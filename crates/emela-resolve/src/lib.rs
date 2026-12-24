@@ -54,14 +54,15 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
-/// The experimental feature of generators (`[intro.experimental]`). The host effect `Io` and the
-/// constraint `Pure` belong to it: they are hidden from the modules that do not enable it
-/// ([`experimental_feature`]), and Io is in the types only when a Pome of the program enables it
-/// ([`hir::Program::tracks_io`]).
-pub const GENERATOR: &str = "generator";
-
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
+
+/// The experimental feature of generators (`[intro.experimental]`): `yield`, `for` and `break`, the
+/// modules `Std.Generator` and `Std.Seq`, and the implementations of suspend fn operations that
+/// return their result instead of calling `resume`. The host effect `Io` and the constraint `Pure`
+/// belong to it too: Io is in the types only when a Pome of the program enables the feature
+/// ([`hir::Program::tracks_io`]).
+pub const GENERATOR: &str = "generator";
 
 /// The experimental feature that provides the definition `name` of the bundled core, if only one
 /// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
@@ -69,6 +70,12 @@ pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 /// name resolution does not find it, and the exhaustiveness check does not count it as a
 /// variant.
 pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
+    if let Some([s, m]) = owner
+        && s == STD
+        && (m == "Generator" || m == "Seq")
+    {
+        return Some(GENERATOR);
+    }
     let names: &[(&str, &[&str])] = match owner {
         None => &[
             (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),
