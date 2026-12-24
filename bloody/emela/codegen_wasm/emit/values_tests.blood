@@ -7,8 +7,7 @@ namespace emela.codegen_wasm.emit.values.tests
 /// The Rust tests leak the module so that the layouts can borrow it; the Blood layouts own
 /// everything they computed, so the module is only read.
 priv fn values_for(m: emela.lir.Module) -> emela.codegen_wasm.emit.values.Values {
-    let b = emela.codegen_wasm.emit.Builder.new(m, emela.codegen_wasm.WasmOptions.boxed(), [])
-    emela.codegen_wasm.emit.values.Values.new(mut b, m, [])
+    emela.codegen_wasm.emit.values.Values.new(m, [])
 }
 
 /// The layouts of a module with one function, whose body `build` writes.

@@ -160,13 +160,6 @@ priv fn number_parity(name: str, src: str, skip: Vec<str>) -> Vec<str> needs { s
             }
         }
     }
-    if !b.pending.is_empty() {
-        for p in b.pending {
-            if p.contains("runtime/number/") {
-                failures.push("still $p")
-            }
-        }
-    }
     failures
 }
 

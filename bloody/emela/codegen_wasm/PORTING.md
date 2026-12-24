@@ -1,7 +1,7 @@
 # Porting `crates/emela-codegen-wasm`
 
 The state of the port of the Wasm backend, the map from the Rust modules to the files here, and
-the rules for filling in what is pending. Read `bloody/AGENTS.md` first; this file adds what is
+the conventions of the port. Read `bloody/AGENTS.md` first; this file adds what is
 specific to this package.
 
 ## Status
@@ -21,10 +21,12 @@ specific to this package.
 | Runtime bodies | `emit/runtime/**` | all ported (bodies checked against the oracle by `tests/port_*_tests.blood` and `tests/wasi/port_tests.blood`) |
 | IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | ported (phase 2; IR bodies checked against the oracle by `tests/{lower,builtins,suspend}_port_tests.blood`) |
 
-What "ported" means is checked against the oracle: for programs that need nothing pending, the
-type, import, function, table, export and element sections of the core module are the oracle's
-(`tests/port_tests.blood`), and `component.wrap` of the oracle's core module gives the oracle's
-component (`component_tests.blood`).
+What "ported" means is checked against the oracle: the core modules of the 125 programs of the
+native target's corpus are the oracle's byte for byte (`tests/corpus_port_tests.blood`), the
+runtime bodies of each subtree are compared one by one (`tests/port_*_tests.blood`), and
+`component.wrap` of the oracle's core module gives the oracle's component
+(`component_tests.blood`). `emela build/run/test --target wasm` agree with the oracle on every
+case of `emela/cli/oracle/compare.py`.
 
 ## Module map
 
@@ -72,25 +74,19 @@ to change when it is done.
 | fiber | `fiber`, `fiber/{async_bridge,attempt,deferred,interrupt,line,note,queue,run,sched,scope,sleep,strand,wait}` | 8,275 |
 
 The unit tests of `src/emit/runtime/text/unicode.rs` (4 tests) belong to the text subtree
-(`emit/runtime/text/unicode_tests.blood`); those of `src/emit/values.rs` (33) to phase 2.
+(`emit/runtime/text/unicode_tests.blood`); those of `src/emit/values.rs` (33) are in
+`emit/values_tests.blood`.
 
-### What each file already has
+### What each file has
 
 - `funcs()` (and `drop_block_funcs()` in `alloc`): the Rust `FUNCS` table, entry for entry. It
   decides the function indices of the whole module, so it must not change.
-- `used(b, m)`, `implemented(op)`: the gates, ported.
-- `locals(name)`: returns `[]` (pending).
-- `emit(b, m, name, ins)`: calls `runtime.pending_body`, which emits `unreachable` and records
-  `pending: port emit/runtime/<file>` in `Builder.pending`.
-- `setup` (`alloc`, `text/unicode`) and `prepare` (`fiber`, `fiber/line`, `wasi/fs`, `wasi/http`)
-  and `imports` (`wasi/fs`, `wasi/http`): record the pending entry and do nothing.
-- The `Plan` structs, complete: `fiber.Plan`, `fiber.line.Plan`, `wasi.fs.Plan`,
-  `wasi.http.Plan`. `number/float.prepare` is ported.
-- The items other subtrees or the compiler call (next section), with their final signatures.
-
-Porting a file means: replace the pending bodies with the port of the Rust file (helpers as `pub`
-or `priv fn` in the file's namespace), remove the `FILE` constant and the call of
-`pending_body`, and add the file's tests. Keep the signatures of the items below.
+- `used(b, m)`, `implemented(op)`: the gates.
+- `locals(name)` and `emit(b, m, name, ins)`: the bodies.
+- `setup` (`alloc`, `text/unicode`), `prepare` (`fiber`, `fiber/line`, `wasi/fs`, `wasi/http`,
+  `number/float`) and `imports` (`wasi/fs`, `wasi/http`).
+- The `Plan` structs: `fiber.Plan`, `fiber.line.Plan`, `wasi.fs.Plan`, `wasi.http.Plan`.
+- The items other subtrees or the compiler call (next section).
 
 ## Cross-subtree API
 
@@ -144,9 +140,6 @@ record layouts of `fiber/mod.rs`); the owner makes them `pub`.
   one by its index, as in Rust.
 - `Builder.fn_index(id)` is `Builder.fn_index_of(id)` (a method cannot share the field's name).
   `suspend.Plan.resume_table(r)` is `resume_table_of(r)` for the same reason.
-- Port only: `Builder.pending(what)` and `CoreOutput.pending`. A pending part emits a trapping
-  body or does nothing, and says so there. Remove each use with the part it marks; the field goes
-  when the list is empty.
 - Rust `debug_assert!`/`expect` become `assert`, and `unreachable!` becomes `assert false`.
 
 ## Testing
@@ -154,17 +147,16 @@ record layouts of `fiber/mod.rs`); the owner makes them `pub`.
 From `bloody/`: `blood test emela/codegen_wasm`. `wasmtime` 50 is on `PATH` (override with
 `EMELA_WASMTIME`); the run tests run it with `-S p3=y`, as `tests/common/mod.rs` does.
 
-- The Rust tests are in `tests/<dir>/<file>_tests.blood`. Those that cannot pass yet are
-  `@skip("pending: <what>")`, with `<what>` naming what they wait for (`runtime <subtree>`, or a
-  limit outside this package). When a subtree is done, remove its name from the reasons, and the
-  `@skip` when nothing is left. The phase 2 parts (IR lowering, values, state machines) are done.
+- The Rust tests are in `tests/<dir>/<file>_tests.blood`. Two cannot pass yet and are
+  `@skip("pending: <what>")`, naming the limit outside this package they wait for.
 - `tests/corpus_port_tests.blood` compares the core module of every program of the native
   target's corpus (`crates/emela-codegen-c/tests/programs`) that the oracle builds for Wasm with
   the oracle's, byte for byte.
 - Byte parity with the oracle without running anything: `tests.common.build_core(src)` lowers
-  `src` as `emela build --target wasm` does and returns the core module with `pending` and the
-  runtime names; `tests.common.oracle_core(name, src)` builds `src` with the oracle and takes the
-  first module of its component (the component keeps it byte for byte); `tests.common.core_diff`
+  `src` as `emela build --target wasm` does and returns the core module and the runtime
+  names; `tests.common.oracle_core(name, src)` builds `src` with the oracle and takes the
+  first module of its component without the `producers` custom section the encoder appends
+  (`tests.common.emitted_core`); `tests.common.core_diff`
   lists the sections and the bodies (named by runtime function) that differ. `to_core(src)` is the
   same with the lowering the Rust tests use.
 - Static data is allocated in emission order: the `prepare`s, then the IR bodies, then each runtime

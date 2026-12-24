@@ -105,7 +105,7 @@ pub fn compare_corpus() -> (u64, u64, Vec<str>) needs { std.sys.Env, std.sys.Fs,
         } else {
             let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
             let first = if diff.is_empty() { "" } else { diff[0].clone() }
-            report.push("$name: ${diff.len()} differences, first: $first; pending: ${std.text.join(core.pending, ", ")}")
+            report.push("$name: ${diff.len()} differences, first: $first")
         }
     }
     (compared, identical, report)

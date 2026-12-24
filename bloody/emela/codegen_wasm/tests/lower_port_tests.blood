@@ -66,9 +66,6 @@ test "port: the IR function bodies of programs without builtins match the oracle
         let failures: Vec<str> = []
         for p in programs() {
             let core = emela.codegen_wasm.tests.common.build_core(p.1)
-            if core.pending.contains("pending: port emit/lower.rs") {
-                failures.push("${p.0}: the lowering is still pending")
-            }
             let theirs = emela.codegen_wasm.tests.common.oracle_core(p.0, p.1)?
             for d in ir_body_diff(core.module, theirs, core.runtime) {
                 failures.push("${p.0}: $d")

@@ -7,7 +7,6 @@
 /// addresses included, except the base of a grapheme table: this emission is not the oracle's
 /// program, so its tables sit elsewhere in its static data. The tables themselves are compared
 /// byte for byte at the addresses the oracle's lookups push.
-/// A body that reaches a part of another subtree that is still pending is left out and said so.
 namespace emela.codegen_wasm.tests.port_text
 
 /// A program that reaches every function of the text runtime.
@@ -48,25 +47,17 @@ test "port: the text runtime bodies match the oracle" {
         }
         emela.codegen_wasm.emit.runtime.text.unicode.setup(mut b, m)
         let compared: Vec<str> = []
-        let skipped: Vec<str> = []
         let table_bases: Vec<u32> = []
         for module in MODULES {
             for f in module.funcs() {
                 let index = b.rt.lookup(f.name) ?? 0
-                // `Builder.pending` records each part once, so the body's own are collected apart.
-                let earlier = std.mem.take(mut b.pending)
                 let body = bwasm.Function.new(module.locals(f.name))
                 let handled = module.emit(mut b, m, f.name, mut body.sink)
-                let reached = std.mem.replace(mut b.pending, earlier)
                 if !handled {
                     failures.push("${f.name}: no body")
                     continue
                 }
                 body.sink.end()
-                if !reached.is_empty() {
-                    skipped.push("${f.name} (${std.text.join(reached, ", ")})")
-                    continue
-                }
                 let ours = try {
                     raw_body(bwasm.Function.into_raw_body(move body))?
                 } catch {
@@ -112,7 +103,7 @@ test "port: the text runtime bodies match the oracle" {
                 }
             }
         }
-        let _ = dbg("compared ${compared.len()} text bodies; left out: ${std.text.join(skipped, ", ")}")
+        let _ = dbg("compared ${compared.len()} text bodies")
         if !failures.is_empty() {
             std.r#test.fail_msg(std.text.join(failures, "\n"))
         }

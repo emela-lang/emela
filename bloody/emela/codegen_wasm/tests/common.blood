@@ -304,7 +304,6 @@ pub fn core_of(m: emela.core.Module, entry: emela.codegen_wasm.Entry) -> emela.c
         module: []
         layout: emela.codegen_wasm.emit.layout.Layout.new(0)
         optional: emela.codegen_wasm.component.OptionalImports { environment: false, random: false, clock: false, monotonic_clock: false, filesystem: false, service: false }
-        pending: []
         runtime: []
     }
     let (lir, run) = match emela.codegen_wasm.lower_to_heap(m, entry, true, emela.lir.opt.Options.default()) {

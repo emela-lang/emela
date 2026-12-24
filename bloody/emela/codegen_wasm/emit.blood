@@ -113,16 +113,11 @@ pub fn emit(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.WasmOpt
 /// the wrapper needs to know.
 ///
 /// The Rust `emit` builds this and wraps it in one function. The port splits it so that a test can
-/// compare the core module with the oracle's (the first module of its component, which the
-/// component keeps byte for byte), and so that the runtime can be ported one subtree at a time:
-/// `pending` names the parts still to port that the output reached (see `PORTING.md`).
+/// compare the core module with the oracle's (see `PORTING.md`, Testing).
 pub struct CoreOutput {
     pub module: Vec<u8>
     pub layout: emela.codegen_wasm.emit.layout.Layout
     pub optional: emela.codegen_wasm.component.OptionalImports
-    /// The pending parts of the port that this output reached, in the order they were met
-    /// (`pending: port <file>`). Empty once the port is complete.
-    pub pending: Vec<str>
     /// The runtime functions with their function indices, in registration order (for naming the
     /// bodies in a comparison).
     pub runtime: Vec<(str, u32)>
@@ -145,7 +140,7 @@ pub fn emit_core(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.Wa
     }
     let runtime: Vec<(str, u32)> = []
     b.rt.for_each { name, index => runtime.push((name.clone(), index)) }
-    .Ok(CoreOutput { module, layout, optional, pending: std.mem.take(mut b.pending), runtime })
+    .Ok(CoreOutput { module, layout, optional, runtime })
 }
 
 /// The shape of a heap object made by the program.
@@ -351,9 +346,6 @@ pub struct Builder {
     pub tests: bool
     /// The fiber scheduler's cells and descriptors, when the program suspends.
     pub fiber_plan: Option<emela.codegen_wasm.emit.runtime.fiber.Plan>
-    /// Port only: the parts of the port that are still pending and that this emission reached
-    /// (see [[emela.codegen_wasm.emit.Builder.pending]]). Goes away with the last of them.
-    pub pending: Vec<str>
 }
 
 pub fn Builder.new(m: emela.lir.Module, options: emela.codegen_wasm.WasmOptions, roots: [emela.lir.FnId]) -> Builder {
@@ -408,27 +400,14 @@ pub fn Builder.new(m: emela.lir.Module, options: emela.codegen_wasm.WasmOptions,
         service: false
         tests: false
         fiber_plan: .None
-        pending: []
     }
     if options.values {
-        b.values = emela.codegen_wasm.emit.values.Values.new(mut b, m, roots)
+        b.values = emela.codegen_wasm.emit.values.Values.new(m, roots)
     }
     b.str_desc = b.string_desc()
     b.cons_ref_desc = b.list_desc(true)
     b.cons_val_desc = b.list_desc(false)
     b
-}
-
-/// Port only: records that the emission reached a part of the port that is still pending.
-///
-/// A pending runtime function gets a body that traps (`unreachable`), and a pending step of the
-/// emitter does nothing, so the module still validates and the parts already ported can be
-/// compared with the oracle; [[emela.codegen_wasm.emit.CoreOutput]] lists what was pending. Each
-/// `what` is recorded once.
-pub fn Builder.pending(mut b: Builder, what: str) {
-    if !b.pending.contains(what) {
-        b.pending.push(what.clone())
-    }
 }
 
 /// The representation of `ty`.

@@ -113,9 +113,7 @@ pub struct Values {
 /// `roots` are the functions the entry calls directly before any IR body (the monomorphized
 /// `main`, or the test functions): their signatures are not flattened, because the entry thunk
 /// calls them with the boxed form.
-///
-/// `b` is unused; the caller passes the builder so that its call does not change with the port.
-pub fn Values.new(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, roots: [emela.lir.FnId]) -> Values {
+pub fn Values.new(m: emela.lir.Module, roots: [emela.lir.FnId]) -> Values {
     let values = Values { layouts: [], of: Map.new(), excluded: excluded(m, roots), building: Set.new() }
     // The variables and the results are every type the emitter has to name.
     for f in m.functions {

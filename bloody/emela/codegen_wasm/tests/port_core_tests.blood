@@ -26,7 +26,6 @@ pub fn core_rooted(m: emela.core.Module, lir_options: emela.lir.opt.Options, opt
         module: []
         layout: emela.codegen_wasm.emit.layout.Layout.new(0)
         optional: emela.codegen_wasm.component.OptionalImports { environment: false, random: false, clock: false, monotonic_clock: false, filesystem: false, service: false }
-        pending: []
         runtime: []
     }
     let (lir, run) = match emela.codegen_wasm.lower_to_heap(m, .Main, true, lir_options) {
@@ -47,7 +46,7 @@ pub fn core_rooted(m: emela.core.Module, lir_options: emela.lir.opt.Options, opt
     let (module, layout) = b.finish()
     let runtime: Vec<(str, u32)> = []
     b.rt.for_each { name, index => runtime.push((name.clone(), index)) }
-    emela.codegen_wasm.emit.CoreOutput { module, layout, optional: empty.optional, pending: std.mem.take(mut b.pending), runtime }
+    emela.codegen_wasm.emit.CoreOutput { module, layout, optional: empty.optional, runtime }
 }
 
 /// The module of `src` lowered as `emela build --target wasm` lowers it.
