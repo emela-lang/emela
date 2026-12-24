@@ -1,0 +1,493 @@
+namespace bwit_parser
+
+// The data model of `wit-parser` 0.261 (`lib.rs` and `resolve/mod.rs`): a `Resolve` owns four
+// arenas (worlds, interfaces, types, packages) and everything else refers to their entries by
+// index. The names follow the Rust crate so a reader can go back and forth.
+
+/// A world (the Rust `WorldId`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct WorldId {
+    priv raw: u32
+}
+
+pub fn WorldId.index(id: WorldId) -> u64 {
+    id.raw.to_u64()
+}
+
+pub fn WorldId.from_index(i: u64) -> WorldId {
+    WorldId { raw: std.arena.narrow_u32(i) }
+}
+
+/// An interface (the Rust `InterfaceId`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct InterfaceId {
+    priv raw: u32
+}
+
+pub fn InterfaceId.index(id: InterfaceId) -> u64 {
+    id.raw.to_u64()
+}
+
+pub fn InterfaceId.from_index(i: u64) -> InterfaceId {
+    InterfaceId { raw: std.arena.narrow_u32(i) }
+}
+
+/// A type definition (the Rust `TypeId`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct TypeId {
+    priv raw: u32
+}
+
+pub fn TypeId.index(id: TypeId) -> u64 {
+    id.raw.to_u64()
+}
+
+pub fn TypeId.from_index(i: u64) -> TypeId {
+    TypeId { raw: std.arena.narrow_u32(i) }
+}
+
+/// A package (the Rust `PackageId`).
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub struct PackageId {
+    priv raw: u32
+}
+
+pub fn PackageId.index(id: PackageId) -> u64 {
+    id.raw.to_u64()
+}
+
+pub fn PackageId.from_index(i: u64) -> PackageId {
+    PackageId { raw: std.arena.narrow_u32(i) }
+}
+
+/// A byte range in the `SourceMap` of a `Resolve`; offsets count across every source pushed so
+/// far. The default (both ends `u32::MAX`) means "no location".
+@derive(Copy, Eq, Hash)
+pub struct Span {
+    pub start: u32 = std.u32.MAX
+    pub end: u32 = std.u32.MAX
+}
+
+pub fn Span.new(start: u32, end: u32) -> Span {
+    Span { start, end }
+}
+
+pub fn Span.is_known(s: Span) -> bool {
+    s.start != std.u32.MAX
+}
+
+/// Moves a known span by `offset` (`Span::adjust`).
+pub fn Span.adjust(mut s: Span, offset: u32) {
+    if s.start != std.u32.MAX {
+        s.start += offset
+        s.end += offset
+    }
+}
+
+/// Documentation comments attached to an item (`Docs`).
+@derive(Eq, Hash)
+pub struct Docs {
+    pub contents: Option<str> = .None
+}
+
+pub fn Docs.is_empty(d: Docs) -> bool {
+    d.contents.is_none()
+}
+
+/// `@since`, `@unstable` and `@deprecated` (`Stability`).
+@derive(Eq, Hash)
+pub enum Stability {
+    Unknown
+    Unstable { feature: str, deprecated: Option<Version> }
+    Stable { since: Version, deprecated: Option<Version> }
+}
+
+pub fn Stability.is_unknown(s: Stability) -> bool {
+    s is .Unknown
+}
+
+pub fn Stability.is_stable(s: Stability) -> bool {
+    s is .Stable { .. }
+}
+
+/// `namespace:name@version` (`PackageName`).
+@derive(Eq, Hash)
+pub struct PackageName {
+    pub r#namespace: str
+    pub name: str
+    pub version: Option<Version> = .None
+}
+
+/// `namespace:name` and `@version` when there is one (`impl Display for PackageName`).
+pub fn PackageName.to_text(n: PackageName) -> str {
+    let s = "${n.r#namespace}:${n.name}"
+    if n.version is .Some(v) {
+        s.push("@")
+        s.push(v.to_text())
+    }
+    s
+}
+
+impl std.Show for PackageName {
+    fn show(n: Self, mut s: str) {
+        s.push(n.to_text())
+    }
+}
+
+/// `namespace:name/interface@version` (`PackageName::interface_id`).
+pub fn PackageName.interface_id(n: PackageName, interface: str) -> str {
+    let s = "${n.r#namespace}:${n.name}/$interface"
+    if n.version is .Some(v) {
+        s.push("@")
+        s.push(v.to_text())
+    }
+    s
+}
+
+/// A type (`Type`): a primitive, or a type definition.
+@derive(Copy, Eq, Hash)
+pub enum Type {
+    Bool
+    U8
+    U16
+    U32
+    U64
+    S8
+    S16
+    S32
+    S64
+    F32
+    F64
+    Char
+    String
+    ErrorContext
+    Id(TypeId)
+}
+
+/// Who defined a type (`TypeOwner`).
+@derive(Copy, Eq, Hash)
+pub enum TypeOwner {
+    World(WorldId)
+    Interface(InterfaceId)
+    None
+}
+
+@derive(Copy, Eq, Hash)
+pub enum Handle {
+    Own(TypeId)
+    Borrow(TypeId)
+}
+
+@derive(Eq, Hash)
+pub struct Field {
+    pub name: str
+    pub ty: Type
+    pub docs: Docs = Docs {}
+    pub span: Span = Span {}
+}
+
+@derive(Eq, Hash)
+pub struct Record {
+    pub fields: Vec<Field>
+}
+
+@derive(Eq, Hash)
+pub struct Flag {
+    pub name: str
+    pub docs: Docs = Docs {}
+    pub span: Span = Span {}
+}
+
+@derive(Eq, Hash)
+pub struct Flags {
+    pub flags: Vec<Flag>
+}
+
+@derive(Eq, Hash)
+pub struct Tuple {
+    pub types: Vec<Type>
+}
+
+@derive(Eq, Hash)
+pub struct Case {
+    pub name: str
+    pub ty: Option<Type>
+    pub docs: Docs = Docs {}
+    pub span: Span = Span {}
+}
+
+@derive(Eq, Hash)
+pub struct Variant {
+    pub cases: Vec<Case>
+}
+
+@derive(Eq, Hash)
+pub struct EnumCase {
+    pub name: str
+    pub docs: Docs = Docs {}
+    pub span: Span = Span {}
+}
+
+@derive(Eq, Hash)
+pub struct Enum {
+    pub cases: Vec<EnumCase>
+}
+
+/// `result<ok, err>` (`Result_`).
+@derive(Eq, Hash)
+pub struct ResultType {
+    pub ok: Option<Type>
+    pub err: Option<Type>
+}
+
+/// What a type definition is (`TypeDefKind`).
+@derive(Eq, Hash)
+pub enum TypeDefKind {
+    Record(Record)
+    Resource
+    Handle(Handle)
+    Flags(Flags)
+    Tuple(Tuple)
+    Variant(Variant)
+    Enum(Enum)
+    Option(Type)
+    Result(ResultType)
+    List(Type)
+    Map(Type, Type)
+    FixedLengthList(Type, u32)
+    Future(Option<Type>)
+    Stream(Option<Type>)
+    Type(Type)
+    Unknown
+}
+
+/// The name of a kind in messages (`TypeDefKind::as_str`).
+pub fn TypeDefKind.as_str(k: TypeDefKind) -> str {
+    match k {
+        .Record(_) => "record"
+        .Resource => "resource"
+        .Handle(h) => match h {
+            .Own(_) => "own"
+            .Borrow(_) => "borrow"
+        }
+        .Flags(_) => "flags"
+        .Tuple(_) => "tuple"
+        .Variant(_) => "variant"
+        .Enum(_) => "enum"
+        .Option(_) => "option"
+        .Result(_) => "result"
+        .List(_) => "list"
+        .Map(_, _) => "map"
+        .FixedLengthList(_, _) => "fixed-length list"
+        .Future(_) => "future"
+        .Stream(_) => "stream"
+        .Type(_) => "type"
+        .Unknown => "unknown"
+    }
+}
+
+/// A type definition (`TypeDef`).
+@derive(Eq)
+pub struct TypeDef {
+    pub name: Option<str>
+    pub kind: TypeDefKind
+    pub owner: TypeOwner
+    pub docs: Docs = Docs {}
+    pub stability: Stability = .Unknown
+    pub span: Span = Span {}
+    pub external_id: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct Param {
+    pub name: str
+    pub ty: Type
+    pub span: Span = Span {}
+}
+
+/// What kind of function a function is (`FunctionKind`).
+@derive(Copy, Eq, Hash)
+pub enum FunctionKind {
+    Freestanding
+    AsyncFreestanding
+    Getter
+    Setter
+    Method(TypeId)
+    AsyncMethod(TypeId)
+    MethodGetter(TypeId)
+    MethodSetter(TypeId)
+    Static(TypeId)
+    AsyncStatic(TypeId)
+    StaticGetter(TypeId)
+    StaticSetter(TypeId)
+    Constructor(TypeId)
+}
+
+pub fn FunctionKind.is_async(k: FunctionKind) -> bool {
+    k is .AsyncFreestanding | .AsyncMethod(_) | .AsyncStatic(_)
+}
+
+/// The resource a method, static function or constructor belongs to.
+pub fn FunctionKind.resource(k: FunctionKind) -> Option<TypeId> {
+    match k {
+        .Freestanding | .AsyncFreestanding | .Getter | .Setter => .None
+        .Method(id) | .AsyncMethod(id) | .MethodGetter(id) | .MethodSetter(id) => .Some(id)
+        .Static(id) | .AsyncStatic(id) | .StaticGetter(id) | .StaticSetter(id) => .Some(id)
+        .Constructor(id) => .Some(id)
+    }
+}
+
+/// The same kind with its resource replaced (`FunctionKind::resource_mut`).
+pub fn FunctionKind.with_resource(k: FunctionKind, id: TypeId) -> FunctionKind {
+    match k {
+        .Method(_) => .Method(id)
+        .AsyncMethod(_) => .AsyncMethod(id)
+        .MethodGetter(_) => .MethodGetter(id)
+        .MethodSetter(_) => .MethodSetter(id)
+        .Static(_) => .Static(id)
+        .AsyncStatic(_) => .AsyncStatic(id)
+        .StaticGetter(_) => .StaticGetter(id)
+        .StaticSetter(_) => .StaticSetter(id)
+        .Constructor(_) => .Constructor(id)
+        _ => k
+    }
+}
+
+/// A function (`Function`).
+@derive(Eq)
+pub struct Function {
+    pub name: str
+    pub kind: FunctionKind
+    pub params: Vec<Param>
+    pub result: Option<Type>
+    pub docs: Docs = Docs {}
+    pub stability: Stability = .Unknown
+    pub span: Span = Span {}
+    pub external_id: Option<str> = .None
+}
+
+/// The name of a function without its resource or accessor prefix (`Function::item_name`).
+pub fn Function.item_name(f: Function) -> str {
+    match f.kind {
+        .Freestanding | .AsyncFreestanding => f.name.clone()
+        .Getter | .Setter => {
+            let at = f.name.find("]") ?? 0
+            f.name[at + 1..].clone()
+        }
+        .Constructor(_) => "constructor"
+        _ => {
+            let at = f.name.find(".") ?? 0
+            f.name[at + 1..].clone()
+        }
+    }
+}
+
+/// The key of a world's import or export (`WorldKey`): a plain name (`import foo: func()`) or
+/// an interface (`import wasi:cli/stdout`).
+@derive(Eq, Hash)
+pub enum WorldKey {
+    Name(str)
+    Interface(InterfaceId)
+}
+
+/// An import or export of a world (`WorldItem`).
+@derive(Eq)
+pub enum WorldItem {
+    Interface { id: InterfaceId, stability: Stability, external_id: Option<str>, docs: Docs, span: Span }
+    Function(Function)
+    Type { id: TypeId, span: Span }
+}
+
+pub fn WorldItem.span(item: WorldItem) -> Span {
+    match item {
+        .Interface { span, .. } => span
+        .Function(f) => f.span
+        .Type { span, .. } => span
+    }
+}
+
+@derive(Eq)
+pub struct IncludeName {
+    pub name: str
+    pub as_: str
+}
+
+@derive(Eq)
+pub struct WorldInclude {
+    pub stability: Stability
+    pub id: WorldId
+    pub names: Vec<IncludeName>
+    pub span: Span = Span {}
+}
+
+/// A world (`World`).
+pub struct World {
+    pub name: str
+    pub imports: IndexMap<WorldKey, WorldItem>
+    pub exports: IndexMap<WorldKey, WorldItem>
+    pub package: Option<PackageId> = .None
+    pub docs: Docs = Docs {}
+    pub stability: Stability = .Unknown
+    pub includes: Vec<WorldInclude> = []
+    pub span: Span = Span {}
+}
+
+/// An interface (`Interface`).
+pub struct Interface {
+    pub name: Option<str>
+    pub types: IndexMap<str, TypeId>
+    pub functions: IndexMap<str, Function>
+    pub docs: Docs = Docs {}
+    pub stability: Stability = .Unknown
+    pub package: Option<PackageId> = .None
+    pub span: Span = Span {}
+    pub clone_of: Option<InterfaceId> = .None
+}
+
+/// A package (`Package`).
+pub struct Package {
+    pub name: PackageName
+    pub docs: Docs = Docs {}
+    pub interfaces: IndexMap<str, InterfaceId>
+    pub worlds: IndexMap<str, WorldId>
+}
+
+/// One source text that was parsed, at `offset` in the spans of its `SourceMap`.
+pub struct Source {
+    pub offset: u32
+    pub path: str
+    pub contents: str
+}
+
+/// The sources behind the spans of a `Resolve` (`SourceMap`).
+pub struct SourceMap {
+    pub sources: Vec<Source> = []
+    pub offset: u32 = 0
+}
+
+/// A set of packages, fully resolved (`Resolve`).
+pub struct Resolve {
+    pub worlds: std.arena.Arena<WorldId, World>
+    pub interfaces: std.arena.Arena<InterfaceId, Interface>
+    pub types: std.arena.Arena<TypeId, TypeDef>
+    pub packages: std.arena.Arena<PackageId, Package>
+    pub package_names: IndexMap<PackageName, PackageId>
+    /// The features `@unstable(feature = ..)` items are kept for.
+    pub features: IndexSet<str>
+    /// Whether every unstable feature is on.
+    pub all_features: bool
+    pub source_map: SourceMap
+}
+
+pub fn Resolve.new() -> Resolve {
+    Resolve {
+        worlds: std.arena.Arena.new()
+        interfaces: std.arena.Arena.new()
+        types: std.arena.Arena.new()
+        packages: std.arena.Arena.new()
+        package_names: IndexMap.new()
+        features: IndexSet.new()
+        all_features: false
+        source_map: SourceMap {}
+    }
+}
