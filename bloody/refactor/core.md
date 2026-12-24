@@ -117,7 +117,7 @@ Findings that decided many items at once:
   `Cx.begin` and consumed by `Cx.discard` or `Cx.keep` on each of the three exits; forgetting one is
   `linear_not_consumed`. Measured: no slowdown.
 - Rejected: separate id types for the interpreter's indices (`ceval` work is deferred, see
-  `after-m1.md`; it touches every index of 2,200 lines).
+  `after-m2.md`; it touches every index of 2,200 lines).
 - Applied (5db59253): `FusedTest.index` is `Index { Var(Local), Lit(Lit) }`; `in_range` classifies
   once and `outside` matches both cases.
 - Rejected: a refined unswitch budget. `budget <= 1024` holds by construction (a saturating subtraction

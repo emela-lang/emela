@@ -90,9 +90,7 @@ NOT_RUN = {
 }
 
 # Cases that differ on purpose, by command and label, with the reason.
-EXPECTED = {
-    ("lsp", "lsp"): "`emela lsp` is milestone 2: the Blood binary says that it is not ported yet",
-}
+EXPECTED = {}
 
 AGENT_ENV_VARS = ["AI_AGENT", "CLAUDECODE", "CLAUDE_CODE", "GEMINI_CLI", "CODEX_SANDBOX",
                   "CODEX_THREAD_ID", "OPENCODE", "AUGMENT_AGENT", "JUNIE_DATA", "COPILOT_AGENT",
