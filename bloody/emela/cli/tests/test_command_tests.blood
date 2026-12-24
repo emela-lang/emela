@@ -153,7 +153,6 @@ priv fn have_tool(var: str, default: str) -> bool needs { std.sys.Env, std.sys.P
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run of the comparison")
 test "const_memoisation_and_release_notes_agree_on_targets" {
     // The same two-test pairs on every target: `BROKEN` is evaluated once and both tests get the
     // same defect; `SELF` is evaluated again in each test; a failing release adds a note to the

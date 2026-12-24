@@ -101,7 +101,6 @@ test "builds_the_module" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "sleep_through_a_function_value_runs" {
     // A closure that calls `Std.Clock.SystemClock.sleep` goes through the state machine and the
     // asynchronous host bridge like a direct call.
@@ -127,7 +126,6 @@ fn main() {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "runs_under_wasmtime" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -145,7 +143,6 @@ test "runs_under_wasmtime" {
 /// `Process` bundles `SystemTcp`, whose init and release are reached by every `with Process`
 /// (`[ext.decl]`): the runtime implements its registry, and the output imports no
 /// `wasi:sockets`.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "process_with_system_tcp_runs_under_wasmtime" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -160,7 +157,6 @@ test "process_with_system_tcp_runs_under_wasmtime" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "examples_run_on_wasm" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -228,7 +224,6 @@ priv fn wasm_test(name: str, main: str) -> WasmTested needs { std.sys.Fs, std.sy
     WasmTested { analysis: tested.analysis, results }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "errors_and_defects_reach_stderr" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -249,7 +244,6 @@ test "errors_and_defects_reach_stderr" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "a_release_defect_keeps_the_first_defect" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -272,7 +266,6 @@ test "a_release_defect_keeps_the_first_defect" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "runs_the_test_protocol" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -289,7 +282,6 @@ test "runs_the_test_protocol" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "the_test_protocol_escapes_messages" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -307,7 +299,6 @@ test "the_test_protocol_escapes_messages" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "tasks_are_supported" {
     provide { std.sys.Host } {
         if !wasm_have_wasmtime() {
@@ -322,7 +313,6 @@ test "tasks_are_supported" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "the_system_clock_sleep_runs_under_wasmtime" {
     // `Std.Clock.SystemClock.sleep` waits on `sleep_milliseconds`, lowered to the asynchronous
     // `wasi:clocks/monotonic-clock.wait-for` host (spec 8.7).

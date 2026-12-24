@@ -171,7 +171,6 @@ priv fn assert_tests_pass(name: str, source: str, targets: [str]) needs { std.sy
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "test_stdin_and_args_under_test_on_every_target" {
     provide { std.sys.Host } {
         assert_tests_pass("test-stdin", program("test_stdin.emel")?, every_target())?
@@ -184,7 +183,6 @@ test "system_stdin_reads_an_empty_input_under_test" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "args_are_the_arguments_after_double_dash" {
     provide { std.sys.Host } {
         let project = std.r#test.TempDir.with_prefix("emela-cli-process-args")?
@@ -392,7 +390,6 @@ priv fn program_stderr(stderr: [u8]) -> str {
     out
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "test_stdout_and_test_stderr_on_every_target" {
     provide { std.sys.Host } {
         assert_tests_pass("test-stdout", program("test_stdout.emel")?, every_target())?
@@ -401,7 +398,6 @@ test "test_stdout_and_test_stderr_on_every_target" {
 
 /// `print` writes the text as is and `print_line` adds `\n`, with no conversion of line endings,
 /// through `Process` and in a function that is not a suspend fn.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "system_stdout_and_stderr_on_every_target" {
     provide { std.sys.Host } {
         let project = std.r#test.TempDir.with_prefix("emela-cli-process-stdout")?
@@ -436,7 +432,6 @@ priv fn interleaved(n: u64) -> (str, str, str) {
 /// Writes mixed between Console, Stdout, Stderr and `dbg` keep their order, also when standard
 /// output and standard error are one pipe and its reader is slow (more is written than a pipe
 /// holds, so the writer has to wait).
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "mixed_writes_keep_their_order" {
     provide { std.sys.Host } {
         let n: u64 = 5000
@@ -600,7 +595,6 @@ priv fn run_until_stdout_closes(dir: str, target: str, args: [str]) -> (Option<i
 /// the scope runs, and the program exits with 141 without writing `interrupted`. The same holds
 /// for `print_line` of SystemConsole. On native, the releases show that the program was not
 /// stopped by SIGPIPE, whose exit code is also 141.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "a_closed_stdout_ends_the_program_with_141" {
     provide { std.sys.Host } {
         let project = std.r#test.TempDir.with_prefix("emela-cli-process-closed-stdout")?
@@ -621,7 +615,6 @@ test "a_closed_stdout_ends_the_program_with_141" {
 
 /// The same in a program that never suspends and in one that suspends but forks no fiber (the
 /// WASM runtime has a form for each): `Exit.attempt` does not catch what unwinds.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "a_closed_stdout_is_not_caught_by_attempt" {
     provide { std.sys.Host } {
         for (name, file) in [("closed-stdout-immediate", "closed_stdout_immediate.emel"), ("closed-stdout-suspend", "closed_stdout_suspend.emel")] {
@@ -646,7 +639,6 @@ test "a_closed_stdout_is_not_caught_by_attempt" {
 priv const SWAP_STREAMS: str = r#"out=$1; shift; exec "$@" 2>&1 1>"$out""#
 
 /// Writes to a standard error whose reader has closed it are discarded, and the program goes on.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "a_closed_stderr_is_discarded" {
     provide { std.sys.Host } {
         let project = std.r#test.TempDir.with_prefix("emela-cli-process-closed-stderr")?
@@ -675,7 +667,6 @@ test "a_closed_stderr_is_discarded" {
 
 /// Under `emela test`, what SystemStdout writes without a line ending is shown as is, and the
 /// results after it are still read (`[cmd.test.output]`).
-@skip("pending: emela/codegen_wasm (IR lowering, runtime): the wasm run")
 test "system_stdout_under_test_on_every_target" {
     provide { std.sys.Host } {
         let project = std.r#test.TempDir.with_prefix("emela-cli-process-stdout-under-test")?

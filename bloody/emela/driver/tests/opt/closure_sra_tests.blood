@@ -64,7 +64,6 @@ test "closure_sra_keeps_native_behaviour_and_allocates_less" {
 }
 
 /// The same program on WASM: closure SRA keeps the observable result and changes the component.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "closure_sra_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

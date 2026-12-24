@@ -125,7 +125,6 @@ test "reuse_keeps_native_behaviour_and_allocates_less" {
 }
 
 /// The same program on WASM: reuse keeps the observable result and changes the component.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "reuse_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {
@@ -160,7 +159,6 @@ test "reuse_releases_a_reference_field" {
 
 /// The reference-field program on WASM: the reuse keeps the observable result and changes the
 /// component.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "reuse_releases_a_reference_field_on_wasm" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

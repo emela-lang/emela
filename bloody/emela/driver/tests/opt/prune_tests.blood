@@ -73,7 +73,6 @@ test "pruning_keeps_native_behaviour_and_drops_the_unused_bodies" {
 
 /// The pruned WASM component runs the same and is smaller: the unreachable host function's index
 /// (and its body) is gone, while the referenced operation functions keep their index and a stub.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "pruning_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

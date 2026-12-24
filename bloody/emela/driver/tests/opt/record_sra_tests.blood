@@ -62,7 +62,6 @@ test "record_sra_keeps_native_behaviour" {
 
 /// The same program on WASM with the boxed representation: record SRA keeps the observable result
 /// and changes the component.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "record_sra_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

@@ -165,7 +165,6 @@ priv fn examples_skip_of(name: str) -> Option<ExamplesSkipped> {
     .None
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "examples_run_the_same_on_js_and_wasm" {
     provide { std.sys.Host } {
         if !emela.driver.tests.wasm_common.have_wasmtime() {
@@ -199,7 +198,6 @@ test "examples_run_the_same_on_js_and_wasm" {
     }
 }
 
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "example_tests_give_the_same_results_on_js_and_wasm" {
     provide { std.sys.Host } {
         if !emela.driver.tests.wasm_common.have_wasmtime() {

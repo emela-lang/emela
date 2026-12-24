@@ -220,7 +220,6 @@ test "opt_fixtures_are_the_same_with_and_without_optimisation_on_native" {
 }
 
 /// The same on WASM.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "opt_fixtures_are_the_same_with_and_without_optimisation_on_wasm" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {
@@ -276,7 +275,6 @@ priv fn wasm_programs() -> Vec<str> {
 
 /// [[emela.driver.tests.opt.opt_diff.wasm_programs]] are the same on WASM with `--no-opt` and by
 /// default.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "wasm_programs_are_the_same_with_and_without_optimisation" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

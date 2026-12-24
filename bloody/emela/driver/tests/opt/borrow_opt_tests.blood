@@ -134,7 +134,6 @@ test "the_narrowed_signature_keeps_native_behaviour_and_leaks_nothing" {
 
 /// The same program on WASM: the borrow build keeps the observable result and the emitted
 /// component differs from the owned build's.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "the_borrow_flag_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {

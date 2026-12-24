@@ -1572,7 +1572,6 @@ priv fn parity_program_agrees(name: str, src: str) -> Option<str> needs { std.sy
 }
 
 /// Every program runs the same on JS and on WASM.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "programs_agree_on_js_and_wasm" {
     provide { std.sys.Host } {
         if !parity_have_wasmtime() {
@@ -1594,7 +1593,6 @@ test "programs_agree_on_js_and_wasm" {
 ///
 /// A `#[test]` in a `harness = false` binary, which the Rust test runner does not run; it is a
 /// test here.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "boxed_and_by_value_representations_agree_on_wasm" {
     provide { std.sys.Host } {
         if !parity_have_wasmtime() {
@@ -1667,7 +1665,6 @@ priv const PARITY_MID940_PLUS: str = r"0.000000000000000000000000000000000000000
 /// Long decimal inputs whose kept prefix is exactly a rounding midpoint. They exercise the
 /// sticky bit of `Float.parse`: a digit far past the prefix (`1e-1000` or `1e-400` away from the
 /// midpoint) decides whether the result rounds up or down.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "float_binade_boundaries_agree" {
     provide { std.sys.Host } {
         if !parity_have_wasmtime() {
@@ -1692,7 +1689,6 @@ test "float_binade_boundaries_agree" {
 
 /// Inputs whose exponent has more than six digits and is offset by as many digits in the
 /// significand. The exponent must not stop accumulating before it outgrows any digit count.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "float_long_exponents_agree" {
     provide { std.sys.Host } {
         if !parity_have_wasmtime() {

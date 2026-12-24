@@ -212,7 +212,6 @@ priv fn corpus_program_behaves_as_on_js(name: str, path: str) -> Option<str> nee
 }
 
 /// Every corpus program that is not skipped gives its `.expected` result on the WASM target.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "programs_behave_as_on_js" {
     provide { std.sys.Host } {
         if !emela.driver.tests.wasm_common.have_wasmtime() {

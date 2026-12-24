@@ -75,7 +75,6 @@ test "the_drop_flag_keeps_native_behaviour_and_leaks_nothing" {
 
 /// The same program on WASM: the block drop keeps the observable result and the emitted
 /// component differs from the generic-drop build's.
-@skip("pending: emela/codegen_wasm (IR lowering, runtime)")
 test "the_drop_flag_keeps_wasm_behaviour" {
     provide { std.sys.Host } {
         if !emela.driver.tests.opt.have_wasmtime() {
