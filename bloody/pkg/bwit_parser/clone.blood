@@ -1,0 +1,176 @@
+namespace bwit_parser
+
+// `resolve/clone.rs`: deep copies of world items, used when `include` copies the items of one
+// world into another and anonymous types must get fresh ids owned by the new world.
+
+/// The ids cloned so far, original to copy (`CloneMaps`).
+pub struct CloneMaps {
+    pub types: Map<TypeId, TypeId>
+    pub interfaces: Map<InterfaceId, InterfaceId>
+}
+
+pub fn CloneMaps.new() -> CloneMaps {
+    CloneMaps { types: Map.new(), interfaces: Map.new() }
+}
+
+/// Copies items owned by `prev_owner` into `new_owner` (`Cloner`).
+pub struct Cloner {
+    pub maps: CloneMaps
+    pub prev_owner: TypeOwner
+    pub new_owner: TypeOwner
+    /// The package of cloned interfaces; when `.None` it is the new owner's package.
+    pub new_package: Option<PackageId>
+}
+
+pub fn Cloner.new(prev_owner: TypeOwner, new_owner: TypeOwner) -> Cloner {
+    Cloner { maps: CloneMaps.new(), prev_owner, new_owner, new_package: .None }
+}
+
+/// Clones what `item` refers to when it is keyed by name (`Cloner::world_item`).
+pub fn Cloner.world_item(mut c: Cloner, mut r: Resolve, key: WorldKey, item: WorldItem) -> WorldItem {
+    if key is .Interface(_) {
+        return item.clone()
+    }
+    match item {
+        .Type { id, span } => WorldItem.Type { id: c.type_id(mut r, id), span }
+        .Function(f) => WorldItem.Function(c.function(mut r, f))
+        .Interface { id, stability, external_id, docs, span } => {
+            if r.interfaces.at_view(id).name.is_some() {
+                return item.clone()
+            }
+            WorldItem.Interface { id: c.interface(mut r, id), stability: stability.clone(), external_id: external_id.clone(), docs: docs.clone(), span }
+        }
+    }
+}
+
+priv fn Cloner.type_id(mut c: Cloner, mut r: Resolve, ty: TypeId) -> TypeId {
+    if c.maps.types.lookup(ty) is .Some(done) {
+        return done
+    }
+    let old = r.types.at(ty)
+    let new = c.type_def(mut r, old)
+    let id = r.types.alloc(new)
+    c.maps.types.insert(ty, id)
+    id
+}
+
+priv fn Cloner.opt_ty(mut c: Cloner, mut r: Resolve, t: Option<Type>) -> Option<Type> {
+    match t {
+        .Some(x) => .Some(c.ty(mut r, x))
+        .None => .None
+    }
+}
+
+priv fn Cloner.type_def(mut c: Cloner, mut r: Resolve, def: TypeDef) -> TypeDef {
+    let out = def.clone()
+    if out.owner != TypeOwner.None {
+        out.owner = c.new_owner
+    }
+    out.kind = match def.kind {
+        .Type(t) => {
+            if t is .Id(id) {
+                if r.types.at_view(id).owner == c.prev_owner {
+                    TypeDefKind.Type(.Id(c.type_id(mut r, id)))
+                } else if c.maps.types.lookup(id) is .Some(new_id) {
+                    TypeDefKind.Type(.Id(new_id))
+                } else {
+                    TypeDefKind.Type(t)
+                }
+            } else {
+                TypeDefKind.Type(t)
+            }
+        }
+        .Handle(h) => match h {
+            .Own(id) => TypeDefKind.Handle(.Own(c.type_id(mut r, id)))
+            .Borrow(id) => TypeDefKind.Handle(.Borrow(c.type_id(mut r, id)))
+        }
+        .Option(t) => TypeDefKind.Option(c.ty(mut r, t))
+        .List(t) => TypeDefKind.List(c.ty(mut r, t))
+        .FixedLengthList(t, n) => TypeDefKind.FixedLengthList(c.ty(mut r, t), n)
+        .Map(k, v) => {
+            let k2 = c.ty(mut r, k)
+            let v2 = c.ty(mut r, v)
+            TypeDefKind.Map(k2, v2)
+        }
+        .Tuple(list) => {
+            let types: Vec<Type> = []
+            for t in list.types {
+                types.push(c.ty(mut r, t))
+            }
+            TypeDefKind.Tuple(Tuple { types })
+        }
+        .Record(rec) => {
+            let fields: Vec<Field> = []
+            for f in rec.fields {
+                fields.push(Field { ty: c.ty(mut r, f.ty), ..f.clone() })
+            }
+            TypeDefKind.Record(Record { fields })
+        }
+        .Variant(v) => {
+            let cases: Vec<Case> = []
+            for case in v.cases {
+                cases.push(Case { ty: c.opt_ty(mut r, case.ty), ..case.clone() })
+            }
+            TypeDefKind.Variant(Variant { cases })
+        }
+        .Result(res) => {
+            let ok = c.opt_ty(mut r, res.ok)
+            let err = c.opt_ty(mut r, res.err)
+            TypeDefKind.Result(ResultType { ok, err })
+        }
+        .Future(t) => TypeDefKind.Future(c.opt_ty(mut r, t))
+        .Stream(t) => TypeDefKind.Stream(c.opt_ty(mut r, t))
+        _ => def.kind.clone()
+    }
+    out
+}
+
+priv fn Cloner.ty(mut c: Cloner, mut r: Resolve, t: Type) -> Type {
+    if t is .Id(id) {
+        Type.Id(c.type_id(mut r, id))
+    } else {
+        t
+    }
+}
+
+priv fn Cloner.function(mut c: Cloner, mut r: Resolve, f: Function) -> Function {
+    let out = f.clone()
+    if f.kind.resource() is .Some(id) {
+        out.kind = f.kind.with_resource(c.type_id(mut r, id))
+    }
+    let params: Vec<Param> = []
+    for p in f.params {
+        params.push(Param { ty: c.ty(mut r, p.ty), ..p.clone() })
+    }
+    out.params = params
+    out.result = c.opt_ty(mut r, f.result)
+    out
+}
+
+/// Clones an anonymous interface (`Cloner::interface`).
+pub fn Cloner.interface(mut c: Cloner, mut r: Resolve, old_id: InterfaceId) -> InterfaceId {
+    let new = r.interfaces.at(old_id)
+    let next_id = r.interfaces.next_id()
+    let inner = Cloner { maps: std.mem.replace(mut c.maps, CloneMaps.new()), prev_owner: .Interface(old_id), new_owner: .Interface(next_id), new_package: .None }
+    for i in 0..new.types.len() {
+        new.types.values[i] = inner.type_id(mut r, new.types.values[i])
+    }
+    for j in 0..new.functions.len() {
+        new.functions.values[j] = inner.function(mut r, new.functions.values[j])
+    }
+    c.maps = std.mem.replace(mut inner.maps, CloneMaps.new())
+    let pkg: Option<PackageId> = if c.new_package is .Some(p) {
+        .Some(p)
+    } else {
+        match c.new_owner {
+            .Interface(i) => r.interfaces.at_view(i).package
+            .World(w) => r.worlds.at_view(w).package
+            .None => .None
+        }
+    }
+    new.package = pkg
+    new.clone_of = .Some(old_id)
+    let id = r.interfaces.alloc(new)
+    c.maps.interfaces.insert(old_id, next_id)
+    id
+}

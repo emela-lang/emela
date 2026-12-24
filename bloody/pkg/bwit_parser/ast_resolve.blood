@@ -1,0 +1,1546 @@
+namespace bwit_parser
+
+// `ast/resolve.rs`: the files of one package, parsed, into an `UnresolvedPackage` whose types,
+// interfaces and worlds refer to each other by id. References to other packages stay open
+// (`foreign_deps`) until `Resolve.push` connects them.
+
+/// A world or an interface of an unresolved package (`AstItem`).
+@derive(Copy, Eq, Hash)
+pub enum AstItem {
+    Interface(InterfaceId)
+    World(WorldId)
+}
+
+/// One package, parsed and resolved within itself (`UnresolvedPackage`).
+pub struct UnresolvedPackage {
+    pub name: PackageName
+    pub worlds: std.arena.Arena<WorldId, World>
+    pub interfaces: std.arena.Arena<InterfaceId, Interface>
+    pub types: std.arena.Arena<TypeId, TypeDef>
+    /// For each other package used, the interfaces and worlds used from it, with the stability
+    /// of each use.
+    pub foreign_deps: IndexMap<PackageName, IndexMap<str, (AstItem, Vec<Stability>)>>
+    pub docs: Docs
+    pub package_name_span: Span
+    pub unknown_type_spans: Vec<Span>
+    pub foreign_dep_spans: Vec<Span>
+    pub required_resource_types: Vec<(TypeId, Span)>
+}
+
+/// A parsed set of files: the main package and the packages nested in it with
+/// `package x { }`, and the sources (`UnresolvedPackageGroup`).
+pub struct UnresolvedPackageGroup {
+    pub main: UnresolvedPackage
+    pub nested: Vec<UnresolvedPackage>
+    pub source_map: SourceMap
+}
+
+/// A name in a type scope: a type, or something else of that name (`TypeOrItem`).
+@derive(Eq)
+pub enum TypeOrItem {
+    Type(TypeId)
+    Item(str)
+}
+
+/// A `use` or a type definition of an interface or world, in source order (`TypeItem`).
+priv enum TypeItem {
+    Use(ast.Use)
+    Def(ast.TypeDef)
+}
+
+/// One `use` path of a file and where it appears (an argument of `for_each_path`).
+priv struct PathVisit {
+    iface: Option<ast.Id>
+    attrs: Vec<ast.Attribute>
+    path: ast.UsePath
+    names: Option<Vec<ast.UseName>>
+    kind: ast.WorldOrInterface
+}
+
+/// Every `use` path of `list`, in the order `DeclList::for_each_path` visits them: a world's
+/// `use` and `include` as they come, then its imports, then its exports.
+priv fn collect_paths(list: ast.DeclList, mut out: Vec<PathVisit>) {
+    for item in list.items {
+        match item {
+            .World(world) => {
+                let imports: Vec<ast.Extern> = []
+                let exports: Vec<ast.Extern> = []
+                for wi in world.items {
+                    match wi {
+                        .Use(u) => out.push(PathVisit { iface: .None, attrs: u.attributes.clone(), path: u.from.clone(), names: .Some(u.names.clone()), kind: .Interface })
+                        .Include(i) => out.push(PathVisit { iface: .Some(world.name.clone()), attrs: i.attributes.clone(), path: i.from.clone(), names: .None, kind: .World })
+                        .Type(_) => {}
+                        .Import(e) => imports.push(e.clone())
+                        .Export(e) => exports.push(e.clone())
+                    }
+                }
+                imports.append_move(exports)
+                for e in imports {
+                    match e.kind {
+                        .Interface(_, items) => {
+                            for ii in items {
+                                if ii is .Use(u) {
+                                    out.push(PathVisit { iface: .None, attrs: u.attributes.clone(), path: u.from.clone(), names: .Some(u.names.clone()), kind: .Interface })
+                                }
+                            }
+                        }
+                        .Path(p) => out.push(PathVisit { iface: .None, attrs: e.attributes.clone(), path: p.clone(), names: .None, kind: .Interface })
+                        .NamedPath(_, p) => out.push(PathVisit { iface: .None, attrs: e.attributes.clone(), path: p.clone(), names: .None, kind: .Interface })
+                        .Func(_, _) => {}
+                    }
+                }
+            }
+            .Interface(i) => {
+                for ii in i.items {
+                    if ii is .Use(u) {
+                        out.push(PathVisit { iface: .Some(i.name.clone()), attrs: u.attributes.clone(), path: u.from.clone(), names: .Some(u.names.clone()), kind: .Interface })
+                    }
+                }
+            }
+            .Use(u) => out.push(PathVisit { iface: .None, attrs: u.attributes.clone(), path: u.item.clone(), names: .None, kind: .Unknown })
+            .Package(pkg) => collect_paths(pkg.decl_list, mut out)
+        }
+    }
+}
+
+priv fn paths_of(list: ast.DeclList) -> Vec<PathVisit> {
+    let out: Vec<PathVisit> = []
+    collect_paths(list, mut out)
+    out
+}
+
+/// The state of resolving one package (`Resolver`).
+pub struct Resolver {
+    package_name: Option<(PackageName, Span)> = .None
+    package_docs: Docs = Docs {}
+    decl_lists: Vec<ast.DeclList> = []
+    types: std.arena.Arena<TypeId, TypeDef>
+    interfaces: std.arena.Arena<InterfaceId, Interface>
+    worlds: std.arena.Arena<WorldId, World>
+    /// Anonymous types, deduplicated by structure (the key is a text rendering of the `Key`).
+    anon_types: Map<str, TypeId>
+    cur_ast_index: u64 = 0
+    ast_items: Vec<IndexMap<str, AstItem>> = []
+    package_items: IndexMap<str, AstItem>
+    interface_types: Vec<IndexMap<str, (TypeOrItem, Span)>> = []
+    foreign_deps: IndexMap<PackageName, IndexMap<str, (AstItem, Vec<Stability>)>>
+    foreign_interfaces: Set<InterfaceId>
+    foreign_worlds: Set<WorldId>
+    type_lookup: IndexMap<str, (TypeOrItem, Span)>
+    unknown_type_spans: Vec<Span> = []
+    foreign_dep_spans: Vec<Span> = []
+    required_resource_types: Vec<(TypeId, Span)> = []
+}
+
+pub fn Resolver.new() -> Resolver {
+    Resolver {
+        types: std.arena.Arena.new()
+        interfaces: std.arena.Arena.new()
+        worlds: std.arena.Arena.new()
+        anon_types: Map.new()
+        package_items: IndexMap.new()
+        foreign_deps: IndexMap.new()
+        foreign_interfaces: Set.new()
+        foreign_worlds: Set.new()
+        type_lookup: IndexMap.new()
+    }
+}
+
+/// Adds one parsed file (`Resolver::push`).
+pub fn Resolver.push(mut r: Resolver, move file: ast.PackageFile) -> () fails { ParseError } {
+    if file.package_id is .Some(cur) {
+        let cur_name = cur.package_name()
+        if r.package_name is .Some((prev, _)) {
+            if cur_name != prev {
+                fail ParseError.syntax(cur.span, "package identifier `${cur_name.to_text()}` does not match previous package name of `${prev.to_text()}`")
+            }
+        }
+        r.package_name = .Some((cur_name, cur.span))
+        let docs = docs_of_ast(cur.docs)
+        if docs.contents.is_some() {
+            if r.package_docs.contents.is_some() {
+                fail ParseError.syntax(cur.docs.span, "found doc comments on multiple 'package' items")
+            }
+            r.package_docs = docs
+        }
+    }
+    for item in file.decl_list.items {
+        if item is .Package(pkg) {
+            let span = if pkg.package_id is .Some(p) { p.span } else { Span {} }
+            fail ParseError.syntax(span, "nested packages must be placed at the top-level")
+        }
+    }
+    r.decl_lists.push(move file.decl_list)
+}
+
+/// Resolves every file pushed into one `UnresolvedPackage` (`Resolver::resolve`).
+pub fn Resolver.resolve(mut r: Resolver) -> UnresolvedPackage fails { ParseError } {
+    let .Some((name, package_name_span)) = r.package_name.clone() else {
+        fail ParseError.syntax(Span {}, "no `package` header was found in any WIT file for this package")
+    }
+    let decl_lists = std.mem.take(mut r.decl_lists)
+    r.populate_foreign_deps(decl_lists)?
+    let (iface_order, world_order) = r.populate_ast_items(decl_lists)?
+    r.populate_foreign_types(decl_lists)?
+
+    // The AST of each interface and world, by id: (file, item).
+    let iface_ast: Map<InterfaceId, (u64, u64)> = Map.new()
+    let world_ast: Map<WorldId, (u64, u64)> = Map.new()
+    for i in 0..decl_lists.len() {
+        let items = decl_lists[i].items
+        for j in 0..items.len() {
+            match items[j] {
+                .Interface(iface) => {
+                    if r.ast_items[i].get_view(iface.name.name) is .Some(item) && item is .Interface(id) {
+                        iface_ast.insert(id, (i, j))
+                    }
+                }
+                .World(w) => {
+                    if r.ast_items[i].get_view(w.name.name) is .Some(item) && item is .World(id) {
+                        world_ast.insert(id, (i, j))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for id in iface_order {
+        let (i, j): (u64, u64) = iface_ast.get(id) catch { NotFound => (0, 0) }
+        r.cur_ast_index = i
+        if decl_lists[i].items[j] is .Interface(iface) {
+            r.resolve_interface(id, iface.items, iface.docs, iface.attributes)?
+        }
+    }
+    for wid in world_order {
+        let (i, j): (u64, u64) = world_ast.get(wid) catch { NotFound => (0, 0) }
+        r.cur_ast_index = i
+        if decl_lists[i].items[j] is .World(w) {
+            r.resolve_world(wid, w)?
+        }
+    }
+    r.decl_lists = decl_lists
+    UnresolvedPackage {
+        name
+        worlds: std.mem.replace(mut r.worlds, std.arena.Arena.new())
+        interfaces: std.mem.replace(mut r.interfaces, std.arena.Arena.new())
+        types: std.mem.replace(mut r.types, std.arena.Arena.new())
+        foreign_deps: r.foreign_deps.clone()
+        docs: std.mem.replace(mut r.package_docs, Docs {})
+        package_name_span
+        unknown_type_spans: std.mem.take(mut r.unknown_type_spans)
+        foreign_dep_spans: std.mem.take(mut r.foreign_dep_spans)
+        required_resource_types: std.mem.take(mut r.required_resource_types)
+    }
+}
+
+priv fn Resolver.alloc_interface(mut r: Resolver, span: Span) -> InterfaceId {
+    r.interface_types.push(IndexMap.new())
+    r.interfaces.alloc(Interface { name: .None, types: IndexMap.new(), functions: IndexMap.new(), span })
+}
+
+priv fn Resolver.alloc_world(mut r: Resolver, span: Span) -> WorldId {
+    r.worlds.alloc(World { name: "", imports: IndexMap.new(), exports: IndexMap.new(), span })
+}
+
+/// Registers the interfaces and worlds used from other packages (`populate_foreign_deps`).
+priv fn Resolver.populate_foreign_deps(mut r: Resolver, decl_lists: Vec<ast.DeclList>) -> () fails { ParseError } {
+    for list in decl_lists {
+        for v in paths_of(list) {
+            let .Package { id, name } = v.path else {
+                continue
+            }
+            let stability = stability_of(v.attrs)?
+            let pkg_name = id.package_name()
+            if !r.foreign_deps.contains(pkg_name) {
+                r.foreign_dep_spans.push(id.span)
+                let _ = r.foreign_deps.insert(pkg_name.clone(), IndexMap.new())
+            }
+            let pi = r.foreign_deps.get_index_of(pkg_name) ?? 0
+            let existing = r.foreign_deps.values[pi].get_index_of(name.name)
+            let item: AstItem = if existing is .Some(k) {
+                r.foreign_deps.values[pi].values[k].0
+            } else {
+                let new_item: AstItem = if v.kind == ast.WorldOrInterface.World {
+                    .World(r.alloc_world(name.span))
+                } else {
+                    .Interface(r.alloc_interface(name.span))
+                }
+                let _ = r.foreign_deps.values[pi].insert(name.name.clone(), (new_item, []))
+                new_item
+            }
+            let k2 = r.foreign_deps.values[pi].get_index_of(name.name) ?? 0
+            r.foreign_deps.values[pi].values[k2].1.push(stability)
+            match item {
+                .Interface(iid) => {
+                    let _ = r.foreign_interfaces.insert(iid)
+                }
+                .World(wid) => {
+                    let _ = r.foreign_worlds.insert(wid)
+                }
+            }
+        }
+    }
+}
+
+/// Allocates an interface or world for every item, in dependency order, and records each
+/// file's names (`populate_ast_items`).
+priv fn Resolver.populate_ast_items(mut r: Resolver, decl_lists: Vec<ast.DeclList>) -> (Vec<InterfaceId>, Vec<WorldId>) fails { ParseError } {
+    let package_items: IndexMap<str, Span> = IndexMap.new()
+    // Whether each package-level name is an interface (true) or a world (false).
+    let is_iface: Map<str, bool> = Map.new()
+    let order: IndexMap<str, Vec<ast.Id>> = IndexMap.new()
+    for list in decl_lists {
+        for item in list.items {
+            match item {
+                .Interface(i) => {
+                    if package_items.insert(i.name.name.clone(), i.name.span).is_some() {
+                        fail ParseError.syntax(i.name.span, "duplicate item named `${i.name.name}`")
+                    }
+                    let _ = order.insert(i.name.name.clone(), [])
+                    is_iface.insert(i.name.name.clone(), true)
+                }
+                .World(w) => {
+                    if package_items.insert(w.name.name.clone(), w.name.span).is_some() {
+                        fail ParseError.syntax(w.name.span, "duplicate item named `${w.name.name}`")
+                    }
+                    let _ = order.insert(w.name.name.clone(), [])
+                    is_iface.insert(w.name.name.clone(), false)
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for list in decl_lists {
+        // Each file's top-level names: `.None` for a foreign `use`, else the local item.
+        let ns: IndexMap<str, Option<ast.Id>> = IndexMap.new()
+        for item in list.items {
+            let (name, src): (ast.Id, Option<ast.Id>) = match item {
+                .Use(u) => {
+                    let n = if u.as_ is .Some(a) { a.clone() } else { u.item.name() }
+                    let s: Option<ast.Id> = match u.item {
+                        .Id(id) => .Some(id.clone())
+                        .Package { .. } => .None
+                    }
+                    (n, s)
+                }
+                .Interface(i) => (i.name.clone(), .Some(i.name.clone()))
+                .World(w) => (w.name.clone(), .Some(w.name.clone()))
+                .Package(_) => continue
+            }
+            if ns.insert(name.name.clone(), src).is_some() {
+                fail ParseError.syntax(name.span, "duplicate name `${name.name}` in this file")
+            }
+        }
+        for v in paths_of(list) {
+            let .Some(iface) = v.iface else {
+                continue
+            }
+            let .Id(used) = v.path else {
+                continue
+            }
+            if ns.get_view(used.name) is .Some(src) {
+                if src is .Some(local) {
+                    let k = order.get_index_of(iface.name) ?? 0
+                    order.values[k].push(local.clone())
+                }
+                continue
+            }
+            if package_items.contains(used.name) {
+                let k = order.get_index_of(iface.name) ?? 0
+                order.values[k].push(used.clone())
+                continue
+            }
+            fail ParseError.ItemNotFound { span: used.span, name: used.name.clone(), kind: "interface or world", hint: .None }
+        }
+    }
+
+    let sorted = toposort("interface or world", order)?
+    let ids: IndexMap<str, AstItem> = IndexMap.new()
+    let iface_order: Vec<InterfaceId> = []
+    let world_order: Vec<WorldId> = []
+    for name in sorted {
+        let span = package_items.get_cloned(name) ?? Span {}
+        if is_iface.get(name) ?? false {
+            let id = r.alloc_interface(span)
+            r.interfaces.update_at(id) { mut i => i.name = .Some(name.clone()) }
+            let _ = ids.insert(name.clone(), .Interface(id))
+            iface_order.push(id)
+        } else {
+            let wid = r.alloc_world(span)
+            r.worlds.update_at(wid) { mut w => w.name = name.clone() }
+            let _ = ids.insert(name.clone(), .World(wid))
+            world_order.push(wid)
+        }
+    }
+    for list in decl_lists {
+        let items: IndexMap<str, AstItem> = IndexMap.new()
+        for item in list.items {
+            let (name, ast_item, is_use): (str, AstItem, bool) = match item {
+                .Use(u) => {
+                    if !u.attributes.is_empty() {
+                        fail ParseError.syntax(u.span, "attributes not allowed on top-level use")
+                    }
+                    let n = if u.as_ is .Some(a) { a.name.clone() } else { u.item.name().name }
+                    let it: AstItem = match u.item {
+                        .Id(id) => {
+                            let .Some(found) = ids.get_cloned(id.name) else {
+                                fail ParseError.ItemNotFound { span: id.span, name: id.name.clone(), kind: "interface or world", hint: .None }
+                            }
+                            found
+                        }
+                        .Package { id, name } => r.foreign_item(id.package_name(), name.name)
+                    }
+                    (n, it, true)
+                }
+                .Interface(i) => (i.name.name.clone(), ids.get_cloned(i.name.name) ?? AstItem.Interface(InterfaceId.from_index(0)), false)
+                .World(w) => (w.name.name.clone(), ids.get_cloned(w.name.name) ?? AstItem.World(WorldId.from_index(0)), false)
+                .Package(_) => continue
+            }
+            let _ = items.insert(name.clone(), ast_item)
+            if !is_use {
+                let _ = r.package_items.insert(name, ast_item)
+            }
+        }
+        r.ast_items.push(items)
+    }
+    (iface_order, world_order)
+}
+
+/// The item a foreign `use` path was registered as.
+priv fn Resolver.foreign_item(r: Resolver, pkg: PackageName, name: str) -> AstItem {
+    if r.foreign_deps.get_view(pkg) is .Some(deps) && deps.get_view(name) is .Some(entry) {
+        entry.0
+    } else {
+        AstItem.Interface(InterfaceId.from_index(0))
+    }
+}
+
+/// Creates an unknown type for every type `use`d from a foreign interface
+/// (`populate_foreign_types`).
+priv fn Resolver.populate_foreign_types(mut r: Resolver, decl_lists: Vec<ast.DeclList>) -> () fails { ParseError } {
+    for i in 0..decl_lists.len() {
+        r.cur_ast_index = i
+        for v in paths_of(decl_lists[i]) {
+            let .Some(names) = v.names else {
+                continue
+            }
+            let stability = stability_of(v.attrs)?
+            let external_id = external_id_of(v.attrs)?
+            let (item, name, span) = r.resolve_ast_item_path(v.path)?
+            let iface = extract_iface_from_item(item, name, span)?
+            if !r.foreign_interfaces.contains(iface) {
+                continue
+            }
+            for n in names {
+                if r.interface_types[iface.index()].contains(n.name.name) {
+                    continue
+                }
+                let id = r.types.alloc(TypeDef {
+                    docs: Docs {}
+                    stability: stability.clone()
+                    kind: .Unknown
+                    name: .Some(n.name.name.clone())
+                    owner: .Interface(iface)
+                    span: n.name.span
+                    external_id: external_id.clone()
+                })
+                r.unknown_type_spans.push(n.name.span)
+                let _ = r.interface_types[iface.index()].insert(n.name.name.clone(), (TypeOrItem.Type(id), n.name.span))
+                let tn = n.name.name.clone()
+                r.interfaces.update_at(iface) { mut x =>
+                    let _ = x.types.insert(tn.clone(), id)
+                }
+            }
+        }
+    }
+}
+
+priv fn Resolver.resolve_world(mut r: Resolver, world_id: WorldId, world: ast.World) -> () fails { ParseError } {
+    let docs = docs_of_ast(world.docs)
+    let stability = stability_of(world.attributes)?
+    r.worlds.update_at(world_id) { mut w =>
+        w.docs = docs.clone()
+        w.stability = stability.clone()
+    }
+
+    let type_items: Vec<TypeItem> = []
+    for wi in world.items {
+        match wi {
+            .Use(u) => type_items.push(.Use(u.clone()))
+            .Type(t) => type_items.push(.Def(t.clone()))
+            _ => {}
+        }
+    }
+    r.resolve_types(.World(world_id), type_items)?
+
+    for wi in world.items {
+        if wi is .Include(inc) {
+            r.resolve_include(world_id, inc)?
+        }
+    }
+
+    let import_names = NameScope.new()
+    let export_names = NameScope.new()
+
+    for k in 0..r.type_lookup.len() {
+        let name = r.type_lookup.keys[k].clone()
+        let (item, span) = r.type_lookup.values[k].clone()
+        if item is .Type(id) {
+            import_names.define(name, span)?
+            let key = WorldKey.Name(name.clone())
+            let exists = r.worlds.at_view(world_id).imports.contains(key)
+            r.worlds.update_at(world_id) { mut w =>
+                let _ = w.imports.insert(key.clone(), WorldItem.Type { id, span })
+            }
+            if exists {
+                fail ParseError.syntax(span, "import `$name` conflicts with prior import of same name")
+            }
+        }
+    }
+
+    let imported_interfaces: Set<InterfaceId> = Set.new()
+    let exported_interfaces: Set<InterfaceId> = Set.new()
+    for wi in world.items {
+        let (ext, is_import): (ast.Extern, bool) = match wi {
+            .Import(e) => (e.clone(), true)
+            .Export(e) => (e.clone(), false)
+            .Type(td) => {
+                if td.ty is .Resource(res) {
+                    for func in res.funcs {
+                        let span = func.named_func().name.span
+                        let f = r.resolve_resource_func(func, td.name)?
+                        import_names.define(f.name, span)?
+                        let key = WorldKey.Name(f.name.clone())
+                        r.worlds.update_at(world_id) { mut w =>
+                            let _ = w.imports.insert(key.clone(), WorldItem.Function(f.clone()))
+                        }
+                    }
+                }
+                continue
+            }
+            _ => continue
+        }
+        let desc = if is_import { "import" } else { "export" }
+        let world_item = r.resolve_world_item(ext.docs, ext.attributes, ext.kind)?
+        let key: WorldKey = match ext.kind {
+            .Interface(name, _) => .Name(name.name.clone())
+            .Func(_, _) => {
+                let fname = if world_item is .Function(f) { f.name.clone() } else { "" }
+                .Name(fname)
+            }
+            .Path(path) => {
+                let (item, name, span) = r.resolve_ast_item_path(path)?
+                .Interface(extract_iface_from_item(item, name, span)?)
+            }
+            .NamedPath(name, _) => .Name(name.name.clone())
+        }
+        if key is .Interface(iid) {
+            let fresh = if is_import { imported_interfaces.insert(iid) } else { exported_interfaces.insert(iid) }
+            if !fresh {
+                fail ParseError.syntax(ext.kind.span(), "interface cannot be ${desc}ed more than once")
+            }
+        }
+        let w = r.worlds.at_view(world_id)
+        let prev_kind: Option<str> = {
+            let dst = if is_import { w.imports } else { w.exports }
+            if dst.get_view(key) is .Some(prev) {
+                .Some(match prev {
+                    .Interface { .. } => "interface"
+                    .Function(_) => "func"
+                    .Type { .. } => "type"
+                })
+            } else {
+                .None
+            }
+        }
+        r.worlds.update_at(world_id) { mut wm =>
+            if is_import {
+                let _ = wm.imports.insert(key.clone(), world_item.clone())
+            } else {
+                let _ = wm.exports.insert(key.clone(), world_item.clone())
+            }
+        }
+        if prev_kind is .Some(pk) {
+            let kname = if key is .Name(n) { n.clone() } else { "" }
+            fail ParseError.syntax(ext.kind.span(), "$desc `$kname` conflicts with prior $pk of same name")
+        }
+        if key is .Name(n2) {
+            if is_import {
+                import_names.define(n2, ext.kind.span())?
+            } else {
+                export_names.define(n2, ext.kind.span())?
+            }
+        }
+    }
+    r.type_lookup.clear()
+}
+
+priv fn Resolver.resolve_world_item(mut r: Resolver, docs: ast.Docs, attrs: Vec<ast.Attribute>, kind: ast.ExternKind) -> WorldItem fails { ParseError } {
+    match kind {
+        .Interface(name, items) => {
+            let prev = std.mem.replace(mut r.type_lookup, IndexMap.new())
+            let id = r.alloc_interface(name.span)
+            r.resolve_interface(id, items, docs, attrs)?
+            r.type_lookup = prev
+            let stability = r.interfaces.at_view(id).stability.clone()
+            let external_id = external_id_of(attrs)?
+            WorldItem.Interface { id, stability, docs: Docs {}, span: name.span, external_id }
+        }
+        .Path(path) => {
+            let stability = stability_of(attrs)?
+            let external_id = external_id_of(attrs)?
+            let d = docs_of_ast(docs)
+            let (item, name, item_span) = r.resolve_ast_item_path(path)?
+            let id = extract_iface_from_item(item, name, item_span)?
+            WorldItem.Interface { id, stability, external_id, docs: d, span: item_span }
+        }
+        .NamedPath(name, path) => {
+            let stability = stability_of(attrs)?
+            let external_id = external_id_of(attrs)?
+            let d = docs_of_ast(docs)
+            let (item, iface_name, item_span) = r.resolve_ast_item_path(path)?
+            let id = extract_iface_from_item(item, iface_name, item_span)?
+            WorldItem.Interface { id, stability, external_id, docs: d, span: name.span }
+        }
+        .Func(name, func) => {
+            let (mangled, fkind) = freestanding_func(name.name, func)
+            let f = r.resolve_function(docs, attrs, mangled, name.span, func, fkind)?
+            WorldItem.Function(f)
+        }
+    }
+}
+
+priv fn Resolver.resolve_interface(mut r: Resolver, interface_id: InterfaceId, fields: Vec<ast.InterfaceItem>, docs: ast.Docs, attrs: Vec<ast.Attribute>) -> () fails { ParseError } {
+    let d = docs_of_ast(docs)
+    let stability = stability_of(attrs)?
+    r.interfaces.update_at(interface_id) { mut i =>
+        i.docs = d.clone()
+        i.stability = stability.clone()
+    }
+    let type_items: Vec<TypeItem> = []
+    for f in fields {
+        match f {
+            .Use(u) => type_items.push(.Use(u.clone()))
+            .TypeDef(t) => type_items.push(.Def(t.clone()))
+            .Func(_) => {}
+        }
+    }
+    r.resolve_types(.Interface(interface_id), type_items)?
+
+    let names = NameScope.new()
+    for k in 0..r.type_lookup.len() {
+        let name = r.type_lookup.keys[k].clone()
+        let (item, span) = r.type_lookup.values[k].clone()
+        if item is .Type(id) {
+            names.define(name, span)?
+            r.interfaces.update_at(interface_id) { mut i =>
+                let _ = i.types.insert(name.clone(), id)
+            }
+        }
+    }
+
+    let funcs: Vec<Function> = []
+    for field in fields {
+        match field {
+            .Func(f) => {
+                if !r.type_lookup.contains(f.name.name) {
+                    let _ = r.type_lookup.insert(f.name.name.clone(), (TypeOrItem.Item("function"), f.name.span))
+                }
+                let (name, kind) = freestanding_func(f.name.name, f.func)
+                let func = r.resolve_function(f.docs, f.attributes, name, f.name.span, f.func, kind)?
+                names.define(func.name, f.name.span)?
+                funcs.push(func)
+            }
+            .Use(_) => {}
+            .TypeDef(td) => {
+                if td.ty is .Resource(res) {
+                    for rf in res.funcs {
+                        let span = rf.named_func().name.span
+                        let func = r.resolve_resource_func(rf, td.name)?
+                        names.define(func.name, span)?
+                        funcs.push(func)
+                    }
+                }
+            }
+        }
+    }
+    names.check_setters()?
+    r.interfaces.update_at(interface_id) { mut i =>
+        for func in funcs {
+            let _ = i.functions.insert(func.name.clone(), func.clone())
+        }
+        place_setters_after_getters(mut i.functions)
+    }
+    let lookup = std.mem.replace(mut r.type_lookup, IndexMap.new())
+    r.interface_types[interface_id.index()] = lookup
+}
+
+/// Moves each setter right after its getter when the getter comes later
+/// (`place_setters_after_getters`).
+pub fn place_setters_after_getters(mut items: IndexMap<str, Function>) {
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < items.len() {
+        let f = items.values[i]
+        let acc = f.kind.accessor()
+        if acc is .Some(a) {
+            if a == AccessorKind.Getter {
+                let _ = seen.insert(f.name.clone())
+            } else {
+                let getter = f.name.replace("[set]", "[get]")
+                if !seen.contains(getter) {
+                    let found: Option<u64> = .None
+                    for j in i + 1..items.len() {
+                        if found.is_none() && items.values[j].name == getter {
+                            found = .Some(j)
+                        }
+                    }
+                    if found is .Some(g) {
+                        items.move_index(i, g)
+                        continue
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+}
+
+/// Defines the `use`d names and type definitions of a scope, in dependency order
+/// (`resolve_types`).
+priv fn Resolver.resolve_types(mut r: Resolver, owner: TypeOwner, fields: Vec<TypeItem>) -> () fails { ParseError } {
+    for field in fields {
+        if field is .Use(u) {
+            r.resolve_use(owner, u)?
+        }
+    }
+    let type_deps: IndexMap<str, Vec<ast.Id>> = IndexMap.new()
+    let type_defs: IndexMap<str, Option<ast.TypeDef>> = IndexMap.new()
+    for field in fields {
+        match field {
+            .Def(t) => {
+                let prev = type_defs.insert(t.name.name.clone(), .Some(t.clone()))
+                if prev.is_some() {
+                    fail ParseError.syntax(t.name.span, "name `${t.name.name}` is defined more than once")
+                }
+                let deps: Vec<ast.Id> = []
+                collect_deps(t.ty, mut deps)
+                let _ = type_deps.insert(t.name.name.clone(), deps)
+            }
+            .Use(u) => {
+                for n in u.names {
+                    let nm = if n.as_ is .Some(a) { a.name.clone() } else { n.name.name.clone() }
+                    let _ = type_deps.insert(nm.clone(), [])
+                    let _ = type_defs.insert(nm, .None)
+                }
+            }
+        }
+    }
+    let order = toposort("type", type_deps) catch {
+        e => fail attach_old_float_type_context(e)
+    }
+    for ty in order {
+        let def = type_defs.swap_remove(ty)
+        let .Some(.Some(d)) = def else {
+            continue
+        }
+        let docs = docs_of_ast(d.docs)
+        let stability = stability_of(d.attributes)?
+        let external_id = external_id_of(d.attributes)?
+        let kind = r.resolve_type_def(d.ty, stability)?
+        let id = r.types.alloc(TypeDef { docs, stability, kind, name: .Some(d.name.name.clone()), owner, span: d.name.span, external_id })
+        r.define_interface_name(d.name, TypeOrItem.Type(id))?
+    }
+}
+
+priv fn attach_old_float_type_context(move err: ParseError) -> ParseError {
+    if err is .ItemNotFound { span, name, kind, .. } {
+        let new = if name == "float32" { "f32" } else if name == "float64" { "f64" } else { "" }
+        if !new.is_empty() {
+            return ParseError.ItemNotFound {
+                span
+                name: name.clone()
+                kind: kind.clone()
+                hint: .Some("the `$name` type has been renamed to `$new` and is no longer accepted, but the `WIT_REQUIRE_F32_F64=0` environment variable can be used to temporarily disable this error")
+            }
+        }
+    }
+    err
+}
+
+priv fn Resolver.resolve_use(mut r: Resolver, owner: TypeOwner, u: ast.Use) -> () fails { ParseError } {
+    let (item, name, span) = r.resolve_ast_item_path(u.from)?
+    let use_from = extract_iface_from_item(item, name, span)?
+    let stability = stability_of(u.attributes)?
+    let external_id = external_id_of(u.attributes)?
+    for n in u.names {
+        let found = r.interface_types[use_from.index()].get_cloned(n.name.name)
+        let id: TypeId = match found {
+            .Some((t, _)) => match t {
+                .Type(tid) => tid
+                .Item(s) => fail ParseError.syntax(n.name.span, "cannot import $s `${n.name.name}`")
+            }
+            .None => fail ParseError.ItemNotFound { span: n.name.span, name: n.name.name.clone(), kind: "name", hint: .None }
+        }
+        let nspan = n.name.span
+        let local = if n.as_ is .Some(a) { a.clone() } else { n.name.clone() }
+        let new_id = r.types.alloc(TypeDef {
+            docs: Docs {}
+            stability: stability.clone()
+            kind: .Type(.Id(id))
+            name: .Some(local.name.clone())
+            owner
+            span: nspan
+            external_id: external_id.clone()
+        })
+        r.define_interface_name(local, TypeOrItem.Type(new_id))?
+    }
+}
+
+priv fn Resolver.resolve_include(mut r: Resolver, world_id: WorldId, i: ast.Include) -> () fails { ParseError } {
+    let stability = stability_of(i.attributes)?
+    let (item, name, span) = r.resolve_ast_item_path(i.from)?
+    let include_from = extract_world_from_item(item, name, span)?
+    let names: Vec<IncludeName> = []
+    for n in i.names {
+        names.push(IncludeName { name: n.name.name.clone(), as_: n.as_.name.clone() })
+    }
+    r.worlds.update_at(world_id) { mut w =>
+        w.includes.push(WorldInclude { stability: stability.clone(), id: include_from, names: names.clone(), span })
+    }
+}
+
+priv fn Resolver.resolve_resource_func(mut r: Resolver, func: ast.ResourceFunc, resource: ast.Id) -> Function fails { ParseError } {
+    let resource_id: TypeId = match r.type_lookup.get_cloned(resource.name) {
+        .Some((t, _)) => if t is .Type(id) { id } else { TypeId.from_index(0) }
+        .None => TypeId.from_index(0)
+    }
+    let nf = func.named_func()
+    let async_ = nf.func.async_
+    let (name, kind): (str, FunctionKind) = match func {
+        .Method(f) => match f.func.accessor {
+            .None => ("[method]${resource.name}.${f.name.name}", if async_ { FunctionKind.AsyncMethod(resource_id) } else { FunctionKind.Method(resource_id) })
+            .Some(a) => if a == AccessorKind.Getter {
+                ("[method][get]${resource.name}.${f.name.name}", FunctionKind.MethodGetter(resource_id))
+            } else {
+                ("[method][set]${resource.name}.${f.name.name}", FunctionKind.MethodSetter(resource_id))
+            }
+        }
+        .Static(f) => match f.func.accessor {
+            .None => ("[static]${resource.name}.${f.name.name}", if async_ { FunctionKind.AsyncStatic(resource_id) } else { FunctionKind.Static(resource_id) })
+            .Some(a) => if a == AccessorKind.Getter {
+                ("[static][get]${resource.name}.${f.name.name}", FunctionKind.StaticGetter(resource_id))
+            } else {
+                ("[static][set]${resource.name}.${f.name.name}", FunctionKind.StaticSetter(resource_id))
+            }
+        }
+        .Constructor(_) => ("[constructor]${resource.name}", FunctionKind.Constructor(resource_id))
+    }
+    r.resolve_function(nf.docs, nf.attributes, name, nf.name.span, nf.func, kind)?
+}
+
+priv fn Resolver.resolve_function(mut r: Resolver, docs: ast.Docs, attrs: Vec<ast.Attribute>, name: str, name_span: Span, func: ast.Func, kind: FunctionKind) -> Function fails { ParseError } {
+    let d = docs_of_ast(docs)
+    let stability = stability_of(attrs)?
+    let external_id = external_id_of(attrs)?
+    let params = r.resolve_params(func.params, kind, func.span)?
+    let result = r.resolve_result(func.result, kind, func.span)?
+    Function { docs: d, stability, name: name.clone(), kind, params, result, span: name_span, external_id }
+}
+
+priv fn Resolver.resolve_ast_item_path(r: Resolver, path: ast.UsePath) -> (AstItem, str, Span) fails { ParseError } {
+    match path {
+        .Id(id) => {
+            let found: Option<AstItem> = if r.ast_items[r.cur_ast_index].get_cloned(id.name) is .Some(x) {
+                .Some(x)
+            } else {
+                r.package_items.get_cloned(id.name)
+            }
+            match found {
+                .Some(item) => (item, id.name.clone(), id.span)
+                .None => fail ParseError.ItemNotFound { span: id.span, name: id.name.clone(), kind: "interface or world", hint: .None }
+            }
+        }
+        .Package { id, name } => (r.foreign_item(id.package_name(), name.name), name.name.clone(), name.span)
+    }
+}
+
+priv fn extract_iface_from_item(item: AstItem, name: str, span: Span) -> InterfaceId fails { ParseError } {
+    match item {
+        .Interface(id) => id
+        .World(_) => fail ParseError.syntax(span, "name `$name` is defined as a world, not an interface")
+    }
+}
+
+priv fn extract_world_from_item(item: AstItem, name: str, span: Span) -> WorldId fails { ParseError } {
+    match item {
+        .World(id) => id
+        .Interface(_) => fail ParseError.syntax(span, "name `$name` is defined as an interface, not a world")
+    }
+}
+
+priv fn Resolver.define_interface_name(mut r: Resolver, name: ast.Id, move item: TypeOrItem) -> () fails { ParseError } {
+    let prev = r.type_lookup.insert(name.name.clone(), (item, name.span))
+    if prev.is_some() {
+        fail ParseError.syntax(name.span, "name `${name.name}` is defined more than once")
+    }
+}
+
+priv fn prim(t: ast.Type) -> Option<Type> {
+    match t {
+        .Bool(_) => .Some(.Bool)
+        .U8(_) => .Some(.U8)
+        .U16(_) => .Some(.U16)
+        .U32(_) => .Some(.U32)
+        .U64(_) => .Some(.U64)
+        .S8(_) => .Some(.S8)
+        .S16(_) => .Some(.S16)
+        .S32(_) => .Some(.S32)
+        .S64(_) => .Some(.S64)
+        .F32(_) => .Some(.F32)
+        .F64(_) => .Some(.F64)
+        .Char(_) => .Some(.Char)
+        .String(_) => .Some(.String)
+        .ErrorContext(_) => .Some(.ErrorContext)
+        _ => .None
+    }
+}
+
+priv fn Resolver.resolve_type_def(mut r: Resolver, ty: ast.Type, stability: Stability) -> TypeDefKind fails { ParseError } {
+    if prim(ty) is .Some(p) {
+        return .Type(p)
+    }
+    match ty {
+        .Name(name) => .Type(.Id(r.resolve_type_name(name)?))
+        .List { ty: inner, .. } => .List(r.resolve_type(inner.view(), stability)?)
+        .Map { span, key, value } => {
+            let k = r.resolve_type(key.view(), stability)?
+            let v = r.resolve_type(value.view(), stability)?
+            let ok_key = k is .Bool | .U8 | .U16 | .U32 | .U64 | .S8 | .S16 | .S32 | .S64 | .Char | .String
+            if !ok_key {
+                fail ParseError.syntax(span, "invalid map key type: map keys must be bool, u8, u16, u32, u64, s8, s16, s32, s64, char, or string")
+            }
+            .Map(k, v)
+        }
+        .FixedLengthList { ty: inner, size, .. } => .FixedLengthList(r.resolve_type(inner.view(), stability)?, size)
+        .Handle(h) => match h {
+            .Own { resource } => .Handle(.Own(r.validate_resource(resource)?))
+            .Borrow { resource } => .Handle(.Borrow(r.validate_resource(resource)?))
+        }
+        .Resource(_) => .Resource
+        .Record(record) => {
+            if record.fields.is_empty() {
+                fail ParseError.syntax(record.span, "empty record")
+            }
+            let ids: Vec<ast.Id> = []
+            for f in record.fields {
+                ids.push(f.name.clone())
+            }
+            check_unique_names("field", ids)?
+            let fields: Vec<Field> = []
+            for f in record.fields {
+                fields.push(Field { docs: docs_of_ast(f.docs), name: f.name.name.clone(), ty: r.resolve_type(f.ty, stability)?, span: f.name.span })
+            }
+            .Record(Record { fields })
+        }
+        .Flags(flags) => {
+            if flags.flags.is_empty() {
+                fail ParseError.syntax(flags.span, "empty flags")
+            }
+            if flags.flags.get_view(32) is .Some(f33) {
+                fail ParseError.syntax(f33.name.span, "cannot have more than 32 flags")
+            }
+            let ids: Vec<ast.Id> = []
+            for f in flags.flags {
+                ids.push(f.name.clone())
+            }
+            check_unique_names("flag", ids)?
+            let out: Vec<Flag> = []
+            for f in flags.flags {
+                out.push(Flag { docs: docs_of_ast(f.docs), name: f.name.name.clone(), span: f.name.span })
+            }
+            .Flags(Flags { flags: out })
+        }
+        .Tuple { span, types } => {
+            if types.is_empty() {
+                fail ParseError.syntax(span, "empty tuple")
+            }
+            let out: Vec<Type> = []
+            for t in types {
+                out.push(r.resolve_type(t, stability)?)
+            }
+            .Tuple(Tuple { types: out })
+        }
+        .Variant(variant) => {
+            if variant.cases.is_empty() {
+                fail ParseError.syntax(variant.span, "empty variant")
+            }
+            let ids: Vec<ast.Id> = []
+            for c in variant.cases {
+                ids.push(c.name.clone())
+            }
+            check_unique_names("case", ids)?
+            let cases: Vec<Case> = []
+            for c in variant.cases {
+                let cty: Option<Type> = if c.ty is .Some(t) { .Some(r.resolve_type(t, stability)?) } else { .None }
+                cases.push(Case { docs: docs_of_ast(c.docs), name: c.name.name.clone(), ty: cty, span: c.name.span })
+            }
+            .Variant(Variant { cases })
+        }
+        .Enum(e) => {
+            if e.cases.is_empty() {
+                fail ParseError.syntax(e.span, "empty enum")
+            }
+            let ids: Vec<ast.Id> = []
+            for c in e.cases {
+                ids.push(c.name.clone())
+            }
+            check_unique_names("case", ids)?
+            let cases: Vec<EnumCase> = []
+            for c in e.cases {
+                cases.push(EnumCase { docs: docs_of_ast(c.docs), name: c.name.name.clone(), span: c.name.span })
+            }
+            .Enum(Enum { cases })
+        }
+        .Option { ty: inner, .. } => .Option(r.resolve_type(inner.view(), stability)?)
+        .Result { ok, err, .. } => {
+            let o: Option<Type> = if ok is .Some(b) { .Some(r.resolve_type(b.view(), stability)?) } else { .None }
+            let e2: Option<Type> = if err is .Some(b2) { .Some(r.resolve_type(b2.view(), stability)?) } else { .None }
+            .Result(ResultType { ok: o, err: e2 })
+        }
+        .Future { ty: inner, .. } => {
+            let t: Option<Type> = if inner is .Some(b) { .Some(r.resolve_type(b.view(), stability)?) } else { .None }
+            .Future(t)
+        }
+        .Stream { ty: inner, .. } => {
+            let t: Option<Type> = if inner is .Some(b) { .Some(r.resolve_type(b.view(), stability)?) } else { .None }
+            .Stream(t)
+        }
+        _ => .Unknown
+    }
+}
+
+priv fn Resolver.resolve_type_name(r: Resolver, name: ast.Id) -> TypeId fails { ParseError } {
+    match r.type_lookup.get_cloned(name.name) {
+        .Some((t, _)) => match t {
+            .Type(id) => id
+            .Item(s) => fail ParseError.syntax(name.span, "cannot use $s `${name.name}` as a type")
+        }
+        .None => fail ParseError.ItemNotFound { span: name.span, name: name.name.clone(), kind: "name", hint: .None }
+    }
+}
+
+priv fn Resolver.validate_resource(mut r: Resolver, name: ast.Id) -> TypeId fails { ParseError } {
+    let id = r.resolve_type_name(name)?
+    let cur = id
+    loop {
+        match r.types.at_view(cur).kind {
+            .Resource => break id
+            .Type(t) => {
+                if t is .Id(next) {
+                    cur = next
+                    continue
+                }
+                fail ParseError.syntax(name.span, "type `${name.name}` used in a handle must be a resource")
+            }
+            .Unknown => {
+                r.required_resource_types.push((cur, name.span))
+                break id
+            }
+            _ => fail ParseError.syntax(name.span, "type `${name.name}` used in a handle must be a resource")
+        }
+    }
+}
+
+/// The stability of a type a `kind` refers to, when `stability` is unknown (`find_stability`).
+priv fn Resolver.find_stability(r: Resolver, kind: TypeDefKind, stability: Stability) -> Stability {
+    if !stability.is_unknown() {
+        return stability.clone()
+    }
+    let candidates: Vec<Type> = match kind {
+        .Type(t) => [t]
+        .Handle(h) => match h {
+            .Own(id) | .Borrow(id) => [Type.Id(id)]
+        }
+        .Tuple(t) => t.types.clone()
+        .List(t) | .FixedLengthList(t, _) | .Option(t) => [t]
+        .Map(k, v) => [k, v]
+        .Future(t) | .Stream(t) => if t is .Some(x) { [x] } else { [] }
+        .Result(res) => {
+            let v: Vec<Type> = []
+            if res.ok is .Some(o) {
+                v.push(o)
+            }
+            if res.err is .Some(e) {
+                v.push(e)
+            }
+            v
+        }
+        _ => []
+    }
+    for t in candidates {
+        if t is .Id(id) {
+            let s = r.types.at_view(id).stability
+            if !s.is_unknown() {
+                return s.clone()
+            }
+        }
+    }
+    .Unknown
+}
+
+priv fn Resolver.resolve_type(mut r: Resolver, ty: ast.Type, stability: Stability) -> Type fails { ParseError } {
+    let kind = r.resolve_type_def(ty, stability)?
+    let st = r.find_stability(kind, stability)
+    r.anon_type_def(TypeDef { kind, name: .None, docs: Docs {}, stability: st, owner: .None, span: ty.span(), external_id: .None })
+}
+
+priv fn type_key(t: Type) -> str {
+    match t {
+        .Bool => "bool"
+        .U8 => "u8"
+        .U16 => "u16"
+        .U32 => "u32"
+        .U64 => "u64"
+        .S8 => "s8"
+        .S16 => "s16"
+        .S32 => "s32"
+        .S64 => "s64"
+        .F32 => "f32"
+        .F64 => "f64"
+        .Char => "char"
+        .String => "string"
+        .ErrorContext => "error-context"
+        .Id(id) => "#${id.index()}"
+    }
+}
+
+priv fn opt_type_key(t: Option<Type>) -> str {
+    match t {
+        .Some(x) => type_key(x)
+        .None => "_"
+    }
+}
+
+/// Interns an anonymous type: structurally equal ones share an id (`anon_type_def`).
+priv fn Resolver.anon_type_def(mut r: Resolver, move ty: TypeDef) -> Type {
+    let key: str = match ty.kind {
+        .Type(t) => return t
+        .Handle(h) => match h {
+            .Own(id) => return Type.Id(id)
+            .Borrow(id) => "borrow ${id.index()}"
+        }
+        .Variant(v) => {
+            let s = "variant"
+            for c in v.cases {
+                s.push(" ${c.name}:${opt_type_key(c.ty)}")
+            }
+            s
+        }
+        .Record(rec) => {
+            let s = "record"
+            for f in rec.fields {
+                s.push(" ${f.name}:${type_key(f.ty)}")
+            }
+            s
+        }
+        .Flags(fl) => {
+            let s = "flags"
+            for f in fl.flags {
+                s.push(" ${f.name}")
+            }
+            s
+        }
+        .Tuple(tu) => {
+            let s = "tuple"
+            for t in tu.types {
+                s.push(" ${type_key(t)}")
+            }
+            s
+        }
+        .Enum(en) => {
+            let s = "enum"
+            for c in en.cases {
+                s.push(" ${c.name}")
+            }
+            s
+        }
+        .List(t) => "list ${type_key(t)}"
+        .Map(k, v) => "map ${type_key(k)} ${type_key(v)}"
+        .FixedLengthList(t, n) => "fixed ${type_key(t)} $n"
+        .Option(t) => "option ${type_key(t)}"
+        .Result(res) => "result ${opt_type_key(res.ok)} ${opt_type_key(res.err)}"
+        .Future(t) => "future ${opt_type_key(t)}"
+        .Stream(t) => "stream ${opt_type_key(t)}"
+        .Resource | .Unknown => "unreachable"
+    }
+    if r.anon_types.lookup(key) is .Some(id) {
+        return Type.Id(id)
+    }
+    let id = r.types.alloc(move ty)
+    r.anon_types.insert(key, id)
+    Type.Id(id)
+}
+
+/// Doc comments as written into their contents (`Resolver::docs`).
+pub fn docs_of_ast(doc: ast.Docs) -> Docs {
+    let lines: Vec<str> = []
+    for d in doc.docs {
+        let contents: str = if d.starts_with("/**") {
+            let inner: str = d[3..].clone()
+            if inner.ends_with("*/") { inner[0..inner.len() - 2].clone() } else { inner }
+        } else {
+            let i: u64 = 0
+            while i < d.len() && d.byte(i) == '/' {
+                i += 1
+            }
+            d[i..].clone()
+        }
+        lines.push(trim_end_ws(contents))
+    }
+    let min_ws: u64 = std.u64.MAX
+    for l in lines {
+        if l.is_empty() {
+            continue
+        }
+        let n: u64 = 0
+        while n < l.len() && is_ascii_ws(l.byte(n)) {
+            n += 1
+        }
+        if n < min_ws {
+            min_ws = n
+        }
+    }
+    if min_ws == std.u64.MAX {
+        min_ws = 0
+    }
+    if min_ws > 0 {
+        let pattern = ""
+        for _ in 0..min_ws {
+            pattern.push(" ")
+        }
+        let stripped: Vec<str> = []
+        for l in lines {
+            if l.starts_with(pattern) {
+                stripped.push(l[min_ws..].clone())
+            } else {
+                stripped.push(l.clone())
+            }
+        }
+        lines = stripped
+    }
+    if lines.is_empty() {
+        return Docs {}
+    }
+    let contents = ""
+    for l in lines {
+        if l.is_empty() {
+            contents.push("\n")
+        } else {
+            for line in rust_lines(l) {
+                contents.push(line)
+                contents.push("\n")
+            }
+        }
+    }
+    while contents.ends_with("\n") {
+        contents = contents[0..contents.len() - 1].clone()
+    }
+    Docs { contents: .Some(contents) }
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0c
+}
+
+/// `str::trim_end` for the whitespace that doc comments hold.
+priv fn trim_end_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let b = s.byte(end - 1)
+        if is_ascii_ws(b) || b == 0x0b {
+            end -= 1
+        } else {
+            break
+        }
+    }
+    s[0..end].clone()
+}
+
+/// `str::lines`: split on `\n`, a trailing `\r` dropped from each line, no empty last line.
+pub fn rust_lines(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    while start < s.len() {
+        let end = s.find_from("\n", start) ?? s.len()
+        let line: str = s[start..end].clone()
+        if line.ends_with("\r") {
+            line = line[0..line.len() - 1].clone()
+        }
+        out.push(line)
+        start = end + 1
+    }
+    out
+}
+
+/// The stability the attributes give (`Resolver::stability`).
+pub fn stability_of(attrs: Vec<ast.Attribute>) -> Stability fails { ParseError } {
+    let since: Option<Version> = .None
+    let since_span: Span = Span {}
+    let deprecated: Option<Version> = .None
+    let deprecated_span: Span = Span {}
+    let unstable: Option<str> = .None
+    for attr in attrs {
+        match attr {
+            .Since { version, span } => {
+                if since.is_some() {
+                    fail ParseError.syntax(span, "cannot specify @since twice")
+                }
+                since = .Some(version.clone())
+                since_span = span
+            }
+            .Deprecated { version, span } => {
+                if deprecated.is_some() {
+                    fail ParseError.syntax(span, "cannot specify @deprecated twice")
+                }
+                deprecated = .Some(version.clone())
+                deprecated_span = span
+            }
+            .Unstable { feature, span } => {
+                if unstable.is_some() {
+                    fail ParseError.syntax(span, "cannot specify @unstable twice")
+                }
+                unstable = .Some(feature.name.clone())
+            }
+            .ExternalId { .. } => {}
+        }
+    }
+    if since is .Some(s) {
+        if unstable.is_some() {
+            fail ParseError.syntax(since_span, "cannot specify both @since and @unstable")
+        }
+        return .Stable { since: s.clone(), deprecated: deprecated.clone() }
+    }
+    if unstable is .Some(f) {
+        return .Unstable { feature: f.clone(), deprecated: deprecated.clone() }
+    }
+    if deprecated.is_some() {
+        fail ParseError.syntax(deprecated_span, "cannot specify both @deprecated without @since or @unstable")
+    }
+    .Unknown
+}
+
+/// The `@external-id` of the attributes (`Resolver::external_id`).
+pub fn external_id_of(attrs: Vec<ast.Attribute>) -> Option<str> fails { ParseError } {
+    let found: Option<str> = .None
+    for attr in attrs {
+        if attr is .ExternalId { span, id } {
+            if found.is_some() {
+                fail ParseError.syntax(span, "cannot specify @external-id twice")
+            }
+            found = .Some(id.clone())
+        }
+    }
+    found
+}
+
+priv fn Resolver.resolve_params(mut r: Resolver, params: Vec<(ast.Id, ast.Type)>, kind: FunctionKind, span: Span) -> Vec<Param> fails { ParseError } {
+    let ret: Vec<Param> = []
+    match kind {
+        .Method(id) | .AsyncMethod(id) | .MethodGetter(id) | .MethodSetter(id) => {
+            let k: TypeDefKind = .Handle(.Borrow(id))
+            let st = r.find_stability(k, Stability.Unknown)
+            let shared = r.anon_type_def(TypeDef { docs: Docs {}, stability: st, kind: k, name: .None, owner: .None, span, external_id: .None })
+            ret.push(Param { name: "self", ty: shared, span })
+        }
+        _ => {}
+    }
+    if kind.accessor() is .Some(acc) {
+        if acc == AccessorKind.Getter {
+            if params.get_view(0) is .Some(first) {
+                fail ParseError.syntax(first.0.span, "getters cannot have parameters")
+            }
+        } else if params.len() != 1 {
+            let s = if params.get_view(1) is .Some(second) { second.0.span } else { span }
+            fail ParseError.syntax(s, "setters must have exactly one parameter")
+        }
+    }
+    for p in params {
+        let (name, ty) = p
+        let key = kebab_key(name.name)
+        for existing in ret {
+            if kebab_key(existing.name) == key {
+                fail ParseError.syntax(name.span, "param `${name.name}` is defined more than once")
+            }
+        }
+        ret.push(Param { name: name.name.clone(), ty: r.resolve_type(ty, Stability.Unknown)?, span: name.span })
+    }
+    ret
+}
+
+priv fn Resolver.resolve_result(mut r: Resolver, result: Option<ast.Type>, kind: FunctionKind, span: Span) -> Option<Type> fails { ParseError } {
+    match kind {
+        .Freestanding | .AsyncFreestanding | .Method(_) | .AsyncMethod(_) | .Static(_) | .AsyncStatic(_) => {
+            if result is .Some(t) { .Some(r.resolve_type(t, Stability.Unknown)?) } else { .None }
+        }
+        .Getter | .MethodGetter(_) | .StaticGetter(_) => {
+            if result is .Some(t) {
+                .Some(r.resolve_type(t, Stability.Unknown)?)
+            } else {
+                fail ParseError.syntax(span, "getters must return a value")
+            }
+        }
+        .Setter | .MethodSetter(_) | .StaticSetter(_) => {
+            let .Some(t) = result else {
+                return .None
+            }
+            let resolved = r.resolve_type(t, Stability.Unknown)?
+            if resolved is .Id(id) && r.types.at_view(id).kind is .Result(res) && res.ok.is_none() {
+                return .Some(resolved)
+            }
+            fail ParseError.syntax(t.span(), "if a setter return type is declared it must be a `result` with no `ok` type")
+        }
+        .Constructor(id) => {
+            match result {
+                .None => .Some(Type.Id(id))
+                .Some(t) => .Some(r.resolve_constructor_result(id, t)?)
+            }
+        }
+    }
+}
+
+priv fn Resolver.resolve_constructor_result(mut r: Resolver, resource_id: TypeId, result_ast: ast.Type) -> Type fails { ParseError } {
+    let result = r.resolve_type(result_ast, Stability.Unknown)?
+    let ok_type: Option<Option<Type>> = if result is .Id(id) && r.types.at_view(id).kind is .Result(res) { .Some(res.ok) } else { .None }
+    let .Some(ok) = ok_type else {
+        fail ParseError.syntax(result_ast.span(), "if a constructor return type is declared it must be a `result`")
+    }
+    if ok is .Some(okt) && okt is .Id(ok_id) && ok_id == resource_id {
+        return result
+    }
+    let ok_span = if result_ast is .Result { ok: o, .. } && o is .Some(b) { b.view().span() } else { result_ast.span() }
+    fail ParseError.syntax(ok_span, "the `ok` type must be the resource being constructed")
+}
+
+/// The mangled name and kind of a function not attached to a resource (`freestanding_func`).
+priv fn freestanding_func(name: str, func: ast.Func) -> (str, FunctionKind) {
+    match func.accessor {
+        .None => (name.clone(), if func.async_ { FunctionKind.AsyncFreestanding } else { FunctionKind.Freestanding })
+        .Some(a) => if a == AccessorKind.Getter {
+            ("[get]$name", FunctionKind.Getter)
+        } else {
+            ("[set]$name", FunctionKind.Setter)
+        }
+    }
+}
+
+/// Checks that record fields, flags or cases are strongly unique (`check_unique_names`).
+priv fn check_unique_names(desc: str, names: Vec<ast.Id>) -> () fails { ParseError } {
+    let seen: Map<str, str> = Map.new()
+    for n in names {
+        let .Some(key) = kebab_key(n.name) else {
+            continue
+        }
+        if seen.get_view(key) is .Some(prev) {
+            if prev == n.name {
+                fail ParseError.syntax(n.span, "duplicate $desc `$prev`")
+            }
+            fail ParseError.syntax(n.span, "$desc `${n.name}` conflicts with previous $desc `$prev`")
+        }
+        seen.insert(key, n.name.clone())
+    }
+}
+
+priv fn collect_deps(ty: ast.Type, mut deps: Vec<ast.Id>) {
+    match ty {
+        .Name(name) => deps.push(name.clone())
+        .Handle(h) => match h {
+            .Own { resource } => deps.push(resource.clone())
+            .Borrow { resource } => deps.push(resource.clone())
+        }
+        .Record(record) => {
+            for f in record.fields {
+                collect_deps(f.ty, mut deps)
+            }
+        }
+        .Tuple { types, .. } => {
+            for t in types {
+                collect_deps(t, mut deps)
+            }
+        }
+        .Variant(v) => {
+            for c in v.cases {
+                if c.ty is .Some(t) {
+                    collect_deps(t, mut deps)
+                }
+            }
+        }
+        .Option { ty: inner, .. } => collect_deps(inner.view(), mut deps)
+        .List { ty: inner, .. } => collect_deps(inner.view(), mut deps)
+        .FixedLengthList { ty: inner, .. } => collect_deps(inner.view(), mut deps)
+        .Map { key, value, .. } => {
+            collect_deps(key.view(), mut deps)
+            collect_deps(value.view(), mut deps)
+        }
+        .Result { ok, err, .. } => {
+            if ok is .Some(o) {
+                collect_deps(o.view(), mut deps)
+            }
+            if err is .Some(e) {
+                collect_deps(e.view(), mut deps)
+            }
+        }
+        .Future { ty: inner, .. } | .Stream { ty: inner, .. } => {
+            if inner is .Some(t) {
+                collect_deps(t.view(), mut deps)
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- SourceMap.parse (`ast.rs`) ----
+
+/// Parses every source of `map` into a package group: nested `package x { }` blocks become
+/// packages of their own, everything else one package (`SourceMap::parse`). Sources are taken
+/// in the order of their paths.
+pub fn SourceMap.parse_group(map: SourceMap) -> UnresolvedPackageGroup fails { ParseError } {
+    let nested: Vec<UnresolvedPackage> = []
+    let resolver = Resolver.new()
+    let order: Vec<u64> = []
+    for i in 0..map.sources.len() {
+        order.push(i)
+    }
+    // stable sort by path
+    let k: u64 = 1
+    while k < order.len() {
+        let j = k
+        while j > 0 && map.sources[order[j - 1]].path > map.sources[order[j]].path {
+            order.swap(j - 1, j)
+            j -= 1
+        }
+        k += 1
+    }
+    for idx in order {
+        let src = map.sources[idx]
+        let text: str = src.contents[0..src.contents.len() - 1].clone()
+        let t = Tokenizer.new(text, src.offset) catch {
+            e => fail ParseError.Lex(e)
+        }
+        let file = parse_package_file(mut t)?
+        let kept: Vec<ast.AstItem> = []
+        for item in move file.decl_list.items {
+            match move item {
+                .Package(nested_pkg) => {
+                    let inner = Resolver.new()
+                    inner.push(nested_pkg)?
+                    nested.push(inner.resolve()?)
+                }
+                other => kept.push(other)
+            }
+        }
+        resolver.push(ast.PackageFile { package_id: file.package_id, decl_list: ast.DeclList { items: kept } })?
+    }
+    UnresolvedPackageGroup { main: resolver.resolve()?, nested, source_map: map.clone() }
+}
