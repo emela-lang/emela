@@ -51,12 +51,6 @@ The parser's lookahead spends fuel, so `p.nth(1)` takes `mut p` and cannot appea
 (`MINUS if matches!(p.nth(1), INT | FLOAT)` in Rust). Workaround: `p.peek(1)` (no fuel) in the
 guard.
 
-## A free helper named like the method being defined resolves to the method
-
-Inside `pub fn TypeDecl.name(x: TypeDecl, t: bcst.Tree)`, a call `name(x.syntax, t)` meant for a
-`priv fn name(node: SyntaxNode, ...)` in the same namespace was checked against the method and
-refused (`expected TypeDecl, found SyntaxNode`). Workaround: rename the helper (`first_name`).
-
 ## `Option.map` with an inferred binder needs `move`
 
 `k.map { k => k.text(t).to_owned() }` is refused (`closure parameter 1 expects move`); write

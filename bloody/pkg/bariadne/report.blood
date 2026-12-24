@@ -78,6 +78,9 @@ pub enum IndexType {
     Char
 }
 
+/// The columns between tab stops of a [[bariadne.Config]]: at least one.
+pub type TabWidth = u64 where self > 0
+
 /// How a report is drawn. The defaults are those of `ariadne`'s `Config::default()`.
 @derive(Copy, Eq, Show)
 pub struct Config {
@@ -92,7 +95,8 @@ pub struct Config {
     pub multiline_arrows: bool = true
     /// Colour the frame, the source text, the labels and the heading with ANSI escape sequences.
     pub color: bool = true
-    pub tab_width: u64 = 4
+    /// The columns between tab stops.
+    pub tab_width: TabWidth = 4
     pub char_set: CharSet = CharSet.Unicode
     pub index_type: IndexType = IndexType.Char
 }

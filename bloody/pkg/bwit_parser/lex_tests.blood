@@ -25,8 +25,7 @@ priv fn lex_collect(s: str) -> Vec<Token> fails { LexError } {
 }
 
 priv fn lex_tokens_are(s: str, expected: Vec<Token>) -> bool {
-    let r = try lex_collect(s)
-    match r {
+    match try lex_collect(s) {
         .Ok(v) => v == expected
         .Err(_) => false
     }
@@ -71,16 +70,14 @@ priv fn lex_string_literal(s: str) -> str fails { LexError } {
 }
 
 priv fn lex_string_ok(s: str, expected: str) -> bool {
-    let r = try lex_string_literal(s)
-    match r {
+    match try lex_string_literal(s) {
         .Ok(v) => v == expected
         .Err(_) => false
     }
 }
 
 priv fn lex_string_err(s: str, expected: LexError) -> bool {
-    let r = try lex_string_literal(s)
-    match r {
+    match try lex_string_literal(s) {
         .Ok(_) => false
         .Err(e) => e == expected
     }

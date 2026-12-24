@@ -310,9 +310,8 @@ pub fn Emitter.indented(mut e: Emitter) -> Block {
 }
 
 /// Ends the block: the following lines are indented as before it. Blocks end innermost first.
-pub fn Emitter.dedent(mut e: Emitter, move b: Block) {
+pub fn Emitter.dedent(mut e: Emitter, move b: Block) requires e.indent == b.depth + 1 {
     let Block { depth } = b
-    assert e.indent == depth + 1
     e.indent = depth
 }
 
@@ -1518,7 +1517,7 @@ pub fn function_names(m: emela.core.Module) -> Vec<str> {
     }
     let out: Vec<str> = []
     for f in m.functions {
-        let base: str = match (try f.name.find("[")) {
+        let base: str = match try f.name.find("[") {
             .Err(_) => fn_name(f.name)
             .Ok(at) => {
                 let name: view str = f.name[0..at]
@@ -1555,7 +1554,7 @@ pub fn function_names(m: emela.core.Module) -> Vec<str> {
 /// The Emela name of a function, without the type arguments of a monomorphized copy (for defect
 /// messages, which name what the source wrote).
 pub fn source_name(name: str) -> str {
-    match (try name.find("[")) {
+    match try name.find("[") {
         .Ok(at) => {
             let base: view str = name[0..at]
             base.to_owned()

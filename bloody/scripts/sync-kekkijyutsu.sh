@@ -23,7 +23,7 @@ cat > "$target/workspace.blood" <<EOF
 /// Blood packages, one folder per package.
 Workspace {
     members: [$members]
-    toolchain: "0.0.19"
+    toolchain: "0.0.21"
 }
 EOF
 (cd "$target" && PATH="$HOME/.blood/bin:$PATH" blood pkg lock >/dev/null)

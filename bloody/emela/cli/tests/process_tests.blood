@@ -452,9 +452,8 @@ test "mixed_writes_keep_their_order" {
             // Standard error goes to the pipe of standard output (`2>&1`).
             let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true }
             let child = spawn(project.path(), ["run", "--target", target.clone()], options)?
-            // The command holds the only writing ends, so the read ends when it has ended. The
-            // reader starts late, so that the program fills the pipe and has to wait.
-            std.sys.Clock.sleep(std.time.millis(300))
+            // The command holds the only writing ends, so the read ends when it has ended.
+            let_the_pipe_fill()
             let all = std.bytes.Bytes.new()
             let read: Result<(), std.sys.IoError> = try {
                 while child.read_stdout_some(mut all)? > 0 {}
@@ -467,6 +466,13 @@ test "mixed_writes_keep_their_order" {
             assert (code_of(status), program_stderr(all)) == (.Some(0), both.clone())
         }
     }
+}
+
+/// Waits 300 ms before reading a child's pipe, so that the program fills the pipe and has to wait
+/// (as the Rust test does). The program is another process, so the wait is real time: no
+/// `std.sys.Clock` layer of this test reaches it.
+priv fn let_the_pipe_fill() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(300))
 }
 
 /// Receives chunks of standard output until what was received ends with `end`, or fails after a

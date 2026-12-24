@@ -693,7 +693,7 @@ pub fn InferCtx.unify_contra(mut c: InferCtx, expected: Ty, actual: Ty) -> Resul
 priv fn InferCtx.unify_at(mut c: InferCtx, expected: Ty, actual: Ty, variance: Variance) -> Result<(), TypeError> {
     let snapshot = c.table.snapshot()
     c.row_buffer.clear()
-    match (try c.unify_inner(expected, actual, variance)) {
+    match try c.unify_inner(expected, actual, variance) {
         .Ok(_) => {
             c.table.commit(snapshot)
             c.commit_scopes()

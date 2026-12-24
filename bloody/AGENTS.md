@@ -1,7 +1,7 @@
 # bloody: the Blood port of Emela
 
 This directory ports the Rust implementation in `../crates/` to [Blood](https://github.com/anomalyco/blood)
-v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
+v0.0.21, tests included. It lives on the branch `experimental/bloody-emela`.
 
 ## Source of truth
 
@@ -15,11 +15,12 @@ v0.0.19, tests included. It lives on the branch `experimental/bloody-emela`.
 
 ## Blood
 
-- Toolchain: `~/.blood/bin/blood` (`export PATH="$HOME/.blood/bin:$PATH"`), pinned to `0.0.19` in
+- Toolchain: `~/.blood/bin/blood` (`export PATH="$HOME/.blood/bin:$PATH"`), pinned to `0.0.21` in
   `workspace.blood`.
 - Read `~/ghq/github.com/anomalyco/blood/skills/blood/SKILL.md` and its `references/` before writing Blood.
   `blood guide <topic>`, `blood map --sig 'std.text.*'` and `blood show --docs SYM` answer most questions.
-  The checkout `~/ghq/github.com/anomalyco/blood` has the tag `v0.0.19`; read `std/` and `pkg/` there for idioms.
+  The checkout `~/ghq/github.com/anomalyco/blood` has the tag `v0.0.21`; read `std/` and `pkg/` there for idioms
+  (`git -C ~/ghq/github.com/anomalyco/blood show v0.0.21:<path>`).
 - Things that bite when porting Rust: closures are second-class (no closure in a local or a field; pass
   a literal at the call or use an enum/trait); no guaranteed tail calls; `$` in a string literal is
   interpolation (write `$$` for a literal `$`; `\$` is an error); `let` is mutable; parameters borrow unless `mut`/`move`; `v[i]` traps,
