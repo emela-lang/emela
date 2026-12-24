@@ -1,0 +1,450 @@
+/// Syntax-only structure and navigation through partial checking results.
+namespace emela.driver.tests.ide.navigation
+
+/// The checked program of the project in `files`. The Rust `unwrap`s are failures of the test
+/// here.
+priv fn checked(files: Vec<(str, str)>) -> (emela.driver.Analysis, emela.driver.TypedProgram) fails { emela.driver.Diagnostic, NotFound } {
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("/app")?
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        let .Some(program) = out.program else {
+            fail NotFound {}
+        }
+        (out.analysis, program)
+    }
+}
+
+/// The offset of the first `needle` in `text`.
+priv fn at(text: str, needle: str) -> u32 fails { NotFound } {
+    text.find(needle)?.to_u32()
+}
+
+/// The file of `path`.
+priv fn file_of(analysis: emela.driver.Analysis, path: str) -> emela.driver.FileId fails { NotFound } {
+    let .Some(file) = analysis.sources.file_id(path) else {
+        fail NotFound {}
+    }
+    file
+}
+
+/// The text at `target`.
+priv fn spelling(analysis: emela.driver.Analysis, target: emela.driver.NavTarget) -> str {
+    let text = analysis.sources.file(target.file).text()
+    text[target.range.start.to_u64()..target.range.end.to_u64()].clone()
+}
+
+/// The text of `text` at `range`.
+priv fn slice(text: str, range: bcst.TextRange) -> str {
+    text[range.start.to_u64()..range.end.to_u64()].clone()
+}
+
+/// The contents of the hover at `needle`, or empty without one.
+priv fn hover(analysis: emela.driver.Analysis, program: emela.driver.TypedProgram, file: emela.driver.FileId, text: str, needle: str) -> str fails { NotFound } {
+    match emela.driver.hover(program, analysis, file, at(text, needle)?) {
+        .Some(h) => h.contents
+        .None => ""
+    }
+}
+
+/// Asserts that `shown` contains `needle`, showing `shown` when it does not.
+priv fn check_contains(shown: str, needle: str) needs { std.test.Asserts } {
+    if !shown.contains(needle) {
+        std.r#test.fail_msg("`${needle}` not in: ${shown}")
+    }
+    assert shown.contains(needle)
+}
+
+test "highlights_respect_binding_identity_and_file" {
+    let text = "import Data.{identity}\nfn use_it(value: Int) {\n  identity(value)\n  value = value + 1\n  value\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone()), ("/app/src/data.emel", "pub fn identity(value: Int) { value }\n")])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    // Through the frontend, as the Rust test (`Typecheck::document_highlights`) and the language
+    // server ask.
+    let ide = emela.driver.Typecheck.default()
+    let ranges = ide.document_highlights(program, analysis, file, at(text, "value: Int")?)
+    assert ranges.len() == 3
+    for r in ranges {
+        assert slice(text, r) == "value"
+    }
+    let rebound = at(text, "value =")?
+    let ranges = emela.driver.document_highlights(program, analysis, file, rebound)
+    assert ranges.len() == 2
+    assert ranges[0].start == rebound
+    assert emela.driver.document_highlights(program, analysis, file, at(text, "identity(value)")?).len() == 2
+}
+
+test "nominal_types_and_trait_implementations_survive_errors" {
+    let text = "import Data.{Boxed, Choice, One, Speak}\nfn use_it(item: Boxed, choice: Choice) {\n  copy = item\n  copy\n  choice\n}\nfn broken() -> Int { missing }\nfn call(item: Boxed) { Speak.speak(item) }\n"
+    let data = "pub type Boxed(value: Int)\npub enum Choice { One }\npub trait Speak {\n  fn speak(self) -> String\n  fn fallback(self) -> String { \"default\" }\n}\nimpl Boxed: Speak {\n  fn speak(self) { \"boxed\" }\n}\nimpl Choice: Speak {\n  fn speak(self) { \"choice\" }\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone()), ("/app/src/data.emel", data.clone())])?
+    assert analysis.has_errors()
+    let file = file_of(analysis, "/app/src/main.emel")?
+    let cases: Vec<(str, str)> = [("item: Boxed", "Boxed"), ("copy\n", "Boxed"), ("choice\n", "Choice")]
+    for c in cases {
+        let .Some(target) = emela.driver.type_definition(program, analysis, file, at(text, c.0)?) else {
+            std.r#test.fail_msg("no type definition at ${c.0}")
+            assert false
+            return
+        }
+        assert spelling(analysis, target) == c.1
+    }
+    assert emela.driver.type_definition(program, analysis, file, at(text, "Int")?).is_none()
+    let targets = emela.driver.implementations(program, analysis, file, at(text, "Speak.speak")?)
+    assert targets.len() == 2
+    for t in targets {
+        assert spelling(analysis, t).contains(": Speak")
+    }
+    let targets = emela.driver.implementations(program, analysis, file, at(text, "speak(item)")?)
+    assert targets.len() == 2
+    for t in targets {
+        assert spelling(analysis, t) == "speak"
+    }
+    let data_file = file_of(analysis, "/app/src/data.emel")?
+    let self_at = at(data, "self) { \"boxed\"")?
+    let .Some(target) = emela.driver.type_definition(program, analysis, data_file, self_at) else {
+        assert false
+        return
+    }
+    assert spelling(analysis, target) == "Boxed"
+    let ranges = emela.driver.document_highlights(program, analysis, data_file, self_at)
+    let expected: Vec<bcst.TextRange> = [bcst.TextRange.at(self_at, 4)]
+    assert ranges == expected
+    let body = at(data, "\"boxed\"")?
+    assert emela.driver.document_highlights(program, analysis, data_file, body).is_empty()
+    assert emela.driver.implementations(program, analysis, data_file, at(data, "fallback(self)")?).len() == 2
+}
+
+test "expression_type_definition_uses_the_outer_nominal_type" {
+    let text = "type Boxed[A](value: A)\nfn make() { Boxed(value: 1) }\nfn use_it() { make() }\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    assert !analysis.has_errors()
+    let file = file_of(analysis, "/app/src/main.emel")?
+    let offset = at(text, "make() }")? + 5
+    let .Some(target) = emela.driver.type_definition(program, analysis, file, offset) else {
+        assert false
+        return
+    }
+    assert spelling(analysis, target) == "Boxed"
+}
+
+test "workspace_symbols_exclude_dependencies_and_core" {
+    let fs = emela.driver.MemoryFiles.new([("/app/Pome.toml", ""), ("/app/src/main.emel", "fn main() { () }\n"), ("/app/src/unopened.emel", "type Boxed(value: Int)\nfn broken() { missing }\n"), ("/deps/lib/src/lib.emel", "pub type Hidden(value: Int)\n")])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("/app")?
+        input.dependencies = emela.driver.Dependencies {
+            pomes: [emela.driver.DependencyPome {
+                name: "example.com/lib"
+                dir: "/deps/lib"
+                last_element: "lib"
+                module: .None
+                emela: .None
+                targets: .None
+                version: "v1.0.0"
+                dependencies: []
+                experimental: emela.driver.Features.default()
+            }]
+            project: [emela.driver.DependencyRef { pome: 0, module: .None }]
+        }
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        let names: Vec<str> = []
+        for s in emela.driver.workspace_symbols(out.analysis, "") {
+            names.push(s.name.clone())
+        }
+        let expected: Vec<str> = ["main", "Boxed", "value", "broken"]
+        assert names == expected
+        assert emela.driver.workspace_symbols(out.analysis, "oXe")[0].name == "Boxed"
+        assert emela.driver.workspace_symbols(out.analysis, "Hidden").is_empty()
+        assert emela.driver.workspace_symbols(out.analysis, "no_such_symbol").is_empty()
+    }
+}
+
+test "folds_bodies_records_imports_and_comments_without_checking" {
+    let text = "import First\nimport Second\n\n# first\n## second\ntype User(\n  id: Int,\n  name: String,\n)\nenum Choice {\n  One\n  Two\n}\nfn broken() {\n  missing match {\n    _ -> {\n      unknown\n    }\n  }\n}\nfn unfinished(\n"
+    let folds = emela.driver.folding_ranges(text)
+    let imports: u64 = 0
+    let comments: u64 = 0
+    let regions: Vec<str> = []
+    for f in folds {
+        match f.kind {
+            .Imports => imports += 1
+            .Comment => comments += 1
+            .Region => regions.push(slice(text, f.range))
+        }
+    }
+    assert imports == 1
+    assert comments == 1
+    if regions.len() != 5 {
+        dbg("${regions}")
+    }
+    assert regions.len() == 5
+    let record = for r in regions {
+        if r.starts_with("(\n  id:") {
+            break true
+        }
+    } else {
+        false
+    }
+    assert record
+    assert emela.driver.folding_ranges("# one\n\n# two\nfn empty() {}\n").is_empty()
+    assert emela.driver.folding_ranges("const TEXT = \"# not a comment\"\n").is_empty()
+}
+
+test "selections_are_strictly_nested_and_handle_empty_or_broken_files" {
+    let text = "fn broken() {\n  # comment\n  (unknown + 1)\n"
+    let offsets: Vec<u32> = [at(text, "unknown")?, text.len().to_u32(), at(text, "# comment")?]
+    let chains = emela.driver.selection_ranges(text, offsets)
+    assert chains.len() == offsets.len()
+    for i in 0..chains.len() {
+        let chain = chains[i]
+        let offset = offsets[i]
+        assert !chain.is_empty()
+        for r in chain {
+            assert r.contains_inclusive(offset)
+        }
+        for j in 1..chain.len() {
+            assert chain[j - 1] != chain[j]
+            assert chain[j].contains_range(chain[j - 1])
+        }
+        assert chain[chain.len() - 1] == bcst.TextRange.up_to(text.len().to_u32())
+    }
+    let empty = emela.driver.selection_ranges("", [0])
+    let expected: Vec<Vec<bcst.TextRange>> = [[bcst.TextRange.empty(0)]]
+    assert empty == expected
+}
+
+/// `[lsp.hover]`: a name bound by a pattern parameter of an operation shows its type with the type
+/// parameters of the handler by name, as the parameter itself does.
+test "pattern_parameter_names_of_a_generic_handler_show_its_type_parameters" {
+    let text = "effect PairState[S] {\n  fn set(pair: (S, Int)) -> ()\n}\n\nhandler Memory[S](value: S): PairState[S] {\n  init(value: S) { Self(value:) }\n  fn set((next, count)) { () }\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    check_contains(hover(analysis, program, file, text, "(next")?, "(next, count): (S, Int)")
+    check_contains(hover(analysis, program, file, text, "next, count")?, "next: S")
+    check_contains(hover(analysis, program, file, text, "count))")?, "count: Int")
+}
+
+/// The labels of the completions at `needle`.
+priv fn labels(analysis: emela.driver.Analysis, program: emela.driver.TypedProgram, file: emela.driver.FileId, text: str, needle: str) -> Vec<str> fails { NotFound } {
+    let out: Vec<str> = []
+    for c in emela.driver.complete(program, analysis, file, at(text, needle)?) {
+        out.push(c.label.clone())
+    }
+    out
+}
+
+/// Asserts whether `labels` has `name`, showing `labels` when it is not so.
+priv fn check_has(labels: Vec<str>, name: str, has: bool) needs { std.test.Asserts } {
+    if labels.contains(name) != has {
+        std.r#test.fail_msg("${name} (${has}): ${labels}")
+    }
+    assert labels.contains(name) == has
+}
+
+/// Whether a label starts with `(`.
+priv fn any_paren(labels: [str]) -> bool {
+    for l in labels {
+        if l.starts_with("(") {
+            return true
+        }
+    }
+    false
+}
+
+/// The offset and label of every hint in `text`.
+priv fn hints(analysis: emela.driver.Analysis, program: emela.driver.TypedProgram, file: emela.driver.FileId, text: str) -> Vec<(u32, str)> {
+    let out: Vec<(u32, str)> = []
+    for h in emela.driver.inlay_hints(program, analysis, file, bcst.TextRange.up_to(text.len().to_u32())) {
+        out.push((h.offset, h.label.clone()))
+    }
+    out
+}
+
+/// A pattern in place of a lambda parameter (spec 6.1): its names are hovered and completed like
+/// bound names, the hidden parameter is not completed, and the pattern gets one type hint.
+test "lambda_parameter_patterns_in_ide_queries" {
+    let text = "fn main() -> Int {\n  List.fold([(1, True)], from: 0, f: |acc, (count, _)| {\n    acc + count\n  })\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    check_contains(hover(analysis, program, file, text, "count, _")?, "count: Int")
+    check_contains(hover(analysis, program, file, text, "(count")?, "(count, _): (Int, Bool)")
+
+    let found = labels(analysis, program, file, text, "acc + count")?
+    check_has(found, "count", true)
+    check_has(found, "acc", true)
+    assert !any_paren(found)
+
+    let after_acc = at(text, ", (count")?
+    let after_pattern = at(text, ")| {")? + 1
+    let expected: Vec<(u32, str)> = [(after_acc, ": Int"), (after_pattern, ": (Int, Bool)")]
+    let found = hints(analysis, program, file, text)
+    if found != expected {
+        dbg("${found}")
+    }
+    assert found == expected
+}
+
+/// A pattern in place of a parameter of an fn of an impl or a handler (`[fn.decl]`), as one of a
+/// lambda: its names are hovered and completed like bound names, the hidden parameter is not
+/// completed, and the pattern gets one type hint.
+test "impl_and_handler_parameter_patterns_in_ide_queries" {
+    let text = "trait Merge {\n  fn merge(self, pair: (Int, Bool)) -> Int\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (count, _)) {\n    self.n + count\n  }\n}\n\neffect Kv {\n  fn put(entry: (String, Int)) -> Int\n}\n\nhandler Store: Kv {\n  fn put((key, value)) {\n    value\n  }\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    check_contains(hover(analysis, program, file, text, "count, _")?, "count: Int")
+    check_contains(hover(analysis, program, file, text, "(count")?, "(count, _): (Int, Bool)")
+    check_contains(hover(analysis, program, file, text, "value))")?, "value: Int")
+
+    let found = labels(analysis, program, file, text, "count\n  }")?
+    check_has(found, "count", true)
+    assert !any_paren(found)
+    let found = labels(analysis, program, file, text, "value\n  }")?
+    check_has(found, "key", true)
+    check_has(found, "value", true)
+    assert !any_paren(found)
+
+    // The end of a pattern: after the `)` that closes it.
+    let typed: Vec<(u32, str)> = []
+    for h in hints(analysis, program, file, text) {
+        if h.1.starts_with(": ") {
+            typed.push(h.clone())
+        }
+    }
+    let expected: Vec<(u32, str)> = [
+        (at(text, "self, (count")? + 4, ": Box")
+        (at(text, ")) {\n    self")? + 1, ": (Int, Bool)")
+        (at(text, ")) {\n    value")? + 1, ": (String, Int)")
+    ]
+    if typed != expected {
+        dbg("${typed}")
+    }
+    assert typed == expected
+}
+
+/// `[effect.handler]`: the parameters of init are completed in the body of init, and only there.
+test "init_parameters_are_completed_in_init" {
+    let text = "effect Kv {\n  fn get(key: String) -> String\n}\n\nhandler WorkerKv(name: String): Kv {\n  init(binding: String) { Self(name: binding) }\n  fn get(key) { key }\n}\n\nfn main() {}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    check_has(labels(analysis, program, file, text, "binding) }")?, "binding", true)
+    let in_op = labels(analysis, program, file, text, "key }")?
+    check_has(in_op, "binding", false)
+    check_has(in_op, "key", true)
+}
+
+/// `[lsp.completion]`: `@intrinsic` and `@internal` are offered only in the bundled core sources,
+/// where they can be written (E2201, E2206).
+test "core_only_attributes_are_completed_in_core" {
+    let text = "@\nfn main() {}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text)])?
+    let main = file_of(analysis, "/app/src/main.emel")?
+    let user: Vec<str> = []
+    for c in emela.driver.complete(program, analysis, main, 1) {
+        user.push(c.label.clone())
+    }
+    let expected: Vec<str> = ["external", "export", "entry", "test", "deprecated", "key", "tag"]
+    assert user == expected
+    let core: Option<(emela.driver.FileId, u32)> = .None
+    for m in analysis.files.ids() {
+        if !analysis.modules.is_core(m) {
+            continue
+        }
+        let .Some(file) = analysis.files.get(m) else {
+            continue
+        }
+        if (try analysis.sources.file(file).text().find("@intrinsic")) is .Ok(i) {
+            core = .Some((file, (i + 1).to_u32()))
+            break
+        }
+    }
+    let .Some((core_file, offset)) = core else {
+        std.r#test.fail_msg("a core source with @intrinsic")
+        assert false
+        return
+    }
+    let found: Vec<str> = []
+    for c in emela.driver.complete(program, analysis, core_file, offset) {
+        found.push(c.label.clone())
+    }
+    let names: Vec<str> = ["external", "intrinsic", "internal"]
+    for name in names {
+        check_has(found, name, true)
+    }
+}
+
+/// `[fn.local]`: hover shows a local fn's type and doc comment, document symbols list it under the
+/// enclosing function, completion offers its name from the declaration on and inside its body,
+/// rename stays in its block, and its omitted signature is shown as a hint.
+test "local_fns_in_ide_queries" {
+    let text = "fn main() -> Int {\n  before = 1\n  ## Counts up.\n  fn go(n: Int) {\n    if n == 0 { n } else { go(n - 1) }\n  }\n  go(3)\n}\n\nfn other() -> Int {\n  fn go(m: Int) -> Int { m }\n  go(1)\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    let needles: Vec<str> = ["go(n: Int)", "go(3)"]
+    for needle in needles {
+        let shown = hover(analysis, program, file, text, needle)?
+        check_contains(shown, "go: fn(Int) -> Int")
+        check_contains(shown, "Counts up.")
+    }
+
+    let symbols = emela.driver.document_symbols(text)
+    let main = symbols[0]
+    assert main.name == "main"
+    let children: Vec<str> = []
+    for c in main.children {
+        children.push(c.name.clone())
+    }
+    let expected: Vec<str> = ["go"]
+    assert children == expected
+
+    check_has(labels(analysis, program, file, text, "1\n  ##")?, "go", false)
+    let in_body = labels(analysis, program, file, text, "n == 0")?
+    check_has(in_body, "go", true)
+    check_has(in_body, "n", true)
+    let after = labels(analysis, program, file, text, "go(3)")?
+    check_has(after, "go", true)
+    check_has(after, "n", false)
+
+    let starts: Vec<u32> = []
+    for r in emela.driver.document_highlights(program, analysis, file, at(text, "go(3)")?) {
+        starts.push(r.start)
+    }
+    let expected: Vec<u32> = [at(text, "go(n: Int)")?, at(text, "go(n - 1)")?, at(text, "go(3)")?]
+    assert starts == expected
+
+    let after_params = at(text, " {\n    if n")?
+    let found = hints(analysis, program, file, text)
+    let has = found.contains((after_params, "-> Int"))
+    if !has {
+        dbg("${found}")
+    }
+    assert has
+}
+
+/// `[fn.loop]`: hover shows the type of a loop expression's name, highlights find its calls in the
+/// body, completion offers the name only inside the body and the parameters there, and the `loop`
+/// keyword is offered.
+test "loop_exprs_in_ide_queries" {
+    let text = "fn main() -> Int {\n  before = 1\n  loop go(n: before) {\n    if n == 0 { n } else { go(n - 1) }\n  }\n}\n"
+    let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())])?
+    let file = file_of(analysis, "/app/src/main.emel")?
+    let needles: Vec<str> = ["go(n: before)", "go(n - 1)"]
+    for needle in needles {
+        check_contains(hover(analysis, program, file, text, needle)?, "fn(Int) -> Int")
+    }
+
+    let starts: Vec<u32> = []
+    for r in emela.driver.document_highlights(program, analysis, file, at(text, "go(n - 1)")?) {
+        starts.push(r.start)
+    }
+    let expected: Vec<u32> = [at(text, "go(n: before)")?, at(text, "go(n - 1)")?]
+    assert starts == expected
+
+    let in_head = labels(analysis, program, file, text, "before) {")?
+    check_has(in_head, "go", false)
+    check_has(in_head, "loop", true)
+    let in_body = labels(analysis, program, file, text, "n == 0")?
+    check_has(in_body, "go", true)
+    check_has(in_body, "n", true)
+}

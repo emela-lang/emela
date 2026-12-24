@@ -1,0 +1,115 @@
+/// Syntax-only links from a source to the host files its `@external` annotations name (spec
+/// `[lsp.document-link]`).
+namespace emela.driver
+
+/// The contents of a string literal (quotes excluded) that names a host file, and that file.
+@derive(Eq, Show)
+pub struct DocumentLink {
+    pub range: bcst.TextRange
+    /// Absolute, as `FileSystem.absolute` gives it.
+    pub target: str
+}
+
+/// The file arguments of `@external(target, "./file", "name")` in `text`, the contents of the
+/// source at `path`, in source order.
+///
+/// Built from the syntax tree alone, so a file with syntax or type errors still has links. Only
+/// the three-argument form names a file, and only when the string starts with `./` or `../`
+/// (spec `[ext.decl]`); `@export` and `@entry` take no file. A path that does not lead to an
+/// existing file gives no link, so that the editor never offers to open something the compiler
+/// would not find. A string with an escape or an interpolation gives no link either: its value is
+/// not the text as written, so no range of the source holds exactly the path.
+pub fn document_links(path: str, text: str) -> Vec<DocumentLink> needs { FileSystem } {
+    let .Some(dir) = project_parent(path) else {
+        return []
+    }
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let out: Vec<DocumentLink> = []
+    for node in parse.syntax().descendants(t) {
+        if node.kind(t) != .Annotation {
+            continue
+        }
+        let annotation = emela.syntax.ast.Annotation { syntax: node }
+        let .Some(name) = annotation.name(t) else {
+            continue
+        }
+        if name.text(t) != "external" {
+            continue
+        }
+        let args = annotation.args(t)
+        if args.len() != 3 {
+            continue
+        }
+        let .Some((range, value)) = links_string_contents(args[1], t) else {
+            continue
+        }
+        if !(value.starts_with("./") || value.starts_with("../")) {
+            continue
+        }
+        let .Ok(target) = try FileSystem.absolute(emela.resolve.path.join(dir, value)) else {
+            continue
+        }
+        if FileSystem.is_file(target) {
+            out.push(DocumentLink { range, target })
+        }
+    }
+    out
+}
+
+/// The range and value of the string that is the whole of an annotation argument, when the value
+/// is the text as written: no escapes and no interpolation.
+///
+/// In a multiline string the value is one line: the newline after the opening `"""` and the one
+/// before the closing `"""` are dropped, and the indentation of the closing `"""` is removed from
+/// the start of the line, as for any multiline string (spec 2.4). A value of several lines cannot
+/// be a path, so it gives `.None`.
+priv fn links_string_contents(arg: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<(bcst.TextRange, str)> {
+    let nodes = arg.children(t)
+    if nodes.len() != 1 || nodes[0].kind(t) != .String {
+        return .None
+    }
+    let tokens = nodes[0].child_tokens(t)
+    if tokens.len() != 3 || tokens[1].kind(t) != .StringText {
+        return .None
+    }
+    let open = tokens[0].kind(t)
+    let close = tokens[2]
+    let raw: str = tokens[1].text(t).to_owned()
+    let start = tokens[1].text_range(t).start
+    let offset: u64 = 0
+    let value: str = ""
+    if open == .StringQuote && close.kind(t) == .StringQuote {
+        value = raw.clone()
+    } else if open == .TripleQuote && close.kind(t) == .TripleQuote {
+        let line: str = if raw.starts_with("\r\n") {
+            raw[2..].clone()
+        } else if raw.starts_with("\n") {
+            raw[1..].clone()
+        } else {
+            raw.clone()
+        }
+        let skipped = raw.len() - line.len()
+        if line.ends_with("\r\n") {
+            line = line[..line.len() - 2].clone()
+        } else if line.ends_with("\n") {
+            line = line[..line.len() - 1].clone()
+        }
+        // The closing `"""` holds the whitespace before it on its line.
+        let close_text: str = close.text(t).to_owned()
+        let indent: str = if close_text.ends_with("\"\"\"") { close_text[..close_text.len() - 3].clone() } else { "" }
+        if line.starts_with(indent) {
+            offset = skipped + indent.len()
+            value = line[indent.len()..].clone()
+        } else {
+            offset = skipped
+            value = line
+        }
+    } else {
+        return .None
+    }
+    if value.contains("\\") || value.contains("\n") || value.contains("\r") {
+        return .None
+    }
+    .Some((bcst.TextRange.at(start + offset.to_u32(), value.len().to_u32()), value))
+}

@@ -1,0 +1,678 @@
+/// Code actions use the current snapshot, not client-supplied diagnostics.
+namespace emela.driver.tests.ide.actions
+
+/// The analysis and program of the project `/app` with `text` as `src/main.emel` and the `extra`
+/// files, and the file of `main.emel`. The Rust `unwrap`s are failures of the test here.
+priv fn checked(text: str, extra: Vec<(str, str)>) -> (emela.driver.Analysis, emela.driver.TypedProgram, emela.driver.FileId) fails { emela.driver.Diagnostic, NotFound } {
+    let files: Vec<(str, str)> = [("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone())]
+    for e in extra {
+        files.push(e.clone())
+    }
+    let fs = emela.driver.MemoryFiles.new(files)
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let input = emela.driver.Input.resolve("/app")?
+        let f = emela.driver.Typecheck.default()
+        let out: emela.driver.Analyzed<emela.driver.TypedProgram> = emela.driver.check(input, mut f)
+        let .Some(file) = out.analysis.sources.file_id("/app/src/main.emel") else {
+            fail NotFound {}
+        }
+        let .Some(program) = out.program else {
+            fail NotFound {}
+        }
+        (out.analysis, program, file)
+    }
+}
+
+/// The offset of the first `needle` in `text`.
+priv fn at(text: str, needle: str) -> u32 fails { NotFound } {
+    text.find(needle)?.to_u32()
+}
+
+/// The actions of `kind` at the first `needle`.
+priv fn actions(text: str, needle: str, extra: Vec<(str, str)>, kind: emela.driver.CodeActionKind) -> Vec<emela.driver.CodeAction> fails { emela.driver.Diagnostic, NotFound } {
+    let (analysis, program, file) = checked(text, extra)?
+    let offset = at(text, needle)?
+    let out: Vec<emela.driver.CodeAction> = []
+    for a in emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(offset)) {
+        if a.kind == kind {
+            out.push(a.clone())
+        }
+    }
+    out
+}
+
+priv fn fixes(text: str, needle: str, extra: Vec<(str, str)>) -> Vec<emela.driver.CodeAction> fails { emela.driver.Diagnostic, NotFound } {
+    actions(text, needle, extra, .QuickFix)?
+}
+
+/// The quick fixes but those of W4401, which every `use E` written as an expression gets.
+priv fn effect_fixes(text: str, needle: str) -> Vec<emela.driver.CodeAction> fails { emela.driver.Diagnostic, NotFound } {
+    let out: Vec<emela.driver.CodeAction> = []
+    for a in fixes(text, needle, [])? {
+        if a.diagnostics[0].code != .Some(emela.driver.code.DEPRECATED_USE) {
+            out.push(a.clone())
+        }
+    }
+    out
+}
+
+priv fn refactors(text: str, needle: str) -> Vec<emela.driver.CodeAction> fails { emela.driver.Diagnostic, NotFound } {
+    actions(text, needle, [], .RefactorRewrite)?
+}
+
+/// `text` with the edits of `action` applied, the last one first.
+priv fn apply(text: str, action: emela.driver.CodeAction) -> str {
+    let edits: Vec<(bcst.TextRange, str)> = action.edits.clone()
+    edits.sort_by { a, b => b.0.start.cmp(a.0.start) }
+    let result: str = text.clone()
+    for e in edits {
+        let start = e.0.start.to_u64()
+        let end = e.0.end.to_u64()
+        result = "${result[..start]}${e.1}${result[end..]}"
+    }
+    result
+}
+
+/// Fails the test with `why` unless `cond` (the Rust `assert!(cond, "...")`).
+priv fn check(cond: bool, why: str) needs { std.test.Asserts } {
+    if !cond {
+        std.r#test.fail_msg(why)
+    }
+    assert cond
+}
+
+priv fn assert_clean(text: str, extra: Vec<(str, str)>) needs { std.test.Asserts } fails { emela.driver.Diagnostic, NotFound } {
+    let (analysis, _, _) = checked(text, extra)?
+    check(!analysis.has_errors(), "${text}\n${emela.driver.render(analysis.diagnostics, analysis.sources, false)}")
+}
+
+/// The only quick fix of `code` at `needle`, applied.
+priv fn fixed(text: str, needle: str, code: str, title: str) -> str needs { std.test.Asserts } fails { emela.driver.Diagnostic, NotFound } {
+    let found: Vec<emela.driver.CodeAction> = []
+    for a in fixes(text, needle, [])? {
+        if a.diagnostics[0].code == .Some(code.clone()) {
+            found.push(a.clone())
+        }
+    }
+    check(found.len() == 1, "${text}: ${found}")
+    assert found[0].title == title
+    apply(text, found[0])
+}
+
+/// The number of diagnostics of `code` in `text`.
+priv fn count_code(text: str, code: str) -> u64 fails { emela.driver.Diagnostic, NotFound } {
+    let (analysis, _, _) = checked(text, [])?
+    let n: u64 = 0
+    for d in analysis.diagnostics {
+        if d.code == .Some(code.clone()) {
+            n += 1
+        }
+    }
+    n
+}
+
+test "match_arms_follow_coverage_including_guards_and_nested_patterns" {
+    let text = "enum Shape { Circle(Int), Rect(Int, Int), Empty }\nfn area(s: Shape) -> Int {\n  s match {\n    Circle(_) where False -> 1\n    Rect(_, _) -> 2\n  }\n}\n"
+    let found = fixes(text, "s match", [])?
+    assert found.len() == 1
+    assert found[0].diagnostics[0].code == .Some(emela.driver.code.NON_EXHAUSTIVE_MATCH)
+    assert found[0].edits[0].1 == "\n    Circle(_) -> todo()\n    Empty -> todo()"
+    assert_clean(apply(text, found[0]), [])?
+
+    let text = "fn f(x: Option[Option[Int]]) -> Int { x match { Some(Some(_)) -> 1 } }\n"
+    let found = fixes(text, "x match", [])?
+    assert found.len() == 1
+    assert found[0].edits[0].1.contains("Some(None) -> todo()")
+    assert_clean(apply(text, found[0]), [])?
+}
+
+test "qualified_witnesses_and_trailing_comments" {
+    let extra: Vec<(str, str)> = [("/app/src/colors.emel", "pub enum Color { Red, Blue }\n")]
+    let text = "import Colors\nfn f(x: Colors.Color) -> Int {\n  x match {\n    Colors.Red -> 1 # keep this comment\n  }\n}\n"
+    let found = fixes(text, "x match", extra)?
+    assert found.len() == 1
+    assert found[0].edits[0].1 == "\n    Colors.Blue -> todo()"
+    let edited = apply(text, found[0])
+    assert edited.contains("Colors.Red -> 1 # keep this comment\n    Colors.Blue")
+    assert_clean(edited, extra)?
+
+    let text = text.replace("\n", "\r\n")
+    let found = fixes(text, "x match", extra)?
+    assert found[0].edits[0].1.starts_with("\r\n")
+    assert_clean(apply(text, found[0]), extra)?
+}
+
+test "witness_limit_and_ambiguous_constructor_names_use_a_fallback" {
+    let cases: Vec<str> = []
+    for i in 0..70 {
+        cases.push("Case${i}")
+    }
+    let text = "enum Many { ${std.text.join(cases, ", ")} }\nfn f(x: Many) -> Int { x match {} }\n"
+    let found = fixes(text, "x match", [])?
+    assert found.len() == 1
+    assert found[0].edits[0].1.contains("_ -> todo()")
+    assert_clean(apply(text, found[0]), [])?
+
+    let extra: Vec<(str, str)> = [("/app/src/colors.emel", "pub enum Color { Red, Blue }\n"), ("/app/src/shades.emel", "pub enum Shade { Blue, Dark }\n")]
+    let text = "import Colors\nimport Shades\nfn f(x: (Colors.Color, Shades.Shade)) -> Int { x match { (Colors.Red, Shades.Dark) -> 1 } }\n"
+    let found = fixes(text, "x match", extra)?
+    assert found.len() == 1
+    assert found[0].edits[0].1.contains("_ -> todo()")
+    assert_clean(apply(text, found[0]), extra)?
+}
+
+test "empty_match_and_catch_all" {
+    let text = "enum Color { Red, Blue }\nfn f(x: Color) -> Int { x match {} }\n"
+    let found = fixes(text, "x match", [])?
+    assert found.len() == 1
+    assert_clean(apply(text, found[0]), [])?
+    assert fixes("fn f(x: Int) -> Int { x match { _ -> 1 } }", "x match", [])?.is_empty()
+}
+
+test "impl_stubs_omit_types_and_default_methods" {
+    let text = "type User(id: Int)\ntrait Show {\n  fn show(self) -> String\n  fn merge(self, other: Self) -> Self\n  fn default(self) -> Int { 1 }\n}\nimpl User: Show {}\n"
+    let (analysis, _, _) = checked(text, [])?
+    assert analysis.error_count() == 1
+    let message: Option<str> = for d in analysis.diagnostics {
+        if d.code == .Some(emela.driver.code.INCOMPLETE_IMPL) {
+            break .Some(d.message.clone())
+        }
+    } else {
+        .None
+    }
+    assert message == .Some("incomplete impl: missing methods `show`, `merge`")
+    assert refactors(text, "impl User: Show")?.is_empty()
+    let found = fixes(text, "impl User: Show", [])?
+    assert found.len() == 1
+    assert found[0].diagnostics[0].code == .Some(emela.driver.code.INCOMPLETE_IMPL)
+    let edited = apply(text, found[0])
+    assert edited.contains("fn show(self) { todo() }")
+    assert edited.contains("fn merge(self, other) { todo() }")
+    assert_clean(edited, [])?
+    assert fixes(edited, "impl User: Show", [])?.is_empty()
+
+    let text = text.replace("impl User: Show {}", "impl User: Show {\n  fn show(self) { \"user\" }\n}")
+    let found = fixes(text, "impl User: Show", [])?
+    assert found.len() == 1
+    assert found[0].edits[0].1 == "\n  fn merge(self, other) { todo() }"
+    assert_clean(apply(text, found[0]), [])?
+}
+
+test "impl_quickfixes_follow_diagnostic_ranges_and_missing_non_default_methods" {
+    let text = "type User(id: Int)\ntrait Show {\n  fn show(self) -> String\n  fn merge(self, other: Self) -> Self\n}\nimpl User: Show {\n  fn show(self) { \"user\" }\n}\nimpl Int: Show {}\n"
+    let (analysis, program, file) = checked(text, [])?
+    assert analysis.error_count() == 2
+    let start = text.find("impl User: Show")?
+    let open = start + text[start..].find("{")?
+    let close = open + text[open..].find("\n}\nimpl")? + 1
+    for offset in [start, start + 5, open - 2] {
+        let found = emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(offset.to_u32()))
+        assert found.len() == 1
+        assert found[0].kind == .QuickFix
+        assert found[0].diagnostics[0].code == .Some(emela.driver.code.INCOMPLETE_IMPL)
+        assert found[0].edits[0].1 == "\n  fn merge(self, other) { todo() }"
+    }
+    let header_range = bcst.TextRange.new((start + 5).to_u32(), open.to_u32())
+    assert emela.driver.code_actions(program, analysis, file, header_range).len() == 1
+    for offset in [open - 1, open, open + 1, text.find("fn show(self) { \"user\"")?, close] {
+        assert emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(offset.to_u32())).is_empty()
+    }
+    let body_range = bcst.TextRange.new(open.to_u32(), (close + 1).to_u32())
+    assert emela.driver.code_actions(program, analysis, file, body_range).is_empty()
+    assert emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty((close + 1).to_u32())).is_empty()
+    let all = bcst.TextRange.up_to(text.len().to_u32())
+    let found = emela.driver.code_actions(program, analysis, file, all)
+    assert found.len() == 2
+    assert found[1].edits[0].1.contains("fn show(self) { todo() }")
+    assert found[1].edits[0].1.contains("fn merge(self, other) { todo() }")
+    assert_clean("trait Show { fn show(self) -> String { \"ok\" } }\nimpl Int: Show {}\n", [])?
+    assert refactors("trait Show { fn show(self) -> String { \"ok\" } }\nimpl Int: Show {}\n", "impl Int: Show")?.is_empty()
+}
+
+/// The action titled `title` among `found`.
+priv fn titled(found: Vec<emela.driver.CodeAction>, title: str) -> Option<emela.driver.CodeAction> {
+    for a in found {
+        if a.title == title {
+            return .Some(a.clone())
+        }
+    }
+    .None
+}
+
+test "adds_module_and_effect_imports" {
+    let extra: Vec<(str, str)> = [("/app/src/io.emel", "pub fn print(s: String) -> () {}\n")]
+    let text = "fn f() -> () { Io.print(\"hi\") }\n"
+    let .Some(action) = titled(fixes(text, "Io.print", extra)?, "Import `Io`") else {
+        assert false
+        return
+    }
+    assert action.edits[0].1 == "import Io\n"
+    assert_clean(apply(text, action), extra)?
+
+    let text = "fn f() { (use Console).print_line(\"hi\") }\n"
+    let .Some(action) = titled(fixes(text, "Console", [])?, "Import `Std.Console.{Console}`") else {
+        assert false
+        return
+    }
+    assert_clean(apply(text, action), [])?
+
+    let extra: Vec<(str, str)> = [("/app/src/log.emel", "pub effect Log { fn log() -> () }\n")]
+    let text = "fn f() -> () { (use Log).log() }\n"
+    let .Some(action) = titled(fixes(text, "Log", extra)?, "Import `Log.{Log}`") else {
+        assert false
+        return
+    }
+    assert_clean(apply(text, action), extra)?
+}
+
+test "extends_written_annotations_without_losing_existing_members" {
+    let text = "error Alpha\nerror Beta\nfn f() -> () fails Alpha uses {} { fail Beta }\n"
+    let found = fixes(text, "fail Beta", [])?
+    assert found.len() == 1
+    assert found[0].edits[0].1.contains("fails Alpha | Beta")
+    assert_clean(apply(text, found[0]), [])?
+
+    let text = "error Beta\nfn f() -> () uses {} { fail Beta }\n"
+    let found = fixes(text, "fail Beta", [])?
+    assert found.len() == 1
+    assert_clean(apply(text, found[0]), [])?
+
+    let text = "effect Log { fn log() -> () }\neffect Clock { fn now() -> Int }\nfn f() -> Int uses { Log } { (use Clock).now() }\n"
+    let found = effect_fixes(text, "use Clock")?
+    assert found.len() == 1
+    assert found[0].edits[0].1.contains("Log")
+    assert found[0].edits[0].1.contains("Clock")
+    assert_clean(apply(text, found[0]), [])?
+}
+
+/// A function value whose E does not fit the expected function type has the code of an error not
+/// declared in `fails` (E3201, `[diag.list]`), but no clause to extend: no quick fix.
+test "no_fix_for_the_error_set_of_a_function_value" {
+    let text = "error Timeout\nfn run(f: fn() -> Int fails {}) -> Int { f() }\nfn g() -> Int fails Timeout { run(|| fail Timeout) }\n"
+    let (analysis, _, _) = checked(text, [])?
+    let mismatch = for d in analysis.diagnostics {
+        if d.code == .Some(emela.driver.code.UNDECLARED_ERRORS) && d.message.starts_with("error set mismatch") {
+            break true
+        }
+    } else {
+        false
+    }
+    check(mismatch, "${analysis.diagnostics}")
+    assert fixes(text, "|| fail", [])?.is_empty()
+}
+
+test "effect_fixes_do_not_propagate_from_main_tests_or_constants" {
+    assert effect_fixes("effect Log { fn log() -> () }\nfn main() -> () { (use Log).log() }\n", "use Log")?.is_empty()
+    assert effect_fixes("effect Log { fn log() -> () }\n@test fn test_log() -> () { (use Log).log() }\n", "use Log")?.is_empty()
+    assert effect_fixes("effect Log { fn log() -> () }\nconst X = (use Log).log()\n", "use Log")?.is_empty()
+}
+
+test "replacement_uses_edit_distance_and_lexical_scope" {
+    let text = "fn f(count: Int) -> Int { cout }\nfn g() -> Int { cout }\n"
+    let found = fixes(text, "cout }", [])?
+    assert found.len() == 1
+    assert found[0].edits[0].1 == "count"
+    let r = found[0].edits[0].0
+    assert text[r.start.to_u64()..r.end.to_u64()] == "cout"
+    let (analysis, program, file) = checked(text, [])?
+    let last = text.rfind("cout")?.to_u32()
+    assert emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(last)).is_empty()
+}
+
+test "diagnostics_from_other_files_do_not_leak_into_actions" {
+    let text = "import Other\nfn f(count: Int) -> Int { cout }\n"
+    let extra: Vec<(str, str)> = [("/app/src/other.emel", "pub fn g(total: Int) -> Int { tota }\n")]
+    let found = fixes(text, "cout", extra)?
+    assert found.len() == 1
+    assert found[0].edits[0].1 == "count"
+    let edited = apply(text, found[0])
+    assert fixes(edited, "count }", extra)?.is_empty()
+}
+
+test "multiple_errors_are_filtered_by_file_range_and_code" {
+    let text = "fn f(count: Int) -> Int { cout }\nfn g(total: Int) -> Int { tota }\n"
+    let (analysis, program, file) = checked(text, [])?
+    let undefined: u64 = 0
+    for d in analysis.diagnostics {
+        if d.code == .Some(emela.driver.code.UNDEFINED_NAME) {
+            undefined += 1
+        }
+    }
+    assert undefined == 2
+    let first = at(text, "cout")?
+    let second = at(text, "tota }")?
+    let cases: Vec<(u32, str)> = [(first, "count"), (second, "total")]
+    for c in cases {
+        let found = emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(c.0))
+        assert found.len() == 1
+        assert found[0].diagnostics.len() == 1
+        assert found[0].edits[0].0.start == c.0
+        assert found[0].edits[0].1 == c.1
+    }
+    let all = emela.driver.code_actions(program, analysis, file, bcst.TextRange.up_to(text.len().to_u32()))
+    let quick: u64 = 0
+    for a in all {
+        if a.kind == .QuickFix {
+            quick += 1
+        }
+    }
+    assert quick == 2
+    for i in 0..analysis.diagnostics.len() {
+        analysis.diagnostics[i].code = .None
+    }
+    assert emela.driver.code_actions(program, analysis, file, bcst.TextRange.empty(first)).is_empty()
+}
+
+test "old_lambdas_are_rewritten" {
+    let text = "fn f(xs: List[Int]) -> List[Int] {\n  List.map(xs, fn(x) { x + 1 })\n}\n"
+    let found = fixes(text, "fn(x)", [])?
+    assert found.len() == 1
+    assert found[0].title == "Rewrite as `|x| ...`"
+    assert found[0].diagnostics[0].code == .Some("E1405")
+    let edited = apply(text, found[0])
+    check(edited.contains("List.map(xs, |x| x + 1)"), edited)
+    assert_clean(edited, [])?
+
+    // A block over several lines is kept; a callee is parenthesized.
+    let text = "fn f() -> Int {\n  g = fn(x) {\n    y = x\n    y\n  }\n  fn(x) { x }(g(1))\n}\n"
+    let found = fixes(text, "fn(x) {\n", [])?
+    assert found.len() == 1
+    let edited = apply(text, found[0])
+    check(edited.contains("g = |x| {\n    y = x\n    y\n  }"), edited)
+    let found = fixes(edited, "fn(x) { x }", [])?
+    assert found.len() == 1
+    let edited = apply(edited, found[0])
+    check(edited.contains("(|x| x)(g(1))"), edited)
+    assert_clean(edited, [])?
+}
+
+/// A guard written after `if` (W1401) gets a quick fix that replaces `if` with `where`
+/// (`[lsp.code-action]`), in a match arm and in an escape arm.
+test "guard_after_if_is_rewritten_as_where" {
+    let text = "error Boom(code: Int)\n\nfn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) if x > 0 -> x\n    _                -> 0\n  }\n}\n\nfn g() -> Int fails Boom {\n  fail Boom(code: 1)\n}\n\nfn h() -> Int {\n  g() escape {\n    Boom(code:) if code > 0 -> code\n    Boom(_)                 -> 0\n  }\n}\n\nfn main() {\n  dbg(f(Some(1)) + h())\n  ()\n}\n"
+    let found = fixes(text, "if x", [])?
+    assert found.len() == 1
+    assert found[0].title == "Replace `if` with `where`"
+    assert found[0].diagnostics[0].code == .Some("W1401")
+    let edited = apply(text, found[0])
+    check(edited.contains("Some(x) where x > 0 -> x"), edited)
+    let found = fixes(edited, "if code", [])?
+    assert found.len() == 1
+    let edited = apply(edited, found[0])
+    check(edited.contains("Boom(code:) where code > 0 -> code"), edited)
+    let (analysis, _, _) = checked(edited, [])?
+    check(analysis.diagnostics.is_empty(), emela.driver.render(analysis.diagnostics, analysis.sources, false))
+}
+
+test "old_impl_and_handler_heads_are_rewritten" {
+    let text = "type User(id: Int)\ntrait Label {\n  fn label(self) -> String\n}\nimpl Label for User {\n  fn label(self) { \"user\" }\n}\n"
+    let found = fixes(text, "for User", [])?
+    assert found.len() == 1
+    assert found[0].title == "Rewrite as `impl User: Label`"
+    assert found[0].diagnostics[0].code == .Some("E1402")
+    assert_clean(apply(text, found[0]), [])?
+
+    let text = "type Box[A](value: A)\ntrait Label {\n  fn label(self) -> String\n}\nimpl[A: Label] Box[A]: Label {\n  fn label(self) { \"box\" }\n}\n"
+    let found = fixes(text, "impl[", [])?
+    assert found.len() == 1
+    let edited = apply(text, found[0])
+    assert edited.contains("impl Box[A: Label]: Label {")
+    assert_clean(edited, [])?
+
+    let text = "effect Logger {\n  fn info(msg: String) -> ()\n}\nhandler Quiet(level: Int) implements Logger {\n  init { Self(level: 0) }\n  fn info(msg) { () }\n}\n"
+    let found = fixes(text, "implements", [])?
+    assert found.len() == 1
+    assert found[0].title == "Rewrite as `handler Quiet(level: Int): Logger`"
+    assert found[0].diagnostics[0].code == .Some("E1403")
+    let edited = apply(text, found[0])
+    assert edited.contains("handler Quiet(level: Int): Logger {")
+    assert_clean(edited, [])?
+}
+
+/// E1404: the old clause is replaced with its canonical form (`[lsp.code-action]`), in a
+/// signature, in a function type, and on a line of its own.
+test "old_use_clause_is_rewritten" {
+    let effect = "effect Db {\n  fn get() -> Int\n}\neffect Log {\n  fn info() -> ()\n}\n"
+    let cases: Vec<(str, str, str, str)> = [
+        ("${effect}fn f() -> Int use Db {\n  (use Db).get()\n}\n", "use Db {", "Rewrite as `uses { Db }`", "fn f() -> Int uses { Db } {")
+        ("${effect}fn f() -> () use { Db, Log } {\n  (use Log).info()\n}\n", "use {", "Rewrite as `uses { Db, Log }`", "fn f() -> () uses { Db, Log } {")
+        ("${effect}fn f(g: fn() -> () use {}) {\n  g()\n}\n", "use {}", "Rewrite as `uses {}`", "fn f(g: fn() -> () uses {}) {")
+        ("${effect}fn f() -> Int\n  use Db {\n  (use Db).get()\n}\n", "use Db {", "Rewrite as `uses { Db }`", "fn f() -> Int\n  uses { Db } {")
+    ]
+    for c in cases {
+        let found = fixes(c.0, c.1, [])?
+        check(found.len() == 1, c.0)
+        assert found[0].title == c.2
+        assert found[0].diagnostics[0].code == .Some("E1404")
+        let edited = apply(c.0, found[0])
+        check(edited.contains(c.3), edited)
+        assert_clean(edited, [])?
+    }
+}
+
+/// W4401 (`[effect.use]`): `(use E).op(...)` and `x = use E` used only as a receiver are rewritten
+/// to effect aliases. A binding used otherwise gets no quick fix, since an alias would not mean
+/// the same. The rewritten program has no W4401 left.
+test "deprecated_uses_are_rewritten_to_effect_aliases" {
+    let prelude = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\n"
+
+    // In place, as a statement of its own and inside a lambda: the alias goes before the
+    // statement of the block.
+    let text = "${prelude}fn f() {\n  (use Logger).info(\"a\")\n  List.each([1], |n| (use Logger).info(\"#{n}\"))\n}\n"
+    let found = fixes(text, "use Logger).info(\"a\")", [])?
+    assert found.len() == 1
+    assert found[0].title == "Rewrite as `logger <- Logger`"
+    let edited = apply(text, found[0])
+    check(edited.contains("  logger <- Logger\n  logger.info(\"a\")\n"), edited)
+    let found = fixes(edited, "use Logger).info(\"#", [])?
+    assert found.len() == 1
+    // `logger` is taken in the function now.
+    let edited = apply(edited, found[0])
+    check(edited.contains("  logger2 <- Logger\n  List.each([1], |n| logger2.info(\"#{n}\"))\n"), edited)
+    assert_clean(edited, [])?
+    assert count_code(edited, emela.driver.code.DEPRECATED_USE)? == 0
+
+    // A statement that does not start its line.
+    let text = "${prelude}fn f() {\n  with Quiet { (use Logger).info(\"a\") }\n}\n"
+    let found = fixes(text, "use Logger", [])?
+    let edited = apply(text, found[0])
+    check(edited.contains("with Quiet { logger <- Logger\n    logger.info(\"a\") }"), edited)
+    assert_clean(edited, [])?
+
+    // A binding used only as a receiver.
+    let text = "${prelude}fn f() {\n  log = use Logger\n  log.info(\"a\")\n}\n"
+    let found = fixes(text, "use Logger", [])?
+    assert found.len() == 1
+    assert found[0].title == "Rewrite as `log <- Logger`"
+    let edited = apply(text, found[0])
+    check(edited.contains("  log <- Logger\n  log.info(\"a\")\n"), edited)
+    assert_clean(edited, [])?
+    assert count_code(edited, emela.driver.code.DEPRECATED_USE)? == 0
+
+    // Inside a later `with`, an alias could reach another handler: no quick fix.
+    let text = "${prelude}fn f() {\n  log = use Logger\n  with Quiet { log.info(\"a\") }\n}\n"
+    assert fixes(text, "use Logger", [])?.is_empty()
+}
+
+/// W4001 and E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
+/// init becomes `Self`, and the `..x` of a record update becomes the fields not written, each read
+/// from x. No fix for a record update whose expression after `..` is not a name, nor for W4002.
+/// The rewritten program has no W4001 left.
+test "handler_names_are_rewritten_to_self" {
+    let prelude = "effect Counts {\n  fn get() -> Int\n}\n\n"
+
+    // A constructor.
+    let text = "${prelude}handler Counter(n: Int, m: Int): Counts {\n  init { Counter(n: 1, m: 2) }\n\n  fn get() { self.n }\n}\n"
+    let found = fixes(text, "Counter(n: 1", [])?
+    assert found.len() == 1
+    assert found[0].title == "Write `Self` in place of `Counter`"
+    let edited = apply(text, found[0])
+    check(edited.contains("init { Self(n: 1, m: 2) }"), edited)
+    assert_clean(edited, [])?
+    assert count_code(edited, emela.driver.code.DEPRECATED_HANDLER_NAME_AS_VALUE)? == 0
+
+    // A handler without parentheses.
+    let text = "${prelude}handler Plain: Counts {\n  init { Plain }\n\n  fn get() { 0 }\n}\n"
+    let found = fixes(text, "Plain }", [])?
+    assert found.len() == 1
+    let edited = apply(text, found[0])
+    check(edited.contains("init { Self }"), edited)
+    assert_clean(edited, [])?
+
+    // A record update: the fields not written are read from the name after `..`.
+    let text = "${prelude}handler Counter(n: Int, m: Int, k: Int): Counts {\n  init {\n    a = Self(n: 1, m: 2, k: 3)\n    Counter(m: 4, ..a)\n  }\n\n  fn get() { self.n }\n}\n"
+    let found = fixes(text, "Counter(m: 4", [])?
+    assert found.len() == 1
+    let edited = apply(text, found[0])
+    check(edited.contains("    Self(m: 4, n: a.n, k: a.k)\n"), edited)
+    assert_clean(edited, [])?
+    assert count_code(edited, emela.driver.code.DEPRECATED_HANDLER_NAME_AS_VALUE)? == 0
+
+    // A record update that writes every field: `..a` goes.
+    let text = "${prelude}handler Counter(n: Int): Counts {\n  init {\n    a = Self(n: 1)\n    Counter(n: 2, ..a)\n  }\n\n  fn get() { self.n }\n}\n"
+    let found = fixes(text, "Counter(n: 2", [])?
+    assert found.len() == 1
+    let edited = apply(text, found[0])
+    check(edited.contains("    Self(n: 2)\n"), edited)
+    assert_clean(edited, [])?
+
+    // The expression after `..` is not a name: it would be evaluated more than once.
+    let text = "${prelude}handler Counter(n: Int, m: Int): Counts {\n  init { Counter(n: 2, ..Self(n: 1, m: 2)) }\n\n  fn get() { self.n }\n}\n"
+    assert fixes(text, "Counter(n: 2", [])?.is_empty()
+
+    // An inner handler (E4014).
+    let text = "effect Files {\n  handler Open(path: String): Reader\n}\n\neffect Reader {\n  fn read() -> String\n}\n\nhandler Fs: Files {\n  handler Open(p: String): Reader {\n    init(path: String) { Open(p: path) }\n\n    fn read() { self.p }\n  }\n}\n"
+    let found = fixes(text, "Open(p: path)", [])?
+    assert found.len() == 1
+    assert found[0].diagnostics[0].code == .Some(emela.driver.code.HANDLER_NAME_AS_VALUE)
+    let edited = apply(text, found[0])
+    check(edited.contains("init(path: String) { Self(p: path) }"), edited)
+    assert_clean(edited, [])?
+
+    // A pattern (W4002): no fix.
+    let text = "${prelude}handler Counter(n: Int): Counts {\n  init { Self(n: 1) }\n\n  fn get() {\n    self match {\n      Counter(n:) -> n\n    }\n  }\n}\n"
+    assert fixes(text, "Counter(n:)", [])?.is_empty()
+}
+
+/// W3002 (`[lsp.code-action]`): the type parameter is removed with its bound and the `,` next to
+/// it, and the brackets with it when the list becomes empty. Not offered when the type parameter
+/// appears in a type annotation in the body.
+test "unused_type_parameter_is_removed" {
+    let cases: Vec<(str, str, str, str)> = [
+        ("fn f[A]() -> Int { 1 }\n", "A]", "Remove type parameter `A`", "fn f() -> Int { 1 }\n")
+        ("fn f[A, B](x: A) -> A { x }\n", "B]", "Remove type parameter `B`", "fn f[A](x: A) -> A { x }\n")
+        ("fn f[A: Show + Eq, B](x: B) -> B { x }\n", "A:", "Remove type parameter `A`", "fn f[B](x: B) -> B { x }\n")
+        ("fn f[A, R: Immediate, B](x: A, y: B) -> A { x }\n", "R:", "Remove type parameter `R`", "fn f[A, B](x: A, y: B) -> A { x }\n")
+        ("trait Describe {\n  fn describe[A](self) -> String\n}\n", "A]", "Remove type parameter `A`", "trait Describe {\n  fn describe(self) -> String\n}\n")
+    ]
+    for c in cases {
+        let found = fixes(c.0, c.1, [])?
+        check(found.len() == 1, c.0)
+        assert found[0].title == c.2
+        assert found[0].diagnostics[0].code == .Some("W3002")
+        let edited = apply(c.0, found[0])
+        assert edited == c.3
+        let (analysis, _, _) = checked(edited, [])?
+        check(analysis.diagnostics.is_empty(), edited)
+    }
+}
+
+/// W3002 has no quick fix when the type parameter appears in the body: removing it would make the
+/// annotation E2101 (`[lsp.code-action]`).
+test "unused_type_parameter_in_the_body_is_not_removed" {
+    let text = "fn g[A](x: Int) -> Int {\n  y: Option[A] = None\n  x\n}\n"
+    assert count_code(text, "W3002")? > 0
+    assert fixes(text, "A]", [])?.is_empty()
+}
+
+/// E4001 (`[lsp.code-action]`): the missing operations are added at the end of the handler body
+/// with the parameter names of the effect, `resume` for a suspend fn, and `todo()` as the body.
+test "missing_handler_operations_are_stubbed" {
+    let effect = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\neffect Log {\n  fn info(msg: String, level: Int) -> ()\n}\n"
+    let cases: Vec<(str, str, str)> = [
+        ("handler Sys: Clock {}\n", "Sys", "handler Sys: Clock {\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n}\n")
+        ("handler Sys: Clock {\n  fn now() { 1 } # kept\n}\n", "Sys", "handler Sys: Clock {\n  fn now() { 1 } # kept\n  suspend fn sleep(ms, resume) { todo() }\n}\n")
+        ("handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n}\n", "Both", "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n")
+    ]
+    for c in cases {
+        let text = "${effect}${c.0}"
+        let edited = fixed(text, c.1, "E4001", "Implement missing operations")?
+        assert edited == "${effect}${c.2}"
+        assert_clean(edited, [])?
+    }
+}
+
+/// E4001 has no quick fix when only handler members are missing: they are not stubbed.
+test "missing_handler_members_are_not_stubbed" {
+    let text = "effect Files {\n  handler Open(path: String): Read\n}\neffect Read {\n  fn read() -> String\n}\nhandler Disk: Files {}\n"
+    assert count_code(text, "E4001")? > 0
+    assert fixes(text, "Disk", [])?.is_empty()
+}
+
+/// E4006 (`[lsp.code-action]`): an init that makes `Self` with `todo()` for each field is added
+/// at the start of the handler body.
+test "missing_init_is_added" {
+    let effect = "effect Log {\n  fn info(msg: String) -> ()\n}\n"
+    let cases: Vec<(str, str)> = [
+        ("handler Count(n: Int, m: String): Log {\n  fn info(msg) { () }\n}\n", "handler Count(n: Int, m: String): Log {\n  init { Self(n: todo(), m: todo()) }\n  fn info(msg) { () }\n}\n")
+        ("handler Count(n: Int): Log {}\n", "handler Count(n: Int): Log {\n  init { Self(n: todo()) }\n}\n")
+        ("handler Count(n: Int): Log { fn info(msg) { () } }\n", "handler Count(n: Int): Log {\n  init { Self(n: todo()) }\n  fn info(msg) { () } }\n")
+        ("handler Memory[S](value: S): Log {\n  fn info(msg) { () }\n}\n", "handler Memory[S](value: S): Log {\n  init { Self(value: todo()) }\n  fn info(msg) { () }\n}\n")
+    ]
+    for c in cases {
+        let text = "${effect}${c.0}"
+        let needle = if c.0.contains("Count") { "Count" } else { "Memory" }
+        let edited = fixed(text, needle, "E4006", "Add `init`")?
+        assert edited == "${effect}${c.1}"
+    }
+}
+
+/// E3105 (`[lsp.code-action]`): `..` is added, or the missing fields are written as fields that
+/// bind their names.
+test "missing_pattern_fields_are_ignored_or_written" {
+    let decl = "type User(id: Int, name: String, age: Int)\n"
+    let text = "${decl}fn f(u: User) -> Int { u match { User(id:) -> id } }\n"
+    let found: Vec<emela.driver.CodeAction> = []
+    for a in fixes(text, "User(id:)", [])? {
+        if a.diagnostics[0].code == .Some("E3105") {
+            found.push(a.clone())
+        }
+    }
+    let titles: Vec<str> = []
+    for a in found {
+        titles.push(a.title.clone())
+    }
+    let expected: Vec<str> = ["Ignore the remaining fields with `..`", "Add missing fields `name:`, `age:`"]
+    assert titles == expected
+    let rest = apply(text, found[0])
+    check(rest.contains("User(id:, ..) -> id"), rest)
+    assert_clean(rest, [])?
+    let all = apply(text, found[1])
+    check(all.contains("User(id:, name:, age:) -> id"), all)
+    assert_clean(all, [])?
+}
+
+/// W3101 (`[lsp.code-action]`): an unreachable arm is removed with its line.
+test "unreachable_arms_are_removed" {
+    let text = "fn f(x: Int) -> Int {\n  x match {\n    _ -> 1\n    1 -> {\n      2\n    }\n  }\n}\n"
+    let edited = fixed(text, "1 -> {", "W3101", "Remove unreachable arm")?
+    assert edited == "fn f(x: Int) -> Int {\n  x match {\n    _ -> 1\n  }\n}\n"
+    assert_clean(edited, [])?
+    let text = "error Timeout\nfn g() -> Int fails Timeout { fail Timeout }\nfn f() -> Int {\n  g() escape {\n    _ -> 0\n    Timeout -> 1\n  }\n}\n"
+    let edited = fixed(text, "Timeout -> 1", "W3101", "Remove unreachable arm")?
+    check(!edited.contains("Timeout -> 1"), edited)
+    check(edited.contains("    _ -> 0\n  }"), edited)
+}
+
+/// W3301 (`[lsp.code-action]`): the trait is removed from `derive`, with the `,` next to it, and
+/// the clause with it when it is the only one.
+test "unused_derives_are_removed" {
+    let cases: Vec<(str, str, str, str)> = [
+        ("type User(id: Int) derive Show\n", "Show", "Remove `Show` from `derive`", "type User(id: Int)\n")
+        ("type User(id: Int) derive Show, Eq\n", "Show", "Remove `Show` from `derive`", "type User(id: Int) derive Eq\n")
+        ("type User(id: Int) derive Show, Eq\n", "Eq", "Remove `Eq` from `derive`", "type User(id: Int) derive Show\n")
+    ]
+    for c in cases {
+        assert fixed(c.0, c.1, "W3301", c.2)? == c.3
+    }
+}
