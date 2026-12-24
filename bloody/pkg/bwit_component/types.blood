@@ -1,0 +1,530 @@
+namespace bwit_component
+
+// `encoding/types.rs`: WIT types written as component types. Rust has one `ValtypeEncoder`
+// trait with four implementations that borrow different parts of the encoding state; here one
+// `Enc` holds every part they reach and `Mode` says which of the four is encoding, so each trait
+// method is one `match`.
+
+/// The key of a function type already written (`FunctionKey`): params by name and type, the
+/// result, and whether it is async.
+@derive(Eq, Hash)
+priv struct FunctionKey {
+    async_: bool
+    params: Vec<(str, bwit_parser.Type)>
+    result: Option<bwit_parser.Type>
+}
+
+/// The indices types were written at (`TypeEncodingMaps`).
+pub struct TypeEncodingMaps {
+    pub id_to_index: Map<bwit_parser.TypeId, u32>
+    pub def_to_index: Map<bwit_parser.TypeDefKind, u32>
+    priv func_type_map: Map<FunctionKey, u32>
+    pub unit_future: Option<u32>
+    pub unit_stream: Option<u32>
+}
+
+pub fn TypeEncodingMaps.new() -> TypeEncodingMaps {
+    TypeEncodingMaps { id_to_index: Map.new(), def_to_index: Map.new(), func_type_map: Map.new(), unit_future: .None, unit_stream: .None }
+}
+
+/// The index `id` was written at, also through an equal anonymous type (`lookup`).
+priv fn TypeEncodingMaps.lookup(m: TypeEncodingMaps, r: bwit_parser.Resolve, id: bwit_parser.TypeId) -> Option<u32> {
+    if m.id_to_index.lookup(id) is .Some(i) {
+        return .Some(i)
+    }
+    let ty = r.types.at_view(id)
+    if ty.name.is_none() {
+        if m.def_to_index.lookup(ty.kind) is .Some(i) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn TypeEncodingMaps.insert(mut m: TypeEncodingMaps, r: bwit_parser.Resolve, id: bwit_parser.TypeId, index: u32) {
+    m.id_to_index.insert(id, index)
+    let ty = r.types.at_view(id)
+    if ty.name.is_none() {
+        m.def_to_index.insert(ty.kind.clone(), index)
+    }
+}
+
+/// Which encoder is writing types.
+@derive(Copy, Eq)
+pub enum Mode {
+    /// `InterfaceEncoder` of `encoding/wit.rs`: a world as a component type in `outer`, with
+    /// the instance type being written in `ity` while `in_instance`.
+    World
+    /// `RootTypeEncoder`: the component's own type index space.
+    Root
+    /// `InstanceTypeEncoder`: the type of an imported instance, in `ity`.
+    Instance
+    /// `NestedComponentTypeEncoder`: the shim component of an exported interface, in `nested`.
+    Nested
+}
+
+/// What the type encoders read and write. The fields after `mode` belong to one mode each;
+/// they are fields rather than variant payloads so they can be changed in place.
+pub struct Enc {
+    /// The component being built (`EncodingState::component`).
+    pub component: bwasm.ComponentBuilder
+    /// The instance each imported or exported interface is at (`EncodingState::instances`).
+    pub instances: bwit_parser.IndexMap<bwit_parser.InterfaceId, u32>
+    /// The maps of the component's own index space (`EncodingState::type_encoding_maps`).
+    pub root_maps: TypeEncodingMaps
+    pub mode: Mode
+    /// The maps of the encoder in use, except in `Root` mode.
+    pub maps: TypeEncodingMaps
+    pub interface: Option<bwit_parser.InterfaceId>
+    /// `Root`: types are imported rather than exported. `World`: the same for the outer type.
+    pub import_types: bool
+    // `World`.
+    pub outer: bwasm.ComponentType
+    pub in_instance: bool
+    pub saved_maps: Option<TypeEncodingMaps>
+    pub import_map: Map<bwit_parser.InterfaceId, u32>
+    pub outer_type_map: Map<bwit_parser.TypeId, u32>
+    pub instance_count: u32
+    // `World` and `Instance`.
+    pub ity: bwasm.InstanceType
+    // `Nested`.
+    pub nested: bwasm.ComponentBuilder
+    pub export_types: bool
+    pub nested_imports: bwit_parser.IndexMap<str, u32>
+}
+
+pub fn Enc.new(mode: Mode) -> Enc {
+    Enc {
+        component: bwasm.ComponentBuilder.new()
+        instances: bwit_parser.IndexMap.new()
+        root_maps: TypeEncodingMaps.new()
+        mode
+        maps: TypeEncodingMaps.new()
+        interface: .None
+        import_types: false
+        outer: bwasm.ComponentType.new()
+        in_instance: false
+        saved_maps: .None
+        import_map: Map.new()
+        outer_type_map: Map.new()
+        instance_count: 0
+        ity: bwasm.InstanceType.new()
+        nested: bwasm.ComponentBuilder.new()
+        export_types: false
+        nested_imports: bwit_parser.IndexMap.new()
+    }
+}
+
+priv fn Enc.is_root(e: Enc) -> bool {
+    e.mode == .Root
+}
+
+priv fn Enc.lookup(e: Enc, r: bwit_parser.Resolve, id: bwit_parser.TypeId) -> Option<u32> {
+    if e.is_root() { e.root_maps.lookup(r, id) } else { e.maps.lookup(r, id) }
+}
+
+priv fn Enc.maps_insert(mut e: Enc, r: bwit_parser.Resolve, id: bwit_parser.TypeId, index: u32) {
+    if e.is_root() {
+        e.root_maps.insert(r, id, index)
+    } else {
+        e.maps.insert(r, id, index)
+    }
+}
+
+priv fn Enc.id_insert(mut e: Enc, id: bwit_parser.TypeId, index: u32) {
+    if e.is_root() {
+        e.root_maps.id_to_index.insert(id, index)
+    } else {
+        e.maps.id_to_index.insert(id, index)
+    }
+}
+
+priv fn Enc.func_lookup(e: Enc, key: FunctionKey) -> Option<u32> {
+    if e.is_root() { e.root_maps.func_type_map.lookup(key) } else { e.maps.func_type_map.lookup(key) }
+}
+
+priv fn Enc.func_insert(mut e: Enc, move key: FunctionKey, index: u32) {
+    if e.is_root() {
+        e.root_maps.func_type_map.insert(move key, index)
+    } else {
+        e.maps.func_type_map.insert(move key, index)
+    }
+}
+
+/// Whether the instance type `ity` is where types go.
+priv fn Enc.into_ity(e: Enc) -> bool {
+    e.mode == .Instance || (e.mode == .World && e.in_instance)
+}
+
+/// Defines a type and answers its index (`defined_type`).
+pub fn Enc.defined_type(mut e: Enc, def: bwasm.ComponentDefinedType) -> u32 {
+    if e.into_ity() {
+        let i = e.ity.type_count()
+        e.ity.defined_type(def)
+        return i
+    }
+    match e.mode {
+        .World => {
+            let i = e.outer.type_count()
+            e.outer.defined_type(def)
+            i
+        }
+        .Nested => e.nested.type_defined(.None, def)
+        _ => e.component.type_defined(.None, def)
+    }
+}
+
+/// Defines a function type and answers its index (`define_function_type`).
+pub fn Enc.define_function_type(mut e: Enc, f: bwasm.ComponentFuncType) -> u32 {
+    if e.into_ity() {
+        let i = e.ity.type_count()
+        e.ity.function(f)
+        return i
+    }
+    match e.mode {
+        .World => {
+            let i = e.outer.type_count()
+            e.outer.function(f)
+            i
+        }
+        .Nested => e.nested.type_function(.None, f)
+        _ => e.component.type_function(.None, f)
+    }
+}
+
+priv fn eq_ref(index: u32) -> bwasm.ComponentTypeRef {
+    .Type(.Eq(index))
+}
+
+/// Exports (or imports) the type at `index` under `name` (`export_type`).
+pub fn Enc.export_type(mut e: Enc, index: u32, name: bwasm.ComponentExternName) -> Option<u32> {
+    if e.into_ity() {
+        let ret = e.ity.type_count()
+        e.ity.export(name, eq_ref(index))
+        return .Some(ret)
+    }
+    match e.mode {
+        .World => {
+            let ret = e.outer.type_count()
+            if e.import_types {
+                e.outer.import(name, eq_ref(index))
+            } else {
+                e.outer.export(name, eq_ref(index))
+            }
+            .Some(ret)
+        }
+        .Root => {
+            if e.interface.is_none() {
+                if e.import_types {
+                    .Some(e.component.import(name, eq_ref(index)))
+                } else {
+                    .Some(e.component.export(name, .Type, index, .None))
+                }
+            } else {
+                .None
+            }
+        }
+        _ => {
+            if e.export_types {
+                .Some(e.nested.export(name, .Type, index, .None))
+            } else {
+                let n = unique_import_name(e.nested_imports, name.name)
+                let ret = e.nested.import(bwasm.ComponentExternName.new(n), eq_ref(index))
+                let _ = e.nested_imports.insert(n, ret)
+                .Some(ret)
+            }
+        }
+    }
+}
+
+/// `import-type-{name}`, with a counter appended while the name is taken
+/// (`unique_import_name`).
+priv fn unique_import_name(imports: bwit_parser.IndexMap<str, u32>, name: str) -> str {
+    let n = "import-type-$name"
+    let i: u64 = 0
+    while imports.contains(n) {
+        n = "$n$i"
+        i += 1
+    }
+    n
+}
+
+/// A fresh `(sub resource)` type named `name` (`export_resource`).
+pub fn Enc.export_resource(mut e: Enc, name: bwasm.ComponentExternName) -> u32 {
+    let r: bwasm.ComponentTypeRef = .Type(.SubResource)
+    if e.mode == .Instance {
+        let ret = e.ity.type_count()
+        e.ity.export(name, r)
+        return ret
+    }
+    if e.mode == .World && e.in_instance {
+        e.ity.export(name, r)
+        return e.ity.type_count() - 1
+    }
+    match e.mode {
+        .World => {
+            if e.import_types {
+                e.outer.import(name, r)
+            } else {
+                e.outer.export(name, r)
+            }
+            e.outer.type_count() - 1
+        }
+        .Root => e.component.import(name, r)
+        _ => {
+            let n = unique_import_name(e.nested_imports, name.name)
+            let ret = e.nested.import(bwasm.ComponentExternName.new(n), r)
+            let _ = e.nested_imports.insert(n, ret)
+            ret
+        }
+    }
+}
+
+/// `alias export` of type `id` from the instance of `interface` in the root component
+/// (`EncodingState::alias_instance_type_export`).
+pub fn Enc.alias_instance_type_export(mut e: Enc, r: bwit_parser.Resolve, interface: bwit_parser.InterfaceId, id: bwit_parser.TypeId) -> u32 {
+    let name: str = (r.types.at_view(id).name ?? "").clone()
+    let instance = e.instances.get_cloned(interface) ?? 0
+    e.component.alias_export(instance, name, .Type)
+}
+
+/// Brings type `id` of another interface into this index space (`import_type`).
+pub fn Enc.import_type(mut e: Enc, r: bwit_parser.Resolve, owner: bwit_parser.InterfaceId, id: bwit_parser.TypeId) -> u32 {
+    match e.mode {
+        .Root => e.alias_instance_type_export(r, owner, id)
+        .Instance => {
+            let outer = e.alias_instance_type_export(r, owner, id)
+            e.ity.alias(.Outer { count: 1, index: outer, kind: .Type })
+            e.ity.type_count() - 1
+        }
+        .World => {
+            let outer_idx = match e.outer_type_map.lookup(id) {
+                .Some(i) => i
+                .None => {
+                    let ret = e.outer.type_count()
+                    let instance = e.import_map.lookup(owner) ?? 0
+                    let name: str = (r.types.at_view(id).name ?? "").clone()
+                    e.outer.alias(.InstanceExport { instance, name, kind: .Type })
+                    e.outer_type_map.insert(id, ret)
+                    ret
+                }
+            }
+            if e.in_instance {
+                let ret = e.ity.type_count()
+                e.ity.alias(.Outer { count: 1, index: outer_idx, kind: .Type })
+                ret
+            } else {
+                outer_idx
+            }
+        }
+        .Nested => 0
+    }
+}
+
+priv fn prim(p: bwasm.PrimitiveValType) -> bwasm.ComponentValType {
+    .Primitive(p)
+}
+
+/// The extern name of a type or function: a plain name with an optional external id
+/// (`types::extern_name`).
+pub fn extern_name(move name: str, move external_id: Option<str>) -> bwasm.ComponentExternName {
+    bwasm.ComponentExternName { name, external_id }
+}
+
+/// Writes a function type, or answers the one already written for the same signature
+/// (`encode_func_type`).
+pub fn Enc.encode_func_type(mut e: Enc, r: bwit_parser.Resolve, func: bwit_parser.Function) -> u32 {
+    let kparams: Vec<(str, bwit_parser.Type)> = []
+    for p in func.params {
+        kparams.push((p.name.clone(), p.ty))
+    }
+    let key = FunctionKey { async_: func.kind.is_async(), params: kparams, result: func.result }
+    if e.func_lookup(key) is .Some(i) {
+        return i
+    }
+    let params: Vec<(str, bwasm.ComponentValType)> = []
+    for p in func.params {
+        params.push((p.name.clone(), e.encode_valtype(r, p.ty)))
+    }
+    let result: Option<bwasm.ComponentValType> = match func.result {
+        .Some(t) => .Some(e.encode_valtype(r, t))
+        .None => .None
+    }
+    let index = e.define_function_type(bwasm.ComponentFuncType { async_: func.kind.is_async(), params, result })
+    e.func_insert(move key, index)
+    index
+}
+
+priv fn Enc.encode_opt(mut e: Enc, r: bwit_parser.Resolve, t: Option<bwit_parser.Type>) -> Option<bwasm.ComponentValType> {
+    match t {
+        .Some(x) => .Some(e.encode_valtype(r, x))
+        .None => .None
+    }
+}
+
+priv fn Enc.define(mut e: Enc, def: bwasm.ComponentDefinedType) -> bwasm.ComponentValType {
+    .Type(e.defined_type(def))
+}
+
+/// Writes `ty` and everything it refers to, answering how to refer to it (`encode_valtype`).
+pub fn Enc.encode_valtype(mut e: Enc, r: bwit_parser.Resolve, ty: bwit_parser.Type) -> bwasm.ComponentValType {
+    match ty {
+        .Bool => prim(.Bool)
+        .U8 => prim(.U8)
+        .U16 => prim(.U16)
+        .U32 => prim(.U32)
+        .U64 => prim(.U64)
+        .S8 => prim(.S8)
+        .S16 => prim(.S16)
+        .S32 => prim(.S32)
+        .S64 => prim(.S64)
+        .F32 => prim(.F32)
+        .F64 => prim(.F64)
+        .Char => prim(.Char)
+        .String => prim(.String)
+        .ErrorContext => prim(.ErrorContext)
+        .Id(id) => e.encode_type_id(r, id)
+    }
+}
+
+priv fn Enc.encode_type_id(mut e: Enc, r: bwit_parser.Resolve, id: bwit_parser.TypeId) -> bwasm.ComponentValType {
+    if e.lookup(r, id) is .Some(i) {
+        return .Type(i)
+    }
+    let def = r.types.at_view(id)
+    if def.owner is .Interface(owner) {
+        if e.interface != .Some(owner) {
+            let index = e.import_type(r, owner, id)
+            e.maps_insert(r, id, index)
+            return .Type(index)
+        }
+    }
+    let encoded: bwasm.ComponentValType = match def.kind {
+        .Record(rec) => {
+            let fields: Vec<(str, bwasm.ComponentValType)> = []
+            for f in rec.fields {
+                fields.push((f.name.clone(), e.encode_valtype(r, f.ty)))
+            }
+            e.define(.Record(fields))
+        }
+        .Tuple(t) => {
+            let tys: Vec<bwasm.ComponentValType> = []
+            for x in t.types {
+                tys.push(e.encode_valtype(r, x))
+            }
+            e.define(.Tuple(tys))
+        }
+        .Flags(f) => {
+            let names: Vec<str> = []
+            for x in f.flags {
+                names.push(x.name.clone())
+            }
+            e.define(.Flags(names))
+        }
+        .Variant(v) => {
+            let cases: Vec<(str, Option<bwasm.ComponentValType>)> = []
+            for c in v.cases {
+                cases.push((c.name.clone(), e.encode_opt(r, c.ty)))
+            }
+            e.define(.Variant(cases))
+        }
+        .Option(t) => {
+            let x = e.encode_valtype(r, t)
+            e.define(.Option(x))
+        }
+        .Result(res) => {
+            let ok = e.encode_opt(r, res.ok)
+            let err = e.encode_opt(r, res.err)
+            e.define(.Result(ok, err))
+        }
+        .Enum(en) => {
+            let names: Vec<str> = []
+            for c in en.cases {
+                names.push(c.name.clone())
+            }
+            e.define(.Enum(names))
+        }
+        .List(t) => {
+            let x = e.encode_valtype(r, t)
+            e.define(.List(x))
+        }
+        .Map(k, v) => {
+            let kx = e.encode_valtype(r, k)
+            let vx = e.encode_valtype(r, v)
+            e.define(.Map(kx, vx))
+        }
+        .FixedLengthList(t, n) => {
+            let x = e.encode_valtype(r, t)
+            e.define(.FixedLengthList(x, n))
+        }
+        .Type(t) => e.encode_valtype(r, t)
+        .Future(t) => {
+            let x = e.encode_opt(r, t)
+            e.define(.Future(x))
+        }
+        .Stream(t) => {
+            let x = e.encode_opt(r, t)
+            e.define(.Stream(x))
+        }
+        .Unknown => prim(.Bool)
+        .Resource => {
+            let rname: str = (def.name ?? "").clone()
+            let index = e.export_resource(extern_name(move rname, def.external_id.clone()))
+            e.id_insert(id, index)
+            return .Type(index)
+        }
+        .Handle(h) => {
+            let (target, own) = match h {
+                .Own(t) => (t, true)
+                .Borrow(t) => (t, false)
+            }
+            let .Type(index) = e.encode_valtype(r, .Id(target)) else {
+                return prim(.Bool)
+            }
+            if own { e.define(.Own(index)) } else { e.define(.Borrow(index)) }
+        }
+    }
+    if def.name is .Some(name) {
+        let index = match encoded {
+            .Type(i) => i
+            .Primitive(p) => e.defined_type(.Primitive(p))
+        }
+        let xname = extern_name(name.clone(), def.external_id.clone())
+        let exported = e.export_type(index, xname) ?? index
+        encoded = .Type(exported)
+    }
+    if encoded is .Type(i) {
+        e.maps_insert(r, id, i)
+    }
+    encoded
+}
+
+/// `future` without a payload, written once (`encode_unit_future`).
+pub fn Enc.encode_unit_future(mut e: Enc) -> u32 {
+    let existing = if e.is_root() { e.root_maps.unit_future } else { e.maps.unit_future }
+    if existing is .Some(i) {
+        return i
+    }
+    let index = e.defined_type(.Future(.None))
+    if e.is_root() {
+        e.root_maps.unit_future = .Some(index)
+    } else {
+        e.maps.unit_future = .Some(index)
+    }
+    index
+}
+
+/// `stream` without a payload, written once (`encode_unit_stream`).
+pub fn Enc.encode_unit_stream(mut e: Enc) -> u32 {
+    let existing = if e.is_root() { e.root_maps.unit_stream } else { e.maps.unit_stream }
+    if existing is .Some(i) {
+        return i
+    }
+    let index = e.defined_type(.Stream(.None))
+    if e.is_root() {
+        e.root_maps.unit_stream = .Some(index)
+    } else {
+        e.maps.unit_stream = .Some(index)
+    }
+    index
+}

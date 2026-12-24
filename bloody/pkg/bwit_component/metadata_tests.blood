@@ -1,0 +1,18 @@
+namespace bwit_component
+
+priv fn read_fixture(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(binsta.locate("bwit_component/testdata/$name")) ?? []
+}
+
+test "decoded metadata encodes to the same bytes" {
+    provide { std.sys.Host } {
+        for name in ["metadata-00.bin", "metadata-63.bin"] {
+            let bytes = read_fixture(name)
+            assert bytes.len() > 0
+            let (r, w) = bwit_parser.decode_world(bytes)?
+            let again = encode_metadata(r, w, .UTF8, true)?
+            assert again.len() == bytes.len()
+            assert again == bytes
+        }
+    }
+}
