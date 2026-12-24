@@ -201,7 +201,6 @@ test "a_value_crossing_any_is_held_by_value" {
     assert values.index(rec).is_some()
 }
 
-@skip("pending: IR lowering (phase 2)")
 test "a_value_round_trips_through_any_in_the_emitter" {
     // A value boxed for `Any` and unboxed back: the emitter's `Coerce` path in both directions
     // (E1 step 5). The source language has no value of `Any`, so this exercises the lowering with

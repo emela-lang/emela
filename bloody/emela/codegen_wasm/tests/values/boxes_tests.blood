@@ -165,21 +165,21 @@ priv fn agree(name: str, optimize: bool, aggregate_arrays: bool) needs { std.sys
     std.r#test.assert_eq(name, on_run.stderr, OUTPUT)
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "escape_boundaries_agree_on_and_off" {
     provide { std.sys.Host } {
         agree("boxes", true, false)?
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "inline_array_elements_agree_with_escape_boundaries" {
     provide { std.sys.Host } {
         agree("boxes-agg", true, true)?
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "escape_boundaries_agree_without_the_lir_passes" {
     provide { std.sys.Host } {
         agree("boxes-noopt", false, false)?
@@ -215,7 +215,7 @@ fn main() {
 }
 "#
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "reading_and_setting_a_value_element_does_not_leak" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {

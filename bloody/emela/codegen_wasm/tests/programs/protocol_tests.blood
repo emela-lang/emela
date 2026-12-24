@@ -20,7 +20,7 @@ impl Evil: Show {
 }
 "#
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime wasi, runtime protocol")
 test "a_show_defect_is_reported_for_its_test_and_cleared" {
     // Showing the error of a test raises a defect. The defect is the message of that test's
     // result and is cleared there, so the next test is not reported as a defect ([test.command]).
@@ -53,7 +53,7 @@ fn passes_after() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: runtime alloc, runtime wasi")
 test "a_show_defect_at_the_end_of_main_is_dropped" {
     // At the end of `main` the failure has already been chosen, so a defect raised while showing
     // it is dropped: the line is `error: ` with no display, and the exit code stays 1. This is
@@ -71,7 +71,7 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: runtime alloc, runtime wasi")
 test "a_show_defect_while_showing_a_cause_is_reported_at_the_end" {
     // `Cause.to_string` is called after the attempt has ended, so no attempt frame catches the
     // defect its `show` raises. The cause shows as `error: ` and the defect stays pending, so the

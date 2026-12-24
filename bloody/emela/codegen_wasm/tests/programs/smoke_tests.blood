@@ -16,7 +16,7 @@ test "integer_main_validates" {
     check_compiles("fn main() -> Int { 1 + 2 }\n")
 }
 
-@skip("pending: IR lowering (phase 2), runtime alloc, runtime wasi")
+@skip("pending: runtime alloc, runtime wasi")
 test "dbg_prints_integers" {
     provide { std.sys.Host } {
         let .Some(run) = emela.codegen_wasm.tests.common.run("dbg-int", "fn main() {\n  dbg(1 + 2)\n  dbg(-5)\n}\n")? else { return }

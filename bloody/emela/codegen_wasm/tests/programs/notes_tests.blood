@@ -73,7 +73,7 @@ priv fn reads_address_zero(ops: [bwasm.Instruction]) -> bool {
     false
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2)")
+@skip("pending: runtime protocol")
 test "a_suspending_program_without_fibers_has_no_notes_list_at_address_zero" {
     let output = emela.codegen_wasm.tests.common.to_output(SUSPENDING_WITHOUT_FIBERS)
     let module = core_module(output.module)
@@ -107,7 +107,7 @@ test "a_suspending_program_without_fibers_has_no_notes_list_at_address_zero" {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi")
+@skip("pending: runtime alloc, runtime wasi")
 test "a_suspending_program_without_fibers_displays_its_error" {
     provide { std.sys.Host } {
         if !check_wasmtime() { return }
@@ -120,7 +120,7 @@ test "a_suspending_program_without_fibers_displays_its_error" {
 
 /// A test whose failure has a note, and whose error's `show` raises a defect: the test result must
 /// not append the note to a message while the defect is pending (spec 14.3).
-@skip("pending: IR lowering (phase 2), state machines (phase 2), runtime alloc, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime wasi, runtime protocol")
 test "a_failing_show_does_not_turn_notes_into_a_test_message" {
     let src = r#"
 import Std.Task.{Task}

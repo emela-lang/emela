@@ -260,7 +260,7 @@ priv fn called_boxing_reads(calls: Calls, arity: u64) -> u64 {
     n
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "inline_reads_agree_with_the_boxed_reads" {
     provide { std.sys.Host } {
         agree("reads", READS, READS_OUTPUT, true)?
@@ -270,7 +270,7 @@ test "inline_reads_agree_with_the_boxed_reads" {
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "inline_reads_do_not_call_the_boxing_helpers" {
     let off = calls(build("reads-calls-off", READS, true, false, true))
     let on = calls(build("reads-calls-on", READS, true, true, true))
@@ -313,7 +313,7 @@ test "inline_reads_do_not_call_the_boxing_helpers" {
     std.r#test.assert_eq("an inline `ArrayGetOr` must not call `array_get_or_agg` (an allocation)", i32_calls(on, 4), 0)
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "array_get_still_boxes_the_option_payload" {
     provide { std.sys.Host } {
         // `Option[Point]` is a two-variant enum and has no by-value form; its `Some` cell stores the
@@ -327,7 +327,7 @@ test "array_get_still_boxes_the_option_payload" {
     }
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "array_to_list_still_boxes_each_element" {
     provide { std.sys.Host } {
         // A list cell's head is a reference, so `to_list` needs one box per element. The runtime
@@ -384,7 +384,7 @@ priv fn run_limited(name: str, bytes: [u8]) -> emela.codegen_wasm.tests.common.R
     }?
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2), runtime alloc, runtime array, runtime wasi, runtime protocol")
+@skip("pending: runtime alloc, runtime array, runtime wasi, runtime protocol")
 test "inline_reads_fit_where_the_boxed_reads_do_not" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {

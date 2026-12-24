@@ -111,7 +111,6 @@ test "port: the state machines validate" {
 /// The machine bodies hold the lowering of their statements (`emit/lower.rs`) and the static
 /// addresses of their frame descriptors, which move with the fiber runtime's statics
 /// (`fiber.prepare`); a trampoline reads `fiber.Plan.run_over`.
-@skip("pending: emit/lower.rs, runtime fiber")
 @timeout(ms: 600000)
 test "port: the state machines match the oracle" {
     provide { std.sys.Host } {

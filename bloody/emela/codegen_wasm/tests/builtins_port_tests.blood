@@ -103,7 +103,6 @@ test "port: the IR bodies that use builtins match the oracle" {
     }
 }
 
-@skip("pending: runtime fiber (fiber.prepare)")
 test "port: the IR bodies of a program with tasks that uses builtins match the oracle" {
     provide { std.sys.Host } {
         let src = std.sys.Fs.read_text("../crates/emela-codegen-c/tests/programs/option_array.emel")?
