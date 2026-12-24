@@ -120,8 +120,7 @@ fn main() {
     assert!(effect::of_expr(&m, body).is_pure());
 }
 
-/// `dbg` writes to stderr. The builtin table calls it pure as a debugging exception; the summary
-/// treats the write as the observable effect it is.
+/// `dbg` writes to stderr, which the summary treats as the observable effect it is.
 #[test]
 fn dbg_is_an_effect_and_nothing_else() {
     let m = module(
@@ -481,7 +480,7 @@ fn an_external_call_is_conservative_but_cannot_fail() {
 fn a_lambda_allocation_is_pure_but_its_body_belongs_to_the_function() {
     let m = module(
         "\
-fn make() -> fn() -> Int fails {} uses {} {
+fn make() -> fn() -> Int fails {} uses { Io } {
   || dbg(1)
 }
 
@@ -595,7 +594,7 @@ fn a_trait_function_summary_joins_its_impls() {
     let m = module(
         "\
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }

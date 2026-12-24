@@ -15,7 +15,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn permits() -> () uses { Async } {
+fn permits() -> () uses { Async, Io } {
   with s = Semaphore(permits: 3) {
     with p = s.Permits(n: 2) {
       dbg("held #{p.count()}, #{s.available()} free")
@@ -68,7 +68,7 @@ fn defects() -> () {
   }
 }
 
-fn interrupted() -> () uses { Async } {
+fn interrupted() -> () uses { Async, Io } {
   with s = Semaphore(permits: 1), held = Deferred[()], never = Deferred[()] {
     with f = Task.Group {
       f.start(|| {

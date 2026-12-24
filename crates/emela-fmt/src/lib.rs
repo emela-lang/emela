@@ -10,7 +10,8 @@
 //! clause into the tree of a uses clause, which the printer writes in its canonical form, and the
 //! old anonymous function is printed in the new form (`[fmt.io]`, `[fmt.signature]`,
 //! `[fmt.closure]`). A guard written after `if` (W1401) is a warning, kept apart from the errors
-//! by the parser, and is printed with `where` (`[fmt.block]`).
+//! by the parser, and is printed with `where` (`[fmt.block]`). An external function written with
+//! `uses {}` (W5001) is printed as a `pure fn` (`[fmt.signature]`).
 
 mod comments;
 mod printer;
@@ -165,7 +166,8 @@ fn verify(before: &SyntaxNode, out: &str) -> Result<(), FormatError> {
 ///   dropped too: the formatter only adds them, and adding parentheses around a node does not
 ///   change what it means.
 /// - the rewrites of `[fmt.signature]`: the keyword of a uses clause is `uses` (the old `use`
-///   included), and its set is in braces
+///   included), and its set is in braces; an external function written with `uses {}` is a `pure
+///   fn` without the clause (W5001)
 /// - the rewrite of `[fmt.block]`: the keyword of a guard is `where` (the old `if` included)
 /// - the parentheses around the item list of a with, and a comma after its last item
 ///   (`[fmt.wrap]`): the formatter removes them where the header fits on one line and adds them
@@ -277,7 +279,32 @@ fn single_node_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
         }
         SyntaxKind::LAMBDA_EXPR => lambda_tokens(node, out),
         SyntaxKind::WITH_EXPR => with_tokens(node, out),
+        SyntaxKind::FN_DECL => fn_tokens(node, out),
         _ => meaningful_tokens(node, out),
+    }
+}
+
+/// The tokens of a fn declaration, with an external function written with `uses {}` as the `pure
+/// fn` that the formatter writes (W5001, `[fmt.signature]`).
+fn fn_tokens(node: &SyntaxNode, out: &mut Vec<(SyntaxKind, String)>) {
+    let Some(clause) = emela_syntax::rewrite::uses_nothing_external(node) else {
+        meaningful_tokens(node, out);
+        return;
+    };
+    for child in node.children_with_tokens() {
+        match child {
+            rowan::NodeOrToken::Token(t) => {
+                if t.kind().is_trivia() || (t.kind() == SyntaxKind::NEWLINE && !separates(&t)) {
+                    continue;
+                }
+                if t.kind() == SyntaxKind::FN_KW {
+                    out.push((SyntaxKind::LOWER_NAME, "pure".to_owned()));
+                }
+                out.extend(uses_clause_tokens(&t));
+            }
+            rowan::NodeOrToken::Node(n) if n == clause => {}
+            rowan::NodeOrToken::Node(n) => single_node_tokens(&n, out),
+        }
     }
 }
 

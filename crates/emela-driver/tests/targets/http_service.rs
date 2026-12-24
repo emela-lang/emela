@@ -855,7 +855,7 @@ handler Forgets: Wait {
   suspend fn wait(resume) { () }
 }
 
-fn later(line: String) uses { Async } {
+fn later(line: String) uses { Async, Io } {
   with SystemClock, SystemConsole {
     clock <- Clock
     clock.sleep(500)
@@ -874,7 +874,7 @@ fn stalls() uses { Async } {
 }
 
 @entry(Http.serve)
-pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async }] } {
+pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async, Io }] } {
   spawn <- Spawn
   path = Request.path(request)
   if path == "/stall" {
@@ -934,7 +934,7 @@ fn say(line: String) -> () {
 }
 
 @entry(Http.serve)
-pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
+pub fn app(request: Request) -> Response uses { Spawn[{}, { Async, Io }] } {
   spawn <- Spawn
   spawn.start(|| {
     say("audit runs after the response")

@@ -250,11 +250,11 @@ fn impl_quickfixes_follow_diagnostic_ranges_and_missing_non_default_methods() {
 
 #[test]
 fn adds_module_and_effect_imports() {
-    let extra = [("/app/src/io.emel", "pub fn print(s: String) -> () {}\n")];
-    let text = "fn f() -> () { Io.print(\"hi\") }\n";
-    let actions = fixes(text, "Io.print", &extra);
-    let action = actions.iter().find(|a| a.title == "Import `Io`").unwrap();
-    assert_eq!(action.edits[0].1, "import Io\n");
+    let extra = [("/app/src/out.emel", "pub fn print(s: String) -> () {}\n")];
+    let text = "fn f() -> () { Out.print(\"hi\") }\n";
+    let actions = fixes(text, "Out.print", &extra);
+    let action = actions.iter().find(|a| a.title == "Import `Out`").unwrap();
+    assert_eq!(action.edits[0].1, "import Out\n");
     assert_clean(&apply(text, action), &extra);
 
     let text = "fn f() { (use Console).print_line(\"hi\") }\n";
@@ -881,4 +881,40 @@ fn unused_derives_are_removed() {
     ] {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
+}
+
+/// W5001 (`[ext.decl]`, `[lsp.code-action]`): `uses {}` on an external function is removed and
+/// `pure` written before `fn`, as the formatter does. Not offered when the clause has a comment.
+#[test]
+fn uses_nothing_external_becomes_pure_fn() {
+    let head = "@external(js, \"./x.mjs\", \"f\")\n";
+    let text = format!("{head}pub fn f(s: String) -> Int uses {{}}\n");
+    let found = fixes(&text, "uses", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Write `pure fn`");
+    assert_eq!(found[0].diagnostics[0].code, Some("W5001"));
+    let edited = apply(&text, &found[0]);
+    assert_eq!(edited, format!("{head}pub pure fn f(s: String) -> Int\n"));
+    let (analysis, _, _) = checked(&edited, &[]);
+    assert!(analysis.diagnostics.is_empty());
+
+    let text = format!("{head}fn f() -> Int # why\n  uses {{}}\n");
+    let edited = apply(&text, &fixes(&text, "uses", &[])[0]);
+    assert_eq!(edited, format!("{head}pure fn f() -> Int # why\n"));
+
+    let text = format!("{head}fn f() -> Int uses {{\n  # why\n}}\n");
+    assert!(fixes(&text, "uses", &[]).is_empty());
+}
+
+/// E4301 for Io (`[effect.host-access]`): the fix adds it to the clause.
+#[test]
+fn missing_io_is_added_to_the_clause() {
+    let text = "fn hi() -> Int uses {} { dbg(1) }\n";
+    let found = fixes(text, "dbg", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Add missing uses: `uses { Io }`");
+    assert_eq!(
+        apply(text, &found[0]),
+        text.replace("uses {}", "uses { Io }")
+    );
 }

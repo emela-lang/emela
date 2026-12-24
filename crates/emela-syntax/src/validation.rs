@@ -11,6 +11,7 @@
 //!   anonymous function with the closure to write instead (E1405).
 //! - Report a guard written after `if` instead of `where` (W1401).
 //! - Report a word that is reserved from 0.30 written as an identifier (W1001).
+//! - Report `pure` where it cannot be written (E5005).
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
@@ -76,6 +77,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         EFFECT_ALIAS => effect_alias(node, out),
         FN_DECL => {
             fn_decl(node, out);
+            pure_mark(node, out);
             fn_externals(node, out);
         }
         ANNOTATION if is_named(node, "export") => export(node, out),
@@ -521,6 +523,26 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         // A trait fn may omit the body.
         _ => {}
     }
+}
+
+/// `pure` is written only on an external function that is not a `suspend fn` (E5005, `[ext.decl]`).
+fn pure_mark(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let Some(mark) = child_kind(node, PURE_MARK) else {
+        return;
+    };
+    let message = if !is_external(node) || child_kind(node, BLOCK_EXPR).is_some() {
+        "`pure` can only be written on an external function"
+    } else if has_token(node, SUSPEND_KW) {
+        "an external `suspend fn` cannot be `pure`"
+    } else {
+        return;
+    };
+    out.push(Diagnostic {
+        range: mark.text_range(),
+        code: DiagnosticCode::MisplacedPure,
+        message: message.to_owned(),
+        help: Some("remove `pure`".to_owned()),
+    });
 }
 
 /// The languages that `@external` and `@export` name (`[ext.decl]`): the language of the code

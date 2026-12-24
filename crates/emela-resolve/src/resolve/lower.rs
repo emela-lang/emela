@@ -439,6 +439,7 @@ impl Lower<'_, '_> {
             sig,
             body,
             is_external: f.has_annotation("external"),
+            is_pure: f.is_pure(),
             externals: attrs(f, "external", self.module),
             is_intrinsic: f.has_annotation("intrinsic"),
             exports: attrs(f, "export", self.module),

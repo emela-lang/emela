@@ -332,8 +332,8 @@ pub struct BuiltinInfo {
     pub ty_params: u32,
     pub params: &'static [Sig],
     pub ret: Sig,
-    /// The Prelude only holds pure functions (spec 15.1), so every row is `true` today. `dbg`
-    /// writes to stderr but counts as pure as a debugging exception.
+    /// The Prelude only holds pure functions (spec 15.1), so every row but `dbg`, which
+    /// writes to stderr and has Io in R (`[effect.host-access]`), is `true`.
     pub pure: bool,
 }
 
@@ -624,6 +624,7 @@ impl Builtin {
             Builtin::Panic => info(None, "panic", &[String], Never),
             Builtin::Todo => info(None, "todo", &[], Never),
             Builtin::Dbg => BuiltinInfo {
+                pure: false,
                 ty_params: 1,
                 ..info(None, "dbg", &[Param(0)], Param(0))
             },

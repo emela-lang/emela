@@ -254,7 +254,7 @@ fn uses_節は波括弧で書き前の形の_use_は書き換える() {
         ),
         (
             "@external(js, \"./x.mjs\", \"now\")\nfn now() -> Int\n  use {}\nfn g() { 1 }\n",
-            "@external(js, \"./x.mjs\", \"now\")\nfn now() -> Int\n  uses {}\nfn g() { 1 }\n",
+            "@external(js, \"./x.mjs\", \"now\")\npure fn now() -> Int\nfn g() { 1 }\n",
         ),
         // Already canonical.
         (
@@ -617,4 +617,36 @@ proptest! {
             prop_assert_eq!(got, expected, "{}\n{}", name, rebroken);
         }
     }
+}
+
+/// `uses {}` on an external function that is not a `suspend fn` is rewritten as `pure fn`, together
+/// with `use {}` (E1404), and the output has nothing left to rewrite (`[fmt.signature]`,
+/// `[fmt.io]`). `@borrowed` stays. A clause with a comment inside is not rewritten.
+#[test]
+fn uses_nothing_external_is_rewritten_as_pure_fn() {
+    let src = "@external(js, \"a\")\nfn a(x: Int) -> Int uses {}\n\n@external(js, \"b\")\npub fn b(@borrowed f: fn() -> Int) -> Int use {}\n\n@external(js, \"c\")\nfn c(x: Int) -> Int # why\n  uses {}\n";
+    let out = check("uses_nothing", src, 100);
+    assert_eq!(
+        out,
+        "@external(js, \"a\")\npure fn a(x: Int) -> Int\n\n@external(js, \"b\")\npub pure fn b(@borrowed f: fn() -> Int) -> Int\n\n@external(js, \"c\")\npure fn c(x: Int) -> Int # why\n"
+    );
+    // The comments around the clause stay.
+    let src =
+        "@external(js, \"a\")\n# a\nfn a() -> Int # b\n  # c\n  uses {} # d\n\nfn b() { 1 }\n";
+    let out = check("comments_around", src, 100);
+    assert_eq!(
+        out,
+        "@external(js, \"a\")\n# a\npure fn a() -> Int # b\n# c\n# d\n\nfn b() { 1 }\n"
+    );
+    for kept in [
+        "@external(js, \"a\")\nsuspend fn a() -> Int uses {}\n",
+        "@external(js, \"a\")\nfn a() -> Int uses { ProcessHost }\n",
+        "@external(js, \"a\")\npure fn a() -> Int uses {}\n",
+        "fn a() -> Int uses {} { 1 }\n",
+    ] {
+        assert_eq!(check("kept", kept, 100), kept);
+    }
+    let comment = "@external(js, \"a\")\nfn a() -> Int uses {\n  # why\n}\n";
+    let out = check("comment", comment, 100);
+    assert!(out.contains("# why") && !out.contains("pure"), "{out}");
 }

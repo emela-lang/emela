@@ -6,7 +6,7 @@
 # normalized (no `..` resolution, no `~` expansion).
 #
 # SystemFileSystem's host functions return an `Outcome` (below). The functions reading it are
-# pure (`uses {}`): they only read an immutable object. On C, Emela does not free host values
+# pure fns: they only read an immutable object. On C, Emela does not free host values
 # (`[ext.host-type]`), so each operation takes everything out of the outcome, releases it, and only
 # then fails. The operations do not stop on interruption: reading and writing are short.
 #
@@ -119,31 +119,31 @@ suspend fn host_remove(path: String) -> Outcome uses { ProcessHost }
 @external(js, "./file_system.mjs", "error")
 @external(c, "./file_system.c", "emela_fs_outcome_error")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-error")
-fn outcome_error(o: Outcome) -> String uses {}
+pure fn outcome_error(o: Outcome) -> String
 
 ## The host's message for FileSystemFailure.
 @external(js, "./file_system.mjs", "message")
 @external(c, "./file_system.c", "emela_fs_outcome_message")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-message")
-fn outcome_message(o: Outcome) -> String uses {}
+pure fn outcome_message(o: Outcome) -> String
 
 ## The text read by `host_read_text`.
 @external(js, "./file_system.mjs", "text")
 @external(c, "./file_system.c", "emela_fs_outcome_text")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-text")
-fn outcome_text(o: Outcome) -> String uses {}
+pure fn outcome_text(o: Outcome) -> String
 
 ## The number of names listed by `host_list_directory`.
 @external(js, "./file_system.mjs", "nameCount")
 @external(c, "./file_system.c", "emela_fs_outcome_name_count")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-name-count")
-fn outcome_name_count(o: Outcome) -> Int uses {}
+pure fn outcome_name_count(o: Outcome) -> Int
 
 ## The `i`-th name listed by `host_list_directory`.
 @external(js, "./file_system.mjs", "nameAt")
 @external(c, "./file_system.c", "emela_fs_outcome_name_at")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-name-at")
-fn outcome_name_at(o: Outcome, i: Int) -> String uses {}
+pure fn outcome_name_at(o: Outcome, i: Int) -> String
 
 # Frees the outcome on C, where Emela does not free host values (`[ext.host-type]`). Does nothing on
 # JS or WASM, where the outcome and its strings are left to the end of the command.
@@ -215,7 +215,8 @@ fn names_onto(o: Outcome, i: Int, acc: List[String]) -> List[String] {
   if i < 0 { acc } else { names_onto(o, i - 1, [outcome_name_at(o, i), ..acc]) }
 }
 
-## The host's file system (JS `node:fs/promises`). Stateless.
+## The host's file system (JS `node:fs/promises`). Stateless. Requires Async, Io and
+## ProcessHost.
 pub handler SystemFileSystem: FileSystem {
   suspend fn read_text(path, resume) {
     o = host_read_text(path)

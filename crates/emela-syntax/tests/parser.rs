@@ -113,3 +113,59 @@ fn 古い_impl_の頭の_for_には_w1001_を出さない() {
         "{dump}"
     );
 }
+
+/// `pure` is a keyword only before a top-level `fn` or `suspend fn` (`[kw.contextual]`): the name
+/// of the declaration is still the name after `fn`, and `pure` stays a name elsewhere. On a fn that
+/// is not external, or is a `suspend fn`, it is E5005 (`[ext.decl]`).
+#[test]
+fn pure_fn() {
+    use emela_syntax::ast::AstNode;
+    let ok = "@external(js, \"a\")\npub pure fn sin(x: Float) -> Float\n\n@external(js, \"b\")\npure fn cos(x: Float) -> Float\n\nfn pure(pure: Int) -> Int {\n  y = pure\n  pure\n}\n\nfn f() -> Int { pure(1) }\n";
+    let parsed = parse(ok);
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let found: Vec<_> = parsed
+        .syntax()
+        .descendants()
+        .filter_map(emela_syntax::ast::FnDecl::cast)
+        .map(|f| (f.name().unwrap().text().to_owned(), f.is_pure()))
+        .collect();
+    let expected = [("sin", true), ("cos", true), ("pure", false), ("f", false)];
+    assert_eq!(found, expected.map(|(n, p)| (n.to_owned(), p)));
+
+    for (src, message) in [
+        (
+            "pure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure suspend fn f() -> Int\n",
+            "an external `suspend fn` cannot be `pure`",
+        ),
+    ] {
+        let parsed = parse(src);
+        let d = parsed
+            .diagnostics()
+            .iter()
+            .find(|d| d.code == DiagnosticCode::MisplacedPure)
+            .unwrap_or_else(|| panic!("{src}: {:?}", parsed.diagnostics()));
+        assert_eq!(d.message, message);
+        assert_eq!(&src[std::ops::Range::<usize>::from(d.range)], "pure");
+        assert_eq!(d.help.as_deref(), Some("remove `pure`"));
+    }
+
+    // In a block, an impl and a handler it is not a keyword.
+    for src in [
+        "fn f() {\n  pure fn g() { 1 }\n}\n",
+        "handler Host: Dice {\n  pure fn g() { 1 }\n}\n",
+    ] {
+        assert!(!parse(src).diagnostics().is_empty(), "{src}");
+    }
+}

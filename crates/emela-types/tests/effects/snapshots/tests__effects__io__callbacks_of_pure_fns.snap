@@ -1,0 +1,75 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nsuspend fn wait() -> Int\n\n@external(js, \"./x.mjs\", \"sort\")\npure fn sort_with(f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"sortBy\")\npure fn sort_by(@borrowed f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"old\")\nfn sort_old(f: fn() -> Int) -> Int uses {{}}\n\n@external(js, \"./x.mjs\", \"each\")\nfn each(f: fn() -> Int) -> Int\n\nfn plain() {{ sort_with(|| 1) }}\n\nfn io() {{ sort_with(roll) }}\n\nfn external() {{ sort_with(random_int) }}\n\nfn old() {{ sort_old(roll) }}\n\nfn allowed() {{ each(random_int) }}\n\nfn borrowed(d: use Dice) {{ sort_by(|| d.roll()) }}\n\nfn kept() {{\n  with d = HostDice {{ sort_with(|| d.roll()) }}\n}}\n\nfn lent() {{\n  with d = HostDice {{ sort_by(|| d.roll()) }}\n}}\n\nfn by_name() {{ sort_with(|| (use Dice).roll()) }}\n\nfn suspends() {{ sort_with(|| wait()) }}\n\nfn pass[R](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ sort_with(f) }}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+wait: fn() -> Int uses { Async, Io, Main.External }
+sort_with: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+sort_by: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+sort_old: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+each: ∀ E(f), R(f): Immediate. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { Io, Main.External, R(f) }
+plain: fn() -> Int
+io: fn() -> Int uses { Io }
+external: fn() -> Int uses { Io, Main.External }
+old: fn() -> Int uses { Io }
+allowed: fn() -> Int uses { Io, Main.External }
+borrowed: fn(use Dice) -> Int uses { d }
+kept: fn() -> Int uses { Io }
+lent: fn() -> Int uses { Io }
+by_name: fn() -> Int uses { Dice }
+suspends: fn() -> Int uses { Async, Io, Main.External }
+pass: ∀ R, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+handler HostDice: use Io
+`@borrowed` BorrowedOnPure { function: "sort_by", form: Keyword }
+`uses {}` ExternalUsesNothing
+`sort_with` NotPure { effects: ["Io"], caps: [], sets: [], required: Callback { callee: "sort_with", form: Keyword } }
+`sort_with` NotPure { effects: ["Io", "Main.External"], caps: [], sets: [], required: Callback { callee: "sort_with", form: Keyword } }
+`sort_old` NotPure { effects: ["Io"], caps: [], sets: [], required: Callback { callee: "sort_old", form: UsesNothing } }
+`sort_by` NotPure { effects: [], caps: ["d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
+`sort_with` CallbackCapabilities { caps: ["d"], callee: "sort_with" }
+`sort_by` NotPure { effects: [], caps: ["d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
+`sort_with` CallbackEffects { effects: ["Dice"], callee: Some("sort_with"), bound_item: true, externals: [] }
+`sort_with` NotImmediate { effects: ["Async"], sets: [], required: ExternalCallback { callee: "sort_with" } }
+`sort_with` NotPure { effects: ["Io", "Main.External"], caps: [], sets: [], required: Callback { callee: "sort_with", form: Keyword } }
+`sort_with` NotPure { effects: [], caps: [], sets: ["R"], required: Callback { callee: "sort_with", form: Keyword } }
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{ sort_with(roll) }: Io
+sort_with(roll): Io
+{ sort_with(random_int) }: { Io, Main.External }
+sort_with(random_int): { Io, Main.External }
+{ sort_old(roll) }: Io
+sort_old(roll): Io
+{ each(random_int) }: { Io, Main.External }
+each(random_int): { Io, Main.External }
+{ sort_by(|| d.roll()) }: '0
+sort_by(|| d.roll()): '0
+d.roll(): '0
+{   with d = HostDice { sort_with(|| d.roll()) } }: Io
+with d = HostDice { sort_with(|| d.roll()) }: Io
+{ sort_with(|| d.roll()) }: d
+sort_with(|| d.roll()): d
+d.roll(): d
+{   with d = HostDice { sort_by(|| d.roll()) } }: Io
+with d = HostDice { sort_by(|| d.roll()) }: Io
+{ sort_by(|| d.roll()) }: d
+sort_by(|| d.roll()): d
+d.roll(): d
+{ sort_with(|| (use Dice).roll()) }: Dice
+sort_with(|| (use Dice).roll()): Dice
+(use Dice).roll(): Dice
+(use Dice).roll: Dice
+use Dice: Dice
+{ sort_with(|| wait()) }: { Async, Io, Main.External }
+sort_with(|| wait()): { Async, Io, Main.External }
+wait(): { Async, Io, Main.External }
+{ sort_with(f) }: '0
+sort_with(f): '0

@@ -1028,10 +1028,10 @@ fn main() {
 const HOST_TEST: &str = "\
 @external(js, \"./host/../host_test.mjs\", \"now\")
 @external(wasm, \"env\", \"now\")
-pub fn now() -> Int uses {}
+pub pure fn now() -> Int
 
 @external(js, \"./missing.mjs\", \"gone\")
-pub fn gone() -> Int uses {}
+pub pure fn gone() -> Int
 ";
 
 /// Bundled JS files. `host_test.mjs` imports `helper.mjs` relatively.

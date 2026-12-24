@@ -49,7 +49,7 @@ void emela_test_sleep(int32_t ms, em_task *task) {
 /// Declares `print` for the test programs.
 pub const PRELUDE: &str = r#"@external(js, "console.log")
 @external(c, "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 "#;
 
 /// Lowers `src` and compiles it to C.

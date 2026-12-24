@@ -43,7 +43,7 @@ suspend fn when_stalled(at: Int64) -> ()
 # `sleep` waits as an `@external suspend fn`, so SystemClock depends on Async, and interrupting the
 # sleeping fiber clears the timer (`[ext.call]`, `[ext.c-host]`).
 ## The host's clock. `sleep` waits for a timer (JS `setTimeout`, C the runtime's event loop).
-## SystemClock depends on Async (`[effect.async]`), and interrupting the sleeping fiber clears the
+## SystemClock requires Async and Io (`[effect.host]`), and interrupting the sleeping fiber clears the
 ## timer. `now` is milliseconds since the Unix epoch (JS `Date.now()`).
 pub handler SystemClock: Clock {
   suspend fn sleep(ms, resume) {
@@ -68,7 +68,7 @@ pub handler SystemClock: Clock {
 ## host has nothing pending, the time moves forward to the earliest time a sleeper waits for, and
 ## that sleeper wakes (sleepers with the same time wake in the order they called `sleep`). With one
 ## fiber this is the same as moving the time forward by `ms` at once. A negative `ms` is the same
-## as 0. `now` returns the time in `State[Instant]`. TestClock depends on Async.
+## as 0. `now` returns the time in `State[Instant]`. TestClock requires Async and Io.
 pub handler TestClock: Clock {
   suspend fn sleep(ms, resume) {
     st <- State[Instant]

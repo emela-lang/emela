@@ -497,15 +497,24 @@ fn the_scratch_area_does_not_overlap_the_static_data() {
 
 #[test]
 fn constants_are_evaluated_once_and_remembered() {
-    // `SHOWN` prints from its body: the second reference of `NEXT` must not evaluate it again
+    // `SHOWN` prints from its body, through an external function declared pure although it writes
+    // (`dbg` has Io in its R, which a const cannot have): the second reference of `NEXT` must not evaluate it again
     // (spec 5.6). `GREETING` depends on `NAMES`, so the dependency is evaluated first.
     let Some(out) = stderr(
         "const-once",
         r#"
+@external(wasm, "wasi:cli/stderr@0.3.0", "write-via-stream")
+pure fn write(text: String) -> ()
+
+fn shown(n: Int) -> Int {
+  write(n.to_string() <> "\n")
+  n
+}
+
 const LIMIT = 3 * 7
 const NAMES = ["a", "b", "c"]
 const GREETING = "hello #{List.length(NAMES)}"
-const SHOWN = dbg(LIMIT)
+const SHOWN = shown(LIMIT)
 const NEXT = SHOWN + 1
 
 fn main() {

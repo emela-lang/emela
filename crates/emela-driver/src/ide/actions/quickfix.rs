@@ -57,6 +57,7 @@ pub(super) fn quickfixes(
             Some(c) if c == DiagnosticCode::GuardAfterIf.as_str() => {
                 guard_after_if(tree.syntax(), span.range)
             }
+            Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
@@ -163,6 +164,37 @@ fn old_uses_clause(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     Some((
         format!("Rewrite as `{uses}`"),
         vec![(clause.text_range(), uses)],
+    ))
+}
+
+/// `fn f() uses {}` -> `pure fn f()` on an external function (W5001, `[lsp.code-action]`). The
+/// diagnostic points at the clause, which is removed with the space before it.
+fn uses_nothing_external(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
+    let (f, clause) = root.descendants().find_map(|n| {
+        rewrite::uses_nothing_external(&n)
+            .map(|c| (n, c))
+            .filter(|(_, c)| c.text_range() == range)
+    })?;
+    let keyword = f
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == SyntaxKind::FN_KW)?;
+    // The space and the newline right before the clause go with it; a comment there stays.
+    let start = std::iter::successors(clause.prev_sibling_or_token(), |e| {
+        e.prev_sibling_or_token()
+    })
+    .take_while(|e| matches!(e.kind(), SyntaxKind::WHITESPACE | SyntaxKind::NEWLINE_CONT))
+    .last()
+    .map_or(range.start(), |e| e.text_range().start());
+    Some((
+        "Write `pure fn`".to_owned(),
+        vec![
+            (
+                TextRange::empty(keyword.text_range().start()),
+                "pure ".to_owned(),
+            ),
+            (TextRange::new(start, range.end()), String::new()),
+        ],
     ))
 }
 

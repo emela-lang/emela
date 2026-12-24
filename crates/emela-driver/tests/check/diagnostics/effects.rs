@@ -1146,10 +1146,10 @@ handler Plain: Greeter {
 }
 
 @external(js, "./host.mjs", "later")
-fn later(f: fn() -> ()) -> () uses {}
+pure fn later(f: fn() -> ()) -> ()
 
 @external(js, "./host.mjs", "declared")
-fn declared(f: fn() -> () uses { Greeter }) -> () uses {}
+pure fn declared(f: fn() -> () uses { Greeter }) -> ()
 
 fn main() {
   with Plain {
@@ -1370,7 +1370,7 @@ effect Net {
 }
 
 @external(js, \"setTimeout\")
-fn set_timeout(f: fn() -> () uses {}, ms: Int) -> () uses {}
+pure fn set_timeout(f: fn() -> () uses {}, ms: Int) -> ()
 
 handler RemoteLog: Logger {
   suspend fn info(msg, resume) {
@@ -1531,7 +1531,7 @@ handler ReplicaDb: Db {
 }
 
 @external(js, "./host.mjs", "later")
-fn later(f: fn() -> ()) -> () uses {}
+pure fn later(f: fn() -> ()) -> ()
 
 fn write_side() -> String uses { Db } {
   db <- Db
@@ -1623,7 +1623,7 @@ fn external_effect_diagnostics() {
 fn host_log(s: String) -> ()
 
 ## A factory of callbacks: its R is empty, and its result has the External of Log.
-pub fn ping() -> fn() -> () uses { External } { || host_log("ping") }
+pub fn ping() -> fn() -> () uses { External, Io } { || host_log("ping") }
 "#,
             ),
             (
@@ -1719,7 +1719,7 @@ fn main() -> () uses { Async } {
 
 /// `[effect.external]`, `[ext.call]`, `[ext.decl]`: the forms that stay silent. A private fn
 /// calls an external function and a handler of its module calls it; a pub
-/// `@external` fn declared with `uses {}` is called from another module; a pub `@external` fn
+/// `pure fn` is called from another module; a pub `@external` fn
 /// that adds External is referred to as a value by another module and passed to a handler of its
 /// module, as is the result of a factory, to an operation and to an init; an effect and a handler
 /// of a module that call external functions are used by the handlers of another module; inside a
@@ -1741,7 +1741,7 @@ fn external_effect_allowed() {
 pub fn host_log(s: String) -> ()
 
 @external(js, "./h.mjs", "fold")
-pub fn fold_case(s: String) -> String uses {}
+pub pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "later")
 fn later(f: fn() -> ()) -> ()
@@ -1751,9 +1751,9 @@ fn take_back() -> fn(String) -> ()
 
 fn tagged(tag: String, msg: String) { host_log("[#{tag}] #{msg}") }
 
-fn written(msg: String) -> () uses { External } { host_log(msg) }
+fn written(msg: String) -> () uses { External, Io } { host_log(msg) }
 
-pub fn printer() -> fn(String) -> () uses { External } { |s| host_log(s) }
+pub fn printer() -> fn(String) -> () uses { External, Io } { |s| host_log(s) }
 
 pub effect Log {
   fn info(msg: String) -> ()
@@ -1776,20 +1776,20 @@ pub handler FileLog: Log {
 }
 
 pub effect Run {
-  fn run(f: fn(String) -> () uses { External }) -> ()
+  fn run(f: fn(String) -> () uses { External, Io }) -> ()
 }
 
 pub handler Runner: Run {
   fn run(f) { f("ran") }
 }
 
-pub handler Kept(f: fn(String) -> () uses { External }): Log {
-  init(f: fn(String) -> () uses { External }) { Self(f:) }
+pub handler Kept(f: fn(String) -> () uses { External, Io }): Log {
+  init(f: fn(String) -> () uses { External, Io }) { Self(f:) }
   fn info(msg) { self.f(msg) }
 }
 
 effect Pass {
-  fn pass(f: fn(String) -> () uses { External }) -> ()
+  fn pass(f: fn(String) -> () uses { External, Io }) -> ()
 }
 
 handler Passer: Pass {
@@ -1953,4 +1953,85 @@ fn no_with() {
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The messages for Io, pure external functions and Pure (`[diag.list]`): E5005, E5002, W5001,
+/// W5002, E4301 with where Io comes from, E4302, E4304 and E3312.
+#[test]
+fn host_side_effects() {
+    let mut frontend = Typecheck::default();
+    let render_of = |src: &str, frontend: &mut Typecheck| {
+        let analysis = check_files(
+            &[("app/Pome.toml", ""), ("app/src/main.emel", src)],
+            "app",
+            frontend,
+        );
+        render(&analysis.diagnostics, &analysis.sources, false)
+    };
+    let main = render_of(
+        r#"import Std.Platform.{Platform}
+import Std.Random.{Random}
+
+@external(js, "./x.mjs", "a")
+fn sin(x: Float) -> Float uses {}
+
+@external(js, "./x.mjs", "b")
+pure fn with_uses() -> Int uses { ProcessHost }
+
+@external(js, "./x.mjs", "c")
+fn with_io() -> Int uses { Io }
+
+@external(js, "./x.mjs", "d")
+pure fn sort_by(@borrowed f: fn() -> Float) -> Int
+
+@external(js, "./x.mjs", "e")
+fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
+
+@external(js, "./x.mjs", "f")
+pure fn declared(f: fn() -> Int uses { Io }) -> Int
+
+fn roll() -> Float {
+  with Platform {
+    random <- Random
+    random.float()
+  }
+}
+
+const ROLLED: Float = roll()
+
+fn opened() -> Float uses {} {
+  with Platform {
+    random <- Random
+    random.float()
+  }
+}
+
+fn twice[R: Pure](f: fn() -> Float uses { R }) -> Float uses { R } { f() + f() }
+
+fn pass[R](f: fn() -> Float uses { R }) -> Float uses { R } { twice(f) }
+
+fn captured(random: use Random) {
+  _ = twice(|| random.float())
+  _ = sort_by(|| random.float())
+}
+
+fn on_type[A: Pure](a: A) -> A { a }
+
+type Box(n: Int)
+
+impl Box: Pure {}
+
+fn main() {
+  _ = twice(roll)
+  _ = sort_by(roll)
+  _ = sort_old(roll)
+}
+"#,
+        &mut frontend,
+    );
+    let syntax = render_of(
+        "pure fn f() -> Int { 1 }\n\n@external(js, \"./x.mjs\", \"a\")\npure suspend fn g() -> Int\n",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(format!("{main}\n{syntax}"));
 }

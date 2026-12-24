@@ -231,7 +231,7 @@ fn main() {
 #[test]
 fn callbacks_are_rejected() {
     let main = r##"@external(c, "take")
-fn take(f: fn(Int) -> Int) -> () uses {}
+pure fn take(f: fn(Int) -> Int) -> ()
 
 fn main() { take(|x| x) }
 "##;
@@ -273,13 +273,13 @@ fn arrays_at_the_boundary_are_e0443() {
 import Std.Bytes.{Bytes}
 
 @external(c, "rows")
-fn rows() -> Array[String] uses {}
+pure fn rows() -> Array[String]
 
 @external(c, "sum")
-fn sum(xs: Array[Int]) -> Int uses {}
+pure fn sum(xs: Array[Int]) -> Int
 
 @external(c, "chunks")
-fn chunks(xs: Array[Array[Bytes]]) -> () uses {}
+pure fn chunks(xs: Array[Array[Bytes]]) -> ()
 
 fn main() {
   dbg(sum(Array.from_list([1])))
@@ -1134,7 +1134,7 @@ fn tick() -> () {
 }
 
 @external(c, "./host.c", "host_calls_back")
-fn host_calls_back(n: Int) -> Int uses {}
+pure fn host_calls_back(n: Int) -> Int
 
 fn main() {
   dbg("main")
@@ -1371,25 +1371,25 @@ import Std.Console.{Console, SystemConsole}
 import Std.Task.{Task}
 
 @external(c, "./host.c", "host_sum")
-fn host_sum(b: Bytes) -> Int uses {}
+pure fn host_sum(b: Bytes) -> Int
 
 @external(c, "./host.c", "host_sizes")
-fn host_sizes(a: Bytes, s: String, b: Bytes) -> Int uses {}
+pure fn host_sizes(a: Bytes, s: String, b: Bytes) -> Int
 
 @external(c, "./host.c", "host_reverse")
-fn host_reverse(b: Bytes) -> Bytes uses {}
+pure fn host_reverse(b: Bytes) -> Bytes
 
 @external(c, "./host.c", "host_empty")
-fn host_empty() -> Bytes uses {}
+pure fn host_empty() -> Bytes
 
 @external(c, "./host.c", "host_null")
-fn host_null() -> Bytes uses {}
+pure fn host_null() -> Bytes
 
 @external(c, "./host.c", "host_huge")
-fn host_huge() -> Bytes uses {}
+pure fn host_huge() -> Bytes
 
 @external(c, "./host.c", "host_release")
-fn host_release() -> () uses {}
+pure fn host_release() -> ()
 
 @external(c, "./host.c", "host_held")
 suspend fn host_held() -> String
@@ -1612,7 +1612,7 @@ fn twice(b: Bytes) -> Bytes { Bytes.append(b, b) }
 fn nothing() -> Bytes { Bytes.empty() }
 
 @external(c, "./host.c", "host_main")
-fn host_main() -> () uses {}
+pure fn host_main() -> ()
 
 fn main() {
   dbg("main")

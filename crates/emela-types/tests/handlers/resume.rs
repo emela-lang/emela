@@ -24,7 +24,7 @@ effect Op {
 }
 
 @external(js, "setTimeout")
-fn set_timeout(f: fn() -> () uses {}, ms: Int) -> () uses {}
+pure fn set_timeout(f: fn() -> () uses {}, ms: Int) -> ()
 
 @external(js, "./wait.mjs", "wait")
 suspend fn wait() -> ()

@@ -30,9 +30,7 @@
 //!
 //! - `may_use_effect`: an effect operation through the evidence table (`use`, `provide`, `with`, a
 //!   handler value, an operation call), a write to stderr (`dbg`, `DebugPrint`) or a cell operation
-//!   (`State.run`). The builtin table calls `dbg` pure as a debugging exception
-//!   ([`crate::Builtin::info`]); to an optimisation it is an observable write, so it is an effect
-//!   here.
+//!   (`State.run`).
 //! - `may_fail`: `fail`, a call whose `fails` flag is set, and a call of a function whose body may
 //!   fail. An `escape` whose arms contain a catch-all (`_` or a binding, without a guard) removes
 //!   the failures of its body.

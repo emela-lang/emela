@@ -16,8 +16,8 @@ use smol_str::SmolStr;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::InferCtx;
 use crate::ty::{
-    IMMEDIATE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind, TyCons,
-    TyParam,
+    IMMEDIATE, PURE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind,
+    TyCons, TyParam,
 };
 
 /// What omitted `fails` and `uses` clauses on a function type mean, decided by where they are
@@ -61,17 +61,17 @@ pub(crate) struct Hidden {
     positive: Row,
     /// Likewise for invisible effect sets; included in the declared R.
     positive_uses: Row,
-    /// Whether invisible effect sets get an `Immediate` bound. Callbacks of external functions
-    /// must be Immediate (spec 9.5).
-    immediate: bool,
+    /// The bound of invisible effect sets: the callbacks of an external function are Immediate,
+    /// and those of a pure fn Pure (`[type.effect-bound]`).
+    bound: Option<&'static str>,
     /// The capability sets of the capability types in the parameter types, with the effects of
     /// each (`[type.rules]`). The result type of the function takes its sets from them.
     caps: Vec<(Vec<DefId>, Row)>,
 }
 
 impl Hidden {
-    /// `immediate` gives the invisible effect sets an `Immediate` bound.
-    pub(crate) fn new(base: usize, immediate: bool) -> Self {
+    /// `bound` is given to the invisible effect sets ([`IMMEDIATE`] or [`PURE`]).
+    pub(crate) fn new(base: usize, bound: Option<&'static str>) -> Self {
         Hidden {
             base,
             params: Vec::new(),
@@ -79,7 +79,7 @@ impl Hidden {
             in_param: [0, 0, 0],
             positive: Row::empty(),
             positive_uses: Row::empty(),
-            immediate,
+            bound,
             caps: Vec::new(),
         }
     }
@@ -148,8 +148,8 @@ impl Hidden {
         };
         let i = (self.base + self.params.len()) as u32;
         let mut param = TyParam::set(name);
-        if effects && self.immediate {
-            param.bounds.push(SmolStr::new(IMMEDIATE));
+        if effects && let Some(bound) = self.bound {
+            param.bounds.push(SmolStr::new(bound));
         }
         self.params.push(param);
         let row = Row::from_elems([RowElem::Bound(i)]);
@@ -1332,8 +1332,8 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
             match sets.get(i).copied().flatten() {
                 Some(kind) => {
                     let mut p = TyParam::set(name);
-                    if kind == SetKind::Effects && !immediate_bounds(program, tp).is_empty() {
-                        p.bounds.push(SmolStr::new(IMMEDIATE));
+                    if kind == SetKind::Effects {
+                        p.bounds.extend(set_bounds(program, tp));
                     }
                     p
                 }
@@ -1421,6 +1421,7 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
         if let Res::Def(t) = res
             && program.defs[t].kind == DefKind::Trait
             && program.prelude_def(IMMEDIATE) != Some(t)
+            && program.prelude_def(PURE) != Some(t)
             && !param.traits.contains(&t)
         {
             param.traits.push(t);
@@ -1429,9 +1430,18 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
     }
 }
 
-/// The spans of a type parameter's bounds that refer to the built-in Immediate.
-pub(crate) fn immediate_bounds(program: &Program, tp: &TypeParam) -> Vec<Span> {
-    prelude_bounds(program, tp, IMMEDIATE)
+/// The constraints on effect sets written on a type parameter (`[type.effect-bound]`).
+pub(crate) fn set_bounds(program: &Program, tp: &TypeParam) -> Vec<SmolStr> {
+    [IMMEDIATE, PURE]
+        .into_iter()
+        .filter(|name| !prelude_bounds(program, tp, name).is_empty())
+        .map(SmolStr::new)
+        .collect()
+}
+
+/// Whether a set type parameter is known to be Immediate: a Pure set is (`[type.effect-bound]`).
+pub fn is_immediate_param(param: &TyParam) -> bool {
+    param.bounds.iter().any(|b| b == IMMEDIATE || b == PURE)
 }
 
 /// The spans of a type parameter's bounds that refer to the Prelude's definition `name`.

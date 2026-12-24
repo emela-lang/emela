@@ -78,7 +78,7 @@ const HOST: String = "kv"
 
 fn url_of(host: String) -> String { "kv://#{host}" }
 
-layer Pure {
+layer Plain {
   RemoteKv(url: url_of(HOST))
 }
 
@@ -87,7 +87,7 @@ layer Impure {
 }
 
 fn main() {
-  with Pure { (use Kv).get("a") }
+  with Plain { (use Kv).get("a") }
 }
 "#
     ));

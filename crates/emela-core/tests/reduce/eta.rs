@@ -278,7 +278,7 @@ fn wait(x: Int) -> Int uses { Async } {
   x
 }
 
-fn main() -> Int uses { Async } {
+fn main() -> Int uses { Async, Io } {
   g = |x: Int| wait(x)
   dbg(g(1))
   0

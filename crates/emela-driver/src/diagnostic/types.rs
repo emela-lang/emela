@@ -1,9 +1,10 @@
 //! Diagnostics of emela-types and of the lowering to Core IR.
 
 use emela_resolve::ModuleId;
+use emela_resolve::hir::PureForm;
 use emela_types::{
     DiagnosticKind as TypeDiagnosticKind, EffectContext, ImmediateSource, InnerHandlerMismatch,
-    SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
+    IoSource, PureSource, SetKind, SuspendingCall, Ty, TyCons, TypeError, TypeErrorKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -562,6 +563,7 @@ impl Diagnostic {
                 process,
                 bound,
                 external,
+                io,
             } => {
                 if *in_task {
                     note = Some(
@@ -569,18 +571,33 @@ impl Diagnostic {
                             .to_owned(),
                     );
                 }
+                // A with outside the group does not provide a host effect either, so what matters is
+                // where Io comes from (`[effect.host-access]`).
+                if let Some(io) = io
+                    && (!*in_task || hosts.len() == effects.len())
+                {
+                    let from = match &**io {
+                        IoSource::Named(name) => format!("`{name}`"),
+                        IoSource::Call => "this call".to_owned(),
+                    };
+                    note = Some(format!(
+                        "`Io` comes from {from}, and a `with` does not remove it"
+                    ));
+                }
                 // Only the entry provides a host effect (`[effect.host]`): name it and what it
                 // provides.
                 if !hosts.is_empty()
                     && let Some(entry) = host_entry(context)
                 {
                     let provided = context.provided_hosts();
-                    let provided = match provided.as_slice() {
-                        [one] => format!("only `{one}`"),
-                        _ => {
-                            let quoted: Vec<String> =
-                                provided.iter().map(|e| format!("`{e}`")).collect();
-                            and_list(&quoted)
+                    // The host effects Async and Io, then the host kinds.
+                    let quoted: Vec<String> = provided.iter().map(|e| format!("`{e}`")).collect();
+                    let (effects, kinds) = quoted.split_at(quoted.len().min(2));
+                    let provided = match kinds {
+                        [] => format!("only {}", and_list(effects)),
+                        [kind] => format!("{}, and the host kind {kind}", and_list(effects)),
+                        kinds => {
+                            format!("{}, and the host kinds {}", and_list(effects), and_list(kinds))
                         }
                     };
                     let missing: Vec<String> = hosts.iter().map(|e| format!("`{e}`")).collect();
@@ -1232,13 +1249,40 @@ impl Diagnostic {
                     format!("`{effect}` is a host effect and cannot be used with `use`")
                 },
             ),
-            TypeDiagnosticKind::ExternalUses { function, external } => {
-                if *external {
-                    help = Some(
-                        "`External` is added to every external function, except one declared with `uses {}` that is not a `suspend fn`"
-                            .to_owned(),
-                    );
-                }
+            TypeDiagnosticKind::UsesOnPure => {
+                help = Some("remove it".to_owned());
+                (
+                    Severity::Error,
+                    Some(code::EXTERNAL_USES),
+                    "a `pure fn` cannot have a uses clause".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::ExternalUsesNothing => {
+                help = Some(
+                    "write `pure fn` and remove `uses {}`, or remove `uses {}` if the function reaches the host"
+                        .to_owned(),
+                );
+                (
+                    Severity::Warning,
+                    Some(code::EXTERNAL_USES_NOTHING),
+                    "`uses {}` on an external function is deprecated".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::BorrowedOnPure { function, form } => {
+                help = Some(format!(
+                    "remove `@borrowed`, or {} if the callback uses a capability",
+                    without_pure(function, *form)
+                ));
+                (
+                    Severity::Warning,
+                    Some(code::BORROWED_ON_PURE),
+                    "`@borrowed` has no effect on a parameter of a pure fn".to_owned(),
+                )
+            }
+            TypeDiagnosticKind::ExternalUses { function, added } => {
+                help = added.as_ref().map(|effect| {
+                    format!("`{effect}` is added to every external function that is not a `pure fn`")
+                });
                 (
                     Severity::Error,
                     Some(code::EXTERNAL_USES),
@@ -1385,6 +1429,45 @@ impl Diagnostic {
                         "{list} may suspend, but callbacks passed to external function `{callee}` must be `Immediate`"
                     ),
                 };
+                (Severity::Error, Some(code::NOT_IMMEDIATE), message)
+            }
+            TypeDiagnosticKind::NotPure {
+                effects,
+                caps,
+                sets,
+                required,
+            } => {
+                let mut parts = Vec::new();
+                if !effects.is_empty() {
+                    parts.push(quoted_list("effect", "effects", effects));
+                }
+                if !caps.is_empty() {
+                    parts.push(quoted_list("capability", "capabilities", caps));
+                }
+                if !sets.is_empty() {
+                    parts.push(quoted_list("effect set", "effect sets", sets));
+                }
+                let list = and_list(&parts);
+                let message = match required {
+                    PureSource::Bound { param, callee } => {
+                        format!("{list} cannot be in `{param}` of `{callee}`, which must be `Pure`")
+                    }
+                    PureSource::Callback { callee, form } => {
+                        help = Some(without_pure(callee, *form));
+                        format!(
+                            "{list} cannot be used by a callback of pure fn `{callee}`, which must be `Pure`"
+                        )
+                    }
+                    PureSource::Declared { callee, form } => {
+                        help = Some(without_pure(callee, *form));
+                        format!(
+                            "{list} cannot be in the `uses` of a callback of pure fn `{callee}`, which must be `Pure`"
+                        )
+                    }
+                };
+                if !sets.is_empty() {
+                    help = Some("constrain the effect set with `: Pure`".to_owned());
+                }
                 (Severity::Error, Some(code::NOT_IMMEDIATE), message)
             }
             TypeDiagnosticKind::CallbackCapabilities { caps, callee } => {
@@ -1574,11 +1657,11 @@ impl Diagnostic {
                      found {found}"
                 ),
             ),
-            TypeDiagnosticKind::ImmediateOnNonEffect { param } => (
+            TypeDiagnosticKind::SetConstraintOnNonEffect { constraint, param } => (
                 Severity::Error,
-                Some(code::IMMEDIATE_ON_NON_EFFECT),
+                Some(code::SET_CONSTRAINT_ON_NON_EFFECT),
                 format!(
-                    "`Immediate` can only constrain effect sets, but `{param}` is not used in `uses`"
+                    "`{constraint}` can only constrain effect sets, but `{param}` is not used in `uses`"
                 ),
             ),
             TypeDiagnosticKind::CapabilityOnSet { param, set } => (
@@ -1693,6 +1776,15 @@ fn quoted_list(one: &str, many: &str, names: &[SmolStr]) -> String {
             }
             format!("{many} {list}")
         }
+    }
+}
+
+/// How to declare the external function `function`, declared a pure fn by `form`, as one that is
+/// not (`[ext.decl]`).
+fn without_pure(function: &str, form: PureForm) -> String {
+    match form {
+        PureForm::Keyword => format!("declare `{function}` without `pure`"),
+        PureForm::UsesNothing => format!("remove `uses {{}}` from `{function}`"),
     }
 }
 

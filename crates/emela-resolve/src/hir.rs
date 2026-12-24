@@ -13,8 +13,9 @@ use smol_str::SmolStr;
 use crate::module_name::ModuleName;
 use crate::source::ModuleId;
 
-/// The host effects (`[effect.host]`): effects without operations whose only handler is the host.
-pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "ProcessHost", "PageHost"];
+/// The host effects and the host kinds (`[effect.host]`): effects without operations whose only
+/// handler is the host.
+pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "Io", "ProcessHost", "PageHost"];
 
 pub type DefId = Idx<DefData>;
 pub type LocalId = Idx<LocalData>;
@@ -630,6 +631,9 @@ pub struct FnItem {
     /// Absent for `@external` functions and trait functions without a default implementation.
     pub body: Option<ExprId>,
     pub is_external: bool,
+    /// `pure` is written before `fn` (`[ext.decl]`). Read through [`FnItem::pure_form`]: where it
+    /// cannot be written, the syntax stage reports it (E5005) and it means nothing.
+    pub is_pure: bool,
     /// The arguments of `@external(js, "console.log")`, in source order. An `@external` without
     /// arguments is not included.
     pub externals: Vec<ExternalAttr>,
@@ -640,6 +644,31 @@ pub struct FnItem {
     pub exports: Vec<ExternalAttr>,
     /// The `@entry(Http.serve)` attributes (spec 12.8), in source order.
     pub entries: Vec<EntryAttr>,
+}
+
+/// How an external function is declared to be a pure fn (`[ext.decl]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PureForm {
+    /// `pure fn`.
+    Keyword,
+    /// `uses {}` on an external function that is not a `suspend fn`, which is deprecated (W5001).
+    UsesNothing,
+}
+
+impl FnItem {
+    /// How the function is declared to be a pure fn: an external function without host side
+    /// effects, whose calls add nothing to R (`[ext.call]`). `None` for any other function.
+    pub fn pure_form(&self) -> Option<PureForm> {
+        if !self.is_external || self.sig.is_suspend {
+            None
+        } else if self.is_pure {
+            Some(PureForm::Keyword)
+        } else if self.sig.uses.as_ref().is_some_and(|u| u.items.is_empty()) {
+            Some(PureForm::UsesNothing)
+        } else {
+            None
+        }
+    }
 }
 
 /// One `@entry(T)` on a fn (spec 12.8).
@@ -1050,7 +1079,12 @@ impl Program {
             .find(|&def| self.defs[def].name == name)
     }
 
-    /// Whether `def` is a host effect (`Async`, `ProcessHost` or `PageHost`, `[effect.host]`):
+    /// Whether `def` is a host kind (`ProcessHost`, `PageHost`, `[effect.host-kind]`).
+    pub fn is_host_kind(&self, def: DefId) -> bool {
+        self.is_host_effect(def) && !matches!(self.defs[def].name.as_str(), "Async" | "Io")
+    }
+
+    /// Whether `def` is a host effect (`Async`, `Io`, `ProcessHost` or `PageHost`, `[effect.host]`):
     /// an effect of the Prelude that only the entry of a launch provides.
     pub fn is_host_effect(&self, def: DefId) -> bool {
         self.defs[def].module == DefModule::Prelude

@@ -42,7 +42,7 @@ error[E4301]: effect `PageHost` is not provided in exported function `f`
     │                        ───────────────────┬──────────────────  
     │                                           ╰──────────────────── 
 ────╯
-   = note: the host of an exported function provides only `Async`, not `PageHost`
+   = note: the host of an exported function provides only `Async` and `Io`, not `PageHost`
 
 error[E4301]: effect `PageHost` is not provided in `main`
     ╭─[ main.emel:29:3 ]
@@ -51,7 +51,7 @@ error[E4301]: effect `PageHost` is not provided in `main`
     │   ───────────────────┬──────────────────  
     │                      ╰──────────────────── 
 ────╯
-   = note: `main` provides `Async` and `ProcessHost`, not `PageHost`
+   = note: `main` provides `Async` and `Io`, and the host kind `ProcessHost`, not `PageHost`
 
 error[E4301]: effect `FileSystem` is not provided in `main`
     ╭─[ main.emel:30:20 ]

@@ -189,6 +189,8 @@ pub enum ParamKind {
 
 /// The name of the built-in Immediate bound (spec 9.5).
 pub(crate) const IMMEDIATE: &str = "Immediate";
+/// The name of the built-in Pure bound (`[type.effect-bound]`).
+pub(crate) const PURE: &str = "Pure";
 
 /// The name of the built-in trait Capability (`[trait.builtin]`).
 pub(crate) const CAPABILITY: &str = "Capability";

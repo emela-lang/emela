@@ -290,6 +290,8 @@ pub enum SyntaxKind {
     FAILS_CLAUSE,
     /// `{}` `NotFound | DbError` `E`
     ERROR_SET,
+    /// The contextual keyword `pure` before a top-level `fn` (`[ext.decl]`).
+    PURE_MARK,
     /// `uses { R }`. Also the old clause `uses { R }` (E1404), read as the same node.
     USES_CLAUSE,
     /// `{ Io, Clock }` `Users` `R`
