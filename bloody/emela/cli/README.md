@@ -38,7 +38,8 @@ Not ported yet (milestone 2):
   what they wrote with `std.sys.Stdio.Capture`. The ticker is a task forked beside the work
   (`tick_until`, `stop_ticker`); the native build's line (`Backend.Native`) has no ticker, since
   starting cc may not happen inside a `scope` (`friction/cli.md`).
-- Files are written in place (`write_file`), as Rust's `std::fs::write` does.
+- Files are written in place (`emela.pome.fs.write`), as Rust's `std::fs::write` does: a new file is
+  `0o666` less the umask, an existing one keeps its mode, a read-only one fails.
 
 ## Tests
 

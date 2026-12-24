@@ -55,7 +55,9 @@ pub fn write_output(out_dir: str, output: BuildOutput) -> str needs { std.sys.Fs
 }
 
 /// Writes each file under `out_dir`, making directories as needed. Earlier output is overwritten,
-/// not removed. The paths must be plain relative paths.
+/// not removed. The paths must be plain relative paths. Each file is written in place as Rust's
+/// `std::fs::write` writes it ([[emela.pome.fs.write]]): a new file is `0o666` less the umask, an
+/// existing one keeps its mode, and a read-only one fails with E9003.
 pub fn write_files(out_dir: str, files: [OutputFile]) needs { std.sys.Fs } fails { Diagnostic } {
     for file in files {
         let path = emela.resolve.path.join(out_dir, file.path)
@@ -65,7 +67,7 @@ pub fn write_files(out_dir: str, files: [OutputFile]) needs { std.sys.Fs } fails
                     std.sys.Fs.make_dir_all(dir)?
                 }
             }
-            std.sys.Fs.write(path, file.contents)?
+            emela.pome.fs.write(path, file.contents)?
         } catch {
             std.sys.IoError { kind, .. } => fail Diagnostic.error("cannot write output: ${io_message(kind)}").with_code(emela.driver.code.CANNOT_WRITE_OUTPUT).at(.Path(path.clone()))
         }

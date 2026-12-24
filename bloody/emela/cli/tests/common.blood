@@ -56,7 +56,7 @@ pub fn write_files(dir: str, files: [(str, str)]) needs { std.sys.Fs } fails { s
     for (path, text) in files {
         let full = emela.resolve.path.join(dir, path)
         std.sys.Fs.make_dir_all(std.path.parent(full) ?? dir)?
-        std.sys.write_text(full, text)?
+        emela.pome.fs.write(full, std.bytes.of_str(text))?
     }
 }
 
