@@ -96,7 +96,7 @@ pub fn inline_runtime() -> str {
 pub fn strip_exports(source: str) -> str {
     let out = ""
     for line in source.lines() {
-        match (try line.strip_prefix("export ")) {
+        match try line.strip_prefix("export ") {
             .Ok(rest) => out.push(rest)
             .Err(_) => out.push(line)
         }

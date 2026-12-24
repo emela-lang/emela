@@ -76,7 +76,7 @@ impl emela.driver.Frontend<Vec<emela.resolve.ModuleId>> for ImportLines {
         // Each line with its `\n` (the Rust `split_inclusive('\n')`).
         let offset: u64 = 0
         while offset < text.len() {
-            let end = match (try text.find_from("\n", offset)) {
+            let end = match try text.find_from("\n", offset) {
                 .Ok(at) => at + 1
                 .Err(_) => text.len()
             }

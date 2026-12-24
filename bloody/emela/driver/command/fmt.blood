@@ -181,7 +181,7 @@ priv fn fmt_display_path(base: str, path: str) -> str {
 
 /// `.None` if the contents do not change. `display` is the path shown in diagnostics.
 pub fn format_source(display: str, text: str) -> Option<str> fails { FmtFailure } {
-    let error = match (try emela.fmt.format(text)) {
+    let error = match try emela.fmt.format(text) {
         .Ok(formatted) => return if formatted == text { .None } else { .Some(formatted) }
         .Err(error) => error
     }

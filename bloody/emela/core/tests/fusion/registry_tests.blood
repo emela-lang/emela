@@ -68,7 +68,7 @@ priv fn registry_order() -> Vec<emela.core.opt.fusion.law.LawId> {
 
 /// The name of an IR function up to its first `$` (the Rust `split_once('$')`).
 priv fn base_name(name: str) -> str {
-    match (try name.find("$$")) {
+    match try name.find("$$") {
         .Ok(i) => name[0..i].clone()
         .Err(_) => name.clone()
     }

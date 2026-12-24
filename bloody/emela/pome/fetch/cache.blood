@@ -246,7 +246,7 @@ priv fn make_read_only(dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// Makes a read-only tree writable again and removes it, ignoring failures.
 pub fn remove_read_only(dir: str) needs { std.sys.Fs } {
-    let writable = match (try make_writable(dir)) {
+    let writable = match try make_writable(dir) {
         .Ok(_) => true,
         .Err(_) => false,
     }
@@ -255,14 +255,14 @@ pub fn remove_read_only(dir: str) needs { std.sys.Fs } {
 
 /// Removes a file left behind, telling whether it went: a failure leaves only a stray file.
 priv fn removed(path: str) -> bool needs { std.sys.Fs } {
-    match (try std.sys.Fs.remove(path)) {
+    match try std.sys.Fs.remove(path) {
         .Ok(_) => true,
         .Err(_) => false,
     }
 }
 
 priv fn removed_tree(path: str) -> bool needs { std.sys.Fs } {
-    match (try std.sys.Fs.remove_tree(path)) {
+    match try std.sys.Fs.remove_tree(path) {
         .Ok(_) => true,
         .Err(_) => false,
     }

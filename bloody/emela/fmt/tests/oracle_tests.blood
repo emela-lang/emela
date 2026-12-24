@@ -30,7 +30,7 @@ test "oracle と同じ出力" {
             let name = if formatted { file[0..file.len() - 4].clone() } else { file[0..file.len() - 6].clone() }
             let src = read_file("../${name.replace("__", "/")}")
             let want = read_file("$ORACLE/$file")
-            match (try emela.fmt.format(src)) {
+            match try emela.fmt.format(src) {
                 .Ok(out) => {
                     if formatted {
                         std.r#test.assert_eq_str(name, out, want)
