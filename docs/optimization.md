@@ -176,6 +176,52 @@ marks a small helper that a loop calls `inline`. The mark is a hint. With it and
 machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
 by less than 0.01% with clang 21.
 
+### One loop for a chain of array operations
+
+A library that works on arrays makes a new array for each operation: `a.add(b.scale(k)).sub(c)` of
+vectors is three loops, and two of the three arrays live only until the next loop has read them. The
+group `opt::elementwise` of the Core IR makes it one loop. It runs once, after monomorphisation and
+δ reduction, because before them an element has a type parameter as its type and `x.add(y)` is a
+call of a trait function that may do anything.
+
+The law is `array_compose`: a loop that reads the array of another loop at its own position computes
+the element itself. Five small passes bring the program into the form the law looks for, each with a
+flag and a counter: names for the parts of a value (`flatten`), a field of a known record is its
+argument (`project`), copies (`copy`), bindings nothing reads (`dead`), and the test of an index
+that counts a loop over an array of the same size (`in_range`). The last one needs to know that two
+arrays have the same size. The analysis `sizes` learns that from the checks of the program itself,
+such as `if Array.size(x) != Array.size(y) { panic(…) }`. It assumes nothing about the types of a
+library.
+
+The preconditions keep the order of what a program can observe:
+
+- The element must be total. One that divides by an `Int`, or that still tests an index, stays in
+  its own loop, because its defect could otherwise come after another one.
+- The array between is read only at the position of the reader, and by `Array.size`. If a program
+  returns, captures or stores it, or two loops that stay two read it, it is built.
+- Nothing between the two loops may write an array. An `Array.set` writes in place when nothing else
+  refers to the array, and a later read by the moved element would turn the write into a copy.
+- Every operation on a `Float` is the one it was, on the same operands. The results are the same
+  bits.
+
+The element is moved, not copied, and the body of a composed loop has at most `MAX_COMPOSED_NODES`
+nodes. A function in which no loop is composed and no test removed is left as it was.
+
+Not done: a loop with an accumulator as the reader. `Array.fold` and a dot product still read an
+array that was built for them.
+
+Measured on `a.add(b.scale(k)).sub(c)` of vectors of `Float` that are generic over the element
+(arm64, clang, the best of five, ms before and after):
+
+| Elements, times | native | JS | WASM |
+|---|---|---|---|
+| 8, 2,000,000 | 472 to 126 | 221 to 91 | 699 to 202 |
+| 1,000, 40,000 | 561 to 119 | 532 to 218 | 1397 to 180 |
+| 100,000, 200 | 285 to 47 | 660 to 185 | 368 to 69 |
+
+The time the compiler takes does not change measurably for an array literal of 12,000 numbers, nor
+for a chain of 400 operations.
+
 ## Terms
 
 | Term | Meaning |
@@ -220,10 +266,11 @@ changing behaviour is not.
 | Where | What |
 |---|---|
 | [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
-| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
+| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`; and the passes of the group `elementwise`: `flatten`, `project`, `copy`, `dead` and `in_range`. |
+| [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers; LICM and induction variables are reserved. |
-| [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges. |
+| [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse of a uniquely owned, same-constructor record, whose old reference fields it releases first (C4/PR-042) is opt-in, and record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |

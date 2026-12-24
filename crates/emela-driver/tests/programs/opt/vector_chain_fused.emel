@@ -1,0 +1,49 @@
+# A mutation pair for the law `array_compose`: each operation of the vector is a loop with an array
+# of its own, and `vector_chain_expanded.emel` is the same program with each chain written as one
+# loop. The compiler makes the first into the second.
+import Std.Array.{Array}
+
+type Vector(values: Array[Float])
+
+fn at(values: Array[Float], index: Int) -> Float {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn add(a: Vector, b: Vector) -> Vector {
+  if Array.size(a.values) != Array.size(b.values) { panic("sizes") }
+  x = a.values
+  y = b.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i) + at(y, i))))
+}
+
+fn scale(v: Vector, k: Float) -> Vector {
+  x = v.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i) * k)))
+}
+
+fn chain(a: Vector, b: Vector, k: Float) -> Vector {
+  a.add(b.scale(k)).scale(0.5)
+}
+
+fn twice(a: Vector, b: Vector, k: Float) -> Vector {
+  t = b.scale(k)
+  a.add(t).add(t)
+}
+
+fn numbers(text: List[String]) -> Vector {
+  Vector(Array.from_list(text.map(|s| Float.parse(s) escape { _ -> 0.0 })))
+}
+
+fn main() {
+  a = numbers(["1.5", "-2.25", "0.1"])
+  b = numbers(["0.3", "7.0", "-0.7"])
+  none = numbers([])
+  dbg(chain(a, b, 1.1))
+  dbg(chain(none, none, 1.1))
+  dbg(twice(a, b, 1.1))
+  dbg((a, b))
+  ()
+}
