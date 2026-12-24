@@ -1,0 +1,29 @@
+/// The Rust integration tests of `emela-codegen-wasm` are one binary whose `tests/main.rs` and
+/// `mod.rs` files declare every file as a module, and `every_file_is_a_module` fails when one is
+/// missing, since Cargo would not build it. Blood finds `*_tests.blood` files by itself, so the
+/// same guard here keeps the port complete: every Rust test file `tests/<dir>/<name>.rs` has its
+/// Blood counterpart `tests/<dir>/<name>_tests.blood` (the helpers of `tests/common/` are
+/// `tests/common.blood` and `tests/grapheme_break_test.blood`).
+namespace emela.codegen_wasm.tests.main
+
+test "every_file_is_a_module" {
+    provide { std.sys.Host } {
+        let rust = "../crates/emela-codegen-wasm/tests"
+        let checked: u64 = 0
+        for dir in ["module", "programs", "values", "wasi"] {
+            for entry in std.sys.Fs.list("$rust/$dir")? {
+                let name = entry.name.clone()
+                if !name.ends_with(".rs") || name == "mod.rs" {
+                    continue
+                }
+                let module: str = name[0..name.len() - 3].clone()
+                let ported = "emela/codegen_wasm/tests/$dir/${module}_tests.blood"
+                if !(std.sys.Fs.exists(ported) ?? false) {
+                    std.r#test.fail_msg("tests/$dir/$name has no counterpart $ported")
+                }
+                checked += 1
+            }
+        }
+        assert checked == 23
+    }
+}
