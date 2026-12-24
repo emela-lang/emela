@@ -28,18 +28,18 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 ## Takes `ticks` hundred suspending calls, then prints.
-fn work(name: String, ticks: Int) -> () uses { Tick } {
+fn work(name: String, ticks: Int) -> () uses { Tick, Io } {
   spin(ticks * 100)
   say("done #{name}")
 }
 
-fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
+fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick, Io } {
   spin(ticks * 100)
   say("failing #{name}")
   fail Boom
 }
 
-fn die(name: String, ticks: Int) -> () uses { Tick } {
+fn die(name: String, ticks: Int) -> () uses { Tick, Io } {
   spin(ticks * 100)
   say("dying #{name}")
   panic("bad")
@@ -67,7 +67,7 @@ fn show[A](exit: Exit[A, Boom]) -> () {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     # The release waits for the tasks without interrupting them; the value is the body's.
     v = with bg = Task.Background(on_failure: report) {

@@ -29,12 +29,12 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 ## Takes `ticks` hundred suspending calls, then prints.
-fn work(name: String, ticks: Int) -> () uses { Tick } {
+fn work(name: String, ticks: Int) -> () uses { Tick, Io } {
   spin(ticks * 100)
   say("done #{name}")
 }
 
-fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
+fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick, Io } {
   spin(ticks * 100)
   say("failing #{name}")
   fail Boom
@@ -68,7 +68,7 @@ fn show[A](exit: Exit[A, Boom]) -> () {
 }
 
 ## `[task.background]`: a background does not close.
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     # A task starts a sibling after the body has ended, and that one starts another. The release
     # waits for the tasks started while it waits.

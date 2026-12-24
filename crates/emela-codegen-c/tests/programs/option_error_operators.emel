@@ -60,7 +60,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   print(inspect(both(1, 2)))
   print(inspect(both(0, 2)))
   print(inspect(both(1, 0)))

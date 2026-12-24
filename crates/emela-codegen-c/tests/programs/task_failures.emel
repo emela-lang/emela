@@ -39,7 +39,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
   spin(ticks * 100)
   print("fetched #{n}")
   n * 10
@@ -61,7 +61,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     r = with tasks = Task.Group {
       tasks.start(|| with Res { spin(100000) })

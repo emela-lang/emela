@@ -98,24 +98,33 @@ fn const_memoisation_and_release_notes_agree_on_targets() {
         eprintln!("skipping: need node, cc and wasmtime");
         return;
     }
-    let project = Project::new(
-        "const-notes",
-        &[
-            ("Pome.toml", ""),
-            (
-                "src/main.emel",
-                r#"
+    // `trace` is a `pure fn` although it writes, so that the test sees when a const is evaluated:
+    // `dbg` has Io in its R, which a const cannot have. WASM takes no external function of a
+    // program (`[target.wasm.external]`), so there `trace` does nothing, and the evaluations are
+    // counted in the tests of emela-codegen-wasm.
+    let external = "@external(js, \"./trace.mjs\", \"trace\")\n@external(c, \"./trace.c\", \"trace\")\npure fn trace(text: String) -> ()\n";
+    let nothing = "fn trace(_text: String) -> () { () }\n";
+    let project = |name: &str, trace: &str| {
+        Project::new(
+            name,
+            &[
+                ("Pome.toml", ""),
+                (
+                    "src/main.emel",
+                    &format!(
+                        "{trace}{}",
+                        r#"
 const BROKEN = 1 / zero()
 
 fn zero() -> Int {
-  dbg("eval zero")
+  trace("eval zero\n")
   0
 }
 
 const SELF: Int = if probe() { SELF } else { 0 }
 
 fn probe() -> Bool {
-  dbg("probe")
+  trace("probe\n")
   True
 }
 
@@ -132,7 +141,7 @@ handler PoolH: Pool {
 const SELF_REL: Int = with PoolH { if probe_rel() { SELF_REL } else { 0 } }
 
 fn probe_rel() -> Bool {
-  dbg("probe rel")
+  trace("probe rel\n")
   True
 }
 
@@ -153,12 +162,24 @@ fn self_rel_first() { dbg(SELF_REL) }
 
 @test
 fn self_rel_second() { dbg(SELF_REL) }
-"#,
-            ),
-        ],
-    );
+"#
+                    ),
+                ),
+                (
+                    "src/trace.mjs",
+                    "import { writeSync } from \"node:fs\";\nexport const trace = (text) => { writeSync(2, text); };\n",
+                ),
+                (
+                    "src/trace.c",
+                    "#include <stdbool.h>\n#include <stddef.h>\n#include <string.h>\nvoid em_write_stderr(const char *bytes, size_t n, bool newline);\nvoid trace(const char *text) { em_write_stderr(text, strlen(text), false); }\n",
+                ),
+            ],
+        )
+    };
+    let traced = project("const-notes", external);
+    let silent = project("const-notes-wasm", nothing);
     let mut outputs = Vec::new();
-    for target in ["js", "native", "wasm"] {
+    for (target, project) in [("js", &traced), ("native", &traced), ("wasm", &silent)] {
         let (code, stdout, stderr) = project.emela(&["test", "--target", target]);
         assert_eq!(code, Some(1), "{target}: {stdout}\n{stderr}");
         outputs.push((target, stdout, stderr));
@@ -166,21 +187,15 @@ fn self_rel_second() { dbg(SELF_REL) }
     let (_, js_stdout, js_stderr) = &outputs[0];
     for (target, stdout, stderr) in &outputs {
         assert_eq!(stdout, js_stdout, "{target}: stdout");
-        assert_eq!(stderr, js_stderr, "{target}: stderr");
+        if *target != "wasm" {
+            assert_eq!(stderr, js_stderr, "{target}: stderr");
+        }
     }
 
-    assert_eq!(
-        js_stderr.matches("\"eval zero\"\n").count(),
-        1,
-        "{js_stderr}"
-    );
-    assert_eq!(js_stderr.matches("\"probe\"\n").count(), 2, "{js_stderr}");
-    assert_eq!(
-        js_stderr.matches("\"probe rel\"\n").count(),
-        2,
-        "{js_stderr}"
-    );
-    // The report writes the defect messages to stdout; `dbg` wrote the stderr lines above.
+    assert_eq!(js_stderr.matches("eval zero\n").count(), 1, "{js_stderr}");
+    assert_eq!(js_stderr.matches("probe\n").count(), 2, "{js_stderr}");
+    assert_eq!(js_stderr.matches("probe rel\n").count(), 2, "{js_stderr}");
+    // The report writes the defect messages to stdout; `trace` wrote the stderr lines above.
     assert_eq!(
         js_stdout
             .matches("defect: while evaluating const BROKEN: division by zero\n")

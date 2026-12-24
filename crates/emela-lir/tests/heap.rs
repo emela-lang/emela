@@ -393,7 +393,7 @@ handler Napper: Clock {
   suspend fn sleep(ms, resume) { resume(ms) }
 }
 
-fn nap(ms: Int, label: String) -> Int uses { Clock } {
+fn nap(ms: Int, label: String) -> Int uses { Clock, Io } {
   with Napper { dbg(label) }
   (use Clock).sleep(ms) + 1
 }
@@ -402,7 +402,7 @@ fn count(i: Int, acc: Int) -> Int uses { Clock } {
   if i == 0 { acc } else { count(i - 1, acc + (use Clock).sleep(i)) }
 }
 
-fn twice(f: fn() -> Int uses { Clock }) -> Int uses { Clock } {
+fn twice(f: fn() -> Int uses { Clock, Io }) -> Int uses { Clock, Io } {
   f() + f()
 }
 

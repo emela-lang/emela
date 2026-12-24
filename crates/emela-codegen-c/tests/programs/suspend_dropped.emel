@@ -26,7 +26,7 @@ handler Res(label: String): Name {
   release { print("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   print("after wait #{n}")
   n

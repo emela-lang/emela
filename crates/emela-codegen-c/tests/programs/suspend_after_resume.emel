@@ -29,7 +29,7 @@ handler Res: Name {
   release { print("release res") }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with tasks = Task.Group {
     with Res, FailsLate {
       r = (use Late).late() escape { Nope -> -1 }

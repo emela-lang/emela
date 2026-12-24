@@ -23,7 +23,7 @@ import Std.Task.{Task}
 
 fn fetch(n: Int) -> Int { n * 10 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   total = with s = Task.Group {
     a = s.start(|| fetch(1))
     b = s.start(|| fetch(2))
@@ -57,7 +57,7 @@ fn scope_interrupts_children_left_at_the_end() {
         r##"
 import Std.Task.{Task}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   v = with tasks = Task.Group {
     h = tasks.start(|| dbg("child starts"))
     dbg("body returns")
@@ -84,7 +84,7 @@ fn nested_scopes_close_inside_out() {
         r##"
 import Std.Task.{Task}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   r = with outer = Task.Group {
     late = outer.start(|| {
       dbg("late")
@@ -122,7 +122,7 @@ fn many_fibers_join_in_order() {
         r##"
 import Std.Task.{Task}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   total = with tasks = Task.Group {
     hs = List.map(List.range(0, 200), |i| tasks.start(|| i + 1))
     List.fold(hs, 0, |acc, h| acc + h.join())
@@ -148,7 +148,7 @@ fn deferred_multiple_waiters_and_complete_once() {
 import Std.Task.{Task}
 import Std.Deferred.{Deferred}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with d = Deferred {
     with names = Deferred {
       with tasks = Task.Group {
@@ -203,7 +203,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     with tasks = Task.Group {
       with stop = Task.Group {
@@ -271,7 +271,7 @@ handler SlowRes: Name {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     with tasks = Task.Group {
       tasks.start(|| with SlowRes { spin(100000) })
@@ -341,7 +341,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     caught = Exit.attempt(|| {
       with tasks = Task.Group {
@@ -412,7 +412,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn once() -> String uses { Async, Tick } {
+fn once() -> String uses { Async, Tick, Io } {
   caught = Exit.attempt(|| {
     with tasks = Task.Group {
       tasks.start(|| {
@@ -430,7 +430,7 @@ fn once() -> String uses { Async, Tick } {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     dbg(once())
     dbg(once())
@@ -487,7 +487,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     with tasks = Task.Group {
       tasks.start(|| {
@@ -546,7 +546,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     r = with tasks = Task.Group {
       tasks.start(|| {
@@ -583,7 +583,7 @@ handler Ticks: Tick {
   suspend fn tick(resume) { resume(()) }
 }
 
-fn step(n: Int, tag: String) -> Int uses { Tick } {
+fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
   if n == 0 {
     0
   } else {
@@ -598,7 +598,7 @@ fn step(n: Int, tag: String) -> Int uses { Tick } {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     total = with d = Deferred {
       with tasks = Task.Group {
@@ -639,7 +639,7 @@ fn defects_do_not_trap() {
             r##"
 import Std.Task.{Task}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with tasks = Task.Group {
     h = tasks.start(|| panic("child defect"))
     h.join()
@@ -655,7 +655,7 @@ fn main() -> () uses { Async } {
 import Std.Task.{Task}
 import Std.Deferred.{Deferred}
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with d = Deferred[Int] {
     with tasks = Task.Group {
       tasks.start(|| d.await())

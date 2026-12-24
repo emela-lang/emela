@@ -16,7 +16,7 @@ handler Shout: Greeter {
   fn greet(s) { "SHOUT #{s}" }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Shout {
     with tasks = Task.Group {
       with Plain {

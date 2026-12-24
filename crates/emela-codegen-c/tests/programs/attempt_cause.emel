@@ -60,12 +60,12 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-fn nap(ms: Int) -> () uses { Clock } {
+fn nap(ms: Int) -> () uses { Clock, Io } {
   (use Clock).sleep(ms)
   print("slept #{ms}")
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   # In place: values of every representation, an error, a defect.
   dbg(Exit.attempt(|| 1 + 1))
   dbg(Exit.attempt(|| "s"))

@@ -19,7 +19,7 @@ fn step(n: Int) -> Int uses { Tick } { n + 1 }
 ## Counts to `n` with suspending calls, printing every `every` calls. Tasks that never wait still
 ## take turns: each yields every so many suspending calls (`[task.basic]`), and the order is the same
 ## on every target.
-fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick } {
+fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick, Io } {
   if i == n { i } else {
     if i % every == 0 { print("#{name} #{i}") } else { () }
     j = if i % 2 == 0 {
@@ -32,7 +32,7 @@ fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick } {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     total = with d = Deferred {
       with tasks = Task.Group {

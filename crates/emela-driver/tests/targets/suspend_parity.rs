@@ -149,7 +149,7 @@ handler Res: Name {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Res {
     with Ignores {
       dbg("body #{(use Wait).wait()}")
@@ -191,7 +191,7 @@ handler Res: Name {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     with Res {
       with Ignores {
@@ -246,7 +246,7 @@ handler InnerRes: Name {
   release { dbg("release inner") }
 }
 
-fn caller() -> Int uses { Go } {
+fn caller() -> Int uses { Go, Io } {
   with OuterRes {
     v = (use Go).go()
     dbg("caller got #{v}")
@@ -254,7 +254,7 @@ fn caller() -> Int uses { Go } {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ignores {
     with Slow {
       dbg("main got #{caller()}")
@@ -656,7 +656,7 @@ handler Retrying: Retry {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with tasks = Task.Group {
@@ -775,7 +775,7 @@ handler CallingOuter: Outer {
   }
 }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {

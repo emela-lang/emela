@@ -22,7 +22,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
   spin(ticks * 100)
   print("fetched #{n}")
   n * 10
@@ -30,7 +30,7 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
 
 fn boom() -> Int fails Boom { fail Boom }
 
-fn main() -> () uses { Async } {
+fn main() -> () uses { Async, Io } {
   with Ticks {
     with d = Deferred[Int], names = Deferred[List[String]], done = Deferred[()] {
       with tasks = Task.Group {
