@@ -971,6 +971,17 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::ReleaseYields { handler } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                help = Some(
+                    "yield the value at the end of the code inside the `with` instead".to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::RELEASE_YIELDS),
+                    format!("a release cannot `yield`, but `release` of handler `{handler}` may"),
+                )
+            }
             TypeDiagnosticKind::DuplicateLayerEffect {
                 layer,
                 effect,

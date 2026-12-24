@@ -108,7 +108,7 @@ impl Lowerer<'_> {
             "<deferred>" => "Std.Deferred.Deferred",
             "<queue>" => "Std.Queue.Queue",
             "<semaphore>" => "Std.Semaphore.Semaphore",
-            // Y, I and A: the E and R of the effect are not in the types of the runtime object.
+            // Y, I and A: the E of the effect is not in the types of the runtime object.
             "<generator>" => {
                 let ty = self.runtime_cell("Std.Generator.Generator", args[..3].to_vec());
                 return Some(OpDef::new(CELL_OP, Vec::new(), ty));
@@ -142,8 +142,7 @@ impl Lowerer<'_> {
         let cell_ty = self.cell_ty(effect)?;
         let cell = self.module.local(&name.to_lowercase(), cell_ty);
         let mut handler = self.cell_handler(name, effect, cell)?;
-        // Nothing waits for a generator: what its body waits for is a wait of the caller of `next`.
-        if self.module.exhaustion && make != FiberOp::Generator {
+        if self.module.exhaustion {
             handler = Expr::Let {
                 var: self.module.local("_", TypeId::UNIT),
                 value: Box::new(Expr::Fiber {
@@ -354,7 +353,7 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Generator, "next") => self.next_value(op, cell, params[0])?,
-            (Builtin::Yield, "yield_") => fiber(FiberOp::Yield, vec![c(), p(0)]),
+            (Builtin::Yield, "yield") => fiber(FiberOp::Yield, vec![c(), p(0)]),
             _ => return None,
         })
     }

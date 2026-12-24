@@ -151,6 +151,49 @@ fn at_once() -> Int uses { Async, Clock, Console } {
   }
 }
 
+## A task of the body yields while the group waits for `next`: nothing is exhausted.
+fn tasks() -> Int uses { Async } {
+  with group = Task.Group {
+    group.start(|| {
+      for x <- {
+        with inner = Task.Group {
+          _ = inner.start(|| 0).join()
+          inner.start(|| {
+            yield 5
+            0
+          }).join()
+        }
+      } {
+        dbg(x)
+        ()
+      }
+      1
+    }).join()
+  }
+}
+
+## Two calls of `next` wait. The first is listed as what the body waits for.
+fn two_calls() -> Int uses { Async } {
+  with d = Deferred[Int], group = Task.Group {
+    with g = Generator(|_: ()| {
+      yield 1
+      d.await()
+    }) {
+      _ = g.next(())
+      with calls = Task.Group {
+        calls.start(|| {
+          _ = g.next(())
+          0
+        })
+        calls.start(|| {
+          _ = g.next(())
+          0
+        }).join()
+      }
+    }
+  }
+}
+
 ## R is Immediate: nothing outside can wake it.
 fn in_place() -> Int {
   with d = Deferred[Int] {
@@ -171,6 +214,8 @@ fn main() {
     show("moves", Exit.attempt(|| moves()))
     show("resumed", Exit.attempt(|| resumed()))
     show("at once", Exit.attempt(|| at_once()))
+    show("tasks", Exit.attempt(|| tasks()))
+    show("two calls", Exit.attempt(|| two_calls()))
     show("in place", Exit.attempt(|| in_place()))
   }
 }

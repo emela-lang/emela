@@ -1,9 +1,10 @@
 //! `yield`, `for` and `break` (Experimental `generator`, `[fn.for]`, `[api.std.generator]`): each is
-//! lowered to what it means in terms of `Std.Generator`, so type inference and the passes after
-//! it have no rules of their own for them.
+//! lowered to what it means in terms of `Std.Generator`, so the passes after name resolution do not
+//! see them. Type inference has two rules for the effect `Yield`: the default of its input, and
+//! E4016 (`body/errors.rs` of emela-types).
 //!
 //! ```text
-//! yield x                ⇒ Yield.yield_(x)
+//! yield x                ⇒ Yield.yield(x)
 //! for p <- e { body }    ⇒ with g = Generator(|_: ()| e) {
 //!                            loop for() {
 //!                              g.next(()) match {
@@ -30,6 +31,22 @@ use crate::diagnostic::DiagnosticKind;
 use crate::hir::*;
 use crate::module_name::ModuleName;
 use crate::resolve::Ns;
+use crate::source::{ModuleId, ModuleMap};
+
+/// The name of the operation of `Yield`, which is declared as `yield_`. It is a word of the grammar,
+/// so no program can write it as the name of an operation.
+const YIELD: &str = "yield";
+
+/// The name of the operation that an effect of `module` declares as `name`.
+pub(crate) fn op_name(modules: &ModuleMap, module: ModuleId, name: &str) -> SmolStr {
+    if name == "yield_"
+        && modules.lookup(&ModuleName::new([crate::STD, "Generator"])) == Some(module)
+    {
+        YIELD.into()
+    } else {
+        name.into()
+    }
+}
 
 /// What `break` finds around it ([`Lower::fors`]).
 pub(super) enum ForScope {
@@ -67,40 +84,6 @@ impl Lower<'_, '_> {
             .modules()
             .lookup(&ModuleName::new([crate::STD, "Generator"]))?;
         self.r.scope_entry(module, ns, name).map(|e| e.target)
-    }
-
-    /// `List.each(xs)`, which yields the elements of `xs`. The function of the same name with a
-    /// callback, `List.each(xs, f)`, stays, and a module cannot have two functions of one name, so
-    /// a call with one positional argument means the `each` of `Std.Seq`.
-    pub(super) fn list_each(&mut self, call: ExprKind) -> ExprKind {
-        let ExprKind::Call { callee, args } = call else {
-            return call;
-        };
-        let is_each = |cx: &Self| {
-            let list = cx.r.modules().lookup(&ModuleName::new(["List"]))?;
-            let each = cx.r.scope_entry(list, Ns::Value, "each")?.target;
-            let expr = cx.r.expr(callee);
-            (expr.kind == ExprKind::Path(Res::Def(each))).then_some(expr.span.range)
-        };
-        if let [Arg { label: None, .. }] = args.as_slice()
-            && self.has_generators()
-            && let Some(range) = is_each(self)
-            && let Some(each) = self.seq_each()
-        {
-            let callee = self.alloc_expr(ExprKind::Path(Res::Def(each)), range);
-            return ExprKind::Call { callee, args };
-        }
-        ExprKind::Call { callee, args }
-    }
-
-    fn seq_each(&self) -> Option<DefId> {
-        let module = self
-            .r
-            .modules()
-            .lookup(&ModuleName::new([crate::STD, "Seq"]))?;
-        self.r
-            .scope_entry(module, Ns::Value, "each")
-            .map(|e| e.target)
     }
 
     /// Runs `lower` where a `break` does not reach the `for` outside.
@@ -146,7 +129,7 @@ impl Lower<'_, '_> {
         };
         let base = self.alloc_expr(effect, word);
         self.r.set_alias_use(base, None);
-        let op = self.op_expr(base, "yield_", word);
+        let op = self.op_expr(base, YIELD, word);
         self.call_expr(op, vec![value], range)
     }
 

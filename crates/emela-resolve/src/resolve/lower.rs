@@ -5,6 +5,7 @@
 
 mod exprs;
 mod generators;
+pub(super) use generators::op_name;
 mod loops;
 mod strings;
 mod types;
@@ -798,7 +799,8 @@ impl Lower<'_, '_> {
             let Some(name) = op.name() else { continue };
             let Some(&def) = ops.iter().find(|&&d| {
                 let data = &self.r.def(d);
-                data.name == name.text() && data.span.map(|s| s.range) == Some(name.text_range())
+                data.name == op_name(self.r.modules(), self.module, name.text())
+                    && data.span.map(|s| s.range) == Some(name.text_range())
             }) else {
                 continue;
             };

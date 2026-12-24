@@ -369,10 +369,11 @@ impl<'a> Lowerer<'a> {
                     let Some(background) = background else {
                         let body = args.into_iter().next();
                         let ty = self.on_failure_ty(id, info.binds[i].args);
+                        let shown = self.item_shown(items, &info.binds[i]);
                         let value = body.zip(ty).and_then(|(body, ty)| {
                             let ty_args = &info.binds[i].ty_args;
                             let driver = self.generator_driver(own_id, ty_args, body, &ty, ev)?;
-                            self.builtin_handler(h, own_id, vec![driver], "Generator")
+                            self.builtin_handler(h, own_id, vec![driver], &shown)
                         });
                         let (Some(value), Some(release)) = (value, self.generator_close(l, own_id))
                         else {

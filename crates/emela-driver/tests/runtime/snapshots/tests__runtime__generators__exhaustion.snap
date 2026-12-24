@@ -20,6 +20,12 @@ caller: defect: deadlock in Task.Group
 note: the body waits in `await` of `d`
 slept
 at once: 0
+tasks: 1
+two calls: defect: deadlock in Task.Group
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+note: a task waits in `next` of `g`
 in place: defect: deadlock in Deferred
 note: the body waits in `await` of `d`
 --- stderr
+5

@@ -64,9 +64,8 @@ fn next() {
     insta::assert_snapshot!(run_js("next", include_str!("generators/next.emel")));
 }
 
-/// Closing runs the releases of the body, which may wait and fail but not yield. A task that fails
-/// while the generator is stopped unwinds its group when the generator continues, and a `yield` in
-/// another task is a defect.
+/// Closing runs the releases of the body, which may wait and fail. A task that fails while the
+/// generator is stopped unwinds its group when the generator continues.
 #[test]
 fn closing() {
     insta::assert_snapshot!(run_js("closing", include_str!("generators/closing.emel")));
@@ -82,8 +81,8 @@ fn implementations() {
     ));
 }
 
-/// With exhaustion: the body waits as a part of the task that calls `next`, and the group of a
-/// stopped body moves with its generator.
+/// With exhaustion: what the body waits for is what the `next` that runs it waits for. The body and
+/// its tasks belong to the scope the generator was made in, also while it is stopped.
 #[test]
 fn exhaustion() {
     insta::assert_snapshot!(run_js(
@@ -93,14 +92,36 @@ fn exhaustion() {
 }
 
 #[test]
-fn list_each() {
-    insta::assert_snapshot!(run_js("each", include_str!("generators/list_each.emel")));
+fn from_list() {
+    insta::assert_snapshot!(run_js("list", include_str!("generators/from_list.emel")));
+}
+
+/// Tasks yield in order, calls of `next` at the same time wait in order, and `next` after the end
+/// gives the same result again.
+#[test]
+fn tasks() {
+    insta::assert_snapshot!(run_js("tasks", include_str!("generators/tasks.emel")));
+}
+
+/// The R of the body is not in the type of the capability.
+#[test]
+fn capability() {
+    insta::assert_snapshot!(run_js("cap", include_str!("generators/capability.emel")));
+}
+
+/// The input of a `yield` whose value is discarded is `()`, where no declaration fixes it.
+#[test]
+fn discarded_input() {
+    insta::assert_snapshot!(run_js(
+        "input",
+        include_str!("generators/discarded_input.emel")
+    ));
 }
 
 /// The native target reports a program that reaches a generator, instead of compiling it wrong.
 #[test]
 fn unsupported_on_native() {
-    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| List.each([1])))\n  ()\n}\n";
+    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
     let fs = MemoryFiles::new([("app/Pome.toml", POME), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let mut frontend = Lower::default().with_target(Target::Native);
