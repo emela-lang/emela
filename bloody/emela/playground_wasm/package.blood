@@ -1,0 +1,17 @@
+/// The playground (`emela.playground`) as a `wasm32-unknown-unknown` module for the browser: the
+/// C ABI of `abi.blood` and the JS side that gives it the API `wasm-bindgen` generates for
+/// `crates/emela-playground`. A package of its own because the module links with
+/// `--allow-undefined`, which a native linker refuses.
+Package {
+    name: "emela.playground_wasm"
+    deps: [
+        Dep { name: "emela.playground", caps: [.Stdio] }
+    ]
+    ffi: Ffi {
+        symbols: ["emela_playground_*"]
+        // Blood 0.0.21 links `std.os.fchmod` (in the same object as `std.hot`'s handle
+        // registry) into the module, and it calls `fchmod`, which `wasm32-unknown-unknown` lacks.
+        // The import is never called; `emela_playground.js` provides one that throws.
+        common: Link { ld_flags: ["--allow-undefined"] }
+    }
+}

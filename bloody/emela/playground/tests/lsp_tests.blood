@@ -1,0 +1,143 @@
+/// `tests/lsp.rs`: the language server driven one message at a time, as the editor in the browser
+/// drives it.
+namespace emela.playground.tests.lsp
+
+priv const URI: str = "file:///playground/main.emel"
+
+/// Sends `message` (JSON text) and returns the replies, each as JSON text.
+priv fn send(mut session: emela.playground.LspSession, message: str) -> Vec<str> needs { std.test.Asserts } fails { std.json.Bad, std.Malformed } {
+    let replies = session.send(message)
+    let c = std.json.Cursor.new(replies)
+    assert c.kind()? == .Array
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < count(replies) {
+        out.push(std.text.from_utf8_slice(c.index(i)?.raw()?)?)
+        i += 1
+    }
+    out
+}
+
+/// The number of elements of the JSON array `json`.
+priv fn count(json: str) -> u64 {
+    let c = std.json.Cursor.new(json)
+    let n: u64 = 0
+    while (try c.index(n)).is_ok() {
+        n += 1
+    }
+    n
+}
+
+/// The JSON text at `path` in `json`: a member name, or an index for an array. `.None` if there
+/// is nothing there.
+priv fn get(json: str, path: [str]) -> Option<str> {
+    if path.is_empty() {
+        return .Some(json.clone())
+    }
+    let key = path[0]
+    let found: Result<str, std.json.Bad> = try {
+        let c = std.json.Cursor.new(json)
+        let inner = if c.kind()? == .Array {
+            c.index(std.num.parse_u64(key) ?? std.u64.MAX)?
+        } else {
+            c.field(key)?
+        }
+        std.text.from_utf8_slice(inner.raw()?) ?? ""
+    }
+    let .Ok(inner) = found else {
+        return .None
+    }
+    get(inner, path[1..path.len()])
+}
+
+/// Initializes a session and opens `source`; returns what opening it sent too.
+priv fn opened(source: str) -> (emela.playground.LspSession, Vec<str>) needs { std.test.Asserts } fails { std.json.Bad, std.Malformed } {
+    let session = emela.playground.LspSession.new()
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}")?
+    std.test.assert_msg(replies.len() == 1, std.text.join(replies, ", "))
+    let provider = get(replies[0], ["result", "capabilities", "completionProvider"]) ?? ""
+    assert provider.starts_with("{")
+    let _ = send(mut session, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}")?
+    let text = std.json.encode<str>(source)
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"$URI\",\"languageId\":\"emela\",\"version\":1,\"text\":$text}}}")?
+    (session, replies)
+}
+
+priv fn initialized(source: str) -> emela.playground.LspSession needs { std.test.Asserts } fails { std.json.Bad, std.Malformed } {
+    opened(source)?.0
+}
+
+/// The LSP position of the first `needle` in `source`, as JSON (byte offsets, as the Rust test
+/// counts them).
+priv fn position(source: str, needle: str) -> (u64, u64) {
+    let offset = source.find(needle) ?? 0
+    let line: u64 = 0
+    let line_start: u64 = 0
+    for i in 0..offset {
+        if source.byte(i) == '\n' {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    (line, offset - line_start)
+}
+
+priv fn position_json(at: (u64, u64)) -> str {
+    "{\"line\":${at.0},\"character\":${at.1}}"
+}
+
+test "a_request_before_initialize_is_refused" {
+    let session = emela.playground.LspSession.new()
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"textDocument/hover\",\"params\":{}}")?
+    std.test.assert_msg(get(replies[0], ["error", "code"]) == .Some("-32002"), std.text.join(replies, ", "))
+}
+
+test "opening_and_changing_the_file_publishes_its_diagnostics" {
+    let (session, replies) = opened("fn main() { x }\n")?
+    std.test.assert_msg(replies.len() == 1, std.text.join(replies, ", "))
+    assert get(replies[0], ["method"]) == .Some("\"textDocument/publishDiagnostics\"")
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"$URI\",\"version\":2},\"contentChanges\":[{\"text\":\"fn main() { y }\\n\"}]}}")?
+    std.test.assert_msg(replies.len() == 1, std.text.join(replies, ", "))
+    assert get(replies[0], ["params", "uri"]) == .Some("\"$URI\"")
+    let message = std.json.decode<str>(get(replies[0], ["params", "diagnostics", "0", "message"]) ?? "null")?
+    std.test.assert_msg(message.contains("`y`"), message)
+}
+
+test "hover_shows_the_type" {
+    let source = "fn twice(n: Int) -> Int { n * 2 }\n\nfn main() { dbg(twice(2)) }\n"
+    let session = initialized(source)?
+    let at = position_json(position(source, "twice(2)"))
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"$URI\"},\"position\":$at}}")?
+    assert get(replies[0], ["id"]) == .Some("2")
+    let hover = get(replies[0], ["result", "contents"]) ?? "null"
+    std.test.assert_msg(hover.contains("Int"), hover)
+}
+
+test "completion_lists_the_functions_of_a_module" {
+    let source = "fn main() { dbg(List.) }\n"
+    let session = initialized(source)?
+    let (line, character) = position(source, "List.")
+    let at = position_json((line, character + 5))
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"$URI\"},\"position\":$at}}")?
+    let result = get(replies[0], ["result"]) ?? "null"
+    let items = get(result, ["items"]) ?? result
+    let found = false
+    for i in 0..count(items) {
+        if get(items, ["$i", "label"]) == .Some("\"map\"") {
+            found = true
+        }
+    }
+    std.test.assert_msg(found, items)
+}
+
+test "shutdown_is_answered_without_waiting_for_exit" {
+    let session = initialized("fn main() {}\n")?
+    let replies = send(mut session, "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"shutdown\"}")?
+    // The Rust test compares JSON values; the text is the Rust crate's, byte for byte.
+    assert replies == ["{\"id\":4,\"result\":null,\"jsonrpc\":\"2.0\"}"]
+}
+
+test "a_message_that_is_not_json_rpc_gets_nothing" {
+    let session = emela.playground.LspSession.new()
+    assert session.send("not json") == "[]"
+}

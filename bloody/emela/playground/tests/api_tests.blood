@@ -1,0 +1,106 @@
+/// `tests/api.rs`: the JSON the browser reads from `check`, `format` and `compile`.
+namespace emela.playground.tests.api
+
+priv const HELLO: str = """
+    import Std.Console.{Console, SystemConsole}
+
+    fn main() {
+      with SystemConsole {
+        console <- Console
+        console.print_line("hi")
+      }
+    }
+
+    """
+
+/// The object `check` returns.
+@derive(std.Json, std.Show)
+priv struct Checked {
+    ok: bool
+    diagnostics: str
+}
+
+/// The object `format` returns.
+@derive(std.Json, std.Show)
+priv struct Formatted {
+    ok: bool
+    source: str
+    diagnostics: str
+}
+
+/// The object `compile` returns.
+@derive(std.Json, std.Show)
+priv struct Compiled {
+    ok: bool
+    diagnostics: str
+    entry: str
+    files: Vec<File>
+}
+
+@derive(std.Json, std.Show)
+priv struct File {
+    path: str
+    text: str
+}
+
+test "check_accepts_a_program_with_std_imports" {
+    let result = std.json.decode<Checked>(emela.playground.check(HELLO))?
+    assert result.ok
+    assert result.diagnostics == ""
+}
+
+test "check_renders_errors_against_main_emel_without_color" {
+    let result = std.json.decode<Checked>(emela.playground.check("fn main() { x }\n"))?
+    assert !result.ok
+    let diagnostics = result.diagnostics
+    std.test.assert_msg(diagnostics.contains("error[E2101]"), diagnostics)
+    std.test.assert_msg(diagnostics.contains("main.emel:1:13"), diagnostics)
+    std.test.assert_msg(!diagnostics.contains("/playground"), diagnostics)
+    std.test.assert_msg(!diagnostics.contains("\u{1b}"), diagnostics)
+}
+
+test "warnings_alone_keep_ok" {
+    let json = emela.playground.check("error Oops\n\nfn main() {\n  dbg(1 escape { Oops -> 0 })\n}\n")
+    let result = std.json.decode<Checked>(json)?
+    assert result.ok
+    std.test.assert_msg(result.diagnostics.contains("warning[W3201]"), json)
+}
+
+test "format_returns_the_formatted_source" {
+    let result = std.json.decode<Formatted>(emela.playground.format("fn main( ){dbg( 1 )}"))?
+    assert result.ok
+    assert result.source == "fn main() { dbg(1) }\n"
+}
+
+test "format_keeps_the_source_on_a_syntax_error" {
+    let json = emela.playground.format("fn main( {")
+    let result = std.json.decode<Formatted>(json)?
+    assert !result.ok
+    assert result.source == "fn main( {"
+    std.test.assert_msg(result.diagnostics.contains("error"), json)
+}
+
+test "compile_returns_the_output_files_with_the_entry" {
+    let json = emela.playground.compile(HELLO)
+    let result = std.json.decode<Compiled>(json)?
+    std.test.assert_msg(result.ok, json)
+    assert result.entry == "main.mjs"
+    let paths: Vec<str> = []
+    for f in result.files {
+        paths.push(f.path.clone())
+    }
+    std.test.assert_msg(paths.contains("main.mjs"), std.text.join(paths, ", "))
+    std.test.assert_msg(paths.contains("emela_runtime.mjs"), std.text.join(paths, ", "))
+    for f in result.files {
+        if f.path == "main.mjs" {
+            std.test.assert_msg(f.text.contains("export { main"), f.text)
+        }
+    }
+}
+
+test "compile_returns_no_files_on_an_error" {
+    let result = std.json.decode<Compiled>(emela.playground.compile("fn main() { x }\n"))?
+    assert !result.ok
+    assert result.files.is_empty()
+    assert result.entry == ""
+}

@@ -10,22 +10,7 @@ pub const JS_ENTRY_FILE: str = "main.mjs"
 /// program must change once lowering emits several.
 pub layer Backend.Js: Backend needs { std.sys.Fs } {
     fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
-        let options = emela.codegen_js.Options { runtime: .Import(.None) }
-        // Files `@external` points to are copied into the output and imported relatively.
-        let placed = match place(module, analysis.host_roots, "js") {
-            .Ok(p) => p
-            .Err(ds) => return .Err(ds)
-        }
-        let files: Vec<OutputFile> = [
-            OutputFile.of_text(JS_ENTRY_FILE, emela.codegen_js.emit_program(placed.module, options)),
-            OutputFile.of_text(emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
-        ]
-        if placed.module.http_service {
-            files.push(OutputFile.of_text(emela.codegen_js.SERVE_FILE, emela.codegen_js.SERVE))
-        }
-        files.append_move(bundled_outputs(placed.module))
-        files.append_move(move placed.files)
-        .Ok(BuildOutput { files, entry: JS_ENTRY_FILE })
+        emit_js(module, analysis)
     }
 
     fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
@@ -35,6 +20,28 @@ pub layer Backend.Js: Backend needs { std.sys.Fs } {
     fn runner() -> Runner {
         .Node
     }
+}
+
+/// What [[emela.driver.Backend.Js]] emits, for a caller that cannot provide the layer: a function
+/// may provide a layer only if it holds the services the layer needs, so the compiler for the
+/// browser (emela.playground), which has no file system, calls this under `std.sys.MemFs`.
+pub fn emit_js(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> needs { std.sys.Fs } {
+    let options = emela.codegen_js.Options { runtime: .Import(.None) }
+    // Files `@external` points to are copied into the output and imported relatively.
+    let placed = match place(module, analysis.host_roots, "js") {
+        .Ok(p) => p
+        .Err(ds) => return .Err(ds)
+    }
+    let files: Vec<OutputFile> = [
+        OutputFile.of_text(JS_ENTRY_FILE, emela.codegen_js.emit_program(placed.module, options)),
+        OutputFile.of_text(emela.codegen_js.RUNTIME_FILE, emela.codegen_js.RUNTIME),
+    ]
+    if placed.module.http_service {
+        files.push(OutputFile.of_text(emela.codegen_js.SERVE_FILE, emela.codegen_js.SERVE))
+    }
+    files.append_move(bundled_outputs(placed.module))
+    files.append_move(move placed.files)
+    .Ok(BuildOutput { files, entry: JS_ENTRY_FILE })
 }
 
 /// Maps the IR's bundled JS host files ([[emela.core.Module]]'s `bundled_files`, without the C

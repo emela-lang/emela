@@ -1,0 +1,51 @@
+/// The Blood side of `compare.py`: the commands of `src/main.rs`, read from standard
+/// input, with each result printed on one line.
+namespace emela.playground_oracle
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let input = std.bytes.Bytes.new()
+    let read: Option<str> = try {
+        while std.sys.Stdio.read_in(mut input)? > 0 {}
+        input.to_str()?
+    }
+    let .Some(text) = read else {
+        std.sys.Stdio.eprintln("standard input is not text")
+        return 2
+    }
+    let session = emela.playground.LspSession.new()
+    let out = std.bytes.Bytes.new()
+    for line in text.lines() {
+        if line.is_empty() {
+            continue
+        }
+        let (command, argument) = match (try line.find(" ")) {
+            .Ok(i) => (line[0..i].clone(), line[i + 1..line.len()].clone())
+            .Err(_) => (line.clone(), "")
+        }
+        if command == "new" {
+            session = emela.playground.LspSession.new()
+            continue
+        }
+        let .Ok(decoded) = try std.json.decode<str>(argument) else {
+            std.sys.Stdio.eprintln("not a JSON string: $argument")
+            return 2
+        }
+        let result = match command {
+            "check" => emela.playground.check(decoded)
+            "format" => emela.playground.format(decoded)
+            "compile" => emela.playground.compile(decoded)
+            "send" => session.send(decoded)
+            _ => {
+                std.sys.Stdio.eprintln("unknown command `$command`")
+                return 2
+            }
+        }
+        out.push_str(result)
+        out.push_byte('\n')
+    }
+    let written = try std.sys.Stdio.write_out(out.view_of())
+    if written.is_err() {
+        return 1
+    }
+    0
+}

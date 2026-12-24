@@ -1,0 +1,12 @@
+/// The port of `crates/emela-playground`: the compiler for the browser. Checks, formats and
+/// compiles one source file to JS, and runs the language server one message at a time, without a
+/// file system or a process.
+Package {
+    name: "emela.playground"
+    deps: [
+        Dep { name: "blsp", caps: [.Stdio] }
+        Dep { name: "emela.driver" }
+        Dep { name: "emela.lsp", caps: [.Stdio] }
+    ]
+    test_caps: [.Fs]
+}

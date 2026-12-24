@@ -1,0 +1,70 @@
+/// The C ABI of the playground: what the Rust crate exports to JS with `wasm-bindgen`, as plain
+/// exports of a `wasm32-unknown-unknown` module (`build.sh`; `emela_playground.js` is the JS
+/// side).
+///
+/// Text crosses as UTF-8 `(const uint8_t *ptr, size_t len)`. Every function that answers text
+/// writes `min(len, cap)` bytes of it into the caller's `out` and returns its whole length, so a
+/// caller whose buffer was too short calls again with a buffer of that length (the answer is
+/// computed again). Input that is not UTF-8 is read as empty text.
+///
+/// An `LspSession` is a handle: [[emela.playground_wasm.abi_lsp_new]] makes one, and
+/// [[emela.playground_wasm.abi_lsp_free]] ends it. A call with a handle that is not live answers
+/// `-1` and writes nothing.
+namespace emela.playground_wasm
+
+/// The answer of a call with a handle that is not live.
+pub const ABI_ERR_INVALID: i64 = -1i64
+
+/// Copies `src[0..min(src.len, out.len)]` into `out` and returns `src.len`.
+priv fn abi_finish(src: str, mut out: [u8]) -> i64 {
+    let _ = std.slice.copy_bytes(mut out, src)
+    src.len().to_i64()
+}
+
+priv fn abi_text(bytes: [u8]) -> str {
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+/// [[emela.playground.check]].
+@export("emela_playground_check")
+pub fn abi_check(source: [u8], mut out: [u8]) -> i64 {
+    abi_finish(emela.playground.check(abi_text(source)), mut out)
+}
+
+/// [[emela.playground.format]].
+@export("emela_playground_format")
+pub fn abi_format(source: [u8], mut out: [u8]) -> i64 {
+    abi_finish(emela.playground.format(abi_text(source)), mut out)
+}
+
+/// [[emela.playground.compile]].
+@export("emela_playground_compile")
+pub fn abi_compile(source: [u8], mut out: [u8]) -> i64 {
+    abi_finish(emela.playground.compile(abi_text(source)), mut out)
+}
+
+/// A new [[emela.playground.LspSession]]; `0` if none could be made.
+@export("emela_playground_lsp_new")
+pub fn abi_lsp_new() -> u64 {
+    match std.hot.try_box_new<emela.playground.LspSession>(emela.playground.LspSession.new()) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+/// [[emela.playground.LspSession.send]] on the session `handle`.
+@export("emela_playground_lsp_send")
+pub fn abi_lsp_send(handle: u64, message: [u8], mut out: [u8]) -> i64 {
+    let .Some(session) = std.hot.try_box_take<emela.playground.LspSession>(handle) else {
+        return ABI_ERR_INVALID
+    }
+    let replies = session.send(abi_text(message))
+    std.hot.box_put<emela.playground.LspSession>(handle, move session)
+    abi_finish(replies, mut out)
+}
+
+/// Ends the session `handle`. A handle that is not live is ignored.
+@export("emela_playground_lsp_free")
+pub fn abi_lsp_free(handle: u64) {
+    let _ = std.hot.try_box_drop<emela.playground.LspSession>(handle)
+}
