@@ -1,0 +1,233 @@
+/// Code actions: inferred annotations, quickfixes and the rewriting of old forms.
+namespace emela.lsp.tests.server.actions
+
+priv fn app(main: str) -> Vec<(str, str)> {
+    [("/app/Pome.toml", ""), (emela.lsp.tests.server.MAIN, main.clone())]
+}
+
+/// One action with one edit inserting `text` at `at`.
+priv fn action(title: str, at: (u32, u32), text: str) -> Option<Vec<emela.lsp.tests.server.Action>> {
+    .Some([emela.lsp.tests.server.Action { title: title.clone(), edits: [(emela.lsp.tests.server.range(at, at), text.clone())] }])
+}
+
+/// `a <= b` for positions (the Rust `PartialOrd` of `lsp::Position`).
+priv fn position_le(a: blsp.Position, b: blsp.Position) -> bool {
+    a.line < b.line || (a.line == b.line && a.character <= b.character)
+}
+
+/// The edits of an action to `MAIN`.
+priv fn edits_of(action: blsp.CodeAction) -> Vec<blsp.TextEdit> {
+    let changes = (action.edit ?? blsp.WorkspaceEdit {}).changes ?? Map.new()
+    changes.lookup(emela.lsp.tests.server.uri(emela.lsp.tests.server.MAIN)) ?? []
+}
+
+/// Inserts inferred results into omitted annotations (spec 4.5).
+test "code_action_inserts_inferred_annotations" {
+    let files = [
+        ("/app/Pome.toml", ""),
+        ("/app/src/main.emel", "import Errs.{NotFound}\nimport Other\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn find(id: Int) {\n  if id > 0 { id } else { fail NotFound(id:) }\n}\n\nfn greet() {\n  log = use Logger\n  log.info(\"hi\")\n}\n\nfn both(id: Int) -> Int {\n  (use Logger).info(\"x\")\n  id\n}\n\nfn other() {\n  fail Other.Hidden(n: 1)\n}\n\nfn apply[A](f: fn() -> A) {\n  f()\n}\n"),
+        ("/app/src/errs.emel", "pub error NotFound(id: Int)\n"),
+        ("/app/src/other.emel", "pub error Hidden(n: Int)\n"),
+    ]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().code_action_provider.is_some()
+        let m = emela.lsp.tests.server.MAIN
+        // The return type and the inferred E are added together.
+        assert client.code_actions(m, (7, 4), (7, 4))? == action("Add inferred `-> Int fails NotFound`", (7, 16), " -> Int fails NotFound")
+        // Inferred R.
+        assert client.code_actions(m, (11, 0), (11, 0))? == action("Add inferred `-> () uses { Logger }`", (11, 10), " -> () uses { Logger }")
+        // With a return type present, only `uses` is added, after the return type.
+        assert client.code_actions(m, (16, 5), (16, 5))? == action("Add inferred `uses { Logger }`", (16, 23), " uses { Logger }")
+        // Errors that cannot be written unqualified are not added.
+        assert client.code_actions(m, (21, 4), (21, 4))? == .Some([])
+        // The invisible sets of function arguments are not written (they are implicitly added to
+        // written clauses).
+        assert client.code_actions(m, (25, 4), (25, 4))? == action("Add inferred `-> A`", (25, 25), " -> A")
+        // Not offered inside a body.
+        assert client.code_actions(m, (8, 4), (8, 4))? == .Some([])
+        client.shutdown()
+    }
+}
+
+/// A tuple of one element cannot be written (E1103, `[data.tuple]`), so no annotation that
+/// mentions one is added. The other function shows that actions are still offered in a file with
+/// that syntax error.
+test "code_action_does_not_write_a_tuple_of_one_element" {
+    let files = app("fn one() {\n  (1,)\n}\n\nfn pair() {\n  (1, 2)\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert client.code_actions(emela.lsp.tests.server.MAIN, (0, 4), (0, 4))? == .Some([])
+        assert client.code_actions(emela.lsp.tests.server.MAIN, (4, 4), (4, 4))? == action("Add inferred `-> (Int, Int)`", (4, 9), " -> (Int, Int)")
+        client.shutdown()
+    }
+}
+
+test "quickfixes_link_only_the_diagnostic_at_the_requested_range" {
+    let main = "enum Color { Red, Blue }\nfn color(x: Color) -> Int { x match { Red -> 1 } }\nfn first(count: Int) -> Int { cout }\nfn second(total: Int) -> Int { tota }\ntrait Show { fn show(self) -> String }\nimpl Color: Show {}\n"
+    let files = app(main)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E2101", "E2101", "W2102", "E3102", "E3301"]
+        let .Some(.Options(options)) = emela.lsp.capabilities().code_action_provider else {
+            std.r#test.fail_msg("code action options")
+            return
+        }
+        assert (options.code_action_kinds ?? []).contains(blsp.CodeActionKind.QUICKFIX)
+        let cases: Vec<((u32, u32), str, str)> = [
+            ((1, 28), "E3102", "Blue -> todo()"),
+            ((2, 30), "E2101", "count"),
+            ((3, 31), "E2101", "total"),
+            ((5, 1), "E3301", "fn show(self) { todo() }"),
+        ]
+        for (at, code, inserted) in cases {
+            let actions = client.quickfixes(emela.lsp.tests.server.MAIN, at, at)?
+            std.r#test.assert_msg(actions.len() == 1, "at ${at.0}:${at.1}")
+            let a = actions[0]
+            let diagnostic = (a.diagnostics ?? [])[0]
+            assert diagnostic.code == .Some(.String(code.clone()))
+            assert position_le(diagnostic.range.start, blsp.Position.new(at.0, at.1))
+            assert !position_le(diagnostic.range.end, blsp.Position.new(at.0, at.1))
+            let edits = edits_of(a)
+            assert edits.len() == 1
+            assert edits[0].new_text.contains(inserted)
+        }
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (1, 0), (1, 0))?.is_empty()
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (1, 0), (6, 0))?.len() == 4
+        // The snapshot is rechecked even when the client echoes no diagnostics.
+        client.open(emela.lsp.tests.server.MAIN, 1, main)
+        client.change(emela.lsp.tests.server.MAIN, 2, main.replace("cout", "count"))
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (2, 30), (2, 30))?.is_empty()
+        client.shutdown()
+    }
+}
+
+test "impl_stubs_are_quickfixes_linked_to_published_diagnostics" {
+    let main = "type User(id: Int)\ntrait Label {\n  fn show(self) -> String\n  fn merge(self, other: Self) -> Self\n  fn default(self) -> Int { 1 }\n}\nimpl User: Label {\n  fn show(self) { \"user\" }\n}\nimpl Int: Label {}\n"
+    let files = app(main)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E3301", "E3301"]
+        assert published.diagnostics[0].range == emela.lsp.tests.server.range((6, 0), (6, 16))
+        assert published.diagnostics[1].range == emela.lsp.tests.server.range((9, 0), (9, 15))
+        let document = "{\"uri\":${std.json.encode<str>(emela.lsp.tests.server.uri(emela.lsp.tests.server.MAIN))}}"
+        let id = client.request(blsp.method.CODE_ACTION, "{\"textDocument\":$document,\"range\":${emela.lsp.tests.server.range_json((6, 0), (6, 0))},\"context\":{\"diagnostics\":[]}}")
+        let actions = client.result<Vec<blsp.CodeAction>>(id)?
+        assert actions.len() == 1
+        assert actions[0].kind == .Some(blsp.CodeActionKind.QUICKFIX)
+        // The old header refactoring is not offered alongside the quickfix.
+        let id = client.request(blsp.method.CODE_ACTION, "{\"textDocument\":$document,\"range\":${emela.lsp.tests.server.range_json((6, 0), (6, 0))},\"context\":{\"diagnostics\":[],\"only\":[\"refactor.rewrite\"]}}")
+        let actions = client.result<Vec<blsp.CodeAction>>(id)?
+        assert actions.is_empty()
+        assert published.diagnostics[0].message == "incomplete impl: missing methods `merge`"
+        assert published.diagnostics[1].message == "incomplete impl: missing methods `show`, `merge`"
+        let ats: Vec<(u32, u32)> = [(6, 0), (6, 5), (6, 15)]
+        for at in ats {
+            let actions = client.quickfixes(emela.lsp.tests.server.MAIN, at, at)?
+            assert actions.len() == 1
+            assert actions[0].title == "Implement missing trait methods"
+            assert actions[0].diagnostics == .Some([published.diagnostics[0].clone()])
+            let edits = edits_of(actions[0])
+            assert edits.len() == 1
+            assert edits[0].new_text == "\n  fn merge(self, other) { todo() }"
+        }
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (6, 5), (6, 18))?.len() == 1
+        let outside: Vec<(u32, u32)> = [(6, 19), (6, 20), (6, 21), (7, 2), (7, 18), (8, 0), (8, 1)]
+        for at in outside {
+            std.r#test.assert_msg(client.quickfixes(emela.lsp.tests.server.MAIN, at, at)?.is_empty(), "at ${at.0}:${at.1}")
+        }
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (6, 20), (8, 1))?.is_empty()
+        let actions = client.quickfixes(emela.lsp.tests.server.MAIN, (9, 0), (9, 0))?
+        assert actions.len() == 1
+        let edits = edits_of(actions[0])
+        assert edits[0].new_text.contains("fn show(self) { todo() }")
+        assert edits[0].new_text.contains("fn merge(self, other) { todo() }")
+        assert !edits[0].new_text.contains("fn default")
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (6, 0), (10, 0))?.len() == 2
+        client.open(emela.lsp.tests.server.MAIN, 1, main)
+        client.change(emela.lsp.tests.server.MAIN, 2, main.replace("fn merge(self, other: Self) -> Self", "fn merge(self, other: Self) -> Self { self }"))
+        assert client.quickfixes(emela.lsp.tests.server.MAIN, (6, 0), (6, 0))?.is_empty()
+        client.shutdown()
+    }
+}
+
+test "quickfixes_insert_imports_and_extend_effect_and_error_annotations" {
+    let files = [
+        ("/app/Pome.toml", ""),
+        (emela.lsp.tests.server.MAIN, "error Missing\neffect Log { fn log() -> () }\nfn io() -> () { Io.print(\"hi\") }\nfn fails() -> () uses {} { fail Missing }\nfn effects() -> () uses {} {\n  log <- Log\n  log.log()\n}\n"),
+        ("/app/src/io.emel", "pub fn print(s: String) -> () {}\n"),
+    ]
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E2101", "E3201", "E4301"]
+        let cases: Vec<((u32, u32), str, str)> = [
+            ((2, 16), "E2101", "import Io\n"),
+            ((3, 27), "E3201", " fails Missing"),
+            ((6, 4), "E4301", "uses { Log }"),
+        ]
+        for (at, code, inserted) in cases {
+            let actions = client.quickfixes(emela.lsp.tests.server.MAIN, at, at)?
+            std.r#test.assert_msg(actions.len() == 1, "at ${at.0}:${at.1}")
+            assert (actions[0].diagnostics ?? [])[0].code == .Some(.String(code.clone()))
+            assert edits_of(actions[0])[0].new_text == inserted
+        }
+        client.shutdown()
+    }
+}
+
+/// The old impl and handler heads come with quick fixes that rewrite them (E1402, E1403).
+test "old_forms_have_rewriting_quickfixes" {
+    let files = app("trait Label { fn label(self) -> String }\nimpl Label for Int {\n  fn label(self) { \"n\" }\n}\neffect Log { fn log() -> () }\nhandler Quiet implements Log {\n  fn log() { () }\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E1402", "E1403"]
+        let cases: Vec<((u32, u32), str)> = [((1, 0), "impl Int: Label"), ((5, 14), ":")]
+        for (at, expected) in cases {
+            let actions = client.quickfixes(emela.lsp.tests.server.MAIN, at, at)?
+            std.r#test.assert_msg(actions.len() == 1, "at ${at.0}:${at.1}")
+            assert edits_of(actions[0])[0].new_text == expected
+        }
+        client.shutdown()
+    }
+}
+
+/// The old form of an anonymous function comes with a quick fix that rewrites it (E1405,
+/// `[fn.decl]`), and the inlay hint of a parameter type stays on the new form (`|x: Int|`).
+test "old_lambda_has_a_rewriting_quickfix" {
+    let files = app("fn f(xs: List[Int]) -> List[Int] {\n  List.map(xs, fn(x) { x + 1 })\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["E1405"]
+        let actions = client.quickfixes(emela.lsp.tests.server.MAIN, (1, 15), (1, 15))?
+        assert actions.len() == 1
+        assert actions[0].title == "Rewrite as `|x| ...`"
+        assert edits_of(actions[0])[0].new_text == "|x| x + 1"
+        client.shutdown()
+    }
+}
+
+/// A guard written after `if` is published as a warning (W1401) with a quick fix that replaces
+/// `if` with `where` (`[lsp.code-action]`).
+test "guard_after_if_has_a_rewriting_quickfix" {
+    let files = app("fn f(o: Option[Int]) -> Int {\n  o match {\n    Some(x) if x > 0 -> x\n    _                -> 0\n  }\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let published = client.diagnostics()
+        assert emela.lsp.tests.server.codes(published) == ["W1401"]
+        assert published.diagnostics[0].severity == .Some(blsp.DiagnosticSeverity.WARNING)
+        let actions = client.quickfixes(emela.lsp.tests.server.MAIN, (2, 12), (2, 12))?
+        assert actions.len() == 1
+        assert actions[0].title == "Replace `if` with `where`"
+        let edits = edits_of(actions[0])
+        assert edits.len() == 1
+        assert edits[0].new_text == "where"
+        assert edits[0].range.start == blsp.Position.new(2, 12)
+        assert edits[0].range.end == blsp.Position.new(2, 14)
+        client.shutdown()
+    }
+}
