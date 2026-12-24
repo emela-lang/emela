@@ -1788,9 +1788,9 @@ fn decl_sets(program: &Program) -> DeclSets {
             .chain(h.init_params.iter().filter_map(|p| p.ty));
         let kinds = classify_fn_sets(program, &sets, &params, types, Some(&effects));
         if kinds.iter().any(Option::is_some) {
-            // A set type parameter of the effect may appear only in the `fails` of an operation,
-            // or in none (the `E` and `R` of `Generator`, `[api.std.generator]`). The init of its
-            // handler decides it then.
+            // A set type parameter of the effect may appear only in the `fails` of an operation
+            // (the `E` of `Generator`, `[api.std.generator]`). The init of its handler decides it
+            // then.
             for effect in &h.effects {
                 let Res::Def(e) = effect.res else { continue };
                 let Some(own) = sets.get(e).cloned() else {

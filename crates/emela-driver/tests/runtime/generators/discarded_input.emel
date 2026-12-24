@@ -1,0 +1,33 @@
+# The input of a `yield` whose value is discarded (`[api.std.generator]`).
+import Std.Generator.{Generator, Yield}
+import Std.Seq
+
+effect Log { suspend fn log(n: Int) -> () }
+
+handler Yielding: Log {
+  fn log(n) { yield n }
+}
+
+fn inferred(n: Int) {
+  yield n
+  yield n + 1
+}
+
+fn main() {
+  for x <- {
+    with l = Yielding {
+      l.log(1)
+      l.log(2)
+    }
+  } { dbg(x) }
+  dbg(Seq.to_list(|| inferred(3)))
+  # The input that `next` gives fixes the others.
+  with g = Generator(|n: Int| {
+    yield n
+    yield n + 1
+  }) {
+    dbg(g.next(1))
+    dbg(g.next(2))
+    ()
+  }
+}

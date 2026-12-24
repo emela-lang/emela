@@ -332,7 +332,7 @@ class $Root {
 class $Fiber {
   constructor(root, scope) {
     this.root = root;
-    // The `$Scope` it was forked into; null for the root fiber.
+    // The `$Scope` it was forked into, or the `$Generator` whose body it runs; null for the root fiber.
     this.scope = scope;
     // The main continuation's wait while it is suspended.
     this.wait = null;
@@ -346,8 +346,9 @@ class $Fiber {
     this.holds = 0;
     // The number of scopes whose body runs on this fiber (the depth of the next one).
     this.scopes = 0;
-    // The innermost generator whose body runs on this fiber (`$Generator`).
-    this.generator = null;
+    // The `yield` it is stopped at (an entry of `$Generator#values`), and the generator whose `next` it waits for.
+    this.stopped = null;
+    this.nexting = null;
     // The run-time scope of a background whose release waits for its tasks on this fiber.
     this.waiting = null;
     // Once it ended: `{ ok, value }`, and the cause (a `$Cause`, or null when it returned a value).
@@ -415,7 +416,14 @@ class $Fiber {
     this.pending.push(target);
     // The release of a background that waits for its tasks passes the interruption on to them (11.3).
     if (this.waiting !== null) this.waiting.interruptedWhileWaiting();
-    if (this.holds > 0 || !$reachable(target)) return;
+    if (this.holds > 0) return;
+    // The body of a scope that is stopped at a `yield` unwinds when the generator continues (`$Generator#go`).
+    if (target !== null && $isStopped(this)) return;
+    this.unwindWait();
+  }
+
+  // Unwinds the wait of the main continuation by the outermost pending interruption.
+  unwindWait() {
     const wait = this.wait;
     if (wait === null || !wait.live) return;
     $drop(this.root, wait, () => $step(this.root, this, wait.gen, wait.end, "throw", this.deliver()));
@@ -426,14 +434,12 @@ class $Fiber {
   // earlier is still unwinding (code that caught a failure on the way, such as an escape of a `$Fail` an inner
   // scope returned, is unwound again).
   interrupting() {
-    return (
-      this.holds === 0 && (this.unwinding || this.pending.some($reachable) || [...this.unwinds].some($reachable))
-    );
+    return this.holds === 0 && (this.pending.length > 0 || this.unwinding || this.unwinds.size > 0);
   }
 
   // Whether an interruption delivered to this fiber is unwinding it.
   isUnwinding() {
-    return this.unwinding || this.unwinds.size > 0 || $closing(this);
+    return this.unwinding || this.unwinds.size > 0;
   }
 
   // Takes the outermost interruption (pending or unwinding) and returns the exception that unwinds it.
@@ -441,7 +447,7 @@ class $Fiber {
     let target = null;
     if (!this.unwinding && !this.pending.includes(null)) {
       for (const scope of [...this.pending, ...this.unwinds]) {
-        if ($reachable(scope) && (target === null || scope.depth < target.depth)) target = scope;
+        if (target === null || scope.depth < target.depth) target = scope;
       }
     }
     if (target === null) {
@@ -638,13 +644,6 @@ function $advance(root, fiber, gen, end, mode, input) {
       input = new $Interrupted();
       continue;
     }
-    // The generator it belongs to does not run on this fiber: a task started in its body, or an implementation of an
-    // operation the body called.
-    if (request instanceof $Yield) {
-      mode = "throw";
-      input = new $Defect("`yield` was called outside the task that runs its generator");
-      continue;
-    }
     const closing = request instanceof $FiberRequest && request.closing;
     const wait = { gen, end, fiber, live: true, closing, controller: undefined, onDrop: undefined, unwindImpl: undefined };
     const suspend = () => {
@@ -821,8 +820,6 @@ class $Scope {
   constructor(fiber, background) {
     this.fiber = fiber;
     this.depth = fiber.scopes;
-    // The generator whose body opened it, or null.
-    this.generator = fiber.generator;
     // A background: its tasks are not interrupted when the body ends or a task fails.
     this.background = background;
     // Tasks that have not ended.
@@ -1003,7 +1000,7 @@ function* $attemptGen(gen) {
 // While the fiber unwinds by an interruption, a defect (a release that failed on the way) is not caught either: it
 // stays the fiber's result (14.4).
 function $attemptCaught(error) {
-  if ($isInterrupted(error) || ($current === null ? $closing($outside) : $current.isUnwinding())) throw error;
+  if ($isInterrupted(error) || $current?.isUnwinding()) throw error;
   return $exit(1, new $Cause($CAUSE_DIE, error));
 }
 
@@ -1057,62 +1054,115 @@ export function $poll(d) {
 
 // ---- Generators (`[api.std.generator]`) ----
 //
-// The body of a Generator is a JS generator that `$generatorNext` steps by itself. Requests to the scheduler pass
-// through it to the fiber that called `next`, so the body waits, and is interrupted, as a part of that fiber. Its own
-// `$Yield` stops it instead: `next` returns and keeps the JS generator. A `yield` to an outer generator passes through
-// too, and stops this one while it runs.
-
-// The state of the running generators outside the scheduler (`$syncGenerator`), where there is no fiber.
-const $outside = { generator: null, holds: 0 };
-
-const $GEN_NEW = 0;
-const $GEN_STOPPED = 1;
-const $GEN_RUNNING = 2;
-const $GEN_ENDED = 3;
+// The body of a Generator runs on a fiber of its own, like the tasks started inside it. `yield` and `next` are requests
+// that wait in two first-in first-out lines: `values` (code stopped at a `yield` whose value no `next` has returned)
+// and `callers` (calls of `next` that have not returned). Only the first caller is served: it continues the code that
+// yielded the value returned last, and takes the first value that waits, or the end of the body.
+//
+// The body is stepped inside the call of `next`, not through the queue, so a `next` whose body only yields returns
+// without letting other fibers run.
 
 class $Generator {
   constructor(driver) {
     this.driver = driver;
-    this.state = $GEN_NEW;
-    // The JS generators of the body: its own, and above it those of the implementations of suspend fn operations that
-    // it called and that have not ended (`$run`).
-    this.gens = [];
-    // While it runs: the generator whose body called `next`, and the fiber's holds there.
-    this.outer = null;
-    this.base = 0;
-    // While it is stopped: the innermost generator that was running, and the holds taken in the body (a `yield` in a
-    // release).
-    this.inner = this;
-    this.holds = 0;
-    // It is being closed: the body unwinds as interrupted.
-    this.closing = false;
-    this.result = undefined;
+    // The scheduler of the function that made it, or null outside one.
+    this.home = $current?.root ?? null;
+    // The scheduler the body runs on, from the first `next`.
+    this.root = null;
+    // The fiber of the body, from the first `next`.
+    this.fiber = null;
+    // `{ fiber, input, started, wake, now }` in the order in which `next` was called.
+    this.callers = new $Line();
+    // `{ generator, fiber, value, wake }` in the order in which they were yielded.
+    this.values = new $Line();
+    // The entry of `values` that `next` returned last; its code is stopped until the next `next`.
+    this.last = null;
+    this.serving = false;
+    // Called when the body ends, while the release waits for it.
+    this.closer = null;
+  }
+
+  // Serves the callers at the front while there is something to give them.
+  serve() {
+    if (this.serving) return;
+    this.serving = true;
+    try {
+      while (this.callers.length > 0) {
+        const caller = this.callers.front();
+        const end = this.fiber?.result;
+        if (end === undefined && !caller.started) {
+          caller.started = true;
+          this.go(caller.input);
+        } else if (this.values.length > 0) {
+          this.last = this.values.shift();
+          this.callers.shift();
+          caller.give("next", { $tag: 0, $0: this.last.value });
+        } else if (end !== undefined) {
+          this.callers.shift();
+          if (end.ok) caller.give("next", $None);
+          else caller.give("throw", $isInterrupted(end.value) ? new $Interrupted() : end.value);
+        } else {
+          return;
+        }
+      }
+    } finally {
+      this.serving = false;
+    }
+  }
+
+  // Runs the body, or the code whose value was returned last, with `input` until it suspends. Neither runs when the
+  // code that yielded was interrupted, or the `next` before this one was interrupted before it returned: the body is
+  // still running then.
+  go(input) {
+    if (this.fiber === null) {
+      this.fiber = new $Fiber(this.root, this);
+      this.fiber.begin(() => this.driver(this, input));
+      return;
+    }
+    const entry = this.last;
+    if (entry === null) return;
+    this.last = null;
+    entry.fiber.stopped = null;
+    // A scope around the `yield` failed while it was stopped: the outermost one unwinds instead (`$Fiber#interrupt`).
+    let unwind = null;
+    for (let fiber = entry.fiber; fiber !== null; fiber = fiber === this.fiber ? null : $nextOf(fiber)) {
+      if (fiber.pending.length > 0 && fiber.holds === 0) unwind = fiber;
+    }
+    if (unwind !== null) {
+      unwind.unwindWait();
+      return;
+    }
+    const prev = $current;
+    $current = entry.fiber;
+    try {
+      entry.wake("next", input);
+    } finally {
+      $current = prev;
+    }
+  }
+
+  // The body ended (the generator is the scope of its fiber). The tasks started inside it ended before.
+  childEnded() {
+    this.closer?.();
+    this.serve();
   }
 }
 
-// `yield value`: caught by the `$run` of its generator. Only one that finds no such generator reaches `$advance`.
-class $Yield {
-  constructor(generator, value) {
-    this.generator = generator;
-    this.value = value;
-  }
+// The fiber that waits in the `next` that runs the body of a generator on `fiber`, or null.
+function $nextOf(fiber) {
+  const g = fiber.scope;
+  return g instanceof $Generator && g.callers.length > 0 ? g.callers.front().fiber : null;
 }
 
-// Whether an interruption of `scope` (null for the whole fiber) can unwind the fiber now. The body of a scope opened in
-// a stopped generator is not on the fiber's stack, so it is unwound once the generator continues.
-function $reachable(scope) {
-  for (let g = scope === null ? null : scope.generator; g !== null; g = g.outer) {
-    if (g.state !== $GEN_RUNNING) return false;
+// Whether `fiber` is stopped at a `yield`, or waits in a `next` of a generator whose body is (a `yield` to an outer
+// generator).
+function $isStopped(fiber) {
+  for (;;) {
+    if (fiber.stopped !== null) return true;
+    const inner = fiber.nexting?.fiber;
+    if (inner === undefined || inner === null) return false;
+    fiber = inner;
   }
-  return true;
-}
-
-// Whether a generator running on `fiber` is being closed.
-function $closing(fiber) {
-  for (let g = fiber.generator; g !== null; g = g.outer) {
-    if (g.closing) return true;
-  }
-  return false;
 }
 
 // The init of the built-in handler `Generator`. `driver(generator, input)` calls the body.
@@ -1120,190 +1170,122 @@ export function $generator(driver) {
   return new $Generator(driver);
 }
 
+// `yield value`: the value goes to the end of the line, and the code stops until the `next` after the one that
+// returns it.
 export function $yield(generator, value) {
-  return new $Yield(generator, value);
-}
-
-// `next(input)`: `Some` of what the body yields, or `None` once it ended (its value is `$generatorResult`).
-export function* $generatorNext(g, input) {
-  if (g.state === $GEN_ENDED) throw new $Defect("Generator.next was called on a generator that has ended");
-  if (g.state === $GEN_RUNNING) throw new $Defect("Generator.next was called on a generator that is running");
-  const stopped = yield* $run(g, "next", input);
-  return stopped === undefined ? $None : { $tag: 0, $0: stopped.value };
-}
-
-// The value (or the `$Fail`) the body ended with.
-export function $generatorResult(g) {
-  const result = g.result;
-  g.result = undefined;
-  return result;
-}
-
-// The release: a stopped body is unwound as interrupted, which runs the releases of its withs. How it ends is
-// discarded, except a defect of one of them, which is a defect of this release.
-export function* $generatorClose(g) {
-  if (g.state !== $GEN_STOPPED) {
-    g.state = $GEN_ENDED;
-    return undefined;
-  }
-  g.closing = true;
-  try {
-    yield* $run(g, "throw", new $Interrupted());
-  } catch (error) {
-    if (!$isInterrupted(error)) throw error;
-  }
-  g.result = undefined;
-  return undefined;
-}
-
-// Runs the body until its next `$Yield` (returned) or its end (undefined, with `g.result` set).
-//
-// The implementation of a suspend fn operation that the body calls runs here, on top of the body, and not as a separate
-// continuation (`$performOp`): a `yield` in it stops the body too, and an interruption unwinds it before its caller.
-function* $run(g, mode, input) {
-  const fiber = $current ?? $outside;
-  const gens = g.gens;
-  g.outer = fiber.generator;
-  g.base = fiber.holds;
-  fiber.generator = g.inner;
-  fiber.holds += g.holds;
-  const fresh = g.state === $GEN_NEW;
-  g.state = $GEN_RUNNING;
-  let running = true;
-  try {
-    if (fresh) {
-      const r = g.driver(g, input);
-      if (!$isGenerator(r)) {
-        g.result = r;
-        return undefined;
-      }
-      gens.push(r);
-      input = undefined;
-    } else if (mode === "next" && $interrupting(fiber)) {
-      // `yield` is a suspension point: a scope of the body was interrupted while it was stopped.
-      mode = "throw";
-      input = fiber.deliver();
-    }
-    for (;;) {
-      let r;
-      try {
-        r = gens[gens.length - 1][mode](input);
-      } catch (error) {
-        gens.pop();
-        if (gens.length === 0) throw error;
-        mode = "throw";
-        input = error;
-        continue;
-      }
-      if (r.done) {
-        gens.pop();
-        if (gens.length === 0) {
-          g.result = r.value;
-          return undefined;
-        }
-        mode = "next";
-        input = r.value;
-        continue;
-      }
-      const request = r.value;
-      if (g.closing && fiber.holds === g.base) {
-        // Code that went on after the unwinding was caught on the way is unwound again (`$Fiber#interrupting`).
-        mode = "throw";
-        input = new $Interrupted();
-        continue;
-      }
-      if (request instanceof $Yield && request.generator === g) {
-        if (g.closing) {
-          mode = "throw";
-          input = new $Defect("`yield` was called while its generator was closing");
-          continue;
-        }
-        running = false;
-        g.state = $GEN_STOPPED;
-        g.inner = fiber.generator;
-        g.holds = fiber.holds - g.base;
-        return request;
-      }
-      if (request instanceof $Perform) {
-        if ($interrupting(fiber)) {
-          mode = "throw";
-          input = fiber.deliver();
-        } else {
-          gens.push($implementation(request));
-          mode = "next";
-          input = undefined;
-        }
-        continue;
-      }
-      try {
-        input = yield request;
-        mode = "next";
-      } catch (error) {
-        input = error;
-        mode = "throw";
-      }
-    }
-  } finally {
-    if (running) g.state = $GEN_ENDED;
-    fiber.generator = g.outer;
-    fiber.holds = g.base;
-  }
-}
-
-function $interrupting(fiber) {
-  return fiber !== $outside && fiber.interrupting();
-}
-
-// Runs the implementation of a suspend fn operation to its end in the caller, and returns the value it resumed with or
-// its failure. One that ended without calling resume (the deprecated form) waits until it is called.
-function* $implementation(request) {
-  const where = request.op?.$where ?? "a suspend operation";
-  let resumed = false;
-  let value;
-  let waiting = null;
-  const end = yield* $maybe(
-    request.op(...request.args, (v) => {
-      if (resumed) throw new $Defect(`resume called twice in ${where}`);
-      resumed = true;
-      value = v;
-      waiting?.("next", v);
-      return undefined;
-    }),
-  );
-  if (end instanceof $Fail) {
-    if (resumed) throw new $Defect(`${where} failed after resume: ${end[Symbol.for("emela.fail")]()}`);
-    return end;
-  }
-  if (resumed) return value;
-  return yield new $FiberRequest((_, wake) => {
-    if (resumed) return { mode: "next", value };
-    waiting = wake;
+  return new $FiberRequest((fiber, wake, wait) => {
+    const entry = { generator, fiber, value, wake };
+    fiber.stopped = entry;
+    generator.values.push(entry);
+    wait.onDrop = () => {
+      fiber.stopped = null;
+      if (generator.last === entry) generator.last = null;
+      else generator.values.remove(entry);
+    };
+    // Once this wait is in place: a second caller may continue this code at once.
+    if (!generator.serving) fiber.root.queue.push(() => generator.serve());
     return undefined;
   });
 }
 
-// Runs `gen` (`$generatorNext` or `$generatorClose`) in a function that does not suspend. A body that only yields needs
-// no scheduler; the first request of another kind hands the rest to `$sync`.
-export function $syncGenerator(gen) {
-  let r = gen.next();
-  while (!r.done && r.value === $PAUSE) r = gen.next();
-  if (r.done) return r.value;
-  return $sync($resumeAt(gen, r));
+// Starts to wait for `next(input)`. Returns the caller, whose `now` is what to continue with if it is known already.
+function $callNext(g, fiber, input, wake) {
+  let waiting = false;
+  const caller = {
+    fiber,
+    input,
+    started: false,
+    now: undefined,
+    give(mode, value) {
+      if (fiber !== null) fiber.nexting = null;
+      if (waiting) wake(mode, value);
+      else caller.now = { mode, value };
+    },
+  };
+  if (fiber !== null) fiber.nexting = g;
+  g.callers.push(caller);
+  g.serve();
+  waiting = true;
+  return caller;
 }
 
-function* $resumeAt(gen, r) {
-  while (!r.done) {
-    let mode = "next";
-    let input;
-    try {
-      input = yield r.value;
-    } catch (error) {
-      mode = "throw";
-      input = error;
-    }
-    r = gen[mode](input);
+// `next(input)`: `Some` of what was yielded, or `None` once the body ended (its value is `$generatorResult`). A call
+// that is interrupted leaves the line. The body goes on, and what it yields is returned by the next call.
+export function* $generatorNext(g, input) {
+  if (g.home !== $current.root) return $generatorNextSync(g, input);
+  g.root ??= g.home;
+  return yield new $FiberRequest((fiber, wake, wait) => {
+    // What it was given is not lost to an interruption that arrives before it continues.
+    const caller = $callNext(g, fiber, input, (mode, value) => wake(mode === "next" ? "served" : mode, value));
+    wait.onDrop = () => {
+      fiber.nexting = null;
+      g.callers.remove(caller);
+      g.serve();
+    };
+    return caller.now;
+  });
+}
+
+// The value (or the `$Fail`) the body ended with.
+export function $generatorResult(g) {
+  return g.fiber.result.value;
+}
+
+// The release: a body that has not ended is unwound as interrupted, which ends its tasks and runs the releases of its
+// withs. How it ends is discarded, except a defect of one of them, which is a defect of this release.
+export function* $generatorClose(g) {
+  if (g.fiber === null) return undefined;
+  if (g.root !== $current.root) return $generatorCloseSync(g);
+  if (g.fiber.result !== undefined) return undefined;
+  const fiber = $current;
+  fiber.holds++;
+  try {
+    yield new $FiberRequest((_, wake) => {
+      g.closer = () => wake("next", undefined);
+      g.fiber.interrupt(null);
+      return undefined;
+    }, true);
+  } finally {
+    fiber.holds--;
   }
-  return r.value;
+  return $closed(g);
+}
+
+function $closed(g) {
+  const { ok, value } = g.fiber.result;
+  if (!ok && !$isInterrupted(value)) throw value;
+  return undefined;
+}
+
+// `next(input)` in a function that does not suspend. The body has a scheduler of its own, which lives across the calls
+// and never waits: a body that waits for something that is not there on the spot is unwound (`$sync`).
+export function $generatorNextSync(g, input) {
+  if (g.root === null) {
+    g.root = new $Root(() => {});
+    g.root.sync = true;
+    $roots.delete(g.root);
+  }
+  const root = g.root;
+  let now;
+  root.schedule(() => {
+    const caller = $callNext(g, null, input, (mode, value) => {
+      now = { mode, value };
+    });
+    now ??= caller.now;
+  });
+  while (now === undefined && root.waits.size > 0) root.interrupt();
+  if (now === undefined) throw new $Interrupted();
+  if (now.mode === "throw") throw now.value;
+  return now.value;
+}
+
+export function $generatorCloseSync(g) {
+  if (g.fiber === null || g.fiber.result !== undefined) return undefined;
+  const root = g.root;
+  root.schedule(() => g.fiber.interrupt(null));
+  while (g.fiber.result === undefined && root.waits.size > 0) root.interrupt();
+  if (g.fiber.result === undefined) throw new $Interrupted();
+  return $closed(g);
 }
 
 // ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
@@ -1567,13 +1549,13 @@ export function $causeRaise(c) {
 
 // Marks the start of a release that may suspend: the current fiber is not interrupted until `$unhold` (11.4).
 export function $hold() {
-  const fiber = $current ?? $outside;
-  fiber.holds++;
+  const fiber = $current;
+  if (fiber !== null) fiber.holds++;
   return fiber;
 }
 
 export function $unhold(fiber) {
-  fiber.holds--;
+  if (fiber !== null) fiber.holds--;
 }
 
 // ---- Releasing handlers (spec 8.4, 8.6, 14.2, 14.4) ----

@@ -180,10 +180,7 @@ impl Lower<'_, '_> {
                 }
                 ExprKind::List { elems, rest }
             }
-            CALL_EXPR => {
-                let call = self.call(node);
-                self.list_each(call)
-            }
+            CALL_EXPR => self.call(node),
             FIELD_EXPR => self.field(node),
             PREFIX_EXPR => {
                 let op = match node.first_token().map(|t| t.kind()) {
