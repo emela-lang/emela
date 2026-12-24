@@ -127,7 +127,7 @@ override any of them. The groups are split by meaning:
 | `emelaStructure` | `type` `enum` `error` `trait` | `Keyword` |
 | `emelaEffectDecl` | `effect` `handler` `layer` | `Keyword` |
 | `emelaEffect` | `use` `with` | `Statement` |
-| `emelaStorageClass` | `pub` `opaque` `suspend` | `Keyword` |
+| `emelaStorageClass` | `pub` `opaque` `suspend` `pure`（`fn` の前） | `Keyword` |
 | `emelaInclude` | `import` | `Include` |
 | `emelaConditional` | `if` `else` `match` | `Conditional` |
 | `emelaException` | `fail` `escape` | `Exception` |

@@ -137,8 +137,10 @@ module.exports = grammar({
 
     visibility: _ => seq('pub', optional('opaque')),
 
+    // `pure` is a contextual keyword of a top-level external fn ([kw.contextual], [ext.decl]).
     function_declaration: $ => seq(
       optional($._modifiers),
+      optional('pure'),
       $._function_head,
       optional(field('body', $.block)),
     ),

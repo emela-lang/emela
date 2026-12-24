@@ -219,6 +219,7 @@
   "pub"
   "opaque"
   "suspend"
+  "pure"
 ] @keyword.modifier
 
 "import" @keyword.import
