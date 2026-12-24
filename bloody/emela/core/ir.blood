@@ -1305,19 +1305,36 @@ pub struct LetBinding {
 
 /// Takes the chain of `let`s at the top of `e` apart: returns the bindings, outermost first, and
 /// leaves the innermost body (the first expression that is not a `let`) in `e`.
+///
+/// Moving a child out of an enum cell (`match move`) copies the child, so taking the chain apart
+/// one `let` at a time would copy the rest of the chain at every step. The chain is read through a
+/// view instead, and each value and the innermost body are copied once.
 pub fn Expr.take_lets(mut e: Expr) -> Vec<LetBinding> {
     let lets: Vec<LetBinding> = []
-    while e is .Let { .. } {
-        let old = e.take()
-        e = match move old {
+    if !(e is .Let { .. }) {
+        return lets
+    }
+    let tail = Expr.unit()
+    loop (cur: view Expr = e) {
+        match cur {
             .Let { var, value, body } => {
-                lets.push(LetBinding { var, value })
-                body
+                lets.push(LetBinding { var, value: value.clone() })
+                continue(body)
             }
-            other => other
+            _ => {
+                tail = copy_of(cur)
+                break
+            }
         }
     }
+    e = tail
     lets
+}
+
+/// An owned copy of `e`. (A view's `.clone()` in [[emela.core.Expr.take_lets]] is still a view;
+/// a parameter's is owned.)
+priv fn copy_of(e: Expr) -> Expr {
+    e.clone()
 }
 
 /// Wraps `e` in the bindings [[emela.core.Expr.take_lets]] took, the first outermost.

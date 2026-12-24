@@ -545,7 +545,26 @@ priv fn Walk.next_fn(mut w: Walk) -> Option<emela.core.FnId> {
     (try w.fns.pop()).ok()
 }
 
+/// The Rust function recurses into a `let`'s value and body. A `let` chain is as long as the block
+/// it was lowered from, and Blood's stack holds a few thousand frames, so the chain is walked in a
+/// loop, each value before the body: the order of the recursion.
 priv fn Walk.expr(mut w: Walk, e: emela.core.Expr) {
+    loop (cur: view emela.core.Expr = e) {
+        match cur {
+            .Let { value, body, .. } => {
+                w.expr(value)
+                continue(body)
+            }
+            _ => {
+                w.node(cur)
+                break
+            }
+        }
+    }
+}
+
+/// [[emela.core.lower.Walk.expr]] for an expression that is not a `let`.
+priv fn Walk.node(mut w: Walk, e: emela.core.Expr) {
     match e {
         .Fn { f, .. } => w.fns.push(f)
         .Call { callee: .Direct { f, .. }, .. } => w.fns.push(f)
