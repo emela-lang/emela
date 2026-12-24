@@ -1,0 +1,52 @@
+namespace bwit_parser
+
+// The tests of `ast/toposort.rs`.
+
+priv fn topo_id(name: str) -> ast.Id {
+    ast.Id { name: name.clone(), span: Span {} }
+}
+
+priv fn topo_graph(edges: Vec<(str, Vec<str>)>) -> IndexMap<str, Vec<ast.Id>> {
+    let m: IndexMap<str, Vec<ast.Id>> = IndexMap.new()
+    for e in edges {
+        let deps: Vec<ast.Id> = []
+        for d in e.1 {
+            deps.push(topo_id(d))
+        }
+        let _ = m.insert(e.0.clone(), deps)
+    }
+    m
+}
+
+priv fn topo_sorted(edges: Vec<(str, Vec<str>)>) -> Option<Vec<str>> {
+    let r = try toposort("", topo_graph(edges))
+    r.ok()
+}
+
+priv fn topo_error(edges: Vec<(str, Vec<str>)>) -> Option<ParseError> {
+    let r = try toposort("", topo_graph(edges))
+    r.err()
+}
+
+test "smoke" {
+    let empty: Vec<str> = []
+    assert topo_sorted([]) == .Some(empty)
+    assert topo_error([("a", ["b"])]) is .Some(.ItemNotFound { .. })
+    assert topo_sorted([("a", [])]) == .Some(["a"])
+    assert topo_sorted([("a", []), ("b", ["a"])]) == .Some(["a", "b"])
+    assert topo_sorted([("a", ["b"]), ("b", [])]) == .Some(["b", "a"])
+}
+
+test "cycles" {
+    assert topo_error([("a", ["a"])]) is .Some(.TypeCycle { .. })
+    assert topo_error([("a", ["b"]), ("b", ["c"]), ("c", ["a"])]) is .Some(.TypeCycle { .. })
+}
+
+test "depend_twice" {
+    assert topo_sorted([("b", ["a", "a"]), ("a", [])]) == .Some(["a", "b"])
+}
+
+test "preserve_order" {
+    assert topo_sorted([("a", []), ("b", [])]) == .Some(["a", "b"])
+    assert topo_sorted([("b", []), ("a", [])]) == .Some(["b", "a"])
+}

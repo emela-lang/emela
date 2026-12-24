@@ -1,0 +1,214 @@
+namespace bwit_parser
+
+/// A map that keeps its entries in insertion order and answers by key and by position: the
+/// `IndexMap` of the Rust crate, which `wit-parser` uses for every ordered table (the types and
+/// functions of an interface, the imports of a world). The order is observable (it is the order
+/// of a component's imports and of a dump), so every operation states what it does to it.
+///
+/// `keys` and `values` are public for reading and for changing a value in place
+/// (`m.values[i].docs = ...`); add, remove and reorder entries only through the functions here,
+/// which keep the key index in step.
+pub struct IndexMap<K, V> {
+    pub keys: Vec<K>
+    pub values: Vec<V>
+    priv index: Map<K, u64>
+}
+
+pub fn IndexMap.new<K: Eq + Hash + std.Clone, V>() -> IndexMap<K, V> {
+    IndexMap { keys: [], values: [], index: Map.new() }
+}
+
+pub fn IndexMap.len<K, V>(m: IndexMap<K, V>) -> u64 {
+    m.keys.len()
+}
+
+pub fn IndexMap.is_empty<K, V>(m: IndexMap<K, V>) -> bool {
+    m.keys.is_empty()
+}
+
+/// The position of `k`, if it is a key.
+pub fn IndexMap.get_index_of<K: Eq + Hash + std.Clone, V>(m: IndexMap<K, V>, k: K) -> Option<u64> {
+    if m.index.lookup(k) is .Some(i) {
+        .Some(i)
+    } else {
+        .None
+    }
+}
+
+pub fn IndexMap.contains<K: Eq + Hash + std.Clone, V>(m: IndexMap<K, V>, k: K) -> bool {
+    m.index.contains(k)
+}
+
+/// The value of `k`, borrowed.
+pub fn IndexMap.get_view<K: Eq + Hash + std.Clone, V>(m: IndexMap<K, V>, k: K) -> Option<view V> {
+    if m.index.get_view(k) is .Some(i) {
+        m.values.get_view(i)
+    } else {
+        .None
+    }
+}
+
+/// The value of `k`, cloned.
+pub fn IndexMap.get_cloned<K: Eq + Hash + std.Clone, V: std.Clone>(m: IndexMap<K, V>, k: K) -> Option<V> {
+    if m.index.get_view(k) is .Some(i) {
+        m.values.get_cloned(i)
+    } else {
+        .None
+    }
+}
+
+/// Sets the value of `k`. A new key goes last; an existing key keeps its position and its old
+/// value is answered (`IndexMap::insert`).
+pub fn IndexMap.insert<K: Eq + Hash + std.Clone, V: std.Storable>(mut m: IndexMap<K, V>, move k: K, move v: V) -> Option<V> {
+    if m.index.lookup(k) is .Some(at) {
+        return .Some(std.mem.replace(mut m.values[at], move v))
+    }
+    m.index.insert(k.clone(), m.keys.len())
+    m.keys.push(move k)
+    m.values.push(move v)
+    .None
+}
+
+/// Sets the value of `k` and answers its position (`IndexMap::insert_full`).
+pub fn IndexMap.insert_full<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>, move k: K, move v: V) -> u64 {
+    if m.index.lookup(k) is .Some(at) {
+        m.values[at] = v
+        return at
+    }
+    let at = m.keys.len()
+    m.index.insert(k.clone(), at)
+    m.keys.push(move k)
+    m.values.push(move v)
+    at
+}
+
+/// Removes `k` and shifts the entries after it down by one, keeping the order of the rest
+/// (`IndexMap::shift_remove`).
+pub fn IndexMap.shift_remove<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>, k: K) -> Option<V> {
+    let .Some(at) = m.index.remove(k) else {
+        return .None
+    }
+    let _ = m.keys.try_remove(at)
+    let v = m.values.try_remove(at)
+    for i in at..m.keys.len() {
+        m.index.insert(m.keys[i].clone(), i)
+    }
+    v
+}
+
+/// Removes `k` and moves the last entry into its place (`IndexMap::swap_remove`, which is also
+/// what the deprecated `IndexMap::remove` does).
+pub fn IndexMap.swap_remove<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>, k: K) -> Option<V> {
+    let .Some(at) = m.index.remove(k) else {
+        return .None
+    }
+    let last = m.keys.len() - 1
+    let _ = m.keys.swap_remove(at) catch { NotFound => return .None }
+    let v = m.values.swap_remove(at) catch { NotFound => return .None }
+    if at < last {
+        m.index.insert(m.keys[at].clone(), at)
+    }
+    .Some(v)
+}
+
+/// Moves the entry at `from` to `to`, shifting the entries in between by one
+/// (`IndexMap::move_index`).
+pub fn IndexMap.move_index<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>, from: u64, to: u64) {
+    if from == to {
+        return
+    }
+    let .Some(k) = m.keys.try_remove(from) else {
+        return
+    }
+    let .Some(v) = m.values.try_remove(from) else {
+        return
+    }
+    m.keys.insert(to, move k) catch { NotFound => return }
+    m.values.insert(to, move v) catch { NotFound => return }
+    let lo = std.num.min(from, to)
+    let hi = std.num.max(from, to)
+    for i in lo..hi + 1 {
+        m.index.insert(m.keys[i].clone(), i)
+    }
+}
+
+/// Removes every entry after the first `len` (`IndexMap::truncate`).
+pub fn IndexMap.truncate<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>, len: u64) {
+    while m.keys.len() > len {
+        let .Some(k) = m.keys.try_pop() else {
+            return
+        }
+        let _ = m.index.remove(k)
+        let _ = m.values.try_pop()
+    }
+}
+
+pub fn IndexMap.clear<K: Eq + Hash + std.Clone, V>(mut m: IndexMap<K, V>) {
+    m.keys.clear()
+    m.values.clear()
+    m.index = Map.new()
+}
+
+/// A set that keeps insertion order (`IndexSet`).
+pub struct IndexSet<K> {
+    pub items: Vec<K>
+    priv index: Map<K, u64>
+}
+
+pub fn IndexSet.new<K: Eq + Hash + std.Clone>() -> IndexSet<K> {
+    IndexSet { items: [], index: Map.new() }
+}
+
+pub fn IndexSet.len<K>(s: IndexSet<K>) -> u64 {
+    s.items.len()
+}
+
+pub fn IndexSet.is_empty<K>(s: IndexSet<K>) -> bool {
+    s.items.is_empty()
+}
+
+pub fn IndexSet.contains<K: Eq + Hash + std.Clone>(s: IndexSet<K>, k: K) -> bool {
+    s.index.contains(k)
+}
+
+pub fn IndexSet.get_index_of<K: Eq + Hash + std.Clone>(s: IndexSet<K>, k: K) -> Option<u64> {
+    if s.index.lookup(k) is .Some(i) {
+        .Some(i)
+    } else {
+        .None
+    }
+}
+
+/// Adds `k` at the end; answers whether it was new.
+pub fn IndexSet.insert<K: Eq + Hash + std.Clone>(mut s: IndexSet<K>, move k: K) -> bool {
+    if s.index.contains(k) {
+        return false
+    }
+    s.index.insert(k.clone(), s.items.len())
+    s.items.push(move k)
+    true
+}
+
+/// Adds `k` at the end and answers its position and whether it was new
+/// (`IndexSet::insert_full`).
+pub fn IndexSet.insert_full<K: Eq + Hash + std.Clone>(mut s: IndexSet<K>, move k: K) -> (u64, bool) {
+    if s.index.lookup(k) is .Some(i) {
+        return (i, false)
+    }
+    let at = s.items.len()
+    s.index.insert(k.clone(), at)
+    s.items.push(move k)
+    (at, true)
+}
+
+/// Removes `k` and shifts the items after it (`IndexSet::shift_remove`).
+pub fn IndexSet.shift_remove<K: Eq + Hash + std.Clone>(mut s: IndexSet<K>, k: K) -> bool {
+    let .Some(at) = s.index.remove(k) else {
+        return false
+    }
+    let _ = s.items.try_remove(at)
+    for i in at..s.items.len() {
+        s.index.insert(s.items[i].clone(), i)
+    }
+    true
+}

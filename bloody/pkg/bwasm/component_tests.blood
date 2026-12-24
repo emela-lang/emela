@@ -1,0 +1,548 @@
+namespace bwasm
+
+// Each case builds a component with the same calls as its Rust twin in
+// `gen/fixtures/src/bin/component.rs`; `component_fixtures_tests.blood` holds what
+// wasm-encoder 0.261 wrote and the counts and indices it answered.
+
+priv fn pv(t: PrimitiveValType) -> ComponentValType {
+    .Primitive(t)
+}
+
+priv fn tv(i: u32) -> ComponentValType {
+    .Type(i)
+}
+
+priv fn ext(name: str, implements: Option<str>, version: Option<str>, id: Option<str>) -> ComponentExternName {
+    ComponentExternName { name: name.clone(), implements: implements.clone(), version_suffix: version.clone(), external_id: id.clone() }
+}
+
+priv fn xn(name: str) -> ComponentExternName {
+    ComponentExternName.new(name)
+}
+
+priv fn b2u(b: bool) -> u32 {
+    if b { 1 } else { 0 }
+}
+
+/// The defined types of `defined_types`, in order.
+priv fn all_defined_types() -> Vec<ComponentDefinedType> {
+    let out: Vec<ComponentDefinedType> = []
+    let prims: Vec<PrimitiveValType> = [.Bool, .S8, .U8, .S16, .U16, .S32, .U32, .S64, .U64, .F32, .F64, .Char, .String, .ErrorContext]
+    for x in prims {
+        out.push(.Primitive(x))
+    }
+    out.push(.Record([("a", pv(.U32)), ("b-c", tv(0))]))
+    out.push(.Record([]))
+    out.push(.Variant([("none", .None), ("some", .Some(pv(.String))), ("big", .Some(tv(300)))]))
+    out.push(.List(pv(.U8)))
+    out.push(.List(tv(70)))
+    out.push(.Map(pv(.String), tv(1)))
+    out.push(.FixedLengthList(pv(.F32), 4))
+    out.push(.FixedLengthList(tv(2), 1000))
+    out.push(.Tuple([pv(.U32), pv(.String), tv(3)]))
+    out.push(.Tuple([]))
+    out.push(.Flags(["read", "write", "ünï"]))
+    out.push(.Enum(["io", "illegal-byte-sequence", "pipe"]))
+    out.push(.Option(pv(.S64)))
+    out.push(.Result(.None, .None))
+    out.push(.Result(.Some(pv(.U32)), .None))
+    out.push(.Result(.None, .Some(tv(5))))
+    out.push(.Result(.Some(tv(6)), .Some(pv(.String))))
+    out.push(.Own(0))
+    out.push(.Own(200))
+    out.push(.Borrow(7))
+    out.push(.Future(.None))
+    out.push(.Future(.Some(tv(9))))
+    out.push(.Stream(.None))
+    out.push(.Stream(.Some(pv(.U8))))
+    out
+}
+
+/// The function types of `functions`, in order.
+priv fn all_functions() -> Vec<ComponentFuncType> {
+    [
+        ComponentFuncType {},
+        ComponentFuncType { params: [("x", pv(.U32)), ("y", tv(64))], result: .Some(pv(.String)) },
+        ComponentFuncType { async_: true, params: [("data", tv(2))], result: .Some(tv(4)) },
+        ComponentFuncType { result: .Some(tv(13)) },
+    ]
+}
+
+priv fn module_type() -> ModuleType {
+    let m = ModuleType.new()
+    m.import("env", "f", .Function(0))
+    m.function([.I32, .I64], [.F64])
+    m.alias_outer_core_type(1, 3)
+    m.export("memory", .Memory(MemoryType { minimum: 1, maximum: .None, memory64: false, shared: false, page_size_log2: .None }))
+    m
+}
+
+priv fn instance_type(mut counts: Vec<u32>) -> InstanceType {
+    let it = InstanceType.new()
+    it.core_module_type(module_type())
+    it.core_function_type([.I32], [])
+    it.alias(.Outer { kind: .Type, count: 1, index: 2 })
+    it.export(xn("error-code"), .Type(.Eq(0)))
+    it.export(xn("descriptor"), .Type(.SubResource))
+    for d in all_defined_types() {
+        it.defined_type(d)
+    }
+    for f in all_functions() {
+        it.function(f)
+    }
+    it.resource(.I32, .None)
+    it.export(ext("write-via-stream", .None, .None, .None), .Func(5))
+    it.export(ext("[method]descriptor.read", .Some("wasi:filesystem/types"), .Some(".3.0"), .Some("x-1")), .Func(6))
+    it.export(xn("inner"), .Instance(3))
+    it.alias(.InstanceExport { instance: 0, kind: .Instance, name: "i" })
+    it.alias(.Outer { kind: .CoreType, count: 2, index: 0 })
+    counts.push(it.core_type_count())
+    counts.push(it.type_count())
+    counts.push(it.instance_count())
+    counts.push(it.len())
+    counts.push(b2u(it.is_empty()))
+    it
+}
+
+priv fn component_type(mut counts: Vec<u32>) -> ComponentType {
+    let ct = ComponentType.new()
+    ct.core_module_type(module_type())
+    ct.defined_type(.List(pv(.String)))
+    ct.function(ComponentFuncType { params: [("a", pv(.Bool))] })
+    let inner = instance_type(mut counts)
+    ct.instance(inner)
+    ct.component(ComponentType.new())
+    ct.resource(.I64, .Some(3))
+    ct.import(xn("wasi:cli/stdout@0.3.0"), .Instance(3))
+    ct.import(ext("[static]a.b", .Some("x:y/z"), .None, .None), .Type(.Eq(1)))
+    ct.import(xn("m"), .Module(0))
+    ct.import(xn("v"), .Value(pv(.U8)))
+    ct.import(xn("vt"), .Value(tv(1)))
+    ct.export(xn("c"), .Component(4))
+    ct.export(xn("f"), .Func(2))
+    ct.alias(.InstanceExport { instance: 0, kind: .Type, name: "error-code" })
+    ct.alias(.InstanceExport { instance: 0, kind: .Func, name: "f" })
+    counts.push(ct.core_type_count())
+    counts.push(ct.type_count())
+    counts.push(ct.instance_count())
+    ct
+}
+
+priv fn build_component_types(mut counts: Vec<u32>) -> Vec<u8> {
+    let c = Component.new()
+    let core = CoreTypeSection.new()
+    core.module(module_type())
+    core.function([], [.I32])
+    counts.push(core.len())
+    counts.push(b2u(core.is_empty()))
+    c.section(core)
+    let t = ComponentTypeSection.new()
+    for d in all_defined_types() {
+        t.defined_type(d)
+    }
+    for f in all_functions() {
+        t.function(f)
+    }
+    t.resource(.I32, .None)
+    t.resource(.I32, .Some(200))
+    let it = instance_type(mut counts)
+    t.instance(it)
+    let ct = component_type(mut counts)
+    t.component(ct)
+    counts.push(t.len())
+    counts.push(b2u(t.is_empty()))
+    c.section(t)
+    c.finish()
+}
+
+priv fn all_options() -> Vec<CanonicalOption> {
+    [.UTF8, .UTF16, .CompactUTF16, .Memory(0), .Realloc(300), .PostReturn(2), .Async, .Callback(4), .CoreType(5), .Gc]
+}
+
+/// The canonical functions of `canonicals`, in order.
+priv fn all_canons() -> Vec<Canon> {
+    let m0: Vec<CanonicalOption> = [.Memory(0)]
+    [
+        .Lift { core_func_index: 1, type_index: 2, options: all_options() },
+        .Lift { core_func_index: 0, type_index: 0, options: [] },
+        .Lower { func_index: 3, options: [.UTF8, .Memory(0)] },
+        .Lower { func_index: 200, options: [] },
+        .ResourceNew(1),
+        .ResourceDrop(2),
+        .ResourceRep(3),
+        .ThreadSpawnRef(4),
+        .ThreadSpawnIndirect(5, 6),
+        .ThreadAvailableParallelism,
+        .BackpressureInc,
+        .BackpressureDec,
+        .TaskReturn { ty: .None, options: [] },
+        .TaskReturn { ty: .Some(tv(13)), options: [.Memory(0), .UTF8] },
+        .TaskReturn { ty: .Some(pv(.U32)), options: [] },
+        .TaskCancel,
+        .ContextGet(.I32, 0),
+        .ContextSet(.I32, 1),
+        .SubtaskDrop,
+        .SubtaskCancel(false),
+        .SubtaskCancel(true),
+        .StreamNew(6),
+        .StreamRead { ty: 6, options: [.Memory(0), .Async] },
+        .StreamWrite { ty: 6, options: m0 },
+        .StreamForward(6),
+        .StreamCancelRead(6, true),
+        .StreamCancelWrite(6, false),
+        .StreamDropReadable(6),
+        .StreamDropWritable(6),
+        .FutureNew(9),
+        .FutureRead { ty: 9, options: [.Memory(0), .Async] },
+        .FutureWrite { ty: 9, options: [] },
+        .FutureForward(9),
+        .FutureCancelRead(9, false),
+        .FutureCancelWrite(9, true),
+        .FutureDropReadable(9),
+        .FutureDropWritable(9),
+        .ErrorContextNew([.UTF8, .Memory(0)]),
+        .ErrorContextDebugMessage([.UTF8, .Memory(0), .Realloc(1)]),
+        .ErrorContextDrop,
+        .WaitableSetNew,
+        .WaitableSetWait(0),
+        .WaitableSetPoll(1),
+        .WaitableSetDrop,
+        .WaitableJoin,
+        .ThreadIndex,
+        .ThreadNewIndirect(7, 8),
+        .ThreadResumeLater,
+        .ThreadSuspend,
+        .ThreadYield,
+        .ThreadSuspendThenResume,
+        .ThreadYieldThenResume,
+        .ThreadSuspendThenPromote,
+        .ThreadYieldThenPromote,
+    ]
+}
+
+priv fn names() -> NameMap {
+    let n = NameMap.new()
+    n.append(0, "zero")
+    n.append(300, "three hundred")
+    n
+}
+
+priv fn build_component_sections(mut counts: Vec<u32>) -> Vec<u8> {
+    let c = Component.new()
+    let imports = ComponentImportSection.new()
+    imports.import(xn("wasi:cli/exit@0.3.0"), .Instance(0))
+    imports.import(ext("a", .Some("b:c/d"), .Some(".1.2"), .Some("e")), .Func(1))
+    imports.import(ext("only-id", .None, .None, .Some("id")), .Type(.SubResource))
+    imports.import(ext("only-version", .None, .Some("+b"), .None), .Value(pv(.Char)))
+    counts.push(imports.len())
+    counts.push(b2u(imports.is_empty()))
+    c.section(imports)
+    let aliases = ComponentAliasSection.new()
+    let kinds: Vec<ComponentExportKind> = [.Module, .Func, .Value, .Type, .Instance, .Component]
+    for kind in kinds {
+        aliases.alias(.InstanceExport { instance: 1, kind, name: "x" })
+    }
+    let core_kinds: Vec<ExportKind> = [.Func, .Table, .Memory, .Global, .Tag]
+    for kind in core_kinds {
+        aliases.alias(.CoreInstanceExport { instance: 2, kind, name: "memory" })
+    }
+    let outer: Vec<ComponentOuterAliasKind> = [.CoreModule, .CoreType, .Type, .Component]
+    for kind in outer {
+        aliases.alias(.Outer { kind, count: 1, index: 300 })
+    }
+    counts.push(aliases.len())
+    counts.push(b2u(aliases.is_empty()))
+    c.section(aliases)
+    let core = InstanceSection.new()
+    core.instantiate(0, [("wasi:cli/exit@0.3.0", ModuleArg.Instance(1)), ("$$root", ModuleArg.Instance(2))])
+    core.instantiate(1, [])
+    core.export_items([("0", ExportKind.Func, 3), ("$$imports", ExportKind.Table, 0), ("memory", ExportKind.Memory, 0), ("g", ExportKind.Global, 1), ("t", ExportKind.Tag, 2)])
+    counts.push(core.len())
+    counts.push(b2u(core.is_empty()))
+    c.section(core)
+    let canon = CanonicalFunctionSection.new()
+    let canons = all_canons()
+    // `lift` and `lower` through their own methods, the rest through `canon`.
+    canon.lift(1, 2, all_options())
+    canon.lift(0, 0, [])
+    canon.lower(3, [.UTF8, .Memory(0)])
+    canon.lower(200, [])
+    for i in 4..canons.len() {
+        canon.canon(canons[i].clone())
+    }
+    counts.push(canon.len())
+    counts.push(b2u(canon.is_empty()))
+    c.section(canon)
+    let inst = ComponentInstanceSection.new()
+    inst.instantiate(0, [("import-func-run", ComponentExportKind.Func, 3), ("t", ComponentExportKind.Type, 1)])
+    inst.export_items([(ext("run", .None, .None, .None), ComponentExportKind.Func, 0), (ext("x", .Some("a:b/c"), .None, .None), ComponentExportKind.Instance, 1)])
+    counts.push(inst.len())
+    counts.push(b2u(inst.is_empty()))
+    c.section(inst)
+    let exports = ComponentExportSection.new()
+    exports.export(xn("wasi:cli/run@0.3.0"), .Instance, 5, .None)
+    exports.export(ext("f", .None, .Some(".0.1"), .None), .Func, 1, .Some(.Func(3)))
+    exports.export(xn("t"), .Type, 2, .Some(.Type(.Eq(2))))
+    exports.export(xn("m"), .Module, 0, .None)
+    exports.export(xn("v"), .Value, 0, .None)
+    exports.export(xn("c"), .Component, 0, .None)
+    counts.push(exports.len())
+    counts.push(b2u(exports.is_empty()))
+    c.section(exports)
+    c.section(ComponentStartSection { function_index: 2, args: [0, 1, 300], results: 1 })
+    let m = Module.new()
+    m.section(CustomSection { name: "note", data: std.bytes.of_str("abc") })
+    c.section(ModuleSection.of(m))
+    let inner = Component.new()
+    inner.section(CustomSection { name: "inner", data: [] })
+    c.section(NestedComponentSection.of(inner))
+    let n = ComponentNameSection.new()
+    n.component("the-component")
+    n.core_funcs(names())
+    n.core_tables(names())
+    n.core_memories(names())
+    n.core_globals(names())
+    n.core_tags(names())
+    n.core_types(names())
+    n.core_modules(names())
+    n.core_instances(names())
+    n.funcs(names())
+    n.values(names())
+    n.types(names())
+    n.components(names())
+    n.instances(names())
+    n.raw(9, std.bytes.of_str("raw"))
+    n.funcs(NameMap.new())
+    counts.push(b2u(n.is_empty()))
+    c.section(n)
+    let producers = ProducersSection.new()
+    let f = ProducersField.new()
+    f.value("wit-component", "0.261.0")
+    f.value("wasm-encoder", "0.261.0")
+    producers.field("processed-by", f)
+    producers.field("language", ProducersField.new())
+    c.section(producers)
+    let raw: Vec<u8> = [5, 3, 'r', 'a', 'w', 9]
+    c.section(RawCustomSection { data: raw })
+    c.finish()
+}
+
+priv fn unit_result() -> ComponentDefinedType {
+    .Result(.None, .None)
+}
+
+priv fn async_run(result: u32) -> ComponentFuncType {
+    ComponentFuncType { async_: true, result: .Some(tv(result)) }
+}
+
+priv fn build_component_builder(mut rets: Vec<u32>) -> Vec<u8> {
+    let b = ComponentBuilder.new()
+    let exit = InstanceType.new()
+    exit.function(ComponentFuncType { params: [("status-code", pv(.U8))] })
+    exit.export(xn("exit-with-code"), .Func(0))
+    let ty = b.type_instance(.Some("ty-wasi:cli/exit@0.3.0"), exit)
+    rets.push(ty)
+    rets.push(b.import(xn("wasi:cli/exit@0.3.0"), .Instance(ty)))
+    let types = InstanceType.new()
+    types.defined_type(.Enum(["io", "illegal-byte-sequence", "pipe"]))
+    types.export(xn("error-code"), .Type(.Eq(0)))
+    let ty2 = b.type_instance(.Some("ty-wasi:cli/types@0.3.0"), types)
+    rets.push(ty2)
+    rets.push(b.import(ext("wasi:cli/types@0.3.0", .None, .None, .None), .Instance(ty2)))
+    rets.push(b.alias_export(1, "error-code", .Type))
+    let m = Module.new()
+    m.section(CustomSection { name: "x", data: std.bytes.of_str("y") })
+    rets.push(b.core_module(.Some("main"), m))
+    rets.push(b.core_module_raw(.Some("wit-component-shim-module"), m.view_of()))
+    rets.push(b.core_module_raw(.None, Module.new().finish()))
+    rets.push(b.core_instantiate(.Some("wit-component-shim-instance"), 1, []))
+    rets.push(b.alias(.Some("exit-with-code"), .InstanceExport { instance: 0, kind: .Func, name: "exit-with-code" }))
+    rets.push(b.lower_func(.Some("exit-with-code"), 0, []))
+    rets.push(b.core_instantiate_exports(.Some("wasi:cli/exit@0.3.0"), [("exit-with-code", ExportKind.Func, 0)]))
+    let sty = b.type_defined(.None, .Stream(.Some(pv(.U8))))
+    rets.push(sty)
+    rets.push(b.stream_new(sty))
+    rets.push(b.core_alias_export(.Some("wasi:cli/stdout@0.3.0-[stream-write-0]write-via-stream"), 0, "0", .Func))
+    rets.push(b.stream_drop_writable(sty))
+    let rty = b.type_defined(.Some("result"), .Result(.None, .Some(tv(2))))
+    rets.push(rty)
+    let fty = b.type_defined(.None, .Future(.Some(tv(rty))))
+    rets.push(fty)
+    rets.push(b.future_drop_readable(fty))
+    rets.push(b.waitable_set_new())
+    rets.push(b.waitable_set_drop())
+    rets.push(b.waitable_join())
+    let unit = b.type_defined(.None, unit_result())
+    rets.push(unit)
+    rets.push(b.task_return(.Some(tv(unit)), []))
+    rets.push(b.core_instantiate(.Some("main"), 0, [("wasi:cli/exit@0.3.0", ModuleArg.Instance(1)), ("$$root", ModuleArg.Instance(2))]))
+    rets.push(b.core_alias_export(.Some("memory"), 3, "memory", .Memory))
+    rets.push(b.core_alias_export(.None, 3, "table", .Table))
+    rets.push(b.core_alias_export(.Some("g"), 3, "g", .Global))
+    rets.push(b.core_alias_export(.Some("t"), 3, "t", .Tag))
+    rets.push(b.stream_write(sty, [.Memory(0), .Async]))
+    rets.push(b.future_read(fty, [.Memory(0), .Async]))
+    rets.push(b.waitable_set_wait(0))
+    let fnty = b.type_function(.None, async_run(unit))
+    rets.push(fnty)
+    rets.push(b.core_alias_export(.Some("[async-lift]wasi:cli/run@0.3.0#run"), 3, "[async-lift]wasi:cli/run@0.3.0#run", .Func))
+    rets.push(b.lift_func(.Some("run"), 10, fnty, [.Async, .Callback(11)]))
+    let shim = ComponentBuilder.new()
+    let a = shim.type_defined(.None, unit_result())
+    let f = shim.type_function(.None, async_run(a))
+    let imp = shim.import(xn("import-func-run"), .Func(f))
+    let a2 = shim.type_defined(.None, unit_result())
+    let f2 = shim.type_function(.None, async_run(a2))
+    rets.push(shim.export(xn("run"), .Func, imp, .Some(.Func(f2))))
+    rets.push(shim.type_count())
+    rets.push(shim.func_count())
+    rets.push(b.component(.Some("wasi:cli/run@0.3.0-shim-component"), move shim))
+    rets.push(b.instantiate(.Some("wasi:cli/run@0.3.0-shim-instance"), 0, [("import-func-run", ComponentExportKind.Func, 1)]))
+    rets.push(b.instantiate_exports(.Some("bag"), [(ext("run", .None, .None, .None), ComponentExportKind.Func, 1)]))
+    rets.push(b.export(xn("wasi:cli/run@0.3.0"), .Instance, 3, .None))
+    rets.push(b.export(ext("f", .Some("a:b/c"), .None, .None), .Func, 1, .None))
+    let ct = ComponentType.new()
+    ct.defined_type(.List(pv(.U8)))
+    rets.push(b.type_component(.Some("ct"), ct))
+    rets.push(b.type_resource(.Some("res"), .I32, .Some(4)))
+    rets.push(b.alias(.None, .Outer { kind: .Type, count: 1, index: 0 }))
+    rets.push(b.alias(.Some("om"), .Outer { kind: .CoreModule, count: 1, index: 0 }))
+    rets.push(b.alias(.Some("oc"), .Outer { kind: .Component, count: 1, index: 0 }))
+    rets.push(b.alias(.Some("oct"), .Outer { kind: .CoreType, count: 1, index: 0 }))
+    rets.push(b.alias(.Some("v"), .InstanceExport { instance: 0, kind: .Value, name: "v" }))
+    rets.push(b.alias(.Some("mod"), .InstanceExport { instance: 0, kind: .Module, name: "mod" }))
+    rets.push(b.alias(.Some("comp"), .InstanceExport { instance: 0, kind: .Component, name: "comp" }))
+    rets.push(b.alias(.Some("inst"), .InstanceExport { instance: 0, kind: .Instance, name: "inst" }))
+    rets.push(b.core_type_module(.Some("mt"), module_type()))
+    rets.push(b.core_type_function(.None, [.I32], [.I32]))
+    rets.push(b.import(xn("v"), .Value(pv(.U32))))
+    rets.push(b.import(xn("m"), .Module(0)))
+    rets.push(b.import(xn("c"), .Component(0)))
+    rets.push(b.import(xn("t"), .Type(.SubResource)))
+    rets.push(b.import(xn("f"), .Func(fnty)))
+    rets.push(b.component_raw(.Some("raw"), Component.new().finish()))
+    rets.push(b.start(1, [0, 1], 2))
+    b.custom_section(CustomSection { name: "note", data: std.bytes.of_str("n") })
+    let z: Vec<u8> = [2, 1, 'z']
+    b.raw_custom_section(z)
+    rets.push(b.core_module_count())
+    rets.push(b.core_func_count())
+    rets.push(b.core_type_count())
+    rets.push(b.core_memory_count())
+    rets.push(b.core_table_count())
+    rets.push(b.core_instance_count())
+    rets.push(b.core_tag_count())
+    rets.push(b.core_global_count())
+    rets.push(b.func_count())
+    rets.push(b.instance_count())
+    rets.push(b.value_count())
+    rets.push(b.component_count())
+    rets.push(b.type_count())
+    b.append_names()
+    b.finish()
+}
+
+priv fn build_component_intrinsics(mut rets: Vec<u32>) -> Vec<u8> {
+    let b = ComponentBuilder.new()
+    let o: Vec<CanonicalOption> = [.Memory(0)]
+    rets.push(b.resource_new(1))
+    rets.push(b.resource_drop(2))
+    rets.push(b.resource_rep(3))
+    rets.push(b.thread_spawn_ref(4))
+    rets.push(b.thread_available_parallelism())
+    rets.push(b.backpressure_inc())
+    rets.push(b.backpressure_dec())
+    rets.push(b.task_return(.None, o))
+    rets.push(b.task_cancel())
+    rets.push(b.context_get(.I32, 0))
+    rets.push(b.context_set(.I32, 12))
+    rets.push(b.subtask_drop())
+    rets.push(b.subtask_cancel(true))
+    rets.push(b.stream_new(5))
+    rets.push(b.stream_read(5, o))
+    rets.push(b.stream_write(5, o))
+    rets.push(b.stream_forward(5))
+    rets.push(b.stream_cancel_read(5, false))
+    rets.push(b.stream_cancel_write(5, true))
+    rets.push(b.stream_drop_readable(5))
+    rets.push(b.stream_drop_writable(5))
+    rets.push(b.future_new(6))
+    rets.push(b.future_read(6, o))
+    rets.push(b.future_write(6, o))
+    rets.push(b.future_forward(6))
+    rets.push(b.future_cancel_read(6, true))
+    rets.push(b.future_cancel_write(6, false))
+    rets.push(b.future_drop_readable(6))
+    rets.push(b.future_drop_writable(6))
+    rets.push(b.error_context_new(o))
+    rets.push(b.error_context_debug_message(o))
+    rets.push(b.error_context_drop())
+    rets.push(b.waitable_set_new())
+    rets.push(b.waitable_set_wait(0))
+    rets.push(b.waitable_set_poll(0))
+    rets.push(b.waitable_set_drop())
+    rets.push(b.waitable_join())
+    rets.push(b.thread_index())
+    rets.push(b.thread_new_indirect(1, 2))
+    rets.push(b.thread_resume_later())
+    rets.push(b.thread_suspend())
+    rets.push(b.thread_yield())
+    rets.push(b.thread_suspend_then_resume())
+    rets.push(b.thread_yield_then_resume())
+    rets.push(b.thread_suspend_then_promote())
+    rets.push(b.thread_yield_then_promote())
+    b.append_names()
+    b.finish()
+}
+
+/// Checks that `got` equals `want`, naming the first position where they differ.
+priv fn check_u32s(name: str, got: Vec<u32>, want: Vec<u32>) needs { std.r#test.Asserts } {
+    let n = std.num.min(got.len(), want.len())
+    for i in 0..n {
+        if got[i] != want[i] {
+            std.r#test.fail_msg("$name: value $i is ${got[i]}, wasm-encoder gave ${want[i]}")
+            return
+        }
+    }
+    assert got.len() == want.len()
+}
+
+test "component type sections match wasm-encoder" {
+    let counts: Vec<u32> = []
+    let bytes = build_component_types(mut counts)
+    check_bytes("component_types", bytes, fixture_component_types())
+    check_u32s("component_types counts", counts, counts_component_types())
+}
+
+test "component sections match wasm-encoder" {
+    let counts: Vec<u32> = []
+    let bytes = build_component_sections(mut counts)
+    check_bytes("component_sections", bytes, fixture_component_sections())
+    check_u32s("component_sections counts", counts, counts_component_sections())
+}
+
+test "a component builder session matches wasm-encoder" {
+    let rets: Vec<u32> = []
+    let bytes = build_component_builder(mut rets)
+    check_bytes("component_builder", bytes, fixture_component_builder())
+    check_u32s("component_builder indices", rets, rets_component_builder())
+}
+
+test "every intrinsic through the builder matches wasm-encoder" {
+    let rets: Vec<u32> = []
+    let bytes = build_component_intrinsics(mut rets)
+    check_bytes("component_intrinsics", bytes, fixture_component_intrinsics())
+    check_u32s("component_intrinsics indices", rets, rets_component_intrinsics())
+}
+
+test "the reader reads every component fixture" {
+    let fixtures: Vec<(str, str)> = [
+        ("component_types", fixture_component_types()),
+        ("component_sections", fixture_component_sections()),
+        ("component_builder", fixture_component_builder()),
+        ("component_intrinsics", fixture_component_intrinsics()),
+    ]
+    for f in fixtures {
+        check_round_trip(f.0, unhex(f.1))
+    }
+}

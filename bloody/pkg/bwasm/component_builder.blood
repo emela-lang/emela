@@ -1,0 +1,468 @@
+/// [[bwasm.ComponentBuilder]]: a component encoder that groups consecutive items of one kind
+/// into one section and numbers every index space, as `wasm-encoder` 0.261's
+/// `ComponentBuilder` does. Each method answers the index of what it added.
+namespace bwasm
+
+/// One index space: how many items it has and the debug names given so far.
+priv struct Namespace {
+    count: u32
+    names: NameMap
+}
+
+priv fn Namespace.new() -> Namespace {
+    Namespace { count: 0, names: NameMap.new() }
+}
+
+priv fn Namespace.add(mut ns: Namespace, name: Option<str>) -> u32 {
+    let ret = ns.count
+    ns.count += 1
+    if name is .Some(n) {
+        ns.names.append(ret, n)
+    }
+    ret
+}
+
+/// A component built item by item. The section being filled (`last_id`, with its entries in
+/// `last_bytes`) is written out when an item of another section arrives, as `flush` does in
+/// Rust.
+pub struct ComponentBuilder {
+    priv component: Component
+    priv last_id: u8
+    priv last_open: bool
+    priv last_bytes: std.bytes.Bytes
+    priv last_count: u32
+    priv core_modules: Namespace
+    priv core_funcs: Namespace
+    priv core_types: Namespace
+    priv core_memories: Namespace
+    priv core_tables: Namespace
+    priv core_instances: Namespace
+    priv core_tags: Namespace
+    priv core_globals: Namespace
+    priv funcs: Namespace
+    priv instances: Namespace
+    priv types: Namespace
+    priv components: Namespace
+    priv values: Namespace
+}
+
+pub fn ComponentBuilder.new() -> ComponentBuilder {
+    ComponentBuilder {
+        component: Component.new()
+        last_id: 0
+        last_open: false
+        last_bytes: std.bytes.Bytes.new()
+        last_count: 0
+        core_modules: Namespace.new()
+        core_funcs: Namespace.new()
+        core_types: Namespace.new()
+        core_memories: Namespace.new()
+        core_tables: Namespace.new()
+        core_instances: Namespace.new()
+        core_tags: Namespace.new()
+        core_globals: Namespace.new()
+        funcs: Namespace.new()
+        instances: Namespace.new()
+        types: Namespace.new()
+        components: Namespace.new()
+        values: Namespace.new()
+    }
+}
+
+pub fn ComponentBuilder.core_module_count(b: ComponentBuilder) -> u32 { b.core_modules.count }
+pub fn ComponentBuilder.core_func_count(b: ComponentBuilder) -> u32 { b.core_funcs.count }
+pub fn ComponentBuilder.core_type_count(b: ComponentBuilder) -> u32 { b.core_types.count }
+pub fn ComponentBuilder.core_memory_count(b: ComponentBuilder) -> u32 { b.core_memories.count }
+pub fn ComponentBuilder.core_table_count(b: ComponentBuilder) -> u32 { b.core_tables.count }
+pub fn ComponentBuilder.core_instance_count(b: ComponentBuilder) -> u32 { b.core_instances.count }
+pub fn ComponentBuilder.core_tag_count(b: ComponentBuilder) -> u32 { b.core_tags.count }
+pub fn ComponentBuilder.core_global_count(b: ComponentBuilder) -> u32 { b.core_globals.count }
+pub fn ComponentBuilder.func_count(b: ComponentBuilder) -> u32 { b.funcs.count }
+pub fn ComponentBuilder.instance_count(b: ComponentBuilder) -> u32 { b.instances.count }
+pub fn ComponentBuilder.value_count(b: ComponentBuilder) -> u32 { b.values.count }
+pub fn ComponentBuilder.component_count(b: ComponentBuilder) -> u32 { b.components.count }
+pub fn ComponentBuilder.type_count(b: ComponentBuilder) -> u32 { b.types.count }
+
+/// Writes out the section being filled, if any.
+priv fn ComponentBuilder.flush(mut b: ComponentBuilder) {
+    if !b.last_open {
+        return
+    }
+    b.component.bytes.push_byte(b.last_id)
+    encode_section(mut b.component.bytes, b.last_count, b.last_bytes.view_of())
+    b.last_open = false
+    b.last_bytes.clear()
+    b.last_count = 0
+}
+
+/// Makes `id` the section being filled, flushing another one first, and counts the entry the
+/// caller is about to append to `last_bytes`.
+priv fn ComponentBuilder.entry(mut b: ComponentBuilder, id: u8) {
+    if !b.last_open || b.last_id != id {
+        b.flush()
+        b.last_open = true
+        b.last_id = id
+    }
+    b.last_count += 1
+}
+
+/// Adds a `component-name` section with the debug names given so far (`append_names`). The
+/// instance names are written twice, as 0.261 does.
+pub fn ComponentBuilder.append_names(mut b: ComponentBuilder) {
+    let names = ComponentNameSection.new()
+    if !b.core_funcs.names.is_empty() {
+        names.core_funcs(b.core_funcs.names)
+    }
+    if !b.core_tables.names.is_empty() {
+        names.core_tables(b.core_tables.names)
+    }
+    if !b.core_memories.names.is_empty() {
+        names.core_memories(b.core_memories.names)
+    }
+    if !b.core_globals.names.is_empty() {
+        names.core_globals(b.core_globals.names)
+    }
+    if !b.core_tags.names.is_empty() {
+        names.core_tags(b.core_tags.names)
+    }
+    if !b.core_types.names.is_empty() {
+        names.core_types(b.core_types.names)
+    }
+    if !b.core_modules.names.is_empty() {
+        names.core_modules(b.core_modules.names)
+    }
+    if !b.core_instances.names.is_empty() {
+        names.core_instances(b.core_instances.names)
+    }
+    if !b.instances.names.is_empty() {
+        names.instances(b.instances.names)
+    }
+    if !b.funcs.names.is_empty() {
+        names.funcs(b.funcs.names)
+    }
+    if !b.types.names.is_empty() {
+        names.types(b.types.names)
+    }
+    if !b.components.names.is_empty() {
+        names.components(b.components.names)
+    }
+    if !b.instances.names.is_empty() {
+        names.instances(b.instances.names)
+    }
+    if !names.is_empty() {
+        b.custom_section(names.as_custom())
+    }
+}
+
+/// Writes out the last section and returns the component's bytes. It adds no names; call
+/// `append_names` first for them.
+pub fn ComponentBuilder.finish(move b: ComponentBuilder) -> Vec<u8> {
+    b.flush()
+    match b {
+        ComponentBuilder { component, .. } => component.finish(),
+    }
+}
+
+/// The bytes written so far, without the section being filled.
+pub fn ComponentBuilder.view_of(b: ComponentBuilder) -> [u8] {
+    b.component.view_of()
+}
+
+// ---- modules and core instances ----
+
+pub fn ComponentBuilder.core_module(mut b: ComponentBuilder, debug_name: Option<str>, module: Module) -> u32 {
+    b.flush()
+    b.component.bytes.push_byte(COMPONENT_SECTION_CORE_MODULE)
+    leb.push_vec(mut b.component.bytes, module.view_of())
+    b.core_modules.add(debug_name)
+}
+
+/// A core module given as its encoded bytes.
+pub fn ComponentBuilder.core_module_raw(mut b: ComponentBuilder, debug_name: Option<str>, module: [u8]) -> u32 {
+    b.flush()
+    b.component.bytes.push_byte(COMPONENT_SECTION_CORE_MODULE)
+    leb.push_vec(mut b.component.bytes, module)
+    b.core_modules.add(debug_name)
+}
+
+pub fn ComponentBuilder.core_instantiate(mut b: ComponentBuilder, debug_name: Option<str>, module_index: u32, args: [(str, ModuleArg)]) -> u32 {
+    b.entry(COMPONENT_SECTION_CORE_INSTANCE)
+    encode_core_instantiate(mut b.last_bytes, module_index, args)
+    b.core_instances.add(debug_name)
+}
+
+pub fn ComponentBuilder.core_instantiate_exports(mut b: ComponentBuilder, debug_name: Option<str>, exports: [(str, ExportKind, u32)]) -> u32 {
+    b.entry(COMPONENT_SECTION_CORE_INSTANCE)
+    encode_core_export_items(mut b.last_bytes, exports)
+    b.core_instances.add(debug_name)
+}
+
+// ---- aliases ----
+
+pub fn ComponentBuilder.core_alias_export(mut b: ComponentBuilder, debug_name: Option<str>, instance: u32, name: str, kind: ExportKind) -> u32 {
+    b.alias(debug_name, .CoreInstanceExport { instance, kind, name: name.clone() })
+}
+
+pub fn ComponentBuilder.alias(mut b: ComponentBuilder, debug_name: Option<str>, alias: Alias) -> u32 {
+    b.entry(COMPONENT_SECTION_ALIAS)
+    alias.encode(mut b.last_bytes)
+    match alias {
+        .InstanceExport { kind, .. } => b.inc_kind(debug_name, kind),
+        .CoreInstanceExport { kind, .. } => b.inc_core_kind(debug_name, kind),
+        .Outer { kind, .. } => match kind {
+            .Type => b.types.add(debug_name),
+            .CoreModule => b.core_modules.add(debug_name),
+            .Component => b.components.add(debug_name),
+            .CoreType => b.core_types.add(debug_name),
+        },
+    }
+}
+
+/// An alias of the export `name` of the instance `instance`, named after the export.
+pub fn ComponentBuilder.alias_export(mut b: ComponentBuilder, instance: u32, name: str, kind: ComponentExportKind) -> u32 {
+    b.alias(.Some(name.clone()), .InstanceExport { instance, kind, name: name.clone() })
+}
+
+priv fn ComponentBuilder.inc_kind(mut b: ComponentBuilder, debug_name: Option<str>, kind: ComponentExportKind) -> u32 {
+    match kind {
+        .Func => b.funcs.add(debug_name),
+        .Module => b.core_modules.add(debug_name),
+        .Type => b.types.add(debug_name),
+        .Component => b.components.add(debug_name),
+        .Instance => b.instances.add(debug_name),
+        .Value => b.values.add(debug_name),
+    }
+}
+
+priv fn ComponentBuilder.inc_core_kind(mut b: ComponentBuilder, debug_name: Option<str>, kind: ExportKind) -> u32 {
+    match kind {
+        .Func => b.core_funcs.add(debug_name),
+        .Table => b.core_tables.add(debug_name),
+        .Memory => b.core_memories.add(debug_name),
+        .Global => b.core_globals.add(debug_name),
+        .Tag => b.core_tags.add(debug_name),
+    }
+}
+
+// ---- canonical functions ----
+
+pub fn ComponentBuilder.lower_func(mut b: ComponentBuilder, debug_name: Option<str>, func_index: u32, options: [CanonicalOption]) -> u32 {
+    b.entry(COMPONENT_SECTION_CANONICAL_FUNCTION)
+    Canon.Lower { func_index, options: std.slice.to_vec(options) }.encode(mut b.last_bytes)
+    b.core_funcs.add(debug_name)
+}
+
+pub fn ComponentBuilder.lift_func(mut b: ComponentBuilder, debug_name: Option<str>, core_func_index: u32, type_index: u32, options: [CanonicalOption]) -> u32 {
+    b.entry(COMPONENT_SECTION_CANONICAL_FUNCTION)
+    Canon.Lift { core_func_index, type_index, options: std.slice.to_vec(options) }.encode(mut b.last_bytes)
+    b.funcs.add(debug_name)
+}
+
+/// Any canonical intrinsic, numbered as a core function under the name `Canon.debug_name`
+/// gives (for `lift` and `lower`, use `lift_func` and `lower_func`).
+pub fn ComponentBuilder.canonical(mut b: ComponentBuilder, c: Canon) -> u32 {
+    b.entry(COMPONENT_SECTION_CANONICAL_FUNCTION)
+    c.encode(mut b.last_bytes)
+    b.core_funcs.add(c.debug_name())
+}
+
+pub fn ComponentBuilder.resource_drop(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.ResourceDrop(ty)) }
+pub fn ComponentBuilder.resource_new(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.ResourceNew(ty)) }
+pub fn ComponentBuilder.resource_rep(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.ResourceRep(ty)) }
+pub fn ComponentBuilder.thread_spawn_ref(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.ThreadSpawnRef(ty)) }
+pub fn ComponentBuilder.thread_available_parallelism(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadAvailableParallelism) }
+pub fn ComponentBuilder.backpressure_inc(mut b: ComponentBuilder) -> u32 { b.canonical(.BackpressureInc) }
+pub fn ComponentBuilder.backpressure_dec(mut b: ComponentBuilder) -> u32 { b.canonical(.BackpressureDec) }
+
+pub fn ComponentBuilder.task_return(mut b: ComponentBuilder, ty: Option<ComponentValType>, options: [CanonicalOption]) -> u32 {
+    b.canonical(.TaskReturn { ty, options: std.slice.to_vec(options) })
+}
+
+pub fn ComponentBuilder.task_cancel(mut b: ComponentBuilder) -> u32 { b.canonical(.TaskCancel) }
+pub fn ComponentBuilder.context_get(mut b: ComponentBuilder, ty: ValType, i: u32) -> u32 { b.canonical(.ContextGet(ty, i)) }
+pub fn ComponentBuilder.context_set(mut b: ComponentBuilder, ty: ValType, i: u32) -> u32 { b.canonical(.ContextSet(ty, i)) }
+pub fn ComponentBuilder.subtask_drop(mut b: ComponentBuilder) -> u32 { b.canonical(.SubtaskDrop) }
+pub fn ComponentBuilder.subtask_cancel(mut b: ComponentBuilder, async_: bool) -> u32 { b.canonical(.SubtaskCancel(async_)) }
+pub fn ComponentBuilder.stream_new(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.StreamNew(ty)) }
+
+pub fn ComponentBuilder.stream_read(mut b: ComponentBuilder, ty: u32, options: [CanonicalOption]) -> u32 {
+    b.canonical(.StreamRead { ty, options: std.slice.to_vec(options) })
+}
+
+pub fn ComponentBuilder.stream_write(mut b: ComponentBuilder, ty: u32, options: [CanonicalOption]) -> u32 {
+    b.canonical(.StreamWrite { ty, options: std.slice.to_vec(options) })
+}
+
+pub fn ComponentBuilder.stream_forward(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.StreamForward(ty)) }
+pub fn ComponentBuilder.stream_cancel_read(mut b: ComponentBuilder, ty: u32, async_: bool) -> u32 { b.canonical(.StreamCancelRead(ty, async_)) }
+pub fn ComponentBuilder.stream_cancel_write(mut b: ComponentBuilder, ty: u32, async_: bool) -> u32 { b.canonical(.StreamCancelWrite(ty, async_)) }
+pub fn ComponentBuilder.stream_drop_readable(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.StreamDropReadable(ty)) }
+pub fn ComponentBuilder.stream_drop_writable(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.StreamDropWritable(ty)) }
+pub fn ComponentBuilder.future_new(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.FutureNew(ty)) }
+
+pub fn ComponentBuilder.future_read(mut b: ComponentBuilder, ty: u32, options: [CanonicalOption]) -> u32 {
+    b.canonical(.FutureRead { ty, options: std.slice.to_vec(options) })
+}
+
+pub fn ComponentBuilder.future_write(mut b: ComponentBuilder, ty: u32, options: [CanonicalOption]) -> u32 {
+    b.canonical(.FutureWrite { ty, options: std.slice.to_vec(options) })
+}
+
+pub fn ComponentBuilder.future_forward(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.FutureForward(ty)) }
+pub fn ComponentBuilder.future_cancel_read(mut b: ComponentBuilder, ty: u32, async_: bool) -> u32 { b.canonical(.FutureCancelRead(ty, async_)) }
+pub fn ComponentBuilder.future_cancel_write(mut b: ComponentBuilder, ty: u32, async_: bool) -> u32 { b.canonical(.FutureCancelWrite(ty, async_)) }
+pub fn ComponentBuilder.future_drop_readable(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.FutureDropReadable(ty)) }
+pub fn ComponentBuilder.future_drop_writable(mut b: ComponentBuilder, ty: u32) -> u32 { b.canonical(.FutureDropWritable(ty)) }
+
+pub fn ComponentBuilder.error_context_new(mut b: ComponentBuilder, options: [CanonicalOption]) -> u32 {
+    b.canonical(.ErrorContextNew(std.slice.to_vec(options)))
+}
+
+pub fn ComponentBuilder.error_context_debug_message(mut b: ComponentBuilder, options: [CanonicalOption]) -> u32 {
+    b.canonical(.ErrorContextDebugMessage(std.slice.to_vec(options)))
+}
+
+pub fn ComponentBuilder.error_context_drop(mut b: ComponentBuilder) -> u32 { b.canonical(.ErrorContextDrop) }
+pub fn ComponentBuilder.waitable_set_new(mut b: ComponentBuilder) -> u32 { b.canonical(.WaitableSetNew) }
+pub fn ComponentBuilder.waitable_set_wait(mut b: ComponentBuilder, memory: u32) -> u32 { b.canonical(.WaitableSetWait(memory)) }
+pub fn ComponentBuilder.waitable_set_poll(mut b: ComponentBuilder, memory: u32) -> u32 { b.canonical(.WaitableSetPoll(memory)) }
+pub fn ComponentBuilder.waitable_set_drop(mut b: ComponentBuilder) -> u32 { b.canonical(.WaitableSetDrop) }
+pub fn ComponentBuilder.waitable_join(mut b: ComponentBuilder) -> u32 { b.canonical(.WaitableJoin) }
+pub fn ComponentBuilder.thread_index(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadIndex) }
+pub fn ComponentBuilder.thread_new_indirect(mut b: ComponentBuilder, func_ty_idx: u32, table_index: u32) -> u32 { b.canonical(.ThreadNewIndirect(func_ty_idx, table_index)) }
+pub fn ComponentBuilder.thread_resume_later(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadResumeLater) }
+pub fn ComponentBuilder.thread_suspend(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadSuspend) }
+pub fn ComponentBuilder.thread_yield(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadYield) }
+pub fn ComponentBuilder.thread_suspend_then_resume(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadSuspendThenResume) }
+pub fn ComponentBuilder.thread_yield_then_resume(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadYieldThenResume) }
+pub fn ComponentBuilder.thread_suspend_then_promote(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadSuspendThenPromote) }
+pub fn ComponentBuilder.thread_yield_then_promote(mut b: ComponentBuilder) -> u32 { b.canonical(.ThreadYieldThenPromote) }
+
+// ---- imports and exports ----
+
+pub fn ComponentBuilder.import(mut b: ComponentBuilder, name: ComponentExternName, ty: ComponentTypeRef) -> u32 {
+    let n: Option<str> = .Some(name.name.clone())
+    let ret = match ty {
+        .Instance(_) => b.instances.add(n),
+        .Func(_) => b.funcs.add(n),
+        .Type(_) => b.types.add(n),
+        .Component(_) => b.components.add(n),
+        .Module(_) => b.core_modules.add(n),
+        .Value(_) => b.values.add(n),
+    }
+    b.entry(COMPONENT_SECTION_IMPORT)
+    encode_import(mut b.last_bytes, name, ty)
+    ret
+}
+
+pub fn ComponentBuilder.export(mut b: ComponentBuilder, name: ComponentExternName, kind: ComponentExportKind, idx: u32, ty: Option<ComponentTypeRef>) -> u32 {
+    b.entry(COMPONENT_SECTION_EXPORT)
+    encode_export(mut b.last_bytes, name, kind, idx, ty)
+    b.inc_kind(.Some(name.name.clone()), kind)
+}
+
+// ---- types ----
+
+/// A core module type (`core_type(..)` then `.module(t)`).
+pub fn ComponentBuilder.core_type_module(mut b: ComponentBuilder, debug_name: Option<str>, t: ModuleType) -> u32 {
+    let ret = b.core_types.add(debug_name)
+    b.entry(COMPONENT_SECTION_CORE_TYPE)
+    t.encode(mut b.last_bytes)
+    ret
+}
+
+/// A core function type (`core_type(..)` then `.core().function(params, results)`).
+pub fn ComponentBuilder.core_type_function(mut b: ComponentBuilder, debug_name: Option<str>, params: [ValType], results: [ValType]) -> u32 {
+    let ret = b.core_types.add(debug_name)
+    b.entry(COMPONENT_SECTION_CORE_TYPE)
+    encode_core_function(mut b.last_bytes, params, results)
+    ret
+}
+
+pub fn ComponentBuilder.type_instance(mut b: ComponentBuilder, debug_name: Option<str>, ty: InstanceType) -> u32 {
+    b.entry(COMPONENT_SECTION_TYPE)
+    ty.encode(mut b.last_bytes)
+    b.types.add(debug_name)
+}
+
+pub fn ComponentBuilder.type_component(mut b: ComponentBuilder, debug_name: Option<str>, ty: ComponentType) -> u32 {
+    b.entry(COMPONENT_SECTION_TYPE)
+    ty.encode(mut b.last_bytes)
+    b.types.add(debug_name)
+}
+
+pub fn ComponentBuilder.type_defined(mut b: ComponentBuilder, debug_name: Option<str>, def: ComponentDefinedType) -> u32 {
+    let ret = b.types.add(debug_name)
+    b.entry(COMPONENT_SECTION_TYPE)
+    def.encode(mut b.last_bytes)
+    ret
+}
+
+pub fn ComponentBuilder.type_function(mut b: ComponentBuilder, debug_name: Option<str>, f: ComponentFuncType) -> u32 {
+    let ret = b.types.add(debug_name)
+    b.entry(COMPONENT_SECTION_TYPE)
+    f.encode(mut b.last_bytes)
+    ret
+}
+
+pub fn ComponentBuilder.type_resource(mut b: ComponentBuilder, debug_name: Option<str>, rep: ValType, dtor: Option<u32>) -> u32 {
+    b.entry(COMPONENT_SECTION_TYPE)
+    encode_resource(mut b.last_bytes, rep, dtor)
+    b.types.add(debug_name)
+}
+
+// ---- nested components, instances, start ----
+
+/// Nests the component `builder` builds (its last section flushed, no names added).
+pub fn ComponentBuilder.component(mut b: ComponentBuilder, debug_name: Option<str>, move builder: ComponentBuilder) -> u32 {
+    let nested = builder.finish()
+    b.flush()
+    b.component.bytes.push_byte(COMPONENT_SECTION_COMPONENT)
+    leb.push_vec(mut b.component.bytes, nested)
+    b.components.add(debug_name)
+}
+
+/// Nests a component given as its encoded bytes.
+pub fn ComponentBuilder.component_raw(mut b: ComponentBuilder, debug_name: Option<str>, data: [u8]) -> u32 {
+    b.flush()
+    b.component.bytes.push_byte(COMPONENT_SECTION_COMPONENT)
+    leb.push_vec(mut b.component.bytes, data)
+    b.components.add(debug_name)
+}
+
+pub fn ComponentBuilder.instantiate(mut b: ComponentBuilder, debug_name: Option<str>, component_index: u32, args: [(str, ComponentExportKind, u32)]) -> u32 {
+    b.entry(COMPONENT_SECTION_INSTANCE)
+    encode_instantiate(mut b.last_bytes, component_index, args)
+    b.instances.add(debug_name)
+}
+
+pub fn ComponentBuilder.instantiate_exports(mut b: ComponentBuilder, debug_name: Option<str>, exports: [(ComponentExternName, ComponentExportKind, u32)]) -> u32 {
+    b.entry(COMPONENT_SECTION_INSTANCE)
+    encode_export_items(mut b.last_bytes, exports)
+    b.instances.add(debug_name)
+}
+
+/// A start section; answers the index of the first value it produces.
+pub fn ComponentBuilder.start(mut b: ComponentBuilder, function_index: u32, args: [u32], results: u32) -> u32 {
+    b.flush()
+    b.component.section(ComponentStartSection { function_index, args: std.slice.to_vec(args), results })
+    let base = b.values.count
+    for _ in 0..results {
+        let _ = b.values.add(.None)
+    }
+    base
+}
+
+// ---- custom sections ----
+
+pub fn ComponentBuilder.custom_section(mut b: ComponentBuilder, section: CustomSection) {
+    b.flush()
+    b.component.section(section)
+}
+
+/// A custom section whose contents (name included, size excluded) are already encoded.
+pub fn ComponentBuilder.raw_custom_section(mut b: ComponentBuilder, section: [u8]) {
+    b.flush()
+    b.component.bytes.push_byte(0)
+    b.component.bytes.push_bytes(section)
+}

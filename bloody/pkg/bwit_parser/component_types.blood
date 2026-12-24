@@ -1,0 +1,445 @@
+namespace bwit_parser
+
+// A reader for the parts of a component binary that describe types: the type section, the
+// export section and custom sections, as `wasmparser` 0.261 reads them. `decoding.blood` builds
+// a `Resolve` from what this reads. Only the declarations a WIT package or world encoding uses
+// are read; anything else fails with a message that says so.
+
+/// A primitive value type (`PrimitiveValType`).
+@derive(Copy, Eq, Hash)
+pub enum CPrim {
+    Bool
+    S8
+    U8
+    S16
+    U16
+    S32
+    U32
+    S64
+    U64
+    F32
+    F64
+    Char
+    String
+    ErrorContext
+}
+
+/// The primitive a byte stands for, if any (`PrimitiveValType::from_byte`).
+pub fn CPrim.from_byte(b: u8) -> Option<CPrim> {
+    match b {
+        0x7f => .Some(.Bool)
+        0x7e => .Some(.S8)
+        0x7d => .Some(.U8)
+        0x7c => .Some(.S16)
+        0x7b => .Some(.U16)
+        0x7a => .Some(.S32)
+        0x79 => .Some(.U32)
+        0x78 => .Some(.S64)
+        0x77 => .Some(.U64)
+        0x76 => .Some(.F32)
+        0x75 => .Some(.F64)
+        0x74 => .Some(.Char)
+        0x73 => .Some(.String)
+        0x64 => .Some(.ErrorContext)
+        _ => .None
+    }
+}
+
+/// A value type as written: a primitive or a type index.
+@derive(Copy, Eq, Hash)
+pub enum CVal {
+    Prim(CPrim)
+    Index(u32)
+}
+
+/// A defined type as written (`ComponentDefinedType` before validation).
+@derive(Eq)
+pub enum CDefined {
+    Prim(CPrim)
+    Record(Vec<(str, CVal)>)
+    Variant(Vec<(str, Option<CVal>)>)
+    List(CVal)
+    Map(CVal, CVal)
+    FixedLengthList(CVal, u32)
+    Tuple(Vec<CVal>)
+    Flags(Vec<str>)
+    Enum(Vec<str>)
+    Option(CVal)
+    Result(Option<CVal>, Option<CVal>)
+    Own(u32)
+    Borrow(u32)
+    Future(Option<CVal>)
+    Stream(Option<CVal>)
+}
+
+@derive(Eq)
+pub struct CFunc {
+    pub async_: bool
+    pub params: Vec<(str, CVal)>
+    pub result: Option<CVal>
+}
+
+/// An import or export name with the options of 0.261 (`ComponentExternName`).
+@derive(Eq)
+pub struct CExternName {
+    pub name: str
+    pub implements: Option<str> = .None
+    pub version_suffix: Option<str> = .None
+    pub external_id: Option<str> = .None
+}
+
+/// A type reference (`ComponentTypeRef`).
+@derive(Copy, Eq)
+pub enum CTypeRef {
+    Module(u32)
+    Func(u32)
+    Value(CVal)
+    TypeEq(u32)
+    TypeSubResource
+    Instance(u32)
+    Component(u32)
+}
+
+/// The sort of an alias or export (`ComponentExternalKind` and the outer alias kinds).
+@derive(Copy, Eq)
+pub enum CSort {
+    CoreModule
+    CoreType
+    Func
+    Value
+    Type
+    Component
+    Instance
+}
+
+@derive(Eq)
+pub enum CAlias {
+    InstanceExport { sort: CSort, instance: u32, name: str }
+    Outer { sort: CSort, count: u32, index: u32 }
+}
+
+/// A declaration of a component or instance type.
+@derive(Eq)
+pub enum CDecl {
+    Type(CType)
+    Alias(CAlias)
+    Import(CExternName, CTypeRef)
+    Export(CExternName, CTypeRef)
+}
+
+/// A type definition (`ComponentType` in `wasmparser`'s reader).
+@derive(Eq)
+pub enum CType {
+    Defined(CDefined)
+    Func(CFunc)
+    Component(Vec<CDecl>)
+    Instance(Vec<CDecl>)
+    Resource
+}
+
+/// An export of a component (`ComponentExport`).
+@derive(Eq)
+pub struct CExport {
+    pub name: CExternName
+    pub sort: CSort
+    pub index: u32
+    pub ty: Option<CTypeRef>
+}
+
+/// The sections of a component that matter to WIT decoding.
+pub struct CBinary {
+    pub types: Vec<CType>
+    pub exports: Vec<CExport>
+    pub customs: Vec<(str, Vec<u8>)>
+}
+
+priv fn rd_err(c: bwasm.read.Cursor, message: str) -> bwasm.Error {
+    bwasm.read.error(c.pos, message)
+}
+
+priv fn rd_val(data: [u8], mut c: bwasm.read.Cursor) -> CVal fails { bwasm.Error } {
+    let b = bwasm.read.peek(data, c)?
+    if CPrim.from_byte(b) is .Some(p) {
+        c.pos += 1
+        return .Prim(p)
+    }
+    let at = c
+    let i = bwasm.read.var_s33(data, mut c)?
+    if i < 0 {
+        fail rd_err(at, "invalid leading byte (0x${bwasm.hex(b.to_u64())}) for component value type")
+    }
+    .Index(i.to_u32())
+}
+
+priv fn rd_opt_val(data: [u8], mut c: bwasm.read.Cursor) -> Option<CVal> fails { bwasm.Error } {
+    let at = c
+    match bwasm.read.byte(data, mut c)? {
+        0x00 => .None
+        0x01 => .Some(rd_val(data, mut c)?)
+        b => fail rd_err(at, "invalid optional value type byte 0x${bwasm.hex(b.to_u64())}")
+    }
+}
+
+priv fn rd_names(data: [u8], mut c: bwasm.read.Cursor) -> Vec<str> fails { bwasm.Error } {
+    let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+    let out: Vec<str> = []
+    for _ in 0..n {
+        out.push(bwasm.read.name(data, mut c)?)
+    }
+    out
+}
+
+priv fn rd_defined(data: [u8], mut c: bwasm.read.Cursor, b: u8) -> CDefined fails { bwasm.Error } {
+    if CPrim.from_byte(b) is .Some(p) {
+        return .Prim(p)
+    }
+    match b {
+        0x72 => {
+            let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+            let fields: Vec<(str, CVal)> = []
+            for _ in 0..n {
+                let name = bwasm.read.name(data, mut c)?
+                fields.push((name, rd_val(data, mut c)?))
+            }
+            .Record(fields)
+        }
+        0x71 => {
+            let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+            let cases: Vec<(str, Option<CVal>)> = []
+            for _ in 0..n {
+                let name = bwasm.read.name(data, mut c)?
+                let ty = rd_opt_val(data, mut c)?
+                let at = c
+                if bwasm.read.byte(data, mut c)? != 0x00 {
+                    fail rd_err(at, "variant case refines are not supported")
+                }
+                cases.push((name, ty))
+            }
+            .Variant(cases)
+        }
+        0x70 => .List(rd_val(data, mut c)?)
+        0x63 => {
+            let k = rd_val(data, mut c)?
+            .Map(k, rd_val(data, mut c)?)
+        }
+        0x67 => {
+            let t = rd_val(data, mut c)?
+            .FixedLengthList(t, bwasm.read.var_u32(data, mut c)?)
+        }
+        0x6f => {
+            let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+            let tys: Vec<CVal> = []
+            for _ in 0..n {
+                tys.push(rd_val(data, mut c)?)
+            }
+            .Tuple(tys)
+        }
+        0x6e => .Flags(rd_names(data, mut c)?)
+        0x6d => .Enum(rd_names(data, mut c)?)
+        0x6b => .Option(rd_val(data, mut c)?)
+        0x6a => {
+            let ok = rd_opt_val(data, mut c)?
+            .Result(ok, rd_opt_val(data, mut c)?)
+        }
+        0x69 => .Own(bwasm.read.var_u32(data, mut c)?)
+        0x68 => .Borrow(bwasm.read.var_u32(data, mut c)?)
+        0x65 => .Future(rd_opt_val(data, mut c)?)
+        0x66 => .Stream(rd_opt_val(data, mut c)?)
+        _ => fail bwasm.read.error(c.pos - 1, "invalid leading byte (0x${bwasm.hex(b.to_u64())}) for component defined type")
+    }
+}
+
+priv fn rd_extern_name(data: [u8], mut c: bwasm.read.Cursor) -> CExternName fails { bwasm.Error } {
+    let at = c
+    let tag = bwasm.read.byte(data, mut c)?
+    let name = bwasm.read.name(data, mut c)?
+    let out = CExternName { name }
+    if tag == 0x00 || tag == 0x01 {
+        return out
+    }
+    if tag != 0x02 {
+        fail rd_err(at, "invalid leading byte (0x${bwasm.hex(tag.to_u64())}) for component external name")
+    }
+    let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+    for _ in 0..n {
+        let kat = c
+        let kind = bwasm.read.byte(data, mut c)?
+        let value = bwasm.read.name(data, mut c)?
+        match kind {
+            0x00 => out.implements = .Some(value)
+            0x01 => out.version_suffix = .Some(value)
+            0x02 => out.external_id = .Some(value)
+            _ => fail rd_err(kat, "invalid component external name option 0x${bwasm.hex(kind.to_u64())}")
+        }
+    }
+    out
+}
+
+priv fn rd_sort(data: [u8], mut c: bwasm.read.Cursor) -> CSort fails { bwasm.Error } {
+    let at = c
+    let b = bwasm.read.byte(data, mut c)?
+    match b {
+        0x00 => {
+            let k = bwasm.read.byte(data, mut c)?
+            match k {
+                0x11 => .CoreModule
+                0x10 => .CoreType
+                _ => fail rd_err(at, "unsupported core sort 0x${bwasm.hex(k.to_u64())}")
+            }
+        }
+        0x01 => .Func
+        0x02 => .Value
+        0x03 => .Type
+        0x04 => .Component
+        0x05 => .Instance
+        _ => fail rd_err(at, "invalid leading byte (0x${bwasm.hex(b.to_u64())}) for component external kind")
+    }
+}
+
+priv fn rd_type_ref(data: [u8], mut c: bwasm.read.Cursor) -> CTypeRef fails { bwasm.Error } {
+    let at = c
+    let sort = rd_sort(data, mut c)?
+    match sort {
+        .CoreModule => .Module(bwasm.read.var_u32(data, mut c)?)
+        .Func => .Func(bwasm.read.var_u32(data, mut c)?)
+        .Value => .Value(rd_val(data, mut c)?)
+        .Type => {
+            let bat = c
+            match bwasm.read.byte(data, mut c)? {
+                0x00 => .TypeEq(bwasm.read.var_u32(data, mut c)?)
+                0x01 => .TypeSubResource
+                b => fail rd_err(bat, "invalid leading byte (0x${bwasm.hex(b.to_u64())}) for type bound")
+            }
+        }
+        .Component => .Component(bwasm.read.var_u32(data, mut c)?)
+        .Instance => .Instance(bwasm.read.var_u32(data, mut c)?)
+        .CoreType => fail rd_err(at, "unsupported type reference")
+    }
+}
+
+priv fn rd_alias(data: [u8], mut c: bwasm.read.Cursor) -> CAlias fails { bwasm.Error } {
+    let sort = rd_sort(data, mut c)?
+    let at = c
+    match bwasm.read.byte(data, mut c)? {
+        0x00 => {
+            let instance = bwasm.read.var_u32(data, mut c)?
+            .InstanceExport { sort, instance, name: bwasm.read.name(data, mut c)? }
+        }
+        0x02 => {
+            let count = bwasm.read.var_u32(data, mut c)?
+            .Outer { sort, count, index: bwasm.read.var_u32(data, mut c)? }
+        }
+        b => fail rd_err(at, "unsupported alias target 0x${bwasm.hex(b.to_u64())}")
+    }
+}
+
+priv fn rd_decls(data: [u8], mut c: bwasm.read.Cursor, component: bool) -> Vec<CDecl> fails { bwasm.Error } {
+    let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+    let out: Vec<CDecl> = []
+    for _ in 0..n {
+        let at = c
+        match bwasm.read.byte(data, mut c)? {
+            0x01 => out.push(.Type(rd_type(data, mut c)?))
+            0x02 => out.push(.Alias(rd_alias(data, mut c)?))
+            0x03 => {
+                if !component {
+                    fail rd_err(at, "invalid leading byte (0x03) for instance type declaration")
+                }
+                let name = rd_extern_name(data, mut c)?
+                out.push(.Import(name, rd_type_ref(data, mut c)?))
+            }
+            0x04 => {
+                let name = rd_extern_name(data, mut c)?
+                out.push(.Export(name, rd_type_ref(data, mut c)?))
+            }
+            b => fail rd_err(at, "unsupported type declaration 0x${bwasm.hex(b.to_u64())}")
+        }
+    }
+    out
+}
+
+priv fn rd_type(data: [u8], mut c: bwasm.read.Cursor) -> CType fails { bwasm.Error } {
+    let b = bwasm.read.byte(data, mut c)?
+    match b {
+        0x40 | 0x43 => {
+            let n = bwasm.read.var_u32(data, mut c)?.to_u64()
+            let params: Vec<(str, CVal)> = []
+            for _ in 0..n {
+                let name = bwasm.read.name(data, mut c)?
+                params.push((name, rd_val(data, mut c)?))
+            }
+            let at = c
+            let result: Option<CVal> = match bwasm.read.byte(data, mut c)? {
+                0x00 => .Some(rd_val(data, mut c)?)
+                0x01 => {
+                    if bwasm.read.byte(data, mut c)? != 0x00 {
+                        fail rd_err(at, "named function results are not supported")
+                    }
+                    .None
+                }
+                r => fail rd_err(at, "invalid leading byte (0x${bwasm.hex(r.to_u64())}) for component function results")
+            }
+            .Func(CFunc { async_: b == 0x43, params, result })
+        }
+        0x41 => .Component(rd_decls(data, mut c, true)?)
+        0x42 => .Instance(rd_decls(data, mut c, false)?)
+        0x3f => {
+            let _ = bwasm.read.val_type(data, mut c)?
+            if bwasm.read.byte(data, mut c)? == 0x01 {
+                let _ = bwasm.read.var_u32(data, mut c)?
+            }
+            .Resource
+        }
+        _ => .Defined(rd_defined(data, mut c, b)?)
+    }
+}
+
+/// Reads the type, export and custom sections of the outermost component in `data`; nested
+/// modules and components are skipped.
+pub fn read_component_types(data: [u8]) -> CBinary fails { bwasm.Error } {
+    let out = CBinary { types: [], exports: [], customs: [] }
+    let c = bwasm.read.Cursor { pos: 0, end: data.len() }
+    if data.len() < 8 || data[0] != 0x00 || data[1] != 0x61 || data[2] != 0x73 || data[3] != 0x6d {
+        fail rd_err(c, "magic header not detected")
+    }
+    if data[4] != 0x0d || data[5] != 0x00 || data[6] != 0x01 || data[7] != 0x00 {
+        fail bwasm.read.error(4, "expected a version header for a component")
+    }
+    c.pos = 8
+    while c.pos < data.len() {
+        let id = bwasm.read.byte(data, mut c)?
+        let len = bwasm.read.var_u32(data, mut c)?.to_u64()
+        let end = c.pos + len
+        if end > data.len() {
+            fail rd_err(c, "unexpected end-of-file")
+        }
+        let s = bwasm.read.Cursor { pos: c.pos, end }
+        if id == 0 {
+            let name = bwasm.read.name(data, mut s)?
+            out.customs.push((name, std.slice.to_vec(data[s.pos..end])))
+        } else if id == 7 {
+            let n = bwasm.read.var_u32(data, mut s)?.to_u64()
+            for _ in 0..n {
+                out.types.push(rd_type(data, mut s)?)
+            }
+        } else if id == 11 {
+            let n = bwasm.read.var_u32(data, mut s)?.to_u64()
+            for _ in 0..n {
+                let name = rd_extern_name(data, mut s)?
+                let sort = rd_sort(data, mut s)?
+                let index = bwasm.read.var_u32(data, mut s)?
+                let ty: Option<CTypeRef> = match bwasm.read.byte(data, mut s)? {
+                    0x00 => .None
+                    _ => .Some(rd_type_ref(data, mut s)?)
+                }
+                out.exports.push(CExport { name, sort, index, ty })
+            }
+        } else if id == 1 || id == 4 || id == 7 || id == 10 || id == 11 || id == 6 || id == 2 || id == 3 || id == 5 || id == 8 || id == 9 {
+            // Sections a WIT encoding does not have at the top level; skipped.
+        } else {
+            fail rd_err(c, "unknown component section id $id")
+        }
+        c.pos = end
+    }
+    out
+}

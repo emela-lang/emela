@@ -1,0 +1,409 @@
+namespace bwit_parser
+
+// The JSON that `serde_json::to_string_pretty(&resolve)` writes with `wit-parser`'s `serde`
+// feature (`serde_.rs` and the `serde` attributes of `lib.rs` and `resolve/mod.rs`): arenas as
+// arrays, ids as numbers, spans, includes and features left out, empty docs and unknown
+// stability skipped.
+
+/// A JSON value, kept in the order it is written.
+pub enum Json {
+    Null
+    Num(u64)
+    Str(str)
+    Arr(Vec<Json>)
+    Obj(Vec<(str, Json)>)
+}
+
+/// The text `serde_json` writes for a string: quoted, with `"`, `\` and control characters
+/// escaped.
+pub fn json_string(s: str) -> str {
+    let out = "\""
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let esc: str = if b == '"' {
+            "\\\""
+        } else if b == '\\' {
+            "\\\\"
+        } else if b == '\n' {
+            "\\n"
+        } else if b == '\r' {
+            "\\r"
+        } else if b == '\t' {
+            "\\t"
+        } else if b == 0x08 {
+            "\\b"
+        } else if b == 0x0c {
+            "\\f"
+        } else if b < 0x20 {
+            let h = hex_lower(b.to_u64())
+            if h.len() == 1 { "\\u000$h" } else { "\\u00$h" }
+        } else {
+            continue
+        }
+        out.push(s[start..i].clone())
+        out.push(esc)
+        start = i + 1
+    }
+    out.push(s[start..].clone())
+    out.push("\"")
+    out
+}
+
+priv fn indent(mut out: str, depth: u64) {
+    for _ in 0..depth {
+        out.push("  ")
+    }
+}
+
+/// Writes `v` as `serde_json`'s pretty printer does: two spaces per level, `{}` and `[]` for
+/// empty containers.
+pub fn Json.write(v: Json, mut out: str, depth: u64) {
+    match v {
+        .Null => out.push("null")
+        .Num(n) => out.push("$n")
+        .Str(s) => out.push(json_string(s))
+        .Arr(items) => {
+            if items.is_empty() {
+                out.push("[]")
+                return
+            }
+            out.push("[\n")
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push(",\n")
+                }
+                indent(mut out, depth + 1)
+                items[i].write(mut out, depth + 1)
+            }
+            out.push("\n")
+            indent(mut out, depth)
+            out.push("]")
+        }
+        .Obj(fields) => {
+            if fields.is_empty() {
+                out.push("{}")
+                return
+            }
+            out.push("{\n")
+            for i in 0..fields.len() {
+                if i > 0 {
+                    out.push(",\n")
+                }
+                indent(mut out, depth + 1)
+                out.push(json_string(fields[i].0))
+                out.push(": ")
+                fields[i].1.write(mut out, depth + 1)
+            }
+            out.push("\n")
+            indent(mut out, depth)
+            out.push("}")
+        }
+    }
+}
+
+pub fn Json.to_text(v: Json) -> str {
+    let out = ""
+    v.write(mut out, 0)
+    out
+}
+
+priv fn jstr(s: str) -> Json {
+    Json.Str(s.clone())
+}
+
+priv fn jnum(n: u64) -> Json {
+    Json.Num(n)
+}
+
+priv fn tagged(tag: str, move v: Json) -> Json {
+    Json.Obj([(tag.clone(), v)])
+}
+
+pub fn Type.to_json(t: Type) -> Json {
+    match t {
+        .Bool => jstr("bool")
+        .U8 => jstr("u8")
+        .U16 => jstr("u16")
+        .U32 => jstr("u32")
+        .U64 => jstr("u64")
+        .S8 => jstr("s8")
+        .S16 => jstr("s16")
+        .S32 => jstr("s32")
+        .S64 => jstr("s64")
+        .F32 => jstr("f32")
+        .F64 => jstr("f64")
+        .Char => jstr("char")
+        .String => jstr("string")
+        .ErrorContext => jstr("error-context")
+        .Id(id) => jnum(id.index())
+    }
+}
+
+priv fn opt_type(t: Option<Type>) -> Json {
+    match t {
+        .Some(x) => x.to_json()
+        .None => Json.Null
+    }
+}
+
+priv fn push_docs(mut fields: Vec<(str, Json)>, d: Docs) {
+    if d.contents is .Some(c) {
+        fields.push(("docs", Json.Obj([("contents", jstr(c))])))
+    }
+}
+
+pub fn Stability.to_json(s: Stability) -> Json {
+    match s {
+        .Unknown => jstr("unknown")
+        .Unstable { feature, deprecated } => {
+            let f: Vec<(str, Json)> = [("feature", jstr(feature))]
+            if deprecated is .Some(v) {
+                f.push(("deprecated", jstr(v.to_text())))
+            }
+            tagged("unstable", Json.Obj(f))
+        }
+        .Stable { since, deprecated } => {
+            let f: Vec<(str, Json)> = [("since", jstr(since.to_text()))]
+            if deprecated is .Some(v) {
+                f.push(("deprecated", jstr(v.to_text())))
+            }
+            tagged("stable", Json.Obj(f))
+        }
+    }
+}
+
+priv fn push_stability(mut fields: Vec<(str, Json)>, s: Stability) {
+    if !s.is_unknown() {
+        fields.push(("stability", s.to_json()))
+    }
+}
+
+priv fn opt_id(id: Option<u64>) -> Json {
+    match id {
+        .Some(x) => jnum(x)
+        .None => Json.Null
+    }
+}
+
+pub fn FunctionKind.to_json(k: FunctionKind) -> Json {
+    match k {
+        .Freestanding => jstr("freestanding")
+        .AsyncFreestanding => jstr("async-freestanding")
+        .Getter => jstr("getter")
+        .Setter => jstr("setter")
+        .Method(id) => tagged("method", jnum(id.index()))
+        .AsyncMethod(id) => tagged("async-method", jnum(id.index()))
+        .MethodGetter(id) => tagged("method-getter", jnum(id.index()))
+        .MethodSetter(id) => tagged("method-setter", jnum(id.index()))
+        .Static(id) => tagged("static", jnum(id.index()))
+        .AsyncStatic(id) => tagged("async-static", jnum(id.index()))
+        .StaticGetter(id) => tagged("static-getter", jnum(id.index()))
+        .StaticSetter(id) => tagged("static-setter", jnum(id.index()))
+        .Constructor(id) => tagged("constructor", jnum(id.index()))
+    }
+}
+
+pub fn Function.to_json(f: Function) -> Json {
+    let params: Vec<Json> = []
+    for p in f.params {
+        let pf: Vec<(str, Json)> = []
+        if !p.name.is_empty() {
+            pf.push(("name", jstr(p.name)))
+        }
+        pf.push(("type", p.ty.to_json()))
+        params.push(Json.Obj(pf))
+    }
+    let fields: Vec<(str, Json)> = [("name", jstr(f.name)), ("kind", f.kind.to_json()), ("params", Json.Arr(params))]
+    if f.result is .Some(t) {
+        fields.push(("result", t.to_json()))
+    }
+    push_docs(mut fields, f.docs)
+    push_stability(mut fields, f.stability)
+    if f.external_id is .Some(e) {
+        fields.push(("external_id", jstr(e)))
+    }
+    Json.Obj(fields)
+}
+
+pub fn WorldKey.to_json_key(k: WorldKey) -> str {
+    match k {
+        .Name(n) => n.clone()
+        .Interface(id) => "interface-${id.index()}"
+    }
+}
+
+pub fn WorldItem.to_json(item: WorldItem) -> Json {
+    match item {
+        .Interface { id, stability, external_id, docs, .. } => {
+            let f: Vec<(str, Json)> = [("id", jnum(id.index()))]
+            push_stability(mut f, stability)
+            if external_id is .Some(e) {
+                f.push(("external_id", jstr(e)))
+            }
+            push_docs(mut f, docs)
+            tagged("interface", Json.Obj(f))
+        }
+        .Function(func) => tagged("function", func.to_json())
+        .Type { id, .. } => tagged("type", jnum(id.index()))
+    }
+}
+
+priv fn world_items(m: IndexMap<WorldKey, WorldItem>) -> Json {
+    let f: Vec<(str, Json)> = []
+    for i in 0..m.len() {
+        f.push((m.keys[i].to_json_key(), m.values[i].to_json()))
+    }
+    Json.Obj(f)
+}
+
+pub fn World.to_json(w: World) -> Json {
+    let f: Vec<(str, Json)> = [("name", jstr(w.name)), ("imports", world_items(w.imports)), ("exports", world_items(w.exports))]
+    f.push(("package", opt_id(if w.package is .Some(p) { .Some(p.index()) } else { .None })))
+    push_docs(mut f, w.docs)
+    push_stability(mut f, w.stability)
+    Json.Obj(f)
+}
+
+pub fn Interface.to_json(i: Interface) -> Json {
+    let types: Vec<(str, Json)> = []
+    for k in 0..i.types.len() {
+        types.push((i.types.keys[k].clone(), jnum(i.types.values[k].index())))
+    }
+    let funcs: Vec<(str, Json)> = []
+    for k in 0..i.functions.len() {
+        funcs.push((i.functions.keys[k].clone(), i.functions.values[k].to_json()))
+    }
+    let name: Json = if i.name is .Some(n) { jstr(n) } else { Json.Null }
+    let f: Vec<(str, Json)> = [("name", name), ("types", Json.Obj(types)), ("functions", Json.Obj(funcs))]
+    push_docs(mut f, i.docs)
+    push_stability(mut f, i.stability)
+    f.push(("package", opt_id(if i.package is .Some(p) { .Some(p.index()) } else { .None })))
+    if i.clone_of is .Some(c) {
+        f.push(("clone_of", jnum(c.index())))
+    }
+    Json.Obj(f)
+}
+
+pub fn TypeDefKind.to_json(k: TypeDefKind) -> Json {
+    match k {
+        .Record(r) => {
+            let fields: Vec<Json> = []
+            for fl in r.fields {
+                let ff: Vec<(str, Json)> = [("name", jstr(fl.name)), ("type", fl.ty.to_json())]
+                push_docs(mut ff, fl.docs)
+                fields.push(Json.Obj(ff))
+            }
+            tagged("record", Json.Obj([("fields", Json.Arr(fields))]))
+        }
+        .Resource => jstr("resource")
+        .Handle(h) => match h {
+            .Own(id) => tagged("handle", tagged("own", jnum(id.index())))
+            .Borrow(id) => tagged("handle", tagged("borrow", jnum(id.index())))
+        }
+        .Flags(fl) => {
+            let flags: Vec<Json> = []
+            for x in fl.flags {
+                let ff: Vec<(str, Json)> = [("name", jstr(x.name))]
+                push_docs(mut ff, x.docs)
+                flags.push(Json.Obj(ff))
+            }
+            tagged("flags", Json.Obj([("flags", Json.Arr(flags))]))
+        }
+        .Tuple(t) => {
+            let types: Vec<Json> = []
+            for x in t.types {
+                types.push(x.to_json())
+            }
+            tagged("tuple", Json.Obj([("types", Json.Arr(types))]))
+        }
+        .Variant(v) => {
+            let cases: Vec<Json> = []
+            for c in v.cases {
+                let cf: Vec<(str, Json)> = [("name", jstr(c.name)), ("type", opt_type(c.ty))]
+                push_docs(mut cf, c.docs)
+                cases.push(Json.Obj(cf))
+            }
+            tagged("variant", Json.Obj([("cases", Json.Arr(cases))]))
+        }
+        .Enum(e) => {
+            let cases: Vec<Json> = []
+            for c in e.cases {
+                let cf: Vec<(str, Json)> = [("name", jstr(c.name))]
+                push_docs(mut cf, c.docs)
+                cases.push(Json.Obj(cf))
+            }
+            tagged("enum", Json.Obj([("cases", Json.Arr(cases))]))
+        }
+        .Option(t) => tagged("option", t.to_json())
+        .Result(r) => tagged("result", Json.Obj([("ok", opt_type(r.ok)), ("err", opt_type(r.err))]))
+        .List(t) => tagged("list", t.to_json())
+        .Map(a, b) => tagged("map", Json.Arr([a.to_json(), b.to_json()]))
+        .FixedLengthList(t, n) => tagged("fixed-length-list", Json.Arr([t.to_json(), jnum(n.to_u64())]))
+        .Future(t) => tagged("future", opt_type(t))
+        .Stream(t) => tagged("stream", opt_type(t))
+        .Type(t) => tagged("type", t.to_json())
+        .Unknown => jstr("unknown")
+    }
+}
+
+pub fn TypeOwner.to_json(o: TypeOwner) -> Json {
+    match o {
+        .World(id) => tagged("world", jnum(id.index()))
+        .Interface(id) => tagged("interface", jnum(id.index()))
+        .None => Json.Null
+    }
+}
+
+pub fn TypeDef.to_json(t: TypeDef) -> Json {
+    let name: Json = if t.name is .Some(n) { jstr(n) } else { Json.Null }
+    let f: Vec<(str, Json)> = [("name", name), ("kind", t.kind.to_json()), ("owner", t.owner.to_json())]
+    push_docs(mut f, t.docs)
+    push_stability(mut f, t.stability)
+    if t.external_id is .Some(e) {
+        f.push(("external_id", jstr(e)))
+    }
+    Json.Obj(f)
+}
+
+pub fn Package.to_json(p: Package) -> Json {
+    let f: Vec<(str, Json)> = [("name", jstr(p.name.to_text()))]
+    push_docs(mut f, p.docs)
+    let ifaces: Vec<(str, Json)> = []
+    for k in 0..p.interfaces.len() {
+        ifaces.push((p.interfaces.keys[k].clone(), jnum(p.interfaces.values[k].index())))
+    }
+    let worlds: Vec<(str, Json)> = []
+    for k in 0..p.worlds.len() {
+        worlds.push((p.worlds.keys[k].clone(), jnum(p.worlds.values[k].index())))
+    }
+    f.push(("interfaces", Json.Obj(ifaces)))
+    f.push(("worlds", Json.Obj(worlds)))
+    Json.Obj(f)
+}
+
+/// The resolve as a JSON value.
+pub fn Resolve.to_json_value(r: Resolve) -> Json {
+    let worlds: Vec<Json> = []
+    for w in r.worlds.values_view() {
+        worlds.push(w.to_json())
+    }
+    let ifaces: Vec<Json> = []
+    for i in r.interfaces.values_view() {
+        ifaces.push(i.to_json())
+    }
+    let types: Vec<Json> = []
+    for t in r.types.values_view() {
+        types.push(t.to_json())
+    }
+    let pkgs: Vec<Json> = []
+    for p in r.packages.values_view() {
+        pkgs.push(p.to_json())
+    }
+    Json.Obj([("worlds", Json.Arr(worlds)), ("interfaces", Json.Arr(ifaces)), ("types", Json.Arr(types)), ("packages", Json.Arr(pkgs))])
+}
+
+/// The text `serde_json::to_string_pretty(&resolve)` writes.
+pub fn Resolve.to_json(r: Resolve) -> str {
+    r.to_json_value().to_text()
+}

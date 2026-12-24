@@ -1,0 +1,332 @@
+namespace bwit_component
+
+// `metadata.rs` and `embed_component_metadata` (`lib.rs`): the `component-type` custom section
+// that carries a world inside a core module.
+
+/// Why a component could not be made, with `wit-component`'s message.
+pub struct Error {
+    pub message: str
+}
+
+impl std.Show for Error {
+    fn show(e: Self, mut s: str) {
+        s.push(e.message)
+    }
+}
+
+priv fn err(message: str) -> Error {
+    Error { message: message.clone() }
+}
+
+/// How strings cross the boundary (`StringEncoding`).
+@derive(Copy, Eq, Hash)
+pub enum StringEncoding {
+    UTF8
+    UTF16
+    CompactUTF16
+}
+
+pub fn StringEncoding.option(e: StringEncoding) -> bwasm.CanonicalOption {
+    match e {
+        .UTF8 => .UTF8
+        .UTF16 => .UTF16
+        .CompactUTF16 => .CompactUTF16
+    }
+}
+
+pub fn StringEncoding.byte(e: StringEncoding) -> u8 {
+    match e {
+        .UTF8 => 0x00
+        .UTF16 => 0x01
+        .CompactUTF16 => 0x02
+    }
+}
+
+pub fn StringEncoding.from_byte(b: u8) -> StringEncoding fails { Error } {
+    match b {
+        0x00 => .UTF8
+        0x01 => .UTF16
+        0x02 => .CompactUTF16
+        _ => fail err("invalid string encoding 0x${bwasm.hex(b.to_u64())}")
+    }
+}
+
+const CURRENT_VERSION: u8 = 0x04
+const CUSTOM_SECTION_NAME: str = "wit-component-encoding"
+
+/// Fails when two imports, or two exports, of `world` share a canonical name
+/// (`check_duplicate_canonical_names`).
+pub fn check_duplicate_canonical_names(r: bwit_parser.Resolve, world: bwit_parser.WorldId) fails { Error } {
+    let w = r.worlds.at_view(world)
+    let names: Map<str, bwit_parser.InterfaceId> = Map.new()
+    for key in w.imports.keys {
+        let .Interface(id) = key else { continue }
+        let canonical = r.canonicalized_id_of(id) ?? ""
+        if names.lookup(canonical) is .Some(prev) {
+            fail err("import `${r.id_of(prev) ?? ""}` and import `${r.id_of(id) ?? ""}` both have the canonical name `$canonical`; semver-compatible imports must be merged before emitting canonical names")
+        }
+        names.insert(canonical, id)
+    }
+    names = Map.new()
+    for key in w.exports.keys {
+        let .Interface(id) = key else { continue }
+        let canonical = r.canonicalized_id_of(id) ?? ""
+        if names.lookup(canonical) is .Some(prev) {
+            fail err("export `${r.id_of(prev) ?? ""}` and export `${r.id_of(id) ?? ""}` both have the canonical name `$canonical`; semver-compatible versions of the same interface cannot both be exported when emitting canonical names")
+        }
+        names.insert(canonical, id)
+    }
+}
+
+/// The contents of a `component-type` section for `world` (`metadata::encode` without extra
+/// producers): a component exporting the world's component type.
+pub fn encode_metadata(r: bwit_parser.Resolve, world: bwit_parser.WorldId, encoding: StringEncoding, canonical_names: bool) -> Vec<u8> fails { Error } {
+    if canonical_names {
+        check_duplicate_canonical_names(r, world)?
+    }
+    let ty = encode_world(r, world, canonical_names)
+    let w = r.worlds.at_view(world)
+    let outer = bwasm.ComponentType.new()
+    outer.component(ty)
+    let .Some(pkg) = w.package else {
+        fail err("the world has no package")
+    }
+    outer.export(bwasm.ComponentExternName.new(r.id_of_name(pkg, w.name)), .Component(0))
+    let b = bwasm.ComponentBuilder.new()
+    b.custom_section(bwasm.CustomSection { name: CUSTOM_SECTION_NAME, data: [CURRENT_VERSION, encoding.byte()] })
+    let idx = b.type_component(.None, outer)
+    let _ = b.export(bwasm.ComponentExternName.new(w.name), .Type, idx, .None)
+    b.raw_custom_section(base_producers().raw_custom_section())
+    b.finish()
+}
+
+/// Appends a `component-type` custom section describing `world` to the core module `bytes`
+/// (`embed_component_metadata`).
+pub fn embed_component_metadata(mut bytes: Vec<u8>, r: bwit_parser.Resolve, world: bwit_parser.WorldId, encoding: StringEncoding, canonical_names: bool) fails { Error } {
+    let data = encode_metadata(r, world, encoding, canonical_names)?
+    let out = std.bytes.Bytes.new()
+    out.push_byte(0)
+    bwasm.Section.encode(bwasm.CustomSection { name: "component-type", data }, mut out)
+    bytes.append_move(out.into_vec())
+}
+
+/// The string encoding of each function of a world's items, by `item/function` without
+/// versions (`EncodingMap`).
+pub struct EncodingMap {
+    pub encodings: bwit_parser.IndexMap<str, StringEncoding>
+}
+
+pub fn EncodingMap.new() -> EncodingMap {
+    EncodingMap { encodings: bwit_parser.IndexMap.new() }
+}
+
+priv fn encoding_key(r: bwit_parser.Resolve, key: bwit_parser.WorldKey, func: str) -> str {
+    let k = match key {
+        .Name(name) => name.clone()
+        .Interface(id) => {
+            let iface = r.interfaces.at_view(id)
+            let pkg = r.packages.at_view(iface.package ?? bwit_parser.PackageId.from_index(0))
+            "${pkg.name.r#namespace}:${pkg.name.name}/${iface.name ?? ""}"
+        }
+    }
+    "$k/$func"
+}
+
+priv fn EncodingMap.insert_all(mut m: EncodingMap, r: bwit_parser.Resolve, set: bwit_parser.IndexMap<bwit_parser.WorldKey, bwit_parser.WorldItem>, encoding: StringEncoding) {
+    for j in 0..set.len() {
+        let key = set.keys[j]
+        match set.values[j] {
+            .Function(f) => {
+                let _ = m.encodings.insert(encoding_key(r, key, f.name), encoding)
+            }
+            .Interface { id, .. } => {
+                for fname in r.interfaces.at_view(id).functions.keys {
+                    let _ = m.encodings.insert(encoding_key(r, key, fname), encoding)
+                }
+            }
+            .Type { .. } => {}
+        }
+    }
+}
+
+/// The encoding of `func` under `key` (`EncodingMap::get`).
+pub fn EncodingMap.get(m: EncodingMap, r: bwit_parser.Resolve, key: bwit_parser.WorldKey, func: str) -> Option<StringEncoding> {
+    m.encodings.get_cloned(encoding_key(r, key, func))
+}
+
+priv fn EncodingMap.merge(mut m: EncodingMap, other: EncodingMap) fails { Error } {
+    for j in 0..other.encodings.len() {
+        let key = other.encodings.keys[j]
+        let enc = other.encodings.values[j]
+        if m.encodings.insert(key.clone(), enc) is .Some(prev) {
+            if prev != enc {
+                fail err("conflicting string encodings specified for `$key`")
+            }
+        }
+    }
+}
+
+/// What is known about one core module's imports and exports (`ModuleMetadata`).
+pub struct ModuleMetadata {
+    pub import_encodings: EncodingMap
+    pub export_encodings: EncodingMap
+}
+
+pub fn ModuleMetadata.new(r: bwit_parser.Resolve, world: bwit_parser.WorldId, encoding: StringEncoding) -> ModuleMetadata {
+    let m = ModuleMetadata { import_encodings: EncodingMap.new(), export_encodings: EncodingMap.new() }
+    let w = r.worlds.at_view(world)
+    m.export_encodings.insert_all(r, w.exports, encoding)
+    m.import_encodings.insert_all(r, w.imports, encoding)
+    m
+}
+
+/// The interface of a core module decoded from its metadata (`Bindgen`).
+pub struct Bindgen {
+    pub resolve: bwit_parser.Resolve
+    pub world: bwit_parser.WorldId
+    pub metadata: ModuleMetadata
+    pub producers: Option<Producers>
+}
+
+/// A `root:root` package with an empty world `root`, not registered under its name
+/// (`Bindgen::default`).
+pub fn Bindgen.default() -> Bindgen {
+    let r = bwit_parser.Resolve.new()
+    let name = bwit_parser.PackageName { r#namespace: "root", name: "root" }
+    let pkg = r.packages.alloc(bwit_parser.Package { name, interfaces: bwit_parser.IndexMap.new(), worlds: bwit_parser.IndexMap.new() })
+    let world = r.worlds.alloc(bwit_parser.World { name: "root", imports: bwit_parser.IndexMap.new(), exports: bwit_parser.IndexMap.new(), package: .Some(pkg) })
+    r.packages.update_at(pkg) { mut p => let _ = p.worlds.insert("root", world) }
+    Bindgen {
+        resolve: r
+        world
+        metadata: ModuleMetadata { import_encodings: EncodingMap.new(), export_encodings: EncodingMap.new() }
+        producers: .None
+    }
+}
+
+/// The `producers` section at the top level of `wasm`, if any (`Producers::from_wasm` for a
+/// component without nested modules).
+priv fn top_producers(customs: Vec<(str, Vec<u8>)>) -> Option<Producers> fails { Error } {
+    for (name, data) in customs {
+        if name == "producers" {
+            let p = Producers.from_bytes(data) catch {
+                bwasm.Error { message, .. } => fail err(message)
+            }
+            return .Some(p)
+        }
+    }
+    .None
+}
+
+/// Decodes the contents of one `component-type` section (`Bindgen::decode_custom_section`).
+pub fn Bindgen.decode_custom_section(data: [u8]) -> Bindgen fails { Error } {
+    if data.len() > 0 && data[0] == 0x03 {
+        fail err("the historical 0x03 metadata format is not supported")
+    }
+    let (resolve, world) = bwit_parser.decode_world(data) catch {
+        bwit_parser.DecodeError { message } => fail err(message)
+    }
+    let bin = bwit_parser.read_component_types(data) catch {
+        bwasm.Error { message, .. } => fail err(message)
+    }
+    let found: Option<Vec<u8>> = .None
+    for (name, d) in bin.customs {
+        if name == CUSTOM_SECTION_NAME {
+            found = .Some(d.clone())
+        }
+    }
+    let encoding = match found {
+        .None => fail err("missing custom section of name `$CUSTOM_SECTION_NAME`")
+        .Some(d) => {
+            if d.len() == 0 {
+                fail err("custom section `$CUSTOM_SECTION_NAME` in unknown format")
+            }
+            if d[0] != CURRENT_VERSION || d.len() != 2 {
+                fail err("custom section `$CUSTOM_SECTION_NAME` uses format ${d[0]} but only $CURRENT_VERSION is supported")
+            }
+            StringEncoding.from_byte(d[1])?
+        }
+    }
+    let producers = top_producers(bin.customs)?
+    let metadata = ModuleMetadata.new(resolve, world, encoding)
+    Bindgen { resolve, world, metadata, producers }
+}
+
+/// Merges the world of `other` into this one (`Bindgen::merge`) and answers the exports it
+/// added.
+pub fn Bindgen.merge(mut b: Bindgen, move other: Bindgen) -> bwit_parser.IndexSet<bwit_parser.WorldKey> fails { Error } {
+    let other_world = other.world
+    let other_metadata = std.mem.replace(mut other.metadata, ModuleMetadata { import_encodings: EncodingMap.new(), export_encodings: EncodingMap.new() })
+    let other_producers = std.mem.replace(mut other.producers, .None)
+    let remap = b.resolve.merge(move other.resolve) catch {
+        bwit_parser.MergeError { message } => fail err("failed to merge WIT package sets together: $message")
+    }
+    let world = remap.map_world(other_world)
+    let exports: bwit_parser.IndexSet<bwit_parser.WorldKey> = bwit_parser.IndexSet.new()
+    for k in b.resolve.worlds.at_view(world).exports.keys {
+        let _ = exports.insert(k.clone())
+    }
+    b.resolve.merge_worlds(world, b.world) catch {
+        bwit_parser.MergeError { message } => fail err("failed to merge worlds from two documents: $message")
+    }
+    b.metadata.import_encodings.merge(other_metadata.import_encodings)?
+    b.metadata.export_encodings.merge(other_metadata.export_encodings)?
+    if other_producers is .Some(p) {
+        if b.producers is .Some(_) {
+            let .Some(mine) = std.mem.replace(mut b.producers, .None) else { return exports }
+            mine.merge(p)
+            b.producers = .Some(mine)
+        } else {
+            b.producers = .Some(p.clone())
+        }
+    }
+    exports
+}
+
+/// Reads the `component-type` sections of a core module (`metadata::decode`): the module
+/// without them (when there were any) and the merged interface they describe.
+pub fn decode_metadata(wasm: [u8]) -> (Option<Vec<u8>>, Bindgen) fails { Error } {
+    let ret = Bindgen.default()
+    let out = std.bytes.Bytes.new()
+    if wasm.len() < 8 {
+        fail err("decoding item in module: unexpected end-of-file")
+    }
+    if wasm[4] != 0x01 || wasm[6] != 0x00 {
+        fail err("decoding a component is not supported")
+    }
+    out.push_bytes(wasm[0..8])
+    let found = false
+    let c = bwasm.read.Cursor { pos: 8, end: wasm.len() }
+    while c.pos < wasm.len() {
+        let id = bwasm.read.byte(wasm, mut c) catch { bwasm.Error { message, .. } => fail err(message) }
+        let len = bwasm.read.var_u32(wasm, mut c) catch { bwasm.Error { message, .. } => fail err(message) }
+        let start = c.pos
+        let end = start + len.to_u64()
+        if end > wasm.len() {
+            fail err("decoding item in module: unexpected end-of-file")
+        }
+        c.pos = end
+        if id == 0 {
+            let s = bwasm.read.Cursor { pos: start, end }
+            let name = bwasm.read.name(wasm, mut s) catch { bwasm.Error { message, .. } => fail err(message) }
+            if name.starts_with("component-type") {
+                let data = Bindgen.decode_custom_section(wasm[s.pos..end]) catch {
+                    Error { message } => fail err("decoding custom section $name: $message")
+                }
+                let _ = ret.merge(move data) catch {
+                    Error { message } => fail err("updating metadata for section $name: $message")
+                }
+                found = true
+                continue
+            }
+        }
+        out.push_byte(id)
+        bwasm.leb.push_u32(mut out, len)
+        out.push_bytes(wasm[start..end])
+    }
+    if found {
+        (.Some(out.into_vec()), ret)
+    } else {
+        (.None, ret)
+    }
+}

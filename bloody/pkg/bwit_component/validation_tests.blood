@@ -1,0 +1,21 @@
+namespace bwit_component
+
+// `wit-parser`'s `test_find_futures_and_streams` (`lib.rs`), for the port of
+// `Function::find_futures_and_streams` used by the payload intrinsics.
+test "test_find_futures_and_streams" {
+    let r = bwit_parser.Resolve.new()
+    let t0 = r.types.alloc(bwit_parser.TypeDef { name: .None, kind: .Future(.Some(.U32)), owner: .None })
+    let t1 = r.types.alloc(bwit_parser.TypeDef { name: .None, kind: .Future(.Some(.Id(t0))), owner: .None })
+    let t2 = r.types.alloc(bwit_parser.TypeDef { name: .None, kind: .Stream(.Some(.U32)), owner: .None })
+    let f = bwit_parser.Function {
+        name: "foo"
+        kind: .Freestanding
+        params: [bwit_parser.Param { name: "p1", ty: .Id(t1) }, bwit_parser.Param { name: "p2", ty: .U32 }]
+        result: .Some(.Id(t2))
+    }
+    let found = find_futures_and_streams(r, f)
+    assert found.len() == 3
+    assert found[0] == t0
+    assert found[1] == t1
+    assert found[2] == t2
+}
