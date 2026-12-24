@@ -21,17 +21,6 @@ ownership keyword). Rust's `Cloner` and `Remap` update ids in place through `&mu
 Workaround: the functions take a value and return the rebuilt value
 (`Cloner.type_def(def) -> TypeDef`, `Remap.update_ty(ty) -> Type`).
 
-## `match try f() { .. }` does not parse
-
-```blood
-match try lex_string_literal(s) {   // syntax_error: expected a newline or ';'
-    .Ok(v) => v == expected
-    .Err(_) => false
-}
-```
-
-Workaround: bind first, `let r = try f()` and `match r { .. }`.
-
 ## A `catch` arm cannot bind a whole error of a multi-variant enum next to another error type
 
 The parser fails with `ParseError` or the lexer's `LexError` (both enums). An arm can match one
