@@ -13,13 +13,13 @@ specific to this package.
 | `Std` host table | `std_host.rs` | ported |
 | Component wrapper | `component.rs` | ported (`component.blood`, `wit.blood`), byte-identical |
 | Builder state, index space, gates | `emit/mod.rs` (first half) | ported (`emit.blood`) |
-| Imports, statics, layout, externals | `emit/{imports,statics,layout,external}.rs` | ported, except the parts that take `FnCtx` |
-| Module assembly | `emit/bodies.rs` (`finish`, `emit_ir_bodies`, `emit_callback`) | ported; `emit_fn`, `const_wrapper`, `machine_wrapper`, `emit_entry` pending |
-| Suspend plan | `emit/suspend.rs` (`Plan`, `used`, `reserve`, `prepare`) | ported; `emit_machines` and below pending |
+| Imports, statics, layout, externals | `emit/{imports,statics,layout,external}.rs` | ported |
+| Module assembly and bodies | `emit/bodies.rs` | ported |
+| Suspend plan and state machines | `emit/suspend.rs` | ported |
 | Runtime registration | `emit/runtime/mod.rs` | ported (`emit/runtime.blood`) |
 | Runtime tables and gates | every `FUNCS`, `used`, `implemented`, the `Plan`s | ported in each runtime file |
 | Runtime bodies | `emit/runtime/**` | `defect`, `notes`, `constant`, `alloc`, `array`, `protocol`, `number/`, `fiber/`, `text/` ported (bodies checked against the oracle by `tests/port_*_tests.blood`); `wasi/` pending |
-| IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | pending (phase 2) |
+| IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | ported (phase 2; IR bodies checked against the oracle by `tests/{lower,builtins,suspend}_port_tests.blood`) |
 
 What "ported" means is checked against the oracle: for programs that need nothing pending, the
 type, import, function, table, export and element sections of the core module are the oracle's
@@ -30,7 +30,7 @@ component (`component_tests.blood`).
 
 Rust `src/X/mod.rs` is `X.blood` and `src/X/y.rs` is `X/y.blood`; the namespace follows the path
 (`emela.codegen_wasm.emit.runtime.fiber.sched`). The Rust `impl Builder` files (`imports`,
-`statics`, `external`, `bodies`, and later `lower`, `builtins`, `runtimeop`) are companion
+`statics`, `external`, `bodies`, `lower`, `builtins`, `runtimeop`) are companion
 functions of `Builder` and so use the namespace `emela.codegen_wasm.emit`.
 The fiber runtime is the exception to "the namespace follows the path": every file of
 `emit/runtime/fiber/` puts its bodies, layouts and helpers in `emela.codegen_wasm.emit.runtime.fiber`
@@ -54,8 +54,9 @@ emit/runtime.blood           emit/runtime/mod.rs
 emit/runtime/<path>.blood    emit/runtime/<path>.rs
 ```
 
-Still to create in phase 2: `emit/lower.blood`, `emit/builtins.blood`, `emit/runtimeop.blood`
-(and the second half of `emit.blood`: `assign`, `operand`, `value`, `FnCtx`).
+`emit/lower.blood`, `emit/builtins.blood` and `emit/runtimeop.blood` port the files of the same
+name; the second half of `emit/mod.rs` (`assign`, `operand`, `value`, `FnCtx`) is at the end of
+`emit.blood`.
 
 ## Runtime subtrees
 
@@ -122,6 +123,10 @@ record layouts of `fiber/mod.rs`); the owner makes them `pub`.
   after the builder: `emit(mut b, m, name, mut ins)`, `b.uses_arrays(m)`, `b.signature(m, f)`,
   `b.repr(m, ty)`. This is the convention of `emela.codegen_js.emit`. A runtime hook gets `m`
   whether it reads it or not, so that the dispatch is uniform.
+- The function being emitted is not part of `FnCtx`. The Rust `FnCtx<'a>` borrows `f: &'a
+  Function` (and the state machines' `Mcx` borrows the builder, the function and the context);
+  here `f` is a parameter next to the context: `b.value(m, f, mut cx, mut ins, dst, value)`. The
+  Rust field `FnCtx::local` is `FnCtx.locals` (the method `local(v)` keeps the name).
 - `ins: &mut InstructionSink` is `mut ins: bwasm.Sink`; a body is `bwasm.Function.new(locals)`
   and its sink is `f.sink`. `bwasm` writes the same bytes as `wasm-encoder` 0.261.
 - A runtime module is a variant of `runtime.RuntimeModule`, in the Rust `MODULES` order, and each
@@ -150,9 +155,12 @@ From `bloody/`: `blood test emela/codegen_wasm`. `wasmtime` 50 is on `PATH` (ove
 `EMELA_WASMTIME`); the run tests run it with `-S p3=y`, as `tests/common/mod.rs` does.
 
 - The Rust tests are in `tests/<dir>/<file>_tests.blood`. Those that cannot pass yet are
-  `@skip("pending: <what>")`, with `<what>` one or more of `IR lowering (phase 2)`,
-  `values (phase 2)`, `state machines (phase 2)` and `runtime <subtree>`. When a subtree is done,
-  remove its name from the reasons, and the `@skip` when nothing is left.
+  `@skip("pending: <what>")`, with `<what>` naming what they wait for (`runtime <subtree>`, or a
+  limit outside this package). When a subtree is done, remove its name from the reasons, and the
+  `@skip` when nothing is left. The phase 2 parts (IR lowering, values, state machines) are done.
+- `tests/corpus_port_tests.blood` compares the core module of every program of the native
+  target's corpus (`crates/emela-codegen-c/tests/programs`) that the oracle builds for Wasm with
+  the oracle's, byte for byte.
 - Byte parity with the oracle without running anything: `tests.common.build_core(src)` lowers
   `src` as `emela build --target wasm` does and returns the core module with `pending` and the
   runtime names; `tests.common.oracle_core(name, src)` builds `src` with the oracle and takes the
@@ -169,8 +177,8 @@ From `bloody/`: `blood test emela/codegen_wasm`. `wasmtime` 50 is on `PATH` (ove
 ## Ordering between subtrees
 
 - No subtree waits for another to compile or to be tested by `core_diff`.
-- A program that prints needs core and text (`alloc`, `str_*`, `debug_print`) and the IR lowering
-  (phase 2) to run; every run test needs those. Fiber needs core's `defect` and `protocol` to run
+- A program that prints needs core and text (`alloc`, `str_*`, `debug_print`) to run; every run
+  test needs those. Fiber needs core's `defect` and `protocol` to run
   a suspending program, and wasi's `console` reads `fiber.Plan`.
 - Byte parity of a later module's bodies needs the earlier modules' static data (see Testing):
   core's `alloc.setup` comes first, then text, number, wasi's `host`, core's `defect`/`protocol`.

@@ -114,7 +114,6 @@ priv fn check_cases(cases: [(str, Vec<str>)]) -> Result<(), str> needs { std.sys
     .Err("the program printed ${debug_str(run.stderr)}")
 }
 
-@skip("pending: runtime wasi")
 test "official_grapheme_break_test_on_wasm" {
     provide { std.sys.Host } {
         let cases: Vec<(str, Vec<str>)> = []
@@ -280,7 +279,6 @@ priv fn segment_with_node(samples: [str]) -> Option<Vec<(str, Vec<str>)>> needs 
     .Some(out)
 }
 
-@skip("pending: runtime wasi")
 test "intl_segmenter_agrees_on_wasm" {
     provide { std.sys.Host } {
         let .Some(cases) = segment_with_node(samples())? else { return }
@@ -299,7 +297,6 @@ test "intl_segmenter_agrees_on_wasm" {
     }
 }
 
-@skip("pending: runtime wasi")
 test "string_builtins_use_graphemes" {
     provide { std.sys.Host } {
         let .Some(out) = emela.codegen_wasm.tests.common.run("unicode-builtins", r#"

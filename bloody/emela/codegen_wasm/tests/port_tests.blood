@@ -4,10 +4,10 @@ namespace emela.codegen_wasm.tests.port
 
 priv const HELLO: str = "fn main() {\n  dbg(1)\n}\n"
 
-test "port: the skeleton emits a valid core module and names what is pending" {
+test "port: a hello program emits a valid core module with nothing pending" {
     let core = emela.codegen_wasm.tests.common.build_core(HELLO)
     emela.codegen_wasm.tests.common.assert_valid(core.module)
-    assert core.pending.len() > 0
+    assert core.pending == []
 }
 
 /// Programs whose index space needs only what is ported: the registration, the gates and the

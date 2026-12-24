@@ -88,7 +88,6 @@ priv fn validate(label: str, bytes: [u8]) needs { std.r#test.Asserts } {
     }
 }
 
-@skip("pending: runtime wasi")
 test "values_on_and_off_agree_and_a_local_record_stops_allocating" {
     provide { std.sys.Host } {
         let off = emela.codegen_wasm.tests.common.to_output_with(PROGRAM, emela.codegen_wasm.WasmOptions { values: false, ..emela.codegen_wasm.WasmOptions.default() })

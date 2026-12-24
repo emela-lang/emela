@@ -90,7 +90,6 @@ priv fn emela_path(path: str) -> str {
     out
 }
 
-@skip("pending: runtime wasi")
 test "writes_reads_and_appends" {
     provide { std.sys.Host } {
         let src = "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    fs.write_text(\"a.txt\", \"héllo 👍\")\n    fs.append_text(\"a.txt\", \"!\")\n    fs.append_text(\"b.txt\", \"new\")\n    dbg(fs.read_text(\"a.txt\"))\n    dbg(fs.read_text(\"b.txt\"))\n    fs.write_text(\"b.txt\", \"replaced\")\n    dbg(fs.read_text(\"b.txt\"))\n  }\n}\n"
@@ -100,7 +99,6 @@ test "writes_reads_and_appends" {
     }
 }
 
-@skip("pending: runtime wasi")
 test "directories" {
     provide { std.sys.Host } {
         let src = "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    fs.create_directory(\"d/x/y\")\n    fs.create_directory(\"d/x/y\")\n    fs.write_text(\"d/b.txt\", \"\")\n    fs.write_text(\"d/a.txt\", \"\")\n    dbg(fs.list_directory(\"d\"))\n    dbg(fs.exists(\"d/x\"))\n    dbg(fs.is_directory(\"d/x\"))\n    dbg(fs.is_directory(\"d/a.txt\"))\n    dbg(fs.exists(\"d/missing\"))\n    dbg(fs.is_directory(\"d/missing\"))\n    fs.remove(\"d/x/y\")\n    fs.remove(\"d/a.txt\")\n    dbg(fs.list_directory(\"d\"))\n  }\n}\n"
@@ -110,7 +108,6 @@ test "directories" {
     }
 }
 
-@skip("pending: runtime wasi")
 test "errors_are_classified_like_js_and_c" {
     provide { std.sys.Host } {
         let body = r#"    fs.create_directory("e/sub")
@@ -209,7 +206,6 @@ test "open_at_packs_flags_at_canonical_abi_offsets" {
     std.r#test.assert_msg(checked, "did not find fs_open calling open-at")
 }
 
-@skip("pending: runtime wasi")
 test "invalid_text_and_bom" {
     // `invalid.bin` is not UTF-8; `bom.txt` starts with a UTF-8 BOM, which is kept in the text.
     provide { std.sys.Host } {
@@ -229,7 +225,6 @@ test "invalid_text_and_bom" {
 /// The accepted WASM sandbox rejects absolute paths even when they name a file inside the
 /// preopen. `exists` and `is_directory` return false. This pins the target difference
 /// documented in NOTES.md.
-@skip("pending: runtime wasi")
 test "absolute_paths_are_denied" {
     provide { std.sys.Host } {
         let name = "fs-absolute"
@@ -247,7 +242,6 @@ test "absolute_paths_are_denied" {
 
 /// The accepted WASM sandbox: a `..` step that leaves the preopen reaches nothing, and a write
 /// through it creates no file. `remove("..")` is denied too.
-@skip("pending: runtime wasi")
 test "dot_dot_cannot_leave_the_preopen" {
     provide { std.sys.Host } {
         let name = "fs-escape"
@@ -273,7 +267,6 @@ test "dot_dot_cannot_leave_the_preopen" {
 /// A symbolic link whose target is outside the preopen cannot be read, written or listed, and
 /// nothing is created on the other side. `remove` deletes the link inside the preopen and
 /// leaves its target alone.
-@skip("pending: runtime wasi")
 test "a_symlink_out_of_the_preopen_is_denied" {
     provide { std.sys.Host } {
         let name = "fs-symlink-escape"
@@ -298,7 +291,6 @@ test "a_symlink_out_of_the_preopen_is_denied" {
 
 /// `remove` removes a final symbolic link itself, as on JS and C: a link to a directory, a
 /// dangling link and a link to a file are all unlinked, and their targets stay.
-@skip("pending: runtime wasi")
 test "removing_a_symlink_removes_the_link" {
     provide { std.sys.Host } {
         let src = "$FS_IMPORTS\n\n$ERROR_NAME\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    dbg(error_name(|| { fs.remove(\"linkdir\") }))\n    dbg(error_name(|| { fs.remove(\"dangling\") }))\n    dbg(error_name(|| { fs.remove(\"linkfile\") }))\n  }\n}\n"
@@ -393,7 +385,6 @@ priv fn extern_desc(data: [u8], mut c: bwasm.read.Cursor) fails { bwasm.Error } 
     }
 }
 
-@skip("pending: runtime wasi")
 test "a_large_text_grows_the_read_buffer" {
     // One 50 KB file exercises the growing buffer and several stream reads.
     provide { std.sys.Host } {
@@ -404,7 +395,6 @@ test "a_large_text_grows_the_read_buffer" {
     }
 }
 
-@skip("pending: runtime wasi")
 test "a_long_listing_reads_several_chunks" {
     // 40 entries do not fit one `read-directory` chunk (16 records), so the loop reads again.
     // The whole listing is compared: the names are sorted with the in-place heapsort, so the

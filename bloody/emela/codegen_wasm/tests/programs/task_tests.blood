@@ -23,7 +23,6 @@ priv fn count_matches(s: str, pattern: str) -> u64 {
 }
 
 /// A group returns the body's value after its tasks finish (`[task.group]`).
-@skip("pending: runtime wasi")
 test "scope_joins_children_and_returns_the_body_value" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-scope-basic", r##"
@@ -56,7 +55,6 @@ fn main() -> () uses { Async } {
 
 /// Children that are still running when the body returns are interrupted, and the scope waits for
 /// their unwinding (spec 11.2).
-@skip("pending: runtime wasi")
 test "scope_interrupts_children_left_at_the_end" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-scope-close", r#"
@@ -80,7 +78,6 @@ fn main() -> () uses { Async } {
 
 /// Nested scopes: a child of an inner scope forks its own children, and the inner scope closes
 /// before the outer body goes on (spec 11.2).
-@skip("pending: runtime wasi")
 test "nested_scopes_close_inside_out" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-scope-nested", r#"
@@ -115,7 +112,6 @@ fn main() -> () uses { Async } {
 }
 
 /// Many fibers and many joins: the scheduler handles a long runnable queue.
-@skip("pending: runtime wasi")
 test "many_fibers_join_in_order" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-many", r#"
@@ -137,7 +133,6 @@ fn main() -> () uses { Async } {
 
 /// A Deferred passes a value from a child to any number of waiting fibers; `complete` stores only
 /// the first value and `poll` does not wait (`[task.deferred]`).
-@skip("pending: runtime wasi")
 test "deferred_multiple_waiters_and_complete_once" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-deferred", r##"
@@ -170,7 +165,6 @@ fn main() -> () uses { Async } {
 
 /// To stop one task, start it in a group of its own and end the with of that group
 /// (`[task.interrupt]`); the outer group goes on.
-@skip("pending: runtime wasi")
 test "ending_a_nested_group_stops_its_task" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-stop", r#"
@@ -218,7 +212,6 @@ fn main() -> () uses { Async } {
 
 /// Interruption waits for a running release (`[task.interrupt]`): the release finishes, then the
 /// task unwinds, and the group waits for it.
-@skip("pending: runtime wasi")
 test "interrupt_waits_for_a_release" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-release", r#"
@@ -275,7 +268,6 @@ fn main() -> () uses { Async } {
 }
 
 /// The first failure of a child becomes the scope's result; later failures are notes (spec 11.2).
-@skip("pending: runtime wasi")
 test "child_failure_notes_keep_the_first" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-notes", r#"
@@ -347,7 +339,6 @@ fn main() -> () uses { Async } {
 
 /// A note is attached to the failure it happened in: two scopes that fail the same static error
 /// must not share the notes of the first one (spec 11.2; the C runtime copies a static error).
-@skip("pending: runtime wasi")
 test "a_note_belongs_to_its_own_failure" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-notes-static", r#"
@@ -428,7 +419,6 @@ fn main() -> () uses { Async } {
 }
 
 /// `Exit.attempt` does not catch the interruption of its own task (`[task.cause]`).
-@skip("pending: runtime wasi")
 test "attempt_does_not_catch_its_own_interruption" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-attempt-interrupt", r#"
@@ -482,7 +472,6 @@ fn main() -> () uses { Async } {
 
 /// A failure of the body is the scope's result; a later failure of a child is a note. The
 /// releases of the children run.
-@skip("pending: runtime wasi")
 test "body_failure_and_child_note" {
     provide { std.sys.Host } {
         let .Some(run) = run_ok("task-body-failure", r#"
@@ -586,7 +575,6 @@ fn main() -> () uses { Async } {
 "##
 
 /// Repeated runs give the same lines: the scheduler's order is deterministic (spec 11.1).
-@skip("pending: runtime wasi")
 test "scheduler_order_is_deterministic" {
     provide { std.sys.Host } {
         let .Some(first) = emela.codegen_wasm.tests.common.run("task-determinism", DETERMINISM_SRC)? else { return }
@@ -632,7 +620,6 @@ fn main() -> () uses { Async } {
 }
 
 /// Every failing task path ends with `defect: ...` and exit code 101, never a wasm trap.
-@skip("pending: runtime wasi")
 test "defects_do_not_trap" {
     provide { std.sys.Host } {
         for p in trap_programs() {

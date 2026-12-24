@@ -111,7 +111,6 @@ pub fn compare_corpus() -> (u64, u64, Vec<str>) needs { std.sys.Env, std.sys.Fs,
     (compared, identical, report)
 }
 
-@skip("pending: runtime alloc, runtime wasi, runtime array, runtime protocol")
 test "port: every corpus core module is the oracle's" {
     provide { std.sys.Host } {
         let (compared, identical, report) = compare_corpus()?
