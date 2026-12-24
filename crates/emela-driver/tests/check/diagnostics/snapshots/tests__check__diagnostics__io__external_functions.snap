@@ -1,0 +1,34 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/io.rs
+expression: "rendered(ENABLED,\nr#\"effect Marker {\n  fn mark() -> ()\n}\n\n@external(js, \"./x.mjs\", \"a\")\nsuspend fn old() -> ()\n\n@external(js, \"./x.mjs\", \"b\")\nfn with_io() -> () uses { Io }\n\n@external(js, \"./x.mjs\", \"c\")\nfn with_marker() -> () uses { Marker }\n\nfn main() { () }\n\"#)"
+---
+warning[W5001]: `suspend` on external function `old` is deprecated
+   ╭─[ src/main.emel:6:1 ]
+   │
+ 6 │ suspend fn old() -> ()
+   │ ───┬───  
+   │    ╰───── 
+───╯
+   = note: experimental feature `generator`
+   = help: write `uses { Async }` instead of `suspend`
+
+error[E5002]: the uses of external function `with_io` can contain only `Async`, `ProcessHost` and `PageHost`
+   ╭─[ src/main.emel:9:27 ]
+   │
+ 9 │ fn with_io() -> () uses { Io }
+   │                           ─┬  
+   │                            ╰── 
+───╯
+   = note: experimental feature `generator`
+   = help: every external function adds `Io` unless it is declared with `uses {}`
+
+error[E5002]: the uses of external function `with_marker` can contain only `Async`, `ProcessHost` and `PageHost`
+    ╭─[ src/main.emel:12:31 ]
+    │
+ 12 │ fn with_marker() -> () uses { Marker }
+    │                               ───┬──  
+    │                                  ╰──── 
+────╯
+   = note: experimental feature `generator`
+
+2 errors, 1 warning

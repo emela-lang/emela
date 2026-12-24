@@ -53,6 +53,33 @@ fn main() -> ExitCode {
 /// `string_graphemes` is skipped unless Node's ICU is Unicode 17.x: the JS target segments with
 /// the host's `Intl.Segmenter`, while WASM uses the vendored Unicode 17.0.0 tables (spec 18.1 #18).
 const PROGRAMS: &[(&str, &str)] = &[
+    // Experimental `generator`: a callback whose R is Pure (`[type.effect-bound]`), with a
+    // handler inside and with none, and a set that is Pure and Immediate.
+    (
+        "pure_sets",
+        r##"# experimental: generator
+effect Ask {
+  fn ask() -> Int
+}
+
+handler Fixed: Ask {
+  fn ask() { 40 }
+}
+
+fn isolated[A, E, R: Pure](f: fn() -> A fails E uses { R }) -> A fails E uses { R } { f() }
+
+fn twice[R: Pure + Immediate](f: fn(Int) -> Int uses { R }) -> Int uses { R } { f(f(1)) }
+
+fn main() {
+  dbg(isolated(|| with Fixed {
+    a <- Ask
+    a.ask() + 2
+  }))
+  dbg(twice(|n| n * 3))
+  ()
+}
+"##,
+    ),
     // Experimental `option-error-operators`: postfix `!` is a match and `fail`, and `?` an
     // `escape` (`[error.escape]`, `[dyn.order]`); `Result` and its functions and impls.
     (

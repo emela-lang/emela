@@ -18,6 +18,9 @@ use crate::target::Target;
 pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
     "experimental feature `option-error-operators`";
 
+/// The note of the diagnostics of the experimental feature `generator` (`[intro.experimental]`).
+pub(crate) const GENERATOR_NOTE: &str = "experimental feature `generator`";
+
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
     pub fn from_capability_leak(
@@ -648,6 +651,14 @@ impl Diagnostic {
                 if hosts.len() == effects.len() {
                     help = None;
                 }
+                // An entry provides Io, so only a declared or an empty set can lack it
+                // (`[effect.host]`).
+                if hosts.iter().any(|h| h == "Io") {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                    if matches!(context, EffectContext::Declared) {
+                        help = Some("add `Io` to `uses`: a `with` does not remove it".to_owned());
+                    }
+                }
                 if *process {
                     help = Some(
                         "`Platform` has only the handlers every host has; use `Process` for the ones that need a process"
@@ -668,7 +679,11 @@ impl Diagnostic {
                 found,
                 widened,
                 external,
+                io,
             } => {
+                if *io {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
                 if *widened {
                     help = Some(
                         "take the capability as a parameter `use E`, or capture it in a closure"
@@ -1184,6 +1199,9 @@ impl Diagnostic {
                 effect,
                 is_member,
             } => {
+                if effect == "Io" {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
                 let subject = if *is_member {
                     "handler member"
                 } else {
@@ -1223,16 +1241,35 @@ impl Diagnostic {
                     "operation `{op}` cannot have type parameters: only built-in effects may declare them"
                 ),
             ),
-            TypeDiagnosticKind::UseHostEffect { effect, external } => (
-                Severity::Error,
-                Some(code::USE_HOST_EFFECT),
-                if *external {
-                    format!("`{effect}` cannot be used with `use`")
-                } else {
-                    format!("`{effect}` is a host effect and cannot be used with `use`")
-                },
-            ),
-            TypeDiagnosticKind::ExternalUses { function, external } => {
+            TypeDiagnosticKind::UseHostEffect { effect, external } => {
+                if effect == "Io" {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
+                (
+                    Severity::Error,
+                    Some(code::USE_HOST_EFFECT),
+                    if *external {
+                        format!("`{effect}` cannot be used with `use`")
+                    } else {
+                        format!("`{effect}` is a host effect and cannot be used with `use`")
+                    },
+                )
+            }
+            TypeDiagnosticKind::ExternalUses {
+                function,
+                external,
+                io,
+                generator,
+            } => {
+                if *generator {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
+                if *io {
+                    help = Some(
+                        "every external function adds `Io` unless it is declared with `uses {}`"
+                            .to_owned(),
+                    );
+                }
                 if *external {
                     help = Some(
                         "`External` is added to every external function, except one declared with `uses {}` that is not a `suspend fn`"
@@ -1243,7 +1280,12 @@ impl Diagnostic {
                     Severity::Error,
                     Some(code::EXTERNAL_USES),
                     format!(
-                        "the uses of external function `{function}` can contain only `ProcessHost` and `PageHost`"
+                        "the uses of external function `{function}` can contain only {}",
+                        if *generator {
+                            "`Async`, `ProcessHost` and `PageHost`"
+                        } else {
+                            "`ProcessHost` and `PageHost`"
+                        }
                     ),
                 )
             }
@@ -1386,6 +1428,27 @@ impl Diagnostic {
                     ),
                 };
                 (Severity::Error, Some(code::NOT_IMMEDIATE), message)
+            }
+            TypeDiagnosticKind::NotPure {
+                effects,
+                sets,
+                param,
+                callee,
+            } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                if !sets.is_empty() {
+                    help = Some("constrain the effect set with `: Pure`".to_owned());
+                }
+                let mut parts: Vec<String> = effects.iter().map(|e| format!("`{e}`")).collect();
+                parts.extend(sets.iter().map(|s| format!("effect set `{s}`")));
+                (
+                    Severity::Error,
+                    Some(code::NOT_IMMEDIATE),
+                    format!(
+                        "effect set `{param}` of `{callee}` is not `Pure`: it has {}",
+                        and_list(&parts)
+                    ),
+                )
             }
             TypeDiagnosticKind::CallbackCapabilities { caps, callee } => {
                 help = Some(
@@ -1574,13 +1637,18 @@ impl Diagnostic {
                      found {found}"
                 ),
             ),
-            TypeDiagnosticKind::ImmediateOnNonEffect { param } => (
-                Severity::Error,
-                Some(code::IMMEDIATE_ON_NON_EFFECT),
-                format!(
-                    "`Immediate` can only constrain effect sets, but `{param}` is not used in `uses`"
-                ),
-            ),
+            TypeDiagnosticKind::SetConstraintOnNonEffect { constraint, param } => {
+                if *constraint == "Pure" {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
+                (
+                    Severity::Error,
+                    Some(code::IMMEDIATE_ON_NON_EFFECT),
+                    format!(
+                        "`{constraint}` can only constrain effect sets, but `{param}` is not used in `uses`"
+                    ),
+                )
+            }
             TypeDiagnosticKind::CapabilityOnSet { param, set } => (
                 Severity::Error,
                 Some(code::CAPABILITY_ON_SET),
@@ -1594,11 +1662,16 @@ impl Diagnostic {
                     }
                 ),
             ),
-            TypeDiagnosticKind::AutoTraitImpl { trait_name } => (
-                Severity::Error,
-                Some(code::AUTO_TRAIT_IMPL),
-                format!("`{trait_name}` is determined automatically and cannot be implemented"),
-            ),
+            TypeDiagnosticKind::AutoTraitImpl { trait_name } => {
+                if trait_name == "Pure" {
+                    note = Some(GENERATOR_NOTE.to_owned());
+                }
+                (
+                    Severity::Error,
+                    Some(code::AUTO_TRAIT_IMPL),
+                    format!("`{trait_name}` is determined automatically and cannot be implemented"),
+                )
+            }
             TypeDiagnosticKind::DivertOperand { found } => {
                 note = Some(OPTION_ERROR_OPERATORS_NOTE.to_owned());
                 (

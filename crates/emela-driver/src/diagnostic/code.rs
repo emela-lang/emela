@@ -223,6 +223,9 @@ pub const DEPRECATED_USE: &str = "W4401";
 pub const MISSING_EXTERNAL_TARGET: &str = "E5001";
 pub const EXTERNAL_USES: &str = "E5002";
 pub const CALLBACK_EFFECT: &str = "E5003";
+/// `[ext.call]`: `suspend` on an external function is written `uses { Async }` (Experimental
+/// `generator`).
+pub const DEPRECATED_EXTERNAL_SUSPEND: &str = "W5001";
 pub const BORROWED_POSITION: &str = "E5004";
 
 // E51xx: `@export` and `@entry`

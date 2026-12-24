@@ -14,7 +14,7 @@ use crate::module_name::ModuleName;
 use crate::source::ModuleId;
 
 /// The host effects (`[effect.host]`): effects without operations whose only handler is the host.
-pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "ProcessHost", "PageHost"];
+pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "Io", "ProcessHost", "PageHost"];
 
 pub type DefId = Idx<DefData>;
 pub type LocalId = Idx<LocalData>;
@@ -894,6 +894,9 @@ pub struct ModuleItems {
     /// The module enables the experimental feature `unsigned-int`, or is part of the bundled
     /// core (`[intro.experimental]`).
     pub unsigned_int: bool,
+    /// The module enables the experimental feature `generator`, or is part of the bundled core
+    /// (`[intro.experimental]`).
+    pub generator: bool,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -934,6 +937,11 @@ pub struct Program {
     /// [`DefData::module`], no span and the name `External`; it is not in [`ModuleItems::items`]
     /// nor in the scope of the module, so a definition or an import named `External` shadows it.
     pub externals: ArenaMap<ModuleId, DefId>,
+    /// Whether effect sets keep the host effect Io (Experimental `generator`, `[effect.host]`):
+    /// a module outside the bundled core enables the feature. It is one answer for the whole
+    /// program, because the modules share the types of the bundled core. A module that does not
+    /// enable the feature is not told that a set lacks Io.
+    pub tracks_io: bool,
 }
 
 impl Program {
@@ -1019,7 +1027,29 @@ impl Program {
             .find(|&def| self.defs[def].name == name)
     }
 
-    /// Whether `def` is a host effect (`Async`, `ProcessHost` or `PageHost`, `[effect.host]`):
+    /// The host effect Io, when effect sets keep it ([`Self::tracks_io`]).
+    pub fn tracked_io(&self) -> Option<DefId> {
+        self.tracks_io.then(|| self.prelude_def("Io")).flatten()
+    }
+
+    /// Whether a signature is shown with `suspend`: an external function that says so with
+    /// `uses { Async }` is not (`[ext.call]`), though [`FnSig::is_suspend`] is set.
+    pub fn shows_suspend(&self, sig: &FnSig) -> bool {
+        let async_ = self.prelude_def("Async").map(Res::Def);
+        sig.is_suspend
+            && !sig
+                .uses
+                .iter()
+                .flat_map(|u| &u.items)
+                .any(|item| Some(item.res) == async_)
+    }
+
+    /// Whether `def` is a host kind (`ProcessHost`, `PageHost`, `[effect.host-kind]`).
+    pub fn is_host_kind(&self, def: DefId) -> bool {
+        self.is_host_effect(def) && !matches!(self.defs[def].name.as_str(), "Async" | "Io")
+    }
+
+    /// Whether `def` is a host effect (`Async`, `Io`, `ProcessHost` or `PageHost`, `[effect.host]`):
     /// an effect of the Prelude that only the entry of a launch provides.
     pub fn is_host_effect(&self, def: DefId) -> bool {
         self.defs[def].module == DefModule::Prelude

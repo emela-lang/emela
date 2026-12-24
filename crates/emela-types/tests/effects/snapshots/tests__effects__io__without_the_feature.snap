@@ -1,0 +1,35 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(\"{EXTERNALS}{}\",\nr#\"\nfn named() -> () uses { Io } { () }\n\nfn bound[R: Pure](f: fn() -> () uses { R }) -> () uses { R } { f() }\n\"#))"
+---
+host_write: fn(String) -> () uses { Main.External }
+host_read: fn(String) -> String uses { ProcessHost, Main.External }
+wait: fn() -> () uses { Async, Main.External }
+fold_case: fn(String) -> String
+take_back: fn() -> (fn(String) -> () uses { Main.External }) uses { Main.External }
+take_later: fn() -> (fn(String) -> () uses { Async, Main.External }) uses { Async, Main.External }
+as_value: fn() -> fn(String) -> () uses { Main.External }
+greet: fn() -> ()
+folded: fn() -> String
+main: fn() -> ()
+wait_and_read: fn() -> ()
+named: fn() -> ()
+bound: ∀ R, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) uses { R }
+handler FileLog: use {}
+resolve: undefined effect `Io`
+resolve: undefined trait `Pure`
+`Async` ExternalUses { function: "wait", external: false, io: false, generator: false }
+`Async` ExternalUses { function: "take_later", external: false, io: false, generator: false }
+--- R
+{ host_write(msg) }: Main.External
+host_write(msg): Main.External
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{ f() }: '0
+f(): '0

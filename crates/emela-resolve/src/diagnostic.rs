@@ -171,6 +171,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         rewrite: Option<DeprecatedRewrite>,
     },
+    /// `@external suspend fn`, which is written `uses { Async }` (W5001, Experimental
+    /// `generator`, `[ext.call]`). At `suspend`.
+    ExternalSuspend { function: SmolStr },
     /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
     /// `[effect.use]`).
     EffectAliasAsValue { name: SmolStr },
@@ -309,6 +312,7 @@ impl DiagnosticKind {
             DiagnosticKind::ShadowedByTypeParam { .. }
                 | DiagnosticKind::ShadowsPrelude { .. }
                 | DiagnosticKind::DeprecatedUse { .. }
+                | DiagnosticKind::ExternalSuspend { .. }
                 | DiagnosticKind::HandlerNameAsValue {
                     deprecated: true,
                     ..
@@ -462,6 +466,12 @@ impl fmt::Display for DiagnosticKind {
             }
             DiagnosticKind::DeprecatedUse { effect, .. } => {
                 write!(f, "`use {effect}` as an expression is deprecated")
+            }
+            DiagnosticKind::ExternalSuspend { function } => {
+                write!(
+                    f,
+                    "`suspend` on external function `{function}` is deprecated"
+                )
             }
             DiagnosticKind::EffectAliasAsValue { name } => write!(
                 f,

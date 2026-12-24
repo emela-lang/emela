@@ -876,6 +876,33 @@ impl BodyInfer<'_> {
         })
     }
 
+    /// The effects `missing` from a set, without Io where it is not reported (Experimental
+    /// `generator`): in a module that does not enable the feature, where a set does not say that
+    /// it has Io, and beside Async, which implies it (`[effect.async]`).
+    fn reported_io(&self, origin: &Origin, mut missing: Vec<RowElem>) -> Vec<RowElem> {
+        let program = self.program;
+        let Some(io) = program.tracked_io() else {
+            return missing;
+        };
+        let def = match origin {
+            Origin::Coerce { def, .. } => *def,
+            Origin::Body(def) | Origin::Closed(def) => Some(*def),
+            Origin::LocalFn(local) => self.local_owner.get(*local).copied(),
+            Origin::LayerArg { layer, .. } => Some(*layer),
+            _ => None,
+        };
+        let enabled = def.is_none_or(|def| match program.defs[def].module {
+            DefModule::Source(m) => program.modules[m].generator,
+            _ => true,
+        });
+        let is = |e: &RowElem, def| matches!(e, RowElem::Tag(t) if Some(t.def) == def);
+        let async_ = program.prelude_def("Async");
+        if !enabled || missing.iter().any(|e| is(e, async_)) {
+            missing.retain(|e| !is(e, Some(io)));
+        }
+        missing
+    }
+
     /// Pushes diagnostics for constraints the solution does not satisfy.
     fn check_subsets(&mut self, subsets: &[Subset]) {
         for c in subsets {
@@ -887,9 +914,18 @@ impl BodyInfer<'_> {
                 .filter(|e| !self.contains_elem(c.kind, &sup, e))
                 .cloned()
                 .collect();
+            let missing = match c.kind {
+                SetKind::Effects => self.reported_io(&c.origin, missing),
+                SetKind::Errors | SetKind::Caps => missing,
+            };
             if missing.is_empty() {
                 continue;
             }
+            let io = self.program.tracked_io().is_some_and(|io| {
+                missing
+                    .iter()
+                    .any(|e| matches!(e, RowElem::Tag(t) if t.def == io))
+            });
             if c.kind == SetKind::Caps {
                 self.report_caps(c, &sup, &missing);
                 continue;
@@ -924,6 +960,7 @@ impl BodyInfer<'_> {
                                 found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                                 widened,
                                 external: external_module(self.program, found.elems()),
+                                io: false,
                             },
                         });
                         continue;
@@ -992,6 +1029,7 @@ impl BodyInfer<'_> {
                             found: SmolStr::new(found.display_uses(cons, &params).to_string()),
                             widened: false,
                             external: external_module(self.program, found.elems()),
+                            io,
                         },
                     };
                     self.push_coerce_mismatch(Diagnostic { span: *span, kind });

@@ -58,7 +58,7 @@ pub fn adapter_hosts(program: &Program, def: DefId) -> Vec<DefId> {
     uses.items
         .iter()
         .filter_map(|e| match e.res {
-            Res::Def(d) if program.is_host_effect(d) && program.defs[d].name != "Async" => Some(d),
+            Res::Def(d) if program.is_host_kind(d) => Some(d),
             _ => None,
         })
         .collect()

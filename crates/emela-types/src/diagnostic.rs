@@ -251,6 +251,8 @@ pub enum DiagnosticKind {
         /// The module whose External is in `found` (`[effect.external]`): only the handlers of
         /// that module remove it.
         external: Option<SmolStr>,
+        /// Whether Io is what does not fit (Experimental `generator`, `[effect.host]`).
+        io: bool,
     },
     /// E4001, spec 8.4. `ops` lists the missing operations and `members` the missing handler
     /// members (`[effect.handler]`), each in declaration order.
@@ -421,7 +423,15 @@ pub enum DiagnosticKind {
     /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `external`
     /// is true when the effect is External, which is added without being written
     /// (`[effect.external]`).
-    ExternalUses { function: SmolStr, external: bool },
+    ///
+    /// `io` is true when the effect is Io, which is added without being written too. `generator`
+    /// is whether the module enables the experimental feature, under which Async is allowed.
+    ExternalUses {
+        function: SmolStr,
+        external: bool,
+        io: bool,
+        generator: bool,
+    },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
     /// A handler operation's `suspend` differs from the effect's declaration (E4004, spec 8.1,
@@ -460,6 +470,16 @@ pub enum DiagnosticKind {
         effects: Vec<SmolStr>,
         sets: Vec<SmolStr>,
         required: ImmediateSource,
+    },
+    /// An effect set required to be `Pure` (`param` of `callee`) contains an effect, or a set not
+    /// known to be Pure (E4302, Experimental `generator`, `[type.effect-bound]`). `effects` lists
+    /// the effects, labels and capabilities; host kinds are not among them. `sets` names set type
+    /// parameters without a `Pure` bound.
+    NotPure {
+        effects: Vec<SmolStr>,
+        sets: Vec<SmolStr>,
+        param: SmolStr,
+        callee: SmolStr,
     },
     /// The R of a callback passed to or returned from an external function contains effects
     /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
@@ -509,12 +529,16 @@ pub enum DiagnosticKind {
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
-    /// `Immediate` on a type parameter that is not an effect set (E4304, spec 9.5).
-    ImmediateOnNonEffect { param: SmolStr },
+    /// `Immediate` or `Pure` (`constraint`) on a type parameter that is not an effect set (E4304,
+    /// spec 9.5).
+    SetConstraintOnNonEffect {
+        constraint: &'static str,
+        param: SmolStr,
+    },
     /// `Capability` on an error set or effect set type parameter (E4408, `[trait.builtin]`).
     /// `set` is the clause the parameter is used in.
     CapabilityOnSet { param: SmolStr, set: SetKind },
-    /// An impl of a built-in trait that is determined automatically, Immediate or Capability
+    /// An impl of a built-in trait that is determined automatically, Immediate, Pure or Capability
     /// (E3312, `[trait.builtin]`).
     AutoTraitImpl { trait_name: SmolStr },
     /// A set (`{ Db }`, `A | B`) in a non-set type argument position (E3008, spec 9.2).

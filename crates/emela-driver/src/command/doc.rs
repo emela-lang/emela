@@ -255,7 +255,7 @@ fn fn_signature(program: &TypedProgram, def: DefId, sig: &FnSig) -> Option<Strin
     let params = &signature.scheme.params;
 
     let mut text = String::new();
-    if sig.is_suspend {
+    if hir.shows_suspend(sig) {
         text.push_str("suspend ");
     }
     text.push_str("fn ");

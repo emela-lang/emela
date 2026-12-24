@@ -1,0 +1,42 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(&format!(\"{PURE}{}\",\nr#\"\nfn passes[A, R: Pure](f: fn() -> A uses { R }) -> A uses { R } { isolated(f) }\n\nfn is_immediate[A, R: Pure](f: fn() -> A uses { R }) -> A uses { R } { at_once(f) }\n\nfn only_immediate[A, R: Immediate](f: fn() -> A uses { R }) -> A uses { R } { isolated(f) }\n\nfn unconstrained[A, R](f: fn() -> A uses { R }) -> A uses { R } { isolated(f) }\n\nfn hidden(f: fn() -> Int) { isolated(f) }\n\nfn inferred() { |f| isolated(f) }\n\nfn both() {\n  |f| {\n    at_once(f)\n    isolated(f)\n  }\n}\n\"#))"
+---
+host_write: fn(String) -> () uses { Io, Main.External }
+wait: fn() -> () uses { Async, Main.External }
+fold_case: fn(String) -> String
+isolated: ∀ A, E, R: Pure. fn(fn() -> A fails E uses { R }) -> A fails E uses { R }
+at_once: ∀ A, R: Immediate, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+passes: ∀ A, R: Pure, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+is_immediate: ∀ A, R: Pure, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+only_immediate: ∀ A, R: Immediate, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+unconstrained: ∀ A, R, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+hidden: ∀ E(f), R(f). fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+inferred: ∀ A, E, R: Pure. fn() -> fn(fn() -> A fails E uses { R }) -> A fails E uses { R }
+both: ∀ A, E, R: Pure. fn() -> fn(fn() -> A fails E uses { R }) -> A fails E uses { R }
+handler FileLog: use Io
+handler NoLog: use {}
+`isolated` NotPure { effects: [], sets: ["R"], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: [], sets: ["R"], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: [], sets: ["R(f)"], param: "R", callee: "isolated" }
+--- R
+{ host_write(msg) }: { Io, Main.External }
+host_write(msg): { Io, Main.External }
+{ f() }: '2
+f(): '2
+{ f() }: '1
+f(): '1
+{ isolated(f) }: '1
+isolated(f): '1
+{ at_once(f) }: '1
+at_once(f): '1
+{ isolated(f) }: '1
+isolated(f): '1
+{ isolated(f) }: '1
+isolated(f): '1
+{ isolated(f) }: '1
+isolated(f): '1
+isolated(f): ?e3
+{     at_once(f)     isolated(f)   }: ?e2
+at_once(f): ?e2
+isolated(f): ?e2

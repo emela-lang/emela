@@ -54,6 +54,12 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
 pub const UNSIGNED_INT: &str = "unsigned-int";
 
+/// The experimental feature of generators (`[intro.experimental]`). The host effect `Io` and the
+/// constraint `Pure` belong to it: they are hidden from the modules that do not enable it
+/// ([`experimental_feature`]), and Io is in the types only when a Pome of the program enables it
+/// ([`hir::Program::tracks_io`]).
+pub const GENERATOR: &str = "generator";
+
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
@@ -67,6 +73,7 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
         None => &[
             (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),
             (UNSIGNED_INT, &["UInt8", "UInt", "UInt64"]),
+            (GENERATOR, &["Io", "Pure"]),
         ],
         Some([m]) if m == PRELUDE => &[
             (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),

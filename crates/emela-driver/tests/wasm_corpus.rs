@@ -54,7 +54,7 @@ const SKIPPED: &[Skipped] = &[
         feature: "custom sleep host and fiber",
         reason: "the program's `sleep` has no WASM host, and its races need fibers",
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
-        programs: &["suspend_external"],
+        programs: &["suspend_external", "external_async"],
     },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
@@ -126,9 +126,16 @@ fn with_wasm_print(src: &str) -> String {
             continue;
         }
         if line.starts_with("fn print(") {
-            out.push_str(
-                "fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
-            );
+            // Printing through SystemConsole leaves Io in R where the program tracks it
+            // (Experimental `generator`, `[effect.host]`).
+            let uses = if src.contains("# experimental: generator\n") {
+                "uses { Io }"
+            } else {
+                "uses {}"
+            };
+            out.push_str(&format!(
+                "fn print(s: String) -> () {uses} {{\n  with SystemConsole {{ (use Console).print_line(s) }}\n}}\n"
+            ));
         } else {
             for attribute in attributes.iter() {
                 out.push_str(attribute);

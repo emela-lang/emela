@@ -27,7 +27,7 @@ pub use decl::layer::{
     ArgsSource, LayerHoverItem, LayerInfo, LayerMemberOpened, MemberProvider, Supplier, WithBind,
     WithInfo, layer_member_as_written, member_as_written,
 };
-pub use decl::lower::{TyTable, is_immediate_effect};
+pub use decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 pub use decl::signature::{InitParams, Signature, Signatures};
 pub use decl::traits::{ImplHead, Traits, Unsatisfied, derivable, head_def, is_capability_type};
 pub use diagnostic::{

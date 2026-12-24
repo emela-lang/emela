@@ -480,6 +480,42 @@ fn option_error_operators_follow_each_pome() {
     );
 }
 
+/// `[intro.experimental]`, `[module.pome]`: Io (Experimental `generator`) is reported only in the
+/// Pomes that enable the feature. The set `uses {}` of quince's `greet` hides Io, and a call of
+/// `greet_open`, whose R is inferred, brings it to the project.
+#[test]
+fn io_follows_each_pome() {
+    let app = "import Quince\n\nfn silent() -> () uses {} { Quince.greet() }\n\nfn open() -> () uses {} { Quince.greet_open() }\n\nfn main() {\n  silent()\n  open()\n}\n";
+    let quince = "import Std.Console.{Console, SystemConsole}\n\npub fn greet() -> () uses {} { greet_open() }\n\npub fn greet_open() {\n  f: fn() -> () uses {} = say\n  f()\n  say()\n}\n\nfn say() {\n  with SystemConsole {\n    console <- Console\n    console.print_line(\"hi\")\n  }\n}\n";
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", "[experimental]\ngenerator = true\n"),
+        ("app/src/main.emel", app),
+        ("deps/quince/Pome.toml", ""),
+        ("deps/quince/src/lib.emel", quince),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    assert_eq!(
+        diagnostics(&fs, dependencies(None, COMPILER)),
+        ["E4301 effect `Io` is not declared in `uses`"]
+    );
+    // The project does not enable it and quince does: the project compiles as it did.
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", app),
+        ("deps/quince/Pome.toml", ""),
+        (
+            "deps/quince/src/lib.emel",
+            &quince.replace("uses {}", "uses { Io }"),
+        ),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    let mut deps = dependencies(None, COMPILER);
+    deps.pomes[0].experimental = Features::new([emela_resolve::GENERATOR]);
+    assert_eq!(diagnostics(&fs, deps), Vec::<String>::new());
+}
+
 /// `[intro.experimental]`, `[module.pome]`: `unsigned-int` hides only names. quince enables it
 /// and returns and takes a UInt; the project does not, so it cannot write `UInt` or `UInt.to_int`,
 /// but a UInt from quince is typed as usual and passed back to quince. Its match on `Shape`

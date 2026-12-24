@@ -1,0 +1,12 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(r#\"\ntype Box(value: Int)\n\nfn on_type[A: Pure](a: A) -> A { a }\n\nfn on_errors[E: Pure](f: fn() -> Int fails E) -> Int fails E { f() }\n\nimpl Box: Pure {\n}\n\"#)"
+---
+on_type: ∀ A. fn(A) -> A
+on_errors: ∀ E: Pure, R(f). fn(fn() -> Int fails E uses { R(f) }) -> Int fails E uses { R(f) }
+`Pure` SetConstraintOnNonEffect { constraint: "Pure", param: "A" }
+`Pure` SetConstraintOnNonEffect { constraint: "Pure", param: "E" }
+`Box` AutoTraitImpl { trait_name: "Pure" }
+--- R
+{ f() }: '1
+f(): '1

@@ -35,6 +35,7 @@ use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res
 
 use super::{BodyInfer, RowDiff, fn_parts};
 use crate::decl::layer::{self, PendingWith, Supplier, WithBind, WithInfo};
+use crate::decl::lower::{insert_async, insert_effect};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
@@ -68,7 +69,7 @@ impl BodyInfer<'_> {
                         let mut allowed = Row::empty();
                         for name in context.provided_hosts() {
                             if let Some(host) = program.prelude_def(&name) {
-                                allowed.insert(RowElem::Tag(Tag::new(host)));
+                                insert_effect(program, &mut allowed, Tag::new(host));
                             }
                         }
                         self.ctx.add_subset_of(
@@ -126,8 +127,8 @@ impl BodyInfer<'_> {
                         }
                         // A suspend fn implementation that may call resume later requires Async
                         // (spec 8.7).
-                        if resume_later && let Some(async_) = program.prelude_def("Async") {
-                            row.insert(RowElem::Tag(Tag::new(async_)));
+                        if resume_later {
+                            insert_async(program, &mut row);
                         }
                         self.ctx.add_subset_of(
                             SetKind::Effects,

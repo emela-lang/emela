@@ -1,6 +1,5 @@
 ---
 source: crates/emela-types/tests/effects/suspend.rs
-assertion_line: 848
 expression: "render_effects(r#\"\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nfn set_timeout(ms: Int, f: fn() -> ()) -> ()\n\n@external(js, \"./ffi.mjs\", \"fetchText\")\nsuspend fn fetch_text(url: String) -> String\n\n@external(js, \"onTick\")\nfn on_tick(f: fn() -> () uses { Clock }) -> ()\n\nfn update[A, R: Immediate](x: A, f: fn(A) -> A uses { R }) -> A uses { R } { f(x) }\n\nfn logs() -> Int {\n  update(1, |x| {\n    (use Logger).info(\"x\")\n    x\n  })\n}\n\nfn sleeps() -> Int {\n  update(1, |x| {\n    (use Clock).sleep(1)\n    x\n  })\n}\n\nfn hidden(f: fn(Int) -> Int) -> Int { update(1, f) }\n\nfn named[R: Immediate](f: fn(Int) -> Int uses { R }) -> Int uses { R } { update(1, f) }\n\nfn unnamed[R](f: fn(Int) -> Int uses { R }) -> Int uses { R } { update(1, f) }\n\nfn inferred() { |g| update(1, g) }\n\nfn not_effect[A: Immediate](x: A) -> A { x }\n\nfn trait_bound[R: Show](f: fn() -> () uses { R }) -> () uses { R } { f() }\n\nhandler Ticking: Logger {\n  fn info(msg) {\n    set_timeout(1, || (use Logger).info(msg))\n    set_timeout(1, || (use Clock).sleep(1))\n    set_timeout(1, || {\n      fetch_text(msg)\n      ()\n    })\n  }\n}\n\"#)"
 ---
 set_timeout: ∀ E(f), R(f): Immediate. fn(Int, fn() -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Main.External, R(f) }
@@ -20,7 +19,7 @@ handler Ticking: use { Async, Logger, Clock }
 `update` NotImmediate { effects: ["Clock"], sets: [], required: Bound { param: "R", callee: "update" } }
 `update` NotImmediate { effects: [], sets: ["R(f)"], required: Bound { param: "R", callee: "update" } }
 `update` NotImmediate { effects: [], sets: ["R"], required: Bound { param: "R", callee: "update" } }
-`Immediate` ImmediateOnNonEffect { param: "A" }
+`Immediate` SetConstraintOnNonEffect { constraint: "Immediate", param: "A" }
 `Show` not supported yet: trait bounds on effect sets
 `set_timeout` CallbackEffects { effects: ["Logger"], callee: Some("set_timeout"), bound_item: true, externals: [] }
 `set_timeout` CallbackEffects { effects: ["Clock"], callee: Some("set_timeout"), bound_item: true, externals: [] }

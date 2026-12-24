@@ -1,0 +1,55 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(r#\"\n@external(js, \"./h.mjs\", \"write\")\nfn host_write(s: String) -> ()\n\neffect Log {\n  fn info(msg: String) -> ()\n}\n\nhandler FileLog: Log {\n  fn info(msg) { host_write(msg) }\n}\n\nhandler Host: Io {\n}\n\nfn grab() { use Io }\n\nfn undeclared() -> () uses {} { with FileLog { (use Log).info(\"x\") } }\n\nfn declared() -> () uses { Io } { with FileLog { (use Log).info(\"x\") } }\n\nfn implied() -> () uses { Async } { with FileLog { (use Log).info(\"x\") } }\n\nfn value() {\n  f: fn() -> () uses {} = || with FileLog { (use Log).info(\"x\") }\n  g: fn() -> () uses { Async } = || with FileLog { (use Log).info(\"x\") }\n  f()\n  g()\n}\n\nconst LOGGED: () = with FileLog { (use Log).info(\"x\") }\n\"#)"
+---
+host_write: fn(String) -> () uses { Io, Main.External }
+grab: fn() -> {unknown}
+undeclared: fn() -> ()
+declared: fn() -> () uses { Io }
+implied: fn() -> () uses { Async }
+value: fn() -> () uses { Async }
+handler FileLog: use Io
+handler Host: use {}
+`Host` HostEffectHandler { handler: "Host", effect: "Io", is_member: false }
+`use Io` UseHostEffect { effect: "Io", external: false }
+`with FileLog { (use Log).info("x") }` unhandled effects Io (Declared) [host Io]
+`|| with FileLog { (use Log).info("x") }` effect set mismatch: expected `uses {}`, found `uses { Io }`
+`with FileLog { (use Log).info("x") }` unhandled effects Io (Const) [host Io]
+--- R
+{ host_write(msg) }: { Io, Main.External }
+host_write(msg): { Io, Main.External }
+{ with FileLog { (use Log).info("x") } }: Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{ with FileLog { (use Log).info("x") } }: Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{ with FileLog { (use Log).info("x") } }: Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{   f: fn() -> () uses {} = || with FileLog { (use Log).info("x") }   g: fn() -> () uses { Async } = || with FileLog { (use Log).info("x") }   f()   g() }: Async
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+g(): Async
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log

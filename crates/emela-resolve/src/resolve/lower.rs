@@ -423,7 +423,11 @@ impl Lower<'_, '_> {
         let type_params = self.type_params(def, f.type_params());
         self.push_scope();
         let params = self.params(f.param_list(), LocalKind::Param);
-        let sig = self.signature(f.syntax(), type_params, params, f.is_suspend());
+        let mut sig = self.signature(f.syntax(), type_params, params, f.is_suspend());
+        let is_external = f.has_annotation("external");
+        if is_external && self.r.program.modules[self.module].generator {
+            self.external_waits(def, f, &mut sig);
+        }
         let body = f.body().map(|b| self.block(&b));
         self.pop_scope();
         self.pop_type_params();
@@ -438,12 +442,33 @@ impl Lower<'_, '_> {
         FnItem {
             sig,
             body,
-            is_external: f.has_annotation("external"),
+            is_external,
             externals: attrs(f, "external", self.module),
             is_intrinsic: f.has_annotation("intrinsic"),
             exports: attrs(f, "export", self.module),
             entries,
         }
+    }
+
+    /// An external function that waits for the host says so with `uses { Async }`, which means
+    /// what `suspend fn` does (Experimental `generator`, `[ext.call]`): from here on
+    /// [`FnSig::is_suspend`] stands for both. `suspend` is deprecated there (W5001).
+    fn external_waits(&mut self, def: DefId, f: &ast::FnDecl, sig: &mut FnSig) {
+        if let Some(suspend) = child_token(f.syntax(), SUSPEND_KW) {
+            self.error(
+                suspend.text_range(),
+                DiagnosticKind::ExternalSuspend {
+                    function: self.r.program.defs[def].name.clone(),
+                },
+            );
+            return;
+        }
+        let async_ = self.r.program.prelude_def("Async").map(Res::Def);
+        sig.is_suspend = sig
+            .uses
+            .iter()
+            .flat_map(|u| &u.items)
+            .any(|item| Some(item.res) == async_);
     }
 
     /// What the argument of `@entry(T)` names: a fn of this module (`serve`) or of another one

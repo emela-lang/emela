@@ -1,0 +1,10 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(r#\"\neffect Io {\n  fn print(s: String) -> ()\n}\n\ntrait Pure {\n  fn pure(self) -> Int\n}\n\nfn f() { (use Io).print(\"x\") }\n\"#)"
+---
+f: fn() -> () uses { Io }
+--- R
+{ (use Io).print("x") }: Io
+(use Io).print("x"): Io
+(use Io).print: Io
+use Io: Io

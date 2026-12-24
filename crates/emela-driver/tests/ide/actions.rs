@@ -882,3 +882,69 @@ fn unused_derives_are_removed() {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
 }
+
+/// The quick fixes of `text` with the experimental feature `generator` enabled, and the text each
+/// gives.
+fn generator_fixes(text: &str, needle: &str) -> Vec<(String, String)> {
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", "[experimental]\ngenerator = true\n"),
+        ("/app/src/main.emel", text),
+    ]);
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+    let file = analysis
+        .sources
+        .file_id(Path::new("/app/src/main.emel"))
+        .unwrap();
+    let at = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+    Typecheck::code_actions(&program.unwrap(), &analysis, file, TextRange::empty(at))
+        .into_iter()
+        .filter(|a| a.kind == CodeActionKind::QuickFix)
+        .map(|a| (a.title.clone(), apply(text, &a)))
+        .collect()
+}
+
+/// W5001 (Experimental `generator`, `[ext.call]`): `suspend` on an external function becomes Async
+/// in its uses clause, which is added, extended, or filled when it is empty.
+#[test]
+fn external_suspend_becomes_uses_async() {
+    for (before, after) in [
+        (
+            "suspend fn f(ms: Int) -> ()\n",
+            "fn f(ms: Int) -> () uses { Async }\n",
+        ),
+        (
+            "pub suspend fn f() -> Int uses { ProcessHost }\n",
+            "pub fn f() -> Int uses { Async, ProcessHost }\n",
+        ),
+        (
+            "suspend fn f() -> () uses {}\n",
+            "fn f() -> () uses { Async }\n",
+        ),
+    ] {
+        let head = "@external(js, \"./x.mjs\", \"f\")\n";
+        let found = generator_fixes(&format!("{head}{before}"), "suspend");
+        assert_eq!(found.len(), 1, "{before}");
+        assert_eq!(found[0].1, format!("{head}{after}"));
+        assert!(
+            found[0]
+                .0
+                .starts_with("Replace `suspend` with `uses { Async")
+        );
+        assert_eq!(generator_fixes(&found[0].1, "fn f"), []);
+    }
+}
+
+/// E4301 for Io (Experimental `generator`, `[effect.host]`): the fix adds it to the clause.
+#[test]
+fn missing_io_is_added_to_the_clause() {
+    let text = "import Std.Console.{Console, SystemConsole}\n\nfn hi() -> () uses {} {\n  with SystemConsole {\n    console <- Console\n    console.print_line(\"hi\")\n  }\n}\n";
+    let found = generator_fixes(text, "with SystemConsole");
+    assert_eq!(
+        found,
+        [(
+            "Add missing uses: `uses { Io }`".to_owned(),
+            text.replace("uses {}", "uses { Io }")
+        )]
+    );
+}

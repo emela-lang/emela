@@ -237,6 +237,15 @@ impl Diagnostic {
                     "`Self` can only be used as a value in the `init` of a handler".to_owned(),
                 )
             }
+            DiagnosticKind::ExternalSuspend { function } => {
+                note = Some(crate::diagnostic::GENERATOR_NOTE.to_owned());
+                help = Some("write `uses { Async }` instead of `suspend`".to_owned());
+                (
+                    Severity::Warning,
+                    code::DEPRECATED_EXTERNAL_SUSPEND,
+                    format!("`suspend` on external function `{function}` is deprecated"),
+                )
+            }
             DiagnosticKind::DeprecatedUse { effect, rewrite } => {
                 help = Some(match rewrite {
                     Some(emela_resolve::DeprecatedRewrite::InPlace { alias, op }) => format!(

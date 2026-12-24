@@ -1,0 +1,66 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(&format!(\"{PURE}{}\",\nr#\"\nfn needs_process() -> Int uses { ProcessHost } { 1 }\n\nfn accepted() {\n  isolated(|| fold_case(\"X\"))\n  isolated(|| needs_process())\n  isolated(|| with NoLog { (use Log).info(\"x\") })\n}\n\nfn rejected() {\n  isolated(|| (use Log).info(\"x\"))\n  isolated(|| (use AuditLog).info(\"x\"))\n  isolated(|| with FileLog { (use Log).info(\"x\") })\n  isolated(host_write_x)\n  isolated(|| with SystemWait { (use Wait).go() })\n  with log = NoLog { isolated(|| log.info(\"x\")) }\n}\n\nfn host_write_x() { host_write(\"x\") }\n\neffect Wait {\n  suspend fn go() -> ()\n}\n\nhandler SystemWait: Wait {\n  suspend fn go(resume) { resume(wait()) }\n}\n\"#))"
+---
+host_write: fn(String) -> () uses { Io, Main.External }
+wait: fn() -> () uses { Async, Main.External }
+fold_case: fn(String) -> String
+isolated: ∀ A, E, R: Pure. fn(fn() -> A fails E uses { R }) -> A fails E uses { R }
+at_once: ∀ A, R: Immediate, E(f). fn(fn() -> A fails E(f) uses { R }) -> A fails E(f) uses { R }
+needs_process: fn() -> Int uses { ProcessHost }
+accepted: fn() -> () uses { ProcessHost }
+rejected: fn() -> () uses { Async, Log, AuditLog, Main.External }
+host_write_x: fn() -> () uses { Io, Main.External }
+handler FileLog: use Io
+handler NoLog: use {}
+handler SystemWait: use Async
+`isolated` NotPure { effects: ["Log"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["AuditLog"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["Io"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["Io", "Main.External"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["Async"], sets: [], param: "R", callee: "isolated" }
+`isolated` NotPure { effects: ["log"], sets: [], param: "R", callee: "isolated" }
+--- R
+{ host_write(msg) }: { Io, Main.External }
+host_write(msg): { Io, Main.External }
+{ f() }: '2
+f(): '2
+{ f() }: '1
+f(): '1
+{   isolated(|| fold_case("X"))   isolated(|| needs_process())   isolated(|| with NoLog { (use Log).info("x") }) }: ProcessHost
+isolated(|| needs_process()): ProcessHost
+needs_process(): ProcessHost
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{   isolated(|| (use Log).info("x"))   isolated(|| (use AuditLog).info("x"))   isolated(|| with FileLog { (use Log).info("x") })   isolated(host_write_x)   isolated(|| with SystemWait { (use Wait).go() })   with log = NoLog { isolated(|| log.info("x")) } }: { Async, Log, AuditLog, Main.External }
+isolated(|| (use Log).info("x")): Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+isolated(|| (use AuditLog).info("x")): AuditLog
+(use AuditLog).info("x"): AuditLog
+(use AuditLog).info: AuditLog
+use AuditLog: AuditLog
+isolated(|| with FileLog { (use Log).info("x") }): Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+isolated(host_write_x): { Io, Main.External }
+isolated(|| with SystemWait { (use Wait).go() }): Async
+with SystemWait { (use Wait).go() }: Async
+{ (use Wait).go() }: Wait
+(use Wait).go(): Wait
+(use Wait).go: Wait
+use Wait: Wait
+{ isolated(|| log.info("x")) }: log
+isolated(|| log.info("x")): log
+log.info("x"): log
+{ host_write("x") }: { Io, Main.External }
+host_write("x"): { Io, Main.External }
+{ resume(wait()) }: { Async, Main.External }
+resume(wait()): { Async, Main.External }
+wait(): { Async, Main.External }

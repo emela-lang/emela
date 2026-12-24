@@ -14,12 +14,12 @@ use smol_str::SmolStr;
 
 use crate::decl::lower::{
     FieldCaps, Hidden, Omitted, Scope, TyTable, effect_params, has_omitted_fails, has_omitted_uses,
-    immediate_bounds, is_immediate_effect, is_intrinsic_effect, prelude_bounds, ty_params,
+    insert_async, is_immediate_effect, is_intrinsic_effect, prelude_bounds, set_bounds, ty_params,
     type_param_defs, with_traits,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason};
 use crate::ty::{
-    CAPABILITY, IMMEDIATE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
+    CAPABILITY, IMMEDIATE, PURE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
 };
 
 pub struct Signature {
@@ -312,7 +312,8 @@ impl Signatures {
 }
 
 /// The uses clause of an external function contains only ProcessHost and PageHost (E5002,
-/// `[ext.call]`). Async is declared with `suspend fn` instead, and a set type parameter or an
+/// `[ext.call]`), and Async (Experimental `generator`; without the feature, Async is declared with
+/// `suspend fn`). A set type parameter or an
 /// effect of the program would let the host function run outside a handler.
 /// `@borrowed` can be written only on a parameter of function type of an external function
 /// (E5004, `[ext.boundary]`).
@@ -350,9 +351,15 @@ fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut
     let Some(uses) = &item.sig.uses else {
         return;
     };
+    let generator = matches!(
+        program.defs[def].module,
+        DefModule::Source(m) if program.modules[m].generator
+    );
+    let async_ = program.prelude_def("Async");
+    let io = program.prelude_def("Io");
     for effect in &uses.items {
         let allowed = match effect.res {
-            Res::Def(d) => program.is_host_effect(d) && program.defs[d].name != "Async",
+            Res::Def(d) => program.is_host_kind(d) || (generator && Some(d) == async_),
             // An unresolved name is reported by name resolution.
             Res::Err => true,
             _ => false,
@@ -363,6 +370,8 @@ fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut
                 kind: DiagnosticKind::ExternalUses {
                     function: program.defs[def].name.clone(),
                     external: matches!(effect.res, Res::Def(d) if program.is_external_effect(d)),
+                    io: matches!(effect.res, Res::Def(d) if Some(d) == io),
+                    generator,
                 },
             });
         }
@@ -467,13 +476,20 @@ fn fn_signature(
     let mut uses = params.declared_uses(program, ty_table, &item.sig, diags);
     let mut ret_ty = ret_ty;
     if item.is_external {
+        // Waiting is what the call does, not what a returned function does: Async is only in the
+        // R of the external function itself (`[ext.call]`).
+        if item.sig.is_suspend {
+            uses = Row::from_elems(
+                uses.elems()
+                    .iter()
+                    .filter(|e| !is_async(program, e))
+                    .cloned(),
+            );
+        }
         add_external(program, def, item, &mut uses, &mut ret_ty);
-    }
-    // `@external suspend fn` requires Async (spec 12.2).
-    if item.sig.is_suspend
-        && let Some(async_) = program.prelude_def("Async")
-    {
-        uses.insert(RowElem::Tag(Tag::new(async_)));
+        if item.sig.is_suspend {
+            insert_async(program, &mut uses);
+        }
     }
 
     Some(Signature {
@@ -507,6 +523,11 @@ fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, re
     };
     let mut added = uses.clone();
     added.insert(RowElem::Tag(Tag::new(external)));
+    // Io stays in R up to the entry, where the handlers of the module remove External
+    // (Experimental `generator`, `[effect.host]`).
+    if let Some(io) = program.tracked_io() {
+        added.insert(RowElem::Tag(Tag::new(io)));
+    }
     *uses = added.clone();
     let mut ret = ret;
     while let Ty::Fn(f) = ret {
@@ -515,6 +536,10 @@ fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, re
         }
         ret = &mut f.ret;
     }
+}
+
+fn is_async(program: &Program, elem: &RowElem) -> bool {
+    matches!(elem, RowElem::Tag(t) if program.prelude_def("Async") == Some(t.def))
 }
 
 /// The type of a trait's function (spec 10.1): `Self` is the first type parameter, constrained by
@@ -603,7 +628,7 @@ fn check_bounds(
         .filter_map(|p| p.ty)
         .chain(sig.ret)
         .collect();
-    let immediate = program.prelude_def(IMMEDIATE);
+    let set_constraints = [IMMEDIATE, PURE].map(|name| program.prelude_def(name));
     let capability = program.prelude_def(CAPABILITY);
     let mut constrained = Vec::new();
     let defs: Vec<DefId> = sig.type_params.iter().map(|tp| tp.def).collect();
@@ -631,23 +656,27 @@ fn check_bounds(
                 });
             }
         }
-        let spans = immediate_bounds(program, tp);
         if !in_uses {
-            for span in spans {
-                diags.push(Diagnostic {
-                    span: Some(span),
-                    kind: DiagnosticKind::ImmediateOnNonEffect {
-                        param: program.defs[tp.def].name.clone(),
-                    },
-                });
+            for constraint in [IMMEDIATE, PURE] {
+                for span in prelude_bounds(program, tp, constraint) {
+                    diags.push(Diagnostic {
+                        span: Some(span),
+                        kind: DiagnosticKind::SetConstraintOnNonEffect {
+                            constraint,
+                            param: program.defs[tp.def].name.clone(),
+                        },
+                    });
+                }
             }
             continue;
         }
-        if !spans.is_empty() {
+        // A Pure set is Immediate (`[type.effect-bound]`).
+        if !set_bounds(program, tp).is_empty() {
             constrained.push(tp.def);
         }
         for &(res, span) in &tp.bounds {
-            if matches!(res, Res::Def(d) if Some(d) != immediate && Some(d) != capability) {
+            if matches!(res, Res::Def(d) if !set_constraints.contains(&Some(d)) && Some(d) != capability)
+            {
                 diags.push(Diagnostic {
                     span: Some(span),
                     kind: DiagnosticKind::Unsupported {
@@ -1358,10 +1387,7 @@ impl FnParams {
             .map(|((p, &kind), tp)| {
                 let mut p = TyParam { kind, ..p };
                 match kind {
-                    ParamKind::Set if !immediate_bounds(program, tp).is_empty() => {
-                        p.bounds.push(SmolStr::new(IMMEDIATE));
-                    }
-                    ParamKind::Set => {}
+                    ParamKind::Set => p.bounds.extend(set_bounds(program, tp)),
                     ParamKind::Type => with_traits(program, &mut p, tp),
                 }
                 p

@@ -29,10 +29,10 @@ use emela_resolve::hir::{
 use smol_str::SmolStr;
 
 use super::{BodyInfer, ImmediateObligation};
-use crate::decl::lower::{TyTable, is_immediate_effect};
+use crate::decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, SuspendingCall};
-use crate::ty::{CapElem, IMMEDIATE, Row, RowElem, Ty, TyParam};
+use crate::ty::{CapElem, IMMEDIATE, PURE, Row, RowElem, Ty, TyParam};
 
 impl BodyInfer<'_> {
     /// A reference to `def` instantiated type parameters `params` with the sets `rows`. Records
@@ -50,6 +50,11 @@ impl BodyInfer<'_> {
         let program = self.program;
         let external = matches!(program.item(def), Some(Item::Fn(f)) if f.is_external);
         for (p, row) in params.iter().zip(rows) {
+            // A Pure set is Immediate, so Pure is the only one to check (`[type.effect-bound]`).
+            if p.bounds.iter().any(|b| b == PURE) {
+                self.require_pure(def, p, row, span);
+                continue;
+            }
             if !p.bounds.iter().any(|b| b == IMMEDIATE) {
                 continue;
             }
@@ -188,7 +193,7 @@ impl BodyInfer<'_> {
                         }
                     }
                     RowElem::Bound(i) => match params.get(*i as usize) {
-                        Some(p) if p.bounds.iter().any(|b| b == IMMEDIATE) => {}
+                        Some(p) if is_immediate_param(p) => {}
                         Some(p) => sets.push(p.name.clone()),
                         None => {}
                     },

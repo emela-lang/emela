@@ -1,0 +1,36 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: render_effects(src)
+---
+hello: fn() -> () uses { Io }
+hello_platform: fn() -> () uses { Async }
+nap: fn() -> () uses { Async }
+joined: fn() -> List[Int] uses { Async }
+main: fn() -> () uses { Async, ProcessHost }
+--- R
+{ with SystemConsole { (use Console).print_line("hi") } }: Io
+with SystemConsole { (use Console).print_line("hi") }: Io
+{ (use Console).print_line("hi") }: Console
+(use Console).print_line("hi"): Console
+(use Console).print_line: Console
+use Console: Console
+{ with Platform { (use Console).print_line("hi") } }: Async
+with Platform { (use Console).print_line("hi") }: Async
+{ (use Console).print_line("hi") }: Console
+(use Console).print_line("hi"): Console
+(use Console).print_line: Console
+use Console: Console
+{ with SystemClock { (use Clock).sleep(1) } }: Async
+with SystemClock { (use Clock).sleep(1) }: Async
+{ (use Clock).sleep(1) }: Clock
+(use Clock).sleep(1): Clock
+(use Clock).sleep: Clock
+use Clock: Clock
+{ Task.all([|| 1]) }: Async
+Task.all([|| 1]): Async
+{   with Process { (use Console).print_line("hi") } }: { Async, ProcessHost }
+with Process { (use Console).print_line("hi") }: { Async, ProcessHost }
+{ (use Console).print_line("hi") }: Console
+(use Console).print_line("hi"): Console
+(use Console).print_line: Console
+use Console: Console

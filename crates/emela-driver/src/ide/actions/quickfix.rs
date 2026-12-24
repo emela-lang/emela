@@ -57,6 +57,7 @@ pub(super) fn quickfixes(
             Some(c) if c == DiagnosticCode::GuardAfterIf.as_str() => {
                 guard_after_if(tree.syntax(), span.range)
             }
+            Some(code::DEPRECATED_EXTERNAL_SUSPEND) => external_suspend(&tree, span.range),
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
@@ -235,6 +236,46 @@ fn unused_type_param(
     Some((
         format!("Remove type parameter `{}`", data.name),
         vec![(removed, String::new())],
+    ))
+}
+
+/// W5001: removes `suspend` at `range` and adds Async to the uses clause of the external function.
+/// An empty clause (`uses {}`) becomes `uses { Async }`: with `suspend` it adds External and Async
+/// anyway (`[ext.call]`).
+fn external_suspend(tree: &ast::SourceFile, range: TextRange) -> Option<Fix> {
+    let f = tree
+        .fn_decls()
+        .find(|f| f.syntax().text_range().contains_range(range))?;
+    let fn_kw = f
+        .syntax()
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == SyntaxKind::FN_KW)?;
+    let written = f
+        .syntax()
+        .children()
+        .find(|n| n.kind() == SyntaxKind::USES_CLAUSE)
+        .map(|n| n.text().to_string());
+    let rest = written
+        .as_deref()
+        .and_then(|t| t.split_once('{'))
+        .map(|(_, rest)| rest.trim_end().trim_end_matches('}').trim())
+        .unwrap_or_default();
+    let clause = if rest.is_empty() {
+        "uses { Async }".to_owned()
+    } else {
+        format!("uses {{ Async, {rest} }}")
+    };
+    let edit = clause_edit(&f, SyntaxKind::USES_CLAUSE, &clause)?;
+    Some((
+        format!("Replace `suspend` with `{clause}`"),
+        vec![
+            (
+                TextRange::new(range.start(), fn_kw.text_range().start()),
+                String::new(),
+            ),
+            edit,
+        ],
     ))
 }
 

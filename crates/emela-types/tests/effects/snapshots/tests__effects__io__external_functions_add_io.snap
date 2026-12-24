@@ -1,0 +1,34 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: on(EXTERNALS)
+---
+host_write: fn(String) -> () uses { Io, Main.External }
+host_read: fn(String) -> String uses { Io, ProcessHost, Main.External }
+wait: fn() -> () uses { Async, Main.External }
+fold_case: fn(String) -> String
+take_back: fn() -> (fn(String) -> () uses { Io, Main.External }) uses { Io, Main.External }
+take_later: fn() -> (fn(String) -> () uses { Io, Main.External }) uses { Async, Main.External }
+as_value: fn() -> fn(String) -> () uses { Io, Main.External }
+greet: fn() -> () uses { Io }
+folded: fn() -> String
+main: fn() -> () uses { Io }
+wait_and_read: fn() -> () uses { Io }
+handler FileLog: use Io
+--- R
+{ host_write(msg) }: { Io, Main.External }
+host_write(msg): { Io, Main.External }
+{ with FileLog { (use Log).info("x") } }: Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log
+{   greet()   wait_and_read() }: Io
+greet(): Io
+wait_and_read(): Io
+{   with FileLog { (use Log).info("x") } }: Io
+with FileLog { (use Log).info("x") }: Io
+{ (use Log).info("x") }: Log
+(use Log).info("x"): Log
+(use Log).info: Log
+use Log: Log

@@ -16,8 +16,8 @@ use smol_str::SmolStr;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::InferCtx;
 use crate::ty::{
-    IMMEDIATE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind, TyCons,
-    TyParam,
+    IMMEDIATE, PURE, ParamKind, Row, RowElem, SetKind, Tag, Ty, TyConData, TyConId, TyConKind,
+    TyCons, TyParam,
 };
 
 /// What omitted `fails` and `uses` clauses on a function type mean, decided by where they are
@@ -364,6 +364,9 @@ impl TyTable {
         let bool_def = program.prelude_def("Bool");
         let sets = decl_sets(program);
         let missing = program.option_missing();
+        if let (Some(async_), Some(io)) = (program.prelude_def("Async"), program.tracked_io()) {
+            cons.set_implied_io(async_, io);
+        }
 
         for (def, data) in program.defs.iter() {
             // `Option.Missing` is written with its module, outside the Prelude, so it is shown
@@ -854,7 +857,7 @@ impl TyTable {
                     if let Some(tag) =
                         self.effect_tag(program, scope, def, &item.args, Some(span), None, diags)
                     {
-                        row.insert(RowElem::Tag(tag));
+                        insert_effect(program, &mut row, tag);
                     }
                 }
                 DefKind::TypeParam => {
@@ -1332,8 +1335,8 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
             match sets.get(i).copied().flatten() {
                 Some(kind) => {
                     let mut p = TyParam::set(name);
-                    if kind == SetKind::Effects && !immediate_bounds(program, tp).is_empty() {
-                        p.bounds.push(SmolStr::new(IMMEDIATE));
+                    if kind == SetKind::Effects {
+                        p.bounds.extend(set_bounds(program, tp));
                     }
                     p
                 }
@@ -1421,6 +1424,7 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
         if let Res::Def(t) = res
             && program.defs[t].kind == DefKind::Trait
             && program.prelude_def(IMMEDIATE) != Some(t)
+            && program.prelude_def(PURE) != Some(t)
             && !param.traits.contains(&t)
         {
             param.traits.push(t);
@@ -1429,9 +1433,42 @@ pub(crate) fn with_traits(program: &Program, param: &mut TyParam, tp: &TypeParam
     }
 }
 
-/// The spans of a type parameter's bounds that refer to the built-in Immediate.
-pub(crate) fn immediate_bounds(program: &Program, tp: &TypeParam) -> Vec<Span> {
-    prelude_bounds(program, tp, IMMEDIATE)
+/// The constraints on effect sets written on a type parameter (`[type.effect-bound]`).
+pub(crate) fn set_bounds(program: &Program, tp: &TypeParam) -> Vec<SmolStr> {
+    [IMMEDIATE, PURE]
+        .into_iter()
+        .filter(|name| !prelude_bounds(program, tp, name).is_empty())
+        .map(SmolStr::new)
+        .collect()
+}
+
+/// Whether a set type parameter is known to be Immediate: a Pure set is (`[type.effect-bound]`).
+pub fn is_immediate_param(param: &TyParam) -> bool {
+    param.bounds.iter().any(|b| b == IMMEDIATE || b == PURE)
+}
+
+/// Adds an effect to a set. Async implies Io (Experimental `generator`, `[effect.async]`), so
+/// every place that adds Async adds Io with it, and inclusion between sets needs no rule of its
+/// own. While the program does not track Io, no set has it: the bundled core may name it.
+pub(crate) fn insert_effect(program: &Program, row: &mut Row, tag: Tag) {
+    let def = tag.def;
+    let io = program.tracked_io();
+    if io.is_none() && program.prelude_def("Io") == Some(def) {
+        return;
+    }
+    row.insert(RowElem::Tag(tag));
+    if let Some(io) = io
+        && program.prelude_def("Async") == Some(def)
+    {
+        row.insert(RowElem::Tag(Tag::new(io)));
+    }
+}
+
+/// [`insert_effect`] of the host effect Async.
+pub(crate) fn insert_async(program: &Program, row: &mut Row) {
+    if let Some(async_) = program.prelude_def("Async") {
+        insert_effect(program, row, Tag::new(async_));
+    }
 }
 
 /// The spans of a type parameter's bounds that refer to the Prelude's definition `name`.

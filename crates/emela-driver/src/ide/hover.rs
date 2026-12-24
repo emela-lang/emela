@@ -984,7 +984,7 @@ pub(crate) fn enclosing_def(
 fn suspend_prefix(hir: &emela_resolve::hir::Program, def: DefId) -> &'static str {
     let suspend = match hir.item(def) {
         Some(Item::Op(op)) => op.sig.is_suspend,
-        Some(Item::Fn(f)) => f.sig.is_suspend,
+        Some(Item::Fn(f)) => hir.shows_suspend(&f.sig),
         _ => false,
     };
     if suspend { "suspend " } else { "" }

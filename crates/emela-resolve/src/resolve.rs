@@ -360,6 +360,9 @@ impl<'a> Resolver<'a> {
     /// Gives `module` an empty scope and an empty list of items, before its declarations are
     /// collected.
     fn add_module(&mut self, module: ModuleId) {
+        let is_core = self.modules.is_core(module);
+        let generator = self.modules.has_feature(module, crate::GENERATOR);
+        self.program.tracks_io |= generator && !is_core;
         self.scopes.insert(module, ModuleScope::default());
         self.program.modules.insert(
             module,
@@ -374,6 +377,7 @@ impl<'a> Resolver<'a> {
                         .has_feature(module, crate::OPTION_ERROR_OPERATORS),
                 unsigned_int: self.modules.is_core(module)
                     || self.modules.has_feature(module, crate::UNSIGNED_INT),
+                generator: is_core || generator,
             },
         );
     }

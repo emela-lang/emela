@@ -189,6 +189,8 @@ pub enum ParamKind {
 
 /// The name of the built-in Immediate bound (spec 9.5).
 pub(crate) const IMMEDIATE: &str = "Immediate";
+/// The name of the built-in Pure bound (Experimental `generator`, `[type.effect-bound]`).
+pub(crate) const PURE: &str = "Pure";
 
 /// The name of the built-in trait Capability (`[trait.builtin]`).
 pub(crate) const CAPABILITY: &str = "Capability";
@@ -250,6 +252,9 @@ pub struct TyConData {
 pub struct TyCons {
     arena: Arena<TyConData>,
     tags: ArenaMap<DefId, SmolStr>,
+    /// Async and Io (Experimental `generator`): Async implies Io, so a set that contains Async is
+    /// shown without Io (`[effect.async]`).
+    implied_io: Option<(DefId, DefId)>,
 }
 
 impl TyCons {
@@ -268,6 +273,17 @@ impl TyCons {
 
     pub fn set_tag_name(&mut self, def: DefId, name: SmolStr) {
         self.tags.insert(def, name);
+    }
+
+    pub(crate) fn set_implied_io(&mut self, async_: DefId, io: DefId) {
+        self.implied_io = Some((async_, io));
+    }
+
+    /// Whether `elem` of `row` is Io that Async in `row` implies.
+    fn is_implied(&self, row: &Row, elem: &RowElem) -> bool {
+        self.implied_io.is_some_and(|(async_, io)| {
+            matches!(elem, RowElem::Tag(t) if t.def == io) && row.tags().any(|t| t.def == async_)
+        })
     }
 
     /// `None` if not registered.
@@ -1026,7 +1042,13 @@ impl fmt::Display for RowDisplay<'_> {
         if self.row.is_empty() {
             return f.write_str("{}");
         }
-        let braces = self.effects && (self.clause || self.row.elems().len() > 1);
+        let shown = self
+            .row
+            .elems()
+            .iter()
+            .filter(|e| !self.ty.cons.is_implied(self.row, e))
+            .count();
+        let braces = self.effects && (self.clause || shown > 1);
         if braces {
             f.write_str("{ ")?;
         }
@@ -1038,6 +1060,9 @@ impl fmt::Display for RowDisplay<'_> {
                 && matches!(c.id, CapId::Named { .. })
                 && self.row.tags().any(|t| t.def == c.tag.def)
             {
+                continue;
+            }
+            if self.ty.cons.is_implied(self.row, e) {
                 continue;
             }
             if !first {

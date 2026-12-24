@@ -114,11 +114,8 @@ impl BodyInfer<'_> {
                     tag: tag.clone(),
                 })]);
                 let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
-                if in_release
-                    && suspend
-                    && let Some(async_) = program.prelude_def("Async")
-                {
-                    row.insert(RowElem::Tag(Tag::new(async_)));
+                if in_release && suspend {
+                    crate::decl::lower::insert_async(program, &mut row);
                 }
                 row
             }

@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(r#\"\neffect Marker {\n  fn mark() -> ()\n}\n\n@external(js, \"./x.mjs\", \"a\")\nfn with_async() -> () uses { Async, ProcessHost }\n\n@external(js, \"./x.mjs\", \"b\")\nfn with_io() -> () uses { Io }\n\n@external(js, \"./x.mjs\", \"c\")\nfn with_marker() -> () uses { Marker }\n\n@external(js, \"./x.mjs\", \"d\")\nfn with_set[R](f: fn() -> () uses { R }) -> () uses { R }\n\n@external(js, \"./x.mjs\", \"e\")\nsuspend fn old() -> ()\n\"#)"
+---
+with_async: fn() -> () uses { Async, ProcessHost, Main.External }
+with_io: fn() -> () uses { Io, Main.External }
+with_marker: fn() -> () uses { Io, Marker, Main.External }
+with_set: ∀ R, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) uses { Io, Main.External, R }
+old: fn() -> () uses { Async, Main.External }
+resolve: `suspend` on external function `old` is deprecated
+`Io` ExternalUses { function: "with_io", external: false, io: true, generator: true }
+`Marker` ExternalUses { function: "with_marker", external: false, io: false, generator: true }
+`fn() -> () uses { R }` NotImmediate { effects: [], sets: ["R"], required: ExternalCallback { callee: "with_set" } }
+`R` ExternalUses { function: "with_set", external: false, io: false, generator: true }
+--- R

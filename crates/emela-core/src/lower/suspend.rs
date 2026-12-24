@@ -35,9 +35,6 @@ use crate::ir::Expr;
 /// suspending set. 0 is the original function (all Immediate).
 pub(super) type Specialization = u64;
 
-/// The name of the builtin constraint Immediate (spec 9.5).
-const IMMEDIATE: &str = "Immediate";
-
 impl Lowerer<'_> {
     /// Whether the effect is Immediate (spec 9.5), as the type checker decides it: no suspend fn,
     /// no suspend handler member, and not Async (issue #699).
@@ -145,13 +142,13 @@ fn spec_has(spec: Specialization, i: u32) -> bool {
     i < Specialization::BITS && spec & (1 << i) != 0
 }
 
-/// The scheme's type parameters used as effect sets without an Immediate constraint (the candidate
+/// The scheme's type parameters used as effect sets without a constraint that makes them Immediate (the candidate
 /// bits for suspending copies).
 fn effect_params(scheme: &Scheme) -> Specialization {
     let mut out = 0;
     collect_effect_params(&scheme.ty, &mut out);
     for (i, p) in scheme.params.iter().enumerate() {
-        if p.bounds.iter().any(|b| b == IMMEDIATE) && (i as u32) < Specialization::BITS {
+        if emela_types::is_immediate_param(p) && (i as u32) < Specialization::BITS {
             out &= !(1 << i);
         }
     }

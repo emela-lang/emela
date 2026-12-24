@@ -63,7 +63,7 @@ fn arg_at(index: Int) -> String uses { ProcessHost }
 ## The arguments from `index` down to 0, prepended to `acc`. It calls external functions, so it
 ## has External in R, which the operation of SystemArgs removes (`[effect.external]`).
 fn args_onto(index: Int, acc: List[String]) -> List[String]
-  uses { External, ProcessHost } {
+  uses { Io, External, ProcessHost } {
   if index < 0 { acc } else { args_onto(index - 1, [arg_at(index), ..acc]) }
 }
 
@@ -81,12 +81,12 @@ pub handler SystemArgs: Args {
 ## Completes once the host holds a whole line, or the input has ended or failed.
 @external(js, "./process.mjs", "waitLine")
 @external(c, "./process.c", "emela_stdin_wait_line")
-suspend fn wait_line() -> () uses { ProcessHost }
+fn wait_line() -> () uses { Async, ProcessHost }
 
 ## Completes once the input has ended or failed.
 @external(js, "./process.mjs", "waitEnd")
 @external(c, "./process.c", "emela_stdin_wait_end")
-suspend fn wait_end() -> () uses { ProcessHost }
+fn wait_end() -> () uses { Async, ProcessHost }
 
 # `take_line` and `take_text` return 0 when they took something (it is in `taken`), 1 at the end
 # of the input, 2 when what they took is not valid UTF-8, 3 when the host failed to read (the
@@ -281,8 +281,8 @@ fn append_stderr(text: String) -> () uses { State[StderrText] } {
 # ---- Process ----
 
 ## Platform and the System handlers that need a process: the arguments, the standard streams, the
-## environment variables, the file system and TCP. Requires Async and ProcessHost (`[effect.host]`),
-## which `main`, tests and `Http.serve` are given. A program that uses none of these writes
+## environment variables, the file system and TCP. Requires Async, which implies Io, and ProcessHost
+## (`[effect.host]`), which `main`, tests and `Http.serve` are given. A program that uses none of these writes
 ## `with Platform { ... }` instead.
 pub layer Process {
   Platform

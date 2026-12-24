@@ -1,0 +1,20 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "on(r#\"\neffect Blocking {\n  fn get() -> ()\n}\n\n@external(js, \"./h.mjs\", \"wait\")\nfn wait() -> () uses { Async }\n\n@external(js, \"./h.mjs\", \"write\")\nfn host_write(s: String) -> ()\n\n@external(js, \"./h.mjs\", \"on\")\nfn on_event(f: fn() -> ()) -> ()\n\nhandler Waits: Blocking {\n  fn get() { wait() }\n}\n\nhandler Writes: Blocking {\n  fn get() {\n    on_event(|| host_write(\"x\"))\n    on_event(|| wait())\n  }\n}\n\"#)"
+---
+wait: fn() -> () uses { Async, Main.External }
+host_write: fn(String) -> () uses { Io, Main.External }
+on_event: ∀ E(f), R(f): Immediate. fn(fn() -> () fails E(f) uses { R(f) }) -> () fails E(f) uses { Io, Main.External, R(f) }
+handler Waits: use Async
+handler Writes: use Async
+`wait()` SuspendingFnOp { op: "get", call: External { callee: "wait" } }
+`on_event` NotImmediate { effects: ["Async"], sets: [], required: ExternalCallback { callee: "on_event" } }
+`on_event(|| wait())` SuspendingFnOp { op: "get", call: Fn { callee: Some("on_event"), effects: ["Async"] } }
+--- R
+{ wait() }: { Async, Main.External }
+wait(): { Async, Main.External }
+{     on_event(|| host_write("x"))     on_event(|| wait())   }: { Async, Main.External }
+on_event(|| host_write("x")): { Io, Main.External }
+host_write("x"): { Io, Main.External }
+on_event(|| wait()): { Async, Main.External }
+wait(): { Async, Main.External }

@@ -184,10 +184,8 @@ impl BodyInfer<'_> {
         if !any {
             return None;
         }
-        if kind == crate::ty::SetKind::Effects
-            && let Some(async_) = program.prelude_def("Async")
-        {
-            row.insert(RowElem::Tag(Tag::new(async_)));
+        if kind == crate::ty::SetKind::Effects {
+            crate::decl::lower::insert_async(program, &mut row);
         }
         Some(row)
     }

@@ -1,0 +1,97 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/io.rs
+expression: "rendered(ENABLED,\nr#\"import Std.Console.{Console, SystemConsole}\n\nfn hello() -> () uses { Console } {\n  console <- Console\n  console.print_line(\"hi\")\n}\n\nfn greet() -> () uses {} { with SystemConsole { hello() } }\n\nconst GREETED: () = with SystemConsole { hello() }\n\nhandler Host: Io {\n}\n\nfn grab() {\n  io <- Io\n  io.write(\"x\")\n}\n\nfn isolated[A, E, R: Pure](f: fn() -> A fails E uses { R }) -> A fails E uses { R } { f() }\n\nfn passes[A, R](f: fn() -> A uses { R }) -> A uses { R } { isolated(f) }\n\nfn on_type[A: Pure](a: A) -> A { a }\n\ntype Box(value: Int)\n\nimpl Box: Pure {\n}\n\nfn main() {\n  isolated(|| with SystemConsole { hello() })\n  with SystemConsole { isolated(hello) }\n  f: fn() -> () uses {} = || with SystemConsole { hello() }\n  f()\n}\n\"#)"
+---
+error[E4301]: effect `Io` is not declared in `uses`
+   ╭─[ src/main.emel:8:28 ]
+   │
+ 8 │ fn greet() -> () uses {} { with SystemConsole { hello() } }
+   │                            ───────────────┬──────────────  
+   │                                           ╰──────────────── 
+───╯
+   = note: experimental feature `generator`
+   = help: add `Io` to `uses`: a `with` does not remove it
+
+error[E4301]: constant values cannot use effect `Io`
+    ╭─[ src/main.emel:10:21 ]
+    │
+ 10 │ const GREETED: () = with SystemConsole { hello() }
+    │                     ───────────────┬──────────────  
+    │                                    ╰──────────────── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4003]: handler `Host` cannot implement `Io`: only the host provides it
+    ╭─[ src/main.emel:12:9 ]
+    │
+ 12 │ handler Host: Io {
+    │         ──┬─  
+    │           ╰─── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4402]: `Io` is a host effect and cannot be used with `use`
+    ╭─[ src/main.emel:17:3 ]
+    │
+ 17 │   io.write("x")
+    │   ─┬  
+    │    ╰── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4302]: effect set `R` of `isolated` is not `Pure`: it has effect set `R`
+    ╭─[ src/main.emel:22:60 ]
+    │
+ 22 │ fn passes[A, R](f: fn() -> A uses { R }) -> A uses { R } { isolated(f) }
+    │                                                            ────┬───  
+    │                                                                ╰───── 
+────╯
+   = note: experimental feature `generator`
+   = help: constrain the effect set with `: Pure`
+
+error[E4304]: `Pure` can only constrain effect sets, but `A` is not used in `uses`
+    ╭─[ src/main.emel:24:15 ]
+    │
+ 24 │ fn on_type[A: Pure](a: A) -> A { a }
+    │               ──┬─  
+    │                 ╰─── 
+────╯
+   = note: experimental feature `generator`
+
+error[E3312]: `Pure` is determined automatically and cannot be implemented
+    ╭─[ src/main.emel:28:6 ]
+    │
+ 28 │ impl Box: Pure {
+    │      ─┬─  
+    │       ╰─── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4302]: effect set `R` of `isolated` is not `Pure`: it has `Io`
+    ╭─[ src/main.emel:32:3 ]
+    │
+ 32 │   isolated(|| with SystemConsole { hello() })
+    │   ────┬───  
+    │       ╰───── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4302]: effect set `R` of `isolated` is not `Pure`: it has `Console`
+    ╭─[ src/main.emel:33:24 ]
+    │
+ 33 │   with SystemConsole { isolated(hello) }
+    │                        ────┬───  
+    │                            ╰───── 
+────╯
+   = note: experimental feature `generator`
+
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io }`
+    ╭─[ src/main.emel:34:27 ]
+    │
+ 34 │   f: fn() -> () uses {} = || with SystemConsole { hello() }
+    │                           ────────────────┬────────────────  
+    │                                           ╰────────────────── 
+────╯
+   = note: experimental feature `generator`
+
+10 errors
