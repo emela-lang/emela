@@ -776,7 +776,12 @@ where
             single_file: true,
             dependencies: Default::default(),
             tests: None,
-            experimental: Vec::new(),
+            // A copy of a module made for an experimental feature is read by a program with it.
+            experimental: if rel.starts_with(emela_driver::GENERATOR_DIR) {
+                vec!["generator".to_owned()]
+            } else {
+                Vec::new()
+            },
         };
         let Checked { analysis, program } = self.check(&input);
         let program = program?;

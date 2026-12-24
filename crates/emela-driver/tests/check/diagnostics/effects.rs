@@ -1957,7 +1957,7 @@ fn no_with() {
 
 /// The diagnostics of the experimental feature `generator` as the user sees them, each with the
 /// note of the feature (`[intro.experimental]`): the old names of Tasks, Deferred and `poll`
-/// (W2103), and join through a capability (E4409). A dependency's modules are not warned about.
+/// (W2103), and join through a capability (E4409).
 #[test]
 fn generator_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -1971,7 +1971,7 @@ import Std.Queue.{Queue}
 import Std.Task
 import Std.Task.{TaskGroup}
 
-fn through(tasks: use TaskGroup) {
+fn through(tasks: use TaskGroup[{}, {}]) {
   t = tasks.start(|| 1)
   tasks.join(t)
 }
@@ -1981,6 +1981,7 @@ fn main() {
     d.complete(1)
     q.try_offer(through(tasks))
     q.poll()
+    ()
   }
 }
 "#,

@@ -1,0 +1,75 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+warning[W2103]: Deferred is replaced by Queue
+   ╭─[ src/main.emel:1:22 ]
+   │
+ 1 │ import Std.Deferred.{Deferred}
+   │                      ────┬───  
+   │                          ╰───── 
+───╯
+   = note: experimental feature `generator`
+   = help: use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for `await`; for a stop signal, `close`, and `is_closed` at each step
+
+warning[W2103]: `TaskGroup` was renamed `Tasks`
+   ╭─[ src/main.emel:4:18 ]
+   │
+ 4 │ import Std.Task.{TaskGroup}
+   │                  ────┬────  
+   │                      ╰────── 
+───╯
+   = note: experimental feature `generator`
+   = help: write `Tasks`
+
+warning[W2103]: `TaskGroup` was renamed `Tasks`
+   ╭─[ src/main.emel:6:23 ]
+   │
+ 6 │ fn through(tasks: use TaskGroup[{}, {}]) {
+   │                       ────┬────  
+   │                           ╰────── 
+───╯
+   = note: experimental feature `generator`
+   = help: write `Tasks`
+
+warning[W2103]: Deferred is replaced by Queue
+    ╭─[ src/main.emel:12:12 ]
+    │
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    │            ────┬───  
+    │                ╰───── 
+────╯
+   = note: experimental feature `generator`
+   = help: use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for `await`; for a stop signal, `close`, and `is_closed` at each step
+
+warning[W2103]: `Group` was renamed `Tasks`
+    ╭─[ src/main.emel:12:59 ]
+    │
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    │                                                           ──┬──  
+    │                                                             ╰──── 
+────╯
+   = note: experimental feature `generator`
+   = help: write `Tasks`
+
+error[E4409]: `join` is called on a `Task`, not through a capability
+   ╭─[ src/main.emel:8:9 ]
+   │
+ 8 │   tasks.join(t)
+   │         ──┬─  
+   │           ╰─── 
+───╯
+   = note: experimental feature `generator`
+   = help: call it as `task.join()`
+
+warning[W2103]: `poll` was renamed `try_take`
+    ╭─[ src/main.emel:15:7 ]
+    │
+ 15 │     q.poll()
+    │       ──┬─  
+    │         ╰─── 
+────╯
+   = note: experimental feature `generator`
+   = help: write `try_take`
+
+1 error, 6 warnings

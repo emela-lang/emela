@@ -76,6 +76,10 @@ pub fn bundled_path(module: &str) -> PathBuf {
     path
 }
 
+/// The directory of the copies of the bundled modules made for the experimental feature
+/// `generator` (`emela_core::generator_source`), with the paths of [`bundled_path`] under it.
+pub const GENERATOR_DIR: &str = "experimental/generator";
+
 /// Pushes one directory per segment of a module name and the file of the last one, each in
 /// lowercase with `_` before an inner capital that follows a letter in lowercase or a digit
 /// (`FileSystem` is `file_system`, and `UInt8` is `uint8`, the file of `[api.uint8]`).
@@ -461,9 +465,16 @@ pub fn check<F: Frontend>(
         analysis.modules.set_features(id, names);
     }
     // A program where a module enables `generator` gets the versions of the bundled modules made for
-    // it. Only the bundled texts are replaced: a frontend may pass its own.
-    if analysis.modules.any_feature(emela_resolve::GENERATOR) {
+    // it, and so does a project that enables it without a module of its own (the language server
+    // reads the copies of the bundled modules so). Only the bundled texts are replaced: a frontend
+    // may pass its own.
+    if analysis.modules.any_feature(emela_resolve::GENERATOR)
+        || analysis.project_enables(emela_resolve::GENERATOR)
+    {
         for (id, text) in core_texts.iter_mut() {
+            analysis
+                .modules
+                .set_features(id, [emela_resolve::GENERATOR]);
             let name = analysis.modules[id].name.to_string();
             if emela_core::core_source(&name) == Some(text.as_str())
                 && let Some(source) = emela_core::generator_source(&name)

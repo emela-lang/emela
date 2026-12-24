@@ -2,6 +2,7 @@
 //! diagnostics of every stage so far.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use emela_resolve::{ImportGraph, ModuleData, ModuleId, ModuleMap};
 use la_arena::ArenaMap;
@@ -48,38 +49,51 @@ impl Analysis {
     }
 
     /// The bundled modules that were read, as (path of the copy, source), in the order of the
-    /// module table. The path is [`crate::bundled_path`] (`[lsp.bundled-source]`).
-    pub fn bundled_sources(&self) -> Vec<(std::path::PathBuf, &str)> {
-        self.files
-            .iter()
-            .filter(|&(module, _)| self.modules.is_core(module))
-            .map(|(module, &file)| {
-                (
-                    crate::bundled_path(&self.module(module).name.to_string()),
-                    self.sources[file].text(),
-                )
-            })
-            .collect()
+    /// module table (`[lsp.bundled-source]`). A module with another version for the experimental
+    /// feature `generator` has a copy of each, whichever was read: the copies are the same for
+    /// every program.
+    pub fn bundled_sources(&self) -> Vec<(PathBuf, &str)> {
+        let mut out = Vec::new();
+        for (module, &file) in self.files.iter() {
+            if !self.modules.is_core(module) {
+                continue;
+            }
+            let name = self.module(module).name.to_string();
+            let path = crate::bundled_path(&name);
+            let text = self.sources[file].text();
+            match emela_core::generator_source(&name) {
+                Some(new) => {
+                    let old = emela_core::core_source(&name).filter(|_| text == new);
+                    out.push((Path::new(crate::GENERATOR_DIR).join(&path), new));
+                    out.push((path, old.unwrap_or(text)));
+                }
+                None => out.push((path, text)),
+            }
+        }
+        out
     }
 
     /// The path of the copy of the file's source, if the file is a bundled module.
-    pub fn bundled_path(&self, file: FileId) -> Option<std::path::PathBuf> {
+    pub fn bundled_path(&self, file: FileId) -> Option<PathBuf> {
         let (module, _) = self.files.iter().find(|&(_, &f)| f == file)?;
-        self.modules
-            .is_core(module)
-            .then(|| crate::bundled_path(&self.module(module).name.to_string()))
+        if !self.modules.is_core(module) {
+            return None;
+        }
+        let name = self.module(module).name.to_string();
+        let path = crate::bundled_path(&name);
+        if emela_core::generator_source(&name) == Some(self.sources[file].text()) {
+            return Some(Path::new(crate::GENERATOR_DIR).join(path));
+        }
+        Some(path)
     }
 
     /// The file of the bundled module whose copy is at `path` (relative to the directory of
     /// copies), if there is one.
-    pub fn bundled_file(&self, path: &std::path::Path) -> Option<FileId> {
+    pub fn bundled_file(&self, path: &Path) -> Option<FileId> {
         self.files
             .iter()
-            .find(|&(module, _)| {
-                self.modules.is_core(module)
-                    && crate::bundled_path(&self.module(module).name.to_string()) == path
-            })
             .map(|(_, &file)| file)
+            .find(|&file| self.bundled_path(file).as_deref() == Some(path))
     }
 
     /// Sets the experimental features of the project: its `[experimental]` and the flags.
@@ -90,6 +104,11 @@ impl Analysis {
     /// Sets the experimental features of each dependency, by its source path.
     pub(crate) fn set_dependency_experimental(&mut self, features: HashMap<String, Features>) {
         self.dependency_experimental = features;
+    }
+
+    /// Whether the project (its `[experimental]` or the flags) enables the feature `name`.
+    pub(crate) fn project_enables(&self, name: &str) -> bool {
+        self.experimental.is_enabled(name)
     }
 
     /// The experimental features enabled for a module: those of the Pome it belongs to

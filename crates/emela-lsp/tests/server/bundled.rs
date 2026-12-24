@@ -230,6 +230,36 @@ fn definition_goes_to_the_copy_of_the_bundled_source() {
     client.shutdown();
 }
 
+/// A program that enables the experimental feature `generator` reads another version of some
+/// modules, so a definition goes to the copy of that version, and requests work in that copy.
+#[test]
+fn definition_goes_to_the_version_of_the_feature() {
+    let src = "import Std.Task.{Tasks}\n\nfn main() {\n  with tasks = Tasks { dbg(tasks.start(|| 1).join()) }\n  ()\n}\n";
+    let manifest = "[experimental]\ngenerator = true\n";
+    let main = "/app/src/main.emel";
+    let root = Root::new();
+    let mut client = start(&root, &[("/app/Pome.toml", manifest), (main, src)]);
+    let task = "experimental/generator/std/task.emel";
+    let (line, column) = find(src, "Tasks {", 0);
+    assert_eq!(
+        client.definition(main, line, column + 1),
+        name_in(&root, task, "pub handler ", "Tasks")
+    );
+    let (line, column) = find(src, "join()", 0);
+    assert_eq!(
+        client.definition(main, line, column + 1),
+        name_in(&root, task, "  suspend fn ", "join")
+    );
+    assert_eq!(tree(&root.copies()), lib_sources());
+    // Inside the copy, a task of a combinator is joined by the same operation.
+    let (line, column) = find(&lib_text(task), "task.join())", 5);
+    assert_eq!(
+        client.definition(&root.copy(task), line, column + 1),
+        name_in(&root, task, "  suspend fn ", "join")
+    );
+    client.shutdown();
+}
+
 /// `[lsp.bundled-source]`: the first jump writes the whole of core and std, each file as it is
 /// bundled, and nothing else: no `.mjs` or `.c`, no temporary directory left beside it.
 #[test]

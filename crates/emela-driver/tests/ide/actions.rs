@@ -901,7 +901,7 @@ fn old_names_of_std_are_rewritten() {
             .unwrap();
         (analysis, program.unwrap(), file)
     };
-    let text = "import Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task\nimport Std.Task.{Group, TaskGroup}\n\nfn one(tasks: use TaskGroup) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with q = Queue(capacity: 1), tasks = Task.Group {\n    q.try_offer(one(tasks))\n    dbg(q.poll())\n  }\n  with tasks = Group { dbg(one(tasks)) }\n  with d = Deferred { dbg(d.complete(1)) }\n}\n";
+    let text = "import Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task\nimport Std.Task.{Group, TaskGroup}\n\nfn one(tasks: use TaskGroup[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with q = Queue(capacity: 1), tasks = Task.Group {\n    q.try_offer(one(tasks))\n    dbg(q.poll())\n  }\n  with tasks = Group { dbg(one(tasks)) }\n  with d = Deferred { dbg(d.complete(1)) }\n  ()\n}\n";
     let fix = |text: &str, needle: &str| {
         let (analysis, program, file) = checked(text);
         let at = TextSize::try_from(text.find(needle).unwrap()).unwrap();
