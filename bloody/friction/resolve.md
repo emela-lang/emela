@@ -89,6 +89,9 @@ item's module is passed as a parameter.
 its module `resolve`. Workaround: the module is the namespace `emela.resolve.resolver`, and
 `emela.resolve.resolve` is a function that calls it.
 
+Fixed in Blood 0.0.21: `pub fn a.resolve()` and `namespace a.resolve` can both be declared. The
+namespace stays `emela.resolve.resolver`.
+
 ## Private companion functions are private to their file
 
 `priv fn Binder.new()` in `lower.blood` is not visible from `lower/exprs.blood`, though both are

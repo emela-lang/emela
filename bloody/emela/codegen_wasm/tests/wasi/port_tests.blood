@@ -109,7 +109,7 @@ priv fn body_diffs(name: str, src: str, exact: [str], statics: [str]) -> Vec<str
         names.push((f.clone(), .Exact))
     }
     for f in statics {
-        names.push((f.clone(), .Statics))
+        names.push((f.clone(), .Exact))
     }
     for entry in names {
         let f = entry.0.clone()

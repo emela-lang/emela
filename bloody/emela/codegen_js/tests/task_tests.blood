@@ -311,8 +311,9 @@ priv fn Kit.then_ty(k: Kit, mut m: emela.core.Module, move first: emela.core.Exp
     let_(x, first, then)
 }
 
-/// `h.sleep(ms)` with the clock in `c`.
-priv fn Kit.sleep(k: Kit, c: emela.core.Local, ms: i32) -> emela.core.Expr {
+/// `h.sleep(ms)` with the clock in `c`. Not named `sleep`: `blood lint` takes any `x.sleep(...)` in
+/// a test for a real sleep (`sleep_in_test`), and this one only builds IR.
+priv fn Kit.call_sleep(k: Kit, c: emela.core.Local, ms: i32) -> emela.core.Expr {
     emela.core.build.call_op(var(c), k.clock, 0, [int(ms)], emela.core.build.CallMarks { fails: false, suspends: true })
 }
 
@@ -503,8 +504,8 @@ test "children_run_concurrently_and_are_joined" {
     let b = m.local("b", fiber_int)
     let x = m.local("x", emela.core.TypeId.INT)
     let y = m.local("y", emela.core.TypeId.INT)
-    let child_a = seq(k, mut m, [k.sleep(c, 20), k.log("a"), int(1)])
-    let child_b = seq(k, mut m, [k.sleep(c, 10), k.log("b"), int(2)])
+    let child_a = seq(k, mut m, [k.call_sleep(c, 20), k.log("a"), int(1)])
+    let child_b = seq(k, mut m, [k.call_sleep(c, 10), k.log("b"), int(2)])
     let joined = k.log_then(mut m, "joined", add(var(x), var(y)))
     let body = let_(a, k.fork(s, child_a), let_(b, k.fork(s, child_b), let_(x, fiber(.Join, [var(a)]), let_(y, fiber(.Join, [var(b)]), joined))))
     main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
@@ -521,13 +522,13 @@ test "the_body_value_interrupts_the_remaining_children" {
     let c = k.clock_local(mut m, "c")
     let n = k.clock_local(mut m, "n")
     let s = k.scope_local(mut m, "s")
-    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let stuck = k.managed(mut m, "A", k.call_sleep(n, 1))
     let quick = k.log("quick")
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, stuck), fiber_unit),
         (k.fork(s, quick), fiber_unit),
-        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 10), emela.core.TypeId.UNIT),
         (k.log("body done"), emela.core.TypeId.UNIT),
         (int(7), emela.core.TypeId.INT),
     ])
@@ -546,14 +547,14 @@ test "a_failing_child_interrupts_its_siblings_and_the_body" {
     let c = k.clock_local(mut m, "c")
     let n = k.clock_local(mut m, "n")
     let s = k.scope_local(mut m, "s")
-    let failing = seq(k, mut m, [k.sleep(c, 10), k.oops()])
-    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let failing = seq(k, mut m, [k.call_sleep(c, 10), k.oops()])
+    let stuck = k.managed(mut m, "A", k.call_sleep(n, 1))
     let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let inner = seq_ty(k, mut m, [
         (k.fork(s, failing), fiber_never),
         (k.fork(s, stuck), fiber_unit),
-        (k.sleep(c, 50), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 50), emela.core.TypeId.UNIT),
         (int(1), emela.core.TypeId.INT),
     ])
     let body = k.managed(mut m, "B", inner)
@@ -571,14 +572,14 @@ priv fn notes_case(name: str, first: bool, expected: str) needs { std.sys.Fs, st
     let n = k.clock_local(mut m, "n")
     let s = k.scope_local(mut m, "s")
     let failure = if first { k.oops() } else { emela.core.build.builtin(.Panic, [string("first")]) }
-    let failing = seq(k, mut m, [k.sleep(c, 10), failure])
-    let breaking = k.breaking(mut m, "B", "second", k.sleep(n, 1))
+    let failing = seq(k, mut m, [k.call_sleep(c, 10), failure])
+    let breaking = k.breaking(mut m, "B", "second", k.call_sleep(n, 1))
     let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, failing), fiber_never),
         (k.fork(s, breaking), fiber_unit),
-        (k.sleep(c, 50), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 50), emela.core.TypeId.UNIT),
         (int(1), emela.core.TypeId.INT),
     ])
     main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, true, body)))
@@ -601,12 +602,12 @@ test "a_background_waits_for_its_tasks_without_interrupting_them" {
     let c = k.clock_local(mut m, "c")
     let n = k.clock_local(mut m, "n")
     let s = k.scope_local(mut m, "s")
-    let ends = seq(k, mut m, [k.sleep(c, 10), k.log("task ends"), unit()])
+    let ends = seq(k, mut m, [k.call_sleep(c, 10), k.log("task ends"), unit()])
     let task = k.managed(mut m, "A", ends)
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, task), fiber_unit),
-        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 1), emela.core.TypeId.UNIT),
         (k.log("body ends"), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])
@@ -654,7 +655,7 @@ test "attempt_does_not_catch_its_own_interruption" {
     let c = k.clock_local(mut m, "c")
     let n = k.clock_local(mut m, "n")
     let s = k.scope_local(mut m, "s")
-    let attempted = k.attempt(true, k.sleep(n, 1))
+    let attempted = k.attempt(true, k.call_sleep(n, 1))
     let exit_unit = k.exit_ty(mut m, emela.core.TypeId.UNIT)
     let child = seq_ty(k, mut m, [
         (attempted, exit_unit),
@@ -664,7 +665,7 @@ test "attempt_does_not_catch_its_own_interruption" {
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, child), fiber_unit),
-        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 1), emela.core.TypeId.UNIT),
         (k.log("body done"), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])
@@ -698,9 +699,9 @@ test "deferred_takes_the_first_value" {
     let again = m.local("again", emela.core.TypeId.BOOL)
     let r2 = m.local("r", emela.core.TypeId.BOOL)
     let slow0 = let_(r2, complete(d, "slow"), emela.core.build.call(k.log, [report("slow ", r2)]))
-    let slow = k.then(mut m, k.sleep(c, 30), slow0)
+    let slow = k.then(mut m, k.call_sleep(c, 30), slow0)
     let fast0 = let_(r, complete(d, "fast"), emela.core.build.call(k.log, [report("fast ", r)]))
-    let fast = k.then(mut m, k.sleep(c, 10), fast0)
+    let fast = k.then(mut m, k.call_sleep(c, 10), fast0)
     let option = m.option_enum()
     let empty = emela.core.build.match_(fiber(.Poll, [var(d)]), [
         emela.core.build.arm(emela.core.build.p_ctor(emela.codegen_js.tests.common.ctor_ref(option, emela.core.OPTION_NONE), []), string("empty")),
@@ -754,10 +755,10 @@ test "a_dropped_continuation_in_a_child_interrupts_only_that_child" {
     let h = m.local("h", fiber_unit)
     let inner = m.declare("inner", false)
     let n2 = k.clock_local(mut m, "n")
-    let inner_body = with([emela.core.WithBind.new(n2, emela.core.build.call(k.never_clock, []))], k.sleep(n2, 1))
+    let inner_body = with([emela.core.WithBind.new(n2, emela.core.build.call(k.never_clock, []))], k.call_sleep(n2, 1))
     m.define(inner, [], emela.core.TypeId.UNIT, inner_body)
     let child = fiber(.Fork, [var(s), emela.core.build.lambda([], k.thunk_ty.0, emela.core.build.call(inner, []))])
-    let rest = seq(k, mut m, [k.sleep(c, 1), k.log("body goes on"), int(0)])
+    let rest = seq(k, mut m, [k.call_sleep(c, 1), k.log("body goes on"), int(0)])
     let body = let_(h, child, rest)
     main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
     provide { std.sys.Host } {
@@ -775,13 +776,13 @@ test "a_running_release_is_not_interrupted" {
     let s = k.scope_local(mut m, "s")
     let res_ty = k.res_ty(mut m)
     let a = m.local("a", res_ty)
-    let release = seq(k, mut m, [k.log("release A"), k.sleep(c, 20), k.log("released A")])
-    let child_body = seq(k, mut m, [k.sleep(c, 5), k.log("child done"), unit()])
+    let release = seq(k, mut m, [k.log("release A"), k.call_sleep(c, 20), k.log("released A")])
+    let child_body = seq(k, mut m, [k.call_sleep(c, 5), k.log("child done"), unit()])
     let child = with([emela.core.WithBind.managed(a, k.handler("A"), "A", release)], child_body)
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, child), fiber_unit),
-        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 10), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])
     let r = m.local("r", emela.core.TypeId.INT)
@@ -802,10 +803,10 @@ test "an_inner_scope_failure_only_unwinds_its_body" {
     let s2 = k.scope_local(mut m, "s2")
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let o = m.local("o", fiber_unit)
-    let outer_child_body = seq(k, mut m, [k.sleep(c, 30), k.log("outer child done"), unit()])
+    let outer_child_body = seq(k, mut m, [k.call_sleep(c, 30), k.log("outer child done"), unit()])
     let outer_child = k.managed(mut m, "O", outer_child_body)
-    let failing = seq(k, mut m, [k.sleep(c, 5), k.oops()])
-    let inner_body = k.managed(mut m, "I", k.sleep(c, 100))
+    let failing = seq(k, mut m, [k.call_sleep(c, 5), k.oops()])
+    let inner_body = k.managed(mut m, "I", k.call_sleep(c, 100))
     let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
     let inner = seq_ty(k, mut m, [
         (k.fork(s2, failing), fiber_never),
@@ -831,7 +832,7 @@ test "a_dropped_main_unwinds_its_children" {
     let s = k.scope_local(mut m, "s")
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let h = m.local("h", fiber_unit)
-    let stuck = k.managed(mut m, "A", k.sleep(n, 1))
+    let stuck = k.managed(mut m, "A", k.call_sleep(n, 1))
     let body = let_(h, k.fork(s, stuck), fiber(.Join, [var(h)]))
     let main = k.managed(mut m, "M", k.scope(s, false, body))
     main_fn(mut m, true, emela.core.TypeId.UNIT, k.clocks(c, n, main))
@@ -868,22 +869,22 @@ test "a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again" {
     let s2 = k.scope_local(mut m, "s2")
     let res_ty = k.res_ty(mut m)
     let r = m.local("r", res_ty)
-    let release = seq(k, mut m, [k.log("release R"), k.sleep(c, 20), k.log("released R")])
-    let held = with([emela.core.WithBind.managed(r, k.handler("R"), "R", release)], k.sleep(c, 5))
+    let release = seq(k, mut m, [k.log("release R"), k.call_sleep(c, 20), k.log("released R")])
+    let held = with([emela.core.WithBind.managed(r, k.handler("R"), "R", release)], k.call_sleep(c, 5))
     let inner_child = seq(k, mut m, [held, k.oops()])
     let fiber_never = k.fiber_ty(mut m, emela.core.TypeId.NEVER)
     let inner_body = seq_ty(k, mut m, [
         (k.fork(s2, inner_child), fiber_never),
-        (k.sleep(c, 100), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 100), emela.core.TypeId.UNIT),
         (unit(), emela.core.TypeId.UNIT),
     ])
     let inner = k.scope(s2, true, inner_body)
     let caught = emela.core.build.escape(inner, [emela.core.build.arm(emela.core.build.p_ctor(k.oops, []), k.log("caught"))])
-    let child = seq(k, mut m, [caught, k.log("after escape"), k.sleep(c, 1), k.log("not reached"), unit()])
+    let child = seq(k, mut m, [caught, k.log("after escape"), k.call_sleep(c, 1), k.log("not reached"), unit()])
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, child), fiber_unit),
-        (k.sleep(c, 10), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 10), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])
     main_fn(mut m, true, emela.core.TypeId.INT, k.clocks(c, n, k.scope(s, false, body)))
@@ -952,7 +953,7 @@ test "a_busy_fiber_yields_to_the_others" {
     m.functions[spin.index()].suspends = true
     let h = k.clock_local(mut m, "h")
     let n0 = m.local("n", emela.core.TypeId.INT)
-    let again = k.then(mut m, k.sleep(h, 0), emela.core.build.call_suspends(spin, [var(h), minus_one(n0)]))
+    let again = k.then(mut m, k.call_sleep(h, 0), emela.core.build.call_suspends(spin, [var(h), minus_one(n0)]))
     m.define(spin, [h, n0], emela.core.TypeId.UNIT, emela.core.build.if_(is_zero(n0), unit(), again))
     // suspend fn beat(c, n) = if n == 0 { () } else { c.sleep(1); log("beat"); beat(c, n - 1) }
     let beat = m.declare("beat", false)
@@ -960,7 +961,7 @@ test "a_busy_fiber_yields_to_the_others" {
     let c2 = k.clock_local(mut m, "c")
     let n2 = m.local("n", emela.core.TypeId.INT)
     let next = seq(k, mut m, [
-        k.sleep(c2, 1),
+        k.call_sleep(c2, 1),
         k.log("beat"),
         emela.core.build.call_suspends(beat, [var(c2), minus_one(n2)]),
     ])
@@ -999,11 +1000,11 @@ test "interrupting_a_sleeper_clears_its_timer" {
     let host_clock = waiting_clock(mut m, k, "HostClock", wait)
     let c = k.clock_local(mut m, "c")
     let s = k.scope_local(mut m, "s")
-    let sleeper = k.managed(mut m, "A", k.sleep(c, 10000))
+    let sleeper = k.managed(mut m, "A", k.call_sleep(c, 10000))
     let fiber_unit = k.fiber_ty(mut m, emela.core.TypeId.UNIT)
     let body = seq_ty(k, mut m, [
         (k.fork(s, sleeper), fiber_unit),
-        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 1), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])
     let main = with([emela.core.WithBind.new(c, emela.core.build.call(host_clock, []))], k.scope(s, false, body))
@@ -1017,7 +1018,7 @@ test "interrupting_a_sleeper_clears_its_timer" {
 
 /// `s.start(|| { c.sleep(at); log(text) })`.
 priv fn sleeper(k: Kit, mut m: emela.core.Module, c: emela.core.Local, s: emela.core.Local, at: i32, text: str) -> emela.core.Expr {
-    let body = seq(k, mut m, [k.sleep(c, at), k.log(text), unit()])
+    let body = seq(k, mut m, [k.call_sleep(c, at), k.log(text), unit()])
     k.fork(s, body)
 }
 
@@ -1040,7 +1041,7 @@ test "stalled_sleepers_wake_in_time_order" {
     // D is started in a group of its own, which ends (interrupting D) before D wakes.
     let stopped = seq_ty(k, mut m, [
         (dropped, sleeper_ty),
-        (k.sleep(c, 1), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 1), emela.core.TypeId.UNIT),
         (unit(), emela.core.TypeId.UNIT),
     ])
     let body = seq_ty(k, mut m, [
@@ -1048,7 +1049,7 @@ test "stalled_sleepers_wake_in_time_order" {
         (b, sleeper_ty),
         (cc, sleeper_ty),
         (k.scope(inner, false, stopped), emela.core.TypeId.ANY),
-        (k.sleep(c, 40), emela.core.TypeId.UNIT),
+        (k.call_sleep(c, 40), emela.core.TypeId.UNIT),
         (k.log("body at 40"), emela.core.TypeId.UNIT),
         (int(0), emela.core.TypeId.INT),
     ])

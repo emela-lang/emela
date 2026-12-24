@@ -545,7 +545,7 @@ pub fn Printer.lambda(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNod
 
 /// `(a || b)`, laid out as the parentheses the formatter adds around a chain of `||`.
 pub fn Printer.paren_or_chain(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
-    let .Some(chain_node) = paren_or_chain_node(t, node) else {
+    let .Some(chain_node) = paren_or_chain(t, node) else {
         return p.verbatim(t, node)
     }
     let open = if child_token(t, node, .LParen) is .Some(k) { p.tok(t, k) } else { p.nil() }
@@ -921,7 +921,7 @@ priv fn or_chain_in_parens(mut p: Printer, open: bpretty.Doc, chain: bpretty.Doc
 }
 
 /// The chain of `||` that is the only thing in a PAREN_EXPR.
-pub fn paren_or_chain_node(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxNode> {
+pub fn paren_or_chain(t: bcst.Tree, node: emela.syntax.SyntaxNode) -> Option<emela.syntax.SyntaxNode> {
     let inner = node.children(t)
     if inner.len() != 1 {
         return .None

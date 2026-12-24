@@ -604,7 +604,7 @@ pub fn Space.between(s: Space, prev: emela.syntax.SyntaxKind, cur: emela.syntax.
 /// rather than in either of them.
 pub fn Printer.node(mut p: Printer, t: bcst.Tree, node: emela.syntax.SyntaxNode) -> bpretty.Doc {
     let kind = node.kind(t)
-    if kind is .ParenExpr && paren_or_chain_node(t, node).is_some() {
+    if kind is .ParenExpr && paren_or_chain(t, node).is_some() {
         return p.paren_or_chain(t, node)
     }
     match kind {

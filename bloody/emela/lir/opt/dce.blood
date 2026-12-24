@@ -93,14 +93,9 @@ pub fn run(mut m: emela.lir.Module) -> emela.lir.opt.Stats {
 }
 
 /// Takes the statements out of every sequence that holds them (`seq.stmts.retain`).
-///
-/// `retain` is called on a local: Blood refuses an inline closure call whose `mut` receiver is a
-/// field path such as `seq.stmts` (`block_expand`), so the vector is taken out and put back.
 priv fn unlink(mut f: emela.lir.Function, removed: Set<emela.lir.StmtId>) {
     for seq in mut f.seqs {
-        let stmts = std.mem.replace(mut seq.stmts, [])
-        stmts.retain { s => !removed.contains(s) }
-        seq.stmts = stmts
+        seq.stmts.retain { s => !removed.contains(s) }
     }
 }
 

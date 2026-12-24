@@ -661,18 +661,18 @@ pub fn TyTable.lower_fields(t: TyTable, program: emela.resolve.hir.Program, owne
 
 /// The kinds of `params` from where `types` use them ([[emela.types.classify_params]]).
 pub fn TyTable.classify_params(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<ParamKind> {
-    emela.types.classify_params(program, t.sets, params, types)
+    classify_params(program, t.sets, params, types)
 }
 
 /// [[emela.types.classify_sets]] for a function's type parameters, with its `uses` clause
 /// ([[emela.types.classify_fn_sets]]).
 pub fn TyTable.classify_fn_sets(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId], uses: Option<emela.resolve.hir.EffectSet>) -> Vec<Option<SetKind>> {
-    emela.types.classify_fn_sets(program, t.sets, params, types, uses)
+    classify_fn_sets(program, t.sets, params, types, uses)
 }
 
 /// How `types` write each of `params` ([[emela.types.mark_all]]).
 pub fn TyTable.mark_all(t: TyTable, program: emela.resolve.hir.Program, params: [emela.resolve.hir.DefId], types: [emela.resolve.hir.TypeId]) -> Vec<(bool, Option<SetKind>)> {
-    emela.types.mark_all(program, t.sets, params, types)
+    mark_all(program, t.sets, params, types)
 }
 
 /// The set kind of the `i`-th type parameter of a type, enum or built-in effect, if it is a

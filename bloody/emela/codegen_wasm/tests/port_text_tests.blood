@@ -1,16 +1,13 @@
 /// The port's own check of the text runtime (`emit/runtime/text`) against the oracle. Not a Rust
 /// test; see `PORTING.md`.
 ///
-/// While the IR lowering is pending, the IR bodies name no runtime function, so `runtime.emit`
-/// trims the Bytes, Unicode and ASCII runtimes to traps and a whole-module `core_diff` cannot see
-/// their bodies. This test emits every text body itself, with the builder of a whole emission, and
-/// compares it with the body of the same function in the oracle's module. Two things are left out
-/// of the comparison and said so: the static address of a grapheme table (static data is laid out
-/// in emission order, so it moves until everything before it is ported; the tables themselves are
-/// compared byte for byte), the static addresses that `str_new` pushes (the out-of-memory message
-/// `alloc.setup` writes, which moves the same way; only an `i32.const` from 184 up to 1 MiB on both
-/// sides is let through, the criterion of `tests/wasi/port_tests.blood`), and a body that reaches a
-/// part of another subtree that is still pending.
+/// A program reaches only some of the trimmable Bytes, Unicode and ASCII runtimes, so a
+/// whole-module `core_diff` sees only those bodies. This test emits every text body itself, with the builder of a whole emission, and
+/// compares it with the body of the same function in the oracle's module, byte for byte, static
+/// addresses included, except the base of a grapheme table: this emission is not the oracle's
+/// program, so its tables sit elsewhere in its static data. The tables themselves are compared
+/// byte for byte at the addresses the oracle's lookups push.
+/// A body that reaches a part of another subtree that is still pending is left out and said so.
 namespace emela.codegen_wasm.tests.port_text
 
 /// A program that reaches every function of the text runtime.
@@ -23,17 +20,6 @@ priv const MODULES: [emela.codegen_wasm.emit.runtime.RuntimeModule; 5] = [.TextS
 /// of a grapheme table.
 priv fn looks_up_table(name: str) -> bool {
     name == "gcb_of" || name == "ext_pict_of" || name == "incb_of"
-}
-
-/// Whether `name` pushes a static address of the runtime's own data, which moves until the IR
-/// bodies' static data is ported.
-priv fn holds_static_address(name: str) -> bool {
-    name == "str_new"
-}
-
-/// Whether `v` can be a static address (above the reserved low memory, below 1 MiB).
-priv fn static_address(v: i32) -> bool {
-    v >= 184 && v < 1048576
 }
 
 /// The names of the grapheme tables in `Builder.rt_data`, in the order `setup` writes them.
@@ -62,7 +48,6 @@ test "port: the text runtime bodies match the oracle" {
         }
         emela.codegen_wasm.emit.runtime.text.unicode.setup(mut b, m)
         let compared: Vec<str> = []
-        let moved: Vec<str> = []
         let skipped: Vec<str> = []
         let table_bases: Vec<u32> = []
         for module in MODULES {
@@ -100,19 +85,9 @@ test "port: the text runtime bodies match the oracle" {
                     let at = ins.len() - 5
                     if ins[at] is .I32Const(_) && their_ins[at] is .I32Const(base) {
                         table_bases.push(base.to_u32())
+                        // This emission names the grapheme entries itself, so its tables sit
+                        // elsewhere in its static data than in the oracle's program.
                         ins[at] = .I32Const(base)
-                    }
-                }
-                if holds_static_address(f.name) && ins.len() == their_ins.len() {
-                    let let_through: u64 = 0
-                    for i in 0..ins.len() {
-                        if ins[i] is .I32Const(a) && their_ins[i] is .I32Const(t) && a != t && static_address(a) && static_address(t) {
-                            ins[i] = .I32Const(t)
-                            let_through += 1
-                        }
-                    }
-                    if let_through > 0 {
-                        moved.push("${f.name} ($let_through)")
                     }
                 }
                 if ours.0 != their.locals || ins != their_ins {
@@ -137,7 +112,7 @@ test "port: the text runtime bodies match the oracle" {
                 }
             }
         }
-        let _ = dbg("compared ${compared.len()} text bodies; static addresses let through: ${std.text.join(moved, ", ")}; left out: ${std.text.join(skipped, ", ")}")
+        let _ = dbg("compared ${compared.len()} text bodies; left out: ${std.text.join(skipped, ", ")}")
         if !failures.is_empty() {
             std.r#test.fail_msg(std.text.join(failures, "\n"))
         }

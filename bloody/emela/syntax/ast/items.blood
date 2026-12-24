@@ -369,7 +369,7 @@ pub fn Variant.has_annotation(x: Variant, t: bcst.Tree, name: str) -> bool {
 }
 
 /// The first name token after the keyword.
-priv fn first_name(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
+priv fn name(node: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
     for k in node.child_tokens(t) {
         if k.kind(t) is .LowerName | .TypeName | .UpperName {
             return .Some(k)
@@ -518,7 +518,7 @@ impl AstNode for TypeDecl {
 }
 
 pub fn TypeDecl.name(x: TypeDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 /// `.None` for an `@external` type.
@@ -552,7 +552,7 @@ impl AstNode for ErrorDecl {
 }
 
 pub fn ErrorDecl.name(x: ErrorDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 pub fn ErrorDecl.field_list(x: ErrorDecl, t: bcst.Tree) -> Option<FieldList> {
@@ -585,7 +585,7 @@ impl AstNode for EnumDecl {
 }
 
 pub fn EnumDecl.name(x: EnumDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 pub fn EnumDecl.variants(x: EnumDecl, t: bcst.Tree) -> Vec<Variant> {
@@ -621,7 +621,7 @@ impl AstNode for Variant {
 }
 
 pub fn Variant.name(x: Variant, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 pub fn Variant.field_list(x: Variant, t: bcst.Tree) -> Option<FieldList> {
@@ -789,7 +789,7 @@ impl AstNode for EffectDecl {
 }
 
 pub fn EffectDecl.name(x: EffectDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 /// The type parameter list (`[S]` in `effect State[S]`, spec 8.1).
@@ -986,7 +986,7 @@ impl AstNode for HandlerDecl {
 }
 
 pub fn HandlerDecl.name(x: HandlerDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 /// The type parameters (`[K: Eq, V]` of `handler InMemoryRepo[K: Eq, V]`, `[effect.handler]`).
@@ -1070,7 +1070,7 @@ impl AstNode for LayerDecl {
 }
 
 pub fn LayerDecl.name(x: LayerDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 /// The parameters of the layer (`(db_url: String, kv: String)`, `[effect.layer]`).
@@ -1161,7 +1161,7 @@ impl AstNode for TraitDecl {
 }
 
 pub fn TraitDecl.name(x: TraitDecl, t: bcst.Tree) -> Option<emela.syntax.SyntaxToken> {
-    first_name(x.syntax, t)
+    name(x.syntax, t)
 }
 
 /// The `Eq` in `trait Ord: Eq`.

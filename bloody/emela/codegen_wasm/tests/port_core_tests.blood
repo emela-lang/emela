@@ -1,12 +1,10 @@
 /// The port's own checks of the core runtime subtree (`alloc`, `array`, `protocol`) against the
 /// oracle. Not a Rust test; see `PORTING.md`.
 ///
-/// The trimmable runtimes (`array` among them) keep only the bodies the emitted code reaches, and
-/// the IR lowering, which names them, is still pending (phase 2). So the module compared here is
-/// emitted with every function of the subtree as a root ([[core_rooted]]), and its bodies are
-/// compared with those of an oracle program that reaches them all. A body whose `i32.const`s are
-/// the only difference holds a static address that moves while the static data emitted before it
-/// (the IR bodies) is pending.
+/// The trimmable runtimes (`array` among them) keep only the bodies the emitted code reaches. So
+/// the module compared here is emitted with every function of the subtree as a root
+/// ([[core_rooted]]), and its bodies are compared byte for byte with those of an oracle program
+/// that reaches them all.
 namespace emela.codegen_wasm.tests.port_core
 
 /// The runtime functions of the subtree.
@@ -131,9 +129,7 @@ pub fn compare(ours: emela.codegen_wasm.emit.CoreOutput, theirs: [u8]) -> Vec<st
     out
 }
 
-/// The bodies that hold no static address, and those of a program whose static data before the
-/// runtime is all ported, are the oracle's byte for byte; the others differ at most in an
-/// `i32.const`.
+/// Every body is the oracle's byte for byte.
 test "port: the core runtime bodies match the oracle" {
     provide { std.sys.Host } {
         let failures: Vec<str> = []
@@ -155,8 +151,7 @@ test "port: the core runtime bodies match the oracle" {
                 // Among the array bodies only `array_set` (its message) and `array_new` (the
                 // out-of-memory line) hold a static address, and everything before the runtime's
                 // static data is ported for `core_hello`.
-                let exact_expected = p.0 == "core_hello" || (line.starts_with("array_") && !line.starts_with("array_set:") && !line.starts_with("array_new:"))
-                if line.ends_with("differs") || (exact_expected && !exact) {
+                if !exact {
                     failures.push("${p.0}: $line")
                 }
             }

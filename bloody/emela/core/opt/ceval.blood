@@ -738,8 +738,8 @@ priv fn Interp.step(mut it: Interp, code: Code, move k: K) fails { Stop } {
         .Un(op) => {
             let v = it.pop()?
             let u = match (op, v) {
-                (.Neg, .Int(a)) => V.Int(std.i32.wrapping_sub(0, a))
-                (.Neg, .I64(a)) => V.I64(std.i64.wrapping_sub(0, a))
+                (.Neg, .Int(a)) => V.Int(std.i32.wrapping_neg(a))
+                (.Neg, .I64(a)) => V.I64(std.i64.wrapping_neg(a))
                 (.Neg, .F(a)) => V.F(-a)
                 (.Not, .B(a)) => V.B(!a)
                 _ => fail .Bail
@@ -1470,7 +1470,7 @@ priv fn binary(heap: Vec<Obj>, op: emela.core.BinOp, ty: emela.core.OpTy, l: V, 
                         fail .Bail
                     }
                     // `wrapping_div`: `MIN / -1` is `MIN`.
-                    V.Int(if b == -1 { std.i32.wrapping_sub(0, a) } else { a / b })
+                    V.Int(if b == -1 { std.i32.wrapping_neg(a) } else { a / b })
                 }
                 .Rem => {
                     if b == 0 {
@@ -1497,7 +1497,7 @@ priv fn binary(heap: Vec<Obj>, op: emela.core.BinOp, ty: emela.core.OpTy, l: V, 
                     if b == 0 {
                         fail .Bail
                     }
-                    V.I64(if b == -1 { std.i64.wrapping_sub(0, a) } else { a / b })
+                    V.I64(if b == -1 { std.i64.wrapping_neg(a) } else { a / b })
                 }
                 .Rem => {
                     if b == 0 {
