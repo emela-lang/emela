@@ -1,0 +1,351 @@
+namespace bwit_parser
+
+// `Resolve::merge` and `Resolve::merge_worlds` for the case `wit-component` meets when it reads
+// the metadata of one core module: the resolve being merged in shares no package name with the
+// one it goes into, so every item moves over and keeps its order. A merge that would unify
+// packages of the same name, or worlds with items of their own, fails with a message saying the
+// case is not supported.
+
+/// Why two resolves could not be merged.
+pub struct MergeError {
+    pub message: str
+}
+
+impl std.Show for MergeError {
+    fn show(e: Self, mut s: str) {
+        s.push(e.message)
+    }
+}
+
+/// Where the items of a merged resolve went (`Remap`): index `i` of each table is the new id
+/// of the old item `i`.
+pub struct Remap {
+    pub types: Vec<TypeId>
+    pub interfaces: Vec<InterfaceId>
+    pub worlds: Vec<WorldId>
+    pub packages: Vec<PackageId>
+    /// `own<T>` handles made for parameters that named a resource directly (`own_handles`).
+    priv own_handles: Map<TypeId, TypeId>
+}
+
+pub fn Remap.map_type(r: Remap, id: TypeId) -> TypeId {
+    r.types[id.index()]
+}
+
+pub fn Remap.map_interface(r: Remap, id: InterfaceId) -> InterfaceId {
+    r.interfaces[id.index()]
+}
+
+pub fn Remap.map_world(r: Remap, id: WorldId) -> WorldId {
+    r.worlds[id.index()]
+}
+
+priv fn Remap.ty(r: Remap, t: Type) -> Type {
+    match t {
+        .Id(id) => .Id(r.map_type(id))
+        _ => t
+    }
+}
+
+priv fn Remap.opt(r: Remap, t: Option<Type>) -> Option<Type> {
+    match t {
+        .Some(x) => .Some(r.ty(x))
+        .None => .None
+    }
+}
+
+/// The kind with every type id mapped (`Remap::update_typedef`).
+priv fn Remap.kind(r: Remap, k: TypeDefKind) -> TypeDefKind {
+    match k {
+        .Handle(h) => match h {
+            .Own(t) => .Handle(.Own(r.map_type(t)))
+            .Borrow(t) => .Handle(.Borrow(r.map_type(t)))
+        }
+        .Record(rec) => {
+            let fields: Vec<Field> = []
+            for f in rec.fields {
+                fields.push(Field { name: f.name.clone(), ty: r.ty(f.ty), docs: f.docs.clone(), span: f.span })
+            }
+            .Record(Record { fields })
+        }
+        .Tuple(t) => {
+            let types: Vec<Type> = []
+            for x in t.types {
+                types.push(r.ty(x))
+            }
+            .Tuple(Tuple { types })
+        }
+        .Variant(v) => {
+            let cases: Vec<Case> = []
+            for c in v.cases {
+                cases.push(Case { name: c.name.clone(), ty: r.opt(c.ty), docs: c.docs.clone(), span: c.span })
+            }
+            .Variant(Variant { cases })
+        }
+        .Option(t) => .Option(r.ty(t))
+        .List(t) => .List(r.ty(t))
+        .FixedLengthList(t, n) => .FixedLengthList(r.ty(t), n)
+        .Future(t) => .Future(r.opt(t))
+        .Stream(t) => .Stream(r.opt(t))
+        .Map(a, b) => .Map(r.ty(a), r.ty(b))
+        .Result(res) => .Result(ResultType { ok: r.opt(res.ok), err: r.opt(res.err) })
+        .Type(t) => .Type(r.ty(t))
+        _ => k.clone()
+    }
+}
+
+/// A parameter or result type mapped, with a direct use of a resource turned into `own<T>`
+/// (`Remap::update_ty`).
+priv fn Remap.param_ty(mut r: Remap, mut into: Resolve, t: Type) -> Type {
+    let .Id(old) = t else {
+        return t
+    }
+    let id = r.map_type(old)
+    let cur = id
+    let to_resource = loop {
+        match into.types.at_view(cur).kind {
+            .Type(.Id(next)) => cur = next
+            .Resource => break true
+            _ => break false
+        }
+    }
+    if !to_resource {
+        return .Id(id)
+    }
+    if r.own_handles.lookup(id) is .Some(h) {
+        return .Id(h)
+    }
+    let h = into.types.alloc(TypeDef { name: .None, kind: .Handle(.Own(id)), owner: .None })
+    r.own_handles.insert(id, h)
+    .Id(h)
+}
+
+priv fn Remap.function(mut r: Remap, mut into: Resolve, f: Function) -> Function {
+    let kind = match f.kind.resource() {
+        .Some(id) => f.kind.with_resource(r.map_type(id))
+        .None => f.kind
+    }
+    let params: Vec<Param> = []
+    for p in f.params {
+        params.push(Param { name: p.name.clone(), ty: r.param_ty(mut into, p.ty), span: p.span })
+    }
+    let result: Option<Type> = match f.result {
+        .Some(t) => .Some(r.param_ty(mut into, t))
+        .None => .None
+    }
+    Function {
+        name: f.name.clone()
+        kind
+        params
+        result
+        docs: f.docs.clone()
+        stability: f.stability.clone()
+        span: f.span
+        external_id: f.external_id.clone()
+    }
+}
+
+priv fn Remap.world_key(r: Remap, k: WorldKey) -> WorldKey {
+    match k {
+        .Name(n) => .Name(n.clone())
+        .Interface(i) => .Interface(r.map_interface(i))
+    }
+}
+
+priv fn Remap.world_item(mut r: Remap, mut into: Resolve, item: WorldItem) -> WorldItem {
+    match item {
+        .Function(f) => .Function(r.function(mut into, f))
+        .Interface { id, stability, external_id, docs, span } => {
+            .Interface { id: r.map_interface(id), stability: stability.clone(), external_id: external_id.clone(), docs: docs.clone(), span }
+        }
+        .Type { id, span } => .Type { id: r.map_type(id), span }
+    }
+}
+
+/// Whether an item with `stability` is kept (`Resolve::include_stability` without its errors).
+priv fn Resolve.includes(r: Resolve, s: Stability) -> bool {
+    match s {
+        .Unstable { feature, .. } => r.all_features || r.features.contains(feature)
+        _ => true
+    }
+}
+
+/// Moves everything in `from` into `into` (`Resolve::merge`), answering where each item went.
+pub fn Resolve.merge(mut into: Resolve, move from: Resolve) -> Remap fails { MergeError } {
+    for name in from.package_names.keys {
+        if into.package_names.contains(name) {
+            fail MergeError { message: "merging two copies of package `${name.to_text()}` is not supported" }
+        }
+    }
+    let remap = Remap { types: [], interfaces: [], worlds: [], packages: [], own_handles: Map.new() }
+    let span_offset = into.source_map.offset
+    let moved_types: Vec<TypeId> = []
+    for i in 0..from.types.len() {
+        let ty = from.types.at_view(TypeId.from_index(i))
+        let span = ty.span
+        span.adjust(span_offset)
+        let new = TypeDef {
+            name: ty.name.clone()
+            kind: remap.kind(ty.kind)
+            owner: ty.owner
+            docs: ty.docs.clone()
+            stability: ty.stability.clone()
+            span
+            external_id: ty.external_id.clone()
+        }
+        let id = into.types.alloc(new)
+        moved_types.push(id)
+        remap.types.push(id)
+    }
+    let moved_interfaces: Vec<InterfaceId> = []
+    for i in 0..from.interfaces.len() {
+        let iface = from.interfaces.at_view(InterfaceId.from_index(i))
+        let types: IndexMap<str, TypeId> = IndexMap.new()
+        for j in 0..iface.types.len() {
+            let _ = types.insert(iface.types.keys[j].clone(), remap.map_type(iface.types.values[j]))
+        }
+        let functions: IndexMap<str, Function> = IndexMap.new()
+        for j in 0..iface.functions.len() {
+            let f = iface.functions.values[j]
+            if into.includes(f.stability) {
+                let _ = functions.insert(iface.functions.keys[j].clone(), remap.function(mut into, f))
+            }
+        }
+        let span = iface.span
+        span.adjust(span_offset)
+        let id = into.interfaces.alloc(Interface {
+            name: iface.name.clone()
+            types
+            functions
+            docs: iface.docs.clone()
+            stability: iface.stability.clone()
+            package: iface.package
+            span
+            clone_of: iface.clone_of
+        })
+        moved_interfaces.push(id)
+        remap.interfaces.push(id)
+    }
+    let moved_worlds: Vec<WorldId> = []
+    for i in 0..from.worlds.len() {
+        let w = from.worlds.at_view(WorldId.from_index(i))
+        let imports: IndexMap<WorldKey, WorldItem> = IndexMap.new()
+        for j in 0..w.imports.len() {
+            let _ = imports.insert(remap.world_key(w.imports.keys[j]), remap.world_item(mut into, w.imports.values[j]))
+        }
+        let exports: IndexMap<WorldKey, WorldItem> = IndexMap.new()
+        for j in 0..w.exports.len() {
+            let _ = exports.insert(remap.world_key(w.exports.keys[j]), remap.world_item(mut into, w.exports.values[j]))
+        }
+        let span = w.span
+        span.adjust(span_offset)
+        let id = into.worlds.alloc(World {
+            name: w.name.clone()
+            imports
+            exports
+            package: w.package
+            docs: w.docs.clone()
+            stability: w.stability.clone()
+            includes: w.includes.clone()
+            span
+        })
+        moved_worlds.push(id)
+        remap.worlds.push(id)
+    }
+    for i in 0..from.packages.len() {
+        let p = from.packages.at_view(PackageId.from_index(i))
+        let interfaces: IndexMap<str, InterfaceId> = IndexMap.new()
+        for j in 0..p.interfaces.len() {
+            let _ = interfaces.insert(p.interfaces.keys[j].clone(), remap.map_interface(p.interfaces.values[j]))
+        }
+        let worlds: IndexMap<str, WorldId> = IndexMap.new()
+        for j in 0..p.worlds.len() {
+            let _ = worlds.insert(p.worlds.keys[j].clone(), remap.map_world(p.worlds.values[j]))
+        }
+        let id = into.packages.alloc(Package { name: p.name.clone(), docs: p.docs.clone(), interfaces, worlds })
+        remap.packages.push(id)
+    }
+    for j in 0..from.package_names.len() {
+        let id = remap.packages[from.package_names.values[j].index()]
+        let _ = into.package_names.insert(from.package_names.keys[j].clone(), id)
+    }
+    for id in moved_worlds {
+        into.worlds.update_at(id) { mut w =>
+            if w.package is .Some(p) {
+                w.package = .Some(remap.packages[p.index()])
+            }
+        }
+    }
+    for id in moved_interfaces {
+        into.interfaces.update_at(id) { mut it =>
+            if it.package is .Some(p) {
+                it.package = .Some(remap.packages[p.index()])
+            }
+            if it.clone_of is .Some(c) {
+                it.clone_of = .Some(remap.map_interface(c))
+            }
+        }
+    }
+    for id in moved_types {
+        into.types.update_at(id) { mut t =>
+            match t.owner {
+                .Interface(i) => t.owner = .Interface(remap.map_interface(i))
+                .World(w) => t.owner = .World(remap.map_world(w))
+                .None => {}
+            }
+        }
+    }
+    into.source_map.offset = into.source_map.offset + from.source_map.offset
+    for s in from.source_map.sources {
+        into.source_map.sources.push(Source { offset: s.offset + span_offset, path: s.path.clone(), contents: s.contents.clone() })
+    }
+    remap
+}
+
+/// Adds the imports and exports of world `from` to world `into` (`Resolve::merge_worlds`) when
+/// every item is an interface named by its id; items `into` already has must be the same
+/// interface.
+pub fn Resolve.merge_worlds(mut r: Resolve, from: WorldId, into: WorldId) fails { MergeError } {
+    let new_imports: Vec<(WorldKey, WorldItem)> = []
+    let new_exports: Vec<(WorldKey, WorldItem)> = []
+    let fw = r.worlds.at_view(from)
+    let iw = r.worlds.at_view(into)
+    for j in 0..fw.imports.len() {
+        let key = fw.imports.keys[j]
+        let item = fw.imports.values[j]
+        if !(key is .Interface(_)) || !(item is .Interface { .. }) {
+            fail MergeError { message: "merging world import `${r.name_world_key(key)}` is not supported" }
+        }
+        match iw.imports.get_view(key) {
+            .Some(existing) => {
+                if existing != item {
+                    fail MergeError { message: "merging world import `${r.name_world_key(key)}` is not supported" }
+                }
+            }
+            .None => new_imports.push((key.clone(), item.clone()))
+        }
+    }
+    for j in 0..fw.exports.len() {
+        let key = fw.exports.keys[j]
+        let item = fw.exports.values[j]
+        if !(key is .Interface(_)) || !(item is .Interface { .. }) {
+            fail MergeError { message: "merging world export `${r.name_world_key(key)}` is not supported" }
+        }
+        match iw.exports.get_view(key) {
+            .Some(existing) => {
+                if existing != item {
+                    fail MergeError { message: "merging world export `${r.name_world_key(key)}` is not supported" }
+                }
+            }
+            .None => new_exports.push((key.clone(), item.clone()))
+        }
+    }
+    r.worlds.update_at(into) { mut w =>
+        for (k, v) in new_imports {
+            let _ = w.imports.insert(k.clone(), v.clone())
+        }
+        for (k, v) in new_exports {
+            let _ = w.exports.insert(k.clone(), v.clone())
+        }
+    }
+}

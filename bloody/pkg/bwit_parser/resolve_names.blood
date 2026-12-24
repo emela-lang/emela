@@ -1,0 +1,166 @@
+namespace bwit_parser
+
+// Names and dependencies of resolved items (`resolve/mod.rs` and `PackageName` in `lib.rs`).
+
+/// The canonical "compatibility track" of a version and the rest of it
+/// (`PackageName::version_compat_track_string`, after `wasmparser`'s
+/// `split_canonical_version`): `1.2.3` is `1` and `.2.3`, `0.3.0` is `0.3` and `.0`, `0.0.4` is
+/// itself, and a pre-release keeps everything but the build metadata in the track.
+pub fn version_compat_track_string(v: Version) -> (str, Option<str>) {
+    let build = if v.build.is_empty() { "" } else { "+${v.build}" }
+    if !v.pre.is_empty() {
+        let track = "${v.major}.${v.minor}.${v.patch}-${v.pre}"
+        return (track, if build.is_empty() { .None } else { .Some(build) })
+    }
+    if v.major != 0 {
+        return ("${v.major}", .Some(".${v.minor}.${v.patch}$build"))
+    }
+    if v.minor != 0 {
+        return ("0.${v.minor}", .Some(".${v.patch}$build"))
+    }
+    let track = "0.0.${v.patch}"
+    (track, if build.is_empty() { .None } else { .Some(build) })
+}
+
+/// The version that names a compatibility track and the rest of the version's text
+/// (`PackageName::version_compat_track`).
+pub fn version_compat_track(v: Version) -> (Version, Option<str>) {
+    let (_, suffix) = version_compat_track_string(v)
+    let out = Version { major: v.major, minor: v.minor, patch: v.patch, pre: v.pre.clone() }
+    if out.pre.is_empty() {
+        if out.major != 0 {
+            out.minor = 0
+            out.patch = 0
+        } else if out.minor != 0 {
+            out.patch = 0
+        }
+    }
+    (out, suffix)
+}
+
+/// `ns:pkg/name@version` for `name` in package `pkg` (`Resolve::id_of_name`).
+pub fn Resolve.id_of_name(r: Resolve, pkg: PackageId, name: str) -> str {
+    let p = r.packages.at_view(pkg)
+    let s = "${p.name.r#namespace}:${p.name.name}/$name"
+    if p.name.version is .Some(v) {
+        s.push("@")
+        s.push(v.to_text())
+    }
+    s
+}
+
+/// The same with the version cut to its compatibility track
+/// (`Resolve::canonicalized_id_of_name`).
+pub fn Resolve.canonicalized_id_of_name(r: Resolve, pkg: PackageId, name: str) -> str {
+    let p = r.packages.at_view(pkg)
+    let s = "${p.name.r#namespace}:${p.name.name}/$name"
+    if p.name.version is .Some(v) {
+        s.push("@")
+        let (track, _) = version_compat_track_string(v)
+        s.push(track)
+    }
+    s
+}
+
+/// The id of a named interface (`Resolve::id_of`); `.None` for an unnamed one.
+pub fn Resolve.id_of(r: Resolve, iface: InterfaceId) -> Option<str> {
+    let i = r.interfaces.at_view(iface)
+    let .Some(name) = i.name else {
+        return .None
+    }
+    let .Some(pkg) = i.package else {
+        return .None
+    }
+    .Some(r.id_of_name(pkg, name))
+}
+
+pub fn Resolve.canonicalized_id_of(r: Resolve, iface: InterfaceId) -> Option<str> {
+    let i = r.interfaces.at_view(iface)
+    let .Some(name) = i.name else {
+        return .None
+    }
+    let .Some(pkg) = i.package else {
+        return .None
+    }
+    .Some(r.canonicalized_id_of_name(pkg, name))
+}
+
+/// The name of a world key (`Resolve::name_world_key`).
+pub fn Resolve.name_world_key(r: Resolve, key: WorldKey) -> str {
+    match key {
+        .Name(s) => s.clone()
+        .Interface(i) => r.id_of(i) ?? ""
+    }
+}
+
+pub fn Resolve.name_canonicalized_world_key(r: Resolve, key: WorldKey) -> str {
+    match key {
+        .Name(s) => s.clone()
+        .Interface(i) => r.canonicalized_id_of(i) ?? ""
+    }
+}
+
+/// The interface a plainly named world item implements (`Resolve::implements_interface`).
+pub fn Resolve.implements_interface(r: Resolve, key: WorldKey, item: WorldItem) -> Option<InterfaceId> {
+    if key is .Name(_) {
+        if item is .Interface { id, .. } {
+            if r.interfaces.at_view(id).name.is_some() {
+                return .Some(id)
+            }
+        }
+    }
+    .None
+}
+
+/// The rest of an interface's package version after its track (`Resolve::version_suffix_of`).
+pub fn Resolve.version_suffix_of(r: Resolve, id: InterfaceId) -> Option<str> {
+    let .Some(pkg) = r.interfaces.at_view(id).package else {
+        return .None
+    }
+    let .Some(v) = r.packages.at_view(pkg).name.version else {
+        return .None
+    }
+    let (_, suffix) = version_compat_track(v)
+    suffix
+}
+
+pub fn Resolve.external_id_value(r: Resolve, key: WorldKey, item: WorldItem) -> Option<str> {
+    let _ = key
+    match item {
+        .Interface { external_id, .. } => external_id.clone()
+        .Function(f) => f.external_id.clone()
+        .Type { id, .. } => r.types.at_view(id).external_id.clone()
+    }
+}
+
+/// The interface the type `id` is a `use` of, when it is another interface's
+/// (`Resolve::type_interface_dep`).
+pub fn Resolve.type_interface_dep(r: Resolve, id: TypeId) -> Option<InterfaceId> {
+    let ty = r.types.at_view(id)
+    let .Type(t) = ty.kind else {
+        return .None
+    }
+    let .Id(dep) = t else {
+        return .None
+    }
+    let other = r.types.at_view(dep)
+    if ty.owner == other.owner {
+        return .None
+    }
+    match other.owner {
+        .Interface(i) => .Some(i)
+        _ => .None
+    }
+}
+
+/// The interfaces the types of `id` use, in the order of its types, possibly repeated
+/// (`Resolve::interface_direct_deps`).
+pub fn Resolve.interface_direct_deps(r: Resolve, id: InterfaceId) -> Vec<InterfaceId> {
+    let out: Vec<InterfaceId> = []
+    for t in r.interfaces.at_view(id).types.values {
+        if r.type_interface_dep(t) is .Some(i) {
+            out.push(i)
+        }
+    }
+    out
+}

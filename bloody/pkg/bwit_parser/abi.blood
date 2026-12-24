@@ -1,0 +1,277 @@
+namespace bwit_parser
+
+// The core wasm signature of a WIT function under the canonical ABI (`abi.rs`).
+
+/// A core wasm type of a flattened signature (`WasmType`). `Pointer`, `PointerOrI64` and
+/// `Length` are `i32`, `i64` and `i32` in core wasm; they are kept apart so a caller can tell
+/// what a value holds.
+@derive(Copy, Eq, Hash)
+pub enum WasmType {
+    I32
+    I64
+    F32
+    F64
+    Pointer
+    PointerOrI64
+    Length
+}
+
+/// A flattened signature (`WasmSignature`).
+@derive(Eq, Hash)
+pub struct WasmSignature {
+    pub params: Vec<WasmType>
+    pub results: Vec<WasmType>
+    pub indirect_params: bool
+    pub retptr: bool
+}
+
+/// Which side of a call the signature is for (`AbiVariant`).
+@derive(Copy, Eq, Hash)
+pub enum AbiVariant {
+    GuestImport
+    GuestExport
+    GuestImportAsync
+    GuestExportAsync
+    GuestExportAsyncStackful
+}
+
+pub fn AbiVariant.is_async(v: AbiVariant) -> bool {
+    v is .GuestImportAsync | .GuestExportAsync | .GuestExportAsyncStackful
+}
+
+pub const MAX_FLAT_PARAMS: u64 = 16
+pub const MAX_FLAT_ASYNC_PARAMS: u64 = 4
+pub const MAX_FLAT_RESULTS: u64 = 1
+
+/// The join of two flat types where variant cases overlap (`abi::join`).
+priv fn join(a: WasmType, b: WasmType) -> WasmType {
+    if a == b {
+        return a
+    }
+    match (a, b) {
+        (.I32, .F32) | (.F32, .I32) => .I32
+        (.Length, .I32) | (.Length, .F32) | (.I32, .Length) | (.F32, .Length) => .Length
+        (.Length, .I64) | (.Length, .F64) | (.I64, .Length) | (.F64, .Length) => .I64
+        (.Pointer, .I32) | (.Pointer, .F32) | (.Pointer, .Length) => .Pointer
+        (.I32, .Pointer) | (.F32, .Pointer) | (.Length, .Pointer) => .Pointer
+        (.Pointer, .I64) | (.Pointer, .F64) | (.I64, .Pointer) | (.F64, .Pointer) => .PointerOrI64
+        (.PointerOrI64, _) | (_, .PointerOrI64) => .PointerOrI64
+        _ => .I64
+    }
+}
+
+/// A bounded list of flat types being filled (`FlatTypes`): `cap` entries at most, and
+/// `overflow` once a push did not fit.
+pub struct FlatTypes {
+    pub types: Vec<WasmType>
+    pub cap: u64
+    pub cur: u64
+    pub overflow: bool
+}
+
+pub fn FlatTypes.new(cap: u64) -> FlatTypes {
+    let types: Vec<WasmType> = []
+    for _ in 0..cap {
+        types.push(WasmType.I32)
+    }
+    FlatTypes { types, cap, cur: 0, overflow: false }
+}
+
+pub fn FlatTypes.push(mut f: FlatTypes, ty: WasmType) -> bool {
+    if f.cur < f.cap {
+        f.types[f.cur] = ty
+        f.cur += 1
+        true
+    } else {
+        f.overflow = true
+        false
+    }
+}
+
+pub fn FlatTypes.to_vec(f: FlatTypes) -> Vec<WasmType> {
+    let out: Vec<WasmType> = []
+    for i in 0..f.cur {
+        out.push(f.types[i])
+    }
+    out
+}
+
+/// The discriminant type of a variant or enum with `n` cases (`discriminant_type`).
+pub fn discriminant_wasm_type(n: u64) -> WasmType {
+    if n == 0 || n - 1 <= std.u32.MAX.to_u64() {
+        .I32
+    } else {
+        .I64
+    }
+}
+
+/// The number of `u32` words a flags type with `n` flags flattens to (`FlagsRepr::count`).
+pub fn flags_count(n: u64) -> u64 {
+    if n == 0 {
+        0
+    } else if n <= 16 {
+        1
+    } else {
+        (n + 31) / 32
+    }
+}
+
+/// The flat core signature of `func` under `variant` (`Resolve::wasm_signature`).
+pub fn Resolve.wasm_signature(r: Resolve, variant: AbiVariant, func: Function) -> WasmSignature {
+    let params = FlatTypes.new(MAX_FLAT_PARAMS + 1)
+    let ok = true
+    for p in func.params {
+        if !r.push_flat(p.ty, mut params) {
+            ok = false
+            break
+        }
+    }
+    let max = if variant == .GuestImportAsync { MAX_FLAT_ASYNC_PARAMS } else { MAX_FLAT_PARAMS }
+    let indirect_params = !ok || params.cur > max
+    if indirect_params {
+        params.types[0] = WasmType.Pointer
+        params.cur = 1
+        params.overflow = false
+    } else {
+        let method = func.kind is .Method(_) | .AsyncMethod(_) | .MethodGetter(_) | .MethodSetter(_)
+        let export = variant is .GuestExport | .GuestExportAsync | .GuestExportAsyncStackful
+        if method && export {
+            params.types[0] = WasmType.Pointer
+        }
+    }
+    let results = FlatTypes.new(MAX_FLAT_RESULTS)
+    let retptr = false
+    match variant {
+        .GuestImport | .GuestExport => {
+            if func.result is .Some(ty) {
+                let _ = r.push_flat(ty, mut results)
+            }
+            retptr = results.overflow
+            if retptr {
+                results.cur = 0
+                results.overflow = false
+                if variant == .GuestImport {
+                    let _ = params.push(WasmType.Pointer)
+                } else {
+                    let _ = results.push(WasmType.Pointer)
+                }
+            }
+        }
+        .GuestImportAsync => {
+            if func.result.is_some() {
+                let _ = params.push(WasmType.Pointer)
+                retptr = true
+            }
+            let _ = results.push(WasmType.I32)
+        }
+        .GuestExportAsync => {
+            let _ = results.push(WasmType.I32)
+        }
+        .GuestExportAsyncStackful => {}
+    }
+    WasmSignature { params: params.to_vec(), results: results.to_vec(), indirect_params, retptr }
+}
+
+/// Pushes the flat types of `ty` (`Resolve::push_flat`); false once they overflow.
+pub fn Resolve.push_flat(r: Resolve, ty: Type, mut out: FlatTypes) -> bool {
+    match ty {
+        .Bool | .S8 | .U8 | .S16 | .U16 | .S32 | .U32 | .Char | .ErrorContext => out.push(WasmType.I32)
+        .U64 | .S64 => out.push(WasmType.I64)
+        .F32 => out.push(WasmType.F32)
+        .F64 => out.push(WasmType.F64)
+        .String => out.push(WasmType.Pointer) && out.push(WasmType.Length)
+        .Id(id) => {
+            let def = r.types.at_view(id)
+            match def.kind {
+                .Type(t) => r.push_flat(t, mut out)
+                .Handle(_) => out.push(WasmType.I32)
+                .Resource => out.push(WasmType.I32)
+                .Record(rec) => {
+                    for f in rec.fields {
+                        if !r.push_flat(f.ty, mut out) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                .Tuple(t) => {
+                    for t2 in t.types {
+                        if !r.push_flat(t2, mut out) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                .Flags(f) => {
+                    for _ in 0..flags_count(f.flags.len()) {
+                        if !out.push(WasmType.I32) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                .List(_) | .Map(_, _) => out.push(WasmType.Pointer) && out.push(WasmType.Length)
+                .FixedLengthList(t, n) => {
+                    for _ in 0..n.to_u64() {
+                        if !r.push_flat(t, mut out) {
+                            return false
+                        }
+                    }
+                    true
+                }
+                .Variant(v) => {
+                    if !out.push(discriminant_wasm_type(v.cases.len())) {
+                        return false
+                    }
+                    let cases: Vec<Option<Type>> = []
+                    for c in v.cases {
+                        cases.push(c.ty)
+                    }
+                    r.push_flat_variants(cases, mut out)
+                }
+                .Enum(e) => out.push(discriminant_wasm_type(e.cases.len()))
+                .Option(t) => {
+                    if !out.push(WasmType.I32) {
+                        return false
+                    }
+                    r.push_flat_variants([.None, .Some(t)], mut out)
+                }
+                .Result(res) => {
+                    if !out.push(WasmType.I32) {
+                        return false
+                    }
+                    r.push_flat_variants([res.ok, res.err], mut out)
+                }
+                .Future(_) | .Stream(_) => out.push(WasmType.I32)
+                .Unknown => out.push(WasmType.I32)
+            }
+        }
+    }
+}
+
+priv fn Resolve.push_flat_variants(r: Resolve, tys: Vec<Option<Type>>, mut out: FlatTypes) -> bool {
+    let start = out.cur
+    let temp = FlatTypes.new(out.cap - out.cur)
+    for oty in tys {
+        if oty is .Some(ty) {
+            if !r.push_flat(ty, mut temp) {
+                out.overflow = true
+                return false
+            }
+            for j in 0..temp.cur {
+                let i = j + start
+                if i < out.cur {
+                    out.types[i] = join(out.types[i], temp.types[j])
+                } else if out.cur == out.cap {
+                    out.overflow = true
+                    return false
+                } else {
+                    out.types[i] = temp.types[j]
+                    out.cur += 1
+                }
+            }
+            temp.cur = 0
+        }
+    }
+    true
+}
