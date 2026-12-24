@@ -1029,6 +1029,20 @@ impl<'a> Verifier<'a> {
                     self.expect(v, a, "value");
                 }
             }
+            // `generator: Generator[Y, I, A]`, `input: I`.
+            FiberOp::GeneratorNext => {
+                if let (Some(g), Some(&input)) = (first, tys.get(1)) {
+                    let i = self.t.enum_arg(g, 1);
+                    self.expect(input, i, "input");
+                }
+            }
+            // `generator: Yield[Y, I]`, `value: Y`.
+            FiberOp::Yield => {
+                if let (Some(g), Some(&value)) = (first, tys.get(1)) {
+                    let y = self.t.enum_arg(g, 0);
+                    self.expect(value, y, "value");
+                }
+            }
             // `f: fn() -> A` without the evidence table.
             FiberOp::Attempt { .. } => {
                 if let Some(t) = first {

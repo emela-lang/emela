@@ -59,6 +59,11 @@ pub(super) fn quickfixes(
             }
             Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
+            Some(code::DEPRECATED_SUSPEND_IMPL) => super::handlers::suspend_impl(
+                tree.syntax(),
+                span.range,
+                diagnostic.message.contains("takes `resume`"),
+            ),
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
             }
@@ -71,6 +76,9 @@ pub(super) fn quickfixes(
                 span.range,
                 tree.syntax(),
                 text,
+                analysis
+                    .experimental(module)
+                    .is_enabled(emela_resolve::GENERATOR),
             ),
             Some(code::MISSING_INIT) => {
                 super::handlers::missing_init(&program.hir, module, span.range, tree.syntax(), text)

@@ -231,7 +231,15 @@ impl<'a> Lowerer<'a> {
         let mut set = SetSummary::default();
         for e in row.elems() {
             match e {
-                RowElem::Bound(i) => set.params.push(self.module.type_param(*i as usize)),
+                // The function of a handler has no parameter for the sets of its fields. The set
+                // is summarized as the capabilities in it are (`RowElem::Cap` below).
+                RowElem::Bound(i) if self.field_set_suspends(*i) => {
+                    set.ev = true;
+                    set.suspends = true;
+                }
+                RowElem::Bound(i) => {
+                    set.params.push(self.module.type_param(*i as usize));
+                }
                 RowElem::Var(v) => match self.generalized_row_param(*v) {
                     Some(i) => set.params.push(self.module.type_param(i as usize)),
                     None => {

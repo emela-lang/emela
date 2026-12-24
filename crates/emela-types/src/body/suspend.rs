@@ -421,12 +421,7 @@ impl BodyInfer<'_> {
         let Some(caps) = self.ty_table.decl_caps(handler) else {
             return Vec::new();
         };
-        let set = (*i as usize)
-            .checked_sub(caps.visible)
-            .and_then(|i| caps.effects.get(i));
-        set.into_iter()
-            .flatten()
-            .map(|tag| tag.def)
+        caps.hidden_effects(*i)
             .filter(|&effect| !is_immediate_effect(self.program, effect))
             .collect()
     }

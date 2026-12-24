@@ -443,6 +443,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
+    /// The implementation of a suspend fn takes `resume`, or only is written `suspend fn`
+    /// (`takes_resume` false), in a module with the experimental feature `generator` (W4003).
+    DeprecatedSuspendImpl { op: SmolStr, takes_resume: bool },
     /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
     /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
     /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
@@ -710,6 +713,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
+                | DiagnosticKind::DeprecatedSuspendImpl { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }

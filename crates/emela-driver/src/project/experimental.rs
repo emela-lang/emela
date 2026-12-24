@@ -72,8 +72,9 @@ pub const FEATURES: &[Feature] = &[
         name: emela_resolve::GENERATOR,
         since: "0.29.3",
         stage: Stage::Experimental,
-        summary: "Concurrency on State, Generator, Queue and Tasks: `Tasks` in place of \
-                  `Task.Group`, without Async, and Queue in place of Deferred",
+        summary: "Generators (`yield`, `for`, `break`, `Std.Generator`, `Std.Seq`), and handlers \
+                  that return the result of a suspend fn operation instead of calling `resume`; \
+                  `Tasks` in place of `Task.Group`, without Async, and Queue in place of Deferred",
     },
 ];
 

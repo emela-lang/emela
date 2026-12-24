@@ -57,8 +57,10 @@ pub const UNSIGNED_INT: &str = "unsigned-int";
 /// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
 pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
-/// The experimental feature of generators and of what is defined on them (`[intro.experimental]`).
-/// A program with a module that enables it gets other versions of some bundled modules
+/// The experimental feature of generators (`[intro.experimental]`): `yield`, `for` and `break`, the
+/// modules `Std.Generator` and `Std.Seq`, and the implementations of suspend fn operations that
+/// return their result instead of calling `resume`. A
+/// program with a module that enables it also gets other versions of some bundled modules
 /// (`emela_core::generator_source`).
 pub const GENERATOR: &str = "generator";
 
@@ -69,6 +71,12 @@ pub const GENERATOR: &str = "generator";
 /// ([`hir::Program::hides_experimental`]), and the exhaustiveness check does not count it as a
 /// variant.
 pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
+    if let Some([s, m]) = owner
+        && s == STD
+        && (m == "Generator" || m == "Seq")
+    {
+        return Some(GENERATOR);
+    }
     let names: &[(&str, &[&str])] = match owner {
         None => &[
             (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),

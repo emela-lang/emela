@@ -1347,6 +1347,24 @@ impl Diagnostic {
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
                 )
             }
+            TypeDiagnosticKind::DeprecatedSuspendImpl { op, takes_resume } => {
+                note = Some(GENERATOR_NOTE.to_owned());
+                let what = if *takes_resume {
+                    help = Some(format!(
+                        "write `fn {op}` without `resume`, and make what is passed to `resume` \
+                         the value of the body"
+                    ));
+                    "takes `resume`"
+                } else {
+                    help = Some(format!("write `fn {op}`"));
+                    "is written `suspend fn`"
+                };
+                (
+                    Severity::Warning,
+                    Some(code::DEPRECATED_SUSPEND_IMPL),
+                    format!("the implementation of `{op}` {what}, which is deprecated"),
+                )
+            }
             TypeDiagnosticKind::SuspendAfterResume {
                 call,
                 resume,

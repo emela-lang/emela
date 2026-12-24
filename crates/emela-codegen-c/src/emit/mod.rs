@@ -1452,6 +1452,12 @@ impl<'m> Emitter<'m> {
                 let repr = dst_ty.map_or(Repr::Void, |t| self.inner_repr(t));
                 Self::assign(cx, dst, &op_call("em_queue_poll", repr));
             }
+            // Rejected before emission (`check.rs`).
+            FiberOp::Generator
+            | FiberOp::GeneratorNext
+            | FiberOp::GeneratorResult { .. }
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
             FiberOp::Size => Self::assign(cx, dst, &call("em_queue_size", &a[..1])),
             FiberOp::IsClosed => Self::assign(cx, dst, &call("em_queue_is_closed", &a[..1])),
             FiberOp::Close => cx.w.stmt(&call("em_queue_close", &a[..1])),

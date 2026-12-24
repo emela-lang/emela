@@ -142,13 +142,13 @@ fn rest_text() -> String
 ## starts reading only when an operation first waits, and does not keep the program running while
 ## no operation waits. Requires Async. Has no state.
 pub handler SystemStdin: Stdin {
-  suspend fn read_line(resume) {
+  fn read_line() {
     line = next_line()
-    resume(line)
+    line
   }
-  suspend fn read_text(resume) {
+  fn read_text() {
     text = rest_text()
-    resume(text)
+    text
   }
 }
 
@@ -158,7 +158,7 @@ pub handler SystemStdin: Stdin {
 pub type StdinLines(lines: List[String])
   derive Eq, Show
 
-## The test handler. It keeps the lines in `State[StdinLines]` and resumes at once, so use it
+## The test handler. It keeps the lines in `State[StdinLines]` and returns at once, so use it
 ## inside `State.run`:
 ##
 ## ```emela
@@ -173,22 +173,22 @@ pub type StdinLines(lines: List[String])
 ## `read_line` removes the first line and returns it, or `None` when no line is left. `read_text`
 ## returns the lines left joined with `\n` and leaves none. It never fails.
 pub handler TestStdin: Stdin {
-  suspend fn read_line(resume) {
+  fn read_line() {
     st <- State[StdinLines]
     StdinLines(lines:) = st.get()
     lines match {
-      [] -> resume(None)
+      [] -> None
       [line, ..rest] -> {
         st.set(StdinLines(lines: rest))
-        resume(Some(line))
+        Some(line)
       }
     }
   }
-  suspend fn read_text(resume) {
+  fn read_text() {
     st <- State[StdinLines]
     StdinLines(lines:) = st.get()
     st.set(StdinLines(lines: []))
-    resume(String.join(lines, "\n"))
+    String.join(lines, "\n")
   }
 }
 

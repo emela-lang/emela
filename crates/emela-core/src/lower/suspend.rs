@@ -54,13 +54,27 @@ impl Lowerer<'_> {
             RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
                 !self.is_immediate_effect(effect.def)
             }
-            RowElem::Bound(i) => spec_has(self.spec, *i),
+            RowElem::Bound(i) => spec_has(self.spec, *i) || self.field_set_suspends(*i),
             RowElem::Var(v) => self
                 .current_def
                 .and_then(|def| self.types.generalized_rows.get(def))
                 .and_then(|rows| rows.iter().find(|(w, _)| w == v))
                 .is_some_and(|&(_, i)| spec_has(self.spec, i)),
             RowElem::Of(_) => false,
+        })
+    }
+
+    /// Whether the set type parameter `i` is a set of capabilities in a field of the handler whose
+    /// operations are being lowered, with an effect that is not Immediate: a task in a field may be
+    /// joined (Experimental `generator`, `[task.group]`). The type checker decides the same for
+    /// E4303. Without the feature, joining a task adds Async.
+    pub(super) fn field_set_suspends(&self, i: u32) -> bool {
+        self.self_cap.is_some_and(|(handler, ..)| {
+            self.hir.any_feature(emela_resolve::GENERATOR)
+                && (self.types.ty_table.decl_caps(handler)).is_some_and(|caps| {
+                    caps.hidden_effects(i)
+                        .any(|effect| !self.is_immediate_effect(effect))
+                })
         })
     }
 
