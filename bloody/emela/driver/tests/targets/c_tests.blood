@@ -1,0 +1,1419 @@
+/// The native target (`[target.native]`) through the `emela build`, `run` and `test` paths: the
+/// output is compiled with the C compiler (`EMELA_CC` or `cc`) and run (`tests/targets/c.rs`).
+/// Tests that need cc are skipped, with a message, when it cannot start.
+namespace emela.driver.tests.targets.c
+
+/// Whether the C compiler starts; prints why a test is skipped otherwise.
+priv fn have_cc() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let (cc, flags) = emela.driver.cc_command()
+    let cmd = std.sys.command(cc)
+    for f in flags {
+        std.sys.arg(mut cmd, f)
+    }
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.run_bytes(cmd, 0)) {
+        .Ok(o) => o.spawn.is_none() && o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc`")
+    }
+    ok
+}
+
+/// A per-test output directory (the Rust `out_dir`, a fresh directory under the system's
+/// temporary directory).
+priv fn c_temp(name: str) -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("emela-driver-c-$name")?
+}
+
+/// The project `app` with `main` as its entry, in memory.
+priv fn c_project(main: str) -> emela.driver.MemoryFiles {
+    emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", main.clone())])
+}
+
+/// Builds and runs `main` on the native target with `backend`.
+priv fn run_c(name: str, main: str, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.RunOutput>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let dir = c_temp(name)?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(c_project(main)), emela.driver.Backend.C(backend) } {
+        let input = emela.driver.Input.resolve("app")?
+        let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Native)
+        let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+        (ran.analysis, ran.output)
+    }
+}
+
+/// The diagnostics but W4401: the programs still write `use E` as an expression (deprecated).
+priv fn codes(analysis: emela.driver.Analysis) -> Vec<(Option<str>, str)> {
+    let out: Vec<(Option<str>, str)> = []
+    for d in analysis.diagnostics {
+        if d.code != .Some(emela.driver.code.DEPRECATED_USE) {
+            out.push((d.code.clone(), d.message.clone()))
+        }
+    }
+    out
+}
+
+priv fn text(bytes: [u8]) -> str {
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// The run's output, failing the test without one.
+priv fn ran(output: Option<emela.driver.RunOutput>) -> emela.driver.RunOutput needs { std.r#test.Asserts } {
+    match output {
+        .Some(o) => o.clone()
+        .None => {
+            std.r#test.fail_msg("the program did not run")
+            emela.driver.RunOutput { code: -1, stdout: [], stderr: [] }
+        }
+    }
+}
+
+/// The test results as (name, outcome), failing the test without a report.
+priv fn outcomes(report: Option<emela.driver.TestReport>) -> Vec<(str, emela.driver.TestOutcome)> needs { std.r#test.Asserts } {
+    let .Some(r) = report else {
+        std.r#test.fail_msg("the tests did not run")
+        return []
+    }
+    let out: Vec<(str, emela.driver.TestOutcome)> = []
+    for x in r.results {
+        out.push((x.name.clone(), x.outcome.clone()))
+    }
+    out
+}
+
+/// Runs the tests of the in-memory project with `main` on `target` (the C backend `backend`).
+priv fn test_memory(name: str, main: str, target: emela.driver.Target, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.TestReport>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.r#test.Asserts } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let dir = c_temp(name)?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+    let frontend = emela.driver.LowerTests.default().with_target(target)
+    if target == .Js {
+        provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(c_project(main)), emela.driver.TestBackend.Js } {
+            let input = emela.driver.Input.resolve("app")?
+            let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+            return (tested.analysis, tested.report)
+        }
+    }
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(c_project(main)), emela.driver.TestBackend.C(backend) } {
+        let input = emela.driver.Input.resolve("app")?
+        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+        (tested.analysis, tested.report)
+    }
+}
+
+/// A project on disk with `main` as `src/main.emel` and `host` as `src/host.c`, in `dir`.
+priv fn disk_project(dir: str, pome: str, main: str, host: str) -> emela.driver.Input needs { std.sys.Fs } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    std.sys.Fs.make_dir_all(emela.resolve.path.join(dir, "src"))?
+    std.sys.write_text(emela.resolve.path.join(dir, "Pome.toml"), pome)?
+    std.sys.write_text(emela.resolve.path.join(dir, "src/main.emel"), main)?
+    std.sys.write_text(emela.resolve.path.join(dir, "src/host.c"), host)?
+    provide { emela.driver.FileSystem.Os } {
+        emela.driver.Input.resolve(dir)?
+    }
+}
+
+/// Runs the project on disk at `dir` on the native target with `backend`.
+priv fn run_disk(dir: str, input: emela.driver.Input, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.RunOutput>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Os, emela.driver.Backend.C(backend) } {
+        let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir, "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Native)
+        let ran = emela.driver.run(input, mut frontend, options) { _, _ => () }
+        (ran.analysis, ran.output)
+    }
+}
+
+/// Runs the tests of the project on disk at `dir` on the native target with `backend`.
+priv fn test_disk(dir: str, input: emela.driver.Input, backend: emela.driver.CoreC) -> (emela.driver.Analysis, Option<emela.driver.TestReport>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    provide { std.sys.Stdio.Capture, emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Os, emela.driver.TestBackend.C(backend) } {
+        let options = emela.driver.TestOptions { out_dir: emela.resolve.path.join(dir, "out"), js_host: emela.driver.js_host_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+        let frontend = emela.driver.LowerTests.default().with_target(.Native)
+        let tested = emela.driver.r#test(input, mut frontend, options) { _ => () }
+        (tested.analysis, tested.report)
+    }
+}
+
+/// The C backend with the runtime's leak check compiled in.
+priv fn leak_checked() -> emela.driver.CoreC needs { std.sys.Env } {
+    let (cc, flags) = emela.driver.cc_command()
+    flags.push("-DEMELA_LEAK_CHECK")
+    emela.driver.CoreC.with_cc(cc, flags)
+}
+
+/// [[emela.driver.tests.targets.c.leak_checked]] with UBSan too, when cc supports it (ASan hangs
+/// on some machines).
+priv fn sanitized() -> emela.driver.CoreC needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let (cc, flags) = emela.driver.cc_command()
+    flags.push("-DEMELA_LEAK_CHECK")
+    let ubsan: Vec<str> = ["-fsanitize=undefined", "-fno-sanitize-recover=all"]
+    let ok: bool = match (try c_temp("ubsan-probe")) {
+        .Ok(dir) => {
+            let probe = emela.resolve.path.join(dir.path(), "probe.c")
+            let built = match (try std.sys.write_text(probe, "int main(void) { return 0; }\n")) {
+                .Ok(_) => {
+                    let cmd = std.sys.command(cc)
+                    for f in flags {
+                        std.sys.arg(mut cmd, f)
+                    }
+                    for f in ubsan {
+                        std.sys.arg(mut cmd, f)
+                    }
+                    std.sys.arg(mut cmd, probe)
+                    std.sys.arg(mut cmd, "-o")
+                    std.sys.arg(mut cmd, emela.resolve.path.join(dir.path(), "probe"))
+                    match (try std.sys.run_bytes(cmd, 0)) {
+                        .Ok(o) => o.spawn.is_none() && o.status is .Code { code: 0 }
+                        .Err(_) => false
+                    }
+                }
+                .Err(_) => false
+            }
+            std.r#test.TempDir.close_quiet(move dir)
+            built
+        }
+        .Err(_) => false
+    }
+    if ok {
+        for f in ubsan {
+            flags.push(f.clone())
+        }
+    }
+    emela.driver.CoreC.with_cc(cc, flags)
+}
+
+priv fn defect(name: str, message: str) -> (str, emela.driver.TestOutcome) {
+    (name.clone(), .Defect(message.clone()))
+}
+
+test "platform_handlers_run_natively" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let main = r##"import Std.Console.{Console, SystemConsole}
+import Std.Env.{Env, SystemEnv}
+import Std.Random.{Random, SystemRandom}
+
+error Bad(n: Int) derive Show
+
+fn check(n: Int) -> Int fails Bad {
+  if n > 1 { fail Bad(n:) }
+  n
+}
+
+fn main() {
+  with SystemConsole, SystemEnv, SystemRandom {
+    console = use Console
+    console.print_line("hi from c")
+    x = (use Random).float()
+    console.print_line("#{x >= 0.0 && x < 1.0}")
+    console.print_line("#{(use Env).get("EMELA_SURELY_UNSET_VARIABLE")}")
+    console.print_error_line("to stderr")
+    console.print_line("#{check(1)}")
+    console.print_line("#{check(2)}")
+  }
+}
+"##
+        let (analysis, output) = run_c("platform", main, emela.driver.CoreC.default())?
+        assert codes(analysis) == []
+        let output = ran(output)
+        assert text(output.stdout) == "hi from c\nTrue\nNone\n1\n"
+        assert text(output.stderr) == "to stderr\nerror: Bad(n: 2)\n"
+        assert output.code == 1
+    }
+}
+
+/// The optimisation switch reaches the LIR passes (`CoreC.with_optimize`): with them off, the
+/// program prints the same (T01).
+test "without_optimisation_runs_the_same_program" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let main = "fn main() {\n  dbg(1 + 1)\n  ()\n}\n"
+        let (analysis, output) = run_c("no-opt", main, emela.driver.CoreC.default().with_optimize(false))?
+        assert codes(analysis) == []
+        assert text(ran(output).stderr) == "2\n"
+    }
+}
+
+test "build_writes_the_executable" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("build")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = emela.resolve.path.join(tmp.path(), "out")
+        let built = provide { emela.driver.FileSystem.Memory(c_project("fn main() {\n  dbg(1 + 1)\n  ()\n}\n")), emela.driver.Backend.C(emela.driver.CoreC.default()) } {
+            let input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default().with_target(.Native)
+            emela.driver.build(input, mut frontend, dir)
+        }
+        assert codes(built.analysis) == []
+        let .Some(entry) = built.entry else {
+            std.r#test.fail_msg("no executable")
+            return
+        }
+        assert entry == emela.resolve.path.join(dir, emela.driver.C_EXECUTABLE)
+        for file in ["main.c", "emela_runtime.c", "emela_runtime.h"] {
+            assert std.sys.Fs.exists(emela.resolve.path.join(dir, file))?
+        }
+        let out = std.sys.run_bytes(std.sys.command(entry), 0)?
+        assert text(out.stderr) == "2\n"
+    }
+}
+
+test "missing_c_external_is_e0412" {
+    provide { std.sys.Host } {
+        let main = r##"@external(js, "Date.now")
+fn now() -> Float
+
+handler Clock: Tick {
+  fn tick() { now() }
+}
+
+effect Tick {
+  fn tick() -> Float
+}
+
+fn main() {
+  with Clock { (use Tick).tick() }
+  ()
+}
+"##
+        let (analysis, output) = run_c("missing", main, emela.driver.CoreC.default())?
+        assert output.is_none()
+        assert codes(analysis) == [(.Some("E5001"), "external function `now` has no `@external(c, ...)` for target `native`")]
+    }
+}
+
+/// `Process` bundles `SystemTcp`, whose init and release are reached by every `with Process`
+/// (`[ext.decl]`): they have a C binding even though the operations do not yet.
+test "process_with_system_tcp_runs_natively" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let main = r##"import Std.Console.{Console}
+import Std.Process.{Process}
+
+fn main() {
+  with Process {
+    console <- Console
+    console.print_line("ok")
+  }
+}
+"##
+        let (analysis, output) = run_c("process-tcp", main, emela.driver.CoreC.default())?
+        assert codes(analysis) == []
+        let output = ran(output)
+        assert output.code == 0
+        assert text(output.stdout) == "ok\n"
+    }
+}
+
+/// The operations of `SystemTcp` have no C binding yet (`[api.std.tcp]`): calling one is E5001.
+test "tcp_operations_are_e0412_natively" {
+    provide { std.sys.Host } {
+        let main = r##"import Std.Tcp.{Tcp, SystemTcp}
+
+fn main() {
+  with SystemTcp {
+    tcp <- Tcp
+    tcp.close(tcp.connect("localhost", 80))
+  } escape {
+    _ -> ()
+  }
+}
+"##
+        let (analysis, output) = run_c("tcp-e0412", main, emela.driver.CoreC.default())?
+        assert output.is_none()
+        let found = codes(analysis)
+        assert found.contains((.Some("E5001"), "external function `host_connect` has no `@external(c, ...)` for target `native`"))
+    }
+}
+
+test "callbacks_are_rejected" {
+    provide { std.sys.Host } {
+        let main = r##"@external(c, "take")
+fn take(f: fn(Int) -> Int) -> () uses {}
+
+fn main() { take(|x| x) }
+"##
+        let (analysis, _) = run_c("callback", main, emela.driver.CoreC.default())?
+        assert codes(analysis) == [(.Some("E5201"), "external function `take` takes a callback, which target `native` does not support yet")]
+    }
+}
+
+/// An exported fn with a callback is not supported on C yet; it is not E5201, which is about
+/// external functions (`[target.native.export]`).
+test "exported_callbacks_are_rejected" {
+    provide { std.sys.Host } {
+        let main = r##"@export(c, "apply")
+fn apply(x: Int, f: fn(Int) -> Int fails {} uses {}) -> Int { f(x) }
+
+fn main() {}
+"##
+        let (analysis, _) = run_c("export-callback", main, emela.driver.CoreC.default())?
+        assert codes(analysis) == [(.None, "exported function `apply` takes a callback, which target `native` does not support yet")]
+    }
+}
+
+/// `[ext.boundary]`: the native target does not support Array at the boundary yet either. An
+/// external function reachable from the entry, or an exported fn, that takes or returns a type
+/// that is an Array (of any element type, Bytes and nested arrays included) is E5204.
+test "arrays_at_the_boundary_are_e0443" {
+    provide { std.sys.Host } {
+        let main = r##"import Std.Array.{Array}
+import Std.Bytes.{Bytes}
+
+@external(c, "rows")
+fn rows() -> Array[String] uses {}
+
+@external(c, "sum")
+fn sum(xs: Array[Int]) -> Int uses {}
+
+@external(c, "chunks")
+fn chunks(xs: Array[Array[Bytes]]) -> () uses {}
+
+fn main() {
+  dbg(sum(Array.from_list([1])))
+  dbg(rows())
+  chunks(Array.empty())
+}
+"##
+        let (analysis, output) = run_c("array-boundary", main, emela.driver.CoreC.default())?
+        assert output.is_none()
+        assert codes(analysis) == [
+            (.Some("E5204"), "external function `sum` takes `Array[Int]`, which target `native` does not support yet"),
+            (.Some("E5204"), "external function `rows` returns `Array[String]`, which target `native` does not support yet"),
+            (.Some("E5204"), "external function `chunks` takes `Array[Array[Bytes]]`, which target `native` does not support yet"),
+        ]
+        let main2 = r##"import Std.Array.{Array}
+
+@export(c, "size")
+fn size(a: Array[Int]) -> Int { Array.size(a) }
+
+@export(c, "names")
+fn names() -> Array[String] { Array.empty() }
+
+fn main() {}
+"##
+        let (analysis2, output2) = run_c("array-export", main2, emela.driver.CoreC.default())?
+        assert output2.is_none()
+        assert codes(analysis2) == [
+            (.Some("E5204"), "exported function `size` takes `Array[Int]`, which target `native` does not support yet"),
+            (.Some("E5204"), "exported function `names` returns `Array[String]`, which target `native` does not support yet"),
+        ]
+    }
+}
+
+test "cc_problems_are_e0907_and_e0908" {
+    provide { std.sys.Host } {
+        let main = "fn main() {\n  dbg(1)\n  ()\n}\n"
+        let none: Vec<str> = []
+        let (analysis, output) = run_c("no-cc", main, emela.driver.CoreC.with_cc("/nonexistent/emela-test-cc", none))?
+        assert output.is_none()
+        let found = codes(analysis)
+        assert found.len() == 1
+        assert found[0].0 == .Some("E9101")
+        assert found[0].1.starts_with("cannot start `/nonexistent/emela-test-cc`")
+        // `[target.native.cc]`: the help when it is not found.
+        assert analysis.diagnostics[0].notes == ["help: install a C11 compiler and add it to PATH as `cc`, or set EMELA_CC to the compiler"]
+
+        // A compiler that fails. The message names no emitted file (`[target.native.cc]`).
+        let (analysis2, output2) = run_c("bad-cc", main, emela.driver.CoreC.with_cc("false", none))?
+        assert output2.is_none()
+        assert codes(analysis2) == [(.Some("E9103"), "`false` failed to compile the output of target `native`")]
+    }
+}
+
+/// `[target.native.cc]`: the whole value of `EMELA_CC` names one program, so a value with flags
+/// cannot be started, and the help points to `EMELA_CC_ARGS`.
+test "a_compiler_with_flags_in_its_name_points_to_emela_cc_args" {
+    provide { std.sys.Host } {
+        let main = "fn main() {\n  dbg(1)\n  ()\n}\n"
+        let none: Vec<str> = []
+        let (analysis, output) = run_c("cc-with-flags", main, emela.driver.CoreC.with_cc("cc -fsanitize=address", none))?
+        assert output.is_none()
+        assert codes(analysis) == [(.Some("E9101"), "cannot start `cc -fsanitize=address`: No such file or directory (os error 2)")]
+        assert analysis.diagnostics[0].notes == ["help: EMELA_CC names only the compiler; pass flags in EMELA_CC_ARGS"]
+    }
+}
+
+/// `[target.native.cc]`: one invocation compiles every source, and the flags of `EMELA_CC_ARGS`
+/// come at the end of the command line, after every source file. `[target.native.output]`: the
+/// output directory has the executable `main` and the header `emela.h`.
+test "emela_cc_args_come_after_the_sources" {
+    provide { std.sys.Host } {
+        let tmp = c_temp("cc-args")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        // Records its arguments, one per line, and makes `main`.
+        let cc = emela.resolve.path.join(dir, "record-cc")
+        let log = emela.resolve.path.join(dir, "args.txt")
+        std.sys.write_text(cc, "#!/bin/sh\nprintf '%s\\n' \"$$@\" > '$log'\ntouch main\n")?
+        let chmod = std.sys.command("/bin/chmod")
+        chmod.args.push("755")
+        chmod.args.push(cc.clone())
+        let _ = std.sys.run_bytes(chmod, 0)?
+        let out = emela.resolve.path.join(dir, "out")
+        let built = provide { emela.driver.FileSystem.Memory(c_project("fn main() {\n  dbg(1)\n  ()\n}\n")), emela.driver.Backend.C(emela.driver.CoreC.with_cc(cc, ["-std=c23", "-lsqlite3"])) } {
+            let input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default().with_target(.Native)
+            emela.driver.build(input, mut frontend, out)
+        }
+        assert codes(built.analysis) == []
+        assert built.entry == .Some(emela.resolve.path.join(out, emela.driver.C_EXECUTABLE))
+        assert std.sys.Fs.exists(emela.resolve.path.join(out, "emela.h"))?
+        let args = std.text.lines(std.sys.Fs.read_text(log)?)
+        let last_source: u64 = 0
+        for i in 0..args.len() {
+            if args[i].ends_with(".c") {
+                last_source = i
+            }
+        }
+        assert args.slice(args.len() - 2, args.len()) == ["-std=c23", "-lsqlite3"]
+        assert last_source < args.len() - 2
+        // The project's C sources are compiled as C11 or later, with threads and the math library.
+        assert args.contains("-std=c11")
+        assert args.contains("-pthread")
+        assert args.contains("-lm")
+    }
+}
+
+test "tests_run_natively" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        // An error without Show is reported by its name (spec 13.3, 14.3).
+        let main = r##"error Nope(why: String)
+
+fn half(n: Int) -> Int fails Nope {
+  if n % 2 != 0 { fail Nope(why: "odd") }
+  n / 2
+}
+
+@test
+fn passes() {
+  assert half(4) == 2
+}
+
+@test
+fn fails_with_an_error() {
+  assert half(3) == 1
+}
+
+@test
+fn raises_a_defect() {
+  assert 1 + 1 == 3
+}
+"##
+        let (analysis, report) = test_memory("tests", main, .Native, emela.driver.CoreC.default())?
+        assert codes(analysis) == []
+        assert outcomes(report) == [
+            ("passes", emela.driver.TestOutcome.Passed),
+            ("fails_with_an_error", emela.driver.TestOutcome.Error("Nope")),
+            ("raises_a_defect", emela.driver.TestOutcome.Defect("assertion failed: 1 + 1 == 3\n  left: 2\n right: 3")),
+        ]
+    }
+}
+
+/// A failed comparison shows both sides with `inspect` (spec 13.2, 10.6), values of a type
+/// parameter too, the same on JS and C. Sides whose type does not satisfy Show are not shown.
+test "assert_shows_both_sides_with_inspect" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let main = r##"type Button(label: String, on_click: fn(Int) -> Int)
+
+type Hidden(n: Int) derive Eq
+
+fn twice(x: Int) -> Int { x * 2 }
+
+fn same[A: Eq](a: A, b: A) -> () { assert a == b }
+
+@test
+fn generic() {
+  same([Some("a")], [None])
+}
+
+@test
+fn field_of_a_record() {
+  assert Button(label: "a", on_click: twice).label == "b"
+}
+
+@test
+fn without_show() {
+  same(Hidden(n: 1), Hidden(n: 2))
+}
+"##
+        let expected: Vec<(str, emela.driver.TestOutcome)> = [
+            defect("generic", "assertion failed: a == b\n  left: [Some(\"a\")]\n right: [None]"),
+            defect("field_of_a_record", "assertion failed: Button(label: \"a\", on_click: twice).label == \"b\"\n  left: \"a\"\n right: \"b\""),
+            defect("without_show", "assertion failed: a == b"),
+        ]
+        let targets: Vec<emela.driver.Target> = [.Js, .Native]
+        for target in targets {
+            let (analysis, report) = test_memory("assert-inspect-${target.name()}", main, target, emela.driver.CoreC.default())?
+            assert codes(analysis) == []
+            assert outcomes(report) == expected
+        }
+    }
+}
+
+/// The target of `[build].target` in a project with `toml` as its `Pome.toml`.
+priv fn read_target(toml: str) -> Result<Option<emela.driver.Target>, (Option<str>, str)> {
+    let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", toml.clone()), ("app/src/main.emel", "")])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let resolved: Result<emela.driver.Input, emela.driver.Diagnostic> = try emela.driver.Input.resolve("app")
+        let .Ok(input) = resolved else {
+            return .Err((.None, "no input"))
+        }
+        let target: Result<Option<emela.driver.Target>, emela.driver.Diagnostic> = try emela.driver.project_target(input)
+        match target {
+            .Ok(t) => .Ok(t)
+            .Err(d) => .Err((d.code.clone(), d.message.clone()))
+        }
+    }
+}
+
+test "build_target_from_pome_toml" {
+    assert read_target("") == .Ok(.None)
+    assert read_target("[build]\ntarget = \"native\"\n") == .Ok(.Some(.Native))
+    // `[target.native]`: `c` is an unknown target since 0.29.
+    assert read_target("[build]\ntarget = \"c\"\n") == .Err((.Some("E2302"), "unknown target `c` in `[build].target`"))
+    assert read_target("[build]\ntarget = \"node\"\n") == .Err((.Some("E2302"), "unknown target `node` in `[build].target`"))
+}
+
+/// The host side of [[emela.driver.tests.targets.c.HOST_EMEL]]: `suspend fn` external functions
+/// written against `emela.h` (spec 12.6).
+priv const HOST_C: str = r##"#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "emela.h"
+
+static void doubled(em_task *task, void *ctx) { em_complete_int(task, (int32_t)(intptr_t)ctx * 2); }
+
+static void cancelled(em_task *task, void *ctx) {
+  printf("cancelled %d\n", (int)(intptr_t)ctx);
+  em_complete_int(task, 0);
+}
+
+/* Completes with n * 2 after ms milliseconds; says so when the fiber is interrupted. */
+void host_double(int32_t n, int32_t ms, em_task *task) {
+  em_after(ms, task, doubled, (void *)(intptr_t)n);
+  em_on_cancel(task, cancelled, (void *)(intptr_t)n);
+}
+
+/* Completes in place. */
+void host_greet(const char *name, em_task *task) {
+  size_t n = strlen(name) + 8;
+  char *s = malloc(n);
+  snprintf(s, n, "hello, %s", name);
+  em_complete_string(task, s);
+}
+
+typedef struct job {
+  em_task *task;
+  int32_t n;
+} job;
+
+static void *work(void *arg) {
+  job *j = arg;
+  struct timespec ts = {0, 20 * 1000000};
+  nanosleep(&ts, NULL);
+  em_complete_int(j->task, j->n + 1);
+  free(j);
+  return NULL;
+}
+
+static void never(em_task *task, void *ctx) {
+  (void)task;
+  (void)ctx;
+}
+
+/* Completed from another thread. The long timer keeps the event loop waiting until then;
+ * completing the task removes it. */
+void host_threaded(int32_t n, em_task *task) {
+  em_after(60000, task, never, NULL);
+  job *j = malloc(sizeof *j);
+  j->task = task;
+  j->n = n;
+  pthread_t thread;
+  pthread_create(&thread, NULL, work, j);
+  pthread_detach(thread);
+}
+
+void host_twice(em_task *task) {
+  em_complete_int(task, 1);
+  em_complete_int(task, 2);
+}
+
+static void twice_later(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_int(task, 1);
+  em_complete_int(task, 2);
+}
+
+void host_twice_later(em_task *task) { em_after(1, task, twice_later, NULL); }
+
+void host_broken(em_task *task) { em_complete_defect(task, "disk on fire"); }
+
+static void forgotten(em_task *task, void *ctx) {
+  (void)ctx;
+  printf("cancelled forgotten\n");
+  em_complete_unit(task);
+}
+
+/* Registers nothing with the event loop and does not complete: the run stalls. */
+void host_forgotten(em_task *task) { em_on_cancel(task, forgotten, NULL); }
+
+/* Late second completions. `host_keep` completes in a callback and keeps the task, which the
+ * runtime frees once it is back in its event loop. */
+static em_task *kept = NULL;
+
+static void keep_and_complete(em_task *task, void *ctx) {
+  (void)ctx;
+  kept = task;
+  em_complete_int(task, 1);
+}
+
+void host_keep(em_task *task) { em_after(1, task, keep_and_complete, NULL); }
+
+/* Completes the kept task again from a callback, turns of the event loop later. */
+static void complete_kept(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_int(kept, 2);
+  em_complete_int(task, 0);
+}
+
+void host_again_later(em_task *task) { em_after(1, task, complete_kept, NULL); }
+
+static void *complete_kept_on_thread(void *task) {
+  struct timespec ts = {0, 20 * 1000000};
+  nanosleep(&ts, NULL);
+  em_complete_int(kept, 2);
+  em_complete_int(task, 0);
+  return NULL;
+}
+
+/* The same from another thread. */
+void host_again_threaded(em_task *task) {
+  em_after(60000, task, never, NULL);
+  pthread_t thread;
+  pthread_create(&thread, NULL, complete_kept_on_thread, task);
+  pthread_detach(thread);
+}
+"##
+
+priv const HOST_EMEL: str = r##"import Std.Console.{Console, SystemConsole}
+import Std.Clock.{SystemClock}
+import Std.Task.{Task}
+
+@external(c, "./host.c", "host_double")
+suspend fn host_double(n: Int, ms: Int) -> Int
+
+@external(c, "./host.c", "host_greet")
+suspend fn host_greet(name: String) -> String
+
+@external(c, "./host.c", "host_threaded")
+suspend fn host_threaded(n: Int) -> Int
+
+@external(c, "./host.c", "host_twice")
+suspend fn host_twice() -> Int
+
+@external(c, "./host.c", "host_twice_later")
+suspend fn host_twice_later() -> Int
+
+@external(c, "./host.c", "host_broken")
+suspend fn host_broken() -> Int
+
+@external(c, "./host.c", "host_forgotten")
+suspend fn host_forgotten() -> ()
+
+@external(c, "./host.c", "host_keep")
+suspend fn host_keep() -> Int
+
+@external(c, "./host.c", "host_again_later")
+suspend fn host_again_later() -> Int
+
+@external(c, "./host.c", "host_again_threaded")
+suspend fn host_again_threaded() -> Int
+
+effect Host {
+  suspend fn double(n: Int, ms: Int) -> Int
+  suspend fn greet(name: String) -> String
+  suspend fn threaded(n: Int) -> Int
+  suspend fn twice() -> Int
+  suspend fn twice_later() -> Int
+  suspend fn broken() -> Int
+  suspend fn forgotten() -> ()
+  suspend fn keep() -> Int
+  suspend fn again_later() -> Int
+  suspend fn again_threaded() -> Int
+}
+
+handler CHost: Host {
+  suspend fn double(n, ms, resume) { resume(host_double(n, ms)) }
+  suspend fn greet(name, resume) { resume(host_greet(name)) }
+  suspend fn threaded(n, resume) { resume(host_threaded(n)) }
+  suspend fn twice(resume) { resume(host_twice()) }
+  suspend fn twice_later(resume) { resume(host_twice_later()) }
+  suspend fn broken(resume) { resume(host_broken()) }
+  suspend fn forgotten(resume) { resume(host_forgotten()) }
+  suspend fn keep(resume) { resume(host_keep()) }
+  suspend fn again_later(resume) { resume(host_again_later()) }
+  suspend fn again_threaded(resume) { resume(host_again_threaded()) }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, CHost {
+    console = use Console
+    host = use Host
+    console.print_line(host.greet("c"))
+    console.print_line("#{host.double(21, 10)}")
+    console.print_line("#{host.threaded(41)}")
+    console.print_line("#{Task.timeout(20, || host.double(5, 60000))}")
+    console.print_line("#{Task.all([|| host.double(1, 30), || host.double(2, 10)])}")
+    console.print_line("#{Task.race([|| host.double(3, 60000), || host.double(4, 10)])}")
+  }
+}
+
+@test
+fn completed_twice() {
+  with CHost { (use Host).twice() }
+}
+
+@test
+fn completed_twice_later() {
+  with CHost {
+    host = use Host
+    host.double(host.twice_later(), 60000)
+  }
+}
+
+@test
+fn host_defect() {
+  with CHost { (use Host).broken() }
+}
+
+@test
+fn abandoned() {
+  with CHost { (use Host).forgotten() }
+}
+
+@test
+fn completed_again_from_a_callback() {
+  with CHost {
+    host = use Host
+    assert host.keep() == 1
+    host.again_later()
+  }
+}
+
+@test
+fn completed_again_from_a_thread() {
+  with CHost {
+    host = use Host
+    assert host.keep() == 1
+    host.again_threaded()
+  }
+}
+
+@test
+fn after_the_others() {
+  with CHost { assert (use Host).double(2, 1) == 4 }
+}
+"##
+
+test "suspend_externals_complete_later" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("host-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let input = disk_project(dir, "", HOST_EMEL, HOST_C)?
+        let started = std.sys.Clock.now()
+        let (analysis, output) = run_disk(dir, input, leak_checked())
+        assert codes(analysis) == []
+        let output = ran(output)
+        assert text(output.stderr) == ""
+        assert text(output.stdout) == "hello, c\n42\n42\ncancelled 5\nNone\n[2, 4]\ncancelled 3\n8\n"
+        assert output.code == 0
+        // The one-minute timers were removed: by the completion from the thread, by interruption.
+        assert std.sys.Clock.now() - started < 30_000_000_000
+    }
+}
+
+/// The defect of a task completed twice.
+priv fn twice(f: str) -> str {
+    "the task of external function `$f` was completed twice"
+}
+
+test "suspend_externals_misbehaving" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("host-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let input = disk_project(dir, "", HOST_EMEL, HOST_C)?
+        let (analysis, report) = test_disk(dir, input, sanitized())
+        assert codes(analysis) == []
+        assert outcomes(report) == [
+            defect("completed_twice", twice("host_twice")),
+            defect("completed_twice_later", twice("host_twice_later")),
+            defect("host_defect", "disk on fire"),
+            ("abandoned", emela.driver.TestOutcome.Interrupted),
+            // The kept task was freed before the second completion (spec 12.6: exactly once).
+            defect("completed_again_from_a_callback", twice("host_keep")),
+            defect("completed_again_from_a_thread", twice("host_keep")),
+            ("after_the_others", emela.driver.TestOutcome.Passed),
+        ]
+    }
+}
+
+/// The host side of [[emela.driver.tests.targets.c.EXPORT_EMEL]]: a constructor calls the exports
+/// before main starts, so the first call starts the runtime, and `host_calls_back` calls one while
+/// main runs.
+priv const EXPORT_C: str = r##"#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+int32_t add(int32_t a, int32_t b);
+int32_t add_again(int32_t a, int32_t b);
+char *greet(const char *name);
+bool is_even(int32_t n);
+int64_t widen(int32_t n);
+uint32_t next_word(uint32_t n);
+uint8_t next_byte(uint8_t n);
+uint64_t halve_long(uint64_t n);
+void *keep(void *h);
+void tick(void);
+
+__attribute__((constructor)) static void before_main(void) {
+  printf("%d %d\n", add(2, 3), add_again(4, 5));
+  char *s = greet("c\xff");
+  printf("%s\n", s);
+  free(s);
+  int x = 7;
+  printf("%d %d %lld %d\n", is_even(3), is_even(4), (long long)widen(3), keep(&x) == &x);
+  printf("%lu %u %llu\n", (unsigned long)next_word(4294967294u), (unsigned)next_byte(255),
+         (unsigned long long)halve_long(18446744073709551615ull));
+  fflush(stdout);
+  tick();
+}
+
+int32_t host_calls_back(int32_t n) { return add(n, 1); }
+"##
+
+priv const EXPORT_EMEL: str = r##"@external
+type Handle
+
+@export(c, "add")
+@export(c, "add_again")
+fn add(a: Int, b: Int) -> Int { a + b }
+
+@export(c, "greet")
+fn greet(name: String) -> String { "hello, #{name}" }
+
+@export(c, "is_even")
+fn is_even(n: Int) -> Bool { n % 2 == 0 }
+
+@export(c, "widen")
+fn widen(n: Int) -> Int64 { Int64.from_int(n) }
+
+@export(c, "next_word")
+fn next_word(n: UInt) -> UInt { n + 1 }
+
+@export(c, "next_byte")
+fn next_byte(n: UInt8) -> UInt8 { n + 1 }
+
+@export(c, "halve_long")
+fn halve_long(n: UInt64) -> UInt64 { n / 2 }
+
+@export(c, "keep")
+fn keep(h: Handle) -> Handle { h }
+
+@export(c, "tick")
+fn tick() -> () {
+  dbg("tick")
+  ()
+}
+
+@external(c, "./host.c", "host_calls_back")
+fn host_calls_back(n: Int) -> Int uses {}
+
+fn main() {
+  dbg("main")
+  dbg(host_calls_back(1))
+  ()
+}
+"##
+
+/// `[target.native.export]`: each `@export(c, "name")` is a function with external linkage and
+/// the prototype of `[ext.boundary]`, the unsigned types as `uint8_t`, `uint32_t` and `uint64_t`
+/// with the values above 2^31 and 2^63 intact. Called before main, the first call starts the
+/// runtime. Called while a launch is running on the same thread (here, from a host function main
+/// called), it is a defect.
+test "exported_functions_are_called_from_c" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("export-project")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let input = disk_project(dir, "[experimental]\nunsigned-int = true\n", EXPORT_EMEL, EXPORT_C)?
+        let (analysis, output) = run_disk(dir, input, leak_checked())
+        assert codes(analysis) == []
+        let output = ran(output)
+        assert text(output.stdout) == "5 9\nhello, c\u{fffd}\n0 1 3 1\n4294967295 0 9223372036854775807\n"
+        assert text(output.stderr) == "\"tick\"\n\"main\"\ndefect: exported function `add` was called while Emela code is running\n"
+        assert output.code == 101
+    }
+}
+
+/// The host side of [[emela.driver.tests.targets.c.BYTES_EMEL]]: external functions that take and
+/// return Bytes (`[ext.boundary]`), and `suspend fn` ones that complete with `em_complete_bytes`
+/// (`[ext.c-host]`).
+priv const BYTES_C: str = r##"#define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "emela.h"
+
+/* The empty Bytes may come as NULL with a length of 0. */
+int32_t host_sum(const uint8_t *data, size_t len) {
+  int32_t sum = 0;
+  for (size_t i = 0; i < len; i++) sum += data[i];
+  return sum;
+}
+
+/* A Bytes takes two C parameters in its position. */
+int32_t host_sizes(const uint8_t *a, size_t a_len, const char *s, const uint8_t *b, size_t b_len) {
+  (void)a;
+  (void)b;
+  return (int32_t)(a_len * 100 + strlen(s) * 10 + b_len);
+}
+
+static em_bytes reversed(const uint8_t *data, size_t len) {
+  em_bytes r = {NULL, len};
+  if (len == 0) return r;
+  r.data = malloc(len);
+  for (size_t i = 0; i < len; i++) r.data[i] = data[len - 1 - i];
+  return r;
+}
+
+em_bytes host_reverse(const uint8_t *data, size_t len) { return reversed(data, len); }
+
+em_bytes host_empty(void) {
+  em_bytes r = {NULL, 0};
+  return r;
+}
+
+em_bytes host_null(void) {
+  em_bytes r = {NULL, 3};
+  return r;
+}
+
+/* The runtime frees `data` although it rejects the length. */
+em_bytes host_huge(void) {
+  em_bytes r = {malloc(1), (size_t)INT32_MAX + 1};
+  return r;
+}
+
+/* Completes in place. */
+void host_reverse_now(const uint8_t *data, size_t len, em_task *task) {
+  em_bytes r = reversed(data, len);
+  em_complete_bytes(task, r.data, r.len);
+}
+
+static void never(em_task *task, void *ctx) {
+  (void)task;
+  (void)ctx;
+}
+
+static void pause_ms(long ms) {
+  struct timespec ts = {0, ms * 1000000};
+  nanosleep(&ts, NULL);
+}
+
+typedef struct job {
+  em_task *task;
+  const uint8_t *data;
+  size_t len;
+  const char *s;
+} job;
+
+static void start(void *(*work)(void *), em_task *task, const uint8_t *data, size_t len, const char *s) {
+  em_after(60000, task, never, NULL);
+  job *j = malloc(sizeof *j);
+  j->task = task;
+  j->data = data;
+  j->len = len;
+  j->s = s;
+  pthread_t thread;
+  pthread_create(&thread, NULL, work, j);
+  pthread_detach(thread);
+}
+
+/* Reads the bytes on another thread, after the C function has returned. */
+static void *reverse_work(void *arg) {
+  job *j = arg;
+  pause_ms(20);
+  em_bytes r = reversed(j->data, j->len);
+  em_complete_bytes(j->task, r.data, r.len);
+  free(j);
+  return NULL;
+}
+
+void host_reverse_threaded(const uint8_t *data, size_t len, em_task *task) {
+  start(reverse_work, task, data, len, NULL);
+}
+
+static pthread_mutex_t held_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t held_cond = PTHREAD_COND_INITIALIZER;
+static bool released = false;
+static bool read_done = false;
+static char held[64] = "";
+static em_task *held_waiter = NULL;
+
+/* Waits for `host_release`, then reads what `host_hold` was given and completes both tasks, that
+ * of `host_hold` first: the program ends once `host_held` completes, and a task still running
+ * then holds its parameters. */
+static void *hold_work(void *arg) {
+  job *j = arg;
+  pthread_mutex_lock(&held_lock);
+  while (!released) pthread_cond_wait(&held_cond, &held_lock);
+  snprintf(held, sizeof held, "%.*s %s", (int)j->len, (const char *)j->data, j->s);
+  pthread_mutex_unlock(&held_lock);
+  em_complete_unit(j->task);
+  pthread_mutex_lock(&held_lock);
+  read_done = true;
+  em_task *waiter = held_waiter;
+  pthread_mutex_unlock(&held_lock);
+  if (waiter != NULL) em_complete_string(waiter, strdup(held));
+  free(j);
+  return NULL;
+}
+
+/* Ignores the interruption of the waiting fiber, and reads the bytes and the string on another
+ * thread after it, once `host_release` lets it. */
+void host_hold(const uint8_t *data, size_t len, const char *s, em_task *task) {
+  start(hold_work, task, data, len, s);
+}
+
+void host_release(void) {
+  pthread_mutex_lock(&held_lock);
+  released = true;
+  pthread_cond_broadcast(&held_cond);
+  pthread_mutex_unlock(&held_lock);
+}
+
+static void *held_work(void *arg) {
+  em_complete_string(arg, strdup(held));
+  return NULL;
+}
+
+/* Completes with what the thread of `host_hold` read, once it has read it. It completes on
+ * another thread, after the task of `host_hold` (completions from other threads are delivered in
+ * the order they came): a completion in place could end the program while that task still holds
+ * its parameters. */
+void host_held(em_task *task) {
+  em_after(60000, task, never, NULL);
+  pthread_mutex_lock(&held_lock);
+  if (read_done) {
+    pthread_mutex_unlock(&held_lock);
+    pthread_t thread;
+    pthread_create(&thread, NULL, held_work, task);
+    pthread_detach(thread);
+    return;
+  }
+  held_waiter = task;
+  pthread_mutex_unlock(&held_lock);
+}
+
+void host_null_now(em_task *task) { em_complete_bytes(task, NULL, 2); }
+
+static void huge(em_task *task, void *ctx) {
+  (void)ctx;
+  em_complete_bytes(task, malloc(1), (size_t)INT32_MAX + 1);
+}
+
+void host_huge_later(em_task *task) { em_after(1, task, huge, NULL); }
+
+/* The runtime frees `data` although the completion does not match. */
+void host_bytes_for_string(em_task *task) { em_complete_bytes(task, malloc(2), 2); }
+"##
+
+priv const BYTES_EMEL: str = r##"import Std.Bytes.{Bytes}
+import Std.Clock.{SystemClock}
+import Std.Console.{Console, SystemConsole}
+import Std.Task.{Task}
+
+@external(c, "./host.c", "host_sum")
+fn host_sum(b: Bytes) -> Int uses {}
+
+@external(c, "./host.c", "host_sizes")
+fn host_sizes(a: Bytes, s: String, b: Bytes) -> Int uses {}
+
+@external(c, "./host.c", "host_reverse")
+fn host_reverse(b: Bytes) -> Bytes uses {}
+
+@external(c, "./host.c", "host_empty")
+fn host_empty() -> Bytes uses {}
+
+@external(c, "./host.c", "host_null")
+fn host_null() -> Bytes uses {}
+
+@external(c, "./host.c", "host_huge")
+fn host_huge() -> Bytes uses {}
+
+@external(c, "./host.c", "host_release")
+fn host_release() -> () uses {}
+
+@external(c, "./host.c", "host_held")
+suspend fn host_held() -> String
+
+@external(c, "./host.c", "host_reverse_now")
+suspend fn host_reverse_now(b: Bytes) -> Bytes
+
+@external(c, "./host.c", "host_reverse_threaded")
+suspend fn host_reverse_threaded(b: Bytes) -> Bytes
+
+@external(c, "./host.c", "host_hold")
+suspend fn host_hold(b: Bytes, s: String) -> ()
+
+@external(c, "./host.c", "host_null_now")
+suspend fn host_null_now() -> Bytes
+
+@external(c, "./host.c", "host_huge_later")
+suspend fn host_huge_later() -> Bytes
+
+@external(c, "./host.c", "host_bytes_for_string")
+suspend fn host_bytes_for_string() -> String
+
+effect Host {
+  suspend fn reverse_now(b: Bytes) -> Bytes
+  suspend fn reverse_threaded(b: Bytes) -> Bytes
+  suspend fn hold(b: Bytes, s: String) -> ()
+  suspend fn held() -> String
+  suspend fn null_now() -> Bytes
+  suspend fn huge_later() -> Bytes
+  suspend fn bytes_for_string() -> String
+}
+
+handler CHost: Host {
+  suspend fn reverse_now(b, resume) { resume(host_reverse_now(b)) }
+  suspend fn reverse_threaded(b, resume) { resume(host_reverse_threaded(b)) }
+  suspend fn hold(b, s, resume) { resume(host_hold(b, s)) }
+  suspend fn held(resume) { resume(host_held()) }
+  suspend fn null_now(resume) { resume(host_null_now()) }
+  suspend fn huge_later(resume) { resume(host_huge_later()) }
+  suspend fn bytes_for_string(resume) { resume(host_bytes_for_string()) }
+}
+
+fn main() {
+  with SystemConsole, SystemClock, CHost {
+    console = use Console
+    host = use Host
+    console.print_line("#{host_sum(Bytes.hex("0102ff"))} #{host_sum(Bytes.empty())}")
+    console.print_line("#{host_sizes(Bytes.hex("0102"), "abc", Bytes.empty())}")
+    console.print_line(Bytes.to_hex(host_reverse(Bytes.hex("010203"))))
+    console.print_line("#{Bytes.size(host_empty())} #{Bytes.size(host_reverse(Bytes.empty()))}")
+    console.print_line(Bytes.to_hex(host.reverse_now(Bytes.hex("0a0b"))))
+    console.print_line(Bytes.to_hex(host.reverse_threaded(Bytes.hex("0a0b0c"))))
+    n = host_sum(Bytes.hex("07"))
+    console.print_line(
+      "#{Task.timeout(10, || host.hold(Bytes.encode_utf8("bytes #{n}"), "string #{n}"))}"
+    )
+    # Values of the same sizes as the ones the interrupted call was given, made after the
+    # interruption and before the host reads those.
+    other_string = "string #{n + 1}"
+    other_bytes = Bytes.encode_utf8("bytes #{n + 1}")
+    host_release()
+    console.print_line(host.held())
+    console.print_line("#{String.byte_size(other_string)} #{Bytes.size(other_bytes)}")
+  }
+}
+
+@test
+fn returned_null() {
+  assert Bytes.size(host_null()) == 3
+}
+
+@test
+fn returned_too_many() {
+  assert Bytes.size(host_huge()) == 1
+}
+
+@test
+fn completed_with_null() {
+  with CHost { assert Bytes.size((use Host).null_now()) == 2 }
+}
+
+@test
+fn completed_with_too_many() {
+  with CHost { assert Bytes.size((use Host).huge_later()) == 1 }
+}
+
+@test
+fn completed_with_bytes_for_a_string() {
+  with CHost { assert (use Host).bytes_for_string() == "" }
+}
+"##
+
+/// `[ext.boundary]`, `[ext.c-host]`: a Bytes parameter is a pointer and a length, a returned Bytes
+/// an `em_bytes` that the runtime copies and frees, and an external `suspend fn` completes with
+/// `em_complete_bytes`. The bytes and the string of a `suspend fn`'s parameters stay valid until
+/// its task completes, after the waiting fiber has been interrupted too.
+test "bytes_cross_to_c" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("bytes-run")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let input = disk_project(dir, "", BYTES_EMEL, BYTES_C)?
+        let (analysis, output) = run_disk(dir, input, sanitized())
+        assert codes(analysis) == []
+        let output = ran(output)
+        assert text(output.stderr) == ""
+        assert text(output.stdout) == "258 0\n230\n030201\n0 0\n0b0a\n0c0b0a\nNone\nbytes 7 string 7\n8 7\n"
+        assert output.code == 0
+    }
+}
+
+priv fn returned_null(f: str) -> str {
+    "external function `$f` returned NULL"
+}
+
+priv fn returned_many(f: str) -> str {
+    "external function `$f` returned more bytes than a Bytes can hold"
+}
+
+/// `[ext.boundary]`, `[ext.c-host]`: a NULL `data` with a length, and a length above 2^31 - 1,
+/// are defects, returned or passed to `em_complete_bytes`; so is `em_complete_bytes` for a
+/// function that does not return Bytes. The runtime frees `data` in each case (the leak check).
+test "bytes_from_c_misbehaving" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let tmp = c_temp("bytes-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = tmp.path()
+        let input = disk_project(dir, "", BYTES_EMEL, BYTES_C)?
+        let (analysis, report) = test_disk(dir, input, sanitized())
+        assert codes(analysis) == []
+        assert outcomes(report) == [
+            defect("returned_null", returned_null("host_null")),
+            defect("returned_too_many", returned_many("host_huge")),
+            defect("completed_with_null", returned_null("host_null_now")),
+            defect("completed_with_too_many", returned_many("host_huge_later")),
+            defect("completed_with_bytes_for_a_string", "external function `host_bytes_for_string` was completed with `em_complete_bytes`, which does not match its return type"),
+        ]
+    }
+}
+
+/// The host side of [[emela.driver.tests.targets.c.BYTES_EXPORT_EMEL]]: a constructor calls the
+/// exports before main starts, then `LAST`, which is replaced by a call that is a defect of the
+/// launch, or by nothing.
+priv const BYTES_EXPORT_C: str = r##"#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "emela.h"
+
+int32_t size(const uint8_t *data, size_t len);
+em_bytes twice(const uint8_t *data, size_t len);
+em_bytes nothing(void);
+
+__attribute__((constructor)) static void before_main(void) {
+  uint8_t b[] = {1, 2, 0};
+  em_bytes r = twice(b, 3);
+  for (size_t i = 0; i < r.len; i++) printf("%02x", r.data[i]);
+  printf("\n");
+  free(r.data);
+  printf("%d %d\n", size(b, 3), size(NULL, 0));
+  em_bytes e = nothing();
+  printf("%d %d\n", (int)e.len, e.data == NULL);
+  fflush(stdout);
+  LAST;
+}
+
+/* Links this file into the program. */
+void host_main(void) {}
+"##
+
+priv const BYTES_EXPORT_EMEL: str = r##"import Std.Bytes.{Bytes}
+
+@export(c, "size")
+fn size(b: Bytes) -> Int { Bytes.size(b) }
+
+@export(c, "twice")
+fn twice(b: Bytes) -> Bytes { Bytes.append(b, b) }
+
+@export(c, "nothing")
+fn nothing() -> Bytes { Bytes.empty() }
+
+@external(c, "./host.c", "host_main")
+fn host_main() -> () uses {}
+
+fn main() {
+  dbg("main")
+  host_main()
+}
+"##
+
+/// `[target.native.export]`: an exported fn takes a Bytes as `const uint8_t *data, size_t len` and
+/// returns an `em_bytes` the host frees (NULL `data` for no bytes). A NULL `data` with a length,
+/// and a length above 2^31 - 1, are defects of the launch.
+test "exported_functions_take_and_return_bytes" {
+    provide { std.sys.Host } {
+        if !have_cc() {
+            return
+        }
+        let cases: Vec<(str, i32, str)> = [
+            ("", 0, "\"main\"\n"),
+            ("size(NULL, 2)", 101, "defect: exported function `size` was given NULL\n"),
+            ("size(b, (size_t)INT32_MAX + 1)", 101, "defect: exported function `size` was given more bytes than a Bytes can hold\n"),
+        ]
+        for i in 0..cases.len() {
+            let (last, code, stderr) = cases[i].clone()
+            let host = BYTES_EXPORT_C.replace("LAST", if last.is_empty() { "(void)0" } else { last })
+            let tmp = c_temp("bytes-export-$i")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let dir = tmp.path()
+            let input = disk_project(dir, "", BYTES_EXPORT_EMEL, host)?
+            let (analysis, output) = run_disk(dir, input, sanitized())
+            assert codes(analysis) == []
+            let output = ran(output)
+            assert text(output.stdout) == "010200010200\n3 0\n0 1\n"
+            assert text(output.stderr) == stderr
+            assert output.code == code
+        }
+    }
+}
