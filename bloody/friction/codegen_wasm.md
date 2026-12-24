@@ -87,3 +87,33 @@ derives `Eq`) are `dot_call` refusals; `Vec` has both. Workaround: a bounds test
   (`tests/values/.blood/store-main`) instead of using the workspace's.
 - With several people editing one checkout, a load error in someone's half-written file stops
   `blood check` of every other file (and the command still exits 0).
+
+## `scope` cannot name a function
+
+```blood
+priv fn scope(mut b: Builder, mut ins: bwasm.Sink) {}
+pub fn emit(..) { scope(mut b, mut ins) }   // syntax_error: `mut` is an ownership keyword
+```
+
+The call `scope(...)` does not parse as a call. Workaround: the body of `fb_scope`
+(`fiber/scope.rs`'s `scope`) is `scope_`, as Rust's `yield_`.
+
+## A module split into files has no shared namespace
+
+The fiber runtime is one Rust module whose submodules (`deferred`, `queue`, `strand`, ...) see
+one another's private items through `use super::*`, and its layouts and helpers (`F_SCOPE`,
+`W_KIND`, `c`, `ldl`) are named bare on every line. With no imports and no relative names, keeping
+one namespace per file would write `emela.codegen_wasm.emit.runtime.fiber.` in front of most
+names. Workaround: every file of `emit/runtime/fiber/` puts its bodies, layouts and helpers in the
+namespace `emela.codegen_wasm.emit.runtime.fiber` (a file may switch namespace), and only the
+registration hooks of `sched`, `line`, `attempt` and `async_bridge` stay in the namespace of their
+file. Names two Rust modules both define get a prefix (`attempt_cause_new`,
+`bridge_sleep_start`, `FIBER_P_REPR`).
+
+## A closure that picks a field cannot be a parameter of a helper that keeps it
+
+Rust writes `i32_const_cell(b, ins, |p| p.ftail)` and `sched::cell(b, |p| p.sync_depth)`: the
+helper borrows the plan and applies the closure. In Blood the closure could be passed, but the
+suspend plan holds a `Vec` and the helper would have to return a view into the builder.
+Workaround: `fiber.plan(b)` returns a clone of the fiber plan and `fiber.sus(b)` a small `Copy`
+record of the suspend plan's cells, and the call is `cu(mut ins, plan(b).ftail)`.
