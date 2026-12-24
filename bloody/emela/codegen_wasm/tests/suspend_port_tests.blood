@@ -1,0 +1,131 @@
+/// The port's own checks of the state machines (`emit/suspend.rs`, `emit_machines` and below)
+/// against the oracle. Not a Rust test; see `PORTING.md`.
+///
+/// The bodies and trampolines of the machines are the definitions right after the IR functions,
+/// two per suspending function with suspension points, and the runtime functions follow them, so
+/// they are the `2 * machines` bodies before the first runtime function.
+namespace emela.codegen_wasm.tests.suspend_port
+
+/// Suspending functions with suspension points: straight-line points, an `if` and a recursive call
+/// between them, a loop around one, and a failing operation whose error is handled.
+priv fn programs() -> Vec<(str, str)> {
+    [
+        ("straight", "effect Tick {\n  suspend fn tick() -> Int\n}\n\nhandler Ticks: Tick {\n  suspend fn tick(resume) { resume(1) }\n}\n\nfn work() -> Int uses { Tick } {\n  a = (use Tick).tick()\n  b = (use Tick).tick()\n  a + b\n}\n\nfn main() {\n  with Ticks {\n    dbg(work())\n  }\n}\n"),
+        ("branch", "effect Tick {\n  suspend fn tick() -> Int\n}\n\nhandler Ticks: Tick {\n  suspend fn tick(resume) { resume(3) }\n}\n\nfn total(n: Int) -> Int uses { Tick } {\n  if n == 0 { 0 } else {\n    x = (use Tick).tick()\n    x + total(n - 1)\n  }\n}\n\nfn main() {\n  with Ticks {\n    dbg(total(4))\n  }\n}\n"),
+        ("loop", "effect Tick {\n  suspend fn tick() -> Int\n}\n\nhandler Ticks: Tick {\n  suspend fn tick(resume) { resume(2) }\n}\n\nfn sum(n: Int) -> Int uses { Tick } {\n  loop go(i: 0, acc: 0) {\n    if i == n { acc } else {\n      t = (use Tick).tick()\n      go(i + 1, acc + t)\n    }\n  }\n}\n\nfn main() {\n  with Ticks {\n    dbg(sum(3))\n  }\n}\n"),
+        ("fails", "error Oops\n\neffect Ask {\n  suspend fn ask() -> Int fails Oops\n}\n\nhandler Asks: Ask {\n  suspend fn ask(resume) { resume(5) }\n}\n\nfn work() -> Int uses { Ask } {\n  n = (use Ask).ask() escape { Oops -> 0 }\n  m = (use Ask).ask() escape { Oops -> 1 }\n  n + m\n}\n\nfn main() {\n  with Asks {\n    dbg(work())\n  }\n}\n")
+    ]
+}
+
+/// The Heap IR module of `src`, lowered as [[emela.codegen_wasm.tests.common.build_core]] lowers
+/// it.
+priv fn heap(src: str) -> emela.lir.Module needs { std.r#test.Asserts } {
+    let core = match emela.core.tests.support.try_lower_lowered([("main.emel", src.clone())], .Exported, emela.core.core_sources(), emela.core.bundled_files(), true, .Some("wasm")) {
+        .Ok(lowered) => lowered.module
+        .Err(errors) => {
+            std.r#test.fail_msg("lowering failed: ${std.text.join(errors, "\n")}")
+            emela.core.Module.new()
+        }
+    }
+    match emela.codegen_wasm.lower_to_heap(core, .Main, true, emela.lir.opt.Options.default()) {
+        .Ok(pair) => pair.0
+        .Err(errors) => {
+            std.r#test.fail_msg("WASM compilation failed: ${emela.codegen_wasm.tests.common.messages(errors)}")
+            emela.lir.Module.new(emela.core.Module.new())
+        }
+    }
+}
+
+/// The names of the functions of `m` that are state machines, in reservation order.
+priv fn machine_names(m: emela.lir.Module) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in m.functions {
+        if emela.codegen_wasm.emit.suspend.is_machine(f) {
+            out.push(f.name.clone())
+        }
+    }
+    out
+}
+
+/// The function index of the first runtime function.
+priv fn first_runtime(runtime: [(str, u32)]) -> u32 {
+    let first = std.u32.MAX
+    for r in runtime {
+        first = std.num.min(first, r.1)
+    }
+    first
+}
+
+/// The differences between the machine bodies and trampolines of two core modules.
+priv fn machine_diff(name: str, ours: [u8], theirs: [u8], runtime: [(str, u32)], machines: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let parsed = try {
+        (bwasm.read.parse_module(ours)?, bwasm.read.parse_module(theirs)?)
+    } catch {
+        e => {
+            out.push("$name: a module does not parse: ${e.to_text()}")
+            return out
+        }
+    }
+    let (a, b) = parsed
+    let imported = a.import_list().len().to_u32()
+    let first = first_runtime(runtime)
+    let count = machines.len().to_u32() * 2
+    if first < imported + count {
+        out.push("$name: the machines are not before the runtime")
+        return out
+    }
+    for k in 0..count {
+        let i = (first - count + k - imported).to_u64()
+        let what = if k % 2 == 0 { "body" } else { "trampoline" }
+        let fn_name = machines[(k / 2).to_u64()]
+        let .Some(x) = a.code.get_view(i) else {
+            out.push("$name: no $what of $fn_name in ours")
+            continue
+        }
+        let .Some(y) = b.code.get_view(i) else {
+            out.push("$name: no $what of $fn_name in the oracle's")
+            continue
+        }
+        if x.locals != y.locals {
+            out.push("$name: the locals of the $what of $fn_name differ")
+        }
+        if x.code.instructions != y.code.instructions {
+            out.push("$name: the instructions of the $what of $fn_name differ")
+        }
+    }
+    out
+}
+
+/// A machine whose statements lower to traps still assembles into a valid module: the dispatch,
+/// the frame restore, the edges and the trampolines are well formed.
+@timeout(ms: 600000)
+test "port: the state machines validate" {
+    for p in programs() {
+        let core = emela.codegen_wasm.tests.common.build_core(p.1)
+        emela.codegen_wasm.tests.common.assert_valid(core.module)
+        std.r#test.assert_msg(!machine_names(heap(p.1)).is_empty(), "${p.0} has no state machine")
+    }
+}
+
+/// The machine bodies hold the lowering of their statements (`emit/lower.rs`) and the static
+/// addresses of their frame descriptors, which move with the fiber runtime's statics
+/// (`fiber.prepare`); a trampoline reads `fiber.Plan.run_over`.
+@skip("pending: emit/lower.rs, runtime fiber")
+@timeout(ms: 600000)
+test "port: the state machines match the oracle" {
+    provide { std.sys.Host } {
+        let failures: Vec<str> = []
+        for p in programs() {
+            let core = emela.codegen_wasm.tests.common.build_core(p.1)
+            let theirs = emela.codegen_wasm.tests.common.oracle_core("suspend_port_${p.0}", p.1)?
+            let machines = machine_names(heap(p.1))
+            for d in machine_diff(p.0, core.module, theirs, core.runtime, machines) {
+                failures.push(d.clone())
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}
