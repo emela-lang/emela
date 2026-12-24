@@ -44,3 +44,24 @@ test "port: the index space of a program matches the oracle" {
         }
     }
 }
+
+/// The ported runtime bodies that hold no static address match the oracle's whatever is still
+/// pending before them.
+test "port: the ported runtime bodies match the oracle" {
+    provide { std.sys.Host } {
+        let core = emela.codegen_wasm.tests.common.build_core(HELLO)
+        let theirs = emela.codegen_wasm.tests.common.oracle_core("port_hello", HELLO)?
+        let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
+        let failures: Vec<str> = []
+        for name in ["raise", "defect_take", "defect_resume", "retire", "const_enter", "const_leave"] {
+            for d in diff {
+                if d.ends_with("(runtime $name) differs") {
+                    failures.push(d.clone())
+                }
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}

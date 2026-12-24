@@ -18,7 +18,7 @@ specific to this package.
 | Suspend plan | `emit/suspend.rs` (`Plan`, `used`, `reserve`, `prepare`) | ported; `emit_machines` and below pending |
 | Runtime registration | `emit/runtime/mod.rs` | ported (`emit/runtime.blood`) |
 | Runtime tables and gates | every `FUNCS`, `used`, `implemented`, the `Plan`s | ported in each runtime file |
-| Runtime bodies | `emit/runtime/**` | pending (the subtrees below) |
+| Runtime bodies | `emit/runtime/**` | `defect`, `notes`, `constant` ported (their bodies match the oracle); the rest pending (the subtrees below) |
 | IR lowering | `emit/{mod.rs second half,lower,builtins,runtimeop,values}.rs`, `FnCtx` | pending (phase 2) |
 
 What "ported" means is checked against the oracle: for programs that need nothing pending, the
@@ -60,7 +60,7 @@ to change when it is done.
 
 | Subtree | Files (`emit/runtime/`) | Rust lines |
 |---|---|---|
-| core | `alloc`, `array`, `defect`, `protocol`, `notes`, `constant` | 2,824 |
+| core | `alloc`, `array`, `protocol` (`defect`, `notes`, `constant` are done) | 2,386 |
 | text | `text`, `text/{ascii,bytes,show,string,unicode,unicode_tables}` | 4,300 |
 | number | `number`, `number/{numeric,option,unsigned}`, `number/float`, `number/float/{display,limbs,parse}` | 3,071 |
 | wasi | `wasi`, `wasi/{args,canon,clock,console,env,host,http,random,tcp}`, `wasi/fs`, `wasi/fs/{dir,ops,stream}` | 5,259 |

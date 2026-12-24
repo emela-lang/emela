@@ -4,14 +4,7 @@
 /// and `defect_resume`: bit 0 marks a const's self-reference defect (spec 5.6), and the bits above
 /// it are the address of the location of a failed assert (`raise_at`, spec 13.2), a static String,
 /// whose address is a multiple of 8.
-///
-/// Pending: the port of `emit/runtime/defect.rs`. This file has what other files call (the
-/// registration tables, the gates and the shared types); the bodies are pending, see
-/// `emela/codegen_wasm/PORTING.md`.
 namespace emela.codegen_wasm.emit.runtime.defect
-
-/// The Rust file this one ports, for `emela.codegen_wasm.emit.runtime.pending_body`.
-priv const FILE: str = "defect.rs"
 
 /// The runtime functions of the module, in index order (Rust `FUNCS`).
 pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
@@ -26,11 +19,217 @@ pub fn funcs() -> Vec<emela.codegen_wasm.emit.runtime.Sig> {
 
 /// The locals of the runtime function `name` after its parameters.
 pub fn locals(name: str) -> Vec<(u32, bwasm.ValType)> {
-    // pending: port emit/runtime/defect.rs
-    []
+    match name {
+        "raise" => emela.codegen_wasm.emit.runtime.i32s(2)
+        "raise_at" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "defect_take" => emela.codegen_wasm.emit.runtime.i32s(1)
+        "defect_resume" => emela.codegen_wasm.emit.runtime.i32s(2)
+        _ => []
+    }
 }
 
 /// Emits the body of the runtime function `name`; false if the module has no such function.
 pub fn emit(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, name: str, mut ins: bwasm.Sink) -> bool {
-    emela.codegen_wasm.emit.runtime.pending_body(mut b, mut ins, FILE)
+    match name {
+        "raise" => raise(mut b, mut ins)
+        "raise_at" => raise_at(mut b, mut ins)
+        "defect_take" => defect_take(mut b, mut ins)
+        "defect_resume" => defect_resume(mut b, mut ins)
+        "retire" => retire(mut b, mut ins)
+        _ => return false
+    }
+    true
+}
+
+// ---- defects ----
+
+/// The static `interrupted` value of the suspend runtime, when the program has one.
+///
+/// The value is compared by pointer, like the C runtime's `em_is_interrupted`: the interruption is
+/// not a string, so it must never take part in a defect note. A release that ends in a defect
+/// while the run unwinds as interrupted replaces it (spec 14.4).
+priv fn interrupted(b: emela.codegen_wasm.emit.Builder) -> Option<u32> {
+    if b.sus is .Some(plan) {
+        .Some(plan.interrupted)
+    } else {
+        .None
+    }
+}
+
+/// Emits `G_DEFECT` and a test of whether it is an interruption (a static one, or a scope's).
+priv fn pending_interrupted(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) -> bool {
+    if b.fiber_plan.is_some() {
+        ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+        let f = b.rt("fb_is_interrupted")
+        ins.call(f)
+        true
+    } else if interrupted(b) is .Some(value) {
+        ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+        ins.i32_const(value.to_i32())
+        ins.i32_eq()
+        true
+    } else {
+        false
+    }
+}
+
+/// Emits `local` and a test of whether it is an interruption.
+priv fn local_interrupted(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, local: u32) -> bool {
+    if b.fiber_plan.is_some() {
+        ins.local_get(local)
+        let f = b.rt("fb_is_interrupted")
+        ins.call(f)
+        true
+    } else if interrupted(b) is .Some(value) {
+        ins.local_get(local)
+        ins.i32_const(value.to_i32())
+        ins.i32_eq()
+        true
+    } else {
+        false
+    }
+}
+
+priv fn raise(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let first: u32 = 1
+    let note_local: u32 = 2
+    let dup = emela.codegen_wasm.emit.runtime.rt(mut b, "dup")
+    let drop = emela.codegen_wasm.emit.runtime.rt(mut b, "drop")
+    let note = emela.codegen_wasm.emit.runtime.rt(mut b, "note_release")
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.local_get(0)
+    ins.call(dup)
+    ins.local_get(0)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.else_()
+    if pending_interrupted(mut b, mut ins) {
+        // Unwinding as interrupted: the new defect replaces the interruption (spec 14.4).
+        ins.if_(.Empty)
+        // The interruption is a counted value since `suspend` records it; release it.
+        ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+        ins.call(drop)
+        ins.local_get(0)
+        ins.call(dup)
+        ins.local_get(0)
+        ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+        ins.return_()
+        ins.end()
+    }
+    // A defect raised while one is already pending (spec 14.4): the first stays the result and the
+    // later one becomes a note of it. `local 0` stays the caller's. The note keeps the first's
+    // self-reference marker (`aux`), so replacing the slot cannot lose it.
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_set(first)
+    ins.local_get(first)
+    ins.local_get(0)
+    ins.call(note)
+    ins.local_set(note_local)
+    ins.local_get(note_local)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_get(first)
+    ins.call(drop)
+    ins.end()
+}
+
+/// `(message, location) -> ()`: raises a failed assert's defect, a copy of the message whose `aux`
+/// is the location, so that marking it cannot affect another use of the message.
+priv fn raise_at(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let d: u32 = 2
+    let empty = b.string_literal([])
+    ins.local_get(0)
+    ins.i32_const(empty.to_i32())
+    let append = emela.codegen_wasm.emit.runtime.rt(mut b, "str_append")
+    ins.call(append)
+    ins.local_set(d)
+    ins.local_get(d)
+    ins.local_get(1)
+    ins.i32_store(emela.codegen_wasm.emit.mem(4, 4))
+    ins.local_get(d)
+    let raise = emela.codegen_wasm.emit.runtime.rt(mut b, "raise")
+    ins.call(raise)
+    ins.local_get(d)
+    let drop = emela.codegen_wasm.emit.runtime.rt(mut b, "drop")
+    ins.call(drop)
+}
+
+priv fn defect_take(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_set(0)
+    ins.i32_const(0)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    // With nothing pending the result is an empty string, so `defect_resume` always gets a defect
+    // to put back or to add a note to.
+    ins.local_get(0)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    ins.i64_const(0)
+    let new = emela.codegen_wasm.emit.runtime.rt(mut b, "str_new")
+    ins.call(new)
+    ins.local_set(0)
+    ins.end()
+    ins.local_get(0)
+}
+
+priv fn defect_resume(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let later: u32 = 1
+    let note_local: u32 = 2
+    let drop = emela.codegen_wasm.emit.runtime.rt(mut b, "drop")
+    let note = emela.codegen_wasm.emit.runtime.rt(mut b, "note_release")
+    ins.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_set(later)
+    ins.local_get(0)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_get(later)
+    ins.i32_eqz()
+    ins.if_(.Empty)
+    // Nothing was raised by the cleanup.
+    ins.return_()
+    ins.end()
+    if local_interrupted(mut b, mut ins, 0) {
+        // The pending defect was the interruption: whatever the cleanup raised replaces it (spec
+        // 14.4). The interruption is a counted value and is released.
+        ins.if_(.Empty)
+        ins.local_get(0)
+        ins.call(drop)
+        ins.local_get(later)
+        ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+        ins.return_()
+        ins.end()
+    }
+    if local_interrupted(mut b, mut ins, later) {
+        // An interruption raised by the cleanup is no note of the first (spec 14.4), and is
+        // released.
+        ins.if_(.Empty)
+        ins.local_get(later)
+        ins.call(drop)
+        ins.return_()
+        ins.end()
+    }
+    // A defect raised while the first unwound (spec 14.4): the first (`local 0`) stays the result,
+    // and the later one is appended to its message as a note. The note keeps the first's
+    // self-reference marker (`aux`).
+    ins.local_get(0)
+    ins.local_get(later)
+    ins.call(note)
+    ins.local_set(note_local)
+    ins.local_get(note_local)
+    ins.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    ins.local_get(0)
+    ins.call(drop)
+    ins.local_get(later)
+    ins.call(drop)
+}
+
+priv fn retire(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink) {
+    let dup = emela.codegen_wasm.emit.runtime.rt(mut b, "dup")
+    let drop = emela.codegen_wasm.emit.runtime.rt(mut b, "drop")
+    // Remember the name for the note of a release that fails while another defect unwinds.
+    ins.local_get(1)
+    ins.call(dup)
+    ins.global_get(emela.codegen_wasm.emit.G_LAST_RETIRED)
+    ins.call(drop)
+    ins.local_get(1)
+    ins.global_set(emela.codegen_wasm.emit.G_LAST_RETIRED)
 }
