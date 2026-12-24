@@ -195,8 +195,8 @@ priv fn cmp_idents(a: str, b: str) -> Ordering {
     for i in 0..n {
         let x = xs[i]
         let y = ys[i]
-        let xn = std.num.parse_u64(x) catch { _ => std.u64.MAX }
-        let yn = std.num.parse_u64(y) catch { _ => std.u64.MAX }
+        let xn = std.num.parse_u64(x) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
+        let yn = std.num.parse_u64(y) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
         let x_num = xn != std.u64.MAX || x == "18446744073709551615"
         let y_num = yn != std.u64.MAX || y == "18446744073709551615"
         let o = if x_num && y_num {

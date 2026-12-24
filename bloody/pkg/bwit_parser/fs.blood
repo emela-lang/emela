@@ -1,0 +1,109 @@
+namespace bwit_parser
+
+// `resolve/fs.rs`: packages read from the file system. A directory is one package made of its
+// `*.wit` files, with its dependencies in `deps/` (each a directory or a single `.wit` file).
+// Encoded packages (`.wasm`, `.wat`) are not read: decoding is not part of this port.
+
+priv fn io_message(e: std.sys.IoError) -> str {
+    "${e}"
+}
+
+/// The entries of `dir` sorted by name, or a failure with `context`.
+priv fn sorted_entries(dir: str, context: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { Error } {
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { .. } => fail Error.message("failed to read directory").context(context)
+    }
+    entries.sort_by { a, b => a.name.cmp(b.name) }
+    entries
+}
+
+/// The `*.wit` files directly in `dir`, as one source map (`SourceMap::push_dir`).
+priv fn source_map_of_dir(dir: str) -> SourceMap needs { std.sys.Fs } fails { Error } {
+    let map = SourceMap.new()
+    let cx = "failed to read directory ${debug_str(dir)}"
+    for e in sorted_entries(dir, cx)? {
+        if e.kind == std.sys.FileKind.Dir {
+            continue
+        }
+        if !e.name.ends_with(".wit") {
+            continue
+        }
+        let path = std.path.join(dir, e.name)
+        let text = std.sys.Fs.read_text(path) catch {
+            _ => fail Error.message("failed to read file ${debug_str(path)}")
+        }
+        map.push_str(path, text)
+    }
+    map
+}
+
+/// Adds the package at `path`: a directory with its `deps/`, or a single file (`push_path`).
+pub fn Resolve.push_path(mut r: Resolve, path: str) -> PackageId needs { std.sys.Fs } fails { Error } {
+    let is_dir = (try std.sys.Fs.list(path)).is_ok()
+    if is_dir {
+        r.push_dir(path) catch {
+            e => fail e.context("failed to resolve directory while parsing WIT for path [$path]")
+        }
+    } else {
+        r.push_file(path)?
+    }
+}
+
+/// Adds the package in directory `path` and its dependencies in `path/deps` (`push_dir`).
+pub fn Resolve.push_dir(mut r: Resolve, path: str) -> PackageId needs { std.sys.Fs } fails { Error } {
+    let top_map = source_map_of_dir(path) catch {
+        e => fail e.context("failed to parse package: $path")
+    }
+    let top = r.parse_source_map(top_map) catch {
+        e2 => fail e2.context("failed to parse package: $path")
+    }
+    let deps_dir = std.path.join(path, "deps")
+    let deps = r.parse_deps_dir(deps_dir) catch {
+        e3 => fail e3.context("failed to parse dependency directory: $deps_dir")
+    }
+    r.push_groups(top, deps) catch {
+        e4 => fail Error.from_resolve(e4)
+    }
+}
+
+priv fn Resolve.parse_deps_dir(mut r: Resolve, path: str) -> Vec<UnresolvedPackageGroup> needs { std.sys.Fs } fails { Error } {
+    let ret: Vec<UnresolvedPackageGroup> = []
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return ret
+    }
+    for e in sorted_entries(path, "failed to read directory")? {
+        let p = std.path.join(path, e.name)
+        if e.kind == std.sys.FileKind.Dir {
+            let map = source_map_of_dir(p) catch {
+                err => fail err.context("failed to parse package: $p")
+            }
+            let g = r.parse_source_map(map) catch {
+                err2 => fail err2.context("failed to parse package: $p")
+            }
+            ret.push(g)
+        } else if e.name.ends_with(".wit") {
+            ret.push(r.parse_file(p)?)
+        }
+    }
+    ret
+}
+
+priv fn Resolve.parse_file(mut r: Resolve, path: str) -> UnresolvedPackageGroup needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch {
+        _ => fail Error.message("failed to read path for WIT [$path]")
+    }
+    let text = std.text.from_utf8(bytes) catch {
+        _ => fail Error.message("input file is not valid utf-8 [$path]")
+    }
+    let map = SourceMap.new()
+    map.push_str(path, text)
+    r.parse_source_map(map)?
+}
+
+/// Adds the package in the file `path` (`push_file`).
+pub fn Resolve.push_file(mut r: Resolve, path: str) -> PackageId needs { std.sys.Fs } fails { Error } {
+    let group = r.parse_file(path)?
+    r.push_group(group) catch {
+        e => fail Error.from_resolve(e)
+    }
+}

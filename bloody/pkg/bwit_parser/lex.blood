@@ -590,11 +590,12 @@ pub fn Tokenizer.next_raw(mut t: Tokenizer) -> Option<(Span, Token)> fails { Lex
 /// Consumes `expected` if it is the next token.
 pub fn Tokenizer.eat(mut t: Tokenizer, expected: Token) -> bool fails { LexError } {
     let save = t.pos
-    if t.next()? is .Some((_, found)) && found == expected {
-        return true
+    let next = t.next()?
+    let matched = if next is .Some((_, found)) { found == expected } else { false }
+    if !matched {
+        t.pos = save
     }
-    t.pos = save
-    false
+    matched
 }
 
 /// Consumes the next token, which must be `expected`, and answers its span.

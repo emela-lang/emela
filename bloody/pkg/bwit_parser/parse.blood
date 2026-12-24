@@ -129,7 +129,7 @@ priv fn parse_nested_package(mut t: Tokenizer, move docs: ast.Docs, attributes: 
 }
 
 priv fn parse_decl_list_until(mut t: Tokenizer, end: Option<Token>, depth: u64) -> ast.DeclList fails { ParseError } {
-    let items: Vec<ast.AstItem> = []
+    let items: Vec<ast.Item> = []
     let docs = docs_of(mut t)?
     loop {
         match end {
@@ -150,7 +150,7 @@ priv fn parse_decl_list_until(mut t: Tokenizer, end: Option<Token>, depth: u64) 
     ast.DeclList { items }
 }
 
-priv fn parse_ast_item(mut t: Tokenizer, docs: ast.Docs, depth: u64) -> ast.AstItem fails { ParseError } {
+priv fn parse_ast_item(mut t: Tokenizer, docs: ast.Docs, depth: u64) -> ast.Item fails { ParseError } {
     let attributes = parse_attributes(mut t)?
     let next = peek(mut t)?
     if next is .Some((_, tok)) {
@@ -734,7 +734,7 @@ priv fn parse_type(mut t: Tokenizer, depth: u64) -> ast.Type fails { ParseError 
                 if number is .Some((nspan, ntok)) && ntok == Token.Integer {
                     let text = t.get_span(nspan)
                     let n = std.num.parse_u64(text) catch {
-                        _ => std.u64.MAX
+                        std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX
                     }
                     if n > std.u32.MAX.to_u64() {
                         fail ParseError.syntax(nspan, "invalid list size: number too large to fit in target type")
@@ -870,13 +870,13 @@ pub enum ParsedUsePath {
 /// Parses `a`, `a:b/c` or `a:b/c@1.2.3` (`parse_use_path`).
 pub fn parse_use_path(s: str) -> ParsedUsePath fails { Error } {
     let t = Tokenizer.new(s, 0) catch {
-        e => fail Error.of_parse(ParseError.Lex(e))
+        e => fail Error.from_parse(ParseError.Lex(e))
     }
     let path = parse_use_path_ast(mut t) catch {
-        e => fail Error.of_parse(e)
+        e => fail Error.from_parse(e)
     }
     let rest = t.next() catch {
-        e3 => fail Error.of_parse(ParseError.Lex(e3))
+        e3 => fail Error.from_parse(ParseError.Lex(e3))
     }
     if rest.is_some() {
         fail Error.message("trailing tokens in path specifier")

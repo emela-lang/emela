@@ -234,7 +234,7 @@ pub struct Enum {
 }
 
 /// `result<ok, err>` (`Result_`).
-@derive(Eq, Hash)
+@derive(Copy, Eq, Hash)
 pub struct ResultType {
     pub ok: Option<Type>
     pub err: Option<Type>

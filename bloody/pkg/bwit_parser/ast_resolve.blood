@@ -1529,7 +1529,7 @@ pub fn SourceMap.parse_group(map: SourceMap) -> UnresolvedPackageGroup fails { P
             e => fail ParseError.Lex(e)
         }
         let file = parse_package_file(mut t)?
-        let kept: Vec<ast.AstItem> = []
+        let kept: Vec<ast.Item> = []
         for item in move file.decl_list.items {
             match move item {
                 .Package(nested_pkg) => {

@@ -6,10 +6,8 @@ namespace bwit_parser
 // selected world and the SHA-256 of the `serde_json` dump of every combination, and the full
 // dump of the largest one, come from the Rust crate (see README.md).
 
-priv fn read_fixture(name: str) -> str needs { std.sys.Fs } {
-    std.sys.Fs.read_text(binsta.locate("bwit_parser/testdata/$name")) catch {
-        _ => ""
-    }
+priv fn read_fixture(name: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text(binsta.locate("bwit_parser/testdata/$name"))?
 }
 
 /// The world text of a combination: `bits` selects the environment (1), random (2), system clock
@@ -43,12 +41,28 @@ priv fn world_source(world: str, bits: u64) -> str {
     "$before$trimmed$after"
 }
 
-priv fn resolve_combination(bits: u64) -> (Resolve, WorldId) needs { std.sys.Fs } fails { Error } {
-    let r = Resolve.new()
+/// The vendored WIT: the six dependency packages in the order they are pushed, and the two
+/// worlds.
+priv struct Wit {
+    deps: Vec<(str, str)>
+    command: str
+    service: str
+}
+
+priv fn read_wit() -> Wit needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let deps: Vec<(str, str)> = []
     for dep in ["random", "clocks", "sockets", "filesystem", "cli", "http"] {
-        let _ = r.push_str("deps/$dep.wit", read_fixture("wit/deps/$dep.wit"))?
+        deps.push(("deps/$dep.wit", read_fixture("wit/deps/$dep.wit")?))
     }
-    let world = if bits & 32 != 0 { read_fixture("wit/service.wit") } else { read_fixture("wit/emela.wit") }
+    Wit { deps, command: read_fixture("wit/emela.wit")?, service: read_fixture("wit/service.wit")? }
+}
+
+priv fn resolve_combination(wit: Wit, bits: u64) -> (Resolve, WorldId) fails { Error } {
+    let r = Resolve.new()
+    for d in wit.deps {
+        let _ = r.push_str(d.0, d.1)?
+    }
+    let world = if bits & 32 != 0 { wit.service } else { wit.command }
     let pkg = r.push_str("emela.wit", world_source(world, bits))?
     let name = if bits & 32 != 0 { "service" } else { "emela" }
     let w = r.select_world([pkg], .Some(name))?
@@ -72,9 +86,9 @@ priv fn sha256_hex(s: str) -> str {
 
 test "the largest combination resolves to the same JSON as wit-parser" {
     provide { std.sys.Host } {
-        let (r, _) = resolve_combination(63)?
+        let (r, _) = resolve_combination(read_wit()?, 63)?
         let got = r.to_json()
-        let want = read_fixture("resolve-63.json")
+        let want = read_fixture("resolve-63.json")?
         assert want.len() > 200000 && got.len() == want.len()
         let m = binsta.first_mismatch(want, got)
         if m is .Some(x) {
@@ -86,7 +100,8 @@ test "the largest combination resolves to the same JSON as wit-parser" {
 
 test "every combination selects the same world and resolves to the same JSON" {
     provide { std.sys.Host } {
-        let table = read_fixture("resolve.txt")
+        let table = read_fixture("resolve.txt")?
+        let wit = read_wit()?
         let failures: Vec<str> = []
         for line in table.lines() {
             if line.is_empty() {
@@ -96,7 +111,7 @@ test "every combination selects the same world and resolves to the same JSON" {
             let bits = std.num.parse_u64(cols[0])?
             let world = std.num.parse_u64(cols[1])?
             let digest = cols[2]
-            let res = try resolve_combination(bits)
+            let res = try resolve_combination(wit, bits)
             match res {
                 .Ok((r, w)) => {
                     if w.index() != world {
