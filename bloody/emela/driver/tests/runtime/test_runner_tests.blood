@@ -1,8 +1,7 @@
 /// The `emela test` path (spec chapter 13). Hand-built Core IR test functions stand in for the
 /// type checking results, and results and exit codes are checked through codegen-js and node.
 ///
-/// The Rust harness runs the location tests on every target (`run_everywhere`); the Wasm backend
-/// is not ported, so here they run on JS and C.
+/// The location tests run on every target whose tool starts (`run_everywhere`).
 namespace emela.driver.tests.runtime.test_runner
 
 /// A frontend that returns hand-built test IR in place of the type checking results.
@@ -270,8 +269,7 @@ priv struct Everywhere {
 
 /// Runs the tests of `input` with the `emela test` frontend on every target, checks that they
 /// print the same and give the same results, and returns the JS output and each result's
-/// locations. The Wasm backend is not ported (`// not ported yet: the Wasm run of run_on`), so the
-/// tests run on JS and, when cc starts, C.
+/// locations. A target whose tool (the C compiler, wasmtime) cannot start is skipped.
 priv fn run_everywhere(name: str, files: Vec<(str, str)>, input: emela.driver.Input) -> Everywhere needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError } {
     run_everywhere_with(name, files, input, .Plain)?
 }
@@ -295,22 +293,43 @@ priv fn starts(program: str, args: [str]) -> bool needs { std.sys.Process, std.s
 
 /// [[emela.driver.tests.runtime.test_runner.run_everywhere]] with another reporter.
 priv fn run_everywhere_with(name: str, files: Vec<(str, str)>, input: emela.driver.Input, reporter: emela.driver.Reporter) -> Everywhere needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError } {
-    let first = run_on_target(name, files, input, reporter, .Js)?
-    let (cc, flags) = emela.driver.cc_command()
-    if starts(cc, flags) {
-        let c = run_on_target(name, files, input, reporter, .Native)?
-        if c.out != first.out {
-            std.r#test.fail_msg("native: the output differs from JS:\n${c.out}\nJS:\n${first.out}")
+    let first: Option<Everywhere> = .None
+    let targets: Vec<emela.driver.Target> = [.Js, .Native, .Wasm]
+    for target in targets {
+        let .Some(ran) = run_on_target(name, files, input, reporter, target)? else {
+            continue
         }
-        if c.locations != first.locations {
-            std.r#test.fail_msg("native: the locations differ from JS")
+        let label = target.name()
+        match first {
+            .None => first = .Some(ran)
+            .Some(js) => {
+                if ran.out != js.out {
+                    std.r#test.fail_msg("$label: the output differs from JS:\n${ran.out}\nJS:\n${js.out}")
+                }
+                if ran.locations != js.locations {
+                    std.r#test.fail_msg("$label: the locations differ from JS")
+                }
+            }
         }
     }
-    first
+    let .Some(js) = first else {
+        std.r#test.fail_msg("the JS target always runs")
+        return Everywhere { out: "", locations: [] }
+    }
+    js
 }
 
-/// Runs the tests on JS or on C (`CoreC.default()`, as Rust's `run_on`).
-priv fn run_on_target(name: str, files: Vec<(str, str)>, input: emela.driver.Input, reporter: emela.driver.Reporter, target: emela.driver.Target) -> Everywhere needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError } {
+/// Runs the tests on one target with the `emela test` frontend (the Rust `run_on`; C with
+/// `CoreC.default()`): `.None` when the target's tool (the C compiler, wasmtime) cannot start.
+priv fn run_on_target(name: str, files: Vec<(str, str)>, input: emela.driver.Input, reporter: emela.driver.Reporter, target: emela.driver.Target) -> Option<Everywhere> needs { std.sys.Host, std.r#test.Asserts } fails { std.sys.IoError } {
+    if target == .Native {
+        let (cc, flags) = emela.driver.cc_command()
+        if !starts(cc, flags) {
+            return .None
+        }
+    } else if target == .Wasm && !starts(emela.driver.wasmtime_program(), []) {
+        return .None
+    }
     let label = target.name()
     let dir = std.r#test.TempDir.with_prefix("emela-driver-test-$name-$label")?
     defer std.r#test.TempDir.close_quiet(move dir)
@@ -322,10 +341,11 @@ priv fn run_on_target(name: str, files: Vec<(str, str)>, input: emela.driver.Inp
             output: .Capture
             reporter
         }
-        let tested = if target == .Native {
-            provide { emela.driver.TestBackend.C(emela.driver.CoreC.default()) } { emela.driver.r#test(input, mut emela.driver.LowerTests.default().with_target(target), options) { _ => {} } }
-        } else {
-            provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut emela.driver.LowerTests.default().with_target(target), options) { _ => {} } }
+        let frontend = emela.driver.LowerTests.default().with_target(target)
+        let tested = match target {
+            .Js => provide { emela.driver.TestBackend.Js } { emela.driver.r#test(input, mut frontend, options) { _ => {} } }
+            .Native => provide { emela.driver.TestBackend.C(emela.driver.CoreC.default()) } { emela.driver.r#test(input, mut frontend, options) { _ => {} } }
+            .Wasm => provide { emela.driver.TestBackend.Wasm(emela.driver.CoreWasm.default()) } { emela.driver.r#test(input, mut frontend, options) { _ => {} } }
         }
         let out = std.sys.Stdio.Capture.stdout_text() ?? "<bad utf8>"
         if tested.analysis.has_errors() {
@@ -341,7 +361,7 @@ priv fn run_on_target(name: str, files: Vec<(str, str)>, input: emela.driver.Inp
         } else {
             std.r#test.fail_msg("$label: no report")
         }
-        Everywhere { out, locations }
+        .Some(Everywhere { out, locations })
     }
 }
 
