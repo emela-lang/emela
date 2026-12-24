@@ -1,0 +1,839 @@
+/// Diagnostic-linked edits. All locations refer to the current analysis snapshot.
+namespace emela.driver
+
+/// The quick fixes of the diagnostics of the snapshot that touch `range` in `file`.
+priv fn quickfixes(program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId, file: FileId, range: bcst.TextRange) -> Vec<CodeAction> {
+    let text: str = analysis.sources.file(file).text().to_owned()
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let tree = parse.source_file()
+    let root = parse.syntax()
+    let actions: Vec<CodeAction> = []
+    for diagnostic in analysis.diagnostics {
+        let .Some(.Span(span)) = diagnostic.location else {
+            continue
+        }
+        if span.file != file || !quickfix_touches(span.range, range) {
+            continue
+        }
+        let c: str = match diagnostic.code {
+            .Some(c) => c.clone()
+            .None => ""
+        }
+        let r = span.range
+        let edits: Option<(str, Vec<(bcst.TextRange, str)>)> = if c == emela.driver.code.NON_EXHAUSTIVE_MATCH {
+            quickfix_missing_arms(program, analysis, module, r, tree, t, text)
+        } else if c == emela.driver.code.INCOMPLETE_IMPL {
+            impls_insert_stubs(program.hir, module, r, tree, t, text)
+        } else if c == emela.driver.code.UNDECLARED_ERRORS || c == emela.driver.code.UNDECLARED_EFFECTS {
+            quickfix_extend_annotation(program, analysis, module, diagnostic, tree, t)
+        } else if c == quickfix_syntax_code(.OldImplHead) {
+            quickfix_old_impl_head(root, t, r)
+        } else if c == quickfix_syntax_code(.OldHandlerHead) {
+            quickfix_old_handler_head(root, t, r)
+        } else if c == quickfix_syntax_code(.OldLambda) {
+            quickfix_old_lambda(root, t, r)
+        } else if c == quickfix_syntax_code(.OldUseClause) {
+            quickfix_old_uses_clause(root, t, r)
+        } else if c == quickfix_syntax_code(.GuardAfterIf) {
+            quickfix_guard_after_if(root, t, r)
+        } else if c == emela.driver.code.DEPRECATED_USE {
+            quickfix_deprecated_use(root, t, diagnostic, r)
+        } else if c == emela.driver.code.DEPRECATED_HANDLER_NAME_AS_VALUE || c == emela.driver.code.HANDLER_NAME_AS_VALUE {
+            quickfix_handler_name_to_self(root, t, r)
+        } else if c == emela.driver.code.UNUSED_TYPE_PARAM {
+            quickfix_unused_type_param(program, module, r, root, t)
+        } else if c == emela.driver.code.MISSING_HANDLER_OPS {
+            handlers_missing_operations(program, module, r, root, t, text)
+        } else if c == emela.driver.code.MISSING_INIT {
+            handlers_missing_init(program.hir, module, r, root, t, text)
+        } else if c == emela.driver.code.UNREACHABLE_MATCH_ARM {
+            cleanup_unreachable_arm(root, t, r, text)
+        } else if c == emela.driver.code.UNUSED_DERIVE {
+            cleanup_unused_derive(root, t, r, text)
+        } else {
+            .None
+        }
+        if edits is .Some((title, list)) {
+            actions.push(quickfix_fix(title, diagnostic, list))
+        }
+        if c == emela.driver.code.MISSING_PATTERN_FIELDS {
+            for f in cleanup_missing_pattern_fields(program, module, r, root, t) {
+                actions.push(quickfix_fix(f.0, diagnostic, f.1))
+            }
+        }
+        if c == emela.driver.code.UNDEFINED_NAME {
+            for a in quickfix_imports(program, analysis, module, diagnostic, r, tree, t) {
+                actions.push(a.clone())
+            }
+        }
+        if (c == emela.driver.code.UNDEFINED_NAME || c == emela.driver.code.UNDEFINED_MEMBER) && quickfix_nearby_name(program, analysis, file, r) is .Some(name) {
+            actions.push(quickfix_fix("Replace with `${name}`", diagnostic, [(r, name)]))
+        }
+    }
+    actions
+}
+
+/// The code of a syntax diagnostic (the Rust `DiagnosticCode::X.as_str()`).
+priv fn quickfix_syntax_code(c: emela.syntax.DiagnosticCode) -> str {
+    c.as_str()
+}
+
+priv fn quickfix_fix(title: str, diagnostic: Diagnostic, edits: Vec<(bcst.TextRange, str)>) -> CodeAction {
+    CodeAction { title: title.clone(), kind: .QuickFix, diagnostics: [diagnostic.clone()], edits: edits.clone() }
+}
+
+/// `impl Show for User` -> `impl User: Show` (E1402, spec 10.2).
+priv fn quickfix_old_impl_head(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .ImplDecl {
+            continue
+        }
+        if emela.syntax.rewrite.old_impl_head(t, n) is .Some(old) && old.range == range {
+            return .Some(("Rewrite as `${old.head}`", [(old.range, old.head.clone())]))
+        }
+    }
+    .None
+}
+
+/// `handler H implements E` -> `handler H: E` (E1403, spec 8.4).
+priv fn quickfix_old_handler_head(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .HandlerDecl {
+            continue
+        }
+        if emela.syntax.rewrite.old_handler_head(t, n) is .Some(old) && old.implements.text_range(t) == range {
+            return .Some(("Rewrite as `${old.head}`", [(old.range, ":")]))
+        }
+    }
+    .None
+}
+
+/// `fn(x) { x + 1 }` -> `|x| x + 1` (E1405, `[fn.decl]`). The diagnostic covers `fn` and the
+/// parameter list; the edit replaces the whole function.
+priv fn quickfix_old_lambda(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .LambdaExpr || n.text_range(t).start != range.start {
+            continue
+        }
+        if emela.syntax.rewrite.old_lambda(t, n) is .Some(old) {
+            return .Some(("Rewrite as `${old.head} ...`", [(old.range, old.text.clone())]))
+        }
+    }
+    .None
+}
+
+/// `use Db` -> `uses { Db }` (E1404, `[lsp.code-action]`). The diagnostic points at `use`; the
+/// whole clause is replaced with its canonical form.
+priv fn quickfix_old_uses_clause(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .UsesClause {
+            continue
+        }
+        if emela.syntax.rewrite.old_uses_clause(t, n) is .Some(old) && old.keyword.text_range(t) == range {
+            return .Some(("Rewrite as `${old.uses}`", [(n.text_range(t), old.uses.clone())]))
+        }
+    }
+    .None
+}
+
+/// `Some(x) if x > 0` -> `Some(x) where x > 0` (W1401, `[lsp.code-action]`). The diagnostic
+/// points at `if`, which is replaced.
+priv fn quickfix_guard_after_if(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for n in root.descendants(t) {
+        if n.kind(t) != .MatchGuard || !n.text_range(t).contains_range(range) {
+            continue
+        }
+        if emela.syntax.rewrite.guard_after_if(t, n) is .Some(keyword) && keyword.text_range(t) == range {
+            return .Some(("Replace `if` with `where`", [(keyword.text_range(t), "where")]))
+        }
+    }
+    .None
+}
+
+/// A type parameter that does not appear in the type of its fn (W3002, `[lsp.code-action]`) is
+/// removed with its bound and the `,` next to it, and the brackets with it when it is the only
+/// one. Not offered when it is named in the body of the fn: removing it would make that
+/// annotation E2101.
+priv fn quickfix_unused_type_param(program: TypedProgram, module: emela.resolve.ModuleId, range: bcst.TextRange, root: emela.syntax.SyntaxNode, t: bcst.Tree) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let span = emela.resolve.hir.Span { module, range }
+    let param: Option<emela.resolve.hir.DefId> = .None
+    for d in program.hir.defs.ids() {
+        let data = program.hir.def(d)
+        if data.kind == .TypeParam && data.span == .Some(span) {
+            param = .Some(d)
+            break
+        }
+    }
+    let .Some(param) = param else {
+        return .None
+    }
+    let found = false
+    let body: Option<emela.resolve.hir.ExprId> = .None
+    for def in program.hir.defs.ids() {
+        let item: Option<emela.resolve.hir.FnItem> = match program.hir.item(def) {
+            .Some(.Fn(item)) | .Some(.TraitFn(item)) => .Some(item.clone())
+            _ => .None
+        }
+        let .Some(item) = item else {
+            continue
+        }
+        let has = for tp in item.sig.type_params {
+            if tp.def == param {
+                break true
+            }
+        } else {
+            false
+        }
+        if has {
+            found = true
+            body = item.body
+            break
+        }
+    }
+    if !found {
+        return .None
+    }
+    if body is .Some(body) {
+        let b = program.hir.expr(body).span
+        for r in program.hir.refs {
+            if r.target == .Def(param) && r.span.module == b.module && b.range.contains_range(r.span.range) {
+                return .None
+            }
+        }
+    }
+    let node: Option<emela.syntax.SyntaxNode> = for n in root.descendants(t) {
+        if n.kind(t) == .TypeParam && n.text_range(t).start == range.start {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(node) = node else {
+        return .None
+    }
+    let .Some(list) = node.parent(t) else {
+        return .None
+    }
+    if list.kind(t) != .TypeParamList {
+        return .None
+    }
+    let params: Vec<emela.syntax.SyntaxNode> = []
+    for n in list.children(t) {
+        if n.kind(t) == .TypeParam {
+            params.push(n)
+        }
+    }
+    let at: Option<u64> = for i in 0..params.len() {
+        if params[i] == node {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(at) = at else {
+        return .None
+    }
+    let removed = if params.len() == 1 {
+        list.text_range(t)
+    } else if at + 1 < params.len() {
+        bcst.TextRange.new(node.text_range(t).start, params[at + 1].text_range(t).start)
+    } else if at > 0 {
+        bcst.TextRange.new(params[at - 1].text_range(t).end, node.text_range(t).end)
+    } else {
+        return .None
+    }
+    .Some(("Remove type parameter `${program.hir.def(param).name}`", [(removed, "")]))
+}
+
+/// `use E` written as an expression (W4401, `[effect.use]`), rewritten to an effect alias when
+/// the help names one: name resolution gives that help only where the alias means the same.
+///
+/// - `x = use E` -> `x <- E`.
+/// - `(use E).op(...)` -> `a.op(...)`, with `a <- E` inserted before the statement of the
+///   innermost block that contains it. An effect alias resolves at the call, so the call reaches
+///   the same handler wherever the alias is declared in the function. If the name is taken in the
+///   function, a number is added to it.
+priv fn quickfix_deprecated_use(root: emela.syntax.SyntaxNode, t: bcst.Tree, diagnostic: Diagnostic, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let help: Option<str> = for n in diagnostic.notes {
+        if n.starts_with("help: ") {
+            break .Some(n[6..].clone())
+        }
+    } else {
+        .None
+    }
+    let .Some(help) = help else {
+        return .None
+    }
+    let use_expr: Option<emela.syntax.SyntaxNode> = for n in root.descendants(t) {
+        if n.kind(t) == .UseExpr && n.text_range(t) == range {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(use_expr) = use_expr else {
+        return .None
+    }
+    let written: str = use_expr.text(t).to_owned()
+    while written.starts_with("use") {
+        written = written[3..].clone()
+    }
+    let effect: str = written.trim()
+    if !help.contains(" before the statement") {
+        // `write `x <- E``: the binding `x = use E`.
+        let .Some(binding) = use_expr.parent(t) else {
+            return .None
+        }
+        if binding.kind(t) != .Binding {
+            return .None
+        }
+        let .Some(lhs) = emela.syntax.ast.Binding { syntax: binding }.lhs(t) else {
+            return .None
+        }
+        let name: str = lhs.syntax().text(t).to_owned()
+        if help != "write `${name} <- ${effect}`" {
+            return .None
+        }
+        let text = "${name} <- ${effect}"
+        return .Some(("Rewrite as `${text}`", [(binding.text_range(t), text)]))
+    }
+    let .Some(paren) = use_expr.parent(t) else {
+        return .None
+    }
+    if paren.kind(t) != .ParenExpr {
+        return .None
+    }
+    let stmt: Option<emela.syntax.SyntaxNode> = for n in paren.ancestors(t) {
+        if n.parent(t) is .Some(p) && p.kind(t) == .BlockExpr {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(stmt) = stmt else {
+        return .None
+    }
+    if !help.starts_with("write `") {
+        return .None
+    }
+    let after: str = help[7..].clone()
+    let base: str = after.split(" <- ").get_cloned(0) ?? after
+    let function: emela.syntax.SyntaxNode = for n in stmt.ancestors(t) {
+        if n.kind(t) == .FnDecl || n.kind(t) == .LocalFn {
+            break n
+        }
+    } else {
+        root
+    }
+    let taken: Set<str> = Set.new()
+    for e in function.descendants_with_tokens(t) {
+        if e.into_token() is .Some(k) && k.kind(t) == .LowerName {
+            let _new: bool = taken.insert(k.text(t).to_owned())
+        }
+    }
+    let name: str = base.clone()
+    let i: u64 = 2
+    while taken.contains(name) {
+        name = "${base}${i}"
+        i += 1
+    }
+    let text: str = root.text(t).to_owned()
+    let at = stmt.text_range(t).start
+    let line = edit_indent(text, at)
+    // A statement that does not start its line (`with H { (use E).op() }`) gets the alias on the
+    // same line, and the statement moves to the next.
+    let starts_line = line.len() == quickfix_line_before(text, at).len()
+    let inserted = if starts_line {
+        "${name} <- ${effect}\n${line}"
+    } else {
+        "${name} <- ${effect}\n${line}  "
+    }
+    // When the statement starts with `(use E)`, one edit does both, so that they do not touch.
+    let edits: Vec<(bcst.TextRange, str)> = if paren.text_range(t).start == at {
+        [(paren.text_range(t), "${inserted}${name}")]
+    } else {
+        [(bcst.TextRange.empty(at), inserted), (paren.text_range(t), name.clone())]
+    }
+    .Some(("Rewrite as `${name} <- ${effect}`", edits))
+}
+
+/// The text from the start of the line of `at` up to `at`.
+priv fn quickfix_line_before(text: str, at: u32) -> str {
+    let end = at.to_u64()
+    let start = end
+    while start > 0 && text.byte(start - 1) != '\n' {
+        start -= 1
+    }
+    text[start..end].clone()
+}
+
+/// The name of a handler written for its value inside its init (W4001, E4014,
+/// `[lsp.code-action]`) becomes `Self`. For a record update `H(n: 2, ..a)`, `..a` becomes the
+/// fields not written, each read from `a`, in the order of the declaration (`Self(n: 2, m: a.m)`),
+/// and goes with its `,` when every field is written. A record update whose expression after
+/// `..` is not a name gets no fix: the rewrite would evaluate it once for each field.
+///
+/// The handler is the innermost one around the name: the diagnostic is reported only inside its
+/// own init, and an inner handler is a declaration of its own inside the outer one.
+priv fn quickfix_handler_name_to_self(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let token: Option<emela.syntax.SyntaxToken> = for e in root.descendants_with_tokens(t) {
+        if e.into_token() is .Some(k) && k.text_range(t) == range {
+            break .Some(k)
+        }
+    } else {
+        .None
+    }
+    let .Some(token) = token else {
+        return .None
+    }
+    let path_expr: Option<emela.syntax.SyntaxNode> = for n in token.parent_ancestors(t) {
+        if n.kind(t) == .PathExpr {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(path_expr) = path_expr else {
+        return .None
+    }
+    let title = "Write `Self` in place of `${token.text(t)}`"
+    let edits: Vec<(bcst.TextRange, str)> = [(path_expr.text_range(t), "Self")]
+    let list: Option<emela.syntax.SyntaxNode> = .None
+    if path_expr.parent(t) is .Some(call) && call.kind(t) == .CallExpr {
+        for c in call.children(t) {
+            if c.kind(t) == .ArgList {
+                list = .Some(c)
+                break
+            }
+        }
+    }
+    let spread: Option<emela.syntax.SyntaxNode> = .None
+    if list is .Some(l) {
+        for c in l.children(t) {
+            if c.kind(t) == .SpreadArg {
+                spread = .Some(c)
+                break
+            }
+        }
+    }
+    if list is .Some(list) && spread is .Some(spread) {
+        let .Some(base) = spread.first_child(t) else {
+            return .None
+        }
+        if base.kind(t) != .NameRef {
+            return .None
+        }
+        let base: str = base.text(t).to_owned()
+        let written: Vec<str> = []
+        for a in list.children(t) {
+            if a.kind(t) != .NamedArg {
+                continue
+            }
+            for k in a.child_tokens(t) {
+                if k.kind(t) == .LowerName {
+                    written.push(k.text(t).to_owned())
+                    break
+                }
+            }
+        }
+        let handler: Option<emela.syntax.SyntaxNode> = for n in path_expr.ancestors(t) {
+            if n.kind(t) == .HandlerDecl {
+                break .Some(n)
+            }
+        } else {
+            .None
+        }
+        let .Some(handler) = handler else {
+            return .None
+        }
+        let missing: Vec<str> = []
+        if (emela.syntax.ast.HandlerDecl { syntax: handler }).field_list(t) is .Some(fields) {
+            for f in fields.fields(t) {
+                let .Some(n) = f.name(t) else {
+                    continue
+                }
+                let field: str = n.text(t).to_owned()
+                if !written.contains(field) {
+                    missing.push("${field}: ${base}.${field}")
+                }
+            }
+        }
+        if missing.is_empty() {
+            // `, ..a`: from the end of the argument before it.
+            let start = spread.text_range(t).start
+            for c in list.children(t) {
+                if c == spread {
+                    break
+                }
+                start = c.text_range(t).end
+            }
+            edits.push((bcst.TextRange.new(start, spread.text_range(t).end), ""))
+        } else {
+            edits.push((spread.text_range(t), std.text.join(missing, ", ")))
+        }
+    }
+    .Some((title, edits))
+}
+
+/// The completion closest to the misspelled name at `range` that starts with the same case
+/// (`emela.resolve.best_match`), without keywords and labels.
+priv fn quickfix_nearby_name(program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Option<str> {
+    let text = analysis.sources.file(file).text()
+    let start = range.start.to_u64()
+    let end = range.end.to_u64()
+    if start >= end || end > text.len() || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+        return .None
+    }
+    let name: str = text[start..end].clone()
+    let uppercase = quickfix_starts_uppercase(name)
+    let candidates: Vec<str> = []
+    for c in complete(program, analysis, file, range.start) {
+        if c.kind == .Keyword || c.kind == .Label {
+            continue
+        }
+        if !c.label.is_empty() && quickfix_starts_uppercase(c.label) == uppercase {
+            candidates.push(c.label.clone())
+        }
+    }
+    emela.resolve.best_match(name, candidates)
+}
+
+/// Whether the first character of `text` is an uppercase letter. Names are ASCII
+/// (`[lex.name]`), so the Rust `char::is_uppercase` is the ASCII test here.
+priv fn quickfix_starts_uppercase(text: str) -> bool {
+    !text.is_empty() && text.byte(0) >= 'A' && text.byte(0) <= 'Z'
+}
+
+priv fn quickfix_touches(target: bcst.TextRange, range: bcst.TextRange) -> bool {
+    if range.is_empty() {
+        return target.contains(range.start) || target == range
+    }
+    match target.intersect(range) {
+        .Some(r) => !r.is_empty()
+        .None => false
+    }
+}
+
+priv fn quickfix_missing_arms(program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId, range: bcst.TextRange, tree: emela.syntax.ast.SourceFile, t: bcst.Tree, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let missing: Option<Vec<str>> = .None
+    for d in program.types.diags {
+        let .Some(span) = d.span else {
+            continue
+        }
+        if d.kind is .NonExhaustiveMatch { missing: m } && span.module == module && span.range == range {
+            missing = .Some(m.clone())
+            break
+        }
+    }
+    let .Some(missing) = missing else {
+        return .None
+    }
+    let found: Option<(bcst.TextRange, emela.resolve.hir.ExprId)> = .None
+    for id in program.hir.exprs.ids() {
+        let e = program.hir.expr(id)
+        if e.span.module != module {
+            continue
+        }
+        let .Match { scrutinee, .. } = e.kind else {
+            continue
+        }
+        if program.hir.expr(scrutinee).span.range == range {
+            found = .Some((e.span.range, scrutinee))
+            break
+        }
+    }
+    let .Some((expr_range, scrutinee)) = found else {
+        return .None
+    }
+    let node: Option<emela.syntax.SyntaxNode> = for n in tree.syntax.descendants(t) {
+        if n.kind(t) == .MatchExpr && n.text_range(t) == expr_range {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(node) = node else {
+        return .None
+    }
+    let list: Option<emela.syntax.SyntaxNode> = for n in node.children(t) {
+        if n.kind(t) == .MatchArmList {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(list) = list else {
+        return .None
+    }
+    let .Some(scrutinee_ty) = program.types.exprs.get_view(scrutinee) else {
+        return .None
+    }
+    let constructors = quickfix_pattern_constructors(program, scrutinee_ty)
+    let names = actions_names_new(analysis, module)
+    let arms: Vec<str> = []
+    let all = for p in missing {
+        match quickfix_qualify_pattern(program, analysis, names, p, tree, t, constructors) {
+            .Some(q) => arms.push("${q} -> todo()")
+            .None => break false
+        }
+    } else {
+        true
+    }
+    if !all {
+        arms = ["_ -> todo()"]
+    }
+    // Witnesses are examples, not necessarily an exhaustive list (spec 6.5).
+    if missing.len() >= emela.types.WITNESS_LIMIT {
+        arms.push("_ -> todo()")
+    }
+    let .Some(edit) = edit_append(list, t, .Some(.MatchArm), arms, text) else {
+        return .None
+    }
+    .Some(("Insert missing match arms", [edit]))
+}
+
+/// Constructors reachable through the scrutinee's shape, including nested payloads.
+priv fn quickfix_pattern_constructors(program: TypedProgram, scrutinee: emela.types.Ty) -> Vec<emela.resolve.hir.DefId> {
+    let pending: Vec<emela.types.Ty> = [scrutinee.clone()]
+    let seen: Vec<emela.resolve.hir.DefId> = []
+    let result: Vec<emela.resolve.hir.DefId> = []
+    while pending.len() > 0 {
+        let ty = pending.pop() catch {
+            NotFound { .. } => emela.types.Ty.Never
+        }
+        let (def, args): (emela.resolve.hir.DefId, Vec<emela.types.Ty>) = match ty {
+            .Named(con, args) => (program.types.ty_table.def(con), args.clone())
+            .Prim(.Bool) => {
+                let .Some(def) = program.hir.prelude_def("Bool") else {
+                    continue
+                }
+                (def, [])
+            }
+            .Tuple(elems) => {
+                for e in elems {
+                    pending.push(e.clone())
+                }
+                continue
+            }
+            .List(elem) => {
+                pending.push(elem.view().to_owned())
+                continue
+            }
+            _ => continue
+        }
+        for a in args {
+            pending.push(a.clone())
+        }
+        if seen.contains(def) {
+            continue
+        }
+        seen.push(def)
+        let ctors: Vec<emela.resolve.hir.DefId> = match program.hir.item(def) {
+            .Some(.Enum(e)) => e.variants.clone()
+            .Some(.Type(x)) => match x.ctor {
+                .Some(c) => [c]
+                .None => []
+            }
+            .Some(.Handler(h)) => match h.ctor {
+                .Some(c) => [c]
+                .None => []
+            }
+            .Some(.Error(_)) => [def]
+            _ => []
+        }
+        for ctor in ctors {
+            if program.types.sigs.get(ctor) is .Some(sig) && sig.scheme.ty is .Fn(f) {
+                for p in f.view().params {
+                    pending.push(emela.types.substitute_bound(p, args))
+                }
+            }
+        }
+        for c in ctors {
+            result.push(c)
+        }
+    }
+    result
+}
+
+/// Witnesses use bare constructor names; qualify those not imported into this file.
+priv fn quickfix_qualify_pattern(program: TypedProgram, analysis: Analysis, names: ActionsNames, pattern: str, tree: emela.syntax.ast.SourceFile, t: bcst.Tree, constructors: [emela.resolve.hir.DefId]) -> Option<str> {
+    let result: str = pattern.clone()
+    let tokens = emela.syntax.lex(pattern).tokens
+    let i = tokens.len()
+    while i > 0 {
+        i -= 1
+        let token = tokens[i]
+        if token.kind != .UpperName && token.kind != .TypeName {
+            continue
+        }
+        let start = token.range.start.to_u64()
+        let end = token.range.end.to_u64()
+        let name: str = pattern[start..end].clone()
+        let candidates: Vec<emela.resolve.hir.DefId> = []
+        for def in constructors {
+            if program.hir.def(def).name == name {
+                candidates.push(def)
+            }
+        }
+        let .Some(def) = candidates.get_cloned(0) else {
+            return .None
+        }
+        // The displayed witness does not identify which of two same-named constructors it is.
+        if candidates.len() > 1 {
+            return .None
+        }
+        if actions_names_writable(names, program, analysis, def) {
+            continue
+        }
+        let .Source(module) = program.hir.def(def).module else {
+            return .None
+        }
+        let .Some(path) = actions_names_qualifier(names, analysis, module, tree, t) else {
+            return .None
+        }
+        result = "${result[..start]}${path.last()}.${name}${result[end..]}"
+    }
+    .Some(result)
+}
+
+priv fn quickfix_extend_annotation(program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId, diagnostic: Diagnostic, tree: emela.syntax.ast.SourceFile, t: bcst.Tree) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let .Some(.Span(span)) = diagnostic.location else {
+        return .None
+    }
+    let effects = diagnostic.code == .Some(emela.driver.code.UNDECLARED_EFFECTS)
+    // main, tests, constants, and handler operations cannot propagate effects this way, and the
+    // same codes are given to a function value whose E or R does not fit, which has no clause to
+    // extend.
+    let reported = for d in program.types.diags {
+        let .Some(s) = d.span else {
+            continue
+        }
+        if s.module != module || s.range != span.range {
+            continue
+        }
+        let kind_matches = if effects {
+            d.kind is .UnhandledEffects { context: .Declared, .. }
+        } else {
+            d.kind is .UnhandledErrors { .. }
+        }
+        if kind_matches {
+            break true
+        }
+    } else {
+        false
+    }
+    if !reported {
+        return .None
+    }
+    let f: Option<emela.syntax.ast.FnDecl> = for x in tree.fn_decls(t) {
+        if x.syntax.text_range(t).contains_range(span.range) {
+            break .Some(x)
+        }
+    } else {
+        .None
+    }
+    let .Some(f) = f else {
+        return .None
+    }
+    let .Some(name) = f.name(t) else {
+        return .None
+    }
+    let def: Option<emela.resolve.hir.DefId> = .None
+    for d in program.hir.defs.ids() {
+        if program.hir.def(d).span is .Some(s) && s.module == module && s.range == name.text_range(t) {
+            def = .Some(d)
+            break
+        }
+    }
+    let .Some(def) = def else {
+        return .None
+    }
+    let .Some(.Fn(item)) = program.hir.item(def) else {
+        return .None
+    }
+    let .Some(body) = item.body else {
+        return .None
+    }
+    let .Some(sig) = program.types.sigs.get(def) else {
+        return .None
+    }
+    let .Fn(ty) = sig.scheme.ty else {
+        return .None
+    }
+    let body_row: Option<emela.types.Row> = if effects { program.types.effects.get(body) } else { program.types.errors.get(body) }
+    let .Some(body_row) = body_row else {
+        return .None
+    }
+    let declared_row = if effects { ty.view().uses } else { ty.view().fails }
+    let kind: emela.syntax.SyntaxKind = if effects { .UsesClause } else { .FailsClause }
+    let clause = if effects { "uses" } else { "fails" }
+    let row = actions_visible(body_row.union(declared_row), item.sig.type_params.len().to_u32())
+    if row.is_empty() || !actions_names_writable_row(actions_names_new(analysis, module), program, analysis, row) {
+        return .None
+    }
+    let cons = program.types.ty_table.cons
+    let params = sig.scheme.params
+    let value = if effects { row.display_uses(cons, params) } else { row.display_with(cons, params) }
+    let replacement = "${clause} ${value}"
+    let .Some(edit) = actions_clause_edit(f, t, kind, replacement) else {
+        return .None
+    }
+    .Some(("Add missing ${clause}: `${replacement}`", [edit]))
+}
+
+priv fn quickfix_imports(program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId, diagnostic: Diagnostic, range: bcst.TextRange, tree: emela.syntax.ast.SourceFile, t: bcst.Tree) -> Vec<CodeAction> {
+    let .Some(file) = analysis.files.get(module) else {
+        return []
+    }
+    let text = analysis.sources.file(file).text()
+    let name: str = text[range.start.to_u64()..range.end.to_u64()].clone()
+    let rest: str = text[range.end.to_u64()..].clone()
+    let qualified = edit_trim_start(rest, false).starts_with(".")
+    let existing: Vec<emela.resolve.ModuleName> = []
+    let at: Option<u32> = .None
+    for i in tree.imports(t) {
+        at = .Some(i.syntax.text_range(t).end)
+        if i.path(t) is .Some(p) {
+            existing.push(actions_module_name(p, t))
+        }
+    }
+    let paths: Vec<str> = []
+    if qualified {
+        for target in analysis.modules.ids() {
+            let path = analysis.modules.name(target)
+            if target != module && path.last() == name && analysis.modules.lookup_from(module, path) == .Some(target) && !existing.contains(path) {
+                paths.push("${path}")
+            }
+        }
+    } else {
+        for d in program.hir.defs.ids() {
+            let data = program.hir.def(d)
+            let .Source(target) = data.module else {
+                continue
+            }
+            if target == module || data.name != name || !data.is_pub || data.parent.is_some() {
+                continue
+            }
+            let path = analysis.modules.name(target)
+            if analysis.modules.lookup_from(module, path) == .Some(target) {
+                paths.push("${path}.{${name}}")
+            }
+        }
+    }
+    paths.sort()
+    let out: Vec<CodeAction> = []
+    let previous: Option<str> = .None
+    for path in paths {
+        if previous == .Some(path.clone()) {
+            continue
+        }
+        previous = .Some(path.clone())
+        let edit: (bcst.TextRange, str) = match at {
+            .Some(a) => (bcst.TextRange.empty(a), "\nimport ${path}")
+            .None => (bcst.TextRange.empty(0), "import ${path}\n")
+        }
+        out.push(quickfix_fix("Import `${path}`", diagnostic, [edit]))
+    }
+    out
+}

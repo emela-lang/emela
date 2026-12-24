@@ -1,4 +1,395 @@
-/// Code actions (LSP). Only the part `emela check` needs is ported so far: the diagnostics of
-/// incomplete impls (E3301, [[emela.driver.incomplete_impl_diagnostics]] in `actions/impls.blood`),
-/// which the Rust `Typecheck::check` takes from here.
+/// Code actions (LSP `textDocument/codeAction`).
+///
+/// Inserts inferred annotations (spec 4.5), generates impl stubs, and offers quick fixes. The
+/// diagnostics of incomplete impls (E3301, [[emela.driver.incomplete_impl_diagnostics]] in
+/// `actions/impls.blood`) are reported by `Typecheck.check` from here too.
 namespace emela.driver
+
+/// `edits` are replacements within the same file (an insertion has an empty range).
+@derive(Eq, Show)
+pub struct CodeAction {
+    pub title: str
+    pub kind: CodeActionKind
+    /// Snapshot diagnostics addressed by this action; empty for refactorings.
+    pub diagnostics: Vec<Diagnostic>
+    pub edits: Vec<(bcst.TextRange, str)>
+}
+
+@derive(Copy, Eq, Show)
+pub enum CodeActionKind {
+    QuickFix
+    RefactorRewrite
+}
+
+/// The code actions for `range` in `file`: inferred annotations for the fns whose header the
+/// range touches, then the quick fixes of the diagnostics it touches.
+pub fn code_actions(program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<CodeAction> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return []
+    }
+    let text: str = analysis.sources.file(file).text().to_owned()
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let actions: Vec<CodeAction> = []
+    for item in parse.source_file().items(t) {
+        let .Fn(f) = item else {
+            continue
+        }
+        // Only when the range touches the header (from `fn` up to the body's `{`).
+        let .Some(body) = f.body(t) else {
+            continue
+        }
+        let start = f.syntax.text_range(t).start
+        let end = body.syntax.text_range(t).start
+        if start > end {
+            continue
+        }
+        let header = bcst.TextRange.new(start, end)
+        if header.intersect(range).is_none() && !header.contains_inclusive(range.start) {
+            continue
+        }
+        if actions_insert_annotations(program, analysis, module, f, t) is .Some(action) {
+            actions.push(action)
+        }
+    }
+    for a in quickfixes(program, analysis, module, file, range) {
+        actions.push(a.clone())
+    }
+    actions
+}
+
+/// Inserts inferred results for omitted annotations (spec 4.5).
+///
+/// - If the return type is omitted, adds `-> T`, plus `fails E` if the inferred E is not empty.
+///   Writing the return type fixes E to the written fails clause (spec 7.4), so both are added
+///   together.
+/// - If the `uses` clause is omitted, adds `uses { R }` if the inferred R is not empty (R is
+///   inferred separately from E).
+/// - Hidden sets of parameter function types cannot be written; they are implicitly added to the
+///   written clauses (spec 9.2), so they are removed from E and R. If a hidden set appears in the
+///   return type, the return type is not added.
+/// - A clause mentioning a definition not writable unqualified in this file (a type or error of
+///   another module not listed in an import) is not added.
+priv fn actions_insert_annotations(program: TypedProgram, analysis: Analysis, module: emela.resolve.ModuleId, f: emela.syntax.ast.FnDecl, t: bcst.Tree) -> Option<CodeAction> {
+    let .Some(name) = f.name(t) else {
+        return .None
+    }
+    let name_range = name.text_range(t)
+    let def: Option<emela.resolve.hir.DefId> = .None
+    for d in program.hir.defs.ids() {
+        let data = program.hir.def(d)
+        if data.kind == .Fn && data.span is .Some(s) && s.module == module && s.range == name_range {
+            def = .Some(d)
+            break
+        }
+    }
+    let .Some(def) = def else {
+        return .None
+    }
+    let .Some(.Fn(item)) = program.hir.item(def) else {
+        return .None
+    }
+    let .Some(sig) = program.types.sigs.get(def) else {
+        return .None
+    }
+    let .Fn(fn_ty) = sig.scheme.ty else {
+        return .None
+    }
+    let declared = item.sig.type_params.len().to_u32()
+    let params = sig.scheme.params
+    let cons = program.types.ty_table.cons
+    let names = actions_names_new(analysis, module)
+
+    let head = ""
+    let parts: Vec<str> = []
+    if item.sig.ret.is_none() && !actions_mentions_hidden(fn_ty.view().ret, declared) && actions_names_writable_ty(names, program, analysis, fn_ty.view().ret) {
+        let fails = actions_visible(fn_ty.view().fails, declared)
+        if actions_names_writable_row(names, program, analysis, fails) {
+            let ret = fn_ty.view().ret.display_with(cons, params)
+            head.push(" -> ${ret}")
+            parts.push("-> ${ret}")
+            if !fails.is_empty() {
+                let text = "fails ${fails.display_with(cons, params)}"
+                head.push(" ${text}")
+                parts.push(text)
+            }
+        }
+    }
+    let uses_text: Option<str> = .None
+    if item.sig.uses.is_none() {
+        let uses = actions_visible(fn_ty.view().uses, declared)
+        if !uses.is_empty() && actions_names_writable_row(names, program, analysis, uses) {
+            let text = "uses ${uses.display_uses(cons, params)}"
+            parts.push(text.clone())
+            uses_text = .Some(text)
+        }
+    }
+    if parts.is_empty() {
+        return .None
+    }
+    // Where to insert: the return type and fails go after the parameter list; uses goes after the
+    // fails clause or return type.
+    let list: Option<emela.syntax.SyntaxNode> = for n in f.syntax.children(t) {
+        if n.kind(t) == .ParamList {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(list) = list else {
+        return .None
+    }
+    let after_params = list.text_range(t).end
+    let edits: Vec<(u32, str)> = []
+    if !head.is_empty() {
+        edits.push((after_params, head))
+    }
+    if uses_text is .Some(text) {
+        let .Some((range, _)) = actions_clause_edit(f, t, .UsesClause, text) else {
+            return .None
+        }
+        let at = range.start
+        let merged = for i in 0..edits.len() {
+            if edits[i].0 == at {
+                edits[i].1.push(" ${text}")
+                break true
+            }
+        } else {
+            false
+        }
+        if !merged {
+            edits.push((at, " ${text}"))
+        }
+    }
+    let out: Vec<(bcst.TextRange, str)> = []
+    for e in edits {
+        out.push((bcst.TextRange.empty(e.0), e.1.clone()))
+    }
+    .Some(CodeAction { title: "Add inferred `${std.text.join(parts, " ")}`", kind: .RefactorRewrite, diagnostics: [], edits: out })
+}
+
+/// Replace a written clause, or insert it in header order after the preceding annotation.
+priv fn actions_clause_edit(f: emela.syntax.ast.FnDecl, t: bcst.Tree, kind: emela.syntax.SyntaxKind, text: str) -> Option<(bcst.TextRange, str)> {
+    for n in f.syntax.children(t) {
+        if n.kind(t) == kind {
+            return .Some((n.text_range(t), text.clone()))
+        }
+    }
+    let after: Option<emela.syntax.SyntaxNode> = .None
+    for n in f.syntax.children(t) {
+        let k = n.kind(t)
+        if k == .ParamList || k == .RetType || (kind == .UsesClause && k == .FailsClause) {
+            after = .Some(n)
+        }
+    }
+    let .Some(after) = after else {
+        return .None
+    }
+    .Some((bcst.TextRange.empty(after.text_range(t).end), " ${text}"))
+}
+
+/// The set without hidden set type parameters (`Bound`s after the declared type parameters).
+priv fn actions_visible(row: emela.types.Row, declared: u32) -> emela.types.Row {
+    let elems: Vec<emela.types.RowElem> = []
+    for e in row.elems() {
+        if e is .Bound(i) && i >= declared {
+            continue
+        }
+        elems.push(e.clone())
+    }
+    emela.types.Row.from_elems(elems)
+}
+
+/// Whether a hidden set type parameter appears in the row.
+priv fn actions_row_mentions_hidden(row: emela.types.Row, declared: u32) -> bool {
+    for e in row.elems() {
+        match e {
+            .Bound(i) => if i >= declared {
+                return true
+            }
+            .Of(ty) => if actions_mentions_hidden(ty, declared) {
+                return true
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a hidden set type parameter appears in the type.
+priv fn actions_mentions_hidden(ty: emela.types.Ty, declared: u32) -> bool {
+    match ty {
+        .Bound(i) => i >= declared
+        .Fn(f) => {
+            for p in f.view().params {
+                if actions_mentions_hidden(p, declared) {
+                    return true
+                }
+            }
+            actions_mentions_hidden(f.view().ret, declared) || actions_row_mentions_hidden(f.view().fails, declared) || actions_row_mentions_hidden(f.view().uses, declared)
+        }
+        .Tuple(tys) | .Named(_, tys) => {
+            for x in tys {
+                if actions_mentions_hidden(x, declared) {
+                    return true
+                }
+            }
+            false
+        }
+        .List(x) => actions_mentions_hidden(x.view(), declared)
+        .Set(_, r) => actions_row_mentions_hidden(r, declared)
+        _ => false
+    }
+}
+
+/// Definitions writable unqualified in this file. The Rust struct borrows the program and the
+/// analysis and has methods; here the methods are the functions `actions_names_*`, which take
+/// them as arguments (a dot call does not reach a `priv` method from another file).
+priv struct ActionsNames {
+    module: emela.resolve.ModuleId
+    /// (module, name) pairs listed in `import A.{x}`.
+    imported: Vec<(emela.resolve.ModuleId, str)>
+}
+
+priv fn actions_names_new(analysis: Analysis, module: emela.resolve.ModuleId) -> ActionsNames {
+    let text: str = match analysis.files.get(module) {
+        .Some(file) => analysis.sources.file(file).text().to_owned()
+        .None => ""
+    }
+    let parse = emela.syntax.parse(text)
+    let t = parse.tree
+    let imported: Vec<(emela.resolve.ModuleId, str)> = []
+    for import in parse.source_file().imports(t) {
+        let .Some(path) = import.path(t) else {
+            continue
+        }
+        let .Some(target) = analysis.modules.lookup(actions_module_name(path, t)) else {
+            continue
+        }
+        for n in import.names(t) {
+            imported.push((target, n.text(t).to_owned()))
+        }
+    }
+    ActionsNames { module, imported }
+}
+
+/// The module name a path of an import writes.
+priv fn actions_module_name(path: emela.syntax.ast.Path, t: bcst.Tree) -> emela.resolve.ModuleName {
+    let segments: Vec<str> = []
+    for s in path.segments(t) {
+        segments.push(s.text(t).to_owned())
+    }
+    emela.resolve.ModuleName.new(segments)
+}
+
+/// Definitions of this module, the Prelude, names listed in imports, and same-named types of
+/// single-segment core modules (`Map`).
+priv fn actions_names_writable(n: ActionsNames, program: TypedProgram, analysis: Analysis, def: emela.resolve.hir.DefId) -> bool {
+    let data = program.hir.def(def)
+    match data.module {
+        .Prelude | .Builtin(_) => true
+        .Source(m) => {
+            if m == n.module {
+                return true
+            }
+            let name = analysis.modules.name(m)
+            let core = analysis.modules.is_core(m)
+            if core && name.last() == emela.resolve.PRELUDE {
+                return true
+            }
+            if core && name.len() == 1 && name.last() == data.name {
+                return true
+            }
+            for i in n.imported {
+                if i.0 == m && i.1 == data.name {
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+/// The name of `module` when `tree` can qualify a name with its last segment: a single-segment
+/// core module, or a module `tree` imports.
+priv fn actions_names_qualifier(n: ActionsNames, analysis: Analysis, module: emela.resolve.ModuleId, tree: emela.syntax.ast.SourceFile, t: bcst.Tree) -> Option<emela.resolve.ModuleName> {
+    let path = analysis.modules.name(module)
+    if analysis.modules.is_core(module) && path.len() == 1 {
+        return .Some(path)
+    }
+    for i in tree.imports(t) {
+        let .Some(p) = i.path(t) else {
+            continue
+        }
+        if analysis.modules.lookup_from(n.module, actions_module_name(p, t)) == .Some(module) {
+            return .Some(path)
+        }
+    }
+    .None
+}
+
+priv fn actions_names_writable_ty(n: ActionsNames, program: TypedProgram, analysis: Analysis, ty: emela.types.Ty) -> bool {
+    match ty {
+        .Prim(_) | .Never | .Bound(_) => true
+        .Var(_) | .Cap(_, _) | .Error => false
+        .Fn(f) => {
+            for p in f.view().params {
+                if !actions_names_writable_ty(n, program, analysis, p) {
+                    return false
+                }
+            }
+            actions_names_writable_ty(n, program, analysis, f.view().ret) && actions_names_writable_row(n, program, analysis, f.view().fails) && actions_names_writable_row(n, program, analysis, f.view().uses)
+        }
+        // A tuple of one element comes only from source with a syntax error and cannot be
+        // written (`[data.tuple]`).
+        .Tuple(tys) => {
+            if tys.len() < 2 {
+                return false
+            }
+            for x in tys {
+                if !actions_names_writable_ty(n, program, analysis, x) {
+                    return false
+                }
+            }
+            true
+        }
+        .List(x) => actions_names_writable_ty(n, program, analysis, x.view())
+        .Set(_, row) => actions_names_writable_row(n, program, analysis, row)
+        .Named(con, args) => {
+            if !actions_names_writable(n, program, analysis, program.types.ty_table.def(con)) {
+                return false
+            }
+            for x in args {
+                if !actions_names_writable_ty(n, program, analysis, x) {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+priv fn actions_names_writable_row(n: ActionsNames, program: TypedProgram, analysis: Analysis, row: emela.types.Row) -> bool {
+    for e in row.elems() {
+        let ok = match e {
+            .Tag(tag) => {
+                let args_ok = for x in tag.args {
+                    if !actions_names_writable_ty(n, program, analysis, x) {
+                        break false
+                    }
+                } else {
+                    true
+                }
+                actions_names_writable(n, program, analysis, tag.def) && args_ok
+            }
+            .Bound(_) => true
+            .Of(ty) => actions_names_writable_ty(n, program, analysis, ty)
+            // A capability cannot be written in source (`[type.fn]`).
+            .Var(_) | .Cap(_) => false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}

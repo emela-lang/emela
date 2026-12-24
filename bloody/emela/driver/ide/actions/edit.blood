@@ -1,0 +1,102 @@
+/// Text edits shared by the quick fixes and the impl stubs. An edit is the Rust `Edit`
+/// (`(TextRange, String)`); a fix, the Rust `Fix` (`(String, Vec<Edit>)`): a title and its edits.
+namespace emela.driver
+
+/// Append `items` after the last child of `kind` (of any kind with `.None`) of `list`, preserving
+/// trailing comments and the closing brace.
+priv fn edit_append(list: emela.syntax.SyntaxNode, t: bcst.Tree, kind: Option<emela.syntax.SyntaxKind>, items: [str], text: str) -> Option<(bcst.TextRange, str)> {
+    let last: Option<emela.syntax.SyntaxNode> = .None
+    for n in list.children(t) {
+        if kind is .Some(k) && n.kind(t) != k {
+            continue
+        }
+        last = .Some(n)
+    }
+    let open: Option<emela.syntax.SyntaxElement> = for e in list.children_with_tokens(t) {
+        if e.kind(t) == .LBrace {
+            break .Some(e)
+        }
+    } else {
+        .None
+    }
+    let .Some(open) = open else {
+        return .None
+    }
+    let at: u32 = match last {
+        .Some(n) => n.text_range(t).end
+        .None => open.text_range(t).end
+    }
+    let list_end = list.text_range(t).end.to_u64()
+    let tail: str = text[at.to_u64()..list_end].clone()
+    let line: str = edit_first_line(tail)
+    if edit_trim_start(line, false).starts_with("#") {
+        at += line.len().to_u32()
+    }
+    let newline = edit_newline(text)
+    let base = edit_indent(text, list.text_range(t).start)
+    let inner: str = match last {
+        .Some(n) => {
+            let i = edit_indent(text, n.text_range(t).start)
+            if i.len() > base.len() { i } else { "${base}  " }
+        }
+        .None => "${base}  "
+    }
+    let inserted = ""
+    for item in items {
+        inserted.push("${newline}${inner}${item}")
+    }
+    // An inline block needs a newline before its closing brace as well.
+    let rest = edit_trim_start(text[at.to_u64()..list_end].clone(), true)
+    if !rest.starts_with("\n") && !rest.starts_with("\r\n") {
+        inserted.push("${newline}${base}")
+    }
+    .Some((bcst.TextRange.empty(at), inserted))
+}
+
+/// The first line of `text` without its `\r` (the Rust `split('\n').next()` then
+/// `trim_end_matches('\r')`).
+priv fn edit_first_line(text: str) -> str {
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) != '\n' {
+        end += 1
+    }
+    let stop = end
+    while stop > 0 && text.byte(stop - 1) == '\r' {
+        stop -= 1
+    }
+    text[..stop].clone()
+}
+
+/// `text` without leading whitespace (`trim_start`), or with `blanks_only`, without leading
+/// spaces and tabs only (`trim_start_matches([' ', '\t'])`).
+priv fn edit_trim_start(text: str, blanks_only: bool) -> str {
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        let skip = if blanks_only { c == ' ' || c == '\t' } else { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12 }
+        if !skip {
+            break
+        }
+        i += 1
+    }
+    text[i..].clone()
+}
+
+/// The spaces and tabs that start the line of `at`, up to `at`.
+priv fn edit_indent(text: str, at: u32) -> str {
+    let end = at.to_u64()
+    let start = end
+    while start > 0 && text.byte(start - 1) != '\n' {
+        start -= 1
+    }
+    let stop = start
+    while stop < end && (text.byte(stop) == ' ' || text.byte(stop) == '\t') {
+        stop += 1
+    }
+    text[start..stop].clone()
+}
+
+/// The line ending of the file.
+priv fn edit_newline(text: str) -> str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}

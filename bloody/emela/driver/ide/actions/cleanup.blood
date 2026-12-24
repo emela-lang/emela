@@ -1,0 +1,161 @@
+/// Quick fixes that remove what a warning reports, and the fields of a constructor pattern
+/// (`[lsp.code-action]`).
+namespace emela.driver
+
+/// W3101: the arm whose pattern is at `range`, in a match or an escape. When the arm is alone on
+/// its lines, the lines go with it, so no blank line is left.
+priv fn cleanup_unreachable_arm(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    for arm in root.descendants(t) {
+        if arm.kind(t) != .MatchArm {
+            continue
+        }
+        if arm.first_child(t) is .Some(p) && p.text_range(t) == range {
+            return .Some(("Remove unreachable arm", [(cleanup_whole_lines(arm.text_range(t), text), "")]))
+        }
+    }
+    .None
+}
+
+/// W3301: the trait at `range` is removed from `derive`, with the `,` that separates it from its
+/// neighbour, or the whole clause, with the space before it, when it is the only trait.
+priv fn cleanup_unused_derive(root: emela.syntax.SyntaxNode, t: bcst.Tree, range: bcst.TextRange, text: str) -> Option<(str, Vec<(bcst.TextRange, str)>)> {
+    let clause: Option<emela.syntax.SyntaxNode> = for n in root.descendants(t) {
+        if n.kind(t) == .DeriveClause && n.text_range(t).contains_range(range) {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(clause) = clause else {
+        return .None
+    }
+    let traits: Vec<emela.syntax.SyntaxNode> = []
+    for n in clause.children(t) {
+        if n.kind(t) == .Path {
+            traits.push(n)
+        }
+    }
+    let at: Option<u64> = for i in 0..traits.len() {
+        if traits[i].text_range(t) == range {
+            break .Some(i)
+        }
+    } else {
+        .None
+    }
+    let .Some(at) = at else {
+        return .None
+    }
+    let removed = if traits.len() == 1 {
+        let start = clause.text_range(t).start.to_u64()
+        let before = start
+        while before > 0 && (text.byte(before - 1) == ' ' || text.byte(before - 1) == '\t') {
+            before -= 1
+        }
+        bcst.TextRange.new(before.to_u32(), clause.text_range(t).end)
+    } else if at + 1 < traits.len() {
+        bcst.TextRange.new(range.start, traits[at + 1].text_range(t).start)
+    } else if at > 0 {
+        bcst.TextRange.new(traits[at - 1].text_range(t).end, range.end)
+    } else {
+        return .None
+    }
+    let name: str = text[range.start.to_u64()..range.end.to_u64()].clone()
+    .Some(("Remove `${name}` from `derive`", [(removed, "")]))
+}
+
+/// E3105: `..` after the fields written, and, as a second fix, the missing fields written as
+/// fields that bind their names (`name:`), in the order of the declaration.
+priv fn cleanup_missing_pattern_fields(program: TypedProgram, module: emela.resolve.ModuleId, range: bcst.TextRange, root: emela.syntax.SyntaxNode, t: bcst.Tree) -> Vec<(str, Vec<(bcst.TextRange, str)>)> {
+    let span = emela.resolve.hir.Span { module, range }
+    let fields: Option<Vec<str>> = for d in program.types.diags {
+        if d.kind is .MissingPatternFields { fields, .. } && d.span == .Some(span) {
+            break .Some(fields.clone())
+        }
+    } else {
+        .None
+    }
+    let .Some(fields) = fields else {
+        return []
+    }
+    let pat: Option<emela.syntax.SyntaxNode> = for n in root.descendants(t) {
+        if n.text_range(t) == range && n.kind(t) == .VariantPat {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(pat) = pat else {
+        return []
+    }
+    let list: Option<emela.syntax.SyntaxNode> = for n in pat.children(t) {
+        if n.kind(t) == .PatArgList {
+            break .Some(n)
+        }
+    } else {
+        .None
+    }
+    let .Some(list) = list else {
+        return []
+    }
+    let close: Option<emela.syntax.SyntaxElement> = for e in list.children_with_tokens(t) {
+        if e.kind(t) == .RParen {
+            break .Some(e)
+        }
+    } else {
+        .None
+    }
+    let .Some(close) = close else {
+        return []
+    }
+    let written: Vec<str> = []
+    let quoted: Vec<str> = []
+    for f in fields {
+        written.push("${f}:")
+        quoted.push("`${f}:`")
+    }
+    [
+        ("Ignore the remaining fields with `..`", [cleanup_after(list, close, t, "..")])
+        ("Add missing fields ${std.text.join(quoted, ", ")}", [cleanup_after(list, close, t, std.text.join(written, ", "))])
+    ]
+}
+
+/// The insertion of `items` after the last field of `list`, so that a trailing `,` stays where it
+/// is, or before its `)` when it has none.
+priv fn cleanup_after(list: emela.syntax.SyntaxNode, close: emela.syntax.SyntaxElement, t: bcst.Tree, items: str) -> (bcst.TextRange, str) {
+    match list.last_child(t) {
+        .Some(last) => (bcst.TextRange.empty(last.text_range(t).end), ", ${items}")
+        .None => (bcst.TextRange.empty(close.text_range(t).start), items.clone())
+    }
+}
+
+/// `range`, widened to its whole lines with their line break when nothing but spaces shares them.
+priv fn cleanup_whole_lines(range: bcst.TextRange, text: str) -> bcst.TextRange {
+    let start = range.start.to_u64()
+    let end = range.end.to_u64()
+    let line_start = start
+    while line_start > 0 && text.byte(line_start - 1) != '\n' {
+        line_start -= 1
+    }
+    let line_end = end
+    while line_end < text.len() && text.byte(line_end) != '\n' {
+        line_end += 1
+    }
+    if line_end < text.len() {
+        line_end += 1
+    }
+    if cleanup_blank(text, line_start, start) && cleanup_blank(text, end, line_end) {
+        return bcst.TextRange.new(line_start.to_u32(), line_end.to_u32())
+    }
+    range
+}
+
+/// Whether `text[from..to]` has nothing but spaces, tabs and line breaks.
+priv fn cleanup_blank(text: str, from: u64, to: u64) -> bool {
+    for i in from..to {
+        let c = text.byte(i)
+        if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+            return false
+        }
+    }
+    true
+}
