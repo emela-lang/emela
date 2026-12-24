@@ -255,3 +255,62 @@ pub fn Builder.result_val_types(b: Builder, m: emela.lir.Module, ty: emela.core.
         .None => (repr_vals(b.repr(m, ty)), .None)
     }
 }
+
+/// The wasm value types the operands push, in order: one per scalar leaf of a value held by value,
+/// one for any other value, and none for `()`.
+///
+/// The operands are the authority, not the declared function type: a lifted closure can take the
+/// evidence table as an ordinary last parameter (spec 8.4), and a `()` parameter has no
+/// representation.
+pub fn Builder.operand_val_types(b: Builder, f: emela.lir.Function, cx: FnCtx, args: [emela.lir.Operand]) -> Vec<bwasm.ValType> {
+    let out: Vec<bwasm.ValType> = []
+    for arg in args {
+        match arg {
+            .Var(v) => {
+                if cx.aggregate(v) is .Some(n) {
+                    for i in 0..n {
+                        out.push(val(cx.leaf_repr(v, i)))
+                    }
+                } else {
+                    out.push(val(f.vars[v.index()].repr))
+                }
+            }
+            .Const(c) => {
+                if c.repr() != .Void {
+                    out.push(val(c.repr()))
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Stores a call's result: one wasm local per leaf of a value held by value, or the single
+/// representation of any other result.
+pub fn Builder.assign_result(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, ret: emela.lir.Repr, by_value: Option<Vec<emela.lir.Repr>>) {
+    let .Some(leaves) = by_value else {
+        b.assign(mut cx, mut ins, dst, ret)
+        return
+    }
+    match dst {
+        .Some(d) => {
+            if cx.aggregate(d) != .Some(leaves.len().to_u32()) {
+                b.internal("a result of ${leaves.len()} has no destination in ${f.name}")
+                return
+            }
+            // The leaves are on the stack in field order; store them in reverse.
+            let i = leaves.len().to_u32()
+            while i > 0 {
+                i -= 1
+                ins.local_set(cx.leaf(d, i))
+            }
+        }
+        // An unused result is given up like any other value: the leaves own no reference, so each
+        // is dropped from the operand stack.
+        .None => {
+            for _ in leaves {
+                ins.drop()
+            }
+        }
+    }
+}

@@ -66,7 +66,6 @@ priv fn module_has_const(m: bwasm.read.Module, value: i32) -> bool {
 ///
 /// Skipped while the IR function bodies are pending: every body is a stub then, so the test would
 /// pass without checking anything.
-@skip("pending: IR lowering (phase 2)")
 test "an_unperformed_operation_body_is_a_stub" {
     let bytes = emela.codegen_wasm.tests.common.compile_checked(r##"
 import Std.Console.{Console, SystemConsole}

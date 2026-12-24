@@ -213,7 +213,6 @@ priv fn check_bytes(results: [(str, Vec<u8>, u64, u64)]) needs { std.r#test.Asse
     }
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "emitted_bytes_do_not_change" {
     let results: Vec<(str, Vec<u8>, u64, u64)> = []
     for p in programs() {
@@ -223,7 +222,6 @@ test "emitted_bytes_do_not_change" {
     check_bytes(results)
 }
 
-@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "emitted_test_bytes_do_not_change" {
     let results: Vec<(str, Vec<u8>, u64, u64)> = []
     for p in test_programs() {
@@ -251,7 +249,6 @@ fn main() {
 /// The opt-in E2 form: an array of an all-scalar record stores the element inline. This is a
 /// feature pin for `WasmOptions.aggregate_arrays`, not a change to a boxed pin above; the option
 /// is off by default and every other pin stays as it was.
-@skip("pending: IR lowering (phase 2), values (phase 2)")
 test "emitted_inline_array_bytes_do_not_change" {
     let output = emela.codegen_wasm.tests.common.to_output_with(INLINE_ARRAY_SRC, emela.codegen_wasm.WasmOptions { aggregate_arrays: true, ..emela.codegen_wasm.WasmOptions.default() })
     // The Rust test expects "the inline-array module is valid".

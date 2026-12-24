@@ -3,8 +3,8 @@
 /// (and a stub body) of a handler operation that a reachable handler record names but no code
 /// performs, and still produces the same stdout, stderr and exit code as the default build.
 ///
-/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM test waits for the WASM backend.
+/// Needs a C compiler (`EMELA_CC` or `cc`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); a test is
+/// skipped with a message when its toolchain is missing.
 namespace emela.driver.tests.opt.prune
 
 /// A two-operation effect and a `SystemConsole` handler, with one operation of each unused.
@@ -71,9 +71,28 @@ test "pruning_keeps_native_behaviour_and_drops_the_unused_bodies" {
     }
 }
 
-/// The pruned WASM component runs the same and is smaller.
-@skip("pending: wasm backend (CoreWasm is not ported)")
+/// The pruned WASM component runs the same and is smaller: the unreachable host function's index
+/// (and its body) is gone, while the referenced operation functions keep their index and a stub.
 test "pruning_keeps_wasm_behaviour" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-prune")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "wasm", PROGRAM)?
+        let default = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(prune_options(false)).with_optimize(true), std.path.join(tmp.path(), "wasm-default"))
+        let pruned = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(prune_options(true)).with_optimize(true), std.path.join(tmp.path(), "wasm-pruned"))
+        // stdout, stderr and exit code
+        assert default.outcome == pruned.outcome
+        std.test.assert_msg(pruned.outcome.code == 0, pruned.outcome.stderr)
+        assert pruned.outcome.stdout == "start\n1\n"
+        // pruning removes an unreachable function
+        std.test.assert_msg(pruned.wasm.len() < default.wasm.len(), "pruning removes an unreachable function: ${pruned.wasm.len()} vs ${default.wasm.len()} bytes")
+
+        let no_opt = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(prune_options(false)).with_optimize(false), std.path.join(tmp.path(), "wasm-no-opt"))
+        let no_opt_pruned = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(prune_options(true)).with_optimize(false), std.path.join(tmp.path(), "wasm-no-opt-pruned"))
+        // --no-opt with pruning
+        assert no_opt.outcome == no_opt_pruned.outcome
+    }
 }

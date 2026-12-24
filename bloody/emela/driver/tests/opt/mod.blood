@@ -3,8 +3,7 @@
 ///
 /// The Rust files `borrow_opt.rs`, `closure_sra.rs`, `drop_spec.rs`, `prune.rs`, `record_sra.rs`
 /// and `reuse.rs` each carry their own copy of the same helpers (`have_cc`, `source`, `outcome`,
-/// `run_native`, `allocations`, `alloc_sites`); here they are one copy. The WASM halves of those
-/// files are tests of their own in Rust and are skipped here until the WASM backend is ported.
+/// `run_native`, `run_wasm`, `allocations`, `alloc_sites`); here they are one copy.
 namespace emela.driver.tests.opt
 
 /// What a program observed: its exit code, stdout and stderr (the Rust `Outcome` tuple).
@@ -35,6 +34,21 @@ pub fn have_cc() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
     }
     if !ok {
         std.sys.Stdio.eprintln("skipping: cannot start the C compiler `$cc` (set EMELA_CC)")
+    }
+    ok
+}
+
+/// Whether wasmtime starts; prints why a test is skipped otherwise.
+pub fn have_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let wasmtime = emela.driver.wasmtime_program()
+    let cmd = std.sys.command(wasmtime)
+    std.sys.arg(mut cmd, "--version")
+    let ok = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) => o.status is .Code { code: 0 }
+        .Err(_) => false
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start wasmtime `$wasmtime`")
     }
     ok
 }
@@ -113,6 +127,43 @@ pub fn run_native(path: str, lir: emela.lir.opt.Options, optimize: bool, extra: 
         .Err(errors) => {
             std.r#test.fail_msg("the native build failed:\n${std.text.join(errors, "\n")}")
             NativeRun { outcome: Outcome { code: -1, stdout: "", stderr: "" }, c }
+        }
+    }
+}
+
+/// What the WASM build gave: the outcome and the emitted component.
+pub struct WasmRun {
+    pub outcome: Outcome
+    pub wasm: Vec<u8>
+}
+
+/// Builds and runs the entry `path` on WASM with `backend`, with the Core IR optimisations off;
+/// returns the outcome and the emitted `main.wasm`. The output goes to `out_dir`, which is
+/// removed afterwards.
+pub fn run_wasm(path: str, backend: emela.driver.CoreWasm, out_dir: str) -> WasmRun needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.r#test.Asserts } {
+    let ran = provide { emela.driver.FileSystem.Os, emela.driver.ProgramSettings.Unset, emela.driver.Backend.Wasm(backend) } {
+        let input = emela.driver.Input.resolve(path) catch {
+            d => {
+                std.r#test.fail_msg("cannot resolve $path: ${d.message}")
+                return WasmRun { outcome: Outcome { code: -1, stdout: "", stderr: "" }, wasm: [] }
+            }
+        }
+        let run_options = emela.driver.RunOptions { out_dir: out_dir.clone(), js_host: emela.driver.wasmtime_program(), args: [], output: .Capture }
+        let frontend = emela.driver.Lower.default().with_target(.Wasm).with_optimize(false)
+        emela.driver.run(input, mut frontend, run_options) { _, _ => () }
+    }
+    let wasm = std.sys.Fs.read(std.path.join(out_dir, emela.driver.WASM_ENTRY_FILE)) catch {
+        std.sys.IoError { .. } => {
+            std.r#test.fail_msg("the emitted component is missing")
+            []
+        }
+    }
+    let _ = try std.sys.Fs.remove_tree(out_dir)
+    match outcome(ran) {
+        .Ok(o) => WasmRun { outcome: o, wasm }
+        .Err(errors) => {
+            std.r#test.fail_msg("the WASM build failed:\n${std.text.join(errors, "\n")}")
+            WasmRun { outcome: Outcome { code: -1, stdout: "", stderr: "" }, wasm }
         }
     }
 }

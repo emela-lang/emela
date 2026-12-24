@@ -1,0 +1,338 @@
+/// The WASM target (spec chapter 16) through the `emela build` and `run` paths: the component is
+/// run with `wasmtime` (`EMELA_WASMTIME` or `wasmtime`). Tests that need wasmtime are skipped,
+/// with a message, when it cannot start.
+namespace emela.driver.tests.targets.wasm
+
+/// Whether wasmtime starts; prints why a test is skipped otherwise.
+priv fn wasm_have_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let wasmtime = emela.driver.wasmtime_program()
+    let ran: Result<emela.driver.RunOutput, emela.driver.ChildError> = provide { emela.driver.ProgramSettings.Unset } {
+        try emela.driver.run_child(std.sys.argv_command([wasmtime.clone(), "--version"]), .Capture)
+    }
+    let ok = ran is .Ok(output) && output.code == 0
+    if !ok {
+        std.sys.Stdio.eprintln("skipping: cannot start `$wasmtime`")
+    }
+    ok
+}
+
+/// A per-test output directory under `tmp`, which nothing creates yet (the Rust `out_dir`).
+priv fn wasm_out_dir(tmp: std.r#test.TempDir, name: str) -> str {
+    std.path.join(tmp.path(), "emela-driver-wasm-$name")
+}
+
+/// The files of a project whose entry is `main`.
+priv fn wasm_project(main: str) -> Vec<(str, str)> {
+    [("app/Pome.toml", ""), ("app/src/main.emel", main.clone())]
+}
+
+/// Builds and runs `main` on the WASM target.
+priv fn wasm_run(name: str, main: str) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    wasm_run_files(name, [("main.emel", main.clone())])?
+}
+
+/// Builds and runs a project of `src` files (`main.emel` first) on the WASM target.
+priv fn wasm_run_files(name: str, files: Vec<(str, str)>) -> emela.driver.Ran needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let sources: Vec<(str, str)> = [("app/Pome.toml", "")]
+    for f in files {
+        sources.push(("app/src/${f.0}", f.1.clone()))
+    }
+    let fs = emela.driver.MemoryFiles.new(sources)
+    let options = emela.driver.RunOptions { out_dir: wasm_out_dir(tmp, name), js_host: emela.driver.wasmtime_program(), args: [], output: .Capture }
+    provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()), emela.driver.ProgramSettings.Unset } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.Lower.default().with_target(.Wasm)
+        emela.driver.run(input, mut frontend, options) { _, _ => () }
+    }
+}
+
+/// The program's output as text. Traps when it is not UTF-8 (the Rust `unwrap`).
+priv fn wasm_text(bytes: Vec<u8>) -> str {
+    std.text.from_utf8(bytes) catch {
+        std.Malformed { .. } => {
+            // the output is UTF-8
+            assert false
+            ""
+        }
+    }
+}
+
+/// Fails the test when the analysis has errors, listing its diagnostics (the Rust
+/// `assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics)`).
+priv fn wasm_no_errors(analysis: emela.driver.Analysis) needs { std.r#test.Asserts } {
+    std.test.assert_msg(!analysis.has_errors(), emela.driver.tests.wasm_common.messages(analysis))
+}
+
+/// What the program did, or a failure when it did not run (the Rust `output.unwrap()`).
+priv fn wasm_output(ran: emela.driver.Ran) -> emela.driver.RunOutput fails { emela.driver.Diagnostic } {
+    match ran.output {
+        .Some(output) => output.clone()
+        .None => fail emela.driver.Diagnostic.error("the program did not run")
+    }
+}
+
+/// A file of the repository's `examples/`.
+priv fn wasm_example(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../examples/$path")?
+}
+
+test "builds_the_module" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let fs = emela.driver.MemoryFiles.new(wasm_project("fn main() { dbg(1) }\n"))
+        let built = provide { emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()) } {
+            let input = emela.driver.Input.resolve("app")?
+            let frontend = emela.driver.Lower.default().with_target(.Wasm)
+            emela.driver.build(input, mut frontend, wasm_out_dir(tmp, "build"))
+        }
+        wasm_no_errors(built.analysis)
+        let .Some(entry) = built.entry else {
+            std.r#test.fail_msg("no entry")
+            return
+        }
+        assert entry.ends_with(emela.driver.WASM_ENTRY_FILE)
+        let bytes = std.sys.Fs.read(entry)?
+        assert bytes.len() > 8
+        // The WASM magic.
+        assert bytes.slice(0, 4) == [0, 'a', 's', 'm']
+    }
+}
+
+test "sleep_through_a_function_value_runs" {
+    // A closure that calls `Std.Clock.SystemClock.sleep` goes through the state machine and the
+    // asynchronous host bridge like a direct call.
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        let ran = wasm_run("sleep-closure", r#"
+import Std.Clock.{Clock, SystemClock}
+
+fn main() {
+  with SystemClock {
+    nap = || (use Clock).sleep(1)
+    nap()
+    dbg("slept")
+  }
+}
+"#)?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stderr) == "\"slept\"\n"
+    }
+}
+
+test "runs_under_wasmtime" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        let ran = wasm_run("run", "fn main() {\n  dbg(2 + 3)\n  dbg(\"hi\")\n}\n")?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stdout) == ""
+        assert wasm_text(output.stderr) == "5\n\"hi\"\n"
+    }
+}
+
+/// `Process` bundles `SystemTcp`, whose init and release are reached by every `with Process`
+/// (`[ext.decl]`): the runtime implements its registry, and the output imports no
+/// `wasi:sockets`.
+test "process_with_system_tcp_runs_under_wasmtime" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        let main = "import Std.Console.{Console}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process {\n    console <- Console\n    console.print_line(\"ok\")\n  }\n}\n"
+        let ran = wasm_run("process-tcp", main)?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stdout) == "ok\n"
+    }
+}
+
+test "examples_run_on_wasm" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        // The examples that use only the supported hosts (hello, errors and resources use
+        // SystemConsole; tour is pure apart from `dbg`).
+        let ran = wasm_run_files("example-hello", [("main.emel", wasm_example("hello/src/main.emel")?)])?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stdout) == "hi\nHello, Emela!\nHello, world!\n"
+        assert wasm_text(output.stderr) == "done\n"
+
+        let ran = wasm_run_files("example-errors", [("main.emel", wasm_example("errors/src/main.emel")?)])?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 1
+        assert wasm_text(output.stdout) == "Hello, alice!\nHello, guest!\n"
+        assert wasm_text(output.stderr) == "error: Invalid(reason: \"negative id\")\n"
+
+        let ran = wasm_run_files("example-resources", [("main.emel", wasm_example("resources/src/main.emel")?)])?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stdout) == "open store v1\nv1/alice\nv1/bob\nclose store v1\n"
+        assert wasm_text(output.stderr) == ""
+
+        let ran = wasm_run_files("example-tour", [
+            ("main.emel", wasm_example("tour/src/main.emel")?),
+            ("email.emel", wasm_example("tour/src/email.emel")?),
+        ])?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stdout) == ""
+        assert wasm_text(output.stderr) == "Todo(id: 1, title: \"Write docs\", done: True)\n6.0\n50005000\n\"1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz\"\nSome(\"alice@example.com\")\nNone\n"
+    }
+}
+
+/// What [[emela.driver.tests.targets.wasm.wasm_test]] leaves: the analysis and the outcomes, as
+/// (name, outcome) (the Rust pair).
+priv struct WasmTested {
+    analysis: emela.driver.Analysis
+    results: Vec<(str, emela.driver.TestOutcome)>
+}
+
+/// Runs `main`'s tests on the WASM target and returns the outcomes.
+priv fn wasm_test(name: str, main: str) -> WasmTested needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, emela.driver.Diagnostic } {
+    let tmp = std.r#test.TempDir.with_prefix("emela-driver-wasm")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let fs = emela.driver.MemoryFiles.new(wasm_project(main))
+    let options = emela.driver.TestOptions { out_dir: wasm_out_dir(tmp, name), js_host: emela.driver.wasmtime_program(), filter: .None, output: .Capture, reporter: .Plain, color: false }
+    let tested = provide { std.sys.Stdio.Capture, emela.driver.FileSystem.Memory(move fs), emela.driver.TestBackend.Wasm(emela.driver.CoreWasm.default()), emela.driver.ProgramSettings.Unset } {
+        let input = emela.driver.Input.resolve("app")?
+        let frontend = emela.driver.LowerTests.default().with_target(.Wasm)
+        emela.driver.r#test(input, mut frontend, options) { _ => () }
+    }
+    let results: Vec<(str, emela.driver.TestOutcome)> = []
+    if tested.report is .Some(report) {
+        for r in report.results {
+            results.push((r.name.clone(), r.outcome.clone()))
+        }
+    }
+    WasmTested { analysis: tested.analysis, results }
+}
+
+test "errors_and_defects_reach_stderr" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        // An error that reaches main (spec 14.3).
+        let ran = wasm_run("main-error", "error Nope(why: String) derive Show\nfn half(n: Int) -> Int fails Nope {\nif n % 2 != 0 { fail Nope(why: \"odd\") }\nn / 2\n}\nfn main() { dbg(half(3)) }\n")?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 1
+        assert wasm_text(output.stderr) == "error: Nope(why: \"odd\")\n"
+        // A defect (spec 14.4).
+        let ran = wasm_run("main-defect", "fn main() { assert 1 + 1 == 3 }\n")?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 101
+        assert wasm_text(output.stderr) == "defect: assertion failed: 1 + 1 == 3\n  left: 2\n right: 3\n"
+    }
+}
+
+test "a_release_defect_keeps_the_first_defect" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        // The body defects and the `release` fails too: the first defect stays the result, and
+        // the release's defect becomes a note (spec 14.4).
+        let ran = wasm_run("release-defect", "effect Pool {\n  fn get() -> Int\n}\nhandler Outer(n: Int): Pool {\ninit { Self(n: 0) }\nrelease { panic(\"outer release failed\") }\nfn get() { self.n }\n}\nfn work() -> Int {\nzero = (use Pool).get()\n1 / zero\n}\nfn main() {\nwith Outer { dbg(work()) }\n}\n")?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 101
+        assert wasm_text(output.stderr) == "defect: division by zero\nnote: the release of handler Outer also failed: outer release failed\n"
+        // A `release` that fails with no defect in the body is the result (spec 14.4).
+        let ran = wasm_run("release-only-defect", "effect Pool {\n  fn get() -> Int\n}\nhandler Outer(n: Int): Pool {\ninit { Self(n: 0) }\nrelease { panic(\"outer release failed\") }\nfn get() { self.n }\n}\nfn main() {\nwith Outer { dbg((use Pool).get()) }\n}\n")?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 101
+        let stderr = wasm_text(output.stderr)
+        std.test.assert_msg(stderr.ends_with("defect: outer release failed\n"), stderr)
+    }
+}
+
+test "runs_the_test_protocol" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        let tested = wasm_test("tests", "error Nope(why: String) derive Show\nfn half(n: Int) -> Int fails Nope {\nif n % 2 != 0 { fail Nope(why: \"odd\") }\nn / 2\n}\n@test\nfn passes() { assert half(4) == 2 }\n@test\nfn fails_with_an_error() { assert half(3) == 1 }\n@test\nfn raises_a_defect() { assert 1 + 1 == 3 }\n")?
+        wasm_no_errors(tested.analysis)
+        let expected: Vec<(str, emela.driver.TestOutcome)> = [
+            ("passes", .Passed),
+            ("fails_with_an_error", .Error("Nope(why: \"odd\")")),
+            ("raises_a_defect", .Defect("assertion failed: 1 + 1 == 3\n  left: 2\n right: 3")),
+        ]
+        assert tested.results == expected
+    }
+}
+
+test "the_test_protocol_escapes_messages" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        // The names, the errors and the defects cross the runner boundary as JSON, so `"`, `\`,
+        // control characters and non-ASCII must survive the round trip (spec 16.4).
+        let tested = wasm_test("escaping", "error Nope(why: String) derive Show\nfn boom() -> () fails Nope { fail Nope(why: \"a\\\"b\\\\c\\nd\u{20ac}\") }\n@test\nfn fails_with_a_quoted_message() { boom() }\n@test\nfn also_passes() { assert 1 + 1 == 2 }\n")?
+        wasm_no_errors(tested.analysis)
+        let expected: Vec<(str, emela.driver.TestOutcome)> = [
+            ("fails_with_a_quoted_message", .Error("Nope(why: \"a\\\"b\\\\c\\nd\u{20ac}\")")),
+            ("also_passes", .Passed),
+        ]
+        assert tested.results == expected
+    }
+}
+
+test "tasks_are_supported" {
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        // `[target.wasm.unsupported]` lists no construct: a group emits and runs.
+        let ran = wasm_run("tasks", "import Std.Task.{Task}\nfn main() -> () uses { Async } {\n  with tasks = Task.Group { () }\n}\n")?
+        wasm_no_errors(ran.analysis)
+        // the program ran
+        let output = wasm_output(ran)?
+        assert output.code == 0
+    }
+}
+
+test "the_system_clock_sleep_runs_under_wasmtime" {
+    // `Std.Clock.SystemClock.sleep` waits on `sleep_milliseconds`, lowered to the asynchronous
+    // `wasi:clocks/monotonic-clock.wait-for` host (spec 8.7).
+    provide { std.sys.Host } {
+        if !wasm_have_wasmtime() {
+            return
+        }
+        let ran = wasm_run("system-clock", r#"
+import Std.Clock.{Clock, SystemClock}
+
+fn main() -> () uses { Async } {
+  with SystemClock {
+    (use Clock).sleep(0)
+    ()
+  }
+}
+"#)?
+        wasm_no_errors(ran.analysis)
+        let output = wasm_output(ran)?
+        assert output.code == 0
+        assert wasm_text(output.stderr) == ""
+    }
+}

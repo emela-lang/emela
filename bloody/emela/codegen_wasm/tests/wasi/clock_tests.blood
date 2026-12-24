@@ -13,7 +13,6 @@ priv fn run_timed(name: str, src: str) -> (emela.codegen_wasm.tests.common.Run, 
 /// A millisecond in nanoseconds.
 priv const MS: u64 = 1000000
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "system_clock_sleep_waits_on_the_host_clock" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {
@@ -40,7 +39,6 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2)")
 test "zero_and_negative_sleeps_do_not_wait" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {
@@ -70,7 +68,6 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "test_clock_advances_virtual_time" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {
@@ -108,7 +105,6 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "several_fibers_sleep_in_the_order_of_their_wake_times" {
     // Two fibers sleep for different times in the same TestClock. When nothing can go on, the
     // earliest sleeper wakes first (spec 8.8); the later one wakes after it, and the virtual time
@@ -155,7 +151,6 @@ fn main() -> () uses { Async } {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "a_sleep_inside_an_operation_implementation_resumes_outwards" {
     provide { std.sys.Host } {
         if emela.codegen_wasm.tests.common.wasmtime().is_none() {
@@ -199,7 +194,6 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "an_implementation_that_suspends_twice_resumes" {
     // An operation implementation may suspend again after a resume (spec 14.5 item 3): the same
     // handler sleeps twice, sleeps in a `List.map` repetition and sleeps before calling another
@@ -259,7 +253,6 @@ fn main() {
     }
 }
 
-@skip("pending: IR lowering (phase 2), state machines (phase 2), values (phase 2)")
 test "an_interrupted_sleeper_reports_interrupted" {
     // The handler sleeps, then returns without resuming. Nothing can wake the caller, so the run
     // stalls and unwinds as interrupted (spec 14.5), which is exit code 130 on every target.

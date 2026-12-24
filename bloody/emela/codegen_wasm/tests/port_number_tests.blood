@@ -98,7 +98,7 @@ priv fn number_modules() -> Vec<emela.codegen_wasm.emit.runtime.RuntimeModule> {
 /// `text.show`).
 priv fn number_parity(name: str, src: str, skip: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError } {
     let failures: Vec<str> = []
-    let theirs = emela.codegen_wasm.tests.common.main_module(oracle_component(name, src)?)
+    let theirs = emela.codegen_wasm.tests.common.emitted_core(oracle_component(name, src)?)
     let parsed = try { bwasm.read.parse_module(theirs)? } catch {
         e => {
             failures.push("the oracle's module does not parse: ${e.to_text()}")
@@ -157,13 +157,6 @@ priv fn number_parity(name: str, src: str, skip: Vec<str>) -> Vec<str> needs { s
             }
             if ours != raw_body(theirs, oracle) {
                 failures.push("${f.name}: the body differs from the oracle's")
-            }
-        }
-    }
-    if !b.pending.is_empty() {
-        for p in b.pending {
-            if p.contains("runtime/number/") {
-                failures.push("still $p")
             }
         }
     }

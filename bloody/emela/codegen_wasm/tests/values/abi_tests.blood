@@ -254,7 +254,6 @@ priv fn show_lists(lists: [Vec<bwasm.ValType>]) -> str {
     "[${std.text.join(outer, ", ")}]"
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2)")
 test "direct_calls_flatten_the_signature_and_agree_with_the_boxed_form" {
     provide { std.sys.Host } {
         let off = compile("abi-off", false)
@@ -356,7 +355,6 @@ priv fn compile_unoptimized(name: str, values: bool) -> Vec<u8> needs { std.r#te
     out.module
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2)")
 test "direct_calls_agree_without_the_lir_passes" {
     provide { std.sys.Host } {
         let off = compile_unoptimized("abi-off-noopt", false)
@@ -423,7 +421,6 @@ priv fn run_limited(name: str, src: str, values: bool) -> Option<emela.codegen_w
     .Some(run)
 }
 
-@skip("pending: values (phase 2), IR lowering (phase 2)")
 test "a_value_live_across_recursion_uses_no_heap" {
     provide { std.sys.Host } {
         // Each live frame of the boxed form holds one `Cell`: ten 8-byte slots and the header is

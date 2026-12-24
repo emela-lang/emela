@@ -1,0 +1,121 @@
+/// The WASM target (spec chapter 16, Tier 1): the output stage that turns the Core IR into a
+/// WASI 0.3 component with emela.codegen_wasm and runs it with `wasmtime`.
+namespace emela.driver
+
+/// The component written to the output directory.
+pub const WASM_ENTRY_FILE: str = "main.wasm"
+
+/// How the Core IR is turned into a WASI 0.3 component (`emela build --target wasm`), exporting
+/// `wasi:cli/run@0.3.0`. It is run with `wasmtime -S p3=y`.
+///
+/// The Rust `CoreWasm` is the backend itself; here the backend is the pair of layers
+/// [[emela.driver.Backend.Wasm]] and [[emela.driver.TestBackend.Wasm]], and this struct holds
+/// their settings, built the same way (`CoreWasm.default().with_optimize(false)`).
+@derive(Copy, Eq)
+pub struct CoreWasm {
+    /// Whether the LIR optimisation passes run (`emela.lir.to_heap_with_options`). On by default.
+    pub optimize: bool = true
+    /// Which LIR passes run (see [[emela.lir.opt.Options]]). The default: the M3 memory passes
+    /// that pay for themselves run, as do switch normalisation and closure devirtualisation with
+    /// closure SRA; drop specialisation, reuse and record SRA do not.
+    pub lir_options: emela.lir.opt.Options = emela.lir.opt.Options.default()
+    /// The emitter's representation choices (see [[emela.codegen_wasm.WasmOptions]]). The default
+    /// holds eligible records and tuples by value (E1 step 6);
+    /// [[emela.codegen_wasm.WasmOptions.boxed]] is the representation from before step 6.
+    pub wasm_options: emela.codegen_wasm.WasmOptions = emela.codegen_wasm.WasmOptions.default()
+}
+
+pub fn CoreWasm.default() -> CoreWasm {
+    CoreWasm {}
+}
+
+/// Turns the LIR optimisation passes on or off (`emela build --no-opt`).
+pub fn CoreWasm.with_optimize(move w: CoreWasm, optimize: bool) -> CoreWasm {
+    w.optimize = optimize
+    w
+}
+
+/// Chooses which LIR passes run, for a test or a tool that needs a pass the default build leaves
+/// off (`emela.lir.opt.LirRules`). It does not change the default backend.
+pub fn CoreWasm.with_lir_options(move w: CoreWasm, options: emela.lir.opt.Options) -> CoreWasm {
+    w.lir_options = options
+    w
+}
+
+/// Chooses the emitter's representation ([[emela.codegen_wasm.WasmOptions]]). The default is
+/// [[emela.codegen_wasm.WasmOptions.default]] (records and tuples by value), which is the build
+/// `emela` makes; [[emela.codegen_wasm.WasmOptions.boxed]] is the representation from before E1
+/// step 6.
+pub fn CoreWasm.with_wasm_options(move w: CoreWasm, options: emela.codegen_wasm.WasmOptions) -> CoreWasm {
+    w.wasm_options = options
+    w
+}
+
+/// Compiles `module` for `entry` with the settings of `w` and writes the component as the only
+/// output file.
+priv fn wasm_compile(w: CoreWasm, module: emela.core.Module, entry: emela.codegen_wasm.Entry) -> Result<BuildOutput, Vec<Diagnostic>> {
+    match emela.codegen_wasm.compile_with_wasm_options(module, entry, w.optimize, w.lir_options, w.wasm_options) {
+        .Ok(out) => .Ok(BuildOutput { files: [OutputFile.new(WASM_ENTRY_FILE, out.module)], entry: WASM_ENTRY_FILE })
+        .Err(errors) => .Err(wasm_diagnostics(errors))
+    }
+}
+
+/// The Rust `impl Backend<emela_core::Module> for CoreWasm`.
+pub layer Backend.Wasm(wasm: CoreWasm): Backend {
+    fn emit(module: emela.core.Module, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        wasm_compile(wasm, module, .Main)
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Wasmtime
+    }
+}
+
+/// The Rust `impl TestBackend<TestModule> for CoreWasm`.
+pub layer TestBackend.Wasm(wasm: CoreWasm): TestBackend {
+    fn test_names(program: TestModule) -> Vec<str> {
+        let names: Vec<str> = []
+        for t in program.tests {
+            names.push(t.name.clone())
+        }
+        names
+    }
+
+    fn emit_tests(program: TestModule, selected: Vec<u64>, analysis: Analysis) -> Result<BuildOutput, Vec<Diagnostic>> {
+        let tests: Vec<emela.codegen_wasm.TestEntry> = []
+        for i in selected {
+            let t = program.tests[i]
+            tests.push(emela.codegen_wasm.TestEntry { name: t.name.clone(), function: t.function })
+        }
+        wasm_compile(wasm, program.module, .Tests(tests))
+    }
+
+    fn finish(out_dir: str, entry: str) -> Result<str, Vec<Diagnostic>> {
+        .Ok(entry.clone())
+    }
+
+    fn runner() -> Runner {
+        .Wasmtime
+    }
+}
+
+/// emela.codegen_wasm's errors as diagnostics without a location (spec
+/// `[target.wasm.unsupported]`). Only external functions called back by the host get a code
+/// (E5201).
+pub fn wasm_diagnostics(errors: Vec<emela.codegen_wasm.WasmError>) -> Vec<Diagnostic> {
+    let out: Vec<Diagnostic> = []
+    for e in errors {
+        let d = Diagnostic.error(e.message)
+        out.push(match e.kind {
+            .Callback => d.with_code(emela.driver.code.CALLBACK_EXTERNAL)
+            // The native target supports `suspend fn` external functions (12.6). WASM does not,
+            // and reports it without a code (`[target.wasm.external]`).
+            .SuspendExternal | .Unsupported | .Internal => d
+        })
+    }
+    out
+}

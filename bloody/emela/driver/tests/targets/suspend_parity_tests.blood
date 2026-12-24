@@ -2,11 +2,8 @@
 /// 14.5): a release that fails while the run unwinds as interrupted, a release that suspends, and
 /// the order releases run in when a continuation is unwound.
 ///
-/// The Rust tests run every program on all three targets, assert that the outcomes agree, and
-/// then check the common outcome. The WASM backend is not ported, so each test here runs the
-/// program on JS and on the native target (when the C compiler starts), asserts that the two
-/// agree, and checks that outcome with the same assertions. Without a C compiler the JS outcome
-/// alone is checked.
+/// Needs node, wasmtime and a C compiler (`EMELA_CC` or `cc`); the tests are skipped with a
+/// message when one of them cannot start.
 namespace emela.driver.tests.targets.suspend_parity
 
 /// (exit code, stdout, stderr) of a run.
@@ -37,22 +34,30 @@ priv fn suspend_run_on(src: str, target: emela.driver.Target) -> Result<SuspendO
     let .Ok(dir) = made else {
         return .Err(["cannot make a temporary directory"])
     }
-    let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host: emela.driver.js_host_program(), args: [], output: .Capture }
+    let js_host = if target == .Wasm { emela.driver.wasmtime_program() } else { emela.driver.js_host_program() }
+    let options = emela.driver.RunOptions { out_dir: emela.resolve.path.join(dir.path(), "out"), js_host, args: [], output: .Capture }
     let fs = emela.driver.MemoryFiles.new([("app/Pome.toml", ""), ("app/src/main.emel", src.clone())])
     let frontend = emela.driver.Lower.default().with_target(target)
-    let ran: Result<emela.driver.Ran, emela.driver.Diagnostic> = if target == .Js {
-        provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
+    let ran: Result<emela.driver.Ran, emela.driver.Diagnostic> = match target {
+        .Js => provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Js } {
             try {
                 let input = emela.driver.Input.resolve("app")?
                 emela.driver.run(input, mut frontend, options) { _, _ => () }
             }
         }
-    } else {
-        let (cc, flags) = emela.driver.cc_command()
-        provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.C(emela.driver.CoreC.with_cc(cc, flags)) } {
+        .Wasm => provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.Wasm(emela.driver.CoreWasm.default()) } {
             try {
                 let input = emela.driver.Input.resolve("app")?
                 emela.driver.run(input, mut frontend, options) { _, _ => () }
+            }
+        }
+        .Native => {
+            let (cc, flags) = emela.driver.cc_command()
+            provide { emela.driver.ProgramSettings.Unset, emela.driver.FileSystem.Memory(move fs), emela.driver.Backend.C(emela.driver.CoreC.with_cc(cc, flags)) } {
+                try {
+                    let input = emela.driver.Input.resolve("app")?
+                    emela.driver.run(input, mut frontend, options) { _, _ => () }
+                }
             }
         }
     }
@@ -67,9 +72,9 @@ priv fn suspend_run_on(src: str, target: emela.driver.Target) -> Result<SuspendO
     }
 }
 
-/// Whether the C compiler starts (the Rust `have`).
-priv fn suspend_have_cc() -> bool needs { std.sys.Env, std.sys.Process } {
-    let cmd = std.sys.command(emela.driver.cc_command().0)
+/// Whether `program --version` starts and succeeds (the Rust `have`).
+priv fn suspend_have(program: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
     std.sys.arg(mut cmd, "--version")
     match (try std.sys.run_bytes(cmd, 0)) {
         .Ok(o) => o.spawn.is_none() && o.status is .Code { code: 0 }
@@ -77,32 +82,39 @@ priv fn suspend_have_cc() -> bool needs { std.sys.Env, std.sys.Process } {
     }
 }
 
-/// Runs `src` on JS and on the native target and returns the common outcome (the Rust `compare`
-/// without WASM): a target that does not build, or two that disagree, fail the test.
-priv fn suspend_run(name: str, src: str) -> SuspendOutcome needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } {
-    let targets: Vec<emela.driver.Target> = [.Js]
-    if suspend_have_cc() {
-        targets.push(.Native)
-    } else {
-        std.sys.Stdio.eprintln("skipping the native side of $name: cannot start the C compiler `${emela.driver.cc_command().0}`")
+/// Runs `src` on all three targets and returns the common outcome, or `.None` when a tool is
+/// missing (the Rust `compare`). A target that does not build, or two that disagree, fail the test.
+priv fn suspend_run(name: str, src: str) -> Option<SuspendOutcome> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.r#test.Asserts } {
+    let tools: Vec<(emela.driver.Target, str)> = [
+        (.Js, emela.driver.js_host_program()),
+        (.Native, emela.driver.cc_command().0),
+        (.Wasm, emela.driver.wasmtime_program()),
+    ]
+    for (target, program) in tools {
+        if !suspend_have(program) {
+            std.sys.Stdio.eprintln("skipping $name: cannot start the ${target.name()} tool `$program`")
+            return .None
+        }
     }
     let outcomes: Vec<SuspendOutcome> = []
-    for target in targets {
+    for (target, _) in tools {
         match suspend_run_on(src, target) {
             .Ok(o) => outcomes.push(o)
             .Err(messages) => {
                 std.r#test.fail_msg("$name: ${target.name()} did not build:\n${std.text.join(messages, "\n")}")
-                return SuspendOutcome { code: -1, stdout: "", stderr: "" }
+                return .None
             }
         }
     }
     let first = outcomes[0].clone()
+    let first_target = tools[0].0.name()
     for i in 1..outcomes.len() {
         if outcomes[i] != first {
-            std.r#test.fail_msg("$name: js and ${targets[i].name()} disagree:\njs: $first\n${targets[i].name()}: ${outcomes[i]}")
+            let target = tools[i].0.name()
+            std.r#test.fail_msg("$name: $first_target and $target disagree:\n$first_target: $first\n$target: ${outcomes[i]}")
         }
     }
-    first
+    .Some(first)
 }
 
 /// A release that fails while the run unwinds as interrupted: the defect replaces the
@@ -247,7 +259,9 @@ fn main() -> () uses { Async } {
 
 test "a_release_defect_replaces_an_interruption" {
     provide { std.sys.Host } {
-        let out = suspend_run("release-defect", RELEASE_DEFECT)
+        let .Some(out) = suspend_run("release-defect", RELEASE_DEFECT) else {
+            return
+        }
         std.r#test.assert_eq("code", out.code, 101)
         std.r#test.assert_msg(out.stderr.contains("defect: division by zero"), "the release's defect must be the result: ${out.stderr}")
         std.r#test.assert_msg(!out.stderr.contains("interrupted"), "the interruption must not replace the release's defect: ${out.stderr}")
@@ -256,7 +270,9 @@ test "a_release_defect_replaces_an_interruption" {
 
 test "a_release_that_suspends_runs" {
     provide { std.sys.Host } {
-        let out = suspend_run("release-suspends", RELEASE_SUSPENDS)
+        let .Some(out) = suspend_run("release-suspends", RELEASE_SUSPENDS) else {
+            return
+        }
         std.r#test.assert_eq("code", out.code, 130)
         std.r#test.assert_msg(out.stderr.contains("\"release res\"\n\"tick 1\"\n"), "the release and its in-place resume must run: ${out.stderr}")
         std.r#test.assert_msg(out.stderr.ends_with("interrupted\n"), out.stderr)
@@ -266,7 +282,9 @@ test "a_release_that_suspends_runs" {
 
 test "releases_run_from_the_inside" {
     provide { std.sys.Host } {
-        let out = suspend_run("nested-releases", NESTED_RELEASES)
+        let .Some(out) = suspend_run("nested-releases", NESTED_RELEASES) else {
+            return
+        }
         std.r#test.assert_eq("code", out.code, 130)
         let .Some(inner) = (try out.stderr.find("\"release inner\"")).ok() else {
             std.r#test.fail_msg(out.stderr)
@@ -313,7 +331,9 @@ fn main() {
 
 test "clocks_agree_on_virtual_and_real_time" {
     provide { std.sys.Host } {
-        let out = suspend_run("clocks", CLOCKS)
+        let .Some(out) = suspend_run("clocks", CLOCKS) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "0\n250\n250\n255\n255\n\"real zero\"\n" })
     }
 }
@@ -363,7 +383,9 @@ fn main() {
 
 test "an_implementation_resumes_more_than_once" {
     provide { std.sys.Host } {
-        let out = suspend_run("repeated-suspension", REPEATED_SUSPENSION)
+        let .Some(out) = suspend_run("repeated-suspension", REPEATED_SUSPENSION) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "\"go 1\"\n\"end 185\"\n" })
     }
 }
@@ -405,7 +427,9 @@ fn main() {
 
 test "an_implementation_resumes_more_than_once_on_the_real_clock" {
     provide { std.sys.Host } {
-        let out = suspend_run("repeated-suspension-real", REPEATED_SUSPENSION_REAL)
+        let .Some(out) = suspend_run("repeated-suspension-real", REPEATED_SUSPENSION_REAL) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "\"go 1\"\n" })
     }
 }
@@ -488,7 +512,9 @@ fn main() {
 
 test "a_sync_suspension_after_a_park_unwinds_from_the_inside" {
     provide { std.sys.Host } {
-        let out = suspend_run("sync-after-park", SYNC_AFTER_PARK)
+        let .Some(out) = suspend_run("sync-after-park", SYNC_AFTER_PARK) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 130, stdout: "", stderr: "\"woke\"\n\"not resuming\"\n\"release inner\"\n\"release main\"\ninterrupted\n" })
     }
 }
@@ -554,7 +580,9 @@ fn main() {
 
 test "a_cascade_after_a_resume_keeps_the_outer_operation" {
     provide { std.sys.Host } {
-        let out = suspend_run("cascade-after-resume", CASCADE_AFTER_RESUME)
+        let .Some(out) = suspend_run("cascade-after-resume", CASCADE_AFTER_RESUME) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 130, stdout: "", stderr: "\"go woke\"\n\"ping not resuming\"\n\"release main\"\ninterrupted\n" })
     }
 }
@@ -622,7 +650,9 @@ fn main() -> () uses { Async } {
 
 test "a_fairness_yield_inside_an_implementation_keeps_the_caller" {
     provide { std.sys.Host } {
-        let out = suspend_run("yield-inside-implementation", YIELD_INSIDE_IMPLEMENTATION)
+        let .Some(out) = suspend_run("yield-inside-implementation", YIELD_INSIDE_IMPLEMENTATION) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "\"go 1\"\n\"after resume\"\n\"after sleep\"\n\"end 11\"\n" })
     }
 }
@@ -662,7 +692,9 @@ fn main() {
 
 test "a_queued_wake_delivers_a_pending_interruption" {
     provide { std.sys.Host } {
-        let out = suspend_run("wake-before-scope-close", WAKE_BEFORE_SCOPE_CLOSE)
+        let .Some(out) = suspend_run("wake-before-scope-close", WAKE_BEFORE_SCOPE_CLOSE) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "\"body returns\"\n\"scope 1\"\n" })
     }
 }
@@ -727,7 +759,9 @@ fn main() -> () uses { Async } {
 
 test "interrupting_a_child_unwinds_nested_implementations" {
     provide { std.sys.Host } {
-        let out = suspend_run("nested-implementations-interrupted", NESTED_IMPLEMENTATIONS_INTERRUPTED)
+        let .Some(out) = suspend_run("nested-implementations-interrupted", NESTED_IMPLEMENTATIONS_INTERRUPTED) else {
+            return
+        }
         std.r#test.assert_eq("outcome", out, SuspendOutcome { code: 0, stdout: "", stderr: "\"child interrupted\"\n\"after scope\"\n" })
     }
 }

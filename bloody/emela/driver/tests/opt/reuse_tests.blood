@@ -5,8 +5,8 @@
 /// The native build compiles the runtime with its leak check (`-DEMELA_LEAK_CHECK`) and with the
 /// allocation report (`-DEMELA_ALLOC_STATS`), so the number of allocations is measured.
 ///
-/// Needs a C compiler (`EMELA_CC` or `cc`); a test is skipped with a message when it is missing.
-/// The WASM tests wait for the WASM backend.
+/// Needs a C compiler (`EMELA_CC` or `cc`) and wasmtime (`EMELA_WASMTIME` or `wasmtime`); a test is
+/// skipped with a message when its toolchain is missing.
 namespace emela.driver.tests.opt.reuse
 
 /// A function that builds a record whose only use is its drop, then the record it returns.
@@ -125,10 +125,25 @@ test "reuse_keeps_native_behaviour_and_allocates_less" {
 }
 
 /// The same program on WASM: reuse keeps the observable result and changes the component.
-@skip("pending: wasm backend (CoreWasm is not ported)")
 test "reuse_keeps_wasm_behaviour" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-reuse")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "wasm-c", PROGRAM)?
+        let off = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(no_reuse_options()), std.path.join(tmp.path(), "wasm-off"))
+        let on = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(reuse_options()), std.path.join(tmp.path(), "wasm-on"))
+        // the build without reuse fails
+        assert off.outcome.code == 0
+        // the build with reuse fails
+        assert on.outcome.code == 0
+        // reuse changed what the program observes
+        assert off.outcome == on.outcome
+        // reuse did not reach the WASM backend
+        assert off.wasm != on.wasm
+    }
 }
 
 /// A record with a reference field: the native build releases the old field before it writes the
@@ -144,8 +159,23 @@ test "reuse_releases_a_reference_field" {
 
 /// The reference-field program on WASM: the reuse keeps the observable result and changes the
 /// component.
-@skip("pending: wasm backend (CoreWasm is not ported)")
 test "reuse_releases_a_reference_field_on_wasm" {
-    // needs CoreWasm, the WASM backend of the driver
-    assert false
+    provide { std.sys.Host } {
+        if !emela.driver.tests.opt.have_wasmtime() {
+            return
+        }
+        let tmp = std.r#test.TempDir.with_prefix("emela-reuse")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = emela.driver.tests.opt.source_in(tmp, "wasm-ref", REFERENCE_PROGRAM)?
+        let off = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(no_reuse_options()), std.path.join(tmp.path(), "wasm-ref-off"))
+        let on = emela.driver.tests.opt.run_wasm(path, emela.driver.CoreWasm.default().with_lir_options(reuse_options()), std.path.join(tmp.path(), "wasm-ref-on"))
+        // the build without reuse fails
+        assert off.outcome.code == 0
+        // the build with reuse fails
+        assert on.outcome.code == 0
+        // reuse changed what the program observes
+        assert off.outcome == on.outcome
+        // reuse did not reach the WASM backend
+        assert off.wasm != on.wasm
+    }
 }

@@ -1,9 +1,4 @@
 /// The function bodies and the assembled module (the Rust `emit/bodies.rs`).
-///
-/// Phase 1 of the port has the assembly (`finish`), the order of the IR bodies and the trivial
-/// bodies; the lowering of an IR function (`emit_fn`), a const's wrapper, a state machine's
-/// wrapper and the entry thunk are pending and come with the IR lowering (`PORTING.md`, phase 2).
-/// A pending body traps, so the module keeps its shape.
 namespace emela.codegen_wasm.emit
 
 /// The encoded core module and its memory layout.
@@ -127,27 +122,240 @@ pub fn Builder.emit_ir_bodies(mut b: Builder, m: emela.lir.Module) {
 /// The function callers of a const call: returns the remembered value or defect, and runs the
 /// body (`_init`) on the first reference only (spec 5.6).
 pub fn Builder.const_wrapper(mut b: Builder, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function) -> bwasm.Function {
-    b.pending("pending: port emit/bodies.rs (const_wrapper)")
-    emela.codegen_wasm.emit.runtime.stub()
+    let ret = b.repr(m, f.ret)
+    let cell = b.const_cells.lookup(id) ?? 0
+    let init = b.const_inits.lookup(id) ?? 0
+    let locals: Vec<(u32, bwasm.ValType)> = []
+    if ret != .Void {
+        locals.push((1, val(ret)))
+    }
+    let func = bwasm.Function.new(locals)
+    let temp: u32 = 0
+    let c = cell.to_i32()
+    // The cell holds the value: return it without calling the runtime.
+    func.sink.i32_const(c)
+    func.sink.i32_load(mem(CONST_STATE, 4))
+    func.sink.i32_const(2)
+    func.sink.i32_eq()
+    func.sink.if_(.Empty)
+    b.load_const_value(mut func.sink, cell, ret)
+    func.sink.return_()
+    func.sink.end()
+    // 1: the cell holds the defect, which `const_enter` raised.
+    func.sink.i32_const(c)
+    let enter = b.rt("const_enter")
+    func.sink.call(enter)
+    func.sink.if_(.Empty)
+    dummy_return(mut func.sink, ret)
+    func.sink.end()
+    // 0: evaluate the body once.
+    func.sink.call(init)
+    if ret != .Void {
+        func.sink.local_set(temp)
+    }
+    func.sink.global_get(G_DEFECT)
+    func.sink.if_(.Empty)
+    // A failing evaluation owns nothing to keep: the IR returns a dummy value.
+    if ret == .Ref {
+        func.sink.local_get(temp)
+        let drop = b.rt("drop")
+        func.sink.call(drop)
+    }
+    func.sink.i32_const(c)
+    let leave = b.rt("const_leave")
+    func.sink.call(leave)
+    dummy_return(mut func.sink, ret)
+    func.sink.end()
+    // The value is now in the cell; the caller gets its own reference.
+    if ret != .Void {
+        func.sink.i32_const(c)
+        func.sink.local_get(temp)
+    }
+    match ret {
+        .Void => {}
+        .I32 | .Ref => func.sink.i32_store(mem(CONST_VALUE, 4))
+        .I64 => func.sink.i64_store(mem(CONST_VALUE, 8))
+        .F64 => func.sink.f64_store(mem(CONST_VALUE, 8))
+    }
+    if ret == .Ref {
+        func.sink.local_get(temp)
+        let dup = b.rt("dup")
+        func.sink.call(dup)
+    }
+    func.sink.i32_const(c)
+    let leave_again = b.rt("const_leave")
+    func.sink.call(leave_again)
+    if ret != .Void {
+        func.sink.local_get(temp)
+    }
+    func.sink.return_()
+    func.sink.end()
+    func
 }
 
-/// The wrapper of a state machine: the function the IR calls, which enters the machine without a
-/// frame.
+/// The ordinary entry of a state machine: the IR, closures and direct calls see this signature; it
+/// enters the body without a frame.
 pub fn Builder.machine_wrapper(mut b: Builder, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function) -> bwasm.Function {
-    b.pending("pending: port emit/bodies.rs (machine_wrapper)")
-    emela.codegen_wasm.emit.runtime.stub()
+    let machine: Option<emela.codegen_wasm.emit.suspend.MachinePlan> = if b.sus is .Some(plan) { plan.machine(id) } else { .None }
+    let .Some(mp) = machine else {
+        b.internal("no state machine for ${f.name}")
+        return bwasm.Function.new([])
+    }
+    // The wrapper has the function's ordinary (flattened) signature and forwards every wasm
+    // parameter to the body, which takes the same parameters then the frame pointer. A by-value
+    // parameter is several wasm parameters, in field order.
+    let (params, _) = b.signature(m, f)
+    let func = bwasm.Function.new([])
+    for i in 0..params.len() {
+        func.sink.local_get(i.to_u32())
+    }
+    func.sink.i32_const(0)
+    func.sink.call(mp.body)
+    func.sink.end()
+    func
+}
+
+/// Loads a const's remembered value. A reference is duplicated: the cell keeps its own.
+pub fn Builder.load_const_value(mut b: Builder, mut ins: bwasm.Sink, cell: u32, ret: emela.lir.Repr) {
+    let c = cell.to_i32()
+    match ret {
+        .Void => {}
+        .I32 => {
+            ins.i32_const(c)
+            ins.i32_load(mem(CONST_VALUE, 4))
+        }
+        .Ref => {
+            // `dup` takes the pointer by value and counts it; load it again for the caller.
+            ins.i32_const(c)
+            ins.i32_load(mem(CONST_VALUE, 4))
+            let dup = b.rt("dup")
+            ins.call(dup)
+            ins.i32_const(c)
+            ins.i32_load(mem(CONST_VALUE, 4))
+        }
+        .I64 => {
+            ins.i32_const(c)
+            ins.i64_load(mem(CONST_VALUE, 8))
+        }
+        .F64 => {
+            ins.i32_const(c)
+            ins.f64_load(mem(CONST_VALUE, 8))
+        }
+    }
 }
 
 /// The body of an IR function.
 pub fn Builder.emit_fn(mut b: Builder, m: emela.lir.Module, id: emela.lir.FnId, f: emela.lir.Function) -> bwasm.Function {
-    b.pending("pending: port emit/bodies.rs (emit_fn) and emit/lower.rs")
-    emela.codegen_wasm.emit.runtime.stub()
+    let cx = FnCtx.new(b, m, f)
+    let .Some(body) = f.body else {
+        b.internal("fn ${f.name} has no body")
+        return bwasm.Function.new([])
+    }
+    let func = bwasm.Function.new(cx.decls)
+    b.seq(m, f, mut cx, mut func.sink, body, .None)
+    // A body that falls off its end must still return the right type.
+    let leaves = cx.ret_leaves.clone()
+    dummy_return_values(mut func.sink, leaves)
+    func.sink.end()
+    func
+}
+
+/// Calls the entry function `id` inside a run of the scheduler when the program suspends.
+priv fn Builder.run_root(mut b: Builder, m: emela.lir.Module, mut ins: bwasm.Sink, id: emela.lir.FnId) {
+    let index = b.fn_index_of(id)
+    let ret = b.repr(m, m.functions[id.index()].ret)
+    if b.sus.is_some() {
+        let begin = b.rt("fb_root_begin")
+        ins.call(begin)
+    }
+    ins.call(index)
+    b.drop_result(mut ins, ret)
+    if b.sus.is_some() {
+        let root = b.rt("fb_root_run")
+        ins.call(root)
+    }
 }
 
 /// The async-lifted `run` (or `handle`): runs the entry and reports the result.
 pub fn Builder.emit_entry(mut b: Builder, m: emela.lir.Module, entry: Run) {
-    b.pending("pending: port emit/bodies.rs (emit_entry)")
-    b.bodies.push(emela.codegen_wasm.emit.runtime.stub())
+    let func = bwasm.Function.new([])
+    match entry {
+        .Main(main) => {
+            if main is .Some(id) {
+                b.run_root(m, mut func.sink, id)
+            }
+        }
+        .Service(service) => {
+            // One request: the launch, then the response (`runtime/wasi/http.blood`). A launch
+            // that ended interrupted leaves no response; its unwinding is not carried to the next
+            // request.
+            if service is .Some(id) {
+                let index = b.fn_index_of(id)
+                let ret = b.repr(m, m.functions[id.index()].ret)
+                // `Incoming` is a counted reference: the handle goes in a box.
+                func.sink.local_get(0)
+                let boxed = b.rt("http_box")
+                func.sink.call(boxed)
+                if b.sus.is_some() {
+                    let begin = b.rt("fb_root_begin")
+                    func.sink.call(begin)
+                }
+                func.sink.call(index)
+                b.drop_result(mut func.sink, ret)
+                if b.sus.is_some() {
+                    let root = b.rt("fb_root_run")
+                    func.sink.call(root)
+                }
+            }
+            // The run's result is a counted value (`fb_finish_run` put it back into the global).
+            // Release it before the next request starts.
+            func.sink.global_get(G_DEFECT)
+            let drop = b.rt("drop")
+            func.sink.call(drop)
+            func.sink.global_get(G_FAILURE)
+            let drop_again = b.rt("drop")
+            func.sink.call(drop_again)
+            func.sink.i32_const(0)
+            func.sink.global_set(G_DEFECT)
+            func.sink.i32_const(0)
+            func.sink.global_set(G_FAILURE)
+            let respond = b.rt("http_respond")
+            func.sink.call(respond)
+        }
+        .Tests(tests) => {
+            for t in tests {
+                let (name, id) = t
+                // Each test is a run of its own: the previous one may have stalled.
+                if b.sus is .Some(plan) && plan.unwinding != 0 {
+                    func.sink.i32_const(plan.unwinding.to_i32())
+                    func.sink.i32_const(0)
+                    func.sink.i32_store(mem(0, 4))
+                }
+                b.run_root(m, mut func.sink, id)
+                let shown = b.string_literal(std.bytes.of_str(name))
+                func.sink.i32_const(shown.to_i32())
+                let result = b.rt("test_result")
+                func.sink.call(result)
+            }
+            let done = b.rt("test_done")
+            func.sink.call(done)
+        }
+    }
+    // A service keeps its output open for the next request, and `http_respond` did the
+    // `task.return`.
+    if !b.service {
+        let finish = b.rt("finish")
+        func.sink.call(finish)
+        let close = b.rt("close_output")
+        func.sink.call(close)
+        func.sink.i32_const(0)
+        let ret = b.task_return()
+        func.sink.call(ret)
+    }
+    // `0` is the component model's EXIT status: the async-lifted run finished synchronously.
+    func.sink.i32_const(0)
+    func.sink.end()
+    b.bodies.push(func)
 }
 
 /// The callback of the async-lifted `run`. The generated run never yields (its waits are

@@ -372,11 +372,3 @@ pub fn stub() -> bwasm.Function {
     f
 }
 
-/// Port only: the body of a runtime function whose file is not ported yet. It traps, and the
-/// emission records `pending: port emit/runtime/<file>` (see
-/// [[emela.codegen_wasm.emit.Builder.pending]]). Remove the call when the file is ported.
-pub fn pending_body(mut b: emela.codegen_wasm.emit.Builder, mut ins: bwasm.Sink, file: str) -> bool {
-    b.pending("pending: port emit/runtime/$file")
-    ins.unreachable()
-    true
-}

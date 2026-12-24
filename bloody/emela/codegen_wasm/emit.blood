@@ -113,16 +113,11 @@ pub fn emit(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.WasmOpt
 /// the wrapper needs to know.
 ///
 /// The Rust `emit` builds this and wraps it in one function. The port splits it so that a test can
-/// compare the core module with the oracle's (the first module of its component, which the
-/// component keeps byte for byte), and so that the runtime can be ported one subtree at a time:
-/// `pending` names the parts still to port that the output reached (see `PORTING.md`).
+/// compare the core module with the oracle's (see `PORTING.md`, Testing).
 pub struct CoreOutput {
     pub module: Vec<u8>
     pub layout: emela.codegen_wasm.emit.layout.Layout
     pub optional: emela.codegen_wasm.component.OptionalImports
-    /// The pending parts of the port that this output reached, in the order they were met
-    /// (`pending: port <file>`). Empty once the port is complete.
-    pub pending: Vec<str>
     /// The runtime functions with their function indices, in registration order (for naming the
     /// bodies in a comparison).
     pub runtime: Vec<(str, u32)>
@@ -145,7 +140,7 @@ pub fn emit_core(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.Wa
     }
     let runtime: Vec<(str, u32)> = []
     b.rt.for_each { name, index => runtime.push((name.clone(), index)) }
-    .Ok(CoreOutput { module, layout, optional, pending: std.mem.take(mut b.pending), runtime })
+    .Ok(CoreOutput { module, layout, optional, runtime })
 }
 
 /// The shape of a heap object made by the program.
@@ -351,9 +346,6 @@ pub struct Builder {
     pub tests: bool
     /// The fiber scheduler's cells and descriptors, when the program suspends.
     pub fiber_plan: Option<emela.codegen_wasm.emit.runtime.fiber.Plan>
-    /// Port only: the parts of the port that are still pending and that this emission reached
-    /// (see [[emela.codegen_wasm.emit.Builder.pending]]). Goes away with the last of them.
-    pub pending: Vec<str>
 }
 
 pub fn Builder.new(m: emela.lir.Module, options: emela.codegen_wasm.WasmOptions, roots: [emela.lir.FnId]) -> Builder {
@@ -408,27 +400,14 @@ pub fn Builder.new(m: emela.lir.Module, options: emela.codegen_wasm.WasmOptions,
         service: false
         tests: false
         fiber_plan: .None
-        pending: []
     }
     if options.values {
-        b.values = emela.codegen_wasm.emit.values.Values.new(mut b, m, roots)
+        b.values = emela.codegen_wasm.emit.values.Values.new(m, roots)
     }
     b.str_desc = b.string_desc()
     b.cons_ref_desc = b.list_desc(true)
     b.cons_val_desc = b.list_desc(false)
     b
-}
-
-/// Port only: records that the emission reached a part of the port that is still pending.
-///
-/// A pending runtime function gets a body that traps (`unreachable`), and a pending step of the
-/// emitter does nothing, so the module still validates and the parts already ported can be
-/// compared with the oracle; [[emela.codegen_wasm.emit.CoreOutput]] lists what was pending. Each
-/// `what` is recorded once.
-pub fn Builder.pending(mut b: Builder, what: str) {
-    if !b.pending.contains(what) {
-        b.pending.push(what.clone())
-    }
 }
 
 /// The representation of `ty`.
@@ -911,4 +890,822 @@ pub fn dummy_return_values(mut ins: bwasm.Sink, leaves: [emela.lir.Repr]) {
         }
     }
     ins.return_()
+}
+
+// ---- IR emission ----
+//
+// The Rust `FnCtx<'a>` borrows the function being emitted (`f: &'a Function`); here the function
+// is a parameter next to the context (`b.value(m, f, mut cx, mut ins, ..)`), like the module.
+
+/// Stores the value on the stack into `dst` (its leaves in reverse when it is held by value), or
+/// drops it when there is no destination.
+pub fn Builder.assign(mut b: Builder, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, repr: emela.lir.Repr) {
+    match dst {
+        .Some(d) => {
+            if cx.aggregate(d) is .Some(n) {
+                // The value's leaves are on the stack in field order; store them in reverse.
+                let i = n
+                while i > 0 {
+                    i -= 1
+                    ins.local_set(cx.leaf(d, i))
+                }
+            } else if repr != .Void {
+                ins.local_set(cx.local(d))
+            }
+        }
+        .None => {
+            if repr != .Void {
+                ins.drop()
+            }
+        }
+    }
+}
+
+/// Pushes the operand: one value per leaf of a value held by value, one for any other value, and
+/// nothing for `()`.
+pub fn Builder.operand(mut b: Builder, mut cx: FnCtx, mut ins: bwasm.Sink, o: emela.lir.Operand) {
+    match o {
+        .Var(v) => {
+            if cx.aggregate(v) is .Some(n) {
+                for i in 0..n {
+                    ins.local_get(cx.leaf(v, i))
+                }
+            } else {
+                ins.local_get(cx.local(v))
+            }
+        }
+        .Const(c) => b.const_val(mut ins, c)
+    }
+}
+
+pub fn Builder.const_val(mut b: Builder, mut ins: bwasm.Sink, c: emela.lir.Const) {
+    match c {
+        .Int(n) => ins.i32_const(n)
+        .Int64(n) => ins.i64_const(n)
+        .Float(x) => ins.f64_const(x)
+        .Bool(v) => ins.i32_const(if v { 1 } else { 0 })
+        .String(s) => {
+            let o = b.string_literal(std.bytes.of_str(s))
+            ins.i32_const(o.to_i32())
+        }
+        .Unit => {}
+    }
+}
+
+pub fn operand_repr(f: emela.lir.Function, o: emela.lir.Operand) -> emela.lir.Repr {
+    match o {
+        .Var(v) => f.vars[v.index()].repr
+        .Const(c) => c.repr()
+    }
+}
+
+/// The number of wasm values [[emela.codegen_wasm.emit.Builder.operand]] pushes: one per scalar
+/// leaf of a value held by value, one for any other value, and none for a `()` constant.
+pub fn operand_width(cx: FnCtx, o: emela.lir.Operand) -> u64 {
+    match o {
+        .Var(v) => {
+            if cx.aggregate(v) is .Some(n) { n.to_u64() } else { 1 }
+        }
+        .Const(c) => if c.repr() != .Void { 1 } else { 0 }
+    }
+}
+
+/// The descriptor of a box of `ty`, a value held by value: one slot per scalar leaf, no
+/// references, tag 0, the value name. It is the same object the C backend's `layout_desc` and
+/// `em_box_value` make, so a box can be unboxed by loading its slots.
+pub fn Builder.box_desc(mut b: Builder, ty: emela.core.TypeId) -> Option<u32> {
+    let .Some(i) = b.layout(ty) else { return .None }
+    let name = b.values.get(i).name.clone()
+    let slots = b.values.get(i).slots()
+    let refs: Vec<bool> = []
+    for _ in 0..slots {
+        refs.push(false)
+    }
+    .Some(b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name, show: .None, refs, stride: 0 }))
+}
+
+/// Stores the top of the stack as `repr` at `off` of the object below it.
+pub fn store_mem(mut ins: bwasm.Sink, off: u32, repr: emela.lir.Repr) {
+    match repr {
+        .I32 | .Ref => ins.i32_store(mem(off, 4))
+        .I64 => ins.i64_store(mem(off, 8))
+        .F64 => ins.f64_store(mem(off, 8))
+        .Void => {}
+    }
+}
+
+/// Loads `repr` at `off` of the object on top of the stack.
+pub fn load_mem(mut ins: bwasm.Sink, off: u32, repr: emela.lir.Repr) {
+    match repr {
+        .I32 | .Ref => ins.i32_load(mem(off, 4))
+        .I64 => ins.i64_load(mem(off, 8))
+        .F64 => ins.f64_load(mem(off, 8))
+        .Void => {}
+    }
+}
+
+/// Allocates a box of the value in local `v` (held by value, E1 step 5), stores its leaves, and
+/// leaves the box reference on the stack. The local copy owns nothing, so it is not consumed.
+pub fn Builder.box_value(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, v: emela.lir.VarId) {
+    let ty = f.vars[v.index()].ty
+    let .Some(i) = b.layout(ty) else {
+        b.internal("a value with no layout is boxed in ${f.name}")
+        ins.i32_const(0)
+        return
+    }
+    let leaves = b.values.get(i).leaves.clone()
+    let .Some(desc) = b.box_desc(ty) else {
+        ins.i32_const(0)
+        return
+    }
+    let .Some(box_ref) = cx.box_ref else {
+        b.internal("no box local in ${f.name}")
+        ins.i32_const(0)
+        return
+    }
+    ins.i32_const(leaves.len().to_i32())
+    ins.i32_const(desc.to_i32())
+    let alloc = b.rt("alloc")
+    ins.call(alloc)
+    ins.local_set(box_ref)
+    for k in 0..leaves.len() {
+        ins.local_get(box_ref)
+        ins.local_get(cx.leaf(v, k.to_u32()))
+        store_mem(mut ins, HDR + k.to_u32() * 8, leaves[k])
+    }
+    ins.local_get(box_ref)
+}
+
+/// Copies the leaves of the box on top of the stack into the locals of the value in `dst`. The box
+/// reference is borrowed; it is left in the box local and not dropped here.
+pub fn Builder.unbox_top(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: emela.lir.VarId) {
+    let .Some(box_ref) = cx.box_ref else {
+        b.internal("no box local in ${f.name}")
+        return
+    }
+    ins.local_set(box_ref)
+    b.unbox_from(f, mut cx, mut ins, dst, box_ref)
+}
+
+/// Copies the leaves of the box in local `box_ref` into the locals of the value in `dst`.
+pub fn Builder.unbox_from(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: emela.lir.VarId, box_ref: u32) {
+    let ty = f.vars[dst.index()].ty
+    let .Some(i) = b.layout(ty) else {
+        b.internal("a value with no layout is unboxed in ${f.name}")
+        return
+    }
+    let leaves = b.values.get(i).leaves.clone()
+    if cx.aggregate(dst) != .Some(leaves.len().to_u32()) {
+        b.internal("a box of ${leaves.len()} values has no destination in ${f.name}")
+        return
+    }
+    for k in 0..leaves.len() {
+        ins.local_get(box_ref)
+        load_mem(mut ins, HDR + k.to_u32() * 8, leaves[k])
+        ins.local_set(cx.leaf(dst, k.to_u32()))
+    }
+}
+
+/// Stores the operand into slot `index` of the object in local `base` (a word: any word for a
+/// value without a representation). An operand held by value is boxed first (E1 step 5).
+pub fn Builder.store_slot(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, base: emela.lir.VarId, index: u64, o: emela.lir.Operand) {
+    let off = HDR + index.to_u32() * 8
+    // A value held in locals has no single reference to store in a box: write a box of its leaves
+    // and store that reference. The box owns no reference itself, so the containing object's
+    // descriptor marks the slot a reference and releases the box with the object.
+    if o is .Var(v) && cx.aggregate(v).is_some() {
+        ins.local_get(cx.local(base))
+        b.box_value(f, mut cx, mut ins, v)
+        ins.i32_store(mem(off, 4))
+        return
+    }
+    let r = operand_repr(f, o)
+    ins.local_get(cx.local(base))
+    match r {
+        .Void => {
+            ins.i32_const(0)
+            ins.i32_store(mem(off, 4))
+        }
+        .I32 | .Ref => {
+            b.operand(mut cx, mut ins, o)
+            ins.i32_store(mem(off, 4))
+        }
+        .I64 => {
+            b.operand(mut cx, mut ins, o)
+            ins.i64_store(mem(off, 8))
+        }
+        .F64 => {
+            b.operand(mut cx, mut ins, o)
+            ins.f64_store(mem(off, 8))
+        }
+    }
+}
+
+/// Allocates an object of `nslots` slots with the descriptor into `dst`.
+pub fn Builder.alloc(mut b: Builder, mut cx: FnCtx, mut ins: bwasm.Sink, dst: emela.lir.VarId, desc: u32, nslots: u64) {
+    ins.i32_const(nslots.to_i32())
+    ins.i32_const(desc.to_i32())
+    let alloc = b.rt("alloc")
+    ins.call(alloc)
+    ins.local_set(cx.local(dst))
+}
+
+/// The descriptor of `Any`'s box and of a boxed word (`refs[0]` says whether the word is a
+/// reference).
+priv fn box_key(refs: Vec<bool>) -> DescKey {
+    DescKey { kind: 0, tag: 0, enum_id: -1, name: "box", show: .None, refs: refs.clone(), stride: 0 }
+}
+
+/// Emits the value of a `let` into `dst`.
+pub fn Builder.value(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, value: emela.lir.Value) {
+    match value {
+        .Const(c) => {
+            b.const_val(mut ins, c)
+            b.assign(mut cx, mut ins, dst, c.repr())
+        }
+        .Prim { op, ty, args } => {
+            for a in args {
+                b.operand(mut cx, mut ins, a)
+            }
+            b.prim(mut ins, op, ty)
+            b.assign(mut cx, mut ins, dst, ty.repr())
+        }
+        .Call { callee, args, .. } => b.call(m, f, mut cx, mut ins, dst, callee, args)
+        .Builtin { op, args } => b.builtin(m, f, mut cx, mut ins, dst, op, args)
+        .Make { ctor, args } => {
+            let def = m.core.enums[ctor.enum_id.index()]
+            if emela.lir.enum_repr(m.core, ctor.enum_id) == .I32 {
+                if dst is .Some(d) {
+                    ins.i32_const(ctor.variant.to_i32())
+                    ins.local_set(cx.local(d))
+                }
+                return
+            }
+            // A record held by value is a span of leaves, without an allocation.
+            if dst is .Some(d) && b.layout(f.vars[d.index()].ty).is_some() {
+                for a in args {
+                    b.operand(mut cx, mut ins, a)
+                }
+                b.assign(mut cx, mut ins, .Some(d), .Ref)
+                return
+            }
+            let refs: Vec<bool> = []
+            for a in args {
+                refs.push(operand_repr(f, a) == .Ref)
+            }
+            let key = DescKey {
+                kind: 0
+                tag: ctor.variant.to_u32()
+                enum_id: if def.error { ctor.enum_id.index().to_i32() } else { -1 }
+                name: def.variants[ctor.variant].name.clone()
+                show: if def.error { b.error_shows.lookup(ctor.enum_id) } else { .None }
+                refs
+                stride: 0
+            }
+            let desc = b.desc(key)
+            if args.is_empty() {
+                let o = b.nullary(desc)
+                if dst is .Some(d) {
+                    ins.i32_const(o.to_i32())
+                    ins.local_set(cx.local(d))
+                }
+            } else {
+                b.alloc_value(m, f, mut cx, mut ins, dst, desc, args)
+            }
+        }
+        .Field { base, index, .. } | .TupleGet { base, index } => {
+            let .Some(d) = dst else { return }
+            if b.layout(f.vars[base.index()].ty) is .Some(i) {
+                // A record or tuple held by value: its field is a span of leaves, no pointer.
+                let span = b.values.get(i).field(index)
+                for k in 0..span.len {
+                    ins.local_get(cx.leaf(base, (span.start + k).to_u32()))
+                }
+                b.assign(mut cx, mut ins, .Some(d), .Ref)
+                return
+            }
+            if cx.aggregate(d).is_some() {
+                // A field of a boxed enum is a box of the value (E1 step 5); unbox it.
+                b.load_field(m, f, mut cx, mut ins, base, index, .Ref)
+                b.unbox_top(f, mut cx, mut ins, d)
+                return
+            }
+            let repr = f.vars[d.index()].repr
+            b.load_field(m, f, mut cx, mut ins, base, index, repr)
+            ins.local_set(cx.local(d))
+        }
+        .Tag(v) => {
+            if cx.aggregate(v).is_some() {
+                // A record has one constructor.
+                ins.i32_const(0)
+            } else if f.vars[v.index()].repr == .Ref {
+                b.tag_value(m, f, cx, mut ins, v)
+            } else {
+                ins.local_get(cx.local(v))
+            }
+            b.assign(mut cx, mut ins, dst, .I32)
+        }
+        .Tuple(elems) => {
+            if dst is .Some(d) && b.layout(f.vars[d.index()].ty).is_some() {
+                for a in elems {
+                    b.operand(mut cx, mut ins, a)
+                }
+                b.assign(mut cx, mut ins, .Some(d), .Ref)
+                return
+            }
+            let refs: Vec<bool> = []
+            for a in elems {
+                refs.push(operand_repr(f, a) == .Ref)
+            }
+            let desc = b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name: "tuple", show: .None, refs, stride: 0 })
+            b.alloc_value(m, f, mut cx, mut ins, dst, desc, elems)
+        }
+        .List { elems, tail } => {
+            let .Some(d) = dst else {
+                b.internal("list without a destination in ${f.name}")
+                return
+            }
+            // The tail lives in a scratch local while the cells are built; `List` and the
+            // operations below are ANF, so one temporary is enough.
+            let tmp = cx.scratch(.Ref, 0)
+            match tail {
+                .Some(t) => b.operand(mut cx, mut ins, t)
+                .None => ins.i32_const(0)
+            }
+            ins.local_set(tmp)
+            let i = elems.len()
+            while i > 0 {
+                i -= 1
+                let e = elems[i]
+                let head_ref = operand_repr(f, e) == .Ref
+                let desc = b.list_desc(head_ref)
+                b.alloc(mut cx, mut ins, d, desc, 2)
+                b.store_slot(f, mut cx, mut ins, d, 0, e)
+                ins.local_get(cx.local(d))
+                ins.local_get(tmp)
+                ins.i32_store(mem(HDR + 8, 4))
+                ins.local_get(cx.local(d))
+                ins.local_set(tmp)
+            }
+            ins.local_get(tmp)
+            ins.local_set(cx.local(d))
+        }
+        .ListIsEmpty(v) => {
+            ins.local_get(cx.local(v))
+            ins.i32_eqz()
+            b.assign(mut cx, mut ins, dst, .I32)
+        }
+        .ListHead(v) => {
+            let .Some(d) = dst else { return }
+            if cx.aggregate(d).is_some() {
+                // The list head is a box of the value (E1 step 5); unbox it.
+                b.load_field(m, f, mut cx, mut ins, v, 0, .Ref)
+                b.unbox_top(f, mut cx, mut ins, d)
+                return
+            }
+            let repr = f.vars[d.index()].repr
+            b.load_field(m, f, mut cx, mut ins, v, 0, repr)
+            ins.local_set(cx.local(d))
+        }
+        .ListTail(v) => {
+            ins.local_get(cx.local(v))
+            ins.i32_load(mem(HDR + 8, 4))
+            b.assign(mut cx, mut ins, dst, .Ref)
+        }
+        .FnRef(_) | .Closure(_) => b.internal("unconverted closure in ${f.name}")
+        .MakeClosure { function, captures } => {
+            if captures.is_empty() {
+                let o = b.static_closure(m, function)
+                if dst is .Some(d) {
+                    ins.i32_const(o.to_i32())
+                    ins.local_set(cx.local(d))
+                }
+                return
+            }
+            let refs: Vec<bool> = [false]
+            for c in captures {
+                refs.push(f.vars[c.index()].repr == .Ref)
+            }
+            let name = emela.codegen_wasm.check.display_name(m.functions[function.index()].name)
+            let desc = b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name, show: .None, refs, stride: 0 })
+            let .Some(d) = dst else {
+                b.internal("closure without a destination in ${f.name}")
+                return
+            }
+            b.alloc(mut cx, mut ins, d, desc, captures.len() + 1)
+            // The function's table index in slot 0.
+            ins.local_get(cx.local(d))
+            ins.i32_const(b.fn_table[function.index()].to_i32())
+            ins.i32_store(mem(HDR, 4))
+            for i in 0..captures.len() {
+                b.store_slot(f, mut cx, mut ins, d, i + 1, .Var(captures[i]))
+            }
+        }
+        .EnvGet { env, index } => {
+            let .Some(d) = dst else { return }
+            if cx.aggregate(d).is_some() {
+                // A closure capture is a box of the value (E1 step 5); unbox it.
+                b.load_field(m, f, mut cx, mut ins, env, index + 1, .Ref)
+                b.unbox_top(f, mut cx, mut ins, d)
+                return
+            }
+            let repr = f.vars[d.index()].repr
+            b.load_field(m, f, mut cx, mut ins, env, index + 1, repr)
+            ins.local_set(cx.local(d))
+        }
+        .EvLookup { ev, effect } => {
+            ins.local_get(cx.local(ev))
+            ins.i32_const(effect.index().to_i32())
+            let rt = b.rt("ev_lookup")
+            ins.call(rt)
+            b.assign(mut cx, mut ins, dst, .Ref)
+        }
+        .EvExtend { base, bindings } => {
+            let .Some(d) = dst else {
+                b.internal("evidence without a destination in ${f.name}")
+                return
+            }
+            // The empty table is 0, which `ev_lookup`, `dup` and `drop` accept, so passing it (to
+            // a function value whose R needs no table) allocates nothing.
+            if base.is_none() && bindings.is_empty() {
+                ins.i32_const(0)
+                ins.local_set(cx.local(d))
+                return
+            }
+            let refs: Vec<bool> = [true, false]
+            for _ in 0..bindings.len() {
+                refs.push(false)
+                refs.push(true)
+            }
+            let desc = b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name: "evidence", show: .None, refs, stride: 0 })
+            b.alloc(mut cx, mut ins, d, desc, 2 + 2 * bindings.len())
+            // slot 0: the base table (or 0).
+            ins.local_get(cx.local(d))
+            match base {
+                .Some(t) => ins.local_get(cx.local(t))
+                .None => ins.i32_const(0)
+            }
+            ins.i32_store(mem(HDR, 4))
+            // slot 1: the number of bindings.
+            ins.local_get(cx.local(d))
+            ins.i32_const(bindings.len().to_i32())
+            ins.i32_store(mem(HDR + 8, 4))
+            // slots 2..: the (effect, handler) pairs, most recent last.
+            for j in 0..bindings.len() {
+                let (effect, h) = bindings[j]
+                let off = HDR + (2 + 2 * j.to_u32()) * 8
+                ins.local_get(cx.local(d))
+                ins.i32_const(effect.index().to_i32())
+                ins.i32_store(mem(off, 4))
+                ins.local_get(cx.local(d))
+                ins.local_get(cx.local(h))
+                ins.i32_store(mem(off + 8, 4))
+            }
+        }
+        .Handler { name, ops, .. } => {
+            let refs: Vec<bool> = [false, true]
+            for _ in 0..ops.len() {
+                refs.push(true)
+            }
+            // Slots 0 and 1 are left from the check of a released handler, which the types made
+            // unneeded (`[effect.escape]`): a flag that stays 0 and the old message.
+            let defect = b.string_literal(std.bytes.of_str("handler $name was used after release"))
+            let desc = b.desc(DescKey { kind: 0, tag: 0, enum_id: -1, name: name.clone(), show: .None, refs, stride: 0 })
+            let .Some(d) = dst else {
+                b.internal("handler without a destination in ${f.name}")
+                return
+            }
+            b.alloc(mut cx, mut ins, d, desc, ops.len() + 2)
+            ins.local_get(cx.local(d))
+            ins.i32_const(0)
+            ins.i32_store(mem(HDR, 4))
+            ins.local_get(cx.local(d))
+            ins.i32_const(defect.to_i32())
+            ins.i32_store(mem(HDR + 8, 4))
+            for i in 0..ops.len() {
+                b.store_slot(f, mut cx, mut ins, d, i + 2, .Var(ops[i]))
+            }
+        }
+        .Fiber { op, args, .. } => b.fiber(m, f, mut cx, mut ins, dst, op, args)
+        .IsError { error, enum_id } => {
+            ins.local_get(cx.local(error))
+            ins.i32_const(enum_id.index().to_i32())
+            let rt = b.rt("is_error")
+            ins.call(rt)
+            b.assign(mut cx, mut ins, dst, .I32)
+        }
+        .AsError { error, .. } => {
+            ins.local_get(cx.local(error))
+            b.assign(mut cx, mut ins, dst, .Ref)
+        }
+        .Runtime { op, args } => b.runtime_op(m, f, mut cx, mut ins, dst, op, args)
+        .Coerce(v) => b.coerce(f, mut cx, mut ins, dst, v)
+    }
+}
+
+/// `Value.Coerce`: the same value seen at another representation (an `Any` box, a boxed word).
+priv fn Builder.coerce(mut b: Builder, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, v: emela.lir.VarId) {
+    let .Some(d) = dst else { return }
+    let from_agg = cx.aggregate(v).is_some()
+    let to_agg = cx.aggregate(d).is_some()
+    if from_agg && to_agg {
+        // A conversion between two values keeps the leaves.
+        let .Some(n) = cx.aggregate(v) else { return }
+        for k in 0..n {
+            ins.local_get(cx.leaf(v, k))
+            ins.local_set(cx.leaf(d, k))
+        }
+    } else if from_agg {
+        // `Agg -> Ref`: the `Any` box holds a reference to a box of the value, so its one slot is
+        // a reference (E1 step 5).
+        if f.vars[d.index()].repr != .Ref {
+            b.internal("a value crosses `Any` into a word in ${f.name}")
+            return
+        }
+        let desc = b.desc(box_key([true]))
+        ins.i32_const(1)
+        ins.i32_const(desc.to_i32())
+        let alloc = b.rt("alloc")
+        ins.call(alloc)
+        ins.local_set(cx.local(d))
+        ins.local_get(cx.local(d))
+        b.box_value(f, mut cx, mut ins, v)
+        ins.i32_store(mem(HDR, 4))
+    } else if to_agg {
+        // `Ref -> Agg`: an `Any` box whose slot 0 is a box of the value (E1 step 5).
+        if f.vars[v.index()].repr != .Ref {
+            b.internal("a word is unboxed from `Any` in ${f.name}")
+            return
+        }
+        ins.local_get(cx.local(v))
+        ins.i32_load(mem(HDR, 4))
+        b.unbox_top(f, mut cx, mut ins, d)
+    } else {
+        let from = f.vars[v.index()].repr
+        let to = f.vars[d.index()].repr
+        if from == to {
+            ins.local_get(cx.local(v))
+        } else if to == .Ref {
+            // Box the value.
+            let desc = b.desc(box_key([from == .Ref]))
+            ins.i32_const(1)
+            ins.i32_const(desc.to_i32())
+            let alloc = b.rt("alloc")
+            ins.call(alloc)
+            ins.local_set(cx.local(d))
+            b.store_slot(f, mut cx, mut ins, d, 0, .Var(v))
+            return
+        } else {
+            // Unbox.
+            ins.local_get(cx.local(v))
+            match to {
+                .I32 | .Ref => ins.i32_load(mem(HDR, 4))
+                .I64 => ins.i64_load(mem(HDR, 8))
+                .F64 => ins.f64_load(mem(HDR, 8))
+                .Void => {
+                    assert false
+                }
+            }
+        }
+        ins.local_set(cx.local(d))
+    }
+}
+
+/// The type a value that may suspend produces. `None` when it is not a call (a fiber or runtime
+/// operation has its own handling).
+pub fn value_ret_ty(m: emela.lir.Module, f: emela.lir.Function, value: emela.lir.Value) -> Option<emela.core.TypeId> {
+    let .Call { callee, .. } = value else { return .None }
+    match callee {
+        .Direct(g) => .Some(m.functions[g.index()].ret)
+        .Op { effect, op, .. } => .Some(m.core.effects[effect.index()].ops[op].ret)
+        .Indirect(c) => match m.core.ty(f.vars[c.index()].ty) {
+            .Fn(fty) => .Some(fty.ret)
+            _ => .None
+        }
+    }
+}
+
+/// The representation of a value that may suspend. The suspension edge needs it when the value is
+/// unused (`dst` is `None`) and the resumed reference must be released.
+pub fn value_repr(b: Builder, m: emela.lir.Module, f: emela.lir.Function, value: emela.lir.Value) -> emela.lir.Repr {
+    match value_ret_ty(m, f, value) {
+        .Some(ty) => b.repr(m, ty)
+        .None => .Void
+    }
+}
+
+/// The scalar leaves of a value that may suspend when its type is held by value.
+pub fn value_leaves(b: Builder, m: emela.lir.Module, f: emela.lir.Function, value: emela.lir.Value) -> Option<Vec<emela.lir.Repr>> {
+    let .Some(ty) = value_ret_ty(m, f, value) else { return .None }
+    b.leaves(ty)
+}
+
+pub fn value_on_fail(v: emela.lir.Value) -> Option<emela.lir.OnFail> {
+    match v {
+        .Call { on_fail, .. } | .Fiber { on_fail, .. } => on_fail
+        _ => .None
+    }
+}
+
+/// A wasm label on the stack, for computing `br` depths.
+pub enum Lbl {
+    Block(emela.lir.LabelId, Option<emela.lir.VarId>)
+    Loop(Vec<emela.lir.VarId>)
+    Other
+}
+
+/// The locals of one variable held by value: its representation of each leaf. The first local is
+/// `FnCtx.local(v)`.
+pub struct LocalSpan {
+    pub leaves: Vec<emela.lir.Repr>
+}
+
+/// The locals and labels of the function being emitted.
+pub struct FnCtx {
+    /// The wasm results of the function: one per leaf of a by-value result, one for any other
+    /// representation except `()`, and empty for `()`.
+    pub ret_leaves: Vec<emela.lir.Repr>
+    pub locals: Vec<u32>
+    /// `Some` when the variable is held by value in a span of locals.
+    pub spans: Vec<Option<LocalSpan>>
+    pub scratch_base: [u32; 4]
+    /// A scratch local for the reference of a box while an escape boundary boxes or unboxes a
+    /// value (E1 step 5). Only declared when the module holds some value by value.
+    pub box_ref: Option<u32>
+    pub decls: Vec<(u32, bwasm.ValType)>
+    pub labels: Vec<Lbl>
+}
+
+pub fn FnCtx.new(b: Builder, m: emela.lir.Module, f: emela.lir.Function) -> FnCtx {
+    FnCtx.with_extra_params(b, m, f, 0)
+}
+
+/// The context of a function whose wasm signature has `extra` parameters after the IR ones (a
+/// state machine's frame pointer). They occupy the locals right after the parameters.
+pub fn FnCtx.with_extra_params(b: Builder, m: emela.lir.Module, f: emela.lir.Function, extra: u32) -> FnCtx {
+    let n = f.vars.len()
+    let locals: Vec<u32> = []
+    let spans: Vec<Option<LocalSpan>> = []
+    for _ in 0..n {
+        locals.push(0)
+        spans.push(.None)
+    }
+    let decls: Vec<(u32, bwasm.ValType)> = []
+    // A parameter of a flattened signature occupies one wasm parameter per leaf, in field order
+    // (E1 step 3). Otherwise it is its single local from the boxed signature.
+    let nparams: u32 = 0
+    for p in f.params {
+        locals[p.index()] = nparams
+        let leaves = b.leaves(f.vars[p.index()].ty) ?? []
+        if !leaves.is_empty() {
+            nparams += leaves.len().to_u32()
+            spans[p.index()] = .Some(LocalSpan { leaves })
+        } else {
+            nparams += 1
+        }
+    }
+    let next = nparams + extra
+    for v in 0..n {
+        if f.params.contains(emela.lir.VarId.from_index(v)) {
+            continue
+        }
+        locals[v] = next
+        let data = f.vars[v]
+        let leaves = b.leaves(data.ty) ?? []
+        if !leaves.is_empty() {
+            // A value held by value is a span of locals, one per scalar leaf, in field order.
+            for r in leaves {
+                decls.push((1, val(r)))
+            }
+            next += leaves.len().to_u32()
+            spans[v] = .Some(LocalSpan { leaves })
+        } else {
+            decls.push((1, val(data.repr)))
+            next += 1
+        }
+    }
+    // Scratch locals, one group per representation: for the `recur` parallel assignment and the
+    // general temporaries. At least one of each so a temporary always exists. A value held by
+    // value takes one slot per leaf, so a whole `recur` needs the sum of the leaves.
+    let count = std.num.max(recur_slots(f, b), 1)
+    let scratch_base: [u32; 4] = [0, 0, 0, 0]
+    for i in 0..4 {
+        scratch_base[i] = next
+        next += count
+    }
+    decls.push((count, .I32))
+    decls.push((count, .I64))
+    decls.push((count, .F64))
+    decls.push((count, .I32))
+    // A single extra local holds a box reference while an escape boundary boxes or unboxes a
+    // value. It is only declared when the module holds a value by value, so a boxed build's bytes
+    // (and the existing pins) do not change.
+    let box_ref: Option<u32> = if b.has_values() {
+        decls.push((1, .I32))
+        .Some(next)
+    } else {
+        .None
+    }
+    let ret = b.repr(m, f.ret)
+    let ret_leaves: Vec<emela.lir.Repr> = match b.leaves(f.ret) {
+        .Some(leaves) => leaves
+        .None => if ret == .Void { [] } else { [ret] }
+    }
+    FnCtx { ret_leaves, locals, spans, scratch_base, box_ref, decls, labels: [] }
+}
+
+/// The first local of `v`.
+pub fn FnCtx.local(cx: FnCtx, v: emela.lir.VarId) -> u32 {
+    cx.locals[v.index()]
+}
+
+/// The number of locals of `v` if it is held by value, else `None`.
+pub fn FnCtx.aggregate(cx: FnCtx, v: emela.lir.VarId) -> Option<u32> {
+    if cx.spans[v.index()] is .Some(s) {
+        .Some(s.leaves.len().to_u32())
+    } else {
+        .None
+    }
+}
+
+/// The local of leaf `i` of the value in `v`.
+pub fn FnCtx.leaf(cx: FnCtx, v: emela.lir.VarId, i: u32) -> u32 {
+    cx.locals[v.index()] + i
+}
+
+/// The representation of leaf `i` of the value in `v`.
+pub fn FnCtx.leaf_repr(cx: FnCtx, v: emela.lir.VarId, i: u32) -> emela.lir.Repr {
+    // Rust: `expect("a leaf of a scalar")`; a scalar has exactly one leaf at index 0.
+    let .Some(s) = cx.spans[v.index()] else {
+        assert false
+        return .Void
+    }
+    s.leaves[i.to_u64()]
+}
+
+pub fn FnCtx.scratch(cx: FnCtx, r: emela.lir.Repr, i: u64) -> u32 {
+    let base = match r {
+        .I32 => cx.scratch_base[0]
+        .I64 => cx.scratch_base[1]
+        .F64 => cx.scratch_base[2]
+        .Ref => cx.scratch_base[3]
+        .Void => cx.scratch_base[0]
+    }
+    base + i.to_u32()
+}
+
+pub fn FnCtx.push(mut cx: FnCtx, move l: Lbl) {
+    cx.labels.push(l)
+}
+
+pub fn FnCtx.pop(mut cx: FnCtx) {
+    if !cx.labels.is_empty() {
+        cx.labels.truncate(cx.labels.len() - 1)
+    }
+}
+
+pub fn FnCtx.find_block(cx: FnCtx, label: emela.lir.LabelId) -> Option<(u32, Option<emela.lir.VarId>)> {
+    let i = cx.labels.len()
+    while i > 0 {
+        i -= 1
+        if cx.labels[i] is .Block(id, dst) && id == label {
+            let depth = (cx.labels.len() - 1 - i).to_u32()
+            return .Some((depth, dst))
+        }
+    }
+    .None
+}
+
+/// The nearest enclosing loop: its branch depth and its variables.
+pub fn FnCtx.find_loop(cx: FnCtx) -> Option<(u32, Vec<emela.lir.VarId>)> {
+    let i = cx.labels.len()
+    while i > 0 {
+        i -= 1
+        if cx.labels[i] is .Loop(vars) {
+            return .Some(((cx.labels.len() - 1 - i).to_u32(), vars.clone()))
+        }
+    }
+    .None
+}
+
+/// The number of scratch locals a `recur` needs: one per argument, but a value held by value
+/// contributes one per leaf.
+pub fn recur_slots(f: emela.lir.Function, b: Builder) -> u32 {
+    let max: u32 = 0
+    for seq in f.seqs {
+        if seq.term is .Recur(args) {
+            let n: u32 = 0
+            for a in args {
+                n += match a {
+                    .Var(v) => {
+                        if b.leaves(f.vars[v.index()].ty) is .Some(leaves) { leaves.len().to_u32() } else { 1 }
+                    }
+                    .Const(c) => if c.repr() != .Void { 1 } else { 0 }
+                }
+            }
+            // At least one slot per argument, as before values existed.
+            max = std.num.max(max, std.num.max(n, args.len().to_u32()))
+        }
+    }
+    max
 }

@@ -1,0 +1,120 @@
+/// The port's byte comparison with the oracle over a corpus: the native target's acceptance
+/// corpus (`crates/emela-codegen-c/tests/programs`), with `print` routed through `Std.Console` as
+/// the driver's `wasm_corpus` test does. For every program the oracle builds, the core module the
+/// port emits must be the oracle's byte for byte. Not a Rust test; see `PORTING.md`.
+namespace emela.codegen_wasm.tests.corpus_port
+
+/// The corpus directory, from `bloody/`.
+priv const CORPUS: str = "../crates/emela-codegen-c/tests/programs"
+
+/// `src` with its `print` declaration replaced by a function that prints through `Std.Console`,
+/// as `with_wasm_print` of `crates/emela-driver/tests/wasm_corpus.rs` does.
+pub fn with_wasm_print(src: str) -> str {
+    let has_print = false
+    for line in src.lines() {
+        if line.starts_with("fn print(") {
+            has_print = true
+        }
+    }
+    if !has_print {
+        return src.clone()
+    }
+    let out = "import Std.Console.{Console, SystemConsole}\n"
+    let attributes: Vec<str> = []
+    for line in src.lines() {
+        if line.starts_with("@external(") {
+            attributes.push(line.clone())
+            continue
+        }
+        if line.starts_with("fn print(") {
+            out.push("fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n")
+        } else {
+            for a in attributes {
+                out.push(a)
+                out.push("\n")
+            }
+            out.push(line)
+            out.push("\n")
+        }
+        attributes.clear()
+    }
+    out
+}
+
+/// The corpus programs, sorted by name: `(name, source with the WASM print)`.
+pub fn programs() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(CORPUS)? {
+        if entry.name.ends_with(".emel") {
+            names.push(entry.name[0..entry.name.len() - 5].clone())
+        }
+    }
+    names.sort()
+    let out: Vec<(str, str)> = []
+    for name in names {
+        let src = std.sys.Fs.read_text("$CORPUS/$name.emel")?
+        out.push((name.clone(), with_wasm_print(src)))
+    }
+    out
+}
+
+/// The oracle's component for a corpus program, or `None` when the oracle does not build it (a
+/// feature the WASM target lacks). The project's `Pome.toml` enables the program's experimental
+/// features (`# experimental: <name>` lines).
+pub fn oracle_build(name: str, src: str) -> Option<Vec<u8>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = "target/codegen-wasm-corpus/$name"
+    std.sys.Fs.make_dir_all("$dir/src")?
+    let manifest = ""
+    for line in src.lines() {
+        if line.starts_with("# experimental: ") {
+            if manifest.is_empty() {
+                manifest.push("[experimental]\n")
+            }
+            manifest.push("${line[16..].trim()} = true\n")
+        }
+    }
+    std.sys.write_text("$dir/Pome.toml", manifest)?
+    std.sys.write_text("$dir/src/main.emel", src)?
+    let cmd = std.sys.command(emela.codegen_wasm.tests.common.oracle())
+    std.sys.arg(mut cmd, "build")
+    std.sys.arg(mut cmd, "--target")
+    std.sys.arg(mut cmd, "wasm")
+    std.sys.arg(mut cmd, ".")
+    std.sys.in_dir(mut cmd, dir)
+    let out = std.sys.Process.run_status(cmd)?
+    if !(out.status is .Code { code: 0 }) {
+        return .None
+    }
+    .Some(std.sys.Fs.read("$dir/target/emela/wasm/main.wasm")?)
+}
+
+/// Compares every corpus program the oracle builds and returns `(compared, identical, report)`;
+/// the report has one line per program that differs, with what `core_diff` found first.
+pub fn compare_corpus() -> (u64, u64, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.r#test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let compared: u64 = 0
+    let identical: u64 = 0
+    let report: Vec<str> = []
+    for p in programs()? {
+        let (name, src) = p
+        let .Some(component) = oracle_build(name, src)? else { continue }
+        let theirs = emela.codegen_wasm.tests.common.emitted_core(component)
+        let core = emela.codegen_wasm.tests.common.build_core(src)
+        compared += 1
+        if core.module == theirs {
+            identical += 1
+        } else {
+            let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
+            let first = if diff.is_empty() { "" } else { diff[0].clone() }
+            report.push("$name: ${diff.len()} differences, first: $first")
+        }
+    }
+    (compared, identical, report)
+}
+
+test "port: every corpus core module is the oracle's" {
+    provide { std.sys.Host } {
+        let (compared, identical, report) = compare_corpus()?
+        std.r#test.assert_msg(compared > 0, "the oracle built no corpus program")
+        std.r#test.assert_msg(identical == compared, "$identical of $compared identical:\n${std.text.join(report, "\n")}")
+    }
+}

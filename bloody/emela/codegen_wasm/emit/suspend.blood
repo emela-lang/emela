@@ -9,9 +9,21 @@
 /// by calling the function's trampoline, which enters the state machine with the frame; the body
 /// restores the saved variables, frees the frame and continues at the resume point.
 ///
-/// Phase 1 of the port has what the index space and the runtime need: the plan, `used`, `reserve`
-/// and `prepare`. Emitting the machines (`emit_machines` and below) is pending and comes with the
-/// IR lowering (`PORTING.md`, phase 2).
+/// The state machine is emitted as a flat dispatch loop: every statement sequence is a chunk of
+/// instructions ending in a transition (a state assignment and a branch back to the loop head) or
+/// in a return. WebAssembly has no `goto` into nested blocks, so all structured code of the source
+/// becomes explicit states. The `br` depth of a transition could only be known once every chunk
+/// exists, so a transition records its position and the assembler writes the branch after the
+/// whole body is built.
+///
+/// The state machine follows the layouts of the emitter's by-value records (E1 step 4): the body
+/// takes the function's parameters (`Builder.signature`, so a by-value parameter is its scalar
+/// leaves) then the frame pointer, and returns the wrapper's results. A variable held by value
+/// that the edge saves occupies one frame slot per scalar leaf, in field order; the frame's
+/// descriptor marks every leaf inert, and the restore path reads them back in the same order. A
+/// suspending function's result is one word (or the boxed reference): the trampoline reports it
+/// through the runtime's `out_word` resume channel, and the emitter keeps a result of more than
+/// one leaf boxed (see `emit.values`).
 ///
 /// The frames and the scheduler live in `runtime.fiber.sched`; this module only reads the Heap IR.
 namespace emela.codegen_wasm.emit.suspend
@@ -247,18 +259,1020 @@ pub fn prepare(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
     })
 }
 
+/// The most states one function's dispatch may have. A state is a nested block in the emitted
+/// dispatch, and WebAssembly engines take quadratic time and memory to compile very deep nesting
+/// (about 1 s at 500 states and 13 s at 1000 in `wasmtime` 49), so the target refuses machines
+/// beyond this instead of letting one function exhaust the compiler.
+pub const MAX_STATES: u32 = 1024
+
+// ---- frames ----
+
+/// The `(state, saved)` of each resume point of a function, for the frame restore.
+priv struct ResumePoint {
+    state: u32
+    saved: Vec<emela.lir.VarId>
+}
+
+/// A chunk of state-machine code, with the positions where a transition's branch goes. The Rust
+/// `bytes` is a sink of its own here.
+priv struct Chunk {
+    sink: bwasm.Sink
+    sites: Vec<u64>
+}
+
+priv fn Chunk.new() -> Chunk {
+    Chunk { sink: bwasm.Sink.new(), sites: [] }
+}
+
+/// Where a `yield` of a sequence goes.
+@derive(Copy)
+priv enum YieldTo {
+    Body
+    Stmt { dst: Option<emela.lir.VarId>, state: u32 }
+    Landing
+}
+
+priv enum MLabel {
+    Block { label: emela.lir.LabelId, dst: Option<emela.lir.VarId>, join: u32 }
+    Loop { vars: Vec<emela.lir.VarId>, body: u32 }
+}
+
+/// The state of one machine being built. The Rust `Mcx` also borrows the builder, the function
+/// and holds the `FnCtx`; a Blood struct holds no view or `mut` borrow, so the builder `b`, the
+/// module `m` and the function `f` are passed next to it (`(mut b, m, f, mut mcx, mut buf, ..)`)
+/// and the context `cx` is owned here.
+priv struct Mcx {
+    id: emela.lir.FnId
+    cx: emela.codegen_wasm.emit.FnCtx
+    /// The local of the dispatching state.
+    state: u32
+    /// The local telling a resume point that the input is there.
+    pending: u32
+    /// The frame pointer parameter.
+    fr: u32
+    chunks: Vec<Option<Chunk>>
+    /// The state whose chunk is being filled (`NO_CHUNK` between chunks).
+    cur: u32
+    labels: Vec<MLabel>
+    resumes: Vec<ResumePoint>
+}
+
+priv const NO_CHUNK: u32 = std.u32.MAX
+
+priv fn reserve_state(mut mcx: Mcx) -> u32 {
+    mcx.chunks.push(.None)
+    (mcx.chunks.len() - 1).to_u32()
+}
+
+/// Stores the chunk being filled and leaves no current chunk.
+priv fn flush(mut mcx: Mcx, mut buf: Chunk) {
+    let done = std.mem.replace(mut buf, Chunk.new())
+    let cur = mcx.cur.to_u64()
+    // Rust: "a state-machine chunk was filled twice".
+    assert mcx.chunks[cur].is_none()
+    mcx.chunks[cur] = .Some(done)
+    mcx.cur = NO_CHUNK
+}
+
+/// Starts filling a reserved chunk (the previous chunk must have been flushed).
+priv fn start(mut mcx: Mcx, buf: Chunk, next: u32) {
+    assert buf.sink.len() == 0 && buf.sites.is_empty()
+    assert mcx.cur == NO_CHUNK
+    assert mcx.chunks[next.to_u64()].is_none()
+    mcx.cur = next
+}
+
+/// Ends the current chunk with a transition to `state`.
+priv fn goto(mut mcx: Mcx, mut buf: Chunk, state: u32) {
+    buf.sink.i32_const(state.to_i32())
+    buf.sink.local_set(mcx.state)
+    buf.sites.push(buf.sink.len())
+    flush(mut mcx, mut buf)
+}
+
+priv fn terminate(mut mcx: Mcx, mut buf: Chunk) {
+    if mcx.cur != NO_CHUNK {
+        flush(mut mcx, mut buf)
+    }
+}
+
 /// Emits the body and the trampoline of every state machine, in reservation order.
 pub fn emit_machines(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module) {
     let .Some(plan) = b.sus else { return }
-    if plan.machines.is_empty() {
+    let machines = plan.machines.clone()
+    for mp in machines {
+        let (body, trampoline) = emit_machine(mut b, m, mp)
+        b.bodies.push(body)
+        b.bodies.push(trampoline)
+    }
+}
+
+priv fn emit_machine(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, mp: MachinePlan) -> (bwasm.Function, bwasm.Function) {
+    let f = m.functions[mp.id.index()]
+    // A by-value parameter is several wasm parameters, one per scalar leaf; the frame pointer comes
+    // after all of them.
+    let nparams = b.signature(m, f).0.len().to_u32()
+    let cx = emela.codegen_wasm.emit.FnCtx.with_extra_params(b, m, f, 1)
+    let declared: u32 = 0
+    for d in cx.decls {
+        declared += d.0
+    }
+    let state = nparams + 1 + declared
+    let pending = state + 1
+    cx.decls.push((2, .I32))
+    let mcx = Mcx { id: mp.id, cx, state, pending, fr: nparams, chunks: [], cur: NO_CHUNK, labels: [], resumes: [] }
+    let entry = reserve_state(mut mcx)
+    let buf = Chunk.new()
+    start(mut mcx, buf, entry)
+    // The entry chunk: the body of the function.
+    let .Some(body) = f.body else {
+        // Rust: `expect("a state machine with a body")`; `is_machine` only takes functions with one.
+        assert false
+        return (bwasm.Function.new([]), bwasm.Function.new([]))
+    }
+    compile_seq(mut b, m, f, mut mcx, mut buf, body, .Body)
+    terminate(mut mcx, mut buf)
+    let n = mcx.chunks.len().to_u32() - 1
+    if n + 1 > MAX_STATES {
+        // One block per state makes the dispatch quadratic to compile in a WebAssembly engine, so
+        // a function with a pathological number of suspension points is refused instead of taking
+        // minutes and gigabytes.
+        let name = emela.codegen_wasm.check.display_name(f.name)
+        let states = n + 1
+        b.errors.push(emela.codegen_wasm.WasmError.new(.Unsupported, "the function `$name` needs $states states for its suspension points, which target `wasm` cannot compile (the limit is $MAX_STATES)"))
+        return (bwasm.Function.new([]), bwasm.Function.new([]))
+    }
+    for c in mcx.chunks {
+        assert c.is_some()
+    }
+    let resumes = std.mem.take(mut mcx.resumes)
+    let func = bwasm.Function.new(mcx.cx.decls)
+    emit_restore(mut b, f, mut mcx, mut func.sink, resumes, n)
+    func.sink.loop_(.Empty)
+    for _ in 0..=n {
+        func.sink.block(.Empty)
+    }
+    func.sink.block(.Empty)
+    func.sink.local_get(state)
+    let targets: Vec<u32> = []
+    for t in 1..=n + 1 {
+        targets.push(t)
+    }
+    func.sink.br_table(targets, 0)
+    func.sink.end()
+    func.sink.unreachable()
+    let chunks = std.mem.take(mut mcx.chunks)
+    for k in 0..chunks.len() {
+        func.sink.end()
+        // Rust: `expect("every state-machine chunk is filled")`, checked above.
+        if chunks[k] is .Some(chunk) {
+            append_chunk(mut func, chunk, n, k.to_u32())
+        }
+    }
+    func.sink.end()
+    func.sink.unreachable()
+    func.sink.end()
+    // The trampoline: enter with the frame and leave the result (or the pending failure or defect)
+    // where the driver picks it up.
+    let trampoline = emit_trampoline(mut b, m, f, mp)
+    (func, trampoline)
+}
+
+/// The frame entry of a state machine: restore the saved variables of the frame's state, free the
+/// frame and dispatch to the resume point.
+///
+/// The dispatch is a `br_table` over the state, like the main dispatch. State `k`'s case sits just
+/// after the `k`-th block, so a table entry is the state itself. A frame only ever holds a resume
+/// state, so every other state (and a state past the table) is unreachable, as an unknown state
+/// was before: it restored nothing, freed the frame and hit the dispatch's default.
+priv fn emit_restore(mut b: emela.codegen_wasm.emit.Builder, f: emela.lir.Function, mut mcx: Mcx, mut ins: bwasm.Sink, resumes: [ResumePoint], n: u32) {
+    let fr = mcx.fr
+    ins.local_get(fr)
+    ins.if_(.Empty)
+    let state = mcx.state
+    let pending = mcx.pending
+    ins.local_get(fr)
+    ins.i32_load(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 8, 4))
+    ins.local_set(state)
+    ins.i32_const(1)
+    ins.local_set(pending)
+    // One block per state, inside the block of an unknown state, inside the block the cases branch
+    // to for the common free. From the innermost state block, the state `k` block is at depth `k`,
+    // the unknown block at `n + 1` and the common block at `n + 2`.
+    ins.block(.Empty)
+    ins.block(.Empty)
+    for _ in 0..=n {
+        ins.block(.Empty)
+    }
+    ins.local_get(state)
+    let targets: Vec<u32> = []
+    for _ in 0..=n {
+        targets.push(n + 1)
+    }
+    for r in resumes {
+        targets[r.state.to_u64()] = r.state
+    }
+    ins.br_table(targets, n + 1)
+    for k in 0..=n {
+        // Close the block of state `k`; its case follows.
+        ins.end()
+        for r in resumes {
+            if r.state == k {
+                emit_restore_vars(f, mcx, mut ins, r)
+                break
+            }
+        }
+        // The case is inside the next state block (or the unknown block for the last state), so
+        // the common block is `n - k + 1` labels out.
+        ins.br(n - k + 1)
+    }
+    // An unknown state is unreachable: a frame only ever holds a resume state.
+    ins.end()
+    ins.unreachable()
+    ins.end()
+    // The common code of every case: free the frame, whose state and saved variables are now in
+    // the locals. Control then leaves the `if`.
+    ins.local_get(fr)
+    ins.i32_const(0)
+    ins.i32_store(emela.codegen_wasm.emit.mem(emela.codegen_wasm.emit.HDR + 16, 4))
+    let drop = b.rt("drop")
+    ins.local_get(fr)
+    ins.call(drop)
+    ins.else_()
+    ins.i32_const(0)
+    ins.local_set(state)
+    ins.i32_const(0)
+    ins.local_set(pending)
+    ins.end()
+}
+
+/// Loads `repr` at `off` of the address on the stack (a frame slot or the resume channel's word);
+/// nothing for a slot without representation.
+priv fn load_slot(mut ins: bwasm.Sink, off: u32, repr: emela.lir.Repr) {
+    match repr {
+        .I32 | .Ref => ins.i32_load(emela.codegen_wasm.emit.mem(off, 4))
+        .I64 => ins.i64_load(emela.codegen_wasm.emit.mem(off, 8))
+        .F64 => ins.f64_load(emela.codegen_wasm.emit.mem(off, 8))
+        .Void => {}
+    }
+}
+
+/// Restores the variables a frame saved at one resume point into their locals.
+priv fn emit_restore_vars(f: emela.lir.Function, mcx: Mcx, mut ins: bwasm.Sink, r: ResumePoint) {
+    let fr = mcx.fr
+    let slot: u32 = 0
+    for v in r.saved {
+        match mcx.cx.aggregate(v) {
+            .Some(n) => {
+                // A value held by value was saved as its scalar leaves in consecutive slots.
+                for i in 0..n {
+                    let off = emela.codegen_wasm.emit.HDR + (3 + slot) * 8
+                    let repr = mcx.cx.leaf_repr(v, i)
+                    ins.local_get(fr)
+                    // Rust `continue`s before the store for a leaf without representation (there
+                    // is none: a leaf is a scalar).
+                    if repr == .Void {
+                        continue
+                    }
+                    load_slot(mut ins, off, repr)
+                    ins.local_set(mcx.cx.leaf(v, i))
+                    slot += 1
+                }
+            }
+            .None => {
+                let off = emela.codegen_wasm.emit.HDR + (3 + slot) * 8
+                let repr = f.vars[v.index()].repr
+                // A variable without representation is never live, so it is never saved.
+                if repr == .Void {
+                    continue
+                }
+                ins.local_get(fr)
+                load_slot(mut ins, off, repr)
+                ins.local_set(mcx.cx.local(v))
+                if repr == .Ref {
+                    // The reference moved from the frame into the local.
+                    ins.local_get(fr)
+                    ins.i32_const(0)
+                    ins.i32_store(emela.codegen_wasm.emit.mem(off, 4))
+                }
+                slot += 1
+            }
+        }
+    }
+}
+
+/// Appends a chunk, writing the branches that the transitions recorded before the body's state
+/// count was known. A chunk of state `k` sits inside `n - k` dispatch blocks and the loop.
+priv fn append_chunk(mut func: bwasm.Function, chunk: Chunk, n: u32, k: u32) {
+    let depth = n - k
+    let bytes = chunk.sink.view_of()
+    let pos: u64 = 0
+    for site in chunk.sites {
+        func.sink.raw(bytes[pos..site])
+        func.sink.br(depth)
+        pos = site
+    }
+    func.sink.raw(bytes[pos..bytes.len()])
+}
+
+priv fn emit_trampoline(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mp: MachinePlan) -> bwasm.Function {
+    let (params, _) = b.signature(m, f)
+    // A flattened result is the same single word a scalar result is: `excluded` keeps a result of
+    // more than one leaf boxed, because the runtime's resume channel carries one word. The
+    // trampoline, whose table signature is `(frame) -> ()`, reads the body's result and writes it
+    // into `out_word` for the next frame, as it does for a scalar representation.
+    let leaves = b.leaves(f.ret)
+    let ret = b.repr(m, f.ret)
+    // Rust: "a suspending result crosses the one-word resume channel".
+    if leaves is .Some(l) {
+        assert l.len() <= 1
+    }
+    let (out_mode, out_word): (u32, u32) = if b.sus is .Some(plan) { (plan.out_mode, plan.out_word) } else { (0, 0) }
+    let result: Option<emela.lir.Repr> = match leaves {
+        .Some(l) => if l.is_empty() { .None } else { .Some(l[0]) }
+        .None => if ret != .Void { .Some(ret) } else { .None }
+    }
+    let locals: Vec<(u32, bwasm.ValType)> = []
+    if result is .Some(r) {
+        locals.push((1, emela.codegen_wasm.emit.val(r)))
+    }
+    let func = bwasm.Function.new(locals)
+    let ow = out_word.to_i32()
+    let om = out_mode.to_i32()
+    // The zero arguments only fill the signature: the resume point restores every parameter the
+    // edge saved from the frame (the ones it did not save are not live after it).
+    for p in params {
+        match p {
+            .I32 => func.sink.i32_const(0)
+            .I64 => func.sink.i64_const(0)
+            .F64 => func.sink.f64_const(0.0)
+            _ => {}
+        }
+    }
+    func.sink.local_get(0)
+    func.sink.call(mp.body)
+    if result is .Some(r) {
+        func.sink.local_set(1)
+        func.sink.i32_const(ow)
+        func.sink.local_get(1)
+        emela.codegen_wasm.emit.store_mem(mut func.sink, 0, r)
+    }
+    // A suspension leaves the captured frames to the driver; otherwise the result (or the pending
+    // failure or defect) is the input of the next frame.
+    func.sink.global_get(emela.codegen_wasm.emit.G_SUSPENDING)
+    func.sink.if_(.Empty)
+    func.sink.i32_const(om)
+    func.sink.i32_const(3)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.return_()
+    func.sink.end()
+    // The run already ended: its result lives in `run_word` now, so a strand that finishes
+    // afterwards must not take it out of the pending-defect globals.
+    if b.run_over_cell() is .Some(run_over) {
+        func.sink.i32_const(run_over.to_i32())
+        func.sink.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+        func.sink.if_(.Empty)
+        for global in [emela.codegen_wasm.emit.G_DEFECT, emela.codegen_wasm.emit.G_FAILURE] {
+            func.sink.global_get(global)
+            func.sink.if_(.Empty)
+            func.sink.global_get(global)
+            let drop = b.rt("drop")
+            func.sink.call(drop)
+            func.sink.i32_const(0)
+            func.sink.global_set(global)
+            func.sink.end()
+        }
+        func.sink.i32_const(om)
+        func.sink.i32_const(0)
+        func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+        func.sink.return_()
+        func.sink.end()
+    }
+    func.sink.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    func.sink.if_(.Empty)
+    func.sink.i32_const(om)
+    func.sink.i32_const(2)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.i32_const(ow)
+    func.sink.global_get(emela.codegen_wasm.emit.G_DEFECT)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.i32_const(0)
+    func.sink.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    func.sink.return_()
+    func.sink.end()
+    func.sink.global_get(emela.codegen_wasm.emit.G_FAILURE)
+    func.sink.if_(.Empty)
+    func.sink.i32_const(om)
+    func.sink.i32_const(1)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.i32_const(ow)
+    func.sink.global_get(emela.codegen_wasm.emit.G_FAILURE)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.i32_const(0)
+    func.sink.global_set(emela.codegen_wasm.emit.G_FAILURE)
+    func.sink.return_()
+    func.sink.end()
+    func.sink.i32_const(om)
+    func.sink.i32_const(0)
+    func.sink.i32_store(emela.codegen_wasm.emit.mem(0, 4))
+    func.sink.end()
+    func
+}
+
+priv fn compile_seq(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, id: emela.lir.SeqId, y: YieldTo) {
+    let seq = f.seqs[id.index()]
+    for s in seq.stmts {
+        compile_stmt(mut b, m, f, mut mcx, mut buf, s)
+    }
+    compile_term(mut b, m, f, mut mcx, mut buf, seq.term, y)
+}
+
+priv fn compile_term(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, term: emela.lir.Term, y: YieldTo) {
+    match term {
+        .Yield(v) => match y {
+            .Stmt { dst, state } => {
+                if dst is .Some(d) && v is .Some(o) {
+                    b.operand(mut mcx.cx, mut buf.sink, o)
+                    b.assign(mut mcx.cx, mut buf.sink, .Some(d), f.vars[d.index()].repr)
+                }
+                goto(mut mcx, mut buf, state)
+            }
+            .Body => {
+                b.internal("yield at the end of ${f.name}")
+                buf.sink.unreachable()
+                terminate(mut mcx, mut buf)
+            }
+            .Landing => {
+                b.internal("yield in a landing in ${f.name}")
+                buf.sink.unreachable()
+                terminate(mut mcx, mut buf)
+            }
+        }
+        .Return(v) => {
+            if v is .Some(o) {
+                b.operand(mut mcx.cx, mut buf.sink, o)
+            }
+            buf.sink.return_()
+            terminate(mut mcx, mut buf)
+        }
+        .Fail(v) => {
+            b.operand(mut mcx.cx, mut buf.sink, v)
+            buf.sink.global_set(emela.codegen_wasm.emit.G_FAILURE)
+            emela.codegen_wasm.emit.dummy_return_values(mut buf.sink, mcx.cx.ret_leaves)
+            terminate(mut mcx, mut buf)
+        }
+        .Break { label, value } => {
+            let .Some((join, dst)) = find_block(mcx, label) else {
+                b.internal("break to an unknown label in ${f.name}")
+                return
+            }
+            if dst is .Some(d) && value is .Some(o) {
+                b.operand(mut mcx.cx, mut buf.sink, o)
+                b.assign(mut mcx.cx, mut buf.sink, .Some(d), f.vars[d.index()].repr)
+            }
+            goto(mut mcx, mut buf, join)
+        }
+        .Recur(args) => {
+            let .Some((body, vars)) = find_loop(mcx) else {
+                b.internal("recur outside a loop in ${f.name}")
+                return
+            }
+            // Parallel assignment through scratch locals. A value held by value contributes one
+            // scratch slot per leaf, in field order; `recur_slots` made room for the widest
+            // `recur`.
+            let slot: u32 = 0
+            for j in 0..std.num.min(args.len(), vars.len()) {
+                let v = vars[j]
+                b.operand(mut mcx.cx, mut buf.sink, args[j])
+                if mcx.cx.aggregate(v) is .Some(n) {
+                    let i = n
+                    while i > 0 {
+                        i -= 1
+                        let r = mcx.cx.leaf_repr(v, i)
+                        buf.sink.local_set(mcx.cx.scratch(r, (slot + i).to_u64()))
+                    }
+                    slot += n
+                } else {
+                    let r = f.vars[v.index()].repr
+                    buf.sink.local_set(mcx.cx.scratch(r, slot.to_u64()))
+                    slot += 1
+                }
+            }
+            let slot: u32 = 0
+            for v in vars {
+                if mcx.cx.aggregate(v) is .Some(n) {
+                    for i in 0..n {
+                        let r = mcx.cx.leaf_repr(v, i)
+                        buf.sink.local_get(mcx.cx.scratch(r, (slot + i).to_u64()))
+                        buf.sink.local_set(mcx.cx.leaf(v, i))
+                    }
+                    slot += n
+                } else {
+                    let r = f.vars[v.index()].repr
+                    buf.sink.local_get(mcx.cx.scratch(r, slot.to_u64()))
+                    buf.sink.local_set(mcx.cx.local(v))
+                    slot += 1
+                }
+            }
+            goto(mut mcx, mut buf, body)
+        }
+        .Unwind => {
+            emela.codegen_wasm.emit.dummy_return_values(mut buf.sink, mcx.cx.ret_leaves)
+            terminate(mut mcx, mut buf)
+        }
+        .Unreachable => {
+            buf.sink.unreachable()
+            terminate(mut mcx, mut buf)
+        }
+        .Defect(_, _) => {
+            b.internal("defect left in ${f.name}")
+            buf.sink.unreachable()
+            terminate(mut mcx, mut buf)
+        }
+    }
+}
+
+priv fn find_block(mcx: Mcx, label: emela.lir.LabelId) -> Option<(u32, Option<emela.lir.VarId>)> {
+    let i = mcx.labels.len()
+    while i > 0 {
+        i -= 1
+        if mcx.labels[i] is .Block { label: id, dst, join } && id == label {
+            return .Some((join, dst))
+        }
+    }
+    .None
+}
+
+priv fn find_loop(mcx: Mcx) -> Option<(u32, Vec<emela.lir.VarId>)> {
+    let i = mcx.labels.len()
+    while i > 0 {
+        i -= 1
+        if mcx.labels[i] is .Loop { vars, body } {
+            return .Some((body, vars.clone()))
+        }
+    }
+    .None
+}
+
+priv fn compile_stmt(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, id: emela.lir.StmtId) {
+    match f.stmts[id.index()] {
+        .Let { dst, value, on_defect, on_suspend } => {
+            // A fairness yield is a suspension point only when the program uses fibers: without
+            // them there is nobody to hand a turn to, and the state machine would double its
+            // states for nothing (`Builder.uses_fibers`).
+            let fairness = match value {
+                .Runtime { op: .Yield, .. } | .Runtime { op: .YieldPerform, .. } => true
+                _ => false
+            }
+            if fairness && !b.uses_fibers(m) {
+                // Rust: "a fairness yield has no destination".
+                assert dst.is_none()
+                return
+            }
+            let fail: Option<(emela.lir.VarId, emela.lir.SeqId)> = match value {
+                .Call { on_fail: .Some(.Handle { error, body }), .. } | .Fiber { on_fail: .Some(.Handle { error, body }), .. } => .Some((error, body))
+                _ => .None
+            }
+            let sync = !f.suspends && emela.lir.may_suspend(value)
+            if sync {
+                let enter = b.rt("sync_enter")
+                buf.sink.call(enter)
+            }
+            b.value(m, f, mut mcx.cx, mut buf.sink, dst, value)
+            if sync {
+                let leave = b.rt("sync_leave")
+                buf.sink.call(leave)
+            }
+            if on_suspend is .Some(edge) {
+                let repr = emela.codegen_wasm.emit.value_repr(b, m, f, value)
+                let leaves = emela.codegen_wasm.emit.value_leaves(b, m, f, value)
+                compile_edge(mut b, f, mut mcx, mut buf, dst, repr, leaves, edge)
+            }
+            compile_landings(mut b, m, f, mut mcx, mut buf, on_defect, fail)
+        }
+        .If { dst, cond, then, else_ } => {
+            let then_state = reserve_state(mut mcx)
+            let else_state = reserve_state(mut mcx)
+            let join = reserve_state(mut mcx)
+            b.operand(mut mcx.cx, mut buf.sink, cond)
+            buf.sink.if_(.Result(.I32))
+            buf.sink.i32_const(then_state.to_i32())
+            buf.sink.else_()
+            buf.sink.i32_const(else_state.to_i32())
+            buf.sink.end()
+            buf.sink.local_set(mcx.state)
+            buf.sites.push(buf.sink.len())
+            flush(mut mcx, mut buf)
+            start(mut mcx, buf, then_state)
+            compile_seq(mut b, m, f, mut mcx, mut buf, then, .Stmt { dst, state: join })
+            start(mut mcx, buf, else_state)
+            compile_seq(mut b, m, f, mut mcx, mut buf, else_, .Stmt { dst, state: join })
+            start(mut mcx, buf, join)
+        }
+        .Switch { dst, on, cases, default } => {
+            let case_states: Vec<u32> = []
+            for _ in cases {
+                case_states.push(reserve_state(mut mcx))
+            }
+            let default_state: Option<u32> = if default.is_some() { .Some(reserve_state(mut mcx)) } else { .None }
+            let join = reserve_state(mut mcx)
+            emit_switch(mut b, f, mcx.cx, mut buf.sink, on, cases, case_states, default_state)
+            buf.sink.local_set(mcx.state)
+            buf.sites.push(buf.sink.len())
+            flush(mut mcx, mut buf)
+            for j in 0..cases.len() {
+                start(mut mcx, buf, case_states[j])
+                compile_seq(mut b, m, f, mut mcx, mut buf, cases[j].body, .Stmt { dst, state: join })
+            }
+            if default is .Some(d) && default_state is .Some(state) {
+                start(mut mcx, buf, state)
+                compile_seq(mut b, m, f, mut mcx, mut buf, d, .Stmt { dst, state: join })
+            }
+            start(mut mcx, buf, join)
+        }
+        .Loop { dst, vars, inits, body } => {
+            for j in 0..std.num.min(vars.len(), inits.len()) {
+                let v = vars[j]
+                b.operand(mut mcx.cx, mut buf.sink, inits[j])
+                b.assign(mut mcx.cx, mut buf.sink, .Some(v), f.vars[v.index()].repr)
+            }
+            let body_state = reserve_state(mut mcx)
+            let join = reserve_state(mut mcx)
+            goto(mut mcx, mut buf, body_state)
+            start(mut mcx, buf, body_state)
+            mcx.labels.push(.Loop { vars: vars.clone(), body: body_state })
+            compile_seq(mut b, m, f, mut mcx, mut buf, body, .Stmt { dst, state: join })
+            mcx.labels.truncate(mcx.labels.len() - 1)
+            start(mut mcx, buf, join)
+        }
+        .Block { dst, label, body } => {
+            let body_state = reserve_state(mut mcx)
+            let join = reserve_state(mut mcx)
+            goto(mut mcx, mut buf, body_state)
+            start(mut mcx, buf, body_state)
+            mcx.labels.push(.Block { label, dst, join })
+            compile_seq(mut b, m, f, mut mcx, mut buf, body, .Stmt { dst, state: join })
+            mcx.labels.truncate(mcx.labels.len() - 1)
+            start(mut mcx, buf, join)
+        }
+        .Protect { .. } => b.internal("protect left in ${f.name}")
+        .Dup(v) => {
+            // A value held by value owns no reference: nothing to count.
+            if mcx.cx.aggregate(v).is_some() {
+                return
+            }
+            buf.sink.local_get(mcx.cx.local(v))
+            let dup = b.rt("dup")
+            buf.sink.call(dup)
+        }
+        .Drop(v) => {
+            // A value held by value owns no reference: nothing to release.
+            if mcx.cx.aggregate(v).is_some() {
+                return
+            }
+            buf.sink.local_get(mcx.cx.local(v))
+            let drop = b.rt("drop")
+            buf.sink.call(drop)
+        }
+    }
+}
+
+priv fn emit_switch(mut b: emela.codegen_wasm.emit.Builder, f: emela.lir.Function, cx: emela.codegen_wasm.emit.FnCtx, mut ins: bwasm.Sink, on: emela.lir.SwitchOn, cases: [emela.lir.Case], states: [u32], default: Option<u32>) {
+    let count = std.num.min(cases.len(), states.len())
+    for j in 0..count {
+        let case = cases[j]
+        // Each key of a case compares against the scrutinee; the comparisons are combined, so a
+        // case whose keys the LIR pass joined runs one body.
+        for i in 0..case.keys.len() {
+            let key = case.keys[i]
+            match on {
+                .Tag(v) => {
+                    if cx.aggregate(v).is_some() {
+                        // A value held by value has exactly one constructor, so its tag is 0.
+                        ins.i32_const(0)
+                    } else if f.vars[v.index()].repr == .Ref {
+                        ins.local_get(cx.local(v))
+                        let tag = b.rt("tag")
+                        ins.call(tag)
+                    } else {
+                        ins.local_get(cx.local(v))
+                    }
+                    match key {
+                        .Variant(k) => ins.i32_const(k.to_i32())
+                        .Lit(c) => b.const_val(mut ins, c)
+                    }
+                    ins.i32_eq()
+                }
+                .Lit(v) => {
+                    ins.local_get(cx.local(v))
+                    match key {
+                        .Lit(c) => b.const_val(mut ins, c)
+                        .Variant(k) => ins.i32_const(k.to_i32())
+                    }
+                    if f.vars[v.index()].repr == .I64 {
+                        ins.i64_eq()
+                    } else {
+                        ins.i32_eq()
+                    }
+                }
+            }
+            if i > 0 {
+                ins.i32_or()
+            }
+        }
+        if case.keys.is_empty() {
+            ins.i32_const(0)
+        }
+        ins.if_(.Result(.I32))
+        ins.i32_const(states[j].to_i32())
+        ins.else_()
+    }
+    match default {
+        .Some(s) => ins.i32_const(s.to_i32())
+        .None => ins.unreachable()
+    }
+    for _ in 0..count {
+        ins.end()
+    }
+}
+
+/// The frame slots a variable occupies when it is saved, and the representation of each: one per
+/// scalar leaf of a value held by value (in field order), one for any other variable. A saved value
+/// owns no reference, so all of its leaves are inert slots in the frame.
+priv fn saved_slots(cx: emela.codegen_wasm.emit.FnCtx, f: emela.lir.Function, saved: [emela.lir.VarId]) -> Vec<emela.lir.Repr> {
+    let out: Vec<emela.lir.Repr> = []
+    for v in saved {
+        match cx.aggregate(v) {
+            .Some(n) => {
+                for i in 0..n {
+                    out.push(cx.leaf_repr(v, i))
+                }
+            }
+            // A variable without representation is never live, so it is never saved.
+            .None => out.push(f.vars[v.index()].repr)
+        }
+    }
+    out
+}
+
+/// A suspension point: when the value came back suspended, push a frame and return; the resume
+/// point runs the input into `dst` and then the landings. `repr` is the value's representation and
+/// `leaves` its layout when it is held by value; they are needed when the value is unused (`dst` is
+/// `None`) and the resumed reference must be released.
+priv fn compile_edge(mut b: emela.codegen_wasm.emit.Builder, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, dst: Option<emela.lir.VarId>, repr: emela.lir.Repr, leaves: Option<Vec<emela.lir.Repr>>, edge: emela.lir.Suspend) {
+    let resume = reserve_state(mut mcx)
+    let slots = saved_slots(mcx.cx, f, edge.saved)
+    let refs: Vec<bool> = [false, false, true]
+    for r in slots {
+        refs.push(r == .Ref)
+    }
+    let desc = b.desc(emela.codegen_wasm.emit.DescKey { kind: 0, tag: 0, enum_id: -1, name: emela.codegen_wasm.check.display_name(f.name), show: .None, refs, stride: 0 })
+    let table: u32 = if b.sus is .Some(p) && p.machine(mcx.id) is .Some(mp) { mp.table } else { 0 }
+    let frame = mcx.cx.scratch(.Ref, 0)
+    buf.sink.global_get(emela.codegen_wasm.emit.G_SUSPENDING)
+    buf.sink.if_(.Empty)
+    buf.sink.i32_const(desc.to_i32())
+    buf.sink.i32_const(table.to_i32())
+    // The frame stores the dispatch chunk, which is what the restore switches on.
+    buf.sink.i32_const(resume.to_i32())
+    buf.sink.i32_const(slots.len().to_i32())
+    let frame_new = b.rt("frame_new")
+    buf.sink.call(frame_new)
+    buf.sink.local_set(frame)
+    let slot: u32 = 0
+    for v in edge.saved {
+        match mcx.cx.aggregate(v) {
+            .Some(n) => {
+                for i in 0..n {
+                    let off = emela.codegen_wasm.emit.HDR + (3 + slot) * 8
+                    let r = mcx.cx.leaf_repr(v, i)
+                    buf.sink.local_get(frame)
+                    buf.sink.local_get(mcx.cx.leaf(v, i))
+                    emela.codegen_wasm.emit.store_mem(mut buf.sink, off, r)
+                    slot += 1
+                }
+            }
+            .None => {
+                let off = emela.codegen_wasm.emit.HDR + (3 + slot) * 8
+                let r = f.vars[v.index()].repr
+                // A variable without representation is never live, so it is never saved (Rust
+                // checks it with `debug_assert_ne!` only).
+                buf.sink.local_get(frame)
+                buf.sink.local_get(mcx.cx.local(v))
+                emela.codegen_wasm.emit.store_mem(mut buf.sink, off, r)
+                slot += 1
+            }
+        }
+    }
+    let push = b.rt("frame_push")
+    buf.sink.local_get(frame)
+    buf.sink.call(push)
+    emela.codegen_wasm.emit.dummy_return_values(mut buf.sink, mcx.cx.ret_leaves)
+    buf.sink.end()
+    goto(mut mcx, mut buf, resume)
+    start(mut mcx, buf, resume)
+    // The resume point: the input is the suspended value's result, or a pending failure or defect
+    // that the landings below see.
+    let (in_mode, in_word) = if b.sus is .Some(plan) { (plan.in_mode.to_i32(), plan.in_word.to_i32()) } else { return }
+    buf.sink.local_get(mcx.pending)
+    buf.sink.if_(.Empty)
+    buf.sink.i32_const(in_mode)
+    buf.sink.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    buf.sink.i32_const(2)
+    buf.sink.i32_eq()
+    buf.sink.if_(.Empty)
+    buf.sink.i32_const(in_word)
+    buf.sink.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    buf.sink.global_set(emela.codegen_wasm.emit.G_DEFECT)
+    buf.sink.else_()
+    buf.sink.i32_const(in_mode)
+    buf.sink.i32_load8_u(emela.codegen_wasm.emit.mem(0, 1))
+    buf.sink.i32_const(1)
+    buf.sink.i32_eq()
+    buf.sink.if_(.Empty)
+    buf.sink.i32_const(in_word)
+    buf.sink.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+    buf.sink.global_set(emela.codegen_wasm.emit.G_FAILURE)
+    buf.sink.else_()
+    match dst {
+        .Some(d) => match leaves {
+            .Some(ls) => {
+                if ls.len() == 1 && mcx.cx.aggregate(d) == .Some(1) {
+                    // A one-leaf result is the same single word a scalar result is; the
+                    // trampoline wrote it through `out_word`. `excluded` keeps a multi-leaf result
+                    // boxed.
+                    buf.sink.i32_const(in_word)
+                    load_slot(mut buf.sink, 0, ls[0])
+                    buf.sink.local_set(mcx.cx.leaf(d, 0))
+                } else {
+                    let argc = ls.len()
+                    b.internal("a resumed value of $argc leaves has no one-word channel in ${f.name}")
+                }
+            }
+            .None => {
+                buf.sink.i32_const(in_word)
+                load_slot(mut buf.sink, 0, f.vars[d.index()].repr)
+                buf.sink.local_set(mcx.cx.local(d))
+            }
+        }
+        .None => {
+            // A value held by value owns no reference, so an unused one needs no release.
+            if leaves.is_none() && repr == .Ref {
+                // The value is unused: the resumed reference is released, like the fast path
+                // (`assign` with no destination) does.
+                buf.sink.i32_const(in_word)
+                buf.sink.i32_load(emela.codegen_wasm.emit.mem(0, 4))
+                let drop = b.rt("drop")
+                buf.sink.call(drop)
+            }
+        }
+    }
+    buf.sink.end()
+    buf.sink.end()
+    buf.sink.i32_const(0)
+    buf.sink.local_set(mcx.pending)
+    buf.sink.end()
+    mcx.resumes.push(ResumePoint { state: resume, saved: edge.saved.clone() })
+}
+
+/// Whether a landing can be emitted in place: it is straight-line (no control flow of its own, so
+/// it needs no state) and leaves the function. The defect landings that the Heap IR builds are
+/// cleanups of this shape.
+priv fn landing_inline(f: emela.lir.Function, seq: emela.lir.SeqId) -> bool {
+    if !inline_stmts(f, seq) {
+        return false
+    }
+    match f.seqs[seq.index()].term {
+        .Unwind | .Unreachable | .Return(_) | .Fail(_) => true
+        _ => false
+    }
+}
+
+/// The statements of an in-place landing: no landing, no edge, no structured statement that would
+/// need a state. A block is allowed when it simply ends (the cleanup blocks of a `with` do).
+priv fn inline_stmts(f: emela.lir.Function, seq: emela.lir.SeqId) -> bool {
+    for id in f.seqs[seq.index()].stmts {
+        let ok = match f.stmts[id.index()] {
+            .Let { value, on_defect: .None, on_suspend: .None, .. } => emela.codegen_wasm.emit.value_on_fail(value).is_none()
+            .Dup(_) | .Drop(_) => true
+            .Block { body, .. } => {
+                inline_stmts(f, body) && match f.seqs[body.index()].term {
+                    .Yield(.None) | .Unwind | .Unreachable | .Return(_) | .Fail(_) => true
+                    _ => false
+                }
+            }
+            _ => false
+        }
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
+/// Emits a landing that [[emela.codegen_wasm.emit.suspend.landing_inline]] accepted, without
+/// starting or ending a state.
+priv fn compile_landing_inline(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, seq: emela.lir.SeqId) {
+    let s = f.seqs[seq.index()]
+    for id in s.stmts {
+        match f.stmts[id.index()] {
+            .Let { dst, value, .. } => b.value(m, f, mut mcx.cx, mut buf.sink, dst, value)
+            .Dup(v) => {
+                if mcx.cx.aggregate(v).is_some() {
+                    continue
+                }
+                buf.sink.local_get(mcx.cx.local(v))
+                let dup = b.rt("dup")
+                buf.sink.call(dup)
+            }
+            .Drop(v) => {
+                if mcx.cx.aggregate(v).is_some() {
+                    continue
+                }
+                buf.sink.local_get(mcx.cx.local(v))
+                let drop = b.rt("drop")
+                buf.sink.call(drop)
+            }
+            .Block { body, .. } => compile_landing_inline(mut b, m, f, mut mcx, mut buf, body)
+            _ => {
+                b.internal("a landing with control flow in ${f.name}")
+                return
+            }
+        }
+    }
+    match s.term {
+        // A block that simply ends: the statements after it run next.
+        .Yield(.None) => {}
+        .Unwind => emela.codegen_wasm.emit.dummy_return_values(mut buf.sink, mcx.cx.ret_leaves)
+        .Unreachable => buf.sink.unreachable()
+        .Return(v) => {
+            if v is .Some(o) {
+                b.operand(mut mcx.cx, mut buf.sink, o)
+            }
+            buf.sink.return_()
+        }
+        .Fail(v) => {
+            b.operand(mut mcx.cx, mut buf.sink, v)
+            buf.sink.global_set(emela.codegen_wasm.emit.G_FAILURE)
+            emela.codegen_wasm.emit.dummy_return_values(mut buf.sink, mcx.cx.ret_leaves)
+        }
+        _ => b.internal("a landing that does not return")
+    }
+}
+
+/// The defect and failure landings of a value, if any. A straight-line landing runs in place after
+/// the test (no state); the others are separate chunks, and the sequence then continues in a new
+/// chunk.
+priv fn compile_landings(mut b: emela.codegen_wasm.emit.Builder, m: emela.lir.Module, f: emela.lir.Function, mut mcx: Mcx, mut buf: Chunk, on_defect: Option<emela.lir.SeqId>, fail: Option<(emela.lir.VarId, emela.lir.SeqId)>) {
+    if on_defect.is_none() && fail.is_none() {
         return
     }
-    // pending: port emit/suspend.rs (the bodies and trampolines below `emit_machines`). Each
-    // reserved definition gets a trapping body so that the module keeps its shape.
-    let n = plan.machines.len()
-    b.pending("pending: port emit/suspend.rs")
-    for _ in 0..n {
-        b.bodies.push(emela.codegen_wasm.emit.runtime.stub())
-        b.bodies.push(emela.codegen_wasm.emit.runtime.stub())
+    let inline: Option<emela.lir.SeqId> = if on_defect is .Some(seq) && landing_inline(f, seq) { .Some(seq) } else { .None }
+    let defect_state: Option<u32> = if on_defect.is_some() && inline.is_none() { .Some(reserve_state(mut mcx)) } else { .None }
+    let fail_state: Option<u32> = if fail.is_some() { .Some(reserve_state(mut mcx)) } else { .None }
+    let cont: Option<u32> = if defect_state.is_some() || fail_state.is_some() { .Some(reserve_state(mut mcx)) } else { .None }
+    if inline is .Some(seq) {
+        buf.sink.global_get(emela.codegen_wasm.emit.G_DEFECT)
+        buf.sink.if_(.Empty)
+        compile_landing_inline(mut b, m, f, mut mcx, mut buf, seq)
+        buf.sink.end()
     }
+    let .Some(cont) = cont else { return }
+    if defect_state is .Some(state) {
+        buf.sink.global_get(emela.codegen_wasm.emit.G_DEFECT)
+        buf.sink.if_(.Result(.I32))
+        buf.sink.i32_const(state.to_i32())
+        buf.sink.else_()
+    }
+    if fail is .Some((error, _)) {
+        let fs = fail_state ?? 0
+        buf.sink.global_get(emela.codegen_wasm.emit.G_FAILURE)
+        buf.sink.if_(.Result(.I32))
+        // The error variable is the pending failure (the landing body sees it owned).
+        buf.sink.global_get(emela.codegen_wasm.emit.G_FAILURE)
+        buf.sink.local_set(mcx.cx.local(error))
+        buf.sink.i32_const(0)
+        buf.sink.global_set(emela.codegen_wasm.emit.G_FAILURE)
+        buf.sink.i32_const(fs.to_i32())
+        buf.sink.else_()
+        buf.sink.i32_const(cont.to_i32())
+        buf.sink.end()
+    } else {
+        buf.sink.i32_const(cont.to_i32())
+    }
+    if defect_state.is_some() {
+        buf.sink.end()
+    }
+    buf.sink.local_set(mcx.state)
+    buf.sites.push(buf.sink.len())
+    flush(mut mcx, mut buf)
+    if defect_state is .Some(state) && on_defect is .Some(seq) {
+        start(mut mcx, buf, state)
+        compile_seq(mut b, m, f, mut mcx, mut buf, seq, .Landing)
+    }
+    if fail is .Some((_, body)) && fail_state is .Some(state) {
+        start(mut mcx, buf, state)
+        compile_seq(mut b, m, f, mut mcx, mut buf, body, .Landing)
+    }
+    start(mut mcx, buf, cont)
 }

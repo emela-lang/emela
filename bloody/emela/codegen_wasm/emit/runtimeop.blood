@@ -1,0 +1,93 @@
+/// Lowering of the `RuntimeOp` operations (the Rust `emit/runtimeop.rs`).
+namespace emela.codegen_wasm.emit
+
+pub fn Builder.runtime_op(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, op: emela.lir.RuntimeOp, args: [emela.lir.Operand]) {
+    let name = match op {
+        .Concat => {
+            b.concat(mut cx, mut ins, dst, args)
+            return
+        }
+        .ShowString => "show_string"
+        .DebugPrint => "debug_print"
+        .Retire => "retire"
+        .Defect => "raise"
+        .DefectAt => "raise_at"
+        .DefectTake => "defect_take"
+        .DefectResume => "defect_resume"
+        // A fairness yield hands the scheduler a turn (spec 11.1). Without fibers nobody can take
+        // it: the state-machine pass gives the value its suspension edge only then, so the yield
+        // is a no-op here as well.
+        .Yield | .YieldPerform => {
+            if b.fiber_plan.is_some() && b.uses_fibers(m) {
+                ins.i32_const(if op is .YieldPerform { 1 } else { 0 })
+                let rt = b.rt("fb_yield")
+                ins.call(rt)
+            }
+            b.assign(mut cx, mut ins, dst, .Void)
+            return
+        }
+        // `hold` / `unhold`: a release that may suspend is not interrupted until it ends (spec
+        // 11.4).
+        .Hold | .Unhold => {
+            if b.fiber_plan.is_some() {
+                let rt = b.rt(if op is .Hold { "fb_hold" } else { "fb_unhold" })
+                ins.call(rt)
+            }
+            b.assign(mut cx, mut ins, dst, .Void)
+            return
+        }
+    }
+    for a in args {
+        b.operand(mut cx, mut ins, a)
+    }
+    let rt = b.rt(name)
+    ins.call(rt)
+    let ret: emela.lir.Repr = if op is .ShowString | .DefectTake { .Ref } else { .Void }
+    b.assign(mut cx, mut ins, dst, ret)
+}
+
+/// `concat(parts…)`: the byte lengths are read once to make one String, then each part is copied
+/// into it. The destination local holds the new String while the parts are copied; the offset of
+/// each part is the sum of the lengths before it, which is read again there (a few loads, and the
+/// alternative would be another local).
+///
+/// The total is summed in i64: the parts can add up past 2^32, and `str_new` refuses a length no
+/// wasm32 string can hold (issue #859). The offsets are i32 because the checked total fits one.
+priv fn Builder.concat(mut b: Builder, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, args: [emela.lir.Operand]) {
+    // A pure value whose result is unused allocates nothing.
+    let .Some(d) = dst else { return }
+    // Rust: `debug_assert!(args.len() > 1, "a concat of fewer than two parts")`.
+    assert args.len() > 1
+    for i in 0..args.len() {
+        b.operand(mut cx, mut ins, args[i])
+        ins.i32_load(mem(HDR, 4))
+        ins.i64_extend_i32_u()
+        if i > 0 {
+            ins.i64_add()
+        }
+    }
+    let new = b.rt("str_new")
+    ins.call(new)
+    ins.local_set(cx.local(d))
+    let copy = b.rt("copy_range")
+    for i in 0..args.len() {
+        // `(dst, dst offset, src, src offset, length)`; the offsets are in bytes from the start of
+        // the string, and `copy_range` skips the header of each side.
+        ins.local_get(cx.local(d))
+        if i == 0 {
+            ins.i32_const(0)
+        }
+        for j in 0..i {
+            b.operand(mut cx, mut ins, args[j])
+            ins.i32_load(mem(HDR, 4))
+            if j > 0 {
+                ins.i32_add()
+            }
+        }
+        b.operand(mut cx, mut ins, args[i])
+        ins.i32_const(0)
+        b.operand(mut cx, mut ins, args[i])
+        ins.i32_load(mem(HDR, 4))
+        ins.call(copy)
+    }
+}

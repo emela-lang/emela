@@ -1,0 +1,529 @@
+/// The unit tests of the Rust `emit/values.rs` (`mod tests`): the layouts of hand-built Heap IR
+/// modules.
+namespace emela.codegen_wasm.emit.values.tests
+
+/// The layouts of `m`, as the emitter computes them with no roots.
+///
+/// The Rust tests leak the module so that the layouts can borrow it; the Blood layouts own
+/// everything they computed, so the module is only read.
+priv fn values_for(m: emela.lir.Module) -> emela.codegen_wasm.emit.values.Values {
+    emela.codegen_wasm.emit.values.Values.new(m, [])
+}
+
+/// The layouts of a module with one function, whose body `build` writes.
+priv fn values_of(move core: emela.core.Module, build: (mut emela.lir.FnBuilder) -> ()) -> emela.codegen_wasm.emit.values.Values {
+    let m = emela.lir.Module.new(core)
+    let b = emela.lir.FnBuilder.new(m.core, "f")
+    build(mut b)
+    b.term(.Return(.None))
+    let _ = m.add(b.finish())
+    values_for(m)
+}
+
+/// A module with one function holding a value of each type `make` returns.
+priv fn values_with(make: (mut emela.core.Module) -> Vec<emela.core.TypeId>) -> (emela.codegen_wasm.emit.values.Values, Vec<emela.core.TypeId>) {
+    let core = emela.core.Module.new()
+    let types = make(mut core)
+    let values = values_of(core) { b =>
+        for ty in types {
+            let _ = b.assign("v", ty, .Const(.Unit))
+        }
+    }
+    (values, types)
+}
+
+priv fn record(mut core: emela.core.Module, name: str, fields: Vec<(str, emela.core.TypeId)>) -> emela.core.TypeId {
+    let def = emela.core.EnumDef {
+        name: name.clone()
+        params: 0
+        variants: [emela.core.VariantDef.named(name, fields)]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    core.enum_type(id, [])
+}
+
+/// The index of the layout of `ty`, which must have one (the Rust `.expect("a value")`).
+priv fn index_of(values: emela.codegen_wasm.emit.values.Values, ty: emela.core.TypeId) -> u64 needs { std.r#test.Asserts } {
+    let index = values.index(ty)
+    // A value.
+    assert index.is_some()
+    index ?? 0
+}
+
+/// A single-variant record over the enum `id` (the Rust `CtorRef { enum_id, variant: 0 }`).
+priv fn ctor0(id: emela.core.EnumId) -> emela.core.CtorRef {
+    emela.core.CtorRef { enum_id: id, variant: 0 }
+}
+
+/// A two-variant enum `Shape`: `Circle(Float)` and `Empty`.
+priv fn shape(mut core: emela.core.Module) -> emela.core.TypeId {
+    let def = emela.core.EnumDef {
+        name: "Shape"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Circle", [emela.core.TypeId.FLOAT]), emela.core.VariantDef.unit("Empty")]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    core.enum_type(id, [])
+}
+
+test "a_record_of_floats_is_held_by_value" {
+    let (values, types) = values_with { core =>
+        [record(mut core, "Body", [("x", emela.core.TypeId.FLOAT), ("y", emela.core.TypeId.FLOAT), ("mass", emela.core.TypeId.FLOAT)])]
+    }
+    let i = index_of(values, types[0])
+    let l = values.get(i)
+    assert l.name == "Body"
+    assert l.leaves == [emela.lir.Repr.F64, .F64, .F64]
+    assert l.slots() == 3
+    assert l.field(2) == emela.codegen_wasm.emit.values.FieldSpan { start: 2, len: 1 }
+}
+
+test "a_32_bit_field_is_its_own_leaf" {
+    // Unlike C, the padding after an `Int` is not a leaf: a wasm local has its own type.
+    let (values, types) = values_with { core =>
+        [record(mut core, "Mixed", [("n", emela.core.TypeId.INT), ("f", emela.core.TypeId.FLOAT)])]
+    }
+    let l = values.get(index_of(values, types[0]))
+    assert l.leaves == [emela.lir.Repr.I32, .F64]
+    assert l.slots() == 2
+    assert l.field(0) == emela.codegen_wasm.emit.values.FieldSpan { start: 0, len: 1 }
+    assert l.field(1) == emela.codegen_wasm.emit.values.FieldSpan { start: 1, len: 1 }
+}
+
+test "a_nested_record_is_held_inline" {
+    let (values, types) = values_with { core =>
+        let inner = record(mut core, "Point", [("x", emela.core.TypeId.INT), ("y", emela.core.TypeId.INT)])
+        [record(mut core, "Pair", [("left", inner), ("right", inner), ("n", emela.core.TypeId.INT)])]
+    }
+    let l = values.get(index_of(values, types[0]))
+    assert l.leaves == [emela.lir.Repr.I32, .I32, .I32, .I32, .I32]
+    // Two two-leaf points and one Int.
+    assert l.slots() == 5
+    assert l.field(0) == emela.codegen_wasm.emit.values.FieldSpan { start: 0, len: 2 }
+    assert l.field(1) == emela.codegen_wasm.emit.values.FieldSpan { start: 2, len: 2 }
+    assert l.field(2) == emela.codegen_wasm.emit.values.FieldSpan { start: 4, len: 1 }
+}
+
+test "a_tuple_is_held_by_value" {
+    let (values, types) = values_with { core => [core.tuple([emela.core.TypeId.INT, emela.core.TypeId.FLOAT])] }
+    let l = values.get(index_of(values, types[0]))
+    assert l.name == "tuple"
+    assert l.leaves == [emela.lir.Repr.I32, .F64]
+}
+
+test "a_field_that_is_a_reference_keeps_the_box" {
+    let (values, types) = values_with { core => [record(mut core, "Named", [("name", emela.core.TypeId.STRING)])] }
+    assert values.index(types[0]) == .None
+}
+
+test "an_enum_with_several_variants_keeps_the_box" {
+    let (values, types) = values_with { core => [shape(mut core)] }
+    assert values.index(types[0]) == .None
+}
+
+test "a_value_in_a_cell_keeps_the_box" {
+    // A cell stores its content as a word, so the whole program holds the record boxed.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let cell = core.cell(rec)
+    let values = values_of(core) { b =>
+        let p = b.assign("p", rec, .Const(.Unit))
+        let _ = b.assign("c", cell, .Builtin { op: .CellNew, args: [.Var(p)] })
+    }
+    assert values.index(rec) == .None
+}
+
+test "a_value_in_a_list_is_held_by_value" {
+    // A list cell's head is boxed at the boundary, so the record is still a value (E1 step 5).
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let list = core.list(rec)
+    let values = values_of(core) { b =>
+        let p = b.assign("p", rec, .Const(.Unit))
+        let _ = b.assign("xs", list, .List { elems: [.Var(p)], tail: .None })
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_value_in_an_enum_payload_is_held_by_value" {
+    // A field of a boxed enum is boxed; a read of it into a value is unboxed.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let def = emela.core.EnumDef {
+        name: "Maybe"
+        params: 0
+        variants: [emela.core.VariantDef.positional("Some", [rec]), emela.core.VariantDef.unit("None")]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    let maybe = core.enum_type(id, [])
+    let values = values_of(core) { b =>
+        let p = b.assign("p", rec, .Const(.Unit))
+        let m = b.assign("m", maybe, .Make { ctor: ctor0(id), args: [.Var(p)] })
+        let _ = b.assign("q", rec, .Field { base: m, ctor: ctor0(id), index: 0 })
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_value_captured_by_a_closure_is_held_by_value" {
+    // A capture is a closure slot; the capture is boxed at construction and unboxed by `env_get`
+    // (E1 step 5).
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let fty = core.fn_type([], emela.core.TypeId.INT)
+    let m = emela.lir.Module.new(core)
+    let g = emela.lir.FnBuilder.new(m.core, "g")
+    g.term(.Return(.None))
+    let g = m.add(g.finish())
+    let f = emela.lir.FnBuilder.new(m.core, "f")
+    let p = f.assign("p", rec, .Const(.Unit))
+    let _ = f.assign("c", fty, .MakeClosure { function: g, captures: [p] })
+    f.term(.Return(.None))
+    let _ = m.add(f.finish())
+    let values = values_for(m)
+    assert values.index(rec).is_some()
+}
+
+test "a_value_crossing_any_is_held_by_value" {
+    // `Any` boxes the value into a one-slot reference; a conversion back unboxes it (E1 step 5).
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        let p = b.assign("p", rec, .Const(.Unit))
+        let _ = b.assign("a", emela.core.TypeId.ANY, .Coerce(p))
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_value_round_trips_through_any_in_the_emitter" {
+    // A value boxed for `Any` and unboxed back: the emitter's `Coerce` path in both directions
+    // (E1 step 5). The source language has no value of `Any`, so this exercises the lowering with
+    // a hand-built module.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let enum_id = match core.ty(rec) {
+        .Enum(id, _) => id
+        _ => {
+            assert false
+            emela.core.EnumId.from_index(0)
+        }
+    }
+    let ctor = ctor0(enum_id)
+    let m = emela.lir.Module.new(core)
+    let f = emela.lir.FnBuilder.new(m.core, "main")
+    let p = f.assign("p", rec, .Make { ctor, args: [.Const(.Int(3))] })
+    let a = f.assign("a", emela.core.TypeId.ANY, .Coerce(p))
+    let q = f.assign("q", rec, .Coerce(a))
+    let _ = f.assign("n", emela.core.TypeId.INT, .Field { base: q, ctor, index: 0 })
+    f.term(.Return(.None))
+    let main = m.add(f.finish())
+    let _ = emela.lir.to_heap_with_options(mut m, false, emela.lir.opt.Options.default())
+    if emela.lir.verify(m) is .Err(errors) {
+        let lines: Vec<str> = []
+        for e in errors {
+            lines.push("$e")
+        }
+        assert lines == []
+    }
+    let out = emit_module(m, main, emela.codegen_wasm.WasmOptions { values: true, ..emela.codegen_wasm.WasmOptions.default() })
+    // The module is valid.
+    validate(out)
+    let boxed = emit_module(m, main, emela.codegen_wasm.WasmOptions.boxed())
+    // The boxed module is valid.
+    validate(boxed)
+    // The value must cross `Any` as a box of its leaves.
+    assert out != boxed
+}
+
+/// The component `emit.emit` makes of `m` with `main` as the entry (the Rust `unwrap_or_else`
+/// with a panic: an error fails the test).
+priv fn emit_module(m: emela.lir.Module, main: emela.lir.FnId, options: emela.codegen_wasm.WasmOptions) -> Vec<u8> needs { std.r#test.Asserts } {
+    match emela.codegen_wasm.emit.emit(m, .Main(.Some(main)), options) {
+        .Ok(out) => out.module
+        .Err(errors) => {
+            let lines: Vec<str> = []
+            for e in errors {
+                lines.push(e.message.clone())
+            }
+            assert lines == []
+            []
+        }
+    }
+}
+
+/// Fails the test unless `bytes` is a valid module or component (the Rust `wasmparser::validate`).
+priv fn validate(bytes: [u8]) needs { std.r#test.Asserts } {
+    try {
+        bwasm.validate(bytes)?
+    } catch {
+        e => std.r#test.fail_msg("the module is not valid: ${e.to_text()}")
+    }
+}
+
+test "a_value_in_an_array_is_held_by_value" {
+    // An array element is boxed per element until E2's inline form (E1 step 5).
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let array = core.intern(.Array(rec))
+    let values = values_of(core) { b =>
+        let _ = b.assign("p", rec, .Const(.Unit))
+        let _ = b.assign("xs", array, .Const(.Unit))
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_value_mapped_into_an_array_keeps_the_box" {
+    // The `map_range` loop calls the closure through a one-word result, so the element type keeps
+    // the boxed form.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let array = core.intern(.Array(rec))
+    let values = values_of(core) { b =>
+        let c = b.assign("c", emela.core.TypeId.ANY, .Const(.Unit))
+        let _ = b.assign("p", rec, .Const(.Unit))
+        let _ = b.assign("xs", array, .Builtin { op: .ArrayMapRange, args: [.Const(.Int(0)), .Const(.Int(3)), .Var(c)] })
+    }
+    assert values.index(rec) == .None
+}
+
+test "a_direct_function_result_is_held_by_value" {
+    // The function's value is never taken, so its wasm signature is flattened and the result is a
+    // span (E1 step 3).
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_ret(rec)
+        let _ = b.assign("p", rec, .Const(.Unit))
+    }
+    assert values.get(index_of(values, rec)).leaves == [emela.lir.Repr.I32]
+}
+
+test "a_direct_function_parameter_is_held_by_value" {
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        let _ = b.param("p", rec)
+    }
+    assert values.index(rec).is_some()
+}
+
+test "an_argument_of_a_direct_call_is_held_by_value" {
+    // The record crosses the flattened signature as its leaf, not as a reference.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let m = emela.lir.Module.new(core)
+    let g = emela.lir.FnBuilder.new(m.core, "g")
+    let _ = g.param("p", rec)
+    g.term(.Return(.None))
+    let g = m.add(g.finish())
+    let f = emela.lir.FnBuilder.new(m.core, "f")
+    let p = f.assign("p", rec, .Const(.Unit))
+    f.let_(.None, .Call { callee: .Direct(g), args: [.Var(p)], suspends: false, on_fail: .None })
+    f.term(.Return(.None))
+    let _ = m.add(f.finish())
+    let values = values_for(m)
+    assert values.index(rec).is_some()
+}
+
+test "a_function_whose_value_is_taken_keeps_the_value_abi" {
+    // A `MakeClosure` target is entered by `call_indirect`, which now uses the same layouts as a
+    // direct call: the function type does not box the record.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let fty = core.fn_type([rec], emela.core.TypeId.UNIT)
+    let m = emela.lir.Module.new(core)
+    let g = emela.lir.FnBuilder.new(m.core, "g")
+    let _ = g.param("p", rec)
+    g.term(.Return(.None))
+    let g = m.add(g.finish())
+    let f = emela.lir.FnBuilder.new(m.core, "f")
+    let _ = f.assign("c", fty, .MakeClosure { function: g, captures: [] })
+    f.term(.Return(.None))
+    let _ = m.add(f.finish())
+    let values = values_for(m)
+    assert values.get(index_of(values, rec)).leaves == [emela.lir.Repr.I32]
+}
+
+test "an_indirect_call_parameter_is_held_by_value" {
+    // The closure takes the record, so both the closure's signature and the call's type are its
+    // leaf.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let fty = core.fn_type([rec], emela.core.TypeId.UNIT)
+    let m = emela.lir.Module.new(core)
+    let g = emela.lir.FnBuilder.new(m.core, "g")
+    let _ = g.param("p", rec)
+    g.term(.Return(.None))
+    let g = m.add(g.finish())
+    let f = emela.lir.FnBuilder.new(m.core, "f")
+    let c = f.assign("c", fty, .MakeClosure { function: g, captures: [] })
+    let p = f.assign("p", rec, .Const(.Unit))
+    f.let_(.None, .Call { callee: .Indirect(c), args: [.Var(p)], suspends: false, on_fail: .None })
+    f.term(.Return(.None))
+    let _ = m.add(f.finish())
+    let values = values_for(m)
+    assert values.index(rec).is_some()
+}
+
+test "a_suspending_function_parameter_is_held_by_value" {
+    // The wrapper, the state-machine body, the trampoline and every call of the type use one
+    // signature derived from the layout, so the parameter flattens.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_suspends()
+        let _ = b.param("p", rec)
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_one_leaf_suspending_result_is_held_by_value" {
+    // The resume channel carries one word, which a one-leaf result is.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Meter", [("v", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_suspends()
+        b.set_ret(rec)
+    }
+    assert values.index(rec).is_some()
+}
+
+test "a_multi_leaf_suspending_result_keeps_the_box" {
+    // The trampoline reports the result through the runtime's one-word resume channel.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Pair", [("a", emela.core.TypeId.INT), ("b", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_suspends()
+        b.set_ret(rec)
+    }
+    assert values.index(rec) == .None
+}
+
+test "a_suspending_operation_result_keeps_the_box" {
+    // The trampoline returns one word selected by representation.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let op = emela.core.OpDef.new("tick", [], rec)
+    op.suspend = true
+    let _ = core.add_effect(emela.core.EffectDef { name: "Tick", decl: "Tick", args: [], ops: [op], label_of: .None, display: .None })
+    let values = values_of(core) { b =>
+        let _ = b.assign("p", rec, .Const(.Unit))
+    }
+    assert values.index(rec) == .None
+}
+
+test "an_exported_function_keeps_the_box" {
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_exported()
+        let _ = b.param("p", rec)
+    }
+    assert values.index(rec) == .None
+}
+
+test "a_const_function_keeps_the_box" {
+    // The const wrapper stores its result in one word of a static cell.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let values = values_of(core) { b =>
+        b.set_constant()
+        b.set_ret(rec)
+        let _ = b.assign("p", rec, .Const(.Unit))
+    }
+    assert values.index(rec) == .None
+}
+
+// ---- the pure all-scalar predicate used for inline array elements (E2) ----
+
+test "an_all_scalar_record_has_an_array_layout" {
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT), ("y", emela.core.TypeId.INT)])
+    let layout = emela.codegen_wasm.emit.values.all_scalar(core, rec)
+    // An all-scalar record.
+    assert layout.is_some()
+    let .Some(l) = layout else {
+        return
+    }
+    assert l.leaves == [emela.lir.Repr.I32, .I32]
+    assert l.slots() == 2
+}
+
+test "an_all_scalar_tuple_has_an_array_layout" {
+    let core = emela.core.Module.new()
+    let t = core.tuple([emela.core.TypeId.INT64, emela.core.TypeId.FLOAT])
+    let layout = emela.codegen_wasm.emit.values.all_scalar(core, t)
+    // An all-scalar tuple.
+    assert layout.is_some()
+    let .Some(l) = layout else {
+        return
+    }
+    assert l.leaves == [emela.lir.Repr.I64, .F64]
+}
+
+test "a_scalar_is_not_an_inline_element" {
+    // A scalar array keeps its one-word element (stride 1); only a record or tuple has an inline
+    // layout.
+    let core = emela.core.Module.new()
+    assert emela.codegen_wasm.emit.values.all_scalar(core, emela.core.TypeId.INT).is_none()
+    assert emela.codegen_wasm.emit.values.all_scalar(core, emela.core.TypeId.FLOAT).is_none()
+}
+
+test "a_reference_field_has_no_array_layout" {
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Named", [("name", emela.core.TypeId.STRING)])
+    assert emela.codegen_wasm.emit.values.all_scalar(core, rec).is_none()
+}
+
+test "an_empty_record_has_no_array_layout" {
+    let core = emela.core.Module.new()
+    let def = emela.core.EnumDef {
+        name: "Empty"
+        params: 0
+        variants: [emela.core.VariantDef.unit("Empty")]
+        error: false
+        external: false
+    }
+    let id = core.add_enum(def)
+    let ty = core.enum_type(id, [])
+    assert emela.codegen_wasm.emit.values.all_scalar(core, ty).is_none()
+}
+
+test "a_multi_variant_enum_has_no_array_layout" {
+    let core = emela.core.Module.new()
+    let ty = shape(mut core)
+    assert emela.codegen_wasm.emit.values.all_scalar(core, ty).is_none()
+}
+
+test "a_nested_record_has_no_inline_array_layout_yet" {
+    // An inline array element has no per-field reference map, so it holds only scalar leaves. A
+    // nested record is still boxed (E1 step 5) and a wider element layout is E2 step 3.
+    let core = emela.core.Module.new()
+    let inner = record(mut core, "Point", [("x", emela.core.TypeId.INT), ("y", emela.core.TypeId.INT)])
+    let outer = record(mut core, "Line", [("a", inner), ("b", inner)])
+    assert emela.codegen_wasm.emit.values.all_scalar(core, outer).is_none()
+}
+
+test "a_type_used_as_a_parameter_still_has_an_array_layout" {
+    // The array predicate is pure: it does not inherit the exclusion of a function whose signature
+    // is not flattened, so an array of the type can still store it inline.
+    let core = emela.core.Module.new()
+    let rec = record(mut core, "Point", [("x", emela.core.TypeId.INT)])
+    let layout = emela.codegen_wasm.emit.values.all_scalar(core, rec)
+    // A pure layout.
+    assert layout.is_some()
+    if layout is .Some(l) {
+        assert l.slots() == 1
+    }
+    let values = values_of(core) { b =>
+        b.set_exported()
+        let _ = b.param("p", rec)
+    }
+    // The signature of an exported function keeps it boxed.
+    assert values.index(rec) == .None
+}

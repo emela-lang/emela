@@ -4,10 +4,10 @@ namespace emela.codegen_wasm.tests.port
 
 priv const HELLO: str = "fn main() {\n  dbg(1)\n}\n"
 
-test "port: the skeleton emits a valid core module and names what is pending" {
+test "port: a hello program emits a valid core module" {
     let core = emela.codegen_wasm.tests.common.build_core(HELLO)
     emela.codegen_wasm.tests.common.assert_valid(core.module)
-    assert core.pending.len() > 0
+    assert core.module.len() > 0
 }
 
 /// Programs whose index space needs only what is ported: the registration, the gates and the
@@ -147,46 +147,7 @@ priv fn fiber_runtime() -> Vec<str> {
     names
 }
 
-/// The runtime functions of the fiber subtree whose bodies hold the address of static data they
-/// allocate themselves (a String, or a descriptor that the IR bodies also make): that address
-/// moves with the static data of what is emitted before them, the IR bodies (phase 2).
-priv fn fiber_static_holders() -> Vec<str> {
-    ["attempt_caught", "cause_to_string", "fb_cause_string", "fb_note", "fb_notes_add"]
-}
-
-/// Whether the bodies of function `index` of two parsed modules are the same but for the values of
-/// their `i32.const` instructions.
-priv fn same_but_constants(a: bwasm.read.Module, b: bwasm.read.Module, index: u32) -> bool {
-    let imported = a.import_list().len()
-    let i = index.to_u64() - imported
-    if i >= a.code.len() || i >= b.code.len() {
-        return false
-    }
-    let x = a.code[i].code.instructions.clone()
-    let y = b.code[i].code.instructions.clone()
-    if a.code[i].locals != b.code[i].locals || x.len() != y.len() {
-        return false
-    }
-    for k in 0..x.len() {
-        if x[k] != y[k] && !(x[k] is .I32Const(_) && y[k] is .I32Const(_)) {
-            return false
-        }
-    }
-    true
-}
-
-/// The index of the runtime function `name` in `runtime`.
-priv fn runtime_index(runtime: [(str, u32)], name: str) -> Option<u32> {
-    for r in runtime {
-        if r.0 == name {
-            return .Some(r.1)
-        }
-    }
-    .None
-}
-
-/// The bodies of the fiber runtime match the oracle's; those of `fiber_static_holders` but for the
-/// static addresses they hold.
+/// The bodies of the fiber runtime match the oracle's byte for byte.
 @timeout(ms: 600000)
 test "port: the fiber runtime bodies match the oracle" {
     provide { std.sys.Host } {
@@ -200,20 +161,11 @@ test "port: the fiber runtime bodies match the oracle" {
             }
             let theirs = emela.codegen_wasm.tests.common.oracle_core("port_${p.0}", p.1)?
             let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
-            let (ours_m, theirs_m) = (bwasm.read.parse_module(core.module)?, bwasm.read.parse_module(theirs)?)
             for d in diff {
                 for name in names {
                     if d.ends_with("(runtime $name) differs") {
-                        let masked = fiber_static_holders().contains(name) && runtime_index(core.runtime, name) is .Some(index) && same_but_constants(ours_m, theirs_m, index)
-                        if !masked {
-                            failures.push("${p.0}: $d")
-                        }
+                        failures.push("${p.0}: $d")
                     }
-                }
-            }
-            for what in core.pending {
-                if what.contains("fiber") {
-                    failures.push("${p.0}: $what")
                 }
             }
         }

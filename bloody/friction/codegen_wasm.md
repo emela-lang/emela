@@ -162,3 +162,21 @@ Workarounds: pass the literal to a typed parameter (`fn ascii(c: u8) -> i32 { c.
   `http_latin1` emit code around a closure's code. A closure cannot be a local, so each became a
   pair of helpers (`replace_start` + the caller's code + `i32.store`; `count_loop_start` /
   `count_loop_end`).
+
+## Phase 2 (the IR lowering, values and state machines)
+
+- A positional pattern has no rest: `.Defect(..)` is refused; write `.Defect(_, _)`.
+- `let refs = [false, false, true]` is a `[bool; 3]` and has no `push`; annotate `Vec<bool>`.
+- An `if` whose arms are tuple literals (`(0, 0)`, `([], .None)`) has no type from its arms
+  (`untyped_literal`); annotate the binding.
+- `for k in 0..6` makes `k` a `u64`, and `6.to_u32()` is `untyped_literal`; bind `let six: u32 = 6`.
+- `bwasm.Instruction`, `bwasm.read.Body` and `emela.core.Builtin` have no `Show`, so a failing
+  comparison of bodies cannot print them and the Rust `{other:?}` of a builtin needs a hand-written
+  name function (`builtin_debug_name`).
+- The Rust tests of a thousand suspension points run with a 16 MiB stack
+  (`with_large_stack`); Blood has no way to choose the stack of a test, and the recursive walks of
+  `emela.core` (`opt.analysis.effect.walk`, `opt.reduce.zeta.collect_binders`) overflow it on
+  1,000 nested `let`s (SIGSEGV from the stack guard). Those two tests stay skipped.
+- A test file removed with `rm` came back after a `blood test` (the store wrote it back); removing
+  it again and running `blood check` made it stay removed.
+- The first `blood test` of one file of this package takes about 5 minutes; later runs about 25 s.

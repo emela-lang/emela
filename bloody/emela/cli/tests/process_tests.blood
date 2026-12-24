@@ -3,8 +3,7 @@
 /// `tests/process.rs`). The programs are in `../crates/emela-cli/tests/process/`, read in place.
 ///
 /// The Rust file runs JS always, C when the C compiler starts and WASM when wasmtime 49 or later
-/// starts. The Blood CLI has not ported target `wasm` yet, so
-/// [[emela.cli.tests.process.every_target]] is [[emela.cli.tests.process.js_and_native]]. SystemStdin is not available on
+/// starts, as [[emela.cli.tests.process.every_target]] does here. SystemStdin is not available on
 /// WASM yet (`[target.wasm.external]`), so standard input is checked on JS and C. Stdout and
 /// Stderr are checked on every target.
 ///
@@ -45,10 +44,41 @@ priv fn js_and_native() -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sy
     targets
 }
 
-/// JS, native when cc starts, and WASM when wasmtime starts. WASM is added with its backend
-/// (milestone 2).
+/// Whether wasmtime 49 or later starts (`emela.driver.wasmtime_program`).
+priv fn have_wasmtime() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let wasmtime = emela.driver.wasmtime_program()
+    let cmd = std.sys.command(wasmtime)
+    std.sys.arg(mut cmd, "--version")
+    let major: Option<u32> = match (try std.sys.Process.run_status(cmd)) {
+        .Ok(o) if o.status is .Code { code: 0 } => {
+            let found: Option<u32> = .None
+            for word in std.text.from_utf8_lossy(o.stdout).split_whitespace() {
+                if !word.is_empty() && word.byte(0) >= '0' && word.byte(0) <= '9' {
+                    found = match (try std.num.parse_u64(word.split(".")[0])).ok() {
+                        .Some(n) if n <= std.u32.MAX.to_u64() => .Some(n.to_u32())
+                        _ => .None
+                    }
+                    break
+                }
+            }
+            found
+        }
+        _ => .None
+    }
+    let ok = major is .Some(m) && m >= 49
+    if !ok {
+        std.sys.Stdio.eprintln("skipping WASM: `$wasmtime` is not wasmtime 49 or later")
+    }
+    ok
+}
+
+/// JS, native when cc starts, and WASM when wasmtime starts.
 priv fn every_target() -> Vec<str> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    js_and_native()
+    let targets = js_and_native()
+    if have_wasmtime() {
+        targets.push("wasm")
+    }
+    targets
 }
 
 /// The program `process/<file>` (the Rust `include_str!("process/<file>")`).
