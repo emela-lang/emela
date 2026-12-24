@@ -205,17 +205,6 @@ if m.get_view(id) is .Some(vars) {
 Workaround: an index loop (`for i in 0..vars.len() { .. vars[i] .. }`), or `get_cloned` when a
 copy is cheap.
 
-## opt-analysis: `Vec.retain` on an element reached through `for x in mut` or `v[i]` is refused
-
-```blood
-for seq in mut f.seqs {
-    seq.stmts.retain({ s => !dead.contains(s) })   // block_expand: a mut argument that is not a place cannot be expanded yet
-}
-f.seqs[i].stmts.retain({ s => !dead.contains(s) }) // the same
-```
-
-Workaround: collect the kept items into a new `Vec` and assign it (`seq.stmts = kept`).
-
 ## opt-analysis: No `Any`, no associated types: a type-erased cache has no direct form
 
 The Rust `opt::analysis` has a trait `Analysis { type Output; const ID; fn analyze }` and a
@@ -238,24 +227,6 @@ and the summaries are always a view (an empty map for the SRA rule, which does n
 
 A skipped test calling `(0..n).any(..)` (`Range` has no `any`) passed `blood check emela/lir`
 and was refused by `blood lint` on the file. Run both.
-
-## opt-heap: `retain` on a `mut` field path is refused
-
-```blood
-for seq in mut f.seqs {
-    seq.stmts.retain { s => !removed.contains(s) }   // block_expand: a mut argument that is not
-}                                                     // a place cannot be expanded yet
-f.seqs[i].stmts.retain { s => !removed.contains(s) } // the same
-```
-
-An inline closure call whose `mut` receiver is a field path (not a local) is refused. Workaround:
-take the vector out, call it on a local, put it back:
-
-```blood
-let stmts = std.mem.replace(mut seq.stmts, [])
-stmts.retain { s => !removed.contains(s) }
-seq.stmts = stmts
-```
 
 ## opt-heap: `.clone()` of a `view` collection is still a view
 
@@ -298,17 +269,6 @@ Workaround: `if cases.is_empty() { .. }` then `cases[0]`.
 The switch key order compares `Float` keys with Rust's `f64::total_cmp`. Workaround: compare
 `total_key(x)` as `u64`: the bits, flipped (`~bits`) for a negative number and with the sign bit
 set for a positive one.
-
-## opt-sra: `retain` on a field of a `for x in mut xs` binder is refused
-
-```blood
-for seq in mut f.seqs {
-    seq.stmts.retain { s => !gone.contains(s) }
-    // [access] rejected block_expand: a mut argument that is not a place cannot be expanded yet
-}
-```
-
-Workaround: collect the kept elements into a new `Vec` and assign it (`seq.stmts = kept`).
 
 ## opt-sra: A struct with a `view [T]` field cannot take a `match` binding
 
