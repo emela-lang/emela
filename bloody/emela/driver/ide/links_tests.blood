@@ -1,0 +1,41 @@
+namespace emela.driver.ide.links_tests
+
+/// The text and target of each link in `text`, the source of `/p/src/main.emel`.
+priv fn links(text: str) -> Vec<(str, str)> {
+    let fs = emela.driver.MemoryFiles.new([("/p/src/main.emel", ""), ("/p/src/ffi.mjs", ""), ("/p/host/x.c", "")])
+    provide { emela.driver.FileSystem.Memory(move fs) } {
+        let out: Vec<(str, str)> = []
+        for link in emela.driver.document_links("/p/src/main.emel", text) {
+            out.push((text[link.range.start.to_u64()..link.range.end.to_u64()].clone(), link.target.clone()))
+        }
+        out
+    }
+}
+
+test "file_arguments_of_external" {
+    let expected: Vec<(str, str)> = [("./ffi.mjs", "/p/src/ffi.mjs"), ("../host/x.c", "/p/host/x.c")]
+    assert links("@external(js, \"./ffi.mjs\", \"f\")\n@external(c, \"../host/x.c\", \"f\")\nfn f() -> Int\n") == expected
+}
+
+test "multiline_string_with_crlf" {
+    let expected: Vec<(str, str)> = [("./ffi.mjs", "/p/src/ffi.mjs")]
+    assert links("@external(js, \"\"\"\r\n    ./ffi.mjs\r\n    \"\"\", \"f\")\r\nfn f() -> Int\r\n") == expected
+}
+
+test "no_link_without_a_file" {
+    let texts: Vec<str> = [
+        "@external(js, \"./none.mjs\", \"f\")\nfn f() -> Int\n"
+        "@external(js, \"ffi.mjs\", \"f\")\nfn f() -> Int\n"
+        "@external(js, \"./ffi.mjs\")\nfn f() -> Int\n"
+        "@external(js, \"./ff\\u{69}.mjs\", \"f\")\nfn f() -> Int\n"
+        "@export(js, \"./ffi.mjs\", \"f\")\nfn f() -> Int { 1 }\n"
+        "@external(js, \"\"\"\n  ./ffi.mjs\n  ./ffi.mjs\n  \"\"\", \"f\")\nfn f() -> Int\n"
+    ]
+    for text in texts {
+        let found = links(text)
+        if !found.is_empty() {
+            dbg("${text}: ${found}")
+        }
+        assert found.is_empty()
+    }
+}

@@ -1,7 +1,428 @@
-/// Hover information (LSP hover). Only what `emela doc` needs is ported so far: the text of a
-/// handler ([[emela.driver.handler_text]]) and of a layer ([[emela.driver.layer_text]]), and the
-/// display scope they use. The rest of the Rust module belongs to the IDE.
+/// Hover information (LSP hover). Looks up the type of the name or expression under the cursor in
+/// the type checking results.
+///
+/// E (error sets) and R (effect sets) do not normally appear in source, so they are shown here
+/// (spec 9.3).
 namespace emela.driver
+
+/// `contents` is Markdown. `range` is the position of the hovered name or expression.
+@derive(Eq, Show)
+pub struct HoverInfo {
+    pub range: bcst.TextRange
+    pub contents: str
+}
+
+/// Information at `offset` in `file`.
+///
+/// - A definition name (fn, const, constructor): `name: type`, the declared type (generalized if
+///   inferred). Suspend fns (effect operations and external functions) get `suspend` before the
+///   type.
+/// - A handler name: `handler H(fields): E` (`E[Int]` with type arguments), plus
+///   `init(params) fails E` if init has parameters or an E, and `uses { R }` if it has dependencies
+///   (shows whether Async remains).
+/// - A layer name: `layer L { handlers in initialization order }`, plus `uses { R }` for dependencies
+///   unmet inside the layer.
+/// - A label name, or a reference to one: its declaration, `effect Debug of Log default`.
+/// - A reference to a definition or local: likewise `name: type`.
+/// - Any other expression: its type, plus `fails E` if E is not empty and `uses { R }` if R is not
+///   empty.
+/// - A function, a local variable or an expression that may hold capabilities: a line
+///   `holds: ...` with the roots it may hold, each with the `with` or scope that provides it
+///   (`[lsp.hover]`).
+///
+/// The innermost (shortest) one is chosen.
+pub fn hover(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<HoverInfo> {
+    let info = hover_type(program, analysis, file, offset)
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let docs = Documentation.default()
+    let target: Option<(emela.resolve.hir.DefId, bcst.TextRange)> = .None
+    for r in program.hir.refs {
+        if r.target is .Def(def) && r.span.module == module && r.span.range.contains(offset) {
+            target = .Some((def, r.span.range))
+            break
+        }
+    }
+    if target.is_none() {
+        for def in program.hir.defs.ids() {
+            if program.hir.def(def).span is .Some(span) && span.module == module && span.range.contains(offset) {
+                target = .Some((def, span.range))
+                break
+            }
+        }
+    }
+    let doc: Option<str> = .None
+    if target is .Some((def, range)) {
+        // Types and traits do not have value signatures. Supply a declaration when there is no
+        // existing type display (for example, on a type annotation).
+        let kind: Option<str> = match program.hir.item(def) {
+            .Some(.Type(_)) => .Some("type")
+            .Some(.Enum(_)) => .Some("enum")
+            .Some(.Trait(_)) => .Some("trait")
+            .Some(.Effect(_)) if label_text(program, def).is_none() => .Some("effect")
+            _ => .None
+        }
+        if info.is_none() && kind is .Some(kind) {
+            info = .Some(HoverInfo { range, contents: hover_code("${kind} ${program.hir.def(def).name}") })
+        }
+        let is_fn = match program.hir.item(def) {
+            .Some(.Fn(_)) | .Some(.TraitFn(_)) => true
+            _ => false
+        }
+        if is_fn && program.types.sigs.get(def).is_none() && program.hir.def(def).span is .Some(span) && written_signature(analysis, span) is .Some(text) {
+            info = .Some(HoverInfo { range, contents: hover_code(text) })
+        }
+        doc = docs.definition(program, analysis, def)
+    }
+    // Handler and trait implementations have name spans but no definition IDs of their own.
+    for def in program.hir.defs.ids() {
+        let span: Option<emela.resolve.hir.Span> = match program.hir.item(def) {
+            .Some(.Handler(h)) => {
+                for op in h.ops {
+                    if op.name.span.module == module && op.name.span.range.contains(offset) {
+                        break .Some(op.name.span)
+                    }
+                } else {
+                    .None
+                }
+            }
+            .Some(.Impl(i)) => {
+                for f in i.fns {
+                    if f.name.span.module == module && f.name.span.range.contains(offset) {
+                        break .Some(f.name.span)
+                    }
+                } else {
+                    .None
+                }
+            }
+            _ => .None
+        }
+        if span is .Some(span) {
+            if written_signature(analysis, span) is .Some(text) {
+                info = .Some(HoverInfo { range: span.range, contents: hover_code(text) })
+            }
+            doc = docs.at(analysis, span)
+            break
+        }
+    }
+    // Field declarations have no definition ID.
+    for def in program.hir.defs.ids() {
+        let .Some(item) = program.hir.item(def) else {
+            continue
+        }
+        let .Some(fields) = item_fields(item) else {
+            continue
+        }
+        let field: Option<emela.resolve.hir.FieldDef> = for f in fields {
+            if f.span.module == module && f.span.range.contains(offset) {
+                break .Some(f.clone())
+            }
+        } else {
+            .None
+        }
+        let .Some(field) = field else {
+            continue
+        }
+        if program.hir.ty(field.ty).span is .Some(span) && analysis.files.get(span.module) is .Some(source) {
+            let text = analysis.sources.file(source).text()
+            let start = span.range.start.to_u64()
+            let end = span.range.end.to_u64()
+            if start <= end && end <= text.len() && text.is_char_boundary(start) && text.is_char_boundary(end) {
+                let ty: str = text[start..end].clone()
+                info = .Some(HoverInfo { range: field.span.range, contents: hover_code("${field.name}: ${ty}") })
+            }
+        }
+        doc = docs.at(analysis, field.span)
+        break
+    }
+    // Capability operations and record projections are resolved by the type checker.
+    let projection: Option<(emela.resolve.hir.ExprId, emela.resolve.hir.ExprId, str)> = .None
+    let shortest: u32 = 0
+    for id in program.hir.exprs.ids() {
+        let e = program.hir.expr(id)
+        let .Field { base, name } = e.kind else {
+            continue
+        }
+        if name.span.module != module || !name.span.range.contains(offset) {
+            continue
+        }
+        if projection.is_none() || e.span.range.len() < shortest {
+            projection = .Some((id, base, name.name.clone()))
+            shortest = e.span.range.len()
+        }
+    }
+    if projection is .Some((expr, base, name)) {
+        if program.types.ops.get(expr) is .Some(op) {
+            doc = docs.definition(program, analysis, op)
+        } else if program.types.exprs.get_view(base) is .Some(.Named(con, _)) {
+            let owner = program.types.ty_table.def(con)
+            doc = docs.field(program, analysis, owner, name)
+        }
+    }
+    // A local fn, at its name or a reference to it (`[fn.local]`).
+    let local: Option<emela.resolve.hir.LocalId> = .None
+    for r in program.hir.refs {
+        if r.target is .Local(l) && r.span.module == module && r.span.range.contains(offset) {
+            local = .Some(l)
+            break
+        }
+    }
+    if local.is_none() {
+        for l in program.hir.locals.ids() {
+            let data = program.hir.local(l)
+            if data.span.module == module && data.span.range.contains(offset) {
+                local = .Some(l)
+                break
+            }
+        }
+    }
+    if local is .Some(l) && program.hir.local(l).kind == .LocalFn {
+        doc = local_fn_doc(analysis, program.hir.local(l).span)
+    }
+    if info.is_none() && unnamed_doc(analysis, module, offset) is .Some((range, text, comment)) {
+        info = .Some(HoverInfo { range, contents: hover_code(text) })
+        doc = .Some(comment)
+    }
+    let .Some(info) = info else {
+        return .None
+    }
+    if doc is .Some(doc) {
+        info.contents.push("\n\n---\n\n")
+        info.contents.push(doc)
+    }
+    .Some(info)
+}
+
+/// The line `capabilities: ...` (`[lsp.hover]`): the capabilities the type `ty` records, each by
+/// the variable of its named item, the handler of an item without a name (the handler member as
+/// written without its arguments, for an item that opens one), the parameter that received it,
+/// or `any` for a parameter of a quantified function type. Empty when it records none.
+priv fn capabilities_line(program: TypedProgram, ty: emela.types.Ty, params: [emela.types.TyParam]) -> str {
+    let names: Vec<str> = []
+    ty.visit { t =>
+        let row: Option<emela.types.Row> = match t {
+            .Cap(_, row) | .Set(.Caps, row) => .Some(row.clone())
+            _ => .None
+        }
+        if row is .Some(row) {
+            for e in row.elems() {
+                let name: Option<str> = match e {
+                    .Cap(c) => match c.id {
+                        .Named { provider, effect } => .Some(hover_named_capability(program, provider, effect) ?? c.name.clone())
+                        _ => .Some(c.name.clone())
+                    }
+                    .Tag(tag) => .Some(program.hir.def(tag.def).name.clone())
+                    .Bound(i) => {
+                        if i.to_u64() < params.len() {
+                            .Some(hover_param_name(params[i.to_u64()].name))
+                        } else {
+                            .None
+                        }
+                    }
+                    _ => .None
+                }
+                if name is .Some(name) && !names.contains(name) {
+                    names.push(name)
+                }
+            }
+        }
+    }
+    if names.is_empty() {
+        return ""
+    }
+    "\ncapabilities: ${std.text.join(names, ", ")}"
+}
+
+/// The name of a capability parameter: `fs` of the set name `C(fs, 0)`, or the name itself.
+priv fn hover_param_name(name: str) -> str {
+    if !name.starts_with("C(") || !name.ends_with(")") || name.len() < 3 {
+        return name.clone()
+    }
+    let inner: str = name[2..name.len() - 1].clone()
+    let parts = inner.split(",")
+    parts.get_cloned(0) ?? inner
+}
+
+/// The handler of the item of the `with` `provider` that provides `effect` by name; for an item
+/// that opens a handler member, the member as written (`Files.Open`).
+priv fn hover_named_capability(program: TypedProgram, provider: emela.resolve.hir.ExprId, effect: emela.resolve.hir.DefId) -> Option<str> {
+    let .Some(info) = program.types.with_handlers.get_view(provider) else {
+        return .None
+    }
+    for b in info.binds {
+        if !b.named || b.effect.def != effect {
+            continue
+        }
+        match b.supplier {
+            .Handler(h) => return .Some(program.hir.def(h).name.clone())
+            .Member { item, .. } => {
+                match b.args {
+                    .Layer { layer, member } => return .Some(emela.types.layer_member_as_written(program.hir, layer, member))
+                    .Item(_) => {
+                        let .With { handlers, .. } = program.hir.expr(provider).kind else {
+                            return .None
+                        }
+                        let .Some(w) = handlers.get_view(item) else {
+                            return .None
+                        }
+                        return .Some(emela.types.member_as_written(program.hir, w))
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+priv fn hover_type(program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<HoverInfo> {
+    let .Some(module) = ide_module_of(analysis, file) else {
+        return .None
+    }
+    let cons = program.types.ty_table.cons
+    // Definition names.
+    let def: Option<emela.resolve.hir.DefId> = .None
+    for d in program.hir.defs.ids() {
+        if program.hir.def(d).span is .Some(s) && s.module == module && s.range.contains(offset) {
+            def = .Some(d)
+            break
+        }
+    }
+    if def is .Some(def) {
+        let data = program.hir.def(def)
+        let .Some(span) = data.span else {
+            return .None
+        }
+        if program.types.sigs.get(def) is .Some(sig) {
+            let text = "${data.name}: ${hover_suspend_prefix(program.hir, def)}${sig.scheme.display(cons)}"
+            return .Some(HoverInfo { range: span.range, contents: hover_code(text) })
+        }
+        // Handler names (spec 8.4).
+        if handler_text(program, def, .None) is .Some(text) {
+            return .Some(HoverInfo { range: span.range, contents: hover_code(text) })
+        }
+        // Layer names (spec 8.5).
+        if layer_text(program, def) is .Some(text) {
+            return .Some(HoverInfo { range: span.range, contents: hover_code(text) })
+        }
+        // Label names, and references to labels (`uses { Audit }`, `with Audit by H`, issue #255).
+        if label_text(program, def) is .Some(text) {
+            return .Some(HoverInfo { range: span.range, contents: hover_code(text) })
+        }
+    }
+    // A handler with type parameters named at an item of a `with`, of a layer or on the right of
+    // `by`: with the type arguments of that item (`[lsp.hover]`).
+    if hover_item_handler(program, module, offset) is .Some((range, text)) {
+        return .Some(HoverInfo { range, contents: hover_code(text) })
+    }
+    for r in program.hir.refs {
+        if r.target is .Def(d) && r.span.module == module && r.span.range.contains(offset) {
+            if label_text(program, d) is .Some(text) {
+                return .Some(HoverInfo { range: r.span.range, contents: hover_code(text) })
+            }
+        }
+    }
+
+    // Type parameters of the enclosing definition (names of `Bound(i)` in body types): those of
+    // a handler in its bodies (`self: Memory[S]`, `[lsp.hover]`). Inside `init`, `RowElem.Bound`
+    // numbers `init`'s capability sets from 0 separately from the handler's type parameters.
+    let owner_sig: Option<Vec<emela.types.TyParam>> = match enclosing_def(program, module, offset) {
+        .Some(d) => match program.types.sigs.get(d) {
+            .Some(sig) => .Some(sig.scheme.params.clone())
+            .None => .None
+        }
+        .None => .None
+    }
+    let scope = match owner_sig {
+        .Some(params) => DisplayScope.from_params(params)
+        .None => match hover_enclosing_handler(program, module, offset) {
+            .Some((h, true)) => DisplayScope.for_init(program, h)
+            .Some((h, false)) => DisplayScope.for_handler(program, h)
+            .None => DisplayScope.empty()
+        }
+    }
+
+    // Local binding sites (parameters, binding patterns).
+    let local: Option<emela.resolve.hir.LocalId> = .None
+    let local_len: u32 = 0
+    for l in program.hir.locals.ids() {
+        let data = program.hir.local(l)
+        if data.span.module == module && data.span.range.contains(offset) && (local.is_none() || data.span.range.len() < local_len) {
+            local = .Some(l)
+            local_len = data.span.range.len()
+        }
+    }
+    let expr: Option<emela.resolve.hir.ExprId> = .None
+    let expr_len: u32 = 0
+    for id in program.hir.exprs.ids() {
+        let e = program.hir.expr(id)
+        if e.span.module == module && e.span.range.contains(offset) && (expr.is_none() || e.span.range.len() < expr_len) {
+            expr = .Some(id)
+            expr_len = e.span.range.len()
+        }
+    }
+
+    if local is .Some(local) && (expr.is_none() || local_len <= expr_len) {
+        let .Some(ty) = program.types.locals.get_view(local) else {
+            return .None
+        }
+        // A parameter's binding site is outside the body: the type parameters are those of its
+        // function or handler.
+        let scope = if scope.params.is_empty() {
+            hover_param_binding_scope(program, local) ?? scope
+        } else {
+            scope
+        }
+        let ty = scope.shift_ty(ty)
+        let data = program.hir.local(local)
+        return .Some(HoverInfo {
+            range: data.span.range
+            contents: hover_code("${data.name}: ${ty.display_with(cons, scope.params)}${capabilities_line(program, ty, scope.params)}")
+        })
+    }
+    let .Some(expr) = expr else {
+        return .None
+    }
+    let e = program.hir.expr(expr)
+    let text = match e.kind {
+        .Path(.Def(d)) => {
+            let .Some(sig) = program.types.sigs.get(d) else {
+                return .None
+            }
+            "${program.hir.def(d).name}: ${hover_suspend_prefix(program.hir, d)}${sig.scheme.display(cons)}"
+        }
+        .Path(.Local(l)) => {
+            let .Some(ty) = program.types.locals.get_view(l) else {
+                return .None
+            }
+            let ty = scope.shift_ty(ty)
+            "${program.hir.local(l).name}: ${ty.display_with(cons, scope.params)}${capabilities_line(program, ty, scope.params)}"
+        }
+        _ => {
+            let .Some(ty) = program.types.exprs.get_view(expr) else {
+                return .None
+            }
+            let ty = scope.shift_ty(ty)
+            // Suspend operations on capability values (`clock.sleep`).
+            let prefix = match program.types.ops.get(expr) {
+                .Some(op) => hover_suspend_prefix(program.hir, op)
+                .None => ""
+            }
+            let text = "${prefix}${ty.display_with(cons, scope.params)}${capabilities_line(program, ty, scope.params)}"
+            if program.types.errors.get_view(expr) is .Some(errors) && !errors.is_empty() {
+                let errors = scope.shift_row(errors)
+                text.push("\nfails ${errors.display_with(cons, scope.params)}")
+            }
+            if program.types.effects.get_view(expr) is .Some(effects) && !effects.is_empty() {
+                let effects = scope.shift_row(effects)
+                text.push("\nuses ${effects.display_uses(cons, scope.params)}")
+            }
+            text
+        }
+    }
+    .Some(HoverInfo { range: e.span.range, contents: hover_code(text) })
+}
 
 /// `handler H(fields): E` (`E[Int]` with type arguments), plus `init(params) fails E` if init
 /// has parameters (`[effect.handler]`) or an E (part of the with's E, spec 9.4), and `uses { R }`
@@ -178,6 +599,33 @@ priv fn DisplayScope.with_caps(cap_names: [str], ty_params: [emela.types.TyParam
     DisplayScope { params, ty_offset: cap_names.len().to_u32() }
 }
 
+priv fn DisplayScope.empty() -> DisplayScope {
+    DisplayScope { params: [], ty_offset: 0 }
+}
+
+priv fn DisplayScope.from_params(move params: Vec<emela.types.TyParam>) -> DisplayScope {
+    DisplayScope { params, ty_offset: 0 }
+}
+
+priv fn DisplayScope.for_handler(program: TypedProgram, handler: emela.resolve.hir.DefId) -> DisplayScope {
+    let outer = program.hir.outermost_handler(handler)
+    DisplayScope.from_params(program.types.ty_table.handler_params(outer))
+}
+
+priv fn DisplayScope.for_init(program: TypedProgram, handler: emela.resolve.hir.DefId) -> DisplayScope {
+    let outer = program.hir.outermost_handler(handler)
+    let ty_params = program.types.ty_table.handler_params(outer)
+    let cap_names: Vec<str> = match program.types.sigs.init_params(handler) {
+        .Some(p) => p.cap_names.clone()
+        .None => []
+    }
+    DisplayScope.with_caps(cap_names, ty_params)
+}
+
+priv fn DisplayScope.shift_ty(s: DisplayScope, ty: emela.types.Ty) -> emela.types.Ty {
+    shift_ty_bound(ty, s.ty_offset)
+}
+
 priv fn DisplayScope.shift_row(s: DisplayScope, row: emela.types.Row) -> emela.types.Row {
     if s.ty_offset == 0 {
         return row.clone()
@@ -200,4 +648,274 @@ priv fn shift_ty_bound(ty: emela.types.Ty, offset: u32) -> emela.types.Ty {
 /// function that passed it.
 priv fn shift_ty_bound_child(ty: emela.types.Ty, offset: u32) -> emela.types.Ty {
     shift_ty_bound(ty, offset)
+}
+
+/// The handler with type parameters named at an item of a `with`, of a layer or on the right of
+/// `by` under `offset`, with the range of its name and [[emela.driver.handler_text]] for the type
+/// arguments of that item. A type argument generalized into the enclosing definition is shown as
+/// its type parameter (`[effect.with]`).
+priv fn hover_item_handler(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Option<(bcst.TextRange, str)> {
+    for item in item_args_in(program, module) {
+        if !item.range.contains(offset) {
+            continue
+        }
+        let args = generalized_args(program, item.owner, item.args)
+        let .Some(text) = handler_text(program, item.handler, .Some(args)) else {
+            return .None
+        }
+        return .Some((item.range, text))
+    }
+    .None
+}
+
+/// The type arguments `args` of an item in the body of `owner`, with the type variables
+/// generalized into `owner` replaced by its type parameters (`Ty.Bound`).
+pub fn generalized_args(program: TypedProgram, owner: Option<emela.resolve.hir.DefId>, args: [emela.types.Ty]) -> Vec<emela.types.Ty> {
+    let vars: Vec<(emela.types.TyVar, u32)> = match owner {
+        .Some(d) => program.types.generalized_tys.get(d) ?? []
+        .None => []
+    }
+    let out: Vec<emela.types.Ty> = []
+    for t in args {
+        out.push(hover_replace_vars(t, vars))
+    }
+    out
+}
+
+priv fn hover_replace_vars(ty: emela.types.Ty, vars: [(emela.types.TyVar, u32)]) -> emela.types.Ty {
+    match ty {
+        .Var(v) => {
+            for w in vars {
+                if w.0 == v {
+                    return .Bound(w.1)
+                }
+            }
+            ty.clone()
+        }
+        _ => ty.map_children { c => hover_replace_vars_child(c, vars) }
+    }
+}
+
+/// [[emela.driver.hover_replace_vars]] for the closure of `map_children`, which cannot call the
+/// function that passed it.
+priv fn hover_replace_vars_child(ty: emela.types.Ty, vars: [(emela.types.TyVar, u32)]) -> emela.types.Ty {
+    hover_replace_vars(ty, vars)
+}
+
+/// An item of a `with`, of a layer or the right of `by` that names a handler with type parameters
+/// (`[effect.with]`).
+pub struct ItemArgs {
+    pub handler: emela.resolve.hir.DefId
+    /// The handler's name at the item.
+    pub range: bcst.TextRange
+    /// The type arguments of the item (`ProgramTypes.with_ty_args`, `layer_ty_args`).
+    pub args: Vec<emela.types.Ty>
+    /// The definition whose body has the item; `.None` in a layer.
+    pub owner: Option<emela.resolve.hir.DefId>
+    /// Whether the type arguments are written.
+    pub written: bool
+}
+
+/// The handler `res` names if it has type parameters.
+priv fn hover_generic(program: TypedProgram, res: emela.resolve.hir.Res) -> Option<emela.resolve.hir.DefId> {
+    match res {
+        .Def(d) if !program.types.ty_table.handler_params(d).is_empty() => .Some(d)
+        _ => .None
+    }
+}
+
+/// Every item of a `with`, of a layer or the right of `by` in `module` that names a handler with
+/// type parameters.
+pub fn item_args_in(program: TypedProgram, module: emela.resolve.ModuleId) -> Vec<ItemArgs> {
+    let out: Vec<ItemArgs> = []
+    for expr in program.types.with_ty_args.ids() {
+        let .Some(items) = program.types.with_ty_args.get_view(expr) else {
+            continue
+        }
+        let e = program.hir.expr(expr)
+        if e.span.module != module {
+            continue
+        }
+        let .With { handlers, .. } = e.kind else {
+            continue
+        }
+        let owner = enclosing_def(program, module, e.span.range.start)
+        for i in 0..std.num.min(handlers.len(), items.len()) {
+            let item = handlers[i]
+            let args = items[i]
+            let (res, span) = match item.by {
+                .Some((by, span)) => (by, span)
+                .None => (item.res, item.span)
+            }
+            if hover_generic(program, res) is .Some(def) && !args.is_empty() {
+                let range = bcst.TextRange.at(span.range.start, ide_len(program.hir.def(def).name))
+                out.push(ItemArgs { handler: def, range, args: args.clone(), owner, written: !item.supplier_ty_args().is_empty() })
+            }
+        }
+    }
+    for layer in program.types.layer_ty_args.ids() {
+        let .Some(members) = program.types.layer_ty_args.get_view(layer) else {
+            continue
+        }
+        let .Some(.Layer(l)) = program.hir.item(layer) else {
+            continue
+        }
+        for i in 0..std.num.min(l.members.len(), members.len()) {
+            let m = l.members[i]
+            let args = members[i]
+            if m.span.module != module {
+                continue
+            }
+            if hover_generic(program, m.res) is .Some(def) && !args.is_empty() {
+                out.push(ItemArgs { handler: def, range: m.span.range, args: args.clone(), owner: .None, written: !m.ty_args.is_empty() })
+            }
+        }
+    }
+    out
+}
+
+/// The handler whose init, release or operation bodies contain `offset`, and whether `offset` is
+/// inside its `init`; the innermost one for an inner handler.
+priv fn hover_enclosing_handler(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Option<(emela.resolve.hir.DefId, bool)> {
+    let best: Option<(emela.resolve.hir.DefId, bool)> = .None
+    let best_len: u64 = 0
+    for def in program.hir.defs.ids() {
+        let .Some(.Handler(h)) = program.hir.item(def) else {
+            continue
+        }
+        let found: Option<bool> = if h.init is .Some(i) && hover_inside(program, i, module, offset) {
+            .Some(true)
+        } else if h.release is .Some((_, b)) && hover_inside(program, b, module, offset) {
+            .Some(false)
+        } else {
+            let in_op = for o in h.ops {
+                if o.body is .Some(b) && hover_inside(program, b, module, offset) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if in_op { .Some(false) } else { .None }
+        }
+        let .Some(in_init) = found else {
+            continue
+        }
+        let len: u64 = match program.hir.def(def).span {
+            .Some(s) => s.range.len().to_u64()
+            .None => std.u32.MAX.to_u64()
+        }
+        if best.is_none() || len < best_len {
+            best = .Some((def, in_init))
+            best_len = len
+        }
+    }
+    best
+}
+
+/// Whether the expression `e` of `module` contains `offset`.
+priv fn hover_inside(program: TypedProgram, e: emela.resolve.hir.ExprId, module: emela.resolve.ModuleId, offset: u32) -> bool {
+    let span = program.hir.expr(e).span
+    span.module == module && span.range.contains(offset)
+}
+
+/// The display scope for a parameter's binding site (outside the body of its fn or handler), and
+/// for a name bound by a pattern parameter of an operation of a handler.
+priv fn hover_param_binding_scope(program: TypedProgram, local: emela.resolve.hir.LocalId) -> Option<DisplayScope> {
+    // A name bound by a pattern parameter of an operation is not a parameter itself: the hidden
+    // parameter of the pattern holds it, and lies before the body, as the parameters do.
+    let span = program.hir.local(local).span
+    for def in program.hir.defs.ids() {
+        match program.hir.item(def) {
+            .Some(.Fn(f)) => {
+                let has = for p in f.sig.params {
+                    if p.local == local {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if has {
+                    let .Some(sig) = program.types.sigs.get(def) else {
+                        return .None
+                    }
+                    return .Some(DisplayScope.from_params(sig.scheme.params.clone()))
+                }
+            }
+            .Some(.Handler(h)) => {
+                let in_init = for p in h.init_params {
+                    if p.local == local {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if in_init {
+                    return .Some(DisplayScope.for_init(program, def))
+                }
+                for op in h.ops {
+                    for p in op.params {
+                        let hidden = program.hir.local(p.local)
+                        if p.local == local || (hidden.kind == .PatParam && hidden.span.module == span.module && hidden.span.range.contains_range(span.range)) {
+                            return .Some(DisplayScope.for_handler(program, def))
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// The declaration of a label as written: `effect Debug of Log default` (issue #255). Whether it
+/// falls back to its base is read from the declaration; types keep showing the label itself.
+/// `.None` if `def` is not a label.
+pub fn label_text(program: TypedProgram, def: emela.resolve.hir.DefId) -> Option<str> {
+    let .Some(.Effect(effect)) = program.hir.item(def) else {
+        return .None
+    }
+    let .Some(label) = effect.label else {
+        return .None
+    }
+    // With its type arguments (`State[Int]`).
+    let base: str = match program.types.sigs.label_base(def) {
+        .Some(tag) => emela.types.Row.of_tag(tag.to_owned()).display_effects(program.types.ty_table.cons, [])
+        .None => match label.base {
+            .Def(b) => program.hir.def(b).name.clone()
+            _ => "?"
+        }
+    }
+    let default = if label.default { " default" } else { "" }
+    .Some("effect ${program.hir.def(def).name} of ${base}${default}")
+}
+
+/// The top-level definition (fn or const) whose body contains `offset`.
+pub fn enclosing_def(program: TypedProgram, module: emela.resolve.ModuleId, offset: u32) -> Option<emela.resolve.hir.DefId> {
+    for def in program.hir.defs.ids() {
+        let body: Option<emela.resolve.hir.ExprId> = match program.hir.item(def) {
+            .Some(.Fn(item)) => item.body
+            .Some(.Const(item)) => .Some(item.value)
+            _ => .None
+        }
+        if body is .Some(b) && hover_inside(program, b, module, offset) {
+            return .Some(def)
+        }
+    }
+    .None
+}
+
+/// The marker placed before the type of a suspend fn (effect operations and
+/// `@external suspend fn`).
+priv fn hover_suspend_prefix(hir: emela.resolve.hir.Program, def: emela.resolve.hir.DefId) -> str {
+    let suspend = match hir.item(def) {
+        .Some(.Op(op)) => op.sig.is_suspend
+        .Some(.Fn(f)) => f.sig.is_suspend
+        _ => false
+    }
+    if suspend { "suspend " } else { "" }
+}
+
+/// A block of Emela code.
+priv fn hover_code(text: str) -> str {
+    "```emela\n${text}\n```"
 }
