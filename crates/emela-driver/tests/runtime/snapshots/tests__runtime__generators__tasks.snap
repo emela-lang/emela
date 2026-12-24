@@ -41,6 +41,15 @@ Yielded(1)
 None
 Yielded(1)
 "released in"
+None
+Yielded("first a")
+None
+Yielded("second b")
+None
+Done("end c")
+Yielded("from the task")
+Yielded("after None")
+Done("end z")
 1
 "released body"
 "released stopped task"

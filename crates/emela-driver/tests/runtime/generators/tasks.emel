@@ -178,6 +178,54 @@ fn interrupted() -> () uses { Clock, Async } {
   }
 }
 
+# After an interrupted `next`, the next call returns the value of the code that went on, and its
+# input has no `yield` to go to: it is discarded.
+fn discarded_after_interruption() -> () uses { Clock, Async } {
+  with g = Generator(|first: String| {
+    c <- Clock
+    c.sleep(20)
+    x = yield "first #{first}"
+    c.sleep(20)
+    y = yield "second #{x}"
+    c.sleep(20)
+    "end #{y}"
+  }) {
+    c <- Clock
+    dbg(Task.timeout(5, || g.next("a")))
+    dbg(g.next("lost 1"))
+    dbg(Task.timeout(5, || g.next("b")))
+    # The body yields again while no call waits.
+    c.sleep(40)
+    dbg(g.next("lost 2"))
+    dbg(Task.timeout(5, || g.next("c")))
+    dbg(g.next("lost 3"))
+    ()
+  }
+}
+
+# The task whose value was returned last is interrupted while it is stopped: the input of the next
+# `next` is discarded.
+fn stopped_task_ends() -> () uses { Clock, Async } {
+  with g = Generator(|_: String| {
+    c <- Clock
+    r = Task.timeout(10, || {
+      x = yield "from the task"
+      dbg("never #{x}")
+      ()
+    })
+    c.sleep(20)
+    z = yield "after #{r}"
+    "end #{z}"
+  }) {
+    c <- Clock
+    dbg(g.next("a"))
+    c.sleep(20)
+    dbg(g.next("lost"))
+    dbg(g.next("z"))
+    ()
+  }
+}
+
 # Closing interrupts the body and its tasks, whether they are stopped at a `yield` or run.
 fn closed() -> () uses { Clock, Async } {
   for x <- {
@@ -229,6 +277,8 @@ fn main() {
     callers_and_tasks()
     ended()
     interrupted()
+    discarded_after_interruption()
+    stopped_task_ends()
     closed()
     r = {
       for x <- inner_stopped() {
