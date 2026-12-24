@@ -102,7 +102,7 @@ pub struct Toolchain {
 
 /// The C compiler (`EMELA_CC` or `cc`) and what it prints for `--version`, or `None` if it cannot
 /// be started. With one, the sanitizer flags are probed too.
-pub fn toolchain() -> Option<Toolchain> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+pub fn toolchain() -> Option<Toolchain> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
     let cc: str = match std.sys.Env.var("EMELA_CC") {
         .Some(v) if !v.is_empty() => v
         _ => "cc"
@@ -174,7 +174,7 @@ pub fn sanitizers(tc: Toolchain) -> Option<str> needs { std.sys.Fs, std.sys.Proc
                 std.sys.arg(mut cmd, a)
             }
             std.sys.in_dir(mut cmd, dir)
-            let built = match std.sys.Process.run_status(cmd) {
+            let built = match (try std.sys.Process.run_status(cmd)) {
                 .Ok(o) => succeeded(o.status)
                 .Err(_) => false
             }
@@ -283,7 +283,7 @@ priv fn base_flags() -> Vec<str> {
 priv fn compile_object(tc: Toolchain, dir: str, flags: [str], source: str, stem: str, contents: str) -> str needs { std.sys.Fs, std.sys.Process, std.r#test.Asserts } {
     let cache_key: Vec<str> = [source.clone(), contents.clone(), emela.codegen_c.RUNTIME_H, emela.codegen_c.EMELA_H]
     for f in base_flags() {
-        cache_key.push(f)
+        cache_key.push(f.clone())
     }
     for f in flags {
         cache_key.push(f.clone())
@@ -302,7 +302,7 @@ priv fn compile_object(tc: Toolchain, dir: str, flags: [str], source: str, stem:
         // `cached` passes a path relative to the workspace; cc runs in `dir`.
         std.sys.arg(mut cmd, absolute(path))
         std.sys.in_dir(mut cmd, dir)
-        match std.sys.Process.run_status(cmd) {
+        match (try std.sys.Process.run_status(cmd)) {
             .Ok(o) if succeeded(o.status) => {}
             .Ok(o) => failed = .Some(o.stderr)
             .Err(e) => failed = .Some("cannot start cc: $e")
@@ -328,7 +328,8 @@ pub fn absolute(path: str) -> str needs { std.sys.Fs } {
 
 /// Builds `out` in `dir` with `flags` and runs it with the leak check on.
 pub fn build_and_run(mut tc: Toolchain, dir: str, out: emela.codegen_c.COutput, flags: [str]) -> Run needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
-    if write(dir, out) is .Err(e) {
+    let written: Result<(), std.sys.IoError> = try write(dir, out)
+    if written is .Err(e) {
         std.r#test.fail_msg("cannot write the C files: $e")
     }
     let (runtime_object, helper_object) = shared_objects(mut tc, flags)
@@ -353,7 +354,7 @@ pub fn build_and_run(mut tc: Toolchain, dir: str, out: emela.codegen_c.COutput, 
     std.sys.arg(mut cmd, helper_object)
     std.sys.arg(mut cmd, "-lm")
     std.sys.in_dir(mut cmd, dir)
-    let built = match std.sys.Process.run_status(cmd) {
+    let built = match (try std.sys.Process.run_status(cmd)) {
         .Ok(o) => o
         .Err(e) => {
             std.r#test.fail_msg("cannot start cc: $e")
@@ -390,8 +391,8 @@ pub fn build_and_run(mut tc: Toolchain, dir: str, out: emela.codegen_c.COutput, 
 pub fn run(mut tc: Toolchain, name: str, src: str) -> Run needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.r#test.Asserts } {
     let out = to_c_ok(src)
     let plain = build_and_run(mut tc, out_dir(name), out, ["-O1"])
-    if tc.sanitizers is .Some(flag) {
-        let checked = build_and_run(mut tc, out_dir("$name-san"), out, ["-O0", flag, "-fno-sanitize-recover=all"])
+    if tc.sanitizers.clone() is .Some(flag) {
+        let checked = build_and_run(mut tc, out_dir("$name-san"), out, ["-O0", flag.clone(), "-fno-sanitize-recover=all"])
         if plain != checked {
             std.r#test.fail_msg("the sanitized build of $name behaves differently: $plain vs $checked")
         }
