@@ -23,3 +23,14 @@ Blood counts `*_spec.blood`, `*_test.blood`, `tests.blood` and files under `test
 `blood build emela.cli.main` failed with `unbound_name: emela.lir.opt.drop_spec.run is not bound`,
 which does not say that a whole file was skipped. Workaround: the file is
 `drop_specialization.blood`; its namespace stays `emela.lir.opt.drop_spec`.
+
+## `sleep_in_test` takes any `x.sleep(...)` in a test body (0.0.21)
+
+`blood lint` in 0.0.21 reports every call named `sleep` in a `test` body that no fake `Clock` or
+`Tasks` layer covers: `std.sys.Clock.sleep(..)`, and also a helper method that only builds IR
+(`k.sleep(c, 20)` in `emela/codegen_js/tests/task_tests.blood`). Some tests must wait in real time
+for another process (a server writing its log, a program filling a pipe) or for
+`std.sync.WaitFlag.wait_timeout`, which no `Clock` layer reaches, and `blood-lint.json` can only
+turn the rule off for the whole workspace. Workaround: the IR helper is `Kit.call_sleep`, and each
+real wait is a small named helper outside the test body whose doc says why the wait is real time
+(`HttpServed.settled_lines`, `let_the_pipe_fill`, `wait_three_ticks`).

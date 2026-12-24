@@ -795,3 +795,26 @@ namespace, and the error is `unbound_name`, not a privacy error. Workaround: the
 `match move call { .Call { callee: .Direct { f, ty_args }, .. } if .. => .. }` is refused with
 `view_escapes` when `ty_args` is moved out; a nested `let .. else` too. Workaround: two `let .. else`
 steps, one per level.
+
+## Blood 0.0.21
+
+### Writing to a field while a view through a `view` field is live
+
+```blood
+priv struct P { m: view M, out: str }
+priv fn P.show(mut p: P, i: u64) {
+    match p.m.ty(i) {          // M.ty(m: M, i: u64) -> view Ty from { m }
+        .Fn(f) => {
+            p.out.push("fn")   // refused
+            if f.fails { p.out.push(" fails") }
+        }
+        _ => ()
+    }
+}
+// unsupported ownership: BIR ownership rule LenderKilled: lender was overwritten or dropped while
+// a loan was live
+```
+
+Accepted by 0.0.19. The view borrows what `p.m` points at, not `p`, so writing `p.out` cannot
+invalidate it, but 0.0.21 counts the write as killing the lender. Workaround: build the text from
+the view first and write it once after the `match` (`emela.core.ir.dump.Printer.expr`, `.Lambda`).
