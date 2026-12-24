@@ -5,10 +5,11 @@
 /// stdio, environment and file system implicitly; here they are services: `main` provides the
 /// host and the commands name what they need.
 ///
-/// The targets `native` and `wasm` are not ported yet (milestone 2): their backends are
+/// The target `native` is not ported yet (milestone 2): its backends are
 /// [[emela.cli.Backend.Unported]] and [[emela.cli.TestBackend.Unported]], which report that as an
 /// error once the program has been checked, so every diagnostic before the backend is the same as
-/// the Rust binary's.
+/// the Rust binary's. `wasm` uses [[emela.driver.Backend.Wasm]] and
+/// [[emela.driver.TestBackend.Wasm]], as the Rust binary uses `CoreWasm`.
 namespace emela.cli
 
 /// The exit status of a command that reported errors.
@@ -176,6 +177,7 @@ pub fn build(path: str, out_dir: Option<str>, flag: Option<TargetArg>, experimen
         let frontend = emela.driver.Lower.default().with_target(target).with_optimize(optimize)
         let built: emela.driver.Built = match target {
             .Js => provide { emela.driver.Backend.Js } { emela.driver.build(input, mut frontend, out) }
+            .Wasm => provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { emela.driver.build(input, mut frontend, out) }
             _ => provide { Backend.Unported(target) } { emela.driver.build(input, mut frontend, out) }
         }
         report(built.analysis)
@@ -191,6 +193,7 @@ pub fn run(path: str, out_dir: Option<str>, flag: Option<TargetArg>, args: Vec<s
         provide { emela.driver.ProgramSettings.Unset } {
             match target {
                 .Js => provide { emela.driver.Backend.Js } { run_with(input, options, target, optimize) }
+                .Wasm => provide { emela.driver.Backend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { run_with(input, options, target, optimize) }
                 _ => provide { Backend.Unported(target) } { run_with(input, options, target, optimize) }
             }
         }
@@ -249,6 +252,7 @@ pub fn r#test(path: str, filter: Option<str>, out_dir: Option<str>, flag: Option
         provide { emela.driver.ProgramSettings.Unset } {
             match target {
                 .Js => provide { emela.driver.TestBackend.Js } { test_with(input, options, target, optimize) }
+                .Wasm => provide { emela.driver.TestBackend.Wasm(emela.driver.CoreWasm.default().with_optimize(optimize)) } { test_with(input, options, target, optimize) }
                 _ => provide { TestBackend.Unported(target) } { test_with(input, options, target, optimize) }
             }
         }
