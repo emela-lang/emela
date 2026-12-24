@@ -1,0 +1,11 @@
+/// The lowering of `Builtin` (the Rust `emit/builtins.rs`).
+///
+/// Pending: the port of `emit/builtins.rs`; `builtin` records `pending: port emit/builtins.rs` and
+/// emits a trap.
+namespace emela.codegen_wasm.emit
+
+/// Emits a `Value.Builtin` into `dst`.
+pub fn Builder.builtin(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, op: emela.core.Builtin, args: [emela.lir.Operand]) {
+    b.pending("pending: port emit/builtins.rs")
+    ins.unreachable()
+}

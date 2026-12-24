@@ -1,0 +1,47 @@
+/// The IR statements and the rest of the values (the Rust `emit/lower.rs`).
+///
+/// Pending: the port of `emit/lower.rs`. The functions other files call are here with their final
+/// signatures; each records `pending: port emit/lower.rs` and emits a trap.
+namespace emela.codegen_wasm.emit
+
+/// Emits the statements of sequence `id` and its terminator; a `yield` stores into `yield_dst`.
+pub fn Builder.seq(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, id: emela.lir.SeqId, yield_dst: Option<emela.lir.VarId>) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// Pushes the tag of the enum value in `v` (a reference).
+pub fn Builder.tag_value(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, cx: FnCtx, mut ins: bwasm.Sink, v: emela.lir.VarId) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// Pushes field `index` of the object in `base` as `repr`.
+pub fn Builder.load_field(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, base: emela.lir.VarId, index: u64, repr: emela.lir.Repr) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// Allocates an object with the descriptor and the operands as its slots into `dst`.
+pub fn Builder.alloc_value(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, desc: u32, args: [emela.lir.Operand]) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// The operator of a `Value.Prim` on the operands already pushed.
+pub fn Builder.prim(mut b: Builder, mut ins: bwasm.Sink, op: emela.lir.PrimOp, ty: emela.lir.PrimTy) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// A call (direct, indirect or of an operation).
+pub fn Builder.call(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, callee: emela.lir.Callee, args: [emela.lir.Operand]) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
+
+/// A fiber operation (tasks, scopes, Deferred, `Exit.attempt`, `Std.Cause`, lines).
+pub fn Builder.fiber(mut b: Builder, m: emela.lir.Module, f: emela.lir.Function, mut cx: FnCtx, mut ins: bwasm.Sink, dst: Option<emela.lir.VarId>, op: emela.core.FiberOp, args: [emela.lir.Operand]) {
+    b.pending("pending: port emit/lower.rs")
+    ins.unreachable()
+}
