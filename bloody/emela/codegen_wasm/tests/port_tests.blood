@@ -1,0 +1,46 @@
+/// The port's own checks of the skeleton against the oracle: what is already ported must match it
+/// while the rest is pending. Not a Rust test; see `PORTING.md`.
+namespace emela.codegen_wasm.tests.port
+
+priv const HELLO: str = "fn main() {\n  dbg(1)\n}\n"
+
+test "port: the skeleton emits a valid core module and names what is pending" {
+    let core = emela.codegen_wasm.tests.common.build_core(HELLO)
+    emela.codegen_wasm.tests.common.assert_valid(core.module)
+    assert core.pending.len() > 0
+}
+
+/// Programs whose index space needs only what is ported: the registration, the gates and the
+/// imports. A program that suspends needs `fiber.prepare`, and one that uses the file system or
+/// HTTP needs their `imports`; those wait for their subtrees. A program with a record in a
+/// signature (the `Std` hosts' `Instant`) needs `values` for its flattened types (phase 2).
+priv fn shape_programs() -> Vec<(str, str)> {
+    [
+        ("hello", HELLO),
+        ("float", "fn main() {\n  dbg(Float.to_string(1.5))\n}\n"),
+        ("array", "import Std.Array.{Array}\n\nfn main() {\n  a = Array.from_list([10, 20])\n  dbg(Array.get(a, 0) |> Option.or(99))\n}\n"),
+        ("ascii", "fn main() {\n  dbg(String.to_ascii_uppercase(\"ab\"))\n}\n")
+    ]
+}
+
+/// The types, imports, function and table indices and exports come from the registration, which is
+/// ported; the globals hold the heap base, which moves with the static data, so they wait for the
+/// bodies.
+test "port: the index space of a program matches the oracle" {
+    provide { std.sys.Host } {
+        let failures: Vec<str> = []
+        for p in shape_programs() {
+            let core = emela.codegen_wasm.tests.common.build_core(p.1)
+            let theirs = emela.codegen_wasm.tests.common.oracle_core("port_${p.0}", p.1)?
+            let diff = emela.codegen_wasm.tests.common.core_diff(core.module, theirs, core.runtime)
+            for d in diff {
+                if d.starts_with("the type") || d.starts_with("the import") || d.starts_with("the function") || d.starts_with("the table") || d.starts_with("the export") || d.starts_with("the element") {
+                    failures.push("${p.0}: $d")
+                }
+            }
+        }
+        if !failures.is_empty() {
+            std.r#test.fail_msg(std.text.join(failures, "\n"))
+        }
+    }
+}

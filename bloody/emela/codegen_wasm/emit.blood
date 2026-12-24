@@ -124,6 +124,9 @@ pub struct CoreOutput {
     /// The pending parts of the port that this output reached, in the order they were met
     /// (`pending: port <file>`). Empty once the port is complete.
     pub pending: Vec<str>
+    /// The runtime functions with their function indices, in registration order (for naming the
+    /// bodies in a comparison).
+    pub runtime: Vec<(str, u32)>
 }
 
 /// Emits the core module of `m` (see [[emela.codegen_wasm.emit.CoreOutput]]).
@@ -141,7 +144,9 @@ pub fn emit_core(m: emela.lir.Module, entry: Run, options: emela.codegen_wasm.Wa
         filesystem: b.uses_std_host { h => h.is_fs() }
         service: b.service
     }
-    .Ok(CoreOutput { module, layout, optional, pending: b.pending })
+    let runtime: Vec<(str, u32)> = []
+    b.rt.for_each { name, index => runtime.push((name.clone(), index)) }
+    .Ok(CoreOutput { module, layout, optional, pending: std.mem.take(mut b.pending), runtime })
 }
 
 /// The shape of a heap object made by the program.
