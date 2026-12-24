@@ -9,7 +9,8 @@ The commands:
   control characters and non-ASCII characters, and the repository's `.emel` files (examples,
   the driver's test programs, the formatter's and the parser's test data);
 - language server sessions: the scenarios of `tests/lsp.rs` and `smoke.mjs`, messages that are
-  not JSON-RPC or come before `initialize`, and for each example and test program a session that
+  not JSON-RPC or come before `initialize`, params `lsp-types` refuses or reads in an unusual
+  shape, and for each example and test program a session that
   opens it, sends every request the server supports at sampled positions (identifiers, after
   dots and parentheses), breaks and repairs it with `didChange`, closes it and shuts down.
 
@@ -23,10 +24,9 @@ Run from `bloody/`:
 Prints each differing command with the first difference, then the numbers, and exits with 1 if
 any result differs.
 
-Known difference: the message of an `InvalidParams` error. The Rust server writes the
-`serde_json` error (`missing field `position``); `emela.lsp` and `blsp` write `std.json.Bad`
-(`field `position`: expected Position, found Token.Missing at byte 0`). The two `before
-initialize` cases with incomplete params show it; `emela lsp` on a stream has it too.
+Malformed params (`invalid_params_cases`) check that `InvalidParams` errors carry `serde_json`'s
+message, that notifications `lsp-types` refuses are ignored, and that params it accepts in an
+unusual shape (structs written as arrays, duplicate keys) are handled.
 """
 
 import argparse
@@ -245,6 +245,82 @@ def lsp_cases(lines, labels, files, samples):
         s.request("shutdown")
 
 
+def invalid_params_cases(lines, labels):
+    s = Session("invalid initialize params", lines, labels)
+    for params in [{}, None, {"capabilities": 5}, {"capabilities": {}, "trace": "loud"},
+                   {"capabilities": {}, "rootUri": "file:///a b"}, {"capabilities": {}, "processId": -1},
+                   {"capabilities": {"textDocument": {"hover": {"contentFormat": ["html"]}}}},
+                   {"capabilities": [None]}, [{}]]:
+        s.request("initialize", params)
+    s.emit("send", '{"jsonrpc":"2.0","id":"n","method":"initialize","params":null}')
+    s.request("initialize", {"capabilities": {"textDocument": {"publishDiagnostics": {"tagSupport": True}}}, "trace": {"off": None}})
+    s.notify("initialized", {})
+    s.request("textDocument/documentSymbol", {"textDocument": {"uri": URI}})
+
+    s = Session("invalid params", lines, labels)
+    s.initialize()
+    text = "fn main() {\n  let x = 1\n  dbg(x)\n}\n"
+    s.open(text)
+    d = {"uri": URI}
+    p = {"line": 1, "character": 6}
+    for method in ["textDocument/hover", "textDocument/definition", "textDocument/typeDefinition",
+                   "textDocument/implementation", "textDocument/completion", "textDocument/signatureHelp",
+                   "textDocument/documentHighlight", "textDocument/references", "textDocument/prepareRename",
+                   "textDocument/rename", "textDocument/selectionRange", "textDocument/documentSymbol",
+                   "textDocument/semanticTokens/full", "textDocument/semanticTokens/range", "textDocument/foldingRange",
+                   "textDocument/formatting", "textDocument/inlayHint", "textDocument/codeAction",
+                   "textDocument/documentLink", "workspace/symbol"]:
+        s.request(method, {})
+        s.request(method)
+        s.request(method, [])
+        s.request(method, 5)
+    for line in ["5", -1, 1.5, -0.0, 1e16, 4294967296, 18446744073709551616, None, True, [], {}, "caf\u00e9\t\u0301\"\\"]:
+        s.request("textDocument/hover", {"textDocument": d, "position": {"line": line, "character": 0}})
+    for params in [
+        {"textDocument": {"uri": 5}, "position": p},
+        {"textDocument": {}, "position": p},
+        {"textDocument": d, "position": {"line": 1}},
+        {"textDocument": d, "position": p, "workDoneToken": True},
+        {"textDocument": d, "position": p, "workDoneToken": 4294967296},
+        {"position": {"line": "a"}, "textDocument": {"uri": 1}},
+        {"textDocument": {"uri": "file:///playground/a b.emel"}, "position": p},
+        {"textDocument": {"uri": "file:///%zz"}, "position": p},
+        {"textDocument": {"uri": "//[::1/x"}, "position": p},
+        {"textDocument": [URI], "position": [1, 6, 0]},
+        {"textDocument": [URI], "position": [1]},
+        {"textDocument": [URI], "position": [1, 6]},
+        {"textDocument": d, "position": p, "unknown": [1]},
+    ]:
+        s.request("textDocument/hover", params)
+    s.request("textDocument/references", {"textDocument": d, "position": p})
+    s.request("textDocument/references", {"textDocument": d, "position": p, "context": {"includeDeclaration": "yes"}})
+    s.request("textDocument/rename", {"textDocument": d, "position": p, "newName": 5})
+    s.request("textDocument/rename", {"newName": 5, "position": {"line": "x"}, "textDocument": d})
+    s.request("textDocument/signatureHelp", {"textDocument": d, "position": p, "context": {"triggerKind": "x", "isRetrigger": False}})
+    s.request("textDocument/completion", {"textDocument": d, "position": p, "context": {"triggerKind": 5000000000}})
+    s.request("textDocument/selectionRange", {"textDocument": d, "positions": [p, "x"]})
+    s.request("textDocument/formatting", {"textDocument": d, "options": {"tabSize": -1, "insertSpaces": True}})
+    s.request("textDocument/formatting", {"textDocument": d, "options": {"tabSize": 2, "insertSpaces": True, "x": None}})
+    s.request("textDocument/formatting", {"textDocument": d, "options": [2, True]})
+    s.request("textDocument/codeAction", {"textDocument": d, "range": 5, "context": {"diagnostics": []}})
+    s.request("textDocument/codeAction", {"textDocument": d, "range": [[0, 0], [1, 0]], "context": {"diagnostics": [{}]}})
+    s.request("textDocument/codeAction", {"textDocument": d, "range": [[0, 0], [1, 0]], "context": {"diagnostics": []}})
+    s.request("textDocument/prepareRename", [d, [1, 6]])
+    s.request("textDocument/prepareRename", [d, [1, 6], 0])
+    s.request("workspace/symbol", {"query": 5})
+    s.emit("send", '{"jsonrpc":"2.0","id":"dup1","method":"textDocument/hover","params":{"textDocument":{"uri":1},"position":{"line":1,"character":6},"textDocument":{"uri":"' + URI + '"}}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"dup2","method":"textDocument/hover","params":{"textDocument":{"uri":"' + URI + '"},"position":{"line":"a"},"textDocument":{"uri":1}}}')
+    s.emit("send", '{"jsonrpc":"2.0","id":"null","method":"textDocument/hover","params":null}')
+    # Notifications: refused ones change nothing, unusual shapes are read.
+    s.notify("textDocument/didChange", {"textDocument": {"uri": URI, "version": 1.5}, "contentChanges": [{"text": "fn main() { y }\n"}]})
+    s.notify("textDocument/didChange", {"textDocument": {"uri": "file:///playground/a b.emel", "version": 2}, "contentChanges": [{"text": "x"}]})
+    s.notify("textDocument/didChange", {"textDocument": [URI, 2], "contentChanges": [[None, None, "fn main() { z }\n"]]})
+    s.notify("textDocument/didClose", {"textDocument": {"uri": URI}, "extra": 1})
+    s.notify("textDocument/didOpen", [[URI, "emela", 3, "fn main() { w }\n"]])
+    s.request("textDocument/documentSymbol", {"textDocument": d})
+    s.request("shutdown")
+
+
 def run(program, lines):
     out = subprocess.run([program], input="\n".join(lines) + "\n", capture_output=True, text=True, encoding="utf-8")
     if out.returncode != 0:
@@ -278,6 +354,7 @@ def main():
     if args.only != "api":
         programs = [(n, t) for n, t in files if n.startswith("examples/") or n.startswith("crates/emela-driver/")]
         lsp_cases(lines, labels, programs, args.samples)
+        invalid_params_cases(lines, labels)
 
     blood = run(args.blood, lines)
     oracle = run(args.oracle, lines)

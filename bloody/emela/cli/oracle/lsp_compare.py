@@ -19,7 +19,9 @@ Sessions:
 
 - `manual_cases`: the scenarios of `crates/emela-lsp/tests/server/*.rs` (opening, changing,
   closing and watching files, diagnostics, formatting, the requests and their edge cases, the
-  copies of the bundled core and std, the lifecycle), written against files on disk.
+  copies of the bundled core and std, the lifecycle), written against files on disk; and params
+  that `lsp-types` refuses or accepts in an unusual shape, in requests (`InvalidParams` and its
+  message), notifications (ignored) and `initialize` (the server stops with the message).
 - `generated_cases`: the repository's projects and `.emel` files (examples, test programs, the
   laws suite, a sample of the C backend's programs). The file is opened, every request the server
   supports is sent at sampled identifiers, after dots and parentheses, and on whole ranges, the
@@ -236,6 +238,94 @@ def whole_file_requests(rel, text):
         if line.strip():
             out.append(req("textDocument/codeAction", {"textDocument": doc(rel), "range": rng((i, 0), (i, utf16_col(line, len(line)))), "context": {"diagnostics": []}}))
     return out
+
+
+def invalid_params_requests(rel):
+    """Requests whose params `lsp-types` refuses, in every way `serde_json` reports, and params it
+    accepts in an unusual shape (structs written as arrays, duplicate keys)."""
+    d = doc(rel)
+    p = pos(1, 6)
+    steps = []
+    for method in ["textDocument/hover", "textDocument/definition", "textDocument/typeDefinition",
+                   "textDocument/implementation", "textDocument/completion", "textDocument/signatureHelp",
+                   "textDocument/documentHighlight", "textDocument/references", "textDocument/prepareRename",
+                   "textDocument/rename", "textDocument/selectionRange", "textDocument/documentSymbol",
+                   "textDocument/semanticTokens/full", "textDocument/semanticTokens/range", "textDocument/foldingRange",
+                   "textDocument/formatting", "textDocument/inlayHint", "textDocument/codeAction",
+                   "textDocument/documentLink", "workspace/symbol"]:
+        steps.append(req(method, {}))
+        steps.append(req(method, None))
+        steps.append(req(method, []))
+        steps.append(req(method, 5))
+    bad_positions = ["5", -1, 1.5, -0.0, 1e16, 4294967296, 18446744073709551616, None, True, [], {}, "caf\u00e9\t\u0301\"\\"]
+    for line in bad_positions:
+        steps.append(req("textDocument/hover", {"textDocument": d, "position": {"line": line, "character": 0}}))
+    steps += [
+        req("textDocument/hover", {"textDocument": {"uri": 5}, "position": p}),
+        req("textDocument/hover", {"textDocument": {}, "position": p}),
+        req("textDocument/hover", {"textDocument": d, "position": {"line": 1}}),
+        req("textDocument/hover", {"textDocument": d, "position": p, "workDoneToken": True}),
+        req("textDocument/hover", {"textDocument": d, "position": p, "workDoneToken": 4294967296}),
+        req("textDocument/hover", {"position": {"line": "a"}, "textDocument": {"uri": 1}}),
+        req("textDocument/hover", {"textDocument": {"uri": "{root}/a b.emel"}, "position": p}),
+        req("textDocument/hover", {"textDocument": {"uri": "{root}/%zz.emel"}, "position": p}),
+        req("textDocument/hover", {"textDocument": {"uri": "//[::1/x"}, "position": p}),
+        req("textDocument/hover", {"textDocument": {"uri": "1x:y"}, "position": p}),
+        req("textDocument/hover", {"textDocument": [uri(rel)], "position": [1, 6, 0]}),
+        req("textDocument/hover", {"textDocument": [uri(rel)], "position": [1]}),
+        req("textDocument/references", {"textDocument": d, "position": p}),
+        req("textDocument/references", {"textDocument": d, "position": p, "context": {"includeDeclaration": "yes"}}),
+        req("textDocument/rename", {"textDocument": d, "position": p, "newName": 5}),
+        req("textDocument/rename", {"newName": 5, "position": {"line": "x"}, "textDocument": d}),
+        req("textDocument/signatureHelp", {"textDocument": d, "position": p, "context": {"triggerKind": "x", "isRetrigger": False}}),
+        req("textDocument/signatureHelp", {"textDocument": d, "position": p, "context": {"triggerKind": 1}}),
+        req("textDocument/completion", {"textDocument": d, "position": p, "context": {"triggerKind": 5000000000}}),
+        req("textDocument/selectionRange", {"textDocument": d, "positions": {}}),
+        req("textDocument/selectionRange", {"textDocument": d, "positions": [p, "x"]}),
+        req("textDocument/formatting", {"textDocument": d, "options": {"tabSize": -1, "insertSpaces": True}}),
+        req("textDocument/formatting", {"textDocument": d, "options": {"tabSize": 2, "insertSpaces": True, "x": None}}),
+        req("textDocument/formatting", {"textDocument": d, "options": {"insertSpaces": True}}),
+        req("textDocument/formatting", {"textDocument": d, "options": [2, True]}),
+        req("textDocument/codeAction", {"textDocument": d, "range": rng((0, 0), (1, 0)), "context": {"diagnostics": [{}]}}),
+        req("textDocument/codeAction", {"textDocument": d, "range": 5, "context": {"diagnostics": []}}),
+        req("textDocument/codeAction", {"textDocument": d, "range": rng((0, 0), (1, 0)), "context": {"diagnostics": [{"range": rng((0, 0), (0, 1)), "message": "m", "severity": "high"}]}}),
+        req("workspace/symbol", {"query": 5}),
+        # Accepted: structs written as arrays, duplicate keys, an unknown key.
+        req("textDocument/prepareRename", [d, [1, 6]]),
+        req("textDocument/prepareRename", [d, [1, 6], 0]),
+        req("textDocument/hover", {"textDocument": [uri(rel)], "position": [1, 6]}),
+        req("textDocument/codeAction", {"textDocument": d, "range": [[0, 0], [1, 0]], "context": {"diagnostics": []}}),
+        req("textDocument/hover", {"textDocument": d, "position": p, "unknown": [1]}),
+        raw(b'{"jsonrpc":"2.0","id":"dup1","method":"textDocument/hover","params":{"textDocument":{"uri":1},"position":{"line":1,"character":6},"textDocument":{"uri":"{root}/' + rel.encode() + b'"}}}'),
+        raw(b'{"jsonrpc":"2.0","id":"dup2","method":"textDocument/hover","params":{"textDocument":{"uri":"{root}/' + rel.encode() + b'"},"position":{"line":"a"},"textDocument":{"uri":1}}}'),
+        raw(b'{"jsonrpc":"2.0","id":"null","method":"textDocument/hover","params":null}'),
+    ]
+    return steps
+
+
+def invalid_params_notifications():
+    """Notifications whose params `lsp-types` refuses are ignored; ones it accepts in an unusual
+    shape are handled."""
+    text = "fn main() {\n  x\n}\n"
+    return [
+        note("textDocument/didOpen", {"textDocument": {"uri": uri("a b.emel"), "languageId": "emela", "version": 1, "text": text}}),
+        note("textDocument/didOpen", {"textDocument": {"uri": uri("v.emel"), "languageId": "emela", "version": 1.5, "text": text}}),
+        note("textDocument/didOpen", {"textDocument": {"uri": uri("n.emel"), "languageId": "emela", "version": 1}}),
+        note("textDocument/didOpen", [[uri("arr.emel"), "emela", 1, text]]),
+        raw(b'{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"{root}/dup.emel","languageId":"emela","version":1,"text":"x"},"textDocument":{"uri":"{root}/dup.emel","languageId":"emela","version":1,"text":"fn main() {}\\n"}}}'),
+        note("textDocument/didChange", {"textDocument": {"uri": uri("arr.emel"), "version": -0.0}, "contentChanges": [{"text": "fn main() {}\n"}]}),
+        note("textDocument/didChange", {"textDocument": {"uri": uri("arr.emel"), "version": 2}, "contentChanges": [[None, None, "fn main() { y }\n"]]}),
+        note("textDocument/didClose", {"textDocument": {"uri": uri("arr.emel")}, "extra": 1}),
+        note("textDocument/didSave", {"textDocument": {"uri": uri("dup.emel")}, "text": 5}),
+    ]
+
+
+def initialize_with(params, raw_text=None):
+    """A session whose `initialize` has these params; one that `lsp-types` refuses ends the server
+    after `initialized`, with the message on standard error."""
+    first = raw(raw_text) if raw_text is not None else req("initialize", params)
+    return [first, note("initialized", {}), req("textDocument/documentSymbol", {"textDocument": doc("main.emel")}),
+            req("shutdown", None), note("exit", None)]
 
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -474,6 +564,19 @@ def manual_cases():
             raw(b'{"jsonrpc":"2.0","id":7,"method":"shutdown","params":null}'),
             raw(b'{"jsonrpc":"2.0","method":"exit"}'),
         ], root=False, initialize=False),
+        Case("invalid_params_in_requests", {"main.emel": "fn main() {\n  let x = 1\n  dbg(x)\n}\n"},
+             [open_("main.emel", 1, "fn main() {\n  let x = 1\n  dbg(x)\n}\n")] + invalid_params_requests("main.emel")),
+        Case("invalid_params_in_notifications", {"main.emel": ""}, invalid_params_notifications()),
+        Case("invalid_initialize_params_missing_capabilities", {"main.emel": "const X = 1\n"}, initialize_with({}), initialize=False),
+        Case("invalid_initialize_params_absent", {"main.emel": "const X = 1\n"}, initialize_with(None), initialize=False),
+        Case("invalid_initialize_params_null", {"main.emel": "const X = 1\n"}, initialize_with(None, b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":null}'), initialize=False),
+        Case("invalid_initialize_params_capabilities_type", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": 5}), initialize=False),
+        Case("invalid_initialize_params_trace", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {}, "trace": "loud"}), initialize=False),
+        Case("invalid_initialize_params_root_uri", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {}, "rootUri": "{root}/a b"}), initialize=False),
+        Case("invalid_initialize_params_process_id", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {}, "processId": -1}), initialize=False),
+        Case("invalid_initialize_params_deep_capability", {"main.emel": "const X = 1\n"}, initialize_with({"capabilities": {"textDocument": {"hover": {"contentFormat": ["html"]}}}}), initialize=False),
+        Case("initialize_params_tag_support_booleans", {"main.emel": "const X = $\n"}, initialize_with({"capabilities": {"textDocument": {"publishDiagnostics": {"tagSupport": True}}, "workspace": {"symbol": {"tagSupport": False}}}, "rootUri": "{root}"}), initialize=False),
+        Case("initialize_params_as_array_members", {"main.emel": "const X = $\n"}, initialize_with({"capabilities": {"workspace": {"didChangeWatchedFiles": [True, True]}}, "rootUri": "{root}", "trace": {"off": None}}), initialize=False),
     ]
 
 
@@ -650,10 +753,15 @@ def describe(step):
     m = step[1]
     text = m.get("method", "?")
     params = m.get("params") or {}
-    if isinstance(params, dict) and "position" in params:
-        text += " %s:%d:%d" % (params["textDocument"]["uri"].replace("{root}/", ""), params["position"]["line"], params["position"]["character"])
-    elif isinstance(params, dict) and "textDocument" in params:
-        text += " " + params["textDocument"]["uri"].replace("{root}/", "")
+    try:
+        if isinstance(params, dict) and "position" in params:
+            text += " %s:%d:%d" % (params["textDocument"]["uri"].replace("{root}/", ""), params["position"]["line"], params["position"]["character"])
+        elif isinstance(params, dict) and "textDocument" in params:
+            text += " " + params["textDocument"]["uri"].replace("{root}/", "")
+        else:
+            raise TypeError
+    except (KeyError, TypeError, AttributeError):
+        text += " " + json.dumps(params, ensure_ascii=False)[:100]
     return text
 
 
