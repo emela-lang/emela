@@ -95,8 +95,11 @@ pub struct Checked<P> {
 /// the backend (the Rust associated type `Program`; each frontend implements the trait for one
 /// `P`).
 ///
-/// The IDE queries of the Rust trait (hover, completion, ...) are free functions over the
-/// program.
+/// The IDE queries (hover, completion, ...) are methods with defaults that return nothing, as in
+/// Rust; only [[emela.driver.Typecheck]] answers them, by calling the free functions of the same
+/// names over its [[emela.driver.TypedProgram]]. The Rust methods are static (`F::hover(..)`);
+/// here they take the frontend, since a static method of a trait with a type parameter cannot be
+/// called through the type yet.
 pub trait Frontend<P> {
     /// Lexes and parses one module, returning both lexer and parser diagnostics (the pipeline does
     /// no lexing itself). Keeps the tree in `s` for `check`.
@@ -120,6 +123,61 @@ pub trait Frontend<P> {
     /// Whether the program is an HTTP service in the last `check` (`[lib.http-service]`).
     /// `emela run` does not ask it for `main` (E2009).
     fn is_http_service(s: Self) -> bool;
+
+    /// Information at `offset` in `file` (LSP hover). Only frontends with types return it.
+    fn hover(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<HoverInfo> {
+        .None
+    }
+
+    /// Same-file occurrences of the name at `offset` (LSP document highlight).
+    fn document_highlights(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Vec<bcst.TextRange> {
+        []
+    }
+
+    /// The nominal type of the name or expression at `offset` (LSP type definition).
+    fn type_definition(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+        .None
+    }
+
+    /// Explicit implementations of a trait or trait method (LSP implementation).
+    fn implementations(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Vec<NavTarget> {
+        []
+    }
+
+    /// The definition of the name at `offset` (LSP go to definition).
+    fn definition(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+        .None
+    }
+
+    /// Hints within `range` of `file` (LSP inlay hints).
+    fn inlay_hints(s: Self, program: P, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<InlayHint> {
+        []
+    }
+
+    /// Semantic tokens within `range` of `file`.
+    fn semantic_tokens(s: Self, program: P, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<SemanticToken> {
+        []
+    }
+
+    /// The signature of the call around `offset` (LSP signature help).
+    fn signature_help(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<SignatureInfo> {
+        .None
+    }
+
+    /// The range of the name to rename at `offset`.
+    fn prepare_rename(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32) -> Option<bcst.TextRange> {
+        .None
+    }
+
+    /// The edits that rename the name at `offset` to `new_name`.
+    fn rename(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32, new_name: str) -> Result<Vec<(NavTarget, str)>, RenameError> {
+        .Err(.NotRenamable)
+    }
+
+    /// The references to the name at `offset` (LSP find references).
+    fn references(s: Self, program: P, analysis: Analysis, file: FileId, offset: u32, declaration: bool) -> Vec<NavTarget> {
+        []
+    }
 }
 
 /// A lexer-only frontend: returns only lexer diagnostics, no imports, and no type checking.

@@ -352,6 +352,50 @@ impl Frontend<TypedProgram> for Typecheck {
     fn is_http_service(s: Self) -> bool {
         s.http_service
     }
+
+    fn hover(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<HoverInfo> {
+        emela.driver.hover(program, analysis, file, offset)
+    }
+
+    fn document_highlights(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<bcst.TextRange> {
+        emela.driver.document_highlights(program, analysis, file, offset)
+    }
+
+    fn type_definition(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+        emela.driver.type_definition(program, analysis, file, offset)
+    }
+
+    fn implementations(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Vec<NavTarget> {
+        emela.driver.implementations(program, analysis, file, offset)
+    }
+
+    fn definition(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<NavTarget> {
+        emela.driver.definition(program, analysis, file, offset)
+    }
+
+    fn inlay_hints(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<InlayHint> {
+        emela.driver.inlay_hints(program, analysis, file, range)
+    }
+
+    fn semantic_tokens(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, range: bcst.TextRange) -> Vec<SemanticToken> {
+        emela.driver.semantic_tokens(program, analysis, file, range)
+    }
+
+    fn signature_help(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<SignatureInfo> {
+        emela.driver.signature_help(program, analysis, file, offset)
+    }
+
+    fn prepare_rename(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32) -> Option<bcst.TextRange> {
+        emela.driver.prepare_rename(program, analysis, file, offset)
+    }
+
+    fn rename(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, new_name: str) -> Result<Vec<(NavTarget, str)>, RenameError> {
+        emela.driver.rename(program, analysis, file, offset, new_name)
+    }
+
+    fn references(s: Self, program: TypedProgram, analysis: Analysis, file: FileId, offset: u32, declaration: bool) -> Vec<NavTarget> {
+        emela.driver.references(program, analysis, file, offset, declaration)
+    }
 }
 
 /// A frontend that lowers to Core IR after type checking ([[emela.driver.Typecheck]]). The default

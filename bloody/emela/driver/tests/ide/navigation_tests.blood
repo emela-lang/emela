@@ -60,7 +60,10 @@ test "highlights_respect_binding_identity_and_file" {
     let text = "import Data.{identity}\nfn use_it(value: Int) {\n  identity(value)\n  value = value + 1\n  value\n}\n"
     let (analysis, program) = checked([("/app/Pome.toml", ""), ("/app/src/main.emel", text.clone()), ("/app/src/data.emel", "pub fn identity(value: Int) { value }\n")])?
     let file = file_of(analysis, "/app/src/main.emel")?
-    let ranges = emela.driver.document_highlights(program, analysis, file, at(text, "value: Int")?)
+    // Through the frontend, as the Rust test (`Typecheck::document_highlights`) and the language
+    // server ask.
+    let ide = emela.driver.Typecheck.default()
+    let ranges = ide.document_highlights(program, analysis, file, at(text, "value: Int")?)
     assert ranges.len() == 3
     for r in ranges {
         assert slice(text, r) == "value"
