@@ -54,7 +54,7 @@ test "the_ticker_turns_the_spinner_and_ends_with_stop" {
                 let wake = std.sync.WaitFlag.new()
                 scope {
                     let ticker = fork { emela.cli.tick_until(wake) }
-                    std.sys.Clock.sleep(std.time.Duration { ns: (emela.cli.TICK_NS * 3).to_i64() })
+                    wait_three_ticks()
                     emela.cli.stop_ticker(wake, move ticker)
                 }
                 std.sync.WaitFlag.close(move wake)
@@ -64,6 +64,12 @@ test "the_ticker_turns_the_spinner_and_ends_with_stop" {
             assert text.ends_with(emela.cli.ERASE)
         }
     }
+}
+
+/// Waits three ticks of the spinner (as the Rust test does). The ticker waits with
+/// `std.sync.WaitFlag.wait_timeout`, which no `std.sys.Clock` layer reaches, so the wait is real time.
+priv fn wait_three_ticks() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.Duration { ns: (emela.cli.TICK_NS * 3).to_i64() })
 }
 
 test "seconds_have_one_decimal" {
