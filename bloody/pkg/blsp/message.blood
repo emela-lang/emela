@@ -219,14 +219,25 @@ priv fn malformed(text: str, why: str) -> ProtocolError {
 }
 
 /// Reads one message from a body.
+///
+/// A number that `serde_json` cannot hold in an `f64` (`1e400`) makes the body malformed, as it
+/// does for `lsp-server`, with its message: ``malformed LSP payload `Error("number out of
+/// range", line: 1, column: 73)`: "<the body, as Rust's Debug writes it>"``.
 pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
+    let out_of_range: Option<(u64, u64)> = number_out_of_range(text)
     let env: Envelope = try {
         std.json.decode<Envelope>(text)?
     } catch {
         std.json.Bad { at, field, expected, found } => {
+            if out_of_range is .Some((start, end)) && start < at {
+                fail number_out_of_range_error(text, end)
+            }
             let bad = std.json.Bad { at, field, expected, found }
             fail malformed(text, bad.format())
         },
+    }
+    if out_of_range is .Some((_, end)) {
+        fail number_out_of_range_error(text, end)
     }
     let id: Option<RequestId> = match env.id {
         .Some(raw) => try {
@@ -275,6 +286,50 @@ pub fn Message.parse(text: str) -> Message fails { ProtocolError } {
         return .Notification(Notification { method: m.clone(), params })
     }
     fail malformed(text, "neither a request, a response nor a notification")
+}
+
+/// `lsp-server`'s error for a body where `serde_json` stops at `at` with `number out of range`:
+/// the `Debug` of `serde_json::Error` (line and column of `at`, counted in bytes) and of the body.
+priv fn number_out_of_range_error(text: str, at: u64) -> ProtocolError {
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..at {
+        if text.byte(i) == '\n' {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    let column: u64 = at - line_start
+    ProtocolError { message: "malformed LSP payload `Error(\"number out of range\", line: $line, column: $column)`: ${debug_str(text)}" }
+}
+
+/// The first number in `text`, in reading order, that `serde_json` refuses as out of range:
+/// where it starts and where `serde_json` stops with the error. Strings are skipped.
+priv fn number_out_of_range(text: str) -> Option<(u64, u64)> {
+    let n: u64 = text.len()
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = text.byte(i)
+        if c == '"' {
+            i += 1
+            while i < n && text.byte(i) != '"' {
+                i += if text.byte(i) == '\\' { 2 } else { 1 }
+            }
+            i += 1
+        } else if c == '-' || is_digit(c) {
+            let end: u64 = i + 1
+            while end < n && (is_digit(text.byte(end)) || text.byte(end) == '.' || text.byte(end) == 'e' || text.byte(end) == 'E' || text.byte(end) == '+' || text.byte(end) == '-') {
+                end += 1
+            }
+            if number_error_at(text, i, end) is .Some(at) {
+                return .Some((i, at))
+            }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    .None
 }
 
 /// Writes `m` as a body.

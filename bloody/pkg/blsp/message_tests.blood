@@ -139,3 +139,43 @@ test "a message reads back as it was written" (seed: u64, mut random: std.Tape) 
     let back: Message = Message.parse(Message.encode(m))?
     assert back == m
 }
+
+/// Checks what `Message.parse` makes of `body`: `ok`, or the `ProtocolError`'s message.
+priv fn check_body_error(body: str, expected: str) {
+    let got: str = try {
+        let _m: Message = Message.parse(body)?
+        "ok"
+    } catch {
+        ProtocolError { message } => message,
+    }
+    if got != expected {
+        dbg("$body\n  got:      $got\n  expected: $expected")
+    }
+    assert got == expected
+}
+
+test "a number out of range makes the body malformed, as lsp-server reports it" {
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e400}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 73)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1e400}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":-1e400}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 74)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":-1e400}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e309}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 73)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1e309}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1.8e308}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 75)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1.8e308}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1.7976931348623157e308}}"#, r#"ok"#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e2147483648}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 80)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1e2147483648}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e21474836470}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 81)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1e21474836470}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":0e2147483648}}"#, r#"ok"#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e-2147483648}}"#, r#"ok"#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":0.1e310}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 75)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":0.1e310}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 468)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":"1e400"}}"#, r#"ok"#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"a":[1,2,{"b":1e999}]}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 83)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"a\":[1,2,{\"b\":1e999}]}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":1e400,"method":"m"}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 27)`: "{\"jsonrpc\":\"2.0\",\"id\":1e400,\"method\":\"m\"}""#)
+    check_body_error(r#"{
+ "jsonrpc": "2.0",
+ "method": "m",
+ "params": {"x": "café\t",
+  "y": 1e400}
+}"#, r#"malformed LSP payload `Error("number out of range", line: 5, column: 12)`: "{\n \"jsonrpc\": \"2.0\",\n \"method\": \"m\",\n \"params\": {\"x\": \"café\\t\",\n  \"y\": 1e400}\n}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":1e400"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 73)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":1e400""#)
+    check_body_error(r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/hover","params":{"x":[1e400 2]}}"#, r#"malformed LSP payload `Error("number out of range", line: 1, column: 74)`: "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"x\":[1e400 2]}}""#)
+    check_body_error(r#"{"jsonrpc":"2.0","method":"m","params":{"x":1e308}}"#, r#"ok"#)
+}

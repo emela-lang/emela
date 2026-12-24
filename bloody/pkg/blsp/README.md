@@ -91,6 +91,13 @@ Reading and writing follow `lsp-server` 0.10:
 - A body with an `id` and a `method` is a request; with an `id` and a `result` or `error`, a
   response; with a `method`, a notification. An `id` that is not an integer or a string reads as
   absent. `"jsonrpc"` and unknown keys are ignored and `"params": null` means no params.
+- A number that `serde_json` cannot hold in an `f64` (`1e400`, a 400-digit integer, an exponent
+  past `i32`) makes the body malformed, with `lsp-server`'s message: ``malformed LSP payload
+  `Error("number out of range", line: 1, column: 73)`: "<the body, as Rust's Debug writes
+  it>"``, the line and column (in bytes) being where `serde_json` stops. Other bodies that are
+  not JSON are malformed too, but their message is not `serde_json`'s.
+- When a body is malformed, `StdioConnection` still hands over the messages read before it; the
+  next `recv` fails, as `lsp-server`'s reader stops at it.
 - Messages are written with `"jsonrpc":"2.0"` first, then `id`, then `method` and `params` (left
   out when `null`), or `result` or `error`.
 - Header lines end in `\r\n`; a header is `Name: value`; names compare without ASCII case; headers

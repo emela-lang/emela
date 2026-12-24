@@ -715,6 +715,103 @@ priv fn classify(text: str) -> Num {
     .Float(if positive { f } else { -f })
 }
 
+/// Where `serde_json` fails with `number out of range` on the number `text[start..end]`, if it
+/// does: after the number when its value overflows an `f64` (`f64_from_parts`), or right after the
+/// exponent digit that overflows an `i32` when the exponent is positive and the significand is not
+/// zero (`parse_exponent_overflow`).
+priv fn number_error_at(text: str, start: u64, end: u64) -> Option<u64> {
+    let i: u64 = start
+    if text.byte(i) == '-' {
+        i += 1
+    }
+    let significand: u64 = 0
+    let exponent: i64 = 0
+    let is_float: bool = false
+    let overflowed: bool = false
+    if i < end && text.byte(i) == '0' {
+        i += 1
+    } else {
+        while i < end && is_digit(text.byte(i)) {
+            let d: u64 = (text.byte(i) - '0').to_u64()
+            if !overflowed && overflows(significand, d) {
+                overflowed = true
+                is_float = true
+            }
+            if overflowed {
+                exponent += 1
+            } else {
+                significand = significand * 10 + d
+            }
+            i += 1
+        }
+    }
+    if i < end && text.byte(i) == '.' {
+        is_float = true
+        i += 1
+        let stop: bool = false
+        while i < end && is_digit(text.byte(i)) {
+            let d: u64 = (text.byte(i) - '0').to_u64()
+            if !stop && overflows(significand, d) {
+                stop = true
+            }
+            if !stop {
+                significand = significand * 10 + d
+                exponent -= 1
+            }
+            i += 1
+        }
+    }
+    if i < end && (text.byte(i) == 'e' || text.byte(i) == 'E') {
+        is_float = true
+        i += 1
+        let positive_exp: bool = true
+        if i < end && (text.byte(i) == '+' || text.byte(i) == '-') {
+            positive_exp = text.byte(i) == '+'
+            i += 1
+        }
+        if i >= end || !is_digit(text.byte(i)) {
+            return .None
+        }
+        let exp: i64 = (text.byte(i) - '0').to_i64()
+        i += 1
+        while i < end && is_digit(text.byte(i)) {
+            let d: i64 = (text.byte(i) - '0').to_i64()
+            i += 1
+            if exp >= 214748364 && (exp > 214748364 || d > 7) {
+                if significand != 0 && positive_exp {
+                    return .Some(i)
+                }
+                return .None
+            }
+            exp = exp * 10 + d
+        }
+        let total: i64 = if positive_exp { exponent + exp } else { exponent - exp }
+        exponent = std.num.clamp<i64>(total, std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+    }
+    if !is_float {
+        return .None
+    }
+    let f: f64 = significand.to_f64()
+    let e: i64 = exponent
+    loop {
+        let abs: i64 = if e < 0 { 0 - e } else { e }
+        if abs <= 308 {
+            if e >= 0 && std.f64.is_infinite(f * (std.num.parse_f64("1e$abs") ?? 1.0)) {
+                break .Some(i)
+            }
+            break .None
+        }
+        if f == 0.0 {
+            break .None
+        }
+        if e >= 0 {
+            break .Some(i)
+        }
+        f = f / 1e308
+        e += 308
+    }
+}
+
 priv fn is_digit(c: u8) -> bool {
     c >= '0' && c <= '9'
 }

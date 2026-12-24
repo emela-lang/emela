@@ -8,6 +8,8 @@ namespace blsp
 /// The server's end of standard input and output.
 pub struct StdioConnection {
     priv input: Framer
+    /// The error `recv_buffered` met after the messages it returned, for the next `recv`.
+    priv broken: Option<ProtocolError> = .None
 }
 
 pub fn StdioConnection.new() -> StdioConnection {
@@ -16,6 +18,9 @@ pub fn StdioConnection.new() -> StdioConnection {
 
 /// Waits for the next message. `.None` when the input ends cleanly.
 pub fn StdioConnection.recv(mut c: StdioConnection) -> Option<Message> needs { std.sys.Stdio } fails { ProtocolError } {
+    if c.broken is .Some(e) {
+        fail e.clone()
+    }
     loop {
         if c.input.next()? is .Some(body) {
             return .Some(Message.parse(body)?)
@@ -27,11 +32,28 @@ pub fn StdioConnection.recv(mut c: StdioConnection) -> Option<Message> needs { s
     }
 }
 
-/// The messages already read but not taken, without waiting for more.
-pub fn StdioConnection.recv_buffered(mut c: StdioConnection) -> Vec<Message> fails { ProtocolError } {
+/// The messages already read but not taken, without waiting for more. When one of them is
+/// broken, the ones before it are returned and the next `recv` fails with the error, as
+/// `lsp-server`'s reader hands over every message before the one it stops at.
+pub fn StdioConnection.recv_buffered(mut c: StdioConnection) -> Vec<Message> {
     let out: Vec<Message> = []
-    while c.input.next()? is .Some(body) {
-        out.push(Message.parse(body)?)
+    if c.broken is .Some(_) {
+        return out
+    }
+    loop {
+        let next: Option<Message> = try {
+            match c.input.next()? {
+                .Some(body) => .Some(Message.parse(body)?),
+                .None => .None,
+            }
+        } catch {
+            ProtocolError { message } => {
+                c.broken = .Some(ProtocolError { message })
+                .None
+            },
+        }
+        let .Some(m) = next else { break }
+        out.push(m)
     }
     out
 }

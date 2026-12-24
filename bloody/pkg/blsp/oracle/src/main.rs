@@ -44,6 +44,7 @@ fn main() {
         "messages" => messages::run(),
         "params-stdin" => params::stdin(),
         "escapes" => params::escapes(),
+        "bodies-stdin" => params::bodies(),
         _ => panic!("which"),
     }
 }

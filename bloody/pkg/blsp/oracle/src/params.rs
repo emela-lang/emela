@@ -92,3 +92,15 @@ pub fn escapes() {
     }
     println!("{}", out.join(" "));
 }
+
+/// Reads bodies, one JSON string per line, as `lsp-server` reads a message and prints `ok` or
+/// the error its reader stops with.
+pub fn bodies() {
+    for line in std::io::stdin().lock().lines() {
+        let text: String = serde_json::from_str(&line.unwrap()).unwrap();
+        match serde_json::from_str::<Message>(&text) {
+            Ok(_) => println!("ok"),
+            Err(e) => println!("{}", serde_json::to_string(&format!("malformed LSP payload `{e:?}`: {text:?}")).unwrap()),
+        }
+    }
+}

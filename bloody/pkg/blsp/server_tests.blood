@@ -96,6 +96,28 @@ test "standard input that ends without exit" {
     }
 }
 
+test "the messages before a malformed one are served before the error" {
+    provide { std.sys.Stdio.Capture } {
+        let input: str = ""
+        for m in [init_request(1), note(blsp.method.INITIALIZED), hover_request(2)] {
+            input.push(frame(Message.encode(m)))
+        }
+        input.push(frame(r#"{"jsonrpc":"2.0","method":"x","params":1e400}"#))
+        input.push(frame(Message.encode(hover_request(3))))
+        std.sys.Stdio.Capture.feed_text(input)
+        let s = Server.new(test_result())
+        let log: Vec<str> = []
+        let message: str = try {
+            let _code: u8 = serve_stdio(mut s) { srv, move e => answer(mut srv, e, mut log) }?
+            ""
+        } catch {
+            ProtocolError { message } => message,
+        }
+        assert message.starts_with("malformed LSP payload `Error(\"number out of range\", line: 1, column: 44)`")
+        assert log == ["initialize", "initialized", "request textDocument/hover"]
+    }
+}
+
 test "a session driven one message at a time" {
     let c = MemoryConnection.new()
     let s = Server.new(test_result())
