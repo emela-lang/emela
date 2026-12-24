@@ -1,13 +1,11 @@
-//! Generators on JS (Experimental `generator`): the programs of `generators/`, run with
+//! Generators on JS (`[api.std.generator]`): the programs of `generators/`, run with
 //! `emela run`. The other targets do not support them yet and say so.
 
 use std::path::Path;
 
 use emela_driver::{
-    CoreC, CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, code, render, run,
+    CoreC, CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, render, run,
 };
-
-const POME: &str = "[experimental]\ngenerator = true\n";
 
 fn out_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("emela-driver-gen-{}-{name}", std::process::id()));
@@ -15,9 +13,9 @@ fn out_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-/// What the program writes, and its exit code. Its only warnings are W4003.
+/// What the program writes, and its exit code. It has no diagnostics.
 fn run_js(name: &str, main: &str) -> String {
-    let fs = MemoryFiles::new([("app/Pome.toml", POME), ("app/src/main.emel", main)]);
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir(name),
@@ -35,10 +33,7 @@ fn run_js(name: &str, main: &str) -> String {
     );
     let _ = std::fs::remove_dir_all(&options.out_dir);
     assert!(
-        analysis
-            .diagnostics
-            .iter()
-            .all(|d| d.code == Some(code::DEPRECATED_SUSPEND_IMPL)),
+        analysis.diagnostics.is_empty(),
         "{}",
         render(&analysis.diagnostics, &analysis.sources, false)
     );
@@ -112,7 +107,7 @@ fn discarded_input() {
 #[test]
 fn unsupported_on_native() {
     let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
-    let fs = MemoryFiles::new([("app/Pome.toml", POME), ("app/src/main.emel", main)]);
+    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let mut frontend = Lower::default().with_target(Target::Native);
     let dir = out_dir("native");

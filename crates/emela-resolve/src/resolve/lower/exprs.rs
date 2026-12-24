@@ -119,13 +119,7 @@ impl Lower<'_, '_> {
                 _ => ExprKind::Missing,
             },
             STRING => self.string(node),
-            NAME_REF
-                if self.has_generators()
-                    && node.first_token().is_some_and(|t| t.text() == "break") =>
-            {
-                self.alias_receiver = false;
-                return self.break_expr(range);
-            }
+            BREAK_EXPR => return self.break_expr(range),
             NAME_REF => {
                 let receiver = std::mem::take(&mut self.alias_receiver);
                 let res = self.name_ref(node);
@@ -1612,6 +1606,7 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | LOOP_EXPR
             | FOR_EXPR
             | YIELD_EXPR
+            | BREAK_EXPR
     )
 }
 

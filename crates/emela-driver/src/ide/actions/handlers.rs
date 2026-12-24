@@ -11,8 +11,8 @@ use super::edit::{Fix, append, indent, newline};
 use crate::check::program::TypedProgram;
 
 /// E4001: the missing operations, at the end of the handler body, in the order of the
-/// diagnostic. Each takes the parameter names of the effect's declaration, `resume` last for a
-/// suspend fn in a module without the experimental feature `generator` (`generators`), and has the body `todo()`. Missing handler members are not stubbed: an inner
+/// diagnostic. Each takes the parameter names of the effect's declaration, and
+/// has the body `todo()`. Missing handler members are not stubbed: an inner
 /// handler needs fields and an init that only its author can choose.
 pub(super) fn missing_operations(
     program: &TypedProgram,
@@ -20,7 +20,6 @@ pub(super) fn missing_operations(
     range: TextRange,
     root: &SyntaxNode,
     text: &str,
-    generators: bool,
 ) -> Option<Fix> {
     let ops = program.types.diags.iter().find_map(|d| match &d.kind {
         DiagnosticKind::MissingHandlerOps { ops, .. } if d.span == Some(Span { module, range }) => {
@@ -37,24 +36,13 @@ pub(super) fn missing_operations(
             let Some(Item::Op(item)) = hir.item(op) else {
                 return None;
             };
-            let mut params: Vec<&str> = item
+            let params: Vec<&str> = item
                 .sig
                 .params
                 .iter()
                 .map(|p| hir.locals[p.local].name.as_str())
                 .collect();
-            let keyword = if item.sig.is_suspend && !generators {
-                // `resume` is the conventional name; any other is allowed.
-                let resume = ["resume", "k"].into_iter().find(|r| !params.contains(r))?;
-                params.push(resume);
-                "suspend fn"
-            } else {
-                "fn"
-            };
-            Some(format!(
-                "{keyword} {name}({}) {{ todo() }}",
-                params.join(", ")
-            ))
+            Some(format!("fn {name}({}) {{ todo() }}", params.join(", ")))
         })
         .collect();
     if stubs.is_empty() {
@@ -67,7 +55,7 @@ pub(super) fn missing_operations(
     ))
 }
 
-/// W4003 (Experimental `generator`): `suspend fn sleep(ms, resume) { ...; resume(()) }` →
+/// E4017: `suspend fn sleep(ms, resume) { ...; resume(()) }` →
 /// `fn sleep(ms) { ...; () }`. Offered when `resume` is called directly once at the end of the
 /// body and is used nowhere else, or when the implementation does not take it.
 pub(super) fn suspend_impl(root: &SyntaxNode, range: TextRange, takes_resume: bool) -> Option<Fix> {
@@ -93,7 +81,7 @@ pub(super) fn suspend_impl(root: &SyntaxNode, range: TextRange, takes_resume: bo
     let params: Vec<SyntaxNode> = decl.param_list()?.syntax().children().collect();
     let body = decl.body()?.syntax().clone();
     let last = params.last()?;
-    let resume = last.text().to_string();
+    let resume = ast::Param::cast(last.clone())?.name()?.text().to_owned();
     let uses: Vec<_> = body
         .descendants_with_tokens()
         .filter_map(|e| e.into_token())

@@ -1,7 +1,6 @@
 # Implementations of suspend fns that return their result (`[effect.handler]`).
 import Std.Generator.{Generator, Yield, Yielded, Done}
 import Std.Clock.{Clock, SystemClock}
-import Std.Instant.{Instant}
 
 effect Emit {
   suspend fn emit(x: Int) -> Int
@@ -33,16 +32,6 @@ handler Halving: Half {
   }
 }
 
-handler Old: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
-  fn now() { Instant.from_unix_milliseconds(0) }
-}
-
-handler Kw: Clock {
-  suspend fn sleep(ms) { () }
-  fn now() { Instant.from_unix_milliseconds(0) }
-}
-
 fn body() -> () uses { Yield[Int, ()] } {
   with e = Yielding {
     a = e.emit(1)
@@ -56,13 +45,6 @@ fn main() {
   with SystemClock, h = Halving {
     dbg(h.half(8) escape { Odd(n:) -> -n })
     dbg(h.half(7) escape { Odd(n:) -> -n })
-    with Old {
-      c <- Clock
-      c.sleep(3)
-    }
-    with Kw {
-      c <- Clock
-      c.sleep(3)
-    }
   }
+  ()
 }

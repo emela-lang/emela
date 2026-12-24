@@ -737,7 +737,10 @@ For and yield
 ================================================================================
 
 fn f() {
-  for (i, x) <- xs() { yield x }
+  for (i, x) <- xs() {
+    yield x
+    break
+  }
 }
 
 --------------------------------------------------------------------------------
@@ -756,4 +759,5 @@ fn f() {
           (arguments))
         (block
           (yield_expression
-            (identifier)))))))
+            (identifier))
+          (break_expression))))))

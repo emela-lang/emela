@@ -32,7 +32,7 @@ static em_word e8_main_closure0_closure3_resume(em_ref, em_word);
 static em_ref e9_main_closure0_closure0_closure0(em_ref v0);
 static em_ref e9_main_closure0_closure0_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0);
 static em_word e9_main_closure0_closure0_closure0_resume(em_ref, em_word);
-static void e10_Instant_closure0(em_ref v0, int32_t v1, em_ref v2);
+static int32_t e10_Instant_closure0(em_ref v0, int32_t v1);
 
 static const uint8_t em_r0[] = {0, 1};
 static const em_desc em_d0 = {EM_KIND_FIELDS, 2, 0, -1, "main", NULL, em_r0};
@@ -165,10 +165,7 @@ em_r0:;
     return 0;
   }
   {
-    em_ref rs = em_resume_new(v2, "sleep", EM_REPR_I32);
-    ((void (*)(em_ref, int32_t, em_ref))em_closure_fn(v2->slots[1].p))(v2->slots[1].p, v0, rs);
-    em_word pw = em_perform_end(rs);
-    v3 = pw.i;
+    v3 = ((int32_t (*)(em_ref, int32_t))em_closure_fn(v2->slots[1].p))(v2->slots[1].p, v0);
   }
   if (em_suspending) {
     em_ref fr = em_frame_new(&em_d4, e2_nap_resume, 1, 2);
@@ -587,16 +584,10 @@ static em_word e9_main_closure0_closure0_closure0_resume(em_ref fr, em_word in) 
 }
 
 /* Instant$closure0 */
-static void e10_Instant_closure0(em_ref v0, int32_t v1, em_ref v2) {
-  int32_t v3 = 0;
-  v3 = em_iadd(v1, 1);
-  ((void (*)(em_ref, int32_t))em_closure_fn(v2))(v2, v3);
-  if (em_defect != NULL) {
-    em_drop(v2);
-    return;
-  }
-  em_drop(v2);
-  return;
+static int32_t e10_Instant_closure0(em_ref v0, int32_t v1) {
+  int32_t v2 = 0;
+  v2 = em_iadd(v1, 1);
+  return v2;
 }
 
 static void em_cleanup(void) {

@@ -1,26 +1,23 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/generators.rs
-assertion_line: 70
-expression: "rendered(ENABLED, IMPLEMENTATIONS)"
+expression: rendered(IMPLEMENTATIONS)
 ---
-warning[W4003]: the implementation of `wait` takes `resume`, which is deprecated
+error[E4017]: the implementation of `wait` cannot take `resume`
    ╭─[ src/main.emel:6:14 ]
    │
  6 │   suspend fn wait(ms, resume) { resume(ms) }
    │              ──┬─  
    │                ╰─── 
 ───╯
-   = note: experimental feature `generator`
    = help: write `fn wait` without `resume`, and make what is passed to `resume` the value of the body
 
-warning[W4003]: the implementation of `wait` is written `suspend fn`, which is deprecated
+error[E4017]: the implementation of `wait` cannot be written `suspend fn`
     ╭─[ src/main.emel:10:14 ]
     │
  10 │   suspend fn wait(ms) { ms }
     │              ──┬─  
     │                ╰─── 
 ────╯
-   = note: experimental feature `generator`
    = help: write `fn wait`
 
-2 warnings
+2 errors

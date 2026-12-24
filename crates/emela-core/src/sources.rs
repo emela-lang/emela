@@ -191,15 +191,7 @@ mod tests {
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
             // The bundled sources are written in the current forms: no deprecated form (W1401).
-            // `break` is syntax in them (Experimental `generator`), which the parser reads as a
-            // name (W1001) until 0.30.
-            let warnings: Vec<_> = parse
-                .warnings()
-                .iter()
-                .filter(|d| {
-                    d.code != DiagnosticCode::FutureReservedName || &src[d.range] != "break"
-                })
-                .collect();
+            let warnings = parse.warnings();
             assert!(
                 warnings.is_empty(),
                 "syntax warnings in {module}: {warnings:#?}"

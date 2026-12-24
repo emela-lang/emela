@@ -1,4 +1,4 @@
-//! `yield`, `for` and `break` (Experimental `generator`, `[fn.for]`, `[api.std.generator]`): each is
+//! `yield`, `for` and `break` (`[fn.for]`, `[api.std.generator]`): each is
 //! lowered to what it means in terms of `Std.Generator`, so the passes after name resolution do not
 //! see them. Type inference has two rules for the effect `Yield`: the default of its input, and
 //! E4016 (`body/errors.rs` of emela-types).
@@ -58,25 +58,6 @@ pub(super) enum ForScope {
 }
 
 impl Lower<'_, '_> {
-    /// Whether the module has the syntax of the experimental feature `generator`.
-    pub(super) fn has_generators(&self) -> bool {
-        self.r.is_core(self.module) || self.r.modules().has_feature(self.module, crate::GENERATOR)
-    }
-
-    /// Reports `word`, `yield` or `for`, in a module without the feature, and returns False. The
-    /// expression then has no meaning, so that it causes no other diagnostic; its parts are still
-    /// resolved.
-    fn check_generators(&mut self, node: &SyntaxNode, word: &'static str) -> bool {
-        let enabled = self.has_generators();
-        if !enabled && let Some(token) = node.first_token() {
-            self.error(
-                token.text_range(),
-                DiagnosticKind::DisabledGenerator { word },
-            );
-        }
-        enabled
-    }
-
     /// The definition `name` of `Std.Generator`. `None` without the bundled sources.
     fn generator_def(&self, ns: Ns, name: &str) -> Option<DefId> {
         let module = self
@@ -116,9 +97,6 @@ impl Lower<'_, '_> {
 
     pub(super) fn yield_expr(&mut self, node: &SyntaxNode, value: ExprId) -> ExprId {
         let range = node.text_range();
-        if !self.check_generators(node, "yield") {
-            return self.alloc_expr(ExprKind::Missing, range);
-        }
         let word = node.first_token().map_or(range, |t| t.text_range());
         let Some(effect) = self.generator_def(Ns::Type, "Yield") else {
             return self.alloc_expr(ExprKind::Missing, range);
@@ -133,7 +111,7 @@ impl Lower<'_, '_> {
         self.call_expr(op, vec![value], range)
     }
 
-    /// `break`, written as the name `break` until 0.30 (`[kw.future]`).
+    /// `break`.
     pub(super) fn break_expr(&mut self, range: TextRange) -> ExprId {
         let target = self.fors.last_mut();
         let Some(ForScope::Body { breaks }) = target else {
@@ -157,7 +135,6 @@ impl Lower<'_, '_> {
         seq: Option<SyntaxNode>,
         body: Option<SyntaxNode>,
     ) -> ExprId {
-        let enabled = self.check_generators(node, "for");
         let range = node.text_range();
         let seq_range = seq.as_ref().map_or(range, SyntaxNode::text_range);
         // `|_: ()| e`: another region, as for the body of any anonymous function.
@@ -192,9 +169,6 @@ impl Lower<'_, '_> {
         self.pop_scope();
         self.region = region;
 
-        if !enabled {
-            return self.alloc_expr(ExprKind::Missing, range);
-        }
         let defs = (
             self.generator_def(Ns::Type, "Generator"),
             self.generator_def(Ns::Ctor, "Yielded"),

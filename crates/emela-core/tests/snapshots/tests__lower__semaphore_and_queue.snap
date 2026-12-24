@@ -11,26 +11,24 @@ export suspend fn main(ev%0: evidence) -> Int fails {
         available: fn() -> Int {
           fiber#available(semaphore%3)
         }
-        Permits: suspend fn(x%4: Int, resume%5: fn((handler Std.Semaphore.Permit, fn() -> () suspends)) -> ()) -> () {
-          (resume%5)({
-            let _%6: () = fiber#acquire(semaphore%3, x%4)!
-            (handler Permit: Std.Semaphore.Permit {
-              count: fn() -> Int {
-                x%4
-              }
-            }, suspend fn() -> () {
-              fiber#release(semaphore%3, x%4)
-            })
+        Permits: suspend fn(x%4: Int) -> (handler Std.Semaphore.Permit, fn() -> () suspends) {
+          let _%5: () = fiber#acquire(semaphore%3, x%4)!
+          (handler Permit: Std.Semaphore.Permit {
+            count: fn() -> Int {
+              x%4
+            }
+          }, suspend fn() -> () {
+            fiber#release(semaphore%3, x%4)
           })
         }
-        TryPermits: fn(x%7: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
-          if fiber#try_acquire(semaphore%3, x%7) {
+        TryPermits: fn(x%6: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
+          if fiber#try_acquire(semaphore%3, x%6) {
             (handler Permit: Std.Semaphore.Permit {
               count: fn() -> Int {
-                x%7
+                x%6
               }
             }, fn() -> () {
-              fiber#release(semaphore%3, x%7)
+              fiber#release(semaphore%3, x%6)
             })
           } else {
             fail Std.Semaphore.NoPermits.NoPermits
@@ -41,48 +39,48 @@ export suspend fn main(ev%0: evidence) -> Int fails {
         }
       }
     }
-    let ev%8: evidence = provide(ev%0;)
+    let ev%7: evidence = provide(ev%0;)
   } {
     with {
-      let arg%9: Int = 1
-      let h%10: handler Std.Queue.Queue[String] = {
-        let queue%11: Std.Queue.Queue[String] = fiber#queue(arg%9)
+      let arg%8: Int = 1
+      let h%9: handler Std.Queue.Queue[String] = {
+        let queue%10: Std.Queue.Queue[String] = fiber#queue(arg%8)
         handler Queue: Std.Queue.Queue[String] {
-          offer: suspend fn(x%12: String, resume%13: fn(()) -> ()) -> () fails {
-            (resume%13)(if fiber#offer(queue%11, x%12)! {
+          offer: suspend fn(x%11: String) -> () fails {
+            if fiber#offer(queue%10, x%11)! {
               ()
             } else {
               fail Std.Queue.QueueClosed.QueueClosed
-            })
+            }
           }
-          take: suspend fn(resume%14: fn(String) -> ()) -> () fails {
-            (resume%14)(match fiber#take(queue%11)! {
-              Option.Some(x%15) -> x%15
+          take: suspend fn() -> String fails {
+            match fiber#take(queue%10)! {
+              Option.Some(x%12) -> x%12
               _ -> fail Std.Queue.QueueClosed.QueueClosed
-            })
+            }
           }
-          try_offer: fn(x%16: String) -> Bool {
-            fiber#try_offer(queue%11, x%16)
+          try_offer: fn(x%13: String) -> Bool {
+            fiber#try_offer(queue%10, x%13)
           }
           poll: fn() -> Option[String] {
-            fiber#queue_poll(queue%11)
+            fiber#queue_poll(queue%10)
           }
           size: fn() -> Int {
-            fiber#size(queue%11)
+            fiber#size(queue%10)
           }
           close: fn() -> () {
-            fiber#close(queue%11)
+            fiber#close(queue%10)
           }
           $cell: fn() -> Std.Queue.Queue[String] {
-            queue%11
+            queue%10
           }
         }
       }
-      let ev%17: evidence = provide(ev%8;)
+      let ev%14: evidence = provide(ev%7;)
     } {
-      let _%18: String = passed$suspend1[{suspends, ev}](h%10, ev%17)!?
-      let _%19: Option[Int] = tried$suspend1[{suspends, ev}](h%2, ev%17)!
-      limited$suspend1[{suspends, ev}](h%2, ev%17)!
+      let _%15: String = passed$suspend1[{suspends, ev}](h%9, ev%14)!?
+      let _%16: Option[Int] = tried$suspend1[{suspends, ev}](h%2, ev%14)!
+      limited$suspend1[{suspends, ev}](h%2, ev%14)!
     }
   }
 }

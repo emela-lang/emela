@@ -21,7 +21,7 @@ handler Memory(offset: Int): Store {
 
   fn add((_, value), base: Int) { value + base + self.offset }
 
-  suspend fn ask(_, fallback, resume: fn(Int) -> ()) { resume(fallback + self.offset) }
+  fn ask(_, fallback: Int) { fallback + self.offset }
 }
 
 fn main() {

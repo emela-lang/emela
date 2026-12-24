@@ -183,17 +183,15 @@ fn suspend_diagnostics() {
   fn now() -> Int
 }
 
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
+@external(js, "./ffi.mjs", "sleep")
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "./ffi.mjs", "fetchText")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
-  suspend fn now(resume) { resume(0) }
+  fn sleep(ms) { set_timeout(ms) }
+  fn now() { 0 }
 }
 
 handler Runtime: Async {
@@ -777,7 +775,7 @@ effect Files {
 }
 
 handler Ticks: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
 }
 
 layer App {
@@ -1355,47 +1353,6 @@ layer Missing {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// A call that may suspend after resume in a suspend fn implementation (E4305,
-/// `[effect.handler]`): at the call, with a label at the resume it follows, which is a direct call
-/// or another use of resume (`[effect.async]`).
-#[test]
-fn suspend_after_resume() {
-    let main = "\
-effect Logger {
-  suspend fn info(msg: String) -> ()
-}
-
-effect Net {
-  suspend fn send(msg: String) -> ()
-}
-
-@external(js, \"setTimeout\")
-fn set_timeout(f: fn() -> () uses {}, ms: Int) -> () uses {}
-
-handler RemoteLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    resume(())
-    net.send(msg)
-  }
-}
-
-handler LaterLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    set_timeout(|| resume(()), 0)
-    net.send(msg)
-  }
-}
-";
-    let analysis = check_files(
-        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
-        "app",
-        &mut Typecheck::default(),
-    );
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
-}
-
 /// The diagnostics of tasks (`[task]`, `[diag.list]`): importing `Std.Fiber` is E2004 with a help
 /// that names `Std.Task`; an effect that a task uses and that a with inside the body of its group
 /// provides is E4301 at the call of start, with the note and the help to provide it outside the
@@ -1814,11 +1771,11 @@ pub effect Spawn {
 }
 
 pub handler Spawner: Spawn {
-  suspend fn spawn(resume) {
+  fn spawn() {
     with tasks = Task.Group {
       _ = tasks.start(|| host_log("task"))
     }
-    resume(())
+    ()
   }
 }
 "##,

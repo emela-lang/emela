@@ -159,83 +159,36 @@ pub(super) fn watch_settle(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let _ = (CAUSE, E);
 }
 
-/// `fb_strand_end(f, end, mode, word, perform)`: a continuation ended. The input is owned. The last
-/// case is `WE_SYNC`.
+/// `fb_strand_end(f, end, mode, word)`: a continuation ended. The input is owned.
 pub(super) fn strand_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const MODE: u32 = 5;
-    const PERF: u32 = 6;
-    const WORD: u32 = 8; // i64
-    g(ins, 2);
-    ins.local_set(MODE);
-    ins.local_get(3);
-    ins.local_set(WORD);
-    g(ins, 4);
-    ins.local_set(PERF);
     g(ins, 1);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
     g(ins, 0);
-    g(ins, MODE);
-    ins.local_get(WORD);
+    g(ins, 2);
+    ins.local_get(3);
     let finish = b.rt("fb_finish");
     ins.call(finish);
     ins.return_();
     ins.end();
-    g(ins, 1);
-    c(ins, WE_IMPL);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ldl(ins, PERF, P_ORPHANED);
-    ins.if_(BlockType::Empty);
-    // Its caller was dropped, so what it ends with reaches nobody. A defect is the run's result
-    // when nothing else has one (spec 14.5), and an interruption is not a defect of the run.
-    g(ins, MODE);
-    c(ins, 2);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    let intr = b.rt("fb_is_interrupted");
-    ins.call(intr);
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    ins.i32_or();
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.local_get(WORD);
-    ins.i32_wrap_i64();
-    ins.i32_store(mem(0, 4));
-    ins.end();
-    ins.end();
-    ins.else_();
-    g(ins, PERF);
-    g(ins, MODE);
-    ins.local_get(WORD);
-    let settled = b.rt("fb_settled_impl");
-    ins.call(settled);
-    ins.end();
-    g(ins, PERF);
-    call(b, ins, "fb_impl_ended");
-    dropv(b, ins, PERF);
-    ins.return_();
-    ins.end();
-    g(ins, MODE);
+    // The caller chain of a call in a non-suspending function (`WE_SYNC`).
+    g(ins, 2);
     c(ins, 1);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
+    ins.local_get(3);
     ins.i32_wrap_i64();
     ins.global_set(G_FAILURE);
     ins.return_();
     ins.end();
-    g(ins, MODE);
+    g(ins, 2);
     c(ins, 2);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
-    ins.local_get(WORD);
+    ins.local_get(3);
     ins.i32_wrap_i64();
     ins.global_set(G_DEFECT);
+    ins.return_();
     ins.end();
 }
 
@@ -506,123 +459,5 @@ pub(super) fn run_result(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     g(ins, 1);
     ins.global_set(G_DEFECT);
-    ins.end();
-}
-
-/// `fb_settled_impl(perform, mode, word)`: the continuation of an operation implementation
-/// ended. A defect or failure before the resume is the caller's input; after the resume it ends
-/// the run (spec 14.5, the C runtime's `em_settled`). A value is not observable.
-pub(super) fn settled_impl(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const SHOWN: u32 = 3;
-    const TMP: u32 = 4;
-    const W: u32 = 5;
-    let word: u32 = 2; // the i64 parameter
-    let wake = b.rt("fb_wait_wake");
-    // A defect.
-    g(ins, 1);
-    c(ins, 2);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(0);
-    ins.i32_load(mem(P_USED, 4));
-    ins.if_(BlockType::Empty);
-    c(ins, 2);
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    let result = b.rt("fb_run_result");
-    ins.call(result);
-    ins.return_();
-    ins.end();
-    ins.local_get(0);
-    c(ins, 1);
-    ins.i32_store(mem(P_USED, 4));
-    ldl(ins, 0, P_CALLER);
-    ins.local_set(W);
-    st_const(ins, 0, P_CALLER, 0);
-    g(ins, W);
-    ins.if_(BlockType::Empty);
-    g(ins, W);
-    call(b, ins, "drop");
-    g(ins, W);
-    c(ins, 2);
-    ins.local_get(word);
-    ins.call(wake);
-    ins.else_();
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.end();
-    ins.return_();
-    ins.end();
-    // A failure.
-    g(ins, 1);
-    c(ins, 1);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(0);
-    ins.i32_load(mem(P_USED, 4));
-    ins.if_(BlockType::Empty);
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    let show = b.rt("show_failure");
-    ins.call(show);
-    ins.local_set(SHOWN);
-    // `show_failure` borrows the failure; release it after building the message.
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    call(b, ins, "drop");
-    ldl(ins, 0, P_WHERE);
-    let after = plan(b).failed_after;
-    c(ins, after as i32);
-    let append = b.rt("str_append");
-    ins.call(append);
-    ins.local_set(TMP);
-    g(ins, SHOWN);
-    ins.if_(BlockType::Empty);
-    g(ins, TMP);
-    g(ins, SHOWN);
-    ins.call(append);
-    ins.local_set(TMP);
-    ins.end();
-    g(ins, TMP);
-    let raise = b.rt("raise");
-    ins.call(raise);
-    dropv(b, ins, TMP);
-    dropv(b, ins, SHOWN);
-    c(ins, 2);
-    ins.global_get(G_DEFECT);
-    let result = b.rt("fb_run_result");
-    ins.call(result);
-    ins.return_();
-    ins.end();
-    ins.local_get(0);
-    c(ins, 1);
-    ins.i32_store(mem(P_USED, 4));
-    ldl(ins, 0, P_CALLER);
-    ins.local_set(W);
-    st_const(ins, 0, P_CALLER, 0);
-    g(ins, W);
-    ins.if_(BlockType::Empty);
-    g(ins, W);
-    call(b, ins, "drop");
-    g(ins, W);
-    c(ins, 1);
-    ins.local_get(word);
-    ins.call(wake);
-    ins.else_();
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    ins.drop();
-    ins.end();
-    ins.return_();
-    ins.end();
-    // A value after a resume is not observable; release it when it is a reference.
-    ldl(ins, 0, P_REPR);
-    c(ins, R_REF);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(word);
-    ins.i32_wrap_i64();
-    ins.drop();
     ins.end();
 }

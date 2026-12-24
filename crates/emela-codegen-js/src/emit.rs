@@ -552,7 +552,7 @@ impl Emitter<'_> {
                 format!("{c}.{}", effects::effect_key(self.m, *effect))
             }
             Expr::Provide { base, bindings } => self.provide(base.as_deref(), bindings),
-            Expr::Handler { name, effect, ops } => self.handler(name, *effect, ops),
+            Expr::Handler { effect, ops, .. } => self.handler(*effect, ops),
             // A `with` with release evaluates its body inside `try`, so the value goes through a
             // temporary.
             Expr::With { binds, .. } if binds.iter().any(|b| b.release.is_some()) => {

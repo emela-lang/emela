@@ -10,7 +10,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 ## A suspending function that does not suspend: calls of it count for fairness too.

@@ -49,15 +49,6 @@ pub(super) fn call1(b: &mut Builder<'_>, ins: &mut InstructionSink, ret: Repr) {
 pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 1;
     let desc = plan(b).fiber_desc;
-    // An orphan defect left by the previous run was not the run's result (it only replaces an
-    // interruption): release it before the cells are reset.
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    call(b, ins, "drop");
-    ins.end();
     // Reset the run's state (a test run follows the previous one).
     for f in [
         |p: &Plan| p.fhead,
@@ -76,7 +67,6 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         |p: &Plan| p.run_mode,
         |p: &Plan| p.run_word,
         |p: &Plan| p.live_waits,
-        |p: &Plan| p.orphan,
         |p: &Plan| p.pauses,
     ] {
         i32_const_cell(b, ins, f);
@@ -116,9 +106,6 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_fiber);
     g(ins, F);
     ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.cur_impl);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     c(ins, 1);
     ins.i32_store(mem(0, 4));
@@ -150,7 +137,6 @@ pub(super) fn root_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, W);
     g(ins, CHAIN);
     c(ins, WE_MAIN);
-    c(ins, 0);
     let suspended = b.rt("fb_suspended");
     ins.call(suspended);
     ins.else_();
@@ -280,24 +266,6 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.run_word);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
-    // A defect in an operation implementation's release wins over the run's interruption.
-    let intr = b.rt("fb_is_interrupted");
-    ins.global_get(G_DEFECT);
-    ins.call(intr);
-    ins.if_(BlockType::Empty);
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    ins.global_get(G_DEFECT);
-    ins.call(rt_drop(b));
-    i32_const_cell(b, ins, |p| p.orphan);
-    ins.i32_load(mem(0, 4));
-    ins.global_set(G_DEFECT);
-    i32_const_cell(b, ins, |p| p.orphan);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
-    ins.end();
-    ins.end();
     // The waits whose continuations will not run.
     i32_const_cell(b, ins, |p| p.whead);
     ins.i32_load(mem(0, 4));
@@ -365,7 +333,7 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.ftail);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
-    // The jobs a "failed after resume" left, queued or waiting for the event loop.
+    // The jobs that are left, queued or waiting for the event loop.
     for list in [|p: &Plan| p.qhead, |p: &Plan| p.lhead] {
         i32_const_cell(b, ins, list);
         ins.i32_load(mem(0, 4));
@@ -379,7 +347,7 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         ins.local_set(NEXT);
         // The run ended before the job ran: its references are still in the record. Clear them
         // before `fb_job_free`, which then only returns the storage.
-        for off in [J_FIBER, J_CHAIN, J_PERF] {
+        for off in [J_FIBER, J_CHAIN] {
             ldl(ins, W, off);
             call(b, ins, "drop");
             st_const(ins, W, off, 0);
@@ -405,17 +373,10 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_fiber);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.cur_impl);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
     let _ = W;
-}
-
-pub(super) fn rt_drop(b: &mut Builder<'_>) -> u32 {
-    b.rt("drop")
 }
 
 /// `fb_has_waits() -> i32`: whether a continuation is still registered.
@@ -431,7 +392,9 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
     const W: u32 = 1;
     const PREV: u32 = 2;
-    const P: u32 = 3;
+    const CHAIN: u32 = 3;
+    const END: u32 = 4;
+    const P: u32 = 5;
     // Every fiber gets a whole-fiber interruption.
     i32_const_cell(b, ins, |p| p.fhead);
     ins.i32_load(mem(0, 4));
@@ -465,8 +428,7 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
     // The live waits of fibers' main continuations, newest first: their continuations unwind
     // with their releases. An implementation waits only before it resumes (E4305), and is
-    // unwound by dropping its caller (`fb_drop_wait`). One whose caller was dropped earlier is in
-    // a release that is cut short here.
+    // unwound by dropping its caller (`fb_drop_wait`).
     i32_const_cell(b, ins, |p| p.wtail);
     ins.i32_load(mem(0, 4));
     ins.local_set(W);
@@ -483,25 +445,38 @@ pub(super) fn root_interrupt(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_eqz();
     ldl(ins, W, W_LIVE);
     ins.i32_and();
-    ldl(ins, W, W_IMPL);
-    ins.local_tee(P);
-    ins.if_(BlockType::Result(ValType::I32));
-    ldl(ins, P, P_ORPHANED);
-    ins.else_();
     ldl(ins, W, W_END);
     c(ins, WE_MAIN);
     ins.i32_eq();
-    ins.end();
     ins.i32_and();
     ins.if_(BlockType::Empty);
+    ldl(ins, W, W_FIBER);
+    ins.local_set(F);
+    g(ins, F);
+    call(b, ins, "dup");
+    ldl(ins, W, W_CHAIN);
+    ins.local_set(CHAIN);
+    st_const(ins, W, W_CHAIN, 0);
+    c(ins, WE_MAIN);
+    ins.local_set(END);
     g(ins, W);
     let drop_wait = b.rt("fb_drop_wait");
     ins.call(drop_wait);
     dropv(b, ins, W);
+    c(ins, JK_INTERRUPT);
+    g(ins, F);
+    g(ins, CHAIN);
+    g(ins, END);
+    c(ins, 0);
+    ins.i64_const(0);
+    c(ins, 0);
+    let push = b.rt("fb_queue_push");
+    ins.call(push);
     ins.end();
     g(ins, PREV);
     ins.local_set(W);
     ins.br(0);
     ins.end();
     ins.end();
+    let _ = P;
 }

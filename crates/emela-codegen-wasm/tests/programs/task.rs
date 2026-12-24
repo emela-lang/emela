@@ -191,7 +191,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -242,7 +242,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -309,7 +309,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {
@@ -387,7 +387,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {
@@ -468,7 +468,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -527,7 +527,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -580,7 +580,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn step(n: Int, tag: String) -> Int uses { Tick } {

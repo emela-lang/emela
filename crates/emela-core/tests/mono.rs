@@ -405,7 +405,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {

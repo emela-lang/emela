@@ -575,7 +575,7 @@ fn verify_checks_operations() {
     };
     let body = let_(
         hv,
-        // `get` takes an Int, and `wait`'s implementation lacks resume.
+        // `get` takes an Int, and `wait` returns one.
         handler(
             e,
             vec![
@@ -605,7 +605,7 @@ fn verify_checks_operations() {
         errors,
         [
             "main: let h%1 > op 0: parameter: expected String, found Int",
-            "main: let h%1 > op 1: operation wait with 1 parameters implemented with 0",
+            "main: let h%1 > op 1: result: expected Int, found ()",
             "main: let r%2 > arg 0: value: expected Int, found String",
             "main: let r%2: value: expected Int, found String",
             "main: binding 1: expected handler G[Int], found handler H",

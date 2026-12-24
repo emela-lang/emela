@@ -21,10 +21,8 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let kind = match p.current() {
         FAIL_KW => FAIL_EXPR,
         ASSERT_KW => ASSERT_EXPR,
-        // `yield` has no syntax without the experimental feature `generator`; name resolution
-        // knows the features of the module and reports it there.
-        RESERVED_KW if p.at_reserved("yield") => YIELD_EXPR,
-        LOWER_NAME if at_for(p) => return Some(for_expr(p)),
+        YIELD_KW => YIELD_EXPR,
+        FOR_KW => return Some(for_expr(p)),
         _ => {
             let mut lhs = expr_bp(p, 0)?;
             loop {
@@ -45,27 +43,6 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     p.bump();
     expr(p);
     Some(m.complete(p, kind))
-}
-
-/// Whether the name `for` here starts a `for` (Experimental `generator`): a pattern and `<-` follow
-/// on the same line. Until 0.30, `for` is also a name (`[kw.future]`). A name is never directly
-/// followed by the start of another operand, except `(` and `[`, so `<-` decides.
-fn at_for(p: &Parser<'_>) -> bool {
-    if !p.at_contextual_kw("for") {
-        return false;
-    }
-    let mut depth = 0usize;
-    for n in 1.. {
-        match p.peek(n) {
-            LEFT_ARROW if depth == 0 => return n > 1,
-            L_PAREN | L_BRACK => depth += 1,
-            R_PAREN | R_BRACK if depth > 0 => depth -= 1,
-            NEWLINE if depth == 0 => return false,
-            EOF | L_BRACE | R_BRACE | R_PAREN | R_BRACK | EQ => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// `for_stmt = "for" pattern "<-" expr block`
@@ -642,6 +619,10 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         LOOP_KW => {
             loop_expr(p);
             LOOP_EXPR
+        }
+        BREAK_KW => {
+            p.bump();
+            BREAK_EXPR
         }
         // The old form `fn(params) { ... }` (E1405, reported by validation). It is read into the
         // node of an anonymous function, so the later passes need not tell the forms apart, and

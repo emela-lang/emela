@@ -1,4 +1,4 @@
-//! Generators (`[api.std.generator]`, Experimental `generator`): the built-in handler `Generator`
+//! Generators (`[api.std.generator]`): the built-in handler `Generator`
 //! and the effect `Yield` its body uses.
 //!
 //! ```text

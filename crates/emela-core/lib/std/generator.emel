@@ -1,4 +1,4 @@
-# Generators (`[api.std.generator]`, Experimental `generator`): a computation that stops at `yield`
+# Generators (`[api.std.generator]`): a computation that stops at `yield`
 # and is continued by `next`.
 #
 # Import it with `import Std.Generator.{Generator, Yield, Yielded, Done}`:

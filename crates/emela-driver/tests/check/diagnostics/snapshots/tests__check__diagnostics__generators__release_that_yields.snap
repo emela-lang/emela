@@ -1,6 +1,6 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/generators.rs
-expression: "rendered(ENABLED,\nr#\"import Std.Seq\n\neffect Res { fn name() -> String }\n\nhandler Direct: Res {\n  init() { Self }\n  release { yield 1 }\n  fn name() { \"a\" }\n}\n\nfn helper() { yield 2 }\n\nhandler Called: Res {\n  init() { Self }\n  release { helper() }\n  fn name() { \"b\" }\n}\n\nhandler Inside: Res {\n  init() { Self }\n  release {\n    for x <- Seq.from_list([1]) { dbg(x) }\n  }\n  fn name() { \"c\" }\n}\n\nfn main() {\n  ()\n}\n\"#)"
+expression: "rendered(r#\"import Std.Seq\n\neffect Res { fn name() -> String }\n\nhandler Direct: Res {\n  init() { Self }\n  release { yield 1 }\n  fn name() { \"a\" }\n}\n\nfn helper() { yield 2 }\n\nhandler Called: Res {\n  init() { Self }\n  release { helper() }\n  fn name() { \"b\" }\n}\n\nhandler Inside: Res {\n  init() { Self }\n  release {\n    for x <- Seq.from_list([1]) { dbg(x) }\n  }\n  fn name() { \"c\" }\n}\n\nfn main() {\n  ()\n}\n\"#)"
 ---
 error[E4016]: a release cannot `yield`, but `release` of handler `Direct` may
    ╭─[ src/main.emel:7:13 ]
@@ -9,7 +9,6 @@ error[E4016]: a release cannot `yield`, but `release` of handler `Direct` may
    │             ──┬──  
    │               ╰──── 
 ───╯
-   = note: experimental feature `generator`
    = help: yield the value at the end of the code inside the `with` instead
 
 error[E4016]: a release cannot `yield`, but `release` of handler `Called` may
@@ -19,7 +18,6 @@ error[E4016]: a release cannot `yield`, but `release` of handler `Called` may
     │             ────┬───  
     │                 ╰───── 
 ────╯
-   = note: experimental feature `generator`
    = help: yield the value at the end of the code inside the `with` instead
 
 2 errors

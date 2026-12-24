@@ -481,9 +481,9 @@ impl EffectDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpDef {
     pub name: String,
-    /// Whether it is a `suspend fn`. If true, the handler's implementation (a lambda in
-    /// `Expr::Handler::ops`) takes resume (`fn(ret) -> ()`) as its last argument and returns `()`,
-    /// and operation calls (`Callee::Op`) are suspending calls (spec 8.4, 14.5).
+    /// Whether it is a `suspend fn`. If true, operation calls (`Callee::Op`) are suspending calls
+    /// (spec 8.4, 14.5). The implementation returns the result either way, and may or may not
+    /// suspend.
     pub suspend: bool,
     /// The number of the operation's own type parameters (see above); 0 outside built-in effects.
     pub type_params: usize,
@@ -807,7 +807,7 @@ pub struct FnType {
     pub suspends: bool,
     /// Whether the function takes the evidence table as its last argument. Every function value
     /// of the language does, whatever its R (`Lowerer::ty_takes_ev`, #717); function types that
-    /// lowering builds for the runtime (handler operation implementations, resume, the fiber
+    /// lowering builds for the runtime (handler operation implementations, the fiber
     /// wrappers) do not.
     pub ev: bool,
     /// Whether the R has an element that needs the evidence table (an effect other than a host
@@ -1215,8 +1215,8 @@ pub enum Expr {
     /// spec 7.2). If false, the result need not be checked; if true, it does not always fail.
     ///
     /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
-    /// function, a true call occurs only inside a `with` of a handler that resumes immediately
-    /// (spec 8.7). Backends run it to completion on the spot, and if it is not resumed, treat it as
+    /// function, a true call occurs only inside a `with` of a handler that does not wait
+    /// (spec 8.7). Backends run it to completion on the spot, and if it stays suspended, treat it as
     /// unwound while suspended. Rules per callee:
     ///
     /// - `Callee::Direct`: must equal the called function's `Function::suspends`.
@@ -1356,12 +1356,8 @@ pub enum Expr {
         bindings: Vec<(EffectId, Expr)>,
     },
     /// A stateless handler value (spec 8.4). `ops` are lambdas in the effect's operation
-    /// declaration order.
-    ///
-    /// Lambdas for suspend fn operations (`OpDef::suspend`) take one extra argument, resume, after
-    /// the declared parameters. resume is a function value taking one value and returning `()`;
-    /// calling it resumes the suspended caller (spec 8.4, 14.5). It may be called at most once; a
-    /// second call is a defect. `name` is the handler's name, used in that defect's message.
+    /// declaration order, which take the declared parameters and return the operation's result.
+    /// `name` is the handler's name.
     Handler {
         name: String,
         effect: EffectId,

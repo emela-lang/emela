@@ -100,7 +100,7 @@ effect Clock {
 }
 
 handler Instant: Clock {
-  suspend fn sleep(ms, resume) { resume(ms + 1) }
+  fn sleep(ms) { ms + 1 }
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {

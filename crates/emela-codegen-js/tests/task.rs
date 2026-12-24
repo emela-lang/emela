@@ -18,13 +18,15 @@ fn assert_well_typed(m: &Module) {
 }
 
 /// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
-/// entry module (emela-driver), when the event loop empties without a resume, it unwinds with the
+/// entry module (emela-driver), when the event loop empties, it unwinds with the
 /// function `$start` returned.
 ///
 /// - a value: `42` (a suspending main prints `async 42`); an error: `error: Oops`; a defect:
 ///   `defect: …`
 /// - unwound while suspended: `interrupted`
 const HARNESS: &str = r#"import * as m from "./main.mjs";
+globalThis.hostWait = (ms) => new Promise((f) => setTimeout(() => f(), ms));
+globalThis.hostNever = () => new Promise(() => {});
 let over = false;
 let sync = true;
 let cancel;
@@ -134,9 +136,9 @@ struct Kit {
     res: EffectId,
     /// `effect Clock { suspend fn sleep(ms: Int) -> () }`．
     clock: EffectId,
-    /// A `JsClock` that resumes after `setTimeout`.
+    /// A `JsClock` that waits for the Promise of `hostWait(ms)`, which the harness defines.
     js_clock: FnId,
-    /// A `NeverClock` that drops resume without calling it.
+    /// A `NeverClock` whose wait never ends.
     never_clock: FnId,
     /// `error Oops`．
     oops: CtorRef,
@@ -171,46 +173,12 @@ impl Kit {
             "Clock",
             vec![OpDef::suspend("sleep", vec![TypeId::INT], TypeId::UNIT)],
         ));
-        let callback = m.intern(fn_ty(vec![], TypeId::UNIT, false));
-        let set_timeout = external(
-            m,
-            "set_timeout",
-            "setTimeout",
-            vec![callback, TypeId::INT],
-            TypeId::UNIT,
-        );
-        let js_clock = m.declare("JsClock", false);
-        let (ms, resume) = sleep_params(m);
-        let op_ty = sleep_ty(m, false);
-        let body = call(
-            set_timeout,
-            vec![
-                lambda(vec![], callback, call_value(var(resume), vec![unit()])),
-                var(ms),
-            ],
-        );
-        m.define(
-            js_clock,
-            vec![],
-            Type::Handler(clock),
-            Expr::Handler {
-                name: "JsClock".into(),
-                effect: clock,
-                ops: vec![lambda(vec![ms, resume], op_ty, body)],
-            },
-        );
-        let never_clock = m.declare("NeverClock", false);
-        let (ms, resume) = sleep_params(m);
-        m.define(
-            never_clock,
-            vec![],
-            Type::Handler(clock),
-            Expr::Handler {
-                name: "NeverClock".into(),
-                effect: clock,
-                ops: vec![lambda(vec![ms, resume], op_ty, unit())],
-            },
-        );
+        let wait = external(m, "wait", "hostWait", vec![TypeId::INT], TypeId::UNIT);
+        m.functions[wait].suspends = true;
+        let js_clock = waiting_clock(m, clock, "JsClock", wait);
+        let never = external(m, "never", "hostNever", vec![TypeId::INT], TypeId::UNIT);
+        m.functions[never].suspends = true;
+        let never_clock = waiting_clock(m, clock, "NeverClock", never);
         let oops = m.add_enum(EnumDef {
             name: "Oops".into(),
             params: 0,
@@ -536,17 +504,9 @@ fn fn_ty(params: Vec<TypeId>, ret: TypeId, suspends: bool) -> Type {
     })
 }
 
-/// The `ms` and `resume` parameters of Clock's `sleep`.
-fn sleep_params(m: &mut Module) -> (Local, Local) {
-    let resume = fn_ty(vec![TypeId::UNIT], TypeId::UNIT, false);
-    (m.local("ms", TypeId::INT), m.local("resume", resume))
-}
-
-/// The type of an implementation of Clock's `sleep`, which takes resume:
-/// `fn(Int, fn(()) -> ()) -> ()`.
+/// The type of an implementation of Clock's `sleep`: `fn(Int) -> ()`.
 fn sleep_ty(m: &mut Module, suspends: bool) -> TypeId {
-    let resume = m.intern(fn_ty(vec![TypeId::UNIT], TypeId::UNIT, false));
-    m.intern(fn_ty(vec![TypeId::INT, resume], TypeId::UNIT, suspends))
+    m.intern(fn_ty(vec![TypeId::INT], TypeId::UNIT, suspends))
 }
 
 fn with(binds: Vec<WithBind>, body: Expr) -> Expr {
@@ -1108,7 +1068,7 @@ fn an_inner_scope_failure_only_unwinds_its_body() {
 
 #[test]
 fn a_dropped_main_unwinds_its_children() {
-    // When nothing can resume any fiber, the run unwinds as interrupted, children included
+    // When nothing can wake any fiber, the run unwinds as interrupted, children included
     // (14.5).
     let mut m = Module::new();
     let k = Kit::new(&mut m);
@@ -1243,25 +1203,23 @@ fn module_external(
     f
 }
 
-/// A handler of `Clock` whose `sleep(ms)` calls the suspending external function `wait(ms)` and
-/// then resumes, the form of SystemClock and TestClock (spec 12.2).
-fn waiting_clock(m: &mut Module, k: &Kit, name: &str, wait: FnId) -> FnId {
+/// `handler name: Clock { fn sleep(ms) { wait(ms) } }` of a suspending external function `wait`.
+fn waiting_clock(m: &mut Module, clock: EffectId, name: &str, wait: FnId) -> FnId {
     let f = m.declare(name, false);
-    let (ms, resume) = sleep_params(m);
+    let ms = m.local("ms", TypeId::INT);
     let op_ty = sleep_ty(m, true);
-    let body = k.then(
-        m,
-        call_suspends(wait, vec![var(ms)]),
-        call_value(var(resume), vec![unit()]),
-    );
     m.define(
         f,
         vec![],
-        k.clock_ty(),
+        Type::Handler(clock),
         Expr::Handler {
             name: name.into(),
-            effect: k.clock,
-            ops: vec![suspend_lambda(vec![ms, resume], op_ty, body)],
+            effect: clock,
+            ops: vec![suspend_lambda(
+                vec![ms],
+                op_ty,
+                call_suspends(wait, vec![var(ms)]),
+            )],
         },
     );
     f
@@ -1269,12 +1227,12 @@ fn waiting_clock(m: &mut Module, k: &Kit, name: &str, wait: FnId) -> FnId {
 
 #[test]
 fn a_busy_fiber_yields_to_the_others() {
-    // A fiber running a long suspending loop that never really suspends (its clock resumes at
+    // A fiber running a long suspending loop that never really suspends (its clock returns at
     // once) yields for fairness, so the heartbeat fiber and its host timer keep going (11.1).
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let instant = m.declare("InstantClock", false);
-    let (ms, resume) = sleep_params(&mut m);
+    let ms = m.local("ms", TypeId::INT);
     let op_ty = sleep_ty(&mut m, false);
     m.define(
         instant,
@@ -1283,11 +1241,7 @@ fn a_busy_fiber_yields_to_the_others() {
         Expr::Handler {
             name: "InstantClock".into(),
             effect: k.clock,
-            ops: vec![lambda(
-                vec![ms, resume],
-                op_ty,
-                call_value(var(resume), vec![unit()]),
-            )],
+            ops: vec![lambda(vec![ms], op_ty, unit())],
         },
     );
     // suspend fn spin(h, n) = if n == 0 { () } else { h.sleep(0); spin(h, n - 1) }
@@ -1383,13 +1337,13 @@ fn interrupting_a_sleeper_clears_its_timer() {
     let k = Kit::new(&mut m);
     let wait = module_external(
         &mut m,
-        "wait",
+        "timer_sleep",
         "./timer.mjs",
         "sleep",
         vec![TypeId::INT],
         true,
     );
-    let host_clock = waiting_clock(&mut m, &k, "HostClock", wait);
+    let host_clock = waiting_clock(&mut m, k.clock, "HostClock", wait);
     let (c, s) = (k.clock_local(&mut m, "c"), k.scope_local(&mut m, "s"));
     let sleeper = k.managed(&mut m, "A", k.sleep(c, 10_000));
     let body = seq_ty(
@@ -1426,7 +1380,7 @@ fn stalled_sleepers_wake_in_time_order() {
         vec![TypeId::INT],
         true,
     );
-    let virtual_clock = waiting_clock(&mut m, &k, "VirtualClock", stalled);
+    let virtual_clock = waiting_clock(&mut m, k.clock, "VirtualClock", stalled);
     let (c, s, inner) = (
         k.clock_local(&mut m, "c"),
         k.scope_local(&mut m, "s"),

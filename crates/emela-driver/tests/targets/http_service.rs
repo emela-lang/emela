@@ -732,20 +732,24 @@ fn wasm_serves_the_same_as_js() {
 const STALLS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
+import Std.Deferred.{Deferred}
 
 effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the launch stalls and ends interrupted.
+## Waits for a Deferred that nothing completes: the launch stalls and ends interrupted.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    deferred <- Deferred[()]
+    deferred.await()
+  }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Forgets { (use Wait).wait() }
+    with Deferred[()], Forgets { (use Wait).wait() }
   }
   Response.new(200, "ok")
 }
@@ -841,6 +845,7 @@ const SPAWNS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
 import Std.Task.{Spawn}
+import Std.Deferred.{Deferred}
 import Std.Clock.{Clock, SystemClock}
 import Std.Console.{Console, SystemConsole}
 
@@ -850,9 +855,12 @@ effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the task stalls.
+## Waits for a Deferred that nothing completes: the task stalls.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    deferred <- Deferred[()]
+    deferred.await()
+  }
 }
 
 fn later(line: String) uses { Async } {
@@ -867,7 +875,7 @@ fn later(line: String) uses { Async } {
 fn broken() -> () fails Broken { fail Broken }
 
 fn stalls() uses { Async } {
-  with Forgets {
+  with Deferred[()], Forgets {
     wait <- Wait
     wait.wait()
   }

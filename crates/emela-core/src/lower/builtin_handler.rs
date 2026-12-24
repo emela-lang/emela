@@ -10,7 +10,7 @@
 //! ⇒ let c = fiber#deferred()
 //!   let d = Deferred {
 //!     complete: fn(v) { fiber#complete(c, v) },
-//!     await: fn(resume) { resume(fiber#deferred_await(c)) },
+//!     await: fn() { fiber#deferred_await(c) },
 //!     poll: fn() { fiber#poll(c) },
 //!   }
 //! ```
@@ -23,8 +23,8 @@
 //! The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
 //! operation that waits (`await`, `offer`, `take`, opening `Permits`) takes the object with it and
 //! waits in place in the calling task ([`Lowerer::builtin_op_call`]), so a task interrupted while
-//! it waits loses nothing it was given. The handler value still implements those operations, by
-//! waiting before it calls resume, for completeness. `offer` and `take` report a closed queue as a value,
+//! it waits loses nothing it was given. The handler value still implements those operations, for
+//! completeness. `offer` and `take` report a closed queue as a value,
 //! which the lambda turns into the failure `QueueClosed`, so the runtimes never build an error
 //! value. The handler members `Permits` and `TryPermits` of Semaphore open a `Permit` handler
 //! value paired with the function that gives the permits back (`lower/member.rs`); a task
@@ -189,7 +189,7 @@ impl Lowerer<'_> {
                 .map(|&t| self.module.local("x", t))
                 .collect();
             let value = self.builtin_op_value(which, op, cell, &params)?;
-            lambdas.push(self.op_lambda(op.suspend, op.fails, params, op.ret, value));
+            lambdas.push(self.op_lambda(op.fails, params, op.ret, value));
         }
         Some(Expr::Handler {
             name,
@@ -200,7 +200,7 @@ impl Lowerer<'_> {
 
     /// A call of the operation `op` of `effect` on the capability `handler`, when it is a suspend
     /// fn or a suspend handler member of a built-in handler: it takes the runtime object with
-    /// `$cell` and waits in place, rather than through the handler's implementation and resume.
+    /// `$cell` and waits in place, rather than through the handler's implementation.
     /// The task that waits is the caller, so an interruption reaches it only while it waits, and
     /// what it waited for (a value, permits) is not lost after (`[task.interrupt]`). `None` for
     /// every other operation, which is called as usual.
@@ -271,7 +271,7 @@ impl Lowerer<'_> {
     }
 
     /// The value of the operation `op` of a built-in handler whose runtime object is `cell`, with
-    /// its parameters bound to `params` (for a suspend fn, what it resumes with).
+    /// its parameters bound to `params`.
     fn builtin_op_value(
         &mut self,
         which: Builtin,
@@ -346,32 +346,10 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The lambda implementing an operation whose value is `value`. A suspend fn operation takes
-    /// resume last and resumes with the value (`Expr::Handler`); it suspends exactly when the
+    /// The lambda implementing an operation whose value is `value`. It suspends exactly when the
     /// value does.
-    fn op_lambda(
-        &mut self,
-        suspend: bool,
-        fails: bool,
-        mut params: Vec<Local>,
-        ret: TypeId,
-        value: Expr,
-    ) -> Expr {
+    fn op_lambda(&mut self, fails: bool, params: Vec<Local>, ret: TypeId, value: Expr) -> Expr {
         let suspends = super::suspend::has_suspending_call(&value);
-        let (body, ret) = if suspend {
-            let resume_ty = self.module.fn_type(vec![ret], TypeId::UNIT);
-            let resume = self.module.local("resume", resume_ty);
-            params.push(resume);
-            let body = Expr::Call {
-                callee: Callee::Indirect(Box::new(Expr::Var(resume))),
-                args: vec![value],
-                fails: false,
-                suspends: false,
-            };
-            (body, TypeId::UNIT)
-        } else {
-            (value, ret)
-        };
         let ty = self.module.func(FnType {
             params: params.iter().map(|&l| self.module.locals[l].ty).collect(),
             ret,
@@ -384,7 +362,7 @@ impl Lowerer<'_> {
         Expr::Lambda {
             params,
             ty,
-            body: Box::new(body),
+            body: Box::new(value),
             suspends,
         }
     }

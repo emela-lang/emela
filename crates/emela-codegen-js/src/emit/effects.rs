@@ -108,9 +108,8 @@ impl Emitter<'_> {
         s
     }
 
-    /// `{ print_line: (text) => …, … }`. Suspend fn operations are tagged with the handler and
-    /// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5).
-    pub(super) fn handler(&mut self, handler: &str, effect: EffectId, ops: &[Expr]) -> String {
+    /// `{ print_line: (text) => …, … }`.
+    pub(super) fn handler(&mut self, effect: EffectId, ops: &[Expr]) -> String {
         let m = self.m;
         let names = &m.effects[effect].ops;
         assert_eq!(
@@ -123,19 +122,7 @@ impl Emitter<'_> {
         let fields: Vec<String> = names
             .iter()
             .zip(vs)
-            .map(|(op, v)| {
-                let v = if op.suspend {
-                    format!(
-                        "{}({}, {}, {v})",
-                        self.rt("$suspendOp"),
-                        js_string(handler),
-                        js_string(&op.name)
-                    )
-                } else {
-                    v
-                };
-                format!("{}: {v}", op_key(&op.name))
-            })
+            .map(|(op, v)| format!("{}: {v}", op_key(&op.name)))
             .collect();
         format!("{{ {} }}", fields.join(", "))
     }

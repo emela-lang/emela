@@ -338,14 +338,14 @@ test unknown_users_get_the_guest_greeting ... ok
 test result: ok. 1 passed; 0 failed; 0 filtered out
 ```
 
-A `suspend fn` operation may pause its caller; the handler decides when to
-resume. Callers write ordinary calls, so the same `countdown` runs on a real
+A `suspend fn` operation may pause its caller; the handler decides whether
+it does. Callers write ordinary calls, so the same `countdown` runs on a real
 clock in `main` and on an instant one in the test. This is
 [`examples/clock`](examples/clock):
 
 ```emela
 # Suspending effects. `sleep` is a `suspend fn`: calls to it look like any other
-# call, and the handler decides when the caller resumes.
+# call, and the handler decides whether the caller waits.
 
 import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
@@ -367,9 +367,9 @@ fn main() {
   }
 }
 
-# Resumes on the spot, so tests do not wait and need no `Async`.
+# Returns at once, so tests do not wait and need no `Async`.
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { Instant.from_unix_milliseconds(0) }
 }
 

@@ -401,7 +401,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {

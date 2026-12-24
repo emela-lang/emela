@@ -1,4 +1,4 @@
-# Experimental `generator`.
+# Generators, `for`, `break` and `yield`.
 fn items(url:String)->() uses {Yield[Item, ()],Http} {
   for  batch<-pages(url)  {
     # inside

@@ -853,7 +853,7 @@ fn impl_decl(p: &mut Parser<'_>, m: Marker) {
     } else {
         p.expect(TYPE_NAME);
     }
-    if p.at_contextual_kw("for") {
+    if p.at(FOR_KW) {
         // The old `impl Show for User` (E1402, reported by validation): the first name is the
         // trait and the type follows `for`.
         head.abandon(p);

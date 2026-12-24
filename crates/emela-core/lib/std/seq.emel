@@ -1,4 +1,4 @@
-# Functions on sequences (`[api.std.seq]`, Experimental `generator`). A sequence is a function that
+# Functions on sequences (`[api.std.seq]`). A sequence is a function that
 # yields its elements, passed as a function value: `Seq.take(|| items(url), 30)`.
 #
 # The functions that transform a sequence yield themselves, so they can be the right side of a

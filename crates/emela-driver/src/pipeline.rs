@@ -508,19 +508,7 @@ pub fn check<F: Frontend>(
         };
         let file = analysis.sources.add(path, text);
         analysis.files.insert(module, file);
-        let mut parsed = frontend.parse(module, file, &analysis.sources[file]);
-        // `break` is syntax with the experimental feature `generator`, not a name that will be
-        // reserved (W1001). The parser does not know the features of the module.
-        if analysis.modules.is_core(module)
-            || analysis
-                .experimental(module)
-                .is_enabled(emela_resolve::GENERATOR)
-        {
-            parsed.diagnostics.retain(|d| {
-                d.code != Some(emela_syntax::DiagnosticCode::FutureReservedName.as_str())
-                    || !d.message.contains("`break`")
-            });
-        }
+        let parsed = frontend.parse(module, file, &analysis.sources[file]);
         file_diagnostics.insert(module, parsed.diagnostics);
         if input.single_file {
             for import in &parsed.imports {

@@ -62,6 +62,10 @@
         "named": true
       },
       {
+        "type": "break_expression",
+        "named": true
+      },
+      {
         "type": "call_expression",
         "named": true
       },
@@ -1592,11 +1596,6 @@
         ]
       }
     }
-  },
-  {
-    "type": "identifier",
-    "named": true,
-    "fields": {}
   },
   {
     "type": "if_expression",
@@ -3344,6 +3343,10 @@
     "named": false
   },
   {
+    "type": "break_expression",
+    "named": true
+  },
+  {
     "type": "by",
     "named": false
   },
@@ -3415,6 +3418,10 @@
   {
     "type": "handler",
     "named": false
+  },
+  {
+    "type": "identifier",
+    "named": true
   },
   {
     "type": "if",

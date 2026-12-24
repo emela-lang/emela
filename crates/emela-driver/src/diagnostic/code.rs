@@ -117,7 +117,7 @@ pub const AMBIGUOUS_METHOD: &str = "E3110";
 pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
 /// The name of a loop expression written as a value (`[fn.loop]`).
 pub const LOOP_AS_VALUE: &str = "E3112";
-/// `break` outside a `for` (Experimental `generator`).
+/// `break` outside a `for` (`[fn.for]`).
 pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 
@@ -160,7 +160,6 @@ pub const DUPLICATE_HANDLER_OP: &str = "E4002";
 /// A handler for something a handler cannot implement: a host effect, External, a built-in
 /// effect, or a label (`[effect.host]`, spec 8.9).
 pub const UNIMPLEMENTABLE_BY_HANDLER: &str = "E4003";
-pub const SUSPEND_MISMATCH: &str = "E4004";
 pub const HANDLER_CTOR_OUTSIDE_INIT: &str = "E4005";
 pub const MISSING_INIT: &str = "E4006";
 pub const RELEASE_FAILS: &str = "E4007";
@@ -178,15 +177,15 @@ pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
 /// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
 /// handler without a constructor; for the others from 0.30.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
-/// Yield in the R of a release (Experimental `generator`).
+/// Yield in the R of a release (`[effect.handler]`).
 pub const RELEASE_YIELDS: &str = "E4016";
+/// `[effect.handler]`: an implementation of an operation written `suspend fn`, with or without the
+/// parameter `resume`, as until 0.30.
+pub const SUSPEND_IMPL: &str = "E4017";
 /// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
 /// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_PATTERN: &str = "W4002";
-/// An implementation of a suspend fn that takes `resume` or is written `suspend fn` (Experimental
-/// `generator`).
-pub const DEPRECATED_SUSPEND_IMPL: &str = "W4003";
 
 // E41xx: with, layers and handler members
 pub const HANDLER_CYCLE: &str = "E4101";
@@ -212,7 +211,6 @@ pub const UNDECLARED_EFFECTS: &str = "E4301";
 pub const NOT_IMMEDIATE: &str = "E4302";
 pub const SUSPENDING_FN_OP: &str = "E4303";
 pub const IMMEDIATE_ON_NON_EFFECT: &str = "E4304";
-pub const SUSPEND_AFTER_RESUME: &str = "E4305";
 
 // E44xx: capabilities
 pub const UNKNOWN_OPERATION: &str = "E4401";

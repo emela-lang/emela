@@ -655,7 +655,7 @@ effect Source {
 }
 
 handler HostSource: Source {
-  suspend fn next(resume) { resume(later_bytes()) }
+  fn next() { later_bytes() }
 }
 
 @export(js, "size")
@@ -934,7 +934,7 @@ effect Source {
 }
 
 handler HostSource: Source {
-  suspend fn next(resume) { resume(later_rows()) }
+  fn next() { later_rows() }
 }
 
 @export(js, "size")

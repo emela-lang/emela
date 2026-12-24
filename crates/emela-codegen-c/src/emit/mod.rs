@@ -1607,31 +1607,8 @@ impl<'m> Emitter<'m> {
                 let h = var(*handler);
                 let closure = format!("{h}->slots[{}].p", op + 1);
                 cx.w.block_begin();
-                if def.suspend {
-                    // The implementation takes a resume function value last and returns
-                    // nothing; the value to continue with comes from `em_perform_end`.
-                    let name = names::string_literal(def.name.as_bytes());
-                    let resume = call(
-                        "em_resume_new",
-                        [h.as_str(), name.as_str(), repr_code_of(ret)],
-                    );
-                    cx.w.decl("em_ref", "rs", Some(&resume));
-                    let mut a = a.clone();
-                    a.push("rs".to_owned());
-                    let mut args = args.to_vec();
-                    args.push(Operand::Const(Const::String(String::new())));
-                    let call = self.closure_call(&closure, CTy::Scalar(Repr::Void), f, &args, &a);
-                    cx.w.stmt(&call);
-                    cx.w.decl("em_word", "pw", Some("em_perform_end(rs)"));
-                    if let Some(d) = dst {
-                        cx.w.assign(&var(d), &format!("pw.{}", acc(ret.repr())));
-                    } else {
-                        cx.w.stmt("(void)pw");
-                    }
-                } else {
-                    let e = self.closure_call(&closure, ret, f, args, &a);
-                    Self::assign(cx, dst, &e);
-                }
+                let e = self.closure_call(&closure, ret, f, args, &a);
+                Self::assign(cx, dst, &e);
                 cx.w.end();
             }
         }

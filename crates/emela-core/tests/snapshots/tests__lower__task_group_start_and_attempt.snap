@@ -25,8 +25,8 @@ export suspend fn main(ev%0: evidence) -> Int {
         complete: fn(x%3: Int) -> Bool {
           fiber#complete(deferred%2, x%3)
         }
-        await: suspend fn(resume%4: fn(Int) -> ()) -> () {
-          (resume%4)(fiber#deferred_await(deferred%2)!)
+        await: suspend fn() -> Int {
+          fiber#deferred_await(deferred%2)!
         }
         poll: fn() -> Option[Int] {
           fiber#poll(deferred%2)
@@ -36,51 +36,51 @@ export suspend fn main(ev%0: evidence) -> Int {
         }
       }
     }
-    let ev%5: evidence = provide(ev%0;)
+    let ev%4: evidence = provide(ev%0;)
   } {
-    fiber#scope(suspend fn(s%6: fiber_scope) -> Int {
+    fiber#scope(suspend fn(s%5: fiber_scope) -> Int {
       with {
-        let h%7: handler Std.Task.TaskGroup[_, _] = handler Group: Std.Task.TaskGroup[_, _] {
-          start: fn(g%8: fn(evidence) -> any suspends) -> any {
-            fiber#fork(s%6, suspend fn() -> any {
-              (g%8)(ev%5)!
+        let h%6: handler Std.Task.TaskGroup[_, _] = handler Group: Std.Task.TaskGroup[_, _] {
+          start: fn(g%7: fn(evidence) -> any suspends) -> any {
+            fiber#fork(s%5, suspend fn() -> any {
+              (g%7)(ev%4)!
             })
           }
         }
-        let ev%9: evidence = provide(ev%5;)
+        let ev%8: evidence = provide(ev%4;)
       } {
-        let a%10: Std.Task.Task[()] = {
-          let tasks%11: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%12: fn() -> () ev = fn(ev%13: evidence) -> () {
-            (use[Log](ev%13)).Log#info("a")
+        let a%9: Std.Task.Task[()] = {
+          let tasks%10: handler Std.Task.TaskGroup[_, _] = h%6
+          let f%11: fn() -> () ev = fn(ev%12: evidence) -> () {
+            (use[Log](ev%12)).Log#info("a")
           }
-          tasks%11.Std.Task.TaskGroup[_, _]#start[(), ()](fn(ev%14: evidence) -> () {
-            (f%12)(provide(ev%14; Std.Task.TaskGroup[_, _] = tasks%11))
+          tasks%10.Std.Task.TaskGroup[_, _]#start[(), ()](fn(ev%13: evidence) -> () {
+            (f%11)(provide(ev%13; Std.Task.TaskGroup[_, _] = tasks%10))
           })
         }
-        let b%15: Std.Task.Task[Int] = {
-          let tasks%16: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%17: fn() -> Int ev = fn(ev%18: evidence) -> Int {
+        let b%14: Std.Task.Task[Int] = {
+          let tasks%15: handler Std.Task.TaskGroup[_, _] = h%6
+          let f%16: fn() -> Int ev = fn(ev%17: evidence) -> Int {
             2
           }
-          tasks%16.Std.Task.TaskGroup[_, _]#start[Int, ()](fn(ev%19: evidence) -> Int {
-            (f%17)(provide(ev%19; Std.Task.TaskGroup[_, _] = tasks%16))
+          tasks%15.Std.Task.TaskGroup[_, _]#start[Int, ()](fn(ev%18: evidence) -> Int {
+            (f%16)(provide(ev%18; Std.Task.TaskGroup[_, _] = tasks%15))
           })
         }
-        let _%20: Bool = h%1.Std.Deferred.Deferred[Int]#complete(1)
-        let _%21: () = fiber#join(a%10)!
-        let e%22: Std.Exit.Exit[(), {}] = {
-          let f%23: fn() -> () ev = fn(ev%24: evidence) -> () {
-            (use[Log](ev%24)).Log#info("e")
+        let _%19: Bool = h%1.Std.Deferred.Deferred[Int]#complete(1)
+        let _%20: () = fiber#join(a%9)!
+        let e%21: Std.Exit.Exit[(), {}] = {
+          let f%22: fn() -> () ev = fn(ev%23: evidence) -> () {
+            (use[Log](ev%23)).Log#info("e")
           }
           fiber#attempt[Std.Exit.Exit](fn() -> () {
-            (f%23)(ev%9)
+            (f%22)(ev%8)
           })
         }
-        (fiber#join(b%15)! +[Int] {
-          let h%25: handler Std.Deferred.Deferred[Int] = h%1
-          let cell%26: Std.Deferred.Deferred[Int] = h%25.Std.Deferred.Deferred[Int]#$cell()
-          fiber#deferred_await(cell%26)!
+        (fiber#join(b%14)! +[Int] {
+          let h%24: handler Std.Deferred.Deferred[Int] = h%1
+          let cell%25: Std.Deferred.Deferred[Int] = h%24.Std.Deferred.Deferred[Int]#$cell()
+          fiber#deferred_await(cell%25)!
         })
       }
     })!

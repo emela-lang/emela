@@ -4499,22 +4499,8 @@
           "type": "FIELD",
           "name": "name",
           "content": {
-            "type": "CHOICE",
-            "members": [
-              {
-                "type": "SYMBOL",
-                "name": "identifier"
-              },
-              {
-                "type": "ALIAS",
-                "content": {
-                  "type": "SYMBOL",
-                  "name": "_for_name"
-                },
-                "named": true,
-                "value": "identifier"
-              }
-            ]
+            "type": "SYMBOL",
+            "name": "identifier"
           }
         },
         {
@@ -4576,15 +4562,6 @@
           "name": "identifier"
         },
         {
-          "type": "ALIAS",
-          "content": {
-            "type": "SYMBOL",
-            "name": "_for_name"
-          },
-          "named": true,
-          "value": "identifier"
-        },
-        {
           "type": "SYMBOL",
           "name": "constant_identifier"
         },
@@ -4635,6 +4612,10 @@
         {
           "type": "SYMBOL",
           "name": "for_expression"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "break_expression"
         }
       ]
     },
@@ -5088,9 +5069,9 @@
         }
       ]
     },
-    "_for_name": {
+    "break_expression": {
       "type": "STRING",
-      "value": "for"
+      "value": "break"
     },
     "loop_parameters": {
       "type": "SEQ",
@@ -6058,10 +6039,6 @@
   "conflicts": [
     [
       "module_path"
-    ],
-    [
-      "_for_name",
-      "for_expression"
     ]
   ],
   "precedences": [],
@@ -6203,6 +6180,14 @@
       {
         "type": "STRING",
         "value": "self"
+      },
+      {
+        "type": "STRING",
+        "value": "for"
+      },
+      {
+        "type": "STRING",
+        "value": "break"
       },
       {
         "type": "STRING",

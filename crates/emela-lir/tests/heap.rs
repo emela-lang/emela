@@ -384,13 +384,13 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 handler Napper: Clock {
   init { Self }
   release { (use Clock).sleep(0) }
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> Int uses { Clock } {
@@ -444,7 +444,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {

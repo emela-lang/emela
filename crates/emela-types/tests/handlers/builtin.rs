@@ -276,13 +276,13 @@ import Std.Semaphore.{Semaphore, Permit}
 
 handler MyDeferred: Deferred[Int] {
   fn complete(value) { True }
-  suspend fn await(resume) { resume(1) }
+  fn await() { 1 }
   fn poll() { None }
 }
 
 handler MyQueue: Queue[Int] {
-  suspend fn offer(value, resume) { resume(()) }
-  suspend fn take(resume) { resume(1) }
+  fn offer(value) { () }
+  fn take() { 1 }
   fn try_offer(value) { True }
   fn poll() { None }
   fn size() { 0 }

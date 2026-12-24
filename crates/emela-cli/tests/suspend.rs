@@ -1,8 +1,8 @@
 //! Integration tests for suspend and Async (spec 8.4, 8.7, 14.5) through `emela run` and
 //! `emela test`.
 //!
-//! The JsClock of spec 8.4 (a `suspend fn sleep` resumed later by `setTimeout`) is written in an
-//! `.mjs` next to the source. The same program also uses InstantClock, which resumes immediately.
+//! The JsClock of spec 8.4 (a `suspend fn sleep` that waits for `setTimeout`) is written in an
+//! `.mjs` next to the source. The same program also uses InstantClock, which does not wait.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -72,32 +72,32 @@ impl Drop for Project {
 }
 
 /// The bundled Console that the programs print with (spec 15.2).
-const IMPORTS: &str = "import Std.Console.{Console, SystemConsole}\n";
+const IMPORTS: &str =
+    "import Std.Console.{Console, SystemConsole}\nimport Std.Deferred.{Deferred}\n";
 
-const CLOCK_MJS: &str = "export function after(ms, f) { setTimeout(f, ms); }\n";
+const CLOCK_MJS: &str =
+    "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }\n";
 
-/// The JsClock of spec 8.4, and InstantClock, which resumes immediately.
+/// The JsClock of spec 8.4, and InstantClock, which does not wait.
 const CLOCK: &str = r#"effect Clock {
   suspend fn sleep(ms: Int) -> Int
 }
 
 @external(js, "./clock.mjs", "after")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 handler JsClock: Clock {
-  suspend fn sleep(ms, resume) {
-    after(ms, || resume(ms))
-  }
+  fn sleep(ms) { after(ms) }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
 }
 "#;
 
 #[test]
-fn clocks_resume_later_and_in_place() {
-    // JsClock's sleep resumes after setTimeout; InstantClock never suspends. List.map calls its
+fn clocks_wait_or_return_at_once() {
+    // JsClock's sleep waits for setTimeout; InstantClock never suspends. List.map calls its
     // suspending copy when given a suspending lambda, and the original otherwise.
     let project = Project::new(
         "clocks",
@@ -141,48 +141,20 @@ fn main() {
 }
 
 #[test]
-fn resuming_twice_is_a_defect() {
-    let project = Project::new(
-        "twice",
-        r#"handler TwiceClock: Clock {
-  suspend fn sleep(ms, resume) {
-    resume(1)
-    resume(2)
-  }
-}
-
-fn main() {
-  with TwiceClock {
-    clock <- Clock
-    clock.sleep(1)
-  }
-  ()
-}
-"#,
-    );
-    let (code, stdout, stderr) = project.emela(&["run"]);
-    assert_eq!(
-        (code, stdout.as_str(), stderr.as_str()),
-        (
-            Some(101),
-            "",
-            "defect: resume called twice in operation `sleep` of handler `TwiceClock`\n"
-        )
-    );
-}
-
-#[test]
-fn dropped_resume_interrupts_main() {
+fn a_wait_that_never_ends_interrupts_main() {
     let project = Project::new(
         "dropped",
         r#"handler NeverClock: Clock {
-  suspend fn sleep(ms, resume) { () }
+  fn sleep(ms) {
+    deferred <- Deferred[Int]
+    deferred.await()
+  }
 }
 
 fn main() {
   with SystemConsole {
     console <- Console
-    with NeverClock {
+    with Deferred[Int], NeverClock {
       console.print_line("before")
       clock <- Clock
       clock.sleep(1)
@@ -201,11 +173,14 @@ fn main() {
 
 #[test]
 fn tests_wait_for_clocks() {
-    // The test runner provides Async in a test's R (spec 13.3). A test that is never resumed fails.
+    // The test runner provides Async in a test's R (spec 13.3). A test whose wait never ends fails.
     let project = Project::new(
         "test",
         r#"handler NeverClock: Clock {
-  suspend fn sleep(ms, resume) { () }
+  fn sleep(ms) {
+    deferred <- Deferred[Int]
+    deferred.await()
+  }
 }
 
 @test
@@ -225,8 +200,8 @@ fn instant() {
 }
 
 @test
-fn never_resumed() {
-  with NeverClock {
+fn never_ends() {
+  with Deferred[Int], NeverClock {
     clock <- Clock
     clock.sleep(1)
   }
@@ -236,11 +211,11 @@ fn never_resumed() {
     let (code, stdout, stderr) = project.emela(&["test"]);
     assert_eq!(code, Some(1), "{stdout}{stderr}");
     assert!(
-        stdout.contains("test sleeps ... ok\ntest instant ... ok\ntest never_resumed ... FAILED\n"),
+        stdout.contains("test sleeps ... ok\ntest instant ... ok\ntest never_ends ... FAILED\n"),
         "{stdout}"
     );
     assert!(
-        stdout.contains("---- never_resumed ----\ninterrupted\n"),
+        stdout.contains("---- never_ends ----\ninterrupted\n"),
         "{stdout}"
     );
 }
@@ -258,14 +233,12 @@ fn fn_op_calls_outer_fn_op() {
 }
 
 handler JsTimer: Timer {
-  suspend fn wait(ms, resume) {
-    after(ms, || resume(ms))
-  }
+  fn wait(ms) { after(ms) }
   fn now() { 42 }
 }
 
 handler InstantTimer: Timer {
-  suspend fn wait(ms, resume) { resume(0) }
+  fn wait(ms) { 0 }
   fn now() {
     timer <- Timer
     timer.now() + 1
@@ -273,12 +246,12 @@ handler InstantTimer: Timer {
 }
 
 handler PureTimer: Timer {
-  suspend fn wait(ms, resume) { resume(ms * 2) }
+  fn wait(ms) { ms * 2 }
   fn now() { 0 }
 }
 
 handler LocalWait: Timer {
-  suspend fn wait(ms, resume) { resume(0) }
+  fn wait(ms) { 0 }
   fn now() {
     with PureTimer {
       timer <- Timer

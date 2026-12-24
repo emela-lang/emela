@@ -1,21 +1,18 @@
-//! Diagnostics of generators (Experimental `generator`): what a module that does not enable the
-//! feature sees (`[intro.experimental]`), and the diagnostics of the feature.
+//! Diagnostics of generators and of the implementations of suspend fns.
 
 use emela_driver::{Typecheck, render};
 
 use super::check_files;
 
-fn rendered(manifest: &str, src: &str) -> String {
+fn rendered(src: &str) -> String {
     let mut frontend = Typecheck::default();
     let analysis = check_files(
-        &[("app/Pome.toml", manifest), ("app/src/main.emel", src)],
+        &[("app/Pome.toml", ""), ("app/src/main.emel", src)],
         "app",
         &mut frontend,
     );
     render(&analysis.diagnostics, &analysis.sources, false)
 }
-
-const ENABLED: &str = "[experimental]\ngenerator = true\n";
 
 const IMPLEMENTATIONS: &str = r#"effect Wait {
   suspend fn wait(ms: Int) -> Int
@@ -38,36 +35,10 @@ fn main() {
 }
 "#;
 
-/// Without the feature, `yield` and `for` are the syntax errors they were, with a help that names
-/// the feature, `break` is a name (W1001), and the modules have no definitions.
-#[test]
-fn without_the_feature() {
-    insta::assert_snapshot!(rendered(
-        "",
-        r#"import Std.Generator.{Generator}
-import Std.Seq
-
-fn main() {
-  yield 1
-  for x <- 3 { () }
-  break = 1
-  Seq.take(break, 1)
-}
-"#
-    ));
-}
-
-/// Without the feature, an implementation of a suspend fn takes `resume` and is written
-/// `suspend fn` (E4004, E3101), and gets no W4003: the form it would name is not available.
-#[test]
-fn implementations_without_the_feature() {
-    insta::assert_snapshot!(rendered("", IMPLEMENTATIONS));
-}
-
-/// With the feature, an implementation that takes `resume` or is written `suspend fn` is W4003.
+/// An implementation that takes `resume` or is written `suspend fn` is E4017 (`[effect.handler]`).
 #[test]
 fn implementations() {
-    insta::assert_snapshot!(rendered(ENABLED, IMPLEMENTATIONS));
+    insta::assert_snapshot!(rendered(IMPLEMENTATIONS));
 }
 
 /// `break` belongs to the innermost `for` that encloses it in the same function (`[fn.for]`). The
@@ -76,7 +47,6 @@ fn implementations() {
 #[test]
 fn break_outside_for() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"import Std.Seq
 
 fn main() {
@@ -100,7 +70,6 @@ fn main() {
 #[test]
 fn types() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"import Std.Generator.{Yield}
 import Std.Seq
 
@@ -122,7 +91,6 @@ fn main() {
 #[test]
 fn release_that_yields() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"import Std.Seq
 
 effect Res { fn name() -> String }
@@ -160,7 +128,6 @@ fn main() {
 #[test]
 fn yield_has_no_name() {
     insta::assert_snapshot!(rendered(
-        ENABLED,
         r#"import Std.Generator.{Yield}
 
 fn alias() {

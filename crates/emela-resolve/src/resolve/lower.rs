@@ -207,7 +207,7 @@ struct Lower<'r, 'a> {
     /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
     call_update: Option<(TextRange, CallUpdate)>,
     /// The bodies of `for`s and of functions around the expression, innermost last
-    /// (Experimental `generator`, `lower/generators.rs`).
+    /// (`lower/generators.rs`).
     fors: Vec<generators::ForScope>,
 }
 
@@ -631,9 +631,7 @@ impl Lower<'_, '_> {
                     ty,
                     borrowed: None,
                 });
-                // `_` binds nothing and always matches, so it needs no binding. Without one, a
-                // `_` in place of resume (`suspend fn get(_, _)`) leaves resume unmentioned, as a
-                // name the body does not use does (`[effect.handler]`).
+                // `_` binds nothing and always matches, so it needs no binding.
                 if !matches!(self.r.pat(pat).kind, PatKind::Wild) {
                     let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                     lets.push(Stmt::Let {
@@ -992,7 +990,6 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
-                    generators,
                     self_local,
                     params,
                     body,

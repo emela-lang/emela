@@ -353,7 +353,7 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
-    /// Yield in the R of the release of `handler` (E4016, Experimental `generator`).
+    /// Yield in the R of the release of `handler` (E4016, `[effect.handler]`).
     ReleaseYields { handler: SmolStr },
     /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
     /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
@@ -426,13 +426,6 @@ pub enum DiagnosticKind {
     ExternalUses { function: SmolStr, external: bool },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
-    /// A handler operation's `suspend` differs from the effect's declaration (E4004, spec 8.1,
-    /// 8.4). `suspend` is whether the effect declares it as `suspend fn`.
-    SuspendMismatch {
-        op: SmolStr,
-        effect: SmolStr,
-        suspend: bool,
-    },
     /// The body of an implementation of a non-suspend operation contains a call that may suspend
     /// (E4303, spec 8.1). `op` names the implementation; `call` says why the call may suspend.
     /// Reported once per call.
@@ -445,18 +438,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
-    /// The implementation of a suspend fn takes `resume`, or only is written `suspend fn`
-    /// (`takes_resume` false), in a module with the experimental feature `generator` (W4003).
-    DeprecatedSuspendImpl { op: SmolStr, takes_resume: bool },
-    /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
-    /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
-    /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
-    /// fiber call it (`[effect.async]`). Reported once per call.
-    SuspendAfterResume {
-        call: SuspendingCall,
-        resume: Span,
-        passed: bool,
-    },
+    /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
+    /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
+    SuspendImpl { op: SmolStr, takes_resume: bool },
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -707,7 +691,6 @@ impl DiagnosticKind {
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
-                | DiagnosticKind::DeprecatedSuspendImpl { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }

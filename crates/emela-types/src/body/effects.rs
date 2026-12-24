@@ -28,8 +28,8 @@
 //!   test functions must have an empty R apart from Async (spec 8.3, 13.3), since the runtime
 //!   provides Async.
 //! - A handler's dependencies are the union of the R of init, release and the operation bodies
-//!   (a set variable). A suspend fn implementation that may call resume later also depends on
-//!   Async (spec 8.7, `body/suspend.rs`).
+//!   (a set variable). An implementation that waits for the host has Async in its R
+//!   (spec 8.7).
 
 use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
 
@@ -108,13 +108,13 @@ impl BodyInfer<'_> {
                 }
                 Some(Item::Handler(_)) => {
                     let deps = self.handler_deps(def);
-                    let bodies: Vec<(usize, ExprId, bool)> = self
+                    let bodies: Vec<(usize, ExprId)> = self
                         .handler_bodies
                         .iter()
                         .filter(|b| b.handler == def)
-                        .map(|b| (b.index, b.body, b.resume_later))
+                        .map(|b| (b.index, b.body))
                         .collect();
-                    for (index, body, resume_later) in bodies {
+                    for (index, body) in bodies {
                         self.ctx.enter_scope(body);
                         let row = self.expr_effects(body);
                         self.ctx.exit_scope();
@@ -123,11 +123,6 @@ impl BodyInfer<'_> {
                         if let Some(rigid) = self.quantified_lambdas.get(&body).cloned() {
                             let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
                             row = self.subtract_elems(&row, &minus);
-                        }
-                        // A suspend fn implementation that may call resume later requires Async
-                        // (spec 8.7).
-                        if resume_later && let Some(async_) = program.prelude_def("Async") {
-                            row.insert(RowElem::Tag(Tag::new(async_)));
                         }
                         self.ctx.add_subset_of(
                             SetKind::Effects,

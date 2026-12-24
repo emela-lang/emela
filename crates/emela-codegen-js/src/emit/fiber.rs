@@ -15,7 +15,7 @@
 //! Immediate (`[effect.with]`, `[task.deferred]`) and the function is not a generator (issue
 //! #942). No other fiber can use a capability made there, so the request either is served on the
 //! spot or is never served. `$syncWait` runs it in place and throws `$Interrupted` when it is not
-//! served (`[dyn.suspend]`), as `$syncPerform` does for a suspend fn operation.
+//! served (`[dyn.suspend]`).
 //!
 //! `Exit.attempt` follows the rules of a function value call: `$attempt` returns a generator only
 //! when `f` does.

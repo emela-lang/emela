@@ -127,13 +127,8 @@ struct HandlerBody {
     body: ExprId,
     /// The E of the effect operation's declaration.
     fails: Row,
-    /// A suspend fn implementation that uses `resume` other than by calling it directly (spec
-    /// 8.7). Async is added to the dependencies.
-    resume_later: bool,
     /// Whether it implements a suspend fn. fn operation bodies cannot suspend (E4303).
     suspend: bool,
-    /// The `resume` parameter of a suspend fn implementation, for E4305.
-    resume: Option<LocalId>,
 }
 
 /// A handler's init or release body, used when computing E and R.
@@ -887,7 +882,6 @@ impl<'a> BodyInfer<'a> {
         self.check_infinite_sets();
         self.check_immediates();
         self.check_fn_op_bodies();
-        self.check_suspend_after_resume();
         self.check_handler_cycles();
         self.find_bound_item_redirects();
         self.check_coverage();

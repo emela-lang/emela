@@ -1016,60 +1016,23 @@ impl Builder<'_> {
         ret: Repr,
         def: &emela_core::OpDef,
     ) {
-        let suspend = def.suspend;
-        // A `suspend fn` implementation takes the resume function last and returns nothing; the
-        // value to continue with comes from `perform_end` (spec 8.4, 14.5). Its parameters follow
-        // the layouts of the operation's function type (the implementation is a lifted closure of
-        // that type); its result stays boxed, because the resume channel carries one word.
+        // The implementation is a lifted closure of the operation's function type, called like any
+        // function value, whether the operation is a suspend fn or not.
         let mut params = vec![val(Repr::Ref)];
         params.extend(self.operand_val_types(cx, args));
-        if suspend {
-            params.push(val(Repr::Ref));
-        }
-        let (results, ret_leaves) = if suspend {
-            (Vec::new(), None)
-        } else {
-            self.result_val_types(def.ret)
-        };
+        let (results, ret_leaves) = self.result_val_types(def.ret);
         let ty = self.ty(params, results);
         let op_off = HDR + 8 * (op as u32 + 2);
-        let rs = if suspend {
-            let rs = cx.scratch(Repr::Ref, 0);
-            let prefix =
-                self.string_literal(format!("operation `{}` of handler `", def.name).as_bytes());
-            let resume = self.resume_table(ret);
-            ins.i32_const(prefix as i32);
-            ins.local_get(cx.local(handler));
-            ins.i32_const(resume as i32);
-            ins.i32_const(repr_code(ret));
-            let f = self.rt("perform_new");
-            ins.call(f);
-            ins.local_set(rs);
-            Some(rs)
-        } else {
-            None
-        };
         ins.local_get(cx.local(handler));
         ins.i32_load(mem(op_off, 4));
         for a in args {
             self.operand(cx, ins, a);
         }
-        if let Some(rs) = rs {
-            ins.local_get(rs);
-        }
         ins.local_get(cx.local(handler));
         ins.i32_load(mem(op_off, 4));
         ins.i32_load(mem(HDR, 4));
         ins.call_indirect(0, ty);
-        if let Some(rs) = rs {
-            let end = self.rt("perform_end");
-            ins.local_get(rs);
-            ins.call(end);
-            self.perform_result(ins, ret);
-            self.assign(cx, ins, dst, ret);
-        } else {
-            self.assign_result(cx, ins, dst, ret, ret_leaves);
-        }
+        self.assign_result(cx, ins, dst, ret, ret_leaves);
     }
 
     /// the run-time scope of a group, `fork`, `join`, the Deferred operations and the
@@ -1396,57 +1359,5 @@ impl Builder<'_> {
             }
         }
         self.assign(cx, ins, dst, repr);
-    }
-
-    /// The resume function table index for an operation returning `ret`.
-    pub(super) fn resume_table(&mut self, ret: Repr) -> u32 {
-        match &self.sus {
-            Some(plan) => plan.resume_table(ret),
-            None => {
-                self.internal("a `suspend fn` operation without the suspend runtime");
-                0
-            }
-        }
-    }
-
-    /// Leaves the value `perform_end` produced (or a dummy when it suspended or a pending
-    /// failure or defect is set).
-    pub(super) fn perform_result(&mut self, ins: &mut InstructionSink, ret: Repr) {
-        if ret == Repr::Void {
-            return;
-        }
-        let Some(plan) = &self.sus else { return };
-        let out_mode = plan.out_mode;
-        ins.i32_const(out_mode as i32);
-        ins.i32_load8_u(mem(0, 1));
-        ins.i32_eqz();
-        ins.if_(BlockType::Result(val(ret)));
-        ins.i32_const(plan.out_word as i32);
-        match ret {
-            Repr::I32 | Repr::Ref => {
-                ins.i32_load(mem(0, 4));
-            }
-            Repr::I64 => {
-                ins.i64_load(mem(0, 8));
-            }
-            Repr::F64 => {
-                ins.f64_load(mem(0, 8));
-            }
-            Repr::Void => unreachable!(),
-        }
-        ins.else_();
-        match ret {
-            Repr::I32 | Repr::Ref => {
-                ins.i32_const(0);
-            }
-            Repr::I64 => {
-                ins.i64_const(0);
-            }
-            Repr::F64 => {
-                ins.f64_const(0.0.into());
-            }
-            Repr::Void => unreachable!(),
-        }
-        ins.end();
     }
 }

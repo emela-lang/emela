@@ -17,9 +17,7 @@ pub fn old_impl_head(node: &SyntaxNode) -> Option<(TextRange, String)> {
         return None;
     }
     let leading = node.children().find(|n| n.kind() == TYPE_PARAM_LIST);
-    let has_for = node
-        .children_with_tokens()
-        .any(|e| e.kind() == LOWER_NAME && e.as_token().is_some_and(|t| t.text() == "for"));
+    let has_for = node.children_with_tokens().any(|e| e.kind() == FOR_KW);
     if leading.is_none() && !has_for {
         return None;
     }
