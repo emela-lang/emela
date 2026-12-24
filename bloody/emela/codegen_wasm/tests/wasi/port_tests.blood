@@ -197,3 +197,9 @@ test "port: wasi bodies match the oracle: http" {
         check("http", "import Std.Http\nimport Std.Http.Request.{Request}\nimport Std.Http.Response.{Response}\n\n@entry(Http.serve)\npub fn app(request: Request) -> Response {\n  Response.new(200, request.url)\n    |> Response.add_header(\"x\", List.length(request.headers) |> Int.to_string)\n}\n", ["http_alloc_raw", "http_box", "http_utf8", "http_wait_code", "http_latin1", "http_option_str", "http_reset", "http_read_body", "http_read", "http_received_text", "http_received_method", "http_received_url", "http_received_body", "http_received_header_count", "http_received_header_name", "http_received_header_value", "http_new_draft", "http_draft_header", "http_finish_draft", "http_respond", "http_answer", "cabi_realloc"], [])?
     }
 }
+
+test "port: wasi bodies match the oracle: clock" {
+    provide { std.sys.Host } {
+        check("clock", "import Std.Clock.{Clock, SystemClock}\nimport Std.Instant.{Instant}\n\nfn main() {\n  with SystemClock {\n    dbg(Instant.to_unix_milliseconds((use Clock).now()))\n  }\n}\n", ["clock_now"], [])?
+    }
+}
