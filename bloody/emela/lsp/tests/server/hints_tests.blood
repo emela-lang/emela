@@ -1,0 +1,113 @@
+/// Inlay hints and semantic tokens.
+namespace emela.lsp.tests.server.hints
+
+priv fn hint(line: u32, column: u32, label: str, padding_left: bool) -> emela.lsp.tests.server.Hint {
+    emela.lsp.tests.server.Hint { line, column, label: label.clone(), padding_left }
+}
+
+/// The variable type with the `capability` modifier (bit 0).
+priv fn cap(line: u32, column: u32, length: u32) -> emela.lsp.tests.server.Token {
+    emela.lsp.tests.server.Token { line, column, length, kind: 0, modifiers: 1 }
+}
+
+priv fn app(main: str) -> Vec<(str, str)> {
+    [("/app/Pome.toml", ""), ("/app/src/main.emel", main.clone())]
+}
+
+/// Shows the unwritten types, E and R inline (spec 9.3).
+test "inlay_hints_show_types_errors_and_effects" {
+    let files = app("error NotFound(id: Int)\n\nfn find(id: Int) -> Int fails NotFound {\n  if id > 0 { id } else { fail NotFound(id:) }\n}\n\neffect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nfn greet() {\n  log = use Logger\n  log.info(\"hi\")\n  n = find(1)\n  List.map([n], |x| x)\n}\n\nfn main() {\n  with Quiet { greet() }\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert emela.lsp.capabilities().inlay_hint_provider == .Some(.Left(true))
+        assert client.inlay_hints(emela.lsp.tests.server.MAIN)? == .Some([
+            // Parameter types of a handler operation.
+            hint(11, 13, ": String", false),
+            // An omitted annotation, including invisible sets.
+            hint(14, 10, "-> List[Int] fails NotFound uses { Logger }", true),
+            // E and R of a call in statement position.
+            hint(16, 16, "uses { Logger }", true),
+            // The type of a binding (not shown for the capability `log`).
+            hint(17, 3, ": Int", false),
+            hint(17, 13, "fails NotFound", true),
+            // Lambda parameters, after the name inside the bars (`|x: Int|`). Calls with neither
+            // E nor R get no hint.
+            hint(18, 18, ": Int", false),
+            hint(21, 9, "-> List[Int] fails NotFound", true),
+            // A call inside `with` shows R.
+            hint(22, 22, "fails NotFound uses { Logger }", true),
+        ])
+        // Written annotations get no hints. Frontends without types give none.
+        client.shutdown()
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        assert client.inlay_hints(emela.lsp.tests.server.MAIN)? == .Some([])
+        client.shutdown()
+    }
+}
+
+priv const CAPABILITY_MAIN: str = "effect Logger {\n  fn info(msg: String) -> ()\n}\n\nhandler Quiet: Logger {\n  fn info(msg) { () }\n}\n\nhandler Loud: Logger {\n  fn info(msg) { () }\n}\n\nfn greet(names: List[String]) {\n  log = use Logger\n  List.map(names, |n| log.info(\"hi #{n}\"))\n  (use Logger).info(\"bye\")\n}\n\nfn main() {\n  with Quiet {\n    outer = use Logger\n    with Loud {\n      inner = use Logger\n      inner.info(\"a\")\n      outer.info(\"b\")\n    }\n    greet([\"x\"])\n  }\n}\n"
+
+/// Capability values (spec 8.2) are marked where bound and where used, including inside closures
+/// and nested `with`. Nothing else is marked.
+test "semantic_tokens_mark_capability_values" {
+    let files = app(CAPABILITY_MAIN)
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        let .Some(.SemanticTokensOptions(options)) = emela.lsp.capabilities().semantic_tokens_provider else {
+            std.r#test.fail_msg("no semantic tokens options")
+            return
+        }
+        assert options.legend.token_types == [blsp.SemanticTokenType.VARIABLE]
+        assert options.legend.token_modifiers == [blsp.SemanticTokenModifier { value: "capability" }]
+        assert options.range == .Some(true)
+        assert client.semantic_tokens(emela.lsp.tests.server.MAIN, .None)? == .Some([
+            // The binding and its use in a closure.
+            cap(13, 2, 3),
+            cap(14, 22, 3),
+            // Nested `with`: both the outer and the inner value.
+            cap(20, 4, 5),
+            cap(22, 6, 5),
+            cap(23, 6, 5),
+            cap(24, 6, 5),
+        ])
+        // A range gets only the tokens inside it.
+        assert client.semantic_tokens(emela.lsp.tests.server.MAIN, .Some(emela.lsp.tests.server.range((22, 0), (24, 0))))? == .Some([cap(22, 6, 5), cap(23, 6, 5)])
+        client.shutdown()
+        // Frontends without types give none.
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .ParseOnly)
+        assert client.semantic_tokens(emela.lsp.tests.server.MAIN, .None)? == .Some([])
+        client.shutdown()
+    }
+}
+
+/// Errors elsewhere in the file do not hide the capability values that can still be told.
+test "semantic_tokens_survive_errors" {
+    let files = app("effect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn greet() {\n  log = use Logger\n  n: Int = \"not an int\"\n  log.info(missing)\n  bad = use Nope\n  bad.info(\"x\")\n}\n\nfn broken( {\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        // Syntax, name and type errors.
+        let published = emela.lsp.tests.server.codes(client.diagnostics())
+        for code in ["E1101", "E2101", "E3001"] {
+            std.r#test.assert_msg(published.contains(code), code)
+        }
+        assert client.semantic_tokens(emela.lsp.tests.server.MAIN, .None)? == .Some([
+            cap(5, 2, 3),
+            cap(7, 2, 3),
+            // `use` of an unknown effect is still a capability value.
+            cap(8, 2, 3),
+            cap(9, 2, 3),
+        ])
+        client.shutdown()
+    }
+}
+
+/// An effect alias (`[effect.use]`) is marked as a capability where it is declared and where it
+/// is the receiver of an operation, inside closures too.
+test "semantic_tokens_mark_effect_aliases" {
+    let files = app("effect Logger {\n  fn info(msg: String) -> ()\n}\n\nfn greet() {\n  log <- Logger\n  log.info(\"a\")\n  List.each([1], |n| log.info(\"#{n}\"))\n}\n")
+    provide { std.sys.Host, emela.driver.FileSystem.Memory(emela.lsp.tests.server.memory(files)) } {
+        let client = emela.lsp.tests.server.Client.initialize(.Some("/app"), .Typecheck)
+        assert client.semantic_tokens(emela.lsp.tests.server.MAIN, .None)? == .Some([cap(5, 2, 3), cap(6, 2, 3), cap(7, 21, 3)])
+        client.shutdown()
+    }
+}
