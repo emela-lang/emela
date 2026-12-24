@@ -15,12 +15,9 @@
 namespace emela.driver.tests.main
 
 /// The Rust test files (relative to `crates/emela-driver/tests`) without a Blood counterpart yet.
-/// The Wasm target is ported by another track of milestone 2.
+/// Every file is ported; the list stays for a file the Rust tests add later.
 priv fn main_not_ported() -> Vec<str> {
-    [
-        // The Wasm target, and what compares it with the others.
-        "wasm_parity.rs",
-    ]
+    []
 }
 
 /// Rust files that hold only helpers, with the Blood file that ports them.
