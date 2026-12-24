@@ -1,0 +1,72 @@
+namespace bwit_component
+
+// The tests of `wasm-metadata` 0.261's `producers.rs`.
+
+/// The producers section of a module, read back (`Payload::from_binary(..).producers`).
+priv fn producers_of(module: [u8]) -> Producers {
+    let m = bwasm.read.parse_module(module) catch { _ => return Producers.empty() }
+    for c in m.customs {
+        if c.name == "producers" {
+            return Producers.from_bytes(c.data) catch { _ => Producers.empty() }
+        }
+    }
+    Producers.empty()
+}
+
+priv fn version_of(p: Producers, field: str, name: str) -> str {
+    match p.fields.get_view(field) {
+        .Some(f) => f.get_cloned(name) ?? "<missing>"
+        .None => "<missing>"
+    }
+}
+
+test "producers_empty_module" {
+    let module = bwasm.Module.new().finish()
+    let producers = Producers.empty()
+    producers.add("language", "bar", "")
+    producers.add("processed-by", "baz", "1.0")
+    let out = producers.add_to_wasm(module)?
+    let p = producers_of(out)
+    assert version_of(p, "language", "bar") == ""
+    assert version_of(p, "processed-by", "baz") == "1.0"
+}
+
+test "producers_add_another_field" {
+    let module = bwasm.Module.new().finish()
+    let producers = Producers.empty()
+    producers.add("language", "bar", "")
+    producers.add("processed-by", "baz", "1.0")
+    let once = producers.add_to_wasm(module)?
+    let more = Producers.empty()
+    more.add("language", "waaat", "")
+    let twice = more.add_to_wasm(once)?
+    let p = producers_of(twice)
+    assert version_of(p, "language", "bar") == ""
+    assert version_of(p, "language", "waaat") == ""
+    assert version_of(p, "processed-by", "baz") == "1.0"
+}
+
+test "producers_overwrite_field" {
+    let module = bwasm.Module.new().finish()
+    let producers = Producers.empty()
+    producers.add("processed-by", "baz", "1.0")
+    let once = producers.add_to_wasm(module)?
+    let again = Producers.empty()
+    again.add("processed-by", "baz", "420")
+    let twice = again.add_to_wasm(once)?
+    assert version_of(producers_of(twice), "processed-by", "baz") == "420"
+}
+
+test "base producers are wit-component 0.261.0" {
+    let raw = base_producers().raw_custom_section()
+    // size, `producers`, one field `processed-by` with one value.
+    let expected: Vec<u8> = [0x2f, 0x09]
+    expected.append_move(std.bytes.of_str("producers"))
+    expected.append_move([0x01, 0x0c])
+    expected.append_move(std.bytes.of_str("processed-by"))
+    expected.append_move([0x01, 0x0d])
+    expected.append_move(std.bytes.of_str("wit-component"))
+    expected.append_move([0x07])
+    expected.append_move(std.bytes.of_str("0.261.0"))
+    assert raw == expected
+}
