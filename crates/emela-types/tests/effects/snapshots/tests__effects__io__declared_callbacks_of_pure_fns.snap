@@ -4,7 +4,7 @@ expression: "render_effects(r#\"\neffect Db {\n  fn get() -> Int\n}\n\n@external
 ---
 io: ∀ E(f). fn(fn() -> Int fails E(f) uses { Io }) -> Int fails E(f)
 external: ∀ E(f). fn(fn() -> Int fails E(f) uses { Main.External }) -> Int fails E(f)
-waits: ∀ E(f). fn(fn() -> Int fails E(f) uses { Async, Io }) -> Int fails E(f)
+waits: ∀ E(f). fn(fn() -> Int fails E(f) uses { Async }) -> Int fails E(f)
 db: ∀ E(f). fn(fn() -> Int fails E(f) uses { Db }) -> Int fails E(f)
 set: ∀ R, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f)
 immediate: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f)

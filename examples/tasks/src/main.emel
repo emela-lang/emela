@@ -59,7 +59,7 @@ handler InstantClock: Clock {
 }
 
 @test
-fn map_keeps_the_order() -> () fails NotFound uses { Async, Io } {
+fn map_keeps_the_order() -> () fails NotFound uses { Async } {
   with SystemConsole, InstantClock {
     assert Task.map([1, 2], |id| fetch(id, 0)) == ["user 1", "user 2"]
   }

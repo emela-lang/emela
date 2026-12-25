@@ -20,7 +20,6 @@ handler Host: use {}
 }` unhandled effects Io (Const) [host Io] [Io from `HostDice`]
 `roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
 `roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
-`roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
 `|| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
 `|_| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
 `Host` HostEffectHandler { handler: "Host", effect: "Io", is_member: false }

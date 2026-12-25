@@ -8,7 +8,7 @@ c: fn() -> () uses { ProcessHost }
 d: fn() -> ()
 g: fn() -> () uses { Async }
 e: fn() -> ()
-f: fn() -> () uses { Async, Io, Main.External }
+f: fn() -> () uses { Async, Main.External }
 `Io` ExternalUses { function: "a", added: Some("Io") }
 `External` ExternalUses { function: "b", added: Some("External") }
 `uses { ProcessHost }` UsesOnPure

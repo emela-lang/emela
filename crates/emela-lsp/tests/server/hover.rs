@@ -418,7 +418,7 @@ fn hover_shows_suspend_and_async() {
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 7, 10)),
-        "```emela\nhandler JsClock: Clock\nuses { Async, Io }\n```"
+        "```emela\nhandler JsClock: Clock\nuses { Async }\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 14, 31)),
@@ -427,7 +427,7 @@ fn hover_shows_suspend_and_async() {
     // Async may remain in main's R (spec 8.3).
     assert_eq!(
         text(client.hover("/app/src/main.emel", 13, 4)),
-        "```emela\nmain: fn() -> () uses { Async, Io }\n```"
+        "```emela\nmain: fn() -> () uses { Async }\n```"
     );
     client.shutdown();
 }

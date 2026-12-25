@@ -1282,7 +1282,17 @@ impl BodyInfer<'_> {
     ) {
         let rows = self.resolved_rows(SetKind::Effects);
         let cons = &self.ty_table.cons;
-        for (origin, elems) in self.group_by_origin(&rows, body, missing) {
+        let async_io = cons.async_io;
+        for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // Async has Io (`[effect.async]`), so it is reported alone.
+            let has = |def: DefId| {
+                elems
+                    .iter()
+                    .any(|e| matches!(e, RowElem::Tag(t) if t.def == def))
+            };
+            if let Some((_, io)) = async_io.filter(|(a, _)| has(*a)) {
+                elems.retain(|e| !matches!(e, RowElem::Tag(t) if t.def == io));
+            }
             let effects = elems
                 .iter()
                 .map(|e| {

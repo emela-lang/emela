@@ -1,10 +1,10 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nsuspend fn wait() -> Int\n\n@external(js, \"./x.mjs\", \"sort\")\npure fn sort_with(f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"sortBy\")\npure fn sort_by(@borrowed f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"old\")\nfn sort_old(f: fn() -> Int) -> Int uses {{}}\n\n@external(js, \"./x.mjs\", \"each\")\nfn each(f: fn() -> Int) -> Int\n\nfn plain() {{ sort_with(|| 1) }}\n\nfn io() {{ sort_with(roll) }}\n\nfn external() {{ sort_with(random_int) }}\n\nfn old() {{ sort_old(roll) }}\n\nfn allowed() {{ each(random_int) }}\n\nfn borrowed(d: use Dice) {{ sort_by(|| d.roll()) }}\n\nfn kept() {{\n  with d = HostDice {{ sort_with(|| d.roll()) }}\n}}\n\nfn lent() {{\n  with d = HostDice {{ sort_by(|| d.roll()) }}\n}}\n\nfn by_name() {{ sort_with(|| (use Dice).roll()) }}\n\nfn suspends() {{ sort_with(|| wait()) }}\n\nfn pass[R](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ sort_with(f) }}\n\"#))"
+expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nfn wait() -> Int uses {{ Async }}\n\n@external(js, \"./x.mjs\", \"sort\")\npure fn sort_with(f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"sortBy\")\npure fn sort_by(@borrowed f: fn() -> Int) -> Int\n\n@external(js, \"./x.mjs\", \"old\")\nfn sort_old(f: fn() -> Int) -> Int uses {{}}\n\n@external(js, \"./x.mjs\", \"each\")\nfn each(f: fn() -> Int) -> Int\n\nfn plain() {{ sort_with(|| 1) }}\n\nfn io() {{ sort_with(roll) }}\n\nfn external() {{ sort_with(random_int) }}\n\nfn old() {{ sort_old(roll) }}\n\nfn allowed() {{ each(random_int) }}\n\nfn borrowed(d: use Dice) {{ sort_by(|| d.roll()) }}\n\nfn kept() {{\n  with d = HostDice {{ sort_with(|| d.roll()) }}\n}}\n\nfn lent() {{\n  with d = HostDice {{ sort_by(|| d.roll()) }}\n}}\n\nfn by_name() {{ sort_with(|| (use Dice).roll()) }}\n\nfn suspends() {{ sort_with(|| wait()) }}\n\nfn pass[R](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ sort_with(f) }}\n\"#))"
 ---
 random_int: fn() -> Int uses { Io, Main.External }
 roll: fn() -> Int uses { Io }
-wait: fn() -> Int uses { Async, Io, Main.External }
+wait: fn() -> Int uses { Async, Main.External }
 sort_with: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
 sort_by: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
 sort_old: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
@@ -18,7 +18,7 @@ borrowed: fn(use Dice) -> Int uses { d }
 kept: fn() -> Int uses { Io }
 lent: fn() -> Int uses { Io }
 by_name: fn() -> Int uses { Dice }
-suspends: fn() -> Int uses { Async, Io, Main.External }
+suspends: fn() -> Int uses { Async, Main.External }
 pass: ∀ R, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
 handler HostDice: use Io
 `@borrowed` BorrowedOnPure { function: "sort_by", form: Keyword }
@@ -68,8 +68,8 @@ sort_with(|| (use Dice).roll()): Dice
 (use Dice).roll(): Dice
 (use Dice).roll: Dice
 use Dice: Dice
-{ sort_with(|| wait()) }: { Async, Io, Main.External }
-sort_with(|| wait()): { Async, Io, Main.External }
-wait(): { Async, Io, Main.External }
+{ sort_with(|| wait()) }: { Async, Main.External }
+sort_with(|| wait()): { Async, Main.External }
+wait(): { Async, Main.External }
 { sort_with(f) }: '0
 sort_with(f): '0

@@ -252,6 +252,9 @@ pub struct TyConData {
 pub struct TyCons {
     arena: Arena<TyConData>,
     tags: ArenaMap<DefId, SmolStr>,
+    /// Async and Io of the Prelude. A set with Async has Io too (`[effect.async]`), which its
+    /// display leaves out.
+    pub(crate) async_io: Option<(DefId, DefId)>,
 }
 
 impl TyCons {
@@ -1028,12 +1031,23 @@ impl fmt::Display for RowDisplay<'_> {
         if self.row.is_empty() {
             return f.write_str("{}");
         }
-        let braces = self.effects && (self.clause || self.row.elems().len() > 1);
+        let implied = self
+            .ty
+            .cons
+            .async_io
+            .filter(|(a, _)| self.row.tags().any(|t| t.def == *a))
+            .map(|(_, io)| io);
+        let hidden = |e: &RowElem| matches!(e, RowElem::Tag(t) if Some(t.def) == implied);
+        let shown = self.row.elems().iter().filter(|e| !hidden(e)).count();
+        let braces = self.effects && (self.clause || shown > 1);
         if braces {
             f.write_str("{ ")?;
         }
         let mut first = true;
         for e in self.row.elems() {
+            if hidden(e) {
+                continue;
+            }
             // The name of an effect inside its provider is the effect (`[type.rules]`): shown
             // once.
             if let RowElem::Cap(c) = e

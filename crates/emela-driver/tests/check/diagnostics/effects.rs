@@ -2097,8 +2097,7 @@ fn host_side_effects() {
         render(&analysis.diagnostics, &analysis.sources, false)
     };
     let main = render_of(
-        r#"import Std.Platform.{Platform}
-import Std.Random.{Random}
+        r#"import Std.Random.{Random, SystemRandom}
 
 @external(js, "./x.mjs", "a")
 fn sin(x: Float) -> Float uses {}
@@ -2119,7 +2118,7 @@ fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
 pure fn declared(f: fn() -> Int uses { Io }) -> Int
 
 fn roll() -> Float {
-  with Platform {
+  with SystemRandom {
     random <- Random
     random.float()
   }
@@ -2128,7 +2127,7 @@ fn roll() -> Float {
 const ROLLED: Float = roll()
 
 fn opened() -> Float uses {} {
-  with Platform {
+  with SystemRandom {
     random <- Random
     random.float()
   }

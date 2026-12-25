@@ -115,7 +115,7 @@ fn taken() -> String uses { ProcessHost }
 ## operation of SystemStdin removes External (`[effect.external]`).
 fn next_line() -> Option[String]
   fails InvalidInput | StdinFailure
-  uses { Async, External, Io, ProcessHost } {
+  uses { Async, External, ProcessHost } {
   wait_line()
   take_line() match {
     0 -> Some(taken())
@@ -129,7 +129,7 @@ fn next_line() -> Option[String]
 ## `next_line` for `read_text`.
 fn rest_text() -> String
   fails InvalidInput | StdinFailure
-  uses { Async, External, Io, ProcessHost } {
+  uses { Async, External, ProcessHost } {
   wait_end()
   take_text() match {
     0 -> taken()

@@ -3,173 +3,157 @@ source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "format!(\"{main}\\n{syntax}\")"
 ---
 warning[W5001]: `uses {}` on an external function is deprecated
-   ╭─[ src/main.emel:5:27 ]
+   ╭─[ src/main.emel:4:27 ]
    │
- 5 │ fn sin(x: Float) -> Float uses {}
+ 4 │ fn sin(x: Float) -> Float uses {}
    │                           ───┬───  
    │                              ╰───── 
 ───╯
    = help: write `pure fn` and remove `uses {}`, or remove `uses {}` if the function reaches the host
 
 error[E5002]: a `pure fn` cannot have a uses clause
-   ╭─[ src/main.emel:8:28 ]
+   ╭─[ src/main.emel:7:28 ]
    │
- 8 │ pure fn with_uses() -> Int uses { ProcessHost }
+ 7 │ pure fn with_uses() -> Int uses { ProcessHost }
    │                            ──────────┬─────────  
    │                                      ╰─────────── 
 ───╯
    = help: remove it
 
 error[E5002]: the uses of external function `with_io` can contain only `Async`, `ProcessHost` and `PageHost`
-    ╭─[ src/main.emel:11:28 ]
+    ╭─[ src/main.emel:10:28 ]
     │
- 11 │ fn with_io() -> Int uses { Io }
+ 10 │ fn with_io() -> Int uses { Io }
     │                            ─┬  
     │                             ╰── 
 ────╯
    = help: `Io` is added to every external function that is not a `pure fn`
 
 warning[W5002]: `@borrowed` has no effect on a parameter of a pure fn
-    ╭─[ src/main.emel:14:17 ]
+    ╭─[ src/main.emel:13:17 ]
     │
- 14 │ pure fn sort_by(@borrowed f: fn() -> Float) -> Int
+ 13 │ pure fn sort_by(@borrowed f: fn() -> Float) -> Int
     │                 ────┬────  
     │                     ╰────── 
 ────╯
    = help: remove `@borrowed`, or declare `sort_by` without `pure` if the callback uses a capability
 
 warning[W5002]: `@borrowed` has no effect on a parameter of a pure fn
-    ╭─[ src/main.emel:17:13 ]
+    ╭─[ src/main.emel:16:13 ]
     │
- 17 │ fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
+ 16 │ fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
     │             ────┬────  
     │                 ╰────── 
 ────╯
    = help: remove `@borrowed`, or remove `uses {}` from `sort_old` if the callback uses a capability
 
 warning[W5001]: `uses {}` on an external function is deprecated
-    ╭─[ src/main.emel:17:48 ]
+    ╭─[ src/main.emel:16:48 ]
     │
- 17 │ fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
+ 16 │ fn sort_old(@borrowed f: fn() -> Float) -> Int uses {}
     │                                                ───┬───  
     │                                                   ╰───── 
 ────╯
    = help: write `pure fn` and remove `uses {}`, or remove `uses {}` if the function reaches the host
 
 error[E4302]: effect `Io` cannot be in the `uses` of a callback of pure fn `declared`, which must be `Pure`
-    ╭─[ src/main.emel:20:21 ]
+    ╭─[ src/main.emel:19:21 ]
     │
- 20 │ pure fn declared(f: fn() -> Int uses { Io }) -> Int
+ 19 │ pure fn declared(f: fn() -> Int uses { Io }) -> Int
     │                     ───────────┬───────────  
     │                                ╰───────────── 
 ────╯
    = help: declare `declared` without `pure`
 
-error[E4301]: constant values cannot use effects `Async`, `Io`
-    ╭─[ src/main.emel:29:23 ]
+error[E4301]: constant values cannot use effect `Io`
+    ╭─[ src/main.emel:28:23 ]
     │
- 29 │ const ROLLED: Float = roll()
+ 28 │ const ROLLED: Float = roll()
     │                       ───┬──  
     │                          ╰──── 
 ────╯
    = note: `Io` comes from `roll`, and a `with` does not remove it
 
-error[E4301]: effects `Async`, `Io` are not declared in `uses`
-    ╭─[ src/main.emel:32:3 ]
+error[E4301]: effect `Io` is not declared in `uses`
+    ╭─[ src/main.emel:31:3 ]
     │
- 32 │ ╭─▶   with Platform {
+ 31 │ ╭─▶   with SystemRandom {
     ┆ ┆   
- 35 │ ├─▶   }
+ 34 │ ├─▶   }
     │ │         
     │ ╰───────── 
 ────╯
-   = note: `Io` comes from `Platform`, and a `with` does not remove it
+   = note: `Io` comes from `SystemRandom`, and a `with` does not remove it
 
 error[E4302]: effect set `R` cannot be in `R` of `twice`, which must be `Pure`
-    ╭─[ src/main.emel:40:63 ]
+    ╭─[ src/main.emel:39:63 ]
     │
- 40 │ fn pass[R](f: fn() -> Float uses { R }) -> Float uses { R } { twice(f) }
+ 39 │ fn pass[R](f: fn() -> Float uses { R }) -> Float uses { R } { twice(f) }
     │                                                               ──┬──  
     │                                                                 ╰──── 
 ────╯
    = help: constrain the effect set with `: Pure`
 
 error[E4302]: capability `random` cannot be in `R` of `twice`, which must be `Pure`
-    ╭─[ src/main.emel:43:7 ]
+    ╭─[ src/main.emel:42:7 ]
     │
- 43 │   _ = twice(|| random.float())
+ 42 │   _ = twice(|| random.float())
     │       ──┬──  
     │         ╰──── 
 ────╯
 
 error[E4302]: capability `random` cannot be used by a callback of pure fn `sort_by`, which must be `Pure`
-    ╭─[ src/main.emel:44:7 ]
+    ╭─[ src/main.emel:43:7 ]
     │
- 44 │   _ = sort_by(|| random.float())
+ 43 │   _ = sort_by(|| random.float())
     │       ───┬───  
     │          ╰───── 
 ────╯
    = help: declare `sort_by` without `pure`
 
 error[E4304]: `Pure` can only constrain effect sets, but `A` is not used in `uses`
-    ╭─[ src/main.emel:47:15 ]
+    ╭─[ src/main.emel:46:15 ]
     │
- 47 │ fn on_type[A: Pure](a: A) -> A { a }
+ 46 │ fn on_type[A: Pure](a: A) -> A { a }
     │               ──┬─  
     │                 ╰─── 
 ────╯
 
 error[E3312]: `Pure` is determined automatically and cannot be implemented
-    ╭─[ src/main.emel:51:6 ]
+    ╭─[ src/main.emel:50:6 ]
     │
- 51 │ impl Box: Pure {}
+ 50 │ impl Box: Pure {}
     │      ─┬─  
     │       ╰─── 
 ────╯
 
-error[E4302]: effects `Async`, `Io` cannot be in `R` of `twice`, which must be `Pure`
-    ╭─[ src/main.emel:54:7 ]
+error[E4302]: effect `Io` cannot be in `R` of `twice`, which must be `Pure`
+    ╭─[ src/main.emel:53:7 ]
     │
- 54 │   _ = twice(roll)
+ 53 │   _ = twice(roll)
     │       ──┬──  
     │         ╰──── 
 ────╯
 
-error[E4302]: effect `Async` may suspend, but callbacks passed to external function `sort_by` must be `Immediate`
-    ╭─[ src/main.emel:55:7 ]
-    │
- 55 │   _ = sort_by(roll)
-    │       ───┬───  
-    │          ╰───── 
-────╯
-
 error[E4302]: effect `Io` cannot be used by a callback of pure fn `sort_by`, which must be `Pure`
-    ╭─[ src/main.emel:55:7 ]
+    ╭─[ src/main.emel:54:7 ]
     │
- 55 │   _ = sort_by(roll)
+ 54 │   _ = sort_by(roll)
     │       ───┬───  
     │          ╰───── 
 ────╯
    = help: declare `sort_by` without `pure`
 
-error[E4302]: effect `Async` may suspend, but callbacks passed to external function `sort_old` must be `Immediate`
-    ╭─[ src/main.emel:56:7 ]
-    │
- 56 │   _ = sort_old(roll)
-    │       ────┬───  
-    │           ╰───── 
-────╯
-
 error[E4302]: effect `Io` cannot be used by a callback of pure fn `sort_old`, which must be `Pure`
-    ╭─[ src/main.emel:56:7 ]
+    ╭─[ src/main.emel:55:7 ]
     │
- 56 │   _ = sort_old(roll)
+ 55 │   _ = sort_old(roll)
     │       ────┬───  
     │           ╰───── 
 ────╯
    = help: remove `uses {}` from `sort_old`
 
-15 errors, 4 warnings
+13 errors, 4 warnings
 
 error[E5005]: `pure` can only be written on an external function
    ╭─[ src/main.emel:1:1 ]

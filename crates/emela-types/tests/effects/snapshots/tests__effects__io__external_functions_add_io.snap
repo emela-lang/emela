@@ -4,8 +4,8 @@ expression: "render_effects(r#\"\neffect Log {\n  fn info(msg: String) -> ()\n}\
 ---
 host_write: fn(String) -> () uses { Io, Main.External }
 host_read: fn(String) -> String uses { Io, ProcessHost, Main.External }
-wait: fn() -> () uses { Async, Io, Main.External }
-wait_back: fn() -> (fn(String) -> () uses { Io, ProcessHost, Main.External }) uses { Async, Io, ProcessHost, Main.External }
+wait: fn() -> () uses { Async, Main.External }
+wait_back: fn() -> (fn(String) -> () uses { Io, ProcessHost, Main.External }) uses { Async, ProcessHost, Main.External }
 fold_case: fn(String) -> String
 old_fold: fn(String) -> String
 take_back: fn() -> (fn(String) -> () uses { Io, Main.External }) uses { Io, Main.External }

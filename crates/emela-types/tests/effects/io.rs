@@ -237,6 +237,72 @@ fn f() -> () uses { Async }
     ));
 }
 
+/// `[effect.async]`: a set with Async has Io, in a uses clause, a function type and the type
+/// arguments of a built-in effect. Io is not shown next to Async, and a call that adds both is
+/// E4301 for Async alone. Io does not have Async.
+#[test]
+fn async_has_io() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+import Std.Task.{Tasks}
+
+@external(js, "./x.mjs", "wait")
+fn host_wait() -> Int uses { Async }
+
+@external(js, "./x.mjs", "say")
+fn host_say() -> Int
+
+effect Host {
+  suspend fn wait() -> Int
+}
+
+effect Voice {
+  fn say() -> Int
+}
+
+handler JsHost: Host {
+  fn wait() { host_wait() }
+}
+
+handler JsVoice: Voice {
+  fn say() { host_say() }
+}
+
+fn wait() {
+  with JsHost {
+    host <- Host
+    host.wait()
+  }
+}
+
+fn say() {
+  with JsVoice {
+    voice <- Voice
+    voice.say()
+  }
+}
+
+fn both() { wait() + say() }
+
+fn declared() -> Int uses { Async } { wait() + say() }
+
+fn takes(f: fn() -> Int uses { Async }) -> Int uses { Async } { f() }
+
+fn gives() { takes(|| say()) + takes(|| wait()) }
+
+fn starts(tasks: use Tasks[{}, { Async }]) { tasks.start(|| say()) }
+
+fn io_only() -> Int uses { Io } { wait() }
+
+fn nothing() -> Int uses {} { wait() }
+
+fn takes_io(f: fn() -> Int uses { Io }) -> Int uses { Io } { f() }
+
+fn too_much() { takes_io(|| wait()) }
+"#
+    ));
+}
+
 /// `[type.effect-bound]`: a set given to `R: Pure` has host kinds only (E4302). An effect that is
 /// not Immediate is reported for Pure too, a Pure set satisfies Immediate, and an Immediate one
 /// does not satisfy Pure. Pure on another type parameter is E4304, and an impl of it E3312.
@@ -387,27 +453,27 @@ fn reaches(f: fn() -> Int uses { Io }, @borrowed g: fn() -> Int) -> Int
 }
 
 /// `[task]`: a task that reaches the host has Io in its R, which the Spawn or the group must have,
-/// and the note names where Io comes from.
+/// itself or by Async, and the note names where Io comes from.
 #[test]
 fn tasks_that_reach_the_host() {
     insta::assert_snapshot!(render_effects(&format!(
         r#"import Std.Task.{{Spawn, Task, Tasks}}
 {RANDOM}
-fn small() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{
+fn small() -> () uses {{ Spawn[{{}}, {{}}] }} {{
   spawn <- Spawn
   spawn.start(|| {{
     _ = roll()
   }})
 }}
 
-fn enough() -> () uses {{ Spawn[{{}}, {{ Async, Io }}] }} {{
+fn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{
   spawn <- Spawn
   spawn.start(|| {{
     _ = roll()
   }})
 }}
 
-fn grouped() -> () uses {{ Async }} {{
+fn grouped() -> () uses {{}} {{
   with g = Tasks {{
     _ = g.start(|| roll())
   }}

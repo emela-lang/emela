@@ -372,6 +372,7 @@ pub struct TyTable {
 impl TyTable {
     pub fn new(program: &Program) -> Self {
         let mut cons = TyCons::new();
+        cons.async_io = program.prelude_def("Async").zip(program.prelude_def("Io"));
         let mut by_def = ArenaMap::default();
         let mut def_of = ArenaMap::default();
         let bool_def = program.prelude_def("Bool");
@@ -848,6 +849,14 @@ impl TyTable {
         row
     }
 
+    /// Adds Io to `row` when `effect`, just added, is Async: every wait that Async stands for
+    /// reaches the host, so a set with Async has Io (`[effect.async]`).
+    fn add_implied_io(&self, effect: DefId, row: &mut Row) {
+        if let Some((_, io)) = self.cons.async_io.filter(|(a, _)| *a == effect) {
+            row.insert(RowElem::Tag(Tag::new(io)));
+        }
+    }
+
     /// The set of a `uses` clause. Effects become tags, set type parameters `RowElem::Bound`.
     pub(crate) fn lower_effect_set(
         &self,
@@ -869,6 +878,7 @@ impl TyTable {
                     {
                         row.insert(RowElem::Tag(tag));
                     }
+                    self.add_implied_io(def, &mut row);
                 }
                 DefKind::TypeParam => {
                     let Some(i) = scope.params.iter().position(|&p| p == def) else {
@@ -1269,7 +1279,11 @@ impl TyTable {
             (DefKind::Error, SetKind::Errors) => Row::tag(def),
             (DefKind::Effect, SetKind::Effects) => {
                 match self.effect_tag(program, scope, def, args, span, None, diags) {
-                    Some(tag) => Row::of_tag(tag),
+                    Some(tag) => {
+                        let mut row = Row::of_tag(tag);
+                        self.add_implied_io(def, &mut row);
+                        row
+                    }
                     None => Row::empty(),
                 }
             }
