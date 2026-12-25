@@ -6,7 +6,7 @@ use emela_core::build::*;
 use emela_core::*;
 
 /// An external function calling the host function `path` (a global reference). With `suspends`,
-/// it is an external function that waits.
+/// it is an `@external suspend fn`.
 pub fn external(
     m: &mut Module,
     name: &str,

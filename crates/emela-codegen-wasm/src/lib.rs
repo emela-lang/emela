@@ -163,7 +163,7 @@ pub enum WasmErrorKind {
     Unsupported,
     /// An external function reachable from the entry takes or returns a callback (E5201).
     Callback,
-    /// An external function that waits with `@external(wasm, ...)`. WASM reports it
+    /// A `suspend fn` external function with `@external(wasm, ...)`. WASM reports it
     /// without a code (`[target.wasm.external]`).
     SuspendExternal,
     /// A bug in the compiler (the IR failed a verifier, ...).

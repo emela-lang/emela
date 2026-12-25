@@ -673,7 +673,7 @@ fn build_target_from_pome_toml() {
     );
 }
 
-/// The host side of [`HOST_EMEL`]: external functions that wait written against `emela.h`
+/// The host side of [`HOST_EMEL`]: `suspend fn` external functions written against `emela.h`
 /// (spec 12.6).
 const HOST_C: &str = r#"#define _POSIX_C_SOURCE 200809L
 #include <pthread.h>
@@ -804,34 +804,34 @@ import Std.Clock.{SystemClock}
 import Std.Task.{Task}
 
 @external(c, "./host.c", "host_double")
-fn host_double(n: Int, ms: Int) -> Int uses { Async }
+suspend fn host_double(n: Int, ms: Int) -> Int
 
 @external(c, "./host.c", "host_greet")
-fn host_greet(name: String) -> String uses { Async }
+suspend fn host_greet(name: String) -> String
 
 @external(c, "./host.c", "host_threaded")
-fn host_threaded(n: Int) -> Int uses { Async }
+suspend fn host_threaded(n: Int) -> Int
 
 @external(c, "./host.c", "host_twice")
-fn host_twice() -> Int uses { Async }
+suspend fn host_twice() -> Int
 
 @external(c, "./host.c", "host_twice_later")
-fn host_twice_later() -> Int uses { Async }
+suspend fn host_twice_later() -> Int
 
 @external(c, "./host.c", "host_broken")
-fn host_broken() -> Int uses { Async }
+suspend fn host_broken() -> Int
 
 @external(c, "./host.c", "host_forgotten")
-fn host_forgotten() -> () uses { Async }
+suspend fn host_forgotten() -> ()
 
 @external(c, "./host.c", "host_keep")
-fn host_keep() -> Int uses { Async }
+suspend fn host_keep() -> Int
 
 @external(c, "./host.c", "host_again_later")
-fn host_again_later() -> Int uses { Async }
+suspend fn host_again_later() -> Int
 
 @external(c, "./host.c", "host_again_threaded")
-fn host_again_threaded() -> Int uses { Async }
+suspend fn host_again_threaded() -> Int
 
 effect Host {
   suspend fn double(n: Int, ms: Int) -> Int
@@ -1392,25 +1392,25 @@ pure fn host_huge() -> Bytes
 pure fn host_release() -> ()
 
 @external(c, "./host.c", "host_held")
-fn host_held() -> String uses { Async }
+suspend fn host_held() -> String
 
 @external(c, "./host.c", "host_reverse_now")
-fn host_reverse_now(b: Bytes) -> Bytes uses { Async }
+suspend fn host_reverse_now(b: Bytes) -> Bytes
 
 @external(c, "./host.c", "host_reverse_threaded")
-fn host_reverse_threaded(b: Bytes) -> Bytes uses { Async }
+suspend fn host_reverse_threaded(b: Bytes) -> Bytes
 
 @external(c, "./host.c", "host_hold")
-fn host_hold(b: Bytes, s: String) -> () uses { Async }
+suspend fn host_hold(b: Bytes, s: String) -> ()
 
 @external(c, "./host.c", "host_null_now")
-fn host_null_now() -> Bytes uses { Async }
+suspend fn host_null_now() -> Bytes
 
 @external(c, "./host.c", "host_huge_later")
-fn host_huge_later() -> Bytes uses { Async }
+suspend fn host_huge_later() -> Bytes
 
 @external(c, "./host.c", "host_bytes_for_string")
-fn host_bytes_for_string() -> String uses { Async }
+suspend fn host_bytes_for_string() -> String
 
 effect Host {
   suspend fn reverse_now(b: Bytes) -> Bytes

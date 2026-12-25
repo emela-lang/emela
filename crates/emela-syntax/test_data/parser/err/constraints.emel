@@ -19,7 +19,7 @@ trait Fine { fn bodyless(self) -> Int }
 @external(js, "okExternal")
 fn ok_external(x: Int) -> Int
 @external(wasm, "env", "ok_suspend")
-suspend fn old_suspend() -> ()
+suspend fn ok_suspend() -> ()
 effect Store {
   fn get(key: String) -> String uses { Db }
   fn put(key: String) -> () fails Full uses { Db, Clock }

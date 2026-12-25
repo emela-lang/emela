@@ -619,7 +619,7 @@ proptest! {
     }
 }
 
-/// `uses {}` on an external function is rewritten as `pure fn`, together
+/// `uses {}` on an external function that is not a `suspend fn` is rewritten as `pure fn`, together
 /// with `use {}` (E1404), and the output has nothing left to rewrite (`[fmt.signature]`,
 /// `[fmt.io]`). `@borrowed` stays. A clause with a comment inside is not rewritten.
 #[test]
@@ -639,7 +639,7 @@ fn uses_nothing_external_is_rewritten_as_pure_fn() {
         "@external(js, \"a\")\n# a\npure fn a() -> Int # b\n# c\n# d\n\nfn b() { 1 }\n"
     );
     for kept in [
-        "@external(js, \"a\")\nfn a() -> Int uses { Async }\n",
+        "@external(js, \"a\")\nsuspend fn a() -> Int uses {}\n",
         "@external(js, \"a\")\nfn a() -> Int uses { ProcessHost }\n",
         "@external(js, \"a\")\npure fn a() -> Int uses {}\n",
         "fn a() -> Int uses {} { 1 }\n",

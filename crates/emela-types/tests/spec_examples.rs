@@ -1226,7 +1226,7 @@ fn callers() {  # 補
 }
 
 /// 8.1 suspend fn operations, 8.4 their implementations, 8.7
-/// Async. SystemClock calls an external function that waits, so it depends on Async, and Async remains in the R
+/// Async. SystemClock calls an `@external suspend fn`, so it depends on Async, and Async remains in the R
 /// of `with SystemClock`. InstantClock, which does not wait, does not require Async.
 #[test]
 fn spec_8_4_suspend_and_async() {
@@ -1240,7 +1240,7 @@ effect Clock {
 }
 
 @external(js, "setTimeout")  # 補
-fn set_timeout(ms: Int) -> () uses { Async }
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "Date.now")  # 補
 fn date_now() -> Instant
@@ -1267,7 +1267,7 @@ fn instant() { with InstantClock { nap() } }  # 補
     ));
 }
 
-/// 9.5 The bound `R: Immediate` on effects. 12.1 external function that waits requires Async.
+/// 9.5 The bound `R: Immediate` on effects. 12.1 `@external suspend fn` requires Async.
 #[test]
 fn spec_9_5_immediate() {
     insta::assert_snapshot!(render_bodies(
@@ -1284,7 +1284,7 @@ fn update[A, R: Immediate](
 
 @external(js, "./http_ffi.mjs", "fetchText")
 @external(wasm, "wasi:http/client", "fetch")
-fn fetch_text(url: String) -> String uses { Async }
+suspend fn fetch_text(url: String) -> String
 
 fn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補
 "#

@@ -10,7 +10,7 @@
 //! defects (spec 12.5), lone surrogates in strings received from the host are replaced with
 //! U+FFFD (spec 12.5), an unsigned integer received from the host is checked to be in the range of
 //! its type, and a Bytes received from the host is checked to be a `Uint8Array` and copied
-//! (`[target.js.value]`). The wrapper for an external function that waits is a generator that awaits the
+//! (`[target.js.value]`). The wrapper for an `@external suspend fn` is a generator that awaits the
 //! Promise the host returns, passing an AbortSignal as the last argument (spec 12.2).
 
 use emela_core::{
@@ -229,7 +229,7 @@ impl Emitter<'_> {
     /// (lowering already reports functions reachable from the entry, so only unreachable ones get
     /// here).
     ///
-    /// The wrapper of an external function that waits (`Function::suspends`) is a generator: it awaits
+    /// The wrapper of an `@external suspend fn` (`Function::suspends`) is a generator: it awaits
     /// the host function's return value (a Promise) with `yield $await(…)` and converts the
     /// resolved value by the same rules as a return value. On rejection, the driver turns the
     /// reason into a defect with `$foreign` and throws it at the waiting point (spec 12.5).

@@ -162,7 +162,7 @@ fn sleep(h: Local, clock: EffectId, ms: i32) -> Expr {
     call_op(var(h), clock, 0, vec![int(ms)], false, true)
 }
 
-/// An external function that waits and resolves with its argument.
+/// An `@external suspend fn` that resolves with its argument.
 fn resolve(m: &mut Module) -> FnId {
     external(
         m,
@@ -174,13 +174,13 @@ fn resolve(m: &mut Module) -> FnId {
     )
 }
 
-/// An external function that waits whose Promise never settles (the harness defines it).
+/// An `@external suspend fn` whose Promise never settles (the harness defines it).
 fn never(m: &mut Module) -> FnId {
     external(m, "never", "hostNever", vec![], TypeId::INT, true)
 }
 
 /// An external function calling the host function `path` (a global reference). With `suspends`,
-/// it is an external function that waits.
+/// it is an `@external suspend fn`.
 fn external(
     m: &mut Module,
     name: &str,
@@ -361,7 +361,7 @@ fn failing_operation_fails_at_the_call() {
 
 #[test]
 fn external_promises_are_awaited() {
-    // external function that waits awaits the Promise the host returns (spec 12.2).
+    // `@external suspend fn` awaits the Promise the host returns (spec 12.2).
     let mut m = Module::new();
     let resolve = external(
         &mut m,

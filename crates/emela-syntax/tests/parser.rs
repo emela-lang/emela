@@ -154,6 +154,10 @@ fn pure_fn() {
             "@external(js, \"a\")\npure fn f() -> Int { 1 }\n",
             "`pure` can only be written on an external function",
         ),
+        (
+            "@external(js, \"a\")\npure suspend fn f() -> Int\n",
+            "an external `suspend fn` cannot be `pure`",
+        ),
     ] {
         let parsed = parse(src);
         let d = parsed

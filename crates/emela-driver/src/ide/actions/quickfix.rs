@@ -58,9 +58,6 @@ pub(super) fn quickfixes(
                 guard_after_if(tree.syntax(), span.range)
             }
             Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
-            Some(c) if c == DiagnosticCode::TopLevelSuspend.as_str() => {
-                top_level_suspend(tree.syntax(), span.range)
-            }
             Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
             Some(code::SUSPEND_IMPL) => super::handlers::suspend_impl(
@@ -205,58 +202,6 @@ fn uses_nothing_external(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
             (TextRange::new(start, range.end()), String::new()),
         ],
     ))
-}
-
-/// `suspend fn f() -> Int` -> `fn f() -> Int uses { Async }` (E1407, `[lsp.code-action]`). The
-/// diagnostic points at `suspend`. On a fn with a body, whose R tells whether it waits, only
-/// `suspend` is removed. Not offered on a pure fn, which has no uses clause.
-fn top_level_suspend(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
-    let suspend = root
-        .descendants_with_tokens()
-        .filter_map(|e| e.into_token())
-        .find(|t| t.kind() == SyntaxKind::SUSPEND_KW && t.text_range() == range)?;
-    let node = suspend.parent()?;
-    let child = |kind| node.children().find(|n| n.kind() == kind);
-    let next = std::iter::successors(suspend.next_token(), |t| t.next_token())
-        .find(|t| !t.kind().is_trivia())?;
-    let mut edits = vec![(
-        TextRange::new(range.start(), next.text_range().start()),
-        String::new(),
-    )];
-    if child(SyntaxKind::BLOCK_EXPR).is_some() {
-        return Some(("Remove `suspend`".to_owned(), edits));
-    }
-    if child(SyntaxKind::PURE_MARK).is_some() {
-        return None;
-    }
-    match child(SyntaxKind::USES_CLAUSE) {
-        Some(clause) => {
-            let set = clause
-                .children()
-                .find(|n| n.kind() == SyntaxKind::EFFECT_SET)?;
-            let brace = set
-                .children_with_tokens()
-                .filter_map(|e| e.into_token())
-                .find(|t| t.kind() == SyntaxKind::L_BRACE)?;
-            let empty = set.children().next().is_none();
-            let text = if empty { " Async " } else { " Async," };
-            edits.push((TextRange::empty(brace.text_range().end()), text.to_owned()));
-        }
-        None => {
-            let end = node.children().last()?.text_range().end();
-            let mut clause = " uses { Async }".to_owned();
-            // After a return type `fn(A) -> B`, the clause would be that of the function type.
-            if let Some(ret) = child(SyntaxKind::RET_TYPE)
-                .and_then(|r| r.children().last())
-                .filter(|t| t.kind() == SyntaxKind::FN_TYPE && t.text_range().end() == end)
-            {
-                edits.push((TextRange::empty(ret.text_range().start()), "(".to_owned()));
-                clause.insert(0, ')');
-            }
-            edits.push((TextRange::empty(end), clause));
-        }
-    }
-    Some(("Write `uses { Async }`".to_owned(), edits))
 }
 
 /// `Some(x) if x > 0` -> `Some(x) where x > 0` (W1401, `[lsp.code-action]`). The diagnostic
