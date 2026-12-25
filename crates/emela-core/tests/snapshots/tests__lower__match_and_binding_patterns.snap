@@ -1,6 +1,5 @@
 ---
 source: crates/emela-core/tests/lower.rs
-assertion_line: 343
 expression: dump(&m)
 ---
 enum Shape {
@@ -322,11 +321,6 @@ enum Std.Generator.Step[A, B] {
 
 error enum Std.Generator.Break {
   Break
-}
-
-enum Std.Seq.Flow[A, B] {
-  Continue(A)
-  Stop(B)
 }
 
 enum Std.Exit.Exit[A, B] {

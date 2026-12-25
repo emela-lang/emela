@@ -6,13 +6,6 @@
 
 import Std.Generator.{Generator, Yield, Yielded, Done}
 
-## Whether a fold goes on (`Continue`) or stops with a result (`Stop`).
-pub enum Flow[S, T] {
-  Continue(S)
-  Stop(T)
-}
-  derive Eq, Show
-
 ## The elements of `xs`, in order.
 pub fn from_list[A](xs: List[A]) -> () uses { Yield[A, ()] } {
   xs match {
@@ -54,35 +47,6 @@ pub fn take[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }, n: Int) -
           }
           Done(_) -> ()
         }
-      }
-    }
-  }
-}
-
-## The elements before the first for which `keep` is False.
-pub fn take_while[A, E, R](
-  seq: fn() -> () fails E uses { Yield[A, ()], R },
-  keep: fn(A) -> Bool,
-) -> ()
-  fails E
-  uses { Yield[A, ()], R } {
-  for x <- seq() {
-    if keep(x) { yield x } else { break }
-  }
-}
-
-## Each element with its position, from 0.
-pub fn enumerate[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }) -> ()
-  fails E
-  uses { Yield[(Int, A), ()], R } {
-  with g = Generator(|_: ()| seq()) {
-    loop step(i: 0) {
-      g.next(()) match {
-        Yielded(x) -> {
-          yield (i, x)
-          step(i + 1)
-        }
-        Done(_) -> ()
       }
     }
   }
@@ -147,28 +111,6 @@ pub fn fold[A, S, E, R](
       g.next(()) match {
         Yielded(x) -> step(f(acc, x))
         Done(_)    -> acc
-      }
-    }
-  }
-}
-
-## Folds from the front until `f` stops: `Stop(t)` when it does, and `Continue` with the last
-## state when the sequence ends.
-pub fn fold_until[A, S, T, E, R](
-  seq: fn() -> () fails E uses { Yield[A, ()], R },
-  init: S,
-  f: fn(S, A) -> Flow[S, T],
-) -> Flow[S, T]
-  fails E
-  uses { R } {
-  with g = Generator(|_: ()| seq()) {
-    loop step(acc: init) {
-      g.next(()) match {
-        Yielded(x) -> f(acc, x) match {
-          Continue(next) -> step(next)
-          Stop(t)        -> Stop(t)
-        }
-        Done(_) -> Continue(acc)
       }
     }
   }

@@ -108,11 +108,10 @@ fn main() {
     }
   }
   dbg(Seq.to_list(|| Seq.take(|| Seq.map(|| forever(), |x: Int| x * x), 4)))
-  dbg(Seq.fold(|| Seq.take_while(|| forever(), |x: Int| x < 5), 0, |a: Int, b: Int| a + b))
+  dbg(Seq.fold(|| Seq.take(|| forever(), 5), 0, |a: Int, b: Int| a + b))
   dbg(Seq.find(forever, |x: Int| x > 6))
   dbg(Seq.to_list(|| Seq.scan(|| lines(4), 0, |a: Int, b: Int| a + b)))
   dbg(Seq.to_list(|| Seq.filter(|| lines(4), |a: Int| a > 1)))
-  for (i, x) <- Seq.enumerate(|| lines(2)) { dbg((i, x)) }
   for a <- lines(2) {
     for b <- lines(2) {
       if b == 1 { break }

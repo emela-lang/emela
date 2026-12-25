@@ -30,10 +30,6 @@ Some(7)
 "close a4"
 [2, 3]
 "open a2"
-(0, 0)
-(1, 1)
-"close a2"
-"open a2"
 "open a2"
 (0, 0)
 "close a2"
