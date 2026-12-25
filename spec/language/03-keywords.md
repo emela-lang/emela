@@ -1,6 +1,6 @@
 # 3. Reserved words and attributes `[kw]`
 
-There are 26 reserved words, and none of them can be used as an identifier in any position. In addition, there are words that have meaning only in specific positions, and words reserved for the future.
+There are 27 reserved words, and none of them can be used as an identifier in any position. In addition, there are words that have meaning only in specific positions, and words reserved for the future.
 
 ## 3.1 Reserved words `[kw.reserved]`
 
