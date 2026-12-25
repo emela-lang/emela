@@ -105,6 +105,7 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::BytesToList => "$bytesToList",
         Builtin::BytesSize => "$bytesSize",
         Builtin::BytesGet => "$bytesGet",
+        Builtin::BytesGetOr => "$bytesGetOr",
         Builtin::BytesSlice => "$bytesSlice",
         Builtin::BytesConcat => "$bytesConcat",
         Builtin::BytesEncodeUtf8 => "$bytesEncodeUtf8",
@@ -151,6 +152,7 @@ mod tests {
             Builtin::ArrayGetOr,
             Builtin::ArrayLoadUnchecked,
             Builtin::ArrayMapRange,
+            Builtin::BytesGetOr,
         ];
         let replaced = [Builtin::ShowNested];
         for &op in Builtin::ALL

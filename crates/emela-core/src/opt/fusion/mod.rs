@@ -14,7 +14,8 @@
 //! laws where they will be inserted. [`run`] iterates that table, so the registry order *is* the
 //! pipeline order; the order is fixed because
 //!
-//! - `option_or` and `array_get_match` match the same `Array.get` and do not overlap;
+//! - `option_or` and `array_get_match` match the same `Array.get` and do not overlap, and so do
+//!   `bytes_option_or` and `bytes_get_match` with `Bytes.get`;
 //! - `map_map`, `fold_map` and `filter_map` build the call (`List.map(xs, λx. g(f x))`,
 //!   `List.fold(xs, init, λa, x. g(a, f x))`) that `range_fold` and `range_map` fuse next, so they
 //!   come before the range laws and a range pipeline is fused completely in one sweep;
@@ -113,6 +114,10 @@ pub struct Laws {
     pub option_or: bool,
     /// `match Array.get(a, i) { … }` to a bounds test and a load.
     pub array_get_match: bool,
+    /// `Option.or(Bytes.get(b, i), d)` to `BytesGetOr`.
+    pub bytes_option_or: bool,
+    /// `match Bytes.get(b, i) { … }` to a `match` on a `BytesGetOr`.
+    pub bytes_get_match: bool,
     /// `List.map(List.map(xs, f), g)` to one traversal. Off in [`Laws::default`] (D3/PR-030).
     pub map_map: bool,
     /// `List.fold(List.map(xs, f), init, g)` to one traversal. Off in [`Laws::default`]
@@ -156,6 +161,8 @@ impl Laws {
         Self {
             option_or: true,
             array_get_match: true,
+            bytes_option_or: true,
+            bytes_get_match: true,
             map_map: true,
             fold_map: true,
             filter_map: true,
@@ -180,6 +187,8 @@ impl Laws {
         Self {
             option_or: false,
             array_get_match: false,
+            bytes_option_or: false,
+            bytes_get_match: false,
             map_map: false,
             fold_map: false,
             filter_map: false,
@@ -204,6 +213,8 @@ impl Laws {
         match id {
             LawId::OptionOr => self.option_or,
             LawId::ArrayGetMatch => self.array_get_match,
+            LawId::BytesOptionOr => self.bytes_option_or,
+            LawId::BytesGetMatch => self.bytes_get_match,
             LawId::MapMap => self.map_map,
             LawId::FoldMap => self.fold_map,
             LawId::FilterMap => self.filter_map,

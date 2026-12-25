@@ -53,6 +53,10 @@ pub enum LawId {
     OptionOr,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` to a bounds test and a load.
     ArrayGetMatch,
+    /// `Option.or(Bytes.get(b, i), d)` to the internal `BytesGetOr`.
+    BytesOptionOr,
+    /// `match Bytes.get(b, i) { Some(x) -> …; None -> … }` to a `match` on a `BytesGetOr`.
+    BytesGetMatch,
     /// `List.map(List.map(xs, f), g)` to one traversal.
     MapMap,
     /// `List.fold(List.map(xs, f), init, g)` to one traversal.
@@ -97,6 +101,8 @@ impl LawId {
         match self {
             Self::OptionOr => "option_or",
             Self::ArrayGetMatch => "array_get_match",
+            Self::BytesOptionOr => "bytes_option_or",
+            Self::BytesGetMatch => "bytes_get_match",
             Self::MapMap => "map_map",
             Self::FoldMap => "fold_map",
             Self::FilterMap => "filter_map",
@@ -219,6 +225,48 @@ pub(super) const LAWS: &[Law] = &[
         budget: "None: the bounds test and the load replace one call and one match; the \
                  expression does not grow with the site count.",
         measures: "Stats::array_get_match; matmul (most of its Some allocations).",
+    },
+    Law {
+        id: LawId::BytesOptionOr,
+        stage: Stage::Sweep(super::option::bytes_option_or),
+        theory: "Option fusion: Bytes.get makes an Option only for the caller to take the byte or \
+                 a default, and the two can be one operation (plan §2.2).",
+        equation: "Option.or(Bytes.get(b, i), d) → Bytes.get_or(b, i, d)",
+        preconditions: "The callee is the core Option.or; the call neither fails nor suspends; its \
+                        first argument is a direct Bytes.get(b, i).",
+        postconditions: "The result is the byte at i, or d when i is out of range. b, i and d are \
+                         evaluated once each, in that order; d is evaluated even when i is in \
+                         range. No Some is made.",
+        preserves: "Evaluation order, effects, failures, suspension points and drop points. The \
+                    Some the original call made is not observable.",
+        deopt: "Any other call shape (an indirect call, a user's or), a Bytes.get bound to a name \
+                first, and a failing or suspending callee.",
+        budget: "None: the rewrite replaces one call by one builtin and does not grow the \
+                 expression.",
+        measures: "Stats::bytes_option_or; a loop that reads a Bytes one byte at a time.",
+    },
+    Law {
+        id: LawId::BytesGetMatch,
+        stage: Stage::Sweep(super::option::bytes_get_match),
+        theory: "Option fusion: a match on Bytes.get tests only the bounds, and a byte is 0 to \
+                 255, so a read that gives -1 out of range tells the two arms apart (plan §2.2).",
+        equation: "match Bytes.get(b, i) { Some(x) -> e1; None -> e2 } → \
+                   match Bytes.get_or(b, i, -1) { -1 -> e2; x -> e1 } (Some(_) becomes _)",
+        preconditions: "The scrutinee is a direct Bytes.get(b, i); the arms are exactly one \
+                        Some(x) or Some(_) and one None, unguarded, in either order; their bodies \
+                        have the same type, or one of them never returns.",
+        postconditions: "b and i are evaluated once each, in that order, before the test; the Some \
+                         arm's body sees the byte; the None arm's body runs when i < 0 or \
+                         i >= Bytes.size(b). The Some wrapper is not made.",
+        preserves: "Evaluation order, effects, failures of the scrutinee and both bodies, \
+                    suspension points and drop points.",
+        deopt: "A match on a let-bound scrutinee, any other pattern shape, and a guarded arm, as \
+                for array_get_match. Bodies of two types, such as two functions of which one may \
+                fail: the type of a match is that of its first arm that returns, and None comes \
+                first here.",
+        budget: "None: the expression grows by the literal -1.",
+        measures: "Stats::bytes_get_match; Bytes.decode_utf8, and a loop that reads a Bytes one \
+                   byte at a time.",
     },
     Law {
         id: LawId::MapMap,

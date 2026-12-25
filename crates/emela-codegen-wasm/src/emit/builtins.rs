@@ -123,6 +123,23 @@ impl<'m> Builder<'m> {
             }
             BytesFromList => self.option_call(cx, ins, dst, args, "bytes_from_list"),
             BytesGet => self.option_call(cx, ins, dst, args, "bytes_get"),
+            // The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`.
+            BytesGetOr => {
+                // Unsigned, so a negative index is above every size too.
+                self.operand(cx, ins, &args[1]);
+                self.operand(cx, ins, &args[0]);
+                ins.i32_load(mem(HDR, 4));
+                ins.i32_lt_u();
+                ins.if_(BlockType::Result(ValType::I32));
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[1]);
+                ins.i32_add();
+                ins.i32_load8_u(mem(HDR + 4, 1));
+                ins.else_();
+                self.operand(cx, ins, &args[2]);
+                ins.end();
+                self.assign(cx, ins, dst, Repr::I32);
+            }
             BytesToList | BytesSlice | BytesConcat => {
                 for a in args {
                     self.operand(cx, ins, a);

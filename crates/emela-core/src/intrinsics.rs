@@ -258,6 +258,11 @@ pub enum Builtin {
     /// its type, so it stops the call at the first one, and the array is released with the
     /// elements already written. The type arguments are the element type and the type of `f`.
     ArrayMapRange,
+    /// `Bytes.get_or(b, index, d)`: the byte at `index`, or `d`. What the Core IR passes that fuse
+    /// `Option.or` and a `match` on `Bytes.get(b, index)` make (`opt::fusion::option`). Every
+    /// argument is evaluated once, in `b`, `index`, `d` order, and `d` is evaluated even when
+    /// `index` is in range.
+    BytesGetOr,
 }
 
 /// `@intrinsic` declarations (module name, function name) that lowering maps as runtime handlers.
@@ -681,6 +686,7 @@ impl Builtin {
                     Array(&Param(0)),
                 )
             },
+            Builtin::BytesGetOr => info(Some("$Bytes"), "get_or", &[Bytes, Int, Int], Int),
         }
     }
 

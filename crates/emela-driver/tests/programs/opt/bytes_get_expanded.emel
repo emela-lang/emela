@@ -1,0 +1,30 @@
+# `bytes_get_fused.emel` with each read bound to a name before it is taken apart, so that the
+# `Option` is made.
+
+import Std.Bytes.{Bytes}
+
+fn sum(b: Bytes, i: Int, acc: Int) -> Int {
+  read = Bytes.get(b, i)
+  read match {
+    Some(x) -> sum(b, i + 1, acc + x)
+    None    -> acc
+  }
+}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  read = Bytes.get(b, i)
+  read match {
+    Some(x) -> x
+    None    -> d
+  }
+}
+
+fn main() {
+  b = Bytes.encode_utf8("aé")
+  dbg(sum(b, 0, 0))
+  dbg(sum(b, -1, 0))
+  dbg(get_or(b, 0, -1))
+  dbg(get_or(b, 2, -1))
+  dbg(get_or(b, 3, -1))
+  dbg(get_or(b, -1, -1))
+}

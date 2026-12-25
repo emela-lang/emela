@@ -276,6 +276,9 @@ int64_t em_lushr(int64_t a, int32_t by);
 
 /* ---- Builtins (arguments borrowed, results owned) ---- */
 
+/* A String or a Bytes is an EM_KIND_STRING object: the byte length, then the bytes and a NUL. */
+#define EM_STR_LEN(s) ((size_t)(s)->slots[0].l)
+#define EM_STR_BYTES(s) ((char *)&(s)->slots[1])
 int32_t em_str_eq(em_ref a, em_ref b);
 /* Code point order (the same as UTF-8 byte order): negative, 0 or positive. */
 int32_t em_str_cmp(em_ref a, em_ref b);
@@ -307,6 +310,11 @@ em_ref em_string_ascii_upper(em_ref s);
 em_ref em_bytes_from_list(em_ref xs);
 em_ref em_bytes_to_list(em_ref b);
 em_ref em_bytes_get(em_ref b, int32_t index);
+/* The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, index)`. */
+static inline int32_t em_bytes_get_or(em_ref b, int32_t index, int32_t d) {
+  if (index < 0 || (size_t)index >= EM_STR_LEN(b)) return d;
+  return (unsigned char)EM_STR_BYTES(b)[index];
+}
 em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
 em_ref em_bytes_concat(em_ref parts);
 /* The same object, owned once more: `encode_utf8`, and `decode_utf8` of bytes already checked. */

@@ -62,6 +62,52 @@ fn main() {
 }
 ";
 
+/// `Option.or(Bytes.get(b, i), d)`, the left-hand side of `bytes_option_or`.
+const BYTES_OPTION_OR_INPUT: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), d)
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
+/// `match Bytes.get(b, i) { Some(x) -> …; None -> … }`, the left-hand side of `bytes_get_match` and
+/// the hand-written expansion of `bytes_option_or`.
+const BYTES_GET_MATCH_INPUT: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None -> d
+  }
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
+/// The hand-written expansion of `bytes_get_match`: no byte is negative, so `-1` stands for `None`.
+const BYTES_GET_MATCH_EXPANSION: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), -1) match {
+    -1 -> d
+    x -> x
+  }
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
 /// `List.fold(List.range(lo, hi), init, f)`, the left-hand side of `range_fold`.
 ///
 /// This is the driver's mutation pair `range_fused.emel` / `range_expanded.emel`.
@@ -257,7 +303,7 @@ struct Case {
 }
 
 /// The cases, one per implemented law, in pipeline order.
-const CASES: [Case; 15] = [
+const CASES: [Case; 17] = [
     Case {
         id: LawId::OptionOr,
         input: OPTION_OR_INPUT,
@@ -271,6 +317,20 @@ const CASES: [Case; 15] = [
         entry: "get_or",
         fused: &["@$Array.load_unchecked", "@Std.Array.size"],
         expansion: None,
+    },
+    Case {
+        id: LawId::BytesOptionOr,
+        input: BYTES_OPTION_OR_INPUT,
+        entry: "get_or",
+        fused: &["@$Bytes.get_or"],
+        expansion: Some(BYTES_GET_MATCH_INPUT),
+    },
+    Case {
+        id: LawId::BytesGetMatch,
+        input: BYTES_GET_MATCH_INPUT,
+        entry: "get_or",
+        fused: &["@$Bytes.get_or"],
+        expansion: Some(BYTES_GET_MATCH_EXPANSION),
     },
     Case {
         id: LawId::MapMap,
@@ -414,6 +474,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
@@ -439,6 +501,8 @@ fn counter(stats: Stats, id: LawId) -> u32 {
     match id {
         LawId::OptionOr => stats.option_or,
         LawId::ArrayGetMatch => stats.array_get_match,
+        LawId::BytesOptionOr => stats.bytes_option_or,
+        LawId::BytesGetMatch => stats.bytes_get_match,
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
