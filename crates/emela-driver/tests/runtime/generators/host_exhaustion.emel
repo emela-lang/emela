@@ -3,6 +3,7 @@ import Std.Generator.{Generator}
 import Std.Task
 import Std.Queue.{Queue, QueueClosed}
 
+@external(c, "./never.c", "emela_test_never")
 @external(js, "data:text/javascript,export const never = () => new Promise(() => {})", "never")
 suspend fn never() -> ()
 

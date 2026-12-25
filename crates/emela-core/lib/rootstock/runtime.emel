@@ -322,8 +322,8 @@ pub fn generator[Y, I, A, E](
 }
 
 ## Gives the code `input`, and returns the first value that was yielded and not returned yet, or how
-## the body ended. Waits behind the calls made before.
-pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Step[Y, A] fails E uses { Async } {
+## the body ended, whose failure the operation raises. Waits behind the calls made before.
+pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Exit[Step[Y, A], E] uses { Async } {
   calls = g.yields.calls
   answer = now_or_wait(
     calls,
@@ -335,10 +335,10 @@ pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Step[Y, A] fails 
     || serve_calls(g),
   )
   answer match {
-    Some(value) -> Yielded(value)
+    Some(value) -> Success(Yielded(value))
     None -> read(g.result) match {
-      Some(Success(value)) -> Done(value)
-      Some(Failure(cause)) -> Cause.raise(cause)
+      Some(Success(value)) -> Success(Done(value))
+      Some(Failure(cause)) -> Failure(cause)
       None                 -> panic("a generator ended without a result")
     }
   }

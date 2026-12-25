@@ -1544,12 +1544,11 @@ pub enum FiberOp {
     /// `Kernel.wake(waiter)`. `[waiter]`. Queues the task that waits. It goes on even if an
     /// interruption arrives before it runs. The value is `()`. Not a suspension point.
     Wake,
-    /// Names the runtime object of a Generator for the notes of an
-    /// exhaustion. The WASM backend, which has no notes yet, ignores it. `[object, name]`, where `name` is a String: the name of
-    /// its with item, or its effect when the item has none. With `std`, `name` is the public
-    /// function of std that makes the object, and the notes show it instead of the operation; the
-    /// object may then also be the run-time scope of a group or a background. The value is `()`.
-    Label { std: bool },
+    /// Names the run-time scope of a group or a background for the notes of an exhaustion.
+    /// `[scope, name]`, where `name` is a String: the public function of std that makes it, which the
+    /// notes show instead of the operation. The WASM backend, which has no notes yet, ignores it. The
+    /// value is `()`.
+    Label,
     /// The end of a with, after the releases of its items. `[with]`, the value of `WithBegin`. The
     /// value is `()`; the defect `deadlock` if the with was exhausted. The WASM backend ignores it.
     WithEnd,
@@ -1588,7 +1587,7 @@ impl FiberOp {
             FiberOp::WithBegin | FiberOp::Waiter | FiberOp::Checkpoint => 0,
             FiberOp::Wait | FiberOp::Begin => 4,
             FiberOp::Resume => 3,
-            FiberOp::Fork | FiberOp::Label { .. } => 2,
+            FiberOp::Fork | FiberOp::Label => 2,
             _ => 1,
         }
     }
@@ -1603,7 +1602,7 @@ impl FiberOp {
             | FiberOp::Waiter
             | FiberOp::Checkpoint
             | FiberOp::Wake
-            | FiberOp::Label { .. }
+            | FiberOp::Label
             | FiberOp::WithEnd
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
@@ -1636,8 +1635,7 @@ impl FiberOp {
             FiberOp::Checkpoint => "checkpoint",
             FiberOp::Wait => "wait",
             FiberOp::Wake => "wake",
-            FiberOp::Label { std: false } => "label",
-            FiberOp::Label { std: true } => "label_std",
+            FiberOp::Label => "label_std",
             FiberOp::WithEnd => "with_end",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",

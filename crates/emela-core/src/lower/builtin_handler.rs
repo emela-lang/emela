@@ -166,17 +166,6 @@ impl Lowerer<'_> {
     /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
     /// the runtime object of type `cell_ty`.
     pub(super) fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
-        self.runtime_call_marked(name, cell_ty, args, false)
-    }
-
-    /// [`Self::runtime_call`] of a function that may fail, if `fails`.
-    fn runtime_call_marked(
-        &mut self,
-        name: &str,
-        cell_ty: TypeId,
-        args: Vec<Expr>,
-        fails: bool,
-    ) -> Expr {
         let def = self.runtime_defs(name).next();
         let def = def.unwrap_or_else(|| panic!("no fn {name} in Rootstock.Runtime"));
         let f = self.fn_id(def, 0);
@@ -184,16 +173,16 @@ impl Lowerer<'_> {
             Type::Enum(_, args) => args.clone(),
             _ => Vec::new(),
         };
-        super::generic_call(super::direct_marked(&self.module, f, args, fails), &ty_args)
+        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
     }
 
-    /// `rest` after `FiberOp::Label` of `object`.
-    pub(super) fn labelled(&mut self, object: Local, std: bool, name: String, rest: Expr) -> Expr {
+    /// `rest` after `FiberOp::Label` of `scope`.
+    pub(super) fn labelled(&mut self, scope: Local, name: String, rest: Expr) -> Expr {
         Expr::Let {
             var: self.module.local("_", TypeId::UNIT),
             value: Box::new(Expr::Fiber {
-                op: FiberOp::Label { std },
-                args: vec![Expr::Var(object), Expr::Lit(Lit::String(name))],
+                op: FiberOp::Label,
+                args: vec![Expr::Var(scope), Expr::Lit(Lit::String(name))],
             }),
             body: Box::new(rest),
         }
@@ -407,8 +396,40 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Generator, "next") => {
-                let args = vec![c(), p(0)];
-                self.runtime_call_marked("next", cell_ty, args, op.fails)
+                let exit = self.exit_enum()?;
+                let Type::Enum(_, cell_args) = self.module.ty(cell_ty) else {
+                    return None;
+                };
+                let exit_args = [op.ret, *cell_args.get(3)?];
+                let failure = CtorRef {
+                    enum_id: exit,
+                    variant: 1,
+                };
+                let cause_ty = *self.module.variant(failure).tys.first()?;
+                let cause_ty = self.module.types.subst(cause_ty, &exit_args);
+                let step = self.module.local("step", op.ret);
+                let cause = self.module.local("cause", cause_ty);
+                let arm = |variant, x, body| Arm {
+                    pat: Pat::Ctor {
+                        ctor: CtorRef {
+                            enum_id: exit,
+                            variant,
+                        },
+                        fields: vec![Pat::Bind(x)],
+                    },
+                    guard: None,
+                    body,
+                };
+                // Raised here, since only the call knows whether the generator may fail: the type of
+                // the runtime object leaves its errors out.
+                let raise = Expr::Fiber {
+                    op: FiberOp::CauseRaise { fails: op.fails },
+                    args: vec![Expr::Var(cause)],
+                };
+                Expr::Match {
+                    scrutinee: Box::new(self.runtime_call("next", cell_ty, vec![c(), p(0)])),
+                    arms: vec![arm(0, step, Expr::Var(step)), arm(1, cause, raise)],
+                }
             }
             (Builtin::Yield, "yield") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
             _ => return None,

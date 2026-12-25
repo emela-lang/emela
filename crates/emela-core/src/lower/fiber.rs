@@ -382,7 +382,7 @@ impl Lowerer<'_> {
         inner.extend(after);
         let inner = self.wrap_task_items(inner, body, ret, items);
         let inner = match self.std_function() {
-            Some(function) => self.labelled(scope, true, function, inner),
+            Some(function) => self.labelled(scope, function, inner),
             None => inner,
         };
         let inner_ty = self.module.func(FnType {
@@ -588,7 +588,7 @@ impl Lowerer<'_> {
     }
 
     /// The enum `Exit` of `Std.Exit`.
-    fn exit_enum(&self) -> Option<EnumId> {
+    pub(super) fn exit_enum(&self) -> Option<EnumId> {
         self.hir.defs.iter().find_map(|(def, data)| {
             let here = matches!(&data.module, DefModule::Source(m)
                 if self.modules[*m].name.to_string() == "Std.Exit");

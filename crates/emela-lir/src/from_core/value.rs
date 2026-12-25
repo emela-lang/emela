@@ -602,7 +602,7 @@ impl<'s> Lower<'s> {
             FiberOp::Checkpoint
             | FiberOp::Wait
             | FiberOp::Wake
-            | FiberOp::Label { .. }
+            | FiberOp::Label
             | FiberOp::WithEnd
             | FiberOp::Begin
             | FiberOp::Resume

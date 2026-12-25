@@ -3,8 +3,8 @@
 //! The check runs after monomorphisation from the entry, so it only sees what the entry reaches
 //! (`[target.native.unsupported]`).
 
-use emela_core::{FiberOp, Type};
-use emela_lir::{Function, Module, Stmt, Value};
+use emela_core::Type;
+use emela_lir::{Function, Module};
 
 use crate::{CError, CErrorKind};
 
@@ -19,31 +19,8 @@ pub(crate) fn unsupported(m: &Module) -> Vec<CError> {
             }
             continue;
         }
-        if runs_generator(f) {
-            found.report(
-                CErrorKind::Unsupported,
-                "`Std.Generator` is not supported on target `native` yet".to_owned(),
-            );
-        }
     }
     found.errors
-}
-
-/// Whether `f` runs the code of a generator (`[api.std.generator]`). The capability of every
-/// generator can, so this finds every program that uses them.
-fn runs_generator(f: &Function) -> bool {
-    f.stmts.iter().any(|(_, s)| {
-        matches!(
-            s,
-            Stmt::Let {
-                value: Value::Fiber {
-                    op: FiberOp::Begin,
-                    ..
-                },
-                ..
-            }
-        )
-    })
 }
 
 #[derive(Default)]

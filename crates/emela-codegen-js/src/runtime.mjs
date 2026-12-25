@@ -181,15 +181,10 @@ export function $pause() {
 const $HOST_SWITCHES = 1000;
 const $NOTES = 10;
 
-// Names a `$Scope` for the notes.
-export function $label(cell, name) {
-  cell.label = name;
-}
-
-// The same for what the public function `name` of std makes: the notes show the function instead of the operation.
-export function $labelStd(target, name) {
-  target.label = name;
-  target.std = true;
+// Names a `$Scope` that the public function `name` of std makes: the notes show the function instead of the operation.
+export function $label(scope, name) {
+  scope.label = name;
+  scope.std = true;
 }
 
 // A with that makes a Queue, a Semaphore, a Generator, a group or a background, from before its first item until its

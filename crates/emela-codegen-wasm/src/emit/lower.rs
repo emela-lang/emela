@@ -1048,7 +1048,7 @@ impl Builder<'_> {
         match op {
             // Only an exhaustion needs them, which this target does not find yet
             // (`emela_core::remove_with_ends`). The operands are variables or constants.
-            FiberOp::Label { .. } | FiberOp::WithEnd => {}
+            FiberOp::Label | FiberOp::WithEnd => {}
             FiberOp::Owner { .. } => {
                 ins.i32_const(0);
                 self.assign(cx, ins, dst, Repr::Ref);

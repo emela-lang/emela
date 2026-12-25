@@ -1,10 +1,10 @@
 //! Generators on JS (`[api.std.generator]`): the programs of `generators/`, run with
-//! `emela run`. The other targets do not support them yet and say so.
+//! `emela run`. The tests of codegen-c (`tests/run.rs`) hold the native target to the same snapshots.
 
 use std::path::Path;
 
 use emela_driver::{
-    CoreC, CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, render, run,
+    CoreJs, CoreWasm, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, render, run,
 };
 
 fn out_dir(name: &str) -> std::path::PathBuf {
@@ -106,6 +106,16 @@ fn task_steps() {
     ));
 }
 
+/// Releases that wait for the tasks of a generator run to their end, inside each other in functions that
+/// do not suspend, and while the task that runs them is interrupted.
+#[test]
+fn release_steps() {
+    insta::assert_snapshot!(run_js(
+        "release_steps",
+        include_str!("generators/release_steps.emel")
+    ));
+}
+
 #[test]
 fn from_list() {
     insta::assert_snapshot!(run_js("list", include_str!("generators/from_list.emel")));
@@ -140,15 +150,15 @@ fn types() {
     insta::assert_snapshot!(run_js("types", include_str!("generators/types.emel")));
 }
 
-/// The native target reports a program that reaches a generator, instead of compiling it wrong.
+/// The WASM target reports a program that reaches a generator, instead of compiling it wrong.
 #[test]
-fn unsupported_on_native() {
+fn unsupported_on_wasm() {
     let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
     let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let mut frontend = Lower::default().with_target(Target::Native);
-    let dir = out_dir("native");
-    let (analysis, _) = build(&fs, &input, &mut frontend, &mut CoreC::default(), &dir);
+    let mut frontend = Lower::default().with_target(Target::Wasm);
+    let dir = out_dir("wasm");
+    let (analysis, _) = build(&fs, &input, &mut frontend, &mut CoreWasm::default(), &dir);
     let _ = std::fs::remove_dir_all(&dir);
     let messages: Vec<&str> = analysis
         .diagnostics
@@ -157,6 +167,6 @@ fn unsupported_on_native() {
         .collect();
     assert_eq!(
         messages,
-        ["`Std.Generator` is not supported on target `native` yet"]
+        ["`Std.Generator` is not supported on target `wasm` yet"]
     );
 }

@@ -268,7 +268,7 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Owner { .. }
         | FiberOp::Waiter
         | FiberOp::Wake
-        | FiberOp::Label { .. }
+        | FiberOp::Label
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
         | FiberOp::Begin

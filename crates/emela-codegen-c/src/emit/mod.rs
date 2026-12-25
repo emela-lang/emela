@@ -1477,14 +1477,7 @@ impl<'m> Emitter<'m> {
                 };
                 word(cx, call(name, [a[0].as_str(), repr_code(repr), flag]));
             }
-            FiberOp::Label { std } => {
-                let f = if std {
-                    "em_fiber_label_std"
-                } else {
-                    "em_fiber_label"
-                };
-                cx.w.stmt(&call(f, &a[..2]));
-            }
+            FiberOp::Label => cx.w.stmt(&call("em_fiber_label", &a[..2])),
             FiberOp::WithEnd => cx.w.stmt(&call("em_fiber_with_end", &a[..1])),
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
             FiberOp::WithBegin => Self::assign(cx, dst, &call("em_fiber_with_begin", &a[..0])),
@@ -1510,10 +1503,9 @@ impl<'m> Emitter<'m> {
             FiberOp::Checkpoint => cx.w.stmt(&call("em_point", &a[..0])),
             FiberOp::Wait => cx.w.stmt(&call("em_fiber_wait", &a[..4])),
             FiberOp::Wake => cx.w.stmt(&call("em_fiber_wake", &a[..1])),
-            // Rejected before emission (`check.rs`).
-            FiberOp::Begin | FiberOp::Resume | FiberOp::Close => {
-                unreachable!("generators are not supported")
-            }
+            FiberOp::Begin => cx.w.stmt(&call("em_fiber_begin_code", &a[..4])),
+            FiberOp::Resume => cx.w.stmt(&call("em_fiber_resume_code", &a[..3])),
+            FiberOp::Close => cx.w.stmt(&call("em_fiber_close_code", &a[..1])),
         }
     }
 

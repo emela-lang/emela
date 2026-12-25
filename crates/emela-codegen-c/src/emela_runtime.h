@@ -562,11 +562,9 @@ void em_unhold(void);
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
 em_ref em_fiber_fork(em_ref scope, em_ref f);
-/* Names an object that holds an `em_cell` for the notes of an exhaustion. */
-void em_fiber_label(em_ref o, em_ref name);
-/* The same for what the public function `name` of std makes, a scope included: the notes show the
- * function instead of the operation. */
-void em_fiber_label_std(em_ref o, em_ref name);
+/* Names the run-time scope that the public function `name` of std makes, which the notes of an
+ * exhaustion show instead of the operation. */
+void em_fiber_label(em_ref scope, em_ref name);
 /* The begin of a with that makes a Semaphore, a Queue, a group or a background, before its first item, and
  * its end, after its items were released: the defect of the with if it was exhausted. */
 em_ref em_fiber_with_begin(void);
@@ -580,6 +578,11 @@ em_ref em_fiber_owner(em_ref name, bool std);
 em_ref em_fiber_waiter(void);
 void em_fiber_wait(em_ref waiter, em_ref owner, em_ref op, em_ref leave);
 void em_fiber_wake(em_ref waiter);
+/* The code of an `Owner` (`FiberOp::Begin`, `Resume`, `Close`). `run` and `changed` take no arguments
+ * and return `()`. `em_fiber_close_code` suspends. */
+void em_fiber_begin_code(em_ref owner, em_ref caller, em_ref run, em_ref changed);
+void em_fiber_resume_code(em_ref owner, em_ref caller, em_ref stopped);
+void em_fiber_close_code(em_ref owner);
 int32_t em_cause_kind(em_ref c);
 em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);
