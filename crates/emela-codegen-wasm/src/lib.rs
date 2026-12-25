@@ -90,11 +90,11 @@ pub struct WasmOptions {
     /// `Any`, and an array element. A variable live across a suspension is saved as one frame slot
     /// per scalar leaf, and the restore path reads the leaves back in order.
     ///
-    /// Two results stay boxed: a suspending function's or operation's result of more than one leaf
-    /// (the runtime's resume channel carries one word), and a function value passed to a fiber
-    /// operation together with its parameters and result (the fiber thunk carries one word). The
-    /// entry thunk, exports, externals, constants and error shows keep the boxed form, so a type
-    /// used in one of those places stays boxed everywhere.
+    /// Two results stay boxed: a result of more than one leaf of a suspending function or
+    /// operation, or of a call that may suspend (the runtime's resume channel carries one word),
+    /// and a function value passed to a fiber operation together with its parameters and result
+    /// (the fiber thunk carries one word). The entry thunk, exports, externals, constants and error
+    /// shows keep the boxed form, so a type used in one of those places stays boxed everywhere.
     pub values: bool,
     /// E2 step 2: store an array element that is an all-scalar record or tuple inline (one
     /// 8-byte slot per scalar leaf) instead of a reference to a separately allocated box.

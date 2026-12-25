@@ -555,6 +555,12 @@ struct StateRun {
     handler: Local,
     value: Local,
     f: Local,
+    /// The body, bound at the type of the parameter if it is not a function, a lambda or a local.
+    /// Whether a call through a function value fails or suspends follows the type of the callee
+    /// after lowering (`mono`, `emela-lir`), and the type of an `if` or a `match` is that of one
+    /// branch (`ir::typing`), which may neither fail nor suspend while another one does. A call
+    /// is bound too, because inlining (`opt::reduce::delta`) can put an `if` in its place.
+    body: Local,
     result: Local,
 }
 
@@ -600,8 +606,23 @@ impl StateRun {
                 .map(|o| o.expect("three operations"))
                 .collect(),
         };
+        let mut lets = vec![(
+            self.cell,
+            Expr::Builtin {
+                op: Builtin::CellNew,
+                ty_args: vec![self.state],
+                args: vec![initial],
+            },
+        )];
+        let callee = match body {
+            Expr::Var(_) | Expr::Fn { .. } | Expr::Lambda { .. } => body,
+            chosen => {
+                lets.push((self.body, chosen));
+                Expr::Var(self.body)
+            }
+        };
         let run = Expr::Call {
-            callee: Callee::Indirect(Box::new(body)),
+            callee: Callee::Indirect(Box::new(callee)),
             args: vec![Expr::Provide {
                 base: self.base.map(Box::new),
                 bindings: vec![(self.effect, Expr::Var(self.handler))],
@@ -609,18 +630,7 @@ impl StateRun {
             fails: self.call.fails,
             suspends: self.call.suspends,
         };
-        let lets = [
-            (
-                self.cell,
-                Expr::Builtin {
-                    op: Builtin::CellNew,
-                    ty_args: vec![self.state],
-                    args: vec![initial],
-                },
-            ),
-            (self.handler, handler),
-            (self.result, run),
-        ];
+        lets.extend([(self.handler, handler), (self.result, run)]);
         let tuple = Expr::Tuple(vec![Expr::Var(self.result), get()]);
         lets.into_iter()
             .rev()
