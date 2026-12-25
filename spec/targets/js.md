@@ -1,6 +1,6 @@
 # 16.6 The JS target `[target.js]`
 
-This section defines what the host and users can observe about the JS target. The meaning of numbers and strings (`[target.number]`, `[target.string]`), the declaration of external functions and the boundary types (`[ext]`), suspension and resumption (`[dyn.suspend]`), and fibers (`[fiber]`) follow their own sections. This section describes the interface between the JS output and the host.
+This section defines what the host and users can observe about the JS target. The meaning of numbers and strings (`[target.number]`, `[target.string]`), the declaration of external functions and the boundary types (`[ext]`), suspension and resumption (`[dyn.suspend]`), and tasks (`[task]`) follow their own sections. This section describes the interface between the JS output and the host.
 
 ## 16.6.1 Hosts `[target.js.host]`
 
