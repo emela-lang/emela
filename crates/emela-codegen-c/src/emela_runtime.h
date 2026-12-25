@@ -147,7 +147,40 @@ static inline void em_drop_block(em_ref o) {
   if (o != NULL && o->hdr.u.h.rc != 0 && --o->hdr.u.h.rc == 0) em_free_block(o);
 }
 
-em_ref em_alloc(const em_desc *desc, size_t nslots);
+#if defined(__SANITIZE_ADDRESS__)
+#define EM_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EM_ASAN 1
+#endif
+#endif
+
+/* The largest slot count that has a bin (`em_bins` in the runtime). */
+#define EM_BIN_MAX 30
+
+extern em_ref em_bins[EM_BIN_MAX + 1];
+extern int64_t em_live;
+
+em_ref em_alloc_slow(const em_desc *desc, size_t nslots);
+
+/* A new object with the count 1. The common case, an object with fields whose bin has a block, is
+ * inline: the descriptor and the size are constants where the emitted code allocates. */
+static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
+#if !defined(EM_ASAN) && !defined(EMELA_ALLOC_STATS)
+  if (nslots <= EM_BIN_MAX && desc->kind == EM_KIND_FIELDS && desc->nfields == nslots) {
+    em_ref o = em_bins[nslots];
+    if (o != NULL) {
+      em_bins[nslots] = o->hdr.u.next;
+      o->hdr.u.h.rc = 1;
+      o->hdr.u.h.aux = 0;
+      o->hdr.desc = desc;
+      em_live++;
+      return o;
+    }
+  }
+#endif
+  return em_alloc_slow(desc, nslots);
+}
 
 /* ---- Pending defect and failure ---- */
 

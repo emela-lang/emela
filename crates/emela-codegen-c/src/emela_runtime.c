@@ -38,7 +38,7 @@ em_ref em_defect = NULL;
 em_ref em_failure = NULL;
 
 /* The number of live heap objects, for the leak check. */
-static int64_t em_live = 0;
+int64_t em_live = 0;
 /* The name of the handler retired last: the release that raised a defect while another one was
  * unwinding names it in the note (spec 14.4). */
 static em_ref em_last_retired = NULL;
@@ -123,9 +123,9 @@ static void em_stat_count(const em_desc *desc) {
  * The header is 16 bytes with no room for a size class, and `aux` belongs to defects, so a block
  * records its class only while it is free, in the first 8 bytes of the header (the reference
  * count of a live object); `em_free` already links its free stack there. A block's class is the
- * number of slots its descriptor has, because that is all `em_free` knows. Only fixed-size
- * objects therefore come from a bin: strings, arrays, evidence tables, runtime objects and host
- * boxes keep malloc and free.
+ * number of slots its descriptor has, because that is all `em_free` knows. Only
+ * objects with fields and the handles of runtime objects (one slot) therefore come from a bin:
+ * strings, arrays, evidence tables and host boxes keep malloc and free.
  *
  * There is one bin per slot count from 0 to EM_BIN_MAX, so blocks of 16 to 256 bytes in steps of
  * 8. A bin is LIFO, and blocks are neither split nor merged. em_live counts objects, not blocks,
@@ -134,15 +134,6 @@ static void em_stat_count(const em_desc *desc) {
  * A block in a bin is still allocated for the address sanitizer, so a read after the release would
  * not be reported. Under the sanitizer the slots of such a block are therefore poisoned. The
  * header is not: it links the bin, and the leak checker follows the link. */
-#define EM_BIN_MAX 30
-
-#if defined(__SANITIZE_ADDRESS__)
-#define EM_ASAN 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define EM_ASAN 1
-#endif
-#endif
 #ifdef EM_ASAN
 void __asan_poison_memory_region(void const volatile *addr, size_t size);
 void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
@@ -153,12 +144,17 @@ void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
 #define EM_UNPOISON(o, n) ((void)0)
 #endif
 
-static em_ref em_bins[EM_BIN_MAX + 1];
+em_ref em_bins[EM_BIN_MAX + 1];
+
+/* Whether the objects of the descriptor come from a bin. */
+static bool em_binned(const em_desc *d) {
+  return (d->kind == EM_KIND_FIELDS || d->kind == EM_KIND_RUNTIME) && d->nfields <= EM_BIN_MAX;
+}
 
 /* Returns the dead block `x` to its bin, or to malloc. */
 static void em_release_block(em_ref x) {
   const em_desc *d = x->hdr.desc;
-  if (d->kind == EM_KIND_FIELDS && d->nfields <= EM_BIN_MAX) {
+  if (em_binned(d)) {
     x->hdr.u.next = em_bins[d->nfields];
     em_bins[d->nfields] = x;
     EM_POISON(x, d->nfields);
@@ -167,7 +163,7 @@ static void em_release_block(em_ref x) {
   }
 }
 
-em_ref em_alloc(const em_desc *desc, size_t nslots) {
+em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
 #ifdef EMELA_ALLOC_STATS
   em_stat_count(desc);
 #endif
@@ -177,7 +173,7 @@ em_ref em_alloc(const em_desc *desc, size_t nslots) {
    * binned, and is allocated at least as large as the class it returns to. */
   size_t slots = nslots;
   bool binned = false;
-  if (desc->kind == EM_KIND_FIELDS && desc->nfields <= EM_BIN_MAX) {
+  if (em_binned(desc)) {
     binned = nslots == desc->nfields;
     slots = nslots > desc->nfields ? nslots : desc->nfields;
   }
@@ -201,11 +197,9 @@ em_ref em_alloc(const em_desc *desc, size_t nslots) {
  * recursion: the objects to free form a stack linked through their first 8 bytes, which hold
  * the count while the object is alive. */
 void em_free(em_ref o) {
-  em_ref stack = o;
-  o->hdr.u.next = NULL;
-  while (stack != NULL) {
-    em_ref x = stack;
-    stack = x->hdr.u.next;
+  em_ref stack = NULL;
+  em_ref x = o;
+  for (;;) {
     const em_desc *d = x->hdr.desc;
 #define EM_RELEASE_CHILD(c)                                           \
   do {                                                               \
@@ -216,11 +210,14 @@ void em_free(em_ref o) {
     }                                                                \
   } while (0)
     switch (d->kind) {
-      case EM_KIND_FIELDS:
-        for (uint32_t i = 0; i < d->nfields; i++) {
-          if (d->refs[i]) EM_RELEASE_CHILD(x->slots[i].p);
+      case EM_KIND_FIELDS: {
+        const uint8_t *refs = d->refs;
+        uint32_t n = d->nfields;
+        for (uint32_t i = 0; i < n; i++) {
+          if (refs[i]) EM_RELEASE_CHILD(x->slots[i].p);
         }
         break;
+      }
       case EM_KIND_EVIDENCE: {
         int64_t n = x->slots[0].l;
         for (int64_t k = 0; k < n; k++) EM_RELEASE_CHILD(x->slots[2 + 2 * k].p);
@@ -241,6 +238,9 @@ void em_free(em_ref o) {
 #undef EM_RELEASE_CHILD
     em_release_block(x);
     em_live--;
+    if (stack == NULL) return;
+    x = stack;
+    stack = x->hdr.u.next;
   }
 }
 
@@ -2426,8 +2426,19 @@ static em_wait *em_take_suspension(em_ref rest, em_ref *chain) {
 
 /* ---- Waits ---- */
 
+/* Free waits, linked by `next`: a task that waits needs one each time. The address sanitizer gets
+ * them back at once, to see a use after the release. */
+static em_wait *em_wait_bin = NULL;
+
 static em_wait *em_wait_new(int kind, bool closing) {
-  em_wait *w = em_rt_alloc(sizeof(em_wait));
+  em_wait *w = em_wait_bin;
+  if (w != NULL) {
+    em_wait_bin = w->next;
+    memset(w, 0, sizeof *w);
+    em_live++;
+  } else {
+    w = em_rt_alloc(sizeof(em_wait));
+  }
   w->refs = 1;
   w->kind = kind;
   w->closing = closing;
@@ -2442,7 +2453,13 @@ static void em_wait_unref(em_wait *w) {
   if (w->fiber != NULL) em_drop(w->fiber->self);
   em_drop(w->owner);
   em_drop(w->label);
+#ifdef EM_ASAN
   em_rt_free(w);
+#else
+  w->next = em_wait_bin;
+  em_wait_bin = w;
+  em_live--;
+#endif
 }
 
 /* The wait `w` is for the operation `op`, answered by something that `with` made. */

@@ -119,7 +119,8 @@ impl Builder<'_> {
         let refs = if key.refs.is_empty() {
             0
         } else {
-            let r = self.alloc_static(key.refs.len() as u32);
+            // `free` reads the flags eight at a time.
+            let r = self.alloc_static(key.refs.len().next_multiple_of(8) as u32);
             for (i, &b) in key.refs.iter().enumerate() {
                 self.data[(r + i as u32) as usize] = u8::from(b);
             }
