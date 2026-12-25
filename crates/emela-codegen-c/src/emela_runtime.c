@@ -1660,17 +1660,16 @@ em_ref em_from_host_bytes(em_bytes r, const char *function) {
 /* ---- Suspension and fibers (spec chapter 11, 14.5) ----
  *
  * This follows the JS runtime's scheduler (crates/emela-codegen-js/src/runtime.mjs: `$Root`,
- * `$Fiber`, `$Scope`, `$performOp`) step by step, so that both targets switch fibers in the same
+ * `$Fiber`, `$Scope`) step by step, so that both targets switch fibers in the same
  * order. Continuations are lists of frames (see the header) instead of generators:
  *
  * - A run (`em_root`: main or one test) is a scheduler of fibers on one thread. Jobs run in the
- *   order they are queued. A fiber woken by another (a child that ended, a completed Deferred, a
- *   resume from another fiber) is queued and runs after the running one suspends.
- * - A suspension starts at a request: a fairness yield, a `suspend fn` operation not resumed in
- *   place, or a fiber operation that waits. The request makes a wait (`em_wait`) and sets
+ *   order they are queued. A fiber woken by another (a child that ended, a completed Deferred) is
+ *   queued and runs after the running one suspends.
+ * - A suspension starts at a request: a fairness yield, a `suspend fn` external function not
+ *   completed in place, or a fiber operation that waits. The request makes a wait (`em_wait`) and sets
  *   `em_suspending`; the frames bubble up, and the driver loop (`em_advance`) attaches the
- *   captured frames to the wait. Waking the wait continues them, on the spot within the same
- *   fiber (spec 14.5, item 4) or as a queued job.
+ *   captured frames to the wait. Waking the wait continues them as a queued job.
  * - An interruption is delivered as the pending defect (an `em_desc_interrupted` object), so the
  *   defect landings of the Heap IR unwind it and run the releases. A continuation abandoned while
  *   suspended (the run stalls, the fiber is interrupted) is resumed with it.
@@ -2118,17 +2117,11 @@ static void em_cause_note(em_ref first, em_ref other) {
 typedef struct em_root em_root;
 typedef struct em_fiber em_fiber;
 typedef struct em_scope em_scope;
-typedef struct em_perform em_perform;
 /* A task's record (the host sees a handle, `em_task *`; see the event loop's section). */
 typedef struct em_htask em_htask;
 
-/* Who receives a continuation's result: the fiber (its main continuation), or the operation call
- * whose implementation it runs. An implementation waits only before it resumes: after resume it
- * does not suspend (E4305). */
-enum { EM_END_MAIN, EM_END_IMPL };
-
 /* What a wait waits for. */
-enum { EM_WAIT_PAUSE, EM_WAIT_PERFORM, EM_WAIT_FIBER, EM_WAIT_HOST };
+enum { EM_WAIT_PAUSE, EM_WAIT_FIBER, EM_WAIT_HOST };
 
 /* A continuation waiting to be continued (JS: the `wait` of `$advance`). Counted by hand. */
 typedef struct em_wait {
@@ -2141,12 +2134,6 @@ typedef struct em_wait {
   em_ref chain;
   /* Counted through the fiber's handle. */
   em_fiber *fiber;
-  int end;
-  /* EM_END_IMPL: the operation call (counted). */
-  em_perform *impl;
-  /* A caller waiting for a resume: the operation call whose implementation is unwound when the
-   * caller is dropped (counted). */
-  em_perform *on_drop;
   /* EM_WAIT_HOST: the task of the `suspend fn` external function (not counted; the task counts
    * the wait). Cancelled when the wait is dropped. */
   em_htask *task;
@@ -2240,7 +2227,6 @@ enum {
   EM_JOB_GO,
   EM_JOB_INTERRUPT,
   EM_JOB_ROOT_THROW,
-  EM_JOB_DROP_IMPL,
 };
 
 typedef struct em_job {
@@ -2254,35 +2240,6 @@ typedef struct em_job {
    * instead (`wake("served", …)` of the JS runtime). */
   bool served;
 } em_job;
-
-/* A call of a `suspend fn` operation (JS: the closures of `$performOp`). Counted by hand. */
-struct em_perform {
-  int refs;
-  /* The run it belongs to (`em_run_id`): a resume after the run is ignored. */
-  uint64_t run;
-  char *where;
-  /* Made inside a non-suspending function (spec 8.7). */
-  bool sync;
-  /* The implementation is still being called in place. */
-  bool sync_phase;
-  bool used;
-  bool prev_main;
-  /* `em_cur_impl` of the caller (not counted: the strand that called holds it). */
-  em_perform *prev_impl;
-  /* What to continue with, passed during the call. */
-  bool has_now;
-  em_input now;
-  /* The caller's wait once it suspended (counted). */
-  em_wait *caller;
-  /* The implementation's wait while it is suspended (counted). */
-  em_wait *impl_wait;
-  /* The implementation suspended, and has not ended. */
-  bool impl_open;
-  /* The caller was dropped while the implementation had not ended: the implementation is unwound,
-   * and `after` (the job that unwinds the caller) runs once it has ended. */
-  bool orphaned;
-  em_job after;
-};
 
 typedef struct em_queue {
   em_job *items;
@@ -2312,15 +2269,9 @@ static em_ref em_susp_head = NULL, em_susp_tail = NULL;
 static em_wait *em_susp_wait = NULL;
 /* Calls of suspending code from non-suspending functions under way (spec 8.7). */
 static int em_sync_depth = 0;
-/* A defect that ended the run of such a call (a failure after resume): its result. */
-static em_ref em_sync_defect = NULL;
-/* The fiber being stepped, and whether its main continuation runs (not an operation's). */
+/* The fiber being stepped. */
 static em_fiber *em_cur = NULL;
-static bool em_cur_main = false;
-/* The operation call whose implementation the current strand is, or NULL (not counted). */
-static em_perform *em_cur_impl = NULL;
 static em_root *em_root_cur = NULL;
-static uint64_t em_run_id = 0;
 
 static em_scope *em_scope_of(em_ref o) { return (em_scope *)o->slots[0].h; }
 static em_fiber *em_fiber_of(em_ref o) { return (em_fiber *)o->slots[0].h; }
@@ -2377,8 +2328,6 @@ static em_wait *em_take_suspension(em_ref rest, em_ref *chain) {
 
 /* ---- Waits ---- */
 
-static void em_perform_unref(em_perform *p);
-
 static em_wait *em_wait_new(int kind, bool closing) {
   em_wait *w = em_rt_alloc(sizeof(em_wait));
   w->refs = 1;
@@ -2393,8 +2342,6 @@ static void em_wait_unref(em_wait *w) {
   if (w == NULL || --w->refs > 0) return;
   em_drop(w->chain);
   if (w->fiber != NULL) em_drop(w->fiber->self);
-  if (w->impl != NULL) em_perform_unref(w->impl);
-  if (w->on_drop != NULL) em_perform_unref(w->on_drop);
   em_drop(w->owner);
   em_rt_free(w);
 }
@@ -2414,10 +2361,6 @@ static bool em_take(em_root *r, em_wait *w) {
   w->live = false;
   em_root_unlist(r, w);
   if (w->fiber->wait == w) w->fiber->wait = NULL;
-  if (w->on_drop != NULL) {
-    em_perform_unref(w->on_drop);
-    w->on_drop = NULL;
-  }
   if (w->leave != NULL) {
     w->leave = NULL;
     em_drop(w->owner);
@@ -2477,11 +2420,8 @@ static em_job em_job_of(int kind, em_wait *w) {
 }
 
 /* Drops a waiting continuation that is unwound or abandoned (`$drop`): it will not be continued.
- * A job of `kind`, which unwinds it, is queued, or, while an implementation it waits for has not
- * ended, kept until that implementation has been unwound: the withs of the implementation are
- * inside those of the caller, so their releases end first (spec 14.5). The run's reference to the
- * wait passes to the job. */
-static void em_drop_wait(em_root *r, em_wait *w, int kind) {
+ * The run's reference passes to the caller. */
+static void em_drop_wait(em_root *r, em_wait *w) {
   w->live = false;
   em_root_unlist(r, w);
   if (w->fiber->wait == w) w->fiber->wait = NULL;
@@ -2495,25 +2435,6 @@ static void em_drop_wait(em_root *r, em_wait *w, int kind) {
     em_drop(w->owner);
     w->owner = NULL;
   }
-  em_perform *p = w->on_drop;
-  w->on_drop = NULL;
-  bool kept = p != NULL && p->impl_open;
-  if (kept) {
-    /* `wait.unwindImpl`. Without a live wait, the implementation has been woken and is queued: it
-     * is interrupted when it runs (`em_fiber_resume`). */
-    p->orphaned = true;
-    p->after = em_job_of(kind, w);
-    em_wait *iw = p->impl_wait;
-    if (iw != NULL && iw->live) em_drop_wait(r, iw, EM_JOB_DROP_IMPL);
-  }
-  if (p != NULL) em_perform_unref(p);
-  if (!kept) em_queue_push(&r->queue, em_job_of(kind, w));
-}
-
-/* Whether the continuation is of an implementation whose caller was dropped, and is not in a
- * release: it unwinds as interrupted at its next suspension point. */
-static bool em_orphan_interrupting(em_fiber *f, int end, em_perform *impl) {
-  return end == EM_END_IMPL && impl->orphaned && f->holds == 0;
 }
 
 /* ---- Fibers ---- */
@@ -2523,7 +2444,6 @@ static void em_scope_fin(em_ref o);
 static void em_deferred_fin(em_ref o);
 static void em_semaphore_fin(em_ref o);
 static void em_qcell_fin(em_ref o);
-static void em_resume_fin(em_ref o);
 
 static const em_desc em_desc_fiber = {EM_KIND_RUNTIME, 1, 0, -1, "Fiber", NULL, em_refs_none,
                                       0, em_fiber_fin};
@@ -2535,9 +2455,6 @@ static const em_desc em_desc_semaphore = {EM_KIND_RUNTIME, 1, 0, -1, "Semaphore"
                                           em_refs_none, 0, em_semaphore_fin};
 static const em_desc em_desc_qcell = {EM_KIND_RUNTIME, 1, 0, -1, "Queue", NULL, em_refs_none,
                                       0, em_qcell_fin};
-static const em_desc em_desc_resume = {EM_KIND_RUNTIME, 2, 0, -1, "resume", NULL, em_refs_none,
-                                       0, em_resume_fin};
-
 static em_fiber *em_fiber_new(em_root *r, em_scope *scope) {
   em_fiber *f = em_rt_alloc(sizeof(em_fiber));
   f->self = em_alloc(&em_desc_fiber, 1);
@@ -2596,22 +2513,14 @@ static em_ref em_deliver(em_fiber *f) {
   return em_interrupted_new(target->self);
 }
 
-/* Delivers a pending interruption at a request of the current fiber's main continuation, or of an
- * implementation whose caller was dropped (spec 11.4): true if it did (the interruption is the
- * pending defect). */
+/* Delivers a pending interruption at a request of the current fiber (spec 11.4): true if it did (the interruption is the pending defect). */
 static bool em_interrupt_here(void) {
-  if (em_cur == NULL || em_sync_depth > 0) return false;
-  if (em_cur_impl != NULL && em_orphan_interrupting(em_cur, EM_END_IMPL, em_cur_impl)) {
-    em_defect = em_interrupted_new(NULL);
-    return true;
+  if (em_cur == NULL || em_sync_depth > 0 || !em_interrupting(em_cur)) {
+    return false;
   }
-  if (!em_cur_main || !em_interrupting(em_cur)) return false;
   em_defect = em_deliver(em_cur);
   return true;
 }
-
-static void em_step(em_root *r, em_fiber *f, em_ref chain, int end, em_perform *impl,
-                    em_input in);
 
 /* Asks the fiber to unwind as interrupted (11.4). `target` is NULL for the whole fiber, or a
  * scope whose body runs on it. It takes effect at the next suspension point, not during a
@@ -2635,9 +2544,8 @@ static void em_interrupt_fiber(em_fiber *f, em_scope *target) {
   if (f->holds > 0) return;
   em_wait *w = f->wait;
   if (w == NULL || !w->live) return;
-  em_root *r = f->root;
-  em_drop_wait(r, w, EM_JOB_INTERRUPT);
-  if (!r->running) em_drain(r);
+  em_drop_wait(f->root, w);
+  em_schedule(f->root, em_job_of(EM_JOB_INTERRUPT, w));
 }
 
 static em_input em_watch_settle(em_fiber *c, int verb, int32_t repr) {
@@ -2703,59 +2611,33 @@ static void em_watch_add(em_vec *v, em_wait *w, int verb, int32_t repr) {
 
 /* ---- The driver loop ---- */
 
-static void em_settled(em_perform *p, em_input in);
-
-/* A continuation finished with `in`. */
-static void em_strand_end(em_root *r, em_fiber *f, int end, em_perform *impl, em_input in) {
-  switch (end) {
-    case EM_END_MAIN:
-      if (in.mode == EM_VALUE && f->scope != NULL && f->scope->background) {
-        /* A task of a background returns `()` (`[task.background]`), which is not a reference and
-         * which no one reads (its start returns `()`, so it cannot be joined). The word it returned
-         * is not defined. */
-        in = em_in_value(em_zero(), false);
-      } else if (in.mode == EM_VALUE) {
-        in.ref = f->scope != NULL || r->result_repr == EM_REPR_REF;
-      }
-      em_fiber_finish(f, in);
-      break;
-    default: {
-      impl->impl_open = false;
-      em_settled(impl, in);
-      em_job after = impl->after;
-      memset(&impl->after, 0, sizeof impl->after);
-      em_perform_unref(impl);
-      if (after.w == NULL) break;
-      if (r->over) em_job_drop(after);
-      else em_run_job(r, after);
-      break;
-    }
+/* The continuation of the fiber finished with `in`. */
+static void em_strand_end(em_root *r, em_fiber *f, em_input in) {
+  if (in.mode == EM_VALUE && f->scope != NULL && f->scope->background) {
+    /* A task of a background returns `()` (`[task.background]`), which is not a reference and
+     * which no one reads (its start returns `()`, so it cannot be joined). The word it returned
+     * is not defined. */
+    in = em_in_value(em_zero(), false);
+  } else if (in.mode == EM_VALUE) {
+    in.ref = f->scope != NULL || r->result_repr == EM_REPR_REF;
   }
+  em_fiber_finish(f, in);
 }
 
 /* Attaches the captured continuation to the request it suspended at (`suspend()` of
- * `$advance`); a fairness yield queues the fiber again. Takes the references to `w`, `chain` and
- * `impl`. */
-static void em_suspended(em_root *r, em_fiber *f, em_wait *w, em_ref chain, int end,
-                         em_perform *impl) {
+ * `$advance`); a fairness yield queues the fiber again. Takes the references to `w` and
+ * `chain`. */
+static void em_suspended(em_root *r, em_fiber *f, em_wait *w, em_ref chain) {
   w->chain = chain;
   em_dup(f->self);
   w->fiber = f;
-  w->end = end;
-  w->impl = impl;
   w->live = true;
   w->prev = r->last_wait;
   w->next = NULL;
   if (r->last_wait != NULL) r->last_wait->next = w;
   else r->first_wait = w;
   r->last_wait = w;
-  if (end == EM_END_MAIN) {
-    f->wait = w;
-  } else if (end == EM_END_IMPL) {
-    em_wait_ref(w);
-    em_wait_unref(impl->impl_wait);
-    impl->impl_wait = w;
-  }
+  f->wait = w;
   if (w->kind == EM_WAIT_PAUSE) {
     em_wait_ref(w);
     em_job go = em_job_of(EM_JOB_GO, w);
@@ -2765,17 +2647,15 @@ static void em_suspended(em_root *r, em_fiber *f, em_wait *w, em_ref chain, int 
 }
 
 /* Advances the continuation with the input until it suspends again or finishes (`$advance`). */
-static void em_advance(em_root *r, em_fiber *f, em_ref chain, int end, em_perform *impl,
-                       em_input in) {
+static void em_advance(em_root *r, em_fiber *f, em_ref chain, em_input in) {
   for (;;) {
     if (r->over) {
       em_drop(chain);
       em_input_drop(in);
-      if (impl != NULL) em_perform_unref(impl);
       return;
     }
     if (chain == NULL) {
-      em_strand_end(r, f, end, impl, in);
+      em_strand_end(r, f, in);
       return;
     }
     em_ref fr = chain;
@@ -2787,47 +2667,35 @@ static void em_advance(em_root *r, em_fiber *f, em_ref chain, int end, em_perfor
       em_wait *w = em_take_suspension(chain, &chain);
       if (w == NULL) {
         em_drop(chain);
-        if (impl != NULL) em_perform_unref(impl);
         return;
       }
-      em_suspended(r, f, w, chain, end, impl);
+      em_suspended(r, f, w, chain);
       return;
     }
     in = em_input_taken(out, false);
   }
 }
 
-static void em_step(em_root *r, em_fiber *f, em_ref chain, int end, em_perform *impl,
-                    em_input in) {
+static void em_step(em_root *r, em_fiber *f, em_ref chain, em_input in) {
   em_fiber *prev = em_cur;
-  bool prev_main = em_cur_main;
-  em_perform *prev_impl = em_cur_impl;
   em_dup(f->self);
   em_cur = f;
-  em_cur_main = end == EM_END_MAIN;
-  em_cur_impl = end == EM_END_IMPL ? impl : NULL;
-  em_advance(r, f, chain, end, impl, in);
+  em_advance(r, f, chain, in);
   em_cur = prev;
-  em_cur_main = prev_main;
-  em_cur_impl = prev_impl;
   em_drop(f->self);
 }
 
 /* Continues the fiber's continuation queued with `in`; an interruption that arrived meanwhile is
  * delivered instead (`$Fiber#resume`). */
-static void em_fiber_resume(em_fiber *f, em_ref chain, int end, em_perform *impl, em_input in) {
-  if (end == EM_END_MAIN && in.mode != EM_THROW && em_interrupting(f)) {
+static void em_fiber_resume(em_fiber *f, em_ref chain, em_input in) {
+  if (in.mode != EM_THROW && em_interrupting(f)) {
     em_input_drop(in);
     in = em_in_ref(EM_THROW, em_deliver(f));
-  } else if (in.mode != EM_THROW && em_orphan_interrupting(f, end, impl)) {
-    em_input_drop(in);
-    in = em_in_ref(EM_THROW, em_interrupted_new(NULL));
   }
-  em_step(f->root, f, chain, end, impl, in);
+  em_step(f->root, f, chain, in);
 }
 
-/* Wakes the wait with `in` (`cont` of `$advance`): on the spot within the same fiber,
- * otherwise as a queued job. */
+/* Wakes the wait with `in` (`cont` of `$advance`) as a queued job. */
 static void em_cont_job(em_wait *w, em_input in, bool served);
 
 static void em_cont(em_wait *w, em_input in) { em_cont_job(w, in, false); }
@@ -2839,19 +2707,6 @@ static void em_cont_job(em_wait *w, em_input in, bool served) {
   em_root *r = w->fiber == NULL ? em_root_cur : w->fiber->root;
   if (w->fiber == NULL || !em_take(r, w)) {
     em_input_drop(in);
-    return;
-  }
-  if (em_cur == w->fiber) {
-    em_ref chain = w->chain;
-    em_perform *impl = w->impl;
-    w->chain = NULL;
-    w->impl = NULL;
-    em_fiber *f = w->fiber;
-    int end = w->end;
-    em_dup(f->self);
-    em_wait_unref(w);
-    em_step(r, f, chain, end, impl, in);
-    em_drop(f->self);
     return;
   }
   em_job job = em_job_of(EM_JOB_RESUME, w);
@@ -2873,37 +2728,27 @@ static void em_run_job(em_root *r, em_job job) {
     case EM_JOB_RESUME:
     case EM_JOB_GO:
     case EM_JOB_INTERRUPT:
-    case EM_JOB_ROOT_THROW:
-    case EM_JOB_DROP_IMPL: {
+    case EM_JOB_ROOT_THROW: {
       if (job.kind == EM_JOB_GO) {
         if (!em_take(r, w)) break;
         em_wait_unref(w);
       }
       em_fiber *f = w->fiber;
       em_ref chain = w->chain;
-      em_perform *impl = w->impl;
       w->chain = NULL;
-      w->impl = NULL;
-      int end = w->end;
       em_input in = job.in;
       job.in = em_in_value(em_zero(), false);
       em_dup(f->self);
       switch (job.kind) {
         case EM_JOB_RESUME:
-          if (job.served) em_step(r, f, chain, end, impl, in);
-          else em_fiber_resume(f, chain, end, impl, in);
+          if (job.served) em_step(r, f, chain, in);
+          else em_fiber_resume(f, chain, in);
           break;
         case EM_JOB_GO:
-          em_fiber_resume(f, chain, end, impl, em_in_value(em_zero(), false));
-          break;
-        case EM_JOB_INTERRUPT:
-          em_step(r, f, chain, end, impl, em_in_ref(EM_THROW, em_deliver(f)));
-          break;
-        case EM_JOB_ROOT_THROW:
-          em_step(r, f, chain, end, impl, em_in_ref(EM_THROW, em_deliver(f)));
+          em_fiber_resume(f, chain, em_in_value(em_zero(), false));
           break;
         default:
-          em_step(r, f, chain, end, impl, em_in_ref(EM_THROW, em_interrupted_new(NULL)));
+          em_step(r, f, chain, em_in_ref(EM_THROW, em_deliver(f)));
           break;
       }
       em_drop(f->self);
@@ -2923,11 +2768,7 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
     return;
   }
   em_fiber *prev = em_cur;
-  bool prev_main = em_cur_main;
-  em_perform *prev_impl = em_cur_impl;
   em_cur = f;
-  em_cur_main = true;
-  em_cur_impl = NULL;
   em_word out;
   if (fn == NULL) {
     out = r->entry();
@@ -2936,8 +2777,6 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
     em_drop(fn);
   }
   em_cur = prev;
-  em_cur_main = prev_main;
-  em_cur_impl = prev_impl;
   if (em_suspending) {
     em_ref chain;
     em_wait *w = em_take_suspension(NULL, &chain);
@@ -2945,10 +2784,10 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
       em_drop(chain);
       return;
     }
-    em_suspended(r, f, w, chain, EM_END_MAIN, NULL);
+    em_suspended(r, f, w, chain);
     return;
   }
-  em_strand_end(r, f, EM_END_MAIN, NULL, em_input_taken(out, false));
+  em_strand_end(r, f, em_input_taken(out, false));
 }
 
 static void em_root_finish(em_root *r, em_input in);
@@ -3386,8 +3225,7 @@ static em_input em_task_input(em_htask *t) {
   }
 }
 
-/* Ends the run with a defect: a second completion after the first one was delivered (JS throws
- * `resume called twice` into the host's callback, and the run ends). */
+/* Ends the run with a defect: a second completion after the first one was delivered. */
 static void em_task_fail_run(em_ref msg) {
   if (em_root_cur != NULL && !em_root_cur->over) {
     em_root_finish(em_root_cur, em_in_ref(EM_THROW, msg));
@@ -3660,8 +3498,7 @@ em_word em_task_end(em_task *h) {
     }
     return in.value;
   }
-  bool dead = em_sync_depth > 0 ? em_sync_defect != NULL
-                                : em_root_cur == NULL || em_root_cur->over;
+  bool dead = em_sync_depth == 0 && (em_root_cur == NULL || em_root_cur->over);
   if (dead) {
     em_task_cancel(t);
     em_suspend_on(NULL);
@@ -3859,14 +3696,6 @@ static void em_root_finish(em_root *r, em_input in) {
     if (w->fiber->wait == w) w->fiber->wait = NULL;
     em_ref chain = w->chain;
     w->chain = NULL;
-    if (w->impl != NULL) {
-      em_perform_unref(w->impl);
-      w->impl = NULL;
-    }
-    if (w->on_drop != NULL) {
-      em_perform_unref(w->on_drop);
-      w->on_drop = NULL;
-    }
     if (w->task != NULL) em_task_cancel(w->task);
     em_drop(chain);
     em_wait_unref(w);
@@ -3900,10 +3729,10 @@ static void em_root_interrupt(em_root *r) {
   }
   for (size_t i = 0; i < waits.len; i++) {
     em_wait *w = waits.items[i];
-    /* An implementation waits only before it resumes (E4305), and is unwound by dropping its
-     * caller. One whose caller was dropped earlier is in a release that is cut short here. */
-    if (w->live && w->end == EM_END_MAIN) em_drop_wait(r, w, EM_JOB_ROOT_THROW);
-    else if (w->live && w->impl != NULL && w->impl->orphaned) em_drop_wait(r, w, EM_JOB_DROP_IMPL);
+    if (w->live) {
+      em_drop_wait(r, w);
+      em_queue_push(&r->queue, em_job_of(EM_JOB_ROOT_THROW, w));
+    }
     em_wait_unref(w);
   }
   em_vec_free(&waits);
@@ -3916,7 +3745,6 @@ void em_run(em_word (*entry)(void), int32_t repr) {
   r->result_repr = repr;
   em_root *prev = em_root_cur;
   em_root_cur = r;
-  em_run_id++;
   em_fiber *main = em_fiber_new(r, NULL);
   em_dup(main->self);
   em_job job = em_job_of(EM_JOB_ENTRY, NULL);
@@ -3972,7 +3800,10 @@ void em_yield(bool perform) {
   em_fiber *f = em_cur;
   if (f == NULL || em_sync_depth > 0) return;
   if (--f->budget <= 0) {
-    if (em_interrupt_here()) return;
+    if (em_interrupting(f)) {
+      em_defect = em_deliver(f);
+      return;
+    }
     f->budget = EM_BUDGET;
     em_suspend_on(em_wait_new(EM_WAIT_PAUSE, false));
     return;
@@ -3988,209 +3819,6 @@ void em_unhold(void) {
   if (em_cur != NULL) em_cur->holds--;
 }
 
-/* ---- suspend fn operations (spec 8.4, 14.5) ---- */
-
-static void em_perform_unref(em_perform *p) {
-  if (p == NULL || --p->refs > 0) return;
-  if (p->has_now) em_input_drop(p->now);
-  em_wait_unref(p->caller);
-  em_wait_unref(p->impl_wait);
-  if (p->after.w != NULL) em_job_drop(p->after);
-  free(p->where);
-  em_rt_free(p);
-}
-
-static void em_resume_fin(em_ref o) { em_perform_unref((em_perform *)o->slots[1].h); }
-
-/* The run of the operation call ended with the defect `d`. */
-static void em_run_fails(em_perform *p, em_ref d) {
-  if (p->sync) {
-    if (em_sync_defect == NULL) em_sync_defect = d;
-    else em_drop(d);
-    return;
-  }
-  if (em_root_cur != NULL && p->run == em_run_id) em_root_finish(em_root_cur, em_in_ref(EM_THROW, d));
-  else em_drop(d);
-}
-
-/* Passes `in` to the caller: at once if the implementation is still being called, otherwise by
- * waking the caller's wait. */
-static void em_pass(em_perform *p, em_input in) {
-  p->used = true;
-  if (p->sync_phase) {
-    p->has_now = true;
-    p->now = in;
-    return;
-  }
-  em_wait *w = p->caller;
-  p->caller = NULL;
-  if (w == NULL) {
-    em_input_drop(in);
-    return;
-  }
-  em_cont(w, in);
-  em_wait_unref(w);
-}
-
-/* How the implementation ended: a defect or failure before resume goes to the caller; after
- * resume it ends the run (spec 14.5). */
-static void em_settled(em_perform *p, em_input in) {
-  switch (in.mode) {
-    case EM_THROW:
-      if (p->used) em_run_fails(p, in.value.p);
-      else em_pass(p, in);
-      break;
-    case EM_FAIL:
-      if (p->used) {
-        em_ref shown = em_show_failure(in.value.p);
-        em_buf b = {NULL, 0, 0};
-        em_buf_puts(&b, p->where);
-        em_buf_puts(&b, " failed after resume: ");
-        if (shown != NULL) em_buf_put(&b, EM_STR_BYTES(shown), EM_STR_LEN(shown));
-        em_drop(shown);
-        em_run_fails(p, em_buf_finish(&b));
-      } else {
-        em_pass(p, in);
-      }
-      break;
-    default:
-      em_input_drop(in);
-      break;
-  }
-}
-
-static void em_resume_with(em_ref env, em_input in) {
-  em_perform *p = (em_perform *)env->slots[1].h;
-  if (p->run != em_run_id || em_root_cur == NULL || em_root_cur->over) {
-    em_input_drop(in);
-    return;
-  }
-  if (p->used) {
-    em_input_drop(in);
-    em_buf b = {NULL, 0, 0};
-    em_buf_puts(&b, "resume called twice in ");
-    em_buf_puts(&b, p->where);
-    em_ref msg = em_buf_finish(&b);
-    em_raise(msg);
-    em_drop(msg);
-    return;
-  }
-  em_pass(p, in);
-}
-
-static void em_resume_void(em_ref env) { em_resume_with(env, em_in_value(em_zero(), false)); }
-
-static void em_resume_i32(em_ref env, int32_t v) {
-  em_word w = em_zero();
-  w.i = v;
-  em_resume_with(env, em_in_value(w, false));
-}
-
-static void em_resume_i64(em_ref env, int64_t v) {
-  em_word w;
-  w.l = v;
-  em_resume_with(env, em_in_value(w, false));
-}
-
-static void em_resume_f64(em_ref env, double v) {
-  em_word w;
-  w.f = v;
-  em_resume_with(env, em_in_value(w, false));
-}
-
-static void em_resume_ref(em_ref env, em_ref v) {
-  em_word w;
-  w.p = v;
-  em_resume_with(env, em_in_value(w, true));
-}
-
-em_ref em_resume_new(em_ref handler, const char *op, int32_t repr) {
-  em_perform *p = em_rt_alloc(sizeof(em_perform));
-  p->refs = 1;
-  p->run = em_run_id;
-  const char *name = handler->hdr.desc->name;
-  size_t n = strlen(op) + strlen(name) + 32;
-  p->where = malloc(n);
-  if (p->where == NULL) em_out_of_memory();
-  snprintf(p->where, n, "operation `%s` of handler `%s`", op, name);
-  p->sync = em_sync_depth > 0;
-  p->sync_phase = true;
-  p->prev_main = em_cur_main;
-  p->prev_impl = em_cur_impl;
-  em_cur_main = false;
-  em_cur_impl = NULL;
-  em_ref rs = em_alloc(&em_desc_resume, 2);
-  switch (repr) {
-    case EM_REPR_I32:
-      rs->slots[0].fn = (em_fnptr)em_resume_i32;
-      break;
-    case EM_REPR_I64:
-      rs->slots[0].fn = (em_fnptr)em_resume_i64;
-      break;
-    case EM_REPR_F64:
-      rs->slots[0].fn = (em_fnptr)em_resume_f64;
-      break;
-    case EM_REPR_REF:
-      rs->slots[0].fn = (em_fnptr)em_resume_ref;
-      break;
-    default:
-      rs->slots[0].fn = (em_fnptr)em_resume_void;
-      break;
-  }
-  rs->slots[1].h = p;
-  em_dup(rs);
-  return rs;
-}
-
-em_word em_perform_end(em_ref rs) {
-  em_perform *p = (em_perform *)rs->slots[1].h;
-  p->refs++;
-  em_cur_main = p->prev_main;
-  em_cur_impl = p->prev_impl;
-  if (em_suspending) {
-    /* The implementation suspended before it resumed: it goes on as another continuation of the
-     * same fiber, and runs to its end without suspending once it resumes (E4305). */
-    em_ref chain;
-    em_wait *w = em_take_suspension(NULL, &chain);
-    if (w == NULL) {
-      em_drop(chain);
-    } else {
-      p->refs++;
-      p->impl_open = true;
-      em_suspended(em_root_cur, em_cur, w, chain, EM_END_IMPL, p);
-    }
-  } else if (em_defect != NULL) {
-    em_ref d = em_defect;
-    em_defect = NULL;
-    em_settled(p, em_in_ref(EM_THROW, d));
-  } else if (em_failure != NULL) {
-    em_ref e = em_failure;
-    em_failure = NULL;
-    em_settled(p, em_in_ref(EM_FAIL, e));
-  }
-  p->sync_phase = false;
-  em_drop(rs);
-  em_word out = em_zero();
-  bool dead = p->sync ? em_sync_defect != NULL : em_root_cur == NULL || em_root_cur->over;
-  if (dead) {
-    if (p->has_now) em_input_drop(p->now);
-    p->has_now = false;
-    em_suspend_on(NULL);
-  } else if (p->has_now) {
-    p->has_now = false;
-    out = em_input_put(p->now);
-  } else {
-    em_wait *w = em_wait_new(EM_WAIT_PERFORM, false);
-    p->refs++;
-    w->on_drop = p;
-    em_wait_ref(w);
-    p->caller = w;
-    em_suspend_on(w);
-  }
-  em_perform_unref(p);
-  return out;
-}
-
 /* ---- Calls of suspending code from non-suspending functions (spec 8.7) ---- */
 
 void em_sync_enter(void) { em_sync_depth++; }
@@ -4198,15 +3826,6 @@ void em_sync_enter(void) { em_sync_depth++; }
 /* Drops the request of a continuation unwound in place. */
 static void em_sync_forget(em_wait *w) {
   if (w->task != NULL) em_task_cancel(w->task);
-  em_perform *p = w->on_drop;
-  if (p != NULL) {
-    w->on_drop = NULL;
-    if (p->caller == w) {
-      p->caller = NULL;
-      em_wait_unref(w);
-    }
-    em_perform_unref(p);
-  }
   em_wait_unref(w);
 }
 
@@ -4219,10 +3838,9 @@ void em_sync_leave(void) {
   if (w == NULL) {
     em_drop(chain);
     chain = NULL;
-    in = em_in_ref(EM_THROW, em_sync_defect != NULL ? em_sync_defect : em_interrupted_new(NULL));
-    em_sync_defect = NULL;
+    in = em_in_ref(EM_THROW, em_interrupted_new(NULL));
   } else {
-    /* Not resumed in place, so never resumed: unwound as interrupted at once (spec 14.5). A
+    /* It stays suspended, so no one can continue it: unwound as interrupted at once (spec 14.5). A
      * release that suspends again is cut short the same way. */
     em_sync_forget(w);
     in = em_in_ref(EM_THROW, em_interrupted_new(NULL));
@@ -4239,8 +3857,7 @@ void em_sync_leave(void) {
         em_drop(chain);
         chain = NULL;
         in = em_in_ref(EM_THROW,
-                       em_sync_defect != NULL ? em_sync_defect : em_interrupted_new(NULL));
-        em_sync_defect = NULL;
+                       em_interrupted_new(NULL));
         break;
       }
       em_sync_forget(w2);

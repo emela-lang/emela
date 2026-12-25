@@ -1747,7 +1747,17 @@ fn decl_sets(program: &Program) -> DeclSets {
         }
         let params = type_param_defs(program, def);
         let types = effect_param_types(program, def);
-        let kinds = classify_sets(program, &sets, &params, types);
+        let kinds = mark_all(program, &sets, &params, types)
+            .into_iter()
+            .zip(&params)
+            .map(|((in_type, in_set), &p)| match (in_type, in_set) {
+                (true, _) => None,
+                // The `E` of `Generator` is an error set that only the `fails` of its operation
+                // mentions (`[api.std.generator]`).
+                (false, None) if fails_with(program, def, p) => Some(SetKind::Errors),
+                (false, set) => set,
+            })
+            .collect();
         sets.insert(def, kinds);
     }
     loop {
@@ -1792,6 +1802,22 @@ fn decl_sets(program: &Program) -> DeclSets {
         }
     }
     sets
+}
+
+/// Whether an operation of `effect` writes its type parameter `param` in its `fails`.
+fn fails_with(program: &Program, effect: DefId, param: DefId) -> bool {
+    let Some(Item::Effect(e)) = program.item(effect) else {
+        return false;
+    };
+    e.ops.iter().any(|&op| match program.item(op) {
+        Some(Item::Op(o)) => o
+            .sig
+            .fails
+            .iter()
+            .flat_map(|f| &f.items)
+            .any(|item| item.0 == Res::Def(param)),
+        _ => false,
+    })
 }
 
 /// The type expressions of an effect where its type parameters are written (`[effect.decl]`):

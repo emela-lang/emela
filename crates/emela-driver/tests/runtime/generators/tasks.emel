@@ -1,0 +1,295 @@
+# Tasks that yield, and calls of `next` at the same time (`[api.std.generator]`).
+import Std.Generator.{Generator, Yield}
+import Std.Clock.{Clock, SystemClock}
+import Std.Task
+import Std.Task.{Task}
+
+error Bad(n: Int) derive Show
+
+handler Res(n: String): Named {
+  init(n: String) { Self(n:) }
+  release {
+    dbg("released #{self.n}")
+    ()
+  }
+  fn name() { self.n }
+}
+
+effect Named { fn name() -> String }
+
+# Two tasks and the body yield. The values are in the order in which they were yielded, and each
+# `yield` gets the input of the `next` after the one that returned its value.
+fn order() -> () uses { Clock, Async } {
+  with g = Generator(|first: String| {
+    with tasks = Task.Group {
+      c <- Clock
+      a = tasks.start(|| {
+        x = yield "a1"
+        dbg("a1 got #{x}")
+        y = yield "a2"
+        dbg("a2 got #{y}")
+        ()
+      })
+      b = tasks.start(|| {
+        x = yield "b1"
+        dbg("b1 got #{x}")
+        c.sleep(20)
+        y = yield "b2"
+        dbg("b2 got #{y}")
+        ()
+      })
+      z = yield "body #{first}"
+      dbg("body got #{z}")
+      a.join()
+      b.join()
+      "end"
+    }
+  }) {
+    c <- Clock
+    dbg(g.next("i1"))
+    # The tasks run while the generator is stopped, up to their first `yield`.
+    c.sleep(5)
+    dbg(g.next("i2"))
+    dbg(g.next("i3"))
+    dbg(g.next("i4"))
+    dbg(g.next("i5"))
+    dbg(g.next("i6"))
+    dbg(g.next("i7"))
+    ()
+  }
+}
+
+# A task that does not yield goes on while the generator is stopped.
+fn beside() -> () uses { Clock, Async } {
+  with g = Generator(|_: ()| {
+    with tasks = Task.Group {
+      c <- Clock
+      t = tasks.start(|| {
+        c.sleep(5)
+        dbg("beside")
+        ()
+      })
+      yield 1
+      dbg("after")
+      t.join()
+    }
+  }) {
+    c <- Clock
+    dbg(g.next(()))
+    c.sleep(20)
+    dbg(g.next(()))
+    ()
+  }
+}
+
+# The calls wait in the order in which they were made.
+fn callers() -> () uses { Clock, Async } {
+  with g = Generator(|_: Int| {
+    c <- Clock
+    c.sleep(5)
+    x = yield "one"
+    c.sleep(5)
+    y = yield "two"
+    c.sleep(5)
+    (x, y)
+  }) {
+    with tasks = Task.Group {
+      hs = [1, 2, 3, 4].map(
+        |i| tasks.start(|| {
+          r = g.next(i * 10)
+          dbg((i, r))
+          ()
+        }),
+      )
+      hs.each(|h| h.join())
+    }
+  }
+}
+
+# A task yields while two calls wait.
+fn callers_and_tasks() -> () uses { Clock, Async } {
+  with g = Generator(|_: Int| {
+    with tasks = Task.Group {
+      c <- Clock
+      [1, 2, 3].map(
+        |i| tasks.start(|| {
+          c.sleep(5)
+          x = yield i
+          dbg("task #{i} got #{x}")
+          ()
+        }),
+      ).each(|h| h.join())
+    }
+  }) {
+    with tasks = Task.Group {
+      [1, 2, 3, 4].map(
+        |i| tasks.start(|| {
+          r = g.next(i * 10)
+          dbg((i, r))
+          ()
+        }),
+      ).each(|h| h.join())
+    }
+  }
+}
+
+# `next` after the end gives the same result.
+fn ended() -> () uses {} {
+  with g = Generator(|n: Int| {
+    m = yield n
+    m + 1
+  }) {
+    dbg(g.next(1))
+    dbg(g.next(2))
+    dbg(g.next(3))
+    ()
+  }
+  with g = Generator(|n: Int| {
+    m = yield n
+    if m == 2 { fail Bad(n: m) }
+    m
+  }) {
+    dbg(g.next(1) escape { Bad(_) -> panic("early") })
+    attempt = |i| {
+      {
+        _ = g.next(i)
+        "no failure"
+      } escape { Bad(n) -> "Bad #{n}" }
+    }
+    dbg(attempt(2))
+    dbg(attempt(3))
+    ()
+  }
+}
+
+# A `next` that is interrupted does not stop the body: its value goes to the next call.
+fn interrupted() -> () uses { Clock, Async } {
+  with g = Generator(|_: ()| {
+    c <- Clock
+    with Res("in") {
+      c.sleep(30)
+      yield 1
+      c.sleep(1000)
+    }
+  }) {
+    dbg(Task.timeout(10, || g.next(())))
+    dbg(g.next(()))
+    ()
+  }
+}
+
+# After an interrupted `next`, the next call returns the value of the code that went on, and its
+# input has no `yield` to go to: it is discarded.
+fn discarded_after_interruption() -> () uses { Clock, Async } {
+  with g = Generator(|first: String| {
+    c <- Clock
+    c.sleep(20)
+    x = yield "first #{first}"
+    c.sleep(20)
+    y = yield "second #{x}"
+    c.sleep(20)
+    "end #{y}"
+  }) {
+    c <- Clock
+    dbg(Task.timeout(5, || g.next("a")))
+    dbg(g.next("lost 1"))
+    dbg(Task.timeout(5, || g.next("b")))
+    # The body yields again while no call waits.
+    c.sleep(40)
+    dbg(g.next("lost 2"))
+    dbg(Task.timeout(5, || g.next("c")))
+    dbg(g.next("lost 3"))
+    ()
+  }
+}
+
+# The task whose value was returned last is interrupted while it is stopped: the input of the next
+# `next` is discarded.
+fn stopped_task_ends() -> () uses { Clock, Async } {
+  with g = Generator(|_: String| {
+    c <- Clock
+    r = Task.timeout(10, || {
+      x = yield "from the task"
+      dbg("never #{x}")
+      ()
+    })
+    c.sleep(20)
+    z = yield "after #{r}"
+    "end #{z}"
+  }) {
+    c <- Clock
+    dbg(g.next("a"))
+    c.sleep(20)
+    dbg(g.next("lost"))
+    dbg(g.next("z"))
+    ()
+  }
+}
+
+# Closing interrupts the body and its tasks, whether they are stopped at a `yield` or run.
+fn closed() -> () uses { Clock, Async } {
+  for x <- {
+    with tasks = Task.Group, Res("body") {
+      c <- Clock
+      tasks.start(|| {
+        with Res("stopped task") { yield 1 }
+      })
+      tasks.start(|| {
+        with Res("running task") { c.sleep(1000) }
+      })
+      c.sleep(1000)
+    }
+  } {
+    dbg(x)
+    break
+  }
+}
+
+# A task fails while the code of an inner generator is stopped: the scope outside unwinds when the
+# outer generator continues.
+fn inner_stopped() -> () fails Bad uses { Yield[Int, ()], Clock, Async } {
+  with tasks = Task.Group, Res("scope") {
+    c <- Clock
+    tasks.start(|| {
+      c.sleep(5)
+      fail Bad(n: 7)
+      ()
+    })
+    for _ <- {
+      with Res("inner") {
+        yield 1
+        yield 2
+      }
+    } {
+      yield 5
+    }
+    for _ <- {
+      with Res("unreached") { yield 3 }
+    } { () }
+  }
+}
+
+fn main() {
+  with SystemClock {
+    order()
+    beside()
+    callers()
+    callers_and_tasks()
+    ended()
+    interrupted()
+    discarded_after_interruption()
+    stopped_task_ends()
+    closed()
+    r = {
+      for x <- inner_stopped() {
+        dbg(x)
+        c <- Clock
+        c.sleep(20)
+        dbg("still stopped")
+      }
+      "ended"
+    } escape { Bad(n) -> "Bad #{n}" }
+    dbg(r)
+    ()
+  }
+}

@@ -4,7 +4,7 @@ use super::*;
 
 // ---- the run's queue ----
 
-/// `fb_queue_push(kind, fiber, chain, end, mode, word, perform, repr)`: append a job. The job
+/// `fb_queue_push(kind, fiber, chain, end, mode, word, repr)`: append a job. The job
 /// takes the references; when the run is over they are released here. `repr` is the
 /// representation of a value-mode `word` (0 when it cannot be a reference), so the drain can
 /// release the value an interruption replaces.
@@ -13,13 +13,13 @@ pub(super) fn queue_push(
     ins: &mut InstructionSink,
     list: impl Fn(&Plan) -> (u32, u32),
 ) {
-    const J: u32 = 8;
+    const J: u32 = 7;
     let desc = plan(b).job_desc;
     let (head, tail) = list(plan(b));
     i32_const_cell(b, ins, |p| p.run_over);
     ins.i32_load(mem(0, 4));
     ins.if_(BlockType::Empty);
-    for l in [1u32, 2, 6] {
+    for l in [1u32, 2] {
         dropv(b, ins, l);
     }
     ins.return_();
@@ -43,9 +43,8 @@ pub(super) fn queue_push(
     stl(ins, J, J_END, 3);
     stl(ins, J, J_FIBER, 1);
     stl(ins, J, J_CHAIN, 2);
-    stl(ins, J, J_PERF, 6);
     stl(ins, J, J_MODE, 4);
-    stl(ins, J, J_REPR, 7);
+    stl(ins, J, J_REPR, 6);
     ins.local_get(J);
     ins.local_get(5);
     ins.i64_store(mem(J_WORD, 8));
@@ -153,13 +152,12 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const KIND: u32 = 1;
     const F: u32 = 2;
     const CHAIN: u32 = 3;
-    const PERF: u32 = 4;
-    const END: u32 = 5;
-    const MODE: u32 = 6;
-    const TMP: u32 = 7;
-    const WORD: u32 = 8; // i64
-    const REPR: u32 = 9;
-    const WAIT: u32 = 10;
+    const END: u32 = 4;
+    const MODE: u32 = 5;
+    const TMP: u32 = 6;
+    const WORD: u32 = 7; // i64
+    const REPR: u32 = 8;
+    const WAIT: u32 = 9;
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
     i32_const_cell(b, ins, |p| p.qhead);
@@ -186,8 +184,6 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_set(F);
     ldl(ins, J, J_CHAIN);
     ins.local_set(CHAIN);
-    ldl(ins, J, J_PERF);
-    ins.local_set(PERF);
     ldl(ins, J, J_END);
     ins.local_set(END);
     ldl(ins, J, J_MODE);
@@ -200,7 +196,6 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     // The job's shell goes; the values are now in locals.
     st_const(ins, J, J_FIBER, 0);
     st_const(ins, J, J_CHAIN, 0);
-    st_const(ins, J, J_PERF, 0);
     g(ins, J);
     call(b, ins, "fb_job_free");
     i32_const_cell(b, ins, |p| p.run_over);
@@ -208,13 +203,11 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     dropv(b, ins, F);
     dropv(b, ins, CHAIN);
-    dropv(b, ins, PERF);
     // The loop is one label out from inside this `if`.
     ins.br(1);
     ins.end();
     // A fairness yield: the job holds the pause wait, which holds the continuation (the C
-    // runtime's `EM_JOB_GO`). Taking it here keeps the wait's links to the fiber and to the
-    // operation call, so an interruption can still find and unwind them; a wait an interruption
+    // runtime's `EM_JOB_GO`). Taking it here keeps the wait's link to the fiber, so an interruption can still find and unwind them; a wait an interruption
     // already took is skipped.
     g(ins, KIND);
     c(ins, JK_GO);
@@ -229,12 +222,8 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     st_const(ins, WAIT, W_CHAIN, 0);
     ldl(ins, WAIT, W_END);
     ins.local_set(END);
-    ldl(ins, WAIT, W_IMPL);
-    ins.local_set(PERF);
     g(ins, WAIT);
     call(b, ins, "fb_unlink_wait");
-    // The perform reference moved to `PERF`; the wait must not drop it too.
-    st_const(ins, WAIT, W_IMPL, 0);
     // The run's list and the job each owned a reference to the wait.
     dropv(b, ins, WAIT);
     dropv(b, ins, WAIT);
@@ -292,7 +281,6 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     // value is not delivered, the interruption is (the C runtime's `em_fiber_resume`). A fairness
     // yield of the main continuation is queued the same way. A `JK_SERVED` wake skips this and
     // resumes with its value.
-    // The same for an implementation whose caller was dropped after the wake.
     g(ins, KIND);
     c(ins, JK_RESUME);
     ins.i32_eq();
@@ -300,19 +288,13 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, END);
     c(ins, WE_MAIN);
     ins.i32_eq();
-    ins.if_(BlockType::Result(ValType::I32));
-    g(ins, F);
-    let interrupting = b.rt("fb_interrupting");
-    ins.call(interrupting);
-    ins.else_();
-    g(ins, F);
-    g(ins, PERF);
-    let orphan = b.rt("fb_orphan_interrupting");
-    ins.call(orphan);
-    ins.end();
     g(ins, MODE);
     c(ins, 2);
     ins.i32_ne();
+    ins.i32_and();
+    g(ins, F);
+    let interrupting = b.rt("fb_interrupting");
+    ins.call(interrupting);
     ins.i32_and();
     ins.if_(BlockType::Empty);
     // Release the value the interruption replaces: a failure word is always a reference, a value
@@ -333,18 +315,9 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let drop = b.rt("drop");
     ins.call(drop);
     ins.end();
-    g(ins, END);
-    c(ins, WE_MAIN);
-    ins.i32_eq();
-    ins.if_(BlockType::Result(ValType::I32));
     g(ins, F);
     let deliver = b.rt("fb_deliver");
     ins.call(deliver);
-    ins.else_();
-    c(ins, 0);
-    let intr = b.rt("fb_interrupted_new");
-    ins.call(intr);
-    ins.end();
     ins.local_set(TMP);
     g(ins, TMP);
     ins.i64_extend_i32_u();
@@ -358,7 +331,6 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, END);
     g(ins, MODE);
     g(ins, WORD);
-    g(ins, PERF);
     let advance = b.rt("fb_advance");
     ins.call(advance);
     ins.br(0);
@@ -366,27 +338,19 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
 }
 
-/// `fb_advance(f, chain, end, mode, word, perform)`: run the continuation until it ends or
-/// suspends. It takes the references to the fiber, the chain and the operation call.
+/// `fb_advance(f, chain, end, mode, word)`: run the continuation until it ends or
+/// suspends. It takes the references to the fiber and the chain.
 pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const PREVF: u32 = 6;
-    const PREVM: u32 = 7;
-    const FR: u32 = 8;
-    const MODE: u32 = 9;
-    const W: u32 = 10;
-    const CHAIN: u32 = 11;
-    const PREVI: u32 = 12;
-    const PREVS: u32 = 13;
-    const WORD: u32 = 14; // i64
+    const PREVF: u32 = 5;
+    const PREVM: u32 = 6;
+    const FR: u32 = 7;
+    const MODE: u32 = 8;
+    const W: u32 = 9;
+    const CHAIN: u32 = 10;
+    const WORD: u32 = 11; // i64
     i32_const_cell(b, ins, |p| p.cur_fiber);
     ins.i32_load(mem(0, 4));
     ins.local_set(PREVF);
-    i32_const_cell(b, ins, |p| p.stepping);
-    ins.i32_load(mem(0, 4));
-    ins.local_set(PREVS);
-    i32_const_cell(b, ins, |p| p.stepping);
-    c(ins, 1);
-    ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     ins.i32_load(mem(0, 4));
     ins.local_set(PREVM);
@@ -396,12 +360,6 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.cur_main);
     g(ins, 2);
     ins.i32_eqz();
-    ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.cur_impl);
-    ins.i32_load(mem(0, 4));
-    ins.local_set(PREVI);
-    i32_const_cell(b, ins, |p| p.cur_impl);
-    g(ins, 5);
     ins.i32_store(mem(0, 4));
     g(ins, 3);
     ins.local_set(MODE);
@@ -415,8 +373,6 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_load(mem(0, 4));
     ins.if_(BlockType::Empty);
     dropv(b, ins, CHAIN);
-    // The perform reference was handed to this continuation and is not used any more.
-    dropv(b, ins, 5);
     g(ins, MODE);
     ins.if_(BlockType::Empty);
     g(ins, WORD);
@@ -433,7 +389,6 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, 2);
     g(ins, MODE);
     ins.local_get(WORD);
-    g(ins, 5);
     let strand = b.rt("fb_strand_end");
     ins.call(strand);
     ins.br(2);
@@ -473,15 +428,11 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, W);
     g(ins, CHAIN);
     g(ins, 2);
-    g(ins, 5);
     let suspended = b.rt("fb_suspended");
     ins.call(suspended);
     ins.else_();
     dropv(b, ins, CHAIN);
     ins.end();
-    // `fb_suspended` took its own reference to the perform; release the one this continuation
-    // was called with.
-    dropv(b, ins, 5);
     // Inside the suspension `if`, depth 2 is the end of the outer block: stop running the
     // continuation here; the wait resumes it when it is woken.
     ins.br(2);
@@ -503,12 +454,6 @@ pub(super) fn advance(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
     i32_const_cell(b, ins, |p| p.cur_main);
     g(ins, PREVM);
-    ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.cur_impl);
-    g(ins, PREVI);
-    ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.stepping);
-    g(ins, PREVS);
     ins.i32_store(mem(0, 4));
     dropv(b, ins, 0);
 }
@@ -580,7 +525,6 @@ pub(super) fn begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, W);
     g(ins, CHAIN);
     c(ins, WE_MAIN);
-    c(ins, 0);
     let suspended = b.rt("fb_suspended");
     ins.call(suspended);
     ins.else_();
@@ -624,7 +568,6 @@ pub(super) fn begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     c(ins, WE_MAIN);
     g(ins, MODE);
     ins.local_get(WORD);
-    c(ins, 0);
     let strand = b.rt("fb_strand_end");
     ins.call(strand);
     // The job's reference to the fiber: `fb_strand_end` (through `fb_finish`) drops the run's
@@ -632,21 +575,19 @@ pub(super) fn begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     dropv(b, ins, 0);
 }
 
-/// `fb_suspended(w, chain, end, impl)`: attach the captured continuation to the request it
-/// suspended at. `end` is whose continuation it is; an implementation continuation also names the
-/// operation call it settles (`impl`). A fairness yield queues the fiber again.
+/// `fb_suspended(w, chain, end)`: attach the captured continuation to the request it
+/// suspended at. `end` is whose continuation it is. A fairness yield queues the fiber again.
 pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const F: u32 = 4;
-    const P: u32 = 5;
-    const KIND: u32 = 6;
-    const FLAGS: u32 = 7;
-    const TMP: u32 = 8;
+    const F: u32 = 3;
+    const P: u32 = 4;
+    const KIND: u32 = 5;
+    const FLAGS: u32 = 6;
+    const TMP: u32 = 7;
     ldl(ins, 0, W_KIND);
     ins.local_set(KIND);
     // A fairness yield waits like any other suspension (the C runtime's `em_suspended`): the
-    // attach below links it to the fiber or to the operation call it belongs to, and the job
-    // queued at the end resumes it. Interrupting the fiber then finds the wait and unwinds the
-    // implementation.
+    // attach below links it to the fiber, and the job queued at the end resumes it. Interrupting
+    // the fiber then finds the wait.
     // Attach the captured frames to the request. Enclosing operation calls attach their own
     // frames as their implementation unwinds too, so append to the chain instead of replacing it
     // (the C runtime's `em_take_suspension`).
@@ -716,21 +657,6 @@ pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     // The fiber's main continuation is parked here (the C runtime's `f->wait`).
     stl(ins, F, F_WAITER, 0);
-    ins.else_();
-    g(ins, 2);
-    c(ins, WE_IMPL);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    // An implementation's continuation: the operation call settles when it ends. Both ways point
-    // at each other, like `impl->impl_wait` and `w->impl` in the C runtime.
-    g(ins, 3);
-    ins.local_set(P);
-    g(ins, P);
-    ins.if_(BlockType::Empty);
-    st_dup(b, ins, 0, W_IMPL, P);
-    st_dup(b, ins, P, P_IMPL, 0);
-    ins.end();
-    ins.end();
     ins.end();
     // Every 16th fairness yield waits for a turn of the event loop (the C runtime's `later`), so
     // a fiber that never waits still lets the others run in the same order.
@@ -762,7 +688,6 @@ pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     c(ins, 0);
     ins.i64_const(0);
     c(ins, 0);
-    c(ins, 0);
     let late = b.rt("fb_later_push");
     ins.call(late);
     ins.else_();
@@ -776,7 +701,6 @@ pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     c(ins, 0);
     c(ins, 0);
     ins.i64_const(0);
-    c(ins, 0);
     c(ins, 0);
     let push = b.rt("fb_queue_push");
     ins.call(push);

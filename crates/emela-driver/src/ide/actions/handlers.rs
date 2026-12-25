@@ -2,6 +2,7 @@
 
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{DefId, DefKind, HandlerItem, Item, Program, Res, Span};
+use emela_syntax::ast::{self, AstNode};
 use emela_syntax::{SyntaxKind, SyntaxNode};
 use emela_types::DiagnosticKind;
 use line_index::{TextRange, TextSize};
@@ -10,8 +11,8 @@ use super::edit::{Fix, append, indent, newline};
 use crate::check::program::TypedProgram;
 
 /// E4001: the missing operations, at the end of the handler body, in the order of the
-/// diagnostic. Each takes the parameter names of the effect's declaration, `resume` last for a
-/// suspend fn, and has the body `todo()`. Missing handler members are not stubbed: an inner
+/// diagnostic. Each takes the parameter names of the effect's declaration, and
+/// has the body `todo()`. Missing handler members are not stubbed: an inner
 /// handler needs fields and an init that only its author can choose.
 pub(super) fn missing_operations(
     program: &TypedProgram,
@@ -35,24 +36,13 @@ pub(super) fn missing_operations(
             let Some(Item::Op(item)) = hir.item(op) else {
                 return None;
             };
-            let mut params: Vec<&str> = item
+            let params: Vec<&str> = item
                 .sig
                 .params
                 .iter()
                 .map(|p| hir.locals[p.local].name.as_str())
                 .collect();
-            let keyword = if item.sig.is_suspend {
-                // `resume` is the conventional name; any other is allowed.
-                let resume = ["resume", "k"].into_iter().find(|r| !params.contains(r))?;
-                params.push(resume);
-                "suspend fn"
-            } else {
-                "fn"
-            };
-            Some(format!(
-                "{keyword} {name}({}) {{ todo() }}",
-                params.join(", ")
-            ))
+            Some(format!("fn {name}({}) {{ todo() }}", params.join(", ")))
         })
         .collect();
     if stubs.is_empty() {
@@ -63,6 +53,68 @@ pub(super) fn missing_operations(
         "Implement missing operations".to_owned(),
         vec![append(&list, None, &stubs, text)?],
     ))
+}
+
+/// E4017: `suspend fn sleep(ms, resume) { ...; resume(()) }` →
+/// `fn sleep(ms) { ...; () }`. Offered when `resume` is called directly once at the end of the
+/// body and is used nowhere else, or when the implementation does not take it.
+pub(super) fn suspend_impl(root: &SyntaxNode, range: TextRange, takes_resume: bool) -> Option<Fix> {
+    let name = root.token_at_offset(range.start()).right_biased()?;
+    let node = name
+        .parent_ancestors()
+        .find(|n| n.kind() == SyntaxKind::FN_DECL)?;
+    let decl = ast::FnDecl::cast(node.clone())?;
+    let suspend = node
+        .children_with_tokens()
+        .find(|e| e.kind() == SyntaxKind::SUSPEND_KW)?;
+    let keyword = node
+        .children_with_tokens()
+        .find(|e| e.kind() == SyntaxKind::FN_KW)?;
+    let mut edits = vec![(
+        TextRange::new(suspend.text_range().start(), keyword.text_range().start()),
+        String::new(),
+    )];
+    let title = format!("Write `fn {name}`, which returns its result");
+    if !takes_resume {
+        return Some((title, edits));
+    }
+    let params: Vec<SyntaxNode> = decl.param_list()?.syntax().children().collect();
+    let body = decl.body()?.syntax().clone();
+    let last = params.last()?;
+    let resume = ast::Param::cast(last.clone())?.name()?.text().to_owned();
+    let uses: Vec<_> = body
+        .descendants_with_tokens()
+        .filter_map(|e| e.into_token())
+        .filter(|t| t.kind() == SyntaxKind::LOWER_NAME && t.text() == resume)
+        .collect();
+    let tail = body.children().last()?;
+    let callee = tail.children().next()?;
+    if tail.kind() != SyntaxKind::CALL_EXPR || callee.text() != resume.as_str() || uses.len() != 1 {
+        return None;
+    }
+    let args = tail.children().find(|n| n.kind() == SyntaxKind::ARG_LIST)?;
+    let mut values = args.children();
+    let value = values.next()?;
+    if values.next().is_some() || value.kind() == SyntaxKind::NAMED_ARG {
+        return None;
+    }
+    edits.push((
+        TextRange::new(callee.text_range().start(), value.text_range().start()),
+        String::new(),
+    ));
+    edits.push((
+        TextRange::new(value.text_range().end(), tail.text_range().end()),
+        String::new(),
+    ));
+    let start = match params.len() {
+        1 => last.text_range().start(),
+        n => params[n - 2].text_range().end(),
+    };
+    edits.push((
+        TextRange::new(start, last.text_range().end()),
+        String::new(),
+    ));
+    Some((title, edits))
 }
 
 /// E4006: `init { Self(f: todo(), ...) }` at the start of the handler body. Not offered for an

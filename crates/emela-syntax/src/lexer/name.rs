@@ -59,11 +59,14 @@ fn keyword(word: &str) -> Option<SyntaxKind> {
         "with" => WITH_KW,
         "assert" => ASSERT_KW,
         "loop" => LOOP_KW,
+        "for" => FOR_KW,
+        "break" => BREAK_KW,
+        "yield" => YIELD_KW,
         "self" => SELF_KW,
         "Self" => SELF_TYPE_KW,
         "as" => AS_KW,
         "var" | "return" | "while" | "let" | "mut" | "in" | "do" | "try" | "catch" | "throw"
-        | "async" | "yield" | "defer" | "macro" | "mod" => RESERVED_KW,
+        | "async" | "defer" | "macro" | "mod" => RESERVED_KW,
         _ => return None,
     };
     Some(kind)
@@ -138,6 +141,9 @@ mod tests {
             ("return", Some(RESERVED_KW)),
             ("mod", Some(RESERVED_KW)),
             ("loop", Some(LOOP_KW)),
+            ("for", Some(FOR_KW)),
+            ("break", Some(BREAK_KW)),
+            ("yield", Some(YIELD_KW)),
         ]);
     }
 

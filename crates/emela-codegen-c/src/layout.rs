@@ -58,7 +58,7 @@
 //! declaration.
 
 use emela_core::{Builtin, Type, TypeId};
-use emela_lir::{Callee, Module, Operand, Repr, Stmt, Value, repr_of};
+use emela_lir::{Module, Operand, Repr, Stmt, Value, repr_of};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::writer::Writer;
@@ -325,22 +325,14 @@ fn excluded(m: &Module) -> FxHashSet<TypeId> {
             let Stmt::Let { dst, value, .. } = stmt else {
                 continue;
             };
-            // A word comes back from a fiber operation, a runtime operation, a suspension and a
-            // suspending effect operation; none of them can hold a value.
+            // A word comes back from a fiber operation, a runtime operation and a suspension; none of
+            // them can hold a value.
             let word_result = matches!(
                 value,
                 Value::Fiber { .. } | Value::Runtime { .. } | Value::Call { suspends: true, .. }
             );
             if word_result && let Some(d) = dst {
                 out.insert(f.vars[*d].ty);
-            }
-            if let Value::Call {
-                callee: Callee::Op { effect, op, .. },
-                ..
-            } = value
-                && m.core.effects[*effect].ops[*op].suspend
-            {
-                out.insert(m.core.effects[*effect].ops[*op].ret);
             }
             let args: &[Operand] = match value {
                 Value::Fiber { args, .. } | Value::Runtime { args, .. } => args,

@@ -143,7 +143,7 @@ fn method_name(method: Method) -> String {
 ## proxy environment variables. Interrupting the fiber waiting on `send` aborts the request
 ## (`[ext.call]`).
 pub handler SystemHttp: Http {
-  suspend fn send(request, resume) {
+  fn send(request) {
     start = host_request(method_name(request.method), request.url, request.body)
     req = request.headers.fold(from: start, f: |req, (name, value)| {
       host_with_header(req, name, value)
@@ -157,7 +157,7 @@ pub handler SystemHttp: Http {
         headers = List.range(0, host_header_count(res)).map(|i| {
           (host_header_name(res, i), host_header_value(res, i))
         })
-        resume(Response(status: host_status(res), headers:, body: host_body(res)))
+        Response(status: host_status(res), headers:, body: host_body(res))
       }
     }
   }
@@ -175,16 +175,16 @@ pub type TestServer(respond: fn(Request, Int) -> Option[Response], sent: List[Re
 ## (res, after) = State.run(server, || with TestHttp { Http.get("https://example.com") })
 ## ```
 ##
-## `send` adds the request to `sent` and resumes at once. It never fails with InvalidUrl or
+## `send` adds the request to `sent` and returns at once. It never fails with InvalidUrl or
 ## ResponseNotText.
 pub handler TestHttp: Http {
-  suspend fn send(request, resume) {
+  fn send(request) {
     st <- State[TestServer]
     server = st.get()
     st.set(TestServer(sent: server.sent.append([request]), ..server))
     respond = server.respond
     respond(request, server.sent.length()) match {
-      Some(res) -> resume(res)
+      Some(res) -> res
       None -> fail ConnectionFailed(url: request.url, message: "TestServer returned no response")
     }
   }
@@ -424,8 +424,8 @@ effect HostHttp {
 }
 
 handler SystemHostHttp: HostHttp {
-  suspend fn read(incoming, resume) {
-    resume(host_read(incoming))
+  fn read(incoming) {
+    host_read(incoming)
   }
 }
 

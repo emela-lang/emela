@@ -74,7 +74,7 @@ enum {
    * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
    * bytes written as a count. */
   EM_KIND_HOST = 3,
-  /* An object of the runtime (a fiber, a scope, a Deferred, a Semaphore, a Queue, a resume): `fin` releases what it
+  /* An object of the runtime (a fiber, a scope, a Deferred, a Semaphore, a Queue): `fin` releases what it
    * holds before it is freed. */
   EM_KIND_RUNTIME = 4,
   /* An Array (`[api.std.array]`): slot 0 the length n, then the n elements. `refs[0]` is 1 if
@@ -514,18 +514,13 @@ void em_frame_free(em_ref frame);
 void em_sync_enter(void);
 void em_sync_leave(void);
 
-/* RuntimeOp::Yield and YieldPerform: the fairness yield before a suspending call (spec 11.1). */
+/* RuntimeOp::Yield and YieldPerform: the fairness yield before a suspending call (spec 11.1).
+ * `perform`: the call is of a `suspend fn` operation, where a pending interruption also takes
+ * effect (`[task.interrupt]`). */
 void em_yield(bool perform);
 /* RuntimeOp::Hold and Unhold: a release that may suspend is not interrupted (spec 11.4). */
 void em_hold(void);
 void em_unhold(void);
-
-/* A call of a `suspend fn` operation: `em_resume_new` makes the resume function value passed as
- * the implementation's last argument (the caller keeps a second reference), and after the call
- * `em_perform_end` returns the value to continue with (or a pending failure or defect), or
- * starts a suspension. Consumes the caller's reference. */
-em_ref em_resume_new(em_ref handler, const char *op, int32_t repr);
-em_word em_perform_end(em_ref resume);
 
 /* ---- Fibers (spec chapter 11) ----
  *

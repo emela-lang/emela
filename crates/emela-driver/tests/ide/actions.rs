@@ -11,7 +11,10 @@ use line_index::{TextRange, TextSize};
 type Typecheck = emela_driver::Typecheck;
 
 fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
-    let mut files = vec![("/app/Pome.toml", ""), ("/app/src/main.emel", text)];
+    let mut files = vec![("/app/src/main.emel", text)];
+    if extra.iter().all(|(path, _)| *path != "/app/Pome.toml") {
+        files.push(("/app/Pome.toml", ""));
+    }
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
@@ -740,22 +743,22 @@ fn fixed(text: &str, at: &str, code: &str, title: &str) -> String {
 }
 
 /// E4001 (`[lsp.code-action]`): the missing operations are added at the end of the handler body
-/// with the parameter names of the effect, `resume` for a suspend fn, and `todo()` as the body.
+/// with the parameter names of the effect and `todo()` as the body, for a suspend fn too.
 #[test]
 fn missing_handler_operations_are_stubbed() {
     let effect = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\neffect Log {\n  fn info(msg: String, level: Int) -> ()\n}\n";
     for (handler, expected) in [
         (
             "handler Sys: Clock {}\n",
-            "handler Sys: Clock {\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n}\n",
         ),
         (
             "handler Sys: Clock {\n  fn now() { 1 } # kept\n}\n",
-            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  suspend fn sleep(ms, resume) { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  fn sleep(ms) { todo() }\n}\n",
         ),
         (
             "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n}\n",
-            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
+            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
         ),
     ] {
         let text = format!("{effect}{handler}");
@@ -881,4 +884,53 @@ fn unused_derives_are_removed() {
     ] {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
+}
+
+/// E4017 (`[effect.handler]`): an implementation that calls `resume` directly once at the end
+/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword,
+/// and any other use of `resume` has no quick fix.
+#[test]
+fn suspend_implementations_are_rewritten_to_return() {
+    let program = |op: &str| {
+        format!(
+            "effect Wait {{\n  suspend fn wait(ms: Int) -> Int\n  suspend fn all() -> ()\n}}\n\nhandler Own: Wait {{\n{op}}}\n\nfn main() {{ () }}\n"
+        )
+    };
+    let fixed = |op: &str, needle: &str| {
+        let text = program(op);
+        let actions: Vec<_> = fixes(&text, needle, &[])
+            .into_iter()
+            .filter(|a| a.diagnostics[0].code == Some(code::SUSPEND_IMPL))
+            .collect();
+        assert!(actions.len() <= 1);
+        actions.first().map(|a| apply(&text, a))
+    };
+    let all = "  fn all() { () }\n";
+    let old =
+        format!("  suspend fn wait(ms, resume) {{\n    n = ms + 1\n    resume(n * 2)\n  }}\n{all}");
+    let new = program(&format!(
+        "  fn wait(ms) {{\n    n = ms + 1\n    n * 2\n  }}\n{all}"
+    ));
+    assert_eq!(
+        fixed(&old, "wait(ms, resume)").as_deref(),
+        Some(new.as_str())
+    );
+    assert_clean(&new, &[]);
+
+    let wait = "  fn wait(ms) { ms }\n";
+    let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));
+
+    let old = format!("{wait}  suspend fn all(k: fn(()) -> ()) {{ k(()) }}\n");
+    assert_eq!(fixed(&old, "all(k").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait(ms) {{ ms }}\n{all}");
+    let new = program(&format!("{wait}{all}"));
+    assert_eq!(fixed(&old, "wait(ms) {").as_deref(), Some(new.as_str()));
+
+    let later = format!(
+        "  suspend fn wait(ms, resume) {{ if ms > 0 {{ resume(1) }} else {{ resume(2) }} }}\n{all}"
+    );
+    assert_eq!(fixed(&later, "wait(ms, resume)"), None);
 }

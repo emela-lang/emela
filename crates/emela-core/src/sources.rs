@@ -71,6 +71,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Deferred", include_str!("../lib/std/deferred.emel")),
     ("Std.Semaphore", include_str!("../lib/std/semaphore.emel")),
     ("Std.Queue", include_str!("../lib/std/queue.emel")),
+    ("Std.Generator", include_str!("../lib/std/generator.emel")),
+    ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
 ];
@@ -189,10 +191,10 @@ mod tests {
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
             // The bundled sources are written in the current forms: no deprecated form (W1401).
+            let warnings = parse.warnings();
             assert!(
-                parse.warnings().is_empty(),
-                "syntax warnings in {module}: {:#?}",
-                parse.warnings()
+                warnings.is_empty(),
+                "syntax warnings in {module}: {warnings:#?}"
             );
             let errors = parse
                 .syntax()

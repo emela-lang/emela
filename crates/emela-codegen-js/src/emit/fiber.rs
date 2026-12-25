@@ -15,7 +15,7 @@
 //! Immediate (`[effect.with]`, `[task.deferred]`) and the function is not a generator (issue
 //! #942). No other fiber can use a capability made there, so the request either is served on the
 //! spot or is never served. `$syncWait` runs it in place and throws `$Interrupted` when it is not
-//! served (`[dyn.suspend]`), as `$syncPerform` does for a suspend fn operation.
+//! served (`[dyn.suspend]`).
 //!
 //! `Exit.attempt` follows the rules of a function value call: `$attempt` returns a generator only
 //! when `f` does.
@@ -77,6 +77,26 @@ impl Emitter<'_> {
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
+            FiberOp::Generator => ("$generator", Wait::No),
+            FiberOp::GeneratorResult { .. } => ("$generatorResult", Wait::No),
+            FiberOp::Yield => ("$yield", Wait::Request),
+            // In a function that does not suspend, the body is served on the spot or never.
+            FiberOp::GeneratorNext | FiberOp::GeneratorClose => {
+                let next = op == FiberOp::GeneratorNext;
+                let f = match (next, self.generator) {
+                    (true, true) => "$generatorNext",
+                    (true, false) => "$generatorNextSync",
+                    (false, true) => "$generatorClose",
+                    (false, false) => "$generatorCloseSync",
+                };
+                let call = format!("{}({vs})", self.rt(f));
+                if !self.generator {
+                    return call;
+                }
+                let call = format!("(yield* {call})");
+                // A loop over a generator that never waits must let the other fibers run.
+                return if next { self.paused(call) } else { call };
+            }
         };
         // A background passes the flag after the body (`$scope`).
         let call = match op {

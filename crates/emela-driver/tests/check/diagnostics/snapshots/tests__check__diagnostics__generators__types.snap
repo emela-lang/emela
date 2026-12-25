@@ -1,0 +1,32 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(ENABLED,\nr#\"import Std.Generator.{Yield}\nimport Std.Seq\n\nfn undeclared() -> () uses {} { yield 1 }\n\nfn wrong() -> () uses { Yield[Int, ()] } { yield \"a\" }\n\nfn main() {\n  for Some(x) <- Seq.from_list([Some(1)]) {\n    dbg(x)\n  }\n}\n\"#)"
+---
+error[E4301]: effect `Yield[Int, ()]` is not declared in `uses`
+   ╭─[ src/main.emel:4:33 ]
+   │
+ 4 │ fn undeclared() -> () uses {} { yield 1 }
+   │                                 ──┬──  
+   │                                   ╰──── 
+───╯
+   = help: add it to `uses` or provide it with `with`
+
+error[E4301]: effect `Yield[String, ()]` is not declared in `uses`
+   ╭─[ src/main.emel:6:44 ]
+   │
+ 6 │ fn wrong() -> () uses { Yield[Int, ()] } { yield "a" }
+   │                                            ──┬──  
+   │                                              ╰──── 
+───╯
+   = help: add it to `uses` or provide it with `with`
+
+error[E3108]: refutable pattern in binding: pattern `None` not covered
+   ╭─[ src/main.emel:9:7 ]
+   │
+ 9 │   for Some(x) <- Seq.from_list([Some(1)]) {
+   │       ───┬───  
+   │          ╰───── 
+───╯
+   = help: use `match` to handle the other cases
+
+3 errors

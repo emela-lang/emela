@@ -929,7 +929,7 @@ fn f(us: List[User], ps: List[(Int, Bool)], os: List[Option[Int]]) -> List[Int] 
 }
 
 /// Patterns of parameters of fns of impls and handlers get the types the declaration gives, and
-/// must always match (E3108, `[fn.decl]`, `[fn.block]`). `_` takes resume.
+/// must always match (E3108, `[fn.decl]`, `[fn.block]`).
 #[test]
 fn impl_and_handler_param_patterns() {
     insta::assert_snapshot!(run(r#"
@@ -961,13 +961,13 @@ handler Store: Kv {
 
 handler Partial: Kv {
   fn insert((_, 0), m) { m }
-  suspend fn get(_, resume) { resume(1) }
+  fn get(_) { 1 }
 }
 "#));
 }
 
 /// A type written on a parameter of an fn of an impl or a handler must be the declared one
-/// (E3001, `[trait.impl]`, `[effect.handler]`), and on resume the type of resume. `Self`, the type
+/// (E3001, `[trait.impl]`, `[effect.handler]`). `Self`, the type
 /// parameters of the impl head and those of the handler can be written; omitted clauses of a
 /// function type are inferred (`[type.fn]`).
 #[test]
@@ -1003,17 +1003,17 @@ effect State[S] {
 handler Memory[S](value: S): State[S] {
   init(value: S) { Self(value:) }
   fn set(next: S) { () }
-  suspend fn get(resume: fn(S) -> ()) { resume(self.value) }
+  fn get() { self.value }
 }
 
 handler Exact: State[Int] {
   fn set(_: Int) { () }
-  suspend fn get(_: fn(Int) -> () fails {} uses {}) { () }
+  fn get() { 0 }
 }
 
 handler Wrong: State[Int] {
   fn set(next: String) { () }
-  suspend fn get(resume: fn(String) -> ()) { () }
+  fn get() { 0 }
 }
 "#));
 }

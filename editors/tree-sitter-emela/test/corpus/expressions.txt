@@ -731,3 +731,33 @@ fn f(db_url: String) {
           (call_expression
             (identifier)
             (arguments)))))))
+
+================================================================================
+For and yield
+================================================================================
+
+fn f() {
+  for (i, x) <- xs() {
+    yield x
+    break
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (for_expression
+        (tuple_pattern
+          (identifier)
+          (identifier))
+        (call_expression
+          (identifier)
+          (arguments))
+        (block
+          (yield_expression
+            (identifier))
+          (break_expression))))))

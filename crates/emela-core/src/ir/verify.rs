@@ -10,8 +10,7 @@
 //! branches of `if` / `match` / `escape` against each other, `loop` initial values and `recur`
 //! arguments against the loop variables, patterns against the scrutinee, builtins and concurrency
 //! operations against their signatures, operation calls against the `OpDef` after substituting
-//! `ty_args`, the implementations in a handler value against the `OpDef`s (with resume last for a
-//! suspend fn), and a handler provided for an evidence table key against the key's effect.
+//! `ty_args`, the implementations in a handler value against the `OpDef`s, and a handler provided for an evidence table key against the key's effect.
 //!
 //! A value of type `A` may flow into a slot of type `B` ([`Verifier::compatible`]) when they are
 //! equal, and also when:
@@ -674,9 +673,8 @@ impl<'a> Verifier<'a> {
     }
 
     /// An implementation of type `t` of operation `o` in a handler value: a function value without
-    /// the evidence table, taking the operation's parameters (and for a suspend fn, resume of type
-    /// `fn(ret) -> ()` last) and returning the operation's result (`()` for a suspend fn, whose
-    /// body's value is discarded, spec 8.4). The operation's own type parameters are `Any` (the
+    /// the evidence table, taking the operation's parameters and returning the operation's
+    /// result (`[effect.handler]`). The operation's own type parameters are `Any` (the
     /// implementation serves every instantiation, `OpDef`).
     fn implementation(&mut self, o: &OpDef, t: TypeId) {
         if matches!(t, TypeId::NEVER | TypeId::ANY) {
@@ -688,17 +686,8 @@ impl<'a> Verifier<'a> {
             return;
         };
         let any = vec![TypeId::ANY; o.type_params];
-        let mut params = self.t.subst_all(&o.params, &any);
+        let params = self.t.subst_all(&o.params, &any);
         let ret = self.t.subst(o.ret, &any);
-        let result = if o.suspend {
-            let resume = self
-                .t
-                .intern(Type::Fn(FnType::pure(vec![ret], TypeId::UNIT)));
-            params.push(resume);
-            TypeId::UNIT
-        } else {
-            ret
-        };
         if f.ev {
             self.error(format!("operation {} implemented taking evidence", o.name));
         }
@@ -720,7 +709,7 @@ impl<'a> Verifier<'a> {
         for (&p, &q) in params.iter().zip(&f.params) {
             self.expect(p, q, "parameter");
         }
-        self.expect(f.ret, result, "result");
+        self.expect(f.ret, ret, "result");
     }
 
     /// An evidence table where one must be (`Use::ctx`, `Provide::base`): not `()`.
@@ -1027,6 +1016,20 @@ impl<'a> Verifier<'a> {
                 if let (Some(d), Some(&v)) = (first, tys.get(1)) {
                     let a = self.t.enum_arg(d, 0);
                     self.expect(v, a, "value");
+                }
+            }
+            // `generator: Generator[Y, I, A]`, `input: I`.
+            FiberOp::GeneratorNext => {
+                if let (Some(g), Some(&input)) = (first, tys.get(1)) {
+                    let i = self.t.enum_arg(g, 1);
+                    self.expect(input, i, "input");
+                }
+            }
+            // `generator: Yield[Y, I]`, `value: Y`.
+            FiberOp::Yield => {
+                if let (Some(g), Some(&value)) = (first, tys.get(1)) {
+                    let y = self.t.enum_arg(g, 0);
+                    self.expect(value, y, "value");
                 }
             }
             // `f: fn() -> A` without the evidence table.

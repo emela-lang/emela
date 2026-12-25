@@ -1,10 +1,9 @@
-//! Handlers (`[effect.handler]`): the functions a handler definition becomes and the value of
-//! `resume`.
+//! Handlers (`[effect.handler]`): the functions a handler definition becomes.
 
 use emela_resolve::hir::{DefId, Item, Res};
 use emela_types::{Row, Tag, Ty};
 
-use crate::ir::{Callee, EffectId, Expr, FnType, Lit, Local, Type, TypeId};
+use crate::ir::{EffectId, Expr, FnType, Lit, Local, TypeId};
 
 use super::{Lowerer, is_stateful};
 
@@ -102,39 +101,25 @@ impl<'a> Lowerer<'a> {
             let (Some((k, index)), Some(body)) = (place, op.body) else {
                 continue;
             };
-            // A suspend fn implementation takes the operation's parameters plus resume last
-            // (spec 8.4). resume is an ordinary function value; calling it neither suspends nor
-            // fails (its type is `fn(T) -> ()`).
-            let mut ps: Vec<Local> = op.params.iter().map(|p| self.local(p.local)).collect();
-            let mut lowered = self.expr(body);
-            // The runtime passes resume without the evidence table, but function values take it
-            // (`ty_takes_ev`), so the body sees resume through a lambda that takes the table and
-            // drops it.
-            if op.is_suspend
-                && let Some(user) = ps.pop()
-            {
-                lowered = self.resume_value(&mut ps, user, lowered);
-            }
+            // The implementation returns the result of the operation, also of a suspend fn
+            // (`[effect.handler]`).
+            let ps: Vec<Local> = op.params.iter().map(|p| self.local(p.local)).collect();
+            let lowered = self.expr(body);
+            let ret = self.ty(self.expr_ty(body));
             // If the body may suspend (awaiting an `@external suspend fn`, say), the implementation
-            // is a generator too. Async that only calls resume later (spec 8.7) is not in the
-            // body's R, so it does not suspend.
+            // is a generator too.
             let row_suspends = self
                 .types
                 .effects
                 .get(body)
                 .is_some_and(|r| self.row_suspends(r));
-            // As in the type checker (E4303), an fn-operation implementation is not a generator
-            // unless its body's R is not Immediate and it contains a suspending call. With Clock in
-            // the body's R, calling only `clock.now()` does not suspend. When R is Immediate but a
-            // true call occurs (inside a `with` of an immediately resuming handler), the backend
-            // runs it on the spot, as in non-suspending function bodies.
-            let suspends = if op.is_suspend {
-                row_suspends
-            } else {
-                row_suspends && super::suspend::has_suspending_call(&lowered)
-            };
+            // As in the type checker (E4303), an implementation is not a generator unless its
+            // body's R is not Immediate and it contains a suspending call. With Clock in the body's
+            // R, calling only `clock.now()` does not suspend. When R is Immediate but a true call
+            // occurs (inside a `with` of a handler that does not wait), the backend runs it on the
+            // spot, as in non-suspending function bodies.
+            let suspends = row_suspends && super::suspend::has_suspending_call(&lowered);
             // A failure in an operation body returns to the operation's caller (as with lambdas).
-            let ret = self.ty(self.expr_ty(body));
             let ty = self.module.func(FnType {
                 params: ps.iter().map(|&l| self.module.locals[l].ty).collect(),
                 ret,
@@ -194,47 +179,6 @@ impl<'a> Lowerer<'a> {
             Expr::Tuple(values)
         };
         (params, ret, value)
-    }
-
-    /// Binds `user`, the resume parameter as the body of a suspend fn implementation sees it (a
-    /// function value taking the evidence table), around `body` to a lambda that calls the
-    /// resume the runtime passes, which is pushed onto `params` (`fn(T) -> ()` without the
-    /// table).
-    pub(super) fn resume_value(
-        &mut self,
-        params: &mut Vec<Local>,
-        user: Local,
-        body: Expr,
-    ) -> Expr {
-        let user_ty = self.module.locals[user].ty;
-        let Type::Fn(f) = self.module.ty(user_ty).clone() else {
-            unreachable!("resume has a function type");
-        };
-        let raw_ty = self.module.func(FnType::pure(f.params.clone(), f.ret));
-        let raw = self.module.local("resume", raw_ty);
-        params.push(raw);
-        let xs: Vec<Local> = f
-            .params
-            .iter()
-            .map(|&t| self.module.local("x", t))
-            .collect();
-        let mut lambda_params = xs.clone();
-        lambda_params.push(self.module.local("ev", TypeId::EVIDENCE));
-        Expr::Let {
-            var: user,
-            value: Box::new(Expr::Lambda {
-                params: lambda_params,
-                ty: user_ty,
-                body: Box::new(Expr::Call {
-                    callee: Callee::Indirect(Box::new(Expr::Var(raw))),
-                    args: xs.into_iter().map(Expr::Var).collect(),
-                    fails: false,
-                    suspends: false,
-                }),
-                suspends: false,
-            }),
-            body: Box::new(body),
-        }
     }
 
     /// Lowers the bodies of a stateful handler's init and release functions.

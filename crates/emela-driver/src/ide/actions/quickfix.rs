@@ -58,6 +58,11 @@ pub(super) fn quickfixes(
                 guard_after_if(tree.syntax(), span.range)
             }
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
+            Some(code::SUSPEND_IMPL) => super::handlers::suspend_impl(
+                tree.syntax(),
+                span.range,
+                diagnostic.message.contains("take `resume`"),
+            ),
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
             }

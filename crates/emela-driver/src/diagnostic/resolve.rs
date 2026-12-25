@@ -416,6 +416,20 @@ impl Diagnostic {
                     format!("postfix `{op}` is an experimental operator"),
                 )
             }
+            DiagnosticKind::BreakOutsideFor { in_function } => {
+                if *in_function {
+                    help = Some(
+                        "an anonymous function, a local fn and the right side of `<-` are \
+                         functions of their own; a `break` in them does not reach the `for` outside"
+                            .to_owned(),
+                    );
+                }
+                (
+                    Severity::Error,
+                    code::BREAK_OUTSIDE_FOR,
+                    "`break` is only allowed inside `for`".to_owned(),
+                )
+            }
             DiagnosticKind::ImplHead { head } => (
                 Severity::Error,
                 code::IMPL_HEAD,

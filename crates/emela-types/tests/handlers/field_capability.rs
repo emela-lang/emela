@@ -26,7 +26,7 @@ effect Probe {
 
 handler Fixed: Counter + Slow {
   fn next() { 1 }
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 handler Holder(c: use Counter): Probe {
@@ -36,7 +36,7 @@ handler Holder(c: use Counter): Probe {
 
 handler Waiter(s: use Slow): Slow {
   init(s: use Slow) { Self(s:) }
-  suspend fn wait(resume) { resume(self.s.wait()) }
+  fn wait() { self.s.wait() }
 }
 
 fn on_click[R: Immediate](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
@@ -226,8 +226,7 @@ fn layered(c: use Counter) { with App(c:) { 0 } }
 
 /// The body of an fn operation must not suspend (E4303). A capability of a field is in the R of
 /// a with that opens a handler with it, and in the R of a fn it is passed to, so both count as
-/// its effect, also after resume (E4305); so does a second field after one whose effect is
-/// Immediate. With only Immediate
+/// its effect; so does a second field after one whose effect is Immediate. With only Immediate
 /// effects in R, the body may call an operation that is a suspend fn (`OnlyImmediate`).
 #[test]
 fn operation_bodies_that_suspend() {
@@ -249,14 +248,6 @@ handler Opens(s: use Slow): Probe {
 handler Passes(s: use Slow): Probe {
   init(s: use Slow) { Self(s:) }
   fn get() { waits(self.s) + waits_inside(self.s) }
-}
-
-handler AfterResume(s: use Slow): Slow {
-  init(s: use Slow) { Self(s:) }
-  suspend fn wait(resume) {
-    resume(1)
-    _ = waits(self.s)
-  }
 }
 
 handler Second(c: use Counter, s: use Slow): Probe {
@@ -370,7 +361,7 @@ fn members_opened_by_items() {
         "{SOURCES}{}",
         r#"
 handler Steady: Slow {
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 fn named(s: use Slow) { with x = Sources.Open(s, 1) { 0 } }
@@ -525,7 +516,7 @@ handler OnlyArgument(s: use Slow): Probe {
 }
 
 handler Steady: Slow {
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 fn click() -> Int uses { Quick } {

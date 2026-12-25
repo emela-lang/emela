@@ -31,22 +31,22 @@ handler Slow(label: String): Res {
 }
 
 handler SlowInner: Inner {
-  suspend fn inner(ms, resume) {
+  fn inner(ms) {
     clock <- Clock
     with Slow("inner") {
       clock.sleep(ms)
     }
-    resume(1)
+    1
   }
 }
 
 handler SlowOuter: Outer {
-  suspend fn outer(ms, resume) {
+  fn outer(ms) {
     inner <- Inner
     n = with Slow("outer") {
       inner.inner(ms)
     }
-    resume(n)
+    n
   }
 }
 

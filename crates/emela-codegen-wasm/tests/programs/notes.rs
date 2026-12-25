@@ -156,7 +156,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {

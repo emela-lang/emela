@@ -13,9 +13,9 @@ effect Port {
 }
 
 handler EchoPort: Port {
-  suspend fn send(x, resume) {
+  fn send(x) {
     _ = dbg("send #{x}")
-    resume(x)
+    x
   }
 }
 
@@ -29,26 +29,26 @@ effect Adder {
 handler Client(port: use Port): Adder {
   init(port: use Port) { Self(port:) }
 
-  suspend fn add(pair, resume) {
+  fn add(pair) {
     reply = self.port.send(pair.a + pair.b)
-    resume(reply * Int64.from_int(10))
+    reply * Int64.from_int(10)
   }
 
-  suspend fn scaled(mixed, extra, resume) {
+  fn scaled(mixed, extra) {
     reply = self.port.send(Int64.from_int(mixed.n + Float.round(mixed.scale)))
-    resume(reply + Int64.from_int(extra))
+    reply + Int64.from_int(extra)
   }
 
-  suspend fn nested(label, nested, resume) {
+  fn nested(label, nested) {
     reply = self.port.send(nested.left.a + nested.left.b + Int64.from_int(nested.right.n))
     _ = dbg(label)
-    resume(reply)
+    reply
   }
 
-  suspend fn tuple(pair, resume) {
+  fn tuple(pair) {
     (big, small) = pair
     reply = self.port.send(big + Int64.from_int(small))
-    resume(reply + reply)
+    reply + reply
   }
 }
 
@@ -79,10 +79,10 @@ effect Keeper {
 # The same operation with `Port` from the environment, and a record that is live across the
 # suspension point, which is boxed.
 handler EnvironmentClient: Keeper {
-  suspend fn keep(kept, resume) {
+  fn keep(kept) {
     port <- Port
     reply = port.send(kept.a)
-    resume(reply + kept.b)
+    reply + kept.b
   }
 }
 

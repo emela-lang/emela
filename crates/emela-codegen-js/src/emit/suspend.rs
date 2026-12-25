@@ -1,27 +1,27 @@
 //! Emits suspension and resumption (spec 8.4, 14.5, 16.5).
 //!
 //! Suspending functions and lambdas (`Function::suspends`, `Expr::Lambda::suspends`) become
-//! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. A call to a
-//! suspend fn operation is `yield $perform(h.op, [args])`, and an `@external suspend fn` is
-//! `yield $await(promise)`; both send the request up to the runtime driver (`$start`) that steps
-//! the outermost generator. The driver makes `resume`, calls the operation's implementation, and
-//! continues with the resumed value.
+//! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. An operation
+//! is called like a function value (`yield* $maybe(h.op(args))`); its implementation returns its
+//! result. An `@external suspend fn` is `yield $await(promise)`, which sends the request up to the
+//! runtime driver (`$start`) that steps the outermost generator.
 //!
 //! ```js
 //! function* greet(ev) {
 //!   const clock = ev.Clock;
-//!   (yield $perform(clock.sleep, [1000]));   // a suspend fn operation
+//!   (yield* $maybe(clock.sleep(1000)));      // a suspend fn operation
 //!   return (yield* fetch_name());            // a suspending function
 //! }
 //! ```
 //!
 //! Suspending calls can also appear in a non-suspending function (R is Immediate) inside a `with`
-//! of a handler that resumes immediately (the InstantClock of spec 8.7). There the generator is run
-//! to completion on the spot with `$sync`, and suspend fn operations are called with
-//! `$syncPerform`. If it is never resumed, `$Interrupted` is thrown (spec 14.5).
+//! of a handler that does not wait (the InstantClock of spec 8.7). There the generator is run to
+//! completion on the spot with `$sync`. If it stays suspended, `$Interrupted` is thrown (spec 14.5).
 //!
 //! Each suspending call in a generator spends the running fiber's budget first and yields to the
 //! other fibers when it runs out (spec 11.1): `($spend() && (yield $pause()), (yield* f(x)))`.
+//! A call of a suspend fn operation is also a suspension point, where a pending interruption takes
+//! effect (`[task.interrupt]`): it uses `$point` in place of `$spend`.
 //! Functions that do not suspend (R is Immediate) get nothing, so they run in one go.
 //!
 //! The yield is inserted here, not by lowering: the `suspends` marks already decide where it
@@ -30,7 +30,7 @@
 //! they are suspension points themselves, and cheap when they return at once. Measured on an
 //! Apple M3 with node 22 (2026-10-13), the overhead was within the noise of the measurement (at
 //! most about 10%) both for a loop of 10 million suspending calls and for 2 million suspend fn
-//! operations resumed in place.
+//! operations that return in place.
 //!
 //! Why generators and not CPS: functions without suspending calls are emitted unchanged. A
 //! `$Fail` comes back as the generator's return value just the same, and self tail call loops
@@ -67,23 +67,23 @@ impl Emitter<'_> {
                 }
                 self.paused(format!("(yield* {call})"))
             }
-            Callee::Op { effect, op, .. } if self.m.effects[*effect].ops[*op].suspend => {
-                let def = &self.m.effects[*effect];
-                assert!(
-                    suspends,
-                    "invalid IR: a call to the suspend fn operation `{}.{}` is marked as not suspending",
-                    def.name, def.ops[*op].name
-                );
-                if !self.generator {
-                    let perform = self.rt("$syncPerform");
-                    return format!("{perform}({f}, [{}])", args.join(", "));
-                }
-                let perform = self.rt("$perform");
-                self.paused(format!("(yield {perform}({f}, [{}]))", args.join(", ")))
-            }
-            // Function values and fn operations may turn out not to suspend; `$maybe` tells them
-            // apart.
+            // Function values and implementations of operations may turn out not to suspend;
+            // `$maybe` tells them apart.
             Callee::Indirect(_) | Callee::Op { .. } => {
+                let point = match callee {
+                    Callee::Op { effect, op, .. } => {
+                        let def = &self.m.effects[*effect];
+                        let suspend = def.ops[*op].suspend;
+                        assert!(
+                            suspends || !suspend,
+                            "invalid IR: a call to the suspend fn operation `{}.{}` is marked as not suspending",
+                            def.name,
+                            def.ops[*op].name
+                        );
+                        suspend
+                    }
+                    _ => false,
+                };
                 if !suspends {
                     return call;
                 }
@@ -91,14 +91,20 @@ impl Emitter<'_> {
                     return format!("{}({call})", self.rt("$sync"));
                 }
                 let maybe = self.rt("$maybe");
-                self.paused(format!("(yield* {maybe}({call}))"))
+                let call = format!("(yield* {maybe}({call}))");
+                if point {
+                    let point = self.rt("$point");
+                    let pause = self.rt("$pause");
+                    return format!("({point}() && (yield {pause}()), {call})");
+                }
+                self.paused(call)
             }
         }
     }
 
     /// A suspending call `call` in a generator, preceded by the yield for fairness (spec 11.1):
     /// the call spends the fiber's budget, and the fiber yields to the others when it runs out.
-    fn paused(&mut self, call: String) -> String {
+    pub(super) fn paused(&mut self, call: String) -> String {
         let spend = self.rt("$spend");
         let pause = self.rt("$pause");
         format!("({spend}() && (yield {pause}()), {call})")

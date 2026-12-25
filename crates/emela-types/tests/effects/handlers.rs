@@ -46,7 +46,7 @@ handler Stateful(n: Int): Logger {
 }
 
 handler Sleepy: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
 }
 "#
     ));

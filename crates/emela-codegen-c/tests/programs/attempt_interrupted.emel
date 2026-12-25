@@ -1,5 +1,6 @@
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -9,9 +10,12 @@ effect Wait {
   suspend fn wait() -> Int
 }
 
-## Never resumes: the caller's continuation is abandoned.
+## Waits for a Deferred that nothing completes.
 handler Parked: Wait {
-  suspend fn wait(resume) { print("parked") }
+  fn wait() {
+    print("parked")
+    with d = Deferred[Int] { d.await() }
+  }
 }
 
 effect Name {
@@ -34,7 +38,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-## Without Async the abandoned continuation unwinds as interrupted at once (spec 8.7, 14.5), and
+## Without Async nothing can end the wait: it unwinds as interrupted at once (spec 8.7, 14.5), and
 ## attempt does not catch the interruption (spec 11.5).
 fn main() {
   with Parked {

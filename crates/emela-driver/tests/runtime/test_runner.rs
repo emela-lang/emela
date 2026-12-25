@@ -850,7 +850,7 @@ fn printed() {
 
 #[test]
 fn suspended_tests_are_awaited_or_interrupted() {
-    // A suspending test function waits to be resumed. A test that ends without a resume, or that
+    // A suspending test function is awaited. A test whose wait never ends, or that
     // hits a defect inside a host callback, is reported as failed and the rest continue
     // (spec 14.5).
     let mut m = Module::new();
@@ -981,6 +981,7 @@ fn tests_run_stateful_handlers() {
         (
             "app/src/main.emel",
             r##"import Std.Console.{Console, SystemConsole}
+import Std.Deferred.{Deferred}
 
 error Down
 
@@ -1003,11 +1004,11 @@ handler Pool(name: String): Users {
 
 handler Broken: Wait {
   init { fail Down }
-  suspend fn forever(resume) { resume(()) }
+  fn forever() { () }
 }
 
 handler Stuck: Wait {
-  suspend fn forever(resume) { () }
+  fn forever() { (use Deferred[()]).await() }
 }
 
 fn main() {}
@@ -1024,7 +1025,7 @@ fn init_fails() {
 
 @test
 fn stuck() {
-  with SystemConsole, Pool, Stuck { (use Wait).forever() }
+  with SystemConsole, Pool, Deferred[()], Stuck { (use Wait).forever() }
 }
 "##,
         ),
@@ -1460,18 +1461,19 @@ fn an_attempt_after_a_stalled_test_catches_a_defect() {
             "app/src/main.emel",
             r#"import Std.Exit.{Success, Failure}
 import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
 
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Parked: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() { (use Deferred[Int]).await() }
 }
 
 @test
 fn stalls() -> () uses { Async } {
-  with Parked { _ = (use Wait).wait() }
+  with Deferred[Int], Parked { _ = (use Wait).wait() }
 }
 
 @test

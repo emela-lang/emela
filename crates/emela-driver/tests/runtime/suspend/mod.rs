@@ -46,7 +46,7 @@ pub fn resolve(m: &mut Module) -> FnId {
 
 /// `setTimeout(callback, ms)`．
 pub fn set_timeout(m: &mut Module) -> FnId {
-    let callback = m.intern(fn_type(vec![], TypeId::UNIT));
+    let callback = m.fn_type(vec![], TypeId::UNIT);
     external(
         m,
         "set_timeout",
@@ -57,16 +57,23 @@ pub fn set_timeout(m: &mut Module) -> FnId {
     )
 }
 
-/// A suspend fn operation `Wait.forever` that drops resume without calling it, and the handler
-/// `Never` implementing it.
+/// A suspend fn operation `Wait.forever` that never returns, and the handler `Never` implementing
+/// it: it awaits `Promise.race([])`, which stays pending.
 pub fn never(m: &mut Module) -> (FnId, EffectId) {
     let wait = m.add_effect(EffectDef::new(
         "Wait",
         vec![OpDef::suspend("forever", vec![], TypeId::UNIT)],
     ));
+    let pending = external(
+        m,
+        "pending",
+        "Promise.race",
+        vec![TypeId::STRING],
+        TypeId::UNIT,
+        true,
+    );
     let f = m.declare("Never", false);
-    let resume = m.local("resume", resume_type());
-    let op_ty = op_type(m);
+    let op_ty = op_type(m, true);
     m.define(
         f,
         vec![],
@@ -74,7 +81,12 @@ pub fn never(m: &mut Module) -> (FnId, EffectId) {
         Expr::Handler {
             name: "Never".into(),
             effect: wait,
-            ops: vec![lambda(vec![resume], op_ty, unit())],
+            // The empty string is an empty iterable.
+            ops: vec![suspend_lambda(
+                vec![],
+                op_ty,
+                call_suspends(pending, vec![string("")]),
+            )],
         },
     );
     (f, wait)
@@ -105,7 +117,7 @@ pub fn log(m: &mut Module) -> FnId {
 }
 
 /// A binding of handler `name` that calls `log(message)` on release. It has no operations of its
-/// own (it resumes `Wait`'s `forever` immediately).
+/// own (its `forever` returns at once).
 pub fn released(m: &mut Module, log: FnId, h: Local, name: &str, message: &str) -> WithBind {
     let wait = m
         .effects
@@ -113,40 +125,24 @@ pub fn released(m: &mut Module, log: FnId, h: Local, name: &str, message: &str) 
         .find(|(_, e)| e.name == "Wait")
         .map(|(id, _)| id)
         .expect("add Wait with never first");
-    let resume = m.local("resume", resume_type());
-    let op_ty = op_type(m);
+    let op_ty = op_type(m, false);
     let handler = Expr::Handler {
         name: name.into(),
         effect: wait,
-        ops: vec![lambda(
-            vec![resume],
-            op_ty,
-            call_value(var(resume), vec![unit()]),
-        )],
+        ops: vec![lambda(vec![], op_ty, unit())],
     };
     WithBind::managed(h, handler, name, call(log, vec![string(message)]))
 }
 
-/// The type of `forever`'s implementation, which takes resume: `fn(fn(()) -> ()) -> ()`.
-fn op_type(m: &mut Module) -> TypeId {
-    let resume = m.intern(resume_type());
-    m.fn_type(vec![resume], TypeId::UNIT)
-}
-
-/// A non-failing, non-suspending function type without an evidence table.
-pub fn fn_type(params: Vec<TypeId>, ret: TypeId) -> Type {
-    Type::Fn(FnType {
-        params,
-        ret,
+/// The type of `forever`'s implementation: `fn() -> ()`.
+fn op_type(m: &mut Module, suspends: bool) -> TypeId {
+    m.intern(Type::Fn(FnType {
+        params: vec![],
+        ret: TypeId::UNIT,
         fails: false,
-        suspends: false,
+        suspends,
         ev: false,
         uses: false,
         sets: None,
-    })
-}
-
-/// The type of `forever`'s resume: `fn(()) -> ()`.
-pub fn resume_type() -> Type {
-    fn_type(vec![TypeId::UNIT], TypeId::UNIT)
+    }))
 }

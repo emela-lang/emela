@@ -94,22 +94,31 @@ fn 長い属性の引数を先読みしても止まらない() {
     }
 }
 
-/// `for` in the old impl head `impl Show for User` is E1402 and not W1001; a `for` written as a
-/// name in the body of the same impl is W1001 (`[kw.future]`, `[trait.impl]`, `[diag.list]`).
+/// `for` in the old impl head `impl Show for User` is E1402 and nothing else (`[trait.impl]`,
+/// `[diag.list]`).
 #[test]
-fn 古い_impl_の頭の_for_には_w1001_を出さない() {
-    let parse = parse("impl Show for User {\n  fn show(for) {\n    \"\"\n  }\n}\n");
+fn 古い_impl_の頭の_for_は_e1402_だけになる() {
+    let parse = parse("impl Show for User {\n  fn show() {\n    \"\"\n  }\n}\n");
     let dump = parse.debug_dump();
     let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
-    let warnings: Vec<_> = parse
-        .warnings()
-        .iter()
-        .map(|d| (d.code, d.range.start()))
-        .collect();
-    assert_eq!(
-        warnings,
-        [(DiagnosticCode::FutureReservedName, 31.into())],
-        "{dump}"
+    assert!(parse.warnings().is_empty(), "{dump}");
+}
+
+/// `for`, `break` and `yield` are reserved words (`[kw.reserved]`) with syntax of their own, and not
+/// names.
+#[test]
+fn for_と_yield_の構文木() {
+    let ok = parse(
+        "fn f() {\n  for (i, Some(x)) <- g(a, b) { yield x + 1 }\n  for _ <- g() { break }\n}\n",
     );
+    let dump = ok.debug_dump();
+    assert!(ok.diagnostics().is_empty(), "{dump}");
+    for kind in ["FOR_EXPR", "YIELD_EXPR", "BREAK_EXPR"] {
+        assert!(dump.contains(kind), "{dump}");
+    }
+    for word in ["for", "break", "yield"] {
+        let parse = parse(&format!("fn f({word}: Int) -> Int {{\n  1\n}}\n"));
+        assert!(!parse.diagnostics().is_empty(), "{word}");
+    }
 }

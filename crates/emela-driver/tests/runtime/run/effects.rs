@@ -252,7 +252,8 @@ fn main() {
 
 /// Declarations for end-to-end checks of stateful handlers and layers (spec 8.4, 8.5). `Pool`
 /// prints to `Console` on init and release. `Fragile` panics on release.
-const STATEFUL: &str = r#"import Std.Console.{Console, SystemConsole}
+const STATEFUL: &str = r#"import Std.Deferred.{Deferred}
+import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
 
 error DbDown
@@ -305,11 +306,11 @@ handler Spare: Users {
 
 handler Fragile: Wait {
   release { panic("close failed") }
-  suspend fn forever(resume) { resume(()) }
+  fn forever() { () }
 }
 
 handler Stuck: Wait {
-  suspend fn forever(resume) { () }
+  fn forever() { (use Deferred[()]).await() }
 }
 
 layer AppLive {
@@ -422,15 +423,15 @@ fn release_defects_follow_the_body() {
 fn interrupted_main_releases_first() {
     // A main unwound while suspended also runs the releases of open `with`s from the inside out,
     // then ends as `interrupted` (spec 14.5). The same holds for a non-suspending main ($sync) and
-    // a main that could be resumed later.
+    // a main that could wait.
     for (name, main) in [
         (
             "stateful-interrupted",
-            "fn main() {\n  with SystemConsole, AppLive, Stuck { (use Wait).forever() }\n}\n",
+            "fn main() {\n  with SystemConsole, AppLive, Deferred[()], Stuck { (use Wait).forever() }\n}\n",
         ),
         (
             "stateful-interrupted-async",
-            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
+            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Deferred[()], Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
         ),
     ] {
         let output = run_stateful(name, main);
@@ -573,8 +574,8 @@ fn suspended_main_waits_for_promises() {
 }
 
 #[test]
-fn dropped_resume_interrupts_main() {
-    // A main that ends without a resume gives `interrupted` and exit code 130 (spec 14.5).
+fn a_wait_that_never_ends_interrupts_main() {
+    // A main whose wait never ends gives `interrupted` and exit code 130 (spec 14.5).
     let mut m = emela_core::Module::new();
     let (never, wait) = suspend::never(&mut m);
     let h = m.local("h", Type::Handler(wait));

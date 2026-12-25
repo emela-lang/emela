@@ -265,7 +265,12 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Take
         // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
         // defect while the fiber unwinds by one (spec 11.5).
-        | FiberOp::Attempt { .. } => true,
+        | FiberOp::Attempt { .. }
+        // The body's defects, a `next` after the end, and an interruption at a `yield`
+        // (`[api.std.generator]`).
+        | FiberOp::GeneratorNext
+        | FiberOp::Yield
+        | FiberOp::GeneratorClose => true,
         // A Deferred, Semaphore and Queue live as long as the with that made them, and the types
         // keep them from leaving it, so using one cannot fail (`[task.deferred]`).
         FiberOp::Deferred
@@ -278,7 +283,9 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Close
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
-        | FiberOp::Release => false,
+        | FiberOp::Release
+        | FiberOp::Generator
+        | FiberOp::GeneratorResult { .. } => false,
     }
 }
 

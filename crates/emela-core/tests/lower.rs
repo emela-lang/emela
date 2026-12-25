@@ -1103,23 +1103,23 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 @external(js, \"./ffi.mjs\", \"fetchText\")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 0 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler FetchingClock: Clock {
-  suspend fn sleep(ms, resume) { resume(String.length(fetch_text(\"x\"))) }
+  fn sleep(ms) { String.length(fetch_text(\"x\")) }
   fn now() { 0 }
 }
 
@@ -1160,7 +1160,7 @@ fn main() {
 /// An fn-operation implementation may suspend depending on the calls in its body (E4303, spec 8.1).
 /// Even with a Clock that has a suspend fn in the body's R, it is not a generator if it only calls
 /// the fn operation `now`, and the `now` call is not marked as suspending. If the body's R is
-/// Immediate, calling sleep inside a `with` of PureClock, which resumes immediately, does not make
+/// Immediate, calling sleep inside a `with` of PureClock, which does not wait, does not make
 /// it a generator either (the call itself is marked as suspending).
 #[test]
 fn fn_op_calling_fn_ops_is_not_a_generator() {
@@ -1173,20 +1173,20 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 42 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { (use Clock).now() + 1 }
 }
 
 handler CapturedClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     clock = use Clock
     clock.now()
@@ -1194,12 +1194,12 @@ handler CapturedClock: Clock {
 }
 
 handler PureClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler LocalSleep: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     with PureClock { (use Clock).sleep(1) }
   }

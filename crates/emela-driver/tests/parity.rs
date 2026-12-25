@@ -386,7 +386,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Wait {
@@ -394,7 +394,7 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() { (use Deferred[Int]).await() }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -446,7 +446,7 @@ fn waits_forever() {
 
 @test
 fn dropped_in_place() {
-  with Ignores { assert (use Wait).wait() == 1 }
+  with Deferred[Int], Ignores { assert (use Wait).wait() == 1 }
 }
 
 @test

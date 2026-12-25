@@ -50,7 +50,7 @@ effect Http {
 suspend fn fetch_text(url: String) -> String
 
 handler JsHttp: Http {
-  suspend fn get(url, resume) { resume(fetch_text(url)) }
+  fn get(url) { fetch_text(url) }
 }
 
 effect Blocking {

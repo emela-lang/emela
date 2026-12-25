@@ -33,15 +33,11 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
 
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
 /// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
-const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "break", "continue", "for", "null", "nil", "typeof",
-];
+const RESERVED_FROM_0_30: &[&str] = &["finally", "continue", "null", "nil", "typeof"];
 
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
 /// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
-/// all lower case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
-/// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
-/// W1001 does not.
+/// all lower case, so only a `LOWER_NAME` token can be one.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
@@ -49,9 +45,6 @@ fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
     for token in names {
         let word = token.text();
-        if word == "for" && token.parent().is_some_and(|p| p.kind() == IMPL_DECL) {
-            continue;
-        }
         out.push(Diagnostic {
             range: token.text_range(),
             code: DiagnosticCode::FutureReservedName,

@@ -17,7 +17,7 @@ effect Tick {
 ## Resumes in place: a suspending call that yields to other tasks only every so many calls (the
 ## fairness budget, `[task.basic]`), the same on every target.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {

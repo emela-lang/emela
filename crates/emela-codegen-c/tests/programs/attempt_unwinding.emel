@@ -1,5 +1,6 @@
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -9,9 +10,12 @@ effect Wait {
   suspend fn wait() -> Int
 }
 
-## Never resumes: the caller's continuation is abandoned, and the run stalls.
+## Waits for a Deferred that nothing completes: the run stalls.
 handler Parked: Wait {
-  suspend fn wait(resume) { print("parked") }
+  fn wait() {
+    print("parked")
+    (use Deferred[Int]).await()
+  }
 }
 
 effect Name {
@@ -52,7 +56,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Parked {
+  with Deferred[Int], Parked {
     with Loud {
       r = Exit.attempt(|| {
         with Res {

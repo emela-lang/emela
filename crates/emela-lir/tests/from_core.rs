@@ -275,7 +275,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
@@ -328,7 +328,7 @@ effect Wait {
 handler Later: Wait {
   init { Self }
   release { (use Wait).wait() }
-  suspend fn wait(resume) { resume(()) }
+  fn wait() { () }
 }
 
 fn main() -> Int uses { Async, Wait } {

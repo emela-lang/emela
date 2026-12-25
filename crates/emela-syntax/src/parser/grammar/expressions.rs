@@ -16,11 +16,13 @@ const RECOVERY: &[SyntaxKind] = &[
     R_PAREN, R_BRACK, L_BRACE, R_BRACE, COMMA, EQ, COLON, THIN_ARROW, NEWLINE, INTERP_END,
 ];
 
-/// `"fail" expr | "assert" expr | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
+/// `"fail" expr | "assert" expr | "yield" expr | for_stmt | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
 pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let kind = match p.current() {
         FAIL_KW => FAIL_EXPR,
         ASSERT_KW => ASSERT_EXPR,
+        YIELD_KW => YIELD_EXPR,
+        FOR_KW => return Some(for_expr(p)),
         _ => {
             let mut lhs = expr_bp(p, 0)?;
             loop {
@@ -41,6 +43,17 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     p.bump();
     expr(p);
     Some(m.complete(p, kind))
+}
+
+/// `for_stmt = "for" pattern "<-" expr block`
+fn for_expr(p: &mut Parser<'_>) -> CompletedMarker {
+    let m = p.start();
+    p.bump();
+    pattern(p);
+    p.expect(LEFT_ARROW);
+    expr(p);
+    block_or_error(p);
+    m.complete(p, FOR_EXPR)
 }
 
 /// `binding | effect_alias | expr`．`binding = pattern [ ":" type ] "=" expr`
@@ -606,6 +619,10 @@ fn primary(p: &mut Parser<'_>) -> Option<CompletedMarker> {
         LOOP_KW => {
             loop_expr(p);
             LOOP_EXPR
+        }
+        BREAK_KW => {
+            p.bump();
+            BREAK_EXPR
         }
         // The old form `fn(params) { ... }` (E1405, reported by validation). It is read into the
         // node of an anonymous function, so the later passes need not tell the forms apart, and

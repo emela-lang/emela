@@ -18,13 +18,15 @@ fn assert_well_typed(m: &Module) {
 }
 
 /// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
-/// entry module (emela-driver), when the event loop empties without a resume, it unwinds with the
+/// entry module (emela-driver), when the event loop empties, it unwinds with the
 /// function `$start` returned.
 ///
 /// - a value: `42` (a suspending main prints `sync 42` / `async 42`); an error: `error: Oops`;
 ///   a defect: `defect: …`
 /// - unwound while suspended: `interrupted`
 const HARNESS: &str = r#"import * as m from "./main.mjs";
+globalThis.hostWait = (ms) => new Promise((f) => setTimeout(() => f(), ms));
+globalThis.hostNever = () => new Promise(() => {});
 let over = false;
 let sync = true;
 let cancel;
@@ -238,18 +240,6 @@ fn fn_ty(params: Vec<TypeId>, ret: TypeId) -> Type {
     })
 }
 
-/// The `ms` and `resume` parameters of Clock's `sleep`.
-fn sleep_params(m: &mut Module) -> (Local, Local) {
-    let resume = fn_ty(vec![TypeId::UNIT], TypeId::UNIT);
-    (m.local("ms", TypeId::INT), m.local("resume", resume))
-}
-
-/// The type of `sleep`'s implementation, which takes resume: `fn(Int, fn(()) -> ()) -> ()`.
-fn sleep_ty(m: &mut Module) -> TypeId {
-    let resume = m.intern(fn_ty(vec![TypeId::UNIT], TypeId::UNIT));
-    m.fn_type(vec![TypeId::INT, resume], TypeId::UNIT)
-}
-
 /// `effect Clock { suspend fn sleep(ms: Int) -> () }`．
 fn clock(m: &mut Module) -> EffectId {
     m.add_effect(EffectDef::new(
@@ -258,53 +248,48 @@ fn clock(m: &mut Module) -> EffectId {
     ))
 }
 
-/// A `JsClock` that resumes after `setTimeout`.
+/// A `JsClock` that waits for the Promise of `hostWait(ms)`, which the harness defines.
 fn js_clock(m: &mut Module, clock: EffectId) -> FnId {
-    let callback = m.intern(fn_ty(vec![], TypeId::UNIT));
-    let set_timeout = external(
-        m,
-        "set_timeout",
-        "setTimeout",
-        vec![callback, TypeId::INT],
-        TypeId::UNIT,
-        false,
-    );
-    let f = m.declare("JsClock", false);
-    let (ms, resume) = sleep_params(m);
-    let op_ty = sleep_ty(m);
-    let body = call(
-        set_timeout,
-        vec![
-            lambda(vec![], callback, call_value(var(resume), vec![unit()])),
-            var(ms),
-        ],
-    );
-    m.define(
-        f,
-        vec![],
-        Type::Handler(clock),
-        Expr::Handler {
-            name: "JsClock".into(),
-            effect: clock,
-            ops: vec![lambda(vec![ms, resume], op_ty, body)],
-        },
-    );
-    f
+    let wait = external(m, "wait", "hostWait", vec![TypeId::INT], TypeId::UNIT, true);
+    clock_handler(m, clock, "JsClock", wait)
 }
 
-/// A `NeverClock` that drops resume without calling it.
+/// A `NeverClock` whose wait never ends.
 fn never_clock(m: &mut Module, clock: EffectId) -> FnId {
-    let f = m.declare("NeverClock", false);
-    let (ms, resume) = sleep_params(m);
-    let op_ty = sleep_ty(m);
+    let never = external(
+        m,
+        "never",
+        "hostNever",
+        vec![TypeId::INT],
+        TypeId::UNIT,
+        true,
+    );
+    clock_handler(m, clock, "NeverClock", never)
+}
+
+/// `handler name: Clock { fn sleep(ms) { wait(ms) } }`.
+fn clock_handler(m: &mut Module, clock: EffectId, name: &str, wait: FnId) -> FnId {
+    let f = m.declare(name, false);
+    let ms = m.local("ms", TypeId::INT);
+    let Type::Fn(op) = fn_ty(vec![TypeId::INT], TypeId::UNIT) else {
+        unreachable!()
+    };
+    let op_ty = m.intern(Type::Fn(FnType {
+        suspends: true,
+        ..op
+    }));
     m.define(
         f,
         vec![],
         Type::Handler(clock),
         Expr::Handler {
-            name: "NeverClock".into(),
+            name: name.into(),
             effect: clock,
-            ops: vec![lambda(vec![ms, resume], op_ty, unit())],
+            ops: vec![suspend_lambda(
+                vec![ms],
+                op_ty,
+                call_suspends(wait, vec![var(ms)]),
+            )],
         },
     );
     f
@@ -488,8 +473,8 @@ fn the_first_defect_wins_and_later_ones_are_noted() {
 }
 
 #[test]
-fn releases_run_after_a_later_resume() {
-    // Even if the body suspends and is resumed later, release runs after the body ends.
+fn releases_run_after_a_wait() {
+    // Even if the body suspends, release runs after the body ends.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
@@ -502,19 +487,16 @@ fn releases_run_after_a_later_resume() {
         WithBind::new(c, call(js_clock, vec![])),
         k.managed(&mut m, a, "A"),
     ];
-    let after = k.log_then(&mut m, "resumed", int(42));
+    let after = k.log_then(&mut m, "waited", int(42));
     let x = m.local("_", TypeId::UNIT);
     let body = let_(x, sleep(c, clock, 1), after);
     main_fn(&mut m, true, TypeId::INT, with(binds, body));
-    assert_eq!(
-        run("later_resume", m),
-        "init A\nresumed\nrelease A\nasync 42\n"
-    );
+    assert_eq!(run("wait", m), "init A\nwaited\nrelease A\nasync 42\n");
 }
 
 #[test]
 fn dropped_continuations_release_from_the_inside() {
-    // A main dropped without a resume runs the releases of open `with`s from the inside out, then
+    // A main whose wait never ends runs the releases of open `with`s from the inside out, then
     // ends as interrupted (spec 14.5). The inner `with` is inside the generator behind `yield*`.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
@@ -548,7 +530,7 @@ fn dropped_continuations_release_from_the_inside() {
 
 #[test]
 fn immediate_contexts_release_when_dropped() {
-    // A continuation not resumed inside a non-suspending main (R is Immediate) is also unwound on
+    // A wait that does not end inside a non-suspending main (R is Immediate) is also unwound on
     // the spot, running releases. The `with` (B) inside the generator driven by `$sync` leaves via
     // `gen.return()`, and the `with` (A) in main leaves via the `$Interrupted` exception
     // (spec 14.5).

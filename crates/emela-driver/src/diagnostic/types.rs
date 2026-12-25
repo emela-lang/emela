@@ -968,6 +968,16 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::ReleaseYields { handler } => {
+                help = Some(
+                    "yield the value at the end of the code inside the `with` instead".to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::RELEASE_YIELDS),
+                    format!("a release cannot `yield`, but `release` of handler `{handler}` may"),
+                )
+            }
             TypeDiagnosticKind::DuplicateLayerEffect {
                 layer,
                 effect,
@@ -1258,27 +1268,6 @@ impl Diagnostic {
                     format!("effect `{effect}` has no operations"),
                 )
             }
-            TypeDiagnosticKind::SuspendMismatch {
-                op,
-                effect,
-                suspend,
-            } => {
-                if *suspend {
-                    help = Some(format!("implement it with `suspend fn {op}(..., resume)`"));
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is a `suspend fn` in effect `{effect}`"),
-                    )
-                } else {
-                    help = Some("remove `suspend`".to_owned());
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is not a `suspend fn` in effect `{effect}`"),
-                    )
-                }
-            }
             TypeDiagnosticKind::SuspendingFnOp { op, call } => {
                 let declare = format!("declare `{op}` as a `suspend fn` in the effect");
                 let cause = match call {
@@ -1326,42 +1315,18 @@ impl Diagnostic {
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
                 )
             }
-            TypeDiagnosticKind::SuspendAfterResume {
-                call,
-                resume,
-                passed,
-            } => {
-                help = Some("start the rest with `Spawn` before calling `resume`".to_owned());
-                if let Some(&file) = files.get(resume.module) {
-                    let text = if *passed {
-                        "the caller may resume from here"
-                    } else {
-                        "the caller resumes here"
-                    };
-                    label = Some((Span::new(file, resume.range), text.to_owned()));
-                }
-                let what = match call {
-                    SuspendingCall::Op { op, .. } => format!("call to `{op}`"),
-                    SuspendingCall::External { callee } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn {
-                        callee: Some(callee),
-                        ..
-                    } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn { callee: None, .. } => "this call".to_owned(),
-                    SuspendingCall::Member { effect, member } => {
-                        format!("opening handler member `{member}` of `{effect}`")
-                    }
-                };
-                let after = if *passed {
-                    "after `resume` has been passed on"
+            TypeDiagnosticKind::SuspendImpl { op, takes_resume } => {
+                let message = if *takes_resume {
+                    help = Some(format!(
+                        "write `fn {op}` without `resume`, and make what is passed to `resume` \
+                         the value of the body"
+                    ));
+                    format!("the implementation of `{op}` cannot take `resume`")
                 } else {
-                    "after `resume` has been called"
+                    help = Some(format!("write `fn {op}`"));
+                    format!("the implementation of `{op}` cannot be written `suspend fn`")
                 };
-                (
-                    Severity::Error,
-                    Some(code::SUSPEND_AFTER_RESUME),
-                    format!("{what} may suspend {after}"),
-                )
+                (Severity::Error, Some(code::SUSPEND_IMPL), message)
             }
             TypeDiagnosticKind::NotImmediate {
                 effects,

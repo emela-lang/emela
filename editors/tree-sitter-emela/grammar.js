@@ -27,7 +27,7 @@ const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self',
+  'self', 'for', 'break', 'yield',
 ];
 
 module.exports = grammar({
@@ -514,6 +514,7 @@ module.exports = grammar({
     _expression: $ => choice(
       $.fail_expression,
       $.assert_expression,
+      $.yield_expression,
       $.match_expression,
       $.escape_expression,
       $.binary_expression,
@@ -530,6 +531,9 @@ module.exports = grammar({
     fail_expression: $ => prec.right(-1, seq('fail', $._expression)),
 
     assert_expression: $ => prec.right(-1, seq('assert', $._expression)),
+
+    // [api.std.generator]
+    yield_expression: $ => prec.right(-1, seq('yield', $._expression)),
 
     match_expression: $ => prec.left(0, seq(
       field('value', $._expression),
@@ -645,6 +649,8 @@ module.exports = grammar({
       $.if_expression,
       $.with_expression,
       $.loop_expression,
+      $.for_expression,
+      $.break_expression,
     ),
 
     self: _ => 'self',
@@ -691,6 +697,17 @@ module.exports = grammar({
       optional($.uses_clause),
       field('body', $.block),
     ),
+
+    // `for x <- items(url) { ... }` ([fn.for]).
+    for_expression: $ => seq(
+      'for',
+      field('pattern', $._pattern),
+      '<-',
+      field('value', $._expression),
+      field('body', $.block),
+    ),
+
+    break_expression: _ => 'break',
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 

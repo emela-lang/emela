@@ -17,10 +17,7 @@ effect Cell[A] {
 handler IntQueueSink(queue: use Queue[Int]): IntSink {
   init(queue: use Queue[Int]) { Self(queue:) }
 
-  suspend fn put_int(message, resume) {
-    self.queue.offer(message)
-    resume(())
-  }
+  fn put_int(message) { self.queue.offer(message) }
 }
 
 handler Fixed(n: Int): Counter {

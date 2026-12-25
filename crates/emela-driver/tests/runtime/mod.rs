@@ -1,5 +1,6 @@
 //! Running programs through the `emela run` and `emela test` paths.
 
+mod generators;
 mod suspend;
 
 mod run;

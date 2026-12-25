@@ -1,0 +1,22 @@
+# `Seq.from_list(xs)` yields; `List.each(xs, f)` calls (`[api.list]`).
+import Std.Seq
+
+fn main() {
+  for x <- Seq.from_list([1, 2, 3]) { dbg(x) }
+  List.each([4, 5], |x| {
+    dbg(x)
+    ()
+  })
+  [6].each(|x| {
+    dbg(x)
+    ()
+  })
+  dbg(Seq.to_list(|| Seq.map(|| Seq.from_list(["a", "b"]), |s: String| "#{s}!")))
+  n = 200000
+  for x <- Seq.from_list(List.range(0, n)) {
+    if x == n - 1 {
+      dbg(x)
+      ()
+    }
+  }
+}

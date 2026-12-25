@@ -654,13 +654,78 @@ impl BodyInfer<'_> {
             let count = self.ctx.subset_count();
             self.solve_round(&row_diffs);
             self.place_instance_sets();
-            if self.ctx.subset_count() == count {
+            // The rounds fix the inputs of the `yield`s that the declared sets decide, so the
+            // others are known only when nothing changes any more.
+            if self.ctx.subset_count() == count && !self.default_yield_inputs() {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
 
         self.check_subsets(&subsets);
+        self.check_releases_yield();
+    }
+
+    /// Gives the type `()` to the input of each `yield` that nothing fixed: its value is discarded
+    /// (`[api.std.generator]`). Returns whether there was one.
+    fn default_yield_inputs(&mut self) -> bool {
+        let Some(yield_) = self.program.std_def("Generator", "Yield") else {
+            return false;
+        };
+        let mut inputs = Vec::new();
+        for (expr, ty) in self.exprs.iter() {
+            if let ExprKind::Use {
+                effect: Res::Def(d),
+                ..
+            } = self.program.exprs[expr].kind
+                && d == yield_
+                && let Ty::Cap(tags, _) = ty
+            {
+                inputs.extend(tags.iter().filter_map(|t| t.args.get(1)).cloned());
+            }
+        }
+        let mut changed = false;
+        for input in inputs {
+            if matches!(self.ctx.shallow_resolve(&input), Ty::Var(_)) {
+                changed |= self.ctx.unify(&input, &Ty::UNIT).is_ok();
+            }
+        }
+        changed
+    }
+
+    /// E4016: Yield in the R of a release (`[api.std.generator]`), at each expression that
+    /// requires it. A `yield` that a Generator inside the release answers is not in its R.
+    fn check_releases_yield(&mut self) {
+        let Some(yield_) = self.program.std_def("Generator", "Yield") else {
+            return;
+        };
+        let releases: Vec<(DefId, ExprId)> = self
+            .handler_parts
+            .iter()
+            .filter(|p| p.release)
+            .map(|p| (p.handler, p.body))
+            .collect();
+        if releases.is_empty() {
+            return;
+        }
+        let rows = self.resolved_rows(SetKind::Effects);
+        for (handler, body) in releases {
+            let yields: Vec<RowElem> = rows
+                .get(body)
+                .into_iter()
+                .flat_map(|row| row.elems())
+                .filter(|e| e.effect_tag().is_some_and(|t| t.def == yield_))
+                .cloned()
+                .collect();
+            for (origin, _) in self.group_by_origin(&rows, body, &yields) {
+                self.diags.push(Diagnostic {
+                    span: Some(self.program.exprs[origin].span),
+                    kind: DiagnosticKind::ReleaseYields {
+                        handler: self.program.defs[handler].name.clone(),
+                    },
+                });
+            }
+        }
     }
 
     /// Adds, for each reference from another definition of the group to a definition whose E or

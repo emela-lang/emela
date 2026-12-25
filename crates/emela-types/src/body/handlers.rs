@@ -15,9 +15,8 @@ impl BodyInfer<'_> {
     ///
     /// - init's value is the handler value. If the handler has fields, init is required (E4006).
     /// - `self` in release and operation bodies is the handler value. release's value is dropped.
-    /// - Operation parameter and return types come from the effect operation's declaration. A
-    ///   suspend fn implementation takes `resume` as its last parameter: a function taking a value
-    ///   of the operation's return type and returning `()`. The body's value is `()`.
+    /// - Operation parameter and return types come from the effect operation's declaration. The
+    ///   value of the body is the result of the operation, also of a suspend fn.
     /// - Handlers for a host effect cannot be written (`[effect.host]`).
     pub(super) fn infer_handler(&mut self, def: DefId, item: &HandlerItem) {
         let program = self.program;
@@ -208,25 +207,28 @@ impl BodyInfer<'_> {
                 // Name resolution has reported this.
                 _ => None,
             };
-            // If the implementation's `suspend` differs from the effect's declaration, E4004. The
-            // parameters and body are checked as the implementation is written, so errors do not
-            // cascade.
-            let declared_suspend =
-                op.map(|op| matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend));
-            if let Some(declared) = declared_suspend
-                && declared != hop.is_suspend
-                && let Some(effect) = op.and_then(|op| program.defs[op].parent)
-            {
+            let declared = match op.and_then(|op| program.item(op)) {
+                Some(Item::Op(o)) => Some(o),
+                _ => None,
+            };
+            // The value of the body is the result of the operation, whether it is a suspend fn or
+            // not. The form before 0.30, `suspend fn` with `resume` as the last parameter, is
+            // E4017, and its body is not checked against the result.
+            let old_resume = match declared {
+                Some(o) if hop.is_suspend && hop.params.len() == o.sig.params.len() + 1 => {
+                    hop.params.last()
+                }
+                _ => None,
+            };
+            if hop.is_suspend {
                 self.diags.push(Diagnostic {
                     span: Some(hop.name.span),
-                    kind: DiagnosticKind::SuspendMismatch {
+                    kind: DiagnosticKind::SuspendImpl {
                         op: hop.name.name.clone(),
-                        effect: program.defs[effect].name.clone(),
-                        suspend: declared,
+                        takes_resume: old_resume.is_some(),
                     },
                 });
             }
-            let suspend = hop.is_suspend;
             // Effect type parameters are replaced with the types written in the handler head
             // for the effect that declares the operation (spec 8.1).
             let effect_args = op
@@ -305,12 +307,8 @@ impl BodyInfer<'_> {
                 }
                 continue;
             };
-            // A suspend fn implementation's parameters are the operation's plus `resume`.
-            let mut params = f.params.clone();
-            if suspend {
-                params.push(Ty::func(vec![f.ret.clone()], Ty::UNIT));
-            }
-            if hop.params.len() != params.len() {
+            let params = f.params.clone();
+            if hop.params.len() != params.len() && old_resume.is_none() {
                 self.diags.push(Diagnostic {
                     span: Some(hop.name.span),
                     kind: DiagnosticKind::HandlerOpArgCount {
@@ -325,7 +323,7 @@ impl BodyInfer<'_> {
             if let Some(body) = hop.body {
                 self.ctx.enter_scope(body);
             }
-            // A written parameter type MUST be the declared one, and on resume the type of resume
+            // A written parameter type MUST be the declared one
             // (`[effect.handler]`); the parameter has the declared type either way.
             for (i, p) in hop.params.iter().enumerate() {
                 let ty = params.get(i).cloned().unwrap_or(Ty::Error);
@@ -341,30 +339,21 @@ impl BodyInfer<'_> {
             let Some(body) = hop.body else {
                 continue;
             };
-            // A suspend fn implementation's value is dropped; the operation's value is what is
-            // passed to `resume`.
-            let ret = if suspend { Ty::UNIT } else { f.ret.clone() };
             if !rigid.is_empty() {
                 self.quantified_lambdas.insert(body, rigid);
             }
-            self.check_expr(body, &ret);
+            if old_resume.is_some() {
+                self.infer_expr(body);
+            } else {
+                self.check_expr(body, &f.ret);
+            }
             self.ctx.exit_scope();
-            let resume_later = suspend
-                && hop.params.len() == params.len()
-                && hop
-                    .params
-                    .last()
-                    .is_some_and(|resume| self.resume_escapes(body, resume.local));
             self.handler_bodies.push(HandlerBody {
                 handler: def,
                 index,
                 body,
                 fails: f.fails.clone(),
-                resume_later,
-                suspend,
-                resume: (suspend && hop.params.len() == params.len())
-                    .then(|| hop.params.last().map(|r| r.local))
-                    .flatten(),
+                suspend: declared.is_some_and(|o| o.sig.is_suspend),
             });
         }
     }

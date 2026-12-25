@@ -12,7 +12,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {

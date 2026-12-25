@@ -481,9 +481,9 @@ impl EffectDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpDef {
     pub name: String,
-    /// Whether it is a `suspend fn`. If true, the handler's implementation (a lambda in
-    /// `Expr::Handler::ops`) takes resume (`fn(ret) -> ()`) as its last argument and returns `()`,
-    /// and operation calls (`Callee::Op`) are suspending calls (spec 8.4, 14.5).
+    /// Whether it is a `suspend fn`. If true, operation calls (`Callee::Op`) are suspending calls
+    /// (spec 8.4, 14.5). The implementation returns the result either way, and may or may not
+    /// suspend.
     pub suspend: bool,
     /// The number of the operation's own type parameters (see above); 0 outside built-in effects.
     pub type_params: usize,
@@ -807,7 +807,7 @@ pub struct FnType {
     pub suspends: bool,
     /// Whether the function takes the evidence table as its last argument. Every function value
     /// of the language does, whatever its R (`Lowerer::ty_takes_ev`, #717); function types that
-    /// lowering builds for the runtime (handler operation implementations, resume, the fiber
+    /// lowering builds for the runtime (handler operation implementations, the fiber
     /// wrappers) do not.
     pub ev: bool,
     /// Whether the R has an element that needs the evidence table (an effect other than a host
@@ -1215,8 +1215,8 @@ pub enum Expr {
     /// spec 7.2). If false, the result need not be checked; if true, it does not always fail.
     ///
     /// `suspends` tells whether the call may suspend (spec 8.1, 14.5). Inside a non-suspending
-    /// function, a true call occurs only inside a `with` of a handler that resumes immediately
-    /// (spec 8.7). Backends run it to completion on the spot, and if it is not resumed, treat it as
+    /// function, a true call occurs only inside a `with` of a handler that does not wait
+    /// (spec 8.7). Backends run it to completion on the spot, and if it stays suspended, treat it as
     /// unwound while suspended. Rules per callee:
     ///
     /// - `Callee::Direct`: must equal the called function's `Function::suspends`.
@@ -1356,12 +1356,8 @@ pub enum Expr {
         bindings: Vec<(EffectId, Expr)>,
     },
     /// A stateless handler value (spec 8.4). `ops` are lambdas in the effect's operation
-    /// declaration order.
-    ///
-    /// Lambdas for suspend fn operations (`OpDef::suspend`) take one extra argument, resume, after
-    /// the declared parameters. resume is a function value taking one value and returning `()`;
-    /// calling it resumes the suspended caller (spec 8.4, 14.5). It may be called at most once; a
-    /// second call is a defect. `name` is the handler's name, used in that defect's message.
+    /// declaration order, which take the declared parameters and return the operation's result.
+    /// `name` is the handler's name.
     Handler {
         name: String,
         effect: EffectId,
@@ -1585,6 +1581,24 @@ pub enum FiberOp {
     /// `Cause.raise(c)` (`[task.cause]`). `[cause]`. Fail becomes a failure and Die a defect. The
     /// type is Never, but it may fail. `fails` tells whether the cause's E is not empty.
     CauseRaise { fails: bool },
+    /// The init of the built-in handler `Generator` (`[api.std.generator]`). `[driver]`, a
+    /// function value taking the generator as its `Yield` sees it and the first input, which runs
+    /// the body (`lower/generator.rs`). The value is a generator that has not started.
+    Generator,
+    /// `next(input)` of a Generator without its result (`[api.std.generator]`).
+    /// `[generator, input]`. Runs the body, on a fiber of its own, until it or a task inside it
+    /// yields, or until it ends. The value is Prelude's Option: `Some` of what was yielded, `None`
+    /// when it ended, also when it had ended before. Calls at the same time wait in order.
+    GeneratorNext,
+    /// The value the body ended with, once `GeneratorNext` returned `None`.
+    /// `[generator]`. `fails` tells whether the body's E is not empty. Not a suspension point.
+    GeneratorResult { fails: bool },
+    /// `yield value` (`[api.std.generator]`). `[generator, value]`. Stops the code that yields; the
+    /// value is the input of the `next` that continues it.
+    Yield,
+    /// The release of a Generator (`[api.std.generator]`). `[generator]`. Unwinds a body
+    /// that has not ended as interrupted. The value is `()`.
+    GeneratorClose,
 }
 
 /// The index of `Success(A)` in `Exit`.
@@ -1606,7 +1620,9 @@ impl FiberOp {
             | FiberOp::TryAcquire
             | FiberOp::Release
             | FiberOp::Offer
-            | FiberOp::TryOffer => 2,
+            | FiberOp::TryOffer
+            | FiberOp::GeneratorNext
+            | FiberOp::Yield => 2,
             _ => 1,
         }
     }
@@ -1618,7 +1634,10 @@ impl FiberOp {
             | FiberOp::DeferredAwait
             | FiberOp::Acquire
             | FiberOp::Offer
-            | FiberOp::Take => true,
+            | FiberOp::Take
+            | FiberOp::GeneratorNext
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose => true,
             FiberOp::Attempt { suspends, .. } => suspends,
             FiberOp::Fork
             | FiberOp::Deferred
@@ -1635,14 +1654,18 @@ impl FiberOp {
             | FiberOp::Poll
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
-            | FiberOp::CauseRaise { .. } => false,
+            | FiberOp::CauseRaise { .. }
+            | FiberOp::Generator
+            | FiberOp::GeneratorResult { .. } => false,
         }
     }
 
     /// Whether it may fail (whether the result must be checked).
     pub fn fails(self) -> bool {
         match self {
-            FiberOp::Scope { fails, .. } | FiberOp::CauseRaise { fails } => fails,
+            FiberOp::Scope { fails, .. }
+            | FiberOp::CauseRaise { fails }
+            | FiberOp::GeneratorResult { fails } => fails,
             _ => false,
         }
     }
@@ -1673,6 +1696,11 @@ impl FiberOp {
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",
+            FiberOp::Generator => "generator",
+            FiberOp::GeneratorNext => "generator_next",
+            FiberOp::GeneratorResult { .. } => "generator_result",
+            FiberOp::Yield => "yield",
+            FiberOp::GeneratorClose => "generator_close",
         }
     }
 }

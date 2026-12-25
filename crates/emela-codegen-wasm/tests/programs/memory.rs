@@ -102,8 +102,8 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
-    resume(1)
+  fn go() {
+    1
   }
 }
 
@@ -145,9 +145,9 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
+  fn go() {
     (use Clock).sleep(1)
-    resume(1)
+    1
   }
 }
 
@@ -893,10 +893,10 @@ effect Retry {
 }
 
 handler Retrying: Retry {
-  suspend fn go(resume) {
+  fn go() {
     (use Clock).sleep(1)
     (use Clock).sleep(1)
-    resume(1)
+    1
   }
 }
 

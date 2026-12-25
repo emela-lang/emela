@@ -12,7 +12,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -51,14 +51,14 @@ effect Slow {
   suspend fn slow(n: Int) -> Int
 }
 
-## Suspends before it resumes. If the caller is interrupted meanwhile, the implementation is
-## unwound too (spec 12.2, the JS runtime's `onDrop`).
+## Suspends before it returns. If the caller is interrupted meanwhile, the implementation is
+## unwound with it.
 handler Slowly: Slow {
-  suspend fn slow(n, resume) {
+  fn slow(n) {
     with SlowRes {
       spin(n)
-      print("impl resumes #{n}")
-      resume(n)
+      print("impl returns #{n}")
+      n
     }
   }
 }
