@@ -1837,6 +1837,130 @@ function $close(q) {
   for (const entry of q.offerers.takeAll()) entry.wake("served", false);
 }
 
+// ---- The kernel (`Std.Kernel`, experiment `docs/runtime-in-emela.md`) ----
+//
+// Code that can stop is a stack of generators: the code itself and, above it, the implementations of the suspend fn
+// operations that it waits for. A `resume` of the older form of implementations is answered here too; without it, an
+// operation would be a call and the stack one generator.
+
+class $Code {
+  constructor(f) {
+    this.f = f;
+    this.stack = null;
+    // What the top of the stack continues with, and the `$Await` it waits for.
+    this.input = undefined;
+    this.mode = "next";
+    this.host = null;
+    // Above 0 in a release (`$hold`).
+    this.holds = 0;
+  }
+}
+
+// The code that runs, or null.
+let $code = null;
+
+const $KERNEL_STOP = Object.freeze({});
+
+function $kernelCreate(f) {
+  return new $Code(f);
+}
+
+function $kernelStop() {
+  return $KERNEL_STOP;
+}
+
+function $kernelHeld(code) {
+  return code.holds > 0;
+}
+
+function $kernelResume(code, interrupt) {
+  const prev = $code;
+  $code = code;
+  try {
+    return $kernelAdvance(code, interrupt);
+  } finally {
+    $code = prev;
+  }
+}
+
+function $kernelAdvance(code, interrupt) {
+  if (interrupt) {
+    if (code.stack === null) return 3;
+    code.mode = "throw";
+    code.input = new $Interrupted();
+  }
+  if (code.stack === null) {
+    const r = code.f();
+    if (!$isGenerator(r)) return 2;
+    code.stack = [{ gen: r, resumed: null }];
+  }
+  for (;;) {
+    const top = code.stack.at(-1);
+    const { mode, input } = code;
+    code.mode = "next";
+    code.input = undefined;
+    let r;
+    try {
+      r = top.gen[mode](input);
+    } catch (error) {
+      code.stack.pop();
+      if (code.stack.length === 0) {
+        if ($isInterrupted(error)) return 3;
+        throw error;
+      }
+      code.mode = "throw";
+      code.input = error;
+      continue;
+    }
+    if (r.done) {
+      code.stack.pop();
+      if (code.stack.length === 0) return 2;
+      code.input = r.value instanceof $Fail ? r.value : top.resumed.value;
+      continue;
+    }
+    if (r.value === $KERNEL_STOP) return 0;
+    if (r.value instanceof $Await) {
+      code.host = r.value;
+      return 1;
+    }
+    const resumed = { value: undefined };
+    try {
+      const out = r.value.op(...r.value.args, (value) => {
+        resumed.value = value;
+      });
+      if ($isGenerator(out)) code.stack.push({ gen: out, resumed });
+      else code.input = out instanceof $Fail ? out : resumed.value;
+    } catch (error) {
+      code.mode = "throw";
+      code.input = error;
+    }
+  }
+}
+
+function $kernelHostWait(code, wake) {
+  const host = code.host;
+  const settle = (mode, input) => {
+    if (code.host !== host) return;
+    code.host = null;
+    code.mode = mode;
+    code.input = input;
+    wake();
+  };
+  Promise.resolve(host.promise).then(
+    (value) => settle("next", value),
+    (error) => settle("throw", $foreign(error)),
+  );
+}
+
+function $kernelHostCancel(code) {
+  code.host?.controller?.abort();
+  code.host = null;
+}
+
+function $kernelNote(cause, later) {
+  cause.note(later);
+}
+
 // `CauseKind` (`Fail`, `Die`, in that order). How an interrupted fiber ended is kept as a third kind, which is never a
 // value of `CauseKind` (an interruption is not a cause, 11.6).
 const $CAUSE_FAIL = 0;
@@ -1880,7 +2004,7 @@ function $causeRaise(c) {
 
 // Marks the start of a release that may suspend: the current fiber is not interrupted until `$unhold` (11.4).
 function $hold() {
-  const fiber = $current;
+  const fiber = $code ?? $current;
   if (fiber !== null) fiber.holds++;
   return fiber;
 }

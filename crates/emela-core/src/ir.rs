@@ -1618,6 +1618,29 @@ pub enum FiberOp {
     /// The release of a Generator (`[api.std.generator]`). `[generator]`. Unwinds a body
     /// that has not ended as interrupted. The value is `()`.
     GeneratorClose,
+    /// An operation of `Std.Kernel` (experiment `docs/runtime-in-emela.md`): what a scheduler
+    /// written in Emela needs from the target.
+    Kernel(KernelOp),
+}
+
+/// The operations of [`FiberOp::Kernel`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KernelOp {
+    /// `[f]`, a parameterless function value. The value is code that has not started.
+    Create,
+    /// `[co, interrupt]`. Runs the code until it stops or ends. With `interrupt`, it unwinds as
+    /// interrupted from where it stopped. The value is an Int (`KERNEL_*` in `kernel.emel`).
+    Resume,
+    /// `[co]`. Whether the code is in a release, which is not interrupted. The value is a Bool.
+    Held,
+    /// `[]`. Stops the code that `Resume` runs. The only suspension point of the kernel.
+    Stop,
+    /// `[co, wake]`. The code stopped at a host operation: `wake` is called once it completes.
+    HostWait,
+    /// `[co]`. Asks the host to stop the operation, whose completion is then ignored.
+    HostCancel,
+    /// `[cause, later]`. Adds `later` as a note to the display of `cause`.
+    Note,
 }
 
 /// The index of `Success(A)` in `Exit`.
@@ -1643,7 +1666,9 @@ impl FiberOp {
             | FiberOp::Label
             | FiberOp::Since
             | FiberOp::GeneratorNext
-            | FiberOp::Yield => 2,
+            | FiberOp::Yield
+            | FiberOp::Kernel(KernelOp::Resume | KernelOp::HostWait | KernelOp::Note) => 2,
+            FiberOp::Kernel(KernelOp::Stop) => 0,
             _ => 1,
         }
     }
@@ -1660,6 +1685,7 @@ impl FiberOp {
             | FiberOp::Yield
             | FiberOp::GeneratorClose => true,
             FiberOp::Attempt { suspends, .. } => suspends,
+            FiberOp::Kernel(op) => op == KernelOp::Stop,
             FiberOp::Fork
             | FiberOp::Deferred
             | FiberOp::Semaphore
@@ -1726,6 +1752,15 @@ impl FiberOp {
             FiberOp::GeneratorResult { .. } => "generator_result",
             FiberOp::Yield => "yield",
             FiberOp::GeneratorClose => "generator_close",
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Create => "kernel_create",
+                KernelOp::Resume => "kernel_resume",
+                KernelOp::Held => "kernel_held",
+                KernelOp::Stop => "kernel_stop",
+                KernelOp::HostWait => "kernel_host_wait",
+                KernelOp::HostCancel => "kernel_host_cancel",
+                KernelOp::Note => "kernel_note",
+            },
         }
     }
 }

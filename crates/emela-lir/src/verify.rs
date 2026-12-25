@@ -23,7 +23,7 @@
 //! ANF is enforced by the data types (arguments are [`Operand`]s), and so is the position of
 //! terminators (each sequence has one, at its end).
 
-use emela_core::{FiberOp, Sig, Type, TypeId};
+use emela_core::{FiberOp, KernelOp, Sig, Type, TypeId};
 use rustc_hash::FxHashSet;
 
 use crate::ir::{
@@ -1218,6 +1218,7 @@ impl Checker<'_> {
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
                     FiberOp::Fork
+                    | FiberOp::Kernel(KernelOp::Create)
                     | FiberOp::Deferred
                     | FiberOp::Poll
                     | FiberOp::CauseToString
@@ -1234,8 +1235,10 @@ impl Checker<'_> {
                     | FiberOp::Offer
                     | FiberOp::TryOffer
                     | FiberOp::Available
+                    | FiberOp::Kernel(KernelOp::Resume | KernelOp::Held)
                     | FiberOp::Size => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }
+                    | FiberOp::Kernel(_)
                     | FiberOp::Acquire
                     | FiberOp::Release
                     | FiberOp::Close

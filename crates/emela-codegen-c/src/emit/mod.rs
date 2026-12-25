@@ -21,7 +21,7 @@
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
-use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, Type, TypeId};
+use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
     RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Value, VarId, enum_repr,
@@ -1453,6 +1453,15 @@ impl<'m> Emitter<'m> {
             | FiberOp::GeneratorResult { .. }
             | FiberOp::Yield
             | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Create => Self::assign(cx, dst, &call("em_kernel_create", &a[..1])),
+                KernelOp::Resume => Self::assign(cx, dst, &call("em_kernel_resume", &a[..2])),
+                KernelOp::Held => Self::assign(cx, dst, &call("em_kernel_held", &a[..1])),
+                KernelOp::Stop => cx.w.stmt(&call("em_kernel_stop", &a[..0])),
+                KernelOp::HostWait => cx.w.stmt(&call("em_kernel_host_wait", &a[..2])),
+                KernelOp::HostCancel => cx.w.stmt(&call("em_kernel_host_cancel", &a[..1])),
+                KernelOp::Note => cx.w.stmt(&call("em_kernel_note", &a[..2])),
+            },
             FiberOp::Size => Self::assign(cx, dst, &call("em_queue_size", &a[..1])),
             FiberOp::Close => cx.w.stmt(&call("em_queue_close", &a[..1])),
         }

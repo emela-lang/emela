@@ -5,8 +5,8 @@
 //! keep that distinction, and read a value into a variable only where one is needed.
 
 use emela_core::{
-    BinOp, Builtin, Callee as CoreCallee, EffectId, Expr, FiberOp, FnType, Lit, Local, OpTy, Sig,
-    Type, TypeId,
+    BinOp, Builtin, Callee as CoreCallee, EffectId, Expr, FiberOp, FnType, KernelOp, Lit, Local,
+    OpTy, Sig, Type, TypeId,
 };
 
 use super::{Div, Lower, R, TMP, Val, ix};
@@ -624,6 +624,14 @@ impl<'s> Lower<'s> {
                 self.intern(Type::Enum(kind, args))
             }
             FiberOp::CauseToString => TypeId::STRING,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Create => TypeId::ANY,
+                KernelOp::Resume => TypeId::INT,
+                KernelOp::Held => TypeId::BOOL,
+                KernelOp::Stop | KernelOp::HostWait | KernelOp::HostCancel | KernelOp::Note => {
+                    TypeId::UNIT
+                }
+            },
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
         }
     }

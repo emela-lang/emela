@@ -1,6 +1,5 @@
 ---
 source: crates/emela-core/tests/lower.rs
-assertion_line: 202
 expression: dump(&m)
 ---
 enum Option[A] {
@@ -325,6 +324,64 @@ enum Std.Exit.Exit[A, B] {
 }
 
 external enum Std.Task.Task[A] {
+}
+
+external enum Std.Kernel.Code {
+}
+
+enum Std.Runtime.Wait {
+  Ready
+  Parked(fn() -> () ev)
+  Host
+  Inner(fn() -> () ev)
+}
+
+enum Std.Runtime.Fiber {
+  Fiber(id: Int, code: Std.Kernel.Code, wait: cell Std.Runtime.Wait, interrupted: cell Bool, forced: cell Bool, ended: cell Bool, on_end: cell List[fn() -> () ev])
+}
+
+enum Std.Runtime.World {
+  World(next_id: cell Int, current: cell Option[Std.Runtime.Fiber], front: cell List[fn() -> () ev], back: cell List[fn() -> () ev], started: cell List[fn() -> () ev], next: cell Option[Std.Runtime.Fiber], after: cell List[fn() -> () ev], draining: cell Bool, turn: cell Int, hosted: cell Int)
+}
+
+enum Std.Runtime.Scope[A] {
+  Scope(body: cell Option[Std.Runtime.Fiber], body_done: cell Bool, background: Bool, closed: cell Bool, outside: cell Bool, children: cell List[Std.Runtime.Fiber], first: cell Option[Std.Cause.Cause[{A}]])
+}
+
+enum Std.Runtime.Child[A] {
+  Child(fiber: Std.Runtime.Fiber, value: cell Option[A])
+}
+
+enum Std.Runtime.Waiter[A] {
+  Waiter(fiber: Std.Runtime.Fiber, slot: cell A)
+}
+
+enum Std.Runtime.Line[A] {
+  Line(front: cell List[A], back: cell List[A], size: cell Int)
+}
+
+enum Std.Runtime.Queue[A] {
+  Queue(capacity: Int, items: Std.Runtime.Line[A], takers: Std.Runtime.Line[Std.Runtime.Waiter[Option[A]]], offerers: Std.Runtime.Line[(Std.Runtime.Waiter[Bool], A)], closed: cell Bool)
+}
+
+enum Std.Runtime.Deferred[A] {
+  Deferred(value: cell Option[A], waiters: Std.Runtime.Line[Std.Runtime.Fiber])
+}
+
+enum Std.Runtime.Semaphore {
+  Semaphore(permits: Int, free: cell Int, line: Std.Runtime.Line[(Std.Runtime.Waiter[()], Int)])
+}
+
+enum Std.Runtime.Caller[A, B] {
+  Caller(waiter: Std.Runtime.Waiter[Option[Option[A]]], input: B, started: cell Bool)
+}
+
+enum Std.Runtime.Stopped[A, B] {
+  Stopped(waiter: Std.Runtime.Waiter[Option[B]], value: A)
+}
+
+enum Std.Runtime.Generator[A, B, C, D] {
+  Generator(body: cell Option[Std.Runtime.Fiber], started: cell Bool, input: cell Option[B], callers: Std.Runtime.Line[Std.Runtime.Caller[A, B]], values: Std.Runtime.Line[Std.Runtime.Stopped[A, B]], last: cell Option[Std.Runtime.Stopped[A, B]], result: cell Option[Std.Exit.Exit[C, {D}]], turn: cell Int)
 }
 
 export fn main() -> List[Int] {

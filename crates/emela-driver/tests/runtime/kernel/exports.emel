@@ -1,0 +1,46 @@
+# Reaches every function of `Std.Runtime` once, for `bridge.mjs`: a value has the same
+# representation on JS whatever its type, so one instance serves every program.
+
+import Std.Runtime
+
+error Failed
+
+fn body() -> Int fails Failed uses { Async } {
+  q = Runtime.queue(1)
+  _ = Runtime.offer(q, 1)
+  _ = Runtime.take(q)
+  _ = Runtime.try_offer(q, 1)
+  _ = Runtime.try_take(q)
+  _ = Runtime.size(q)
+  Runtime.close(q)
+  d = Runtime.deferred()
+  _ = Runtime.complete(d, 1)
+  _ = Runtime.await(d)
+  _ = Runtime.poll(d)
+  s = Runtime.semaphore(1)
+  Runtime.acquire(s, 1)
+  Runtime.release(s, 1)
+  _ = Runtime.try_acquire(s, 1)
+  _ = Runtime.available(s)
+  g = Runtime.generator(|g, input: Int| {
+    n: Int = Runtime.yield_value(g, input)
+    work(n)
+  })
+  _ = Runtime.next(g, 1)
+  _ = Runtime.generator_result(g)
+  Runtime.generator_close(g)
+  _ = Runtime.immediate(|| work(1))
+  Runtime.scope(|s| Runtime.join(Runtime.fork(s, || work(1))), False)
+}
+
+fn work(n: Int) -> Int fails Failed uses { Async } {
+  q = Runtime.queue(1)
+  _ = Runtime.offer(q, n)
+  if n == 0 { fail Failed } else { n }
+}
+
+fn main() -> () uses { Async } {
+  root = Runtime.start(body, |_| ())
+  Runtime.drain()
+  if Runtime.waits_for_host() { () } else { Runtime.stalled(root) }
+}

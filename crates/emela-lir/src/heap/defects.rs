@@ -250,6 +250,8 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         // A task's defect, a raised cause, a scope's body, or an interruption delivered while
         // waiting.
         FiberOp::Scope { .. }
+        // An interruption is delivered at a stop, and a wrong use is a defect.
+        | FiberOp::Kernel(_)
         | FiberOp::Join
         | FiberOp::DeferredAwait
         | FiberOp::CauseRaise { .. }

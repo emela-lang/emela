@@ -1,0 +1,19 @@
+---
+source: crates/emela-driver/tests/runtime/kernel.rs
+expression: js
+---
+exit 0
+[Some(1), Some(2), Some(3), None]
+False
+"released task"
+"released body"
+"error: Boom"
+10
+30
+Some(10)
+Some(20)
+None
+"end 3"
+Some(1)
+"released generator"
+"main ended"

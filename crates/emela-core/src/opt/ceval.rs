@@ -487,6 +487,11 @@ impl<'a> Interp<'a> {
                     Err(Stop::Recur(_)) => return Err(Stop::Bail),
                     other => other?,
                 };
+                // The program has one value of a const, so a cell in it (`Std.Kernel.cell`) is
+                // shared by every reference. A copy made here would not be.
+                if func.constant && holds_cell(&v) {
+                    return Err(Stop::Bail);
+                }
                 if let Some(key) = key
                     && !self.stateful
                     && self.memo.len() < MAX_MEMO

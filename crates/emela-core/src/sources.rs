@@ -75,6 +75,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
+    ("Std.Kernel", include_str!("../lib/std/kernel.emel")),
+    ("Std.Runtime", include_str!("../lib/std/runtime.emel")),
 ];
 
 /// Bundled host files as (path relative to `lib/`, contents) pairs. These are the files that
@@ -221,6 +223,16 @@ mod tests {
         ("Std.Cause", "kind"),
         ("Std.Cause", "to_string"),
         ("Std.Cause", "raise"),
+        ("Std.Kernel", "cell"),
+        ("Std.Kernel", "read"),
+        ("Std.Kernel", "write"),
+        ("Std.Kernel", "create"),
+        ("Std.Kernel", "resume"),
+        ("Std.Kernel", "held"),
+        ("Std.Kernel", "stop"),
+        ("Std.Kernel", "host_wait"),
+        ("Std.Kernel", "host_cancel"),
+        ("Std.Kernel", "note"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number

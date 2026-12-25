@@ -805,5 +805,6 @@ fn fiber_waits(op: FiberOp) -> bool {
             | FiberOp::GeneratorNext
             | FiberOp::Yield
             | FiberOp::GeneratorClose
+            | FiberOp::Kernel(_)
     )
 }

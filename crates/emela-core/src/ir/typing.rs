@@ -407,6 +407,14 @@ impl<'a> Typer<'a> {
                 self.intern(Type::Enum(kind, args))
             }
             FiberOp::CauseToString => TypeId::STRING,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Create => TypeId::ANY,
+                KernelOp::Resume => TypeId::INT,
+                KernelOp::Held => TypeId::BOOL,
+                KernelOp::Stop | KernelOp::HostWait | KernelOp::HostCancel | KernelOp::Note => {
+                    TypeId::UNIT
+                }
+            },
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
         }
     }

@@ -1125,6 +1125,7 @@ impl Builder<'_> {
             | FiberOp::GeneratorResult { .. }
             | FiberOp::Yield
             | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
+            FiberOp::Kernel(_) => unreachable!("the kernel is not supported"),
             FiberOp::Offer | FiberOp::TryOffer => {
                 let repr = self.operand_repr_of(cx, &args[1]);
                 self.operand(cx, ins, &args[0]);

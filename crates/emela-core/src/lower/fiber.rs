@@ -44,9 +44,10 @@ use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
 
 use super::{Call, Lowerer, Target};
+use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, Expr, FiberOp, FnType, Lit, Local, Pat,
-    Type, TypeId, WithBind,
+    Arm, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, Expr, FiberOp, FnType, KernelOp, Lit,
+    Local, Pat, Type, TypeId, WithBind,
 };
 
 /// `@intrinsic` functions that lowering maps to `Expr::Fiber`.
@@ -57,6 +58,8 @@ pub(super) enum FiberFn {
     CauseKind,
     CauseToString,
     CauseRaise,
+    Kernel(KernelOp),
+    Cell(Builtin),
 }
 
 impl FiberFn {
@@ -68,6 +71,16 @@ impl FiberFn {
             ("Std.Cause", "kind") => FiberFn::CauseKind,
             ("Std.Cause", "to_string") => FiberFn::CauseToString,
             ("Std.Cause", "raise") => FiberFn::CauseRaise,
+            ("Std.Kernel", "create") => FiberFn::Kernel(KernelOp::Create),
+            ("Std.Kernel", "resume") => FiberFn::Kernel(KernelOp::Resume),
+            ("Std.Kernel", "held") => FiberFn::Kernel(KernelOp::Held),
+            ("Std.Kernel", "stop") => FiberFn::Kernel(KernelOp::Stop),
+            ("Std.Kernel", "host_wait") => FiberFn::Kernel(KernelOp::HostWait),
+            ("Std.Kernel", "host_cancel") => FiberFn::Kernel(KernelOp::HostCancel),
+            ("Std.Kernel", "note") => FiberFn::Kernel(KernelOp::Note),
+            ("Std.Kernel", "cell") => FiberFn::Cell(Builtin::CellNew),
+            ("Std.Kernel", "read") => FiberFn::Cell(Builtin::CellGet),
+            ("Std.Kernel", "write") => FiberFn::Cell(Builtin::CellSet),
             _ => return None,
         })
     }
@@ -178,7 +191,7 @@ impl StartCall {
 /// parameterless function that calls it with the current table (the runtime calls `f` with no
 /// arguments).
 pub(super) struct AttemptCall {
-    exit: EnumId,
+    op: FiberOp,
     f_call: Call,
     /// The current evidence table to pass to `f`; `None` if it needs none.
     ev: Option<Expr>,
@@ -190,10 +203,7 @@ pub(super) struct AttemptCall {
 impl AttemptCall {
     pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
         let [f]: [Expr; 1] = args.try_into().expect("Exit.attempt takes one argument");
-        let op = FiberOp::Attempt {
-            exit: self.exit,
-            suspends: self.f_call.suspends,
-        };
+        let op = self.op;
         let Some(ev) = self.ev else {
             return Expr::Fiber { op, args: vec![f] };
         };
@@ -249,19 +259,37 @@ impl Lowerer<'_> {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),
             },
-            FiberFn::Attempt => {
-                let (Some(exit), Some(f_ty)) = (self.ret_enum(&fn_ty), fn_ty.params.first()) else {
-                    return Some(Err(self.unsupported("Exit.attempt", span)));
+            FiberFn::Cell(op) => {
+                let ty_args = match self.types.type_args.get(callee) {
+                    Some(tys) => tys.iter().map(|t| self.ty(t)).collect(),
+                    None => Vec::new(),
+                };
+                Some(Ok(Target::Builtin { op, ty_args }))
+            }
+            // The runtime calls these functions without an evidence table, so they are wrapped
+            // like the function of attempt. `wake` of `HostWait` is the second argument.
+            FiberFn::Kernel(op) if op != KernelOp::Create => simple(FiberOp::Kernel(op)),
+            FiberFn::Attempt | FiberFn::Kernel(_) => {
+                let Some(f_ty) = fn_ty.params.first() else {
+                    return Some(Err(self.unsupported(&data.name, span)));
                 };
                 let f_call = Call {
                     fails: matches!(f_ty, Ty::Fn(f) if !f.fails.is_empty()),
                     suspends: self.ty_suspends(f_ty),
                 };
+                let op = match (which, self.ret_enum(&fn_ty)) {
+                    (FiberFn::Kernel(op), _) => FiberOp::Kernel(op),
+                    (_, Some(exit)) => FiberOp::Attempt {
+                        exit,
+                        suspends: f_call.suspends,
+                    },
+                    _ => return Some(Err(self.unsupported("Exit.attempt", span))),
+                };
                 let ev = self.ty_takes_ev(f_ty).then(|| self.ev_arg());
                 let wrapped_ty = self.wrapped_ty(f_ty, Vec::new(), f_call);
                 let f_ty = self.ty(f_ty);
                 Some(Ok(Target::Attempt(Box::new(AttemptCall {
-                    exit,
+                    op,
                     f_call,
                     ev,
                     wrapped_ty,

@@ -1,0 +1,972 @@
+# The part of the runtime that does not depend on the target, on `Std.Kernel` (experiment,
+# `docs/runtime-in-emela.md`): the scheduler, tasks and their scopes, Queue, Deferred and the line
+# of a Generator.
+#
+# Each piece of code that can wait on its own is a fiber: the main code, a task, the body of a
+# scope and the body of a generator. The body of a scope being a fiber of its own makes an
+# interruption a property of a whole fiber: the scope that failed interrupts its body, and an
+# interruption from outside reaches the fiber that waits for the scope, which passes it on.
+
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Kernel.{Cell, Code, ENDED, HOST, cell, read, write}
+
+## What a fiber does while its code does not run, and how an interruption reaches it there.
+enum Wait {
+  ## Its code runs, or it is in the queue.
+  Ready
+  ## It waits until `wake`. The function takes it out of the line it waits in.
+  Parked(fn() -> ())
+  Host
+  ## It waits for a scope or a generator, which the function tells of the interruption.
+  Inner(fn() -> ())
+}
+
+## Code that can wait on its own.
+pub type Fiber(
+  id: Int,
+  code: Code,
+  wait: Cell[Wait],
+  ## An interruption has arrived. It is delivered where the fiber next waits.
+  interrupted: Cell[Bool],
+  ## Delivers an interruption also in a release (`interrupted_here`).
+  forced: Cell[Bool],
+  ended: Cell[Bool],
+  on_end: Cell[List[fn() -> ()]],
+)
+
+type World(
+  next_id: Cell[Int],
+  current: Cell[Option[Fiber]],
+  ## Jobs, first the front and then the back in reverse.
+  front: Cell[List[fn() -> ()]],
+  back: Cell[List[fn() -> ()]],
+  ## The tasks that the running fiber started, in reverse.
+  started: Cell[List[fn() -> ()]],
+  ## The fiber to run on the spot when the running one stops or ends.
+  next: Cell[Option[Fiber]],
+  ## What to do once no fiber is handed over to, in the same job.
+  after: Cell[List[fn() -> ()]],
+  draining: Cell[Bool],
+  ## Counts the jobs, to tell what happens in the same one (`Generator`).
+  turn: Cell[Int],
+  ## The fibers that wait for the host.
+  hosted: Cell[Int],
+)
+
+const WORLD = World(
+  next_id: cell(0),
+  current: cell(None),
+  front: cell([]),
+  back: cell([]),
+  started: cell([]),
+  next: cell(None),
+  after: cell([]),
+  draining: cell(False),
+  turn: cell(0),
+  hosted: cell(0),
+)
+
+# ---- The scheduler ----
+
+fn enqueue(job: fn() -> () fails {} uses {}) -> () {
+  write(WORLD.back, [job, ..read(WORLD.back)])
+}
+
+fn dequeue() -> Option[fn() -> ()] {
+  read(WORLD.front) match {
+    [job, ..rest] -> {
+      write(WORLD.front, rest)
+      Some(job)
+    }
+    [] -> read(WORLD.back) match {
+      [] -> None
+      jobs -> {
+        write(WORLD.back, [])
+        write(WORLD.front, jobs.reverse())
+        dequeue()
+      }
+    }
+  }
+}
+
+## Runs the jobs in the order they were queued, until none is left.
+pub fn drain() -> () {
+  if read(WORLD.draining) {
+    ()
+  } else {
+    write(WORLD.draining, True)
+    drain_jobs()
+    write(WORLD.draining, False)
+  }
+}
+
+fn drain_jobs() -> () {
+  dequeue() match {
+    None -> ()
+    Some(job) -> {
+      write(WORLD.turn, read(WORLD.turn) + 1)
+      job()
+      # What the job started can run now that it stopped.
+      write(WORLD.back, read(WORLD.started).reverse().fold(from: read(WORLD.back), f: keep_order))
+      write(WORLD.started, [])
+      drain_jobs()
+    }
+  }
+}
+
+fn keep_order(jobs: List[fn() -> ()], job: fn() -> () fails {} uses {}) -> List[fn() -> ()] {
+  [job, ..jobs]
+}
+
+fn current() -> Fiber {
+  read(WORLD.current) match {
+    Some(fiber) -> fiber
+    None        -> panic("a task operation was used outside a run")
+  }
+}
+
+fn fiber[R](f: fn() -> () uses { R }) -> Fiber uses { R } {
+  id = read(WORLD.next_id)
+  write(WORLD.next_id, id + 1)
+  Fiber(
+    id:,
+    code: Kernel.create(f),
+    wait: cell(Ready),
+    interrupted: cell(False),
+    forced: cell(False),
+    ended: cell(False),
+    on_end: cell([]),
+  )
+}
+
+fn interrupting(fiber: Fiber) -> Bool {
+  read(fiber.forced) || read(fiber.interrupted) && !Kernel.held(fiber.code)
+}
+
+## Runs `fiber` until it waits or ends, and then, on the spot, the fibers it hands over to. Only a call
+## of the function itself in tail position is a loop, so the steps return what comes next.
+fn advance(fiber: Fiber, interrupt: Bool) -> () {
+  if step(fiber, interrupt) {
+    advance(fiber, True)
+  } else {
+    next_fiber() match {
+      Some(next) -> advance(next, False)
+      None       -> ()
+    }
+  }
+}
+
+## Whether `fiber` has to be continued at once, to be unwound.
+fn step(fiber: Fiber, interrupt: Bool) -> Bool {
+  write(WORLD.current, Some(fiber))
+  write(fiber.wait, Ready)
+  write(fiber.forced, False)
+  status = Kernel.resume(fiber.code, interrupt)
+  write(WORLD.current, None)
+  if status >= ENDED {
+    write(fiber.ended, True)
+    on_end = read(fiber.on_end)
+    write(fiber.on_end, [])
+    on_end.reverse().each(|f| f())
+    False
+  } else {
+    if status == HOST { host_stop(fiber) } else { interrupting(fiber) && is_ready(fiber) }
+  }
+}
+
+fn next_fiber() -> Option[Fiber] {
+  read(WORLD.next) match {
+    Some(fiber) -> {
+      write(WORLD.next, None)
+      Some(fiber)
+    }
+    None -> read(WORLD.after) match {
+      [] -> None
+      [f, ..rest] -> {
+        write(WORLD.after, rest)
+        f()
+        next_fiber()
+      }
+    }
+  }
+}
+
+fn is_ready(fiber: Fiber) -> Bool {
+  read(fiber.wait) match {
+    Ready -> True
+    _     -> False
+  }
+}
+
+fn host_stop(fiber: Fiber) -> Bool {
+  if interrupting(fiber) {
+    Kernel.host_cancel(fiber.code)
+    True
+  } else {
+    write(fiber.wait, Host)
+    write(WORLD.hosted, read(WORLD.hosted) + 1)
+    Kernel.host_wait(fiber.code, || {
+      write(WORLD.hosted, read(WORLD.hosted) - 1)
+      wake(fiber, False)
+      drain()
+    })
+    False
+  }
+}
+
+## Queues `fiber`, which waits. With `served`, it was given what it waited for, so an interruption
+## that arrived meanwhile takes effect where it next waits.
+fn wake(fiber: Fiber, served: Bool) -> () {
+  write(fiber.wait, Ready)
+  enqueue(|| advance(fiber, !served && interrupting(fiber)))
+}
+
+## Asks `fiber` to unwind as interrupted (`[task.interrupt]`).
+fn interrupt(fiber: Fiber) -> () {
+  if read(fiber.interrupted) || read(fiber.ended) {
+    ()
+  } else {
+    write(fiber.interrupted, True)
+    if Kernel.held(fiber.code) {
+      ()
+    } else {
+      read(fiber.wait) match {
+        Ready       -> ()
+        Parked(leave) -> {
+          leave()
+          wake(fiber, False)
+        }
+        Host -> {
+          Kernel.host_cancel(fiber.code)
+          write(WORLD.hosted, read(WORLD.hosted) - 1)
+          wake(fiber, False)
+        }
+        Inner(tell) -> tell()
+      }
+    }
+  }
+}
+
+## Delivers an interruption that has arrived. Each operation that may wait starts with it.
+fn checkpoint() -> () uses { Async } {
+  if interrupting(current()) { Kernel.stop() } else { () }
+}
+
+## Stops the running fiber until `wake`. `leave` takes it out of its line when it is interrupted.
+fn park(leave: fn() -> () fails {} uses {}) -> () uses { Async } {
+  write(current().wait, Parked(leave))
+  Kernel.stop()
+}
+
+## Unwinds the running fiber as interrupted, also in a release.
+fn interrupted_here[A]() -> A uses { Async } {
+  write(current().forced, True)
+  Kernel.stop()
+  panic("an interrupted task went on")
+}
+
+## Starts `main`. `on_end` gets how it ended, `None` when it was interrupted.
+pub fn start[A, E, R](
+  main: fn() -> A fails E uses { R },
+  on_end: fn(Option[Exit[A, E]]) -> () fails {} uses {},
+) -> Fiber
+  uses { R } {
+  result = cell(None)
+  root = fiber(|| write(result, Some(Exit.attempt(main))))
+  write(root.on_end, [|| on_end(read(result))])
+  enqueue(|| advance(root, False))
+  root
+}
+
+## Whether something waits for the host. If not when the queue is empty, what waits is exhausted.
+pub fn waits_for_host() -> Bool {
+  read(WORLD.hosted) > 0
+}
+
+## Ends a program in which nothing can go on: unwinds what waits.
+pub fn stalled(root: Fiber) -> () {
+  interrupt(root)
+  drain()
+}
+
+## Runs `f` to its end on the spot, for a call from a function that does not suspend (`[dyn.suspend]`).
+## It has a queue of its own, so nothing outside runs meanwhile, and nothing outside can wake it.
+pub fn immediate[A, E, R](f: fn() -> A fails E uses { R }) -> A fails E uses { R } {
+  current = read(WORLD.current)
+  front = read(WORLD.front)
+  back = read(WORLD.back)
+  started = read(WORLD.started)
+  next = read(WORLD.next)
+  after = read(WORLD.after)
+  draining = read(WORLD.draining)
+  hosted = read(WORLD.hosted)
+  write(WORLD.front, [])
+  write(WORLD.back, [])
+  write(WORLD.started, [])
+  write(WORLD.next, None)
+  write(WORLD.after, [])
+  write(WORLD.draining, False)
+  result = cell(None)
+  root = start(f, |exit| write(result, exit))
+  drain()
+  exhausted = !read(root.ended)
+  if exhausted { stalled(root) } else { () }
+  write(WORLD.current, current)
+  write(WORLD.front, front)
+  write(WORLD.back, back)
+  write(WORLD.started, started)
+  write(WORLD.next, next)
+  write(WORLD.after, after)
+  write(WORLD.draining, draining)
+  write(WORLD.hosted, hosted)
+  if exhausted {
+    panic("deadlock")
+  } else {
+    read(result) match {
+      Some(Success(value)) -> value
+      Some(Failure(cause)) -> Cause.raise(cause)
+      None                 -> panic("deadlock")
+    }
+  }
+}
+
+# ---- Scopes and tasks (`[task.group]`, `[task.background]`) ----
+
+## What the tasks of a group or a background belong to.
+pub type Scope[E](
+  body: Cell[Option[Fiber]],
+  body_done: Cell[Bool],
+  background: Bool,
+  closed: Cell[Bool],
+  ## A background: its with was interrupted from outside.
+  outside: Cell[Bool],
+  children: Cell[List[Fiber]],
+  ## The first failure, which is the result.
+  first: Cell[Option[Cause[E]]],
+)
+
+## A task, and its value once it has ended.
+pub type Child[A](fiber: Fiber, value: Cell[Option[A]])
+
+fn failed[E](s: Scope[E], cause: Cause[E]) -> () {
+  read(s.first) match {
+    Some(first) -> Kernel.note(first, cause)
+    None -> {
+      write(s.first, Some(cause))
+      if s.background {
+        ()
+      } else {
+        write(s.closed, True)
+        interrupt_children(s)
+        if read(s.body_done) { () } else { interrupt_body(s) }
+      }
+    }
+  }
+}
+
+fn interrupt_children[E](s: Scope[E]) -> () {
+  read(s.children).reverse().each(interrupt)
+}
+
+fn interrupt_body[E](s: Scope[E]) -> () {
+  read(s.body) match {
+    Some(body) -> interrupt(body)
+    None       -> ()
+  }
+}
+
+## An interruption of the fiber that waits for the scope.
+fn interrupted_outside[E](s: Scope[E]) -> () {
+  if !read(s.body_done) {
+    interrupt_body(s)
+  } else {
+    if s.background {
+      write(s.outside, True)
+      interrupt_children(s)
+    } else {
+      ()
+    }
+  }
+}
+
+## Runs `body` with a scope that its tasks belong to, and returns once they all have ended.
+pub fn scope[A, E, R](body: fn(Scope[E]) -> A fails E uses { R }, background: Bool) -> A
+  fails E
+  uses { Async, R } {
+  owner = current()
+  result = cell(None)
+  s = Scope(
+    body: cell(None),
+    body_done: cell(False),
+    background:,
+    closed: cell(False),
+    outside: cell(False),
+    children: cell([]),
+    first: cell(None),
+  )
+  inner = fiber(|| write(result, Some(Exit.attempt(|| body(s)))))
+  write(s.body, Some(inner))
+  write(inner.on_end, [|| body_ended(s, owner, inner, read(result))])
+  write(owner.wait, Inner(|| interrupted_outside(s)))
+  write(WORLD.next, Some(inner))
+  Kernel.stop()
+  # Its tasks do not refer to it any more, so nothing keeps the scope alive.
+  write(s.body, None)
+  read(s.first) match {
+    Some(cause) -> read(result) match {
+      # Only a background: the body failed first, and then a task.
+      Some(Failure(body)) where background -> {
+        Kernel.note(body, cause)
+        Cause.raise(body)
+      }
+      _ -> Cause.raise(cause)
+    }
+    None -> read(result) match {
+      Some(Success(value)) -> value
+      Some(Failure(cause)) -> Cause.raise(cause)
+      None                 -> interrupted_here()
+    }
+  }
+}
+
+fn body_ended[A, E](s: Scope[E], owner: Fiber, inner: Fiber, result: Option[Exit[A, E]]) -> () {
+  write(s.body_done, True)
+  if s.background {
+    if read(inner.interrupted) || read(owner.interrupted) {
+      write(s.outside, True)
+      interrupt_children(s)
+    } else {
+      ()
+    }
+  } else {
+    write(s.closed, True)
+    result match {
+      Some(Failure(cause)) -> failed(s, cause)
+      _                    -> interrupt_children(s)
+    }
+  }
+  read(s.children) match {
+    []         -> write(WORLD.next, Some(owner))
+    # The last task to end wakes the owner (`child_ended`).
+    [last, ..] -> write(last.on_end, [|| wake_when_empty(s, owner), ..read(last.on_end)])
+  }
+}
+
+fn wake_when_empty[E](s: Scope[E], owner: Fiber) -> () {
+  read(s.children) match {
+    []         -> wake(owner, True)
+    [last, ..] -> write(last.on_end, [|| wake_when_empty(s, owner), ..read(last.on_end)])
+  }
+}
+
+## Starts `f` as a task of the scope. It starts running when the running fiber next waits.
+pub fn fork[A, E, R](s: Scope[E], f: fn() -> A fails E uses { R }) -> Child[A] uses { R } {
+  if read(s.closed) {
+    panic("task group was used after it closed")
+  } else {
+    value = cell(None)
+    cause = cell(None)
+    task = fiber(|| {
+      Exit.attempt(f) match {
+        Success(v) -> write(value, Some(v))
+        Failure(c) -> write(cause, Some(c))
+      }
+    })
+    write(s.children, [task, ..read(s.children)])
+    write(task.interrupted, read(s.outside))
+    write(
+      task.on_end,
+      [
+        || {
+          write(s.children, read(s.children).filter(|c| c.id != task.id))
+          read(cause) match {
+            Some(c) -> failed(s, c)
+            None    -> ()
+          }
+        },
+      ],
+    )
+    write(WORLD.started, [|| advance(task, interrupting(task)), ..read(WORLD.started)])
+    Child(fiber: task, value:)
+  }
+}
+
+## Waits for the value of a task.
+pub fn join[A](task: Child[A]) -> A uses { Async } {
+  checkpoint()
+  if read(task.fiber.ended) {
+    ()
+  } else {
+    me = current()
+    waiting = cell(True)
+    on_end = task.fiber.on_end
+    write(on_end, [|| if read(waiting) { wake(me, False) } else { () }, ..read(on_end)])
+    park(|| write(waiting, False))
+  }
+  read(task.value) match {
+    Some(value) -> value
+    None        -> interrupted_here()
+  }
+}
+
+# ---- Lines ----
+
+## A fiber that waits in a line for a value of type `A`, written before it is woken.
+type Waiter[A](fiber: Fiber, slot: Cell[A])
+
+## A first-in first-out line: the front, and the back in reverse.
+type Line[A](front: Cell[List[A]], back: Cell[List[A]], size: Cell[Int])
+
+fn line[A]() -> Line[A] {
+  Line(front: cell([]), back: cell([]), size: cell(0))
+}
+
+fn push[A](line: Line[A], x: A) -> () {
+  write(line.back, [x, ..read(line.back)])
+  write(line.size, read(line.size) + 1)
+}
+
+fn shift[A](line: Line[A]) -> Option[A] {
+  read(line.front) match {
+    [x, ..rest] -> {
+      write(line.front, rest)
+      write(line.size, read(line.size) - 1)
+      Some(x)
+    }
+    [] -> read(line.back) match {
+      [] -> None
+      back -> {
+        write(line.back, [])
+        write(line.front, back.reverse())
+        shift(line)
+      }
+    }
+  }
+}
+
+fn remove[A](line: Line[A], matches: fn(A) -> Bool) -> () {
+  front = read(line.front).filter(|x| !matches(x))
+  back = read(line.back).filter(|x| !matches(x))
+  write(line.front, front)
+  write(line.back, back)
+  write(line.size, front.length() + back.length())
+}
+
+fn give[A](waiter: Waiter[A], value: A) -> () {
+  write(waiter.slot, value)
+  wake(waiter.fiber, True)
+}
+
+# ---- Queue (`[task.queue]`) ----
+
+## A queue with a bounded number of values.
+pub type Queue[A](
+  capacity: Int,
+  items: Line[A],
+  takers: Line[Waiter[Option[A]]],
+  offerers: Line[(Waiter[Bool], A)],
+  closed: Cell[Bool],
+)
+
+## Makes a queue. A capacity below 1 is a defect.
+pub fn queue[A](capacity: Int) -> Queue[A] {
+  if capacity < 1 {
+    panic("queue needs a capacity of at least 1, but got #{capacity}")
+  } else {
+    Queue(capacity:, items: line(), takers: line(), offerers: line(), closed: cell(False))
+  }
+}
+
+fn put[A](q: Queue[A], value: A) -> () {
+  shift(q.takers) match {
+    Some(taker) -> give(taker, Some(value))
+    None        -> push(q.items, value)
+  }
+}
+
+## False when the queue is closed.
+pub fn offer[A](q: Queue[A], value: A) -> Bool uses { Async } {
+  checkpoint()
+  if read(q.closed) || read(q.items.size) < q.capacity {
+    try_offer(q, value)
+  } else {
+    me = Waiter(fiber: current(), slot: cell(False))
+    push(q.offerers, (me, value))
+    park(|| remove(q.offerers, |(w, _)| w.fiber.id == me.fiber.id))
+    read(me.slot)
+  }
+}
+
+## None when the queue is closed and empty.
+pub fn take[A](q: Queue[A]) -> Option[A] uses { Async } {
+  checkpoint()
+  if read(q.closed) || read(q.items.size) > 0 {
+    try_take(q)
+  } else {
+    me = Waiter(fiber: current(), slot: cell(None))
+    push(q.takers, me)
+    park(|| remove(q.takers, |w| w.fiber.id == me.fiber.id))
+    read(me.slot)
+  }
+}
+
+## Offers without waiting. False when the queue is full or closed.
+pub fn try_offer[A](q: Queue[A], value: A) -> Bool {
+  if read(q.closed) || read(q.items.size) >= q.capacity {
+    False
+  } else {
+    put(q, value)
+    True
+  }
+}
+
+## Takes without waiting. `None` when the queue is empty.
+pub fn try_take[A](q: Queue[A]) -> Option[A] {
+  value = shift(q.items)
+  if value.is_some() {
+    shift(q.offerers) match {
+      Some((offerer, next)) -> {
+        push(q.items, next)
+        give(offerer, True)
+      }
+      None -> ()
+    }
+  } else {
+    ()
+  }
+  value
+}
+
+## How many values the queue holds.
+pub fn size[A](q: Queue[A]) -> Int {
+  read(q.items.size)
+}
+
+## Closes the queue, and wakes everything that waits for it.
+pub fn close[A](q: Queue[A]) -> () {
+  write(q.closed, True)
+  give_all(q.takers, |w| give(w, None))
+  give_all(q.offerers, |(w, _)| give(w, False))
+}
+
+fn give_all[A](line: Line[A], f: fn(A) -> ()) -> () {
+  shift(line) match {
+    Some(x) -> {
+      f(x)
+      give_all(line, f)
+    }
+    None -> ()
+  }
+}
+
+# ---- Deferred (`[task.deferred]`), until it is removed ----
+
+## A value that is set once.
+pub type Deferred[A](value: Cell[Option[A]], waiters: Line[Fiber])
+
+## Makes a Deferred without a value.
+pub fn deferred[A]() -> Deferred[A] {
+  Deferred(value: cell(None), waiters: line())
+}
+
+## Sets the value. False when it was set before.
+pub fn complete[A](d: Deferred[A], value: A) -> Bool {
+  if read(d.value).is_some() {
+    False
+  } else {
+    write(d.value, Some(value))
+    give_all(d.waiters, |fiber| wake(fiber, False))
+    True
+  }
+}
+
+## Waits until the value is set.
+pub fn await[A](d: Deferred[A]) -> A uses { Async } {
+  checkpoint()
+  if read(d.value).is_some() {
+    ()
+  } else {
+    me = current()
+    push(d.waiters, me)
+    park(|| remove(d.waiters, |fiber| fiber.id == me.id))
+  }
+  read(d.value) match {
+    Some(value) -> value
+    None        -> panic("a waiter of a Deferred was woken without a value")
+  }
+}
+
+## The value, if it is set.
+pub fn poll[A](d: Deferred[A]) -> Option[A] {
+  read(d.value)
+}
+
+# ---- Semaphore (`[task.semaphore]`) ----
+
+## A number of permits, handed out in the order in which they were asked for.
+pub type Semaphore(permits: Int, free: Cell[Int], line: Line[(Waiter[()], Int)])
+
+## Makes a semaphore. Fewer than 1 permit is a defect.
+pub fn semaphore(permits: Int) -> Semaphore {
+  if permits < 1 {
+    panic("semaphore needs at least 1 permit, but got #{permits}")
+  } else {
+    Semaphore(permits:, free: cell(permits), line: line())
+  }
+}
+
+fn check(s: Semaphore, n: Int, name: String) -> () {
+  if n < 1 {
+    panic("`#{name}` needs at least 1 permit, but got #{n}")
+  } else {
+    if n > s.permits {
+      panic("`#{name}` asked for #{n} permits of a semaphore with #{s.permits}")
+    } else {
+      ()
+    }
+  }
+}
+
+## Takes `n` permits, and waits until they are free.
+pub fn acquire(s: Semaphore, n: Int) -> () uses { Async } {
+  checkpoint()
+  check(s, n, "Permits")
+  if take_free(s, n) {
+    ()
+  } else {
+    me = Waiter(fiber: current(), slot: cell(()))
+    push(s.line, (me, n))
+    park(|| {
+      remove(s.line, |(w, _)| w.fiber.id == me.fiber.id)
+      serve_permits(s)
+    })
+  }
+}
+
+## Takes `n` permits if they are free and nothing waits for permits.
+pub fn try_acquire(s: Semaphore, n: Int) -> Bool {
+  check(s, n, "TryPermits")
+  take_free(s, n)
+}
+
+fn take_free(s: Semaphore, n: Int) -> Bool {
+  if read(s.line.size) > 0 || read(s.free) < n {
+    False
+  } else {
+    write(s.free, read(s.free) - n)
+    True
+  }
+}
+
+## Gives `n` permits back.
+pub fn release(s: Semaphore, n: Int) -> () {
+  write(s.free, read(s.free) + n)
+  serve_permits(s)
+}
+
+## How many permits are free.
+pub fn available(s: Semaphore) -> Int {
+  read(s.free)
+}
+
+fn serve_permits(s: Semaphore) -> () {
+  first(s.line) match {
+    Some((w, n)) -> if n <= read(s.free) {
+      _ = shift(s.line)
+      write(s.free, read(s.free) - n)
+      give(w, ())
+      serve_permits(s)
+    } else {
+      ()
+    }
+    None -> ()
+  }
+}
+
+fn first[A](line: Line[A]) -> Option[A] {
+  x = shift(line)
+  x match {
+    Some(v) -> {
+      write(line.front, [v, ..read(line.front)])
+      write(line.size, read(line.size) + 1)
+    }
+    None -> ()
+  }
+  x
+}
+
+# ---- Generator (`[api.std.generator]`) ----
+
+## A call of `next` that has not returned. The slot gets `Some(y)`, or `None` at the end.
+type Caller[Y, I](waiter: Waiter[Option[Option[Y]]], input: I, started: Cell[Bool])
+
+## Code stopped at a `yield`. The slot gets the input of the `next` that continues it.
+type Stopped[Y, I](waiter: Waiter[Option[I]], value: Y)
+
+## A body that yields values to the calls of `next`, and the lines between them.
+pub type Generator[Y, I, A, E](
+  body: Cell[Option[Fiber]],
+  started: Cell[Bool],
+  input: Cell[Option[I]],
+  callers: Line[Caller[Y, I]],
+  values: Line[Stopped[Y, I]],
+  ## The code whose value `next` returned last.
+  last: Cell[Option[Stopped[Y, I]]],
+  result: Cell[Option[Exit[A, E]]],
+  ## The job in which the first caller continued the code: a value yielded in the same job returns
+  ## to it on the spot, without letting other tasks run.
+  turn: Cell[Int],
+)
+
+## Makes a generator. Its body starts at the first `next`.
+pub fn generator[Y, I, A, E, R](
+  body: fn(Generator[Y, I, A, E], I) -> A fails E uses { R },
+) -> Generator[Y, I, A, E] uses { R } {
+  g = Generator(
+    body: cell(None),
+    started: cell(False),
+    input: cell(None),
+    callers: line(),
+    values: line(),
+    last: cell(None),
+    result: cell(None),
+    turn: cell(-1),
+  )
+  code = fiber(|| write(g.result, Some(Exit.attempt(|| body(g, filled(read(g.input)))))))
+  write(code.on_end, [|| serve(g)])
+  write(g.body, Some(code))
+  g
+}
+
+fn filled[A](x: Option[A]) -> A {
+  x match {
+    Some(v) -> v
+    None    -> panic("a task was woken without a value")
+  }
+}
+
+## Continues `fiber` when the running fiber stops, without the queue.
+fn hand_over(fiber: Fiber) -> () {
+  write(fiber.wait, Ready)
+  write(WORLD.next, Some(fiber))
+}
+
+## Serves the first caller, if there is something to do for it.
+fn serve[Y, I, A, E](g: Generator[Y, I, A, E]) -> () {
+  body = filled(read(g.body))
+  first(g.callers) match {
+    None -> ()
+    Some(caller) -> if !read(body.ended) && !read(caller.started) {
+      write(caller.started, True)
+      write(g.turn, read(WORLD.turn))
+      go_on(g, body, caller.input)
+      # Once the code stopped, it may have left a value or ended.
+      write(WORLD.after, [|| serve(g), ..read(WORLD.after)])
+    } else {
+      shift(g.values) match {
+        Some(stopped) -> {
+          write(g.last, Some(stopped))
+          answer(g, caller, Some(stopped.value))
+        }
+        None -> if read(body.ended) { answer(g, caller, None) } else { () }
+      }
+    }
+  }
+}
+
+fn go_on[Y, I, A, E](g: Generator[Y, I, A, E], body: Fiber, input: I) -> () {
+  if read(g.started) {
+    read(g.last) match {
+      Some(stopped) -> {
+        write(g.last, None)
+        write(stopped.waiter.slot, Some(input))
+        hand_over(stopped.waiter.fiber)
+      }
+      None -> ()
+    }
+  } else {
+    write(g.started, True)
+    write(g.input, Some(input))
+    hand_over(body)
+  }
+}
+
+fn answer[Y, I, A, E](g: Generator[Y, I, A, E], caller: Caller[Y, I], value: Option[Y]) -> () {
+  _ = shift(g.callers)
+  write(caller.waiter.slot, Some(value))
+  read(caller.waiter.fiber.wait) match {
+    # It is in `next`, and has not stopped.
+    Ready -> ()
+    _ -> if read(g.turn) == read(WORLD.turn) {
+      hand_over(caller.waiter.fiber)
+    } else {
+      wake(caller.waiter.fiber, True)
+    }
+  }
+  serve(g)
+}
+
+## `Some` of what was yielded, or `None` once the body ended (`generator_result`).
+pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Option[Y] uses { Async } {
+  checkpoint()
+  me = Waiter(fiber: current(), slot: cell(None))
+  push(g.callers, Caller(waiter: me, input:, started: cell(False)))
+  serve(g)
+  if read(me.slot).is_some() {
+    ()
+  } else {
+    park(|| {
+      remove(g.callers, |c| c.waiter.fiber.id == me.fiber.id)
+      serve(g)
+    })
+  }
+  filled(read(me.slot))
+}
+
+## Gives `value` to a call of `next`, and stops until the `next` after that one.
+pub fn yield_value[Y, I, A, E](g: Generator[Y, I, A, E], value: Y) -> I uses { Async } {
+  checkpoint()
+  me = Waiter(fiber: current(), slot: cell(None))
+  push(g.values, Stopped(waiter: me, value:))
+  write(
+    me.fiber.wait,
+    Parked(|| {
+      read(g.last) match {
+        Some(stopped) where stopped.waiter.fiber.id == me.fiber.id -> write(g.last, None)
+        _ -> remove(g.values, |v| v.waiter.fiber.id == me.fiber.id)
+      }
+    }),
+  )
+  serve(g)
+  Kernel.stop()
+  filled(read(me.slot))
+}
+
+## How the body ended, once `next` returned `None`.
+pub fn generator_result[Y, I, A, E](g: Generator[Y, I, A, E]) -> A fails E uses { Async } {
+  read(g.result) match {
+    Some(Success(value)) -> value
+    Some(Failure(cause)) -> Cause.raise(cause)
+    None                 -> interrupted_here()
+  }
+}
+
+## Unwinds a body that has not ended as interrupted, and waits for it. Fails only with a defect of
+## one of its releases.
+pub fn generator_close[Y, I, A, E](g: Generator[Y, I, A, E]) -> () fails E uses { Async } {
+  body = filled(read(g.body))
+  if !read(g.started) || read(body.ended) {
+    ()
+  } else {
+    me = current()
+    write(body.on_end, [|| wake(me, True), ..read(body.on_end)])
+    write(me.wait, Inner(|| ()))
+    interrupt(body)
+    Kernel.stop()
+    read(g.result) match {
+      Some(Failure(cause)) -> Cause.raise(cause)
+      _                    -> ()
+    }
+  }
+}

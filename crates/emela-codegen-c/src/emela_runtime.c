@@ -2105,7 +2105,15 @@ typedef struct em_htask em_htask;
 enum { EM_END_MAIN, EM_END_IMPL };
 
 /* What a wait waits for. */
-enum { EM_WAIT_PAUSE, EM_WAIT_PERFORM, EM_WAIT_FIBER, EM_WAIT_HOST };
+enum { EM_WAIT_PAUSE, EM_WAIT_PERFORM, EM_WAIT_FIBER, EM_WAIT_HOST, EM_WAIT_KERNEL };
+
+/* Code that `Std.Kernel` runs (see "The kernel"). */
+typedef struct em_code em_code;
+static em_code *em_code_cur = NULL;
+/* How many wait for the host. */
+static int em_code_waits = 0;
+static void em_kernel_host_done(em_code *c, em_input in);
+static void em_kernel_hold(int by);
 
 /* A continuation waiting to be continued (JS: the `wait` of `$advance`). Counted by hand. */
 typedef struct em_wait {
@@ -2132,6 +2140,8 @@ typedef struct em_wait {
    * A wait that is served is taken out of the line by whoever serves it. */
   void (*leave)(struct em_wait *w);
   em_ref owner;
+  /* The code of `Std.Kernel` that waits for the host, instead of a fiber (not counted). */
+  em_code *code;
   /* For `em_exhaustion` (`em_wait_on`): the operation waited for (a static string), the age of what
    * answers it, the name of its capability (a String, counted) and of its handler (a static
    * string). `counts`: only the program can answer it, so it counts in the scopes around it. */
@@ -2889,6 +2899,10 @@ static void em_cont(em_wait *w, em_input in) { em_cont_job(w, in, false); }
 static void em_cont_served(em_wait *w, em_input in) { em_cont_job(w, in, true); }
 
 static void em_cont_job(em_wait *w, em_input in, bool served) {
+  if (w->code != NULL) {
+    em_kernel_host_done(w->code, in);
+    return;
+  }
   em_root *r = w->fiber == NULL ? em_root_cur : w->fiber->root;
   if (w->fiber == NULL || !em_take(r, w)) {
     em_input_drop(in);
@@ -3713,7 +3727,7 @@ em_word em_task_end(em_task *h) {
     }
     return in.value;
   }
-  bool dead = em_sync_depth > 0 ? em_sync_defect != NULL
+  bool dead = em_code_cur != NULL ? false : em_sync_depth > 0 ? em_sync_defect != NULL
                                 : em_root_cur == NULL || em_root_cur->over;
   if (dead) {
     em_task_cancel(t);
@@ -4200,6 +4214,8 @@ void em_run(em_word (*entry)(void), int32_t repr) {
     if (r->later.len == 0 && !em_loop_busy()) break;
   }
   if (!r->over) em_root_finish(r, em_in_value(em_zero(), false));
+  /* What `Std.Kernel` runs goes on after `main`, as long as the host has something to tell it. */
+  while (em_code_waits > 0 && em_loop_busy() && em_defect == NULL) em_loop_turn(true);
   em_loop_reset();
   em_input in = r->result;
   switch (in.mode) {
@@ -4247,11 +4263,13 @@ void em_yield(bool perform) {
 }
 
 void em_hold(void) {
-  if (em_cur != NULL) em_cur->holds++;
+  if (em_code_cur != NULL) em_kernel_hold(1);
+  else if (em_cur != NULL) em_cur->holds++;
 }
 
 void em_unhold(void) {
-  if (em_cur != NULL) em_cur->holds--;
+  if (em_code_cur != NULL) em_kernel_hold(-1);
+  else if (em_cur != NULL) em_cur->holds--;
 }
 
 /* ---- suspend fn operations (spec 8.4, 14.5) ---- */
@@ -4327,7 +4345,7 @@ static void em_settled(em_perform *p, em_input in) {
 
 static void em_resume_with(em_ref env, em_input in) {
   em_perform *p = (em_perform *)env->slots[1].h;
-  if (p->run != em_run_id || em_root_cur == NULL || em_root_cur->over) {
+  if (em_code_cur == NULL && (p->run != em_run_id || em_root_cur == NULL || em_root_cur->over)) {
     em_input_drop(in);
     return;
   }
@@ -4412,8 +4430,21 @@ em_ref em_resume_new(em_ref handler, const char *op, int32_t repr) {
   return rs;
 }
 
+static em_word em_perform_resume(em_ref fr, em_word in);
+static const uint8_t em_refs_perform[4] = {0, 0, 1, 1};
+static const em_desc em_desc_perform = {EM_KIND_FIELDS, 4, 0, -1, "operation", NULL,
+                                        em_refs_perform, 0, NULL};
+
 em_word em_perform_end(em_ref rs) {
   em_perform *p = (em_perform *)rs->slots[1].h;
+  if (em_suspending && em_code_cur != NULL) {
+    /* In the kernel, the implementation is part of the code of its caller: this call goes on when
+     * the implementation has ended. */
+    em_ref fr = em_frame_new(&em_desc_perform, em_perform_resume, 0, 1);
+    fr->slots[3].p = rs;
+    em_frame_push(fr);
+    return em_zero();
+  }
   p->refs++;
   em_cur_main = p->prev_main;
   em_cur_impl = p->prev_impl;
@@ -4441,7 +4472,9 @@ em_word em_perform_end(em_ref rs) {
   p->sync_phase = false;
   em_drop(rs);
   em_word out = em_zero();
-  bool dead = p->sync ? em_sync_defect != NULL : em_root_cur == NULL || em_root_cur->over;
+  bool dead = em_code_cur != NULL ? false
+              : p->sync          ? em_sync_defect != NULL
+                                 : em_root_cur == NULL || em_root_cur->over;
   if (dead) {
     if (p->has_now) em_input_drop(p->now);
     p->has_now = false;
@@ -4459,6 +4492,13 @@ em_word em_perform_end(em_ref rs) {
   }
   em_perform_unref(p);
   return out;
+}
+
+static em_word em_perform_resume(em_ref fr, em_word in) {
+  (void)in;
+  em_ref rs = fr->slots[3].p;
+  em_frame_free(fr);
+  return em_perform_end(rs);
 }
 
 /* ---- Calls of suspending code from non-suspending functions (spec 8.7) ---- */
@@ -5333,6 +5373,171 @@ void em_queue_close(em_ref o) {
   }
   em_drop(o);
 }
+
+/* ---- The kernel (`Std.Kernel`, experiment `docs/runtime-in-emela.md`) ----
+ *
+ * Code that can stop is the frames of its continuation, as for a fiber, without a scheduler: the
+ * scheduler is written in Emela and calls `em_kernel_resume`. */
+
+struct em_code {
+  /* The function, until it starts. */
+  em_ref f;
+  /* The frames while it is stopped, innermost first. */
+  em_ref chain;
+  /* What it goes on with after an operation of the host, and the wait for it. */
+  em_input in;
+  em_wait *host;
+  em_ref wake;
+  int holds;
+};
+
+enum { EM_CODE_STOPPED = 0, EM_CODE_HOST = 1, EM_CODE_ENDED = 2, EM_CODE_INTERRUPTED = 3 };
+
+static em_code *em_code_of(em_ref o) { return (em_code *)o->slots[0].h; }
+
+static void em_code_fin(em_ref o) {
+  em_code *c = em_code_of(o);
+  em_drop(c->f);
+  em_drop(c->chain);
+  em_drop(c->wake);
+  em_input_drop(c->in);
+  if (c->host != NULL && c->host->code != NULL) {
+    c->host->code = NULL;
+    em_code_waits--;
+  }
+  em_wait_unref(c->host);
+  em_rt_free(c);
+}
+
+static const em_desc em_desc_code = {EM_KIND_RUNTIME, 1, 0, -1, "Code", NULL,
+                                     em_refs_none, 0, em_code_fin};
+
+em_ref em_kernel_create(em_ref f) {
+  em_code *c = em_rt_alloc(sizeof(em_code));
+  em_ref o = em_alloc(&em_desc_code, 1);
+  o->slots[0].h = c;
+  em_dup(f);
+  c->f = f;
+  c->in = em_in_value(em_zero(), false);
+  return o;
+}
+
+void em_kernel_stop(void) { em_suspend_on(em_wait_new(EM_WAIT_KERNEL, false)); }
+
+static void em_kernel_hold(int by) { em_code_cur->holds += by; }
+
+int32_t em_kernel_held(em_ref o) { return em_code_of(o)->holds > 0; }
+
+static int32_t em_kernel_advance(em_code *c, bool interrupt) {
+  em_input in = c->in;
+  c->in = em_in_value(em_zero(), false);
+  if (interrupt) {
+    em_input_drop(in);
+    in = em_in_ref(EM_THROW, em_interrupted_new(NULL));
+  }
+  em_word out = em_zero();
+  bool started = c->f == NULL;
+  if (!started) {
+    em_ref f = c->f;
+    c->f = NULL;
+    if (interrupt) {
+      em_drop(f);
+      em_input_drop(in);
+      return EM_CODE_INTERRUPTED;
+    }
+    out = em_call0(f, EM_REPR_VOID);
+    em_drop(f);
+  }
+  em_ref chain = c->chain;
+  c->chain = NULL;
+  for (;;) {
+    if (started) {
+      if (chain == NULL) {
+        if (in.mode != EM_THROW) {
+          em_input_drop(in);
+          return EM_CODE_ENDED;
+        }
+        if (em_is_interrupted(in.value.p)) {
+          em_input_drop(in);
+          return EM_CODE_INTERRUPTED;
+        }
+        em_input_put(in);
+        return EM_CODE_ENDED;
+      }
+      em_ref fr = chain;
+      chain = fr->slots[2].p;
+      fr->slots[2].p = NULL;
+      out = ((em_resume_fn)fr->slots[0].fn)(fr, em_input_put(in));
+    }
+    started = true;
+    if (!em_suspending) {
+      in = em_input_taken(out, false);
+      continue;
+    }
+    em_wait *w = em_take_suspension(chain, &chain);
+    int kind = w == NULL ? EM_WAIT_KERNEL : w->kind;
+    if (kind == EM_WAIT_HOST) {
+      c->chain = chain;
+      c->host = w;
+      return EM_CODE_HOST;
+    }
+    if (kind == EM_WAIT_KERNEL) {
+      c->chain = chain;
+      em_wait_unref(w);
+      return EM_CODE_STOPPED;
+    }
+    /* A yield for fairness goes on at once. The rest needs a fiber of this runtime. */
+    in = kind == EM_WAIT_PAUSE
+             ? em_in_value(em_zero(), false)
+             : em_in_ref(EM_THROW, em_str_cstr("this operation cannot wait in the kernel"));
+    em_wait_unref(w);
+  }
+}
+
+int32_t em_kernel_resume(em_ref o, int32_t interrupt) {
+  em_code *prev = em_code_cur;
+  em_code_cur = em_code_of(o);
+  em_dup(o);
+  int32_t status = em_kernel_advance(em_code_cur, interrupt != 0);
+  em_code_cur = prev;
+  em_drop(o);
+  return status;
+}
+
+void em_kernel_host_wait(em_ref o, em_ref wake) {
+  em_code *c = em_code_of(o);
+  em_dup(wake);
+  c->wake = wake;
+  c->host->code = c;
+  em_code_waits++;
+}
+
+static void em_kernel_host_done(em_code *c, em_input in) {
+  em_ref wake = c->wake;
+  c->wake = NULL;
+  c->in = in;
+  c->host->code = NULL;
+  em_code_waits--;
+  em_wait_unref(c->host);
+  c->host = NULL;
+  em_call1(wake, NULL, EM_REPR_VOID);
+  em_drop(wake);
+}
+
+void em_kernel_host_cancel(em_ref o) {
+  em_code *c = em_code_of(o);
+  if (c->host == NULL) return;
+  em_wait *w = c->host;
+  c->host = NULL;
+  if (w->code != NULL) em_code_waits--;
+  w->code = NULL;
+  if (w->task != NULL) em_task_cancel(w->task);
+  em_wait_unref(w);
+  em_drop(c->wake);
+  c->wake = NULL;
+}
+
+void em_kernel_note(em_ref cause, em_ref later) { em_cause_note(cause, later); }
 
 /* ---- Standard output and standard error (`[api.std.process]`) ----
  *

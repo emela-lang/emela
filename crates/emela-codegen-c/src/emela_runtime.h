@@ -518,6 +518,14 @@ void em_fiber_since(em_ref so, em_ref mark);
 em_ref em_fiber_deferred(void);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
+/* `Std.Kernel` (experiment `docs/runtime-in-emela.md`). */
+em_ref em_kernel_create(em_ref f);
+int32_t em_kernel_resume(em_ref code, int32_t interrupt);
+int32_t em_kernel_held(em_ref code);
+void em_kernel_stop(void);
+void em_kernel_host_wait(em_ref code, em_ref wake);
+void em_kernel_host_cancel(em_ref code);
+void em_kernel_note(em_ref cause, em_ref later);
 int32_t em_deferred_complete(em_ref d, em_word value, int32_t repr);
 em_word em_deferred_await(em_ref d, int32_t repr);
 em_ref em_deferred_poll(em_ref d, int32_t repr);

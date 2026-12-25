@@ -21,7 +21,8 @@
 //! when `f` does.
 
 use emela_core::{
-    CAUSE_DIE, CAUSE_FAIL, EXIT_FAILURE, EXIT_SUCCESS, EnumId, Expr, FiberOp, VariantFields,
+    CAUSE_DIE, CAUSE_FAIL, EXIT_FAILURE, EXIT_SUCCESS, EnumId, Expr, FiberOp, KernelOp,
+    VariantFields,
 };
 
 use super::Emitter;
@@ -82,6 +83,15 @@ impl Emitter<'_> {
             FiberOp::Generator => ("$generator", Wait::No),
             FiberOp::GeneratorResult { .. } => ("$generatorResult", Wait::No),
             FiberOp::Yield => ("$yield", Wait::Request),
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Create => ("$kernelCreate", Wait::No),
+                KernelOp::Resume => ("$kernelResume", Wait::No),
+                KernelOp::Held => ("$kernelHeld", Wait::No),
+                KernelOp::Stop => ("$kernelStop", Wait::Request),
+                KernelOp::HostWait => ("$kernelHostWait", Wait::No),
+                KernelOp::HostCancel => ("$kernelHostCancel", Wait::No),
+                KernelOp::Note => ("$kernelNote", Wait::No),
+            },
             // In a function that does not suspend, the body is served on the spot or never.
             FiberOp::GeneratorNext | FiberOp::GeneratorClose => {
                 let next = op == FiberOp::GeneratorNext;

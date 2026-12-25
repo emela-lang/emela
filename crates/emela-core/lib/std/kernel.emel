@@ -1,0 +1,67 @@
+# What a scheduler written in Emela needs from the target (experiment, `docs/runtime-in-emela.md`).
+# Not for programs: a value of these types can carry a capability out of its with, and the
+# functions on cells have side effects that their types do not show.
+
+import Std.Cause.{Cause}
+
+## A mutable place that holds a value of type `A`.
+@external
+pub type Cell[A]
+
+## Makes a cell that holds `value`.
+@intrinsic
+pub fn cell[A](value: A) -> Cell[A]
+
+## What the cell holds.
+@intrinsic
+pub fn read[A](cell: Cell[A]) -> A
+
+## Replaces what the cell holds.
+@intrinsic
+pub fn write[A](cell: Cell[A], value: A) -> ()
+
+## Code that can stop and be continued.
+@external
+pub type Code
+
+## `resume` returned because the code called `stop`.
+pub const STOPPED = 0
+
+## The code waits for an operation of the host (`host_wait`).
+pub const HOST = 1
+
+## The code ended.
+pub const ENDED = 2
+
+## The code ended by unwinding as interrupted.
+pub const INTERRUPTED = 3
+
+## Code that has not started. A failure or a defect of `f` must not leave it (`Exit.attempt`).
+@intrinsic
+pub fn create[R](f: fn() -> () uses { R }) -> Code uses { R }
+
+## Runs the code until it stops or ends. With `interrupt`, it unwinds as interrupted from where it
+## stopped (code that has not started ends at once).
+@intrinsic
+pub fn resume(code: Code, interrupt: Bool) -> Int
+
+## Whether the code is in a release, which is not interrupted.
+@intrinsic
+pub fn held(code: Code) -> Bool
+
+## Stops the code that calls it and returns when `resume` continues it.
+@intrinsic
+pub fn stop() -> () uses { Async }
+
+## Calls `wake` once the operation of the host that the code waits for has completed. The next
+## `resume` gives the code its result.
+@intrinsic
+pub fn host_wait(code: Code, wake: fn() -> ()) -> ()
+
+## Asks the host to stop the operation that the code waits for, and ignores its completion.
+@intrinsic
+pub fn host_cancel(code: Code) -> ()
+
+## Adds `later` as a note to the display of `cause`.
+@intrinsic
+pub fn note[E](cause: Cause[E], later: Cause[E]) -> ()
