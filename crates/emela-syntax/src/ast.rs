@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn fn_宣言の名前と引数と本体() {
         let file = source_file(
-            "pub fn find(id: Int, self) -> User fails NotFound uses { Users } { todo() }\n@external(js, \"tick\")\nfn tick()",
+            "pub fn find(id: Int, self) -> User fails NotFound uses { Users } { todo() }\n@external(js, \"tick\")\nsuspend fn tick()",
         );
         let fns: Vec<_> = file.fn_decls().collect();
         assert_eq!(fns.len(), 2);
@@ -478,7 +478,7 @@ mod tests {
         assert!(find.body().is_some());
 
         let tick = &fns[1];
-        assert!(!tick.is_suspend() && !tick.is_pub());
+        assert!(tick.is_suspend() && !tick.is_pub());
         assert!(tick.body().is_none());
     }
 

@@ -120,30 +120,30 @@ fn host_open_registry() -> Registry uses { ProcessHost }
 fn host_release_registry(registry: Registry) -> () uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "connect")
-fn host_connect(registry: Registry, host: String, port: Int) -> Outcome uses { Async, ProcessHost }
+suspend fn host_connect(registry: Registry, host: String, port: Int) -> Outcome uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "read")
-fn host_read(registry: Registry, conn: Connection, max: Int) -> Outcome
-  uses { Async, ProcessHost }
+suspend fn host_read(registry: Registry, conn: Connection, max: Int) -> Outcome
+  uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "write")
-fn host_write(registry: Registry, conn: Connection, data: Bytes) -> Outcome
-  uses { Async, ProcessHost }
+suspend fn host_write(registry: Registry, conn: Connection, data: Bytes) -> Outcome
+  uses { ProcessHost }
 
 ## `mode` is 0 for Full, 1 for ChainOnly and 2 for NoVerification. `pem` is the text of `Pem`, and
 ## is used only when `system_roots` is False.
 @external(js, "./tcp.mjs", "upgradeTls")
-fn host_upgrade_tls(
+suspend fn host_upgrade_tls(
   registry: Registry,
   conn: Connection,
   server_name: String,
   mode: Int,
   system_roots: Bool,
   pem: String,
-) -> Outcome uses { Async, ProcessHost }
+) -> Outcome uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "close")
-fn host_close(registry: Registry, conn: Connection) -> Outcome uses { Async, ProcessHost }
+suspend fn host_close(registry: Registry, conn: Connection) -> Outcome uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "error")
 pure fn outcome_error(o: Outcome) -> String

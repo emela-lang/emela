@@ -35,7 +35,7 @@ fn outside() {
     ));
 }
 
-/// external function that waits requires Async and the External of its module (`[ext.call]`), which
+/// `@external suspend fn` requires Async and the External of its module (`[ext.call]`), which
 /// only the handlers of the module remove (`[effect.external]`). fn operation bodies cannot wait
 /// on it (E4303).
 #[test]
@@ -47,7 +47,7 @@ effect Http {
 }
 
 @external(js, "./ffi.mjs", "fetchText")
-fn fetch_text(url: String) -> String uses { Async }
+suspend fn fetch_text(url: String) -> String
 
 handler JsHttp: Http {
   fn get(url) { fetch_text(url) }
@@ -191,7 +191,7 @@ fn host_read(path: String) -> String uses { ProcessHost }
 pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "wait")
-fn wait() -> () uses { Async }
+suspend fn wait() -> () uses {}
 
 @external(js, "./h.mjs", "back")
 fn take_back() -> fn(String) -> ()

@@ -12,15 +12,15 @@ pure fn print(s: String) -> ()
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
-fn never() -> () uses { Async }
+suspend fn never() -> ()
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
-fn silent() -> () uses { Async }
+suspend fn silent() -> ()
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
-fn sleep(ms: Int) -> Int uses { Async }
+suspend fn sleep(ms: Int) -> Int
 
 effect Host {
   suspend fn ask() -> ()

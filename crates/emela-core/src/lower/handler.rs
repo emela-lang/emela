@@ -106,7 +106,7 @@ impl<'a> Lowerer<'a> {
             let ps: Vec<Local> = op.params.iter().map(|p| self.local(p.local)).collect();
             let lowered = self.expr(body);
             let ret = self.ty(self.expr_ty(body));
-            // If the body may suspend (awaiting an external function that waits, say), the implementation
+            // If the body may suspend (awaiting an `@external suspend fn`, say), the implementation
             // is a generator too.
             let row_suspends = self
                 .types

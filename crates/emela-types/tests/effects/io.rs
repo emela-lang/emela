@@ -4,7 +4,7 @@
 use super::render_effects;
 
 /// `[ext.call]`: what each external function adds to R. A `pure fn` adds nothing, and neither does
-/// `uses {}` (W5001). The functions an external function returns have
+/// `uses {}` (W5001), except on a `suspend fn`. The functions an external function returns have
 /// Io, and not Async, as they have External. The handler of the module removes External, not Io,
 /// and `main` provides Io.
 #[test]
@@ -22,10 +22,13 @@ fn host_write(s: String) -> ()
 fn host_read(path: String) -> String uses { ProcessHost }
 
 @external(js, "./h.mjs", "wait")
-fn wait() -> () uses { Async }
+suspend fn wait() -> ()
+
+@external(js, "./h.mjs", "waitEmpty")
+suspend fn wait_empty() -> () uses {}
 
 @external(js, "./h.mjs", "waitBack")
-fn wait_back() -> (fn(String) -> ()) uses { Async, ProcessHost }
+suspend fn wait_back() -> (fn(String) -> ()) uses { ProcessHost }
 
 @external(js, "./h.mjs", "fold")
 pure fn fold_case(s: String) -> String
@@ -207,8 +210,8 @@ fn main() {
     ));
 }
 
-/// `[ext.call]`, `[ext.decl]`: the uses clause of an external function has host kinds and Async only
-/// (E5002), a pure fn has none (E5002), and `uses {}` is W5001.
+/// `[ext.call]`, `[ext.decl]`: the uses clause of an external function has host kinds only (E5002),
+/// a pure fn has none (E5002), and `uses {}` is W5001 except on a `suspend fn`.
 #[test]
 fn external_uses() {
     insta::assert_snapshot!(render_effects(
@@ -225,14 +228,20 @@ pure fn c() -> () uses { ProcessHost }
 @external(js, "./x.mjs", "d")
 pure fn d() -> () uses {}
 
-@external(js, "./x.mjs", "g")
-pure fn g() -> () uses { Async }
-
 @external(js, "./x.mjs", "e")
 fn e() -> () uses {}
 
 @external(js, "./x.mjs", "f")
-fn f() -> () uses { Async }
+suspend fn f() -> () uses {}
+
+@external(js, "./x.mjs", "g")
+suspend fn g() -> () uses { Async }
+
+@external(js, "./x.mjs", "h")
+fn h() -> () uses { Async, ProcessHost }
+
+@external(js, "./x.mjs", "i")
+pure fn i() -> () uses { Async }
 "#
     ));
 }
@@ -247,7 +256,7 @@ fn async_has_io() {
 import Std.Task.{Tasks}
 
 @external(js, "./x.mjs", "wait")
-fn host_wait() -> Int uses { Async }
+suspend fn host_wait() -> Int
 
 @external(js, "./x.mjs", "say")
 fn host_say() -> Int
@@ -312,7 +321,7 @@ fn pure_sets() {
         r#"
 {RANDOM}
 @external(js, "./x.mjs", "wait")
-fn wait() -> Int uses {{ Async }}
+suspend fn wait() -> Int
 
 @external(js, "./x.mjs", "home")
 fn home() -> Int uses {{ ProcessHost }}
@@ -361,7 +370,7 @@ fn callbacks_of_pure_fns() {
         r#"
 {RANDOM}
 @external(js, "./x.mjs", "wait")
-fn wait() -> Int uses {{ Async }}
+suspend fn wait() -> Int
 
 @external(js, "./x.mjs", "sort")
 pure fn sort_with(f: fn() -> Int) -> Int

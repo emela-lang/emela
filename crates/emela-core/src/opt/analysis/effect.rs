@@ -692,7 +692,7 @@ impl<'a, 't> Walker<'a, 't> {
         if func.external.is_some() {
             // A host function may do anything observable: print, raise a defect (a host exception
             // is a defect, `[ext.exception]`) or not return. It never fails: an external
-            // function's E is empty (spec 12.5); `suspends` is one that waits.
+            // function's E is empty (spec 12.5); `suspends` is `@external suspend fn`.
             return EffectSummary {
                 may_suspend: func.suspends,
                 ..unknown_body

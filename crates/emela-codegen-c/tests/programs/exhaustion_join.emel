@@ -11,7 +11,7 @@ pure fn print(s: String) -> ()
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
-fn never() -> () uses { Async }
+suspend fn never() -> ()
 
 effect Host {
   suspend fn ask() -> ()

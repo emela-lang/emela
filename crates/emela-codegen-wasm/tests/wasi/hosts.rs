@@ -446,7 +446,7 @@ fn main() {
 
 #[test]
 fn an_http_call_through_a_function_value_is_diagnosed() {
-    // A closure that really calls an external function that waits for the host without a `wasm` host is followed when
+    // A closure that really calls a `suspend fn` external without a `wasm` host is followed when
     // the program calls it, so it is a diagnostic rather than an internal error or a silent
     // success.
     assert_host_call_is_diagnosed(
@@ -495,7 +495,7 @@ fn assert_host_call_is_diagnosed(src: &str) {
     let errors = to_wasm(src).expect_err("a reachable Http call must not compile");
     assert!(
         errors.iter().any(|error| {
-            error.message.contains("host_send") && error.message.contains("waits for the host")
+            error.message.contains("host_send") && error.message.contains("`suspend fn` external")
         }),
         "{errors:#?}"
     );

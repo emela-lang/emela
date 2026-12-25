@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-error[E5002]: the uses of external function `marked` can contain only `Async`, `ProcessHost` and `PageHost`
+error[E5002]: the uses of external function `marked` can contain only `ProcessHost` and `PageHost`
     ╭─[ src/main.emel:15:26 ]
     │
  15 │ fn marked() -> () uses { External }

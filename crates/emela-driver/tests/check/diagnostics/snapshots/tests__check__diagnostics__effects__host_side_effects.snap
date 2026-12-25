@@ -20,7 +20,7 @@ error[E5002]: a `pure fn` cannot have a uses clause
 ───╯
    = help: remove it
 
-error[E5002]: the uses of external function `with_io` can contain only `Async`, `ProcessHost` and `PageHost`
+error[E5002]: the uses of external function `with_io` can contain only `ProcessHost` and `PageHost`
     ╭─[ src/main.emel:10:28 ]
     │
  10 │ fn with_io() -> Int uses { Io }
@@ -164,13 +164,13 @@ error[E5005]: `pure` can only be written on an external function
 ───╯
    = help: remove `pure`
 
-error[E1407]: `suspend` can only be written in the declaration of an effect
-   ╭─[ src/main.emel:4:6 ]
+error[E5005]: an external `suspend fn` cannot be `pure`
+   ╭─[ src/main.emel:4:1 ]
    │
  4 │ pure suspend fn g() -> Int
-   │      ───┬───  
-   │         ╰───── 
+   │ ──┬─  
+   │   ╰─── 
 ───╯
-   = help: write `uses { Async }` instead
+   = help: remove `pure`
 
 2 errors

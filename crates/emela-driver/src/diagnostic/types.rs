@@ -1313,7 +1313,7 @@ impl Diagnostic {
                     Severity::Error,
                     Some(code::EXTERNAL_USES),
                     format!(
-                        "the uses of external function `{function}` can contain only `Async`, `ProcessHost` and `PageHost`"
+                        "the uses of external function `{function}` can contain only `ProcessHost` and `PageHost`"
                     ),
                 )
             }

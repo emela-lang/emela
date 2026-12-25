@@ -642,7 +642,7 @@ fn js_bytes_cross_as_uint8_array() {
 pure fn host_bytes() -> Bytes
 
 @external(js, "globalThis.laterBytes")
-fn later_bytes() -> Bytes uses { Async }
+suspend fn later_bytes() -> Bytes
 
 @external(js, "globalThis.mutate")
 pure fn mutate() -> ()
@@ -918,7 +918,7 @@ pure fn host_chunks() -> Array[Bytes]
 pure fn host_units() -> Array[()]
 
 @external(js, "globalThis.laterRows")
-fn later_rows() -> Array[String] uses { Async }
+suspend fn later_rows() -> Array[String]
 
 @external(js, "globalThis.mutate")
 pure fn mutate() -> ()

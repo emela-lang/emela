@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/constraints.emel
 ---
-ROOT@0..717
+ROOT@0..716
   FN_DECL@0..25
     FN_KW@0..2 "fn"
     WHITESPACE@2..3 " "
@@ -360,7 +360,7 @@ ROOT@0..717
         PATH@488..491
           TYPE_NAME@488..491 "Int"
   NEWLINE@491..492 "\n"
-  FN_DECL@492..559
+  FN_DECL@492..558
     ANNOTATION@492..528
       AT@492..493 "@"
       LOWER_NAME@493..501 "external"
@@ -388,140 +388,139 @@ ROOT@0..717
     WHITESPACE@536..537 " "
     FN_KW@537..539 "fn"
     WHITESPACE@539..540 " "
-    LOWER_NAME@540..551 "old_suspend"
-    PARAM_LIST@551..553
-      L_PAREN@551..552 "("
-      R_PAREN@552..553 ")"
-    WHITESPACE@553..554 " "
-    RET_TYPE@554..559
-      THIN_ARROW@554..556 "->"
-      WHITESPACE@556..557 " "
-      UNIT_TYPE@557..559
-        L_PAREN@557..558 "("
-        R_PAREN@558..559 ")"
-  NEWLINE@559..560 "\n"
-  EFFECT_DECL@560..716
-    EFFECT_KW@560..566 "effect"
-    WHITESPACE@566..567 " "
-    TYPE_NAME@567..572 "Store"
-    WHITESPACE@572..573 " "
-    ITEM_LIST@573..716
-      L_BRACE@573..574 "{"
-      NEWLINE@574..575 "\n"
-      WHITESPACE@575..577 "  "
-      OP_SIG@577..618
-        FN_KW@577..579 "fn"
-        WHITESPACE@579..580 " "
-        LOWER_NAME@580..583 "get"
-        PARAM_LIST@583..596
-          L_PAREN@583..584 "("
-          PARAM@584..595
-            LOWER_NAME@584..587 "key"
-            COLON@587..588 ":"
-            WHITESPACE@588..589 " "
-            PATH_TYPE@589..595
-              PATH@589..595
-                TYPE_NAME@589..595 "String"
-          R_PAREN@595..596 ")"
-        WHITESPACE@596..597 " "
-        RET_TYPE@597..606
-          THIN_ARROW@597..599 "->"
-          WHITESPACE@599..600 " "
-          PATH_TYPE@600..606
-            PATH@600..606
-              TYPE_NAME@600..606 "String"
-        WHITESPACE@606..607 " "
-        USES_CLAUSE@607..618
-          LOWER_NAME@607..611 "uses"
-          WHITESPACE@611..612 " "
-          EFFECT_SET@612..618
-            L_BRACE@612..613 "{"
-            WHITESPACE@613..614 " "
-            PATH@614..616
-              TYPE_NAME@614..616 "Db"
-            WHITESPACE@616..617 " "
-            R_BRACE@617..618 "}"
-      NEWLINE@618..619 "\n"
-      WHITESPACE@619..621 "  "
-      OP_SIG@621..676
-        FN_KW@621..623 "fn"
-        WHITESPACE@623..624 " "
-        LOWER_NAME@624..627 "put"
-        PARAM_LIST@627..640
-          L_PAREN@627..628 "("
-          PARAM@628..639
-            LOWER_NAME@628..631 "key"
-            COLON@631..632 ":"
-            WHITESPACE@632..633 " "
-            PATH_TYPE@633..639
-              PATH@633..639
-                TYPE_NAME@633..639 "String"
-          R_PAREN@639..640 ")"
-        WHITESPACE@640..641 " "
-        RET_TYPE@641..646
-          THIN_ARROW@641..643 "->"
-          WHITESPACE@643..644 " "
-          UNIT_TYPE@644..646
-            L_PAREN@644..645 "("
-            R_PAREN@645..646 ")"
-        WHITESPACE@646..647 " "
-        FAILS_CLAUSE@647..657
-          LOWER_NAME@647..652 "fails"
-          WHITESPACE@652..653 " "
-          ERROR_SET@653..657
-            PATH@653..657
-              TYPE_NAME@653..657 "Full"
-        WHITESPACE@657..658 " "
-        USES_CLAUSE@658..676
-          LOWER_NAME@658..662 "uses"
-          WHITESPACE@662..663 " "
-          EFFECT_SET@663..676
-            L_BRACE@663..664 "{"
-            WHITESPACE@664..665 " "
-            PATH@665..667
-              TYPE_NAME@665..667 "Db"
-            COMMA@667..668 ","
-            WHITESPACE@668..669 " "
-            PATH@669..674
-              TYPE_NAME@669..674 "Clock"
-            WHITESPACE@674..675 " "
-            R_BRACE@675..676 "}"
-      NEWLINE@676..677 "\n"
-      WHITESPACE@677..679 "  "
-      OP_SIG@679..714
-        FN_KW@679..681 "fn"
-        WHITESPACE@681..682 " "
-        LOWER_NAME@682..684 "ok"
-        PARAM_LIST@684..697
-          L_PAREN@684..685 "("
-          PARAM@685..696
-            LOWER_NAME@685..688 "key"
-            COLON@688..689 ":"
-            WHITESPACE@689..690 " "
-            PATH_TYPE@690..696
-              PATH@690..696
-                TYPE_NAME@690..696 "String"
-          R_PAREN@696..697 ")"
-        WHITESPACE@697..698 " "
-        RET_TYPE@698..703
-          THIN_ARROW@698..700 "->"
-          WHITESPACE@700..701 " "
-          UNIT_TYPE@701..703
-            L_PAREN@701..702 "("
-            R_PAREN@702..703 ")"
-        WHITESPACE@703..704 " "
-        FAILS_CLAUSE@704..714
-          LOWER_NAME@704..709 "fails"
-          WHITESPACE@709..710 " "
-          ERROR_SET@710..714
-            PATH@710..714
-              TYPE_NAME@710..714 "Full"
-      NEWLINE@714..715 "\n"
-      R_BRACE@715..716 "}"
-  NEWLINE@716..717 "\n"
+    LOWER_NAME@540..550 "ok_suspend"
+    PARAM_LIST@550..552
+      L_PAREN@550..551 "("
+      R_PAREN@551..552 ")"
+    WHITESPACE@552..553 " "
+    RET_TYPE@553..558
+      THIN_ARROW@553..555 "->"
+      WHITESPACE@555..556 " "
+      UNIT_TYPE@556..558
+        L_PAREN@556..557 "("
+        R_PAREN@557..558 ")"
+  NEWLINE@558..559 "\n"
+  EFFECT_DECL@559..715
+    EFFECT_KW@559..565 "effect"
+    WHITESPACE@565..566 " "
+    TYPE_NAME@566..571 "Store"
+    WHITESPACE@571..572 " "
+    ITEM_LIST@572..715
+      L_BRACE@572..573 "{"
+      NEWLINE@573..574 "\n"
+      WHITESPACE@574..576 "  "
+      OP_SIG@576..617
+        FN_KW@576..578 "fn"
+        WHITESPACE@578..579 " "
+        LOWER_NAME@579..582 "get"
+        PARAM_LIST@582..595
+          L_PAREN@582..583 "("
+          PARAM@583..594
+            LOWER_NAME@583..586 "key"
+            COLON@586..587 ":"
+            WHITESPACE@587..588 " "
+            PATH_TYPE@588..594
+              PATH@588..594
+                TYPE_NAME@588..594 "String"
+          R_PAREN@594..595 ")"
+        WHITESPACE@595..596 " "
+        RET_TYPE@596..605
+          THIN_ARROW@596..598 "->"
+          WHITESPACE@598..599 " "
+          PATH_TYPE@599..605
+            PATH@599..605
+              TYPE_NAME@599..605 "String"
+        WHITESPACE@605..606 " "
+        USES_CLAUSE@606..617
+          LOWER_NAME@606..610 "uses"
+          WHITESPACE@610..611 " "
+          EFFECT_SET@611..617
+            L_BRACE@611..612 "{"
+            WHITESPACE@612..613 " "
+            PATH@613..615
+              TYPE_NAME@613..615 "Db"
+            WHITESPACE@615..616 " "
+            R_BRACE@616..617 "}"
+      NEWLINE@617..618 "\n"
+      WHITESPACE@618..620 "  "
+      OP_SIG@620..675
+        FN_KW@620..622 "fn"
+        WHITESPACE@622..623 " "
+        LOWER_NAME@623..626 "put"
+        PARAM_LIST@626..639
+          L_PAREN@626..627 "("
+          PARAM@627..638
+            LOWER_NAME@627..630 "key"
+            COLON@630..631 ":"
+            WHITESPACE@631..632 " "
+            PATH_TYPE@632..638
+              PATH@632..638
+                TYPE_NAME@632..638 "String"
+          R_PAREN@638..639 ")"
+        WHITESPACE@639..640 " "
+        RET_TYPE@640..645
+          THIN_ARROW@640..642 "->"
+          WHITESPACE@642..643 " "
+          UNIT_TYPE@643..645
+            L_PAREN@643..644 "("
+            R_PAREN@644..645 ")"
+        WHITESPACE@645..646 " "
+        FAILS_CLAUSE@646..656
+          LOWER_NAME@646..651 "fails"
+          WHITESPACE@651..652 " "
+          ERROR_SET@652..656
+            PATH@652..656
+              TYPE_NAME@652..656 "Full"
+        WHITESPACE@656..657 " "
+        USES_CLAUSE@657..675
+          LOWER_NAME@657..661 "uses"
+          WHITESPACE@661..662 " "
+          EFFECT_SET@662..675
+            L_BRACE@662..663 "{"
+            WHITESPACE@663..664 " "
+            PATH@664..666
+              TYPE_NAME@664..666 "Db"
+            COMMA@666..667 ","
+            WHITESPACE@667..668 " "
+            PATH@668..673
+              TYPE_NAME@668..673 "Clock"
+            WHITESPACE@673..674 " "
+            R_BRACE@674..675 "}"
+      NEWLINE@675..676 "\n"
+      WHITESPACE@676..678 "  "
+      OP_SIG@678..713
+        FN_KW@678..680 "fn"
+        WHITESPACE@680..681 " "
+        LOWER_NAME@681..683 "ok"
+        PARAM_LIST@683..696
+          L_PAREN@683..684 "("
+          PARAM@684..695
+            LOWER_NAME@684..687 "key"
+            COLON@687..688 ":"
+            WHITESPACE@688..689 " "
+            PATH_TYPE@689..695
+              PATH@689..695
+                TYPE_NAME@689..695 "String"
+          R_PAREN@695..696 ")"
+        WHITESPACE@696..697 " "
+        RET_TYPE@697..702
+          THIN_ARROW@697..699 "->"
+          WHITESPACE@699..700 " "
+          UNIT_TYPE@700..702
+            L_PAREN@700..701 "("
+            R_PAREN@701..702 ")"
+        WHITESPACE@702..703 " "
+        FAILS_CLAUSE@703..713
+          LOWER_NAME@703..708 "fails"
+          WHITESPACE@708..709 " "
+          ERROR_SET@709..713
+            PATH@709..713
+              TYPE_NAME@709..713 "Full"
+      NEWLINE@713..714 "\n"
+      R_BRACE@714..715 "}"
+  NEWLINE@715..716 "\n"
 error[E1204]@3..10: a function without a body must be `@external`
-error[E1407]@26..33: `suspend` can only be written in the declaration of an effect
-  = help: remove `suspend`
+error[E1204]@37..40: a top-level `suspend fn` must be `@external`
 error[E1204]@54..63: a type without fields must be `@external`
 error[E1206]@69..74: an enum needs at least one variant
 error[E1205]@78..84: `opaque` must follow `pub`
@@ -533,7 +532,5 @@ error[E1210]@337..346: impl methods take their signature from the trait
 error[E1210]@347..354: impl methods take their signature from the trait
 error[E1210]@355..366: impl methods take their signature from the trait
 error[E1209]@379..385: this function needs a body
-error[E1407]@529..536: `suspend` can only be written in the declaration of an effect
-  = help: write `uses { Async }` instead
-error[E1211]@607..618: effect operations cannot have a `uses` clause
-error[E1211]@658..676: effect operations cannot have a `uses` clause
+error[E1211]@606..617: effect operations cannot have a `uses` clause
+error[E1211]@657..675: effect operations cannot have a `uses` clause
