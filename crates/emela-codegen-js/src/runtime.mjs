@@ -103,7 +103,7 @@ export function $wellFormed(s) {
 // ---- Suspension and resumption (spec 8.4, 14.5, 16.5) ----
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
-// function value: its implementation returns the result (`[effect.handler]`). An `@external suspend fn` is
+// function value: its implementation returns the result (`[effect.handler]`). An external function that waits is
 // `yield $await(promise)`, and a fiber operation that waits (join, take, ...) is `yield` of a
 // `$FiberRequest`; the request is sent up to the scheduler ($step) that runs the fiber's outermost generator.
 

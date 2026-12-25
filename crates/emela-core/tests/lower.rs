@@ -1141,10 +1141,10 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-suspend fn after(ms: Int) -> Int
+fn after(ms: Int) -> Int uses { Async }
 
 @external(js, \"./ffi.mjs\", \"fetchText\")
-suspend fn fetch_text(url: String) -> String
+fn fetch_text(url: String) -> String uses { Async }
 
 handler SystemClock: Clock {
   fn sleep(ms) { after(ms) }
@@ -1211,7 +1211,7 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-suspend fn after(ms: Int) -> Int
+fn after(ms: Int) -> Int uses { Async }
 
 handler SystemClock: Clock {
   fn sleep(ms) { after(ms) }

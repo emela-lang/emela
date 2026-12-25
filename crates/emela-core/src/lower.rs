@@ -780,7 +780,7 @@ impl<'a> Lowerer<'a> {
         self.current_def = Some(def);
         self.spec = spec;
         let (mut params, body) = match hir.item(def) {
-            // An `@external suspend fn` has Async in its declared R, so it becomes a suspending
+            // An external function that waits has Async in its declared R, so it becomes a suspending
             // function that awaits the Promise the host function returns (spec 12.2, `fn_id`).
             Some(Item::Fn(f)) if f.body.is_none() => {
                 let params: Vec<Local> = f.sig.params.iter().map(|p| self.local(p.local)).collect();
@@ -1193,7 +1193,7 @@ impl<'a> Lowerer<'a> {
     /// handler value (`fn_id(def, 0)`).
     ///
     /// Whether they may suspend is decided by the R of the body expressions (init awaiting an
-    /// `@external suspend fn`, say).
+    /// external function that waits, say).
     fn handler_fns(&mut self, def: DefId) -> (FnId, Option<FnId>) {
         if let Some(&fns) = self.handler_parts.get(&def) {
             return fns;

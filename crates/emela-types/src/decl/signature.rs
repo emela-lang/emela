@@ -358,8 +358,8 @@ fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
     }
 }
 
-/// The uses clause of an external function contains only ProcessHost and PageHost, and a pure fn
-/// has none (E5002, `[ext.call]`, `[ext.decl]`). A set type parameter or an effect of the program
+/// The uses clause of an external function contains only host kinds and Async, and a pure fn has
+/// none (E5002, `[ext.call]`, `[ext.decl]`). A set type parameter or an effect of the program
 /// would let the host function run outside a handler. An empty clause declares a pure fn, which is
 /// deprecated (W5001).
 fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut Vec<Diagnostic>) {
@@ -379,9 +379,10 @@ fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut
         return;
     }
     let io = program.prelude_def("Io");
+    let async_ = program.prelude_def("Async");
     for effect in &uses.items {
         let allowed = match effect.res {
-            Res::Def(d) => program.is_host_kind(d),
+            Res::Def(d) => program.is_host_kind(d) || Some(d) == async_,
             // An unresolved name is reported by name resolution.
             Res::Err => true,
             _ => false,
@@ -504,8 +505,8 @@ fn fn_signature(
     if item.is_external {
         add_external(program, def, item, &mut uses, &mut ret_ty);
     }
-    // `@external suspend fn` requires Async (spec 12.2).
-    if item.sig.is_suspend
+    // The old form `suspend fn` (E1407) is taken as `uses { Async }`.
+    if program.waits_for_host(item)
         && let Some(async_) = program.prelude_def("Async")
     {
         uses.insert(RowElem::Tag(Tag::new(async_)));
@@ -538,7 +539,14 @@ fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, re
     let Some(external) = program.external_effect(module) else {
         return;
     };
-    let mut added = uses.clone();
+    // Async is the wait of the call itself, not of the functions it returns.
+    let async_ = program.prelude_def("Async");
+    let mut added = Row::from_elems(
+        uses.elems()
+            .iter()
+            .filter(|e| !matches!(e, RowElem::Tag(t) if Some(t.def) == async_))
+            .cloned(),
+    );
     added.insert(RowElem::Tag(Tag::new(external)));
     // Io stays in R up to the entry, where the handlers of the module remove External
     // (`[effect.host-access]`).

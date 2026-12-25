@@ -17,7 +17,7 @@
 //! - The body of an fn operation implementation must either have an Immediate R or contain no
 //!   call that may suspend (E4303, spec 8.1). Whether a call may suspend is decided by the
 //!   operation's declaration (`suspend fn` or not) for operation calls, always for
-//!   `@external suspend fn`, and by the callee type's R (not Immediate) for functions and
+//!   external function that waits, and by the callee type's R (not Immediate) for functions and
 //!   function values.
 
 use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res, Span, WithItem};
@@ -511,7 +511,7 @@ impl<'a> BodyInfer<'a> {
     /// Why a call of `callee` may suspend, if it may (spec 8.1).
     ///
     /// - A capability operation call may suspend if the operation is declared `suspend fn`.
-    /// - A call of an `@external suspend fn` may suspend.
+    /// - A call of an external function that waits may suspend.
     /// - A call of a function or function value may suspend if the callee type's R is not
     ///   Immediate. Not suspending is never inferred from the function's body, since signatures
     ///   carry no suspension marker.
@@ -542,8 +542,7 @@ impl<'a> BodyInfer<'a> {
         let named = self.callee_def(callee);
         if let Some(def) = named
             && let Some(Item::Fn(f)) = program.item(def)
-            && f.is_external
-            && f.sig.is_suspend
+            && program.waits_for_host(f)
         {
             return Some(SuspendingCall::External {
                 callee: program.defs[def].name.clone(),

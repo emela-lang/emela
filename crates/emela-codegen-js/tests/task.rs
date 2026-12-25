@@ -1179,7 +1179,7 @@ fn a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again() {
 }
 
 /// An external function `name` exported by the module `module` (next to main.mjs). With
-/// `suspends`, it is an `@external suspend fn`.
+/// `suspends`, it is an external function that waits.
 fn module_external(
     m: &mut Module,
     name: &str,

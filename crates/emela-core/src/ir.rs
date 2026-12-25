@@ -353,7 +353,7 @@ pub struct Function {
     /// function that is a defect when called.
     pub external: Option<External>,
     /// Whether it may suspend (spec 8.1, 16.5). If true, the body may contain suspending calls
-    /// (`Expr::Call::suspends`). For an external function this is `@external suspend fn`
+    /// (`Expr::Call::suspends`). For an external function this is one that waits
     /// (spec 12.2), and the host function returns a value to await (a Promise in JS). Output for a
     /// non-suspending function knows nothing about suspension.
     pub suspends: bool,

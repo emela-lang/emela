@@ -184,10 +184,10 @@ fn suspend_diagnostics() {
 }
 
 @external(js, "./ffi.mjs", "sleep")
-suspend fn set_timeout(ms: Int) -> ()
+fn set_timeout(ms: Int) -> () uses { Async }
 
 @external(js, "./ffi.mjs", "fetchText")
-suspend fn fetch_text(url: String) -> String
+fn fetch_text(url: String) -> String uses { Async }
 
 handler SystemClock: Clock {
   fn sleep(ms) { set_timeout(ms) }

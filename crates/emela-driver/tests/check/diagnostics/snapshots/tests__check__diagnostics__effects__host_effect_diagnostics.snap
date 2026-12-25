@@ -11,7 +11,7 @@ error[E4010]: effect `Marker` has no operations
 ───╯
    = help: an effect needs at least one operation; only host effects have none
 
-error[E5002]: the uses of external function `write_host` can contain only `ProcessHost` and `PageHost`
+error[E5002]: the uses of external function `write_host` can contain only `Async`, `ProcessHost` and `PageHost`
     ╭─[ main.emel:11:42 ]
     │
  11 │ fn write_host(text: String) -> () uses { Files }

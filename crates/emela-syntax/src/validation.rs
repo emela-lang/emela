@@ -472,22 +472,31 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         None => {
             // Built-in functions in the bundled core omit the body with `@intrinsic`. Name
             // resolution checks where they may appear.
-            if !is_external(node) && !has_annotation(node, "intrinsic") {
-                if !has_body {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a function without a body must be `@external`",
-                    );
-                } else if has_token(node, SUSPEND_KW) {
-                    error(
-                        out,
-                        name_or(node),
-                        DiagnosticCode::MissingExternal,
-                        "a top-level `suspend fn` must be `@external`",
-                    );
-                }
+            if !has_body && !is_external(node) && !has_annotation(node, "intrinsic") {
+                error(
+                    out,
+                    name_or(node),
+                    DiagnosticCode::MissingExternal,
+                    "a function without a body must be `@external`",
+                );
+            }
+            if let Some(suspend) = node
+                .children_with_tokens()
+                .filter_map(|e| e.into_token())
+                .find(|t| t.kind() == SUSPEND_KW)
+            {
+                let help = if has_body {
+                    "remove `suspend`"
+                } else {
+                    "write `uses { Async }` instead"
+                };
+                out.push(Diagnostic {
+                    range: suspend.text_range(),
+                    code: DiagnosticCode::TopLevelSuspend,
+                    message: "`suspend` can only be written in the declaration of an effect"
+                        .to_owned(),
+                    help: Some(help.to_owned()),
+                });
             }
         }
         // A parameter of an operation of a handler is a pattern with an optional type, which the
@@ -518,22 +527,18 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     }
 }
 
-/// `pure` is written only on an external function that is not a `suspend fn` (E5005, `[ext.decl]`).
+/// `pure` is written only on an external function (E5005, `[ext.decl]`).
 fn pure_mark(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let Some(mark) = child_kind(node, PURE_MARK) else {
         return;
     };
-    let message = if !is_external(node) || child_kind(node, BLOCK_EXPR).is_some() {
-        "`pure` can only be written on an external function"
-    } else if has_token(node, SUSPEND_KW) {
-        "an external `suspend fn` cannot be `pure`"
-    } else {
+    if is_external(node) && child_kind(node, BLOCK_EXPR).is_none() {
         return;
-    };
+    }
     out.push(Diagnostic {
         range: mark.text_range(),
         code: DiagnosticCode::MisplacedPure,
-        message: message.to_owned(),
+        message: "`pure` can only be written on an external function".to_owned(),
         help: Some("remove `pure`".to_owned()),
     });
 }

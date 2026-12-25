@@ -87,7 +87,7 @@ effect Host {
 fn host_each(f: fn(Int) -> ()) -> ()
 
 @external(wasm, "env", "wait")
-suspend fn host_wait() -> ()
+fn host_wait() -> () uses { Async }
 
 handler WasmHost: Host {
   fn each(f) { host_each(f) }
@@ -122,7 +122,7 @@ fn the_scheduler_hook_is_not_a_user_host() {
     let Err(errors) = to_wasm(
         r#"
 @external(wasm, "emela:runtime/scheduler@0.1.0", "when-stalled")
-suspend fn poke(at: Int64) -> ()
+fn poke(at: Int64) -> () uses { Async }
 
 effect Hook {
   suspend fn stall() -> ()

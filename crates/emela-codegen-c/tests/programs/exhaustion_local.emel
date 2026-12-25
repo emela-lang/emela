@@ -12,7 +12,7 @@ pure fn print(s: String) -> ()
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
-suspend fn sleep(ms: Int) -> Int
+fn sleep(ms: Int) -> Int uses { Async }
 
 effect Nap {
   suspend fn nap(ms: Int) -> Int
@@ -95,7 +95,9 @@ fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
       n
     })
     stuck = Exit.attempt(|| {
-      with d = Queue[Int](capacity: 1), group = Tasks { group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join() }
+      with d = Queue[Int](capacity: 1), group = Tasks {
+        group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
+      }
     })
     show("stuck", stuck)
     slow.join()

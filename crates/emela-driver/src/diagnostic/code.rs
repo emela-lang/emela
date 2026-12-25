@@ -234,7 +234,7 @@ pub const MISSING_EXTERNAL_TARGET: &str = "E5001";
 pub const EXTERNAL_USES: &str = "E5002";
 pub const CALLBACK_EFFECT: &str = "E5003";
 pub const BORROWED_POSITION: &str = "E5004";
-/// `[ext.decl]`: `uses {}` on an external function that is not a `suspend fn`, until the minor
+/// `[ext.decl]`: `uses {}` on an external function, until the minor
 /// version after the one that adds `Io`.
 pub const EXTERNAL_USES_NOTHING: &str = "W5001";
 /// `[ext.boundary]`: `@borrowed` on a parameter of function type of a pure fn.

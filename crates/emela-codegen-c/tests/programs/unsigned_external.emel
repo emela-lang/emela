@@ -29,15 +29,15 @@ pure fn odd64(n: UInt64) -> UInt64
 
 @external(js, "./unsigned.mjs", "later8")
 @external(c, "./unsigned.c", "emela_test_later8")
-suspend fn later8(n: UInt8) -> UInt8
+fn later8(n: UInt8) -> UInt8 uses { Async }
 
 @external(js, "./unsigned.mjs", "later32")
 @external(c, "./unsigned.c", "emela_test_later32")
-suspend fn later32(n: UInt) -> UInt
+fn later32(n: UInt) -> UInt uses { Async }
 
 @external(js, "./unsigned.mjs", "later64")
 @external(c, "./unsigned.c", "emela_test_later64")
-suspend fn later64(n: UInt64) -> UInt64
+fn later64(n: UInt64) -> UInt64 uses { Async }
 
 effect Wait {
   suspend fn values() -> (UInt8, UInt, UInt64)

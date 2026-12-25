@@ -84,7 +84,7 @@ const CLOCK: &str = r#"effect Clock {
 }
 
 @external(js, "./clock.mjs", "after")
-suspend fn after(ms: Int) -> Int
+fn after(ms: Int) -> Int uses { Async }
 
 handler JsClock: Clock {
   fn sleep(ms) { after(ms) }

@@ -651,7 +651,7 @@ pub struct FnItem {
 pub enum PureForm {
     /// `pure fn`.
     Keyword,
-    /// `uses {}` on an external function that is not a `suspend fn`, which is deprecated (W5001).
+    /// `uses {}` on an external function, which is deprecated (W5001).
     UsesNothing,
 }
 
@@ -1092,6 +1092,19 @@ impl Program {
     /// Whether `def` is a host kind (`ProcessHost`, `PageHost`, `[effect.host-kind]`).
     pub fn is_host_kind(&self, def: DefId) -> bool {
         self.is_host_effect(def) && !matches!(self.defs[def].name.as_str(), "Async" | "Io")
+    }
+
+    /// Whether the external function `item` waits for the host: it has Async in its uses clause
+    /// (`[ext.call]`). `suspend`, the old form (E1407), counts too.
+    pub fn waits_for_host(&self, item: &FnItem) -> bool {
+        let async_ = self.prelude_def("Async").map(Res::Def);
+        item.is_external
+            && (item.sig.is_suspend
+                || item
+                    .sig
+                    .uses
+                    .as_ref()
+                    .is_some_and(|u| u.items.iter().any(|e| Some(&e.res) == async_.as_ref())))
     }
 
     /// Whether `def` is a host effect (`Async`, `Io`, `ProcessHost` or `PageHost`, `[effect.host]`):

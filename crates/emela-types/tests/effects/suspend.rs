@@ -20,7 +20,7 @@ effect Ask {
 }
 
 @external(js, "./ffi.mjs", "sleep")
-suspend fn set_timeout(ms: Int) -> ()
+fn set_timeout(ms: Int) -> () uses { Async }
 
 handler InstantClock: Clock {
   fn sleep(ms) { () }
@@ -222,7 +222,7 @@ effect Clock {
 fn set_timeout(ms: Int, f: fn() -> ()) -> ()
 
 @external(js, "./ffi.mjs", "fetchText")
-suspend fn fetch_text(url: String) -> String
+fn fetch_text(url: String) -> String uses { Async }
 
 @external(js, "onTick")
 fn on_tick(f: fn() -> () uses { Clock }) -> ()

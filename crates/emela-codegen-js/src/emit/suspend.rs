@@ -3,7 +3,7 @@
 //! Suspending functions and lambdas (`Function::suspends`, `Expr::Lambda::suspends`) become
 //! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. An operation
 //! is called like a function value (`yield* $maybe(h.op(args))`); its implementation returns its
-//! result. An `@external suspend fn` is `yield $await(promise)`, which sends the request up to the
+//! result. An external function that waits is `yield $await(promise)`, which sends the request up to the
 //! runtime driver (`$start`) that steps the outermost generator.
 //!
 //! ```js
@@ -22,7 +22,7 @@
 //! A call of a suspend fn operation in a generator is a suspension point, where a pending
 //! interruption takes effect (`[task.interrupt]`): `($point() && (yield $pause()), (yield* ...))`.
 //! Nothing else is put in front of a suspending call: a fiber runs until it waits (`[task.basic]`),
-//! and what it waits for (join, an `@external suspend fn`, ...) is a suspension point itself.
+//! and what it waits for (join, an external function that waits, ...) is a suspension point itself.
 //!
 //! Why generators and not CPS: functions without suspending calls are emitted unchanged. A
 //! `$Fail` comes back as the generator's return value just the same, and self tail call loops

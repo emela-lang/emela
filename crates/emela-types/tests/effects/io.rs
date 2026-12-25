@@ -4,7 +4,7 @@
 use super::render_effects;
 
 /// `[ext.call]`: what each external function adds to R. A `pure fn` adds nothing, and neither does
-/// `uses {}` (W5001), except on a `suspend fn`. The functions an external function returns have
+/// `uses {}` (W5001). The functions an external function returns have
 /// Io, and not Async, as they have External. The handler of the module removes External, not Io,
 /// and `main` provides Io.
 #[test]
@@ -22,10 +22,10 @@ fn host_write(s: String) -> ()
 fn host_read(path: String) -> String uses { ProcessHost }
 
 @external(js, "./h.mjs", "wait")
-suspend fn wait() -> ()
+fn wait() -> () uses { Async }
 
-@external(js, "./h.mjs", "waitEmpty")
-suspend fn wait_empty() -> () uses {}
+@external(js, "./h.mjs", "waitBack")
+fn wait_back() -> (fn(String) -> ()) uses { Async, ProcessHost }
 
 @external(js, "./h.mjs", "fold")
 pure fn fold_case(s: String) -> String
@@ -207,8 +207,8 @@ fn main() {
     ));
 }
 
-/// `[ext.call]`, `[ext.decl]`: the uses clause of an external function has host kinds only (E5002),
-/// a pure fn has none (E5002), and `uses {}` is W5001 except on a `suspend fn`.
+/// `[ext.call]`, `[ext.decl]`: the uses clause of an external function has host kinds and Async only
+/// (E5002), a pure fn has none (E5002), and `uses {}` is W5001.
 #[test]
 fn external_uses() {
     insta::assert_snapshot!(render_effects(
@@ -225,11 +225,14 @@ pure fn c() -> () uses { ProcessHost }
 @external(js, "./x.mjs", "d")
 pure fn d() -> () uses {}
 
+@external(js, "./x.mjs", "g")
+pure fn g() -> () uses { Async }
+
 @external(js, "./x.mjs", "e")
 fn e() -> () uses {}
 
 @external(js, "./x.mjs", "f")
-suspend fn f() -> () uses {}
+fn f() -> () uses { Async }
 "#
     ));
 }
@@ -243,7 +246,7 @@ fn pure_sets() {
         r#"
 {RANDOM}
 @external(js, "./x.mjs", "wait")
-suspend fn wait() -> Int
+fn wait() -> Int uses {{ Async }}
 
 @external(js, "./x.mjs", "home")
 fn home() -> Int uses {{ ProcessHost }}
@@ -290,7 +293,7 @@ fn callbacks_of_pure_fns() {
         r#"
 {RANDOM}
 @external(js, "./x.mjs", "wait")
-suspend fn wait() -> Int
+fn wait() -> Int uses {{ Async }}
 
 @external(js, "./x.mjs", "sort")
 pure fn sort_with(f: fn() -> Int) -> Int

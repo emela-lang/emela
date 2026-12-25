@@ -22,7 +22,7 @@ pub struct HoverInfo {
 /// Information at `offset` in `file`.
 ///
 /// - A definition name (fn, const, constructor): `name: type`, the declared type (generalized if
-///   inferred). Suspend fns (effect operations and external functions) get `suspend` before the
+///   inferred). The operations of an effect declared `suspend fn` get `suspend` before the
 ///   type.
 /// - A handler name: `handler H(fields): E` (`E[Int]` with type arguments), plus
 ///   `init(params) fails E` if init has parameters or an E, and `uses { R }` if it has dependencies
@@ -982,13 +982,11 @@ pub(crate) fn enclosing_def(
     })
 }
 
-/// The marker placed before the type of a suspend fn (effect operations and
-/// `@external suspend fn`) and of a pure fn (`[ext.decl]`).
+/// The marker placed before the type of a suspend fn of an effect and of a pure fn (`[ext.decl]`).
 fn suspend_prefix(hir: &emela_resolve::hir::Program, def: DefId) -> &'static str {
     let suspend = match hir.item(def) {
         Some(Item::Op(op)) => op.sig.is_suspend,
         Some(Item::Fn(f)) if f.pure_form().is_some() => return "pure ",
-        Some(Item::Fn(f)) => f.sig.is_suspend,
         _ => false,
     };
     if suspend { "suspend " } else { "" }

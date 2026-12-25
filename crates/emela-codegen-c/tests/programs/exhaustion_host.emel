@@ -12,15 +12,15 @@ pure fn print(s: String) -> ()
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
-suspend fn never() -> ()
+fn never() -> () uses { Async }
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
-suspend fn silent() -> ()
+fn silent() -> () uses { Async }
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
-suspend fn sleep(ms: Int) -> Int
+fn sleep(ms: Int) -> Int uses { Async }
 
 effect Host {
   suspend fn ask() -> ()
@@ -109,13 +109,17 @@ fn main() {
     # Not inside a group, so no driver finds it before the host does.
     attempt("queue", || {
       with d = Queue[()](capacity: 1) {
-        with group = Tasks { group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join() }
+        with group = Tasks {
+          group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
+        }
       }
     })
     # The task is closed before `main` gets the defect.
     with d = Queue[()](capacity: 1) {
       with group = Tasks {
-        _ = group.start(|| with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } })
+        _ = group.start(
+          || with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } },
+        )
         Exit.attempt(|| d.take() escape { QueueClosed -> panic("closed") }) match {
           Success(_) -> print("closed: ended")
           Failure(c) -> print("closed: #{Cause.to_string(c)}")

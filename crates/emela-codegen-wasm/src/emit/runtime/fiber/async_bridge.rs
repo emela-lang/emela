@@ -1,6 +1,6 @@
 //! The bridge between the runtime's waits and the component model's asynchronous imports.
 //!
-//! `Std.Clock.sleep` on `SystemClock` is an `@external suspend fn` lowered to
+//! `Std.Clock.sleep` on `SystemClock` is an external function that waits lowered to
 //! `wasi:clocks/monotonic-clock.wait-for` (spec 8.7). The canonical ABI's asynchronous lower
 //! returns the status of a subtask in a packed word (`status | handle << 4`): `RETURNED` means the
 //! wait already elapsed, otherwise the subtask is joined to the waitable set and the scheduler

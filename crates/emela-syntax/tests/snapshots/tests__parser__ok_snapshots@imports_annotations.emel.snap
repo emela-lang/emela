@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/imports_annotations.emel
 ---
-ROOT@0..595
+ROOT@0..602
   IMPORT@0..18
     IMPORT_KW@0..6 "import"
     WHITESPACE@6..7 " "
@@ -162,7 +162,7 @@ ROOT@0..595
         R_BRACE@280..281 "}"
   NEWLINE@281..282 "\n"
   NEWLINE@282..283 "\n"
-  FN_DECL@283..417
+  FN_DECL@283..424
     ANNOTATION@283..327
       AT@283..284 "@"
       LOWER_NAME@284..292 "external"
@@ -209,135 +209,144 @@ ROOT@0..595
             STRING_QUOTE@370..371 "\""
         R_PAREN@371..372 ")"
     NEWLINE@372..373 "\n"
-    SUSPEND_KW@373..380 "suspend"
-    WHITESPACE@380..381 " "
-    FN_KW@381..383 "fn"
-    WHITESPACE@383..384 " "
-    LOWER_NAME@384..394 "fetch_text"
-    PARAM_LIST@394..407
-      L_PAREN@394..395 "("
-      PARAM@395..406
-        LOWER_NAME@395..398 "url"
-        COLON@398..399 ":"
-        WHITESPACE@399..400 " "
-        PATH_TYPE@400..406
-          PATH@400..406
-            TYPE_NAME@400..406 "String"
-      R_PAREN@406..407 ")"
-    WHITESPACE@407..408 " "
-    RET_TYPE@408..417
-      THIN_ARROW@408..410 "->"
-      WHITESPACE@410..411 " "
-      PATH_TYPE@411..417
-        PATH@411..417
-          TYPE_NAME@411..417 "String"
-  NEWLINE@417..418 "\n"
-  NEWLINE@418..419 "\n"
-  FN_DECL@419..538
-    DOC_COMMENT@419..431 "## テスト"
-    NEWLINE@431..432 "\n"
-    ANNOTATION@432..437
-      AT@432..433 "@"
-      LOWER_NAME@433..437 "test"
-    NEWLINE@437..438 "\n"
-    FN_KW@438..440 "fn"
-    WHITESPACE@440..441 " "
-    LOWER_NAME@441..459 "greet_returns_user"
-    PARAM_LIST@459..461
-      L_PAREN@459..460 "("
-      R_PAREN@460..461 ")"
-    WHITESPACE@461..462 " "
-    BLOCK_EXPR@462..538
-      L_BRACE@462..463 "{"
-      NEWLINE@463..464 "\n"
-      WHITESPACE@464..466 "  "
-      WITH_EXPR@466..536
-        WITH_KW@466..470 "with"
-        WHITESPACE@470..471 " "
-        PATH@471..478
-          TYPE_NAME@471..478 "AppTest"
-        WHITESPACE@478..479 " "
-        BLOCK_EXPR@479..536
-          L_BRACE@479..480 "{"
-          NEWLINE@480..481 "\n"
-          WHITESPACE@481..485 "    "
-          BINDING@485..500
-            NAME_REF@485..489
-              LOWER_NAME@485..489 "user"
-            WHITESPACE@489..490 " "
-            EQ@490..491 "="
-            WHITESPACE@491..492 " "
-            CALL_EXPR@492..500
-              NAME_REF@492..497
-                LOWER_NAME@492..497 "greet"
-              ARG_LIST@497..500
-                L_PAREN@497..498 "("
-                LITERAL@498..499
-                  INT@498..499 "1"
-                R_PAREN@499..500 ")"
-          NEWLINE@500..501 "\n"
-          WHITESPACE@501..505 "    "
-          ASSERT_EXPR@505..532
-            ASSERT_KW@505..511 "assert"
-            WHITESPACE@511..512 " "
-            BIN_EXPR@512..532
-              FIELD_EXPR@512..521
-                NAME_REF@512..516
-                  LOWER_NAME@512..516 "user"
-                DOT@516..517 "."
-                LOWER_NAME@517..521 "name"
-              WHITESPACE@521..522 " "
-              EQ2@522..524 "=="
-              WHITESPACE@524..525 " "
-              STRING@525..532
-                STRING_QUOTE@525..526 "\""
-                STRING_TEXT@526..531 "alice"
-                STRING_QUOTE@531..532 "\""
-          NEWLINE@532..533 "\n"
-          WHITESPACE@533..535 "  "
-          R_BRACE@535..536 "}"
-      NEWLINE@536..537 "\n"
-      R_BRACE@537..538 "}"
-  NEWLINE@538..539 "\n"
-  NEWLINE@539..540 "\n"
-  FN_DECL@540..594
-    ANNOTATION@540..574
-      AT@540..541 "@"
-      LOWER_NAME@541..546 "bench"
-      ANNOT_ARG_LIST@546..574
-        L_PAREN@546..547 "("
-        ANNOT_ARG@547..562
-          LOWER_NAME@547..557 "iterations"
-          COLON@557..558 ":"
-          WHITESPACE@558..559 " "
-          LITERAL@559..562
-            INT@559..562 "100"
-        COMMA@562..563 ","
-        WHITESPACE@563..564 " "
-        ANNOT_ARG@564..573
-          LOWER_NAME@564..568 "name"
-          COLON@568..569 ":"
-          WHITESPACE@569..570 " "
-          STRING@570..573
-            STRING_QUOTE@570..571 "\""
-            STRING_TEXT@571..572 "x"
-            STRING_QUOTE@572..573 "\""
-        R_PAREN@573..574 ")"
-    NEWLINE@574..575 "\n"
-    PUB_KW@575..578 "pub"
-    WHITESPACE@578..579 " "
-    FN_KW@579..581 "fn"
-    WHITESPACE@581..582 " "
-    LOWER_NAME@582..586 "fast"
-    PARAM_LIST@586..588
-      L_PAREN@586..587 "("
-      R_PAREN@587..588 ")"
+    FN_KW@373..375 "fn"
+    WHITESPACE@375..376 " "
+    LOWER_NAME@376..386 "fetch_text"
+    PARAM_LIST@386..399
+      L_PAREN@386..387 "("
+      PARAM@387..398
+        LOWER_NAME@387..390 "url"
+        COLON@390..391 ":"
+        WHITESPACE@391..392 " "
+        PATH_TYPE@392..398
+          PATH@392..398
+            TYPE_NAME@392..398 "String"
+      R_PAREN@398..399 ")"
+    WHITESPACE@399..400 " "
+    RET_TYPE@400..409
+      THIN_ARROW@400..402 "->"
+      WHITESPACE@402..403 " "
+      PATH_TYPE@403..409
+        PATH@403..409
+          TYPE_NAME@403..409 "String"
+    WHITESPACE@409..410 " "
+    USES_CLAUSE@410..424
+      LOWER_NAME@410..414 "uses"
+      WHITESPACE@414..415 " "
+      EFFECT_SET@415..424
+        L_BRACE@415..416 "{"
+        WHITESPACE@416..417 " "
+        PATH@417..422
+          TYPE_NAME@417..422 "Async"
+        WHITESPACE@422..423 " "
+        R_BRACE@423..424 "}"
+  NEWLINE@424..425 "\n"
+  NEWLINE@425..426 "\n"
+  FN_DECL@426..545
+    DOC_COMMENT@426..438 "## テスト"
+    NEWLINE@438..439 "\n"
+    ANNOTATION@439..444
+      AT@439..440 "@"
+      LOWER_NAME@440..444 "test"
+    NEWLINE@444..445 "\n"
+    FN_KW@445..447 "fn"
+    WHITESPACE@447..448 " "
+    LOWER_NAME@448..466 "greet_returns_user"
+    PARAM_LIST@466..468
+      L_PAREN@466..467 "("
+      R_PAREN@467..468 ")"
+    WHITESPACE@468..469 " "
+    BLOCK_EXPR@469..545
+      L_BRACE@469..470 "{"
+      NEWLINE@470..471 "\n"
+      WHITESPACE@471..473 "  "
+      WITH_EXPR@473..543
+        WITH_KW@473..477 "with"
+        WHITESPACE@477..478 " "
+        PATH@478..485
+          TYPE_NAME@478..485 "AppTest"
+        WHITESPACE@485..486 " "
+        BLOCK_EXPR@486..543
+          L_BRACE@486..487 "{"
+          NEWLINE@487..488 "\n"
+          WHITESPACE@488..492 "    "
+          BINDING@492..507
+            NAME_REF@492..496
+              LOWER_NAME@492..496 "user"
+            WHITESPACE@496..497 " "
+            EQ@497..498 "="
+            WHITESPACE@498..499 " "
+            CALL_EXPR@499..507
+              NAME_REF@499..504
+                LOWER_NAME@499..504 "greet"
+              ARG_LIST@504..507
+                L_PAREN@504..505 "("
+                LITERAL@505..506
+                  INT@505..506 "1"
+                R_PAREN@506..507 ")"
+          NEWLINE@507..508 "\n"
+          WHITESPACE@508..512 "    "
+          ASSERT_EXPR@512..539
+            ASSERT_KW@512..518 "assert"
+            WHITESPACE@518..519 " "
+            BIN_EXPR@519..539
+              FIELD_EXPR@519..528
+                NAME_REF@519..523
+                  LOWER_NAME@519..523 "user"
+                DOT@523..524 "."
+                LOWER_NAME@524..528 "name"
+              WHITESPACE@528..529 " "
+              EQ2@529..531 "=="
+              WHITESPACE@531..532 " "
+              STRING@532..539
+                STRING_QUOTE@532..533 "\""
+                STRING_TEXT@533..538 "alice"
+                STRING_QUOTE@538..539 "\""
+          NEWLINE@539..540 "\n"
+          WHITESPACE@540..542 "  "
+          R_BRACE@542..543 "}"
+      NEWLINE@543..544 "\n"
+      R_BRACE@544..545 "}"
+  NEWLINE@545..546 "\n"
+  NEWLINE@546..547 "\n"
+  FN_DECL@547..601
+    ANNOTATION@547..581
+      AT@547..548 "@"
+      LOWER_NAME@548..553 "bench"
+      ANNOT_ARG_LIST@553..581
+        L_PAREN@553..554 "("
+        ANNOT_ARG@554..569
+          LOWER_NAME@554..564 "iterations"
+          COLON@564..565 ":"
+          WHITESPACE@565..566 " "
+          LITERAL@566..569
+            INT@566..569 "100"
+        COMMA@569..570 ","
+        WHITESPACE@570..571 " "
+        ANNOT_ARG@571..580
+          LOWER_NAME@571..575 "name"
+          COLON@575..576 ":"
+          WHITESPACE@576..577 " "
+          STRING@577..580
+            STRING_QUOTE@577..578 "\""
+            STRING_TEXT@578..579 "x"
+            STRING_QUOTE@579..580 "\""
+        R_PAREN@580..581 ")"
+    NEWLINE@581..582 "\n"
+    PUB_KW@582..585 "pub"
+    WHITESPACE@585..586 " "
+    FN_KW@586..588 "fn"
     WHITESPACE@588..589 " "
-    BLOCK_EXPR@589..594
-      L_BRACE@589..590 "{"
-      WHITESPACE@590..591 " "
-      LITERAL@591..592
-        INT@591..592 "1"
-      WHITESPACE@592..593 " "
-      R_BRACE@593..594 "}"
-  NEWLINE@594..595 "\n"
+    LOWER_NAME@589..593 "fast"
+    PARAM_LIST@593..595
+      L_PAREN@593..594 "("
+      R_PAREN@594..595 ")"
+    WHITESPACE@595..596 " "
+    BLOCK_EXPR@596..601
+      L_BRACE@596..597 "{"
+      WHITESPACE@597..598 " "
+      LITERAL@598..599
+        INT@598..599 "1"
+      WHITESPACE@599..600 " "
+      R_BRACE@600..601 "}"
+  NEWLINE@601..602 "\n"

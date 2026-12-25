@@ -188,7 +188,7 @@ impl Kit {
 }
 
 /// An external function calling the host function `path` (a global reference). With `suspends`,
-/// it is an `@external suspend fn`.
+/// it is an external function that waits.
 fn external(
     m: &mut Module,
     name: &str,

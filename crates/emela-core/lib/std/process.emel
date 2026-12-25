@@ -82,12 +82,12 @@ pub handler SystemArgs: Args {
 ## Completes once the host holds a whole line, or the input has ended or failed.
 @external(js, "./process.mjs", "waitLine")
 @external(c, "./process.c", "emela_stdin_wait_line")
-suspend fn wait_line() -> () uses { ProcessHost }
+fn wait_line() -> () uses { Async, ProcessHost }
 
 ## Completes once the input has ended or failed.
 @external(js, "./process.mjs", "waitEnd")
 @external(c, "./process.c", "emela_stdin_wait_end")
-suspend fn wait_end() -> () uses { ProcessHost }
+fn wait_end() -> () uses { Async, ProcessHost }
 
 # `take_line` and `take_text` return 0 when they took something (it is in `taken`), 1 at the end
 # of the input, 2 when what they took is not valid UTF-8, 3 when the host failed to read (the

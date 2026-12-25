@@ -103,7 +103,7 @@ fn host_request(method: String, url: String, body: String) -> HostRequest
 fn host_with_header(req: HostRequest, name: String, value: String) -> HostRequest
 
 @external(js, "./http.mjs", "send")
-suspend fn host_send(req: HostRequest) -> HostResponse
+fn host_send(req: HostRequest) -> HostResponse uses { Async }
 
 ## 0 for a response, 1 for InvalidUrl, 2 for ConnectionFailed, 3 for ResponseNotText.
 @external(js, "./http.mjs", "outcome")
@@ -445,7 +445,7 @@ type Received
 
 @external(js, "./http.mjs", "readRequest")
 @external(wasm, "emela:runtime/http@0.1.0", "read-request")
-suspend fn host_read(incoming: Incoming) -> Received
+fn host_read(incoming: Incoming) -> Received uses { Async }
 
 ## Whether the body is UTF-8. When it is not, the body is empty.
 @external(js, "./http.mjs", "receivedText")

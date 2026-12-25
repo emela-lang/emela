@@ -454,7 +454,7 @@ size_t em_bytes_len(em_ref b);
  * NULL. */
 em_ref em_from_host_bytes(em_bytes r, const char *function);
 
-/* ---- `suspend fn` external functions (spec 12.6) ----
+/* ---- External functions that wait (spec 12.6) ----
  *
  * The wrapper of such a function makes a task (`em_task_new`, with the kind of host value it
  * returns and the function's name), calls the host function with it and then calls

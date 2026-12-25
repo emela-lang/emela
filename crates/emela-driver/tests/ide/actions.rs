@@ -1010,6 +1010,53 @@ fn uses_nothing_external_becomes_pure_fn() {
     assert!(fixes(&text, "uses", &[]).is_empty());
 }
 
+/// E1407 (`[lsp.code-action]`): `suspend` of a top-level fn becomes Async in its uses clause, which
+/// is made, or gets it before what it has. A fn with a body only loses `suspend`.
+#[test]
+fn top_level_suspend_becomes_async() {
+    let head = "@external(js, \"./x.mjs\", \"f\")\n";
+    for (old, new) in [
+        (
+            "pub suspend fn f(s: String) -> Int",
+            "pub fn f(s: String) -> Int uses { Async }",
+        ),
+        (
+            "suspend fn f() -> fn(Int) -> ()",
+            "fn f() -> (fn(Int) -> ()) uses { Async }",
+        ),
+        (
+            "suspend fn f() -> Int uses {}",
+            "fn f() -> Int uses { Async }",
+        ),
+        (
+            "suspend fn f() -> Int uses { ProcessHost }",
+            "fn f() -> Int uses { Async, ProcessHost }",
+        ),
+    ] {
+        let text = format!("{head}{old}\n");
+        let found = fixes(&text, "suspend", &[]);
+        assert_eq!(found.len(), 1, "{old}");
+        assert_eq!(found[0].title, "Write `uses { Async }`");
+        assert_eq!(found[0].diagnostics[0].code, Some("E1407"));
+        let edited = apply(&text, &found[0]);
+        assert_eq!(edited, format!("{head}{new}\n"));
+        let (analysis, _, _) = checked(&edited, &[]);
+        assert!(
+            analysis.diagnostics.is_empty(),
+            "{:?}",
+            analysis.diagnostics
+        );
+    }
+
+    let text = "suspend fn f() -> Int { 1 }\n";
+    let found = fixes(text, "suspend", &[]);
+    assert_eq!(found[0].title, "Remove `suspend`");
+    assert_eq!(apply(text, &found[0]), "fn f() -> Int { 1 }\n");
+
+    let text = format!("{head}pure suspend fn f() -> Int\n");
+    assert!(fixes(&text, "suspend", &[]).is_empty());
+}
+
 /// E4301 for Io (`[effect.host-access]`): the fix adds it to the clause.
 #[test]
 fn missing_io_is_added_to_the_clause() {

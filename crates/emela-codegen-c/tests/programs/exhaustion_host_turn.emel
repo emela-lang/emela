@@ -8,7 +8,7 @@ pure fn print(s: String) -> ()
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
-suspend fn sleep(ms: Int) -> Int
+fn sleep(ms: Int) -> Int uses { Async }
 
 effect Nap {
   suspend fn nap(ms: Int) -> Int

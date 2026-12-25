@@ -138,7 +138,7 @@ fn diagnostics(errors: Vec<WasmError>) -> Vec<Diagnostic> {
             let d = Diagnostic::error(e.message);
             match e.kind {
                 WasmErrorKind::Callback => d.with_code(code::CALLBACK_EXTERNAL),
-                // The native target supports `suspend fn` external functions (12.6). WASM does
+                // The native target supports external functions that wait (12.6). WASM does
                 // not, and reports it without a code (`[target.wasm.external]`).
                 WasmErrorKind::SuspendExternal
                 | WasmErrorKind::Unsupported

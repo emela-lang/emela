@@ -421,8 +421,8 @@ pub enum DiagnosticKind {
     /// `use` of a host effect or of External (E4402, `[effect.host]`, `[effect.external]`). Neither
     /// has operations; only the host provides them. `external` tells External apart.
     UseHostEffect { effect: SmolStr, external: bool },
-    /// An effect other than ProcessHost and PageHost in the uses clause of an external function
-    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `added`
+    /// An effect other than Async, ProcessHost and PageHost in the uses clause of an external
+    /// function (E5002, `[ext.call]`), a set type parameter included. At the effect. `added`
     /// is its name when it is External or Io, which are added without being written.
     ExternalUses {
         function: SmolStr,
@@ -430,7 +430,7 @@ pub enum DiagnosticKind {
     },
     /// A uses clause on a pure fn (E5002, `[ext.decl]`). At the clause.
     UsesOnPure,
-    /// `uses {}` on an external function that is not a `suspend fn`, which declares a pure fn
+    /// `uses {}` on an external function, which declares a pure fn
     /// (W5001, `[ext.decl]`). At the clause.
     ExternalUsesNothing,
     /// `@borrowed` on a parameter of function type of a pure fn (W5002, `[ext.boundary]`): the
@@ -606,7 +606,7 @@ pub enum HandlerArgsReason {
 pub enum SuspendingCall {
     /// A call of a suspend fn operation.
     Op { effect: SmolStr, op: SmolStr },
-    /// A call of an `@external suspend fn`.
+    /// A call of an external function that waits for the host.
     External { callee: SmolStr },
     /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
     /// (`[effect.decl]`).
