@@ -88,10 +88,10 @@ pub(crate) fn may_defect(m: &Module, v: &Value) -> bool {
     }
 }
 
-/// Whether the runtime operation may raise a defect: a fairness yield delivers a pending
-/// interruption as one (spec 11.4).
+/// Whether the runtime operation may raise a defect: a suspension point delivers a pending
+/// interruption as one (`[task.interrupt]`).
 fn runtime_may_defect(op: RuntimeOp) -> bool {
-    matches!(op, RuntimeOp::Yield | RuntimeOp::YieldPerform)
+    matches!(op, RuntimeOp::Point)
 }
 
 /// Whether this call of the builtin may raise a defect: [`builtin_may_defect`], except that a

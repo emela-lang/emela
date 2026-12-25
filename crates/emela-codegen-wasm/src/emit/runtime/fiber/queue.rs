@@ -66,51 +66,6 @@ pub(super) fn queue_push(
     ins.i32_store(mem(0, 4));
 }
 
-/// `fb_later_move()`: move the head of the later list to the run's queue, so the next drain runs
-/// it after a turn of the event loop (the C runtime's `em_run`).
-pub(super) fn later_move(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const J: u32 = 0;
-    let lhead = cell(b, |p| p.lhead);
-    let ltail = cell(b, |p| p.ltail);
-    let qhead = cell(b, |p| p.qhead);
-    let qtail = cell(b, |p| p.qtail);
-    c(ins, lhead as i32);
-    ins.i32_load(mem(0, 4));
-    ins.local_set(J);
-    g(ins, J);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
-    c(ins, lhead as i32);
-    ldl(ins, J, J_NEXT);
-    ins.i32_store(mem(0, 4));
-    c(ins, lhead as i32);
-    ins.i32_load(mem(0, 4));
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    c(ins, ltail as i32);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
-    ins.end();
-    st_const(ins, J, J_NEXT, 0);
-    c(ins, qtail as i32);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    c(ins, qtail as i32);
-    ins.i32_load(mem(0, 4));
-    g(ins, J);
-    ins.i32_store(mem(J_NEXT, 4));
-    ins.else_();
-    c(ins, qhead as i32);
-    g(ins, J);
-    ins.i32_store(mem(0, 4));
-    ins.end();
-    c(ins, qtail as i32);
-    g(ins, J);
-    ins.i32_store(mem(0, 4));
-}
-
 /// `fb_job_free(job)`: give back the storage of a job whose references the caller has released
 /// already (`drain` moved them into its locals and cleared their slots; `finish_run` releases
 /// them before it calls this). A ring slot goes back onto the free list; a job the full ring
@@ -146,7 +101,10 @@ pub(super) fn job_free(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
 }
 
-/// `fb_drain()`: run the queued jobs in order until the queue is empty or the run ends.
+/// `fb_drain()`: run the queued jobs in order until the queue is empty or the run ends. The fibers
+/// that a job started are queued when it stops, after those it woke. The completions of the host
+/// are taken after `HOST_SWITCHES` jobs, so tasks that wake each other forever do not keep them
+/// away.
 pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const J: u32 = 0;
     const KIND: u32 = 1;
@@ -157,9 +115,56 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const TMP: u32 = 6;
     const WORD: u32 = 7; // i64
     const REPR: u32 = 8;
-    const WAIT: u32 = 9;
+    const SWITCHES: u32 = 9;
+    let (qhead, qtail) = (cell(b, |p| p.qhead), cell(b, |p| p.qtail));
+    let (shead, stail) = (cell(b, |p| p.shead), cell(b, |p| p.stail));
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
+    c(ins, shead as i32);
+    ins.i32_load(mem(0, 4));
+    ins.local_tee(J);
+    ins.if_(BlockType::Empty);
+    c(ins, qtail as i32);
+    ins.i32_load(mem(0, 4));
+    ins.local_tee(TMP);
+    ins.if_(BlockType::Empty);
+    stl(ins, TMP, J_NEXT, J);
+    ins.else_();
+    c(ins, qhead as i32);
+    g(ins, J);
+    ins.i32_store(mem(0, 4));
+    ins.end();
+    c(ins, qtail as i32);
+    c(ins, stail as i32);
+    ins.i32_load(mem(0, 4));
+    ins.i32_store(mem(0, 4));
+    for list in [shead, stail] {
+        c(ins, list as i32);
+        c(ins, 0);
+        ins.i32_store(mem(0, 4));
+    }
+    ins.end();
+    if b.uses_std_host(StdHost::is_monotonic) {
+        g(ins, SWITCHES);
+        c(ins, 1);
+        ins.i32_add();
+        ins.local_tee(SWITCHES);
+        c(ins, HOST_SWITCHES);
+        ins.i32_gt_s();
+        ins.if_(BlockType::Empty);
+        // Without this the host does not go on, and the poll finds nothing.
+        let thread_yield = b.thread_yield();
+        ins.call(thread_yield);
+        ins.drop();
+        ins.loop_(BlockType::Empty);
+        c(ins, 0);
+        call(b, ins, "fb_host_event");
+        ins.br_if(0);
+        ins.end();
+        c(ins, 0);
+        ins.local_set(SWITCHES);
+        ins.end();
+    }
     i32_const_cell(b, ins, |p| p.qhead);
     ins.i32_load(mem(0, 4));
     ins.local_tee(J);
@@ -206,37 +211,6 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     // The loop is one label out from inside this `if`.
     ins.br(1);
     ins.end();
-    // A fairness yield: the job holds the pause wait, which holds the continuation (the C
-    // runtime's `EM_JOB_GO`). Taking it here keeps the wait's link to the fiber, so an interruption can still find and unwind them; a wait an interruption
-    // already took is skipped.
-    g(ins, KIND);
-    c(ins, JK_GO);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    g(ins, CHAIN);
-    ins.local_set(WAIT);
-    ldl(ins, WAIT, W_LIVE);
-    ins.if_(BlockType::Empty);
-    ldl(ins, WAIT, W_CHAIN);
-    ins.local_set(CHAIN);
-    st_const(ins, WAIT, W_CHAIN, 0);
-    ldl(ins, WAIT, W_END);
-    ins.local_set(END);
-    g(ins, WAIT);
-    call(b, ins, "fb_unlink_wait");
-    // The run's list and the job each owned a reference to the wait.
-    dropv(b, ins, WAIT);
-    dropv(b, ins, WAIT);
-    c(ins, JK_RESUME);
-    ins.local_set(KIND);
-    ins.else_();
-    // The wait was taken (an interruption unwound its continuation): drop the job's references
-    // and go on with the next job (the loop is two labels out: the target `if` and the kind `if`).
-    dropv(b, ins, WAIT);
-    dropv(b, ins, F);
-    ins.br(2);
-    ins.end();
-    ins.end();
     g(ins, KIND);
     c(ins, JK_BEGIN);
     ins.i32_eq();
@@ -278,8 +252,7 @@ pub(super) fn drain(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
     ins.end();
     // A queued wake resumes as the main continuation only when the fiber is not interrupted: the
-    // value is not delivered, the interruption is (the C runtime's `em_fiber_resume`). A fairness
-    // yield of the main continuation is queued the same way. A `JK_SERVED` wake skips this and
+    // value is not delivered, the interruption is (the C runtime's `em_fiber_resume`). A `JK_SERVED` wake skips this and
     // resumes with its value.
     g(ins, KIND);
     c(ins, JK_RESUME);
@@ -508,8 +481,7 @@ pub(super) fn begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     dropv(b, ins, 1);
     ins.global_get(G_SUSPENDING);
     ins.if_(BlockType::Empty);
-    // The child suspended: attach its continuation while it is still the current fiber (a
-    // fairness yield queues it under its own record).
+    // The child suspended: attach its continuation while it is still the current fiber.
     c(ins, 0);
     let take = b.rt("frame_take");
     ins.call(take);
@@ -576,18 +548,12 @@ pub(super) fn begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 }
 
 /// `fb_suspended(w, chain, end)`: attach the captured continuation to the request it
-/// suspended at. `end` is whose continuation it is. A fairness yield queues the fiber again.
+/// suspended at. `end` is whose continuation it is.
 pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 3;
     const P: u32 = 4;
     const KIND: u32 = 5;
     const FLAGS: u32 = 6;
-    const TMP: u32 = 7;
-    ldl(ins, 0, W_KIND);
-    ins.local_set(KIND);
-    // A fairness yield waits like any other suspension (the C runtime's `em_suspended`): the
-    // attach below links it to the fiber, and the job queued at the end resumes it. Interrupting
-    // the fiber then finds the wait.
     // Attach the captured frames to the request. Enclosing operation calls attach their own
     // frames as their implementation unwinds too, so append to the chain instead of replacing it
     // (the C runtime's `em_take_suspension`).
@@ -658,53 +624,4 @@ pub(super) fn suspended(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     // The fiber's main continuation is parked here (the C runtime's `f->wait`).
     stl(ins, F, F_WAITER, 0);
     ins.end();
-    // Every 16th fairness yield waits for a turn of the event loop (the C runtime's `later`), so
-    // a fiber that never waits still lets the others run in the same order.
-    ldl(ins, 0, W_KIND);
-    c(ins, WK_PAUSE);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    c(ins, cell(b, |p| p.pauses) as i32);
-    ins.i32_load(mem(0, 4));
-    c(ins, 1);
-    ins.i32_add();
-    ins.local_set(TMP);
-    c(ins, cell(b, |p| p.pauses) as i32);
-    g(ins, TMP);
-    ins.i32_store(mem(0, 4));
-    g(ins, TMP);
-    c(ins, 16);
-    ins.i32_rem_u();
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    c(ins, JK_GO);
-    g(ins, F);
-    call(b, ins, "dup");
-    g(ins, F);
-    g(ins, 0);
-    call(b, ins, "dup");
-    g(ins, 0);
-    c(ins, 0);
-    c(ins, 0);
-    ins.i64_const(0);
-    c(ins, 0);
-    let late = b.rt("fb_later_push");
-    ins.call(late);
-    ins.else_();
-    c(ins, JK_GO);
-    g(ins, F);
-    call(b, ins, "dup");
-    g(ins, F);
-    g(ins, 0);
-    call(b, ins, "dup");
-    g(ins, 0);
-    c(ins, 0);
-    c(ins, 0);
-    ins.i64_const(0);
-    c(ins, 0);
-    let push = b.rt("fb_queue_push");
-    ins.call(push);
-    ins.end();
-    ins.end();
-    let _ = F;
 }

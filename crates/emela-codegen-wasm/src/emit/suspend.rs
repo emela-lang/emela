@@ -28,9 +28,7 @@
 
 use super::*;
 
-use emela_lir::{
-    CaseKey, LabelId, Operand, RuntimeOp, SeqId, Stmt, Suspend, SwitchOn, Value, VarId,
-};
+use emela_lir::{CaseKey, LabelId, Operand, SeqId, Stmt, Suspend, SwitchOn, Value, VarId};
 use wasm_encoder::Function as WasmFunction;
 
 /// The extra definitions of one state machine.
@@ -93,7 +91,7 @@ pub(crate) fn is_machine(f: &Function) -> bool {
 }
 
 /// Whether the program needs the suspend runtime at all: any suspending function, or any value
-/// that may suspend (a `suspend fn` operation, a suspending call, a fairness yield).
+/// that may suspend (a `suspend fn` operation, a suspending call).
 pub(crate) fn used(b: &Builder<'_>) -> bool {
     b.m.functions.iter().any(|(_, f)| {
         f.suspends
@@ -827,20 +825,6 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
             on_defect,
             on_suspend,
         } => {
-            // A fairness yield is a suspension point only when the program uses fibers: without
-            // them there is nobody to hand a turn to, and the state machine would double its
-            // states for nothing (`Builder::uses_fibers`).
-            if matches!(
-                &value,
-                Value::Runtime {
-                    op: RuntimeOp::Yield | RuntimeOp::YieldPerform,
-                    ..
-                }
-            ) && !mcx.b.uses_fibers()
-            {
-                debug_assert!(dst.is_none(), "a fairness yield has no destination");
-                return;
-            }
             let fail = match &value {
                 Value::Call {
                     on_fail: Some(OnFail::Handle { error, body }),

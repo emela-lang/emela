@@ -610,11 +610,9 @@ fn a_cascade_after_a_resume_keeps_the_outer_operation() {
     );
 }
 
-/// A fairness yield inside an operation implementation leaves the implementation as the
-/// implementation (spec 11.1, 14.5): after its `resume`, the caller's continuation still runs to
-/// the end. A pause that was queued as the main continuation would end the run at the
-/// implementation's end and silently drop the rest of `main`.
-const YIELD_INSIDE_IMPLEMENTATION: &str = r#"
+/// An implementation that waits, and then calls suspending functions many times without waiting,
+/// comes back to its caller, whose continuation still runs to the end (`[task.basic]`, spec 14.5).
+const CALLS_INSIDE_IMPLEMENTATION: &str = r#"
 import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
@@ -672,8 +670,8 @@ fn main() -> () uses { Async } {
 "#;
 
 #[test]
-fn a_fairness_yield_inside_an_implementation_keeps_the_caller() {
-    let Some(outcome) = compare("yield-inside-implementation", YIELD_INSIDE_IMPLEMENTATION) else {
+fn an_implementation_with_many_calls_keeps_the_caller() {
+    let Some(outcome) = compare("calls-inside-implementation", CALLS_INSIDE_IMPLEMENTATION) else {
         return;
     };
     assert_eq!(
@@ -684,6 +682,48 @@ fn a_fairness_yield_inside_an_implementation_keeps_the_caller() {
             "\"go 1\"\n\"after resume\"\n\"after sleep\"\n\"end 11\"\n".to_owned()
         )
     );
+}
+
+/// Tasks that wake each other forever do not keep the completions of the host away.
+const HOST_TURN: &str = r#"
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+import Std.Clock.{Clock, SystemClock}
+
+fn echo(from: use Queue[Int], to: use Queue[Int]) -> Int uses { Async } {
+  next = Some(from.take()) escape { QueueClosed -> None }
+  next match {
+    None -> 0
+    Some(n) -> {
+      to.offer(n + 1) escape { QueueClosed -> () }
+      echo(from, to)
+    }
+  }
+}
+
+## Two tasks wake each other until the clock closes their queues.
+fn main() -> () uses { Io, Async } {
+  with SystemClock, a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), tasks = Tasks {
+    one = tasks.start(|| echo(a, b))
+    two = tasks.start(|| echo(b, a))
+    _ = a.try_offer(0)
+    c <- Clock
+    c.sleep(20)
+    a.close()
+    b.close()
+    _ = one.join() + two.join()
+    dbg("closed")
+    ()
+  }
+}
+"#;
+
+#[test]
+fn the_host_gets_a_turn_while_tasks_wake_each_other() {
+    let Some(outcome) = compare("host-turn", HOST_TURN) else {
+        return;
+    };
+    assert_eq!(outcome, (0, String::new(), "\"closed\"\n".to_owned()));
 }
 
 /// A wake queued before a scope body returns does not deliver its value to an interrupted child

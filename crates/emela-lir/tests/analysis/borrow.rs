@@ -164,9 +164,10 @@ fn a_parameter_saved_by_a_suspension_is_not_borrowable() {
     let (id, _) = fx.build("suspender", |b| {
         b.set_suspends();
         let x = b.param("x", pair);
-        let yield_ = Value::Runtime {
-            op: emela_lir::RuntimeOp::Yield,
-            args: Vec::new(),
+        let yield_ = Value::Fiber {
+            op: emela_core::FiberOp::Wait,
+            args: vec![emela_lir::Const::Unit.into(); 4],
+            on_fail: None,
         };
         b.stmt(Stmt::Let {
             dst: None,

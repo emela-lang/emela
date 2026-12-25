@@ -94,34 +94,55 @@ pub(super) fn test_sleep(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 
 /// `fb_idle() -> i32`: 1 when a wake was queued, 0 when nothing can wake the run.
 pub(super) fn idle(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const W: u32 = 0;
-    const HANDLE: u32 = 1;
-    const STATUS: u32 = 2;
-    const EVENT: u32 = 3;
-    const PREV: u32 = 4;
-    const NEXT: u32 = 5;
-    const TAIL: u32 = 6;
-    const FOUND: u32 = 7;
-    let set = cell(b, |p| p.wait_set);
+    if b.uses_std_host(StdHost::is_monotonic) {
+        i32_const_cell(b, ins, |p| p.host_head);
+        ins.i32_load(mem(0, 4));
+        ins.if_(BlockType::Empty);
+        c(ins, 1);
+        call(b, ins, "fb_host_event");
+        ins.return_();
+        ins.end();
+    }
+    // Only the TestClock can wake this run.
+    call(b, ins, "fb_wake_test");
+}
+
+/// `fb_host_event(wait) -> i32`: take one completion of the host and wake the fiber that waits for
+/// it, and return 1. Without `wait`, 0 when none has arrived.
+pub(super) fn host_event(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+    const W: u32 = 1;
+    const HANDLE: u32 = 2;
+    const STATUS: u32 = 3;
+    const EVENT: u32 = 4;
+    const PREV: u32 = 5;
+    const NEXT: u32 = 6;
+    const TAIL: u32 = 7;
+    const FOUND: u32 = 8;
     if !b.uses_std_host(StdHost::is_monotonic) {
-        // Only the TestClock can wake this run; a host subtask is never started.
-        let wake_test = b.rt("fb_wake_test");
-        ins.call(wake_test);
+        c(ins, 0);
         return;
     }
+    let set = cell(b, |p| p.wait_set);
     i32_const_cell(b, ins, |p| p.host_head);
     ins.i32_load(mem(0, 4));
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
-    let wake_test = b.rt("fb_wake_test");
-    ins.call(wake_test);
+    c(ins, 0);
     ins.return_();
     ins.end();
-    let set_wait = b.waitable_set_wait();
-    c(ins, set as i32);
-    ins.i32_load(mem(0, 4));
-    c(ins, WAITBUF as i32);
-    ins.call(set_wait);
+    let (set_wait, set_poll) = (b.waitable_set_wait(), b.waitable_set_poll());
+    g(ins, 0);
+    ins.if_(BlockType::Result(ValType::I32));
+    for f in [set_wait, set_poll] {
+        c(ins, set as i32);
+        ins.i32_load(mem(0, 4));
+        c(ins, WAITBUF as i32);
+        ins.call(f);
+        if f == set_wait {
+            ins.else_();
+        }
+    }
+    ins.end();
     ins.local_set(EVENT);
     g(ins, EVENT);
     c(ins, 1);

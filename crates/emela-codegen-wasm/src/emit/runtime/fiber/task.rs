@@ -1,4 +1,4 @@
-//! Forks, joins, fairness yields, holds and interruptions of a fiber.
+//! Forks, joins, holds and interruptions of a fiber.
 
 use super::*;
 
@@ -27,9 +27,9 @@ pub(super) fn fork(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i64_const(0);
     ins.i64_store(mem(F_RESWORD, 8));
     for off in [
-        F_SCOPE, F_FLAGS, F_HOLDS, F_SCOPES, F_BUDGET, F_CAUSE, F_RESMODE, F_RESREF, F_RESVAL,
-        F_WAITER, F_WHEAD, F_WTAIL, F_PHEAD, F_PTAIL, F_UHEAD, F_UTAIL, F_NEXTF, F_PREVF, F_ITEM,
-        F_ITEMPREV, F_REPR, F_WAITING,
+        F_SCOPE, F_FLAGS, F_HOLDS, F_SCOPES, F_CAUSE, F_RESMODE, F_RESREF, F_RESVAL, F_WAITER,
+        F_WHEAD, F_WTAIL, F_PHEAD, F_PTAIL, F_UHEAD, F_UTAIL, F_NEXTF, F_PREVF, F_ITEM, F_ITEMPREV,
+        F_REPR, F_WAITING,
     ] {
         st_const(ins, C, off, 0);
     }
@@ -39,7 +39,6 @@ pub(super) fn fork(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_or();
     ins.local_set(PREV);
     stl(ins, C, F_FLAGS, PREV);
-    st_const(ins, C, F_BUDGET, BUDGET);
     stl(ins, C, F_REPR, 3);
     // The run's list of live fibers.
     i32_const_cell(b, ins, |p| p.ftail);
@@ -85,7 +84,7 @@ pub(super) fn fork(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.call(push);
     ins.end();
     ins.end();
-    // The child starts when the parent next suspends (spec 11.2: fork is not a suspension point).
+    // The child can run once the running fiber stops (spec 11.2: fork is not a suspension point).
     c(ins, JK_BEGIN);
     g(ins, C);
     call(b, ins, "dup");
@@ -98,7 +97,7 @@ pub(super) fn fork(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, 3);
     ins.i64_extend_i32_u();
     c(ins, 0);
-    let push = b.rt("fb_queue_push");
+    let push = b.rt("fb_start_push");
     ins.call(push);
     g(ins, C);
     call(b, ins, "dup");
@@ -158,67 +157,6 @@ pub(super) fn join(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     c(ins, 1);
     ins.global_set(G_SUSPENDING);
     ins.i64_const(0);
-}
-
-/// `fb_yield(perform)`: the fairness budget (spec 11.1). A `perform` yield also delivers a pending
-/// interruption (spec 11.4).
-pub(super) fn yield_(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const F: u32 = 1;
-    const W: u32 = 2;
-    i32_const_cell(b, ins, |p| p.cur_fiber);
-    ins.i32_load(mem(0, 4));
-    ins.local_tee(F);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
-    let sync = super::sched::cell(b, |p| p.sync_depth);
-    ins.i32_const(sync as i32);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
-    ldl(ins, F, F_BUDGET);
-    c(ins, 1);
-    ins.i32_sub();
-    ins.local_set(W);
-    stl(ins, F, F_BUDGET, W);
-    ldl(ins, F, F_BUDGET);
-    ins.i32_eqz();
-    ins.i32_eqz();
-    // budget > 0: only a `perform` yield may deliver an interruption.
-    ins.if_(BlockType::Empty);
-    g(ins, 0);
-    ins.if_(BlockType::Empty);
-    call(b, ins, "fb_interrupt_here");
-    ins.drop();
-    ins.end();
-    ins.return_();
-    ins.end();
-    i32_const_cell(b, ins, |p| p.cur_main);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    g(ins, F);
-    let interrupting = b.rt("fb_interrupting");
-    ins.call(interrupting);
-    ins.if_(BlockType::Empty);
-    g(ins, F);
-    let deliver = b.rt("fb_deliver");
-    ins.call(deliver);
-    ins.global_set(G_DEFECT);
-    ins.return_();
-    ins.end();
-    ins.end();
-    st_const(ins, F, F_BUDGET, BUDGET);
-    c(ins, WK_PAUSE);
-    c(ins, 0);
-    call(b, ins, "fb_wait_new");
-    ins.local_set(W);
-    i32_const_cell(b, ins, |p| p.susp_wait);
-    g(ins, W);
-    ins.i32_store(mem(0, 4));
-    c(ins, 1);
-    ins.global_set(G_SUSPENDING);
 }
 
 /// `fb_hold()` / `fb_unhold()`: a release that may suspend is not interrupted (spec 11.4).

@@ -16,7 +16,7 @@ use emela_core::{Module as CoreModule, Roots, TypeId, monomorphize_from, verify_
 use emela_lir::opt::frame_prune::{self, Report};
 use emela_lir::opt::{self, Options, Stats};
 use emela_lir::{
-    Const, FnBuilder, Module, RuntimeOp, Stage, Stmt, Suspend, Term, Value, VarId, from_core,
+    Const, FnBuilder, Module, Stage, Stmt, Suspend, Term, Value, VarId, from_core,
     to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
@@ -170,14 +170,15 @@ fn stale_frame_slots_on_the_examples() {
     assert_eq!(total.report.stale, 0, "{:?}", total.report);
 }
 
-/// A `yield` with a defect landing that owns nothing, saving `saved`.
+/// A wait with a defect landing that owns nothing, saving `saved`.
 fn suspend(b: &mut FnBuilder<'_>, saved: Vec<VarId>) -> Stmt {
     let landing = b.seq(|b| b.term(Term::Unwind));
     Stmt::Let {
         dst: None,
-        value: Value::Runtime {
-            op: RuntimeOp::Yield,
-            args: Vec::new(),
+        value: Value::Fiber {
+            op: emela_core::FiberOp::Wait,
+            args: vec![emela_lir::Const::Unit.into(); 4],
+            on_fail: None,
         },
         on_defect: Some(landing),
         on_suspend: Some(Suspend { state: 0, saved }),
@@ -186,7 +187,7 @@ fn suspend(b: &mut FnBuilder<'_>, saved: Vec<VarId>) -> Stmt {
 
 /// A hand-built module with one suspending function, at `stage`.
 fn module(core: CoreModule, mut function: emela_lir::Function, stage: Stage) -> Module {
-    // A yield may raise a defect, so its landing ends in `unwind`.
+    // A wait may raise a defect, so its landing ends in `unwind`.
     function.defects = true;
     let mut m = Module::new(core);
     m.add(function);

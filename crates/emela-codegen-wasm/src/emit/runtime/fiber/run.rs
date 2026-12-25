@@ -57,8 +57,8 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         |p: &Plan| p.wtail,
         |p: &Plan| p.qhead,
         |p: &Plan| p.qtail,
-        |p: &Plan| p.lhead,
-        |p: &Plan| p.ltail,
+        |p: &Plan| p.shead,
+        |p: &Plan| p.stail,
         |p: &Plan| p.host_head,
         |p: &Plan| p.host_tail,
         |p: &Plan| p.test_head,
@@ -67,7 +67,6 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         |p: &Plan| p.run_mode,
         |p: &Plan| p.run_word,
         |p: &Plan| p.live_waits,
-        |p: &Plan| p.pauses,
     ] {
         i32_const_cell(b, ins, f);
         c(ins, 0);
@@ -88,14 +87,13 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i64_const(0);
     ins.i64_store(mem(F_RESWORD, 8));
     for off in [
-        F_SCOPE, F_FLAGS, F_HOLDS, F_SCOPES, F_BUDGET, F_CAUSE, F_RESMODE, F_RESREF, F_RESVAL,
-        F_WAITER, F_WHEAD, F_WTAIL, F_PHEAD, F_PTAIL, F_UHEAD, F_UTAIL, F_NEXTF, F_PREVF, F_ITEM,
-        F_ITEMPREV, F_REPR, F_WAITING,
+        F_SCOPE, F_FLAGS, F_HOLDS, F_SCOPES, F_CAUSE, F_RESMODE, F_RESREF, F_RESVAL, F_WAITER,
+        F_WHEAD, F_WTAIL, F_PHEAD, F_PTAIL, F_UHEAD, F_UTAIL, F_NEXTF, F_PREVF, F_ITEM, F_ITEMPREV,
+        F_REPR, F_WAITING,
     ] {
         st_const(ins, F, off, 0);
     }
     st_const(ins, F, F_FLAGS, FF_LISTED);
-    st_const(ins, F, F_BUDGET, BUDGET);
     stl(ins, F, F_REPR, 0); // the root's result is not observed (the entry released it)
     i32_const_cell(b, ins, |p| p.fhead);
     g(ins, F);
@@ -181,15 +179,6 @@ pub(super) fn root_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.run_over);
     ins.i32_load(mem(0, 4));
     ins.br_if(1);
-    // A job that waits for the event loop runs after the queue is empty; the C runtime moves one
-    // per turn, so the jobs it adds run before the next.
-    i32_const_cell(b, ins, |p| p.lhead);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
-    let later = b.rt("fb_later_move");
-    ins.call(later);
-    ins.br(1);
-    ins.end();
     let has = b.rt("fb_has_waits");
     ins.call(has);
     ins.i32_eqz();
@@ -205,9 +194,8 @@ pub(super) fn root_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.call(root_interrupt);
     let drain = b.rt("fb_drain");
     ins.call(drain);
-    // The stall unwinds as interrupted (spec 14.5 cuts off running releases).  The next turn
-    // re-checks the later queue and the live waits before the run ends; the C runtime checks
-    // `later`/`em_loop_busy` at the same point and ends when both are empty.
+    // The stall unwinds as interrupted (spec 14.5 cuts off running releases). The next turn
+    // checks the live waits again before the run ends.
     ins.br(1);
     ins.end();
     ins.end();
@@ -329,8 +317,8 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.ftail);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
-    // The jobs that are left, queued or waiting for the event loop.
-    for list in [|p: &Plan| p.qhead, |p: &Plan| p.lhead] {
+    // The jobs that are left, queued or not started yet.
+    for list in [|p: &Plan| p.qhead, |p: &Plan| p.shead] {
         i32_const_cell(b, ins, list);
         ins.i32_load(mem(0, 4));
         ins.local_set(W);
@@ -359,8 +347,8 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     for list in [
         |p: &Plan| p.qhead,
         |p: &Plan| p.qtail,
-        |p: &Plan| p.lhead,
-        |p: &Plan| p.ltail,
+        |p: &Plan| p.shead,
+        |p: &Plan| p.stail,
     ] {
         i32_const_cell(b, ins, list);
         c(ins, 0);

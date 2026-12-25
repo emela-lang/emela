@@ -98,12 +98,6 @@ const SKIPPED: &[Skipped] = &[
         programs: &["exhaustion_notes"],
     },
     Skipped {
-        feature: "exhaustion: tasks switch only when they wait",
-        reason: "tasks still yield for fairness",
-        expected_failures: &["b 0\na 20000\n", "b 0\nc 0\nd 0\n"],
-        programs: &["exhaustion_order", "task_fairness"],
-    },
-    Skipped {
         feature: "exhaustion with a custom suspending host",
         reason: "the programs' `sleep` and `never` have no WASM host",
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],

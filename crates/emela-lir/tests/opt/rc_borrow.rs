@@ -240,9 +240,10 @@ fn a_frame_that_saves_the_root_deopts() {
         });
         b.stmt(Stmt::Let {
             dst: None,
-            value: Value::Runtime {
-                op: emela_lir::RuntimeOp::Yield,
-                args: Vec::new(),
+            value: Value::Fiber {
+                op: emela_core::FiberOp::Wait,
+                args: vec![emela_lir::Const::Unit.into(); 4],
+                on_fail: None,
             },
             on_defect: Some(landing),
             on_suspend: Some(emela_lir::Suspend {

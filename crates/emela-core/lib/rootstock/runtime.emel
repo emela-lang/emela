@@ -56,9 +56,7 @@ fn waits[A, B]() -> Waits[A, B] {
 ## task out, and returns what it was given, or `unanswered` if it was given nothing.
 ##
 ## This is the only place where a task stops: the task is in the line exactly while it counts as
-## waiting, and an interruption takes it out of both. No other task may run between `now` and the
-## wait. A target that lets tasks take turns does so at calls of suspending functions, so there is
-## none in between: `now` does not suspend, and all of it is in this function.
+## waiting, and an interruption takes it out of both.
 fn now_or_wait[A, B](
   waits: Waits[A, B],
   owner: Owner,

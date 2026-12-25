@@ -253,9 +253,7 @@ impl Emitter<'_> {
                     RuntimeOp::DefectResume => call("em_defect_resume", &a[..1]),
                     RuntimeOp::Hold => call("em_hold", [""; 0]),
                     RuntimeOp::Unhold => call("em_unhold", [""; 0]),
-                    // Tasks run until they wait (`[task.basic]`); only WASM yields for fairness.
-                    RuntimeOp::Yield => return,
-                    RuntimeOp::YieldPerform => call("em_point", [""; 0]),
+                    RuntimeOp::Point => call("em_point", [""; 0]),
                 };
                 Self::assign(cx, dst, &e);
             }

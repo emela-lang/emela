@@ -156,7 +156,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -179,7 +182,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn once() -> Exit[(), Boom] uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     Exit.attempt(|| {
       with tasks = Tasks {
         tasks.start(|| {

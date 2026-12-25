@@ -26,15 +26,12 @@ impl<'m> Builder<'m> {
             RuntimeOp::DefectAt => "raise_at",
             RuntimeOp::DefectTake => "defect_take",
             RuntimeOp::DefectResume => "defect_resume",
-            // A fairness yield hands the scheduler a turn (spec 11.1). Without fibers nobody can
-            // take it: the state-machine pass gives the value its suspension edge only then, so
-            // the yield is a no-op here as well.
-            RuntimeOp::Yield | RuntimeOp::YieldPerform => {
+            // Without fibers nobody can interrupt the program.
+            RuntimeOp::Point => {
                 if self.fiber_plan.is_some() && self.uses_fibers() {
-                    let perform = i32::from(matches!(op, RuntimeOp::YieldPerform));
-                    ins.i32_const(perform);
-                    let f = self.rt("fb_yield");
+                    let f = self.rt("fb_interrupt_here");
                     ins.call(f);
+                    ins.drop();
                 }
                 self.assign(cx, ins, dst, Repr::Void);
                 return;

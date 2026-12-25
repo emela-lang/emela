@@ -372,8 +372,7 @@ impl Walk<'_> {
                     | RuntimeOp::DefectTake
                     | RuntimeOp::Hold
                     | RuntimeOp::Unhold
-                    | RuntimeOp::Yield
-                    | RuntimeOp::YieldPerform => {}
+                    | RuntimeOp::Point => {}
                 }
             }
             // Reads: the value stays in its variable.

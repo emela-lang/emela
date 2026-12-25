@@ -708,6 +708,8 @@ impl<'m> Builder<'m> {
             // A `$root` intrinsic, not a WIT import: used to drop a completed or cancelled
             // subtask. Only the real monotonic clock starts one.
             self.subtask_drop();
+            self.waitable_set_poll();
+            self.thread_yield();
         }
         if self.uses_std_host(StdHost::is_fs) {
             // The file system runtime waits on its own subtasks and stream operations.

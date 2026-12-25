@@ -59,8 +59,8 @@ pub enum Stage {
     DefectsExplicit,
     /// Suspending functions made resumable state machines: every value of a suspending function
     /// that may come back suspended has an `on_suspend` edge ([`Suspend`]) that saves the
-    /// variables still needed into a heap frame, and fairness yields ([`RuntimeOp::Yield`],
-    /// [`RuntimeOp::YieldPerform`]) come before suspending calls.
+    /// variables still needed into a heap frame, and a
+    /// [`RuntimeOp::Point`] comes before each call of a `suspend fn` operation.
     StateMachines,
     /// Reference counts explicit: [`Stmt::Dup`] and [`Stmt::Drop`] make every owned reference be
     /// consumed exactly once on every path (see `heap::rc` for who owns what).
@@ -372,8 +372,7 @@ impl Stmt {
 /// The suspension edge of a value in a suspending function (Heap IR, from
 /// [`Stage::StateMachines`]): a resume point of the function's state machine.
 ///
-/// The value (a suspending call, a waiting concurrency operation or a fairness yield) either comes
-/// back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
+/// The value (a suspending call or a waiting concurrency operation) either comes back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
 /// suspended. Then a frame of the function is allocated with `state` and the `saved` variables
 /// (moved into it), pushed onto the continuation being captured, and the function returns
 /// (suspended) to its caller, which does the same up to the runtime's driver loop. When the
@@ -772,14 +771,10 @@ pub enum RuntimeOp {
     Hold,
     /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`].
     Unhold,
-    /// `() -> ()`: a fairness yield before a suspending call (spec 11.1). Spends one unit of the
-    /// running fiber's budget; when it runs out, the fiber suspends and goes to the end of the
-    /// queue (and a pending interruption is delivered instead, as a defect). Heap IR, in
-    /// suspending functions only.
-    Yield,
-    /// `() -> ()`: [`RuntimeOp::Yield`] before a call of a `suspend fn` operation, which also
-    /// delivers a pending interruption (spec 11.4: the call is a suspension point). Heap IR.
-    YieldPerform,
+    /// `() -> ()`: a call of a `suspend fn` operation follows, where a pending interruption takes
+    /// effect (`[task.interrupt]`): it is delivered as a defect. The task does not stop here. Heap
+    /// IR, in suspending functions only.
+    Point,
 }
 
 impl RuntimeOp {
@@ -795,8 +790,7 @@ impl RuntimeOp {
             RuntimeOp::DefectResume => "defect_resume",
             RuntimeOp::Hold => "hold",
             RuntimeOp::Unhold => "unhold",
-            RuntimeOp::Yield => "yield",
-            RuntimeOp::YieldPerform => "yield_perform",
+            RuntimeOp::Point => "point",
         }
     }
 
@@ -810,9 +804,7 @@ impl RuntimeOp {
             RuntimeOp::Retire | RuntimeOp::DefectAt => (&[Repr::Ref, Repr::Ref], Repr::Void),
             RuntimeOp::Defect | RuntimeOp::DefectResume => (&[Repr::Ref], Repr::Void),
             RuntimeOp::DefectTake => (&[], Repr::Ref),
-            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Yield | RuntimeOp::YieldPerform => {
-                (&[], Repr::Void)
-            }
+            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Point => (&[], Repr::Void),
         })
     }
 }

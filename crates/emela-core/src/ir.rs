@@ -1635,7 +1635,6 @@ impl FiberOp {
             FiberOp::Scope { .. }
             | FiberOp::Join
             | FiberOp::Acquire
-            | FiberOp::Checkpoint
             | FiberOp::Wait
             | FiberOp::GeneratorNext
             | FiberOp::Yield
@@ -1649,6 +1648,7 @@ impl FiberOp {
             | FiberOp::Available
             | FiberOp::Owner { .. }
             | FiberOp::Waiter
+            | FiberOp::Checkpoint
             | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd

@@ -8,10 +8,11 @@
 //!   fiber of its own, so that an empty run can interrupt it like any other. A fiber is a counted
 //!   object holding its scope, how it ended, its value or cause, the wait it is parked on, the
 //!   fibers waiting for it, and its pending interruptions.
-//! - A suspension starts at a request (a `wait` object): a fairness yield, a call of
-//!   the host that waits, or a fiber operation that waits. The request makes
+//! - A suspension starts at a request (a `wait` object): a call of the host that waits, or a fiber operation that waits. The request makes
 //!   the frames bubble up; the driver attaches the captured continuation to it. Waking a wait
 //!   continues it as a queued job, in the order the wakeups happened.
+//! - A fiber runs until it waits. A forked fiber can run once the running one stops, and a waiting
+//!   one once it is woken, in that order.
 //! - An interruption is delivered as the pending defect (an `interrupted` object), so the defect
 //!   landings of the Heap IR unwind it and run the releases. A continuation abandoned while
 //!   suspended is resumed with one.
@@ -51,15 +52,15 @@ use interrupt::{
     pending_has, pending_push, pending_remove, scope_of, unwinds_has,
 };
 use note::{note, notes_add, notes_clear, notes_of};
-use queue::{advance, begin, drain, job_free, later_move, queue_push, suspended};
+use queue::{advance, begin, drain, job_free, queue_push, suspended};
 use run::{call0, call1, finish_run, has_waits, root_begin, root_interrupt, root_run};
 use scope::{
     scope, scope_body_done, scope_body_resume, scope_child_ended, scope_close_resume, scope_failed,
     scope_finish, scope_interrupted,
 };
-use sleep::{idle, sleep_start, test_sleep, wake_test};
+use sleep::{host_event, idle, sleep_start, test_sleep, wake_test};
 use strand::{cause_new, cause_string, finish, run_result, strand_end, watch_settle};
-use task::{fork, hold, interrupt_fiber, interrupt_here, join, unhold, yield_};
+use task::{fork, hold, interrupt_fiber, interrupt_here, join, unhold};
 use wait::{drop_wait, unlink_wait, wait_chain, wait_new, wait_wake, watch_add, watch_remove};
 
 use attempt::{CAUSE_DIE, CAUSE_FAIL};
@@ -75,26 +76,25 @@ const F_SCOPE: u32 = HDR; // Ref: the scope it was forked into (0 for the root)
 const F_FLAGS: u32 = HDR + 8;
 const F_HOLDS: u32 = HDR + 16;
 const F_SCOPES: u32 = HDR + 24;
-const F_BUDGET: u32 = HDR + 32;
-const F_CAUSE: u32 = HDR + 40; // Ref: a Cause, or 0 for a value
-const F_RESMODE: u32 = HDR + 48;
-const F_RESREF: u32 = HDR + 56;
-const F_RESWORD: u32 = HDR + 64; // i64
-const F_RESVAL: u32 = HDR + 72; // Ref: the value when it is a reference
-const F_WAITER: u32 = HDR + 80; // raw: the wait it is parked on
-const F_WHEAD: u32 = HDR + 88;
-const F_WTAIL: u32 = HDR + 96;
-const F_PHEAD: u32 = HDR + 104; // pending interruptions (list nodes)
-const F_PTAIL: u32 = HDR + 112;
-const F_UHEAD: u32 = HDR + 120; // scopes whose body unwinds by an interruption
-const F_UTAIL: u32 = HDR + 128;
-pub(super) const F_NEXTF: u32 = HDR + 136; // raw: the run's list of fibers
-const F_PREVF: u32 = HDR + 144;
-const F_ITEM: u32 = HDR + 152; // raw: the scope's list of children
-const F_ITEMPREV: u32 = HDR + 160;
-const F_REPR: u32 = HDR + 168;
-const F_WAITING: u32 = HDR + 176; // raw: the background scope whose release waits on this fiber
-const F_SLOTS: i32 = 23;
+const F_CAUSE: u32 = HDR + 32; // Ref: a Cause, or 0 for a value
+const F_RESMODE: u32 = HDR + 40;
+const F_RESREF: u32 = HDR + 48;
+const F_RESWORD: u32 = HDR + 56; // i64
+const F_RESVAL: u32 = HDR + 64; // Ref: the value when it is a reference
+const F_WAITER: u32 = HDR + 72; // raw: the wait it is parked on
+const F_WHEAD: u32 = HDR + 80;
+const F_WTAIL: u32 = HDR + 88;
+const F_PHEAD: u32 = HDR + 96; // pending interruptions (list nodes)
+const F_PTAIL: u32 = HDR + 104;
+const F_UHEAD: u32 = HDR + 112; // scopes whose body unwinds by an interruption
+const F_UTAIL: u32 = HDR + 120;
+pub(super) const F_NEXTF: u32 = HDR + 128; // raw: the run's list of fibers
+const F_PREVF: u32 = HDR + 136;
+const F_ITEM: u32 = HDR + 144; // raw: the scope's list of children
+const F_ITEMPREV: u32 = HDR + 152;
+const F_REPR: u32 = HDR + 160;
+const F_WAITING: u32 = HDR + 168; // raw: the background scope whose release waits on this fiber
+const F_SLOTS: i32 = 22;
 
 /// `F_FLAGS`: the fiber ended, unwinds as interrupted, or is in the run's list.
 const FF_ENDED: i32 = 1;
@@ -102,9 +102,9 @@ const FF_UNWINDING: i32 = 2;
 const FF_LISTED: i32 = 4;
 /// The representation index of `Repr::Ref` (see `emit::suspend::repr_index`).
 pub(super) const R_REF: i32 = 4;
-/// The budget of suspending calls before a fairness yield (spec 11.1; the C runtime's
-/// `EM_BUDGET`).
-const BUDGET: i32 = 1000;
+/// The switches of tasks after which the completions of the host are taken (the C runtime's
+/// `EM_HOST_SWITCHES`).
+const HOST_SWITCHES: i32 = 1000;
 
 // ---- the scope record ----
 
@@ -160,7 +160,6 @@ const W_SLOTS: i32 = 18;
 
 /// What a wait waits for.
 pub(super) const WK_FIBER: i32 = 0; // join of a task
-pub(super) const WK_PAUSE: i32 = 2; // a fairness yield
 pub(super) const WK_CLOSER: i32 = 3; // a scope waiting for its children
 pub(super) const WK_HOST: i32 = 5; // a host timer
 pub(super) const WK_TEST: i32 = 6; // a TestClock sleeper
@@ -195,7 +194,7 @@ const N_SLOTS: i32 = 2;
 // ---- the queue's job records ----
 //
 // A job is a tagged union: its kind says which of the fields are live. A wake does not allocate
-// for it: the run's queue and the later list take slots from a static ring, and only a full ring
+// for it: the run's queue and the list of started fibers take slots from a static ring, and only a full ring
 // falls back to a heap job. The ring is threaded as a free list through `J_NEXT`; a slot goes
 // back to it only when the job is fully drained (`fb_job_free`), so a queued job is never
 // overwritten. Both storages have the same layout, so the `J_*` offsets address either; the
@@ -212,7 +211,7 @@ const J_NEXT: u32 = HDR + 48;
 /// reference (see `drain`).
 const J_REPR: u32 = HDR + 52;
 const J_SLOTS: i32 = 7;
-/// The job slots the run's queue and later list share: the static job ring's capacity. When every
+/// The job slots the run's queue and the list of started fibers share: the static job ring's capacity. When every
 /// slot is in use, `queue_push` makes the job on the heap instead, so a full ring never drops a
 /// job (see `fb_job_free`).
 const JOB_ENTRIES: u32 = 64;
@@ -223,12 +222,10 @@ const JOB_BYTES: u32 = HDR + J_SLOTS as u32 * 8;
 pub(super) const JK_RESUME: i32 = 0;
 pub(super) const JK_BEGIN: i32 = 1;
 pub(super) const JK_INTERRUPT: i32 = 2;
-/// A fairness yield: `J_CHAIN` is the pause wait to resume from (the C runtime's `EM_JOB_GO`).
-pub(super) const JK_GO: i32 = 3;
 /// A wake of a fiber that was given what it waited for in a line of a Semaphore or Queue
 /// (`fb_wait_served`, the C runtime's `em_job::served`): it resumes with its value even when an
 /// interruption arrived after the wake, which then takes effect at its next suspension point.
-pub(super) const JK_SERVED: i32 = 4;
+pub(super) const JK_SERVED: i32 = 3;
 
 /// The statics and descriptors the fiber runtime uses.
 pub(crate) struct Plan {
@@ -241,14 +238,12 @@ pub(crate) struct Plan {
     pub(crate) wtail: u32,
     pub(crate) qhead: u32,
     pub(crate) qtail: u32,
-    /// Jobs that wait for a turn of the host event loop, after the queue empties (the C runtime's
-    /// `later`; every 16th fairness yield goes here).
-    pub(crate) lhead: u32,
-    pub(crate) ltail: u32,
+    /// The fibers forked since the running one last stopped (the C runtime's `started`).
+    pub(crate) shead: u32,
+    pub(crate) stail: u32,
     /// The job ring's base and the head of its free list (`J_NEXT` links a free slot to the next).
     pub(crate) job_ring: u32,
     pub(crate) job_free: u32,
-    pub(crate) pauses: u32,
     /// The run's result: 0 for a value, 1 for a failure, 2 for a defect. A strand that finishes
     /// after the run ended must not take it out of `G_DEFECT`/`G_FAILURE`.
     pub(crate) run_mode: u32,
@@ -351,7 +346,6 @@ pub(super) const FUNCS: &[Sig] = &[
         &[ValType::I32],
     ),
     ("fb_join", &[ValType::I32, ValType::I32], &[ValType::I64]),
-    ("fb_yield", &[ValType::I32], &[]),
     ("fb_hold", &[], &[]),
     ("fb_unhold", &[], &[]),
     ("fb_interrupting", &[ValType::I32], &[ValType::I32]),
@@ -393,7 +387,7 @@ pub(super) const FUNCS: &[Sig] = &[
         &[],
     ),
     (
-        "fb_later_push",
+        "fb_start_push",
         &[
             ValType::I32,
             ValType::I32,
@@ -405,7 +399,6 @@ pub(super) const FUNCS: &[Sig] = &[
         ],
         &[],
     ),
-    ("fb_later_move", &[], &[]),
     ("fb_scope_body_resume", &[ValType::I32], &[]),
     ("fb_scope_close_resume", &[ValType::I32], &[]),
     ("fb_scope_failed", &[ValType::I32, ValType::I32], &[]),
@@ -474,6 +467,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ("fb_sleep_start", &[ValType::I32], &[]),
     ("fb_test_sleep", &[ValType::I64], &[]),
     ("fb_idle", &[], &[ValType::I32]),
+    ("fb_host_event", &[ValType::I32], &[ValType::I32]),
     ("fb_has_waits", &[], &[ValType::I32]),
     ("fb_wake_test", &[], &[ValType::I32]),
     ("fb_root_interrupt", &[], &[]),
@@ -496,7 +490,6 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_scope" => vec![(6, ValType::I32), (1, ValType::I64)],
         "fb_fork" => i32s(7),
         "fb_join" => vec![(5, ValType::I32), (1, ValType::I64)],
-        "fb_yield" => i32s(5),
         "fb_hold" | "fb_unhold" => i32s(1),
         "fb_interrupt_here" => i32s(1),
         "fb_is_interrupted" => i32s(2),
@@ -510,8 +503,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_watch_remove" => i32s(6),
         "fb_unlink_wait" => i32s(5),
         "fb_drop_wait" => i32s(6),
-        "fb_queue_push" | "fb_later_push" => i32s(9),
-        "fb_later_move" => i32s(3),
+        "fb_queue_push" | "fb_start_push" => i32s(9),
         "fb_scope_body_resume" => vec![(3, ValType::I32), (1, ValType::I64)],
         "fb_scope_close_resume" => vec![(6, ValType::I32), (1, ValType::I64)],
         "fb_scope_failed" => i32s(4),
@@ -528,7 +520,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_notes_of" => i32s(4),
         "fb_notes_add" => i32s(7),
         "fb_notes_clear" => i32s(3),
-        "fb_idle" => i32s(8),
+        "fb_host_event" => i32s(8),
         "fb_sleep_start" => i32s(4),
         "fb_test_sleep" => i32s(5),
         "fb_wake_test" => i32s(6),
@@ -601,7 +593,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     if !super::suspend::used(b) {
         return;
     }
-    let cells: Vec<u32> = (0..22).map(|_| b.alloc_static(4)).collect();
+    let cells: Vec<u32> = (0..21).map(|_| b.alloc_static(4)).collect();
     let fiber_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -609,8 +601,8 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         name: "Fiber".to_owned(),
         show: None,
         refs: vec![
-            true, false, false, false, false, true, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, true, false, false, false, true, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         ],
         stride: 0,
     });
@@ -761,21 +753,20 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         wtail: cells[6],
         qhead: cells[7],
         qtail: cells[8],
-        lhead: cells[18],
-        ltail: cells[19],
+        shead: cells[17],
+        stail: cells[18],
         job_ring,
         job_free,
-        pauses: cells[9],
-        run_mode: cells[20],
-        run_word: cells[21],
-        run_over: cells[10],
-        live_waits: cells[11],
-        host_head: cells[12],
-        host_tail: cells[13],
-        test_head: cells[14],
-        test_tail: cells[15],
-        test_seq: cells[16],
-        wait_set: cells[17],
+        run_mode: cells[19],
+        run_word: cells[20],
+        run_over: cells[9],
+        live_waits: cells[10],
+        host_head: cells[11],
+        host_tail: cells[12],
+        test_head: cells[13],
+        test_tail: cells[14],
+        test_seq: cells[15],
+        wait_set: cells[16],
         fiber_desc,
         scope_desc,
         waiter_desc,
@@ -817,7 +808,6 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_scope" => scope(b, ins),
         "fb_fork" => fork(b, ins),
         "fb_join" => join(b, ins),
-        "fb_yield" => yield_(b, ins),
         "fb_hold" => hold(b, ins),
         "fb_unhold" => unhold(b, ins),
         "fb_interrupting" => interrupting(b, ins),
@@ -834,8 +824,7 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_watch_add" => watch_add(b, ins),
         "fb_watch_remove" => watch_remove(b, ins),
         "fb_queue_push" => queue_push(b, ins, |p| (p.qhead, p.qtail)),
-        "fb_later_push" => queue_push(b, ins, |p| (p.lhead, p.ltail)),
-        "fb_later_move" => later_move(b, ins),
+        "fb_start_push" => queue_push(b, ins, |p| (p.shead, p.stail)),
         "fb_scope_body_resume" => scope_body_resume(b, ins),
         "fb_scope_close_resume" => scope_close_resume(b, ins),
         "fb_scope_failed" => scope_failed(b, ins),
@@ -868,6 +857,7 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_sleep_start" => sleep_start(b, ins),
         "fb_test_sleep" => test_sleep(b, ins),
         "fb_idle" => idle(b, ins),
+        "fb_host_event" => host_event(b, ins),
         "fb_has_waits" => has_waits(b, ins),
         "fb_wake_test" => wake_test(b, ins),
         "fb_root_interrupt" => root_interrupt(b, ins),

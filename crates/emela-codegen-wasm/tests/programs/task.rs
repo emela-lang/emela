@@ -195,7 +195,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -208,7 +211,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     with tasks = Tasks {
       with stop = Tasks {
         stop.start(|| {
@@ -246,7 +249,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -276,7 +282,7 @@ handler SlowRes: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     with tasks = Tasks {
       tasks.start(|| with SlowRes { spin(100000) })
       spin(1500)
@@ -313,7 +319,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -346,7 +355,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     caught = Exit.attempt(|| {
       with tasks = Tasks {
         tasks.start(|| {
@@ -391,7 +400,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -435,7 +447,7 @@ fn once() -> String uses { Async, Tick, Io } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     dbg(once())
     dbg(once())
   }
@@ -472,7 +484,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -492,7 +507,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     with tasks = Tasks {
       tasks.start(|| {
         Exit.attempt(|| spin(100000)) match {
@@ -531,7 +546,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -551,7 +569,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     r = with tasks = Tasks {
       tasks.start(|| {
         spin(1000)
@@ -584,7 +602,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
@@ -603,7 +624,7 @@ fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     total = with d = Queue(capacity: 1) {
       with tasks = Tasks {
         a = tasks.start(|| step(3000, "a"))

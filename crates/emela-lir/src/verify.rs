@@ -116,8 +116,8 @@ pub enum ErrorKind {
     /// A suspension edge where it does not belong (Heap IR from `Stage::StateMachines`): a value
     /// of a suspending function that may suspend without one, one on a value that cannot suspend
     /// or in a function that does not suspend, two edges with the same state, a saved set that
-    /// misses a variable needed after the value, or a fairness yield outside a suspending
-    /// function.
+    /// misses a variable needed after the value, or a [`RuntimeOp::Point`] outside a
+    /// suspending function.
     SuspendEdge,
     /// References that do not balance (Heap IR at `Stage::RefCounted`): a reference consumed or
     /// dropped that is not owned, a borrowed use without a reference, references left at the end
@@ -1339,23 +1339,23 @@ impl Checker<'_> {
     fn on_suspend(&mut self, value: &Value, edge: Option<&crate::ir::Suspend>) {
         let may = crate::heap::suspend::may_suspend(value);
         if let Value::Runtime {
-            op: RuntimeOp::Yield | RuntimeOp::YieldPerform,
+            op: RuntimeOp::Point,
             ..
         } = value
             && !self.f.suspends
         {
             self.error(
                 ErrorKind::SuspendEdge,
-                "a fairness yield in a function that does not suspend".into(),
+                "a suspension point in a function that does not suspend".into(),
             );
         }
         if self.stage < Stage::StateMachines {
             if let Value::Runtime {
-                op: RuntimeOp::Yield | RuntimeOp::YieldPerform,
+                op: RuntimeOp::Point,
                 ..
             } = value
             {
-                self.stage_at_least(Stage::StateMachines, "a fairness yield");
+                self.stage_at_least(Stage::StateMachines, "a suspension point");
             }
             if edge.is_some() {
                 self.error(

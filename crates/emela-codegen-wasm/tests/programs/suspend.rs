@@ -496,7 +496,7 @@ fn main() {{
 
 #[test]
 fn many_suspension_points_run() {
-    // A defect landing runs in place and a fairness yield needs no state, so 300 points do not
+    // A defect landing runs in place and a suspension point needs no state, so 300 points do not
     // make a deeply nested dispatch that an engine takes seconds to compile.
     let (src, total) = many_points(300, true);
     let Some(run) = run("suspend-many", &src) else {
