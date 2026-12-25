@@ -91,3 +91,28 @@ pub fn min(a: Float, b: Float) -> Float {
 pub fn abs(x: Float) -> Float {
   if x == 0.0 { 0.0 } else if x < 0.0 { -x } else { x }
 }
+
+# Experimental (`float-bits`): IEEE bit patterns. Hidden unless the feature is enabled.
+
+## The 64 bits of `x`. `0x7ff8_0000_0000_0000` for every NaN.
+@intrinsic
+pub fn to_bits(x: Float) -> UInt64
+
+## The binary64 value whose bits are `bits`.
+@intrinsic
+pub fn from_bits(bits: UInt64) -> Float
+
+## The 32 bits of `x` converted to binary32 with roundTiesToEven. `0x7fc0_0000` for every NaN.
+@intrinsic
+pub fn to_f32_bits(x: Float) -> UInt
+
+## The binary32 value whose bits are `bits`, converted exactly to binary64.
+@intrinsic
+pub fn from_f32_bits(bits: UInt) -> Float
+
+# Experimental (`float-math`). Hidden unless the feature is enabled.
+
+## The correctly rounded square root. `sqrt(-0.0)` is `-0.0`. A negative argument other than
+## `-0.0`, and `-Infinity`, give NaN.
+@intrinsic
+pub fn sqrt(x: Float) -> Float

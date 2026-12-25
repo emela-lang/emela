@@ -1211,6 +1211,16 @@ fn main() {
         "unsigned_shift_negative",
         include_str!("../../emela-codegen-c/tests/programs/unsigned_shift_negative.emel"),
     ),
+    // Experimental `float-math` and `float-bits` (`[api.float]`, `[api.std.bytes]`): shared with
+    // the C programs, so the three targets compute the same values.
+    (
+        "float_math",
+        include_str!("../../emela-codegen-c/tests/programs/float_math.emel"),
+    ),
+    (
+        "float_bits",
+        include_str!("../../emela-codegen-c/tests/programs/float_bits.emel"),
+    ),
     (
         "http_values",
         // Shared with the C programs, so the three targets run the same requests and responses.

@@ -839,7 +839,7 @@ impl<'a> Resolver<'a> {
             }
         }
         if found.is_empty() {
-            let suggestion = best_match(&name, self.exported_names(target));
+            let suggestion = best_match(&name, self.exported_names(module, target));
             self.error(
                 module,
                 range,
@@ -882,14 +882,16 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn exported_names(&self, module: ModuleId) -> Vec<&SmolStr> {
+    fn exported_names(&self, from: ModuleId, module: ModuleId) -> Vec<&SmolStr> {
         let scope = &self.scopes[module];
         NAMESPACES
             .iter()
             .flat_map(|&ns| {
                 scope.names[ns as usize]
                     .iter()
-                    .filter(|(_, e)| !e.imported)
+                    .filter(|(_, e)| {
+                        !e.imported && !self.program.hides_experimental(from, e.target)
+                    })
                     .map(|(n, _)| n)
             })
             .collect()
@@ -1181,8 +1183,15 @@ impl<'a> Resolver<'a> {
                         if self.variant_of_hidden_enum(module, &left, &owner, ns, name, range) {
                             return None;
                         }
-                        let candidates: Vec<SmolStr> =
-                            self.scopes[target].names(ns).cloned().collect();
+                        let candidates: Vec<SmolStr> = self.scopes[target]
+                            .names(ns)
+                            .filter(|candidate| {
+                                self.scopes[target].get(ns, candidate).is_none_or(|entry| {
+                                    !self.program.hides_experimental(module, entry.target)
+                                })
+                            })
+                            .cloned()
+                            .collect();
                         let suggestion = best_match(name, &candidates);
                         self.error(
                             module,

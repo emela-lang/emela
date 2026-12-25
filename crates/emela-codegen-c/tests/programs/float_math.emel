@@ -1,0 +1,46 @@
+# experimental: float-math
+# The square root of Float (`[api.float]`). Shared with the WASM parity tests, so it uses only the
+# pure language and `dbg`.
+
+# The values come from `parse`, so the operations run on the target rather than being folded.
+fn f(s: String) -> Float {
+  Float.parse(s) escape {
+    ParseError(_) -> 0.0
+  }
+}
+
+fn neg_zero(x: Float) -> Bool {
+  x == 0.0 && 1.0 / x < 0.0
+}
+
+# A NaN is not equal to itself, so it is shown by name, and `-0.0` is told from `0.0`.
+fn show(x: Float) -> String {
+  if neg_zero(x) { "-0.0" } else { Float.to_string(x) }
+}
+
+fn main() {
+  inf = f("Infinity")
+  nan = f("NaN")
+  List.each([f("4.0"), f("0.0"), f("-0.0"), f("-1.0"), inf, -inf, nan], |x| {
+    dbg(show(Float.sqrt(x)))
+    ()
+  })
+  dbg("rounded to the nearest value")
+  values = [
+    "2.0",
+    "3.0",
+    "0.1",
+    "0.9999999999999999",
+    "1.0000000000000002",
+    "1.0000000000000004",
+    "1.4142135623730951",
+    "3.9999999999999996",
+    "5e-324",
+    "2.2250738585072014e-308",
+    "1.7976931348623157e308",
+  ]
+  List.each(values, |s| {
+    dbg(show(Float.sqrt(f(s))))
+    ()
+  })
+}

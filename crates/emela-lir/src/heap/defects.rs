@@ -235,6 +235,11 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::FloatToString
         | Builtin::FloatFromInt
         | Builtin::FloatParse
+        | Builtin::FloatSqrt
+        | Builtin::FloatToBits
+        | Builtin::FloatFromBits
+        | Builtin::FloatToF32Bits
+        | Builtin::FloatFromF32Bits
         | Builtin::Dbg
         | Builtin::Inspect
         | Builtin::CellNew
