@@ -1,0 +1,91 @@
+# Results of task functions that a target may hold by value: records and tuples of numbers. `start`
+# has one implementation for every result type, which takes the result as a reference. No task here
+# with such a result is joined, since a join boxes the type everywhere.
+import Std.Task.{Task}
+
+error Boom
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+type Meters(value: Float)
+
+type Steps(count: Int)
+
+type Pair(a: Int, b: Int)
+
+type Point(x: Float, y: Float)
+
+type Body(at: Point, id: Int64)
+
+fn pair() -> Pair {
+  dbg("pair")
+  Pair(a: 1, b: 2)
+}
+
+fn flags(ok: Bool) -> (Bool, Int64) fails Boom {
+  if !ok { fail Boom }
+  dbg("flags")
+  (ok, Int64.from_int(3))
+}
+
+fn body(x: Float) -> Body {
+  Body(at: Point(x:, y: x * 2.0), id: Int64.from_int(4))
+}
+
+# A number that is no address, so taking it for a reference fails.
+fn steps() -> Steps uses { Tick } {
+  tick <- Tick
+  tick.tick()
+  dbg("steps")
+  Steps(count: 2000000000)
+}
+
+## Tasks whose functions do not suspend.
+fn plain() -> () fails Boom uses { Async } {
+  with tasks = Task.Group {
+    tasks.start(pair)
+    tasks.start(|| flags(True))
+    tasks.start(|| {
+      dbg("meters")
+      Meters(value: 1.5)
+    })
+    n = List.length([1, 2])
+    tasks.start(|| {
+      dbg("a tuple")
+      (n, 2.5)
+    })
+    tasks.start(|| {
+      b = body(1.5)
+      dbg(b.at.x + b.at.y)
+      b
+    })
+    # The tasks run in the order they started, so the others have ended once this one has.
+    dbg(tasks.start(|| 6).join())
+    ()
+  }
+}
+
+## Tasks that may suspend.
+fn suspending() -> () uses { Async } {
+  with Ticks, tasks = Task.Group {
+    tasks.start(steps)
+    dbg(tasks.start(|| 7).join())
+    ()
+  }
+}
+
+fn main() -> () fails Boom uses { Async } {
+  plain()
+  suspending()
+  p = pair()
+  dbg(p.a + p.b)
+  b = body(0.5)
+  dbg((b.at, b.id))
+  ()
+}

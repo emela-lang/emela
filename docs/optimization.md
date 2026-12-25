@@ -74,6 +74,10 @@ more than one leaf, and a function value passed to a fiber operation together wi
 and result. Array elements stay boxed unless the opt-in E2 `aggregate_arrays` stores an all-scalar
 element inline. `WasmOptions::boxed()` selects the representation from before E1 step 6.
 
+In the WASM and C backends, the result of a function passed to an operation with type parameters of
+its own (`start[A]` of `TaskGroup`) stays boxed as well: the operation has one implementation, which
+takes every `A` as a reference.
+
 ### Default change: closure devirtualisation and closure SRA
 
 Closure devirtualisation (E5/PR-037) and closure SRA (C5/PR-043, closure half) run by default. This
