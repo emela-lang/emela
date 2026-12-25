@@ -69,10 +69,11 @@ by more than 0.7%) and cut the allocations of the native record loops from 20,00
 boundary stores one reference: a list head, an enum payload, a closure capture or environment
 slot, `Any`, and an array element. The entry thunk, exports, externals, constants and error shows
 keep the boxed form, so a type used there stays boxed everywhere, and two results stay boxed
-because their runtime path carries one word: a suspending function's or operation's result of
-more than one leaf, and a function value passed to a fiber operation together with its parameters
-and result. Array elements stay boxed unless the opt-in E2 `aggregate_arrays` stores an all-scalar
-element inline. `WasmOptions::boxed()` selects the representation from before E1 step 6.
+because their runtime path carries one word: a result of more than one leaf of a suspending
+function or operation, or of a call that may suspend, and a function value passed to a fiber
+operation together with its parameters and result. Array elements stay boxed unless the opt-in E2
+`aggregate_arrays` stores an all-scalar element inline. `WasmOptions::boxed()` selects the
+representation from before E1 step 6.
 
 ### Default change: closure devirtualisation and closure SRA
 
