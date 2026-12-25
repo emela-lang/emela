@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-26 (Rootstock, the modules of the bundled sources only)
+
+- `[kw.annotation]`, `[module.name]`, `[module.resolution]`, `[module.pome]`, `[lib.layers]`, `[lib.api-rules]`, `[api]`, `[api.string]`, `[lsp.completion]`, `[cmd.lib-dir]`, `[diag.list]`: The bundled sources get a place for what the standard library is built on and programs must not touch: the modules under `Rootstock` (`Rootstock.Runtime`). Only the bundled core and std can import them; for every other module they do not exist. The attribute `@internal` is removed, because a module under `Rootstock` does what it did. ```emel # std/queue.emel, a bundled source import Rootstock.Runtime # src/main.emel, a program import Rootstock.Runtime # error[E2004]: undefined module `Rootstock.Runtime` ``` | Part | Modules | Who can use it | |---|---|---| | core | The Prelude, `List`, `String`, ... | Every module, without an import | | core | Under `Rootstock` (`Rootstock.Runtime`) | The bundled core and std, through an import | | std | Under `Std` (`Std.Queue`) | Every module, through an import | Adopted in the proposal `rootstock` (emela-lang/spec#64).
+
 ## 2026-12-17 (any and all for Map and Set)
 
 - `[api.std.map]`, `[api.std.set]`: `Map.any`, `Map.all`, `Set.any` and `Set.all` tell whether some element, or every element, of the collection satisfies a predicate. They stop as soon as the result is decided. The predicate of Map takes the key and the value. ```emel ready = jobs.all(|_, job| job.done) has_admin = users.any(|name, _| name.starts_with("admin")) ``` Adopted in the proposal `map-set-any-all` (emela-lang/spec#28).
