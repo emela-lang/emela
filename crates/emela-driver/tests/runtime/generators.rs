@@ -123,6 +123,13 @@ fn discarded_input() {
     ));
 }
 
+/// What a `for` binds and what `next` returns are known where the code after them is checked, and
+/// the input of a `yield` comes from the uses clause first.
+#[test]
+fn types() {
+    insta::assert_snapshot!(run_js("types", include_str!("generators/types.emel")));
+}
+
 /// The native target reports a program that reaches a generator, instead of compiling it wrong.
 #[test]
 fn unsupported_on_native() {

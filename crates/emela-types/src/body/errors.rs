@@ -656,7 +656,10 @@ impl BodyInfer<'_> {
             self.place_instance_sets();
             // The rounds fix the inputs of the `yield`s that the declared sets decide, so the
             // others are known only when nothing changes any more.
-            if self.ctx.subset_count() == count && !self.default_yield_inputs() {
+            if self.ctx.subset_count() == count
+                && !self.declared_yield_inputs()
+                && !self.default_yield_inputs()
+            {
                 break;
             }
         }
@@ -668,8 +671,8 @@ impl BodyInfer<'_> {
 
     /// Gives the type `()` to the input of each `yield` that nothing fixed: its value is discarded
     /// (`[api.std.generator]`). Returns whether there was one.
-    fn default_yield_inputs(&mut self) -> bool {
-        let Some(yield_) = self.program.std_def("Generator", "Yield") else {
+    pub(super) fn default_yield_inputs(&mut self) -> bool {
+        let Some(yield_) = self.yield_def() else {
             return false;
         };
         let mut inputs = Vec::new();
