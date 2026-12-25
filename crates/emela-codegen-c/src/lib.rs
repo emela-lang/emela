@@ -9,7 +9,7 @@
 //! both with the C compiler (`[target.native.cc]`; the command line is emela-driver's).
 //!
 //! Suspending functions are emitted from the Heap IR's state machines, and the runtime schedules
-//! fibers the way the JS runtime does (spec chapter 11, 14.5). External functions that wait
+//! fibers the way the JS runtime does (spec chapter 11, 14.5). `suspend fn` external functions
 //! complete a task later, through the runtime's event loop ([`EMELA_H`], spec 12.6). There are
 //! no callbacks to host functions; reaching one is a [`CError`].
 

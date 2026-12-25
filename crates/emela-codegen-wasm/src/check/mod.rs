@@ -4,7 +4,7 @@
 //! here, and external functions in `external`. Reachability itself is target-independent and
 //! lives in `emela_lir::analysis::reach`; this module filters its external functions by the
 //! `wasm` binding. Suspending functions, `suspend fn` operations, fibers and the scopes
-//! of chapter 11 are supported; external functions that wait are not (they
+//! of chapter 11 are supported; `suspend fn` external functions are not (they
 //! need a host callback), so a reachable call to one without a `wasm` binding is unsupported.
 
 mod external;
@@ -47,7 +47,7 @@ pub(crate) fn unsupported(m: &Module, reach: &Reachability) -> Vec<WasmError> {
                 .is_some_and(|e| e.binding("wasm").is_none())
         {
             found.suspending(format!(
-                "a call to `{}`, an external function that waits for the host",
+                "a call to `{}`, a `suspend fn` external",
                 display_name(&f.name)
             ));
         }
@@ -75,7 +75,7 @@ fn makes_generator(f: &Function) -> bool {
 #[derive(Default)]
 struct Found {
     errors: Vec<WasmError>,
-    /// Where an external function that waits is called.
+    /// Where a `suspend fn` external function is called.
     suspending: Vec<String>,
 }
 
@@ -95,7 +95,7 @@ impl Found {
     fn finish(mut self) -> Vec<WasmError> {
         if !self.suspending.is_empty() {
             let message = format!(
-                "the entry calls an external function that waits, which target `wasm` does not \
+                "the entry calls a `suspend fn` external function, which target `wasm` does not \
                  support yet: {}",
                 list(&self.suspending)
             );

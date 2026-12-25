@@ -1,4 +1,4 @@
-/* emela.h: the API for C host functions of external functions that wait (spec 12.6).
+/* emela.h: the API for C host functions of `suspend fn` external functions (spec 12.6).
  *
  * The compiler writes this header to the output directory, and a `.c` file that
  * `@external(c, "./file.c", "name")` points to includes it:
@@ -11,7 +11,7 @@
  *     // suspend fn host_sleep(ms: Int) -> ()
  *     void host_sleep(int32_t ms, em_task *task) { em_after(ms, task, on_timer, NULL); }
  *
- * The C function of an external function that waits takes the arguments of the table of spec
+ * The C function of a `suspend fn` external function takes the arguments of the table of spec
  * 12.4, then `em_task *task`, and returns `void`. The task stands for the fiber waiting for the
  * result. Complete it exactly once with the function for the return type: right away inside the
  * C function, or later (from a callback, or from another thread). A second completion is a
@@ -60,7 +60,7 @@ typedef struct em_bytes {
   size_t len;
 } em_bytes;
 
-/* A fiber waiting for the host function of an external function. */
+/* A fiber waiting for a `suspend fn` external function. */
 typedef struct em_task em_task;
 
 /* What `em_after`, `em_on_readable`, `em_on_writable` and `em_on_cancel` call back. */

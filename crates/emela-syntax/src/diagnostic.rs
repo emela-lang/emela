@@ -111,9 +111,6 @@ pub enum DiagnosticCode {
     UnusedLocalFn,
     /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
     MisplacedPure,
-    /// `suspend` on a top-level fn (`[ext.decl]`). Only the declarations of an effect have it; an
-    /// external function that waits for the host has Async in its uses clause.
-    TopLevelSuspend,
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
@@ -167,7 +164,6 @@ impl DiagnosticCode {
             Self::OldLambda => "E1405",
             Self::UnusedLambda => "E1112",
             Self::OldUseClause => "E1404",
-            Self::TopLevelSuspend => "E1407",
             Self::LocalFnModifier => "E1212",
             Self::MisplacedTypeParams => "E1213",
             Self::UnusedLocalFn => "E1214",

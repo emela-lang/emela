@@ -3,7 +3,7 @@ source: crates/emela-syntax/tests/parser.rs
 expression: parse.debug_dump()
 input_file: crates/emela-syntax/test_data/parser/ok/spec_external.emel
 ---
-ROOT@0..324
+ROOT@0..317
   FN_DECL@0..62
     ANNOTATION@0..28
       AT@0..1 "@"
@@ -112,7 +112,7 @@ ROOT@0..324
         R_BRACE@152..153 "}"
   NEWLINE@153..154 "\n"
   NEWLINE@154..155 "\n"
-  FN_DECL@155..296
+  FN_DECL@155..289
     ANNOTATION@155..199
       AT@155..156 "@"
       LOWER_NAME@156..164 "external"
@@ -159,45 +159,36 @@ ROOT@0..324
             STRING_QUOTE@242..243 "\""
         R_PAREN@243..244 ")"
     NEWLINE@244..245 "\n"
-    FN_KW@245..247 "fn"
-    WHITESPACE@247..248 " "
-    LOWER_NAME@248..258 "fetch_text"
-    PARAM_LIST@258..271
-      L_PAREN@258..259 "("
-      PARAM@259..270
-        LOWER_NAME@259..262 "url"
-        COLON@262..263 ":"
-        WHITESPACE@263..264 " "
-        PATH_TYPE@264..270
-          PATH@264..270
-            TYPE_NAME@264..270 "String"
-      R_PAREN@270..271 ")"
-    WHITESPACE@271..272 " "
-    RET_TYPE@272..281
-      THIN_ARROW@272..274 "->"
-      WHITESPACE@274..275 " "
-      PATH_TYPE@275..281
-        PATH@275..281
-          TYPE_NAME@275..281 "String"
-    WHITESPACE@281..282 " "
-    USES_CLAUSE@282..296
-      LOWER_NAME@282..286 "uses"
-      WHITESPACE@286..287 " "
-      EFFECT_SET@287..296
-        L_BRACE@287..288 "{"
-        WHITESPACE@288..289 " "
-        PATH@289..294
-          TYPE_NAME@289..294 "Async"
-        WHITESPACE@294..295 " "
-        R_BRACE@295..296 "}"
-  NEWLINE@296..297 "\n"
-  NEWLINE@297..298 "\n"
-  TYPE_DECL@298..323
-    ANNOTATION@298..307
-      AT@298..299 "@"
-      LOWER_NAME@299..307 "external"
-    NEWLINE@307..308 "\n"
-    TYPE_KW@308..312 "type"
-    WHITESPACE@312..313 " "
-    TYPE_NAME@313..323 "Connection"
-  NEWLINE@323..324 "\n"
+    SUSPEND_KW@245..252 "suspend"
+    WHITESPACE@252..253 " "
+    FN_KW@253..255 "fn"
+    WHITESPACE@255..256 " "
+    LOWER_NAME@256..266 "fetch_text"
+    PARAM_LIST@266..279
+      L_PAREN@266..267 "("
+      PARAM@267..278
+        LOWER_NAME@267..270 "url"
+        COLON@270..271 ":"
+        WHITESPACE@271..272 " "
+        PATH_TYPE@272..278
+          PATH@272..278
+            TYPE_NAME@272..278 "String"
+      R_PAREN@278..279 ")"
+    WHITESPACE@279..280 " "
+    RET_TYPE@280..289
+      THIN_ARROW@280..282 "->"
+      WHITESPACE@282..283 " "
+      PATH_TYPE@283..289
+        PATH@283..289
+          TYPE_NAME@283..289 "String"
+  NEWLINE@289..290 "\n"
+  NEWLINE@290..291 "\n"
+  TYPE_DECL@291..316
+    ANNOTATION@291..300
+      AT@291..292 "@"
+      LOWER_NAME@292..300 "external"
+    NEWLINE@300..301 "\n"
+    TYPE_KW@301..305 "type"
+    WHITESPACE@305..306 " "
+    TYPE_NAME@306..316 "Connection"
+  NEWLINE@316..317 "\n"

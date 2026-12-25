@@ -1,3 +1,3 @@
 @external(js, "./http_ffi.mjs", "fetchText")
 @external(wasm, "wasi:http/client", "fetch")
-fn fetch_text(url: String) -> String uses { Async }
+suspend fn fetch_text(url: String) -> String

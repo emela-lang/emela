@@ -1710,7 +1710,7 @@ em_ref em_from_host_bytes(em_bytes r, const char *function) {
  * - A run (`em_root`: main or one test) is a scheduler of fibers on one thread. Jobs run in the
  *   order they are queued. A fiber woken by another (a child that ended, a value put in a Queue) is
  *   queued and runs after the running one suspends.
- * - A suspension starts at a request: an external function that waits not
+ * - A suspension starts at a request: a `suspend fn` external function not
  *   completed in place, or a fiber operation that waits. The request makes a wait (`em_wait`) and sets
  *   `em_suspending`; the frames bubble up, and the driver loop (`em_advance`) attaches the
  *   captured frames to the wait. Waking the wait continues them as a queued job.
@@ -1718,7 +1718,7 @@ em_ref em_from_host_bytes(em_bytes r, const char *function) {
  *   defect landings of the Heap IR unwind it and run the releases. A continuation abandoned while
  *   suspended (the run stalls, the fiber is interrupted) is resumed with it.
  * - Where the host's event loop would wait for timers and I/O (`em_run`), the C event loop runs
- *   (see "external functions that wait and the event loop" below).
+ *   (see "`suspend fn` external functions and the event loop" below).
  * - Nothing makes a fiber yield before it waits (`[task.basic]`). */
 
 enum { EM_VALUE = 0, EM_FAIL = 1, EM_THROW = 2 };
@@ -2172,7 +2172,7 @@ typedef struct em_wait {
   em_ref chain;
   /* Counted through the fiber's handle. */
   em_fiber *fiber;
-  /* EM_WAIT_HOST: the task of the external function that waits (not counted; the task counts
+  /* EM_WAIT_HOST: the task of the `suspend fn` external function (not counted; the task counts
    * the wait). Cancelled when the wait is dropped. */
   em_htask *task;
   /* A wait in a line of the Semaphore or Queue `owner` (counted): `leave` takes it out of the
@@ -2928,9 +2928,9 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
 
 static void em_root_finish(em_root *r, em_input in);
 
-/* ---- External functions that wait and the event loop (spec 12.6) ----
+/* ---- `suspend fn` external functions and the event loop (spec 12.6) ----
  *
- * A task (`em_task`) stands for a call of an external function that waits. The wrapper makes it,
+ * A task (`em_task`) stands for a call of a `suspend fn` external function. The wrapper makes it,
  * calls the host function and then `em_task_end`: a task completed in place gives its value at
  * once (JS: an external function that returns a value that is not a Promise); otherwise the
  * fiber suspends on a wait of its own (EM_WAIT_HOST), which the task counts, and the completion

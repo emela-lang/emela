@@ -8,6 +8,7 @@ with_set: ∀ R, E(f). fn(fn() -> () fails E(f) uses { R }) -> () fails E(f) use
 with_host: fn() -> () uses { Io, ProcessHost, PageHost, Main.External }
 pure: fn() -> ()
 `Marker` ExternalUses { function: "with_marker", added: None }
+`Async` ExternalUses { function: "with_async", added: None }
 `fn() -> () uses { R }` NotImmediate { effects: [], sets: ["R"], required: ExternalCallback { callee: "with_set" } }
 `R` ExternalUses { function: "with_set", added: None }
 --- R

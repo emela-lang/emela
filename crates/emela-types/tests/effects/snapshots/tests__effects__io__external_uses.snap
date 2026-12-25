@@ -1,18 +1,22 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(r#\"\n@external(js, \"./x.mjs\", \"a\")\nfn a() -> () uses { Io }\n\n@external(js, \"./x.mjs\", \"b\")\nfn b() -> () uses { External, ProcessHost }\n\n@external(js, \"./x.mjs\", \"c\")\npure fn c() -> () uses { ProcessHost }\n\n@external(js, \"./x.mjs\", \"d\")\npure fn d() -> () uses {}\n\n@external(js, \"./x.mjs\", \"g\")\npure fn g() -> () uses { Async }\n\n@external(js, \"./x.mjs\", \"e\")\nfn e() -> () uses {}\n\n@external(js, \"./x.mjs\", \"f\")\nfn f() -> () uses { Async }\n\"#)"
+expression: "render_effects(r#\"\n@external(js, \"./x.mjs\", \"a\")\nfn a() -> () uses { Io }\n\n@external(js, \"./x.mjs\", \"b\")\nfn b() -> () uses { External, ProcessHost }\n\n@external(js, \"./x.mjs\", \"c\")\npure fn c() -> () uses { ProcessHost }\n\n@external(js, \"./x.mjs\", \"d\")\npure fn d() -> () uses {}\n\n@external(js, \"./x.mjs\", \"e\")\nfn e() -> () uses {}\n\n@external(js, \"./x.mjs\", \"f\")\nsuspend fn f() -> () uses {}\n\n@external(js, \"./x.mjs\", \"g\")\nsuspend fn g() -> () uses { Async }\n\n@external(js, \"./x.mjs\", \"h\")\nfn h() -> () uses { Async, ProcessHost }\n\n@external(js, \"./x.mjs\", \"i\")\npure fn i() -> () uses { Async }\n\"#)"
 ---
 a: fn() -> () uses { Io, Main.External }
 b: fn() -> () uses { Io, ProcessHost, Main.External }
 c: fn() -> () uses { ProcessHost }
 d: fn() -> ()
-g: fn() -> () uses { Async }
 e: fn() -> ()
 f: fn() -> () uses { Async, Main.External }
+g: fn() -> () uses { Async, Main.External }
+h: fn() -> () uses { Async, ProcessHost, Main.External }
+i: fn() -> () uses { Async }
 `Io` ExternalUses { function: "a", added: Some("Io") }
 `External` ExternalUses { function: "b", added: Some("External") }
 `uses { ProcessHost }` UsesOnPure
 `uses {}` UsesOnPure
-`uses { Async }` UsesOnPure
 `uses {}` ExternalUsesNothing
+`Async` ExternalUses { function: "g", added: None }
+`Async` ExternalUses { function: "h", added: None }
+`uses { Async }` UsesOnPure
 --- R
