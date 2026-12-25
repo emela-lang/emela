@@ -12,6 +12,8 @@ use emela_driver::{
     build, cc_command, run, test,
 };
 
+/// Must end for any number of arguments, also none: the driver reports a profiler that failed only
+/// after the program has ended. `outer(0)` would not end.
 const MAIN: &str = "\
 import Std.Process.{Args, ExitCode, Process, exit_code}
 
@@ -39,7 +41,7 @@ fn main() -> ExitCode {
     args <- Args
     n = args.list().length()
     dbg(fib(n + 20))
-    dbg(outer(n))
+    dbg(outer(n + 1))
     dbg(List.range(0, n).map(|i| i + n))
     dbg(User(name: \"a\").show())
     exit_code(n + 1)
@@ -199,7 +201,7 @@ fn the_program_runs_as_without_the_profiler() {
     assert_eq!(output.stdout, b"");
     assert_eq!(
         String::from_utf8(output.stderr).unwrap(),
-        "17711\n131\n[2, 3]\n\"a\"\n"
+        "17711\n194\n[2, 3]\n\"a\"\n"
     );
     // The command shown is that of the program, not of the profiler.
     let command = started.unwrap();
