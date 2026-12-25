@@ -47,8 +47,17 @@ impl BodyInfer<'_> {
                     list.push(name);
                 }
             };
+            // Async has Io (`[effect.host-access]`), so Io is not listed beside it.
+            let beside_async = self.ty_table.cons.async_io.and_then(|(a, io)| {
+                let has = row
+                    .elems()
+                    .iter()
+                    .any(|e| matches!(e, RowElem::Tag(t) if t.def == a));
+                has.then_some(io)
+            });
             for e in row.elems() {
                 match e {
+                    RowElem::Tag(t) if Some(t.def) == beside_async => {}
                     // A host kind is not an effect (`[effect.host-kind]`).
                     RowElem::Tag(t) if program.is_host_kind(t.def) => {}
                     RowElem::Tag(t)

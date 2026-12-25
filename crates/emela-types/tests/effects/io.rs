@@ -329,6 +329,8 @@ fn asked() {{ twice(|| (use Dice).roll()) }}
 
 fn waited() {{ twice(wait) }}
 
+fn waited_and_rolled() {{ twice(|| wait() + roll()) }}
+
 fn both() {{ twice(|| roll() + (use Dice).roll()) }}
 
 fn captured(d: use Dice) {{ twice(|| d.roll()) }}

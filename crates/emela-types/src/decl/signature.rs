@@ -744,10 +744,18 @@ fn check_bounds(
             TypeKind::Fn {
                 params, ret, uses, ..
             } => {
-                for item in uses.iter().flat_map(|u| &u.items) {
+                let items = || uses.iter().flat_map(|u| &u.items);
+                let has_async = items().any(|item| {
+                    matches!(item.res, Res::Def(d) if program.prelude_def("Async") == Some(d))
+                });
+                for item in items() {
                     let Res::Def(d) = item.res else {
                         continue;
                     };
+                    // Async has Io (`[effect.host-access]`), so Io is not reported beside it.
+                    if has_async && program.prelude_def("Io") == Some(d) {
+                        continue;
+                    }
                     let name = program.defs[d].name.clone();
                     let list = match program.defs[d].kind {
                         DefKind::Effect if !program.is_host_effect(d) => &mut found.callback,

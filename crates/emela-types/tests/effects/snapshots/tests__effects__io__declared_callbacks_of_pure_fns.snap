@@ -16,7 +16,6 @@ old_borrowed: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> 
 reaches: ∀ E(f), E(g), R(g): Immediate. fn(fn() -> Int fails E(f) uses { Io }, fn() -> Int fails E(g) uses { R(g) }) -> Int fails E(f) | E(g) uses { Io, Main.External, R(g) }
 `fn() -> Int uses { Io }` NotPure { effects: ["Io"], caps: [], sets: [], required: Declared { callee: "io", form: Keyword } }
 `fn() -> Int uses { External }` CallbackEffects { effects: ["External"], callee: None, bound_item: true, externals: [] }
-`fn() -> Int uses { Async, Io }` NotPure { effects: ["Io"], caps: [], sets: [], required: Declared { callee: "waits", form: Keyword } }
 `fn() -> Int uses { Async, Io }` NotImmediate { effects: ["Async"], sets: [], required: ExternalCallback { callee: "waits" } }
 `fn() -> Int uses { Db }` CallbackEffects { effects: ["Db"], callee: None, bound_item: true, externals: [] }
 `fn() -> Int uses { R }` NotPure { effects: [], caps: [], sets: ["R"], required: Declared { callee: "set", form: Keyword } }
