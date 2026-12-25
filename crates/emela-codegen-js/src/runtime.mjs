@@ -177,7 +177,7 @@ export function $pause() {
 // where either changes, and an equal with is exhausted once the running fiber has stopped (`$Root#settle`).
 //
 // The rest is found when the host reports that it will deliver no more completions (`$Root#stalled`). Each fiber that
-// waits for an external function gets a defect there. When none does, the defect is raised where the root fiber waits.
+// waits for an external function gets a defect there.
 const $HOST_SWITCHES = 1000;
 const $NOTES = 10;
 
@@ -204,12 +204,83 @@ class $With {
     this.total = 1;
     this.blocked = 0;
     this.ended = false;
-    // `$Fiber#holds` when it began: above it, its body is in a release.
-    this.holds = fiber.holds;
-    // The defect it ends with once it was exhausted, and the release that its body was in then, if it was in one.
+    // The defect it ends with once it was exhausted (`$exhaust`).
     this.defect = undefined;
-    this.held = undefined;
+    this.at = 0;
+    this.carrier = undefined;
   }
+}
+
+// Exhaustions are numbered in the order they were found. A defect and an exhaustion of the code it unwinds are one
+// result: the first is that result, and the other a note on it that names the release it happened in (14.4).
+let $exhaustions = 0;
+
+// `x` (a `$With`, or `$Root#exhaustion` for what no with made) is exhausted with `defect`.
+function $exhaust(x, defect) {
+  x.defect = defect;
+  x.at = ++$exhaustions;
+  // Once it is a note: the defect it is a note on, or the exhaustion whose defect that is.
+  x.carrier = undefined;
+}
+
+// The exhaustions around the running code that are no notes yet, the first one first.
+function $open() {
+  const fiber = $current ?? $outside;
+  const open = [];
+  for (let w = fiber.inner; w !== null; w = w.parent) if (w.defect !== undefined) open.push(w);
+  const outer = fiber.root?.exhaustion;
+  if (outer !== undefined) open.push(outer);
+  return open.filter((x) => x.carrier === undefined).sort((a, b) => a.at - b.at);
+}
+
+function $noteRelease(defect, name, error) {
+  const message = error instanceof Error ? error.message : String(error);
+  defect.message += `\nnote: the release of handler ${name} also failed: ${message}`;
+  if (error?.carries !== undefined) $carry(defect, error.carries);
+}
+
+// The exhaustions `xs` are among the notes of `defect`.
+function $carry(defect, xs) {
+  defect.carries = [...(defect.carries ?? []), ...xs];
+}
+
+// The release of handler `name` ended, after the code inside ended with `thrown` (undefined for a value or an error). An
+// exhaustion found while it waited is a note on the defect that came before. Returns the exhaustion that `thrown`, an
+// interruption, unwinds to, if it does.
+function $released(thrown, name) {
+  if (!(thrown instanceof Error)) return undefined;
+  const open = $open();
+  if (!$isInterrupted(thrown)) {
+    for (const x of open) {
+      if (x.at <= (thrown.after ?? 0)) continue;
+      $noteRelease(thrown, name, x.defect);
+      x.carrier = thrown;
+      $carry(thrown, [x]);
+    }
+    return undefined;
+  }
+  const target = thrown.scope ?? null;
+  if (open.length === 0 || (target !== null && target.defect === undefined)) return undefined;
+  const [first, ...later] = open;
+  for (const x of later) {
+    $noteRelease(first.defect, name, x.defect);
+    x.carrier = first;
+    $carry(first.defect, [x]);
+  }
+  return first;
+}
+
+// What the code that `x` closed ends with, where the code inside ended with `thrown`.
+function $endExhausted(x, thrown) {
+  const { defect, carrier } = x;
+  if (!(thrown instanceof Error)) return defect;
+  if ($isInterrupted(thrown)) {
+    // A note on the defect of an exhaustion of the code around, which the interruption goes on to.
+    return carrier !== undefined && !(carrier instanceof Error) && !carrier.ended ? thrown : defect;
+  }
+  if (thrown.carries?.includes(x)) return thrown;
+  $noteRelease(defect, thrown.release ?? "Tasks", $foreign(thrown));
+  return defect;
 }
 
 export function $withBegin() {
@@ -229,7 +300,7 @@ export function $withEnd(w) {
   fiber.pending = fiber.pending.filter((s) => s !== w);
   fiber.unwinds.delete(w);
   if (w.defect !== undefined) {
-    w.defect.held = w.held;
+    w.defect.with = w;
     throw w.defect;
   }
 }
@@ -294,6 +365,8 @@ class $Root {
     this.done = done;
     this.over = false;
     $roots.add(this);
+    // In a run of `$sync`: what it was exhausted with, for a wait for what no with made (`$exhaust`).
+    this.exhaustion = undefined;
     // Jobs waiting to run (`{ fiber, run }`), undefined once taken, and whether the queue is being drained.
     this.queue = [];
     this.running = false;
@@ -421,15 +494,14 @@ class $Root {
   exhaust(w) {
     const before = this.waits.size;
     if (w.defect === undefined) {
-      w.defect = $exhausted("deadlock", this.waiting(w), w.fiber);
-      w.held = w.fiber.release(w.holds);
+      $exhaust(w, $exhausted("deadlock", this.waiting(w), w.fiber));
       w.fiber.interrupt(w);
     }
     if (this.waits.size === before) this.cut((wait) => wait.fiber.inside(w));
   }
 
   // The host will deliver no more completions while something still waits (global exhaustion). Each fiber that waits for
-  // an external function gets the defect there. When none does, the root fiber gets it where it waits.
+  // an external function gets the defect there. When none does, no code is left that anything can continue.
   hostDone() {
     const waits = this.waiting(null);
     // Made before any of them continues, so each lists all of them.
@@ -446,11 +518,7 @@ class $Root {
         wait.controller?.abort();
         wait.wake("throw", defect);
       }
-      if (hosts.length === 0) {
-        const wait = this.main.wait;
-        if (wait === null || wait.closing) this.interrupt();
-        else wait.wake("throw", $exhausted("deadlock", waits, this.main, true));
-      }
+      if (hosts.length === 0) this.interrupt();
     } finally {
       this.running = false;
     }
@@ -559,8 +627,6 @@ class $Fiber {
     // Once it ended: `{ ok, value }`, and the cause (a `$Cause`, or null when it returned a value).
     this.result = undefined;
     this.cause = null;
-    // The defect of the exhaustion that closed it.
-    this.exhausted = undefined;
     // Called once when it ends.
     this.watchers = [];
     root.fibers.add(this);
@@ -597,11 +663,6 @@ class $Fiber {
       : $isInterrupted(value)
         ? new $Cause($CAUSE_INTERRUPT, undefined)
         : new $Cause($CAUSE_DIE, value);
-    if (this.cause?.kind === $CAUSE_INTERRUPT && this.scope !== null) {
-      for (let w = this.scope.with; w !== null && this.exhausted === undefined; w = w.parent) {
-        this.exhausted = w.defect?.message;
-      }
-    }
     this.wait = null;
     this.root.fibers.delete(this);
     if (this.scope === null) {
@@ -650,14 +711,6 @@ class $Fiber {
   inside(w) {
     for (let v = this.inner; v !== null; v = v.parent) if (v === w) return true;
     return false;
-  }
-
-  // What the notes call the release it runs, or undefined when it runs none (`holds` came before the with that asks).
-  release(holds) {
-    if (this.place !== null) return this.place.release(0);
-    if (this.holds <= holds) return undefined;
-    if (this.waiting !== null) return "the release of handler Task.Background";
-    return this.wait?.target instanceof $Generator ? "the release of handler Generator" : "a release";
   }
 
   // Whether an interruption is to be delivered at the next suspension point: one is pending, or one delivered
@@ -844,12 +897,12 @@ export function $sync(result) {
     root.halted = true;
   };
   outer.place = fiber;
-  let exhausted;
   try {
     root.schedule(fiber, () => $step(fiber, result, "next", undefined));
     if (out === undefined) {
       // It waits for what no with around it made (a time of TestClock): no one can continue it.
-      exhausted = $exhausted("deadlock", root.waiting(null), fiber);
+      root.exhaustion = { ended: false };
+      $exhaust(root.exhaustion, $exhausted("deadlock", root.waiting(null), fiber));
       // Each round cuts short the releases left suspended, so this ends.
       while (out === undefined && root.waits.size > 0) root.interrupt();
     }
@@ -861,17 +914,12 @@ export function $sync(result) {
   for (const w of [...fiber.pending, ...fiber.unwinds]) if (w instanceof $With && !w.ended) outer.unwinds.add(w);
   // The bodies of generators that have not ended.
   $move(root, outer.root, () => true);
-  if (exhausted !== undefined) throw $withRelease(exhausted, out?.ok === false ? out.value : undefined);
+  if (root.exhaustion !== undefined) {
+    root.exhaustion.ended = true;
+    throw $endExhausted(root.exhaustion, out?.ok === false ? out.value : undefined);
+  }
   if (!out.ok) throw out.value;
   return out.value;
-}
-
-// `exhausted`, with a note on the defect `error` of a release that ran after it, if there is one.
-function $withRelease(exhausted, error) {
-  if (error !== undefined && !$isInterrupted(error)) {
-    exhausted.message += `\nnote: a release also failed: ${$foreign(error).message}`;
-  }
-  return exhausted;
 }
 
 // A request to the scheduler (`Permits`, `offer`, `take`) inside a non-suspending function
@@ -1153,6 +1201,7 @@ export function* $scope(body, background = false) {
     }
   }
   const first = scope.first;
+  $released(first === undefined || background ? (ok ? undefined : value) : first.value, background ? "Task.Background" : "Tasks");
   // A defect of `on_failure` is a defect of the release of the background (11.3, 14.4).
   if (background && first !== undefined) throw $releaseDefect(ok ? undefined : value, first.value, "Task.Background");
   if (background) {
@@ -1183,16 +1232,14 @@ export function $fork(scope, f) {
 }
 
 // `Task.join(h)` (11.6). A task that failed or was interrupted has unwound its whole group, so a joiner that sees it
-// (only while it runs a release) unwinds as interrupted. A task that an exhaustion closed ended with that defect, which
-// the joiner gets again.
+// (only while it runs a release) unwinds as interrupted.
 export function $join(h) {
   return new $FiberRequest(
     (_, wake) =>
       h.watch(wake, () => {
         const cause = h.cause;
         if (cause === null) return { mode: "next", value: h.result.value };
-        const { exhausted } = h;
-        return { mode: "throw", value: exhausted === undefined ? new $Interrupted() : new $Defect(exhausted) };
+        return { mode: "throw", value: new $Interrupted() };
       }),
     "join",
     h.scope,
@@ -1742,7 +1789,9 @@ export function $hold() {
   return fiber;
 }
 
-export function $unhold(fiber) {
+// The end of that release, of handler `name`. `thrown` is as in `$releaseDefect`.
+export function $unhold(fiber, thrown, name) {
+  $released(thrown, name);
   if (fiber !== null) fiber.holds--;
 }
 
@@ -1754,19 +1803,26 @@ export function $unhold(fiber) {
 // If the body already ended in a defect, that first defect stays the result and the release's defect is added to
 // its message as a note. Otherwise the release's defect becomes the result (14.4).
 //
-// The defect of an exhausted with (`$withEnd`) came before the defects of the releases that ran after it, which are its
-// notes. One found while a release waited came after what the body ended with.
+// The same holds for the defect of an exhaustion, which the interruption `thrown` unwinds to: it is the first defect, and
+// the release's defect its note.
 export function $releaseDefect(thrown, error, name) {
-  if (thrown === undefined || $isInterrupted(thrown)) return error;
-  if (name === $WITH_END) {
-    if (error.held === undefined) return $withRelease(error, thrown);
-    if (thrown instanceof Error) thrown.message += `\nnote: ${error.held} also failed: ${error.message}`;
-    return thrown;
+  if (name === $WITH_END) return $endExhausted(error.with, thrown);
+  const exhausted = $released(thrown, name);
+  const failed = !$isInterrupted(error);
+  if (thrown === undefined || $isInterrupted(thrown)) {
+    if (!failed) return error;
+    if (exhausted !== undefined) {
+      $noteRelease(exhausted.defect, name, $foreign(error));
+      return thrown;
+    }
+    if (error instanceof Error) {
+      // For an exhaustion that came before it (`$endExhausted`).
+      error.release ??= name;
+      error.after = $open().at(-1)?.at ?? error.after;
+    }
+    return error;
   }
-  if (thrown instanceof Error && !$isInterrupted(error)) {
-    const message = error instanceof Error ? error.message : String(error);
-    thrown.message += `\nnote: the release of handler ${name} also failed: ${message}`;
-  }
+  if (thrown instanceof Error && failed) $noteRelease(thrown, name, error);
   return thrown;
 }
 

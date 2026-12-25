@@ -74,7 +74,7 @@ function* main() {
     } catch ($e) {
       throw $releaseDefect($t0, $e, "A");
     } finally {
-      $unhold($t1);
+      $unhold($t1, $t0, "A");
     }
   }
 }

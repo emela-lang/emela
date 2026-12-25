@@ -1,0 +1,218 @@
+# The releases that run while an exhausted with closes, and those that were waiting when it was found. The
+# first defect is the result; every later one is a note that names its release, in the order in which they
+# happened (`[dyn.defect]`).
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Breaks(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { panic("the release of #{self.name}") }
+}
+
+handler Failing(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { panic("the release of #{self.name}") }
+}
+
+## Waits in its release for what nothing gives.
+handler Waits(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    print("waits")
+    print("got #{take(self.q)}")
+  }
+}
+
+## The wait of its release is in a task, whose interruption it does not see.
+handler Forgets(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    with bg = Task.Background(on_failure: |_| print("failed")) {
+      bg.start(|| {
+        _ = take(self.q)
+        ()
+      })
+    }
+    print("forgot")
+  }
+}
+
+handler Late(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    with Forgets(self.q) { () }
+    panic("late")
+  }
+}
+
+## Its release opens a handler whose release waits, and has a defect of its own.
+handler Nests(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    with Waits(self.q) { panic("inside") }
+  }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> panic("closed") } }
+
+fn show(name: String, f: fn() -> Int uses { Async }) -> () uses { Async } {
+  Exit.attempt(f) match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+fn one() -> Int uses { Async } { with d = Queue[Int](1), Breaks("one") { take(d) } }
+
+fn several() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("first") {
+    with Failing("second") {
+      with Breaks("third") { take(d) }
+    }
+  }
+}
+
+## The releases of two tasks.
+fn of_tasks() -> Int uses { Async } {
+  with d = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Breaks("a") { take(d) })
+    tasks.start(|| with Failing("b") { take(d) })
+    take(d)
+  }
+}
+
+## The body ended with a value, then a release waits, and the next fails.
+fn after_value() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("next") {
+    with Waits(d) { 1 }
+  }
+}
+
+## The body ended with a defect: the exhaustion is a note, and it came before the next one.
+fn after_defect() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("next") {
+    with Waits(d) { panic("the body") }
+  }
+}
+
+## A release failed before the one that waits.
+fn after_release() -> Int uses { Async } {
+  with d = Queue[Int](1), Failing("last") {
+    with Waits(d) {
+      with Breaks("before") { 1 }
+    }
+  }
+}
+
+## Two that wait: the with is exhausted once.
+fn two_wait() -> Int uses { Async } {
+  with d = Queue[Int](1) {
+    with Waits(d) {
+      with Waits(d) { panic("the body") }
+    }
+  }
+}
+
+fn forgets() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("next") {
+    with Forgets(d) { panic("the body") }
+  }
+}
+
+## The same, and then its release fails.
+fn forgets_and_fails() -> Int uses { Async } {
+  with d = Queue[Int](1) {
+    with Late(d) { 1 }
+  }
+}
+
+fn nested() -> Int uses { Async } {
+  with d = Queue[Int](1) {
+    with Nests(d) { panic("the body") }
+  }
+}
+
+## The release of the group waits for a task, whose release waits.
+fn of_group() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("next"), tasks = Tasks {
+    tasks.start(|| with Waits(d) { 1 })
+    tasks.start(|| 1).join()
+    panic("the body")
+  }
+}
+
+fn of_background() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("next"), bg = Task.Background(on_failure: |_| print("failed")) {
+    bg.start(|| {
+      _ = take(d)
+      ()
+    })
+    panic("the body")
+  }
+}
+
+## The with outside is exhausted while a with inside, exhausted before, closes.
+fn outside() -> Int uses { Async } {
+  with q = Queue[Int](1), Breaks("out") {
+    with d = Queue[Int](1), Breaks("in") {
+      with Waits(q) { take(d) }
+    }
+  }
+}
+
+## The other way round.
+fn inside() -> Int uses { Async } {
+  with q = Queue[Int](1), Breaks("out") {
+    with d = Queue[Int](1), Breaks("in") {
+      with Waits(d) { take(q) }
+    }
+  }
+}
+
+## In a call in place.
+fn in_place() -> Int {
+  with d = Queue[Int](1), Breaks("next") {
+    with Waits(d) { panic("the body") }
+  }
+}
+
+fn in_place_closes() -> Int {
+  with d = Queue[Int](1), Breaks("first") {
+    with Failing("second") { take(d) }
+  }
+}
+
+fn main() {
+  show("one", || one())
+  show("several", || several())
+  show("of tasks", || of_tasks())
+  show("after value", || after_value())
+  show("after defect", || after_defect())
+  show("after release", || after_release())
+  show("two wait", || two_wait())
+  show("forgets", || forgets())
+  show("forgets and fails", || forgets_and_fails())
+  show("nested", || nested())
+  show("of group", || of_group())
+  show("of background", || of_background())
+  show("outside", || outside())
+  show("inside", || inside())
+  show("in place", || in_place())
+  show("in place closes", || in_place_closes())
+}

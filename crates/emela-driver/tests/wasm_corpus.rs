@@ -92,6 +92,12 @@ const SKIPPED: &[Skipped] = &[
         ],
     },
     Skipped {
+        feature: "exhaustion with releases that fail",
+        reason: "the defect of a release replaces the interruption",
+        expected_failures: &["defect: the release of one"],
+        programs: &["exhaustion_notes"],
+    },
+    Skipped {
         feature: "exhaustion: tasks switch only when they wait",
         reason: "tasks still yield for fairness",
         expected_failures: &["b 0\na 20000\n", "b 0\nc 0\nd 0\n"],

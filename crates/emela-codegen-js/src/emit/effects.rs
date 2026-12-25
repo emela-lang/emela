@@ -170,7 +170,7 @@ impl Emitter<'_> {
     ///   } catch ($e) {
     ///     throw $releaseDefect($t0, $e, "Pool");
     ///   } finally {
-    ///     $unhold($t1);
+    ///     $unhold($t1, $t0, "Pool");
     ///   }
     /// }
     /// ```
@@ -217,7 +217,7 @@ impl Emitter<'_> {
             self.line("} finally {");
             if let Some(h) = hold {
                 let f = self.rt("$unhold");
-                self.line(&format!("  {f}({h});"));
+                self.line(&format!("  {f}({h}, {thrown}, {handler});"));
             }
             self.line("}");
             self.indent -= 1;

@@ -1364,58 +1364,84 @@ void em_debug_print(em_ref s) {
 
 /* ---- Defects ---- */
 
+static em_ref em_stamped(em_ref d);
+
 void em_raise(em_ref msg) {
+  em_dup(msg);
+  msg = em_stamped(msg);
   if (em_defect == NULL) {
-    em_dup(msg);
     em_defect = msg;
     return;
   }
   /* A release failing while a defect unwinds (spec 14.4): a note of the first one. */
   em_ref first = em_defect;
-  em_dup(msg);
   em_defect = msg;
   em_defect_resume(first);
 }
 
-/* The locations of failed asserts (spec 13.2): static Strings, numbered from 1 in the order they
- * were first raised. A defect's `aux` holds the number of its location above the
- * self-reference bit, so that the location travels with the defect through `defect_take`, a note
- * and `defect_resume`, however many defects nested cleanups take and restore. */
-static em_ref *em_locations = NULL;
-static uint32_t em_location_count = 0;
+/* What a defect carries besides its message. Its `aux` holds the number of its mark, from 1, above the
+ * two flags, so that the mark travels with the defect through `defect_take`, a note and
+ * `defect_resume`, however many defects nested cleanups take and restore. */
+typedef struct em_mark {
+  /* The location of a failed assert (spec 13.2), a static String, or NULL. */
+  em_ref location;
+  /* For the notes of an exhaustion (`em_exhaustion`): the number of the last one that was found before
+   * the defect was raised in the code it closes, or 0, and then the handler (a String, counted) whose
+   * release raised it, or NULL. */
+  uint32_t after;
+  em_ref release;
+  /* The number of an exhaustion that is among its notes, or 0, and the mark with the others. */
+  uint32_t carries, prev;
+} em_mark;
+
+/* Numbered from 1 in the order they were made. One with only a location is made once. */
+static em_mark *em_marks = NULL;
+static uint32_t em_mark_count = 0;
 
 #define EM_AUX_SELF_REFERENCE 1u
 /* The defect of a global exhaustion (`em_root_host_done`). */
 #define EM_AUX_GLOBAL 2u
-#define EM_AUX_LOCATION(aux) ((aux) >> 2)
+#define EM_AUX_MARK(aux) ((aux) >> 2)
+
+static uint32_t em_mark_new(em_mark m) {
+  em_mark *grown = realloc(em_marks, (em_mark_count + 1) * sizeof *em_marks);
+  if (grown == NULL) em_out_of_memory();
+  em_marks = grown;
+  em_marks[em_mark_count++] = m;
+  return em_mark_count;
+}
+
+static em_mark em_mark_of(em_ref d) {
+  uint32_t n = EM_AUX_MARK(d->hdr.u.h.aux);
+  return n == 0 ? (em_mark){0} : em_marks[n - 1];
+}
+
+/* `d` (taken) with the mark `n`. A new string, so that marking it cannot affect another use of the message. */
+static em_ref em_marked(em_ref d, uint32_t n) {
+  em_ref out = em_str_from(EM_STR_BYTES(d), EM_STR_LEN(d));
+  out->hdr.u.h.aux = n << 2 | (d->hdr.u.h.aux & 3);
+  em_drop(d);
+  return out;
+}
 
 void em_raise_at(em_ref msg, em_ref at) {
   uint32_t n = 0;
-  for (uint32_t i = 0; i < em_location_count; i++) {
-    if (em_locations[i] == at) {
+  for (uint32_t i = 0; i < em_mark_count; i++) {
+    em_mark m = em_marks[i];
+    if (m.location == at && m.after == 0 && m.carries == 0) {
       n = i + 1;
       break;
     }
   }
-  if (n == 0) {
-    em_ref *grown = realloc(em_locations, (em_location_count + 1) * sizeof *em_locations);
-    if (grown == NULL) em_out_of_memory();
-    em_locations = grown;
-    em_locations[em_location_count++] = at;
-    n = em_location_count;
-  }
-  /* A new string, so that marking it cannot affect another use of the message. */
-  em_ref d = em_str_from(EM_STR_BYTES(msg), EM_STR_LEN(msg));
-  d->hdr.u.h.aux = n << 2;
+  if (n == 0) n = em_mark_new((em_mark){.location = at});
+  em_dup(msg);
+  em_ref d = em_marked(msg, n);
   em_raise(d);
   em_drop(d);
 }
 
 /* The location of the defect `d` (a static String), or NULL. */
-static em_ref em_defect_location(em_ref d) {
-  uint32_t n = EM_AUX_LOCATION(d->hdr.u.h.aux);
-  return n == 0 ? NULL : em_locations[n - 1];
-}
+static em_ref em_defect_location(em_ref d) { return em_mark_of(d).location; }
 
 void em_raise_cstr(const char *msg) {
   em_ref s = em_str_cstr(msg);
@@ -1429,14 +1455,34 @@ static void em_raise_take(em_ref d) {
   em_drop(d);
 }
 
+/* An exhaustion: of a with (`em_with`), or of a run or a call in place, for a wait for what no with
+ * made. A defect and an exhaustion of the code it unwinds are one result: the first is that result, and
+ * the other a note on it that names the release it happened in (`$exhaust`). */
+typedef struct em_exhaustion {
+  /* What the code it closes ends with (counted), or NULL. */
+  em_ref defect;
+  /* They are numbered from 1 in the order they were found. */
+  uint32_t at;
+  /* It is a note, and if it is one on the defect of another exhaustion, the number of that one. */
+  bool noted;
+  uint32_t onto;
+} em_exhaustion;
+
+static uint32_t em_exhaustions = 0;
+
+/* Takes `defect`. */
+static void em_exhaust(em_exhaustion *x, em_ref defect) {
+  *x = (em_exhaustion){.defect = defect, .at = ++em_exhaustions};
+}
+
 /* A cleanup runs because of a defect, which `em_defect_take` keeps meanwhile. `em_fiber_with_end`
  * looks at it, which nothing separates from the take of its own with. */
 static bool em_dying = false;
-/* `em_fiber_with_end` raised the defect of an exhaustion after a defect of the code inside:
- * the exhaustion came first, or, with `em_ending_held`, while that release waited. */
+/* `em_fiber_with_end` raised the defect of this exhaustion while its code unwound. */
 static bool em_ending = false;
-static const char *em_ending_held = NULL;
-static em_ref em_with_note(em_ref exhausted, em_ref later);
+static em_exhaustion em_ending_as;
+static em_ref em_end_exhausted(const em_exhaustion *x, em_ref thrown);
+static void em_release_ended(em_ref thrown, em_ref error, em_ref name);
 
 em_ref em_defect_take(void) {
   em_dying = true;
@@ -1449,44 +1495,18 @@ em_ref em_defect_take(void) {
 void em_defect_resume(em_ref d) {
   em_ref later = em_defect;
   em_dying = false;
-  em_defect = d;
-  if (later == NULL) return;
-  bool ending = em_ending;
-  em_ending = false;
-  /* Unwinding as interrupted: a defect of the cleanup replaces the interruption, and so does an
-   * interruption (a suspend operation of a release dropped). Unwinding a defect: an
-   * interruption of the cleanup is no note (spec 14.4). */
-  if (em_is_interrupted(d)) {
-    em_drop(d);
-    em_defect = later;
-    return;
-  }
-  if (em_is_interrupted(later)) {
-    em_drop(later);
-    return;
-  }
-  if (ending && em_ending_held == NULL) {
-    em_defect = em_with_note(later, d);
-    return;
-  }
-  em_buf b = {NULL, 0, 0};
-  em_buf_put(&b, EM_STR_BYTES(d), EM_STR_LEN(d));
-  if (ending) {
-    em_buf_puts(&b, "\nnote: ");
-    em_buf_puts(&b, em_ending_held);
-  } else {
-    em_buf_puts(&b, "\nnote: the release of handler ");
-    if (em_last_retired != NULL) {
-      em_buf_put(&b, EM_STR_BYTES(em_last_retired), EM_STR_LEN(em_last_retired));
+  em_defect = NULL;
+  if (em_ending) {
+    if (later == NULL) {
+      em_defect = d;
+      return;
     }
+    em_ending = false;
+    em_drop(later);
+    em_defect = em_end_exhausted(&em_ending_as, d);
+    return;
   }
-  em_buf_puts(&b, " also failed: ");
-  em_buf_put(&b, EM_STR_BYTES(later), EM_STR_LEN(later));
-  em_defect = em_buf_finish(&b);
-  /* The note keeps the first defect's self-reference marker (spec 5.6) and location (`aux`). */
-  em_defect->hdr.u.h.aux = d->hdr.u.h.aux;
-  em_drop(d);
-  em_drop(later);
+  em_release_ended(d, later, em_last_retired);
 }
 
 void em_retire(em_ref handler, em_ref name) {
@@ -2200,12 +2220,8 @@ typedef struct em_with {
   /* The fibers inside it, and how many of them wait for what was made inside it. */
   size_t total, blocked;
   bool ended;
-  /* `em_fiber::holds` when it began: above it, its body is in a release. */
-  int holds;
-  /* The defect it ends with once it was exhausted (counted), and the release its body was in then, or
-   * NULL. */
-  em_ref defect;
-  const char *held;
+  /* With the defect it ends with, once it was exhausted. */
+  em_exhaustion exhaustion;
 } em_with;
 
 struct em_fiber {
@@ -2241,8 +2257,6 @@ struct em_fiber {
   /* Once ended: how (a child's value is `Any`, a reference). */
   em_input result;
   em_ref cause;
-  /* The defect of the exhaustion that closed it (counted), or NULL. */
-  em_ref exhausted;
   em_vec watchers;
 };
 
@@ -2581,7 +2595,6 @@ static void em_fiber_fin(em_ref o) {
   }
   if (f->ended) em_input_drop(f->result);
   em_drop(f->cause);
-  em_drop(f->exhausted);
   for (size_t i = 0; i < f->watchers.len; i++) {
     em_watch *watch = f->watchers.items[i];
     em_wait_unref(watch->w);
@@ -2595,6 +2608,19 @@ static void em_fiber_fin(em_ref o) {
 
 /* Stands for the running fiber in code that no run steps (`$outside`). */
 static em_fiber em_outside;
+
+static em_fiber *em_running(void) { return em_cur != NULL ? em_cur : &em_outside; }
+
+/* The runs (`em_fiber_scope_sync`) and the calls (`em_sync_leave`) in place that are exhausted, the
+ * innermost first. */
+typedef struct em_place {
+  em_exhaustion exhaustion;
+  /* The run whose code it is. */
+  em_root *root;
+  struct em_place *outer;
+} em_place;
+
+static em_place *em_places = NULL;
 
 static void em_unwinds_add(em_fiber *f, em_target *t) {
   if (!em_vec_has(&f->unwinds, t)) em_vec_push(&f->unwinds, t);
@@ -2670,16 +2696,13 @@ static em_input em_watch_settle(em_fiber *c, int verb, int32_t repr) {
   em_ref cause = c->cause;
   switch (verb) {
     /* A task that failed or was interrupted has unwound its whole group, so a joiner that sees
-     * it (only while it runs a release) unwinds as interrupted (`[task.cause]`). A task that an
-     * exhaustion closed ended with that defect, which the joiner gets again. */
+     * it (only while it runs a release) unwinds as interrupted (`[task.cause]`). */
     case EM_VERB_JOIN:
       if (cause == NULL) {
         em_dup(c->result.value.p);
         return em_in_value(em_unbox(c->result.value.p, repr), repr == EM_REPR_REF);
       }
-      if (c->exhausted == NULL) return em_in_ref(EM_THROW, em_interrupted_new(NULL));
-      em_dup(c->exhausted);
-      return em_in_ref(EM_THROW, c->exhausted);
+      return em_in_ref(EM_THROW, em_interrupted_new(NULL));
     default:
       return em_in_value(em_zero(), false);
   }
@@ -2697,12 +2720,6 @@ static void em_fiber_finish(em_fiber *f, em_input in) {
   }
   f->ended = true;
   f->cause = em_cause_of(in);
-  if (f->cause != NULL && f->cause->slots[0].i == EM_CAUSE_INTERRUPT && f->scope != NULL) {
-    for (em_with *w = f->scope->with; w != NULL && f->exhausted == NULL; w = w->parent) {
-      f->exhausted = w->defect;
-    }
-    em_dup(f->exhausted);
-  }
   f->wait = NULL;
   if (f->scope == NULL) {
     f->result = em_in_value(em_zero(), false);
@@ -3987,23 +4004,13 @@ static size_t em_waits_len(em_root *r) {
   return n;
 }
 
-/* What the notes call the release that the body of `w` is in, or NULL (`$Fiber#release`). */
-static const char *em_releasing(em_with *w) {
-  em_fiber *f = w->target.fiber;
-  int holds = w->holds;
-  for (; f->place != NULL; f = f->place) holds = 0;
-  if (f->holds <= holds) return NULL;
-  return f->waiting != NULL ? "the release of handler Task.Background" : "a release";
-}
-
 /* Closes the code inside the exhausted with: its body is interrupted, and the releases of its items close
  * the rest. What is left when that moves nothing waits in releases, which are cut short
  * (`$Root#exhaust`). */
 static void em_root_exhaust(em_root *r, em_with *w) {
   size_t before = em_waits_len(r);
-  if (w->defect == NULL) {
-    w->defect = em_exhausted(r, "deadlock", NULL, w, w->target.fiber);
-    w->held = em_releasing(w);
+  if (w->exhaustion.defect == NULL) {
+    em_exhaust(&w->exhaustion, em_exhausted(r, "deadlock", NULL, w, w->target.fiber));
     em_interrupt_fiber(w->target.fiber, &w->target);
   }
   if (em_waits_len(r) == before) em_root_cut(r, w);
@@ -4013,9 +4020,7 @@ static void em_root_exhaust(em_root *r, em_with *w) {
 static void em_root_host_done(em_root *r) {
   /* The waits for the host (counted), and the defect of each, which lists all of them. */
   em_vec hosts = {NULL, 0, 0}, defects = {NULL, 0, 0};
-  em_wait *wait = NULL;
   for (em_wait *w = r->first_wait; w != NULL; w = w->next) {
-    if (w->fiber == r->main) wait = w;
     if (w->task == NULL || !em_listed(w, NULL)) continue;
     em_ref defect = em_exhausted(r, "the host will not complete", w->task->function, NULL, r->main);
     defect->hdr.u.h.aux = EM_AUX_GLOBAL;
@@ -4031,13 +4036,7 @@ static void em_root_host_done(em_root *r) {
     em_cont(w, em_in_ref(EM_THROW, defects.items[i]));
     em_wait_unref(w);
   }
-  if (hosts.len == 0 && (wait == NULL || wait->closing)) {
-    em_root_interrupt(r);
-  } else if (hosts.len == 0) {
-    em_ref defect = em_exhausted(r, "deadlock", NULL, NULL, r->main);
-    defect->hdr.u.h.aux = EM_AUX_GLOBAL;
-    em_cont(wait, em_in_ref(EM_THROW, defect));
-  }
+  if (hosts.len == 0) em_root_interrupt(r);
   em_vec_free(&hosts);
   em_vec_free(&defects);
   r->running = false;
@@ -4127,27 +4126,185 @@ void em_run(em_word (*entry)(void), int32_t repr) {
   em_root_cur = prev;
 }
 
-/* The defect `exhausted`, with a note on the defect `later` of a release that ran after it. Takes
- * both. */
-static em_ref em_with_note(em_ref exhausted, em_ref later) {
+/* The exhaustions around the running code that are no notes yet, the first one first. */
+static em_vec em_open_exhaustions(void) {
+  em_vec open = {NULL, 0, 0};
+  if (em_exhaustions == 0) return open;
+  em_fiber *f = em_running();
+  for (em_with *w = f->inner; w != NULL; w = w->parent) em_vec_push(&open, &w->exhaustion);
+  for (em_place *p = em_places; p != NULL; p = p->outer) {
+    if (p->root == f->root) em_vec_push(&open, &p->exhaustion);
+  }
+  size_t n = 0;
+  for (size_t i = 0; i < open.len; i++) {
+    em_exhaustion *x = open.items[i];
+    if (x->defect == NULL || x->noted) continue;
+    size_t at = n++;
+    for (; at > 0 && ((em_exhaustion *)open.items[at - 1])->at > x->at; at--) {
+      open.items[at] = open.items[at - 1];
+    }
+    open.items[at] = x;
+  }
+  open.len = n;
+  return open;
+}
+
+/* The defect `d` (taken), marked if it is raised in code that an exhaustion closes. */
+static em_ref em_stamped(em_ref d) {
+  if (em_exhaustions == 0 || em_is_interrupted(d)) return d;
+  em_vec open = em_open_exhaustions();
+  if (open.len > 0) {
+    em_mark m = em_mark_of(d);
+    m.after = ((em_exhaustion *)open.items[open.len - 1])->at;
+    m.release = NULL;
+    d = em_marked(d, em_mark_new(m));
+  }
+  em_vec_free(&open);
+  return d;
+}
+
+/* The defect `d` (taken) that has the exhaustion `at` among its notes. */
+static em_ref em_carry(em_ref d, uint32_t at) {
+  em_mark m = em_mark_of(d);
+  em_dup(m.release);
+  m.prev = EM_AUX_MARK(d->hdr.u.h.aux);
+  m.carries = at;
+  return em_marked(d, em_mark_new(m));
+}
+
+/* The defect `d` (taken) with a note on `error` (borrowed), the defect of the release of `name`. */
+static em_ref em_note_release(em_ref d, em_ref name, em_ref error) {
   em_buf b = {NULL, 0, 0};
-  em_buf_put(&b, EM_STR_BYTES(exhausted), EM_STR_LEN(exhausted));
-  em_buf_puts(&b, "\nnote: a release also failed: ");
-  em_buf_put(&b, EM_STR_BYTES(later), EM_STR_LEN(later));
-  em_ref defect = em_buf_finish(&b);
-  em_drop(exhausted);
-  em_drop(later);
+  em_buf_put(&b, EM_STR_BYTES(d), EM_STR_LEN(d));
+  em_buf_puts(&b, "\nnote: the release of handler ");
+  if (name != NULL) em_buf_put(&b, EM_STR_BYTES(name), EM_STR_LEN(name));
+  em_buf_puts(&b, " also failed: ");
+  em_buf_put(&b, EM_STR_BYTES(error), EM_STR_LEN(error));
+  em_ref out = em_buf_finish(&b);
+  /* The note keeps the first defect's self-reference marker (spec 5.6) and mark (`aux`). */
+  out->hdr.u.h.aux = d->hdr.u.h.aux;
+  em_drop(d);
+  for (em_mark m = em_mark_of(error); m.carries != 0; m = em_marks[m.prev - 1]) {
+    out = em_carry(out, m.carries);
+    if (m.prev == 0) break;
+  }
+  return out;
+}
+
+/* The release of handler `name` ended, after the code inside ended with `*thrown` (NULL for a value or
+ * an error). An exhaustion found while it waited is a note on the defect that came before. Returns the
+ * exhaustion that `*thrown`, an interruption, unwinds to, if it does (`$released`). */
+static em_exhaustion *em_released(em_ref *thrown, em_ref name) {
+  if (*thrown == NULL || em_exhaustions == 0) return NULL;
+  em_vec open = em_open_exhaustions();
+  em_exhaustion *first = NULL;
+  if (!em_is_interrupted(*thrown)) {
+    for (size_t i = 0; i < open.len; i++) {
+      em_exhaustion *x = open.items[i];
+      if (x->at <= em_mark_of(*thrown).after) continue;
+      *thrown = em_carry(em_note_release(*thrown, name, x->defect), x->at);
+      x->noted = true;
+    }
+  } else if (open.len > 0) {
+    em_ref target = (*thrown)->slots[0].p;
+    if (target == NULL ||
+        (target->hdr.desc == &em_desc_with && em_with_of(target)->exhaustion.defect != NULL)) {
+      first = open.items[0];
+      for (size_t i = 1; i < open.len; i++) {
+        em_exhaustion *x = open.items[i];
+        first->defect = em_carry(em_note_release(first->defect, name, x->defect), x->at);
+        x->noted = true;
+        x->onto = first->at;
+      }
+    }
+  }
+  em_vec_free(&open);
+  return first;
+}
+
+/* Leaves in `em_defect` what a with ends with whose code inside ended with `thrown` (NULL for a value or
+ * an error) and whose release of handler `name` ended with `error` (NULL for a value). Takes both
+ * (`$releaseDefect`). */
+static void em_release_ended(em_ref thrown, em_ref error, em_ref name) {
+  em_exhaustion *exhausted = em_released(&thrown, name);
+  em_defect = thrown;
+  bool interrupted = thrown != NULL && em_is_interrupted(thrown);
+  if (error == NULL) {
+    /* The release itself raised it: named for an exhaustion that came before (`em_end_exhausted`). */
+    if (thrown == NULL || interrupted) return;
+    uint32_t n = EM_AUX_MARK(thrown->hdr.u.h.aux);
+    if (n == 0 || em_marks[n - 1].after == 0 || em_marks[n - 1].release != NULL) return;
+    em_dup(name);
+    em_marks[n - 1].release = name;
+    return;
+  }
+  if (thrown == NULL) {
+    em_defect = error;
+    return;
+  }
+  /* Unwinding as interrupted: a defect of the cleanup replaces the interruption, and so does an
+   * interruption (a suspend operation of a release dropped). An interruption to the end of an
+   * exhausted with goes on, and the defect is a note on the one the with ends with. Unwinding a
+   * defect: an interruption of the cleanup is no note (spec 14.4). */
+  if (em_is_interrupted(error)) {
+    em_defect = interrupted ? error : thrown;
+    em_drop(interrupted ? thrown : error);
+    return;
+  }
+  if (exhausted != NULL) {
+    exhausted->defect = em_note_release(exhausted->defect, name, error);
+    em_drop(error);
+    return;
+  }
+  if (interrupted) {
+    em_drop(thrown);
+    em_defect = error;
+    return;
+  }
+  em_defect = em_note_release(thrown, name, error);
+  em_drop(error);
+}
+
+/* What the code that `x` closed ends with, where the code inside ended with `thrown` (taken), a defect or an
+ * interruption (`$endExhausted`). */
+static em_ref em_end_exhausted(const em_exhaustion *x, em_ref thrown) {
+  if (em_is_interrupted(thrown)) {
+    /* A note on the defect of an exhaustion of the code around, which the interruption goes on to. */
+    em_vec open = em_open_exhaustions();
+    bool around = false;
+    for (size_t i = 0; i < open.len; i++) {
+      if (x->noted && ((em_exhaustion *)open.items[i])->at == x->onto) around = true;
+    }
+    em_vec_free(&open);
+    if (around) return thrown;
+    em_drop(thrown);
+    em_dup(x->defect);
+    return x->defect;
+  }
+  for (uint32_t n = EM_AUX_MARK(thrown->hdr.u.h.aux); n != 0; n = em_marks[n - 1].prev) {
+    if (em_marks[n - 1].carries == x->at) return thrown;
+  }
+  em_ref name = em_mark_of(thrown).release;
+  if (name == NULL) name = em_str_cstr("Tasks");
+  else em_dup(name);
+  em_dup(x->defect);
+  em_ref defect = em_note_release(x->defect, name, thrown);
+  em_drop(name);
+  em_drop(thrown);
   return defect;
 }
 
-/* The defect `exhausted` (taken), with a note on the defect in `in` (taken) of a release that ran
- * after it, if there is one (`$withRelease`). */
-static em_ref em_with_release(em_ref exhausted, em_input in) {
-  if (in.mode != EM_THROW || em_is_interrupted(in.value.p)) {
+/* The defect of the exhausted run or call in place `p`, whose code ended with `in` (taken). */
+static em_ref em_place_ended(em_place *p, em_input in) {
+  em_places = p->outer;
+  em_ref defect = p->exhaustion.defect;
+  if (in.mode != EM_THROW) {
     em_input_drop(in);
-    return exhausted;
+    return defect;
   }
-  return em_with_note(exhausted, in.value.p);
+  em_ref out = em_end_exhausted(&p->exhaustion, in.value.p);
+  em_drop(defect);
+  return out;
 }
 
 /* The scope of a group in a function that does not suspend (`$sync` of `$scope`): R is Immediate, so
@@ -4179,7 +4336,12 @@ em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background) {
   em_job job = em_job_of(EM_JOB_ENTRY, NULL);
   job.fiber = main;
   em_schedule(r, job);
-  em_ref exhausted = r->over ? NULL : em_exhausted(r, "deadlock", NULL, NULL, main);
+  em_place place = {.root = r, .outer = em_places};
+  bool exhausted = !r->over;
+  if (exhausted) {
+    em_exhaust(&place.exhaustion, em_exhausted(r, "deadlock", NULL, NULL, main));
+    em_places = &place;
+  }
   /* Each round cuts short the releases left suspended, so this ends. */
   while (!r->over && r->first_wait != NULL) em_root_interrupt(r);
   if (!r->over) em_root_finish(r, em_in_ref(EM_THROW, em_interrupted_new(NULL)));
@@ -4197,8 +4359,8 @@ em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background) {
   em_root_free(r);
   em_root_cur = prev;
   em_sync_depth = prev_depth;
-  if (exhausted != NULL) {
-    em_defect = em_with_release(exhausted, in);
+  if (exhausted) {
+    em_defect = em_place_ended(&place, in);
     return em_zero();
   }
   if (in.mode == EM_FAIL) em_failure = in.value.p;
@@ -4239,23 +4401,18 @@ static void em_sync_forget(em_wait *w) {
 
 /* Unwinds the call in place that stopped at `w` (NULL: at nothing), which no one can continue. The with that
  * made what it waits for is exhausted, and the interruption unwinds to its end. Without one, what it
- * waits for is not made by the program, and the first such wait gives `*exhausted`, the defect of the
- * call. A release that waits again is cut short the same way. Returns what to continue with, and takes
+ * waits for is not made by the program, and the first such wait exhausts the call `p`. A release that waits again is cut short the same way. Returns what to continue with, and takes
  * `w`. */
-static em_input em_sync_unwind(em_wait *w, em_ref *exhausted) {
+static em_input em_sync_unwind(em_wait *w, em_place *p) {
   if (w == NULL) return em_in_ref(EM_THROW, em_interrupted_new(NULL));
   em_with *with = w->with;
-  if (with != NULL ? with->defect == NULL : *exhausted == NULL) {
+  em_exhaustion *x = with != NULL ? &with->exhaustion : &p->exhaustion;
+  if (x->defect == NULL) {
     em_buf b = {NULL, 0, 0};
     em_buf_puts(&b, "deadlock");
     em_note(&b, "the body", w);
-    em_ref defect = em_buf_finish(&b);
-    if (with != NULL) {
-      with->defect = defect;
-      with->held = em_releasing(with);
-    } else {
-      *exhausted = defect;
-    }
+    em_exhaust(x, em_buf_finish(&b));
+    if (with == NULL) em_places = p;
   }
   em_sync_forget(w);
   if (with == NULL) return em_in_ref(EM_THROW, em_interrupted_new(NULL));
@@ -4273,8 +4430,8 @@ bool em_sync_leave(void) {
   if (!em_suspending) return false;
   em_ref chain;
   em_wait *w = em_take_suspension(NULL, &chain);
-  em_ref exhausted = NULL;
-  em_input in = em_sync_unwind(w, &exhausted);
+  em_place place = {.root = em_running()->root, .outer = em_places};
+  em_input in = em_sync_unwind(w, &place);
   if (w == NULL) {
     em_drop(chain);
     chain = NULL;
@@ -4287,7 +4444,7 @@ bool em_sync_leave(void) {
     em_word out = ((em_resume_fn)fr->slots[0].fn)(fr, em_input_put(in));
     if (em_suspending) {
       w = em_take_suspension(chain, &chain);
-      in = em_sync_unwind(w, &exhausted);
+      in = em_sync_unwind(w, &place);
       if (w == NULL) {
         em_drop(chain);
         chain = NULL;
@@ -4298,8 +4455,8 @@ bool em_sync_leave(void) {
     in = em_input_taken(out, false);
   }
   em_sync_depth--;
-  if (exhausted != NULL) {
-    em_defect = em_with_release(exhausted, in);
+  if (place.exhaustion.defect != NULL) {
+    em_defect = em_place_ended(&place, in);
     return false;
   }
   switch (in.mode) {
@@ -4386,31 +4543,29 @@ static em_word em_scope_finish(em_ref so, em_input in) {
   em_scope *s = em_scope_of(so);
   em_ref first = s->first;
   em_word out = em_zero();
-  if (s->background && first != NULL) {
-    em_ref d = first->slots[1].p;
-    if (in.mode == EM_THROW && !em_is_interrupted(in.value.p)) {
-      em_ref body = in.value.p;
-      em_buf b = {NULL, 0, 0};
-      em_buf_put(&b, EM_STR_BYTES(body), EM_STR_LEN(body));
-      em_buf_puts(&b, "\nnote: the release of handler Task.Background also failed: ");
-      em_buf_put(&b, EM_STR_BYTES(d), EM_STR_LEN(d));
-      em_defect = em_buf_finish(&b);
-      em_defect->hdr.u.h.aux = body->hdr.u.h.aux;
-      em_drop(body);
-    } else {
-      em_input_drop(in);
-      em_dup(d);
-      em_defect = d;
-    }
-  } else if (first != NULL) {
+  bool failed = first != NULL && first->slots[0].i == EM_CAUSE_FAIL;
+  em_ref name = em_str_cstr(s->background ? "Task.Background" : "Tasks");
+  if (first != NULL && !s->background) {
     em_input_drop(in);
     em_ref v = first->slots[1].p;
     em_dup(v);
-    if (first->slots[0].i == EM_CAUSE_FAIL) em_failure = v;
-    else em_defect = v;
+    in = em_in_ref(failed ? EM_FAIL : EM_THROW, v);
+    first = NULL;
+  }
+  em_ref error = NULL;
+  if (first != NULL) {
+    error = first->slots[1].p;
+    em_dup(error);
+  }
+  if (in.mode == EM_THROW) {
+    em_release_ended(in.value.p, error, name);
+  } else if (error != NULL) {
+    em_input_drop(in);
+    em_release_ended(error, NULL, name);
   } else {
     out = em_input_put(in);
   }
+  em_drop(name);
   em_drop(so);
   return out;
 }
@@ -4609,11 +4764,9 @@ em_ref em_fiber_attempt(em_ref fn, int32_t repr) {
 /* ---- The begin and the end of a with (`$withBegin`, `$withEnd`) ---- */
 
 static void em_with_fin(em_ref o) {
-  em_drop(em_with_of(o)->defect);
+  em_drop(em_with_of(o)->exhaustion.defect);
   em_rt_free(o->slots[0].h);
 }
-
-static em_fiber *em_running(void) { return em_cur != NULL ? em_cur : &em_outside; }
 
 em_ref em_fiber_with_begin(void) {
   em_fiber *f = em_running();
@@ -4625,7 +4778,6 @@ em_ref em_fiber_with_begin(void) {
   w->target.depth = f->scopes++;
   w->parent = f->inner;
   w->total = 1;
-  w->holds = f->holds;
   f->inner = w;
   em_dying = false;
   return o;
@@ -4640,10 +4792,16 @@ void em_fiber_with_end(em_ref o) {
   em_vec_remove(&f->pending, w);
   em_vec_remove(&f->unwinds, w);
   if (f == &em_outside && f->inner == NULL) em_vec_free(&f->unwinds);
-  if (w->defect == NULL) return;
+  if (w->exhaustion.defect == NULL) return;
+  /* Where the code inside unwound, `em_defect_resume` ends the cleanup. */
   em_ending = em_dying;
-  em_ending_held = w->held;
-  em_raise(w->defect);
+  if (em_ending) {
+    em_drop(em_ending_as.defect);
+    em_ending_as = w->exhaustion;
+    em_dup(w->exhaustion.defect);
+  }
+  em_dup(w->exhaustion.defect);
+  em_defect = w->exhaustion.defect;
 }
 
 /* ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
@@ -5327,6 +5485,12 @@ int em_exit(void (*cleanup)(void)) {
   if (cleanup != NULL) cleanup();
   em_drop(em_last_retired);
   em_last_retired = NULL;
+  em_drop(em_ending_as.defect);
+  em_ending_as.defect = NULL;
+  for (uint32_t i = 0; i < em_mark_count; i++) {
+    em_drop(em_marks[i].release);
+    em_marks[i].release = NULL;
+  }
   em_flush_stdout();
   if (em_stdout_closed) code = EM_EXIT_CLOSED_STDOUT;
 #ifdef EMELA_LEAK_CHECK

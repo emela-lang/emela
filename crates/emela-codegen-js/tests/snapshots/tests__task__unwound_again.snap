@@ -84,7 +84,7 @@ function* main() {
                 } catch ($e) {
                   throw $releaseDefect($t3, $e, "R");
                 } finally {
-                  $unhold($t4);
+                  $unhold($t4, $t3, "R");
                 }
               }
               const _$12 = $t2;

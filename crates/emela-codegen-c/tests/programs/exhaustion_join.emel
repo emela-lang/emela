@@ -1,4 +1,5 @@
-# A task that an exhaustion closed has ended with that defect: joining it gives the same defect again.
+# Joining a task that an exhaustion closed is the same as joining any other task that was closed: the
+# release that joins it unwinds as interrupted.
 import Std.Cause.{Cause}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Queue.{Queue, QueueClosed}
