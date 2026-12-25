@@ -1,0 +1,11 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/project.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E2002]: module name `Rootstock` is reserved
+   ─[ src/rootstock ]
+
+error[E2002]: module name `Rootstock` is reserved
+   ─[ src/rootstock.emel ]
+
+2 errors

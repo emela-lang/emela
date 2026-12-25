@@ -64,12 +64,13 @@ impl CoreSource {
 
 /// The path of the copy of a bundled module's source, relative to the directory of copies
 /// (`[lsp.bundled-source]`): `core/list.emel` for `List`, `core/prelude.emel` for the Prelude,
-/// `std/console.emel` for `Std.Console` and `std/dynamic/number.emel` for `Std.Dynamic.Number`.
+/// `std/console.emel` for `Std.Console`, `std/dynamic/number.emel` for `Std.Dynamic.Number` and
+/// `rootstock/repr.emel` for `Rootstock.Repr`.
 /// These are the paths of the sources under `lib/` in `emela-core`.
 pub fn bundled_path(module: &str) -> PathBuf {
     let mut path = PathBuf::from(emela_core::lib_dir(module));
     let rest = match module.split_once('.') {
-        Some((emela_core::STD, rest)) => rest,
+        Some((emela_core::STD | emela_core::ROOTSTOCK, rest)) => rest,
         _ => module,
     };
     push_module_path(&mut path, rest);
@@ -794,6 +795,7 @@ mod tests {
             ("UInt64", "core/uint64.emel"),
             ("Std.FileSystem", "std/file_system.emel"),
             ("Std.Dynamic.Number", "std/dynamic/number.emel"),
+            ("Rootstock.Runtime", "rootstock/runtime.emel"),
         ] {
             assert_eq!(bundled_path(module), PathBuf::from(path), "{module}");
         }

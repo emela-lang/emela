@@ -1,8 +1,8 @@
 //! The Prelude, core and std sources bundled with the compiler (spec 15.2).
 //!
-//! The sources are the `.emel` files under `lib/core/` and `lib/std/`, embedded with
-//! `include_str!`. Functions that cannot be written in Emela are declared as bodiless fns marked
-//! `@intrinsic`, and their implementation is looked up in the builtin table via
+//! The sources are the `.emel` files under `lib/core/`, `lib/rootstock/` and `lib/std/`, embedded
+//! with `include_str!`. Functions that cannot be written in Emela are declared as bodiless fns
+//! marked `@intrinsic`, and their implementation is looked up in the builtin table via
 //! `Builtin::lookup_intrinsic`.
 
 /// The module name of the Prelude source. `prelude.emel` is reserved at the source root (spec 4.1).
@@ -13,8 +13,14 @@ pub const PRELUDE: &str = "Prelude";
 /// the source root are reserved (spec 4.1).
 pub const STD: &str = "Std";
 
+/// The namespace of the core modules that only the bundled sources can import
+/// (`Rootstock.Repr`, `[lib.layers]`). `rootstock.emel` and `rootstock/` directly under the
+/// source root are reserved (`[module.name]`).
+pub const ROOTSTOCK: &str = "Rootstock";
+
 /// Bundled sources as (module name, source) pairs, Prelude first. core (`lib/core/`, short names
-/// usable without import) comes before std (`lib/std/`, under `Std`).
+/// usable without import, and `lib/rootstock/`, under `Rootstock`) comes before std (`lib/std/`,
+/// under `Std`).
 const SOURCES: &[(&str, &str)] = &[
     (PRELUDE, include_str!("../lib/core/prelude.emel")),
     ("List", include_str!("../lib/core/list.emel")),
@@ -28,6 +34,7 @@ const SOURCES: &[(&str, &str)] = &[
     ("UInt64", include_str!("../lib/core/uint64.emel")),
     ("Float", include_str!("../lib/core/float.emel")),
     ("Bool", include_str!("../lib/core/bool.emel")),
+    ("Rootstock.Repr", include_str!("../lib/rootstock/repr.emel")),
     ("Std.Array", include_str!("../lib/std/array.emel")),
     ("Std.Bytes", include_str!("../lib/std/bytes.emel")),
     ("Std.Duration", include_str!("../lib/std/duration.emel")),
@@ -103,11 +110,13 @@ const HOST_FILES: &[(&str, &str)] = &[
     ("std/tcp.c", include_str!("../lib/std/tcp.c")),
 ];
 
-/// The directory under `lib/` holding a bundled source: `std` for std modules, `core` otherwise.
-/// `@external` file specifiers resolve relative to this directory.
+/// The directory under `lib/` holding a bundled source: `std` for std modules, `rootstock` for the
+/// modules under `Rootstock`, `core` otherwise. `@external` file specifiers resolve relative to
+/// this directory.
 pub fn lib_dir(module: &str) -> &'static str {
     match module.split_once('.') {
         Some((STD, _)) => "std",
+        Some((ROOTSTOCK, _)) => "rootstock",
         _ => "core",
     }
 }
@@ -340,6 +349,7 @@ mod tests {
         );
         assert_eq!(lib_dir("Std.Clock"), "std");
         assert_eq!(lib_dir("List"), "core");
+        assert_eq!(lib_dir("Rootstock.Runtime"), "rootstock");
     }
 
     #[test]
@@ -353,6 +363,11 @@ mod tests {
             Some(Builtin::StringLength)
         );
         assert_eq!(Builtin::lookup_intrinsic("String", "panic"), None);
+        assert_eq!(Builtin::lookup_intrinsic("String", "show_nested"), None);
+        assert_eq!(
+            Builtin::lookup_intrinsic("Rootstock.Repr", "show_nested"),
+            Some(Builtin::ShowNested)
+        );
         assert_eq!(Builtin::lookup_intrinsic(PRELUDE, "length"), None);
         assert_eq!(
             core_source("List"),

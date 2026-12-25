@@ -64,6 +64,13 @@ impl Diagnostic {
                     .with_help(DEFERRED_HELP)
                     .at(location);
             }
+            // It exists for the bundled core and std only (`[module.resolution]`).
+            DiagnosticKind::UndefinedModule { name } if name.is_under_rootstock() => {
+                return Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .with_note("the modules under `Rootstock` are only for the standard library")
+                    .at(location);
+            }
             DiagnosticKind::UndefinedModule { name } => {
                 (code::UNDEFINED_MODULE, format!("undefined module `{name}`"))
             }

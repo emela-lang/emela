@@ -11,7 +11,7 @@ use emela_types::{CheckOptions, ProgramTypes, check_program_with};
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
-use crate::check::internal::{check_external_in_dependencies, check_internal};
+use crate::check::external::check_external_in_dependencies;
 use crate::check::program::TypedProgram;
 use crate::check::test_fns::{collect_tests, resolve_tests};
 use crate::diagnostic::{Diagnostic, Location, error_count};
@@ -397,8 +397,6 @@ impl<B: BuiltinModules> Frontend for Typecheck<B> {
         let (tests, mut test_diagnostics) = collect_tests(analysis, |m| self.parse_of(m));
         let (tests, ref_diagnostics) = resolve_tests(analysis, &hir, tests);
         test_diagnostics.extend(ref_diagnostics);
-        // Placement of `@internal` (E2206) and references from outside core (E2205).
-        test_diagnostics.extend(check_internal(analysis, &hir, |m| self.parse_of(m)));
         // Placement and arguments of `@key` and `@tag` (E3310), and repeated keys and tags (E3309).
         test_diagnostics.extend(crate::check::attributes::check_key_tag(analysis, |m| {
             self.parse_of(m)

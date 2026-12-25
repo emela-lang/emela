@@ -60,8 +60,7 @@ pub const INTRINSIC_OUTSIDE_CORE: &str = "E2201";
 pub const MISPLACED_INTRINSIC: &str = "E2202";
 pub const INVALID_TEST: &str = "E2203";
 pub const TEST_FN_OUTSIDE_TESTS: &str = "E2204";
-pub const INTERNAL_FN_OUTSIDE_CORE: &str = "E2205";
-pub const MISPLACED_INTERNAL: &str = "E2206";
+// E2205 and E2206 were of the removed attribute `@internal`. A code is not reused (`[diag.bands]`).
 
 // E23xx: `Pome.toml` and dependencies
 pub const NO_PROJECT_FILE: &str = "E2301";

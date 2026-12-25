@@ -334,7 +334,9 @@ impl<'s> Lower<'s> {
                 let shown = self.show(TypeId::STRING, v.op);
                 self.val(Some(shown), TypeId::STRING)
             }
-            Builtin::ShowNested => unreachable!("monomorphization replaces String.show_nested"),
+            Builtin::ShowNested => {
+                unreachable!("monomorphization replaces Rootstock.Repr.show_nested")
+            }
             Builtin::CellNew | Builtin::CellGet | Builtin::CellSet => {
                 // A cell is a container: its `()` contents keep a slot.
                 let args = self.slots(args)?;

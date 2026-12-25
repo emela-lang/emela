@@ -94,7 +94,7 @@ syntax match emelaUnit "\w\@<!()"
 " Annotations (spec 3.5)
 
 syntax match emelaAnnotationOther "@\h\w*"
-syntax match emelaAnnotation "@\%(external\|test\|intrinsic\|internal\|deprecated\)\>"
+syntax match emelaAnnotation "@\%(external\|test\|intrinsic\|deprecated\)\>"
 
 " ---------------------------------------------------------------------------
 " Operators (spec 6.6, 17.5). Longer forms first: the first alternative that matches is taken.

@@ -74,12 +74,14 @@ impl DocKind {
 }
 
 /// The documentation of the bundled core and std modules if `core`, otherwise of the
-/// project's modules. Sorted by module name.
+/// project's modules. Sorted by module name. The modules under `Rootstock` are left out: a
+/// program cannot use them (`[lib.layers]`).
 pub fn collect_docs(program: &TypedProgram, analysis: &Analysis, core: bool) -> Vec<DocModule> {
     let mut modules: Vec<DocModule> = analysis
         .files
         .iter()
         .filter(|&(m, _)| analysis.modules.is_core(m) == core && !analysis.modules.is_dependency(m))
+        .filter(|&(m, _)| !analysis.modules.is_rootstock(m))
         .map(|(m, &file)| collect_module(program, m, analysis.sources[file].text()))
         .collect();
     modules.sort_by(|a, b| a.name.cmp(&b.name));

@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use emela_resolve::{ModuleMap, ModuleName, PRELUDE, STD, SourceFs, is_type_name, to_type_name};
+use emela_resolve::{
+    ModuleMap, ModuleName, PRELUDE, ROOTSTOCK, STD, SourceFs, is_type_name, to_type_name,
+};
 use smol_str::SmolStr;
 
 use crate::diagnostic::code;
@@ -111,7 +113,8 @@ fn default_root_name(pome: &DependencyPome) -> Option<SmolStr> {
 }
 
 // The root names one Pome (or the project) gives its dependencies, checked: a type name, not
-// `Std`, `Prelude` or a core module, and not the same as its own modules or another dependency.
+// `Std`, `Rootstock`, `Prelude` or a core module, and not the same as its own modules or another
+// dependency.
 fn root_names(
     refs: &[DependencyRef],
     pomes: &[DependencyPome],
@@ -160,7 +163,9 @@ fn root_names(
                 ),
                 code::INVALID_ROOT_NAME,
             ));
-        } else if name == STD || name == PRELUDE || is_core_module(modules, &name) {
+        } else if [STD, ROOTSTOCK, PRELUDE].contains(&name.as_str())
+            || is_core_module(modules, &name)
+        {
             diagnostics.push(error(
                 format!(
                     "`{name}` is reserved and cannot be the root name of `{}`",

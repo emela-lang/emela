@@ -1,6 +1,12 @@
 # 同梱の core と std
 
-コンパイラに同梱する `.emel` のソース（`lib/core/`，`lib/std/`）の実装の手順．API の一覧は仕様の `spec/library/api.md`（`[api]`）にある．API を足すか変えるときは，そちらを直す．
+コンパイラに同梱する `.emel` のソース（`lib/core/`，`lib/rootstock/`，`lib/std/`）の実装の手順．API の一覧は仕様の `spec/library/api.md`（`[api]`）にある．API を足すか変えるときは，そちらを直す．
+
+## 利用者に見せないものを置く
+
+型，fn，モジュールを同梱のソースだけで使うときは，`lib/rootstock/` に置く（`[lib.layers]`）．`lib/rootstock/repr.emel` は `Rootstock.Repr` で，core と std のモジュールだけが import できる．新しい `@intrinsic` もここか core に置き，std には足さない．利用者が使える宣言のシグネチャに，ここの型を出してはいけない（`[lib.api-rules]`）．テスト `no_public_signature_has_their_types` が見つける．
+
+足したモジュールは `src/sources.rs` の `SOURCES` に載せる．
 
 ## 同梱のソースにホストのファイルを足す
 

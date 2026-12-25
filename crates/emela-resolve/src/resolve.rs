@@ -1157,7 +1157,7 @@ impl<'a> Resolver<'a> {
         candidates.extend(
             self.modules
                 .iter()
-                .filter(|&(id, _)| self.modules.is_core(id))
+                .filter(|&(id, _)| self.modules.is_core(id) && self.modules.can_see(module, id))
                 .map(|(_, m)| m.name.last().clone()),
         );
         candidates.extend(self.candidates(module, Ns::Type).into_iter().filter(|n| {
@@ -1238,8 +1238,14 @@ impl<'a> Resolver<'a> {
                         if self.variant_of_hidden_enum(module, &left, &owner, ns, name, range) {
                             return None;
                         }
-                        let candidates: Vec<SmolStr> =
-                            self.scopes[target].names(ns).cloned().collect();
+                        // Not the names the module imports: `M.x` does not reach them, and a
+                        // module of std may import them from under `Rootstock`.
+                        let scope = &self.scopes[target];
+                        let candidates: Vec<SmolStr> = scope
+                            .names(ns)
+                            .filter(|n| scope.get(ns, n).is_some_and(|e| !e.imported))
+                            .cloned()
+                            .collect();
                         let suggestion = best_match(name, &candidates);
                         self.error(
                             module,
