@@ -217,6 +217,11 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela lsp`    | Starts the language server over stdio                                                         |
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
 
+`emela build`, `run` and `test` take `--profile` on the native target: the
+program runs under the sampling profiler of the system (`sample` on macOS,
+`perf` on Linux), and a summary shows which Emela functions the time goes to
+([`[cmd.profile]`](spec/tooling/commands.md)).
+
 The language server reports diagnostics with quick fixes and offers hover
 (types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
 signature help, go to definition, type definition and implementation,

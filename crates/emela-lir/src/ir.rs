@@ -6,7 +6,9 @@
 //! sequences a statement holds) is given by the IDs in [`Seq::stmts`] and in the compound
 //! statements.
 
-use emela_core::{Builtin, CtorRef, EffectId, EnumId, External, FiberOp, TypeId};
+use std::sync::Arc;
+
+use emela_core::{Builtin, CtorRef, EffectId, EnumId, External, FiberOp, Origin, TypeId};
 use la_arena::{Arena, Idx};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -109,6 +111,10 @@ impl Module {
 pub struct Function {
     /// Unique in the module.
     pub name: String,
+    /// The Emela function it comes from (`emela_core::Function::origin`). A function lifted from
+    /// a closure has the origin of the function that contains the closure. `None` for the show
+    /// and equality functions that `from_core` makes.
+    pub origin: Option<Arc<Origin>>,
     pub exported: bool,
     /// Only parameters with a representation: a parameter of type `()` or `Never` has no variable
     /// and no argument. The evidence table, if taken, is an ordinary last parameter (`ref`, Core
@@ -204,6 +210,7 @@ impl Function {
     pub fn new(name: &str) -> Self {
         Function {
             name: name.to_owned(),
+            origin: None,
             exported: false,
             params: Vec::new(),
             borrowed: Vec::new(),

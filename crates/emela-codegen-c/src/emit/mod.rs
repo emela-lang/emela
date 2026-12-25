@@ -32,6 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::check::display_name;
 use crate::layout::Values;
 use crate::names;
+use crate::symbols::Symbols;
 use crate::writer::{Writer, call, init_list, param, signature};
 use crate::{CError, CErrorKind, COutput, RUNTIME_H_FILE};
 
@@ -85,7 +86,12 @@ impl Run {
     }
 }
 
-pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec<CError>> {
+pub(crate) fn emit(
+    m: &Module,
+    entry: &Run,
+    values: bool,
+    profiling: bool,
+) -> Result<COutput, Vec<CError>> {
     assert_eq!(
         m.stage,
         Stage::RefCounted,
@@ -118,23 +124,25 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         consts: Vec::new(),
         error_shows: m.error_shows.iter().copied().collect(),
         errors: Vec::new(),
+        symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
     let mut protos = Writer::new();
     let mut bodies = Writer::new();
     for (id, f) in m.functions.iter() {
-        protos.static_proto(&e.signature(id, f, if f.constant { "_init" } else { "" }));
+        let machine = is_machine(f);
         if f.constant {
-            protos.static_proto(&e.signature(id, f, ""));
+            let sig = e.signature(id, f, "_init");
+            e.labelled_proto(&mut protos, id, "init", false, &sig);
         }
-        if is_machine(f) {
+        let sig = e.signature(id, f, "");
+        e.labelled_proto(&mut protos, id, "", f.constant || machine, &sig);
+        if machine {
+            let sig = e.machine_signature(id, f);
+            e.labelled_proto(&mut protos, id, "sm", false, &sig);
             let name = &e.fn_names[ix(id)];
-            protos.static_proto(&e.machine_signature(id, f));
-            protos.static_proto(&signature(
-                "em_word",
-                &format!("{name}_resume"),
-                ["em_ref", "em_word"],
-            ));
+            let sig = signature("em_word", &format!("{name}_resume"), ["em_ref", "em_word"]);
+            e.labelled_proto(&mut protos, id, "resume", true, &sig);
         }
     }
     for (id, f) in m.functions.iter() {
@@ -192,6 +200,7 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         main: out.finish(),
         bundled,
         host_files: e.host_files,
+        symbols: e.symbols.map(Symbols::finish).unwrap_or_default(),
     })
 }
 
@@ -258,6 +267,8 @@ struct Emitter<'m> {
     /// failure that reaches the entry.
     error_shows: FxHashMap<EnumId, FnId>,
     errors: Vec<CError>,
+    /// The symbols of the functions, in a profiling build.
+    symbols: Option<Symbols>,
 }
 
 /// Where a `yield` goes: the destination of the enclosing statement and the label after it.
@@ -597,6 +608,25 @@ impl<'m> Emitter<'m> {
             CErrorKind::Internal,
             format!("internal error in the C emitter: {}", message.into()),
         ));
+    }
+
+    /// The prototype `static SIG;` of a C function made for `id`, whose C name is that of `id`
+    /// with `_role` (nothing for an empty `role`). In a profiling build it has an assembler label
+    /// with the symbol of the function ([`Symbols::add`]). The label is on the prototype because a
+    /// function definition cannot have one.
+    fn labelled_proto(&mut self, out: &mut Writer, id: FnId, role: &str, wrapper: bool, sig: &str) {
+        let mut c_name = self.fn_names[ix(id)].clone();
+        if !role.is_empty() {
+            c_name = format!("{c_name}_{role}");
+        }
+        let symbol = self
+            .symbols
+            .as_mut()
+            .and_then(|s| s.add(&self.m.functions[id], c_name, role, wrapper));
+        match symbol {
+            Some(symbol) => out.static_proto(&format!("{sig} __asm__(\"{symbol}\")")),
+            None => out.static_proto(sig),
+        }
     }
 
     /// `RET name(PARAMS)`.

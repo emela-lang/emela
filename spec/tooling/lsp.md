@@ -181,7 +181,7 @@ capabilities: x, y
 
 - The candidates returned depend on the context determined from the text before the cursor, as follows.
   - Inside a comment (`#` or `##`, from the character after `#` to the end of the line) or inside the text of a string literal (`"` or `"""`): nothing. Inside an interpolation `#{ }` of a string, the contexts below apply as in code.
-  - Right after `@`, with only a partially typed name: the attribute names `external`, `export`, `entry`, `test` and `deprecated` (`[kw.annotation]`). In the bundled core sources, `intrinsic` and `internal` follow them; elsewhere they are not shown, since writing them there is a compile error (E2201, E2206).
+  - Right after `@`, with only a partially typed name: the attribute names `external`, `export`, `entry`, `test` and `deprecated` (`[kw.annotation]`). In the bundled core sources, `intrinsic` follows them; elsewhere it is not shown, since writing it there is a compile error (E2201).
   - In the first argument of `@external(` and `@export(`, with only a partially typed name: the language names `js`, `wasm` and `c` (`[ext.decl]`, `[ext.export]`).
   - Before `{` on an `import` line: the next segment after the module name (`Log` for `import Util.`). Names of functions and types, and the module itself, are not shown.
   - Inside `import A.{`: the pub definitions of module A (including enum variants).

@@ -8,6 +8,8 @@
 //! to think about shadowing. Passes that copy code (loopification, suspending copies,
 //! monomorphization) allocate fresh locals instead of reusing old ones.
 
+use std::sync::Arc;
+
 use la_arena::{Arena, Idx};
 use rustc_hash::FxHashMap;
 
@@ -211,6 +213,7 @@ impl Module {
         );
         self.functions.alloc(Function {
             name: name.to_owned(),
+            origin: None,
             exported,
             host_exports: Vec::new(),
             params: Vec::new(),
@@ -322,6 +325,11 @@ pub struct LocalData {
 pub struct Function {
     /// Unique in the module.
     pub name: String,
+    /// The Emela function it comes from. Every copy and helper made from a function
+    /// (monomorphization, `$suspend`, `$init`) has the origin of that function. `None` for a
+    /// function that the compiler made on its own. It is not part of the meaning of the program:
+    /// only a profiling build reads it (`[cmd.profile]`).
+    pub origin: Option<Arc<Origin>>,
     /// A root of the output: the entry's `main`, an exported fn ([`Function::host_exports`]), or
     /// a test function. The output exposes it to the runtime's launcher (`main`, the test
     /// functions) or to the host.
@@ -368,6 +376,19 @@ pub struct Function {
     /// over-approximate its instantiations, as for [`FnType::sets`], and [`crate::mono`] works out
     /// the exact ones per instantiation.
     pub sets: Option<FnSets>,
+}
+
+/// The Emela function that a function of the IR comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Origin {
+    /// Its path in the program: the module and the names inside it, separated by `.`
+    /// (`Main.fib`, `List.map`). A function of an impl is under the type and the trait
+    /// (`Main.User.Show.show`), and a local fn under the function that contains it
+    /// (`Main.outer.inner`). It has only ASCII letters, digits, `_` and `.` (`[lex.name]`).
+    pub path: String,
+    /// Where it is defined, as `<path>:<line>`, with the path as diagnostics show it. `None`
+    /// without a source.
+    pub location: Option<String>,
 }
 
 /// One `@export(js, "default", "fetch")` (`[ext.export]`): `interface` is the middle argument of

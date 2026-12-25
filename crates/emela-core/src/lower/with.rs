@@ -801,6 +801,7 @@ impl<'a> Lowerer<'a> {
         }
         let name = format!("{}$arg{}", self.ir_name(layer), self.layer_args.len());
         let f = self.module.declare(&name, false);
+        self.module.functions[f].origin = Some(self.origin(layer));
         let is_const = matches!(self.hir.item(layer), Some(Item::Layer(l)) if l.params.is_empty());
         self.module.functions[f].constant = is_const;
         self.layer_args.insert(arg, f);
@@ -817,6 +818,7 @@ impl<'a> Lowerer<'a> {
         self.locals = ArenaMap::default();
         self.local_fns = ArenaMap::default();
         self.fn_name = self.module.functions[f].name.clone();
+        self.fn_origin = self.module.functions[f].origin.clone();
         self.current_def = Some(layer);
         self.spec = 0;
         let mut params = Vec::new();

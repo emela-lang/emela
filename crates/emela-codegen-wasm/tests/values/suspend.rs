@@ -13,10 +13,10 @@
 //!
 //! Two results stay boxed, and the tests assert the boxed form byte for byte:
 //!
-//! - a suspending function's result of more than one leaf, and every suspending operation's result.
-//!   The runtime's resume channel carries one `i64` word selected by representation
-//!   (`out_mode`/`out_word` for a function, `perform_new`/`perform_end` and the `resume_<repr>`
-//!   thunk for an operation); a one-leaf function result is that word.
+//! - a result of more than one leaf of a suspending function or of a call that may suspend, and
+//!   every suspending operation's result. The runtime's resume channel carries one `i64` word
+//!   selected by representation (`out_mode`/`out_word` for a function, `perform_new`/`perform_end`
+//!   and the `resume_<repr>` thunk for an operation); a one-leaf function result is that word.
 //! - a record passed to a fiber operation. Its thunk (`runtime::fiber::thunk`) is chosen by
 //!   representation and carries one result word, so the type of the function value and its result
 //!   stay boxed.
@@ -340,6 +340,37 @@ fn a_multi_leaf_suspending_result_keeps_the_box() {
         "a suspending result of two leaves has no one-word channel: it must stay boxed"
     );
     same_output("suspend-result", &off, &on, "", "1\n2\n");
+}
+
+/// The value of a call through a function value that may suspend comes back through the same
+/// channel, even if no function of the module with that result suspends.
+const SUSPENDING_VALUE_RESULT: &str = r#"
+type Pair(a: Int, b: Int)
+
+fn pair() -> Pair {
+  Pair(a: 1, b: 2)
+}
+
+fn show(f: fn() -> Pair uses { Async }) -> () uses { Async } {
+  p = f()
+  dbg(p.a)
+  dbg(p.b)
+  ()
+}
+
+fn main() -> () uses { Async } {
+  show(pair)
+}
+"#;
+
+#[test]
+fn a_multi_leaf_result_of_a_value_that_may_suspend_keeps_the_box() {
+    let (off, on) = compile_pair("suspend-value-result", SUSPENDING_VALUE_RESULT);
+    assert_eq!(
+        off, on,
+        "the result of a call that may suspend has no one-word channel: it must stay boxed"
+    );
+    same_output("suspend-value-result", &off, &on, "", "1\n2\n");
 }
 
 /// Records in a suspending function whose handler resumes in place: a two-leaf parameter, a local

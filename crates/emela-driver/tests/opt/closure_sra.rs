@@ -119,6 +119,7 @@ fn outcome(analysis: &Analysis, output: Option<RunOutput>) -> Result<Outcome, Ve
             code,
             stdout,
             stderr,
+            ..
         }) if !analysis.has_errors() => Ok((
             code,
             String::from_utf8_lossy(&stdout).into_owned(),

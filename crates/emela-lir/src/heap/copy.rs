@@ -337,6 +337,7 @@ impl<'a> Copier<'a> {
 /// A function like `f` without arenas, parameters or body.
 pub(crate) fn empty_like(f: &Function) -> Function {
     let mut out = Function::new(&f.name);
+    out.origin = f.origin.clone();
     out.exported = f.exported;
     out.borrowed = f.borrowed.clone();
     out.ret = f.ret;

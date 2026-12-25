@@ -156,6 +156,7 @@ fn lift(m: &Module, id: FnId, s: StmtId, name: &str) -> (Function, Vec<VarId>) {
         unreachable!("a closure has a function type");
     };
     let mut f = Function::new(name);
+    f.origin = src.origin.clone();
     f.ret = ft.ret;
     f.fails = ft.fails;
     f.suspends = c.suspends;
@@ -201,6 +202,7 @@ fn wrapper(m: &Module, target: FnId, ty: TypeId) -> Function {
     let t = &m.functions[target];
     let base = format!("{}$fn", t.name);
     let mut f = Function::new(&unique_name(m, &base));
+    f.origin = t.origin.clone();
     f.ret = t.ret;
     f.fails = t.fails;
     f.suspends = t.suspends;

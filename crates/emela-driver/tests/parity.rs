@@ -164,6 +164,7 @@ fn run_on(
             code,
             stdout,
             stderr,
+            ..
         }) if !analysis.has_errors() => Ok((
             code,
             String::from_utf8_lossy(&stdout).into_owned(),
