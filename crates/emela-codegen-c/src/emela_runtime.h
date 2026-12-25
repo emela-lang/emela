@@ -74,7 +74,7 @@ enum {
    * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
    * bytes written as a count. */
   EM_KIND_HOST = 3,
-  /* An object of the runtime (a fiber, a scope, a Semaphore, a Queue): `fin` releases what it
+  /* An object of the runtime (a fiber, a scope, a Semaphore): `fin` releases what it
    * holds before it is freed. */
   EM_KIND_RUNTIME = 4,
   /* An Array (`[api.std.array]`): slot 0 the length n, then the n elements. `refs[0]` is 1 if
@@ -529,7 +529,7 @@ void em_unhold(void);
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
 em_ref em_fiber_fork(em_ref scope, em_ref f);
-/* Names a Semaphore or a Queue for the notes of an exhaustion. */
+/* Names a Semaphore for the notes of an exhaustion. */
 void em_fiber_label(em_ref o, em_ref name);
 /* The same for what the public function `name` of std makes, a scope included: the notes show the
  * function instead of the operation. */
@@ -543,18 +543,15 @@ em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
 em_ref em_fiber_semaphore(int32_t permits);
-em_ref em_fiber_queue(int32_t capacity);
 void em_semaphore_acquire(em_ref s, int32_t n);
 int32_t em_semaphore_try_acquire(em_ref s, int32_t n);
 void em_semaphore_release(em_ref s, int32_t n);
 int32_t em_semaphore_available(em_ref s);
-em_word em_queue_offer(em_ref q, em_word value, int32_t repr);
-em_word em_queue_take(em_ref q, int32_t repr);
-int32_t em_queue_try_offer(em_ref q, em_word value, int32_t repr);
-em_ref em_queue_poll(em_ref q, int32_t repr);
-int32_t em_queue_size(em_ref q);
-void em_queue_close(em_ref q);
-int32_t em_queue_is_closed(em_ref q);
+/* `Rootstock.Kernel` (`FiberOp::Owner` and the operations after it). */
+em_ref em_fiber_owner(em_ref name, bool std);
+em_ref em_fiber_waiter(void);
+void em_fiber_wait(em_ref waiter, em_ref owner, em_ref op, em_ref leave);
+void em_fiber_wake(em_ref waiter);
 int32_t em_cause_kind(em_ref c);
 em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);

@@ -150,8 +150,6 @@ struct Kit {
     cause: EnumId,
     /// `@external type Task[A]`．
     fiber: EnumId,
-    /// `@external type Queue[A]`．
-    queue: EnumId,
     /// `fn() -> String`, the type of `name`'s implementation.
     name_ty: TypeId,
     /// The types of the bodies of run-time scopes, without and with `fails`. They return `any`: the tests
@@ -224,7 +222,6 @@ impl Kit {
             })
         };
         let fiber = opaque(m, "Fiber");
-        let queue = opaque(m, "Queue");
         Kit {
             log,
             res,
@@ -239,7 +236,6 @@ impl Kit {
             kind,
             cause,
             fiber,
-            queue,
             name_ty: m.fn_type(vec![], TypeId::STRING),
             scope_body_ty: [false, true].map(|fails| {
                 m.func(FnType {
@@ -279,11 +275,6 @@ impl Kit {
     /// `Fiber[a]`．
     fn fiber_ty(&self, a: TypeId) -> Type {
         Type::Enum(self.fiber, vec![a])
-    }
-
-    /// `Queue[a]`．
-    fn queue_ty(&self, a: TypeId) -> Type {
-        Type::Enum(self.queue, vec![a])
     }
 
     /// `Exit[a, E]`. The error set argument has no run-time representation (`()`).
@@ -822,97 +813,82 @@ fn attempt_does_not_catch_its_own_interruption() {
     assert_eq!(run("attempt_interrupt", m), "body done\nasync 0\n");
 }
 
+/// `Kernel.wait(waiter, owner, "take", || log("left"))` of `Rootstock.Kernel`.
+fn kernel_wait(k: &Kit, m: &mut Module, waiter: Local) -> Expr {
+    let owner = fiber(FiberOp::Owner { std: false }, vec![string("line")]);
+    let leave_ty = m.fn_type(vec![], TypeId::UNIT);
+    let leave = lambda(vec![], leave_ty, k.log("left"));
+    fiber(
+        FiberOp::Wait,
+        vec![var(waiter), owner, string("take"), leave],
+    )
+}
+
 #[test]
-fn a_queue_wakes_the_task_that_takes() {
-    // The first value offered wakes the body that waits for it, and is not left in the queue
-    // (`[task.queue]`).
+fn a_woken_wait_goes_on() {
+    // `leave` is only for a wait that is given up.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
-    let (c, n, s, d) = (
+    let (c, n, s, w) = (
         k.clock_local(&mut m, "c"),
         k.clock_local(&mut m, "n"),
         k.scope_local(&mut m, "s"),
-        m.local("d", k.queue_ty(TypeId::STRING)),
+        m.local("w", TypeId::ANY),
     );
-    let (r, v, again) = (
-        m.local("r", TypeId::BOOL),
-        m.local("v", TypeId::STRING),
-        m.local("again", TypeId::BOOL),
-    );
-    let offer = |d: Local, text: &str| fiber(FiberOp::TryOffer, vec![var(d), string(text)]);
-    let report = |label: &str, r: Local| {
-        Expr::Concat(vec![lit_part(label), value_part(var(r), TypeId::BOOL)])
-    };
-    let r2 = m.local("r", TypeId::BOOL);
-    let slow = let_(r2, offer(d, "slow"), call(k.log, vec![report("slow ", r2)]));
-    let slow = k.then(&mut m, k.sleep(c, 30), slow);
-    let fast = let_(r, offer(d, "fast"), call(k.log, vec![report("fast ", r)]));
-    let fast = k.then(&mut m, k.sleep(c, 10), fast);
-    let option = m.option_enum();
-    let empty = match_(
-        fiber(FiberOp::QueuePoll, vec![var(d)]),
-        vec![
-            arm(
-                p_ctor(
-                    CtorRef {
-                        enum_id: option,
-                        variant: OPTION_NONE,
-                    },
-                    vec![],
-                ),
-                string("empty"),
-            ),
-            arm(Pat::Wild, string("full")),
-        ],
-    );
-    let taken = let_(
-        again,
-        offer(d, "again"),
-        seq(
-            &k,
-            &mut m,
-            vec![
-                call(k.log, vec![var(v)]),
-                call(k.log, vec![report("again ", again)]),
-                var(v),
-            ],
-        ),
-    );
-    let some = CtorRef {
-        enum_id: option,
-        variant: OPTION_SOME,
-    };
-    let after = match_(
-        fiber(FiberOp::Take, vec![var(d)]),
-        vec![
-            arm(p_ctor(some, vec![Pat::Bind(v)]), taken),
-            arm(Pat::Wild, string("closed")),
-        ],
-    );
-    let body = let_(
-        d,
-        fiber(FiberOp::Queue, vec![int(1)]),
-        seq_ty(
-            &k,
-            &mut m,
-            vec![
-                (k.fork(s, slow), k.fiber_ty(TypeId::UNIT)),
-                (k.fork(s, fast), k.fiber_ty(TypeId::UNIT)),
-                (call(k.log, vec![empty]), Type::Unit),
-                (after, Type::String),
-            ],
-        ),
-    );
-    main_fn(
+    let wakes = vec![
+        k.sleep(c, 10),
+        k.log("wakes"),
+        fiber(FiberOp::Wake, vec![var(w)]),
+        k.log("still runs"),
+        unit(),
+    ];
+    let wakes = seq(&k, &mut m, wakes);
+    let waits = kernel_wait(&k, &mut m, w);
+    let body = seq_ty(
+        &k,
         &mut m,
-        true,
-        TypeId::STRING,
-        k.clocks(c, n, k.scope(s, false, body)),
+        vec![
+            (k.fork(s, wakes), k.fiber_ty(TypeId::UNIT)),
+            (k.log("waits"), Type::Unit),
+            (waits, Type::Unit),
+            (k.log("goes on"), Type::Unit),
+            (int(0), Type::Int),
+        ],
     );
+    let body = let_(w, fiber(FiberOp::Waiter, vec![]), k.scope(s, false, body));
+    main_fn(&mut m, true, TypeId::INT, k.clocks(c, n, body));
     assert_eq!(
-        run("queue", m),
-        "empty\nfast True\nfast\nagain True\nasync fast\n"
+        run("kernel_wake", m),
+        "waits\nwakes\nstill runs\ngoes on\nasync 0\n"
     );
+}
+
+#[test]
+fn a_wait_given_up_leaves_once() {
+    // The scope ends while a child waits: the interruption calls `leave`, and the child unwinds.
+    let mut m = Module::new();
+    let k = Kit::new(&mut m);
+    let (c, n, s, w) = (
+        k.clock_local(&mut m, "c"),
+        k.clock_local(&mut m, "n"),
+        k.scope_local(&mut m, "s"),
+        m.local("w", TypeId::ANY),
+    );
+    let waits = vec![kernel_wait(&k, &mut m, w), k.log("goes on"), unit()];
+    let waits = seq(&k, &mut m, waits);
+    let body = seq_ty(
+        &k,
+        &mut m,
+        vec![
+            (k.fork(s, waits), k.fiber_ty(TypeId::UNIT)),
+            (k.sleep(c, 10), Type::Unit),
+            (k.log("body done"), Type::Unit),
+            (int(0), Type::Int),
+        ],
+    );
+    let body = let_(w, fiber(FiberOp::Waiter, vec![]), k.scope(s, false, body));
+    main_fn(&mut m, true, TypeId::INT, k.clocks(c, n, body));
+    assert_eq!(run("kernel_leave", m), "body done\nleft\nasync 0\n");
 }
 
 #[test]

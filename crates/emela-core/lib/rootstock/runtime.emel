@@ -1,0 +1,196 @@
+# The part of the runtime that does not depend on the target, on `Rootstock.Kernel`. Lowering calls
+# these functions for the operations of the built-in handlers (`lower/builtin_handler.rs`), so a
+# program does not see their names.
+
+import Rootstock.Kernel
+import Rootstock.Kernel.{Cell, Owner, Waiter, cell, read, write}
+
+# ---- Lines ----
+
+## Values in the order they were added: `front`, and then `back` in reverse. Adding and taking the
+## first cost constant time on average.
+type Line[A](front: Cell[List[A]], back: Cell[List[A]], size: Cell[Int])
+
+fn line[A]() -> Line[A] {
+  Line(front: cell([]), back: cell([]), size: cell(0))
+}
+
+## Adds `value` at the end.
+fn push[A](line: Line[A], value: A) -> () {
+  size = read(line.size)
+  write(line.size, size + 1)
+  if size == 0 { write(line.front, [value]) } else { write(line.back, [value, ..read(line.back)]) }
+}
+
+## Takes the first value out. `front` is empty only when the line is.
+fn shift[A](line: Line[A]) -> Option[A] {
+  read(line.front) match {
+    [] -> None
+    [first, ..rest] -> {
+      write(line.size, read(line.size) - 1)
+      rest match {
+        [] -> {
+          write(line.front, read(line.back).reverse())
+          write(line.back, [])
+        }
+        _ -> write(line.front, rest)
+      }
+      Some(first)
+    }
+  }
+}
+
+# ---- Waiting ----
+
+## The tasks that wait for the same thing, in the order they started to wait. `ids` counts them.
+type Waits[A, B](ids: Cell[Int], line: Line[Waiting[A, B]])
+
+## A task that waits in a line. `value` is what it brought, and `answer` what its wait returns.
+type Waiting[A, B](id: Int, waiter: Waiter, value: A, answer: Cell[B])
+
+fn waits[A, B]() -> Waits[A, B] {
+  Waits(ids: cell(0), line: line())
+}
+
+## Returns what `now` gives. If that is `None`, waits at the end of the line until `serve` takes the
+## task out, and returns what it was given, or `unanswered` if it was given nothing.
+##
+## This is the only place where a task stops: the task is in the line exactly while it counts as
+## waiting, and an interruption takes it out of both. No other task may run between `now` and the
+## wait. A target that lets tasks take turns does so at calls of suspending functions, so there is
+## none in between: `now` does not suspend, and all of it is in this function.
+fn now_or_wait[A, B](
+  waits: Waits[A, B],
+  owner: Owner,
+  op: String,
+  value: A,
+  unanswered: B,
+  now: fn() -> Option[B],
+) -> B uses { Async } {
+  Kernel.checkpoint()
+  now() match {
+    Some(answer) -> answer
+    None -> {
+      id = read(waits.ids)
+      write(waits.ids, id + 1)
+      me = Waiting(id:, waiter: Kernel.waiter(), value:, answer: cell(unanswered))
+      push(waits.line, me)
+      Kernel.wait(me.waiter, owner, op, || leave(waits.line, id))
+      read(me.answer)
+    }
+  }
+}
+
+fn leave[A, B](line: Line[Waiting[A, B]], id: Int) -> () {
+  left = read(line.front).append(read(line.back).reverse()).filter(|w| w.id != id)
+  write(line.front, left)
+  write(line.back, [])
+  write(line.size, left.length())
+}
+
+## Wakes `waiting`, which was taken out of its line, with `answer`.
+fn serve[A, B](waiting: Waiting[A, B], answer: B) -> () {
+  write(waiting.answer, answer)
+  Kernel.wake(waiting.waiter)
+}
+
+# ---- Queue (`[task.queue]`) ----
+
+## `takers` wait only while `items` is empty, and `offerers` only while it is full.
+pub type Queue[A](
+  owner: Owner,
+  capacity: Int,
+  closed: Cell[Bool],
+  items: Line[A],
+  takers: Waits[(), Option[A]],
+  offerers: Waits[A, Bool],
+)
+
+## The init of the built-in handler `Queue`.
+pub fn queue[A](owner: Owner, capacity: Int) -> Queue[A] {
+  if capacity < 1 {
+    panic("queue needs a capacity of at least 1, but got #{capacity}")
+  } else {
+    Queue(owner:, capacity:, closed: cell(False), items: line(), takers: waits(), offerers: waits())
+  }
+}
+
+## Adds `value` at the end, and waits while the queue is full. False if the queue is closed.
+pub fn offer[A](q: Queue[A], value: A) -> Bool uses { Async } {
+  now_or_wait(q.offerers, q.owner, "offer", value, False, || {
+    if try_offer(q, value) {
+      Some(True)
+    } else {
+      if read(q.closed) { Some(False) } else { None }
+    }
+  })
+}
+
+## Takes the first value, and waits while the queue is empty. `None` if it is closed and empty.
+pub fn take[A](q: Queue[A]) -> Option[A] uses { Async } {
+  now_or_wait(q.takers, q.owner, "take", (), None, || {
+    try_take(q) match {
+      Some(value) -> Some(Some(value))
+      None        -> if read(q.closed) { Some(None) } else { None }
+    }
+  })
+}
+
+## Adds `value` if the queue is neither full nor closed: the first task that waits to take gets it.
+pub fn try_offer[A](q: Queue[A], value: A) -> Bool {
+  if read(q.closed) || read(q.items.size) >= q.capacity {
+    False
+  } else {
+    shift(q.takers.line) match {
+      Some(taker) -> serve(taker, Some(value))
+      None        -> push(q.items, value)
+    }
+    True
+  }
+}
+
+## Takes the first value if there is one. The value of the first task that waits to offer takes the
+## place that is free now.
+pub fn try_take[A](q: Queue[A]) -> Option[A] {
+  first = shift(q.items)
+  first match {
+    Some(_) -> shift(q.offerers.line) match {
+      Some(offerer) -> {
+        push(q.items, offerer.value)
+        serve(offerer, True)
+      }
+      None -> ()
+    }
+    None -> ()
+  }
+  first
+}
+
+pub fn size[A](q: Queue[A]) -> Int {
+  read(q.items.size)
+}
+
+pub fn is_closed[A](q: Queue[A]) -> Bool {
+  read(q.closed)
+}
+
+## The tasks that wait go on without an answer.
+pub fn close[A](q: Queue[A]) -> () {
+  if read(q.closed) {
+    ()
+  } else {
+    write(q.closed, True)
+    wake_all(q.takers.line)
+    wake_all(q.offerers.line)
+  }
+}
+
+fn wake_all[A, B](line: Line[Waiting[A, B]]) -> () {
+  shift(line) match {
+    Some(waiting) -> {
+      Kernel.wake(waiting.waiter)
+      wake_all(line)
+    }
+    None -> ()
+  }
+}

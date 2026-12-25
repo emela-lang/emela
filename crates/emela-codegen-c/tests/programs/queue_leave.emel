@@ -1,0 +1,30 @@
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+import Std.Exit.{Exit}
+
+fn round(i: Int) -> Int uses { Async } {
+  with q = Queue[String](capacity: 1) {
+    # Some tasks wait to offer when the group ends; their values leave with them.
+    with tasks = Tasks {
+      List.range(0, 6).each(|j| {
+        tasks.start(|| q.offer("v#{i}-#{j}") escape { QueueClosed -> () })
+        ()
+      })
+      tasks.start(|| ()).join()
+    }
+    a = q.try_take()
+    b = q.try_take()
+    q.close()
+    a.map(|s| s.length()).or(0) + b.map(|s| s.length()).or(100)
+  }
+}
+
+fn rounds(n: Int, total: Int) -> Int uses { Async } {
+  if n == 0 { total } else { rounds(n - 1, total + round(n % 10)) }
+}
+
+fn main() -> () uses { Async } {
+  dbg(round(1))
+  dbg(rounds(3000, 0))
+  ()
+}

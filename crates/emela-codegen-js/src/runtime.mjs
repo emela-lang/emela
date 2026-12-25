@@ -181,7 +181,7 @@ export function $pause() {
 const $HOST_SWITCHES = 1000;
 const $NOTES = 10;
 
-// Names a cell (a Semaphore, a Queue) for the notes.
+// Names a cell (a Semaphore, a Generator) for the notes.
 export function $label(cell, name) {
   cell.label = name;
 }
@@ -1286,7 +1286,7 @@ function $exit(tag, value) {
   return { $tag: tag, $0: value };
 }
 
-// Gives a cell (a Semaphore, a Queue) the with that makes it, and what the notes call it.
+// Gives a cell (a Semaphore, a Generator) the with that makes it, and what the notes call it.
 function $mark(cell) {
   cell.with = ($current ?? $outside).inner;
   cell.label = undefined;
@@ -1516,15 +1516,15 @@ function $closed(g) {
   return undefined;
 }
 
-// ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
+// ---- Semaphore (`[task.semaphore]`) ----
 //
-// Fibers wait in first-in first-out lines. A fiber given what it waits for (permits, a value, the news that the
-// queue is closed) is taken out of the line and woken as `served`. A fiber interrupted while it waits leaves its
-// line when its wait is dropped (`wait.onDrop`). Their lifetimes are the withs of their built-in handlers, and every
-// fiber that can use one ends before that with does, so no line is left when it ends.
+// Fibers wait in first-in first-out lines. A fiber given its permits is taken out of the line and woken as `served`. A
+// fiber interrupted while it waits leaves its line when its wait is dropped (`wait.onDrop`). The lifetime of a Semaphore
+// is the with of its built-in handler, and every fiber that can use it ends before that with does, so no line is left
+// when it ends. Queue is written in Emela (`Rootstock.Runtime`).
 
-// A first-in first-out line read from a moving head: taking the front does not move the rest, so a long line or
-// queue costs constant time per entry. The taken prefix is cut off once it is most of the array.
+// A first-in first-out line read from a moving head: taking the front does not move the rest, so a long line costs
+// constant time per entry. The taken prefix is cut off once it is most of the array.
 class $Line {
   constructor() {
     this.items = [];
@@ -1647,98 +1647,29 @@ export function $available(s) {
   return s.free;
 }
 
-class $QueueCell {
-  constructor(capacity) {
-    $mark(this);
-    this.capacity = capacity;
-    this.items = new $Line();
-    this.closed = false;
-    // `{ wake }` of fibers waiting to take (only while `items` is empty), and `{ value, wake }` of fibers waiting to
-    // offer (only while `items` is full).
-    this.takers = new $Line();
-    this.offerers = new $Line();
-  }
+// ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----
 
-  // Adds `value`: to the first fiber waiting to take, or at the end. The caller has checked that it fits.
-  put(value) {
-    if (this.takers.length > 0) this.takers.shift().wake("served", { $tag: 0, $0: value });
-    else this.items.push(value);
-  }
-
-  // Removes the value at the front; the value of the first fiber waiting to offer takes its place at the end.
-  shift() {
-    const value = this.items.shift();
-    if (this.offerers.length > 0) {
-      const entry = this.offerers.shift();
-      this.items.push(entry.value);
-      entry.wake("served", true);
-    }
-    return value;
-  }
+// `Owner`: the target of a wait, like a cell.
+export function $owner(name, std = false) {
+  return { with: ($current ?? $outside).inner, label: name, std };
 }
 
-// The init of the built-in handler `Queue` (`[task.queue]`).
-export function $queue(capacity) {
-  if (capacity < 1) throw new $Defect(`queue needs a capacity of at least 1, but got ${capacity}`);
-  return new $QueueCell(capacity);
+// `Waiter`: `wake` continues the fiber that waits.
+export function $waiter() {
+  return { wake: undefined };
 }
 
-// `offer(value)` of a Queue (`[task.queue]`). False when the queue is closed (lowering makes it the failure
-// `QueueClosed`).
-export function $offer(q, value) {
+// The wait counts in the withs around `owner` until the fiber is woken or interrupted (`$advance`).
+export function $wait(waiter, owner, op, leave) {
   return new $FiberRequest((_, wake, wait) => {
-    if (q.closed) return { mode: "next", value: false };
-    if (q.items.length < q.capacity) {
-      q.put(value);
-      return { mode: "next", value: true };
-    }
-    const entry = { value, wake };
-    q.offerers.push(entry);
-    wait.onDrop = () => $leave(q.offerers, entry);
+    waiter.wake = wake;
+    wait.onDrop = leave;
     return undefined;
-  }, "offer", q);
+  }, op, owner);
 }
 
-// `take()` of a Queue (`[task.queue]`). `None` when the queue is closed and empty.
-export function $take(q) {
-  return new $FiberRequest((_, wake, wait) => {
-    if (q.items.length > 0) return { mode: "next", value: { $tag: 0, $0: q.shift() } };
-    if (q.closed) return { mode: "next", value: $None };
-    const entry = { wake };
-    q.takers.push(entry);
-    wait.onDrop = () => $leave(q.takers, entry);
-    return undefined;
-  }, "take", q);
-}
-
-// `try_offer(value)` of a Queue (`[task.queue]`).
-export function $tryOffer(q, value) {
-  if (q.closed || q.items.length >= q.capacity) return false;
-  q.put(value);
-  return true;
-}
-
-// `try_take()` of a Queue (`[task.queue]`).
-export function $queuePoll(q) {
-  return q.items.length > 0 ? { $tag: 0, $0: q.shift() } : $None;
-}
-
-// `size()` of a Queue (`[task.queue]`).
-export function $size(q) {
-  return q.items.length;
-}
-
-// `is_closed()` of a Queue (`[task.queue]`).
-export function $isClosed(q) {
-  return q.closed;
-}
-
-// `close()` of a Queue (`[task.queue]`). The fibers waiting to take or to offer stop with `QueueClosed`.
-export function $close(q) {
-  if (q.closed) return;
-  q.closed = true;
-  for (const entry of q.takers.takeAll()) entry.wake("served", $None);
-  for (const entry of q.offerers.takeAll()) entry.wake("served", false);
+export function $wake(waiter) {
+  waiter.wake("served", undefined);
 }
 
 // `CauseKind` (`Fail`, `Die`, in that order). How an interrupted fiber ended is kept as a third kind, which is never a

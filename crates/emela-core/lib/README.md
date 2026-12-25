@@ -6,6 +6,8 @@
 
 型，fn，モジュールを同梱のソースだけで使うときは，`lib/rootstock/` に置く（`[lib.layers]`）．`lib/rootstock/repr.emel` は `Rootstock.Repr` で，core と std のモジュールだけが import できる．新しい `@intrinsic` もここか core に置き，std には足さない．利用者が使える宣言のシグネチャに，ここの型を出してはいけない（`[lib.api-rules]`）．テスト `no_public_signature_has_their_types` が見つける．
 
+`lib/rootstock/runtime.emel`（`Rootstock.Runtime`）は，ランタイムのうち target に依存しない部分で，今は Queue だけがある．target に頼むことは `lib/rootstock/kernel.emel`（`Rootstock.Kernel`）の intrinsic に限る．
+
 足したモジュールは `src/sources.rs` の `SOURCES` に載せる．
 
 ## 同梱のソースにホストのファイルを足す

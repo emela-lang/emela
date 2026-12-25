@@ -2175,7 +2175,8 @@ typedef struct em_wait {
   /* EM_WAIT_HOST: the task of the external function that waits (not counted; the task counts
    * the wait). Cancelled when the wait is dropped. */
   em_htask *task;
-  /* A wait in a line of the Semaphore or Queue `owner` (counted): `leave` takes it out of the
+  /* A wait in a line of the Semaphore `owner` (counted), or one of `Rootstock.Kernel`, whose
+   * `owner` is a closure (`em_waiter_leave`): `leave` takes it out of the
    * line when the wait is dropped (the fiber was interrupted while it waited, spec 11.9, 11.10).
    * A wait that is served is taken out of the line by whoever serves it. */
   void (*leave)(struct em_wait *w);
@@ -2286,7 +2287,7 @@ struct em_scope {
   em_ref label;
 };
 
-/* What the exhaustion knows of a Semaphore or a Queue: the with that made it (not counted) and its name
+/* What the exhaustion knows of a Semaphore or an `Owner`: the with that made it (not counted) and its name
  * (a String, counted, or NULL), or with `std` the function of std that made it. The first field of each of them,
  * since `em_fiber_label` takes any. */
 typedef struct em_cell {
@@ -2546,7 +2547,7 @@ static void em_drop_wait(em_root *r, em_wait *w) {
   if (w->fiber->wait == w) w->fiber->wait = NULL;
   /* `wait.controller.abort()`: the host function is told (`em_on_cancel`). */
   if (w->task != NULL) em_task_cancel(w->task);
-  /* `wait.onDrop` of a line: the fiber leaves the line of the Semaphore or Queue. */
+  /* `wait.onDrop` of a line: the fiber leaves its line. */
   if (w->leave != NULL) {
     void (*leave)(em_wait *) = w->leave;
     w->leave = NULL;
@@ -2562,7 +2563,9 @@ static void em_fiber_fin(em_ref o);
 static void em_scope_fin(em_ref o);
 static void em_with_fin(em_ref o);
 static void em_semaphore_fin(em_ref o);
-static void em_qcell_fin(em_ref o);
+static void em_owner_fin(em_ref o);
+static void em_waiter_fin(em_ref o);
+static void em_waiter_leave(em_wait *w);
 
 static const em_desc em_desc_fiber = {EM_KIND_RUNTIME, 1, 0, -1, "Fiber", NULL, em_refs_none,
                                       0, em_fiber_fin};
@@ -2572,8 +2575,10 @@ static const em_desc em_desc_with = {EM_KIND_RUNTIME, 1, 0, -1, "with", NULL, em
                                      0, em_with_fin};
 static const em_desc em_desc_semaphore = {EM_KIND_RUNTIME, 1, 0, -1, "Semaphore", NULL,
                                           em_refs_none, 0, em_semaphore_fin};
-static const em_desc em_desc_qcell = {EM_KIND_RUNTIME, 1, 0, -1, "Queue", NULL, em_refs_none,
-                                      0, em_qcell_fin};
+static const em_desc em_desc_owner = {EM_KIND_RUNTIME, 1, 0, -1, "Owner", NULL, em_refs_none,
+                                      0, em_owner_fin};
+static const em_desc em_desc_waiter = {EM_KIND_RUNTIME, 1, 0, -1, "Waiter", NULL, em_refs_none,
+                                       0, em_waiter_fin};
 static em_fiber *em_fiber_new(em_root *r, em_scope *scope) {
   em_fiber *f = em_rt_alloc(sizeof(em_fiber));
   f->self = em_alloc(&em_desc_fiber, 1);
@@ -3839,6 +3844,11 @@ static void em_root_finish(em_root *r, em_input in) {
     em_ref chain = w->chain;
     w->chain = NULL;
     if (w->task != NULL) em_task_cancel(w->task);
+    /* What a line of Emela code keeps of the wait refers back to it (`em_waiter_leave`). */
+    if (w->leave == em_waiter_leave) {
+      w->leave = NULL;
+      em_waiter_leave(w);
+    }
     em_drop(chain);
     em_wait_unref(w);
   }
@@ -4390,7 +4400,7 @@ void em_sync_enter(void) { em_sync_depth++; }
 /* Drops the request of a continuation unwound in place. */
 static void em_sync_forget(em_wait *w) {
   if (w->task != NULL) em_task_cancel(w->task);
-  /* Out of the line of the Semaphore or Queue, which would keep the wait, and the wait it. */
+  /* Out of its line, which would keep the wait, and the wait it. */
   if (w->leave != NULL) {
     void (*leave)(em_wait *) = w->leave;
     w->leave = NULL;
@@ -4804,28 +4814,26 @@ void em_fiber_with_end(em_ref o) {
   em_defect = w->exhaustion.defect;
 }
 
-/* ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
+/* ---- Semaphore (`[task.semaphore]`) ----
  *
  * They live as long as the with of their built-in handler, and the types keep their capabilities
  * from leaving it, so they are not tied to a scope.
  *
  * Fibers wait in first-in first-out lines (`em_line` of `em_line_entry`). A fiber given what it
- * waits for (permits, a value, the news that the queue is closed) is taken out of the line and
- * woken with `em_cont_served`. A fiber interrupted while it waits leaves its line when its wait is
- * dropped (`em_wait::leave`). Each operation that serves others holds its object meanwhile, since
- * a served wait drops its reference to it. */
+ * waits for is taken out of the line and woken with `em_cont_served`. A fiber interrupted while it
+ * waits leaves its line when its wait is dropped (`em_wait::leave`). Each operation that serves
+ * others holds its object meanwhile, since a served wait drops its reference to it. Queue is
+ * written in Emela (`Rootstock.Runtime`). */
 
-/* A fiber in a line (`w`, counted), or a value in a queue (`w` is NULL). */
+/* A fiber in a line (`w`, counted), which waits for `n` permits. */
 typedef struct em_line_entry {
   em_wait *w;
   int32_t n;
-  em_word value;
-  bool ref;
 } em_line_entry;
 
 /* A first-in first-out line: the entries from `head` to `v.len`. Taking the front moves `head`
- * instead of moving the rest, so a line or a queue of many entries costs constant time per entry;
- * the taken prefix is squeezed out once it is most of the array. */
+ * instead of moving the rest, so a line of many entries costs constant time per entry; the
+ * taken prefix is squeezed out once it is most of the array. */
 typedef struct em_line {
   em_vec v;
   size_t head;
@@ -4842,21 +4850,7 @@ typedef struct em_semaphore {
   em_line line;
 } em_semaphore;
 
-typedef struct em_qcell {
-  em_cell cell;
-  em_ref self;
-  int32_t capacity;
-  bool closed;
-  /* Values, front first. */
-  em_line items;
-  /* Fibers waiting to take (only while `items` is empty) and to offer (only while it is full;
-   * their entries hold the values). */
-  em_line takers;
-  em_line offerers;
-} em_qcell;
-
 static em_semaphore *em_semaphore_of(em_ref o) { return (em_semaphore *)o->slots[0].h; }
-static em_qcell *em_qcell_of(em_ref o) { return (em_qcell *)o->slots[0].h; }
 
 static em_line_entry *em_line_shift(em_line *l) {
   em_line_entry *e = l->v.items[l->head++];
@@ -4871,34 +4865,24 @@ static em_line_entry *em_line_shift(em_line *l) {
   return e;
 }
 
-/* Adds the entry `e` at the end. */
-static void em_line_append(em_line *l, em_line_entry *e) { em_vec_push(&l->v, e); }
-
-static em_line_entry *em_line_push(em_line *l, em_wait *w, int32_t n, em_word value, bool ref) {
-  em_line_entry *e = em_rt_alloc(sizeof(em_line_entry));
-  e->w = w;
-  e->n = n;
-  e->value = value;
-  e->ref = ref;
-  em_line_append(l, e);
-  return e;
-}
-
 /* Suspends the current fiber in the line `v` of `owner`. */
 static void em_line_wait(em_line *v, em_ref owner, void (*leave)(em_wait *), int32_t n,
-                         em_word value, bool ref, const char *op) {
+                         const char *op) {
   em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
   em_cell *cell = owner->slots[0].h;
   em_wait_on(w, op, cell->with, cell->label, cell->std);
   em_wait_ref(w);
-  em_line_push(v, w, n, value, ref);
+  em_line_entry *e = em_rt_alloc(sizeof(em_line_entry));
+  e->w = w;
+  e->n = n;
+  em_vec_push(&v->v, e);
   w->leave = leave;
   em_dup(owner);
   w->owner = owner;
   em_suspend_on(w);
 }
 
-/* Takes the entry of `w` out of `v`; false if it is not there. Drops a value it holds. */
+/* Takes the entry of `w` out of `v`; false if it is not there. */
 static bool em_line_remove(em_line *l, em_wait *w) {
   em_vec *v = &l->v;
   for (size_t i = l->head; i < v->len; i++) {
@@ -4907,7 +4891,6 @@ static bool em_line_remove(em_line *l, em_wait *w) {
     memmove(v->items + i, v->items + i + 1, (v->len - i - 1) * sizeof(void *));
     v->len--;
     if (l->head == v->len) l->head = v->len = 0;
-    if (e->ref) em_drop(e->value.p);
     em_wait_unref(w);
     em_rt_free(e);
     return true;
@@ -4918,7 +4901,6 @@ static bool em_line_remove(em_line *l, em_wait *w) {
 static void em_line_free(em_line *l) {
   for (size_t i = l->head; i < l->v.len; i++) {
     em_line_entry *e = l->v.items[i];
-    if (e->ref) em_drop(e->value.p);
     em_wait_unref(e->w);
     em_rt_free(e);
   }
@@ -4926,19 +4908,7 @@ static void em_line_free(em_line *l) {
   l->head = 0;
 }
 
-static em_word em_word_i32(int32_t i) {
-  em_word w = em_zero();
-  w.i = i;
-  return w;
-}
-
-static em_word em_word_ref(em_ref p) {
-  em_word w = em_zero();
-  w.p = p;
-  return w;
-}
-
-/* A new Semaphore or Queue object, holding `h`. */
+/* A new runtime object, holding `h`. */
 static em_ref em_cell_new(const em_desc *desc, void *h) {
   em_ref o = em_alloc(desc, 1);
   o->slots[0].h = h;
@@ -5018,7 +4988,7 @@ void em_semaphore_acquire(em_ref o, int32_t n) {
     s->free -= n;
     return;
   }
-  em_line_wait(&s->line, o, em_semaphore_leave, n, em_zero(), false, "Permits");
+  em_line_wait(&s->line, o, em_semaphore_leave, n, "Permits");
 }
 
 int32_t em_semaphore_try_acquire(em_ref o, int32_t n) {
@@ -5040,156 +5010,55 @@ int32_t em_semaphore_available(em_ref o) {
   return em_semaphore_of(o)->free;
 }
 
-/* Queue */
+/* ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----
+ *
+ * An `Owner` is an object that holds an `em_cell`, and a `Waiter` one that holds an `em_wait`. */
 
-static void em_qcell_fin(em_ref o) {
-  em_qcell *q = em_qcell_of(o);
-  for (size_t i = q->items.head; i < q->items.v.len; i++) {
-    em_line_entry *e = q->items.v.items[i];
-    if (e->ref) em_drop(e->value.p);
-    em_rt_free(e);
-  }
-  em_vec_free(&q->items.v);
-  em_line_free(&q->takers);
-  em_line_free(&q->offerers);
-  em_drop(q->cell.label);
-  em_rt_free(q);
+static void em_owner_fin(em_ref o) {
+  em_cell *c = o->slots[0].h;
+  em_drop(c->label);
+  em_rt_free(c);
 }
 
-/* Adds `value` (owned): to the first fiber waiting to take, or at the end. The caller has checked
- * that it fits. */
-static void em_qcell_put(em_qcell *q, em_word value, bool ref) {
-  if (em_line_len(&q->takers) == 0) {
-    em_line_push(&q->items, NULL, 0, value, ref);
-    return;
-  }
-  em_line_entry *e = em_line_shift(&q->takers);
-  em_wait *w = e->w;
-  em_rt_free(e);
-  em_cont_served(w, em_in_value(em_word_ref(em_some(value, ref)), true));
-  em_wait_unref(w);
+em_ref em_fiber_owner(em_ref name, bool std) {
+  em_cell *c = em_rt_alloc(sizeof(em_cell));
+  c->with = em_running()->inner;
+  em_dup(name);
+  c->label = name;
+  c->std = std;
+  return em_cell_new(&em_desc_owner, c);
 }
 
-/* Removes the value at the front as an Option (owned); the value of the first fiber waiting to
- * offer takes its place at the end. */
-static em_ref em_qcell_shift(em_qcell *q) {
-  em_line_entry *e = em_line_shift(&q->items);
-  em_ref some = em_some(e->value, e->ref);
-  em_rt_free(e);
-  if (em_line_len(&q->offerers) > 0) {
-    em_line_entry *o = em_line_shift(&q->offerers);
-    em_wait *w = o->w;
-    o->w = NULL;
-    em_line_append(&q->items, o);
-    em_cont_served(w, em_in_value(em_word_i32(1), false));
-    em_wait_unref(w);
-  }
-  return some;
+static void em_waiter_fin(em_ref o) { em_wait_unref(o->slots[0].h); }
+
+em_ref em_fiber_waiter(void) {
+  return em_cell_new(&em_desc_waiter, em_wait_new(EM_WAIT_FIBER, false));
 }
 
-static void em_qcell_leave(em_wait *w) {
-  em_qcell *q = em_qcell_of(w->owner);
-  if (!em_line_remove(&q->takers, w)) em_line_remove(&q->offerers, w);
+/* `em_wait::leave` of a wait of Emela code: `owner` is the closure to call. It runs in the middle
+ * of the scheduler, so what is pending there is put aside. */
+static void em_waiter_leave(em_wait *w) {
+  em_ref defect = em_defect, failure = em_failure;
+  em_defect = em_failure = NULL;
+  em_call0(w->owner, EM_REPR_VOID);
+  em_defect = defect;
+  em_failure = failure;
 }
 
-em_ref em_fiber_queue(int32_t capacity) {
-  if (capacity < 1) {
-    char buf[96];
-    snprintf(buf, sizeof buf, "queue needs a capacity of at least 1, but got %d", (int)capacity);
-    em_raise_cstr(buf);
-    return NULL;
-  }
-  em_qcell *q = em_rt_alloc(sizeof(em_qcell));
-  em_ref o = em_cell_new(&em_desc_qcell, q);
-  q->self = o;
-  q->cell.with = em_running()->inner;
-  q->capacity = capacity;
-  return o;
+/* `op` is a literal of `Rootstock.Runtime`, which lives as long as the program. */
+void em_fiber_wait(em_ref waiter, em_ref owner, em_ref op, em_ref leave) {
+  em_wait *w = waiter->slots[0].h;
+  em_cell *c = owner->slots[0].h;
+  em_wait_on(w, EM_STR_BYTES(op), c->with, c->label, c->std);
+  w->leave = em_waiter_leave;
+  em_dup(leave);
+  w->owner = leave;
+  em_wait_ref(w);
+  em_suspend_on(w);
 }
 
-/* `offer` of a Queue: False when the queue is closed (lowering makes it the failure QueueClosed). */
-em_word em_queue_offer(em_ref o, em_word value, int32_t repr) {
-  if (em_interrupt_here()) return em_zero();
-  em_qcell *q = em_qcell_of(o);
-  if (q->closed) return em_word_i32(0);
-  bool ref = repr == EM_REPR_REF;
-  if (ref) em_dup(value.p);
-  if (em_line_len(&q->items) < (size_t)q->capacity) {
-    em_dup(o);
-    em_qcell_put(q, value, ref);
-    em_drop(o);
-    return em_word_i32(1);
-  }
-  em_line_wait(&q->offerers, o, em_qcell_leave, 0, value, ref, "offer");
-  return em_zero();
-}
-
-/* `take` of a Queue: None when the queue is closed and empty. */
-em_word em_queue_take(em_ref o, int32_t repr) {
-  (void)repr;
-  if (em_interrupt_here()) return em_zero();
-  em_qcell *q = em_qcell_of(o);
-  if (em_line_len(&q->items) > 0) {
-    em_dup(o);
-    em_ref some = em_qcell_shift(q);
-    em_drop(o);
-    return em_word_ref(some);
-  }
-  if (q->closed) return em_word_ref(EM_NONE);
-  em_line_wait(&q->takers, o, em_qcell_leave, 0, em_zero(), false, "take");
-  return em_zero();
-}
-
-int32_t em_queue_try_offer(em_ref o, em_word value, int32_t repr) {
-  em_qcell *q = em_qcell_of(o);
-  if (q->closed || em_line_len(&q->items) >= (size_t)q->capacity) return 0;
-  bool ref = repr == EM_REPR_REF;
-  if (ref) em_dup(value.p);
-  em_dup(o);
-  em_qcell_put(q, value, ref);
-  em_drop(o);
-  return 1;
-}
-
-em_ref em_queue_poll(em_ref o, int32_t repr) {
-  (void)repr;
-  em_qcell *q = em_qcell_of(o);
-  if (em_line_len(&q->items) == 0) return EM_NONE;
-  em_dup(o);
-  em_ref some = em_qcell_shift(q);
-  em_drop(o);
-  return some;
-}
-
-int32_t em_queue_size(em_ref o) {
-  em_qcell *q = em_qcell_of(o);
-  return (int32_t)em_line_len(&q->items);
-}
-
-int32_t em_queue_is_closed(em_ref o) { return em_qcell_of(o)->closed; }
-
-/* The fibers waiting to take or to offer stop with QueueClosed. */
-void em_queue_close(em_ref o) {
-  em_qcell *q = em_qcell_of(o);
-  if (q->closed) return;
-  q->closed = true;
-  em_dup(o);
-  while (em_line_len(&q->takers) > 0) {
-    em_line_entry *e = em_line_shift(&q->takers);
-    em_wait *w = e->w;
-    em_rt_free(e);
-    em_cont_served(w, em_in_value(em_word_ref(EM_NONE), true));
-    em_wait_unref(w);
-  }
-  while (em_line_len(&q->offerers) > 0) {
-    em_line_entry *e = em_line_shift(&q->offerers);
-    if (e->ref) em_drop(e->value.p);
-    em_wait *w = e->w;
-    em_rt_free(e);
-    em_cont_served(w, em_in_value(em_word_i32(0), false));
-    em_wait_unref(w);
-  }
-  em_drop(o);
+void em_fiber_wake(em_ref waiter) {
+  em_cont_served(waiter->slots[0].h, em_in_value(em_zero(), false));
 }
 
 /* ---- Standard output and standard error (`[api.std.process]`) ----

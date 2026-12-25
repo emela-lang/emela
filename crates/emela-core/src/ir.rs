@@ -1492,8 +1492,8 @@ impl Expr {
 /// operations they follow from the operation. The two that vary carry them in the variant
 /// (`Scope { fails }`, from the body's E, and `Attempt { suspends }`, from `f`'s R).
 ///
-/// Run-time scopes of groups, tasks (`Task[A]`), Semaphores,
-/// Queues and causes (`Cause[E]`) are opaque values chosen by the backend. Capability values may
+/// Run-time scopes of groups, tasks (`Task[A]`), Semaphores
+/// and causes (`Cause[E]`) are opaque values chosen by the backend. Capability values may
 /// be put in evidence tables with `Expr::Provide`. Exit (`Std.Exit`) and CauseKind (`Std.Cause`)
 /// are represented like user enums, with constructor order given by `EXIT_SUCCESS`,
 /// `EXIT_FAILURE` and `CAUSE_FAIL`, `CAUSE_DIE`.
@@ -1537,9 +1537,6 @@ pub enum FiberOp {
     /// The init of the built-in handler `Semaphore` (`[task.semaphore]`). `[permits]`. The value
     /// is a new Semaphore with `permits` permits; a defect if `permits` is less than 1.
     Semaphore,
-    /// The init of the built-in handler `Queue` (`[task.queue]`). `[capacity]`. The value is a new
-    /// empty Queue; a defect if `capacity` is less than 1.
-    Queue,
     /// Waits until `n` permits of the semaphore are free and takes them (`[task.semaphore]`).
     /// `[semaphore, n]`. The value is `()`. It is the init of the handler member `Permits`, whose
     /// release is `Release`: a fiber interrupted while it waits takes no permit. Defects name
@@ -1554,22 +1551,25 @@ pub enum FiberOp {
     Release,
     /// `available()` of a Semaphore (`[task.semaphore]`). `[semaphore]`. The value is an Int.
     Available,
-    /// `offer(value)` of a Queue without the failure (`[task.queue]`). `[queue, value]`. Waits
-    /// while the queue is full. The value is a Bool: False when the queue is closed (lowering
-    /// turns it into the failure `QueueClosed`).
-    Offer,
-    /// `take()` of a Queue without the failure (`[task.queue]`). `[queue]`. Waits while the queue
-    /// is empty. The value is Prelude's Option: `None` when the queue is closed and empty.
-    Take,
-    /// `try_offer(value)` of a Queue (`[task.queue]`). `[queue, value]`. The value is a Bool.
-    TryOffer,
-    /// `try_take()` of a Queue (`[task.queue]`). `[queue]`. The value is Prelude's Option.
-    QueuePoll,
-    /// `size()` of a Queue (`[task.queue]`). `[queue]`. The value is an Int.
-    Size,
-    /// `close()` of a Queue (`[task.queue]`). `[queue]`. The value is `()`.
-    Close,
-    /// Names the runtime object of a Semaphore or a Queue for the notes of an
+    /// What the waits for an object of the runtime written in Emela (`Rootstock.Runtime`) are for
+    /// (`Owner` of `Rootstock.Kernel`). `[name]`, a String with the meaning it has for `Label`. The
+    /// value holds it and the innermost with that is open here (`WithBegin`). The WASM backend,
+    /// which has no exhaustion yet, gives a null reference.
+    Owner { std: bool },
+    /// `Kernel.waiter()`. `[]`. The value is a wait that has not started.
+    Waiter,
+    /// `Kernel.checkpoint()`. `[]`. A suspension point where the task never stops: only a pending
+    /// interruption takes effect. The value is `()`.
+    Checkpoint,
+    /// `Kernel.wait(waiter, owner, op, leave)`. Stops the task until `Wake` of the waiter. While it
+    /// is stopped, it counts in the withs around `owner` as waiting for what they made
+    /// (the proposal `exhaustion`). `leave` is a parameterless function value, called once if the wait is
+    /// given up because of an interruption. The value is `()`.
+    Wait,
+    /// `Kernel.wake(waiter)`. `[waiter]`. Queues the task that waits. It goes on even if an
+    /// interruption arrives before it runs. The value is `()`. Not a suspension point.
+    Wake,
+    /// Names the runtime object of a Semaphore for the notes of an
     /// exhaustion. The WASM backend, which has no notes yet, ignores it. `[object, name]`, where `name` is a String: the name of
     /// its with item, or its effect when the item has none. With `std`, `name` is the public
     /// function of std that makes the object, and the notes show it instead of the operation; the
@@ -1578,8 +1578,6 @@ pub enum FiberOp {
     /// The end of a with, after the releases of its items. `[with]`, the value of `WithBegin`. The
     /// value is `()`; the defect `deadlock` if the with was exhausted. The WASM backend ignores it.
     WithEnd,
-    /// `is_closed()` of a Queue (`[task.queue]`). `[queue]`. The value is a Bool.
-    IsClosed,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
     CauseKind { kind: EnumId },
     /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
@@ -1619,13 +1617,12 @@ pub const CAUSE_DIE: usize = 1;
 impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
-            FiberOp::WithBegin => 0,
+            FiberOp::WithBegin | FiberOp::Waiter | FiberOp::Checkpoint => 0,
+            FiberOp::Wait => 4,
             FiberOp::Fork
             | FiberOp::Acquire
             | FiberOp::TryAcquire
             | FiberOp::Release
-            | FiberOp::Offer
-            | FiberOp::TryOffer
             | FiberOp::Label { .. }
             | FiberOp::GeneratorNext
             | FiberOp::Yield => 2,
@@ -1638,8 +1635,8 @@ impl FiberOp {
             FiberOp::Scope { .. }
             | FiberOp::Join
             | FiberOp::Acquire
-            | FiberOp::Offer
-            | FiberOp::Take
+            | FiberOp::Checkpoint
+            | FiberOp::Wait
             | FiberOp::GeneratorNext
             | FiberOp::Yield
             | FiberOp::GeneratorClose => true,
@@ -1647,15 +1644,12 @@ impl FiberOp {
             FiberOp::Fork
             | FiberOp::WithBegin
             | FiberOp::Semaphore
-            | FiberOp::Queue
             | FiberOp::TryAcquire
             | FiberOp::Release
             | FiberOp::Available
-            | FiberOp::TryOffer
-            | FiberOp::QueuePoll
-            | FiberOp::Size
-            | FiberOp::Close
-            | FiberOp::IsClosed
+            | FiberOp::Owner { .. }
+            | FiberOp::Waiter
+            | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
             | FiberOp::CauseKind { .. }
@@ -1685,21 +1679,19 @@ impl FiberOp {
             FiberOp::Join => "join",
             FiberOp::Attempt { .. } => "attempt",
             FiberOp::Semaphore => "semaphore",
-            FiberOp::Queue => "queue",
             FiberOp::Acquire => "acquire",
             FiberOp::TryAcquire => "try_acquire",
             FiberOp::Release => "release",
             FiberOp::Available => "available",
-            FiberOp::Offer => "offer",
-            FiberOp::Take => "take",
-            FiberOp::TryOffer => "try_offer",
-            FiberOp::QueuePoll => "queue_poll",
-            FiberOp::Size => "size",
-            FiberOp::Close => "close",
+            FiberOp::Owner { std: false } => "owner",
+            FiberOp::Owner { std: true } => "owner_std",
+            FiberOp::Waiter => "waiter",
+            FiberOp::Checkpoint => "checkpoint",
+            FiberOp::Wait => "wait",
+            FiberOp::Wake => "wake",
             FiberOp::Label { std: false } => "label",
             FiberOp::Label { std: true } => "label_std",
             FiberOp::WithEnd => "with_end",
-            FiberOp::IsClosed => "is_closed",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",

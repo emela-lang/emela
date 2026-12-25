@@ -597,7 +597,8 @@ impl<'s> Lower<'s> {
             FiberOp::Fork
             | FiberOp::WithBegin
             | FiberOp::Semaphore
-            | FiberOp::Queue
+            | FiberOp::Owner { .. }
+            | FiberOp::Waiter
             | FiberOp::Generator => TypeId::ANY,
             FiberOp::GeneratorResult { .. } => nth_arg(self, first, 2),
             FiberOp::Yield => nth_arg(self, first, 1),
@@ -608,15 +609,15 @@ impl<'s> Lower<'s> {
             }
             FiberOp::Acquire
             | FiberOp::Release
-            | FiberOp::Close
+            | FiberOp::Checkpoint
+            | FiberOp::Wait
+            | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer | FiberOp::IsClosed => {
-                TypeId::BOOL
-            }
-            FiberOp::Available | FiberOp::Size => TypeId::INT,
-            FiberOp::Take | FiberOp::QueuePoll | FiberOp::GeneratorNext => {
+            FiberOp::TryAcquire => TypeId::BOOL,
+            FiberOp::Available => TypeId::INT,
+            FiberOp::GeneratorNext => {
                 let a = enum_arg(self, first);
                 let option = self.sh.core.option_enum();
                 self.intern(Type::Enum(option, vec![a]))

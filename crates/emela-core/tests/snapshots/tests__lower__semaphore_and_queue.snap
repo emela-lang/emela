@@ -51,47 +51,46 @@ export suspend fn main(ev%0: evidence) -> Int fails {
       }
       let arg%11: Int = 1
       let h%12: handler Std.Queue.Queue[String] = {
-        let queue%13: Std.Queue.Queue[String] = fiber#queue(arg%11)
-        let _%14: () = fiber#label(queue%13, "q")
+        let queue%13: Rootstock.Runtime.Queue[String] = Rootstock.Runtime.queue[String](fiber#owner("q"), arg%11)
         handler Queue: Std.Queue.Queue[String] {
-          offer: suspend fn(x%15: String) -> () fails {
-            if fiber#offer(queue%13, x%15)! {
+          offer: suspend fn(x%14: String) -> () fails {
+            if Rootstock.Runtime.offer[String](queue%13, x%14)! {
               ()
             } else {
               fail Std.Queue.QueueClosed.QueueClosed
             }
           }
           take: suspend fn() -> String fails {
-            match fiber#take(queue%13)! {
-              Option.Some(x%16) -> x%16
+            match Rootstock.Runtime.take[String](queue%13)! {
+              Option.Some(x%15) -> x%15
               _ -> fail Std.Queue.QueueClosed.QueueClosed
             }
           }
-          try_offer: fn(x%17: String) -> Bool {
-            fiber#try_offer(queue%13, x%17)
+          try_offer: fn(x%16: String) -> Bool {
+            Rootstock.Runtime.try_offer[String](queue%13, x%16)
           }
           try_take: fn() -> Option[String] {
-            fiber#queue_poll(queue%13)
+            Rootstock.Runtime.try_take[String](queue%13)
           }
           size: fn() -> Int {
-            fiber#size(queue%13)
+            Rootstock.Runtime.size[String](queue%13)
           }
           close: fn() -> () {
-            fiber#close(queue%13)
+            Rootstock.Runtime.close[String](queue%13)
           }
           is_closed: fn() -> Bool {
-            fiber#is_closed(queue%13)
+            Rootstock.Runtime.is_closed[String](queue%13)
           }
-          $cell: fn() -> Std.Queue.Queue[String] {
+          $cell: fn() -> Rootstock.Runtime.Queue[String] {
             queue%13
           }
         }
       }
-      let ev%18: evidence = provide(ev%9;)
+      let ev%17: evidence = provide(ev%9;)
     } {
-      let _%19: String = passed$suspend1[{suspends, ev}](h%12, ev%18)!?
-      let _%20: Option[Int] = tried$suspend1[{suspends, ev}](h%3, ev%18)!
-      limited$suspend1[{suspends, ev}](h%3, ev%18)!
+      let _%18: String = passed$suspend1[{suspends, ev}](h%12, ev%17)!?
+      let _%19: Option[Int] = tried$suspend1[{suspends, ev}](h%3, ev%17)!
+      limited$suspend1[{suspends, ev}](h%3, ev%17)!
     }
   }
 }
@@ -100,16 +99,16 @@ suspend fn passed$suspend1[A](q%0: handler Std.Queue.Queue[String], ev%1: eviden
   let _%2: () = {
     let h%3: handler Std.Queue.Queue[String] = q%0
     let x%4: String = "x"
-    let cell%5: Std.Queue.Queue[String] = h%3.Std.Queue.Queue[String]#$cell()
-    if fiber#offer(cell%5, x%4)! {
+    let cell%5: Rootstock.Runtime.Queue[String] = h%3.Std.Queue.Queue[String]#$cell()
+    if Rootstock.Runtime.offer[String](cell%5, x%4)! {
       ()
     } else {
       fail Std.Queue.QueueClosed.QueueClosed
     }
   }
   let h%6: handler Std.Queue.Queue[String] = q%0
-  let cell%7: Std.Queue.Queue[String] = h%6.Std.Queue.Queue[String]#$cell()
-  match fiber#take(cell%7)! {
+  let cell%7: Rootstock.Runtime.Queue[String] = h%6.Std.Queue.Queue[String]#$cell()
+  match Rootstock.Runtime.take[String](cell%7)! {
     Option.Some(x%8) -> x%8
     _ -> fail Std.Queue.QueueClosed.QueueClosed
   }

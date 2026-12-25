@@ -1,24 +1,28 @@
 //! Built-in handlers: `Queue` and `Semaphore` (`[task.queue]`, `[task.semaphore]`), and those of
 //! `Std.Generator`.
 //!
-//! A built-in handler has no body: the runtime holds what it makes. An item of a with that names
-//! one makes the runtime object with a concurrency operation of the Core IR, and binds a handler
-//! value whose operations are lambdas over that object:
+//! A built-in handler has no body. An item of a with that names one makes a runtime object, and
+//! binds a handler value whose operations are lambdas over that object:
 //!
 //! ```text
 //! with q = Queue(capacity: 1) { … }
-//! ⇒ let c = fiber#queue(1)
+//! ⇒ let o = fiber#owner("q")
+//!   let c = Rootstock.Runtime.queue(o, 1)
 //!   let q = Queue {
-//!     try_offer: fn(v) { fiber#try_offer(c, v) },
-//!     try_take: fn() { fiber#try_take(c) },
+//!     try_offer: fn(v) { Rootstock.Runtime.try_offer(c, v) },
+//!     try_take: fn() { Rootstock.Runtime.try_take(c) },
 //!     …
 //!   }
 //! ```
 //!
+//! The object of a Queue is a value of the runtime written in Emela (`Rootstock.Runtime`), and its
+//! operations are direct calls of the functions there ([`Lowerer::runtime_call`]). The objects of
+//! the others are still made and used by concurrency operations of the Core IR
+//! (`fiber#semaphore(1)`), and typed as opaque external types (`EnumDef::external`), one per kind,
+//! so that the values that pass through them keep their types.
+//!
 //! Their releases do nothing: a task that can use the capability is in a group whose with is
-//! inside the with of the item, so none is left when it ends. The runtime objects are typed as
-//! opaque external types (`EnumDef::external`), one per kind, so that the values that pass
-//! through them keep their types.
+//! inside the with of the item, so none is left when it ends.
 //!
 //! The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
 //! operation that waits (`offer`, `take`, opening `Permits`) takes the object with it and
@@ -102,7 +106,13 @@ impl Lowerer<'_> {
         args: &[TypeId],
     ) -> Option<OpDef> {
         let name = match display? {
-            "<queue>" => "Std.Queue.Queue",
+            "<queue>" => {
+                let queue = self.runtime_defs("Queue");
+                let queue = queue.filter_map(|def| self.enums.get(def)).next();
+                let queue = *queue.expect("the type Rootstock.Runtime.Queue");
+                let ty = self.module.enum_type(queue, args.to_vec());
+                return Some(OpDef::new(CELL_OP, Vec::new(), ty));
+            }
             "<semaphore>" => "Std.Semaphore.Semaphore",
             // Y, I and A: the E of the effect is not in the types of the runtime object.
             "<generator>" => {
@@ -128,25 +138,60 @@ impl Lowerer<'_> {
         shown: &str,
     ) -> Option<Expr> {
         let name = self.hir.defs[handler].name.to_string();
-        let make = match self.builtin_of(effect)? {
-            Builtin::Queue => FiberOp::Queue,
-            Builtin::Semaphore => FiberOp::Semaphore,
-            Builtin::Generator => FiberOp::Generator,
-            Builtin::Yield => return None,
-        };
+        let which = self.builtin_of(effect)?;
         let cell_ty = self.cell_ty(effect)?;
         let cell = self.module.local(&name.to_lowercase(), cell_ty);
-        let mut handler = self.cell_handler(name, effect, cell)?;
+        let handler = self.cell_handler(name, effect, cell)?;
         let (std, shown) = match self.std_function() {
             Some(function) => (true, function),
             None => (false, shown.to_owned()),
         };
-        handler = self.labelled(cell, std, shown, handler);
+        let make = match which {
+            Builtin::Queue => {
+                let owner = Expr::Fiber {
+                    op: FiberOp::Owner { std },
+                    args: vec![Expr::Lit(Lit::String(shown))],
+                };
+                let args = std::iter::once(owner).chain(args).collect();
+                return Some(Expr::Let {
+                    var: cell,
+                    value: Box::new(self.runtime_call("queue", cell_ty, args)),
+                    body: Box::new(handler),
+                });
+            }
+            Builtin::Semaphore => FiberOp::Semaphore,
+            Builtin::Generator => FiberOp::Generator,
+            Builtin::Yield => return None,
+        };
+        let handler = self.labelled(cell, std, shown, handler);
         Some(Expr::Let {
             var: cell,
             value: Box::new(Expr::Fiber { op: make, args }),
             body: Box::new(handler),
         })
+    }
+
+    /// The definitions `name` of `Rootstock.Runtime`: a type and its constructor share one.
+    fn runtime_defs(&self, name: &str) -> impl Iterator<Item = DefId> {
+        self.hir.defs.iter().filter_map(move |(def, data)| {
+            let here = data.name == name
+                && matches!(&data.module, DefModule::Source(m)
+                    if self.modules[*m].name.to_string() == "Rootstock.Runtime");
+            here.then_some(def)
+        })
+    }
+
+    /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
+    /// the runtime object of type `cell_ty`.
+    fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
+        let def = self.runtime_defs(name).next();
+        let def = def.unwrap_or_else(|| panic!("no fn {name} in Rootstock.Runtime"));
+        let f = self.fn_id(def, 0);
+        let ty_args = match self.module.ty(cell_ty) {
+            Type::Enum(_, args) => args.clone(),
+            _ => Vec::new(),
+        };
+        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
     }
 
     /// `rest` after `FiberOp::Label` of `object`.
@@ -311,12 +356,13 @@ impl Lowerer<'_> {
         let c = || Expr::Var(cell);
         let p = |i: usize| Expr::Var(params[i]);
         let fiber = |op: FiberOp, args: Vec<Expr>| Expr::Fiber { op, args };
+        let cell_ty = self.module.locals[cell].ty;
         Some(match (which, op.name.as_str()) {
             (_, CELL_OP) => c(),
             (Builtin::Queue, "offer") => {
                 let closed = self.std_error("Std.Queue", "QueueClosed")?;
                 Expr::If {
-                    cond: Box::new(fiber(FiberOp::Offer, vec![c(), p(0)])),
+                    cond: Box::new(self.runtime_call("offer", cell_ty, vec![c(), p(0)])),
                     then: Box::new(Expr::Lit(Lit::Unit)),
                     else_: Box::new(fail(closed)),
                 }
@@ -326,7 +372,7 @@ impl Lowerer<'_> {
                 let some = self.module.some_ctor();
                 let x = self.module.local("x", op.ret);
                 Expr::Match {
-                    scrutinee: Box::new(fiber(FiberOp::Take, vec![c()])),
+                    scrutinee: Box::new(self.runtime_call("take", cell_ty, vec![c()])),
                     arms: vec![
                         Arm {
                             pat: Pat::Ctor {
@@ -344,11 +390,12 @@ impl Lowerer<'_> {
                     ],
                 }
             }
-            (Builtin::Queue, "try_offer") => fiber(FiberOp::TryOffer, vec![c(), p(0)]),
-            (Builtin::Queue, "try_take") => fiber(FiberOp::QueuePoll, vec![c()]),
-            (Builtin::Queue, "size") => fiber(FiberOp::Size, vec![c()]),
-            (Builtin::Queue, "close") => fiber(FiberOp::Close, vec![c()]),
-            (Builtin::Queue, "is_closed") => fiber(FiberOp::IsClosed, vec![c()]),
+            // `try_offer`, `try_take`, `size`, `close` and `is_closed`: the functions have the
+            // names of the operations.
+            (Builtin::Queue, name) => {
+                let args = std::iter::once(cell).chain(params.iter().copied());
+                self.runtime_call(name, cell_ty, args.map(Expr::Var).collect())
+            }
             (Builtin::Semaphore, "available") => fiber(FiberOp::Available, vec![c()]),
             (Builtin::Semaphore, "Permits") => {
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;

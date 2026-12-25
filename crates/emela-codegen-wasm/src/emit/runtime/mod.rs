@@ -255,6 +255,13 @@ const MODULES: &[RuntimeModule] = &[
         emit: fiber::line::emit,
         used: fiber::line::used,
     },
+    RuntimeModule {
+        funcs: fiber::kernel::FUNCS,
+        locals: fiber::kernel::locals,
+        setup: no_setup,
+        emit: fiber::kernel::emit,
+        used: fiber::kernel::used,
+    },
     // Appended last, so a program that does not change ASCII case keeps every function index (and
     // the bytes) of the modules before this one.
     RuntimeModule {

@@ -1,7 +1,7 @@
 //! Types, enums and signatures: how the checker's types become IR types (`Lowerer::ty`), the
 //! enums and their constructors, and the parts of a function's signature.
 
-use emela_resolve::hir::{DefId, ExprId, Fields, Item};
+use emela_resolve::hir::{DefId, DefModule, ExprId, Fields, Item};
 use emela_types::{Prim, Row, RowElem, Ty};
 
 use crate::ir::{
@@ -37,6 +37,8 @@ impl<'a> Lowerer<'a> {
                     }
                     // A built-in type is `Type::Bytes` or `Type::Array` (`Lowerer::ty`).
                     Some(Item::Type(t)) if t.is_intrinsic => {}
+                    // `Type::Cell` (`Lowerer::ty`).
+                    Some(Item::Type(_)) if self.is_kernel_cell(def) => {}
                     Some(Item::Type(t)) => {
                         let id = self.declare_enum(def, t.type_params.len());
                         // An `@external type` has no constructor (spec 12.3).
@@ -120,6 +122,15 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// Whether `def` is `Rootstock.Kernel.Cell`, the only type written in a source that is a
+    /// [`Type::Cell`].
+    fn is_kernel_cell(&self, def: DefId) -> bool {
+        let data = &self.hir.defs[def];
+        data.name == "Cell"
+            && matches!(&data.module, DefModule::Source(m)
+                if self.modules[*m].name.to_string() == "Rootstock.Kernel")
+    }
+
     /// Converts a type checker type to an IR type.
     pub(super) fn ty(&mut self, ty: &Ty) -> TypeId {
         let t = match ty {
@@ -189,6 +200,10 @@ impl<'a> Lowerer<'a> {
             Ty::List(t) => Type::List(self.ty(t)),
             Ty::Named(con, args) => {
                 let def = self.types.ty_table.def(*con);
+                if let (true, Some(content)) = (self.is_kernel_cell(def), args.first()) {
+                    let content = self.ty(content);
+                    return self.module.intern(Type::Cell(content));
+                }
                 // The built-in types of `@intrinsic` declarations (`[api.std.bytes]`,
                 // `[api.std.array]`), told apart by their type parameter: `Bytes` has none, and
                 // `Array[A]` has the element type.

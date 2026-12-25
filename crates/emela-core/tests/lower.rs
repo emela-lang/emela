@@ -876,8 +876,8 @@ fn main() -> Int uses { Async } {
 }
 ";
     let text = dump(&lower_files(&[("main.emel", src)]));
-    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
-    assert_eq!(text.matches("fiber#label_std").count(), 0, "{text}");
+    assert_eq!(text.matches("fiber#owner(").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#owner_std").count(), 0, "{text}");
     assert_eq!(text.matches("fiber#with_begin").count(), 1, "{text}");
     assert_eq!(text.matches("fiber#with_end").count(), 1, "{text}");
     assert!(
@@ -895,8 +895,11 @@ fn main() -> Int uses { Async } { Task.race([|| 1]) }
 ",
     )]);
     let text = dump(&std);
-    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
-    assert_eq!(text.matches("fiber#label_std").count(), 2, "{text}");
+    // The group of the function has a label, and its queue an owner.
+    assert_eq!(text.matches("fiber#label_std").count(), 1, "{text}");
+    assert_eq!(text.matches("fiber#owner_std").count(), 1, "{text}");
+    assert_eq!(text.matches("fiber#label(").count(), 0, "{text}");
+    assert_eq!(text.matches("fiber#owner(").count(), 0, "{text}");
     assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
 }
 

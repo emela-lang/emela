@@ -278,16 +278,12 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ldl(ins, W, W_NEXT);
     ins.local_set(NEXT);
     // Take it out of every list it is in (the run's, its target's, the host or TestClock
-    // sleepers', the line of a Semaphore or Queue): the heads and tails must not keep pointing
+    // sleepers', a line): the heads and tails must not keep pointing
     // at a released wait, and a line must not keep its fiber.
-    if plan(b).line.used {
+    if super::wait::has_lines(b) {
         ldl(ins, W, W_OWNER);
-        ins.if_(BlockType::Empty);
-        g(ins, W);
-        ldl(ins, W, W_OWNER);
-        c(ins, 0);
-        call(b, ins, "fb_line_leave");
-        ins.end();
+        ins.local_set(F);
+        super::wait::leave_line(b, ins, W, F, false);
     }
     g(ins, W);
     call(b, ins, "fb_unlink_wait");

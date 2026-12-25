@@ -1221,23 +1221,19 @@ impl Checker<'_> {
                     | FiberOp::WithBegin
                     | FiberOp::CauseToString
                     | FiberOp::Semaphore
-                    | FiberOp::Queue
-                    | FiberOp::Take
-                    | FiberOp::QueuePoll
+                    | FiberOp::Owner { .. }
+                    | FiberOp::Waiter
                     | FiberOp::Generator
                     | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::TryAcquire
-                    | FiberOp::Offer
-                    | FiberOp::TryOffer
-                    | FiberOp::IsClosed
-                    | FiberOp::Available
-                    | FiberOp::Size => Expect::Exactly(Repr::I32),
+                    FiberOp::TryAcquire | FiberOp::Available => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }
                     | FiberOp::Acquire
                     | FiberOp::Release
-                    | FiberOp::Close
+                    | FiberOp::Checkpoint
+                    | FiberOp::Wait
+                    | FiberOp::Wake
                     | FiberOp::Label { .. }
                     | FiberOp::WithEnd
                     | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),

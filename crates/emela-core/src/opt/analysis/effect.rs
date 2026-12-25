@@ -788,7 +788,12 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 fn fiber_may_defect(op: FiberOp) -> bool {
     !matches!(
         op,
-        FiberOp::CauseKind { .. } | FiberOp::CauseToString | FiberOp::Generator
+        FiberOp::CauseKind { .. }
+            | FiberOp::CauseToString
+            | FiberOp::Generator
+            | FiberOp::Owner { .. }
+            | FiberOp::Waiter
+            | FiberOp::Wake
     )
 }
 

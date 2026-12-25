@@ -35,6 +35,14 @@ const SOURCES: &[(&str, &str)] = &[
     ("Float", include_str!("../lib/core/float.emel")),
     ("Bool", include_str!("../lib/core/bool.emel")),
     ("Rootstock.Repr", include_str!("../lib/rootstock/repr.emel")),
+    (
+        "Rootstock.Kernel",
+        include_str!("../lib/rootstock/kernel.emel"),
+    ),
+    (
+        "Rootstock.Runtime",
+        include_str!("../lib/rootstock/runtime.emel"),
+    ),
     ("Std.Array", include_str!("../lib/std/array.emel")),
     ("Std.Bytes", include_str!("../lib/std/bytes.emel")),
     ("Std.Duration", include_str!("../lib/std/duration.emel")),
@@ -213,7 +221,7 @@ mod tests {
         }
     }
 
-    /// Task intrinsics (spec chapter 11). Lowering maps them to `Expr::Fiber` in the Core IR
+    /// Task intrinsics (spec chapter 11) and those of `Rootstock.Kernel`. Lowering maps them itself
     /// (`FiberFn` in `lower/fiber.rs`), so they have no row in the builtin table.
     const FIBER_INTRINSICS: &[(&str, &str)] = &[
         ("Std.Task", "join"),
@@ -221,6 +229,13 @@ mod tests {
         ("Std.Cause", "kind"),
         ("Std.Cause", "to_string"),
         ("Std.Cause", "raise"),
+        ("Rootstock.Kernel", "cell"),
+        ("Rootstock.Kernel", "read"),
+        ("Rootstock.Kernel", "write"),
+        ("Rootstock.Kernel", "waiter"),
+        ("Rootstock.Kernel", "checkpoint"),
+        ("Rootstock.Kernel", "wait"),
+        ("Rootstock.Kernel", "wake"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number

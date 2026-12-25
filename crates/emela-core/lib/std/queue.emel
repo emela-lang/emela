@@ -11,9 +11,8 @@
 #     work(q)
 #   }
 #
-# The effect and the handler are built in: the runtime holds the values and the lines of waiting
-# tasks. Lowering turns the handler into a handler value whose operations are concurrency
-# operations of the Core IR.
+# The effect and the handler are built in: lowering turns the handler into a handler value whose
+# operations call `Rootstock.Runtime`, which has the rules of the queue.
 
 ## Values of type `A` in order, up to a capacity. dbg shows the capability as `<queue>`.
 @intrinsic

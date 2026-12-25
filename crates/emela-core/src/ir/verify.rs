@@ -999,8 +999,8 @@ impl<'a> Verifier<'a> {
                     }
                 }
             }
-            // `permits` or `capacity`.
-            FiberOp::Semaphore | FiberOp::Queue => {
+            // `permits`.
+            FiberOp::Semaphore => {
                 if let Some(n) = first {
                     self.expect(n, TypeId::INT, "size");
                 }
@@ -1011,11 +1011,24 @@ impl<'a> Verifier<'a> {
                     self.expect(n, TypeId::INT, "n");
                 }
             }
-            // `queue: Queue[A]`, `value: A`.
-            FiberOp::Offer | FiberOp::TryOffer => {
-                if let (Some(d), Some(&v)) = (first, tys.get(1)) {
-                    let a = self.t.enum_arg(d, 0);
-                    self.expect(v, a, "value");
+            // `name: String`.
+            FiberOp::Owner { .. } => {
+                if let Some(name) = first {
+                    self.expect(name, TypeId::STRING, "name");
+                }
+            }
+            // `op: String`, `leave: fn() -> ()` without the evidence table.
+            FiberOp::Wait => {
+                if let (Some(&op), Some(&leave)) = (tys.get(2), tys.get(3)) {
+                    self.expect(op, TypeId::STRING, "op");
+                    let ok = match self.t.ty(leave) {
+                        Type::Fn(f) => f.params.is_empty() && !f.ev && f.ret == TypeId::UNIT,
+                        _ => false,
+                    };
+                    if !ok {
+                        let message = format!("fiber#wait with a {}", self.name(leave));
+                        self.error(message);
+                    }
                 }
             }
             // `generator: Generator[Y, I, A]`, `input: I`.

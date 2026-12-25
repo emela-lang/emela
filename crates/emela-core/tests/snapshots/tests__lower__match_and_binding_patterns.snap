@@ -36,6 +36,28 @@ error enum Option.Missing {
   Missing
 }
 
+external enum Rootstock.Kernel.Owner {
+}
+
+external enum Rootstock.Kernel.Waiter {
+}
+
+enum Rootstock.Runtime.Line[A] {
+  Line(front: cell List[A], back: cell List[A], size: cell Int)
+}
+
+enum Rootstock.Runtime.Waits[A, B] {
+  Waits(ids: cell Int, line: Rootstock.Runtime.Line[Rootstock.Runtime.Waiting[A, B]])
+}
+
+enum Rootstock.Runtime.Waiting[A, B] {
+  Waiting(id: Int, waiter: Rootstock.Kernel.Waiter, value: A, answer: cell B)
+}
+
+enum Rootstock.Runtime.Queue[A] {
+  Queue(owner: Rootstock.Kernel.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Runtime.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
+}
+
 enum Std.Duration.Duration {
   Duration(milliseconds: Int64)
 }

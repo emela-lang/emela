@@ -190,7 +190,7 @@ pub(super) fn unlink_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     st_const(ins, F, F_WAITER, 0);
     ins.end();
     ins.end();
-    // The Semaphore or Queue of a line: a woken wait was taken out of the line by whoever served
+    // The owner of a line: a woken wait was taken out of the line by whoever served
     // it (`fb_drop_wait` takes the owner before it gets here, to leave the line).
     ldl(ins, 0, W_OWNER);
     ins.local_set(P);
@@ -218,16 +218,49 @@ pub(super) fn drop_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     st_const(ins, 0, W_OWNER, 0);
     g(ins, 0);
     call(b, ins, "fb_unlink_wait");
-    // A fiber interrupted while it waits in a line of a Semaphore or Queue leaves the line now,
-    // and a semaphore serves its line again (`wait.onDrop`; the C runtime's `w->leave`).
-    if plan(b).line.used {
-        g(ins, OWNER);
-        ins.if_(BlockType::Empty);
-        g(ins, 0);
-        g(ins, OWNER);
-        c(ins, 1);
-        call(b, ins, "fb_line_leave");
+    // A fiber interrupted while it waits in a line leaves the line now (`wait.onDrop`; the C
+    // runtime's `w->leave`).
+    leave_line(b, ins, 0, OWNER, true);
+    if has_lines(b) {
         dropv(b, ins, OWNER);
+    }
+}
+
+/// Whether a wait of the program can have a `W_OWNER`.
+pub(super) fn has_lines(b: &Builder<'_>) -> bool {
+    plan(b).line.used || kernel::used(b)
+}
+
+/// Takes the wait in local `w` out of the line it is in, if any. `owner` is its `W_OWNER`
+/// (borrowed). With `serve`, a semaphore serves its line again.
+pub(super) fn leave_line(
+    b: &mut Builder<'_>,
+    ins: &mut InstructionSink,
+    w: u32,
+    owner: u32,
+    serve: bool,
+) {
+    for (used, kind) in [(plan(b).line.used, WK_LINE), (kernel::used(b), WK_KERNEL)] {
+        if !used {
+            continue;
+        }
+        g(ins, owner);
+        c(ins, 0);
+        ins.i32_ne();
+        ldl(ins, w, W_KIND);
+        c(ins, kind);
+        ins.i32_eq();
+        ins.i32_and();
+        ins.if_(BlockType::Empty);
+        if kind == WK_LINE {
+            g(ins, w);
+            g(ins, owner);
+            c(ins, i32::from(serve));
+            call(b, ins, "fb_line_leave");
+        } else {
+            g(ins, owner);
+            call(b, ins, "fb_kernel_leave");
+        }
         ins.end();
     }
 }

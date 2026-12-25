@@ -186,8 +186,6 @@ impl<'a> Typer<'a> {
                     FiberOp::Scope { .. }
                     | FiberOp::Join
                     | FiberOp::Attempt { .. }
-                    | FiberOp::Take
-                    | FiberOp::QueuePoll
                     | FiberOp::GeneratorNext
                     | FiberOp::GeneratorResult { .. }
                     | FiberOp::Yield => args.first().map(|a| self.type_of(a)),
@@ -362,7 +360,7 @@ impl<'a> Typer<'a> {
     }
 
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt`, `Take`, `QueuePoll`, `GeneratorNext`,
+    /// `Scope`, `Join`, `Attempt`, `GeneratorNext`,
     /// `GeneratorResult` and `Yield`.
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
@@ -373,7 +371,8 @@ impl<'a> Typer<'a> {
             FiberOp::Fork
             | FiberOp::WithBegin
             | FiberOp::Semaphore
-            | FiberOp::Queue
+            | FiberOp::Owner { .. }
+            | FiberOp::Waiter
             | FiberOp::Generator => TypeId::ANY,
             // The runtime objects of a Generator (`[Y, I, A]`) and of its Yield (`[Y, I]`).
             FiberOp::GeneratorResult { .. } => self.enum_arg(first, 2),
@@ -387,16 +386,16 @@ impl<'a> Typer<'a> {
             }
             FiberOp::Acquire
             | FiberOp::Release
-            | FiberOp::Close
+            | FiberOp::Checkpoint
+            | FiberOp::Wait
+            | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer | FiberOp::IsClosed => {
-                TypeId::BOOL
-            }
-            FiberOp::Available | FiberOp::Size => TypeId::INT,
-            // `Queue[A] -> Option[A]`.
-            FiberOp::Take | FiberOp::QueuePoll | FiberOp::GeneratorNext => {
+            FiberOp::TryAcquire => TypeId::BOOL,
+            FiberOp::Available => TypeId::INT,
+            // `Generator[Y, I, A] -> Option[Y]`.
+            FiberOp::GeneratorNext => {
                 let a = self.enum_arg(first, 0);
                 self.option(a)
             }

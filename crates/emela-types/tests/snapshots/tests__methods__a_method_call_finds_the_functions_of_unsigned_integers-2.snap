@@ -4,4 +4,4 @@ expression: "render_bodies(r#\"\nimport Std.Dynamic.{Dynamic}\n\ntrait Width {\n
 ---
 call: fn(Dynamic) -> {unknown}
   d: Dynamic
-`uint` AmbiguousMethod { ty: Named(Idx::<TyConData>(16), []), name: "uint", field: false, qualified: ["Dynamic.uint", "Width.uint"], receiver: Some("d") }
+`uint` AmbiguousMethod { ty: Named(Idx::<TyConData>(23), []), name: "uint", field: false, qualified: ["Dynamic.uint", "Width.uint"], receiver: Some("d") }

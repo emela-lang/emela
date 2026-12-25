@@ -5,11 +5,10 @@ expression: "parts(&m, &[\"main\"])"
 export suspend fn main() -> i32 (Int) {
   with%0: ref (any) = fiber with_begin()
   t%49: i32 (Int) = protect {
-    t%1: ref (any) = fiber queue(1)
-    queue%2: ref (Std.Queue.Queue[()]) = coerce t%1
-    fiber label(queue%2, "d")
+    t%1: ref (any) = fiber owner("d")
+    queue%2: ref (Rootstock.Runtime.Queue[()]) = call Rootstock.Runtime.queue[()](t%1, 1)
     f%5: ref (fn(()) -> () fails suspends) = suspend closure() [queue%2] {
-      t%3: i32 (Bool) = fiber offer(queue%2, ())!
+      t%3: i32 (Bool) = call Rootstock.Runtime.offer[()](queue%2)!
       if t%3 {} else {
         t%4: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
         fail t%4
@@ -17,7 +16,7 @@ export suspend fn main() -> i32 (Int) {
       return
     }
     f%8: ref (fn() -> () fails suspends) = suspend closure() [queue%2] {
-      t%6: ref (Option[()]) = fiber take(queue%2)!
+      t%6: ref (Option[()]) = call Rootstock.Runtime.take[()](queue%2)!
       block 'match%0 {
         block 'next%1 {
           switch tag(t%6) {
@@ -36,26 +35,26 @@ export suspend fn main() -> i32 (Int) {
       return
     }
     f%10: ref (fn(()) -> Bool) = closure() [queue%2] {
-      t%9: i32 (Bool) = fiber try_offer(queue%2, ())
+      t%9: i32 (Bool) = call Rootstock.Runtime.try_offer[()](queue%2)
       return t%9
     }
     f%12: ref (fn() -> Option[()]) = closure() [queue%2] {
-      t%11: ref (Option[()]) = fiber queue_poll(queue%2)
+      t%11: ref (Option[()]) = call Rootstock.Runtime.try_take[()](queue%2)
       return t%11
     }
     f%14: ref (fn() -> Int) = closure() [queue%2] {
-      t%13: i32 (Int) = fiber size(queue%2)
+      t%13: i32 (Int) = call Rootstock.Runtime.size[()](queue%2)
       return t%13
     }
     f%15: ref (fn() -> ()) = closure() [queue%2] {
-      fiber close(queue%2)
+      call Rootstock.Runtime.close[()](queue%2)
       return
     }
     f%17: ref (fn() -> Bool) = closure() [queue%2] {
-      t%16: i32 (Bool) = fiber is_closed(queue%2)
+      t%16: i32 (Bool) = call Rootstock.Runtime.is_closed[()](queue%2)
       return t%16
     }
-    f%18: ref (fn() -> Std.Queue.Queue[()]) = closure() [queue%2] {
+    f%18: ref (fn() -> Rootstock.Runtime.Queue[()]) = closure() [queue%2] {
       return queue%2
     }
     h%19: ref (handler Std.Queue.Queue[()]) = handler Queue: Std.Queue.Queue[()] { offer: f%5, take: f%8, try_offer: f%10, try_take: f%12, size: f%14, close: f%15, is_closed: f%17, $cell: f%18 }

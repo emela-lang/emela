@@ -1,7 +1,7 @@
 //! Lowering concurrency (spec chapter 11).
 //!
-//! `@intrinsic` functions of `Std.Task`, `Std.Exit` and `Std.Cause` are lowered to `Expr::Fiber`
-//! in the Core IR ([`FiberFn`]). An item of a with that names the built-in handler `Tasks` or
+//! `@intrinsic` functions of `Std.Task`, `Std.Exit`, `Std.Cause` and `Rootstock.Kernel` are lowered
+//! to `Expr::Fiber` in the Core IR ([`FiberFn`]). An item of a with that names the built-in handler `Tasks` or
 //! `Task.Background` makes a run-time scope, and its capability is a handler value that lowering
 //! builds there ([`TaskItem`]). Its operation start becomes an ordinary operation call that wraps
 //! the task function at the call site ([`StartCall`]). The built-in handlers Queue and Semaphore
@@ -52,6 +52,7 @@ use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
 
 use super::{Call, Lowerer, Target};
+use crate::intrinsics::Builtin;
 use crate::ir::{
     Arm, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, Expr, FiberOp, FnType, Lit, Local, Pat,
     Type, TypeId, WithBind,
@@ -65,6 +66,10 @@ pub(super) enum FiberFn {
     CauseKind,
     CauseToString,
     CauseRaise,
+    /// `Rootstock.Kernel`: an operation of the scheduler.
+    Kernel(FiberOp),
+    /// `Rootstock.Kernel`: a cell.
+    Cell(Builtin),
 }
 
 impl FiberFn {
@@ -76,6 +81,13 @@ impl FiberFn {
             ("Std.Cause", "kind") => FiberFn::CauseKind,
             ("Std.Cause", "to_string") => FiberFn::CauseToString,
             ("Std.Cause", "raise") => FiberFn::CauseRaise,
+            ("Rootstock.Kernel", "waiter") => FiberFn::Kernel(FiberOp::Waiter),
+            ("Rootstock.Kernel", "checkpoint") => FiberFn::Kernel(FiberOp::Checkpoint),
+            ("Rootstock.Kernel", "wait") => FiberFn::Kernel(FiberOp::Wait),
+            ("Rootstock.Kernel", "wake") => FiberFn::Kernel(FiberOp::Wake),
+            ("Rootstock.Kernel", "cell") => FiberFn::Cell(Builtin::CellNew),
+            ("Rootstock.Kernel", "read") => FiberFn::Cell(Builtin::CellGet),
+            ("Rootstock.Kernel", "write") => FiberFn::Cell(Builtin::CellSet),
             _ => return None,
         })
     }
@@ -182,11 +194,11 @@ impl StartCall {
     }
 }
 
-/// What is needed to lower `Exit.attempt(f)`. If `f`'s R needs a table, `f` is wrapped in a
-/// parameterless function that calls it with the current table (the runtime calls `f` with no
-/// arguments).
+/// What is needed to lower `Exit.attempt(f)` and `Kernel.wait(…, f)`, whose last argument is a
+/// function that the runtime calls. If `f`'s R needs a table, `f` is wrapped in a parameterless
+/// function that calls it with the current table (the runtime calls `f` with no arguments).
 pub(super) struct AttemptCall {
-    exit: EnumId,
+    op: FiberOp,
     f_call: Call,
     /// The current evidence table to pass to `f`; `None` if it needs none.
     ev: Option<Expr>,
@@ -196,15 +208,14 @@ pub(super) struct AttemptCall {
 }
 
 impl AttemptCall {
-    pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
-        let [f]: [Expr; 1] = args.try_into().expect("Exit.attempt takes one argument");
-        let op = FiberOp::Attempt {
-            exit: self.exit,
-            suspends: self.f_call.suspends,
-        };
+    /// `args` before the function are variables, literals or fields of variables (the calls in
+    /// `Rootstock.Runtime`), so it does not matter that the function is evaluated first.
+    pub(super) fn apply(self, mut args: Vec<Expr>) -> Expr {
+        let op = self.op;
         let Some(ev) = self.ev else {
-            return Expr::Fiber { op, args: vec![f] };
+            return Expr::Fiber { op, args };
         };
+        let f = args.pop().expect("an operation that takes a function");
         let wrapped = Expr::Lambda {
             params: Vec::new(),
             ty: self.wrapped_ty,
@@ -216,13 +227,11 @@ impl AttemptCall {
             }),
             suspends: self.f_call.suspends,
         };
+        args.push(wrapped);
         Expr::Let {
             var: self.f,
             value: Box::new(f),
-            body: Box::new(Expr::Fiber {
-                op,
-                args: vec![wrapped],
-            }),
+            body: Box::new(Expr::Fiber { op, args }),
         }
     }
 }
@@ -257,19 +266,35 @@ impl Lowerer<'_> {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),
             },
-            FiberFn::Attempt => {
-                let (Some(exit), Some(f_ty)) = (self.ret_enum(&fn_ty), fn_ty.params.first()) else {
-                    return Some(Err(self.unsupported("Exit.attempt", span)));
+            FiberFn::Cell(op) => {
+                let ty_args = match self.types.type_args.get(callee) {
+                    Some(tys) => tys.iter().map(|t| self.ty(t)).collect(),
+                    None => Vec::new(),
+                };
+                Some(Ok(Target::Builtin { op, ty_args }))
+            }
+            FiberFn::Kernel(op) if op != FiberOp::Wait => simple(op),
+            FiberFn::Attempt | FiberFn::Kernel(_) => {
+                let Some(f_ty) = fn_ty.params.last() else {
+                    return Some(Err(self.unsupported(&data.name, span)));
                 };
                 let f_call = Call {
                     fails: matches!(f_ty, Ty::Fn(f) if !f.fails.is_empty()),
                     suspends: self.ty_suspends(f_ty),
                 };
+                let op = match (which, self.ret_enum(&fn_ty)) {
+                    (FiberFn::Kernel(op), _) => op,
+                    (_, Some(exit)) => FiberOp::Attempt {
+                        exit,
+                        suspends: f_call.suspends,
+                    },
+                    _ => return Some(Err(self.unsupported("Exit.attempt", span))),
+                };
                 let ev = self.ty_takes_ev(f_ty).then(|| self.ev_arg());
                 let wrapped_ty = self.wrapped_ty(f_ty, Vec::new(), f_call);
                 let f_ty = self.ty(f_ty);
                 Some(Ok(Target::Attempt(Box::new(AttemptCall {
-                    exit,
+                    op,
                     f_call,
                     ev,
                     wrapped_ty,

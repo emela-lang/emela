@@ -1049,31 +1049,47 @@ impl Builder<'_> {
             // Only an exhaustion needs them, which this target does not find yet
             // (`emela_core::remove_with_ends`). The operands are variables or constants.
             FiberOp::Label { .. } | FiberOp::WithEnd => {}
-            // The Semaphore and Queue operations (`runtime::fiber::line`): the operands in order, and
+            FiberOp::Owner { .. } => {
+                ins.i32_const(0);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            // The operations of `Rootstock.Kernel` (`runtime::fiber::kernel`).
+            FiberOp::Waiter => {
+                ins.i32_const(runtime::fiber::WK_KERNEL);
+                ins.i32_const(repr_code(Repr::Void));
+                let f = self.rt("fb_wait_new");
+                ins.call(f);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
+            FiberOp::Checkpoint => {
+                let f = self.rt("fb_interrupt_here");
+                ins.call(f);
+                ins.drop();
+            }
+            FiberOp::Wait => {
+                self.operand(cx, ins, &args[0]);
+                self.operand(cx, ins, &args[3]);
+                let f = self.rt("fb_kernel_wait");
+                ins.call(f);
+            }
+            FiberOp::Wake => {
+                self.operand(cx, ins, &args[0]);
+                let f = self.rt("fb_kernel_wake");
+                ins.call(f);
+            }
+            // The Semaphore operations (`runtime::fiber::line`): the operands in order, and
             // the result, if any, in the destination.
             FiberOp::Semaphore
-            | FiberOp::Queue
             | FiberOp::Acquire
             | FiberOp::TryAcquire
             | FiberOp::Release
-            | FiberOp::Available
-            | FiberOp::Take
-            | FiberOp::QueuePoll
-            | FiberOp::Size
-            | FiberOp::IsClosed
-            | FiberOp::Close => {
+            | FiberOp::Available => {
                 let (name, ret) = match op {
                     FiberOp::Semaphore => ("fb_semaphore", Some(Repr::Ref)),
-                    FiberOp::Queue => ("fb_queue", Some(Repr::Ref)),
                     FiberOp::Acquire => ("fb_acquire", None),
                     FiberOp::TryAcquire => ("fb_try_acquire", Some(Repr::I32)),
                     FiberOp::Release => ("fb_release", None),
-                    FiberOp::Available => ("fb_available", Some(Repr::I32)),
-                    FiberOp::Take => ("fb_take", Some(Repr::Ref)),
-                    FiberOp::QueuePoll => ("fb_queue_poll", Some(Repr::Ref)),
-                    FiberOp::Size => ("fb_queue_size", Some(Repr::I32)),
-                    FiberOp::IsClosed => ("fb_queue_is_closed", Some(Repr::I32)),
-                    _ => ("fb_queue_close", None),
+                    _ => ("fb_available", Some(Repr::I32)),
                 };
                 for a in args {
                     self.operand(cx, ins, a);
@@ -1090,29 +1106,6 @@ impl Builder<'_> {
             | FiberOp::GeneratorResult { .. }
             | FiberOp::Yield
             | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
-            FiberOp::Offer | FiberOp::TryOffer => {
-                let repr = self.operand_repr_of(cx, &args[1]);
-                self.operand(cx, ins, &args[0]);
-                // A value without representation is passed as the zero word, as for complete.
-                if repr == Repr::Void {
-                    ins.i64_const(0);
-                } else {
-                    self.operand(cx, ins, &args[1]);
-                    if repr == Repr::F64 {
-                        ins.i64_reinterpret_f64();
-                    } else if repr != Repr::I64 {
-                        ins.i64_extend_i32_u();
-                    }
-                }
-                ins.i32_const(repr_code(repr));
-                let f = self.rt(if op == FiberOp::Offer {
-                    "fb_offer"
-                } else {
-                    "fb_try_offer"
-                });
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::I32);
-            }
             // A group in a function that does not suspend needs a run of its own, which this runtime does not have yet. Joining a task
             // in place would unwind the program as interrupted instead.
             FiberOp::Scope { .. } if !cx.f.suspends => {
@@ -1265,19 +1258,6 @@ impl Builder<'_> {
                 _ => TypeId::UNIT,
             },
             Operand::Const(_) => TypeId::UNIT,
-        }
-    }
-
-    pub(super) fn operand_repr_of(&self, cx: &FnCtx<'_>, op: &Operand) -> Repr {
-        match op {
-            Operand::Var(v) => self.repr(cx.f.vars[*v].ty),
-            Operand::Const(c) => match c {
-                emela_lir::Const::Int(_) | emela_lir::Const::Bool(_) => Repr::I32,
-                emela_lir::Const::Int64(_) => Repr::I64,
-                emela_lir::Const::Float(_) => Repr::F64,
-                emela_lir::Const::String(_) => Repr::Ref,
-                emela_lir::Const::Unit => Repr::Void,
-            },
         }
     }
 

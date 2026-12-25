@@ -254,14 +254,13 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::CauseRaise { .. }
         // A group used after it closed (`[task.group]`).
         | FiberOp::Fork
-        // A Semaphore or Queue made with a bad size, permits asked for with a bad number, or a
-        // wait that is interrupted (`[task.semaphore]`, `[task.queue]`).
+        // A Semaphore made with a bad size, permits asked for with a bad number, or a wait that is
+        // interrupted (`[task.semaphore]`, `[task.interrupt]`).
         | FiberOp::Semaphore
-        | FiberOp::Queue
         | FiberOp::Acquire
         | FiberOp::TryAcquire
-        | FiberOp::Offer
-        | FiberOp::Take
+        | FiberOp::Checkpoint
+        | FiberOp::Wait
         // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
         // defect while the fiber unwinds by one (spec 11.5).
         | FiberOp::Attempt { .. }
@@ -272,16 +271,14 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::WithEnd
         | FiberOp::Yield
         | FiberOp::GeneratorClose => true,
-        // A Semaphore and Queue live as long as the with that made them, and the types
-        // keep them from leaving it, so using one cannot fail.
+        // A Semaphore lives as long as the with that made it, and the types keep it from leaving
+        // it, so using it cannot fail.
         FiberOp::WithBegin
         | FiberOp::Available
-        | FiberOp::TryOffer
-        | FiberOp::QueuePoll
-        | FiberOp::Size
-        | FiberOp::Close
+        | FiberOp::Owner { .. }
+        | FiberOp::Waiter
+        | FiberOp::Wake
         | FiberOp::Label { .. }
-        | FiberOp::IsClosed
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
         | FiberOp::Release

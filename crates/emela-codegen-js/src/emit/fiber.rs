@@ -1,7 +1,7 @@
 //! Emits the fiber operations (spec chapter 11).
 //!
 //! Each operation is a call of a runtime function. Operations that wait (the run-time scope of a
-//! group or a background, join, acquire, offer, take) are generators or requests
+//! group or a background, join, acquire, wait) are generators or requests
 //! handled by the scheduler, chained in generators:
 //!
 //! ```js
@@ -11,7 +11,7 @@
 //! ```
 //!
 //! A request can also appear in a function that does not suspend. The built-in handlers
-//! Semaphore and Queue do not require Async, so `with q = Queue(capacity: 1) { q.take() }` leaves
+//! Semaphore and Queue do not require Async, so `with s = Semaphore(permits: 1) { … }` leaves
 //! R Immediate (`[effect.with]`, `[task.queue]`) and the function is not a generator (issue #942).
 //! No other fiber can use a capability made there, so the request either is served on the
 //! spot or is never served. `$syncWait` runs it in place. When it is not served, the with that made the
@@ -64,21 +64,25 @@ impl Emitter<'_> {
                 return format!("(yield* {}({call}))", self.rt("$maybe"));
             }
             FiberOp::Semaphore => ("$semaphore", Wait::No),
-            FiberOp::Queue => ("$queue", Wait::No),
             FiberOp::Acquire => ("$acquire", Wait::Request),
             FiberOp::TryAcquire => ("$tryAcquire", Wait::No),
             FiberOp::Release => ("$release", Wait::No),
             FiberOp::Available => ("$available", Wait::No),
-            FiberOp::Offer => ("$offer", Wait::Request),
-            FiberOp::Take => ("$take", Wait::Request),
-            FiberOp::TryOffer => ("$tryOffer", Wait::No),
-            FiberOp::QueuePoll => ("$queuePoll", Wait::No),
-            FiberOp::Size => ("$size", Wait::No),
-            FiberOp::Close => ("$close", Wait::No),
+            FiberOp::Checkpoint => {
+                // The fiber of a call in place (`$sync`) begins without an interruption.
+                if !self.generator {
+                    return "undefined".to_owned();
+                }
+                let (point, pause) = (self.rt("$point"), self.rt("$pause"));
+                return format!("({point}() && (yield {pause}()), undefined)");
+            }
+            FiberOp::Owner { .. } => ("$owner", Wait::No),
+            FiberOp::Waiter => ("$waiter", Wait::No),
+            FiberOp::Wait => ("$wait", Wait::Request),
+            FiberOp::Wake => ("$wake", Wait::No),
             FiberOp::Label { std: false } => ("$label", Wait::No),
             FiberOp::Label { std: true } => ("$labelStd", Wait::No),
             FiberOp::WithEnd => ("$withEnd", Wait::No),
-            FiberOp::IsClosed => ("$isClosed", Wait::No),
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
@@ -88,9 +92,10 @@ impl Emitter<'_> {
             FiberOp::GeneratorNext => ("$generatorNext", Wait::Generator),
             FiberOp::GeneratorClose => ("$generatorClose", Wait::Generator),
         };
-        // A background passes the flag after the body (`$scope`).
+        // A background passes the flag after the body (`$scope`), and an owner after the name.
         let call = match op {
-            FiberOp::Scope {
+            FiberOp::Owner { std: true }
+            | FiberOp::Scope {
                 background: true, ..
             } => format!("{}({vs}, true)", self.rt(f)),
             _ => format!("{}({vs})", self.rt(f)),

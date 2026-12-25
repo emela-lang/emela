@@ -330,7 +330,7 @@ mod tests {
             b.let_(
                 None,
                 Value::Fiber {
-                    op: FiberOp::TryOffer,
+                    op: FiberOp::Fork,
                     args: vec![d.into(), t.into()],
                     on_fail: None,
                 },

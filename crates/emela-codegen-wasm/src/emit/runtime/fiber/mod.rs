@@ -33,6 +33,7 @@
 pub(super) mod async_bridge;
 pub(in crate::emit) mod attempt;
 mod interrupt;
+pub(super) mod kernel;
 pub(super) mod line;
 mod note;
 mod queue;
@@ -150,7 +151,8 @@ pub(super) const W_HNEXT: u32 = HDR + 112;
 /// `W_PREV`/`W_NEXT`, so a wait in both does not overwrite either list.
 pub(super) const W_TPREV: u32 = HDR + 120;
 pub(super) const W_TNEXT: u32 = HDR + 128;
-/// Ref: the Semaphore or Queue in whose line the wait is (`WK_LINE`, `runtime::fiber::line`). Dropping
+/// Ref: the Semaphore in whose line the wait is (`WK_LINE`, `runtime::fiber::line`), or the function
+/// to call when the wait is given up (`WK_KERNEL`, `runtime::fiber::kernel`). Dropping
 /// the wait takes it out of the line; a wait that is woken only forgets the owner, since whoever
 /// served it already took it out.
 pub(super) const W_OWNER: u32 = HDR + 136;
@@ -162,7 +164,8 @@ pub(super) const WK_PAUSE: i32 = 2; // a fairness yield
 pub(super) const WK_CLOSER: i32 = 3; // a scope waiting for its children
 pub(super) const WK_HOST: i32 = 5; // a host timer
 pub(super) const WK_TEST: i32 = 6; // a TestClock sleeper
-pub(super) const WK_LINE: i32 = 7; // a line of a Semaphore or Queue (`runtime::fiber::line`)
+pub(super) const WK_LINE: i32 = 7; // the line of a Semaphore (`runtime::fiber::line`)
+pub(crate) const WK_KERNEL: i32 = 8; // a `Waiter` (`runtime::fiber::kernel`)
 /// The verb of a wait registered on a fiber.
 const WV_JOIN: i32 = 0;
 
@@ -559,6 +562,15 @@ pub(super) fn st_const(ins: &mut InstructionSink, l: u32, off: u32, v: i32) {
     ins.local_get(l);
     ins.i32_const(v);
     ins.i32_store(mem(off, 4));
+}
+
+/// Whether the program has a concurrency operation that `is` holds for.
+fn has_op(b: &Builder<'_>, is: impl Fn(&FiberOp) -> bool) -> bool {
+    b.m.functions.iter().any(|(_, f)| {
+        f.stmts
+            .iter()
+            .any(|(_, s)| matches!(s, Stmt::Let { value: Value::Fiber { op, .. }, .. } if is(op)))
+    })
 }
 
 pub(super) fn call(b: &mut Builder, ins: &mut InstructionSink, name: &'static str) {

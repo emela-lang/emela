@@ -1,0 +1,52 @@
+# What the runtime written in Emela (`Rootstock.Runtime`) needs from the target: a task can wait,
+# and another can wake it. The scheduler of the target implements `wait` and `wake`; everything
+# around them (who waits in which line, and who is woken when) is in `Rootstock.Runtime`.
+#
+# Lowering maps these functions to the builtins of cells and to concurrency operations of the
+# Core IR (`FiberFn` in `lower/fiber.rs`).
+
+## A mutable place that holds a value of type `A`.
+@external
+pub type Cell[A]
+
+## Makes a cell that holds `value`.
+@intrinsic
+pub fn cell[A](value: A) -> Cell[A]
+
+## What the cell holds.
+@intrinsic
+pub fn read[A](cell: Cell[A]) -> A
+
+## Replaces what the cell holds.
+@intrinsic
+pub fn write[A](cell: Cell[A], value: A) -> ()
+
+## What a wait is for: the with that made the object, and the name of the object in the notes of
+## an exhaustion. Lowering makes it where the with makes the object (`FiberOp::Owner`).
+@external
+pub type Owner
+
+## One wait of a task: `wait` stops the task with it, and `wake` continues that task.
+@external
+pub type Waiter
+
+## A waiter for one call of `wait`.
+@intrinsic
+pub fn waiter() -> Waiter
+
+## An interruption of the running task that has arrived takes effect here.
+@intrinsic
+pub fn checkpoint() -> () uses { Async }
+
+## Stops the running task until `wake(waiter)`. While it is stopped, it counts as a task that waits
+## for what the with of `owner` made, and the notes of an exhaustion call the wait `op`. If the task
+## is interrupted meanwhile, `leave` is called once, and `wait` unwinds instead of returning.
+##
+## Call it only in `Runtime.now_or_wait`.
+@intrinsic
+pub fn wait(waiter: Waiter, owner: Owner, op: String, leave: fn() -> ()) -> () uses { Async }
+
+## Lets the task that waits with `waiter` run again, after those that can run already. It was given
+## what it waited for, so an interruption that arrives from now on takes effect where it next waits.
+@intrinsic
+pub fn wake(waiter: Waiter) -> ()
