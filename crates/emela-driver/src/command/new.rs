@@ -107,7 +107,9 @@ fn check_name(last: &str) -> Result<(), Diagnostic> {
         .iter()
         .map(|(module, _)| *module)
         .filter(|module| !module.contains('.'));
-    if root == emela_core::STD || core.any(|module| root == module) {
+    if [emela_core::STD, emela_core::ROOTSTOCK].contains(&root.as_str())
+        || core.any(|module| root == module)
+    {
         return Err(Diagnostic::error(format!(
             "`{last}` cannot be a Pome name: its root `{root}` is a core or std module"
         )));
@@ -208,6 +210,7 @@ mod tests {
             "日本語",
             "1abc",
             "std",
+            "rootstock",
             "prelude",
             "list",
             "string",

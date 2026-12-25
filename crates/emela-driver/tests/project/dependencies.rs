@@ -145,12 +145,38 @@ fn checks_root_names() {
         check("Util")
     );
     assert!(check("Std")[0].starts_with("E2002"), "{:?}", check("Std"));
+    assert!(
+        check("Rootstock")[0].starts_with(
+            "E2002 `Rootstock` is reserved and cannot be the root name of `github.com/acme/quince`"
+        ),
+        "{:?}",
+        check("Rootstock")
+    );
     assert!(check("List")[0].starts_with("E2002"), "{:?}", check("List"));
     assert!(
         check("lower")[0].starts_with("E2305"),
         "{:?}",
         check("lower")
     );
+}
+
+/// `[module.pome]`: a Pome whose own root name is `Rootstock` is E2002, unless the depending side
+/// gives it another one.
+#[test]
+fn a_pome_named_rootstock_needs_another_root_name() {
+    let app = "import Quin\nimport Quin.Router\n\nfn main() {\n  Quin.answer() + Router.route()\n  ()\n}\n";
+    let named = |module| {
+        let mut dependencies = dependencies(module, COMPILER);
+        dependencies.pomes[0].name = "github.com/acme/rootstock".into();
+        dependencies.pomes[0].last_element = "rootstock".into();
+        diagnostics(&files(app, ROUTER), dependencies)
+    };
+    let found = named(None);
+    assert!(
+        found[0].starts_with("E2002 `Rootstock` is reserved"),
+        "{found:?}"
+    );
+    assert_eq!(named(Some("Quin")), Vec::<String>::new());
 }
 
 #[test]

@@ -444,6 +444,41 @@ fn an_opened_copy_answers_from_the_bundled_module() {
     });
 }
 
+/// `[lsp.bundled-source]`, `[lib.layers]`: the modules under `Rootstock` have their copies under
+/// `rootstock/`, and a jump from a module of core that imports one goes there.
+#[test]
+fn definition_goes_into_the_copy_of_a_module_under_rootstock() {
+    let root = Root::new();
+    let mut client = start(&root, &[(MAIN, SRC)]);
+    let (line, column) = find(SRC, "map(", 0);
+    assert!(client.definition(MAIN, line, column + 1).is_some());
+    let list = root.copy("core/list.emel");
+    client.open(&list, 1, "");
+    let text = lib_text("core/list.emel");
+    let repr = "rootstock/repr.emel";
+    let (line, column) = find(&text, "Repr.show_nested", 5);
+    assert_eq!(
+        client.definition(&list, line, column + 1),
+        name_in(&root, repr, "pub fn ", "show_nested")
+    );
+    let (line, column) = find(&text, "import Rootstock.Repr", 17);
+    assert_eq!(
+        client.definition(&list, line, column + 1),
+        copy_location(&root, repr, (0, 0), (0, 0))
+    );
+    // The opened copy of that module answers too.
+    let copy = root.copy(repr);
+    client.open(&copy, 1, "");
+    let text = lib_text(repr);
+    let (line, column) = find(&text, "show_nested[A", 0);
+    let hover = client.hover(&copy, line, column + 1).expect("hover");
+    let lsp::HoverContents::Markup(markup) = hover.contents else {
+        panic!("not markup: {hover:?}");
+    };
+    assert!(markup.value.contains("show_nested"), "{}", markup.value);
+    client.shutdown();
+}
+
 /// `[lsp.bundled-source]`: a document under the directory of another version gets no checks
 /// and no answers.
 #[test]
