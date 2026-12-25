@@ -1,0 +1,10 @@
+exit: 101
+--- stdout
+task ended
+body
+defect: the body
+note: the release of handler Task.Background also failed: deadlock
+note: a task waits in `take` of `d`
+--- stderr
+defect: deadlock
+note: a task waits in `take` of `d`

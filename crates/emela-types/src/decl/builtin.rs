@@ -1,8 +1,8 @@
 //! The providers of built-in effects (spec chapter 11).
 //!
-//! A built-in effect is an `@intrinsic effect` of the bundled sources (`TaskGroup`, `Deferred`).
-//! Its provider is the built-in handler (`@intrinsic`) that implements it (`Task.Group`,
-//! `Deferred`), and users cannot write another (E4003).
+//! A built-in effect is an `@intrinsic effect` of the bundled sources (`Tasks`, `Queue`).
+//! Its provider is the built-in handler (`@intrinsic`) that implements it (`Tasks`,
+//! `Queue`), and users cannot write another (E4003).
 //!
 //! Everything here is found from the declarations, not from names, so the checks follow the
 //! bundled sources.
@@ -32,8 +32,8 @@ impl Builtins {
             return builtins;
         }
         for (def, data) in program.defs.iter() {
-            // A built-in handler provides the one built-in effect it implements (`Deferred`,
-            // `[task.deferred]`). One with the name of its effect is shown by that name alone.
+            // A built-in handler provides the one built-in effect it implements (`Queue`,
+            // `[task.queue]`). One with the name of its effect is shown by that name alone.
             if let Some(Item::Handler(h)) = program.item(def)
                 && h.is_intrinsic
                 && let [effect] = h.effects.as_slice()
@@ -71,8 +71,8 @@ impl Builtins {
         builtins
     }
 
-    /// The display name of the built-in handler that provides `effect` (`Task.Group`,
-    /// `Deferred`).
+    /// The display name of the built-in handler that provides `effect` (`Tasks`,
+    /// `Queue`).
     pub(crate) fn provider(&self, effect: DefId) -> Option<&SmolStr> {
         self.handlers
             .iter()
@@ -81,7 +81,7 @@ impl Builtins {
     }
 }
 
-/// `Task.Group`: the last segment of the module and the definition's name.
+/// `Tasks`: the last segment of the module and the definition's name.
 pub(crate) fn qualified_name(program: &Program, def: DefId) -> SmolStr {
     let data = &program.defs[def];
     match data.module {

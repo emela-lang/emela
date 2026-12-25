@@ -146,18 +146,18 @@ suspend fn host_upgrade_tls(
 suspend fn host_close(registry: Registry, conn: Connection) -> Outcome uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "error")
-fn outcome_error(o: Outcome) -> String uses {}
+pure fn outcome_error(o: Outcome) -> String
 
 @external(js, "./tcp.mjs", "message")
-fn outcome_message(o: Outcome) -> String uses {}
+pure fn outcome_message(o: Outcome) -> String
 
 ## The connection opened by `host_connect`.
 @external(js, "./tcp.mjs", "connection")
-fn outcome_connection(o: Outcome) -> Connection uses {}
+pure fn outcome_connection(o: Outcome) -> Connection
 
 ## The bytes read by `host_read`.
 @external(js, "./tcp.mjs", "bytes")
-fn outcome_bytes(o: Outcome) -> Bytes uses {}
+pure fn outcome_bytes(o: Outcome) -> Bytes
 
 ## Stops with the defect that the host named, if it named one (`[api.std.tcp]`).
 fn check_defect(code: String) -> () {
@@ -203,33 +203,33 @@ fn check_upgrade(code: String, message: String) -> ()
 }
 
 ## The host's TCP client: `node:net` and `node:tls` on JS. Its release closes the connections it
-## opened that are still open.
+## opened that are still open. Requires Async, Io and ProcessHost.
 pub handler SystemTcp(registry: Registry): Tcp {
   init { Self(registry: host_open_registry()) }
 
   release { host_release_registry(self.registry) }
 
-  suspend fn connect(host, port, resume) {
+  fn connect(host, port) {
     if port < 1 || port > 65535 {
       fail TcpFailure(message: "port #{port} is outside 1 to 65535")
     }
     o = host_connect(self.registry, host, port)
     check_connect(outcome_error(o), outcome_message(o), host, port)
-    resume(outcome_connection(o))
+    outcome_connection(o)
   }
-  suspend fn read(conn, max, resume) {
+  fn read(conn, max) {
     if max < 1 { panic("Tcp.read was given max #{max}, which is less than 1") }
     o = host_read(self.registry, conn, max)
     code = outcome_error(o)
     check_transfer(code, outcome_message(o))
-    resume(if code == "End" { None } else { Some(outcome_bytes(o)) })
+    if code == "End" { None } else { Some(outcome_bytes(o)) }
   }
-  suspend fn write(conn, data, resume) {
+  fn write(conn, data) {
     o = host_write(self.registry, conn, data)
     check_transfer(outcome_error(o), outcome_message(o))
-    resume(())
+    ()
   }
-  suspend fn upgrade_tls(conn, server_name, verify, resume) {
+  fn upgrade_tls(conn, server_name, verify) {
     (mode, roots) = verify match {
       Full(roots:)      -> (0, roots)
       ChainOnly(roots:) -> (1, roots)
@@ -241,10 +241,10 @@ pub handler SystemTcp(registry: Registry): Tcp {
     }
     o = host_upgrade_tls(self.registry, conn, server_name, mode, system_roots, pem)
     check_upgrade(outcome_error(o), outcome_message(o))
-    resume(())
+    ()
   }
-  suspend fn close(conn, resume) {
+  fn close(conn) {
     check_defect(outcome_error(host_close(self.registry, conn)))
-    resume(())
+    ()
   }
 }

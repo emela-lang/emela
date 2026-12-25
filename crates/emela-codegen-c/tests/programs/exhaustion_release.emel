@@ -1,0 +1,111 @@
+# Releases and implementations that wait when nothing can wake them: a release is cut short and the
+# ones outside it run, and what the implementation of an operation waits for is what the notes show.
+import Std.Cause.{Cause}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Gate {
+  suspend fn pass() -> Int
+}
+
+handler Gated(d: use Queue[Int]): Gate {
+  init(d: use Queue[Int]) { Self(d:) }
+  fn pass() {
+    with Closing("implementation", self.d) {
+      self.d.take() escape { QueueClosed -> panic("closed") }
+    }
+  }
+  release { print("release gate") }
+}
+
+fn passes() -> Int {
+  with d = Queue[Int](capacity: 1) {
+    with Gated(d:) {
+      g <- Gate
+      g.pass()
+    }
+  }
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { print("released #{self.name}") }
+}
+
+## Its release does not wait, so a with of it whose R is Immediate stays so.
+handler Plain(d: use Queue[Int]): Gate {
+  init(d: use Queue[Int]) { Self(d:) }
+  fn pass() {
+    with Released("implementation") { self.d.take() escape { QueueClosed -> panic("closed") } }
+  }
+  release { print("release plain") }
+}
+
+fn in_place() -> Int {
+  with d = Queue[Int](capacity: 1) {
+    with Plain(d:) {
+      g <- Gate
+      g.pass()
+    }
+  }
+}
+
+fn waits() -> Int uses { Async, Io } {
+  with d = Queue[Int](capacity: 1), group = Tasks {
+    group.start(|| {
+      with Gated(d:) {
+        g <- Gate
+        g.pass()
+      }
+    }).join()
+  }
+}
+
+## Its release waits.
+handler Closing(name: String, d: use Queue[Int]): Gate {
+  init(name: String, d: use Queue[Int]) { Self(name:, d:) }
+  fn pass() { 1 }
+  release {
+    print("closing #{self.name}")
+    _ = self.d.take() escape { QueueClosed -> panic("closed") }
+    print("not reached")
+  }
+}
+
+## The task ends its body, and waits in the release of the inner handler.
+fn closes() -> Int uses { Async, Io } {
+  with d = Queue[Int](capacity: 1), group = Tasks {
+    group.start(|| {
+      with Closing("outer", d) {
+        with Closing("inner", d) {
+          g <- Gate
+          g.pass()
+        }
+      }
+    }).join()
+  }
+}
+
+fn show(name: String, exit: Exit[Int, {}]) -> () {
+  exit match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+fn main() {
+  show("in place", Exit.attempt(|| in_place()))
+  show("implementation", Exit.attempt(|| passes()))
+  show("release", Exit.attempt(|| closes()))
+  show("group", Exit.attempt(|| waits()))
+}

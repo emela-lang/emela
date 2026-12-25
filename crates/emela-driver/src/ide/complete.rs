@@ -59,7 +59,7 @@ pub enum CompletionKind {
 const KEYWORDS: &[&str] = &[
     "fn", "type", "enum", "error", "const", "trait", "impl", "effect", "handler", "layer",
     "import", "pub", "opaque", "suspend", "if", "else", "match", "where", "fail", "escape", "use",
-    "with", "assert", "loop", "self", "Self",
+    "with", "assert", "loop", "for", "break", "yield", "self", "Self",
 ];
 
 /// Filtering by the partially typed name is left to the editor.
@@ -519,6 +519,8 @@ impl Context<'_> {
             Ty::Cap(effects, _) => effects
                 .iter()
                 .flat_map(|effect| hir.effect_ops(effect.def))
+                // The operation of `Yield` has no name that can be written (`[api.std.generator]`).
+                .filter(|&&op| hir.defs[op].name != "yield")
                 .filter_map(|&op| self.def_item(op))
                 .collect(),
             Ty::Named(con, _) => {
@@ -967,7 +969,7 @@ impl<'a> Tokens<'a> {
                     if self.word_before(open, "uses") {
                         return Some(Slot::Effect);
                     }
-                    // `TaskGroup[E, { `: an effect set as a type argument.
+                    // `Tasks[E, { `: an effect set as a type argument.
                     if enclosing.is_some_and(|e| self.type_args(e))
                         && matches!(self.kind(open - 1), Some(K::L_BRACK | K::COMMA))
                     {

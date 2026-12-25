@@ -45,9 +45,11 @@ mod members;
 mod methods;
 mod operators;
 mod patterns;
+mod pure;
 mod refs;
 mod suspend;
 mod with;
+mod yields;
 
 /// The result of inferring one group of definitions. Types have unification bindings followed.
 pub(crate) struct BodyTypes {
@@ -93,6 +95,11 @@ pub(crate) struct BodyTypes {
     /// Dependencies of the group's handlers (the union of the R of init, release and the
     /// operation bodies).
     pub(crate) handler_uses: Vec<(DefId, Row)>,
+    /// The capabilities that the init of the group's handlers gives their fields.
+    pub(crate) handler_fields: Vec<(DefId, Row)>,
+    /// The type parameters of the group's handlers whose values init gives a handler member it
+    /// opens ([`BodyInfer::handler_opened_params`]).
+    pub(crate) handler_opened: Vec<(DefId, Vec<u32>)>,
     /// The init E of the group's handlers.
     pub(crate) handler_fails: Vec<(DefId, Row)>,
     /// `with` expressions → handlers in initialization order (layers expanded, later handlers
@@ -117,6 +124,28 @@ pub(crate) struct BodyTypes {
     pub(crate) layer_members: Vec<(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)>,
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
+    pub(crate) waiting_parts: Vec<WaitingPart>,
+    pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
+}
+
+/// An init or a release whose R is not Immediate, for [`crate::check::waiting_handlers`].
+pub(crate) struct WaitingPart {
+    pub(crate) handler: DefId,
+    /// Otherwise init.
+    pub(crate) release: bool,
+    /// Whether its body contains a call that may suspend.
+    pub(crate) waits: bool,
+    /// The `with` expressions in its body, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+}
+
+/// A body that must not suspend (E4303) and whose R is not Immediate, for
+/// [`crate::check::waiting_handlers`].
+pub(crate) struct NonSuspendingBody {
+    /// The `with` expressions in it, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+    /// E4303 for the body, without the call.
+    pub(crate) kind: DiagnosticKind,
 }
 
 /// A handler operation body ([`BodyInfer::infer_handler`]), used when computing E and R.
@@ -127,13 +156,8 @@ struct HandlerBody {
     body: ExprId,
     /// The E of the effect operation's declaration.
     fails: Row,
-    /// A suspend fn implementation that uses `resume` other than by calling it directly (spec
-    /// 8.7). Async is added to the dependencies.
-    resume_later: bool,
     /// Whether it implements a suspend fn. fn operation bodies cannot suspend (E4303).
     suspend: bool,
-    /// The `resume` parameter of a suspend fn implementation, for E4305.
-    resume: Option<LocalId>,
 }
 
 /// A handler's init or release body, used when computing E and R.
@@ -166,6 +190,11 @@ struct LocalFnInfo {
 pub(crate) struct HandlerFacts<'a> {
     /// Dependencies (the union of the R of init, release and the operation bodies).
     pub(crate) uses: &'a ArenaMap<DefId, Row>,
+    /// The capabilities that init gives the fields ([`BodyInfer::handler_field_caps`]).
+    pub(crate) fields: &'a ArenaMap<DefId, Row>,
+    /// The type parameters whose values init gives a handler member it opens
+    /// ([`BodyInfer::handler_opened_params`]).
+    pub(crate) opened: &'a ArenaMap<DefId, Vec<u32>>,
     /// init's E, which goes into the E of `with` (spec 9.4).
     pub(crate) fails: &'a ArenaMap<DefId, Row>,
     /// The type arguments of the members of layers (`[effect.layer]`).
@@ -218,8 +247,18 @@ pub(crate) struct BodyInfer<'a> {
     local_fns: SparseMap<LocalId, LocalFnInfo>,
     /// Set variables for the dependencies and the init E of the group's handlers.
     pending_handlers: Vec<(DefId, RowVar, RowVar)>,
+    /// Handlers of the group → the set variable of [`Self::handler_field_caps`].
+    pending_fields: Vec<(DefId, RowVar)>,
+    /// Handlers of the group → the hidden sets of the handler value that init makes, which are
+    /// the sets of its fields.
+    made_sets: FxHashMap<DefId, Vec<Row>>,
+    /// Handlers of the group whose init opens a handler member (`E.M(a)`, `c.M(a)`) → the
+    /// callees of the openings.
+    init_opens: Vec<(DefId, ExprId)>,
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
+    waiting_parts: Vec<WaitingPart>,
+    non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
@@ -320,6 +359,11 @@ pub(crate) struct BodyInfer<'a> {
     /// the effects they provide by name. `None` marks the body of an anonymous function or a local
     /// fn, whose R the withs around it do not provide (`[effect.with]`).
     name_providers: Vec<Option<(ExprId, Vec<Tag>)>>,
+    /// The declared `Yield` of the functions around the expression, innermost last; `None` where
+    /// it is not known (`body/yields.rs`).
+    yields: Vec<Option<Tag>>,
+    /// Anonymous functions passed where a function type is expected → whether that type has a `Yield`.
+    passed_lambdas: SparseMap<ExprId, bool>,
     /// The R of the function being called, for the arguments checked next ([`Self::check_args`]).
     callee_uses: Option<Row>,
     /// The effects that the function being called provides by name to the lambda checked next
@@ -373,16 +417,31 @@ pub(crate) struct BodyInfer<'a> {
     self_obligations: Vec<SelfObligation>,
     /// Set variables that get an `Immediate` bound when generalized.
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
+    /// Effect sets required to be `Pure` (`body/pure.rs`).
+    pures: Vec<pure::PureObligation>,
+    /// Set variables that get a `Pure` bound when generalized.
+    pure_vars: rustc_hash::FxHashSet<RowVar>,
 }
 
-/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
-/// `exclude_quant` is set, without `CapId::Quant` / `CapId::Skolem`).
+/// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
+/// `keep` keeps.
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
-    exclude_quant: bool,
+    keep: Keep,
+}
+
+/// The elements of a solution that a [`RowDiff`] keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    All,
+    /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
+    /// sets inside the parameters of a function type in the type of a captured value.
+    NotQuantified,
+    /// Only `Bound(i)`: in an init, the capability sets of its parameters.
+    Params,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -452,8 +511,13 @@ impl<'a> BodyInfer<'a> {
             quantified_lambdas: FxHashMap::default(),
             local_fns: SparseMap::new(),
             pending_handlers: Vec::new(),
+            pending_fields: Vec::new(),
+            made_sets: FxHashMap::default(),
+            init_opens: Vec::new(),
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
+            waiting_parts: Vec::new(),
+            non_suspending_bodies: Vec::new(),
             in_init: None,
             let_values: FxHashMap::default(),
             deferred: Vec::new(),
@@ -493,6 +557,8 @@ impl<'a> BodyInfer<'a> {
             member_callees: FxHashSet::default(),
             member_bound: FxHashSet::default(),
             name_providers: Vec::new(),
+            yields: Vec::new(),
+            passed_lambdas: SparseMap::new(),
             callee_uses: None,
             provided_to_lambda: None,
             with_members: SparseMap::new(),
@@ -513,6 +579,8 @@ impl<'a> BodyInfer<'a> {
             item_obligations: Vec::new(),
             self_obligations: Vec::new(),
             immediate_vars: Default::default(),
+            pures: Vec::new(),
+            pure_vars: Default::default(),
         }
     }
 
@@ -573,6 +641,8 @@ impl<'a> BodyInfer<'a> {
             let uses = self.ctx.new_row_var();
             let fails = self.ctx.new_row_var();
             self.pending_handlers.push((def, uses, fails));
+            let fields = self.ctx.new_effect_row_var();
+            self.pending_fields.push((def, fields));
             return;
         }
         let (ty, params) = match program.item(def) {
@@ -716,7 +786,10 @@ impl<'a> BodyInfer<'a> {
             self.set_local(p.local, ty);
         }
         if let Some(body) = body {
+            let declared = self.declared_yield(&f.uses);
+            self.yields.push(declared);
             self.check_expr(body, &f.ret);
+            self.yields.pop();
         }
     }
 
@@ -886,8 +959,8 @@ impl<'a> BodyInfer<'a> {
         self.check_leaks();
         self.check_infinite_sets();
         self.check_immediates();
+        self.check_pures();
         self.check_fn_op_bodies();
-        self.check_suspend_after_resume();
         self.check_handler_cycles();
         self.find_bound_item_redirects();
         self.check_coverage();
@@ -902,9 +975,13 @@ impl<'a> BodyInfer<'a> {
                 _ => Vec::new(),
             };
             // Top level, so no environment type variables.
-            let (scheme, rows, tys) =
-                self.ctx
-                    .generalize_bounded(&ty, params, &[], &self.immediate_vars);
+            let (scheme, rows, tys) = self.ctx.generalize_bounded(
+                &ty,
+                params,
+                &[],
+                &self.immediate_vars,
+                &self.pure_vars,
+            );
             inferred.push((def, Signature { scheme, labels }));
             generalized_rows.push((def, rows));
             generalized_tys.push((def, tys));
@@ -950,6 +1027,7 @@ impl<'a> BodyInfer<'a> {
                                 .map(|t| t.map_args(|a| self.ctx.resolve(a)))
                                 .collect(),
                             uses: self.ctx.resolve_row(&m.uses),
+                            arg_caps: self.ctx.resolve_row(&m.arg_caps),
                             fails: self.ctx.resolve_row(&m.fails),
                         })
                     })
@@ -981,6 +1059,15 @@ impl<'a> BodyInfer<'a> {
         let handler_uses = pending_handlers
             .iter()
             .map(|&(h, v, _)| (h, self.ctx.resolve_row(&Row::var(v))))
+            .collect();
+        let pending_fields = std::mem::take(&mut self.pending_fields);
+        let handler_opened = pending_fields
+            .iter()
+            .map(|&(h, _)| (h, self.handler_opened_params(h)))
+            .collect();
+        let handler_fields = pending_fields
+            .into_iter()
+            .map(|(h, v)| (h, self.ctx.resolve_row(&Row::var(v))))
             .collect();
         let handler_fails = pending_handlers
             .iter()
@@ -1020,6 +1107,8 @@ impl<'a> BodyInfer<'a> {
             bound_item_redirects: self.bound_item_redirects,
             methods: self.methods,
             handler_uses,
+            handler_fields,
+            handler_opened,
             handler_fails,
             with_handlers: self.with_handlers,
             with_args: self.with_args,
@@ -1030,6 +1119,8 @@ impl<'a> BodyInfer<'a> {
             layer_ty_args,
             layer_members,
             layer_cap_args,
+            waiting_parts: self.waiting_parts,
+            non_suspending_bodies: self.non_suspending_bodies,
         }
     }
 
@@ -1177,7 +1268,7 @@ impl<'a> BodyInfer<'a> {
                 });
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use TaskGroup`, `[task.group]`); they are
+            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
             // inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1187,7 +1278,10 @@ impl<'a> BodyInfer<'a> {
                 let args = (0..params)
                     .map(|i| match self.ty_table.set_kind(*effect, i) {
                         Some(kind) => Ty::Set(kind, Row::var(self.ctx.new_row_var())),
-                        None => self.ctx.new_var(),
+                        None => (i == 1)
+                            .then(|| self.yield_input(*effect))
+                            .flatten()
+                            .unwrap_or_else(|| self.ctx.new_var()),
                     })
                     .collect();
                 let tag = Tag::with_args(*effect, args);
@@ -1959,6 +2053,9 @@ struct ImmediateObligation {
     span: Span,
     /// The referenced definition (`RowElem::Bound` in `row` refers to its type parameters).
     owner: Option<DefId>,
+    /// Whether the reference is in the init of the handler `owner`, where `RowElem::Bound` in
+    /// `row` refers to the sets of init's parameters.
+    in_init: bool,
     source: crate::diagnostic::ImmediateSource,
     /// For a callback of an external function: whether its parameter is `@borrowed`, so that
     /// capabilities may be in its R (`[ext.boundary]`).
@@ -1966,6 +2063,8 @@ struct ImmediateObligation {
     /// For a callback of an external function: the External of the module that declares it,
     /// which may be in its R (`[effect.external]`).
     allowed_external: Option<DefId>,
+    /// For a callback of a pure fn, which must also be Pure (`body/pure.rs`).
+    pure: bool,
 }
 
 /// A type that must satisfy a trait: the instantiation of a constrained type parameter at a

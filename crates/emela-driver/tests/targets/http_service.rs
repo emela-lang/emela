@@ -732,37 +732,41 @@ fn wasm_serves_the_same_as_js() {
 const STALLS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the launch stalls and ends interrupted.
+## Waits for a Queue that nothing completes: the launch stalls.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Forgets { (use Wait).wait() }
+    with Queue[()](capacity: 1), Forgets { (use Wait).wait() }
   }
   Response.new(200, "ok")
 }
 "##;
 
-/// A launch that ends interrupted makes no response: the host gets an error. On JS the Promise
-/// of `fetch` rejects, and `serve.mjs` writes `interrupted` and answers with 500; on WASM `handle`
-/// returns `error-code.internal-error`, which `wasmtime serve` answers with 500
+/// A launch that stalls does not answer the request with the response of the app. On JS it ends
+/// with the defect of the exhaustion, which is written to standard error and answered with 500; on
+/// WASM, which has no exhaustion yet, the launch ends interrupted and `handle` returns `error-code.internal-error`, which `wasmtime serve` answers with 500
 /// (`[lib.http-service]`). The next request is served as usual.
 #[test]
-fn an_interrupted_launch_is_a_host_error() {
+fn a_stalled_launch_is_answered_with_500() {
     let js = build_service("stall-js", STALLS);
     let (stdout, stderr) = harness(
         &js,
         &format!(
             r#"{SHOW}
-await service.fetch(new Request("http://example.com/stall")).catch((e) => console.log("rejected", e.name));
+console.log((await service.fetch(new Request("http://example.com/stall"))).status);
 await show(new Request("http://example.com/ok"));
 "#
         ),
@@ -780,11 +784,12 @@ await show(new Request("http://example.com/ok"));
     let _ = std::fs::remove_dir_all(&js);
     assert_eq!(
         stdout,
-        "rejected Interrupted\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n"
+        "500\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n"
     );
-    assert_eq!(stderr, "");
+    let defect = "defect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n";
+    assert_eq!(stderr, defect);
     assert_eq!(js_statuses, "500 200");
-    assert_eq!(lines, "interrupted\n");
+    assert_eq!(lines, defect);
 
     if !have_wasmtime() {
         return;
@@ -841,6 +846,7 @@ const SPAWNS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
 import Std.Task.{Spawn}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Clock.{Clock, SystemClock}
 import Std.Console.{Console, SystemConsole}
 
@@ -850,12 +856,15 @@ effect Wait {
   suspend fn wait() -> ()
 }
 
-## Never resumes: the task stalls.
+## Waits for a Queue that nothing completes: the task stalls.
 handler Forgets: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() {
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
+  }
 }
 
-fn later(line: String) uses { Async } {
+fn later(line: String) uses { Async, Io } {
   with SystemClock, SystemConsole {
     clock <- Clock
     clock.sleep(500)
@@ -867,14 +876,14 @@ fn later(line: String) uses { Async } {
 fn broken() -> () fails Broken { fail Broken }
 
 fn stalls() uses { Async } {
-  with Forgets {
+  with Queue[()](capacity: 1), Forgets {
     wait <- Wait
     wait.wait()
   }
 }
 
 @entry(Http.serve)
-pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async }] } {
+pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async, Io }] } {
   spawn <- Spawn
   path = Request.path(request)
   if path == "/stall" {
@@ -890,8 +899,8 @@ pub fn app(request: Request) -> Response uses { Spawn[Broken, { Async }] } {
 /// The app runs inside a `Task.Background` that provides Spawn. The response goes to the host when
 /// the app returns, before the tasks end; the end of the launch goes to `waitUntil` of the context
 /// where the host passes one; a task that fails writes its cause to standard error
-/// (`[lib.http-service]`). A task that stalls is interrupted when the host's event loop runs dry,
-/// and the launch then ends (`[dyn.suspend]`).
+/// (`[lib.http-service]`). A task that stalls gets the defect of the exhaustion, and the launch
+/// then ends.
 #[test]
 fn spawned_tasks_run_after_the_response() {
     let dir = build_service("spawns-js", SPAWNS);
@@ -917,7 +926,10 @@ console.log("ended");
         stdout,
         "200 ok /a\nwaiting 1\nafter /a\nended\n200 ok /b\nafter /b\n200 ok /stall\nended\n"
     );
-    assert_eq!(stderr, "error: Broken\nerror: Broken\n");
+    assert_eq!(
+        stderr,
+        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n"
+    );
 }
 
 const FOLLOW_UP: &str = r##"import Std.Http
@@ -934,7 +946,7 @@ fn say(line: String) -> () {
 }
 
 @entry(Http.serve)
-pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
+pub fn app(request: Request) -> Response uses { Spawn[{}, { Async, Io }] } {
   spawn <- Spawn
   spawn.start(|| {
     say("audit runs after the response")

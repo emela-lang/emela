@@ -2,7 +2,7 @@
 # fused expression is paired with its hand-written form here, so the two must agree; the tests run
 # this on JS and C (with the leak check) and on WASM.
 import Std.Array.{Array}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 enum Shade {
@@ -74,8 +74,8 @@ fn or_failing(a: Array[Int], i: Int) -> Int fails Missing {
 }
 
 # `d` suspends.
-fn or_suspending(a: Array[Int], i: Int) -> Int {
-  with tasks = Task.Group {
+fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
+  with tasks = Tasks {
     Array.get(a, i) |> Option.or(tasks.start(|| 7).join())
   }
 }

@@ -30,9 +30,7 @@
 //!
 //! - `may_use_effect`: an effect operation through the evidence table (`use`, `provide`, `with`, a
 //!   handler value, an operation call), a write to stderr (`dbg`, `DebugPrint`) or a cell operation
-//!   (`State.run`). The builtin table calls `dbg` pure as a debugging exception
-//!   ([`crate::Builtin::info`]); to an optimisation it is an observable write, so it is an effect
-//!   here.
+//!   (`State.run`).
 //! - `may_fail`: `fail`, a call whose `fails` flag is set, and a call of a function whose body may
 //!   fail. An `escape` whose arms contain a catch-all (`_` or a binding, without a guard) removes
 //!   the failures of its body.
@@ -788,13 +786,21 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 /// The same classification as the LIR: a child's defect, an interrupted child, a raised cause, a
 /// scope's body, or a use after the scope ended (spec 11.4, 11.8).
 fn fiber_may_defect(op: FiberOp) -> bool {
-    !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
+    !matches!(
+        op,
+        FiberOp::CauseKind { .. } | FiberOp::CauseToString | FiberOp::Generator
+    )
 }
 
 /// Whether a concurrency operation waits for work that may never finish.
 fn fiber_waits(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait | FiberOp::Attempt { .. }
+        FiberOp::Scope { .. }
+            | FiberOp::Join
+            | FiberOp::Attempt { .. }
+            | FiberOp::GeneratorNext
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose
     )
 }

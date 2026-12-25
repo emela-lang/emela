@@ -91,7 +91,7 @@ suspend fn host_wait() -> ()
 
 handler WasmHost: Host {
   fn each(f) { host_each(f) }
-  suspend fn wait(resume) { resume(host_wait()) }
+  fn wait() { host_wait() }
 }
 
 fn main() {
@@ -129,9 +129,9 @@ effect Hook {
 }
 
 handler Hooked: Hook {
-  suspend fn stall(resume) {
+  fn stall() {
     poke(Int64.from_int(5))
-    resume(())
+    ()
   }
 }
 

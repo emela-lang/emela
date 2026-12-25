@@ -1,6 +1,6 @@
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 fn pow2(e: Int, acc: Float) -> Float {
   if e == 0 { acc } else if e > 0 { pow2(e - 1, acc * 2.0) } else { pow2(e + 1, acc / 2.0) }

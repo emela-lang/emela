@@ -74,7 +74,7 @@ enum {
    * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
    * bytes written as a count. */
   EM_KIND_HOST = 3,
-  /* An object of the runtime (a fiber, a scope, a Deferred, a Semaphore, a Queue, a resume): `fin` releases what it
+  /* An object of the runtime (a fiber, a scope, a Semaphore, a Queue): `fin` releases what it
    * holds before it is freed. */
   EM_KIND_RUNTIME = 4,
   /* An Array (`[api.std.array]`): slot 0 the length n, then the n elements. `refs[0]` is 1 if
@@ -509,23 +509,19 @@ void em_frame_push(em_ref frame);
 void em_frame_free(em_ref frame);
 
 /* A suspending call in a non-suspending function (spec 8.7). If it comes back suspended, the
- * continuation will never be resumed: it is unwound at once as interrupted (spec 14.5), and the
- * interruption is the pending defect. */
+ * continuation will never be resumed: the with that made what it waits for is exhausted, and it is unwound at
+ * once as interrupted up to the end of that with (spec 14.5). `em_sync_leave` tells whether the call
+ * then ended with a value, which is in `em_sync_value`. */
 void em_sync_enter(void);
-void em_sync_leave(void);
+bool em_sync_leave(void);
+extern em_word em_sync_value;
 
-/* RuntimeOp::Yield and YieldPerform: the fairness yield before a suspending call (spec 11.1). */
-void em_yield(bool perform);
+/* RuntimeOp::YieldPerform: a call of a `suspend fn` operation follows, where a pending interruption
+ * takes effect (`[task.interrupt]`). */
+void em_point(void);
 /* RuntimeOp::Hold and Unhold: a release that may suspend is not interrupted (spec 11.4). */
 void em_hold(void);
 void em_unhold(void);
-
-/* A call of a `suspend fn` operation: `em_resume_new` makes the resume function value passed as
- * the implementation's last argument (the caller keeps a second reference), and after the call
- * `em_perform_end` returns the value to continue with (or a pending failure or defect), or
- * starts a suspension. Consumes the caller's reference. */
-em_ref em_resume_new(em_ref handler, const char *op, int32_t repr);
-em_word em_perform_end(em_ref resume);
 
 /* ---- Fibers (spec chapter 11) ----
  *
@@ -533,12 +529,19 @@ em_word em_perform_end(em_ref resume);
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
 em_ref em_fiber_fork(em_ref scope, em_ref f);
-em_ref em_fiber_deferred(void);
+/* Names a Semaphore or a Queue for the notes of an exhaustion. */
+void em_fiber_label(em_ref o, em_ref name);
+/* The same for what the public function `name` of std makes, a scope included: the notes show the
+ * function instead of the operation. */
+void em_fiber_label_std(em_ref o, em_ref name);
+/* The begin of a with that makes a Semaphore, a Queue, a group or a background, before its first item, and
+ * its end, after its items were released: the defect of the with if it was exhausted. */
+em_ref em_fiber_with_begin(void);
+void em_fiber_with_end(em_ref with);
+/* `em_fiber_scope` in a function that does not suspend: the group runs to its end in place. */
+em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
-int32_t em_deferred_complete(em_ref d, em_word value, int32_t repr);
-em_word em_deferred_await(em_ref d, int32_t repr);
-em_ref em_deferred_poll(em_ref d, int32_t repr);
 em_ref em_fiber_semaphore(int32_t permits);
 em_ref em_fiber_queue(int32_t capacity);
 void em_semaphore_acquire(em_ref s, int32_t n);
@@ -551,6 +554,7 @@ int32_t em_queue_try_offer(em_ref q, em_word value, int32_t repr);
 em_ref em_queue_poll(em_ref q, int32_t repr);
 int32_t em_queue_size(em_ref q);
 void em_queue_close(em_ref q);
+int32_t em_queue_is_closed(em_ref q);
 int32_t em_cause_kind(em_ref c);
 em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);

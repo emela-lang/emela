@@ -4,11 +4,8 @@ expression: "mine.join(\"\\n\\n\")"
 ---
 fn InstantClock(ev%0: evidence) -> handler Clock {
   handler InstantClock: Clock {
-    sleep: fn(ms%1: Int, resume%2: fn(Int) -> ()) -> () {
-      let resume%3: fn(Int) -> () ev = fn(x%4: Int, ev%5: evidence) -> () {
-        (resume%2)(x%4)
-      }
-      (resume%3)(0, ev%0)
+    sleep: fn(ms%1: Int) -> Int {
+      0
     }
     now: fn() -> Int {
       ((use[Clock](ev%0)).Clock#now() +[Int] 1)
@@ -18,32 +15,26 @@ fn InstantClock(ev%0: evidence) -> handler Clock {
 
 fn CapturedClock(ev%0: evidence) -> handler Clock {
   handler CapturedClock: Clock {
-    sleep: fn(ms%1: Int, resume%2: fn(Int) -> ()) -> () {
-      let resume%3: fn(Int) -> () ev = fn(x%4: Int, ev%5: evidence) -> () {
-        (resume%2)(x%4)
-      }
-      (resume%3)(0, ev%0)
+    sleep: fn(ms%1: Int) -> Int {
+      0
     }
     now: fn() -> Int {
-      let clock%6: handler Clock = use[Clock](ev%0)
-      clock%6.Clock#now()
+      let clock%2: handler Clock = use[Clock](ev%0)
+      clock%2.Clock#now()
     }
   }
 }
 
 fn LocalSleep() -> handler Clock {
   handler LocalSleep: Clock {
-    sleep: fn(ms%0: Int, resume%1: fn(Int) -> ()) -> () {
-      let resume%2: fn(Int) -> () ev = fn(x%3: Int, ev%4: evidence) -> () {
-        (resume%1)(x%3)
-      }
-      (resume%2)(0, ())
+    sleep: fn(ms%0: Int) -> Int {
+      0
     }
     now: fn() -> Int {
       with {
-        let h%5: handler Clock = PureClock()
+        let h%1: handler Clock = PureClock()
       } {
-        h%5.Clock#sleep(1)!
+        h%1.Clock#sleep(1)!
       }
     }
   }

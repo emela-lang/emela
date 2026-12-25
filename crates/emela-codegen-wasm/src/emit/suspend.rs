@@ -52,47 +52,20 @@ pub(crate) struct Plan {
     pub(crate) in_word: u32,
     pub(crate) out_mode: u32,
     pub(crate) out_word: u32,
-    /// The outermost operation of the current suspension cascade (see `runtime::fiber::async_bridge`).
-    pub(crate) pending: u32,
-    /// The innermost active operation, whose implementation the event resumes (see
-    /// `runtime::fiber::async_bridge`).
-    pub(crate) sleep_op: u32,
     pub(crate) sync_depth: u32,
-    /// The descriptor of a `perform` record (the state of an operation call).
-    pub(crate) perform_desc: u32,
-    /// The descriptor of a resume closure (slot 1 is the `perform`).
-    pub(crate) resume_desc: u32,
     /// The static `interrupted` value (compared by pointer, like the C runtime).
     pub(crate) interrupted: u32,
     /// The descriptor of an interruption (a static one, or one of a scope's body).
     pub(crate) interrupted_desc: u32,
-    /// The static piece of the resume diagnostic.
-    pub(crate) twice_prefix: u32,
     /// Whether the run unwinds as interrupted (`runtime::fiber::attempt`). Allocated only when the
     /// program uses `Exit.attempt` or `Std.Cause`, so other programs keep their bytes.
     pub(crate) unwinding: u32,
     /// The table index of `attempt_resume`, when some attempt's function may suspend.
     pub(crate) attempt_table: u32,
-    /// The resume functions' table indices, by `repr_index`.
-    resume_table: [u32; 5],
     machines: Vec<MachinePlan>,
 }
 
-fn repr_index(r: Repr) -> usize {
-    match r {
-        Repr::Void => 0,
-        Repr::I32 => 1,
-        Repr::I64 => 2,
-        Repr::F64 => 3,
-        Repr::Ref => 4,
-    }
-}
-
 impl Plan {
-    pub(crate) fn resume_table(&self, r: Repr) -> u32 {
-        self.resume_table[repr_index(r)]
-    }
-
     pub(crate) fn machine(&self, id: FnId) -> Option<&MachinePlan> {
         // `machines` is filled in function-arena order.
         let key = id.into_raw();
@@ -170,24 +143,17 @@ pub(crate) fn reserve(b: &mut Builder<'_>) {
             in_word: 0,
             out_mode: 0,
             out_word: 0,
-            pending: 0,
-            sleep_op: 0,
             sync_depth: 0,
-            perform_desc: 0,
-            resume_desc: 0,
             interrupted: 0,
             interrupted_desc: 0,
-            twice_prefix: 0,
             unwinding: 0,
             attempt_table: 0,
-            resume_table: [0; 5],
             machines,
         });
     }
 }
 
-/// Allocates the runtime's statics and descriptors and appends the resume functions to the
-/// closure table. Runs after `runtime::register` (their indices are known) and before any body.
+/// Allocates the runtime's statics and descriptors. Runs after `runtime::register` (their indices are known) and before any body.
 pub(crate) fn prepare(b: &mut Builder<'_>) {
     let cells = [
         b.alloc_static(4), // chain head
@@ -196,34 +162,8 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         b.alloc_static(8), // input word
         b.alloc_static(4), // output mode
         b.alloc_static(8), // output word
-        b.alloc_static(4), // the outermost perform of the current suspension cascade
-        b.alloc_static(4), // the innermost active perform record
         b.alloc_static(4), // sync depth
     ];
-    let perform_desc = b.desc(DescKey {
-        kind: 0,
-        tag: 0,
-        enum_id: -1,
-        name: "perform".to_owned(),
-        show: None,
-        // used, phase, where, now mode, now word, caller chain, has caller, sync, impl chain,
-        // next outer operation, previous main, representation, name prefix, descriptor, open,
-        // orphaned, then the fiber, the continuation and the operation call of the caller to unwind
-        refs: vec![
-            false, false, true, false, false, true, false, false, true, false, false, false, false,
-            false, false, false, true, true, true,
-        ],
-        stride: 0,
-    });
-    let resume_desc = b.desc(DescKey {
-        kind: 0,
-        tag: 0,
-        enum_id: -1,
-        name: "resume".to_owned(),
-        show: None,
-        refs: vec![false, true],
-        stride: 0,
-    });
     let interrupted_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -234,23 +174,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         stride: 0,
     });
     let interrupted = b.nullary(interrupted_desc);
-    let twice_prefix = b.string_literal(b"resume called twice in ");
-    let mut resume_table = [0u32; 5];
-    for (i, name) in [
-        "resume_void",
-        "resume_i32",
-        "resume_i64",
-        "resume_f64",
-        "resume_ref",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let index = b.rt(name);
-        let table = b.table_funcs.len() as u32;
-        b.table_funcs.push(index);
-        resume_table[i] = table;
-    }
     let unwinding = if b.uses_attempt() {
         b.alloc_static(4)
     } else {
@@ -272,15 +195,9 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     plan.in_word = cells[3];
     plan.out_mode = cells[4];
     plan.out_word = cells[5];
-    plan.pending = cells[6];
-    plan.sleep_op = cells[7];
-    plan.sync_depth = cells[8];
-    plan.perform_desc = perform_desc;
-    plan.resume_desc = resume_desc;
+    plan.sync_depth = cells[6];
     plan.interrupted = interrupted;
     plan.interrupted_desc = interrupted_desc;
-    plan.twice_prefix = twice_prefix;
-    plan.resume_table = resume_table;
 }
 
 /// The most states one function's dispatch may have. A state is a nested block in the emitted

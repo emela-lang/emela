@@ -1,8 +1,8 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Boom
 
@@ -10,10 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Resumes in place: a suspending call that yields to other tasks only every so many calls (the
-## fairness budget, `[task.basic]`), the same on every target.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -35,9 +38,9 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-## Takes `ticks` hundred suspending calls, then prints and returns `n * 10`.
-fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
-  spin(ticks * 100)
+## Lets the others go `ticks` times, then prints and returns `n * 10`.
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
+  spin(ticks)
   print("fetched #{n}")
   n * 10
 }
@@ -45,14 +48,14 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() -> () uses { Async } {
-  with Ticks, Outer {
-    total = with tasks = Task.Group {
+  with Tasks, Ticks, Outer {
+    total = with tasks = Tasks {
       a = tasks.start(|| fetch(1, 60))
       b = tasks.start(|| fetch(2, 10))
       a.join() + b.join()
     }
     print("total #{total}")
-    with tasks = Task.Group {
+    with tasks = Tasks {
       outside = || print((use Name).name())
       with Inner {
         a = tasks.start(outside)
@@ -62,7 +65,7 @@ fn main() -> () uses { Async } {
         b.join()
       }
     }
-    with tasks = Task.Group {
+    with tasks = Tasks {
       a = tasks.start(|| {
         b = tasks.start(|| fetch(2, 10))
         print("child")
@@ -70,21 +73,21 @@ fn main() -> () uses { Async } {
       })
       print("joined #{a.join()}")
     }
-    r = with outer = Task.Group {
+    r = with outer = Tasks {
       late = outer.start(|| fetch(9, 50))
-      inner = with tasks = Task.Group {
+      inner = with tasks = Tasks {
         tasks.start(|| {
           h = tasks.start(|| boom())
           h.join()
         })
-        spin(100000)
+        spin(1000)
         0
       } escape { Boom -> -1 }
       print("inner #{inner}")
       late.join()
     }
     print("outer #{r}")
-    floats = with tasks = Task.Group {
+    floats = with tasks = Tasks {
       x = tasks.start(|| 1.5)
       y = tasks.start(|| Int64.from_int(7))
       u = tasks.start(|| print("unit child"))

@@ -11,7 +11,10 @@ use line_index::{TextRange, TextSize};
 type Typecheck = emela_driver::Typecheck;
 
 fn checked(text: &str, extra: &[(&str, &str)]) -> (Analysis, TypedProgram, FileId) {
-    let mut files = vec![("/app/Pome.toml", ""), ("/app/src/main.emel", text)];
+    let mut files = vec![("/app/src/main.emel", text)];
+    if extra.iter().all(|(path, _)| *path != "/app/Pome.toml") {
+        files.push(("/app/Pome.toml", ""));
+    }
     files.extend_from_slice(extra);
     let fs = MemoryFiles::new(files);
     let input = Input::resolve(&fs, Path::new("/app")).unwrap();
@@ -250,11 +253,11 @@ fn impl_quickfixes_follow_diagnostic_ranges_and_missing_non_default_methods() {
 
 #[test]
 fn adds_module_and_effect_imports() {
-    let extra = [("/app/src/io.emel", "pub fn print(s: String) -> () {}\n")];
-    let text = "fn f() -> () { Io.print(\"hi\") }\n";
-    let actions = fixes(text, "Io.print", &extra);
-    let action = actions.iter().find(|a| a.title == "Import `Io`").unwrap();
-    assert_eq!(action.edits[0].1, "import Io\n");
+    let extra = [("/app/src/out.emel", "pub fn print(s: String) -> () {}\n")];
+    let text = "fn f() -> () { Out.print(\"hi\") }\n";
+    let actions = fixes(text, "Out.print", &extra);
+    let action = actions.iter().find(|a| a.title == "Import `Out`").unwrap();
+    assert_eq!(action.edits[0].1, "import Out\n");
     assert_clean(&apply(text, action), &extra);
 
     let text = "fn f() { (use Console).print_line(\"hi\") }\n";
@@ -740,22 +743,22 @@ fn fixed(text: &str, at: &str, code: &str, title: &str) -> String {
 }
 
 /// E4001 (`[lsp.code-action]`): the missing operations are added at the end of the handler body
-/// with the parameter names of the effect, `resume` for a suspend fn, and `todo()` as the body.
+/// with the parameter names of the effect and `todo()` as the body, for a suspend fn too.
 #[test]
 fn missing_handler_operations_are_stubbed() {
     let effect = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\neffect Log {\n  fn info(msg: String, level: Int) -> ()\n}\n";
     for (handler, expected) in [
         (
             "handler Sys: Clock {}\n",
-            "handler Sys: Clock {\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n}\n",
         ),
         (
             "handler Sys: Clock {\n  fn now() { 1 } # kept\n}\n",
-            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  suspend fn sleep(ms, resume) { todo() }\n}\n",
+            "handler Sys: Clock {\n  fn now() { 1 } # kept\n  fn sleep(ms) { todo() }\n}\n",
         ),
         (
             "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n}\n",
-            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  suspend fn sleep(ms, resume) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
+            "handler Both(n: Int): Clock + Log {\n  init { Self(n: 0) }\n\n  release { () }\n  fn sleep(ms) { todo() }\n  fn now() { todo() }\n  fn info(msg, level) { todo() }\n}\n",
         ),
     ] {
         let text = format!("{effect}{handler}");
@@ -881,4 +884,141 @@ fn unused_derives_are_removed() {
     ] {
         assert_eq!(fixed(text, at, "W3301", title), expected);
     }
+}
+
+/// The old names of `Tasks` (E2115) are rewritten everywhere in the file
+/// at once, and an import does not list the new name twice. `poll` of a Queue becomes `try_take`.
+/// Queue is replaced by operations of Queue, so it has an error and no edit.
+#[test]
+fn old_names_of_std_are_rewritten() {
+    let checked = |text: &str| {
+        let fs = MemoryFiles::new([("/app/Pome.toml", ""), ("/app/src/main.emel", text)]);
+        let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        let file = analysis
+            .sources
+            .file_id(Path::new("/app/src/main.emel"))
+            .unwrap();
+        (analysis, program.unwrap(), file)
+    };
+    let text = "import Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Task\nimport Std.Task.{Group, TaskGroup}\n\nfn one(tasks: use TaskGroup[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn main() {\n  with q = Queue(capacity: 1), tasks = Task.Group {\n    q.try_offer(one(tasks))\n    dbg(q.poll())\n  }\n  with tasks = Group { dbg(one(tasks)) }\n  with d = Deferred { dbg(d.complete(1)) }\n  ()\n}\n";
+    let fix = |text: &str, needle: &str| {
+        let (analysis, program, file) = checked(text);
+        let at = TextSize::try_from(text.find(needle).unwrap()).unwrap();
+        Typecheck::code_actions(&program, &analysis, file, TextRange::empty(at))
+            .into_iter()
+            .filter(|a| a.kind == CodeActionKind::QuickFix)
+            .collect::<Vec<_>>()
+    };
+    let actions = fix(text, "Group {\n    q");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `Tasks`");
+    let edited = apply(text, &actions[0]);
+    let actions = fix(&edited, "poll()");
+    assert_eq!(actions.len(), 1);
+    assert_eq!(actions[0].title, "Rename to `try_take`");
+    let edited = apply(&edited, &actions[0]);
+    assert_eq!(
+        edited,
+        text.replace("{Group, TaskGroup}", "{Tasks}")
+            .replace("use TaskGroup", "use Tasks")
+            .replace("Task.Group", "Task.Tasks")
+            .replace("= Group", "= Tasks")
+            .replace("poll()", "try_take()")
+    );
+    assert!(fix(&edited, "Deferred {").is_empty());
+    let (analysis, _, _) = checked(&edited);
+    assert!(
+        analysis
+            .diagnostics
+            .iter()
+            .all(|d| d.message.contains("Deferred")),
+        "{}",
+        emela_driver::render(&analysis.diagnostics, &analysis.sources, false)
+    );
+}
+
+/// E4017 (`[effect.handler]`): an implementation that calls `resume` directly once at the end
+/// is rewritten to return the value, one written `suspend fn` without `resume` loses the keyword,
+/// and any other use of `resume` has no quick fix.
+#[test]
+fn suspend_implementations_are_rewritten_to_return() {
+    let program = |op: &str| {
+        format!(
+            "effect Wait {{\n  suspend fn wait(ms: Int) -> Int\n  suspend fn all() -> ()\n}}\n\nhandler Own: Wait {{\n{op}}}\n\nfn main() {{ () }}\n"
+        )
+    };
+    let fixed = |op: &str, needle: &str| {
+        let text = program(op);
+        let actions: Vec<_> = fixes(&text, needle, &[])
+            .into_iter()
+            .filter(|a| a.diagnostics[0].code == Some(code::SUSPEND_IMPL))
+            .collect();
+        assert!(actions.len() <= 1);
+        actions.first().map(|a| apply(&text, a))
+    };
+    let all = "  fn all() { () }\n";
+    let old =
+        format!("  suspend fn wait(ms, resume) {{\n    n = ms + 1\n    resume(n * 2)\n  }}\n{all}");
+    let new = program(&format!(
+        "  fn wait(ms) {{\n    n = ms + 1\n    n * 2\n  }}\n{all}"
+    ));
+    assert_eq!(
+        fixed(&old, "wait(ms, resume)").as_deref(),
+        Some(new.as_str())
+    );
+    assert_clean(&new, &[]);
+
+    let wait = "  fn wait(ms) { ms }\n";
+    let old = format!("{wait}  suspend fn all(k) {{ k(()) }}\n");
+    let new = program(&format!("{wait}  fn all() {{ () }}\n"));
+    assert_eq!(fixed(&old, "all(k)").as_deref(), Some(new.as_str()));
+
+    let old = format!("{wait}  suspend fn all(k: fn(()) -> ()) {{ k(()) }}\n");
+    assert_eq!(fixed(&old, "all(k").as_deref(), Some(new.as_str()));
+
+    let old = format!("  suspend fn wait(ms) {{ ms }}\n{all}");
+    let new = program(&format!("{wait}{all}"));
+    assert_eq!(fixed(&old, "wait(ms) {").as_deref(), Some(new.as_str()));
+
+    let later = format!(
+        "  suspend fn wait(ms, resume) {{ if ms > 0 {{ resume(1) }} else {{ resume(2) }} }}\n{all}"
+    );
+    assert_eq!(fixed(&later, "wait(ms, resume)"), None);
+}
+
+/// W5001 (`[ext.decl]`, `[lsp.code-action]`): `uses {}` on an external function is removed and
+/// `pure` written before `fn`, as the formatter does. Not offered when the clause has a comment.
+#[test]
+fn uses_nothing_external_becomes_pure_fn() {
+    let head = "@external(js, \"./x.mjs\", \"f\")\n";
+    let text = format!("{head}pub fn f(s: String) -> Int uses {{}}\n");
+    let found = fixes(&text, "uses", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Write `pure fn`");
+    assert_eq!(found[0].diagnostics[0].code, Some("W5001"));
+    let edited = apply(&text, &found[0]);
+    assert_eq!(edited, format!("{head}pub pure fn f(s: String) -> Int\n"));
+    let (analysis, _, _) = checked(&edited, &[]);
+    assert!(analysis.diagnostics.is_empty());
+
+    let text = format!("{head}fn f() -> Int # why\n  uses {{}}\n");
+    let edited = apply(&text, &fixes(&text, "uses", &[])[0]);
+    assert_eq!(edited, format!("{head}pure fn f() -> Int # why\n"));
+
+    let text = format!("{head}fn f() -> Int uses {{\n  # why\n}}\n");
+    assert!(fixes(&text, "uses", &[]).is_empty());
+}
+
+/// E4301 for Io (`[effect.host-access]`): the fix adds it to the clause.
+#[test]
+fn missing_io_is_added_to_the_clause() {
+    let text = "fn hi() -> Int uses {} { dbg(1) }\n";
+    let found = fixes(text, "dbg", &[]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].title, "Add missing uses: `uses { Io }`");
+    assert_eq!(
+        apply(text, &found[0]),
+        text.replace("uses {}", "uses { Io }")
+    );
 }

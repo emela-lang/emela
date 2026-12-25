@@ -140,7 +140,15 @@ fn describe(
     let opaque = if data.is_opaque { "opaque " } else { "" };
     match (item, hir.item(def)) {
         (ast::Item::Fn(_), Some(Item::Fn(it))) => (
-            fn_signature(program, def, &it.sig).unwrap_or_default(),
+            fn_signature(program, def, &it.sig)
+                .map(|s| {
+                    if it.pure_form().is_some() {
+                        format!("pure {s}")
+                    } else {
+                        s
+                    }
+                })
+                .unwrap_or_default(),
             Vec::new(),
         ),
         (ast::Item::Const(_), _) => (const_signature(program, def), Vec::new()),

@@ -1,9 +1,10 @@
 //! Field access, capability operations and handler members, and updates of constructors.
 
-use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, LocalKind, Res, Span};
+use emela_resolve::hir::{Arg, DefId, ExprId, ExprKind, Item, Label, Res, Span, TypeKind};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, FieldTy, cap_effects_name};
+use crate::decl::lower::is_intrinsic_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
@@ -31,14 +32,32 @@ impl BodyInfer<'_> {
             return self.infer_cap_member(expr, base, tags, name);
         }
         // A label has the operations of its base (issue #255).
-        let found = tags.iter().find_map(|t| {
-            program
-                .effect_ops(t.def)
-                .iter()
-                .copied()
-                .find(|&op| program.defs[op].name == name.name)
-                .map(|op| (t, op))
-        });
+        let find = |name: &str| {
+            tags.iter().find_map(|t| {
+                program
+                    .effect_ops(t.def)
+                    .iter()
+                    .copied()
+                    .find(|&op| program.defs[op].name == name)
+                    .map(|op| (t, op))
+            })
+        };
+        let mut found = find(&name.name);
+        // `poll` of Queue is now `try_take` (E2115, `[task.queue]`).
+        if found.is_none()
+            && name.name == "poll"
+            && let Some((tag, op)) = find("try_take")
+            && is_intrinsic_effect(program, self.sigs.base_of(tag).def)
+        {
+            self.diags.push(Diagnostic {
+                span: Some(name.span),
+                kind: DiagnosticKind::RenamedOperation {
+                    old: name.name.clone(),
+                    new: program.defs[op].name.clone(),
+                },
+            });
+            found = Some((tag, op));
+        }
         let Some((tag, op)) = found else {
             return self.field_error(
                 name,
@@ -48,6 +67,18 @@ impl BodyInfer<'_> {
                 },
             );
         };
+        // `tasks.join(t)`: the task and the capability would be two independent sets, so the
+        // operation is called only through the function `join` of the task, which records its
+        // capability (`[task.group]`).
+        if let Some(bound) = self.bound_receiver(op) {
+            return self.field_error(
+                name,
+                DiagnosticKind::BoundOpThroughCapability {
+                    op: name.name.clone(),
+                    ty: program.defs[bound].name.clone(),
+                },
+            );
+        }
         self.ops.insert(expr, op);
         // The effect's type parameters come first in the operation's scheme, followed by the
         // operation's own (`start[A]`, spec 8.1), which are instantiated per reference. Through a
@@ -91,53 +122,38 @@ impl BodyInfer<'_> {
             self.ctx
                 .add_subset_of(SetKind::Caps, caps, row, Origin::Lambda);
         }
-        // A capability held in a field of the handler outlives the handler: it belongs to a
-        // `with` around the handler's, or to a handler member its init opened (`[effect.use]`,
-        // `[effect.handler]`). It is not a requirement of the handler: its element is the
-        // handler's `self`, which the end of the body removes. It still counts as its effect for
-        // whether the body may suspend (E4303). In release, a suspend fn called that way makes
-        // Async a requirement, so that leaving the `with` shows that it may suspend. The field
-        // may have been bound to a local variable first (`p = self.pool`): its set is still the
-        // field's (#866).
-        let uses = match (self.field_capability(base), self.current) {
-            (Some(field), Some(handler)) => {
-                let in_release = match program.item(handler) {
-                    Some(Item::Handler(h)) => h.release.is_some_and(|(_, body)| {
-                        let (body, at) = (program.exprs[body].span, program.exprs[expr].span);
-                        body.module == at.module && body.range.contains_range(at.range)
-                    }),
-                    _ => false,
-                };
-                let mut row = Row::from_elems([RowElem::Cap(CapElem {
-                    id: CapId::SelfOf(handler),
-                    name: SmolStr::new(field),
-                    tag: tag.clone(),
-                })]);
-                let suspend = matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend);
-                if in_release
-                    && suspend
-                    && let Some(async_) = program.prelude_def("Async")
-                {
-                    row.insert(RowElem::Tag(Tag::new(async_)));
-                }
-                row
-            }
-            // The capabilities the receiver may be (`[effect.use]`): each counts as the effect
-            // of the operation for whether the call may suspend. The name of an effect is the
-            // effect.
-            _ => self.receiver_uses(base, tag),
-        };
+        // The capabilities the receiver may be (`[effect.use]`): each counts as the effect of
+        // the operation for whether the call may suspend. The name of an effect is the effect.
+        let mut uses = self.receiver_uses(base, tag);
         match ty {
-            // The capabilities passed to the operation's capability parameters are in R too. A
-            // set of a field of the handler among them (`self.pool.read(self.id)`) is removed at
-            // the end of the body, as the field's capability is (`end_self`, #866).
+            // The capabilities passed to the operation's capability parameters are in R too.
             Some(Ty::Fn(f)) => {
-                let mut uses = uses;
                 uses.extend(&f.uses);
                 Ty::func_sets(f.params, f.ret, f.fails, uses)
             }
             _ => Ty::Error,
         }
+    }
+
+    /// The capability-bound type through whose function the operation `op` of a built-in effect is
+    /// called: the type of its first parameter, bound to that effect (`join(task: Task[A])` of
+    /// Tasks, `[task.group]`). `None` for an operation called through a capability.
+    pub(super) fn bound_receiver(&self, op: DefId) -> Option<DefId> {
+        let program = self.program;
+        let effect = program.defs[op].parent?;
+        if !is_intrinsic_effect(program, effect) {
+            return None;
+        }
+        let Some(Item::Op(item)) = program.item(op) else {
+            return None;
+        };
+        let TypeKind::Path {
+            res: Res::Def(ty), ..
+        } = program.types[item.sig.params.first()?.ty?].kind
+        else {
+            return None;
+        };
+        (self.ty_table.bound_effect(ty) == Some(effect)).then_some(ty)
     }
 
     /// The name of the effect that declares the handler member `member`.
@@ -147,27 +163,6 @@ impl BodyInfer<'_> {
             .parent
             .map(|e| program.defs[e].name.clone())
             .unwrap_or_default()
-    }
-
-    /// Whether `expr` is a capability held in a field of the handler, and its name: a field of
-    /// the implicit `self` (`self.inner`), or a local variable bound to one (`p` after
-    /// `p = self.inner`). The type of such a local variable has a set variable whose solution is
-    /// not known yet, so the binding is followed instead.
-    pub(super) fn field_capability(&self, expr: ExprId) -> Option<SmolStr> {
-        let program = self.program;
-        match &program.exprs[expr].kind {
-            ExprKind::Field { base, name } => match program.exprs[*base].kind {
-                ExprKind::Path(Res::Local(l)) if program.locals[l].kind == LocalKind::SelfParam => {
-                    Some(SmolStr::new(format!("self.{}", name.name)))
-                }
-                _ => None,
-            },
-            ExprKind::Path(Res::Local(l)) => self
-                .let_values
-                .get(l)
-                .and_then(|&value| self.field_capability(value)),
-            _ => None,
-        }
     }
 
     /// The sets of the fields of `handler` as they are in its operation bodies and release: the
@@ -191,6 +186,9 @@ impl BodyInfer<'_> {
     /// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
     pub(super) fn check_member_open(&mut self, expr: ExprId, member: DefId, span: Span) {
         self.member_opens.insert(expr, member);
+        if let Some(handler) = self.in_init {
+            self.init_opens.push((handler, expr));
+        }
         if self.in_init.is_none() || !self.member_callees.contains(&expr) {
             self.diags.push(Diagnostic {
                 span: Some(span),

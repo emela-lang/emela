@@ -35,9 +35,6 @@ use crate::ir::Expr;
 /// suspending set. 0 is the original function (all Immediate).
 pub(super) type Specialization = u64;
 
-/// The name of the builtin constraint Immediate (spec 9.5).
-const IMMEDIATE: &str = "Immediate";
-
 impl Lowerer<'_> {
     /// Whether the effect is Immediate (spec 9.5), as the type checker decides it: no suspend fn,
     /// no suspend handler member, and not Async (issue #699).
@@ -54,13 +51,51 @@ impl Lowerer<'_> {
             RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
                 !self.is_immediate_effect(effect.def)
             }
-            RowElem::Bound(i) => spec_has(self.spec, *i),
+            RowElem::Bound(i) => spec_has(self.spec, *i) || self.field_set_suspends(*i),
             RowElem::Var(v) => self
                 .current_def
                 .and_then(|def| self.types.generalized_rows.get(def))
                 .and_then(|rows| rows.iter().find(|(w, _)| w == v))
                 .is_some_and(|&(_, i)| spec_has(self.spec, i)),
             RowElem::Of(_) => false,
+        })
+    }
+
+    /// Whether the set type parameter `i` is a set of capabilities in a field of the handler whose
+    /// operations are being lowered, with an effect that is not Immediate: a task in a field may be
+    /// joined (`[task.group]`). The type checker decides the same for E4303.
+    pub(super) fn field_set_suspends(&self, i: u32) -> bool {
+        self.self_cap
+            .is_some_and(|(handler, ..)| self.field_set_of_suspends(handler, i))
+    }
+
+    /// [`Self::field_set_suspends`] for the handler `handler`.
+    fn field_set_of_suspends(&self, handler: DefId, i: u32) -> bool {
+        self.types.ty_table.decl_caps(handler).is_some_and(|caps| {
+            caps.hidden_effects(i)
+                .any(|effect| !self.is_immediate_effect(effect))
+        })
+    }
+
+    /// Whether the body of the init or the release of `handler` may suspend, by its R. They
+    /// may wait for a task or a Queue in a field or a parameter, which a capability set stands for
+    /// (`[effect.handler]`).
+    pub(super) fn handler_part_suspends(
+        &self,
+        handler: DefId,
+        body: ExprId,
+        release: bool,
+    ) -> bool {
+        self.types.effects.get(body).is_some_and(|r| {
+            r.elems().iter().any(|e| match e {
+                RowElem::Bound(i) if release => self.field_set_of_suspends(handler, *i),
+                RowElem::Bound(i) => (self.types.sigs.init_params(handler))
+                    .and_then(|p| p.cap_effects.get(*i as usize))
+                    .is_some_and(|tags| tags.iter().any(|t| !self.is_immediate_effect(t.def))),
+                e => e
+                    .effect_tag()
+                    .is_some_and(|t| !self.is_immediate_effect(t.def)),
+            })
         })
     }
 
@@ -145,13 +180,13 @@ fn spec_has(spec: Specialization, i: u32) -> bool {
     i < Specialization::BITS && spec & (1 << i) != 0
 }
 
-/// The scheme's type parameters used as effect sets without an Immediate constraint (the candidate
-/// bits for suspending copies).
+/// The scheme's type parameters used as effect sets without a constraint that makes them
+/// Immediate, `Immediate` or `Pure` (the candidate bits for suspending copies).
 fn effect_params(scheme: &Scheme) -> Specialization {
     let mut out = 0;
     collect_effect_params(&scheme.ty, &mut out);
     for (i, p) in scheme.params.iter().enumerate() {
-        if p.bounds.iter().any(|b| b == IMMEDIATE) && (i as u32) < Specialization::BITS {
+        if emela_types::is_immediate_param(p) && (i as u32) < Specialization::BITS {
             out &= !(1 << i);
         }
     }

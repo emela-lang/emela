@@ -13,10 +13,9 @@
 //!
 //! Two results stay boxed, and the tests assert the boxed form byte for byte:
 //!
-//! - a suspending function's result of more than one leaf, and every suspending operation's result.
+//! - a result of more than one leaf of a suspending function, or of a suspending operation.
 //!   The runtime's resume channel carries one `i64` word selected by representation
-//!   (`out_mode`/`out_word` for a function, `perform_new`/`perform_end` and the `resume_<repr>`
-//!   thunk for an operation); a one-leaf function result is that word.
+//!   (`out_mode`/`out_word`); a one-leaf function result is that word.
 //! - a record passed to a fiber operation. Its thunk (`runtime::fiber::thunk`) is chosen by
 //!   representation and carries one result word, so the type of the function value and its result
 //!   stay boxed.
@@ -208,8 +207,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(2)
+  fn wait() {
+    2
   }
 }
 
@@ -312,8 +311,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(1)
+  fn wait() {
+    1
   }
 }
 
@@ -354,8 +353,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(3)
+  fn wait() {
+    3
   }
 }
 
@@ -370,7 +369,7 @@ fn local() -> Int uses { Wait } {
   p.x + p.y + n
 }
 
-fn mixed(m: Mix) -> Int uses { Wait } {
+fn mixed(m: Mix) -> Int uses { Wait, Io } {
   n = (use Wait).wait()
   dbg(m.f)
   m.n + Int64.to_int(m.big) + n
@@ -480,6 +479,8 @@ fn a_frame_saved_at_a_real_suspension_restores_its_leaves() {
 /// A continuation dropped while suspended: the saved record's leaves own nothing, so freeing the
 /// frame runs no release and leaks nothing; the `with` releases still run in order.
 const DROPPED_CONTINUATION: &str = r#"
+import Std.Queue.{Queue, QueueClosed}
+
 type Point(x: Int, y: Int)
 
 effect Wait {
@@ -487,9 +488,9 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) {
-    dbg("not resuming")
-    ()
+  fn wait() {
+    dbg("waiting")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -510,7 +511,7 @@ fn waits(p: Point) -> Int uses { Wait } {
 
 fn main() -> () uses { Async } {
   with Res {
-    with Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("never #{waits(Point(x: 3, y: 4))}")
     }
     dbg("after with")
@@ -533,12 +534,12 @@ fn a_dropped_continuation_releases_a_saved_record() {
         (&b.stdout, &b.stderr),
         "the by-value form changed the unwinding"
     );
-    assert_eq!(b.stderr, "\"not resuming\"\n\"release res\"\ninterrupted\n");
+    assert_eq!(b.stderr, "\"waiting\"\n\"release res\"\ninterrupted\n");
 }
 
 /// The ABI of a suspending effect operation. The implementation is a closure of the operation's
-/// function type, so a record parameter flattens there too; the result stays boxed because it comes
-/// back through `perform_new`/`perform_end` as one word.
+/// function type, so a record parameter flattens there too; a result of more than one leaf stays boxed because
+/// it comes back to a suspended caller as one word.
 const SUSPENDING_OPERATION: &str = r#"
 type Point(x: Int, y: Int)
 
@@ -547,8 +548,8 @@ effect Ask {
 }
 
 handler Asker: Ask {
-  suspend fn ask(p, resume) {
-    resume(p.x + p.y)
+  fn ask(p) {
+    p.x + p.y
   }
 }
 
@@ -565,27 +566,24 @@ fn a_suspending_operation_flattens_its_parameters() {
     let (off, on) = compile_pair("suspend-operation", SUSPENDING_OPERATION);
     assert_ne!(off, on, "the option must flatten the operation's parameter");
 
-    // The implementation closure is called with the handler, the two leaves and the resume
-    // function, and returns nothing (the value comes from the resume).
-    let expected = (
-        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-        [ValType::I32; 0],
-    );
+    // The implementation closure is called with the handler and the two leaves, and returns the
+    // value.
+    let expected = ([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
     let off_module = module(&off);
     let on_module = module(&on);
     assert!(
         !off_module
             .indirect
             .iter()
-            .any(|s| s.params == expected.0 && s.results.is_empty()),
-        "the boxed operation call is the handler, one reference and the resume function"
+            .any(|s| s.params == expected.0 && s.results == expected.1),
+        "the boxed operation call is the handler and one reference"
     );
     assert!(
         on_module
             .indirect
             .iter()
-            .any(|s| s.params == expected.0 && s.results.is_empty()),
-        "the operation is called with the handler, the leaves and the resume function: {:?}",
+            .any(|s| s.params == expected.0 && s.results == expected.1),
+        "the operation is called with the handler and the leaves: {:?}",
         on_module.indirect
     );
     same_output("suspend-operation", &off, &on, "", "4\n");
@@ -605,9 +603,9 @@ effect Slow {
 }
 
 handler Slowpoke: Slow {
-  suspend fn slow(p, resume) {
+  fn slow(p) {
     (use Clock).sleep(10)
-    resume(p.x + p.y)
+    p.x + p.y
   }
 }
 
@@ -629,13 +627,15 @@ fn a_suspending_operation_implementation_saves_its_record() {
         off, on,
         "the option must flatten the implementation's record"
     );
-    // The implementation closure takes its environment (the handler), the record's two leaves and
-    // the resume function, and returns nothing.
+    // The implementation closure takes its environment (the handler), and the record's two
+    // leaves, and returns the value.
     let on_module = module(&on);
     assert!(
-        on_module.indirect.iter().any(|s| s.params
-            == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
-            && s.results.is_empty()),
+        on_module
+            .indirect
+            .iter()
+            .any(|s| s.params == [ValType::I32, ValType::I32, ValType::I32]
+                && s.results == [ValType::I32]),
         "the implementation is called with the record's leaves: {:?}",
         on_module.indirect
     );
@@ -652,8 +652,8 @@ effect Ask {
 }
 
 handler Asker: Ask {
-  suspend fn ask(p, resume) {
-    resume(Point(x: p.x + 1, y: p.y + 2))
+  fn ask(p) {
+    Point(x: p.x + 1, y: p.y + 2)
   }
 }
 
@@ -726,8 +726,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(1)
+  fn wait() {
+    1
   }
 }
 

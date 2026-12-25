@@ -75,3 +75,6 @@ fn literals() {
   }
   first = users |> List.find(|u| u.id == id) match { Some(u) -> u None -> guest }
 }
+
+@external(js, "Math.sin")
+pure fn sin(x: Float) -> Float

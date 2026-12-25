@@ -108,9 +108,8 @@ impl Emitter<'_> {
         s
     }
 
-    /// `{ print_line: (text) => …, … }`. Suspend fn operations are tagged with the handler and
-    /// operation names via `$suspendOp`, for the defect message of a second resume (spec 14.5).
-    pub(super) fn handler(&mut self, handler: &str, effect: EffectId, ops: &[Expr]) -> String {
+    /// `{ print_line: (text) => …, … }`.
+    pub(super) fn handler(&mut self, effect: EffectId, ops: &[Expr]) -> String {
         let m = self.m;
         let names = &m.effects[effect].ops;
         assert_eq!(
@@ -123,19 +122,7 @@ impl Emitter<'_> {
         let fields: Vec<String> = names
             .iter()
             .zip(vs)
-            .map(|(op, v)| {
-                let v = if op.suspend {
-                    format!(
-                        "{}({}, {}, {v})",
-                        self.rt("$suspendOp"),
-                        js_string(handler),
-                        js_string(&op.name)
-                    )
-                } else {
-                    v
-                };
-                format!("{}: {v}", op_key(&op.name))
-            })
+            .map(|(op, v)| format!("{}: {v}", op_key(&op.name)))
             .collect();
         format!("{{ {} }}", fields.join(", "))
     }
@@ -183,7 +170,7 @@ impl Emitter<'_> {
     ///   } catch ($e) {
     ///     throw $releaseDefect($t0, $e, "Pool");
     ///   } finally {
-    ///     $unhold($t1);
+    ///     $unhold($t1, $t0, "Pool");
     ///   }
     /// }
     /// ```
@@ -230,7 +217,7 @@ impl Emitter<'_> {
             self.line("} finally {");
             if let Some(h) = hold {
                 let f = self.rt("$unhold");
-                self.line(&format!("  {f}({h});"));
+                self.line(&format!("  {f}({h}, {thrown}, {handler});"));
             }
             self.line("}");
             self.indent -= 1;
@@ -383,7 +370,11 @@ impl Emitter<'_> {
         self.line("} catch ($e) {");
         self.line(&format!("  throw {foreign}($e);"));
         self.line("}");
-        let wait = format!("(yield {}($p, $c))", self.rt("$await"));
+        let name = match site {
+            Site::Return(name) => format!(", {}", js_string(name)),
+            _ => String::new(),
+        };
+        let wait = format!("(yield {}($p, $c{name}))", self.rt("$await"));
         match ret {
             TypeId::UNIT => {
                 self.line(&format!("{wait};"));

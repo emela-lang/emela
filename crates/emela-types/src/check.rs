@@ -30,6 +30,7 @@ pub(crate) mod program_types;
 mod public_absence;
 mod scc;
 mod unused_type_params;
+mod waiting_handlers;
 
 /// Names the definitions whose R must be empty (`main` in spec 8.3, test functions in spec
 /// 13.3). The driver decides which is the entry's `main` and which are test functions.
@@ -110,6 +111,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         members: ArenaMap::default(),
         methods: ArenaMap::default(),
         handler_uses: ArenaMap::default(),
+        handler_fields: ArenaMap::default(),
+        handler_opened: ArenaMap::default(),
         handler_fails: ArenaMap::default(),
         with_handlers: ArenaMap::default(),
         layers: ArenaMap::default(),
@@ -127,6 +130,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         diags,
     };
 
+    let mut waiting_parts = Vec::new();
+    let mut non_suspending_bodies = Vec::new();
     for group in groups(program, &sigs) {
         let mut infer = BodyInfer::new(
             program,
@@ -134,6 +139,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
             &sigs,
             HandlerFacts {
                 uses: &types.handler_uses,
+                fields: &types.handler_fields,
+                opened: &types.handler_opened,
                 fails: &types.handler_fails,
                 layer_ty_args: &types.layer_ty_args,
                 layer_members: &types.layer_members,
@@ -202,6 +209,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
             .methods
             .extend(body.methods.iter().map(|(id, &def)| (id, def)));
         types.handler_uses.extend(body.handler_uses);
+        types.handler_fields.extend(body.handler_fields);
+        types.handler_opened.extend(body.handler_opened);
         types.handler_fails.extend(body.handler_fails);
         types
             .with_handlers
@@ -223,8 +232,17 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         types.layer_members.extend(body.layer_members);
         types.layer_cap_args.extend(body.layer_cap_args);
         types.diags.extend(body.diags);
+        waiting_parts.extend(body.waiting_parts);
+        non_suspending_bodies.extend(body.non_suspending_bodies);
     }
 
+    waiting_handlers::check(
+        program,
+        &types.with_handlers,
+        &waiting_parts,
+        non_suspending_bodies,
+        &mut types.diags,
+    );
     crate::check::export::check(
         program,
         &types.ty_table,
@@ -248,6 +266,8 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         &sigs,
         &types.ty_table,
         &types.handler_uses,
+        &types.handler_fields,
+        &types.handler_opened,
         &types.handler_fails,
         &types.layer_ty_args,
         &types.layer_members,

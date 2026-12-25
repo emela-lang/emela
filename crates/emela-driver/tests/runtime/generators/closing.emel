@@ -1,0 +1,107 @@
+# The release of a Generator, and generators with tasks (`[api.std.generator]`).
+import Std.Generator.{Yield}
+import Std.Clock.{Clock, SystemClock}
+import Std.Cause.{Cause}
+import Std.Exit.{Success, Failure}
+import Std.Exit
+import Std.Task.{Tasks}
+import Std.Seq
+
+effect Res { fn name() -> String }
+
+handler Slow(n: String): Res {
+  init(n: String) { Self(n:) }
+  release {
+    c <- Clock
+    c.sleep(5)
+    dbg("released #{self.n}")
+    ()
+  }
+  fn name() { self.n }
+}
+
+handler Broken(n: String): Res {
+  init(n: String) { Self(n:) }
+  release { panic("broken #{self.n}") }
+  fn name() { self.n }
+}
+
+error Bad derive Show
+
+fn slow() -> () uses { Yield[Int, ()], Clock, Io } {
+  with Slow("a") {
+    yield 1
+    yield 2
+  }
+}
+
+fn broken() -> () uses { Yield[Int, ()], Io } {
+  with Broken("b") {
+    yield 1
+    yield 2
+  }
+}
+
+# A task of the group fails while the generator is stopped.
+fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
+  with tasks = Tasks {
+    c <- Clock
+    tasks.start(|| {
+      c.sleep(5)
+      fail Bad
+      ()
+    })
+    yield 1
+    c.sleep(1000)
+    yield 2
+  }
+}
+
+fn attempt(name: String, f: fn() -> () uses { Clock, Async, Io }) -> () uses { Clock, Async, Io } {
+  result = Exit.attempt(f) match {
+    Success(_)     -> "ok"
+    Failure(cause) -> Cause.to_string(cause)
+  }
+  dbg("#{name}: #{result}")
+  ()
+}
+
+fn main() {
+  with SystemClock {
+    attempt("slow", || {
+      for x <- slow() {
+        dbg(x)
+        break
+      }
+    })
+    attempt("broken", || {
+      for x <- broken() {
+        dbg(x)
+        break
+      }
+    })
+    attempt("group", || {
+      r = {
+        for x <- group() {
+          dbg(x)
+          c <- Clock
+          c.sleep(50)
+          dbg("still running")
+        }
+        "ended"
+      } escape { Bad -> "Bad" }
+      dbg(r)
+      ()
+    })
+    attempt("nested stop", || {
+      dbg(
+        Seq.to_list(|| {
+          for a <- slow() {
+            for b <- slow() { yield a * 10 + b }
+          }
+        }),
+      )
+      ()
+    })
+  }
+}

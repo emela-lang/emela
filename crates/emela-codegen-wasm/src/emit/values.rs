@@ -23,9 +23,8 @@
 //! A type keeps `Repr::Ref` when the module uses it in a way that cannot be boxed soundly:
 //!
 //! - a parameter or result of a function whose wasm signature is reached through another calling
-//!   convention (an exported, external or const function, the entry, an error `show` function), or
-//!   the result of a suspending effect operation;
-//! - the result of a suspending function when it has more than one leaf: the trampoline reports it
+//!   convention (an exported, external or const function, the entry, an error `show` function);
+//! - the result of a suspending function or effect operation when it has more than one leaf: the trampoline reports it
 //!   through the runtime's one-word resume channel;
 //! - an element of `Cell` (its content is one word and is excluded with the type it contains);
 //! - an argument of a builtin or a runtime operation (except `Array.set`, whose value is boxed),
@@ -52,8 +51,8 @@
 //! marks each of those slots inert; the restore path reads them back in the same order.
 //!
 //! An effect operation uses the layouts of its parameters: its implementation is a closure of the
-//! same function type. A suspending operation's *result* stays boxed, because it is delivered
-//! through the one-word resume channel (`perform_new`/`perform_end`). A function value passed to a
+//! same function type. A suspending operation's result of more than one leaf stays
+//! boxed, because it comes back to a suspended caller through the one-word resume channel. A function value passed to a
 //! fiber operation stays boxed with its parameters and result, because a fiber thunk calls it and
 //! carries one word (E1 step 4's documented limits).
 //! No proposal is needed: `[target.unspecified]` leaves the memory representation of values to
@@ -399,18 +398,14 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
         }
     }
 
-    // A suspending operation returns through the resume channel, which carries one word selected
-    // by representation (`perform_new`/`resume_<repr>`), so its result keeps the boxed form. Its
-    // parameters follow the layouts exactly like the parameters of a non-suspending operation: the
-    // implementation is a lifted closure of the operation's function type, called with the
-    // handler, the parameters and the resume function, and a suspending function's parameters are
-    // flattened (below). A result type that is also a parameter stays boxed with it.
+    // A suspending operation may come back to its caller through the one-word resume channel, whether
+    // or not an implementation in the module suspends, so its result follows the rule for the result
+    // of a suspending function below.
     for (_, effect) in core.effects.iter() {
-        for op in &effect.ops {
-            if !op.suspend {
-                continue;
+        for op in effect.ops.iter().filter(|op| op.suspend) {
+            if candidate_leaves(core, op.ret).is_some_and(|leaves| leaves > 1) {
+                out.insert(op.ret);
             }
-            mark_subtree(core, op.ret, &mut out);
         }
     }
 
@@ -1149,10 +1144,14 @@ mod tests {
     }
 
     #[test]
-    fn a_suspending_operation_result_keeps_the_box() {
-        // The trampoline returns one word selected by representation.
+    fn a_multi_leaf_suspending_operation_result_keeps_the_box() {
+        // The one-word resume channel carries it, whether or not an implementation suspends.
         let mut core = emela_core::Module::new();
-        let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
+        let rec = record(
+            &mut core,
+            "Point",
+            vec![("x", TypeId::INT), ("y", TypeId::INT)],
+        );
         let mut op = emela_core::OpDef::new("tick", Vec::new(), rec);
         op.suspend = true;
         core.add_effect(emela_core::EffectDef {

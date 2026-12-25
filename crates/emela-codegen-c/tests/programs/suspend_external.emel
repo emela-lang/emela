@@ -4,7 +4,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
@@ -15,7 +15,7 @@ effect Nap {
 }
 
 handler Naps: Nap {
-  suspend fn nap(ms, resume) { resume(sleep(ms)) }
+  fn nap(ms) { sleep(ms) }
 }
 
 fn main() {

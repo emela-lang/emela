@@ -11,6 +11,7 @@
 //!   anonymous function with the closure to write instead (E1405).
 //! - Report a guard written after `if` instead of `where` (W1401).
 //! - Report a word that is reserved from 0.30 written as an identifier (W1001).
+//! - Report `pure` where it cannot be written (E5005).
 //! - Report an anonymous function written as a statement that is not the last of its block
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
@@ -33,15 +34,11 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
 
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
 /// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
-const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "break", "continue", "for", "null", "nil", "typeof",
-];
+const RESERVED_FROM_0_30: &[&str] = &["finally", "continue", "null", "nil", "typeof"];
 
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
 /// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
-/// all lower case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
-/// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
-/// W1001 does not.
+/// all lower case, so only a `LOWER_NAME` token can be one.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
@@ -49,9 +46,6 @@ fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
     for token in names {
         let word = token.text();
-        if word == "for" && token.parent().is_some_and(|p| p.kind() == IMPL_DECL) {
-            continue;
-        }
         out.push(Diagnostic {
             range: token.text_range(),
             code: DiagnosticCode::FutureReservedName,
@@ -76,6 +70,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         EFFECT_ALIAS => effect_alias(node, out),
         FN_DECL => {
             fn_decl(node, out);
+            pure_mark(node, out);
             fn_externals(node, out);
         }
         ANNOTATION if is_named(node, "export") => export(node, out),
@@ -521,6 +516,26 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         // A trait fn may omit the body.
         _ => {}
     }
+}
+
+/// `pure` is written only on an external function that is not a `suspend fn` (E5005, `[ext.decl]`).
+fn pure_mark(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let Some(mark) = child_kind(node, PURE_MARK) else {
+        return;
+    };
+    let message = if !is_external(node) || child_kind(node, BLOCK_EXPR).is_some() {
+        "`pure` can only be written on an external function"
+    } else if has_token(node, SUSPEND_KW) {
+        "an external `suspend fn` cannot be `pure`"
+    } else {
+        return;
+    };
+    out.push(Diagnostic {
+        range: mark.text_range(),
+        code: DiagnosticCode::MisplacedPure,
+        message: message.to_owned(),
+        help: Some("remove `pure`".to_owned()),
+    });
 }
 
 /// The languages that `@external` and `@export` name (`[ext.decl]`): the language of the code

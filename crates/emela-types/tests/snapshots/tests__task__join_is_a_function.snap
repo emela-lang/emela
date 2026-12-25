@@ -1,0 +1,23 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"# experimental: generator\nimport Std.Task\nimport Std.Task.{Task, Tasks, join}\n\nfn method(t: Task[Int]) { t.join() }\n\nfn qualified(t: Task[Int]) { Task.join(t) }\n\nfn imported(t: Task[Int]) { join(t) }\n\nfn piped(t: Task[Int]) { t |> join }\n\nfn each(ts: List[Task[Int]]) { ts.map(join) }\n\nfn each_qualified(ts: List[Task[Int]]) { ts.map(Task.join) }\n\nfn closed(n: Int) -> Int uses {} {\n  with tasks = Tasks {\n    a = tasks.start(|| n)\n    b = tasks.start(|| join(a) + 1)\n    Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)\n  }\n}\n\"#)"
+---
+method: fn(Task[Int]) -> Int uses { t }
+  t: Task[Int]
+qualified: fn(Task[Int]) -> Int uses { t }
+  t: Task[Int]
+imported: fn(Task[Int]) -> Int uses { t }
+  t: Task[Int]
+piped: fn(Task[Int]) -> Int uses { t }
+  t: Task[Int]
+each: fn(List[Task[Int]]) -> List[Int] uses { ts }
+  ts: List[Task[Int]]
+each_qualified: fn(List[Task[Int]]) -> List[Int] uses { ts }
+  ts: List[Task[Int]]
+closed: fn(Int) -> Int
+  n: Int
+  tasks: use Tasks[{}, tasks]
+  a: Task[Int]
+  b: Task[Int]
+  x: Int
+  y: Int

@@ -1,8 +1,8 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Boom
 
@@ -10,8 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -32,15 +37,15 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn main() -> () fails Boom uses { Async } {
-  with Ticks {
-    with tasks = Task.Group {
+  with Tasks, Ticks {
+    with tasks = Tasks {
       tasks.start(|| {
-        spin(1000)
+        spin(10)
         fail Boom
       })
-      tasks.start(|| with Res { spin(100000) })
+      tasks.start(|| with Res { spin(1000) })
       print("body")
-      spin(100000)
+      spin(1000)
     }
   }
 }

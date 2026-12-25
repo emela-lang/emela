@@ -119,6 +119,7 @@ impl Lower<'_, '_> {
                 _ => ExprKind::Missing,
             },
             STRING => self.string(node),
+            BREAK_EXPR => return self.break_expr(range),
             NAME_REF => {
                 let receiver = std::mem::take(&mut self.alias_receiver);
                 let res = self.name_ref(node);
@@ -211,6 +212,16 @@ impl Lower<'_, '_> {
                 ExprKind::Fail(self.child_expr(node, 0))
             }
             ASSERT_EXPR => ExprKind::Assert(self.child_expr(node, 0)),
+            YIELD_EXPR => {
+                let value = self.child_expr(node, 0);
+                return self.yield_expr(node, value);
+            }
+            FOR_EXPR => {
+                let pat = node.children().find(|c| is_pat(c.kind()));
+                let mut exprs = node.children().filter(|c| is_expr(c.kind()));
+                let (seq, body) = (exprs.next(), exprs.next());
+                return self.for_expr(node, pat, seq, body);
+            }
             DIVERT_EXPR => {
                 self.check_operator_enabled(node, BANG, "!");
                 ExprKind::Divert(self.child_expr(node, 0))
@@ -292,7 +303,7 @@ impl Lower<'_, '_> {
                     LocalKind::LambdaParam,
                 );
                 let region = self.enter_region();
-                let mut body = self.child_expr(node, 0);
+                let mut body = self.in_function(|cx| cx.child_expr(node, 0));
                 self.region = region;
                 self.pop_scope();
                 // `|p| body` is `|t| { p = t; body }` (`[fn.decl]`). A body that is not a block
@@ -507,7 +518,7 @@ impl Lower<'_, '_> {
         let sig = self.signature(node, Vec::new(), params, false);
         let region = self.enter_region();
         let body = match f.body() {
-            Some(b) => self.block(&b),
+            Some(b) => self.in_function(|cx| cx.block(&b)),
             None => self.alloc_expr(ExprKind::Missing, node.text_range()),
         };
         self.region = region;
@@ -1593,6 +1604,9 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | ESCAPE_EXPR
             | LAMBDA_EXPR
             | LOOP_EXPR
+            | FOR_EXPR
+            | YIELD_EXPR
+            | BREAK_EXPR
     )
 }
 

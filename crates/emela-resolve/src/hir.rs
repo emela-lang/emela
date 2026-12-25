@@ -13,8 +13,9 @@ use smol_str::SmolStr;
 use crate::module_name::ModuleName;
 use crate::source::ModuleId;
 
-/// The host effects (`[effect.host]`): effects without operations whose only handler is the host.
-pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "ProcessHost", "PageHost"];
+/// The host effects and the host kinds (`[effect.host]`): effects without operations whose only
+/// handler is the host.
+pub(crate) const HOST_EFFECTS: &[&str] = &["Async", "Io", "ProcessHost", "PageHost"];
 
 pub type DefId = Idx<DefData>;
 pub type LocalId = Idx<LocalData>;
@@ -630,6 +631,9 @@ pub struct FnItem {
     /// Absent for `@external` functions and trait functions without a default implementation.
     pub body: Option<ExprId>,
     pub is_external: bool,
+    /// `pure` is written before `fn` (`[ext.decl]`). Read through [`FnItem::pure_form`]: where it
+    /// cannot be written, the syntax stage reports it (E5005) and it means nothing.
+    pub is_pure: bool,
     /// The arguments of `@external(js, "console.log")`, in source order. An `@external` without
     /// arguments is not included.
     pub externals: Vec<ExternalAttr>,
@@ -640,6 +644,31 @@ pub struct FnItem {
     pub exports: Vec<ExternalAttr>,
     /// The `@entry(Http.serve)` attributes (spec 12.8), in source order.
     pub entries: Vec<EntryAttr>,
+}
+
+/// How an external function is declared to be a pure fn (`[ext.decl]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PureForm {
+    /// `pure fn`.
+    Keyword,
+    /// `uses {}` on an external function that is not a `suspend fn`, which is deprecated (W5001).
+    UsesNothing,
+}
+
+impl FnItem {
+    /// How the function is declared to be a pure fn: an external function without host side
+    /// effects, whose calls add nothing to R (`[ext.call]`). `None` for any other function.
+    pub fn pure_form(&self) -> Option<PureForm> {
+        if !self.is_external || self.sig.is_suspend {
+            None
+        } else if self.is_pure {
+            Some(PureForm::Keyword)
+        } else if self.sig.uses.as_ref().is_some_and(|u| u.items.is_empty()) {
+            Some(PureForm::UsesNothing)
+        } else {
+            None
+        }
+    }
 }
 
 /// One `@entry(T)` on a fn (spec 12.8).
@@ -719,7 +748,7 @@ pub struct EffectItem {
     pub ops: Vec<DefId>,
     /// The handler members (`[effect.decl]`), in declaration order.
     pub members: Vec<DefId>,
-    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`TaskGroup`, `[task.group]`).
+    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`Tasks`, `[task.group]`).
     /// Only built-in effects may have set type parameters and operation type parameters
     /// (spec 8.1).
     pub is_intrinsic: bool,
@@ -780,7 +809,7 @@ pub struct HandlerItem {
     /// matched by name. `None` for a top-level handler; `Res::Err` when no member has its name.
     pub member: Option<Res>,
     /// A built-in handler of the bundled sources, marked with `@intrinsic` and without a body
-    /// (`Deferred`, `[kw.annotation]`). The runtime implements its init, release and operations;
+    /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
 }
@@ -791,6 +820,7 @@ pub struct HandlerOp {
     pub name: Label,
     /// The effect operation implemented.
     pub op: Res,
+    /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
@@ -877,7 +907,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleItems {
-    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Task.Group`).
+    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Tasks`).
     pub name: ModuleName,
     /// In source order.
     pub items: Vec<DefId>,
@@ -929,8 +959,8 @@ pub struct Program {
     /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
     /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
     pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
-    /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
-    /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
+    /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
+    /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
     /// right of `by`.
     pub twin_handlers: ArenaMap<DefId, DefId>,
@@ -1026,9 +1056,18 @@ impl Program {
     /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
     /// the core was not read.
     pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[module], name)
+    }
+
+    /// The definition `name` of the bundled module `Std.<module>`.
+    pub fn std_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[crate::STD, module], name)
+    }
+
+    fn def_in(&self, module: &[&str], name: &str) -> Option<DefId> {
         self.modules
             .values()
-            .find(|m| m.is_core && m.name.segments() == [module])?
+            .find(|m| m.is_core && m.name.segments() == module)?
             .items
             .iter()
             .copied()
@@ -1050,7 +1089,12 @@ impl Program {
             .find(|&def| self.defs[def].name == name)
     }
 
-    /// Whether `def` is a host effect (`Async`, `ProcessHost` or `PageHost`, `[effect.host]`):
+    /// Whether `def` is a host kind (`ProcessHost`, `PageHost`, `[effect.host-kind]`).
+    pub fn is_host_kind(&self, def: DefId) -> bool {
+        self.is_host_effect(def) && !matches!(self.defs[def].name.as_str(), "Async" | "Io")
+    }
+
+    /// Whether `def` is a host effect (`Async`, `Io`, `ProcessHost` or `PageHost`, `[effect.host]`):
     /// an effect of the Prelude that only the entry of a launch provides.
     pub fn is_host_effect(&self, def: DefId) -> bool {
         self.defs[def].module == DefModule::Prelude

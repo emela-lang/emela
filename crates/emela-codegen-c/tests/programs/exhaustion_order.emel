@@ -1,0 +1,61 @@
+# The order of tasks: a task runs until it waits, a started task can run when its starter next waits, a
+# waiting one when it is woken, and they run in that order.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  fn tick() { () }
+}
+
+## Never waits: every tick is answered on the spot, so no other task runs in between.
+fn count(name: String, i: Int) -> Int uses { Tick, Io } {
+  if i == 60000 {
+    i
+  } else {
+    if i % 20000 == 0 { print("#{name} #{i}") } else { () }
+    t <- Tick
+    t.tick()
+    count(name, i + 1)
+  }
+}
+
+fn main() -> () fails QueueClosed uses { Async, Io } {
+  with Ticks, q = Queue[Int](capacity: 1), d = Queue[Int](capacity: 1), group = Tasks {
+    a = group.start(|| count("a", 0))
+    b = group.start(|| count("b", 0))
+    print("started")
+    print("#{a.join() + b.join()}")
+    waiter = group.start(|| {
+      print("woken with #{d.take() escape { QueueClosed -> panic("closed") }}")
+      0
+    })
+    _ = group.start(|| 0).join()
+    late = group.start(|| {
+      print("started before the wake")
+      0
+    })
+    _ = d.try_offer(1)
+    print("body still runs")
+    _ = late.join()
+    _ = waiter.join()
+    # Two tasks that wake each other.
+    ping = group.start(|| {
+      q.offer(1)
+      q.offer(2)
+      q.offer(3)
+      print("offered")
+      0
+    })
+    print("#{q.take()} #{q.take()} #{q.take()}")
+    _ = ping.join()
+    ()
+  }
+}

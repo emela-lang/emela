@@ -1,0 +1,52 @@
+# A function of the program that may suspend, called where nothing does: its R is Immediate once the
+# with around the call provides the effect, so the groups in it run to their end in place
+# (`[task.group]`), and one that waits for what nobody gives is exhausted.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Nap {
+  suspend fn nap(n: Int) -> Int
+}
+
+## Answers on the spot.
+handler Naps: Nap {
+  fn nap(n) { n }
+}
+
+fn slow(n: Int) -> Int uses { Nap } {
+  nap <- Nap
+  nap.nap(n) * 10
+}
+
+fn sum(a: Int, b: Int) -> Int uses { Nap } {
+  with tasks = Tasks {
+    x = tasks.start(|| slow(a))
+    y = tasks.start(|| x.join() + slow(b))
+    y.join()
+  }
+}
+
+fn stuck() -> Int uses { Nap } {
+  with q = Queue[Int](capacity: 1), tasks = Tasks {
+    tasks.start(|| slow(1) + q.take() escape { QueueClosed -> 0 }).join()
+  }
+}
+
+fn run() -> Int uses { Io } {
+  with Naps {
+    dbg(Task.map([3, 1, 2], |n| slow(n)))
+    dbg(Task.race([|| slow(5), || slow(6)]))
+    Exit.attempt(|| stuck()) match {
+      Success(n) -> dbg("#{n}")
+      Failure(c) -> dbg(Cause.to_string(c))
+    }
+    sum(1, 2)
+  }
+}
+
+fn main() {
+  dbg(run())
+  ()
+}

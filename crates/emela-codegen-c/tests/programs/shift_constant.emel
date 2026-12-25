@@ -1,6 +1,6 @@
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 fn ints(n: Int) -> String {
   "#{Int.shift_left(n, 0)} #{Int.shift_left(n, 1)} #{Int.shift_left(n, 31)} #{Int.shift_left(n, 32)} / #{Int.shift_right(n, 0)} #{Int.shift_right(n, 1)} #{Int.shift_right(n, 31)} #{Int.shift_right(n, 32)} / #{Int.shift_right_unsigned(n, 0)} #{Int.shift_right_unsigned(n, 1)} #{Int.shift_right_unsigned(n, 31)} #{Int.shift_right_unsigned(n, 32)}"

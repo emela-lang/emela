@@ -1,18 +1,23 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -35,7 +40,7 @@ handler SlowRes: Name {
   fn name() { "slow" }
   release {
     print("release slow starts")
-    spin(5000)
+    spin(50)
     print("release slow ends")
   }
 }
@@ -51,14 +56,14 @@ effect Slow {
   suspend fn slow(n: Int) -> Int
 }
 
-## Suspends before it resumes. If the caller is interrupted meanwhile, the implementation is
-## unwound too (spec 12.2, the JS runtime's `onDrop`).
+## Suspends before it returns. If the caller is interrupted meanwhile, the implementation is
+## unwound with it.
 handler Slowly: Slow {
-  suspend fn slow(n, resume) {
+  fn slow(n) {
     with SlowRes {
       spin(n)
-      print("impl resumes #{n}")
-      resume(n)
+      print("impl returns #{n}")
+      n
     }
   }
 }
@@ -73,7 +78,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 ## Recursion that suspends at the bottom: the frames are resumed one by one by the driver loop.
 fn deep(n: Int) -> Int uses { Tick } {
   if n == 0 {
-    spin(2000)
+    spin(20)
     0
   } else {
     deep(n - 1) + 1
@@ -81,43 +86,43 @@ fn deep(n: Int) -> Int uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     # Ending the with of a group interrupts its tasks; the release waits for their releases.
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| {
         with SlowRes {
-          spin(100000)
+          spin(1000)
         }
       })
-      spin(1500)
+      spin(15)
       print("interrupting")
     }
     print("interrupted")
     bad = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           Exit.attempt(|| {
             with BadRes {
-              spin(100000)
+              spin(1000)
             }
           }) match {
             Success(_) -> print("attempt success")
             Failure(c) -> print("attempt caught #{Cause.to_string(c)}")
           }
         })
-        spin(1500)
+        spin(15)
         print("body ends")
       }
     })
     print("bad #{show(bad)}")
     with Slowly {
-      with tasks = Task.Group {
-        with stop = Task.Group {
-          stop.start(|| (use Slow).slow(100000))
-          spin(1500)
+      with tasks = Tasks {
+        with stop = Tasks {
+          stop.start(|| (use Slow).slow(1000))
+          spin(15)
         }
         print("slow interrupted")
-        k = tasks.start(|| (use Slow).slow(1000))
+        k = tasks.start(|| (use Slow).slow(10))
         print("slow joined #{k.join()}")
       }
     }

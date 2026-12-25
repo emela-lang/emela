@@ -861,10 +861,49 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
-/// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time
+/// The proposal `exhaustion`: a with names what its items make, by the item or else by the effect,
+/// for the notes of an exhaustion, and begins and ends for the runtime, whatever its items make.
+#[test]
+fn exhaustion_names_the_items_of_a_with() {
+    let src = "\
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+fn main() -> Int uses { Async } {
+  with d = Queue[Int](capacity: 1), Queue[Int](1), group = Tasks {
+    group.start(|| d.take() escape { QueueClosed -> panic(\"closed\") }).join()
+  }
+}
+";
+    let text = dump(&lower_files(&[("main.emel", src)]));
+    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 0, "{text}");
+    assert_eq!(text.matches("fiber#with_begin").count(), 1, "{text}");
+    assert_eq!(text.matches("fiber#with_end").count(), 1, "{text}");
+    assert!(
+        text.contains("\"d\"") && text.contains("\"Queue[Int]\""),
+        "{text}"
+    );
+
+    // What a public function of std makes is named after the function, its group included.
+    let std = lower_files(&[(
+        "main.emel",
+        "\
+import Std.Task.{Task}
+
+fn main() -> Int uses { Async } { Task.race([|| 1]) }
+",
+    )]);
+    let text = dump(&std);
+    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 2, "{text}");
+    assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
+}
+
+/// Concurrency (spec chapter 11). An item `Tasks` runs the rest of the with in a run-time
 /// scope and binds the handler of the group (start), and start wraps the task function.
-/// `with d = Deferred` makes the Deferred and binds a handler value over it (`[task.deferred]`). A
-/// task runs with the table at the with plus the starting capability value as TaskGroup
+/// `with d = Queue(capacity: 1)` makes the Queue and binds a handler value over it (`[task.queue]`). A
+/// task runs with the table at the with plus the starting capability value as Tasks
 /// (`[task.group]`). attempt wraps a function with an R into one that calls it with the current
 /// table.
 #[test]
@@ -872,21 +911,21 @@ fn task_group_start_and_attempt() {
     let m = lower_files(&[(
         "main.emel",
         "\
-import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
 
 effect Log { fn info(msg: String) -> () }
 
 fn main() -> Int uses { Log, Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks {
       a = s.start(|| (use Log).info(\"a\"))
       b = s.start(|| 2)
-      d.complete(1)
+      d.try_offer(1)
       a.join()
       e = Exit.attempt(|| (use Log).info(\"e\"))
-      b.join() + d.await()
+      b.join() + d.take() escape { QueueClosed -> panic(\"closed\") }
     }
   }
 }
@@ -1028,10 +1067,10 @@ fn main() {
 const HOST_TEST: &str = "\
 @external(js, \"./host/../host_test.mjs\", \"now\")
 @external(wasm, \"env\", \"now\")
-pub fn now() -> Int uses {}
+pub pure fn now() -> Int
 
 @external(js, \"./missing.mjs\", \"gone\")
-pub fn gone() -> Int uses {}
+pub pure fn gone() -> Int
 ";
 
 /// Bundled JS files. `host_test.mjs` imports `helper.mjs` relatively.
@@ -1103,23 +1142,23 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 @external(js, \"./ffi.mjs\", \"fetchText\")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 0 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler FetchingClock: Clock {
-  suspend fn sleep(ms, resume) { resume(String.length(fetch_text(\"x\"))) }
+  fn sleep(ms) { String.length(fetch_text(\"x\")) }
   fn now() { 0 }
 }
 
@@ -1160,7 +1199,7 @@ fn main() {
 /// An fn-operation implementation may suspend depending on the calls in its body (E4303, spec 8.1).
 /// Even with a Clock that has a suspend fn in the body's R, it is not a generator if it only calls
 /// the fn operation `now`, and the `now` call is not marked as suspending. If the body's R is
-/// Immediate, calling sleep inside a `with` of PureClock, which resumes immediately, does not make
+/// Immediate, calling sleep inside a `with` of PureClock, which does not wait, does not make
 /// it a generator either (the call itself is marked as suspending).
 #[test]
 fn fn_op_calling_fn_ops_is_not_a_generator() {
@@ -1173,20 +1212,20 @@ effect Clock {
 }
 
 @external(js, \"setTimeout\")
-fn after(ms: Int, f: fn() -> ()) -> ()
+suspend fn after(ms: Int) -> Int
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) { after(ms, || resume(ms)) }
+  fn sleep(ms) { after(ms) }
   fn now() { 42 }
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { (use Clock).now() + 1 }
 }
 
 handler CapturedClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     clock = use Clock
     clock.now()
@@ -1194,12 +1233,12 @@ handler CapturedClock: Clock {
 }
 
 handler PureClock: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() { 0 }
 }
 
 handler LocalSleep: Clock {
-  suspend fn sleep(ms, resume) { resume(0) }
+  fn sleep(ms) { 0 }
   fn now() {
     with PureClock { (use Clock).sleep(1) }
   }

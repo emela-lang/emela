@@ -1,12 +1,12 @@
 # Tasks (`[task]`). A task starts only through the capability of a with item that bounds its
-# lifetime: `Task.Group` for tasks whose results are awaited, and `Task.Background` for tasks whose
+# lifetime: `Tasks` for tasks whose results are awaited, and `Task.Background` for tasks whose
 # results are not. The combinators `Task.both`, `Task.map`, `Task.all`, `Task.race` and
-# `Task.timeout` are built on `Task.Group`.
+# `Task.timeout` are built on `Tasks`.
 
 import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
 import Std.Cause.{Cause}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Instant.{Instant}
 
 error NotFound(id: Int)
@@ -32,7 +32,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Task.Group {
+    failed = with tasks = Tasks {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"
@@ -52,14 +52,14 @@ fn main() {
   }
 }
 
-# Resumes on the spot, so tests do not wait.
+# Returns at once, so tests do not wait.
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { Instant.from_unix_milliseconds(0) }
 }
 
 @test
-fn map_keeps_the_order() {
+fn map_keeps_the_order() -> () fails NotFound uses { Async } {
   with SystemConsole, InstantClock {
     assert Task.map([1, 2], |id| fetch(id, 0)) == ["user 1", "user 2"]
   }

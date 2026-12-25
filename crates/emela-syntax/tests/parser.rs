@@ -94,22 +94,87 @@ fn 長い属性の引数を先読みしても止まらない() {
     }
 }
 
-/// `for` in the old impl head `impl Show for User` is E1402 and not W1001; a `for` written as a
-/// name in the body of the same impl is W1001 (`[kw.future]`, `[trait.impl]`, `[diag.list]`).
+/// `for` in the old impl head `impl Show for User` is E1402 and nothing else (`[trait.impl]`,
+/// `[diag.list]`).
 #[test]
-fn 古い_impl_の頭の_for_には_w1001_を出さない() {
-    let parse = parse("impl Show for User {\n  fn show(for) {\n    \"\"\n  }\n}\n");
+fn 古い_impl_の頭の_for_は_e1402_だけになる() {
+    let parse = parse("impl Show for User {\n  fn show() {\n    \"\"\n  }\n}\n");
     let dump = parse.debug_dump();
     let errors: Vec<_> = parse.diagnostics().iter().map(|d| d.code).collect();
     assert_eq!(errors, [DiagnosticCode::OldImplHead], "{dump}");
-    let warnings: Vec<_> = parse
-        .warnings()
-        .iter()
-        .map(|d| (d.code, d.range.start()))
-        .collect();
-    assert_eq!(
-        warnings,
-        [(DiagnosticCode::FutureReservedName, 31.into())],
-        "{dump}"
+    assert!(parse.warnings().is_empty(), "{dump}");
+}
+
+/// `for`, `break` and `yield` are reserved words (`[kw.reserved]`) with syntax of their own, and not
+/// names.
+#[test]
+fn for_と_yield_の構文木() {
+    let ok = parse(
+        "fn f() {\n  for (i, Some(x)) <- g(a, b) { yield x + 1 }\n  for _ <- g() { break }\n}\n",
     );
+    let dump = ok.debug_dump();
+    assert!(ok.diagnostics().is_empty(), "{dump}");
+    for kind in ["FOR_EXPR", "YIELD_EXPR", "BREAK_EXPR"] {
+        assert!(dump.contains(kind), "{dump}");
+    }
+    for word in ["for", "break", "yield"] {
+        let parse = parse(&format!("fn f({word}: Int) -> Int {{\n  1\n}}\n"));
+        assert!(!parse.diagnostics().is_empty(), "{word}");
+    }
+}
+
+/// `pure` is a keyword only before a top-level `fn` or `suspend fn` (`[kw.contextual]`): the name
+/// of the declaration is still the name after `fn`, and `pure` stays a name elsewhere. On a fn that
+/// is not external, or is a `suspend fn`, it is E5005 (`[ext.decl]`).
+#[test]
+fn pure_fn() {
+    use emela_syntax::ast::AstNode;
+    let ok = "@external(js, \"a\")\npub pure fn sin(x: Float) -> Float\n\n@external(js, \"b\")\npure fn cos(x: Float) -> Float\n\nfn pure(pure: Int) -> Int {\n  y = pure\n  pure\n}\n\nfn f() -> Int { pure(1) }\n";
+    let parsed = parse(ok);
+    assert!(
+        parsed.diagnostics().is_empty(),
+        "{:?}",
+        parsed.diagnostics()
+    );
+    let found: Vec<_> = parsed
+        .syntax()
+        .descendants()
+        .filter_map(emela_syntax::ast::FnDecl::cast)
+        .map(|f| (f.name().unwrap().text().to_owned(), f.is_pure()))
+        .collect();
+    let expected = [("sin", true), ("cos", true), ("pure", false), ("f", false)];
+    assert_eq!(found, expected.map(|(n, p)| (n.to_owned(), p)));
+
+    for (src, message) in [
+        (
+            "pure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure fn f() -> Int { 1 }\n",
+            "`pure` can only be written on an external function",
+        ),
+        (
+            "@external(js, \"a\")\npure suspend fn f() -> Int\n",
+            "an external `suspend fn` cannot be `pure`",
+        ),
+    ] {
+        let parsed = parse(src);
+        let d = parsed
+            .diagnostics()
+            .iter()
+            .find(|d| d.code == DiagnosticCode::MisplacedPure)
+            .unwrap_or_else(|| panic!("{src}: {:?}", parsed.diagnostics()));
+        assert_eq!(d.message, message);
+        assert_eq!(&src[std::ops::Range::<usize>::from(d.range)], "pure");
+        assert_eq!(d.help.as_deref(), Some("remove `pure`"));
+    }
+
+    // In a block, an impl and a handler it is not a keyword.
+    for src in [
+        "fn f() {\n  pure fn g() { 1 }\n}\n",
+        "handler Host: Dice {\n  pure fn g() { 1 }\n}\n",
+    ] {
+        assert!(!parse(src).diagnostics().is_empty(), "{src}");
+    }
 }

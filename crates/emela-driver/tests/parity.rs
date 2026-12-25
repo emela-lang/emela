@@ -376,8 +376,8 @@ fn map_in_parallel<T: Sync, R: Send>(
 /// interrupted test included, are the same on both targets.
 fn suspending_tests_give_the_same_results_on_js_and_c() {
     let Some(mut c) = c_backend() else { return };
-    let main = r##"import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+    let main = r##"import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 error Boom
 
@@ -386,7 +386,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Wait {
@@ -394,7 +394,7 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -423,7 +423,7 @@ fn joins() {
 
 @test
 fn child_error() {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     h = tasks.start(|| boom())
     h.join()
   }
@@ -431,7 +431,7 @@ fn child_error() {
 
 @test
 fn child_defect() {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     h = tasks.start(|| explode())
     h.join()
   }
@@ -439,14 +439,14 @@ fn child_defect() {
 
 @test
 fn waits_forever() {
-  with d = Deferred[Int], tasks = Task.Group {
-    tasks.start(|| d.await() + 1).join()
+  with d = Queue[Int](capacity: 1), tasks = Tasks {
+    tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1).join()
   }
 }
 
 @test
 fn dropped_in_place() {
-  with Ignores { assert (use Wait).wait() == 1 }
+  with Queue[Int](capacity: 1), Ignores { assert (use Wait).wait() == 1 }
 }
 
 @test
@@ -509,8 +509,11 @@ fn after_the_others() {
             TestOutcome::Passed,
             TestOutcome::Error("Boom".into()),
             TestOutcome::Defect("child".into()),
-            TestOutcome::Interrupted,
-            TestOutcome::Interrupted,
+            TestOutcome::Defect(
+                "deadlock\nnote: the body waits in `join`\nnote: a task waits in `take` of `d`"
+                    .into()
+            ),
+            TestOutcome::Defect("deadlock\nnote: the body waits in `take` of `Queue[Int]`".into()),
             TestOutcome::Passed,
         ]
     );

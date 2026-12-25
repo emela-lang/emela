@@ -30,15 +30,15 @@
 use crate::sparse::SparseMap;
 use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, substitute_row};
 use emela_resolve::hir::{
-    Arm, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId, PatKind,
-    Program, Res, Span, Stmt, StrPart,
+    Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
+    PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FnParts, RowDiff, fn_parts};
+use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
-use crate::diagnostic::{BoundItem, EffectContext, LayerArg};
+use crate::diagnostic::{BoundItem, EffectContext, IoSource, LayerArg};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::exhaustiveness::coverage::Shapes;
 use crate::infer::{Origin, SetKind, Subset};
@@ -48,9 +48,8 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
-    /// Also excludes quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`), used for
-    /// capability sets inside a captured function type's parameters.
-    exclude_quant: bool,
+    /// The elements of a solution that it stands for ([`RowDiff`]).
+    keep: Keep,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
     span: Option<Span>,
 }
@@ -471,7 +470,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus,
-                        exclude_quant: false,
+                        keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -645,7 +644,7 @@ impl BodyInfer<'_> {
     /// they are the whole point of the comparison. While solving, a constraint already recorded
     /// is not added again, so the rounds end.
     pub(super) fn solve_errors(&mut self) {
-        // Comparing tags with set type arguments (`TaskGroup[E, R]`, spec 11.2) and placing the
+        // Comparing tags with set type arguments (`Tasks[E, R]`, spec 11.2) and placing the
         // solved E and R of the group's definitions at their references
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
@@ -655,13 +654,81 @@ impl BodyInfer<'_> {
             let count = self.ctx.subset_count();
             self.solve_round(&row_diffs);
             self.place_instance_sets();
-            if self.ctx.subset_count() == count {
+            // The rounds fix the inputs of the `yield`s that the declared sets decide, so the
+            // others are known only when nothing changes any more.
+            if self.ctx.subset_count() == count
+                && !self.declared_yield_inputs()
+                && !self.default_yield_inputs()
+            {
                 break;
             }
         }
         let subsets = self.ctx.finish_solving();
 
         self.check_subsets(&subsets);
+        self.check_releases_yield();
+    }
+
+    /// Gives the type `()` to the input of each `yield` that nothing fixed: its value is discarded
+    /// (`[api.std.generator]`). Returns whether there was one.
+    pub(super) fn default_yield_inputs(&mut self) -> bool {
+        let Some(yield_) = self.yield_def() else {
+            return false;
+        };
+        let mut inputs = Vec::new();
+        for (expr, ty) in self.exprs.iter() {
+            if let ExprKind::Use {
+                effect: Res::Def(d),
+                ..
+            } = self.program.exprs[expr].kind
+                && d == yield_
+                && let Ty::Cap(tags, _) = ty
+            {
+                inputs.extend(tags.iter().filter_map(|t| t.args.get(1)).cloned());
+            }
+        }
+        let mut changed = false;
+        for input in inputs {
+            if matches!(self.ctx.shallow_resolve(&input), Ty::Var(_)) {
+                changed |= self.ctx.unify(&input, &Ty::UNIT).is_ok();
+            }
+        }
+        changed
+    }
+
+    /// E4016: Yield in the R of a release (`[api.std.generator]`), at each expression that
+    /// requires it. A `yield` that a Generator inside the release answers is not in its R.
+    fn check_releases_yield(&mut self) {
+        let Some(yield_) = self.program.std_def("Generator", "Yield") else {
+            return;
+        };
+        let releases: Vec<(DefId, ExprId)> = self
+            .handler_parts
+            .iter()
+            .filter(|p| p.release)
+            .map(|p| (p.handler, p.body))
+            .collect();
+        if releases.is_empty() {
+            return;
+        }
+        let rows = self.resolved_rows(SetKind::Effects);
+        for (handler, body) in releases {
+            let yields: Vec<RowElem> = rows
+                .get(body)
+                .into_iter()
+                .flat_map(|row| row.elems())
+                .filter(|e| e.effect_tag().is_some_and(|t| t.def == yield_))
+                .cloned()
+                .collect();
+            for (origin, _) in self.group_by_origin(&rows, body, &yields) {
+                self.diags.push(Diagnostic {
+                    span: Some(self.program.exprs[origin].span),
+                    kind: DiagnosticKind::ReleaseYields {
+                        handler: self.program.defs[handler].name.clone(),
+                    },
+                });
+            }
+        }
     }
 
     /// Adds, for each reference from another definition of the group to a definition whose E or
@@ -692,7 +759,7 @@ impl BodyInfer<'_> {
             lowers.entry(diff.dst).or_default().push(Lower {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
-                exclude_quant: diff.exclude_quant,
+                keep: diff.keep,
                 span: None,
             });
         }
@@ -716,7 +783,7 @@ impl BodyInfer<'_> {
                             lowers.entry(v).or_default().push(Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
-                                exclude_quant: false,
+                                keep: Keep::All,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
@@ -790,12 +857,16 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
-                        if lower.exclude_quant
-                            && matches!(
+                        let keep = match lower.keep {
+                            Keep::All => true,
+                            Keep::NotQuantified => !matches!(
                                 a,
-                                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
-                            )
-                        {
+                                RowElem::Cap(c)
+                                    if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
+                            ),
+                            Keep::Params => matches!(a, RowElem::Bound(_)),
+                        };
+                        if !keep {
                             continue;
                         }
                         if self.removed(a, &lower.minus) {
@@ -1214,7 +1285,17 @@ impl BodyInfer<'_> {
     ) {
         let rows = self.resolved_rows(SetKind::Effects);
         let cons = &self.ty_table.cons;
-        for (origin, elems) in self.group_by_origin(&rows, body, missing) {
+        let async_io = cons.async_io;
+        for (origin, mut elems) in self.group_by_origin(&rows, body, missing) {
+            // Async has Io (`[effect.async]`), so it is reported alone.
+            let has = |def: DefId| {
+                elems
+                    .iter()
+                    .any(|e| matches!(e, RowElem::Tag(t) if t.def == def))
+            };
+            if let Some((_, io)) = async_io.filter(|(a, _)| has(*a)) {
+                elems.retain(|e| !matches!(e, RowElem::Tag(t) if t.def == io));
+            }
             let effects = elems
                 .iter()
                 .map(|e| {
@@ -1243,6 +1324,10 @@ impl BodyInfer<'_> {
                 .find_map(|e| self.bound_provider(&rows, body, e))
                 .map(Box::new);
             let external = external_module(program, &elems).map(Box::new);
+            let io = elems
+                .iter()
+                .find(|e| matches!(e, RowElem::Tag(t) if program.prelude_def("Io") == Some(t.def)))
+                .map(|e| Box::new(self.io_source(&rows, started.unwrap_or(origin), e)));
             self.diags.push(Diagnostic {
                 span: Some(self.program.exprs[started.unwrap_or(origin)].span),
                 kind: DiagnosticKind::UnhandledEffects {
@@ -1253,12 +1338,95 @@ impl BodyInfer<'_> {
                     process,
                     bound,
                     external,
+                    io,
                 },
             });
         }
     }
 
-    /// If `origin` is a `with` whose items start tasks (`Task.Group`, `Task.Background`) and some
+    /// Where the Io (`io`) that `expr` adds comes from (`[effect.host-access]`): the item of the
+    /// innermost with whose handler requires it, the first of them in source order, or the
+    /// function whose call adds it. `expr` is where [`Self::origin_of`] stops, or a call of
+    /// `start`, whose task is searched.
+    fn io_source(&mut self, rows: &SparseMap<ExprId, Row>, expr: ExprId, io: &RowElem) -> IoSource {
+        let program = self.program;
+        match &program.exprs[expr].kind {
+            ExprKind::With { handlers, .. } => {
+                let insts = self.item_insts(expr, handlers);
+                let entries = crate::decl::layer::with_entries(
+                    program,
+                    self.sigs,
+                    self.ty_table,
+                    handlers,
+                    &insts,
+                );
+                let mut requires: Vec<usize> = Vec::new();
+                for e in &entries {
+                    if let Some(h) = e.handler()
+                        && self.ctx.resolve_row(&self.handler_deps(h)).contains(io)
+                    {
+                        requires.push(e.origin);
+                    }
+                }
+                // An item that opens a handler member requires what the member declares.
+                for (i, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
+                    if self.ctx.resolve_row(&f.uses).contains(io) {
+                        requires.push(i);
+                    }
+                }
+                let item = requires.into_iter().min().map(|i| &handlers[i]);
+                match item.and_then(|item| self.item_name(item)) {
+                    Some(name) => IoSource::Named(name),
+                    None => IoSource::Call,
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                // A task: what the function given to `start` reaches.
+                if !rows.get(expr).is_some_and(|r| r.contains(io))
+                    && let Some(task) = args.first()
+                {
+                    return match &program.exprs[task.value].kind {
+                        ExprKind::Lambda { body, .. } => {
+                            let origin = self.origin_of(rows, *body, io);
+                            self.io_source(rows, origin, io)
+                        }
+                        _ => self.named_source(task.value),
+                    };
+                }
+                self.named_source(*callee)
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Pipe,
+                rhs,
+                ..
+            } => self.named_source(*rhs),
+            _ => self.named_source(expr),
+        }
+    }
+
+    /// The name of the function that `callee` refers to.
+    fn named_source(&self, callee: ExprId) -> IoSource {
+        let program = self.program;
+        match &program.exprs[callee].kind {
+            ExprKind::Path(Res::Local(l)) => IoSource::Named(program.locals[*l].name.clone()),
+            _ => match self.callee_def(callee) {
+                Some(def) => IoSource::Named(program.defs[def].name.clone()),
+                None => IoSource::Call,
+            },
+        }
+    }
+
+    /// The handler or the layer that an item of a with lists, as named there: the one after `by`
+    /// for a label item.
+    fn item_name(&self, item: &WithItem) -> Option<SmolStr> {
+        match item.supplier().0 {
+            Res::Def(d) => Some(self.program.defs[d].name.clone()),
+            // A member of a capability (`fs.Open(path)`).
+            _ => item.supplier_cap().map(|(_, member)| member.name.clone()),
+        }
+    }
+
+    /// If `origin` is a `with` whose items start tasks (`Tasks`, `Task.Background`) and some
     /// of `elems` are required by a task started in its body (through the R of the item,
     /// `[task.group]`), the call of `start` that started it: E4301 points there, with the note
     /// that tasks get their handlers from outside the `with`.

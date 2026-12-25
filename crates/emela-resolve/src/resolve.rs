@@ -100,6 +100,9 @@ pub(crate) struct Pending {
     pub(crate) ctor: Option<DefId>,
 }
 
+/// The names that the effect and the handler `Tasks` of `Std.Task` had (`[task.group]`).
+const OLD_TASKS_NAMES: &[&str] = &["TaskGroup", "Group"];
+
 /// What the name left of `.` resolves to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DotLeft {
@@ -154,6 +157,7 @@ pub fn resolve(
     }
     resolver.declare_externals();
     resolver.use_core_prelude();
+    resolver.keep_old_names();
     for (module, _) in modules.iter() {
         if let Some(file) = files.get(module) {
             resolver.imports(module, file);
@@ -175,6 +179,7 @@ pub fn resolve(
         lower::lower_item(&mut resolver, pending);
     }
     resolver.check_fn_field_names();
+    resolver.reject_old_names(files);
     let Resolver {
         program,
         mut diagnostics,
@@ -380,6 +385,70 @@ impl<'a> Resolver<'a> {
         self.program.modules[module].traits = traits;
     }
 
+    /// The bundled `Std.Task`, if there is one, with its effect `Tasks` (`[task.group]`).
+    fn tasks_effect(&self) -> Option<(ModuleId, DefId)> {
+        let task = self
+            .modules
+            .lookup(&ModuleName::new([crate::STD, "Task"]))
+            .filter(|&m| self.modules.is_core(m))?;
+        let tasks = self.scopes[task].get(Ns::Type, "Tasks")?.target;
+        Some((task, tasks))
+    }
+
+    /// Makes the removed names `TaskGroup` and `Group` of `Std.Task` refer to `Tasks`, so that a
+    /// program with them gets one error per name (E2115, [`Self::reject_old_names`]) and is checked
+    /// as if it had the new name.
+    fn keep_old_names(&mut self) {
+        let Some((task, tasks)) = self.tasks_effect() else {
+            return;
+        };
+        for old in OLD_TASKS_NAMES {
+            self.scopes[task].names[Ns::Type as usize]
+                .entry((*old).into())
+                .or_insert(Entry {
+                    target: tasks,
+                    range: None,
+                    imported: false,
+                });
+        }
+    }
+
+    /// E2115 for each reference to `Tasks` by an old name.
+    fn reject_old_names(&mut self, files: &ArenaMap<ModuleId, ast::SourceFile>) {
+        let Some((_, tasks)) = self.tasks_effect() else {
+            return;
+        };
+        // The handler of the same name stands for its effect.
+        let handler = self.program.twin_handler(tasks);
+        let mut found: Vec<(ModuleId, TextRange, SmolStr)> = Vec::new();
+        for r in &self.program.refs {
+            let RefTarget::Def(def) = r.target else {
+                continue;
+            };
+            let module = r.span.module;
+            if (def != tasks && Some(def) != handler) || self.modules.is_core(module) {
+                continue;
+            }
+            let token = files.get(module).and_then(|f| {
+                f.syntax()
+                    .token_at_offset(r.span.range.start())
+                    .right_biased()
+            });
+            if let Some(token) = token
+                && OLD_TASKS_NAMES.contains(&token.text())
+            {
+                found.push((module, r.span.range, token.text().into()));
+            }
+        }
+        // An import refers to a name once per namespace.
+        let mut seen = FxHashSet::default();
+        found.retain(|(module, range, _)| seen.insert((*module, *range)));
+        for (module, range, old) in found {
+            let new = "Tasks".into();
+            self.error(module, range, DiagnosticKind::Renamed { old, new });
+        }
+    }
+
     /// If the namespace already has the name, reports a duplicate and keeps the earlier one.
     fn insert(&mut self, module: ModuleId, ns: Ns, name: SmolStr, entry: Entry<DefId>) {
         let scope = &mut self.scopes[module];
@@ -510,9 +579,9 @@ impl<'a> Resolver<'a> {
                 ast::Item::Impl(_) => (DefKind::Impl, None, false, false),
             };
             if !matches!(item, ast::Item::Fn(_)) {
-                // A built-in effect (`TaskGroup`, `[task.group]`) and a built-in type (`Bytes`,
+                // A built-in effect (`Tasks`, `[task.group]`) and a built-in type (`Bytes`,
                 // `[api.std.bytes]`) are marked with `@intrinsic`.
-                // A built-in handler (`Deferred`, `[kw.annotation]`) has no body.
+                // A built-in handler (`Queue`, `[kw.annotation]`) has no body.
                 let allowed = match &item {
                     ast::Item::Effect(_) => true,
                     ast::Item::Type(it) => it.field_list().is_none(),
@@ -615,7 +684,7 @@ impl<'a> Resolver<'a> {
     }
 
     /// `@intrinsic` is allowed only on fns without a body, on effects (built-in effects such
-    /// as `TaskGroup`, spec 8.1) and on types without fields (built-in types such as `Bytes`,
+    /// as `Tasks`, spec 8.1) and on types without fields (built-in types such as `Bytes`,
     /// `[kw.annotation]`) in the bundled core sources. `allowed` tells whether `node` is one of
     /// those. Fns in traits, impls and handlers are checked too (never allowed), although the
     /// parser does not put annotations inside those bodies yet.
@@ -719,7 +788,10 @@ impl<'a> Resolver<'a> {
         let mut seen: FxHashMap<SmolStr, TextRange> = FxHashMap::default();
         let mut defs = Vec::new();
         for token in names {
-            let (name, range) = token_name(&token);
+            let (mut name, range) = token_name(&token);
+            if kind == DefKind::Op {
+                name = lower::op_name(self.modules, module, &name);
+            }
             if let Some(&first) = seen.get(&name) {
                 self.error(
                     module,

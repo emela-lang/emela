@@ -1,0 +1,14 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/generators.emel
+---
+# Generators, `for`, `break` and `yield`.
+fn items(url: String) -> () uses { Yield[Item, ()], Http } {
+  for batch <- pages(url) {
+    # inside
+    for (i, item) <- Seq.from_list(batch) { if i > 3 { break } }
+    x = yield item
+    yield Some(x) # after
+  }
+}

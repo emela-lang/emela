@@ -1,0 +1,31 @@
+---
+source: crates/emela-types/tests/handlers/builtin.rs
+expression: "render(r#\"\nimport Std.Queue.{Queue, QueueClosed}\n\nfn filled() -> Int uses { Async } {\n  with d = Queue(capacity: 1) {\n    first = d.try_offer(1)\n    second = d.try_offer(2)\n    polled = d.try_take()\n    d.take() escape { QueueClosed -> panic(\"closed\") }\n  }\n}\n\nfn written() -> Bool {\n  with d = Queue[String](capacity: 1) { d.try_offer(\"a\") }\n}\n\nfn passed(d: use Queue[Int]) -> Option[Int] { d.try_take() }\n\nfn through() -> Option[Int] {\n  with d = Queue(capacity: 1) { passed(d) }\n}\n\"#)"
+---
+filled: fn() -> Int uses { Async }
+  d: use Queue[Int]
+  first: Bool
+  second: Bool
+  polled: Option[Int]
+written: fn() -> Bool
+  d: use Queue[String]
+passed: fn(use Queue[Int]) -> Option[Int] uses { d }
+  d: use Queue[Int]
+through: fn() -> Option[Int]
+  d: use Queue[Int]
+item Queue: [Int]
+item Queue: [String]
+item Queue: [Int]
+--- R
+{     first = d.try_offer(1)     second = d.try_offer(2)     polled = d.try_take()     d.take() escape { QueueClosed -> panic("closed") }   }: d
+d.try_offer(1): d
+d.try_offer(2): d
+d.try_take(): d
+d.take() escape { QueueClosed -> panic("closed") }: d
+d.take(): d
+{ d.try_offer("a") }: d
+d.try_offer("a"): d
+{ d.try_take() }: '0
+d.try_take(): '0
+{ passed(d) }: d
+passed(d): d

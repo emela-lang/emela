@@ -1,0 +1,36 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(&format!(\"{SOURCES}{}\",\nr#\"\nhandler Steady: Slow {\n  suspend fn wait(resume) { resume(1) }\n}\n\nfn named(s: use Slow) { with x = Sources.Open(s, 1) { 0 } }\n\nfn unnamed(s: use Slow) { with Sources.Open(s, 1) { 0 } }\n\nfn through(src: use Sources, s: use Slow) { with x = src.Open(s, 1) { 0 } }\n\nfn labelled(s: use Slow) {\n  with Input by Sources.Open(s, 1) {\n    i <- Input\n    i.wait()\n  }\n}\n\nfn labelled_through(src: use Sources, s: use Slow) { with i = Input by src.Open(s, 1) { 0 } }\n\nfn several(c: use Counter) { with Pairs.Both(c) { 0 } }\n\nfn boxed(c: use Counter) { with b = Boxes.Put(c) { 0 } }\n\nfn plain() { with b = Boxes.Put(1) { 0 } }\n\nfn overridden(s: use Slow) { with Sources.Open(s, 1), Steady { 0 } }\n\nfn same_with() { with x = Sources.Open(use Slow, 1), Steady { 0 } }\n\nfn removed() {\n  with s = Fixed {\n    f = || with x = Sources.Open(s, 1) { 0 }\n    f()\n  }\n}\n\"#))"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+named: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+  x: use Slow
+unnamed: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+through: fn(use Sources, use Slow) -> Int uses { src, s }
+  src: use Sources
+  s: use Slow
+  x: use Slow
+labelled: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+labelled_through: fn(use Sources, use Slow) -> Int uses { src, s }
+  src: use Sources
+  s: use Slow
+  i: use Input
+several: fn(use Counter) -> Int uses { Pairs, c }
+  c: use Counter
+boxed: fn(use Counter) -> Int uses { Boxes[use Counter], c }
+  c: use Counter
+  b: use Probe
+plain: fn() -> Int uses { Boxes[Int] }
+  b: use Probe
+overridden: fn(use Slow) -> Int
+  s: use Slow
+same_with: fn() -> Int uses { Slow, Sources }
+  x: use Slow
+removed: fn() -> Int uses { Sources }
+  s: use Counter + Slow
+  x: use Slow
+  f: fn() -> Int uses { Sources, s }

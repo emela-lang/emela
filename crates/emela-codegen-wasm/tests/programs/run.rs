@@ -498,14 +498,27 @@ fn the_scratch_area_does_not_overlap_the_static_data() {
 #[test]
 fn constants_are_evaluated_once_and_remembered() {
     // `SHOWN` prints from its body: the second reference of `NEXT` must not evaluate it again
-    // (spec 5.6). `GREETING` depends on `NAMES`, so the dependency is evaluated first.
-    let Some(out) = stderr(
-        "const-once",
-        r#"
+    // (spec 5.6). `GREETING` depends on `NAMES`, so the dependency is evaluated first. `dbg` has Io
+    // in its R, which a const cannot have, and the target takes no external function of a program
+    // (`[target.wasm.external]`), so `write` is made the bundled one after lowering.
+    if wasmtime().is_none() {
+        return;
+    }
+    let mut m = support::lower_files(&[(
+        "main.emel",
+        r##"
+@external(wasm, "wasi:cli/stderr@0.3.0", "write-via-stream")
+pure fn write(text: String) -> ()
+
+fn shown(n: Int) -> Int {
+  write("#{n}")
+  n
+}
+
 const LIMIT = 3 * 7
 const NAMES = ["a", "b", "c"]
 const GREETING = "hello #{List.length(NAMES)}"
-const SHOWN = dbg(LIMIT)
+const SHOWN = shown(LIMIT)
 const NEXT = SHOWN + 1
 
 fn main() {
@@ -515,12 +528,21 @@ fn main() {
   dbg(GREETING)
   dbg(NEXT)
 }
-"#,
-    ) else {
-        return;
-    };
+"##,
+    )]);
+    let (id, _) = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.name == "write")
+        .expect("the external function");
+    m.functions[id].name = "Std.Console.console_error".into();
+    let bytes = emela_codegen_wasm::compile(&m, &emela_codegen_wasm::Entry::Main)
+        .expect("compiles")
+        .module;
+    let run = run_bytes(&out_dir("const-once"), &bytes);
+    assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
-        out,
+        run.stderr,
         "\"hello 3\"\n[\"a\", \"b\", \"c\"]\n21\n22\n\"hello 3\"\n22\n"
     );
 }
@@ -944,7 +966,7 @@ fn option_and_array_get_fusions() {
         "option-array",
         r#"
 import Std.Array.{Array}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 fn via_match(a: Array[Int], i: Int, d: Int) -> Int {
@@ -964,8 +986,8 @@ fn traced_default(d: Int) -> Int {
   d
 }
 
-fn or_suspending(a: Array[Int], i: Int) -> Int {
-  with tasks = Task.Group {
+fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
+  with tasks = Tasks {
     Array.get(a, i) |> Option.or(tasks.start(|| 7).join())
   }
 }
@@ -1042,7 +1064,7 @@ fn list_fold_and_map_over_a_range() {
     let Some(out) = stderr(
         "range-fold-map",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 error Missing
@@ -1056,7 +1078,7 @@ fn traced(label: String, value: Int) -> Int {
   value
 }
 
-fn main() {
+fn main() -> () uses { Async, Io } {
   dbg(List.fold(List.range(0, 0), 7, add))
   dbg(List.fold(List.range(1, 0), 7, add))
   dbg(List.fold(List.range(-3, 3), 0, add))
@@ -1066,7 +1088,7 @@ fn main() {
   dbg(List.fold(List.range(0, 4), 0, |acc, x| {
     if x == 2 { fail Missing } else { acc + x }
   }) escape { Missing -> -1 })
-  dbg(with tasks = Task.Group {
+  dbg(with tasks = Tasks {
     List.fold(List.range(0, 3), 0, |acc, x| tasks.start(|| acc + x).join())
   })
   (value, updates) = State.run(0, || {
@@ -1086,6 +1108,7 @@ fn main() {
   })
   dbg((mapped, map_updates))
   dbg(List.map(List.range(0, 3), |x| Int.to_string(x)))
+  ()
 }
 "#,
     ) else {

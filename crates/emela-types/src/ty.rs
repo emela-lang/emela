@@ -189,6 +189,8 @@ pub enum ParamKind {
 
 /// The name of the built-in Immediate bound (spec 9.5).
 pub(crate) const IMMEDIATE: &str = "Immediate";
+/// The name of the built-in Pure bound (`[type.effect-bound]`).
+pub(crate) const PURE: &str = "Pure";
 
 /// The name of the built-in trait Capability (`[trait.builtin]`).
 pub(crate) const CAPABILITY: &str = "Capability";
@@ -250,6 +252,9 @@ pub struct TyConData {
 pub struct TyCons {
     arena: Arena<TyConData>,
     tags: ArenaMap<DefId, SmolStr>,
+    /// Async and Io of the Prelude. A set with Async has Io too (`[effect.async]`), which its
+    /// display leaves out.
+    pub(crate) async_io: Option<(DefId, DefId)>,
 }
 
 impl TyCons {
@@ -1026,12 +1031,23 @@ impl fmt::Display for RowDisplay<'_> {
         if self.row.is_empty() {
             return f.write_str("{}");
         }
-        let braces = self.effects && (self.clause || self.row.elems().len() > 1);
+        let implied = self
+            .ty
+            .cons
+            .async_io
+            .filter(|(a, _)| self.row.tags().any(|t| t.def == *a))
+            .map(|(_, io)| io);
+        let hidden = |e: &RowElem| matches!(e, RowElem::Tag(t) if Some(t.def) == implied);
+        let shown = self.row.elems().iter().filter(|e| !hidden(e)).count();
+        let braces = self.effects && (self.clause || shown > 1);
         if braces {
             f.write_str("{ ")?;
         }
         let mut first = true;
         for e in self.row.elems() {
+            if hidden(e) {
+                continue;
+            }
             // The name of an effect inside its provider is the effect (`[type.rules]`): shown
             // once.
             if let RowElem::Cap(c) = e
@@ -1295,4 +1311,46 @@ pub(crate) fn cap_param_name(name: &str) -> &str {
         .and_then(|n| n.strip_suffix(')'))
         .map(|n| n.split(',').next().unwrap_or(n))
         .unwrap_or(name)
+}
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types, and the capabilities in the R of its function types. In R, the
+/// name of an effect is the effect.
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
+/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
+pub(crate) fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
+    match ty {
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            target.extend(&caps.names_as_effects());
+            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        Ty::Fn(f) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            for c in f.uses.caps() {
+                if !matches!(c.id, CapId::Quant(_)) {
+                    target.insert(RowElem::Cap(c.clone()));
+                }
+            }
+            for p in &f.params {
+                caps_in(p, true, out, fn_param_out);
+            }
+            caps_in(&f.ret, in_fn_param, out, fn_param_out);
+            f.fails
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+            f.uses
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
+    }
 }

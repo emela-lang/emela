@@ -1,0 +1,9 @@
+# Generators, `for`, `break` and `yield`.
+fn items(url:String)->() uses {Yield[Item, ()],Http} {
+  for  batch<-pages(url)  {
+    # inside
+    for (i,item) <- Seq.from_list(batch){ if i>3 {break} }
+    x = yield  item
+    yield   Some(x)  # after
+  }
+}

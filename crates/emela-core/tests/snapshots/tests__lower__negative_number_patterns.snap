@@ -304,6 +304,15 @@ error enum Std.Queue.QueueClosed {
   QueueClosed
 }
 
+enum Std.Generator.Step[A, B] {
+  Yielded(A)
+  Done(B)
+}
+
+error enum Std.Generator.Break {
+  Break
+}
+
 enum Std.Exit.Exit[A, B] {
   Success(A)
   Failure(Std.Cause.Cause[{B}])

@@ -1,0 +1,8 @@
+exit: 101
+--- stdout
+before
+init res
+release res
+--- stderr
+defect: deadlock
+note: the body waits in `take` of `d`

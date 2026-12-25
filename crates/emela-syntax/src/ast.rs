@@ -77,6 +77,10 @@ ast_node!(
 );
 
 impl FnDecl {
+    /// Whether `pure` is written (`[ext.decl]`).
+    pub fn is_pure(&self) -> bool {
+        self.0.children().any(|n| n.kind() == PURE_MARK)
+    }
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
@@ -323,7 +327,7 @@ impl Expr {
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
             | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
             | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
-            | LOOP_EXPR => Expr::Other(node),
+            | LOOP_EXPR | FOR_EXPR | YIELD_EXPR | BREAK_EXPR => Expr::Other(node),
             _ => return None,
         })
     }

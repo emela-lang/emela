@@ -1,0 +1,21 @@
+exit: 0
+--- stdout
+released implementation
+release plain
+in place: defect: deadlock
+note: the body waits in `take` of `d`
+closing implementation
+release gate
+implementation: defect: deadlock
+note: the body waits in `take` of `d`
+closing inner
+closing outer
+release: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+closing implementation
+release gate
+group: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+--- stderr

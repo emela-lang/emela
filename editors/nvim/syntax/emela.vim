@@ -41,6 +41,8 @@ syntax match emelaFunctionCall "\<[a-z_]\w*\ze("
 
 syntax keyword emelaInclude      import nextgroup=emelaModulePath skipwhite
 syntax keyword emelaStorageClass pub opaque suspend
+" `pure` is a keyword only before `fn` ([kw.contextual]).
+syntax match   emelaStorageClass "\<pure\ze\s\+\%(suspend\s\+\)\?fn\>"
 syntax keyword emelaKeyword      fn nextgroup=emelaFuncDecl skipwhite
 syntax keyword emelaKeyword      const nextgroup=emelaConstDecl skipwhite
 syntax keyword emelaKeyword      impl
@@ -65,14 +67,14 @@ syntax keyword emelaConditional if else match where
 syntax keyword emelaException   fail escape
 syntax keyword emelaEffect      use with
 syntax keyword emelaStatement   assert
-syntax keyword emelaRepeat      loop
+syntax keyword emelaRepeat      loop for break yield
 syntax keyword emelaSelf        self Self
 
 " `as` is reserved without syntax in 0.20, and the words of spec 3.3 have no syntax at all.
-" Writing any of them is an error. Until 0.30, `finally`, `break`, `continue`, `for`, `null`,
-" `nil` and `typeof` are names with the warning W1001; they are shown as reserved already.
+" Writing any of them is an error. Until 0.30, `finally`, `continue`, `null`, `nil`
+" and `typeof` are names with the warning W1001; they are shown as reserved already.
 syntax keyword emelaReserved as var return while let mut in do try catch throw async
-      \ yield defer macro mod finally break continue for null nil typeof
+      \ defer macro mod finally continue null nil typeof
 
 " Contextual words (spec 3.2). They are keywords only in the position shown; elsewhere they are
 " ordinary names. In each pattern, the word would be a syntax error as a name.

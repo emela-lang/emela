@@ -57,7 +57,14 @@ pub(super) fn quickfixes(
             Some(c) if c == DiagnosticCode::GuardAfterIf.as_str() => {
                 guard_after_if(tree.syntax(), span.range)
             }
+            Some(code::EXTERNAL_USES_NOTHING) => uses_nothing_external(tree.syntax(), span.range),
+            Some(code::RENAMED_IN_STD) => renamed_in_std(analysis, tree.syntax(), diagnostic, file),
             Some(code::DEPRECATED_USE) => deprecated_use(tree.syntax(), diagnostic, span.range),
+            Some(code::SUSPEND_IMPL) => super::handlers::suspend_impl(
+                tree.syntax(),
+                span.range,
+                diagnostic.message.contains("take `resume`"),
+            ),
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
             }
@@ -166,6 +173,37 @@ fn old_uses_clause(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     ))
 }
 
+/// `fn f() uses {}` -> `pure fn f()` on an external function (W5001, `[lsp.code-action]`). The
+/// diagnostic points at the clause, which is removed with the space before it.
+fn uses_nothing_external(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
+    let (f, clause) = root.descendants().find_map(|n| {
+        rewrite::uses_nothing_external(&n)
+            .map(|c| (n, c))
+            .filter(|(_, c)| c.text_range() == range)
+    })?;
+    let keyword = f
+        .children_with_tokens()
+        .filter_map(|e| e.into_token())
+        .find(|t| t.kind() == SyntaxKind::FN_KW)?;
+    // The space and the newline right before the clause go with it; a comment there stays.
+    let start = std::iter::successors(clause.prev_sibling_or_token(), |e| {
+        e.prev_sibling_or_token()
+    })
+    .take_while(|e| matches!(e.kind(), SyntaxKind::WHITESPACE | SyntaxKind::NEWLINE_CONT))
+    .last()
+    .map_or(range.start(), |e| e.text_range().start());
+    Some((
+        "Write `pure fn`".to_owned(),
+        vec![
+            (
+                TextRange::empty(keyword.text_range().start()),
+                "pure ".to_owned(),
+            ),
+            (TextRange::new(start, range.end()), String::new()),
+        ],
+    ))
+}
+
 /// `Some(x) if x > 0` -> `Some(x) where x > 0` (W1401, `[lsp.code-action]`). The diagnostic
 /// points at `if`, which is replaced.
 fn guard_after_if(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
@@ -236,6 +274,88 @@ fn unused_type_param(
         format!("Remove type parameter `{}`", data.name),
         vec![(removed, String::new())],
     ))
+}
+
+/// A name of the bundled std by its old name (E2115), rewritten to the
+/// new one everywhere in the file: an import and the uses of what it imports change together. A
+/// name that an import would then list twice (`{Group, TaskGroup}`) is taken out of it. Deferred
+/// has no such edit, since a Queue has other operations.
+fn renamed_in_std(
+    analysis: &Analysis,
+    root: &SyntaxNode,
+    diagnostic: &Diagnostic,
+    file: FileId,
+) -> Option<Fix> {
+    let new = new_name(diagnostic)?;
+    let mut ranges: Vec<TextRange> = analysis
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == Some(code::RENAMED_IN_STD) && new_name(d) == Some(new))
+        .filter_map(|d| match d.location {
+            Some(Location::Span(span)) if span.file == file => Some(span.range),
+            _ => None,
+        })
+        .collect();
+    ranges.sort_by_key(|r| r.start());
+    ranges.dedup();
+    let mut edits: Vec<Edit> = Vec::new();
+    for &range in &ranges {
+        let token = root.token_at_offset(range.start()).right_biased()?;
+        let import = token
+            .parent_ancestors()
+            .find(|n| n.kind() == SyntaxKind::IMPORT);
+        // The import already lists the new name, or another old name becomes it first.
+        let repeated = import.is_some_and(|import| {
+            import
+                .descendants_with_tokens()
+                .filter_map(|e| e.into_token())
+                .any(|t| {
+                    t.text() == new
+                        || t.text_range().start() < range.start()
+                            && ranges.contains(&t.text_range())
+                })
+        });
+        if !repeated {
+            edits.push((range, new.to_owned()));
+            continue;
+        }
+        // With the comma and the spaces next to it, so that no two edits overlap.
+        let mut taken = range;
+        let mut seen_comma = false;
+        let mut next = token.next_token();
+        while let Some(t) = next {
+            match t.kind() {
+                SyntaxKind::COMMA if !seen_comma => seen_comma = true,
+                SyntaxKind::WHITESPACE => {}
+                _ => break,
+            }
+            taken = taken.cover(t.text_range());
+            next = t.next_token();
+        }
+        if !seen_comma {
+            taken = range;
+            let mut prev = token.prev_token();
+            while let Some(t) = prev {
+                let comma = t.kind() == SyntaxKind::COMMA;
+                if !comma && t.kind() != SyntaxKind::WHITESPACE {
+                    break;
+                }
+                taken = taken.cover(t.text_range());
+                prev = if comma { None } else { t.prev_token() };
+            }
+        }
+        edits.push((taken, String::new()));
+    }
+    Some((format!("Rename to `{new}`"), edits))
+}
+
+/// The new name of an E2115 with one.
+fn new_name(diagnostic: &Diagnostic) -> Option<&str> {
+    diagnostic
+        .message
+        .split_once("` was renamed `")?
+        .1
+        .strip_suffix('`')
 }
 
 /// `use E` written as an expression (W4401, `[effect.use]`), rewritten to an effect alias when

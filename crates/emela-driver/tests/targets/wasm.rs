@@ -412,7 +412,7 @@ fn tasks_are_supported() {
     // `[target.wasm.unsupported]` lists no construct: a group emits and runs.
     let (analysis, output) = run_wasm(
         "tasks",
-        "import Std.Task.{Task}\nfn main() -> () uses { Async } {\n  with tasks = Task.Group { () }\n}\n",
+        "import Std.Task.{Task, Tasks}\nfn main() -> () uses { Async } {\n  with tasks = Tasks { () }\n}\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     let output = output.expect("the program ran");

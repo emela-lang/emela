@@ -22,12 +22,14 @@ fn assert_well_typed(m: &Module) {
 /// (`sync` / `async`).
 ///
 /// - a value: `sync 42`; an error: `async error: Oops`; a defect: `sync defect: …`
-/// - the event loop emptied without a resume, or the continuation was dropped without an
-///   immediate resume: `interrupted`
+/// - the event loop emptied while it waits, or a call that waits in a non-suspending function: the
+///   defect of an exhaustion
 /// - a defect inside a host callback: `defect: …`
 const HARNESS: &str = r#"import * as m from "./main.mjs";
+globalThis.hostNever = () => new Promise(() => {});
 let over = false;
 let sync = true;
+let stalled;
 const out = (s) => process.stdout.write(s + "\n");
 const describe = (e) =>
   e?.name === "Interrupted"
@@ -47,13 +49,12 @@ const crash = (e) => {
 process.on("uncaughtException", crash);
 process.on("beforeExit", () => {
   if (over) return;
-  over = true;
-  out("interrupted");
+  stalled();
 });
 try {
   const v = m.main();
   if (Object.prototype.toString.call(v) === "[object Generator]") {
-    m.$start(v, (ok, r) => {
+    stalled = m.$start(v, (ok, r) => {
       if (over) return;
       over = true;
       out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
@@ -112,19 +113,12 @@ fn fn_ty(params: Vec<TypeId>, ret: TypeId, suspends: bool) -> Type {
     })
 }
 
-/// The type of resume in Clock's `sleep`: `fn(Int) -> ()`.
-fn resume_ty() -> Type {
-    fn_ty(vec![TypeId::INT], TypeId::UNIT, false)
-}
-
-/// The type of an implementation of Clock's `sleep`, which takes resume:
-/// `fn(Int, fn(Int) -> ()) -> ()`.
+/// The type of an implementation of Clock's `sleep`: `fn(Int) -> Int`.
 fn sleep_ty(m: &mut Module, suspends: bool) -> TypeId {
-    let resume = m.intern(resume_ty());
-    m.intern(fn_ty(vec![TypeId::INT, resume], TypeId::UNIT, suspends))
+    m.intern(fn_ty(vec![TypeId::INT], TypeId::INT, suspends))
 }
 
-/// `effect Clock { suspend fn sleep(ms: Int) -> Int }`. `sleep` returns the resumed value.
+/// `effect Clock { suspend fn sleep(ms: Int) -> Int }`.
 fn clock(m: &mut Module) -> EffectId {
     m.add_effect(EffectDef::new(
         "Clock",
@@ -132,18 +126,24 @@ fn clock(m: &mut Module) -> EffectId {
     ))
 }
 
-/// The function of `handler Name: Clock { suspend fn sleep(ms, resume) { body(ms, resume) } }`.
+/// The function of `handler Name: Clock { fn sleep(ms) { body(ms) } }`. `suspends` is whether the
+/// implementation may suspend.
 fn clock_handler(
     m: &mut Module,
     clock: EffectId,
     name: &str,
-    body: impl FnOnce(&mut Module, Local, Local) -> Expr,
+    suspends: bool,
+    body: impl FnOnce(&mut Module, Local) -> Expr,
 ) -> FnId {
     let f = m.declare(name, false);
     let ms = m.local("ms", TypeId::INT);
-    let resume = m.local("resume", resume_ty());
-    let body = body(m, ms, resume);
-    let op_ty = sleep_ty(m, false);
+    let body = body(m, ms);
+    let op_ty = sleep_ty(m, suspends);
+    let implementation = if suspends {
+        suspend_lambda(vec![ms], op_ty, body)
+    } else {
+        lambda(vec![ms], op_ty, body)
+    };
     m.define(
         f,
         vec![],
@@ -151,15 +151,10 @@ fn clock_handler(
         Expr::Handler {
             name: name.into(),
             effect: clock,
-            ops: vec![lambda(vec![ms, resume], op_ty, body)],
+            ops: vec![implementation],
         },
     );
     f
-}
-
-/// `resume(v)`．
-fn resume_with(resume: Local, v: Expr) -> Expr {
-    call_value(var(resume), vec![v])
 }
 
 /// `h.sleep(ms)`．
@@ -167,17 +162,21 @@ fn sleep(h: Local, clock: EffectId, ms: i32) -> Expr {
     call_op(var(h), clock, 0, vec![int(ms)], false, true)
 }
 
-/// An external function calling the host's `setTimeout(callback, ms)`.
-fn set_timeout(m: &mut Module) -> FnId {
-    let callback = m.intern(fn_ty(vec![], TypeId::UNIT, false));
+/// An `@external suspend fn` that resolves with its argument.
+fn resolve(m: &mut Module) -> FnId {
     external(
         m,
-        "set_timeout",
-        "setTimeout",
-        vec![callback, TypeId::INT],
-        TypeId::UNIT,
-        false,
+        "resolve",
+        "Promise.resolve",
+        vec![TypeId::INT],
+        TypeId::INT,
+        true,
     )
+}
+
+/// An `@external suspend fn` whose Promise never settles (the harness defines it).
+fn never(m: &mut Module) -> FnId {
+    external(m, "never", "hostNever", vec![], TypeId::INT, true)
 }
 
 /// An external function calling the host function `path` (a global reference). With `suspends`,
@@ -230,16 +229,12 @@ fn suspend_main(
 }
 
 #[test]
-fn immediate_resume_continues_without_suspending() {
-    // A handler that resumes immediately does not suspend (spec 14.5, item 3). Suspending calls
-    // inside a 100,000-iteration self tail call loop do not grow the stack. The loop yields for
-    // fairness now and then, through the host's event loop too (spec 11.1), so it finishes after
-    // `$start` returns.
+fn an_implementation_that_does_not_wait_does_not_suspend() {
+    // The caller goes on at once with the result. Suspending calls inside a 100,000-iteration self
+    // tail call loop do not grow the stack. The loop never waits, so it finishes inside `$start`.
     let mut m = Module::new();
     let clock = clock(&mut m);
-    let instant = clock_handler(&mut m, clock, "InstantClock", |_, ms, resume| {
-        resume_with(resume, var(ms))
-    });
+    let instant = clock_handler(&mut m, clock, "InstantClock", false, |_, ms| var(ms));
 
     // suspend fn count(h, n, acc) = if n == 0 { acc } else { count(h, n - 1, acc + h.sleep(1)) }
     let count = m.declare("count", false);
@@ -269,25 +264,18 @@ fn immediate_resume_continues_without_suspending() {
     suspend_main(&mut m, clock, instant, |_, h| {
         call_suspends(count, vec![var(h), int(100_000), int(0)])
     });
-    assert_eq!(run("immediate_resume", m), "async 100000\n");
+    assert_eq!(run("immediate", m), "sync 100000\n");
 }
 
 #[test]
-fn later_resume_continues_from_the_callback() {
-    // Resuming later from a callback resumes the suspended caller (spec 14.5, item 2). The same
+fn a_waiting_implementation_returns_its_result() {
+    // An implementation that waits for the host returns its result to the suspended caller. The same
     // holds for a handler taken from the evidence table, and across a suspending function call.
     let mut m = Module::new();
     let clock = clock(&mut m);
-    let set_timeout = set_timeout(&mut m);
-    let js_clock = clock_handler(&mut m, clock, "JsClock", |m, ms, resume| {
-        let callback = m.fn_type(vec![], TypeId::UNIT);
-        call(
-            set_timeout,
-            vec![
-                lambda(vec![], callback, resume_with(resume, var(ms))),
-                var(ms),
-            ],
-        )
+    let resolve = resolve(&mut m);
+    let js_clock = clock_handler(&mut m, clock, "JsClock", true, |_, ms| {
+        call_suspends(resolve, vec![var(ms)])
     });
 
     // suspend fn wait(ev) = (use Clock).sleep(5) + (use Clock).sleep(7)
@@ -319,77 +307,28 @@ fn later_resume_continues_from_the_callback() {
             int_op(BinOp::Mul, call_suspends(wait, vec![var(ctx)]), int(2)),
         )
     });
-    assert_eq!(run("later_resume", m), "async 24\n");
+    assert_eq!(run("waiting", m), "async 24\n");
 }
 
 #[test]
-fn resuming_twice_in_place_is_a_defect() {
-    // A second resume is a defect whose message names the handler and operation (spec 14.5).
+fn a_wait_that_never_ends_is_a_defect() {
+    // When the event loop empties, the host completes nothing more: a defect where main waits.
     let mut m = Module::new();
     let clock = clock(&mut m);
-    let twice = clock_handler(&mut m, clock, "TwiceClock", |m, ms, resume| {
-        let first = m.local("_", TypeId::UNIT);
-        let_(
-            first,
-            resume_with(resume, var(ms)),
-            resume_with(resume, var(ms)),
-        )
+    let never = never(&mut m);
+    let never = clock_handler(&mut m, clock, "NeverClock", true, |_, _| {
+        call_suspends(never, vec![])
     });
-    suspend_main(&mut m, clock, twice, |_, h| sleep(h, clock, 1));
-    assert_eq!(
-        run("resume_twice", m),
-        "sync defect: resume called twice in operation `sleep` of handler `TwiceClock`\n"
-    );
-}
-
-#[test]
-fn resuming_twice_later_is_a_defect() {
-    // A second resume inside a callback is also a defect. The first resume runs the caller up to
-    // the next sleep, and the second throws a defect inside the host callback.
-    let mut m = Module::new();
-    let clock = clock(&mut m);
-    let set_timeout = set_timeout(&mut m);
-    let late = clock_handler(&mut m, clock, "LateTwiceClock", |m, ms, resume| {
-        let first = m.local("_", TypeId::UNIT);
-        let callback = m.fn_type(vec![], TypeId::UNIT);
-        call(
-            set_timeout,
-            vec![
-                lambda(
-                    vec![],
-                    callback,
-                    let_(
-                        first,
-                        resume_with(resume, var(ms)),
-                        resume_with(resume, var(ms)),
-                    ),
-                ),
-                int(0),
-            ],
-        )
-    });
-    suspend_main(&mut m, clock, late, |_, h| {
-        int_op(BinOp::Add, sleep(h, clock, 1), sleep(h, clock, 2))
-    });
-    assert_eq!(
-        run("resume_twice_later", m),
-        "defect: resume called twice in operation `sleep` of handler `LateTwiceClock`\n"
-    );
-}
-
-#[test]
-fn dropped_resume_interrupts_main() {
-    // Dropping resume without calling it leaves main suspended (spec 14.5).
-    let mut m = Module::new();
-    let clock = clock(&mut m);
-    let never = clock_handler(&mut m, clock, "NeverClock", |_, _, _| unit());
     suspend_main(&mut m, clock, never, |_, h| sleep(h, clock, 1));
-    assert_eq!(run("dropped_resume", m), "interrupted\n");
+    assert_eq!(
+        run("never_ends", m),
+        "async defect: the host will not complete `never`\nnote: a task waits for `never`\n"
+    );
 }
 
 #[test]
 fn failing_operation_fails_at_the_call() {
-    // An operation implementation that fails without resuming returns the failure to the
+    // An operation implementation that fails returns the failure to the
     // operation's caller (the call's `fails` is true).
     let mut m = Module::new();
     let oops = m.add_enum(EnumDef {
@@ -404,7 +343,7 @@ fn failing_operation_fails_at_the_call() {
         variant: 0,
     };
     let clock = clock(&mut m);
-    let failing = clock_handler(&mut m, clock, "FailingClock", |_, _, _| {
+    let failing = clock_handler(&mut m, clock, "FailingClock", false, |_, _| {
         fail(ctor(oops, vec![]))
     });
     suspend_main(&mut m, clock, failing, |_, h| {
@@ -473,38 +412,14 @@ fn rejected_promises_are_defects() {
 #[test]
 fn suspending_function_values() {
     // A function value called by a suspending call may or may not suspend. A suspending operation
-    // implementation (a generator) may await a Promise before resuming.
+    // implementation (a generator) may await a Promise.
     let mut m = Module::new();
     let clock = clock(&mut m);
-    let resolve = external(
-        &mut m,
-        "resolve",
-        "Promise.resolve",
-        vec![TypeId::INT],
-        TypeId::INT,
-        true,
-    );
-    // suspend fn sleep(ms, resume) { resume(resolve(ms) * 10) }
-    let awaiting = m.declare("AwaitingClock", false);
-    let (ms, resume) = (m.local("ms", TypeId::INT), m.local("resume", resume_ty()));
-    let op_ty = sleep_ty(&mut m, true);
-    m.define(
-        awaiting,
-        vec![],
-        Type::Handler(clock),
-        Expr::Handler {
-            name: "AwaitingClock".into(),
-            effect: clock,
-            ops: vec![suspend_lambda(
-                vec![ms, resume],
-                op_ty,
-                resume_with(
-                    resume,
-                    int_op(BinOp::Mul, call_suspends(resolve, vec![var(ms)]), int(10)),
-                ),
-            )],
-        },
-    );
+    let resolve = resolve(&mut m);
+    // fn sleep(ms) { resolve(ms) * 10 }
+    let awaiting = clock_handler(&mut m, clock, "AwaitingClock", true, |_, ms| {
+        int_op(BinOp::Mul, call_suspends(resolve, vec![var(ms)]), int(10))
+    });
 
     // suspend fn apply(f) = f()
     let apply = m.declare("apply", false);
@@ -553,13 +468,11 @@ fn functions_without_the_mark_are_unchanged() {
 #[test]
 fn immediate_contexts_run_suspending_calls_in_place() {
     // Suspending calls can appear in a non-suspending function (R is Immediate) inside a `with`
-    // of an immediately resuming handler (spec 8.7). They run to completion on the spot; without
-    // a resume, the result is interrupted.
+    // of a handler that does not wait (spec 8.7). They run to completion on the spot; one that
+    // waits is exhausted.
     let mut m = Module::new();
     let clock_effect = clock(&mut m);
-    let instant = clock_handler(&mut m, clock_effect, "InstantClock", |_, ms, resume| {
-        resume_with(resume, var(ms))
-    });
+    let instant = clock_handler(&mut m, clock_effect, "InstantClock", false, |_, ms| var(ms));
     // suspend fn twice(h) = h.sleep(20) + h.sleep(1)
     let twice = m.declare("twice", false);
     m.functions[twice].suspends = true;
@@ -593,7 +506,10 @@ fn immediate_contexts_run_suspending_calls_in_place() {
 
     let mut m = Module::new();
     let clock_effect = clock(&mut m);
-    let never = clock_handler(&mut m, clock_effect, "NeverClock", |_, _, _| unit());
+    let never = never(&mut m);
+    let never = clock_handler(&mut m, clock_effect, "NeverClock", true, |_, _| {
+        call_suspends(never, vec![])
+    });
     let h = m.local("h", Type::Handler(clock_effect));
     let main = m.declare("main", true);
     m.define(
@@ -605,5 +521,8 @@ fn immediate_contexts_run_suspending_calls_in_place() {
             body: Box::new(sleep(h, clock_effect, 1)),
         },
     );
-    assert_eq!(run("sync_dropped", m), "interrupted\n");
+    assert_eq!(
+        run("sync_never_ends", m),
+        "defect: deadlock\nnote: a task waits for `never`\n"
+    );
 }

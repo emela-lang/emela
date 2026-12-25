@@ -1,0 +1,207 @@
+# Local exhaustion is decided for a with, not for one of its items: the innermost with that made, itself or in
+# a with inside it, what all the code inside it waits for.
+import Std.Cause.{Cause}
+import Std.Clock.{Clock, TestClock}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Instant.{Instant}
+import Std.State.{State}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Nap {
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Naps: Nap {
+  fn nap(ms) { sleep(ms) }
+}
+
+fn nap(ms: Int) -> Int uses { Nap, Io } {
+  n <- Nap
+  n.nap(ms)
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { print("released #{self.name}") }
+}
+
+handler Breaks(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { panic("the release of #{self.name}") }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> panic("closed") } }
+
+fn show(name: String, f: fn() -> Int uses { Async, Nap }) -> () uses { Async, Nap } {
+  Exit.attempt(f) match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## A task waits for an item before the group. What waits for the host outside does not keep the with.
+fn before() -> Int uses { Async, Nap } {
+  with outer = Tasks {
+    slow = outer.start(|| {
+      n = nap(20)
+      print("slept")
+      n
+    })
+    show("item before", || with d = Queue[Int](1), tasks = Tasks { tasks.start(|| take(d)).join() })
+    slow.join()
+  }
+}
+
+## The same with the items the other way round.
+fn after() -> Int uses { Async } {
+  with tasks = Tasks, d = Queue[Int](1) {
+    tasks.start(|| 0).join()
+    take(d)
+  }
+}
+
+## A with without a group, beside a task that waits for the host.
+fn alone() -> Int uses { Async, Nap } {
+  with outer = Tasks {
+    slow = outer.start(|| {
+      n = nap(20)
+      print("slept")
+      n
+    })
+    show("no group", || with d = Queue[Int](1), Released("alone") { take(d) })
+    slow.join()
+  }
+}
+
+## The task inside waits for a Queue of the with outside: only that one can tell that no one offers.
+fn outer_queue() -> Int uses { Async } {
+  with q = Queue[Int](1) {
+    with Released("inner") {
+      with d = Queue[Int](1), tasks = Tasks {
+        tasks.start(|| take(q)).join()
+        take(d)
+      }
+    }
+  }
+}
+
+## The same, and a task outside offers later: nothing is exhausted.
+fn offered() -> Int uses { Async, Nap } {
+  with q = Queue[Int](1), outer = Tasks {
+    outer.start(|| {
+      nap(5)
+      q.try_offer(7)
+    })
+    with d = Queue[Int](1), tasks = Tasks {
+      d.try_offer(1)
+      tasks.start(|| take(q)).join() + take(d)
+    }
+  }
+}
+
+## The code inside may use the host. The with is exhausted once none of it waits for the host.
+fn with_host() -> Int uses { Async, Nap } {
+  with d = Queue[Int](1), tasks = Tasks {
+    late = tasks.start(|| {
+      nap(5)
+      print("late ended")
+      take(d)
+    })
+    take(d) + late.join()
+  }
+}
+
+## A task waits for the time of TestClock, which goes on when nothing else can run.
+fn test_clock() -> Int uses { Async } {
+  (n, _) = State.run(
+    Instant.from_unix_milliseconds(Int64.from_int(0)),
+    || with TestClock {
+      with d = Queue[Int](1), tasks = Tasks {
+        tasks.start(|| {
+          c <- Clock
+          c.sleep(1000)
+          d.try_offer(3)
+        })
+        take(d)
+      }
+    },
+  )
+  n
+}
+
+## `Exit.attempt` inside the with does not see the defect, which is of the with.
+fn inside() -> Int uses { Async } {
+  with d = Queue[Int](1) {
+    Exit.attempt(|| take(d)) match {
+      Success(n) -> n
+      Failure(_) -> {
+        print("not reached")
+        0
+      }
+    }
+  }
+}
+
+## A release that fails while the with closes is a note of its defect.
+fn breaks() -> Int uses { Async } {
+  with d = Queue[Int](1), Breaks("first") {
+    with Breaks("second") { take(d) }
+  }
+}
+
+fn nobody_offers() -> Int { with d = Queue[Int](1) { take(d) } }
+
+effect Ask {
+  suspend fn ask() -> Int
+}
+
+handler Asks: Ask {
+  fn ask() {
+    n = Exit.attempt(|| nobody_offers()) match {
+      Success(n) -> n
+      Failure(c) -> {
+        print("asked: #{Cause.to_string(c)}")
+        40
+      }
+    }
+    n + 2
+  }
+}
+
+## The with is exhausted inside a call in place, and the call goes on after it.
+fn in_place() -> Int {
+  with Asks {
+    a <- Ask
+    a.ask()
+  }
+}
+
+fn main() {
+  with Naps {
+    show("before", || before())
+    show("item after", || after())
+    show("alone", || alone())
+    show("outer queue", || outer_queue())
+    show("offered", || offered())
+    show("with host", || with_host())
+    show("test clock", || test_clock())
+    show("inside", || inside())
+    show("breaks", || breaks())
+    print("in place: #{in_place()}")
+  }
+}

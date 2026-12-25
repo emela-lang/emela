@@ -170,10 +170,10 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
 /// `n * 10`. `Res` is a handler that prints on init and release.
 const PRELUDE: &str = r##"import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause, CauseKind, Fail, Die}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 error Boom
 
@@ -238,7 +238,7 @@ fn children_run_concurrently_and_are_joined() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    total = with s = Task.Group {
+    total = with s = Tasks {
       a = s.start(|| fetch(1, 60))
       b = s.start(|| fetch(2, 10))
       a.join() + b.join()
@@ -306,7 +306,7 @@ fn tasks_get_the_handlers_outside_their_group() {
             r##"
 fn main() {
   with SystemConsole, Outer {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       outside = || say((use Name).name())
       with Inner {
         a = tasks.start(outside)
@@ -331,7 +331,7 @@ fn main() {
 fn items_are_initialized_after_the_items_they_depend_on() {
     // `[effect.with]`, `[dyn.with]` (issue #1157): an item is initialized after the item of the
     // same with that meets its requirement, also when the type arguments of the provider are
-    // inferred (`Holds(v: 41)`, and `Task.Group` with the sets of its tasks, wider than what
+    // inferred (`Holds(v: 41)`, and `Tasks` with the sets of its tasks, wider than what
     // `GroupStarter` requires), and after a named item whose capability is in the
     // type arguments of `Task.Background`, so that the background tasks end before that item is
     // released.
@@ -365,7 +365,7 @@ effect Starter {
 
 handler GroupStarter: Starter {
   fn kick() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| say("kicked"))
     ()
   }
@@ -402,10 +402,10 @@ fn main() {
       r <- Reader
       say("read #{r.read()}")
     }
-    with GroupStarter, Task.Group {
+    with GroupStarter, Tasks {
       s <- Starter
       s.kick()
-      tasks <- TaskGroup
+      tasks <- Tasks
       _ = tasks.start(|| (use Clock).sleep(1))
       (use Clock).sleep(10)
     }
@@ -443,7 +443,7 @@ fn tasks_start_siblings_into_their_own_group() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       a = tasks.start(|| {
         b = tasks.start(|| fetch(2, 10))
         say("child")
@@ -451,9 +451,9 @@ fn main() {
       })
       say("joined #{a.join()}")
     }
-    r = with outer = Task.Group {
+    r = with outer = Tasks {
       late = outer.start(|| fetch(9, 50))
-      inner = with tasks = Task.Group {
+      inner = with tasks = Tasks {
         tasks.start(|| {
           h = tasks.start(|| boom())
           h.join()
@@ -491,7 +491,7 @@ fn a_failing_task_interrupts_its_siblings() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    r = with tasks = Task.Group {
+    r = with tasks = Tasks {
       tasks.start(|| with Res { (use Clock).sleep(1000) })
       tasks.start(|| {
         (use Clock).sleep(10)
@@ -502,7 +502,7 @@ fn main() {
       1
     } escape { Boom -> -1 }
     say("group #{r}")
-    v = with tasks = Task.Group {
+    v = with tasks = Tasks {
       tasks.start(|| with Res { (use Clock).sleep(1000) })
       (use Clock).sleep(10)
       2
@@ -533,7 +533,7 @@ fn later_failures_are_notes() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| {
         (use Clock).sleep(10)
         panic("first")
@@ -575,8 +575,8 @@ fn main() {
     say(show(Exit.attempt(|| boom())))
     say(show(Exit.attempt(|| panic("bad"))))
     say(show(Exit.attempt(|| fetch(1, 1))))
-    with tasks = Task.Group {
-      with stop = Task.Group {
+    with tasks = Tasks {
+      with stop = Tasks {
         stop.start(|| with Res { (use Clock).sleep(1000) })
         (use Clock).sleep(10)
       }
@@ -584,7 +584,7 @@ fn main() {
       ok = tasks.start(|| 7)
       say("join #{show(Exit.attempt(|| ok.join()))}")
     }
-    r = with tasks = Task.Group {
+    r = with tasks = Tasks {
       Exit.attempt(|| boom()) match {
         Success(v) -> v
         Failure(c) -> Cause.raise(c)
@@ -608,26 +608,26 @@ fn main() {
 }
 
 #[test]
-fn deferred() {
-    // `[task.deferred]`: a Deferred can be completed once, resuming every waiter. poll does not
-    // wait.
+fn queue_try_take() {
+    // `[task.queue]`: `try_take` does not wait, and each value goes to one waiter, in order.
     let (code, out, err) = run_main(
-        "deferred",
+        "queue-try-take",
         &source(
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    with d = Deferred {
-      with tasks = Task.Group {
-        a = tasks.start(|| d.await() + 1)
-        b = tasks.start(|| d.await() + 2)
+    with d = Queue(capacity: 1) {
+      with tasks = Tasks {
+        a = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1)
+        b = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 2)
         tasks.start(|| {
           (use Clock).sleep(10)
-          d.complete(40)
+          d.try_offer(40)
+          d.try_offer(50)
         })
-        say("poll #{d.poll()}")
+        say("try_take #{d.try_take()}")
         say("joined #{a.join()} #{b.join()}")
-        say("again #{d.complete(1)} #{d.poll()}")
+        say("again #{d.try_offer(1)} #{d.try_offer(2)} #{d.try_take()}")
       }
     }
   }
@@ -637,7 +637,11 @@ fn main() {
     );
     assert_eq!(
         (code, out.as_str(), err.as_str()),
-        (0, "poll None\njoined 41 42\nagain False Some(40)\n", "")
+        (
+            0,
+            "try_take None\njoined 41 52\nagain True False Some(1)\n",
+            ""
+        )
     );
 }
 
@@ -667,7 +671,7 @@ fn races() {
 
 @test
 fn child_error() {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     h = tasks.start(|| boom())
     h.join()
   }
@@ -675,7 +679,7 @@ fn child_error() {
 
 @test
 fn child_defect() {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     h = tasks.start(|| panic("child"))
     h.join()
   }
@@ -725,7 +729,7 @@ fn wakes_in_time_order() {
   ((_, lines), end) = State.run(zero(), || {
     State.run([], || {
       with TestConsole, TestClock {
-        with tasks = Task.Group {
+        with tasks = Tasks {
           tasks.start(|| {
             (use Clock).sleep(30)
             at("a")
@@ -811,5 +815,60 @@ fn race_takes_the_earliest() {
         started.elapsed().as_secs() < 30,
         "took {:?}",
         started.elapsed()
+    );
+}
+
+#[test]
+fn exhaustion_fails_the_test() {
+    // The proposal `exhaustion`: a group whose tasks all wait for each
+    // other fails the test with a defect, and the next test still runs. Virtual time passes before
+    // the wait for a sleeper counts as an exhaustion.
+    let outcomes = run_tests(
+        "exhaustion",
+        r##"
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.Queue.{Queue}
+import Std.State.{State}
+import Std.Task.{Task, Tasks}
+
+@test
+fn deadlock() {
+  with a = Queue[Int](1), group = Tasks {
+    group.start(|| a.take()).join()
+  }
+}
+
+@test
+fn sleeps() {
+  (n, _) = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
+    with TestClock {
+      with a = Queue[Int](1), group = Tasks {
+        group.start(|| {
+          clock <- Clock
+          clock.sleep(1000)
+          a.offer(1)
+        })
+        a.take()
+      }
+    }
+  })
+  assert n == 1
+}
+"##,
+    );
+    assert_eq!(
+        outcomes,
+        [
+            (
+                "deadlock".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock\nnote: the body waits in `join`\n\
+                     note: a task waits in `take` of `a`"
+                        .into()
+                )
+            ),
+            ("sleeps".to_owned(), TestOutcome::Passed),
+        ]
     );
 }

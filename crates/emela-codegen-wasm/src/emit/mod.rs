@@ -538,7 +538,7 @@ impl<'m> Builder<'m> {
         })
     }
 
-    /// Whether the program forks, scopes or shares a Deferred: the operations that need the
+    /// Whether the program forks, opens a scope or uses a Queue: the operations that need the
     /// scheduler. `Exit.attempt` and the operations of `Std.Cause` run on the current fiber and need
     /// none of this.
     pub(crate) fn uses_fibers(&self) -> bool {

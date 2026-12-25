@@ -1,4 +1,4 @@
-//! Rewrites of the old forms the parser still reads (E1402, E1403, E1404, E1405, W1401).
+//! Rewrites of the old forms the parser still reads (E1402, E1403, E1404, E1405, W1401, W5001).
 //! Validation shows them in the message, and the driver's quick fixes apply them, so both come
 //! from here.
 
@@ -17,9 +17,7 @@ pub fn old_impl_head(node: &SyntaxNode) -> Option<(TextRange, String)> {
         return None;
     }
     let leading = node.children().find(|n| n.kind() == TYPE_PARAM_LIST);
-    let has_for = node
-        .children_with_tokens()
-        .any(|e| e.kind() == LOWER_NAME && e.as_token().is_some_and(|t| t.text() == "for"));
+    let has_for = node.children_with_tokens().any(|e| e.kind() == FOR_KW);
     if leading.is_none() && !has_for {
         return None;
     }
@@ -318,4 +316,38 @@ pub fn guard_after_if(node: &SyntaxNode) -> Option<SyntaxToken> {
         .filter_map(NodeOrToken::into_token)
         .find(|t| !t.kind().is_trivia() && t.kind() != NEWLINE)
         .filter(|t| t.kind() == IF_KW)
+}
+
+/// The uses clause of an external function written with `uses {}` and without `suspend` and `pure`
+/// (W5001, `[ext.decl]`), which is written `pure fn` without the clause. It goes by the written
+/// form only (`[fmt.signature]`). `None` for another declaration, and for a clause with a comment
+/// inside, which a rewrite would drop (`[fmt.io]`).
+pub fn uses_nothing_external(node: &SyntaxNode) -> Option<SyntaxNode> {
+    if node.kind() != FN_DECL {
+        return None;
+    }
+    let mut clause = None;
+    let mut external = false;
+    for child in node.children_with_tokens() {
+        match child {
+            NodeOrToken::Token(t) if t.kind() == SUSPEND_KW => return None,
+            NodeOrToken::Node(n) => match n.kind() {
+                PURE_MARK | BLOCK_EXPR => return None,
+                ANNOTATION => {
+                    external |= n
+                        .children_with_tokens()
+                        .filter_map(NodeOrToken::into_token)
+                        .any(|t| t.kind() == LOWER_NAME && t.text() == "external");
+                }
+                USES_CLAUSE => clause = Some(n),
+                _ => {}
+            },
+            NodeOrToken::Token(_) => {}
+        }
+    }
+    let clause = clause.filter(|_| external)?;
+    let comment = clause
+        .descendants_with_tokens()
+        .any(|e| matches!(e.kind(), COMMENT | DOC_COMMENT));
+    (canonical_uses_clause(&clause)? == "uses {}" && !comment).then_some(clause)
 }

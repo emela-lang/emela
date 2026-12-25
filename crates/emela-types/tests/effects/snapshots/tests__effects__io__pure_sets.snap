@@ -1,0 +1,81 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"\n{RANDOM}\n@external(js, \"./x.mjs\", \"wait\")\nfn wait() -> Int uses {{ Async }}\n\n@external(js, \"./x.mjs\", \"home\")\nfn home() -> Int uses {{ ProcessHost }}\n\nfn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}\n\nfn now[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() }}\n\nfn kinds(f: fn() -> Int uses {{ ProcessHost }}) {{ twice(f) }}\n\nfn rolled() {{ twice(roll) }}\n\nfn asked() {{ twice(|| (use Dice).roll()) }}\n\nfn waited() {{ twice(wait) }}\n\nfn waited_and_rolled() {{ twice(|| wait() + roll()) }}\n\nfn both() {{ twice(|| roll() + (use Dice).roll()) }}\n\nfn captured(d: use Dice) {{ twice(|| d.roll()) }}\n\nfn passes[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ now(f) + twice(f) }}\n\nfn immediate[R: Immediate](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ twice(f) }}\n\nfn inferred(f: fn() -> Int) {{ twice(f) }}\n\nfn on_type[A: Pure](a: A) -> A {{ a }}\n\ntype Box(n: Int)\n\nimpl Box: Pure {{\n}}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+wait: fn() -> Int uses { Async, Main.External }
+home: fn() -> Int uses { Io, ProcessHost, Main.External }
+twice: ∀ R: Pure, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+now: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+kinds: ∀ E(f). fn(fn() -> Int fails E(f) uses { ProcessHost }) -> Int fails E(f) uses { ProcessHost }
+rolled: fn() -> Int uses { Io }
+asked: fn() -> Int uses { Dice }
+waited: fn() -> Int uses { Async, Main.External }
+waited_and_rolled: fn() -> Int uses { Async, Main.External }
+both: fn() -> Int uses { Io, Dice }
+captured: fn(use Dice) -> Int uses { d }
+passes: ∀ R: Pure, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+immediate: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+inferred: ∀ E(f), R(f). fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
+on_type: ∀ A. fn(A) -> A
+handler HostDice: use Io
+`twice` NotPure { effects: ["Io"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Dice"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Async", "Main.External"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: ["Io", "Dice"], caps: [], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: ["d"], sets: [], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: [], sets: ["R"], required: Bound { param: "R", callee: "twice" } }
+`twice` NotPure { effects: [], caps: [], sets: ["R(f)"], required: Bound { param: "R", callee: "twice" } }
+`Pure` SetConstraintOnNonEffect { constraint: "Pure", param: "A" }
+`Box` AutoTraitImpl { trait_name: "Pure" }
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{ f() + f() }: '0
+f() + f(): '0
+f(): '0
+f(): '0
+{ f() }: '0
+f(): '0
+{ twice(f) }: ProcessHost
+twice(f): ProcessHost
+{ twice(roll) }: Io
+twice(roll): Io
+{ twice(|| (use Dice).roll()) }: Dice
+twice(|| (use Dice).roll()): Dice
+(use Dice).roll(): Dice
+(use Dice).roll: Dice
+use Dice: Dice
+{ twice(wait) }: { Async, Main.External }
+twice(wait): { Async, Main.External }
+{ twice(|| wait() + roll()) }: { Async, Main.External }
+twice(|| wait() + roll()): { Async, Main.External }
+wait() + roll(): { Async, Main.External }
+wait(): { Async, Main.External }
+roll(): Io
+{ twice(|| roll() + (use Dice).roll()) }: { Io, Dice }
+twice(|| roll() + (use Dice).roll()): { Io, Dice }
+roll() + (use Dice).roll(): { Io, Dice }
+roll(): Io
+(use Dice).roll(): Dice
+(use Dice).roll: Dice
+use Dice: Dice
+{ twice(|| d.roll()) }: '0
+twice(|| d.roll()): '0
+d.roll(): '0
+{ now(f) + twice(f) }: '0
+now(f) + twice(f): '0
+now(f): '0
+twice(f): '0
+{ twice(f) }: '0
+twice(f): '0
+{ twice(f) }: '1
+twice(f): '1

@@ -1,14 +1,14 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Process.{ExitCode}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 # `[dyn.error]`: a main that suspends returns its `ExitCode` after every task of a group
 # has ended.
 fn main() -> ExitCode uses { Async } {
-  n = with tasks = Task.Group {
+  n = with tasks = Tasks {
     a = tasks.start(|| 40)
     b = tasks.start(|| 2)
     a.join() + b.join()

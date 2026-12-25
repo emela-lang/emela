@@ -219,11 +219,15 @@
   "pub"
   "opaque"
   "suspend"
+  "pure"
 ] @keyword.modifier
 
 "import" @keyword.import
 
 "loop" @keyword.repeat
+"for" @keyword.repeat
+(break_expression) @keyword.repeat
+"yield" @keyword.coroutine
 
 [
   "if"

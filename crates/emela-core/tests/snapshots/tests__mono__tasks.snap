@@ -2,78 +2,112 @@
 source: crates/emela-core/tests/mono.rs
 expression: "parts(&m, &[\"fn main(\", \"effect \"])"
 ---
-effect Std.Deferred.Deferred[String] = Std.Deferred.Deferred[String] {
-  fn complete(String) -> Bool
-  suspend fn await() -> String
-  fn poll() -> Option[String]
-  fn $cell() -> Std.Deferred.Deferred[String]
+effect Std.Queue.Queue[String] = Std.Queue.Queue[String] {
+  suspend fn offer(String) -> () fails
+  suspend fn take() -> String fails
+  fn try_offer(String) -> Bool
+  fn try_take() -> Option[String]
+  fn size() -> Int
+  fn close() -> ()
+  fn is_closed() -> Bool
+  fn $cell() -> Std.Queue.Queue[String]
 }
 
-effect Std.Task.TaskGroup[_, _] = Std.Task.TaskGroup[(), ()] {
+effect Std.Task.Tasks[_, _] = Std.Task.Tasks[(), ()] {
   fn start[A, B](fn(evidence) -> A fails suspends) -> Std.Task.Task[A]
 }
 
 export suspend fn main() -> Int {
   with {
-    let h%0: handler Std.Deferred.Deferred[String] = {
-      let deferred%1: Std.Deferred.Deferred[String] = fiber#deferred()
-      handler Deferred: Std.Deferred.Deferred[String] {
-        complete: fn(x%2: String) -> Bool {
-          fiber#complete(deferred%1, x%2)
+    let with%0: any = fiber#with_begin() cleanup with {
+      fiber#with_end(with%0)
+    }
+    let arg%1: Int = 1
+    let h%2: handler Std.Queue.Queue[String] = {
+      let queue%3: Std.Queue.Queue[String] = fiber#queue(arg%1)
+      let _%4: () = fiber#label(queue%3, "d")
+      handler Queue: Std.Queue.Queue[String] {
+        offer: suspend fn(x%5: String) -> () fails {
+          if fiber#offer(queue%3, x%5)! {
+            ()
+          } else {
+            fail Std.Queue.QueueClosed.QueueClosed
+          }
         }
-        await: suspend fn(resume%3: fn(String) -> ()) -> () {
-          (resume%3)(fiber#deferred_await(deferred%1)!)
+        take: suspend fn() -> String fails {
+          match fiber#take(queue%3)! {
+            Option.Some(x%6) -> x%6
+            _ -> fail Std.Queue.QueueClosed.QueueClosed
+          }
         }
-        poll: fn() -> Option[String] {
-          fiber#poll(deferred%1)
+        try_offer: fn(x%7: String) -> Bool {
+          fiber#try_offer(queue%3, x%7)
         }
-        $cell: fn() -> Std.Deferred.Deferred[String] {
-          deferred%1
+        try_take: fn() -> Option[String] {
+          fiber#queue_poll(queue%3)
+        }
+        size: fn() -> Int {
+          fiber#size(queue%3)
+        }
+        close: fn() -> () {
+          fiber#close(queue%3)
+        }
+        is_closed: fn() -> Bool {
+          fiber#is_closed(queue%3)
+        }
+        $cell: fn() -> Std.Queue.Queue[String] {
+          queue%3
         }
       }
     }
-    let ev%4: evidence = provide(;)
+    let ev%8: evidence = provide(;)
   } {
-    fiber#scope(suspend fn(s%5: fiber_scope) -> Int {
-      with {
-        let h%6: handler Std.Task.TaskGroup[_, _] = handler Group: Std.Task.TaskGroup[_, _] {
-          start: fn(g%7: fn(evidence) -> any suspends) -> any {
-            fiber#fork(s%5, suspend fn() -> any {
-              (g%7)(ev%4)!
+    with {
+      let with%9: any = fiber#with_begin() cleanup with {
+        fiber#with_end(with%9)
+      }
+    } {
+      fiber#scope(suspend fn(s%10: fiber_scope) -> Int {
+        with {
+          let h%11: handler Std.Task.Tasks[_, _] = handler Tasks: Std.Task.Tasks[_, _] {
+            start: fn(g%12: fn(evidence) -> any suspends) -> any {
+              fiber#fork(s%10, suspend fn() -> any {
+                (g%12)(ev%8)!
+              })
+            }
+          }
+          let ev%13: evidence = ev%8
+        } {
+          let a%14: Std.Task.Task[List[Int]] = {
+            let tasks%15: handler Std.Task.Tasks[_, _] = h%11
+            let f%16: fn() -> List[Int] suspends ev = fn(ev%17: evidence) -> List[Int] {
+              [1]: List[Int]
+            }
+            tasks%15.Std.Task.Tasks[_, _]#start[List[Int], ()](suspend fn(ev%18: evidence) -> List[Int] {
+              (f%16)(provide(ev%18; Std.Task.Tasks[_, _] = tasks%15))!
             })
           }
-        }
-        let ev%8: evidence = ev%4
-      } {
-        let a%9: Std.Task.Task[List[Int]] = {
-          let tasks%10: handler Std.Task.TaskGroup[_, _] = h%6
-          let f%11: fn() -> List[Int] ev = fn(ev%12: evidence) -> List[Int] {
-            [1]: List[Int]
+          let b%19: Std.Task.Task[Int] = {
+            let tasks%20: handler Std.Task.Tasks[_, _] = h%11
+            let f%21: fn() -> Int suspends ev = fn(ev%22: evidence) -> Int {
+              2
+            }
+            tasks%20.Std.Task.Tasks[_, _]#start[Int, ()](suspend fn(ev%23: evidence) -> Int {
+              (f%21)(provide(ev%23; Std.Task.Tasks[_, _] = tasks%20))!
+            })
           }
-          tasks%10.Std.Task.TaskGroup[_, _]#start[List[Int], ()](fn(ev%13: evidence) -> List[Int] {
-            (f%11)(provide(ev%13; Std.Task.TaskGroup[_, _] = tasks%10))
-          })
-        }
-        let b%14: Std.Task.Task[Int] = {
-          let tasks%15: handler Std.Task.TaskGroup[_, _] = h%6
-          let f%16: fn() -> Int ev = fn(ev%17: evidence) -> Int {
-            2
+          let _%24: Bool = h%2.Std.Queue.Queue[String]#try_offer("x")
+          let e%25: Std.Exit.Exit[Int, {}] = {
+            let f%26: fn() -> Int ev = fn(ev%27: evidence) -> Int {
+              3
+            }
+            fiber#attempt[Std.Exit.Exit](fn() -> Int {
+              (f%26)(ev%13)
+            })
           }
-          tasks%15.Std.Task.TaskGroup[_, _]#start[Int, ()](fn(ev%18: evidence) -> Int {
-            (f%16)(provide(ev%18; Std.Task.TaskGroup[_, _] = tasks%15))
-          })
+          (List.length[Int](fiber#join(a%14)!) +[Int] fiber#join(b%19)!)
         }
-        let _%19: Bool = h%0.Std.Deferred.Deferred[String]#complete("x")
-        let e%20: Std.Exit.Exit[Int, {}] = {
-          let f%21: fn() -> Int ev = fn(ev%22: evidence) -> Int {
-            3
-          }
-          fiber#attempt[Std.Exit.Exit](fn() -> Int {
-            (f%21)(ev%8)
-          })
-        }
-        (List.length[Int](fiber#join(a%9)!) +[Int] fiber#join(b%14)!)
-      }
-    })!
+      })!
+    }
   }
 }

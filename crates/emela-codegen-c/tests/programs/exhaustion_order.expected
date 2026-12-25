@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+started
+a 0
+a 20000
+a 40000
+b 0
+b 20000
+b 40000
+120000
+body still runs
+woken with 1
+started before the wake
+1 2 3
+offered
+--- stderr

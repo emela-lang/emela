@@ -16,6 +16,8 @@ release res
 join Success
 raise -2
 Fail error: NotFound(id: 1)
+init res
+release res
 Die defect: first
 init res
 leaving the waiter

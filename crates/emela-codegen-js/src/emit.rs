@@ -552,7 +552,7 @@ impl Emitter<'_> {
                 format!("{c}.{}", effects::effect_key(self.m, *effect))
             }
             Expr::Provide { base, bindings } => self.provide(base.as_deref(), bindings),
-            Expr::Handler { name, effect, ops } => self.handler(name, *effect, ops),
+            Expr::Handler { effect, ops, .. } => self.handler(*effect, ops),
             // A `with` with release evaluates its body inside `try`, so the value goes through a
             // temporary.
             Expr::With { binds, .. } if binds.iter().any(|b| b.release.is_some()) => {
@@ -664,7 +664,7 @@ impl Emitter<'_> {
             // Only `dbg` shows a function (`[trait.builtin]`): a function type has no Show, so
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
-            // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
+            // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
             Type::Handler(e) => match self.m.effects[*e].display {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),

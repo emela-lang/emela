@@ -141,7 +141,7 @@ fn a_suspending_program_without_fibers_displays_its_error() {
 #[test]
 fn a_failing_show_does_not_turn_notes_into_a_test_message() {
     let src = r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -156,7 +156,7 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {
@@ -181,7 +181,7 @@ fn spin(n: Int) -> () uses { Tick } {
 fn once() -> Exit[(), Boom] uses { Async } {
   with Ticks {
     Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           spin(1000)
           fail Boom(text: "boom")

@@ -1020,7 +1020,27 @@ impl<'m> Emitter<'m> {
                     None => self.value(cx, *dst, value),
                 }
                 if sync {
-                    cx.w.stmt("em_sync_leave()");
+                    // It came back suspended, and still ended with a value.
+                    match *dst {
+                        Some(d) if f.vars[d].repr != Repr::Void => {
+                            cx.w.if_begin("em_sync_leave()");
+                            match self.ct(f.vars[d].ty) {
+                                CTy::Scalar(r) => {
+                                    cx.w.assign(&var(d), &format!("em_sync_value.{}", acc(r)));
+                                }
+                                CTy::Agg(_) => {
+                                    let v = format!("&{}", var(d));
+                                    cx.w.stmt(&call(
+                                        "em_unbox_value",
+                                        [v.as_str(), "em_sync_value.p"],
+                                    ));
+                                    cx.w.stmt("em_drop(em_sync_value.p)");
+                                }
+                            }
+                            cx.w.end();
+                        }
+                        _ => cx.w.stmt("em_sync_leave()"),
+                    }
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1450,34 +1470,29 @@ impl<'m> Emitter<'m> {
             FiberOp::Scope { background, .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
                 let flag = if background { "true" } else { "false" };
-                word(
-                    cx,
-                    call("em_fiber_scope", [a[0].as_str(), repr_code(repr), flag]),
-                );
+                // In a function that does not suspend, the group is a run of its own.
+                let name = if f.suspends {
+                    "em_fiber_scope"
+                } else {
+                    "em_fiber_scope_sync"
+                };
+                word(cx, call(name, [a[0].as_str(), repr_code(repr), flag]));
             }
+            FiberOp::Label { std } => {
+                let f = if std {
+                    "em_fiber_label_std"
+                } else {
+                    "em_fiber_label"
+                };
+                cx.w.stmt(&call(f, &a[..2]));
+            }
+            FiberOp::WithEnd => cx.w.stmt(&call("em_fiber_with_end", &a[..1])),
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
-            FiberOp::Deferred => Self::assign(cx, dst, &call("em_fiber_deferred", &a[..0])),
+            FiberOp::WithBegin => Self::assign(cx, dst, &call("em_fiber_with_begin", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
             FiberOp::Attempt { .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
                 Self::assign(cx, dst, &op_call("em_fiber_attempt", repr));
-            }
-            FiberOp::Complete => {
-                let repr = args.get(1).map_or(Repr::Void, |o| Self::operand_repr(f, o));
-                let w = match args.get(1) {
-                    Some(o) if repr != Repr::Void => self.word(f, o),
-                    _ => "(em_word){.l = 0}".to_owned(),
-                };
-                let e = call(
-                    "em_deferred_complete",
-                    [a[0].as_str(), w.as_str(), repr_code(repr)],
-                );
-                Self::assign(cx, dst, &e);
-            }
-            FiberOp::DeferredAwait => word(cx, op_call("em_deferred_await", dst_repr)),
-            FiberOp::Poll => {
-                let repr = dst_ty.map_or(Repr::Void, |t| self.inner_repr(t));
-                Self::assign(cx, dst, &op_call("em_deferred_poll", repr));
             }
             FiberOp::CauseKind { .. } => {
                 Self::assign(cx, dst, &call("em_cause_kind", &a[..1]));
@@ -1523,7 +1538,14 @@ impl<'m> Emitter<'m> {
                 let repr = dst_ty.map_or(Repr::Void, |t| self.inner_repr(t));
                 Self::assign(cx, dst, &op_call("em_queue_poll", repr));
             }
+            // Rejected before emission (`check.rs`).
+            FiberOp::Generator
+            | FiberOp::GeneratorNext
+            | FiberOp::GeneratorResult { .. }
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
             FiberOp::Size => Self::assign(cx, dst, &call("em_queue_size", &a[..1])),
+            FiberOp::IsClosed => Self::assign(cx, dst, &call("em_queue_is_closed", &a[..1])),
             FiberOp::Close => cx.w.stmt(&call("em_queue_close", &a[..1])),
         }
     }
@@ -1601,31 +1623,8 @@ impl<'m> Emitter<'m> {
                 let h = var(*handler);
                 let closure = format!("{h}->slots[{}].p", op + 1);
                 cx.w.block_begin();
-                if def.suspend {
-                    // The implementation takes a resume function value last and returns
-                    // nothing; the value to continue with comes from `em_perform_end`.
-                    let name = names::string_literal(def.name.as_bytes());
-                    let resume = call(
-                        "em_resume_new",
-                        [h.as_str(), name.as_str(), repr_code_of(ret)],
-                    );
-                    cx.w.decl("em_ref", "rs", Some(&resume));
-                    let mut a = a.clone();
-                    a.push("rs".to_owned());
-                    let mut args = args.to_vec();
-                    args.push(Operand::Const(Const::String(String::new())));
-                    let call = self.closure_call(&closure, CTy::Scalar(Repr::Void), f, &args, &a);
-                    cx.w.stmt(&call);
-                    cx.w.decl("em_word", "pw", Some("em_perform_end(rs)"));
-                    if let Some(d) = dst {
-                        cx.w.assign(&var(d), &format!("pw.{}", acc(ret.repr())));
-                    } else {
-                        cx.w.stmt("(void)pw");
-                    }
-                } else {
-                    let e = self.closure_call(&closure, ret, f, args, &a);
-                    Self::assign(cx, dst, &e);
-                }
+                let e = self.closure_call(&closure, ret, f, args, &a);
+                Self::assign(cx, dst, &e);
                 cx.w.end();
             }
         }

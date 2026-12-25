@@ -1,6 +1,5 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
-assertion_line: 3445
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
 error[E5002]: the uses of external function `marked` can contain only `ProcessHost` and `PageHost`
@@ -10,9 +9,9 @@ error[E5002]: the uses of external function `marked` can contain only `ProcessHo
     │                          ────┬───  
     │                              ╰───── 
 ────╯
-   = help: `External` is added to every external function, except one declared with `uses {}` that is not a `suspend fn`
+   = help: `External` is added to every external function that is not a `pure fn`
 
-error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.External }`
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
     ╭─[ src/main.emel:35:12 ]
     │
  35 │     st.set(|s| host_log(s))
@@ -21,7 +20,7 @@ error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.Extern
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
-error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.External }`
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
     ╭─[ src/main.emel:37:20 ]
     │
  37 │   fn kept() { keep(|s| host_log(s)) }
@@ -30,7 +29,7 @@ error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.Extern
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
-error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.External }`
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
     ╭─[ src/main.emel:38:30 ]
     │
  38 │   fn carry() { fail Carry(f: |s| host_log(s)) }
@@ -39,7 +38,7 @@ error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.Extern
 ────╯
    = help: `External` of `Main` is removed only in the handlers of `Main`
 
-error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Main.External }`
+error[E4301]: effect set mismatch: expected `uses {}`, found `uses { Io, Main.External }`
     ╭─[ src/main.emel:39:15 ]
     │
  39 │   fn hand() { take_back() }
@@ -73,28 +72,30 @@ error[E4402]: `External` cannot be used with `use`
     │             ╰─────── 
 ────╯
 
-error[E4301]: effect `Main.External` is not declared in `uses`
+error[E4301]: effects `Io`, `Main.External` are not declared in `uses`
     ╭─[ src/main.emel:64:7 ]
     │
  64 │   f = take_back()
     │       ─────┬─────  
     │            ╰─────── 
 ────╯
+   = note: `Io` comes from `take_back`, and a `with` does not remove it
    = help: `External` of `Main` is removed only in the handlers of `Main`; call it in a handler of `Main`, or declare in `Main` an effect and a handler that call it
 
-error[E4301]: effect `Log.External` is not declared in `uses`
+error[E4301]: effects `Io`, `Log.External` are not declared in `uses`
     ╭─[ src/main.emel:70:3 ]
     │
  70 │   g()
     │   ─┬─  
     │    ╰─── 
 ────╯
+   = note: `Io` comes from `g`, and a `with` does not remove it
    = help: `External` of `Log` is removed only in the handlers of `Log`; call it in a handler of `Log`, or declare in `Log` an effect and a handler that call it
 
 error[E4301]: effect `Main.External` is not provided in `main`
     ╭─[ src/main.emel:74:3 ]
     │
- 74 │ ╭─▶   with Task.Group {
+ 74 │ ╭─▶   with Tasks {
     ┆ ┆   
  79 │ ├─▶   }
     │ │         

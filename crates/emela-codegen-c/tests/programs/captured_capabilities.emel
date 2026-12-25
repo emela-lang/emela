@@ -1,0 +1,103 @@
+# The capabilities that an item gives a handler come from outside the with (`[effect.use]`,
+# captures(H)): `Loud`, which provides `Desk` in the same with, neither provides the outer `Desk` of
+# the ticket nor makes a cycle with `Label`, which the holder of the ticket provides.
+type Ticket(n: Int) uses Desk
+
+effect Desk {
+  fn issue() -> Ticket
+}
+
+effect Label {
+  fn label() -> Int
+}
+
+effect Shelf {
+  handler Hold(t: Ticket): Label
+}
+
+handler Base: Desk {
+  fn issue() { Ticket(n: 1) }
+}
+
+handler Loud: Desk {
+  fn issue() {
+    l <- Label
+    Ticket(n: l.label())
+  }
+}
+
+handler Shelves: Shelf {
+  handler Hold(t: Ticket): Label {
+    init(t: Ticket) { Self(t:) }
+
+    fn label() { self.t.n + 1 }
+  }
+}
+
+handler Named(t: Ticket): Label {
+  init(t: Ticket) { Self(t:) }
+
+  fn label() { self.t.n + 1 }
+}
+
+handler Keeps(l: use Label): Label {
+  init(t: Ticket) { Self(l: Shelf.Hold(t)) }
+
+  fn label() { self.l.label() + 10 }
+}
+
+fn item() -> Int uses { Desk, Shelf } {
+  outer <- Desk
+  t = outer.issue()
+  with Loud, Shelf.Hold(t) {
+    d <- Desk
+    d.issue().n
+  }
+}
+
+layer Both(t: Ticket) { Loud, Named(t:) }
+
+fn both() -> Int uses { Desk } {
+  outer <- Desk
+  t = outer.issue()
+  with Loud, Named(t:) {
+    d <- Desk
+    d.issue().n
+  }
+}
+
+fn layered() -> Int uses { Desk } {
+  outer <- Desk
+  t = outer.issue()
+  with Both(t) {
+    d <- Desk
+    d.issue().n
+  }
+}
+
+layer Held(t: Ticket) { Loud, Shelf.Hold(t) }
+
+fn held() -> Int uses { Desk, Shelf } {
+  outer <- Desk
+  t = outer.issue()
+  with Held(t) {
+    d <- Desk
+    d.issue().n
+  }
+}
+
+fn opened() -> Int uses { Desk, Shelf } {
+  outer <- Desk
+  t = outer.issue()
+  with Loud, Keeps(t) {
+    d <- Desk
+    d.issue().n
+  }
+}
+
+fn main() -> () uses { Io } {
+  with Base, Shelves {
+    dbg((both(), layered(), item(), held(), opened()))
+    ()
+  }
+}

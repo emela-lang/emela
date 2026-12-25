@@ -583,9 +583,12 @@ pub(crate) fn handler_text(
             fails.unwrap_or_default()
         ));
     }
-    if let Some(deps) = types.handler_uses.get(def)
-        && !deps.is_empty()
-    {
+    // requires(H) (`[type.rules]`).
+    let deps = [&types.handler_uses, &types.handler_fields]
+        .into_iter()
+        .filter_map(|rows| rows.get(def))
+        .fold(emela_types::Row::empty(), |all, row| all.union(row));
+    if !deps.is_empty() {
         let deps = deps.map_tys(inst);
         let cap_names = types
             .sigs
@@ -980,10 +983,11 @@ pub(crate) fn enclosing_def(
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and
-/// `@external suspend fn`).
+/// `@external suspend fn`) and of a pure fn (`[ext.decl]`).
 fn suspend_prefix(hir: &emela_resolve::hir::Program, def: DefId) -> &'static str {
     let suspend = match hir.item(def) {
         Some(Item::Op(op)) => op.sig.is_suspend,
+        Some(Item::Fn(f)) if f.pure_form().is_some() => return "pure ",
         Some(Item::Fn(f)) => f.sig.is_suspend,
         _ => false,
     };

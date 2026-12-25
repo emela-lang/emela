@@ -56,6 +56,17 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["suspend_external"],
     },
+    // `Tasks` whose tasks have an Immediate R run inside a function that does not suspend
+    // (`[task.group]`), which needs a run nested in the program's.
+    Skipped {
+        feature: "tasks in a function that does not suspend",
+        reason: "a group in place needs a run of its own",
+        expected_failures: &[
+            "opens a `Tasks` or `Background` where nothing suspends",
+            "does not support a `Tasks` or `Background` where nothing suspends",
+        ],
+        programs: &["task_join", "tasks_in_place", "tasks_in_suspending_copies"],
+    },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
     Skipped {
@@ -63,6 +74,55 @@ const SKIPPED: &[Skipped] = &[
         reason: "the program's own external functions have no WASM host",
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["unsigned_external"],
+    },
+    // The proposal `exhaustion` is in the JS and native runtimes only.
+    Skipped {
+        feature: "exhaustion",
+        reason: "waits nothing can end are interrupted, instead of failing with a defect",
+        expected_failures: &["interrupted"],
+        programs: &[
+            "attempt_interrupted",
+            "exhaustion_group",
+            "immediate_queue_interrupted",
+            "suspend_abandoned",
+            "suspend_dropped",
+            "exhaustion_immediate",
+            "exhaustion_release",
+            "exhaustion_std",
+        ],
+    },
+    Skipped {
+        feature: "exhaustion with releases that fail",
+        reason: "the defect of a release replaces the interruption",
+        expected_failures: &["defect: the release of one"],
+        programs: &["exhaustion_notes"],
+    },
+    Skipped {
+        feature: "exhaustion: tasks switch only when they wait",
+        reason: "tasks still yield for fairness",
+        expected_failures: &["b 0\na 20000\n", "b 0\nc 0\nd 0\n"],
+        programs: &["exhaustion_order", "task_fairness"],
+    },
+    Skipped {
+        feature: "exhaustion with a custom suspending host",
+        reason: "the programs' `sleep` and `never` have no WASM host",
+        expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
+        programs: &[
+            "exhaustion_background",
+            "exhaustion_host",
+            "exhaustion_host_turn",
+            "exhaustion_local",
+            "exhaustion_join",
+            "exhaustion_with",
+        ],
+    },
+    // A const cannot have Io (`[effect.host-access]`), so only a `pure fn` of the program can print
+    // in one, and the target does not take it (`[target.wasm.external]`).
+    Skipped {
+        feature: "printing in a const",
+        reason: "a const can print only through an external function of the program",
+        expected_failures: &["constant values cannot use effect `Io`"],
+        programs: &["const_self_release"],
     },
 ];
 
@@ -113,9 +173,16 @@ fn skip_of(name: &str) -> Option<&'static Skipped> {
 
 /// Replaces the corpus `print` external with a function that writes the line through
 /// `Std.Console` (whose WASI 0.3 stdout host the WASM target provides) and imports `Std.Console`.
+/// `print` of the corpus is a `pure fn`, but this one has Io, so a function that prints and has a
+/// `uses` clause must contain Io in it.
 /// Programs without `print` (for example `core_bool`) are returned unchanged.
 fn with_wasm_print(src: &str) -> String {
-    if !src.lines().any(|line| line.starts_with("fn print(")) {
+    let is_print = |line: &str| {
+        line.strip_prefix("pure ")
+            .unwrap_or(line)
+            .starts_with("fn print(")
+    };
+    if !src.lines().any(is_print) {
         return src.to_owned();
     }
     let mut out = String::from("import Std.Console.{Console, SystemConsole}\n");
@@ -125,9 +192,9 @@ fn with_wasm_print(src: &str) -> String {
             attributes.push(line);
             continue;
         }
-        if line.starts_with("fn print(") {
+        if is_print(line) {
             out.push_str(
-                "fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
+                "fn print(s: String) -> () uses { Io } {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
             );
         } else {
             for attribute in attributes.iter() {

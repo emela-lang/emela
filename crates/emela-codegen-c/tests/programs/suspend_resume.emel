@@ -1,11 +1,8 @@
-import Std.Task.{Task}
-import Std.Exit.{Exit, Success, Failure}
-import Std.Cause.{Cause}
-import Std.State.{State}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Nope
 
@@ -13,8 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -28,37 +30,13 @@ effect Slow {
   suspend fn slow(n: Int) -> Int
 }
 
-## An implementation that suspends before it resumes: it runs as another continuation of the
-## caller's fiber, and the caller goes on inside its resume (spec 14.5).
+## An implementation that suspends: it runs on the caller's fiber, and the caller goes on with its
+## result (`[effect.handler]`).
 handler Slowly: Slow {
-  suspend fn slow(n, resume) {
+  fn slow(n) {
     spin(n)
-    print("impl before resume #{n}")
-    resume(n * 2)
-    print("impl after resume #{n}")
-  }
-}
-
-effect Wait {
-  suspend fn wait(label: String) -> String
-}
-
-## Keeps the resume to call it later from another fiber.
-handler Parked: Wait {
-  suspend fn wait(label, resume) {
-    print("parked #{label}")
-    (use State[List[fn(String) -> ()]]).update(|rs| [resume, ..rs])
-  }
-}
-
-effect Twice {
-  suspend fn twice() -> Int
-}
-
-handler TwiceResumer: Twice {
-  suspend fn twice(resume) {
-    resume(1)
-    resume(2)
+    print("impl returns #{n * 2}")
+    n * 2
   }
 }
 
@@ -67,62 +45,27 @@ effect Late {
 }
 
 handler FailsEarly: Late {
-  suspend fn late(resume) { fail Nope }
-}
-
-fn wake_all(rs: List[fn(String) -> ()], text: String) -> () {
-  rs match {
-    [] -> ()
-    [r, ..rest] -> {
-      r(text)
-      wake_all(rest, text)
-    }
-  }
-}
-
-fn show[A, E](e: Exit[A, E]) -> String {
-  e match {
-    Success(_) -> "Success"
-    Failure(c) -> Cause.to_string(c)
-  }
+  fn late() { fail Nope }
 }
 
 fn main() -> () uses { Async } {
-  with Ticks, Slowly {
-    with tasks = Task.Group {
+  with Tasks, Ticks, Slowly {
+    with tasks = Tasks {
       a = tasks.start(|| {
-        v = (use Slow).slow(1500)
+        v = (use Slow).slow(15)
         print("caller got #{v}")
         v
       })
       b = tasks.start(|| {
-        spin(500)
+        spin(5)
         print("other fiber")
         1
       })
       print("joined #{a.join() + b.join()}")
     }
   }
-  (_, left) = State.run([], || {
-    with Parked {
-      with tasks = Task.Group {
-        x = tasks.start(|| print("x woke with #{(use Wait).wait("x")}"))
-        y = tasks.start(|| print("y woke with #{(use Wait).wait("y")}"))
-        tasks.start(|| {
-          wake_all((use State[List[fn(String) -> ()]]).get(), "hello")
-          print("woke all")
-        })
-        x.join()
-        y.join()
-      }
-    }
-  })
-  print("parked left #{List.length(left)}")
   with FailsEarly {
     r = (use Late).late() escape { Nope -> -1 }
     print("failed early #{r}")
-  }
-  with TwiceResumer {
-    print(show(Exit.attempt(|| (use Twice).twice())))
   }
 }

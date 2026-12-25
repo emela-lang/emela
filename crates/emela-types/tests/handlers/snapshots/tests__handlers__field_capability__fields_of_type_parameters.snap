@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\neffect Cell[A] {\n  fn read() -> A\n}\n\nhandler Keep[A](v: A): Cell[A] {\n  init(v: A) { Self(v:) }\n  fn read() { self.v }\n}\n\nhandler Many[A](vs: List[A], first: A): Cell[A] {\n  init(v: A) { Self(vs: [v], first: v) }\n  fn read() { self.first }\n}\n\neffect Size[A] {\n  fn size(of: A) -> Int\n}\n\nhandler Sized[A](n: Int): Size[A] {\n  init(v: A) { Self(n: 1) }\n  fn size(of) { self.n }\n}\n\nfn keep(c: use Counter) { with k = Keep(v: c) { 0 } }\n\nfn many(c: use Counter) { with k = Many(v: c) { 0 } }\n\nfn plain() { with k = Keep(v: 1) { k.read() } }\n\nfn sized(c: use Counter) { with k = Sized(v: c) { 0 } }\n\nfn removed() {\n  with c = Fixed {\n    f = || with k = Keep(v: c) { k.read().next() }\n    f()\n  }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+keep: fn(use Counter) -> Int uses { c }
+  c: use Counter
+  k: use Cell[use Counter]
+many: fn(use Counter) -> Int uses { c }
+  c: use Counter
+  k: use Cell[use Counter]
+plain: fn() -> Int
+  k: use Cell[Int]
+sized: fn(use Counter) -> Int
+  c: use Counter
+  k: use Size[use Counter]
+removed: fn() -> Int
+  c: use Counter + Slow
+  k: use Cell[use Counter + Slow]
+  f: fn() -> Int uses { c }

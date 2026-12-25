@@ -1142,12 +1142,16 @@ fn constants_are_evaluated_once() {
             ("Pome.toml", ""),
             (
                 "src/main.emel",
-                r#"const ANSWER = traced("ANSWER", 21)
+                r#"# `pure` although it writes, so that the test sees when a const is evaluated.
+@external(js, "console.error")
+pure fn trace(line: String) -> ()
+
+const ANSWER = traced("ANSWER", 21)
 const BROKEN = traced("BROKEN", 1) / zero()
 const UNUSED = 1 / zero()
 
 fn traced(name: String, n: Int) -> Int {
-  dbg("evaluating #{name}")
+  trace("evaluating #{name}")
   n
 }
 
@@ -1177,7 +1181,7 @@ fn main() {
     let run = project.emela(&["run"]);
     assert_eq!(
         (run.code, run.stdout.as_str(), run.stderr.as_str()),
-        (Some(0), "", "\"evaluating ANSWER\"\n42\n21\n")
+        (Some(0), "", "evaluating ANSWER\n42\n21\n")
     );
     let run = project.emela(&["test"]);
     assert_eq!(run.code, Some(1), "{run:?}");
@@ -1190,11 +1194,7 @@ fn main() {
     );
     let traces = format!("{}{}", run.stdout, run.stderr);
     assert_eq!(traces.matches("evaluating ANSWER").count(), 1, "{run:?}");
-    assert_eq!(
-        traces.matches("\"evaluating BROKEN\"").count(),
-        1,
-        "{run:?}"
-    );
+    assert_eq!(traces.matches("evaluating BROKEN\n").count(), 1, "{run:?}");
 }
 
 /// Referring to a const while it is being evaluated is a defect, and consts that refer to each

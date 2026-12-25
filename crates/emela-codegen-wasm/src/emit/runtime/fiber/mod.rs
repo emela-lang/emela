@@ -1,4 +1,4 @@
-//! Fibers, scopes, Deferred values and the run's scheduler (spec chapter 11, 14.5).
+//! Fibers, scopes and the run's scheduler (spec chapter 11, 14.5).
 //!
 //! This is the WASM counterpart of the C runtime's fiber machinery
 //! (`crates/emela-codegen-c/src/emela_runtime.c`), so that all targets switch fibers in the same
@@ -8,8 +8,8 @@
 //!   fiber of its own, so that an empty run can interrupt it like any other. A fiber is a counted
 //!   object holding its scope, how it ended, its value or cause, the wait it is parked on, the
 //!   fibers waiting for it, and its pending interruptions.
-//! - A suspension starts at a request (a `wait` object): a fairness yield, a `suspend fn`
-//!   operation that is not resumed in place, or a fiber operation that waits. The request makes
+//! - A suspension starts at a request (a `wait` object): a fairness yield, a call of
+//!   the host that waits, or a fiber operation that waits. The request makes
 //!   the frames bubble up; the driver attaches the captured continuation to it. Waking a wait
 //!   continues it as a queued job, in the order the wakeups happened.
 //! - An interruption is delivered as the pending defect (an `interrupted` object), so the defect
@@ -27,13 +27,11 @@
 //! time; the order of the queue is the order of the wakeups, so a run is repeatable.
 //!
 //! This module holds the layouts of the records, the plan of statics and the emission helpers.
-//! The runtime functions are in its submodules, by what they handle: frames and operation calls
-//! (`sched`), the Semaphores and Queues (`line`), `Exit.attempt` (`attempt`) and the host's
+//! The runtime functions are in its submodules, by what they handle: frames (`sched`), the Semaphores and Queues (`line`), `Exit.attempt` (`attempt`) and the host's
 //! asynchronous calls (`async_bridge`), then the fiber runtime itself from `interrupt` to `sleep`.
 
 pub(super) mod async_bridge;
 pub(in crate::emit) mod attempt;
-mod deferred;
 mod interrupt;
 pub(super) mod line;
 mod note;
@@ -43,13 +41,10 @@ pub(super) mod sched;
 mod scope;
 mod sleep;
 mod strand;
+mod task;
 mod wait;
 
 use super::*;
-use deferred::{
-    complete, deferred, deferred_await, fork, hold, interrupt_fiber, interrupt_here, join, poll,
-    unhold, yield_,
-};
 use interrupt::{
     deliver, fiber_of, interrupted_new, interrupting, is_interrupted, is_unwinding, pending_clear,
     pending_has, pending_push, pending_remove, scope_of, unwinds_has,
@@ -62,23 +57,16 @@ use scope::{
     scope_finish, scope_interrupted,
 };
 use sleep::{idle, sleep_start, test_sleep, wake_test};
-use strand::{cause_new, cause_string, finish, run_result, settled_impl, strand_end, watch_settle};
-use wait::{
-    drop_wait, impl_ended, orphan_interrupting, unlink_wait, wait_chain, wait_new, wait_wake,
-    watch_add, watch_remove,
-};
+use strand::{cause_new, cause_string, finish, run_result, strand_end, watch_settle};
+use task::{fork, hold, interrupt_fiber, interrupt_here, join, unhold, yield_};
+use wait::{drop_wait, unlink_wait, wait_chain, wait_new, wait_wake, watch_add, watch_remove};
 
 use attempt::{CAUSE_DIE, CAUSE_FAIL};
-use sched::{
-    F_NEXT, P_AFTER_CHAIN, P_AFTER_END, P_AFTER_FIBER, P_AFTER_PERF, P_CALLER, P_IMPL, P_OPEN,
-    P_ORPHANED, P_USED, P_WHERE,
-};
+use sched::F_NEXT;
 
 /// How an interrupted fiber ended. It is never a value of `CauseKind` (an interruption is not a
 /// cause, `[task.cause]`).
 const CAUSE_INTERRUPT: i32 = 2;
-/// The `perform` record's result representation (see `sched`).
-const P_REPR: u32 = HDR + 80;
 
 // ---- the fiber record ----
 
@@ -141,16 +129,6 @@ const SF_BACKGROUND: i32 = 8;
 /// `fb_scope_interrupted` looks at the fiber instead.
 const SF_INTERRUPTED: i32 = 16;
 
-// ---- the Deferred record ----
-
-const D_FULL: u32 = HDR;
-const D_ISREF: u32 = HDR + 8;
-const D_WORD: u32 = HDR + 16; // i64
-const D_VAL: u32 = HDR + 24; // Ref
-const D_WHEAD: u32 = HDR + 32;
-const D_WTAIL: u32 = HDR + 40;
-const D_SLOTS: i32 = 6;
-
 // ---- the wait record ----
 
 pub(super) const W_CHAIN: u32 = HDR; // Ref: the continuation, once suspended
@@ -158,35 +136,30 @@ pub(super) const W_FIBER: u32 = HDR + 8; // Ref
 pub(super) const W_KIND: u32 = HDR + 16;
 pub(super) const W_VERB: u32 = HDR + 24;
 pub(super) const W_REPR: u32 = HDR + 32;
-pub(super) const W_TARGET: u32 = HDR + 40; // raw: the fiber, deferred or scope
+pub(super) const W_TARGET: u32 = HDR + 40; // raw: the fiber or scope
 pub(super) const W_PREV: u32 = HDR + 48; // raw: the run's list
 pub(super) const W_NEXT: u32 = HDR + 56;
 pub(super) const W_LIVE: u32 = HDR + 64;
-pub(super) const W_ONDROP: u32 = HDR + 72; // Ref: the operation call whose implementation it waits for
-pub(super) const W_END: u32 = HDR + 80;
-pub(super) const W_FLAGS: u32 = HDR + 88;
-pub(super) const W_AT: u32 = HDR + 96; // i64: the TestClock time a sleeper waits for
-pub(super) const W_SEQ: u32 = HDR + 104;
-pub(super) const W_HPREV: u32 = HDR + 112;
-pub(super) const W_HNEXT: u32 = HDR + 120;
-/// raw: the target's (a fiber's or a Deferred's) list of waiters. The run's list uses
+pub(super) const W_END: u32 = HDR + 72;
+pub(super) const W_FLAGS: u32 = HDR + 80;
+pub(super) const W_AT: u32 = HDR + 88; // i64: the TestClock time a sleeper waits for
+pub(super) const W_SEQ: u32 = HDR + 96;
+pub(super) const W_HPREV: u32 = HDR + 104;
+pub(super) const W_HNEXT: u32 = HDR + 112;
+/// raw: the target's (a fiber's) list of waiters. The run's list uses
 /// `W_PREV`/`W_NEXT`, so a wait in both does not overwrite either list.
-pub(super) const W_TPREV: u32 = HDR + 128;
-pub(super) const W_TNEXT: u32 = HDR + 136;
-/// Ref: the operation call whose strand this continuation is (`W_END == WE_IMPL`).
-pub(super) const W_IMPL: u32 = HDR + 144;
+pub(super) const W_TPREV: u32 = HDR + 120;
+pub(super) const W_TNEXT: u32 = HDR + 128;
 /// Ref: the Semaphore or Queue in whose line the wait is (`WK_LINE`, `runtime::fiber::line`). Dropping
 /// the wait takes it out of the line; a wait that is woken only forgets the owner, since whoever
 /// served it already took it out.
-pub(super) const W_OWNER: u32 = HDR + 152;
-const W_SLOTS: i32 = 20;
+pub(super) const W_OWNER: u32 = HDR + 136;
+const W_SLOTS: i32 = 18;
 
 /// What a wait waits for.
 pub(super) const WK_FIBER: i32 = 0; // join of a task
-pub(super) const WK_DEFERRED: i32 = 1;
 pub(super) const WK_PAUSE: i32 = 2; // a fairness yield
 pub(super) const WK_CLOSER: i32 = 3; // a scope waiting for its children
-pub(super) const WK_CALLER: i32 = 4; // a caller waiting for an operation implementation
 pub(super) const WK_HOST: i32 = 5; // a host timer
 pub(super) const WK_TEST: i32 = 6; // a TestClock sleeper
 pub(super) const WK_LINE: i32 = 7; // a line of a Semaphore or Queue (`runtime::fiber::line`)
@@ -203,9 +176,8 @@ const WF_TEST: i32 = 16;
 
 /// `W_END`: whose continuation it is.
 pub(super) const WE_MAIN: i32 = 0;
-pub(super) const WE_IMPL: i32 = 1;
 /// The caller chain of a suspending call inside a non-suspending function (spec 8.7).
-pub(super) const WE_SYNC: i32 = 2;
+pub(super) const WE_SYNC: i32 = 1;
 
 // ---- interruption nodes ----
 //
@@ -230,19 +202,18 @@ const J_KIND: u32 = HDR;
 const J_END: u32 = HDR + 8;
 const J_FIBER: u32 = HDR + 16; // Ref
 const J_CHAIN: u32 = HDR + 24; // Ref: the continuation, or the closure of a begin
-const J_PERF: u32 = HDR + 32; // Ref: the operation call of an implementation continuation
-const J_MODE: u32 = HDR + 40;
-const J_WORD: u32 = HDR + 48; // i64
-const J_NEXT: u32 = HDR + 56;
+const J_MODE: u32 = HDR + 32;
+const J_WORD: u32 = HDR + 40; // i64
+const J_NEXT: u32 = HDR + 48;
 /// The representation of a value-mode word, so an interruption that replaces it can release a
 /// reference (see `drain`).
-const J_REPR: u32 = HDR + 60;
-const J_SLOTS: i32 = 8;
+const J_REPR: u32 = HDR + 52;
+const J_SLOTS: i32 = 7;
 /// The job slots the run's queue and later list share: the static job ring's capacity. When every
 /// slot is in use, `queue_push` makes the job on the heap instead, so a full ring never drops a
 /// job (see `fb_job_free`).
 const JOB_ENTRIES: u32 = 64;
-/// The bytes of a ring slot: the header and the eight job slots, so a ring slot and a heap job
+/// The bytes of a ring slot: the header and the seven job slots, so a ring slot and a heap job
 /// have the same layout.
 const JOB_BYTES: u32 = HDR + J_SLOTS as u32 * 8;
 
@@ -260,11 +231,6 @@ pub(super) const JK_SERVED: i32 = 4;
 pub(crate) struct Plan {
     pub(crate) cur_fiber: u32,
     pub(crate) cur_main: u32,
-    /// The operation call whose implementation the running continuation is, or 0 (raw).
-    pub(crate) cur_impl: u32,
-    /// 1 while a continuation runs (`em_cur` in the C runtime); the event loop resumes a
-    /// continuation by queueing it, not inside the wake.
-    pub(crate) stepping: u32,
     pub(crate) susp_wait: u32,
     pub(crate) fhead: u32,
     pub(crate) ftail: u32,
@@ -286,10 +252,8 @@ pub(crate) struct Plan {
     pub(crate) run_word: u32,
     pub(crate) run_over: u32,
     pub(crate) live_waits: u32,
-    pub(crate) orphan: u32,
     pub(crate) fiber_desc: u32,
     pub(crate) scope_desc: u32,
-    pub(crate) deferred_desc: u32,
     pub(crate) waiter_desc: u32,
     pub(crate) node_desc: u32,
     pub(crate) job_desc: u32,
@@ -310,8 +274,8 @@ pub(crate) struct Plan {
     pub(crate) scope_body_desc: u32,
     pub(crate) scope_close_desc: u32,
     pub(crate) msg_scope_fork: u32,
+    pub(crate) msg_scope_sync: u32,
     pub(crate) note_background: u32,
-    pub(crate) failed_after: u32,
     pub(crate) note_other: u32,
     /// The Semaphores and Queues (`runtime::fiber::line`).
     pub(crate) line: line::Plan,
@@ -343,33 +307,21 @@ pub(super) const FUNCS: &[Sig] = &[
             ValType::I32,
             ValType::I32,
             ValType::I64,
-            ValType::I32,
         ],
         &[],
     ),
     (
         "fb_suspended",
-        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32, ValType::I32, ValType::I32],
         &[],
     ),
     (
         "fb_strand_end",
-        &[
-            ValType::I32,
-            ValType::I32,
-            ValType::I32,
-            ValType::I64,
-            ValType::I32,
-        ],
+        &[ValType::I32, ValType::I32, ValType::I32, ValType::I64],
         &[],
     ),
     (
         "fb_finish",
-        &[ValType::I32, ValType::I32, ValType::I64],
-        &[],
-    ),
-    (
-        "fb_settled_impl",
         &[ValType::I32, ValType::I32, ValType::I64],
         &[],
     ),
@@ -396,22 +348,6 @@ pub(super) const FUNCS: &[Sig] = &[
         &[ValType::I32],
     ),
     ("fb_join", &[ValType::I32, ValType::I32], &[ValType::I64]),
-    ("fb_deferred", &[], &[ValType::I32]),
-    (
-        "fb_complete",
-        &[ValType::I32, ValType::I64, ValType::I32],
-        &[ValType::I32],
-    ),
-    (
-        "fb_deferred_await",
-        &[ValType::I32, ValType::I32],
-        &[ValType::I64],
-    ),
-    (
-        "fb_poll",
-        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-        &[ValType::I32],
-    ),
     ("fb_yield", &[ValType::I32], &[]),
     ("fb_hold", &[], &[]),
     ("fb_unhold", &[], &[]),
@@ -450,7 +386,6 @@ pub(super) const FUNCS: &[Sig] = &[
             ValType::I32,
             ValType::I64,
             ValType::I32,
-            ValType::I32,
         ],
         &[],
     ),
@@ -463,7 +398,6 @@ pub(super) const FUNCS: &[Sig] = &[
             ValType::I32,
             ValType::I32,
             ValType::I64,
-            ValType::I32,
             ValType::I32,
         ],
         &[],
@@ -542,35 +476,23 @@ pub(super) const FUNCS: &[Sig] = &[
     ("fb_root_interrupt", &[], &[]),
     ("fb_unlink_wait", &[ValType::I32], &[]),
     ("fb_drop_wait", &[ValType::I32], &[]),
-    ("fb_impl_ended", &[ValType::I32], &[]),
-    (
-        "fb_orphan_interrupting",
-        &[ValType::I32, ValType::I32],
-        &[ValType::I32],
-    ),
 ];
 
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "fb_root_begin" | "fb_root_run" | "fb_finish_run" => i32s(4),
-        "fb_drain" => vec![(8, ValType::I32), (1, ValType::I64), (2, ValType::I32)],
+        "fb_drain" => vec![(7, ValType::I32), (1, ValType::I64), (2, ValType::I32)],
         "fb_begin" => vec![(7, ValType::I32), (1, ValType::I64)],
-        "fb_advance" => vec![(8, ValType::I32), (1, ValType::I64)],
-        "fb_suspended" => i32s(6),
-        "fb_strand_end" => vec![(3, ValType::I32), (1, ValType::I64)],
+        "fb_advance" => vec![(6, ValType::I32), (1, ValType::I64)],
+        "fb_suspended" => i32s(5),
         "fb_cause_string" => i32s(3),
         "fb_watch_settle" => vec![(5, ValType::I32), (1, ValType::I64)],
         "fb_finish" => vec![(7, ValType::I32), (1, ValType::I64)],
-        "fb_settled_impl" => i32s(4),
         "fb_run_result" => i32s(2),
         "fb_cause_new" => i32s(2),
         "fb_scope" => vec![(6, ValType::I32), (1, ValType::I64)],
         "fb_fork" => i32s(7),
         "fb_join" => vec![(5, ValType::I32), (1, ValType::I64)],
-        "fb_deferred" => i32s(1),
-        "fb_complete" => vec![(5, ValType::I32), (1, ValType::I64)],
-        "fb_deferred_await" => i32s(6),
-        "fb_poll" => i32s(7),
         "fb_yield" => i32s(5),
         "fb_hold" | "fb_unhold" => i32s(1),
         "fb_interrupt_here" => i32s(1),
@@ -584,8 +506,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_watch_add" => i32s(4),
         "fb_watch_remove" => i32s(6),
         "fb_unlink_wait" => i32s(5),
-        "fb_drop_wait" => i32s(8),
-        "fb_impl_ended" => i32s(3),
+        "fb_drop_wait" => i32s(6),
         "fb_queue_push" | "fb_later_push" => i32s(9),
         "fb_later_move" => i32s(3),
         "fb_scope_body_resume" => vec![(3, ValType::I32), (1, ValType::I64)],
@@ -668,7 +589,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     if !super::suspend::used(b) {
         return;
     }
-    let cells: Vec<u32> = (0..26).map(|_| b.alloc_static(4)).collect();
+    let cells: Vec<u32> = (0..22).map(|_| b.alloc_static(4)).collect();
     let fiber_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -690,15 +611,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         refs: vec![false, false, false, true, false, false, false],
         stride: 0,
     });
-    let deferred_desc = b.desc(DescKey {
-        kind: 0,
-        tag: 0,
-        enum_id: -1,
-        name: "Deferred".to_owned(),
-        show: None,
-        refs: vec![false, false, false, true, false, false],
-        stride: 0,
-    });
     let waiter_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -706,8 +618,8 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         name: "wait".to_owned(),
         show: None,
         refs: vec![
-            true, true, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, true, true,
+            true, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, true,
         ],
         stride: 0,
     });
@@ -726,7 +638,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         enum_id: -1,
         name: "job".to_owned(),
         show: None,
-        refs: vec![false, false, true, true, true, false, false, false],
+        refs: vec![false, false, true, true, false, false, false],
         stride: 0,
     });
     let cause_desc = b.desc(DescKey {
@@ -751,7 +663,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         kind: 0,
         tag: 0,
         enum_id: -1,
-        name: "Task.Group".to_owned(),
+        name: "Tasks".to_owned(),
         show: None,
         refs: vec![false, false, true, true, false],
         stride: 0,
@@ -760,7 +672,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         kind: 0,
         tag: 0,
         enum_id: -1,
-        name: "Task.Group".to_owned(),
+        name: "Tasks".to_owned(),
         show: None,
         // Slots 0..7. Slot 6 is `RESVAL`: it shares its word with the high half of the i64
         // `WORD` in slot 5, and only one of the two is live (the body's representation chooses).
@@ -805,12 +717,15 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         0
     };
     let msg = |b: &mut Builder<'_>, s: &[u8]| b.string_literal(s);
-    let msg_scope_fork = msg(b, b"task group was used after it closed");
+    let msg_scope_fork = msg(b, b"tasks were used after they closed");
+    let msg_scope_sync = msg(
+        b,
+        b"target `wasm` does not support a `Tasks` or `Background` where nothing suspends yet",
+    );
     let note_background = msg(
         b,
         b"\nnote: the release of handler Task.Background also failed: ",
     );
-    let failed_after = msg(b, b" failed after resume: ");
     let note_other = msg(b, b"note: another task also failed: ");
     let line = line::prepare(b);
     // The job ring and its free list. The queue takes a slot per wake instead of allocating; a
@@ -827,8 +742,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     b.fiber_plan = Some(Plan {
         cur_fiber: cells[0],
         cur_main: cells[1],
-        cur_impl: cells[25],
-        stepping: cells[20],
         susp_wait: cells[2],
         fhead: cells[3],
         ftail: cells[4],
@@ -836,25 +749,23 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         wtail: cells[6],
         qhead: cells[7],
         qtail: cells[8],
-        lhead: cells[21],
-        ltail: cells[22],
+        lhead: cells[18],
+        ltail: cells[19],
         job_ring,
         job_free,
         pauses: cells[9],
-        run_mode: cells[23],
-        run_word: cells[24],
+        run_mode: cells[20],
+        run_word: cells[21],
         run_over: cells[10],
         live_waits: cells[11],
-        orphan: cells[12],
-        host_head: cells[13],
-        host_tail: cells[14],
-        test_head: cells[15],
-        test_tail: cells[16],
-        test_seq: cells[17],
-        wait_set: cells[18],
+        host_head: cells[12],
+        host_tail: cells[13],
+        test_head: cells[14],
+        test_tail: cells[15],
+        test_seq: cells[16],
+        wait_set: cells[17],
         fiber_desc,
         scope_desc,
-        deferred_desc,
         waiter_desc,
         node_desc,
         job_desc,
@@ -869,8 +780,8 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         scope_body_desc,
         scope_close_desc,
         msg_scope_fork,
+        msg_scope_sync,
         note_background,
-        failed_after,
         note_other,
         line,
     });
@@ -887,7 +798,6 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_suspended" => suspended(b, ins),
         "fb_strand_end" => strand_end(b, ins),
         "fb_finish" => finish(b, ins),
-        "fb_settled_impl" => settled_impl(b, ins),
         "fb_run_result" => run_result(b, ins),
         "fb_cause_string" => cause_string(b, ins),
         "fb_watch_settle" => watch_settle(b, ins),
@@ -895,10 +805,6 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_scope" => scope(b, ins),
         "fb_fork" => fork(b, ins),
         "fb_join" => join(b, ins),
-        "fb_deferred" => deferred(b, ins),
-        "fb_complete" => complete(b, ins),
-        "fb_deferred_await" => deferred_await(b, ins),
-        "fb_poll" => poll(b, ins),
         "fb_yield" => yield_(b, ins),
         "fb_hold" => hold(b, ins),
         "fb_unhold" => unhold(b, ins),
@@ -955,8 +861,6 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_root_interrupt" => root_interrupt(b, ins),
         "fb_unlink_wait" => unlink_wait(b, ins),
         "fb_drop_wait" => drop_wait(b, ins),
-        "fb_impl_ended" => impl_ended(b, ins),
-        "fb_orphan_interrupting" => orphan_interrupting(b, ins),
         _ => return false,
     }
     true

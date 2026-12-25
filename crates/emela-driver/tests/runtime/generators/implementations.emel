@@ -1,0 +1,50 @@
+# Implementations of suspend fns that return their result (`[effect.handler]`).
+import Std.Generator.{Generator, Yield, Yielded, Done}
+import Std.Clock.{Clock, SystemClock}
+
+effect Emit {
+  suspend fn emit(x: Int) -> Int
+  fn plain() -> Int
+}
+
+# The implementation yields: it stops the body that called the operation.
+handler Yielding: Emit {
+  fn emit(x) {
+    _: () = yield x
+    _: () = yield x * 10
+    x + 1
+  }
+  fn plain() { 3 }
+}
+
+error Odd(n: Int)
+
+effect Half {
+  suspend fn half(x: Int) -> Int fails Odd
+}
+
+handler Halving: Half {
+  fn half(x) {
+    if x % 2 == 1 { fail Odd(n: x) }
+    c <- Clock
+    c.sleep(1)
+    x / 2
+  }
+}
+
+fn body() -> () uses { Yield[Int, ()], Io } {
+  with e = Yielding {
+    a = e.emit(1)
+    b = e.emit(a)
+    yield 1000 + b
+  }
+}
+
+fn main() {
+  for x <- body() { dbg(x) }
+  with SystemClock, h = Halving {
+    dbg(h.half(8) escape { Odd(n:) -> -n })
+    dbg(h.half(7) escape { Odd(n:) -> -n })
+  }
+  ()
+}

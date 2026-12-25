@@ -1,0 +1,44 @@
+# A with whose R is Immediate runs to its end before it returns. One that stops with nothing to run
+# is exhausted: a defect, after its releases ran.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Name {
+  fn name() -> String
+}
+
+handler Res: Name {
+  init {
+    print("init res")
+    Self
+  }
+  fn name() { "res" }
+  release { print("release res") }
+}
+
+fn full() -> Int fails QueueClosed {
+  with Res, Queue[Int](capacity: 1) {
+    q <- Queue[Int]
+    q.offer(1)
+    q.offer(2)
+    q.take()
+  }
+}
+
+fn wait() -> Int {
+  with Res, d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
+}
+
+fn main() {
+  Exit.attempt(|| full()) match {
+    Success(n) -> print("#{n}")
+    Failure(c) -> print(Cause.to_string(c))
+  }
+  print("#{wait()}")
+  print("after")
+}

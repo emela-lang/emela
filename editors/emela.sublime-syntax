@@ -185,13 +185,13 @@ contexts:
       scope: keyword.control.conditional.emela
     - match: '\b(fail|escape)\b'
       scope: keyword.control.exception.emela
-    - match: '\bloop\b'
+    - match: '\b(loop|for|break|yield)\b'
       scope: keyword.control.loop.emela
     - match: '\bfn\b'
       scope: storage.type.function.emela
     - match: '\b(type|enum|error|effect|handler|layer|trait|const)\b'
       scope: storage.type.emela
-    - match: '\b(pub|opaque|suspend)\b'
+    - match: '\b(pub|opaque|suspend)\b|\bpure\b(?=\s+(fn|suspend)\b)'
       scope: storage.modifier.emela
     - match: '\b(impl|use|with|assert)\b'
       scope: keyword.other.emela
@@ -206,7 +206,7 @@ contexts:
     - match: '\bSelf\b'
       scope: storage.type.self.emela
     # Reserved words without syntax ([kw.reserved], [kw.future]).
-    - match: '\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|yield|defer|macro|mod|finally|break|continue|for|null|nil|typeof)\b'
+    - match: '\b(as|var|return|while|let|mut|in|do|try|catch|throw|async|defer|macro|mod|finally|continue|null|nil|typeof)\b'
       scope: invalid.illegal.reserved.emela
 
   types:

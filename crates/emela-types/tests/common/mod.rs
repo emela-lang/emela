@@ -13,7 +13,8 @@ use emela_resolve::{
     imports, resolve,
 };
 use emela_types::{
-    Diagnostic as TypeDiagnostic, DiagnosticKind, Signatures, TyCons, TyTable, check_program,
+    Diagnostic as TypeDiagnostic, DiagnosticKind, IoSource, Signatures, TyCons, TyTable,
+    check_program,
 };
 use la_arena::ArenaMap;
 
@@ -197,6 +198,7 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             process,
             bound,
             external,
+            io,
         } => {
             let mut note = if *in_task {
                 " [provide outside the group]".to_owned()
@@ -214,6 +216,13 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             }
             if let Some(module) = external {
                 note.push_str(&format!(" [External of {module}]"));
+            }
+            if let Some(io) = io {
+                let from = match &**io {
+                    IoSource::Named(name) => format!("`{name}`"),
+                    IoSource::Call => "this call".to_owned(),
+                };
+                note.push_str(&format!(" [Io from {from}]"));
             }
             format!(
                 "`{text}` unhandled effects {} ({context:?}){note}",
@@ -233,16 +242,6 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
             format!(
                 "`{text}` effect set mismatch: expected `uses {expected}`, found `uses {found}`{note}"
             )
-        }
-        DiagnosticKind::SuspendAfterResume {
-            call,
-            resume,
-            passed,
-        } => {
-            let range = resume.range;
-            let at = &src[usize::from(range.start())..usize::from(range.end())];
-            let how = if *passed { "passed on at" } else { "called at" };
-            format!("`{text}` {call:?} after resume {how} `{at}`")
         }
         DiagnosticKind::InfiniteSet { set, .. } => format!(
             "`{text}` infinite type: the set occurs in `{}`",

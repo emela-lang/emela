@@ -1218,28 +1218,33 @@ impl Checker<'_> {
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
                     FiberOp::Fork
-                    | FiberOp::Deferred
-                    | FiberOp::Poll
+                    | FiberOp::WithBegin
                     | FiberOp::CauseToString
                     | FiberOp::Semaphore
                     | FiberOp::Queue
                     | FiberOp::Take
-                    | FiberOp::QueuePoll => Expect::Exactly(Repr::Ref),
+                    | FiberOp::QueuePoll
+                    | FiberOp::Generator
+                    | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::Complete
-                    | FiberOp::TryAcquire
+                    FiberOp::TryAcquire
                     | FiberOp::Offer
                     | FiberOp::TryOffer
+                    | FiberOp::IsClosed
                     | FiberOp::Available
                     | FiberOp::Size => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }
                     | FiberOp::Acquire
                     | FiberOp::Release
-                    | FiberOp::Close => Expect::Exactly(Repr::Void),
-                    FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait => {
-                        Expect::Unknown
-                    }
+                    | FiberOp::Close
+                    | FiberOp::Label { .. }
+                    | FiberOp::WithEnd
+                    | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
+                    FiberOp::Scope { .. }
+                    | FiberOp::Join
+                    | FiberOp::GeneratorResult { .. }
+                    | FiberOp::Yield => Expect::Unknown,
                 }
             }
             Value::IsError { error, enum_id } | Value::AsError { error, enum_id } => {

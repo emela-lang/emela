@@ -1016,63 +1016,26 @@ impl Builder<'_> {
         ret: Repr,
         def: &emela_core::OpDef,
     ) {
-        let suspend = def.suspend;
-        // A `suspend fn` implementation takes the resume function last and returns nothing; the
-        // value to continue with comes from `perform_end` (spec 8.4, 14.5). Its parameters follow
-        // the layouts of the operation's function type (the implementation is a lifted closure of
-        // that type); its result stays boxed, because the resume channel carries one word.
+        // The implementation is a lifted closure of the operation's function type, called like any
+        // function value, whether the operation is a suspend fn or not.
         let mut params = vec![val(Repr::Ref)];
         params.extend(self.operand_val_types(cx, args));
-        if suspend {
-            params.push(val(Repr::Ref));
-        }
-        let (results, ret_leaves) = if suspend {
-            (Vec::new(), None)
-        } else {
-            self.result_val_types(def.ret)
-        };
+        let (results, ret_leaves) = self.result_val_types(def.ret);
         let ty = self.ty(params, results);
         let op_off = HDR + 8 * (op as u32 + 2);
-        let rs = if suspend {
-            let rs = cx.scratch(Repr::Ref, 0);
-            let prefix =
-                self.string_literal(format!("operation `{}` of handler `", def.name).as_bytes());
-            let resume = self.resume_table(ret);
-            ins.i32_const(prefix as i32);
-            ins.local_get(cx.local(handler));
-            ins.i32_const(resume as i32);
-            ins.i32_const(repr_code(ret));
-            let f = self.rt("perform_new");
-            ins.call(f);
-            ins.local_set(rs);
-            Some(rs)
-        } else {
-            None
-        };
         ins.local_get(cx.local(handler));
         ins.i32_load(mem(op_off, 4));
         for a in args {
             self.operand(cx, ins, a);
         }
-        if let Some(rs) = rs {
-            ins.local_get(rs);
-        }
         ins.local_get(cx.local(handler));
         ins.i32_load(mem(op_off, 4));
         ins.i32_load(mem(HDR, 4));
         ins.call_indirect(0, ty);
-        if let Some(rs) = rs {
-            let end = self.rt("perform_end");
-            ins.local_get(rs);
-            ins.call(end);
-            self.perform_result(ins, ret);
-            self.assign(cx, ins, dst, ret);
-        } else {
-            self.assign_result(cx, ins, dst, ret, ret_leaves);
-        }
+        self.assign_result(cx, ins, dst, ret, ret_leaves);
     }
 
-    /// the run-time scope of a group, `fork`, `join`, the Deferred operations and the
+    /// the run-time scope of a group, `fork`, `join`, and the
     /// operations of `Std.Cause` (spec chapter 11), with the runtime of `runtime::fiber`.
     pub(super) fn fiber(
         &mut self,
@@ -1083,6 +1046,9 @@ impl Builder<'_> {
         args: &[Operand],
     ) {
         match op {
+            // Only an exhaustion needs them, which this target does not find yet
+            // (`emela_core::remove_with_ends`). The operands are variables or constants.
+            FiberOp::Label { .. } | FiberOp::WithEnd => {}
             // The Semaphore and Queue operations (`runtime::fiber::line`): the operands in order, and
             // the result, if any, in the destination.
             FiberOp::Semaphore
@@ -1094,6 +1060,7 @@ impl Builder<'_> {
             | FiberOp::Take
             | FiberOp::QueuePoll
             | FiberOp::Size
+            | FiberOp::IsClosed
             | FiberOp::Close => {
                 let (name, ret) = match op {
                     FiberOp::Semaphore => ("fb_semaphore", Some(Repr::Ref)),
@@ -1105,6 +1072,7 @@ impl Builder<'_> {
                     FiberOp::Take => ("fb_take", Some(Repr::Ref)),
                     FiberOp::QueuePoll => ("fb_queue_poll", Some(Repr::Ref)),
                     FiberOp::Size => ("fb_queue_size", Some(Repr::I32)),
+                    FiberOp::IsClosed => ("fb_queue_is_closed", Some(Repr::I32)),
                     _ => ("fb_queue_close", None),
                 };
                 for a in args {
@@ -1116,6 +1084,12 @@ impl Builder<'_> {
                     self.assign(cx, ins, dst, repr);
                 }
             }
+            // Rejected before emission (`check.rs`).
+            FiberOp::Generator
+            | FiberOp::GeneratorNext
+            | FiberOp::GeneratorResult { .. }
+            | FiberOp::Yield
+            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
             FiberOp::Offer | FiberOp::TryOffer => {
                 let repr = self.operand_repr_of(cx, &args[1]);
                 self.operand(cx, ins, &args[0]);
@@ -1138,6 +1112,16 @@ impl Builder<'_> {
                 });
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::I32);
+            }
+            // A group in a function that does not suspend needs a run of its own, which this runtime does not have yet. Joining a task
+            // in place would unwind the program as interrupted instead.
+            FiberOp::Scope { .. } if !cx.f.suspends => {
+                let message = format!(
+                    "the function `{}` opens a `Tasks` or `Background` where nothing suspends, which target `wasm` does not support yet",
+                    cx.f.name
+                );
+                self.errors
+                    .push(WasmError::new(WasmErrorKind::Unsupported, message));
             }
             FiberOp::Scope { background, .. } => {
                 let ret = self.operand_fn_ret(cx, &args[0]);
@@ -1166,9 +1150,8 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
-            FiberOp::Deferred => {
-                let f = self.rt("fb_deferred");
-                ins.call(f);
+            FiberOp::WithBegin => {
+                ins.i32_const(0);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
             FiberOp::Join => {
@@ -1178,49 +1161,6 @@ impl Builder<'_> {
                 let f = self.rt("fb_join");
                 ins.call(f);
                 self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Complete => {
-                let repr = self.operand_repr_of(cx, &args[1]);
-                self.operand(cx, ins, &args[0]);
-                // A value without representation is passed as the zero word (the C runtime's
-                // `em_deferred_complete`).
-                if repr == Repr::Void {
-                    ins.i64_const(0);
-                } else {
-                    self.operand(cx, ins, &args[1]);
-                    if repr == Repr::F64 {
-                        ins.i64_reinterpret_f64();
-                    } else if repr != Repr::I64 {
-                        ins.i64_extend_i32_u();
-                    }
-                }
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_complete");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::I32);
-            }
-            FiberOp::DeferredAwait => {
-                let repr = self.dst_repr(cx, dst);
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_deferred_await");
-                ins.call(f);
-                self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Poll => {
-                let (some, none, repr) = match dst {
-                    Some(d) => self
-                        .option_parts(cx.f.vars[d].ty)
-                        .unwrap_or_else(|| panic!("Deferred.poll without an Option type")),
-                    None => return,
-                };
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const(repr_code(repr));
-                ins.i32_const(some as i32);
-                ins.i32_const(none as i32);
-                let f = self.rt("fb_poll");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::Ref);
             }
             FiberOp::Attempt { suspends, .. } => {
                 let Some(Operand::Var(f)) = args.first() else {
@@ -1341,7 +1281,7 @@ impl Builder<'_> {
         }
     }
 
-    /// The representation of a `join` or `Deferred.await` result. Without a destination the value
+    /// The representation of a `join` result. Without a destination the value
     /// is unused; it is read as a reference and released.
     pub(super) fn dst_repr(&self, cx: &FnCtx<'_>, dst: Option<VarId>) -> Repr {
         match dst {
@@ -1390,57 +1330,5 @@ impl Builder<'_> {
             }
         }
         self.assign(cx, ins, dst, repr);
-    }
-
-    /// The resume function table index for an operation returning `ret`.
-    pub(super) fn resume_table(&mut self, ret: Repr) -> u32 {
-        match &self.sus {
-            Some(plan) => plan.resume_table(ret),
-            None => {
-                self.internal("a `suspend fn` operation without the suspend runtime");
-                0
-            }
-        }
-    }
-
-    /// Leaves the value `perform_end` produced (or a dummy when it suspended or a pending
-    /// failure or defect is set).
-    pub(super) fn perform_result(&mut self, ins: &mut InstructionSink, ret: Repr) {
-        if ret == Repr::Void {
-            return;
-        }
-        let Some(plan) = &self.sus else { return };
-        let out_mode = plan.out_mode;
-        ins.i32_const(out_mode as i32);
-        ins.i32_load8_u(mem(0, 1));
-        ins.i32_eqz();
-        ins.if_(BlockType::Result(val(ret)));
-        ins.i32_const(plan.out_word as i32);
-        match ret {
-            Repr::I32 | Repr::Ref => {
-                ins.i32_load(mem(0, 4));
-            }
-            Repr::I64 => {
-                ins.i64_load(mem(0, 8));
-            }
-            Repr::F64 => {
-                ins.f64_load(mem(0, 8));
-            }
-            Repr::Void => unreachable!(),
-        }
-        ins.else_();
-        match ret {
-            Repr::I32 | Repr::Ref => {
-                ins.i32_const(0);
-            }
-            Repr::I64 => {
-                ins.i64_const(0);
-            }
-            Repr::F64 => {
-                ins.f64_const(0.0.into());
-            }
-            Repr::Void => unreachable!(),
-        }
-        ins.end();
     }
 }

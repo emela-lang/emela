@@ -359,7 +359,7 @@ fn a_trait_impl_that_writes_or_defects_deopts() {
 import Std.Array.{Array}
 
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }
@@ -395,7 +395,7 @@ fn main() {
 import Std.Array.{Array}
 
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }

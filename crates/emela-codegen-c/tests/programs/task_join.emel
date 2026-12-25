@@ -1,0 +1,37 @@
+## join as a function of Std.Task, called by its qualified name, by
+## an imported name, with `|>` and as a value (`[task.group]`).
+
+import Std.Clock.{Clock, SystemClock}
+import Std.Task
+import Std.Task.{Task, Tasks, join}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+fn forms(n: Int) -> Int uses {} {
+  with tasks = Tasks {
+    a = tasks.start(|| n)
+    b = tasks.start(|| join(a) + 1)
+    c = tasks.start(|| b |> join)
+    Task.join(a)
+      + [a, b, c].map(join).fold(0, |x, y| x + y)
+      + [c].map(Task.join).fold(0, |x, y| x + y)
+  }
+}
+
+fn waiting(n: Int) -> Int uses { Clock } {
+  with tasks = Tasks {
+    a = tasks.start(|| {
+      clock <- Clock
+      clock.sleep(1)
+      n
+    })
+    join(a) + [a].map(Task.join).fold(0, |x, y| x + y)
+  }
+}
+
+fn main() -> () uses { Async } {
+  print("forms #{forms(1)}")
+  with SystemClock { print("waiting #{waiting(4)}") }
+}
