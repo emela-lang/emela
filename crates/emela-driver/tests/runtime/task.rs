@@ -90,6 +90,7 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
         code,
         stdout,
         stderr,
+        ..
     } = output.unwrap();
     (
         code,

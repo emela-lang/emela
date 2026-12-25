@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::diagnostic::Diagnostic;
 use crate::diagnostic::code;
+use crate::profile::Profiler;
 use crate::version::Version;
 
 thread_local! {
@@ -119,26 +120,34 @@ fn run_child(command: &mut Command, output: Output) -> io::Result<RunOutput> {
                 code: exit_code(status),
                 stdout: Vec::new(),
                 stderr: Vec::new(),
+                profile: None,
             }),
             Output::Capture => command.output().map(|out| RunOutput {
                 code: exit_code(out.status),
                 stdout: out.stdout,
                 stderr: out.stderr,
+                profile: None,
             }),
         };
     };
     if let Output::Capture = output {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
-    let mut child = command.spawn()?;
+    let child = command.spawn()?;
+    wait_output(child, Some(deadline))
+}
+
+/// Waits for `child` with [`wait_child`], and returns what it wrote to the pipes it has.
+fn wait_output(mut child: Child, deadline: Option<Deadline>) -> io::Result<RunOutput> {
     // Read both pipes on other threads so a full pipe cannot stall the child.
     let stdout = child.stdout.take().map(read_to_end_on_thread);
     let stderr = child.stderr.take().map(read_to_end_on_thread);
-    let status = wait_child(&mut child, Some(deadline))?;
+    let status = wait_child(&mut child, deadline)?;
     Ok(RunOutput {
         code: exit_code(status),
         stdout: join_reader(stdout),
         stderr: join_reader(stderr),
+        profile: None,
     })
 }
 
@@ -210,6 +219,8 @@ pub struct RunOutput {
     /// Filled only with [`Output::Capture`].
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
+    /// The summary of the profile, for a profiling build (`[cmd.profile]`).
+    pub profile: Option<String>,
 }
 
 /// An environment variable overriding the `wasmtime` executable; `wasmtime` on PATH otherwise.
@@ -369,6 +380,7 @@ fn program_cwd() -> Option<PathBuf> {
 pub struct ProgramCommand {
     command: Command,
     spawn_error: Box<dyn Fn(&io::Error) -> Diagnostic>,
+    profiler: Option<Profiler>,
 }
 
 impl ProgramCommand {
@@ -379,7 +391,15 @@ impl ProgramCommand {
         ProgramCommand {
             command,
             spawn_error: Box::new(spawn_error),
+            profiler: None,
         }
+    }
+
+    /// Runs the program under `profiler` (`[cmd.profile]`). [`ProgramCommand::command_line`] stays
+    /// the command of the program.
+    pub(crate) fn with_profiler(mut self, profiler: Profiler) -> ProgramCommand {
+        self.profiler = Some(profiler);
+        self
     }
 
     /// The command as one line, quoted for a POSIX shell, that `emela run` shows before starting
@@ -394,7 +414,21 @@ impl ProgramCommand {
 
     /// Runs the program to the end (see [`run_child`]).
     pub(crate) fn run(mut self, output: Output) -> Result<RunOutput, Diagnostic> {
-        run_child(&mut self.command, output).map_err(|err| (self.spawn_error)(&err))
+        let Some(profiler) = self.profiler else {
+            return run_child(&mut self.command, output).map_err(|err| (self.spawn_error)(&err));
+        };
+        if let Output::Capture = output {
+            self.command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        }
+        let deadline = Deadline::start();
+        let child = self
+            .command
+            .spawn()
+            .map_err(|err| (self.spawn_error)(&err))?;
+        let session = profiler.attach(child.id());
+        let mut output = wait_output(child, deadline).map_err(|err| (self.spawn_error)(&err))?;
+        output.profile = Some(session.finish(None)?);
+        Ok(output)
     }
 }
 

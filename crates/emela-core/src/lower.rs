@@ -20,6 +20,7 @@
 //! a circle.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use emela_resolve::hir::{
     BinaryOp, DefId, DefKind, DefModule, ExprId, Item, LocalId, Program, Span,
@@ -32,7 +33,7 @@ use rustc_hash::FxHashMap;
 use crate::intrinsics::Builtin;
 use crate::ir::{
     BinOp, BundledFile, Callee, CtorRef, EffectDef, EffectId, EnumId, Expr, FiberOp, FnId,
-    HostExport, Lit, Local, Module, OpDef, OpTy, Pat, Type, TypeId,
+    HostExport, Lit, Local, Module, OpDef, OpTy, Origin, Pat, Type, TypeId,
 };
 use crate::opt::{CoreFn, CoreFns};
 
@@ -212,6 +213,8 @@ pub fn lower_with(
         roots,
         local_fns: ArenaMap::default(),
         fn_name: String::new(),
+        fn_origin: None,
+        line_starts: ArenaMap::default(),
         derive_std: derive_std::Lookups::default(),
         core_fns: FxHashMap::default(),
     };
@@ -432,6 +435,10 @@ struct Lowerer<'a> {
     local_fns: ArenaMap<LocalId, Lifted>,
     /// The IR name of the function being lowered, which names the local fns lifted from it.
     fn_name: String,
+    /// Its origin, whose path the paths of those local fns start with.
+    fn_origin: Option<Arc<Origin>>,
+    /// The offsets of the line starts of the modules that [`Lowerer::source_line`] has read.
+    line_starts: ArenaMap<ModuleId, Vec<usize>>,
     /// What the derived impls of std traits look up, once (`derive_std.rs`).
     derive_std: derive_std::Lookups,
     /// The bundled core functions a Core IR pass recognises by identity (`opt::CoreFn`), by IR
@@ -710,6 +717,7 @@ impl<'a> Lowerer<'a> {
         if let Some(kind) = self.core_fn(def) {
             self.core_fns.insert(id, kind);
         }
+        self.module.functions[id].origin = Some(self.origin(def));
         self.module.functions[id].suspends = self.fn_suspends(def, spec);
         if spec == 0
             && let Some(exposed) = self.host_exports.iter().find(|e| e.def == def)
@@ -777,6 +785,7 @@ impl<'a> Lowerer<'a> {
         self.locals = ArenaMap::default();
         self.local_fns = ArenaMap::default();
         self.fn_name = self.module.functions[id].name.clone();
+        self.fn_origin = self.module.functions[id].origin.clone();
         self.current_def = Some(def);
         self.spec = spec;
         let (mut params, body) = match hir.item(def) {
@@ -1209,7 +1218,9 @@ impl<'a> Lowerer<'a> {
                     .get(body)
                     .is_some_and(|r| r.effect_tags().any(|t| !cx.is_immediate_effect(t.def)))
         };
+        let origin = self.origin(def);
         let init = self.module.declare(&format!("{name}$init"), false);
+        self.module.functions[init].origin = Some(Arc::clone(&origin));
         self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b));
         self.module.functions[init].fails = self
             .types
@@ -1218,6 +1229,7 @@ impl<'a> Lowerer<'a> {
             .is_some_and(|r| !r.is_empty());
         let release = h.release.map(|(_, body)| {
             let f = self.module.declare(&format!("{name}$release"), false);
+            self.module.functions[f].origin = Some(origin);
             self.module.functions[f].suspends = suspends(self, body);
             f
         });
@@ -1376,6 +1388,39 @@ impl<'a> Lowerer<'a> {
             DefModule::Prelude => name,
             DefModule::Builtin(m) => format!("{m}.{name}"),
         }
+    }
+
+    /// The origin of a function made from `def` ([`Origin`]).
+    fn origin(&mut self, def: DefId) -> Arc<Origin> {
+        let name = self.ir_name(def);
+        // `ir_name` leaves out the name of the entry module, and writes a function of an impl as
+        // `User: Show.show`.
+        let name = match self.hir.defs[def].module {
+            DefModule::Source(m) if Some(m) == self.entry => {
+                format!("{}.{name}", self.modules[m].name)
+            }
+            _ => name,
+        };
+        let location = self.hir.defs[def].span.and_then(|s| self.source_line(s));
+        Arc::new(Origin {
+            path: name.replace(": ", "."),
+            location,
+        })
+    }
+
+    /// `<path>:<line>` of the start of `span`, for [`Origin::location`]. It is asked for every
+    /// function of the program, so the line starts of a module are found once.
+    fn source_line(&mut self, span: Span) -> Option<String> {
+        let path = self.shown_paths.get(span.module)?;
+        let source = self.sources.get(span.module)?;
+        if !self.line_starts.contains_idx(span.module) {
+            let ends = source.bytes().enumerate().filter(|&(_, b)| b == b'\n');
+            let starts = std::iter::once(0).chain(ends.map(|(i, _)| i + 1)).collect();
+            self.line_starts.insert(span.module, starts);
+        }
+        let offset = usize::from(span.range.start());
+        let line = self.line_starts[span.module].partition_point(|&start| start <= offset);
+        Some(format!("{path}:{line}"))
     }
 }
 

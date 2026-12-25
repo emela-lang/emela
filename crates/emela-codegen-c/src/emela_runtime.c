@@ -5211,6 +5211,11 @@ static void em_json_string(const char *s, size_t n) {
   putchar('"');
 }
 
+void em_test_start(void) {
+  fputs(EM_TEST_EVENT "{\"event\":\"start\"}\n", stdout);
+  fflush(stdout);
+}
+
 void em_test_result(const char *name) {
   const char *outcome = "ok";
   em_ref message = NULL;

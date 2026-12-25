@@ -603,6 +603,8 @@ em_ref em_from_export_bytes(const uint8_t *data, size_t len, const char *functio
 em_bytes em_to_export_bytes(em_ref b);
 /* Reports how the test function that just returned ended, as a line of the test runner protocol
  * on stdout, and clears a pending defect or failure. */
+/* Marks the start of the first test, in a profiling build (`[cmd.profile]`). */
+void em_test_start(void);
 void em_test_result(const char *name);
 void em_test_done(void);
 /* Ends the run: reports a pending defect (`defect: ...`, 101) or failure (`error: ...`, 1),

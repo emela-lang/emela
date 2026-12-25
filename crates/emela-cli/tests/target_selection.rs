@@ -232,3 +232,31 @@ fn native_tests_build_into_test_native() {
     assert!(output.status.success(), "{output:?}");
     assert!(root.join("target/emela/test-native/main").is_file());
 }
+
+/// `[cmd.profile]`: `--profile` with a target other than `native`, given or by default, is an error
+/// in the command-line arguments, as an unknown value of `--target` is, and nothing is built.
+/// `check` does not take the flag.
+#[test]
+fn profile_needs_the_native_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(root, "Pome.toml", "");
+    write(root, "src/main.emel", "fn main() {}\n");
+    let unknown = emela(root, &["run", "--target", "bogus"]).status.code();
+    for command in ["build", "run", "test"] {
+        for (args, target) in [
+            (&[command, "--profile"][..], "js"),
+            (&[command, "--profile", "--target", "wasm"], "wasm"),
+        ] {
+            let output = emela(root, args);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), unknown, "{args:?}: {error}");
+            let message =
+                format!("error: `--profile` needs `--target native`, but the target is `{target}`");
+            assert!(error.contains(&message), "{args:?}: {error}");
+            assert!(!root.join("target").exists(), "{args:?}");
+        }
+    }
+    let output = emela(root, &["check", "--profile"]);
+    assert_eq!(output.status.code(), unknown);
+}
