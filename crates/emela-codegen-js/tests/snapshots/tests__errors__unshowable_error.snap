@@ -1308,6 +1308,46 @@ function $mark(cell) {
 // The body is stepped inside the call of `next`, not through the queue, so a `next` whose body only yields returns
 // without letting other fibers run.
 
+// A first-in first-out line read from a moving head: taking the front does not move the rest, so a long line costs
+// constant time per entry. The taken prefix is cut off once it is most of the array.
+class $Line {
+  constructor() {
+    this.items = [];
+    this.head = 0;
+  }
+
+  get length() {
+    return this.items.length - this.head;
+  }
+
+  front() {
+    return this.items[this.head];
+  }
+
+  push(entry) {
+    this.items.push(entry);
+  }
+
+  shift() {
+    const entry = this.items[this.head];
+    this.items[this.head++] = undefined;
+    if (this.head === this.items.length) {
+      this.items = [];
+      this.head = 0;
+    } else if (this.head > 32 && this.head * 2 > this.items.length) {
+      this.items.splice(0, this.head);
+      this.head = 0;
+    }
+    return entry;
+  }
+
+  // Takes `entry` out, if it is in the line.
+  remove(entry) {
+    const i = this.items.indexOf(entry, this.head);
+    if (i >= 0) this.items.splice(i, 1);
+  }
+}
+
 class $Generator {
   constructor(driver) {
     this.driver = driver;
@@ -1519,129 +1559,6 @@ function $closed(g) {
   const { ok, value } = g.fiber.result;
   if (!ok && !$isInterrupted(value)) throw value;
   return undefined;
-}
-
-// ---- Semaphore (`[task.semaphore]`) ----
-//
-// Fibers wait in first-in first-out lines. A fiber given its permits is taken out of the line and woken as `served`. A
-// fiber interrupted while it waits leaves its line when its wait is dropped (`wait.onDrop`). The lifetime of a Semaphore
-// is the with of its built-in handler, and every fiber that can use it ends before that with does, so no line is left
-// when it ends. Queue is written in Emela (`Rootstock.Runtime`).
-
-// A first-in first-out line read from a moving head: taking the front does not move the rest, so a long line costs
-// constant time per entry. The taken prefix is cut off once it is most of the array.
-class $Line {
-  constructor() {
-    this.items = [];
-    this.head = 0;
-  }
-
-  get length() {
-    return this.items.length - this.head;
-  }
-
-  front() {
-    return this.items[this.head];
-  }
-
-  push(entry) {
-    this.items.push(entry);
-  }
-
-  shift() {
-    const entry = this.items[this.head];
-    this.items[this.head++] = undefined;
-    if (this.head === this.items.length) {
-      this.items = [];
-      this.head = 0;
-    } else if (this.head > 32 && this.head * 2 > this.items.length) {
-      this.items.splice(0, this.head);
-      this.head = 0;
-    }
-    return entry;
-  }
-
-  // Takes `entry` out, if it is in the line.
-  remove(entry) {
-    const i = this.items.indexOf(entry, this.head);
-    if (i >= 0) this.items.splice(i, 1);
-  }
-}
-
-function $leave(line, entry) {
-  line.remove(entry);
-}
-
-class $SemaphoreCell {
-  constructor(permits) {
-    $mark(this);
-    this.permits = permits;
-    this.free = permits;
-    // `{ n, wake }`, in the order the fibers started to wait.
-    this.line = new $Line();
-  }
-
-  // Gives permits to the fibers at the front of the line while enough are free for the first.
-  serve() {
-    while (this.line.length > 0 && this.line.front().n <= this.free) {
-      const entry = this.line.shift();
-      this.free -= entry.n;
-      entry.wake("served", undefined);
-    }
-  }
-}
-
-function $semaphoreDefect(s, n, name) {
-  if (n < 1) return new $Defect(`\`${name}\` needs at least 1 permit, but got ${n}`);
-  if (n > s.permits) return new $Defect(`\`${name}\` asked for ${n} permits of a semaphore with ${s.permits}`);
-  return undefined;
-}
-
-// The init of the built-in handler `Semaphore` (`[task.semaphore]`).
-function $semaphore(permits) {
-  if (permits < 1) throw new $Defect(`semaphore needs at least 1 permit, but got ${permits}`);
-  return new $SemaphoreCell(permits);
-}
-
-// The init of the handler member `Permits` (`[task.semaphore]`): waits until `n` permits are free and no fiber is
-// ahead in the line.
-function $acquire(s, n) {
-  return new $FiberRequest((_, wake, wait) => {
-    const defect = $semaphoreDefect(s, n, "Permits");
-    if (defect !== undefined) return { mode: "throw", value: defect };
-    if (s.line.length === 0 && s.free >= n) {
-      s.free -= n;
-      return { mode: "next", value: undefined };
-    }
-    const entry = { n, wake };
-    s.line.push(entry);
-    wait.onDrop = () => {
-      $leave(s.line, entry);
-      s.serve();
-    };
-    return undefined;
-  }, "Permits", s);
-}
-
-// The init of the handler member `TryPermits` (`[task.semaphore]`): takes the permits only if no fiber waits and
-// enough are free.
-function $tryAcquire(s, n) {
-  const defect = $semaphoreDefect(s, n, "TryPermits");
-  if (defect !== undefined) throw defect;
-  if (s.line.length > 0 || s.free < n) return false;
-  s.free -= n;
-  return true;
-}
-
-// The release of `Permits` and `TryPermits` (`[task.semaphore]`).
-function $release(s, n) {
-  s.free += n;
-  s.serve();
-}
-
-// `available()` of a Semaphore (`[task.semaphore]`).
-function $available(s) {
-  return s.free;
 }
 
 // ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----

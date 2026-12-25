@@ -9,88 +9,87 @@ export suspend fn main(ev%0: evidence) -> Int fails {
     }
     let arg%2: Int = 2
     let h%3: handler Std.Semaphore.Semaphore = {
-      let semaphore%4: Std.Semaphore.Semaphore = fiber#semaphore(arg%2)
-      let _%5: () = fiber#label(semaphore%4, "s")
+      let semaphore%4: Rootstock.Runtime.Semaphore = Rootstock.Runtime.semaphore(fiber#owner("s"), arg%2)
       handler Semaphore: Std.Semaphore.Semaphore {
         available: fn() -> Int {
-          fiber#available(semaphore%4)
+          Rootstock.Runtime.available(semaphore%4)
         }
-        Permits: suspend fn(x%6: Int) -> (handler Std.Semaphore.Permit, fn() -> () suspends) {
-          let _%7: () = fiber#acquire(semaphore%4, x%6)!
+        Permits: suspend fn(x%5: Int) -> (handler Std.Semaphore.Permit, fn() -> () suspends) {
+          let _%6: () = Rootstock.Runtime.acquire(semaphore%4, x%5)!
           (handler Permit: Std.Semaphore.Permit {
             count: fn() -> Int {
-              x%6
+              x%5
             }
           }, suspend fn() -> () {
-            fiber#release(semaphore%4, x%6)
+            Rootstock.Runtime.release(semaphore%4, x%5)
           })
         }
-        TryPermits: fn(x%8: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
-          if fiber#try_acquire(semaphore%4, x%8) {
+        TryPermits: fn(x%7: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
+          if Rootstock.Runtime.try_acquire(semaphore%4, x%7) {
             (handler Permit: Std.Semaphore.Permit {
               count: fn() -> Int {
-                x%8
+                x%7
               }
             }, fn() -> () {
-              fiber#release(semaphore%4, x%8)
+              Rootstock.Runtime.release(semaphore%4, x%7)
             })
           } else {
             fail Std.Semaphore.NoPermits.NoPermits
           }
         }
-        $cell: fn() -> Std.Semaphore.Semaphore {
+        $cell: fn() -> Rootstock.Runtime.Semaphore {
           semaphore%4
         }
       }
     }
-    let ev%9: evidence = provide(ev%0;)
+    let ev%8: evidence = provide(ev%0;)
   } {
     with {
-      let with%10: any = fiber#with_begin() cleanup with {
-        fiber#with_end(with%10)
+      let with%9: any = fiber#with_begin() cleanup with {
+        fiber#with_end(with%9)
       }
-      let arg%11: Int = 1
-      let h%12: handler Std.Queue.Queue[String] = {
-        let queue%13: Rootstock.Runtime.Queue[String] = Rootstock.Runtime.queue[String](fiber#owner("q"), arg%11)
+      let arg%10: Int = 1
+      let h%11: handler Std.Queue.Queue[String] = {
+        let queue%12: Rootstock.Runtime.Queue[String] = Rootstock.Runtime.queue[String](fiber#owner("q"), arg%10)
         handler Queue: Std.Queue.Queue[String] {
-          offer: suspend fn(x%14: String) -> () fails {
-            if Rootstock.Runtime.offer[String](queue%13, x%14)! {
+          offer: suspend fn(x%13: String) -> () fails {
+            if Rootstock.Runtime.offer[String](queue%12, x%13)! {
               ()
             } else {
               fail Std.Queue.QueueClosed.QueueClosed
             }
           }
           take: suspend fn() -> String fails {
-            match Rootstock.Runtime.take[String](queue%13)! {
-              Option.Some(x%15) -> x%15
+            match Rootstock.Runtime.take[String](queue%12)! {
+              Option.Some(x%14) -> x%14
               _ -> fail Std.Queue.QueueClosed.QueueClosed
             }
           }
-          try_offer: fn(x%16: String) -> Bool {
-            Rootstock.Runtime.try_offer[String](queue%13, x%16)
+          try_offer: fn(x%15: String) -> Bool {
+            Rootstock.Runtime.try_offer[String](queue%12, x%15)
           }
           try_take: fn() -> Option[String] {
-            Rootstock.Runtime.try_take[String](queue%13)
+            Rootstock.Runtime.try_take[String](queue%12)
           }
           size: fn() -> Int {
-            Rootstock.Runtime.size[String](queue%13)
+            Rootstock.Runtime.size[String](queue%12)
           }
           close: fn() -> () {
-            Rootstock.Runtime.close[String](queue%13)
+            Rootstock.Runtime.close[String](queue%12)
           }
           is_closed: fn() -> Bool {
-            Rootstock.Runtime.is_closed[String](queue%13)
+            Rootstock.Runtime.is_closed[String](queue%12)
           }
           $cell: fn() -> Rootstock.Runtime.Queue[String] {
-            queue%13
+            queue%12
           }
         }
       }
-      let ev%17: evidence = provide(ev%9;)
+      let ev%16: evidence = provide(ev%8;)
     } {
-      let _%18: String = passed$suspend1[{suspends, ev}](h%12, ev%17)!?
-      let _%19: Option[Int] = tried$suspend1[{suspends, ev}](h%3, ev%17)!
-      limited$suspend1[{suspends, ev}](h%3, ev%17)!
+      let _%17: String = passed$suspend1[{suspends, ev}](h%11, ev%16)!?
+      let _%18: Option[Int] = tried$suspend1[{suspends, ev}](h%3, ev%16)!
+      limited$suspend1[{suspends, ev}](h%3, ev%16)!
     }
   }
 }
@@ -126,14 +125,14 @@ suspend fn limited$suspend1[A](s%0: handler Std.Semaphore.Semaphore, ev%1: evide
     let opened%3: (handler Std.Semaphore.Permit, fn() -> () suspends) = {
       let h%4: handler Std.Semaphore.Semaphore = s%0
       let x%5: Int = arg%2
-      let cell%6: Std.Semaphore.Semaphore = h%4.Std.Semaphore.Semaphore#$cell()
-      let _%7: () = fiber#acquire(cell%6, x%5)!
+      let cell%6: Rootstock.Runtime.Semaphore = h%4.Std.Semaphore.Semaphore#$cell()
+      let _%7: () = Rootstock.Runtime.acquire(cell%6, x%5)!
       (handler Permit: Std.Semaphore.Permit {
         count: fn() -> Int {
           x%5
         }
       }, suspend fn() -> () {
-        fiber#release(cell%6, x%5)
+        Rootstock.Runtime.release(cell%6, x%5)
       })
     }
     let h%8: handler Std.Semaphore.Permit = match opened%3 {

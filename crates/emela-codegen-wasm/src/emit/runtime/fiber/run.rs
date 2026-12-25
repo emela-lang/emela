@@ -254,42 +254,23 @@ pub(super) fn finish_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.run_word);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
-    // The waits whose continuations will not run.
-    i32_const_cell(b, ins, |p| p.whead);
-    ins.i32_load(mem(0, 4));
-    ins.local_set(W);
+    // The waits whose continuations will not run. Dropping one takes it out of every list it is in
+    // (the run's, its target's, the sleepers', a line), and may wake others in its line: they are
+    // jobs then, which are freed below.
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
-    g(ins, W);
+    i32_const_cell(b, ins, |p| p.whead);
+    ins.i32_load(mem(0, 4));
+    ins.local_tee(W);
     ins.i32_eqz();
     ins.br_if(1);
-    ldl(ins, W, W_NEXT);
-    ins.local_set(NEXT);
-    // Take it out of every list it is in (the run's, its target's, the host or TestClock
-    // sleepers', a line): the heads and tails must not keep pointing
-    // at a released wait, and a line must not keep its fiber.
-    if super::wait::has_lines(b) {
-        ldl(ins, W, W_OWNER);
-        ins.local_set(F);
-        super::wait::leave_line(b, ins, W, F, false);
-    }
+    st_const(ins, W, W_LIVE, 1);
     g(ins, W);
-    call(b, ins, "fb_unlink_wait");
+    call(b, ins, "fb_drop_wait");
     dropv(b, ins, W);
-    g(ins, NEXT);
-    ins.local_set(W);
     ins.br(0);
     ins.end();
     ins.end();
-    i32_const_cell(b, ins, |p| p.whead);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.wtail);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
-    i32_const_cell(b, ins, |p| p.live_waits);
-    c(ins, 0);
-    ins.i32_store(mem(0, 4));
     // The fibers still in the run's list.
     i32_const_cell(b, ins, |p| p.fhead);
     ins.i32_load(mem(0, 4));

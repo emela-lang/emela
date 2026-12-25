@@ -14,7 +14,7 @@ pub(super) fn wait_new(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_set(W);
     for off in [
         W_CHAIN, W_FIBER, W_TARGET, W_PREV, W_NEXT, W_LIVE, W_END, W_FLAGS, W_SEQ, W_HPREV,
-        W_HNEXT, W_TPREV, W_TNEXT, W_OWNER,
+        W_HNEXT, W_TPREV, W_TNEXT, W_LEAVE,
     ] {
         st_const(ins, W, off, 0);
     }
@@ -190,13 +190,12 @@ pub(super) fn unlink_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     st_const(ins, F, F_WAITER, 0);
     ins.end();
     ins.end();
-    // The owner of a line: a woken wait was taken out of the line by whoever served
-    // it (`fb_drop_wait` takes the owner before it gets here, to leave the line).
-    ldl(ins, 0, W_OWNER);
+    // A woken wait is not given up any more (`fb_drop_wait` takes the function before it gets here).
+    ldl(ins, 0, W_LEAVE);
     ins.local_set(P);
     g(ins, P);
     ins.if_(BlockType::Empty);
-    st_const(ins, 0, W_OWNER, 0);
+    st_const(ins, 0, W_LEAVE, 0);
     g(ins, P);
     call(b, ins, "drop");
     ins.end();
@@ -206,61 +205,25 @@ pub(super) fn unlink_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 /// `fb_drop_wait(w)`: a waiting continuation is abandoned (the run stalled, or its fiber is
 /// interrupted) (`em_drop_wait` of the C runtime).
 pub(super) fn drop_wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const OWNER: u32 = 1;
+    const LEAVE: u32 = 1;
     ldl(ins, 0, W_LIVE);
     ins.if_(BlockType::Empty);
     ins.else_();
     ins.return_();
     ins.end();
     st_const(ins, 0, W_LIVE, 0);
-    ldl(ins, 0, W_OWNER);
-    ins.local_set(OWNER);
-    st_const(ins, 0, W_OWNER, 0);
+    ldl(ins, 0, W_LEAVE);
+    ins.local_set(LEAVE);
+    st_const(ins, 0, W_LEAVE, 0);
     g(ins, 0);
     call(b, ins, "fb_unlink_wait");
-    // A fiber interrupted while it waits in a line leaves the line now (`wait.onDrop`; the C
-    // runtime's `w->leave`).
-    leave_line(b, ins, 0, OWNER, true);
-    if has_lines(b) {
-        dropv(b, ins, OWNER);
-    }
-}
-
-/// Whether a wait of the program can have a `W_OWNER`.
-pub(super) fn has_lines(b: &Builder<'_>) -> bool {
-    plan(b).line.used || kernel::used(b)
-}
-
-/// Takes the wait in local `w` out of the line it is in, if any. `owner` is its `W_OWNER`
-/// (borrowed). With `serve`, a semaphore serves its line again.
-pub(super) fn leave_line(
-    b: &mut Builder<'_>,
-    ins: &mut InstructionSink,
-    w: u32,
-    owner: u32,
-    serve: bool,
-) {
-    for (used, kind) in [(plan(b).line.used, WK_LINE), (kernel::used(b), WK_KERNEL)] {
-        if !used {
-            continue;
-        }
-        g(ins, owner);
-        c(ins, 0);
-        ins.i32_ne();
-        ldl(ins, w, W_KIND);
-        c(ins, kind);
-        ins.i32_eq();
-        ins.i32_and();
+    // Whoever keeps the wait in a line takes it out now.
+    if kernel::used(b) {
+        g(ins, LEAVE);
         ins.if_(BlockType::Empty);
-        if kind == WK_LINE {
-            g(ins, w);
-            g(ins, owner);
-            c(ins, i32::from(serve));
-            call(b, ins, "fb_line_leave");
-        } else {
-            g(ins, owner);
-            call(b, ins, "fb_kernel_leave");
-        }
+        g(ins, LEAVE);
+        call(b, ins, "fb_kernel_leave");
+        dropv(b, ins, LEAVE);
         ins.end();
     }
 }

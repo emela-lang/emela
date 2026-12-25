@@ -15,11 +15,11 @@
 //!   }
 //! ```
 //!
-//! The object of a Queue is a value of the runtime written in Emela (`Rootstock.Runtime`), and its
-//! operations are direct calls of the functions there ([`Lowerer::runtime_call`]). The objects of
-//! the others are still made and used by concurrency operations of the Core IR
-//! (`fiber#semaphore(1)`), and typed as opaque external types (`EnumDef::external`), one per kind,
-//! so that the values that pass through them keep their types.
+//! The object of a Queue or a Semaphore is a value of the runtime written in Emela
+//! (`Rootstock.Runtime`), and its operations are direct calls of the functions there
+//! ([`Lowerer::runtime_call`]). The objects of `Std.Generator` are made and used by concurrency
+//! operations of the Core IR (`fiber#generator`), and typed as opaque external types
+//! (`EnumDef::external`), so that the values that pass through them keep their types.
 //!
 //! Their releases do nothing: a task that can use the capability is in a group whose with is
 //! inside the with of the item, so none is left when it ends.
@@ -32,7 +32,7 @@
 //! which the lambda turns into the failure `QueueClosed`, so the runtimes never build an error
 //! value. The handler members `Permits` and `TryPermits` of Semaphore open a `Permit` handler
 //! value paired with the function that gives the permits back (`lower/member.rs`); a task
-//! interrupted while it waits in `fiber#acquire` has taken no permit, and the member's init does
+//! interrupted while it waits in `Runtime.acquire` has taken no permit, and the member's init does
 //! not complete, so no release runs (`[dyn.with]`).
 
 use emela_resolve::hir::{DefId, DefModule, Item};
@@ -106,14 +106,19 @@ impl Lowerer<'_> {
         args: &[TypeId],
     ) -> Option<OpDef> {
         let name = match display? {
-            "<queue>" => {
-                let queue = self.runtime_defs("Queue");
-                let queue = queue.filter_map(|def| self.enums.get(def)).next();
-                let queue = *queue.expect("the type Rootstock.Runtime.Queue");
-                let ty = self.module.enum_type(queue, args.to_vec());
+            shown @ ("<queue>" | "<semaphore>") => {
+                let name = if shown == "<queue>" {
+                    "Queue"
+                } else {
+                    "Semaphore"
+                };
+                let object = self.runtime_defs(name);
+                let object = object.filter_map(|def| self.enums.get(def)).next();
+                let object =
+                    *object.unwrap_or_else(|| panic!("no type {name} in Rootstock.Runtime"));
+                let ty = self.module.enum_type(object, args.to_vec());
                 return Some(OpDef::new(CELL_OP, Vec::new(), ty));
             }
-            "<semaphore>" => "Std.Semaphore.Semaphore",
             // Y, I and A: the E of the effect is not in the types of the runtime object.
             "<generator>" => {
                 let ty = self.runtime_cell("Std.Generator.Generator", args[..3].to_vec());
@@ -147,7 +152,12 @@ impl Lowerer<'_> {
             None => (false, shown.to_owned()),
         };
         let make = match which {
-            Builtin::Queue => {
+            Builtin::Queue | Builtin::Semaphore => {
+                let init = if which == Builtin::Queue {
+                    "queue"
+                } else {
+                    "semaphore"
+                };
                 let owner = Expr::Fiber {
                     op: FiberOp::Owner { std },
                     args: vec![Expr::Lit(Lit::String(shown))],
@@ -155,11 +165,10 @@ impl Lowerer<'_> {
                 let args = std::iter::once(owner).chain(args).collect();
                 return Some(Expr::Let {
                     var: cell,
-                    value: Box::new(self.runtime_call("queue", cell_ty, args)),
+                    value: Box::new(self.runtime_call(init, cell_ty, args)),
                     body: Box::new(handler),
                 });
             }
-            Builtin::Semaphore => FiberOp::Semaphore,
             Builtin::Generator => FiberOp::Generator,
             Builtin::Yield => return None,
         };
@@ -396,12 +405,12 @@ impl Lowerer<'_> {
                 let args = std::iter::once(cell).chain(params.iter().copied());
                 self.runtime_call(name, cell_ty, args.map(Expr::Var).collect())
             }
-            (Builtin::Semaphore, "available") => fiber(FiberOp::Available, vec![c()]),
+            (Builtin::Semaphore, "available") => self.runtime_call("available", cell_ty, vec![c()]),
             (Builtin::Semaphore, "Permits") => {
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;
                 Expr::Let {
                     var: self.module.local("_", TypeId::UNIT),
-                    value: Box::new(fiber(FiberOp::Acquire, vec![c(), p(0)])),
+                    value: Box::new(self.runtime_call("acquire", cell_ty, vec![c(), p(0)])),
                     body: Box::new(opened),
                 }
             }
@@ -409,7 +418,7 @@ impl Lowerer<'_> {
                 let none = self.std_error("Std.Semaphore", "NoPermits")?;
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;
                 Expr::If {
-                    cond: Box::new(fiber(FiberOp::TryAcquire, vec![c(), p(0)])),
+                    cond: Box::new(self.runtime_call("try_acquire", cell_ty, vec![c(), p(0)])),
                     then: Box::new(opened),
                     else_: Box::new(fail(none)),
                 }
@@ -466,13 +475,13 @@ impl Lowerer<'_> {
             effect: permit,
             ops: vec![count],
         };
+        let cell_ty = self.module.locals[cell].ty;
+        let release = vec![Expr::Var(cell), Expr::Var(n)];
+        let release = self.runtime_call("release", cell_ty, release);
         let release = Expr::Lambda {
             params: Vec::new(),
             ty: release_ty,
-            body: Box::new(Expr::Fiber {
-                op: FiberOp::Release,
-                args: vec![Expr::Var(cell), Expr::Var(n)],
-            }),
+            body: Box::new(release),
             // Marked as its type (`release_fn_ty`): giving permits back does not suspend, but
             // the release of a suspend handler member is called as one that may.
             suspends: suspend,
@@ -480,8 +489,7 @@ impl Lowerer<'_> {
         Some(Expr::Tuple(vec![value, release]))
     }
 
-    /// The opaque type of the runtime object of a built-in handler, named as the type the
-    /// runtimes show (`EnumDef::runtime_display`). Added once per module.
+    /// The opaque type of the runtime object of a built-in handler. Added once per module.
     fn runtime_cell(&mut self, name: &str, args: Vec<TypeId>) -> TypeId {
         let found = self
             .module

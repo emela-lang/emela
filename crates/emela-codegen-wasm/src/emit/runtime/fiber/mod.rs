@@ -28,14 +28,13 @@
 //! time; the order of the queue is the order of the wakeups, so a run is repeatable.
 //!
 //! This module holds the layouts of the records, the plan of statics and the emission helpers.
-//! The runtime functions are in its submodules, by what they handle: frames (`sched`), the Semaphores and Queues (`line`), `Exit.attempt` (`attempt`) and the host's
+//! The runtime functions are in its submodules, by what they handle: frames (`sched`), `Exit.attempt` (`attempt`) and the host's
 //! asynchronous calls (`async_bridge`), then the fiber runtime itself from `interrupt` to `sleep`.
 
 pub(super) mod async_bridge;
 pub(in crate::emit) mod attempt;
 mod interrupt;
 pub(super) mod kernel;
-pub(super) mod line;
 mod note;
 mod queue;
 mod run;
@@ -151,11 +150,9 @@ pub(super) const W_HNEXT: u32 = HDR + 112;
 /// `W_PREV`/`W_NEXT`, so a wait in both does not overwrite either list.
 pub(super) const W_TPREV: u32 = HDR + 120;
 pub(super) const W_TNEXT: u32 = HDR + 128;
-/// Ref: the Semaphore in whose line the wait is (`WK_LINE`, `runtime::fiber::line`), or the function
-/// to call when the wait is given up (`WK_KERNEL`, `runtime::fiber::kernel`). Dropping
-/// the wait takes it out of the line; a wait that is woken only forgets the owner, since whoever
-/// served it already took it out.
-pub(super) const W_OWNER: u32 = HDR + 136;
+/// Ref: the function to call when the wait is given up (`WK_KERNEL`, `runtime::fiber::kernel`). A
+/// wait that is woken forgets it.
+pub(super) const W_LEAVE: u32 = HDR + 136;
 const W_SLOTS: i32 = 18;
 
 /// What a wait waits for.
@@ -163,8 +160,7 @@ pub(super) const WK_FIBER: i32 = 0; // join of a task
 pub(super) const WK_CLOSER: i32 = 3; // a scope waiting for its children
 pub(super) const WK_HOST: i32 = 5; // a host timer
 pub(super) const WK_TEST: i32 = 6; // a TestClock sleeper
-pub(super) const WK_LINE: i32 = 7; // the line of a Semaphore (`runtime::fiber::line`)
-pub(crate) const WK_KERNEL: i32 = 8; // a `Waiter` (`runtime::fiber::kernel`)
+pub(crate) const WK_KERNEL: i32 = 7; // a `Waiter` (`runtime::fiber::kernel`)
 /// The verb of a wait registered on a fiber.
 const WV_JOIN: i32 = 0;
 
@@ -222,7 +218,7 @@ const JOB_BYTES: u32 = HDR + J_SLOTS as u32 * 8;
 pub(super) const JK_RESUME: i32 = 0;
 pub(super) const JK_BEGIN: i32 = 1;
 pub(super) const JK_INTERRUPT: i32 = 2;
-/// A wake of a fiber that was given what it waited for in a line of a Semaphore or Queue
+/// A wake of a fiber that was given what it waited for by `Kernel.wake`
 /// (`fb_wait_served`, the C runtime's `em_job::served`): it resumes with its value even when an
 /// interruption arrived after the wake, which then takes effect at its next suspension point.
 pub(super) const JK_SERVED: i32 = 3;
@@ -275,8 +271,6 @@ pub(crate) struct Plan {
     pub(crate) msg_scope_sync: u32,
     pub(crate) note_background: u32,
     pub(crate) note_other: u32,
-    /// The Semaphores and Queues (`runtime::fiber::line`).
-    pub(crate) line: line::Plan,
 }
 
 pub(super) fn plan<'a>(b: &'a Builder<'_>) -> &'a Plan {
@@ -731,7 +725,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         b"\nnote: the release of handler Task.Background also failed: ",
     );
     let note_other = msg(b, b"note: another task also failed: ");
-    let line = line::prepare(b);
     // The job ring and its free list. The queue takes a slot per wake instead of allocating; a
     // run releases every job before the next one starts (`finish_run`), so the list is ready then.
     let job_ring = b.alloc_static(JOB_ENTRIES * JOB_BYTES);
@@ -786,7 +779,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         msg_scope_sync,
         note_background,
         note_other,
-        line,
     });
 }
 

@@ -17,7 +17,7 @@
 //!
 //! - `A` is `Never` (the value never arrives);
 //! - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#mark`,
-//!   `fiber#semaphore` and `fiber#queue`, `Type::Any`);
+//!   `fiber#owner` and `fiber#waiter`, `Type::Any`);
 //! - `B` is `Evidence` and `A` is `()`: where there is no evidence table, `()` is passed (the callee
 //!   does not use it, as the type checker has checked R);
 //! - both are function types whose parameters and return types are compatible (parameters the
@@ -997,18 +997,6 @@ impl<'a> Verifier<'a> {
                         let message = format!("fiber#fork of a {}", self.name(child));
                         self.error(message);
                     }
-                }
-            }
-            // `permits`.
-            FiberOp::Semaphore => {
-                if let Some(n) = first {
-                    self.expect(n, TypeId::INT, "size");
-                }
-            }
-            // `semaphore`, `n: Int`.
-            FiberOp::Acquire | FiberOp::TryAcquire | FiberOp::Release => {
-                if let Some(&n) = tys.get(1) {
-                    self.expect(n, TypeId::INT, "n");
                 }
             }
             // `name: String`.

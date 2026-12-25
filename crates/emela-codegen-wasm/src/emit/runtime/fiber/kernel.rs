@@ -1,12 +1,12 @@
 //! What the runtime written in Emela needs of the scheduler (`Rootstock.Kernel`): a wait that it
 //! holds as a `Waiter` (`fb_wait_new` with `WK_KERNEL`), and waking it.
 //!
-//! The wait keeps the function `leave` in `W_OWNER` while the fiber is stopped. It is called when
+//! The wait keeps the function `leave` in `W_LEAVE` while the fiber is stopped. It is called when
 //! the wait is given up (`fb_drop_wait`, and the end of the run), and forgotten when the wait is
 //! woken, which breaks the cycle through the line that holds the waiter.
 
 use super::*;
-use super::{W_LIVE, W_OWNER, c, call, g, has_op, i32_const_cell, ldl, stl};
+use super::{W_LEAVE, W_LIVE, c, call, g, has_op, i32_const_cell, ldl, stl};
 
 /// Whether the program has operations of `Rootstock.Kernel`.
 pub(crate) fn used(b: &Builder<'_>) -> bool {
@@ -47,7 +47,7 @@ pub(in crate::emit::runtime) fn emit(
 fn wait(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, 1);
     call(b, ins, "dup");
-    stl(ins, 0, W_OWNER, 1);
+    stl(ins, 0, W_LEAVE, 1);
     // The run's reference.
     g(ins, 0);
     call(b, ins, "dup");

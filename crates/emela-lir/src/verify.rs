@@ -1220,17 +1220,13 @@ impl Checker<'_> {
                     FiberOp::Fork
                     | FiberOp::WithBegin
                     | FiberOp::CauseToString
-                    | FiberOp::Semaphore
                     | FiberOp::Owner { .. }
                     | FiberOp::Waiter
                     | FiberOp::Generator
                     | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::TryAcquire | FiberOp::Available => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }
-                    | FiberOp::Acquire
-                    | FiberOp::Release
                     | FiberOp::Checkpoint
                     | FiberOp::Wait
                     | FiberOp::Wake

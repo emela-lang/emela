@@ -1077,29 +1077,6 @@ impl Builder<'_> {
                 let f = self.rt("fb_kernel_wake");
                 ins.call(f);
             }
-            // The Semaphore operations (`runtime::fiber::line`): the operands in order, and
-            // the result, if any, in the destination.
-            FiberOp::Semaphore
-            | FiberOp::Acquire
-            | FiberOp::TryAcquire
-            | FiberOp::Release
-            | FiberOp::Available => {
-                let (name, ret) = match op {
-                    FiberOp::Semaphore => ("fb_semaphore", Some(Repr::Ref)),
-                    FiberOp::Acquire => ("fb_acquire", None),
-                    FiberOp::TryAcquire => ("fb_try_acquire", Some(Repr::I32)),
-                    FiberOp::Release => ("fb_release", None),
-                    _ => ("fb_available", Some(Repr::I32)),
-                };
-                for a in args {
-                    self.operand(cx, ins, a);
-                }
-                let f = self.rt(name);
-                ins.call(f);
-                if let Some(repr) = ret {
-                    self.assign(cx, ins, dst, repr);
-                }
-            }
             // Rejected before emission (`check.rs`).
             FiberOp::Generator
             | FiberOp::GeneratorNext

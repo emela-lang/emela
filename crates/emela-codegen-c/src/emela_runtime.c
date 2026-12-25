@@ -2175,12 +2175,9 @@ typedef struct em_wait {
   /* EM_WAIT_HOST: the task of the `suspend fn` external function (not counted; the task counts
    * the wait). Cancelled when the wait is dropped. */
   em_htask *task;
-  /* A wait in a line of the Semaphore `owner` (counted), or one of `Rootstock.Kernel`, whose
-   * `owner` is a closure (`em_waiter_leave`): `leave` takes it out of the
-   * line when the wait is dropped (the fiber was interrupted while it waited, spec 11.9, 11.10).
-   * A wait that is served is taken out of the line by whoever serves it. */
-  void (*leave)(struct em_wait *w);
-  em_ref owner;
+  /* A wait of `Rootstock.Kernel`: the closure to call when the wait is given up
+   * (`em_waiter_leave`, counted), or NULL. A wait that is woken forgets it. */
+  em_ref leave;
   /* For an exhaustion (`em_wait_on`): the operation waited for (a static string), the with that
    * made what answers it (not counted), and the name of its capability (a String, counted), or with `std` of the function of
    * std that made it. `counts`: only the program can answer it, so it counts in the withs around it. */
@@ -2287,7 +2284,7 @@ struct em_scope {
   em_ref label;
 };
 
-/* What the exhaustion knows of a Semaphore or an `Owner`: the with that made it (not counted) and its name
+/* What the exhaustion knows of an `Owner`: the with that made it (not counted) and its name
  * (a String, counted, or NULL), or with `std` the function of std that made it. The first field of each of them,
  * since `em_fiber_label` takes any. */
 typedef struct em_cell {
@@ -2369,6 +2366,7 @@ enum { EM_HOST_SWITCHES = 1000, EM_NOTES = 10 };
 
 static void em_root_settle(em_root *r);
 static void em_block(em_root *r, em_wait *w, int by);
+static void em_waiter_leave(em_wait *w);
 
 static em_with *em_with_of(em_ref o) { return (em_with *)o->slots[0].h; }
 static em_scope *em_scope_of(em_ref o) { return (em_scope *)o->slots[0].h; }
@@ -2451,7 +2449,7 @@ static void em_wait_unref(em_wait *w) {
   if (w == NULL || --w->refs > 0) return;
   em_drop(w->chain);
   if (w->fiber != NULL) em_drop(w->fiber->self);
-  em_drop(w->owner);
+  em_drop(w->leave);
   em_drop(w->label);
 #ifdef EM_ASAN
   em_rt_free(w);
@@ -2488,11 +2486,8 @@ static bool em_take(em_root *r, em_wait *w) {
   em_root_unlist(r, w);
   if (w->counts) em_block(r, w, -1);
   if (w->fiber->wait == w) w->fiber->wait = NULL;
-  if (w->leave != NULL) {
-    w->leave = NULL;
-    em_drop(w->owner);
-    w->owner = NULL;
-  }
+  em_drop(w->leave);
+  w->leave = NULL;
   return true;
 }
 
@@ -2564,14 +2559,7 @@ static void em_drop_wait(em_root *r, em_wait *w) {
   if (w->fiber->wait == w) w->fiber->wait = NULL;
   /* `wait.controller.abort()`: the host function is told (`em_on_cancel`). */
   if (w->task != NULL) em_task_cancel(w->task);
-  /* `wait.onDrop` of a line: the fiber leaves its line. */
-  if (w->leave != NULL) {
-    void (*leave)(em_wait *) = w->leave;
-    w->leave = NULL;
-    leave(w);
-    em_drop(w->owner);
-    w->owner = NULL;
-  }
+  em_waiter_leave(w);
 }
 
 /* ---- Fibers ---- */
@@ -2579,10 +2567,8 @@ static void em_drop_wait(em_root *r, em_wait *w) {
 static void em_fiber_fin(em_ref o);
 static void em_scope_fin(em_ref o);
 static void em_with_fin(em_ref o);
-static void em_semaphore_fin(em_ref o);
 static void em_owner_fin(em_ref o);
 static void em_waiter_fin(em_ref o);
-static void em_waiter_leave(em_wait *w);
 
 static const em_desc em_desc_fiber = {EM_KIND_RUNTIME, 1, 0, -1, "Fiber", NULL, em_refs_none,
                                       0, em_fiber_fin};
@@ -2590,8 +2576,6 @@ static const em_desc em_desc_scope = {EM_KIND_RUNTIME, 1, 0, -1, "Scope", NULL, 
                                       0, em_scope_fin};
 static const em_desc em_desc_with = {EM_KIND_RUNTIME, 1, 0, -1, "with", NULL, em_refs_none,
                                      0, em_with_fin};
-static const em_desc em_desc_semaphore = {EM_KIND_RUNTIME, 1, 0, -1, "Semaphore", NULL,
-                                          em_refs_none, 0, em_semaphore_fin};
 static const em_desc em_desc_owner = {EM_KIND_RUNTIME, 1, 0, -1, "Owner", NULL, em_refs_none,
                                       0, em_owner_fin};
 static const em_desc em_desc_waiter = {EM_KIND_RUNTIME, 1, 0, -1, "Waiter", NULL, em_refs_none,
@@ -3849,9 +3833,6 @@ static void em_root_finish(em_root *r, em_input in) {
     return;
   }
   r->over = true;
-  while (r->queue.len > 0) em_job_drop(em_queue_pop(&r->queue));
-  while (r->started.len > 0) em_job_drop(em_queue_pop(&r->started));
-  em_suspects_drop(r);
   /* The continuations still waiting will not be resumed: what they wait for is stopped. */
   while (r->first_wait != NULL) {
     em_wait *w = r->first_wait;
@@ -3861,14 +3842,15 @@ static void em_root_finish(em_root *r, em_input in) {
     em_ref chain = w->chain;
     w->chain = NULL;
     if (w->task != NULL) em_task_cancel(w->task);
-    /* What a line of Emela code keeps of the wait refers back to it (`em_waiter_leave`). */
-    if (w->leave == em_waiter_leave) {
-      w->leave = NULL;
-      em_waiter_leave(w);
-    }
+    /* What a line of Emela code keeps of the wait refers back to it. */
+    em_waiter_leave(w);
     em_drop(chain);
     em_wait_unref(w);
   }
+  /* The jobs left, those that a `leave` above woke included. */
+  while (r->queue.len > 0) em_job_drop(em_queue_pop(&r->queue));
+  while (r->started.len > 0) em_job_drop(em_queue_pop(&r->started));
+  em_suspects_drop(r);
   r->result = in;
   r->has_result = true;
 }
@@ -4418,11 +4400,7 @@ void em_sync_enter(void) { em_sync_depth++; }
 static void em_sync_forget(em_wait *w) {
   if (w->task != NULL) em_task_cancel(w->task);
   /* Out of its line, which would keep the wait, and the wait it. */
-  if (w->leave != NULL) {
-    void (*leave)(em_wait *) = w->leave;
-    w->leave = NULL;
-    leave(w);
-  }
+  em_waiter_leave(w);
   em_wait_unref(w);
 }
 
@@ -4831,99 +4809,9 @@ void em_fiber_with_end(em_ref o) {
   em_defect = w->exhaustion.defect;
 }
 
-/* ---- Semaphore (`[task.semaphore]`) ----
+/* ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----
  *
- * They live as long as the with of their built-in handler, and the types keep their capabilities
- * from leaving it, so they are not tied to a scope.
- *
- * Fibers wait in first-in first-out lines (`em_line` of `em_line_entry`). A fiber given what it
- * waits for is taken out of the line and woken with `em_cont_served`. A fiber interrupted while it
- * waits leaves its line when its wait is dropped (`em_wait::leave`). Each operation that serves
- * others holds its object meanwhile, since a served wait drops its reference to it. Queue is
- * written in Emela (`Rootstock.Runtime`). */
-
-/* A fiber in a line (`w`, counted), which waits for `n` permits. */
-typedef struct em_line_entry {
-  em_wait *w;
-  int32_t n;
-} em_line_entry;
-
-/* A first-in first-out line: the entries from `head` to `v.len`. Taking the front moves `head`
- * instead of moving the rest, so a line of many entries costs constant time per entry; the
- * taken prefix is squeezed out once it is most of the array. */
-typedef struct em_line {
-  em_vec v;
-  size_t head;
-} em_line;
-
-static size_t em_line_len(const em_line *l) { return l->v.len - l->head; }
-static em_line_entry *em_line_front(const em_line *l) { return l->v.items[l->head]; }
-
-typedef struct em_semaphore {
-  em_cell cell;
-  em_ref self;
-  int32_t permits;
-  int32_t free;
-  em_line line;
-} em_semaphore;
-
-static em_semaphore *em_semaphore_of(em_ref o) { return (em_semaphore *)o->slots[0].h; }
-
-static em_line_entry *em_line_shift(em_line *l) {
-  em_line_entry *e = l->v.items[l->head++];
-  if (l->head == l->v.len) {
-    l->head = 0;
-    l->v.len = 0;
-  } else if (l->head > 32 && l->head * 2 > l->v.len) {
-    memmove(l->v.items, l->v.items + l->head, (l->v.len - l->head) * sizeof(void *));
-    l->v.len -= l->head;
-    l->head = 0;
-  }
-  return e;
-}
-
-/* Suspends the current fiber in the line `v` of `owner`. */
-static void em_line_wait(em_line *v, em_ref owner, void (*leave)(em_wait *), int32_t n,
-                         const char *op) {
-  em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
-  em_cell *cell = owner->slots[0].h;
-  em_wait_on(w, op, cell->with, cell->label, cell->std);
-  em_wait_ref(w);
-  em_line_entry *e = em_rt_alloc(sizeof(em_line_entry));
-  e->w = w;
-  e->n = n;
-  em_vec_push(&v->v, e);
-  w->leave = leave;
-  em_dup(owner);
-  w->owner = owner;
-  em_suspend_on(w);
-}
-
-/* Takes the entry of `w` out of `v`; false if it is not there. */
-static bool em_line_remove(em_line *l, em_wait *w) {
-  em_vec *v = &l->v;
-  for (size_t i = l->head; i < v->len; i++) {
-    em_line_entry *e = v->items[i];
-    if (e->w != w) continue;
-    memmove(v->items + i, v->items + i + 1, (v->len - i - 1) * sizeof(void *));
-    v->len--;
-    if (l->head == v->len) l->head = v->len = 0;
-    em_wait_unref(w);
-    em_rt_free(e);
-    return true;
-  }
-  return false;
-}
-
-static void em_line_free(em_line *l) {
-  for (size_t i = l->head; i < l->v.len; i++) {
-    em_line_entry *e = l->v.items[i];
-    em_wait_unref(e->w);
-    em_rt_free(e);
-  }
-  em_vec_free(&l->v);
-  l->head = 0;
-}
+ * An `Owner` is an object that holds an `em_cell`, and a `Waiter` one that holds an `em_wait`. */
 
 /* A new runtime object, holding `h`. */
 static em_ref em_cell_new(const em_desc *desc, void *h) {
@@ -4931,105 +4819,6 @@ static em_ref em_cell_new(const em_desc *desc, void *h) {
   o->slots[0].h = h;
   return o;
 }
-
-/* Semaphore */
-
-static void em_semaphore_fin(em_ref o) {
-  em_semaphore *s = em_semaphore_of(o);
-  em_line_free(&s->line);
-  em_drop(s->cell.label);
-  em_rt_free(s);
-}
-
-/* Gives permits to the fibers at the front of the line while enough are free for the first. */
-static void em_semaphore_serve(em_semaphore *s) {
-  em_dup(s->self);
-  while (em_line_len(&s->line) > 0) {
-    em_line_entry *e = em_line_front(&s->line);
-    if (e->n > s->free) break;
-    em_line_shift(&s->line);
-    s->free -= e->n;
-    em_wait *w = e->w;
-    em_rt_free(e);
-    em_cont_served(w, em_in_value(em_zero(), false));
-    em_wait_unref(w);
-  }
-  em_drop(s->self);
-}
-
-static void em_semaphore_leave(em_wait *w) {
-  em_semaphore *s = em_semaphore_of(w->owner);
-  if (em_line_remove(&s->line, w)) em_semaphore_serve(s);
-}
-
-/* Raises the defect of a Semaphore asked for a bad number of permits by the handler member
- * `name`; true if it did. */
-static bool em_semaphore_defect(em_semaphore *s, int32_t n, const char *name) {
-  char buf[160];
-  if (n < 1) {
-    snprintf(buf, sizeof buf, "`%s` needs at least 1 permit, but got %d", name, (int)n);
-    em_raise_cstr(buf);
-    return true;
-  }
-  if (n > s->permits) {
-    snprintf(buf, sizeof buf, "`%s` asked for %d permits of a semaphore with %d", name, (int)n,
-             (int)s->permits);
-    em_raise_cstr(buf);
-    return true;
-  }
-  return false;
-}
-
-em_ref em_fiber_semaphore(int32_t permits) {
-  if (permits < 1) {
-    char buf[96];
-    snprintf(buf, sizeof buf, "semaphore needs at least 1 permit, but got %d", (int)permits);
-    em_raise_cstr(buf);
-    return NULL;
-  }
-  em_semaphore *s = em_rt_alloc(sizeof(em_semaphore));
-  em_ref o = em_cell_new(&em_desc_semaphore, s);
-  s->self = o;
-  s->cell.with = em_running()->inner;
-  s->permits = permits;
-  s->free = permits;
-  return o;
-}
-
-/* The init of `Permits`: waits until `n` permits are free and no fiber is ahead. */
-void em_semaphore_acquire(em_ref o, int32_t n) {
-  if (em_interrupt_here()) return;
-  em_semaphore *s = em_semaphore_of(o);
-  if (em_semaphore_defect(s, n, "Permits")) return;
-  if (em_line_len(&s->line) == 0 && s->free >= n) {
-    s->free -= n;
-    return;
-  }
-  em_line_wait(&s->line, o, em_semaphore_leave, n, "Permits");
-}
-
-int32_t em_semaphore_try_acquire(em_ref o, int32_t n) {
-  em_semaphore *s = em_semaphore_of(o);
-  if (em_semaphore_defect(s, n, "TryPermits")) return 0;
-  if (em_line_len(&s->line) > 0 || s->free < n) return 0;
-  s->free -= n;
-  return 1;
-}
-
-/* The release of `Permits` and `TryPermits`. */
-void em_semaphore_release(em_ref o, int32_t n) {
-  em_semaphore *s = em_semaphore_of(o);
-  s->free += n;
-  em_semaphore_serve(s);
-}
-
-int32_t em_semaphore_available(em_ref o) {
-  return em_semaphore_of(o)->free;
-}
-
-/* ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----
- *
- * An `Owner` is an object that holds an `em_cell`, and a `Waiter` one that holds an `em_wait`. */
 
 static void em_owner_fin(em_ref o) {
   em_cell *c = o->slots[0].h;
@@ -5052,14 +4841,18 @@ em_ref em_fiber_waiter(void) {
   return em_cell_new(&em_desc_waiter, em_wait_new(EM_WAIT_FIBER, false));
 }
 
-/* `em_wait::leave` of a wait of Emela code: `owner` is the closure to call. It runs in the middle
- * of the scheduler, so what is pending there is put aside. */
+/* Calls `leave` of a wait that is given up, if it has one. It runs in the middle of the scheduler,
+ * so what is pending there is put aside. */
 static void em_waiter_leave(em_wait *w) {
+  em_ref f = w->leave;
+  if (f == NULL) return;
+  w->leave = NULL;
   em_ref defect = em_defect, failure = em_failure;
   em_defect = em_failure = NULL;
-  em_call0(w->owner, EM_REPR_VOID);
+  em_call0(f, EM_REPR_VOID);
   em_defect = defect;
   em_failure = failure;
+  em_drop(f);
 }
 
 /* `op` is a literal of `Rootstock.Runtime`, which lives as long as the program. */
@@ -5067,9 +4860,8 @@ void em_fiber_wait(em_ref waiter, em_ref owner, em_ref op, em_ref leave) {
   em_wait *w = waiter->slots[0].h;
   em_cell *c = owner->slots[0].h;
   em_wait_on(w, EM_STR_BYTES(op), c->with, c->label, c->std);
-  w->leave = em_waiter_leave;
   em_dup(leave);
-  w->owner = leave;
+  w->leave = leave;
   em_wait_ref(w);
   em_suspend_on(w);
 }

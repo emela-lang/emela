@@ -249,13 +249,6 @@ const MODULES: &[RuntimeModule] = &[
         used: |b| b.uses_arrays(),
     },
     RuntimeModule {
-        funcs: fiber::line::FUNCS,
-        locals: fiber::line::locals,
-        setup: no_setup,
-        emit: fiber::line::emit,
-        used: fiber::line::used,
-    },
-    RuntimeModule {
         funcs: fiber::kernel::FUNCS,
         locals: fiber::kernel::locals,
         setup: no_setup,

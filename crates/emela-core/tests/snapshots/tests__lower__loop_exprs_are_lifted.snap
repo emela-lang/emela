@@ -48,6 +48,10 @@ enum Rootstock.Runtime.Queue[A] {
   Queue(owner: Rootstock.Kernel.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Runtime.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
 }
 
+enum Rootstock.Runtime.Semaphore {
+  Semaphore(owner: Rootstock.Kernel.Owner, permits: Int, free: cell Int, waits: Rootstock.Runtime.Waits[Int, ()])
+}
+
 enum Std.Duration.Duration {
   Duration(milliseconds: Int64)
 }

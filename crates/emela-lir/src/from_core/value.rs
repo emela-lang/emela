@@ -596,7 +596,6 @@ impl<'s> Lower<'s> {
             FiberOp::Scope { .. } => fn_ret(self, first),
             FiberOp::Fork
             | FiberOp::WithBegin
-            | FiberOp::Semaphore
             | FiberOp::Owner { .. }
             | FiberOp::Waiter
             | FiberOp::Generator => TypeId::ANY,
@@ -607,16 +606,12 @@ impl<'s> Lower<'s> {
                 let a = fn_ret(self, first);
                 exit_type(self, exit, a)
             }
-            FiberOp::Acquire
-            | FiberOp::Release
-            | FiberOp::Checkpoint
+            FiberOp::Checkpoint
             | FiberOp::Wait
             | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::TryAcquire => TypeId::BOOL,
-            FiberOp::Available => TypeId::INT,
             FiberOp::GeneratorNext => {
                 let a = enum_arg(self, first);
                 let option = self.sh.core.option_enum();

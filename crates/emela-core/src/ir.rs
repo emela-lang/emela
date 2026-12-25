@@ -550,20 +550,6 @@ pub const OPTION_SOME: usize = 0;
 pub const OPTION_NONE: usize = 1;
 
 impl EnumDef {
-    /// How the debug display (`dbg`) shows a value of an external type that the runtime holds:
-    /// a Semaphore as `<semaphore>` and a Queue as `<queue>` (`[trait.builtin]`,
-    /// `[task.semaphore]`, `[task.queue]`). `None` for every other type.
-    pub fn runtime_display(&self) -> Option<&'static str> {
-        if !self.external {
-            return None;
-        }
-        match self.name.as_str() {
-            "Std.Semaphore.Semaphore" => Some("<semaphore>"),
-            "Std.Queue.Queue" => Some("<queue>"),
-            _ => None,
-        }
-    }
-
     /// Prelude's `enum Option[A] { Some(A), None }`. `a` is `Type::Param(0)`.
     pub fn option(a: TypeId) -> Self {
         EnumDef {
@@ -1492,7 +1478,7 @@ impl Expr {
 /// operations they follow from the operation. The two that vary carry them in the variant
 /// (`Scope { fails }`, from the body's E, and `Attempt { suspends }`, from `f`'s R).
 ///
-/// Run-time scopes of groups, tasks (`Task[A]`), Semaphores
+/// Run-time scopes of groups, tasks (`Task[A]`)
 /// and causes (`Cause[E]`) are opaque values chosen by the backend. Capability values may
 /// be put in evidence tables with `Expr::Provide`. Exit (`Std.Exit`) and CauseKind (`Std.Cause`)
 /// are represented like user enums, with constructor order given by `EXIT_SUCCESS`,
@@ -1534,23 +1520,6 @@ pub enum FiberOp {
     /// `Failure` of the `exit` enum. Interrupt is not caught. `suspends` tells whether `f` may
     /// suspend (the same rule as `Callee::Indirect` of `Expr::Call::suspends`).
     Attempt { exit: EnumId, suspends: bool },
-    /// The init of the built-in handler `Semaphore` (`[task.semaphore]`). `[permits]`. The value
-    /// is a new Semaphore with `permits` permits; a defect if `permits` is less than 1.
-    Semaphore,
-    /// Waits until `n` permits of the semaphore are free and takes them (`[task.semaphore]`).
-    /// `[semaphore, n]`. The value is `()`. It is the init of the handler member `Permits`, whose
-    /// release is `Release`: a fiber interrupted while it waits takes no permit. Defects name
-    /// `Permits`.
-    Acquire,
-    /// Takes `n` permits if they are free and no fiber waits (`[task.semaphore]`).
-    /// `[semaphore, n]`. The value is a Bool. Not a suspension point. It is the init of the
-    /// handler member `TryPermits`, and defects name it.
-    TryAcquire,
-    /// Gives `n` permits back (`[task.semaphore]`). `[semaphore, n]`. The value is `()`. Not a
-    /// suspension point.
-    Release,
-    /// `available()` of a Semaphore (`[task.semaphore]`). `[semaphore]`. The value is an Int.
-    Available,
     /// What the waits for an object of the runtime written in Emela (`Rootstock.Runtime`) are for
     /// (`Owner` of `Rootstock.Kernel`). `[name]`, a String with the meaning it has for `Label`. The
     /// value holds it and the innermost with that is open here (`WithBegin`). The WASM backend,
@@ -1569,7 +1538,7 @@ pub enum FiberOp {
     /// `Kernel.wake(waiter)`. `[waiter]`. Queues the task that waits. It goes on even if an
     /// interruption arrives before it runs. The value is `()`. Not a suspension point.
     Wake,
-    /// Names the runtime object of a Semaphore for the notes of an
+    /// Names the runtime object of a Generator for the notes of an
     /// exhaustion. The WASM backend, which has no notes yet, ignores it. `[object, name]`, where `name` is a String: the name of
     /// its with item, or its effect when the item has none. With `std`, `name` is the public
     /// function of std that makes the object, and the notes show it instead of the operation; the
@@ -1619,13 +1588,7 @@ impl FiberOp {
         match self {
             FiberOp::WithBegin | FiberOp::Waiter | FiberOp::Checkpoint => 0,
             FiberOp::Wait => 4,
-            FiberOp::Fork
-            | FiberOp::Acquire
-            | FiberOp::TryAcquire
-            | FiberOp::Release
-            | FiberOp::Label { .. }
-            | FiberOp::GeneratorNext
-            | FiberOp::Yield => 2,
+            FiberOp::Fork | FiberOp::Label { .. } | FiberOp::GeneratorNext | FiberOp::Yield => 2,
             _ => 1,
         }
     }
@@ -1634,7 +1597,6 @@ impl FiberOp {
         match self {
             FiberOp::Scope { .. }
             | FiberOp::Join
-            | FiberOp::Acquire
             | FiberOp::Wait
             | FiberOp::GeneratorNext
             | FiberOp::Yield
@@ -1642,10 +1604,6 @@ impl FiberOp {
             FiberOp::Attempt { suspends, .. } => suspends,
             FiberOp::Fork
             | FiberOp::WithBegin
-            | FiberOp::Semaphore
-            | FiberOp::TryAcquire
-            | FiberOp::Release
-            | FiberOp::Available
             | FiberOp::Owner { .. }
             | FiberOp::Waiter
             | FiberOp::Checkpoint
@@ -1678,11 +1636,6 @@ impl FiberOp {
             FiberOp::WithBegin => "with_begin",
             FiberOp::Join => "join",
             FiberOp::Attempt { .. } => "attempt",
-            FiberOp::Semaphore => "semaphore",
-            FiberOp::Acquire => "acquire",
-            FiberOp::TryAcquire => "try_acquire",
-            FiberOp::Release => "release",
-            FiberOp::Available => "available",
             FiberOp::Owner { std: false } => "owner",
             FiberOp::Owner { std: true } => "owner_std",
             FiberOp::Waiter => "waiter",

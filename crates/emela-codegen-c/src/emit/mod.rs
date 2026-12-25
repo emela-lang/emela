@@ -1500,15 +1500,6 @@ impl<'m> Emitter<'m> {
                 Self::assign(cx, dst, &call("em_cause_to_string", &a[..1]));
             }
             FiberOp::CauseRaise { .. } => cx.w.stmt(&call("em_cause_raise", &a[..1])),
-            FiberOp::Semaphore => Self::assign(cx, dst, &call("em_fiber_semaphore", &a[..1])),
-            FiberOp::Acquire => cx.w.stmt(&call("em_semaphore_acquire", &a[..2])),
-            FiberOp::TryAcquire => {
-                Self::assign(cx, dst, &call("em_semaphore_try_acquire", &a[..2]));
-            }
-            FiberOp::Release => cx.w.stmt(&call("em_semaphore_release", &a[..2])),
-            FiberOp::Available => {
-                Self::assign(cx, dst, &call("em_semaphore_available", &a[..1]));
-            }
             FiberOp::Owner { std } => {
                 let std = if std { "true" } else { "false" };
                 Self::assign(cx, dst, &call("em_fiber_owner", [a[0].as_str(), std]));

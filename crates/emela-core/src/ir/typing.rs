@@ -370,7 +370,6 @@ impl<'a> Typer<'a> {
             // Handles whose types differ per use (`Type::Any`).
             FiberOp::Fork
             | FiberOp::WithBegin
-            | FiberOp::Semaphore
             | FiberOp::Owner { .. }
             | FiberOp::Waiter
             | FiberOp::Generator => TypeId::ANY,
@@ -384,16 +383,12 @@ impl<'a> Typer<'a> {
                 let a = self.fn_ret(first);
                 self.exit_type(exit, a)
             }
-            FiberOp::Acquire
-            | FiberOp::Release
-            | FiberOp::Checkpoint
+            FiberOp::Checkpoint
             | FiberOp::Wait
             | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::TryAcquire => TypeId::BOOL,
-            FiberOp::Available => TypeId::INT,
             // `Generator[Y, I, A] -> Option[Y]`.
             FiberOp::GeneratorNext => {
                 let a = self.enum_arg(first, 0);

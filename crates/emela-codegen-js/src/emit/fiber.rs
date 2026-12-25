@@ -1,7 +1,7 @@
 //! Emits the fiber operations (spec chapter 11).
 //!
 //! Each operation is a call of a runtime function. Operations that wait (the run-time scope of a
-//! group or a background, join, acquire, wait) are generators or requests
+//! group or a background, join, wait) are generators or requests
 //! handled by the scheduler, chained in generators:
 //!
 //! ```js
@@ -63,11 +63,6 @@ impl Emitter<'_> {
                 }
                 return format!("(yield* {}({call}))", self.rt("$maybe"));
             }
-            FiberOp::Semaphore => ("$semaphore", Wait::No),
-            FiberOp::Acquire => ("$acquire", Wait::Request),
-            FiberOp::TryAcquire => ("$tryAcquire", Wait::No),
-            FiberOp::Release => ("$release", Wait::No),
-            FiberOp::Available => ("$available", Wait::No),
             FiberOp::Checkpoint => {
                 // The fiber of a call in place (`$sync`) begins without an interruption.
                 if !self.generator {
