@@ -1,0 +1,44 @@
+# The init and the release of a handler that wait for a task or a Queue they are given
+# (`[effect.handler]`): the other tasks run meanwhile, and the group goes on.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler AtRelease(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { dbg("released with #{self.task.join()}") }
+  fn total() { 1 }
+}
+
+handler AtInit(n: Int): Total {
+  init(q: use Queue[Int]) { Self(n: q.take() escape { QueueClosed -> 0 }) }
+  fn total() { self.n }
+}
+
+fn main() -> () uses { Async, Io } {
+  with q = Queue[Int](capacity: 1), later = Queue[Int](capacity: 1), tasks = Tasks {
+    slow = tasks.start(|| later.take() escape { QueueClosed -> 0 })
+    a = tasks.start(|| {
+      with AtInit(q) {
+        t <- Total
+        t.total()
+      }
+    })
+    b = tasks.start(|| {
+      with AtRelease(task: slow) {
+        t <- Total
+        t.total()
+      }
+    })
+    tasks.start(|| {
+      dbg("others run")
+      q.try_offer(9)
+      later.try_offer(5)
+    })
+    dbg("got #{a.join()} #{b.join()}")
+  }
+  ()
+}

@@ -748,7 +748,7 @@ pub struct EffectItem {
     pub ops: Vec<DefId>,
     /// The handler members (`[effect.decl]`), in declaration order.
     pub members: Vec<DefId>,
-    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`TaskGroup`, `[task.group]`).
+    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`Tasks`, `[task.group]`).
     /// Only built-in effects may have set type parameters and operation type parameters
     /// (spec 8.1).
     pub is_intrinsic: bool,
@@ -809,7 +809,7 @@ pub struct HandlerItem {
     /// matched by name. `None` for a top-level handler; `Res::Err` when no member has its name.
     pub member: Option<Res>,
     /// A built-in handler of the bundled sources, marked with `@intrinsic` and without a body
-    /// (`Deferred`, `[kw.annotation]`). The runtime implements its init, release and operations;
+    /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
 }
@@ -907,7 +907,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleItems {
-    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Task.Group`).
+    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Tasks`).
     pub name: ModuleName,
     /// In source order.
     pub items: Vec<DefId>,
@@ -959,8 +959,8 @@ pub struct Program {
     /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
     /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
     pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
-    /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
-    /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
+    /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
+    /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
     /// right of `by`.
     pub twin_handlers: ArenaMap<DefId, DefId>,

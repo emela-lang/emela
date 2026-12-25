@@ -1,10 +1,5 @@
 exit: 0
 --- stdout
-poll None
-joined 41 42
-again False Some(40)
-list ["x", "y"]
-unit Some(())
 fetched 2
 fetched 1
 all [10, 20]

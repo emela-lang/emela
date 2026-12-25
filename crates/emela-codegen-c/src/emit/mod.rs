@@ -1450,10 +1450,13 @@ impl<'m> Emitter<'m> {
             FiberOp::Scope { background, .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
                 let flag = if background { "true" } else { "false" };
-                word(
-                    cx,
-                    call("em_fiber_scope", [a[0].as_str(), repr_code(repr), flag]),
-                );
+                // In a function that does not suspend, the group is a run of its own.
+                let name = if f.suspends {
+                    "em_fiber_scope"
+                } else {
+                    "em_fiber_scope_sync"
+                };
+                word(cx, call(name, [a[0].as_str(), repr_code(repr), flag]));
             }
             FiberOp::Label { std } => {
                 let f = if std {
@@ -1465,28 +1468,11 @@ impl<'m> Emitter<'m> {
             }
             FiberOp::Since => cx.w.stmt(&call("em_fiber_since", &a[..2])),
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
-            FiberOp::Deferred => Self::assign(cx, dst, &call("em_fiber_deferred", &a[..0])),
+            FiberOp::Mark => Self::assign(cx, dst, &call("em_fiber_mark", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
             FiberOp::Attempt { .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
                 Self::assign(cx, dst, &op_call("em_fiber_attempt", repr));
-            }
-            FiberOp::Complete => {
-                let repr = args.get(1).map_or(Repr::Void, |o| Self::operand_repr(f, o));
-                let w = match args.get(1) {
-                    Some(o) if repr != Repr::Void => self.word(f, o),
-                    _ => "(em_word){.l = 0}".to_owned(),
-                };
-                let e = call(
-                    "em_deferred_complete",
-                    [a[0].as_str(), w.as_str(), repr_code(repr)],
-                );
-                Self::assign(cx, dst, &e);
-            }
-            FiberOp::DeferredAwait => word(cx, op_call("em_deferred_await", dst_repr)),
-            FiberOp::Poll => {
-                let repr = dst_ty.map_or(Repr::Void, |t| self.inner_repr(t));
-                Self::assign(cx, dst, &op_call("em_deferred_poll", repr));
             }
             FiberOp::CauseKind { .. } => {
                 Self::assign(cx, dst, &call("em_cause_kind", &a[..1]));
@@ -1539,6 +1525,7 @@ impl<'m> Emitter<'m> {
             | FiberOp::Yield
             | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
             FiberOp::Size => Self::assign(cx, dst, &call("em_queue_size", &a[..1])),
+            FiberOp::IsClosed => Self::assign(cx, dst, &call("em_queue_is_closed", &a[..1])),
             FiberOp::Close => cx.w.stmt(&call("em_queue_close", &a[..1])),
         }
     }

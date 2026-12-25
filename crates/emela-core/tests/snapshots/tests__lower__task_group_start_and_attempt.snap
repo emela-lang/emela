@@ -2,14 +2,18 @@
 source: crates/emela-core/tests/lower.rs
 expression: "mine.join(\"\\n\\n\")"
 ---
-effect Std.Deferred.Deferred[Int] = Std.Deferred.Deferred[Int] {
-  fn complete(Int) -> Bool
-  suspend fn await() -> Int
-  fn poll() -> Option[Int]
-  fn $cell() -> Std.Deferred.Deferred[Int]
+effect Std.Queue.Queue[Int] = Std.Queue.Queue[Int] {
+  suspend fn offer(Int) -> () fails
+  suspend fn take() -> Int fails
+  fn try_offer(Int) -> Bool
+  fn try_take() -> Option[Int]
+  fn size() -> Int
+  fn close() -> ()
+  fn is_closed() -> Bool
+  fn $cell() -> Std.Queue.Queue[Int]
 }
 
-effect Std.Task.TaskGroup[_, _] = Std.Task.TaskGroup[(), ()] {
+effect Std.Task.Tasks[_, _] = Std.Task.Tasks[(), ()] {
   fn start[A, B](fn(evidence) -> A fails suspends) -> Std.Task.Task[A]
 }
 
@@ -19,70 +23,97 @@ effect Log {
 
 export suspend fn main(ev%0: evidence) -> Int {
   with {
-    let h%1: handler Std.Deferred.Deferred[Int] = {
-      let deferred%2: Std.Deferred.Deferred[Int] = fiber#deferred()
-      let _%3: () = fiber#label(deferred%2, "d")
-      handler Deferred: Std.Deferred.Deferred[Int] {
-        complete: fn(x%4: Int) -> Bool {
-          fiber#complete(deferred%2, x%4)
+    let arg%1: Int = 1
+    let h%2: handler Std.Queue.Queue[Int] = {
+      let queue%3: Std.Queue.Queue[Int] = fiber#queue(arg%1)
+      let _%4: () = fiber#label(queue%3, "d")
+      handler Queue: Std.Queue.Queue[Int] {
+        offer: suspend fn(x%5: Int) -> () fails {
+          if fiber#offer(queue%3, x%5)! {
+            ()
+          } else {
+            fail Std.Queue.QueueClosed.QueueClosed
+          }
         }
-        await: suspend fn() -> Int {
-          fiber#deferred_await(deferred%2)!
+        take: suspend fn() -> Int fails {
+          match fiber#take(queue%3)! {
+            Option.Some(x%6) -> x%6
+            _ -> fail Std.Queue.QueueClosed.QueueClosed
+          }
         }
-        poll: fn() -> Option[Int] {
-          fiber#poll(deferred%2)
+        try_offer: fn(x%7: Int) -> Bool {
+          fiber#try_offer(queue%3, x%7)
         }
-        $cell: fn() -> Std.Deferred.Deferred[Int] {
-          deferred%2
+        try_take: fn() -> Option[Int] {
+          fiber#queue_poll(queue%3)
+        }
+        size: fn() -> Int {
+          fiber#size(queue%3)
+        }
+        close: fn() -> () {
+          fiber#close(queue%3)
+        }
+        is_closed: fn() -> Bool {
+          fiber#is_closed(queue%3)
+        }
+        $cell: fn() -> Std.Queue.Queue[Int] {
+          queue%3
         }
       }
     }
-    let ev%5: evidence = provide(ev%0;)
+    let ev%8: evidence = provide(ev%0;)
   } {
-    fiber#scope(suspend fn(s%6: fiber_scope) -> Int {
+    fiber#scope(suspend fn(s%9: fiber_scope) -> Int {
       with {
-        let h%7: handler Std.Task.TaskGroup[_, _] = handler Group: Std.Task.TaskGroup[_, _] {
-          start: fn(g%8: fn(evidence) -> any suspends) -> any {
-            fiber#fork(s%6, suspend fn() -> any {
-              (g%8)(ev%5)!
+        let h%10: handler Std.Task.Tasks[_, _] = handler Tasks: Std.Task.Tasks[_, _] {
+          start: fn(g%11: fn(evidence) -> any suspends) -> any {
+            fiber#fork(s%9, suspend fn() -> any {
+              (g%11)(ev%8)!
             })
           }
         }
-        let ev%9: evidence = provide(ev%5;)
+        let ev%12: evidence = provide(ev%8;)
       } {
-        let a%10: Std.Task.Task[()] = {
-          let tasks%11: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%12: fn() -> () ev = fn(ev%13: evidence) -> () {
-            (use[Log](ev%13)).Log#info("a")
+        let a%13: Std.Task.Task[()] = {
+          let tasks%14: handler Std.Task.Tasks[_, _] = h%10
+          let f%15: fn() -> () suspends ev = fn(ev%16: evidence) -> () {
+            (use[Log](ev%16)).Log#info("a")
           }
-          tasks%11.Std.Task.TaskGroup[_, _]#start[(), ()](fn(ev%14: evidence) -> () {
-            (f%12)(provide(ev%14; Std.Task.TaskGroup[_, _] = tasks%11))
+          tasks%14.Std.Task.Tasks[_, _]#start[(), ()](suspend fn(ev%17: evidence) -> () {
+            (f%15)(provide(ev%17; Std.Task.Tasks[_, _] = tasks%14))!
           })
         }
-        let b%15: Std.Task.Task[Int] = {
-          let tasks%16: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%17: fn() -> Int ev = fn(ev%18: evidence) -> Int {
+        let b%18: Std.Task.Task[Int] = {
+          let tasks%19: handler Std.Task.Tasks[_, _] = h%10
+          let f%20: fn() -> Int suspends ev = fn(ev%21: evidence) -> Int {
             2
           }
-          tasks%16.Std.Task.TaskGroup[_, _]#start[Int, ()](fn(ev%19: evidence) -> Int {
-            (f%17)(provide(ev%19; Std.Task.TaskGroup[_, _] = tasks%16))
+          tasks%19.Std.Task.Tasks[_, _]#start[Int, ()](suspend fn(ev%22: evidence) -> Int {
+            (f%20)(provide(ev%22; Std.Task.Tasks[_, _] = tasks%19))!
           })
         }
-        let _%20: Bool = h%1.Std.Deferred.Deferred[Int]#complete(1)
-        let _%21: () = fiber#join(a%10)!
-        let e%22: Std.Exit.Exit[(), {}] = {
-          let f%23: fn() -> () ev = fn(ev%24: evidence) -> () {
-            (use[Log](ev%24)).Log#info("e")
+        let _%23: Bool = h%2.Std.Queue.Queue[Int]#try_offer(1)
+        let _%24: () = fiber#join(a%13)!
+        let e%25: Std.Exit.Exit[(), {}] = {
+          let f%26: fn() -> () ev = fn(ev%27: evidence) -> () {
+            (use[Log](ev%27)).Log#info("e")
           }
           fiber#attempt[Std.Exit.Exit](fn() -> () {
-            (f%23)(ev%9)
+            (f%26)(ev%12)
           })
         }
-        (fiber#join(b%15)! +[Int] {
-          let h%25: handler Std.Deferred.Deferred[Int] = h%1
-          let cell%26: Std.Deferred.Deferred[Int] = h%25.Std.Deferred.Deferred[Int]#$cell()
-          fiber#deferred_await(cell%26)!
-        })
+        {
+          (fiber#join(b%18)! +[Int] {
+            let h%28: handler Std.Queue.Queue[Int] = h%2
+            let cell%29: Std.Queue.Queue[Int] = h%28.Std.Queue.Queue[Int]#$cell()
+            match fiber#take(cell%29)! {
+              Option.Some(x%30) -> x%30
+              _ -> fail Std.Queue.QueueClosed.QueueClosed
+            }
+          })
+        } escape {
+          Std.Queue.QueueClosed.QueueClosed -> @panic("closed")
+        }
       }
     })!
   }

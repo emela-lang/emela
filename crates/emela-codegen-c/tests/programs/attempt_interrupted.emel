@@ -1,6 +1,6 @@
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -10,11 +10,11 @@ effect Wait {
   suspend fn wait() -> Int
 }
 
-## Waits for a Deferred that nothing completes.
+## Waits for a Queue that nothing completes.
 handler Parked: Wait {
   fn wait() {
     print("parked")
-    with d = Deferred[Int] { d.await() }
+    with d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
   }
 }
 

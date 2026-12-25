@@ -991,7 +991,7 @@ fn tests_run_stateful_handlers() {
         (
             "app/src/main.emel",
             r##"import Std.Console.{Console, SystemConsole}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 error Down
 
@@ -1018,7 +1018,7 @@ handler Broken: Wait {
 }
 
 handler Stuck: Wait {
-  fn forever() { (use Deferred[()]).await() }
+  fn forever() { (use Queue[()]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 fn main() {}
@@ -1035,7 +1035,7 @@ fn init_fails() {
 
 @test
 fn stuck() {
-  with SystemConsole, Pool, Deferred[()], Stuck { (use Wait).forever() }
+  with SystemConsole, Pool, Queue[()](capacity: 1), Stuck { (use Wait).forever() }
 }
 "##,
         ),
@@ -1062,7 +1062,7 @@ fn stuck() {
             (
                 "stuck".to_owned(),
                 TestOutcome::Defect(
-                    "deadlock\nnote: the body waits in `await` of `Deferred[()]`".into()
+                    "deadlock\nnote: the body waits in `take` of `Queue[()]`".into()
                 )
             ),
         ]
@@ -1477,19 +1477,19 @@ fn an_attempt_after_a_stalled_test_catches_a_defect() {
             "app/src/main.emel",
             r#"import Std.Exit.{Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Parked: Wait {
-  fn wait() { (use Deferred[Int]).await() }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 @test
 fn stalls() -> () uses { Async } {
-  with Deferred[Int], Parked { _ = (use Wait).wait() }
+  with Queue[Int](capacity: 1), Parked { _ = (use Wait).wait() }
 }
 
 @test
@@ -1516,7 +1516,7 @@ fn catches() -> () uses { Async } {
         );
         let stalled = match target {
             Target::Wasm => "interrupted",
-            _ => "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`",
+            _ => "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`",
         };
         assert_eq!(
             out,

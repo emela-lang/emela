@@ -1,6 +1,6 @@
-# A Deferred that no one fills, awaited where R is Immediate (issue #942). No other task can
+# A Queue that no one fills, awaited where R is Immediate (issue #942). No other task can
 # fill it, so the wait is exhausted at once, and the releases run before the defect ends the program.
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -20,8 +20,8 @@ handler Res: Name {
 }
 
 fn wait() -> Int {
-  with Res, d = Deferred {
-    d.await()
+  with Res, d = Queue(capacity: 1) {
+    d.take() escape { QueueClosed -> panic("closed") }
   }
 }
 

@@ -110,7 +110,7 @@ fn nap(ms: Int) -> Int uses { Clock } {
 
 fn main() -> () uses { Async } {
   with Instant {
-    total = with tasks = Task.Group {
+    total = with tasks = Tasks {
       a = tasks.start(|| nap(1))
       nap(2) + a.join()
     }
@@ -118,7 +118,7 @@ fn main() -> () uses { Async } {
   }
 }
 "##;
-    let c = to_c(&format!("import Std.Task.{{Task}}\n{PRELUDE}{src}"))
+    let c = to_c(&format!("import Std.Task.{{Task, Tasks}}\n{PRELUDE}{src}"))
         .unwrap_or_else(|e| panic!("{e:#?}"))
         .main;
     insta::assert_snapshot!(c);

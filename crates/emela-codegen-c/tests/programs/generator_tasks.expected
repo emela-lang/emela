@@ -1,0 +1,25 @@
+exit: 0
+--- stdout
+end c
+end a
+["ab", "c", "a"]
+end first
+race first
+end ok
+timeout None Some("ok")
+end y
+end x
+both ("x", "y")
+end q
+end p
+all ["p", "q"]
+end f
+race boom
+Some("") None False
+end stop
+stopped True True
+closed
+end 3
+end 1
+permits ["3", "1"]
+--- stderr

@@ -2,7 +2,7 @@
 import Std.Generator.{Generator, Yield}
 import Std.Clock.{Clock, SystemClock}
 import Std.Task
-import Std.Task.{Task}
+import Std.Task.{Tasks}
 
 error Bad(n: Int) derive Show
 
@@ -21,7 +21,7 @@ effect Named { fn name() -> String }
 # `yield` gets the input of the `next` after the one that returned its value.
 fn order() -> () uses { Clock, Async, Io } {
   with g = Generator(|first: String| {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       c <- Clock
       a = tasks.start(|| {
         x = yield "a1"
@@ -62,7 +62,7 @@ fn order() -> () uses { Clock, Async, Io } {
 # A task that does not yield goes on while the generator is stopped.
 fn beside() -> () uses { Clock, Async, Io } {
   with g = Generator(|_: ()| {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       c <- Clock
       t = tasks.start(|| {
         c.sleep(5)
@@ -93,7 +93,7 @@ fn callers() -> () uses { Clock, Async, Io } {
     c.sleep(5)
     (x, y)
   }) {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       hs = [1, 2, 3, 4].map(
         |i| tasks.start(|| {
           r = g.next(i * 10)
@@ -109,7 +109,7 @@ fn callers() -> () uses { Clock, Async, Io } {
 # A task yields while two calls wait.
 fn callers_and_tasks() -> () uses { Clock, Async, Io } {
   with g = Generator(|_: Int| {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       c <- Clock
       [1, 2, 3].map(
         |i| tasks.start(|| {
@@ -121,7 +121,7 @@ fn callers_and_tasks() -> () uses { Clock, Async, Io } {
       ).each(|h| h.join())
     }
   }) {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       [1, 2, 3, 4].map(
         |i| tasks.start(|| {
           r = g.next(i * 10)
@@ -229,7 +229,7 @@ fn stopped_task_ends() -> () uses { Clock, Async, Io } {
 # Closing interrupts the body and its tasks, whether they are stopped at a `yield` or run.
 fn closed() -> () uses { Clock, Async, Io } {
   for x <- {
-    with tasks = Task.Group, Res("body") {
+    with tasks = Tasks, Res("body") {
       c <- Clock
       tasks.start(|| {
         with Res("stopped task") { yield 1 }
@@ -248,7 +248,7 @@ fn closed() -> () uses { Clock, Async, Io } {
 # A task fails while the code of an inner generator is stopped: the scope outside unwinds when the
 # outer generator continues.
 fn inner_stopped() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
-  with tasks = Task.Group, Res("scope") {
+  with tasks = Tasks, Res("scope") {
     c <- Clock
     tasks.start(|| {
       c.sleep(5)

@@ -776,7 +776,7 @@ impl BodyInfer<'_> {
             } = w;
             let deps: Vec<Row> = deps.iter().map(|d| self.ctx.resolve_row(d)).collect();
             // The effects of items whose type arguments are inferred (`Holds(v: 41)`,
-            // `Task.Group`) are compared with the dependencies once solved, as the type checker
+            // `Tasks`) are compared with the dependencies once solved, as the type checker
             // matched them (`[effect.with]`, issue #1157).
             let entries: Vec<layer::Entry> = entries
                 .into_iter()

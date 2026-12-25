@@ -123,6 +123,28 @@ pub(crate) struct BodyTypes {
     pub(crate) layer_members: Vec<(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)>,
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
+    pub(crate) waiting_parts: Vec<WaitingPart>,
+    pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
+}
+
+/// An init or a release whose R is not Immediate, for [`crate::check::waiting_handlers`].
+pub(crate) struct WaitingPart {
+    pub(crate) handler: DefId,
+    /// Otherwise init.
+    pub(crate) release: bool,
+    /// Whether its body contains a call that may suspend.
+    pub(crate) waits: bool,
+    /// The `with` expressions in its body, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+}
+
+/// A body that must not suspend (E4303) and whose R is not Immediate, for
+/// [`crate::check::waiting_handlers`].
+pub(crate) struct NonSuspendingBody {
+    /// The `with` expressions in it, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+    /// E4303 for the body, without the call.
+    pub(crate) kind: DiagnosticKind,
 }
 
 /// A handler operation body ([`BodyInfer::infer_handler`]), used when computing E and R.
@@ -234,6 +256,8 @@ pub(crate) struct BodyInfer<'a> {
     init_opens: Vec<(DefId, ExprId)>,
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
+    waiting_parts: Vec<WaitingPart>,
+    non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
@@ -486,6 +510,8 @@ impl<'a> BodyInfer<'a> {
             init_opens: Vec::new(),
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
+            waiting_parts: Vec::new(),
+            non_suspending_bodies: Vec::new(),
             in_init: None,
             let_values: FxHashMap::default(),
             deferred: Vec::new(),
@@ -1082,6 +1108,8 @@ impl<'a> BodyInfer<'a> {
             layer_ty_args,
             layer_members,
             layer_cap_args,
+            waiting_parts: self.waiting_parts,
+            non_suspending_bodies: self.non_suspending_bodies,
         }
     }
 
@@ -1229,7 +1257,7 @@ impl<'a> BodyInfer<'a> {
                 });
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use TaskGroup`, `[task.group]`); they are
+            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
             // inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),

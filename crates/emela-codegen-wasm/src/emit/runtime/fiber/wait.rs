@@ -4,26 +4,6 @@ use super::*;
 
 // ---- waits ----
 
-/// Emits the head/tail slot offsets of the wait's target into locals `h` and `t`.
-pub(super) fn target_slots(b: &mut Builder<'_>, ins: &mut InstructionSink, w: u32, h: u32, t: u32) {
-    // A Deferred keeps its waiter list at D_WHEAD/D_WTAIL; a fiber at F_WHEAD/F_WTAIL.
-    ldl(ins, w, W_KIND);
-    c(ins, WK_DEFERRED);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    c(ins, D_WHEAD as i32);
-    ins.local_set(h);
-    c(ins, D_WTAIL as i32);
-    ins.local_set(t);
-    ins.else_();
-    c(ins, F_WHEAD as i32);
-    ins.local_set(h);
-    c(ins, F_WTAIL as i32);
-    ins.local_set(t);
-    ins.end();
-    let _ = b;
-}
-
 /// `fb_wait_new(kind, repr) -> Ref`: a new wait, not yet registered or suspended.
 pub(super) fn wait_new(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const W: u32 = 2;
@@ -47,21 +27,14 @@ pub(super) fn wait_new(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     g(ins, W);
 }
 
-/// `fb_watch_add(target, w)`: add a wait to a fiber's or a Deferred's list of waiters.
-pub(super) fn watch_add(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+/// `fb_watch_add(target, w)`: add a wait to a fiber's list of waiters.
+pub(super) fn watch_add(_b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const T: u32 = 2;
-    const HEAD: u32 = 3;
-    const TAIL: u32 = 4;
     const TAILV: u32 = 5;
     g(ins, 0);
     ins.local_set(T);
-    target_slots(b, ins, 1, HEAD, TAIL);
     stl(ins, 1, W_TARGET, 0);
-    // `head`/`tail` are offsets from the target's record, held as the local values.
-    g(ins, T);
-    g(ins, TAIL);
-    ins.i32_add();
-    ins.i32_load(mem(0, 4));
+    ldl(ins, T, F_WTAIL);
     ins.local_set(TAILV);
     stl(ins, 1, W_TPREV, TAILV);
     st_const(ins, 1, W_TNEXT, 0);
@@ -69,17 +42,9 @@ pub(super) fn watch_add(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     stl(ins, TAILV, W_TNEXT, 1);
     ins.else_();
-    g(ins, T);
-    g(ins, HEAD);
-    ins.i32_add();
-    g(ins, 1);
-    ins.i32_store(mem(0, 4));
+    stl(ins, T, F_WHEAD, 1);
     ins.end();
-    g(ins, T);
-    g(ins, TAIL);
-    ins.i32_add();
-    g(ins, 1);
-    ins.i32_store(mem(0, 4));
+    stl(ins, T, F_WTAIL, 1);
     ldl(ins, 1, W_FLAGS);
     c(ins, WF_TARGET);
     ins.i32_or();
@@ -88,10 +53,8 @@ pub(super) fn watch_add(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 }
 
 /// `fb_watch_remove(w)`: take a wait out of its target's list.
-pub(super) fn watch_remove(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+pub(super) fn watch_remove(_b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const T: u32 = 2;
-    const HEAD: u32 = 3;
-    const TAIL: u32 = 4;
     const PREV: u32 = 5;
     const NEXT: u32 = 6;
     ldl(ins, 0, W_FLAGS);
@@ -103,7 +66,6 @@ pub(super) fn watch_remove(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.end();
     ldl(ins, 0, W_TARGET);
     ins.local_set(T);
-    target_slots(b, ins, 0, HEAD, TAIL);
     ldl(ins, 0, W_TPREV);
     ins.local_set(PREV);
     ldl(ins, 0, W_TNEXT);
@@ -112,21 +74,13 @@ pub(super) fn watch_remove(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     stl(ins, PREV, W_TNEXT, NEXT);
     ins.else_();
-    g(ins, T);
-    g(ins, HEAD);
-    ins.i32_add();
-    g(ins, NEXT);
-    ins.i32_store(mem(0, 4));
+    stl(ins, T, F_WHEAD, NEXT);
     ins.end();
     g(ins, NEXT);
     ins.if_(BlockType::Empty);
     stl(ins, NEXT, W_TPREV, PREV);
     ins.else_();
-    g(ins, T);
-    g(ins, TAIL);
-    ins.i32_add();
-    g(ins, PREV);
-    ins.i32_store(mem(0, 4));
+    stl(ins, T, F_WTAIL, PREV);
     ins.end();
     ldl(ins, 0, W_FLAGS);
     c(ins, -1 - WF_TARGET);

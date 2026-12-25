@@ -136,13 +136,13 @@ fn outcomes(name: &str, src: &str) -> Option<[Outcome; 3]> {
 /// A release that fails while the defect of an exhaustion unwinds is a note of that defect. On WASM
 /// the defect of the release replaces the interruption.
 const RELEASE_DEFECT: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Deferred[Int]).await() }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 effect Name {
@@ -161,7 +161,7 @@ handler Res: Name {
 
 fn main() -> () uses { Async } {
   with Res {
-    with Deferred[Int], Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("body #{(use Wait).wait()}")
     }
   }
@@ -172,7 +172,7 @@ fn main() -> () uses { Async } {
 /// A release that suspends: it was rejected when the release could not
 /// suspend (spec 11.4).
 const RELEASE_SUSPENDS: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 effect Tick {
   suspend fn tick() -> Int
 }
@@ -186,7 +186,7 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Deferred[Int]).await() }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 effect Name {
@@ -205,7 +205,7 @@ handler Res: Name {
 fn main() -> () uses { Async } {
   with Ticks {
     with Res {
-      with Deferred[Int], Ignores {
+      with Queue[Int](capacity: 1), Ignores {
         dbg("body #{(use Wait).wait()}")
       }
     }
@@ -218,13 +218,13 @@ fn main() -> () uses { Async } {
 /// A stalled run with a suspended operation implementation: the implementation's releases are
 /// inside the caller's, so they run first (spec 14.2, 14.5).
 const NESTED_RELEASES: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Deferred[Int]).await() }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 effect Go {
@@ -267,7 +267,7 @@ fn caller() -> Int uses { Go, Io } {
 }
 
 fn main() -> () uses { Async } {
-  with Deferred[Int], Ignores {
+  with Queue[Int](capacity: 1), Ignores {
     with Slow {
       dbg("main got #{caller()}")
     }
@@ -282,7 +282,7 @@ fn a_release_defect_while_a_defect_unwinds_is_a_note() {
         "release-defect",
         RELEASE_DEFECT,
         "\"release res\"\n",
-        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\nnote: the release of handler Res also failed: division by zero\n",
+        "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\nnote: the release of handler Res also failed: division by zero\n",
         (101, "defect: division by zero\n"),
     );
 }
@@ -293,7 +293,7 @@ fn a_release_that_suspends_runs() {
         "release-suspends",
         RELEASE_SUSPENDS,
         "\"release res\"\n\"tick 1\"\n",
-        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
         (130, "interrupted\n"),
     );
 }
@@ -304,7 +304,7 @@ fn releases_run_from_the_inside() {
         "nested-releases",
         NESTED_RELEASES,
         "\"impl body\"\n\"release inner\"\n\"release outer\"\n",
-        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
         (130, "interrupted\n"),
     );
 }
@@ -456,7 +456,7 @@ fn an_implementation_resumes_more_than_once_on_the_real_clock() {
 /// 14.5), and the implementation is inside the caller's continuation, so `inner`'s release runs
 /// before `main`'s (spec 14.2). The parked cascade of the sleep must not be unwound ahead of it.
 const SYNC_AFTER_PARK: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -480,7 +480,7 @@ effect Tag {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    with d = Deferred[Int] { d.await() }
+    with d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
   }
 }
 
@@ -534,7 +534,7 @@ fn a_sync_suspension_after_a_park_unwinds_from_the_inside() {
         "sync-after-park",
         SYNC_AFTER_PARK,
         "\"woke\"\n\"waiting\"\n\"release inner\"\n\"release main\"\n",
-        "defect: deadlock\nnote: the body waits in `await` of `d`\n",
+        "defect: deadlock\nnote: the body waits in `take` of `d`\n",
         (130, "interrupted\n"),
     );
 }
@@ -544,7 +544,7 @@ fn a_sync_suspension_after_a_park_unwinds_from_the_inside() {
 /// every waiting continuation is unwound, including `go`'s caller, so `main`'s release runs
 /// (spec 14.5). `go` must stay in the chain behind the new cascade.
 const CASCADE_AFTER_RESUME: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -571,7 +571,7 @@ handler Dropping: Ping {
   fn ping() {
     (use Clock).sleep(5)
     dbg("ping waits")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -589,7 +589,7 @@ fn main() {
   State.run(start, || {
     with TestClock {
       with MainRes {
-        with Deferred[Int], Dropping, Retrying {
+        with Queue[Int](capacity: 1), Dropping, Retrying {
           dbg("go #{(use Retry).go()}")
         }
       }
@@ -605,7 +605,7 @@ fn a_cascade_after_a_resume_keeps_the_outer_operation() {
         "cascade-after-resume",
         CASCADE_AFTER_RESUME,
         "\"go woke\"\n\"ping waits\"\n\"release main\"\n",
-        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
         (130, "interrupted\n"),
     );
 }
@@ -615,7 +615,7 @@ fn a_cascade_after_a_resume_keeps_the_outer_operation() {
 /// the end. A pause that was queued as the main continuation would end the run at the
 /// implementation's end and silently drop the rest of `main`.
 const YIELD_INSIDE_IMPLEMENTATION: &str = r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -652,7 +652,7 @@ handler Retrying: Retry {
 fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       with TestClock {
         with Ticks, Retrying {
           dbg("go #{(use Retry).go()}")
@@ -688,10 +688,10 @@ fn a_fairness_yield_inside_an_implementation_keeps_the_caller() {
 
 /// A wake queued before a scope body returns does not deliver its value to an interrupted child
 /// (spec 11.4): the finish of the body interrupts the child, and the queued job delivers the
-/// interruption instead of resuming the child's continuation.
+/// interruption instead of resuming the child's continuation. The body joins `t` before the child
+/// does, so it continues first.
 const WAKE_BEFORE_SCOPE_CLOSE: &str = r#"
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -700,18 +700,19 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      v = with d = Deferred {
-        with tasks = Task.Group {
-          h = tasks.start(|| {
-            n = d.await()
-            dbg("child got #{n}")
-            n
-          })
+      v = with tasks = Tasks {
+        t = tasks.start(|| {
           (use Clock).sleep(10)
-          d.complete(5)
-          dbg("body returns")
-          1
-        }
+          5
+        })
+        h = tasks.start(|| {
+          n = t.join()
+          dbg("child got #{n}")
+          n
+        })
+        t.join()
+        dbg("body returns")
+        1
       }
       dbg("scope #{v}")
     }
@@ -734,11 +735,60 @@ fn a_queued_wake_delivers_a_pending_interruption() {
     );
 }
 
+/// A value given to a waiting `take` has left the Queue, so the child gets it even when the body
+/// interrupts the child before the queued job runs; the interruption comes at its next wait.
+const GIVEN_BEFORE_SCOPE_CLOSE: &str = r#"
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.State.{State}
+
+fn main() {
+  start = Instant.from_unix_milliseconds(Int64.from_int(0))
+  State.run(start, || {
+    with TestClock {
+      v = with q = Queue(capacity: 1) {
+        with tasks = Tasks {
+          h = tasks.start(|| {
+            n = q.take() escape { QueueClosed -> panic("closed") }
+            dbg("child got #{n}")
+            (use Clock).sleep(10)
+            dbg("not reached")
+            n
+          })
+          (use Clock).sleep(10)
+          q.try_offer(5)
+          dbg("body returns")
+          1
+        }
+      }
+      dbg("scope #{v}")
+    }
+  })
+}
+"#;
+
+#[test]
+fn a_value_given_by_a_queue_is_not_lost_to_an_interruption() {
+    let Some(outcome) = compare("given-before-scope-close", GIVEN_BEFORE_SCOPE_CLOSE) else {
+        return;
+    };
+    assert_eq!(
+        outcome,
+        (
+            0,
+            String::new(),
+            "\"body returns\"\n\"child got 5\"\n\"scope 1\"\n".to_owned()
+        )
+    );
+}
+
 /// Interrupting a task unwinds every implementation it is nested in, innermost first (spec
 /// 14.5): the inner implementation's sleep is abandoned with the outer one, so its continuation
 /// does not run after the scope ends.
 const NESTED_IMPLEMENTATIONS_INTERRUPTED: &str = r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -773,8 +823,8 @@ fn main() -> () uses { Async } {
   State.run(start, || {
     with TestClock {
       with CallingOuter, SlowInner {
-        with tasks = Task.Group {
-          with stop = Task.Group {
+        with tasks = Tasks {
+          with stop = Tasks {
             stop.start(|| (use Outer).outer())
             (use Clock).sleep(20)
             (use Clock).sleep(30)

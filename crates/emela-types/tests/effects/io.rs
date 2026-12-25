@@ -388,7 +388,7 @@ fn reaches(f: fn() -> Int uses { Io }, @borrowed g: fn() -> Int) -> Int
 #[test]
 fn tasks_that_reach_the_host() {
     insta::assert_snapshot!(render_effects(&format!(
-        r#"import Std.Task.{{Spawn, Task}}
+        r#"import Std.Task.{{Spawn, Task, Tasks}}
 {RANDOM}
 fn small() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{
   spawn <- Spawn
@@ -405,7 +405,7 @@ fn enough() -> () uses {{ Spawn[{{}}, {{ Async, Io }}] }} {{
 }}
 
 fn grouped() -> () uses {{ Async }} {{
-  with g = Task.Group {{
+  with g = Tasks {{
     _ = g.start(|| roll())
   }}
 }}

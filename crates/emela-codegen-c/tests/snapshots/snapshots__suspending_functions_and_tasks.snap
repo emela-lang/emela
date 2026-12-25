@@ -48,7 +48,7 @@ static const em_desc em_d4 = {EM_KIND_FIELDS, 5, 0, -1, "nap", NULL, em_r4};
 static const uint8_t em_r5[] = {0, 1, 1};
 static const em_desc em_d5 = {EM_KIND_FIELDS, 3, 0, -1, "main", NULL, em_r5};
 static const uint8_t em_r6[] = {0, 1};
-static const em_desc em_d6 = {EM_KIND_FIELDS, 2, 0, -1, "Group", NULL, em_r6};
+static const em_desc em_d6 = {EM_KIND_FIELDS, 2, 0, -1, "Tasks", NULL, em_r6};
 static const uint8_t em_r7[] = {0};
 static const em_desc em_d7 = {EM_KIND_FIELDS, 1, 0, -1, "main", NULL, em_r7};
 static struct { em_hdr hdr; em_word fn; } em_k1 = {EM_STATIC_HDR(&em_d7), {.fn = (em_fnptr)e6_main_closure0_closure1}};

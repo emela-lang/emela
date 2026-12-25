@@ -86,6 +86,16 @@ fn exhaustion() {
     ));
 }
 
+/// Tasks started in a body are joined, fail and are closed across its steps, also when the `for`
+/// is in a function that does not suspend (`[task.group]`).
+#[test]
+fn task_steps() {
+    insta::assert_snapshot!(run_js(
+        "task_steps",
+        include_str!("generators/task_steps.emel")
+    ));
+}
+
 #[test]
 fn from_list() {
     insta::assert_snapshot!(run_js("list", include_str!("generators/from_list.emel")));

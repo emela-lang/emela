@@ -68,7 +68,6 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Tcp", include_str!("../lib/std/tcp.emel")),
     ("Std.Platform", include_str!("../lib/std/platform.emel")),
     ("Std.Cause", include_str!("../lib/std/cause.emel")),
-    ("Std.Deferred", include_str!("../lib/std/deferred.emel")),
     ("Std.Semaphore", include_str!("../lib/std/semaphore.emel")),
     ("Std.Queue", include_str!("../lib/std/queue.emel")),
     ("Std.Generator", include_str!("../lib/std/generator.emel")),

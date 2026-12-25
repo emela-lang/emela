@@ -56,6 +56,17 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["suspend_external"],
     },
+    // `Tasks` whose tasks have an Immediate R run inside a function that does not suspend
+    // (`[task.group]`), which needs a run nested in the program's.
+    Skipped {
+        feature: "tasks in a function that does not suspend",
+        reason: "a group in place needs a run of its own",
+        expected_failures: &[
+            "opens a `Tasks` or `Background` where nothing suspends",
+            "does not support a `Tasks` or `Background` where nothing suspends",
+        ],
+        programs: &["task_join", "tasks_in_place", "tasks_in_suspending_copies"],
+    },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
     Skipped {
@@ -71,10 +82,10 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["interrupted"],
         programs: &[
             "attempt_interrupted",
-            "immediate_deferred_interrupted",
+            "exhaustion_group",
+            "immediate_queue_interrupted",
             "suspend_abandoned",
             "suspend_dropped",
-            "exhaustion_group",
             "exhaustion_immediate",
             "exhaustion_release",
             "exhaustion_std",

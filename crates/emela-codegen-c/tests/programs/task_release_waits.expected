@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
+"others run"
+"released with 5"
+"got 9 1"

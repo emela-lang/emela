@@ -1356,7 +1356,7 @@ layer Missing {
 /// The diagnostics of tasks (`[task]`, `[diag.list]`): importing `Std.Fiber` is E2004 with a help
 /// that names `Std.Task`; an effect that a task uses and that a with inside the body of its group
 /// provides is E4301 at the call of start, with the note and the help to provide it outside the
-/// group; a handler for TaskGroup or Spawn is E4003 naming the built-in handler that provides it.
+/// group; a handler for Tasks or Spawn is E4003 naming the built-in handler that provides it.
 #[test]
 fn task_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -1374,7 +1374,7 @@ fn task_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Task.{Task, TaskGroup, Spawn}
+            r#"import Std.Task.{Task, Tasks, Spawn}
 
 type User(name: String)
 
@@ -1386,7 +1386,7 @@ handler PostgresUsers: Users {
   fn find(id) { User(name: "alice") }
 }
 
-handler MyGroup: TaskGroup[{}, {}] {
+handler MyGroup: Tasks[{}, {}] {
   fn start(f) { todo() }
 }
 
@@ -1395,7 +1395,7 @@ handler MySpawn: Spawn[{}, {}] {
 }
 
 fn main() {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1404,7 +1404,7 @@ fn main() {
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1587,7 +1587,7 @@ pub fn ping() -> fn() -> () uses { External, Io } { || host_log("ping") }
                 "app/src/main.emel",
                 r#"import Log
 import Std.State.{State}
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 fn host_log(s: String) -> ()
@@ -1634,7 +1634,7 @@ effect Spawn {
 ## The task runs in the group of `main`, outside the handlers of Main.
 handler Spawner: Spawn {
   fn spawn() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| host_log("task"))
   }
 }
@@ -1658,7 +1658,7 @@ fn from_factory() -> () uses {} {
 }
 
 fn main() -> () uses { Async } {
-  with Task.Group {
+  with Tasks {
     with Spawner {
       s <- Spawn
       s.spawn()
@@ -1692,7 +1692,7 @@ fn external_effect_allowed() {
             ("app/Pome.toml", ""),
             (
                 "app/src/log.emel",
-                r##"import Std.Task.{Task}
+                r##"import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 pub fn host_log(s: String) -> ()
@@ -1772,7 +1772,7 @@ pub effect Spawn {
 
 pub handler Spawner: Spawn {
   fn spawn() {
-    with tasks = Task.Group {
+    with tasks = Tasks {
       _ = tasks.start(|| host_log("task"))
     }
     ()
@@ -1837,8 +1837,8 @@ fn handler_member_effect_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Deferred.{Deferred}
-import Std.Task.{TaskGroup}
+            r#"import Std.Queue.{Queue}
+import Std.Task.{Tasks}
 
 effect Query {
   fn query(sql: String) -> Int
@@ -1855,8 +1855,8 @@ effect Bad {
   handler OpenAsync(): Async
   handler OpenHost(): ProcessHost
   handler OpenExt(): External
-  handler OpenDef(): Deferred[Int]
-  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenDef(): Queue[Int]
+  handler OpenGroup(): Tasks[{}, {}]
   handler OpenMix(): Query + Audit
   handler OpenDup(): Query + Query
   handler OpenClash(): Query + Reader
@@ -1971,6 +1971,113 @@ fn main() -> () fails QueueClosed {
 "#,
         )],
         "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A `with` in the body of an operation declared with fn opens a handler that waits for a task or a
+/// Queue it was given, in its release or its init: E4303 at the item, also when another handler or a
+/// layer is in between. One whose task ends inside the operation is accepted.
+#[test]
+fn fn_operation_opens_a_handler_that_waits() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler Outer(task: Task[Int], q: use Queue[Int]): Total {
+  init(task: Task[Int], q: use Queue[Int]) { Self(task:, q:) }
+  fn total() {
+    a = with AtRelease(task: self.task) { 1 }
+    b = with Drains(q: self.q) { 1 }
+    c = with AtInit(self.q) { 1 }
+    d = with Nested(q: self.q) { 1 }
+    e = with Layered(self.q) { 1 }
+    a + b + c + d + e
+  }
+}
+
+handler InPlace: Total {
+  fn total() {
+    with tasks = Tasks {
+      with AtRelease(task: tasks.start(|| 1)) { 1 }
+    }
+  }
+}
+
+handler AtRelease(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { _ = self.task.join() }
+  fn total() { 1 }
+}
+
+handler Drains(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { _ = self.q.take() escape { QueueClosed -> 0 } }
+  fn total() { 1 }
+}
+
+handler AtInit(n: Int): Total {
+  init(q: use Queue[Int]) { Self(n: q.take() escape { QueueClosed -> 0 }) }
+  fn total() { self.n }
+}
+
+handler Nested(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { with Drains(q: self.q) { () } }
+  fn total() { 1 }
+}
+
+layer Layered(q: use Queue[Int]) { Drains(q:) }
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The old names of `Tasks`, `poll` and `Std.Deferred` (E2115), and join through a capability
+/// (E4409), as the user sees them.
+#[test]
+fn old_names_of_std() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/main.emel",
+                r#"import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task
+import Std.Task.{TaskGroup}
+
+fn through(tasks: use TaskGroup[{}, {}]) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn main() {
+  with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    d.complete(1)
+    q.try_offer(through(tasks))
+    q.poll()
+    ()
+  }
+}
+"#,
+            ),
+        ],
+        "app",
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));

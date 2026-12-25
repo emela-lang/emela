@@ -1,4 +1,4 @@
-//! Fibers, scopes, Deferred values and the run's scheduler (spec chapter 11, 14.5).
+//! Fibers, scopes and the run's scheduler (spec chapter 11, 14.5).
 //!
 //! This is the WASM counterpart of the C runtime's fiber machinery
 //! (`crates/emela-codegen-c/src/emela_runtime.c`), so that all targets switch fibers in the same
@@ -32,7 +32,6 @@
 
 pub(super) mod async_bridge;
 pub(in crate::emit) mod attempt;
-mod deferred;
 mod interrupt;
 pub(super) mod line;
 mod note;
@@ -42,13 +41,10 @@ pub(super) mod sched;
 mod scope;
 mod sleep;
 mod strand;
+mod task;
 mod wait;
 
 use super::*;
-use deferred::{
-    complete, deferred, deferred_await, fork, hold, interrupt_fiber, interrupt_here, join, poll,
-    unhold, yield_,
-};
 use interrupt::{
     deliver, fiber_of, interrupted_new, interrupting, is_interrupted, is_unwinding, pending_clear,
     pending_has, pending_push, pending_remove, scope_of, unwinds_has,
@@ -62,6 +58,7 @@ use scope::{
 };
 use sleep::{idle, sleep_start, test_sleep, wake_test};
 use strand::{cause_new, cause_string, finish, run_result, strand_end, watch_settle};
+use task::{fork, hold, interrupt_fiber, interrupt_here, join, unhold, yield_};
 use wait::{drop_wait, unlink_wait, wait_chain, wait_new, wait_wake, watch_add, watch_remove};
 
 use attempt::{CAUSE_DIE, CAUSE_FAIL};
@@ -132,16 +129,6 @@ const SF_BACKGROUND: i32 = 8;
 /// `fb_scope_interrupted` looks at the fiber instead.
 const SF_INTERRUPTED: i32 = 16;
 
-// ---- the Deferred record ----
-
-const D_FULL: u32 = HDR;
-const D_ISREF: u32 = HDR + 8;
-const D_WORD: u32 = HDR + 16; // i64
-const D_VAL: u32 = HDR + 24; // Ref
-const D_WHEAD: u32 = HDR + 32;
-const D_WTAIL: u32 = HDR + 40;
-const D_SLOTS: i32 = 6;
-
 // ---- the wait record ----
 
 pub(super) const W_CHAIN: u32 = HDR; // Ref: the continuation, once suspended
@@ -149,7 +136,7 @@ pub(super) const W_FIBER: u32 = HDR + 8; // Ref
 pub(super) const W_KIND: u32 = HDR + 16;
 pub(super) const W_VERB: u32 = HDR + 24;
 pub(super) const W_REPR: u32 = HDR + 32;
-pub(super) const W_TARGET: u32 = HDR + 40; // raw: the fiber, deferred or scope
+pub(super) const W_TARGET: u32 = HDR + 40; // raw: the fiber or scope
 pub(super) const W_PREV: u32 = HDR + 48; // raw: the run's list
 pub(super) const W_NEXT: u32 = HDR + 56;
 pub(super) const W_LIVE: u32 = HDR + 64;
@@ -159,7 +146,7 @@ pub(super) const W_AT: u32 = HDR + 88; // i64: the TestClock time a sleeper wait
 pub(super) const W_SEQ: u32 = HDR + 96;
 pub(super) const W_HPREV: u32 = HDR + 104;
 pub(super) const W_HNEXT: u32 = HDR + 112;
-/// raw: the target's (a fiber's or a Deferred's) list of waiters. The run's list uses
+/// raw: the target's (a fiber's) list of waiters. The run's list uses
 /// `W_PREV`/`W_NEXT`, so a wait in both does not overwrite either list.
 pub(super) const W_TPREV: u32 = HDR + 120;
 pub(super) const W_TNEXT: u32 = HDR + 128;
@@ -171,7 +158,6 @@ const W_SLOTS: i32 = 18;
 
 /// What a wait waits for.
 pub(super) const WK_FIBER: i32 = 0; // join of a task
-pub(super) const WK_DEFERRED: i32 = 1;
 pub(super) const WK_PAUSE: i32 = 2; // a fairness yield
 pub(super) const WK_CLOSER: i32 = 3; // a scope waiting for its children
 pub(super) const WK_HOST: i32 = 5; // a host timer
@@ -268,7 +254,6 @@ pub(crate) struct Plan {
     pub(crate) live_waits: u32,
     pub(crate) fiber_desc: u32,
     pub(crate) scope_desc: u32,
-    pub(crate) deferred_desc: u32,
     pub(crate) waiter_desc: u32,
     pub(crate) node_desc: u32,
     pub(crate) job_desc: u32,
@@ -289,6 +274,7 @@ pub(crate) struct Plan {
     pub(crate) scope_body_desc: u32,
     pub(crate) scope_close_desc: u32,
     pub(crate) msg_scope_fork: u32,
+    pub(crate) msg_scope_sync: u32,
     pub(crate) note_background: u32,
     pub(crate) note_other: u32,
     /// The Semaphores and Queues (`runtime::fiber::line`).
@@ -362,22 +348,6 @@ pub(super) const FUNCS: &[Sig] = &[
         &[ValType::I32],
     ),
     ("fb_join", &[ValType::I32, ValType::I32], &[ValType::I64]),
-    ("fb_deferred", &[], &[ValType::I32]),
-    (
-        "fb_complete",
-        &[ValType::I32, ValType::I64, ValType::I32],
-        &[ValType::I32],
-    ),
-    (
-        "fb_deferred_await",
-        &[ValType::I32, ValType::I32],
-        &[ValType::I64],
-    ),
-    (
-        "fb_poll",
-        &[ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-        &[ValType::I32],
-    ),
     ("fb_yield", &[ValType::I32], &[]),
     ("fb_hold", &[], &[]),
     ("fb_unhold", &[], &[]),
@@ -523,10 +493,6 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fb_scope" => vec![(6, ValType::I32), (1, ValType::I64)],
         "fb_fork" => i32s(7),
         "fb_join" => vec![(5, ValType::I32), (1, ValType::I64)],
-        "fb_deferred" => i32s(1),
-        "fb_complete" => vec![(5, ValType::I32), (1, ValType::I64)],
-        "fb_deferred_await" => i32s(6),
-        "fb_poll" => i32s(7),
         "fb_yield" => i32s(5),
         "fb_hold" | "fb_unhold" => i32s(1),
         "fb_interrupt_here" => i32s(1),
@@ -645,15 +611,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         refs: vec![false, false, false, true, false, false, false],
         stride: 0,
     });
-    let deferred_desc = b.desc(DescKey {
-        kind: 0,
-        tag: 0,
-        enum_id: -1,
-        name: "Deferred".to_owned(),
-        show: None,
-        refs: vec![false, false, false, true, false, false],
-        stride: 0,
-    });
     let waiter_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -706,7 +663,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         kind: 0,
         tag: 0,
         enum_id: -1,
-        name: "Task.Group".to_owned(),
+        name: "Tasks".to_owned(),
         show: None,
         refs: vec![false, false, true, true, false],
         stride: 0,
@@ -715,7 +672,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         kind: 0,
         tag: 0,
         enum_id: -1,
-        name: "Task.Group".to_owned(),
+        name: "Tasks".to_owned(),
         show: None,
         // Slots 0..7. Slot 6 is `RESVAL`: it shares its word with the high half of the i64
         // `WORD` in slot 5, and only one of the two is live (the body's representation chooses).
@@ -760,7 +717,11 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         0
     };
     let msg = |b: &mut Builder<'_>, s: &[u8]| b.string_literal(s);
-    let msg_scope_fork = msg(b, b"task group was used after it closed");
+    let msg_scope_fork = msg(b, b"tasks were used after they closed");
+    let msg_scope_sync = msg(
+        b,
+        b"target `wasm` does not support a `Tasks` or `Background` where nothing suspends yet",
+    );
     let note_background = msg(
         b,
         b"\nnote: the release of handler Task.Background also failed: ",
@@ -805,7 +766,6 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         wait_set: cells[17],
         fiber_desc,
         scope_desc,
-        deferred_desc,
         waiter_desc,
         node_desc,
         job_desc,
@@ -820,6 +780,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         scope_body_desc,
         scope_close_desc,
         msg_scope_fork,
+        msg_scope_sync,
         note_background,
         note_other,
         line,
@@ -844,10 +805,6 @@ pub(super) fn emit(b: &mut Builder<'_>, name: &str, ins: &mut InstructionSink) -
         "fb_scope" => scope(b, ins),
         "fb_fork" => fork(b, ins),
         "fb_join" => join(b, ins),
-        "fb_deferred" => deferred(b, ins),
-        "fb_complete" => complete(b, ins),
-        "fb_deferred_await" => deferred_await(b, ins),
-        "fb_poll" => poll(b, ins),
         "fb_yield" => yield_(b, ins),
         "fb_hold" => hold(b, ins),
         "fb_unhold" => unhold(b, ins),

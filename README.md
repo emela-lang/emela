@@ -399,7 +399,7 @@ each with its host handler (`SystemConsole`, `SystemClock`, `SystemRandom`,
 `SystemStdin`, `SystemStdout`, `SystemStderr`), the layer `Std.Platform.Platform` that bundles the ones every
 host has (`SystemConsole`, `SystemClock`, `SystemRandom`, `SystemHttp`), the
 layer `Std.Process.Process` that adds the ones that need a process,
-`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Deferred`, the values
+`Std.State`, `Std.Task`, `Std.Exit`, `Std.Cause`, `Std.Queue`, `Std.Semaphore`, the values
 `Std.Map`, `Std.Set`, `Std.Array`, `Std.Bytes`, `Std.Dynamic`, `Std.Shape`,
 `Std.Json`, `Std.Path`, `Std.Instant` and `Std.Duration`, and
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
@@ -440,12 +440,12 @@ recorded.
 
 Tasks run concurrently on one thread and switch only where a call may
 suspend. A task starts only through the capability of a with item that bounds
-its lifetime: `Task.Group` for tasks whose results are awaited, and
+its lifetime: `Tasks` for tasks whose results are awaited, and
 `Task.Background` for tasks whose results are not. A failing task of a group
 interrupts its siblings, and the error reaches the with; a background waits
 for its tasks and passes their failures to `on_failure`. `Task.both`,
 `Task.map`, `Task.all`, `Task.race` and `Task.timeout` are built on
-`Task.Group`, so a group is needed only for the shapes they do not cover. This
+`Tasks`, so a group is needed only for the shapes they do not cover. This
 is [`examples/tasks`](examples/tasks), where `fetch(id, ms)` sleeps for `ms`
 and prints `fetched <id>`:
 
@@ -463,7 +463,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Task.Group {
+    failed = with tasks = Tasks {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"

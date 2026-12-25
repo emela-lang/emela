@@ -1,5 +1,5 @@
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -34,16 +34,16 @@ fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick, Io } {
 
 fn main() -> () uses { Async } {
   with Ticks {
-    total = with d = Deferred {
-      with tasks = Task.Group {
+    total = with d = Queue(capacity: 1) {
+      with tasks = Tasks {
         a = tasks.start(|| count("a", 0, 40000, 2500))
         b = tasks.start(|| count("b", 0, 30000, 2500))
         c = tasks.start(|| count("c", 0, 5000, 1000))
         tasks.start(|| {
           count("d", 0, 20000, 5000)
-          d.complete("done")
+          d.try_offer("done")
         })
-        print("body #{d.await()}")
+        print("body #{d.take() escape { QueueClosed -> panic("closed") }}")
         a.join() + b.join() + c.join()
       }
     }

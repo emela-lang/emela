@@ -14,7 +14,7 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
       runtime unhold()
     }
   }
-  f%22: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%3: ref (fiber_scope)) [ev%0] {
+  f%23: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%3: ref (fiber_scope)) [ev%0] {
     f%8: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%4: ref (fn(evidence) -> any suspends)) [ev%0, s%3] {
       f%6: ref (fn() -> any suspends) = suspend closure() [g%4, ev%0] {
         t%5: ref (any) = call_indirect g%4(ev%0)!
@@ -23,24 +23,25 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
       t%7: ref (any) = fiber fork(s%3, f%6)
       return t%7
     }
-    h%9: ref (handler Std.Task.TaskGroup[_, _]) = handler Group: Std.Task.TaskGroup[_, _] { start: f%8 }
+    h%9: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%8 }
     f%11: ref (fn() -> Int ev) = closure(ev%10: ref (evidence)) [] {
       return 1
     }
-    f%15: ref (fn(evidence) -> Int) = closure(ev%12: ref (evidence)) [h%9, f%11] {
-      t%13: ref (evidence) = ev_extend(ev%12, [Std.Task.TaskGroup[_, _]: h%9])
-      t%14: i32 (Int) = call_indirect f%11(t%13)
-      return t%14
+    f%12: ref (fn() -> Int suspends ev) = coerce f%11
+    f%16: ref (fn(evidence) -> Int suspends) = suspend closure(ev%13: ref (evidence)) [h%9, f%12] {
+      t%14: ref (evidence) = ev_extend(ev%13, [Std.Task.Tasks[_, _]: h%9])
+      t%15: i32 (Int) = call_indirect f%12(t%14)!
+      return t%15
     }
-    f%19: ref (fn(evidence) -> any) = closure(x%16: ref (evidence)) [f%15] {
-      r%17: i32 (Int) = call_indirect f%15(x%16)
-      a%18: ref (any) = coerce r%17
-      return a%18
+    f%20: ref (fn(evidence) -> any suspends) = suspend closure(x%17: ref (evidence)) [f%16] {
+      r%18: i32 (Int) = call_indirect f%16(x%17)!
+      a%19: ref (any) = coerce r%18
+      return a%19
     }
-    a%20: ref (Std.Task.Task[Int]) = call_op h%9.Std.Task.TaskGroup[_, _]#start(f%19)
-    t%21: i32 (Int) = fiber join(a%20)!
-    return t%21
+    a%21: ref (Std.Task.Task[Int]) = call_op h%9.Std.Task.Tasks[_, _]#start(f%20)
+    t%22: i32 (Int) = fiber join(a%21)!
+    return t%22
   }
-  t%23: i32 (Int) = fiber scope(f%22)!
-  return t%23
+  t%24: i32 (Int) = fiber scope(f%23)!
+  return t%24
 }

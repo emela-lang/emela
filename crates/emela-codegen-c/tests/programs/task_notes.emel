@@ -1,4 +1,4 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -12,12 +12,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -49,9 +49,9 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     caught = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           spin(10)
           fail Boom
@@ -61,7 +61,7 @@ fn main() -> () uses { Async } {
       }
     })
     print(show(caught))
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| {
         spin(10)
         panic("first")

@@ -1,5 +1,5 @@
 import Std.Queue.{Queue, QueueClosed}
-import Std.Task
+import Std.Task.{Tasks}
 
 effect IntSink {
   suspend fn put_int(message: Int) -> () fails QueueClosed
@@ -97,8 +97,8 @@ fn through_members(c: use Counter) {
 
 fn apply[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
 
-fn main() -> () fails QueueClosed {
-  with q = Queue[Int](capacity: 1), group = Task.Group {
+fn main() -> () fails QueueClosed uses { Async, Io } {
+  with q = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| fill(q))
     a = q.take()
     b = q.take()

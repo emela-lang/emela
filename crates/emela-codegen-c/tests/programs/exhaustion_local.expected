@@ -9,7 +9,7 @@ note: the body waits in `join`
 note: a task waits in `take` of `Queue[Int]`
 note: a task waits in `Permits` of `sem`
 many: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 note: a task waits in `offer` of `q`
 note: a task waits in `offer` of `q`
 note: a task waits in `offer` of `q`
@@ -22,13 +22,13 @@ note: a task waits in `offer` of `q`
 note: and 2 more tasks wait
 stuck: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 slept
 inner: 20
 outside: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 note: a task waits in `take` of `q`
 offered: 7
 released around

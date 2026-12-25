@@ -6,7 +6,7 @@
 
 import Std.Clock.{Clock}
 import Std.Console.{Console}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Process.{Args, Process, Stderr, Stdout}
 
 effect Guard {
@@ -41,7 +41,7 @@ fn main() -> () uses { Async } {
       Some(how) -> how
       None      -> "stdout"
     }
-    with tasks = Task.Group {
+    with tasks = Tasks {
       clock <- Clock
       tasks.start(|| with Released { clock.sleep(600000) })
       # Lets the task start and enter its `with` before the writes, which never suspend.

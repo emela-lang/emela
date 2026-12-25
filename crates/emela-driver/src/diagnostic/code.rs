@@ -49,6 +49,9 @@ pub const CONST_CYCLE: &str = "E2113";
 /// A variant written unqualified or qualified by its module, whose name is a variant of two or
 /// more enums of that module (`[module.resolution]`).
 pub const AMBIGUOUS_VARIANT: &str = "E2114";
+/// A name of the bundled std by its old name, or Deferred, which Queue replaces (`[task.group]`,
+/// `[task.queue]`).
+pub const RENAMED_IN_STD: &str = "E2115";
 pub const SHADOWED_BY_TYPE_PARAM: &str = "W2101";
 pub const SHADOWS_PRELUDE: &str = "W2102";
 
@@ -221,6 +224,8 @@ pub const CAPABILITY_LEAK: &str = "E4405";
 pub const CAPABILITY_IN_OP_RESULT: &str = "E4406";
 pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
+/// The operation `join` of Tasks called through a capability (`[task.group]`).
+pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
 /// `[effect.use]`: `use E` written as an expression is deprecated.
 pub const DEPRECATED_USE: &str = "W4401";
 

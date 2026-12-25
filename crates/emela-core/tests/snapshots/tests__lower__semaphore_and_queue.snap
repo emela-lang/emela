@@ -64,7 +64,7 @@ export suspend fn main(ev%0: evidence) -> Int fails {
           try_offer: fn(x%15: String) -> Bool {
             fiber#try_offer(queue%11, x%15)
           }
-          poll: fn() -> Option[String] {
+          try_take: fn() -> Option[String] {
             fiber#queue_poll(queue%11)
           }
           size: fn() -> Int {
@@ -72,6 +72,9 @@ export suspend fn main(ev%0: evidence) -> Int fails {
           }
           close: fn() -> () {
             fiber#close(queue%11)
+          }
+          is_closed: fn() -> Bool {
+            fiber#is_closed(queue%11)
           }
           $cell: fn() -> Std.Queue.Queue[String] {
             queue%11

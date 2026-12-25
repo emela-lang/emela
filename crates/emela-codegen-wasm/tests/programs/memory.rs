@@ -727,10 +727,10 @@ fn short_lived_fibers_reuse_their_records() {
     run_limited(
         "memory-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -756,10 +756,10 @@ fn many_short_lived_fibers_keep_the_same_bound() {
     run_limited(
         "memory-many-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -785,13 +785,13 @@ fn suspended_children_reuse_their_records() {
     run_limited(
         "memory-suspended-fibers",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     hs = List.map(List.range(0, 20), |j| {
       tasks.start(|| {
         (use Clock).sleep(1)
@@ -830,7 +830,7 @@ fn a_failed_scope_releases_the_body_input() {
     run_limited(
         "memory-scope-body-failure",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Failure, Success}
 
 error Big(
@@ -846,8 +846,8 @@ error Big(
   j: String,
 )
 
-fn round(k: Int) -> () fails Big {
-  with tasks = Task.Group {
+fn round(k: Int) -> () fails Big uses { Async } {
+  with tasks = Tasks {
     h = tasks.start(|| 1)
     x = h.join()
     fail Big(a: "a", b: "b", c: "c", d: "d", e: "e", f: "f", g: "g", h: "h", i: "i", j: "j")
@@ -931,13 +931,13 @@ fn a_closing_scope_releases_its_closer_wait() {
     run_limited(
         "memory-scope-closer",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     h = tasks.start(|| {
       (use Clock).sleep(1)
       1
@@ -975,7 +975,7 @@ fn semaphores_and_queues_free_their_values_and_lines() {
     run_limited(
         "memory-semaphore-queue",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Queue.{Queue, QueueClosed}
 import Std.Semaphore.{Semaphore}
 
@@ -996,7 +996,7 @@ fn round(i: Int) -> Int uses { Async } {
       left.offer("also left #{i}")
       left.close()
     }
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| {
         List.range(0, 20).each(|j| q.offer("value #{i} #{j}"))
         q.close()

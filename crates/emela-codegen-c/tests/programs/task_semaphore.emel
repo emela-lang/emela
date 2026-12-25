@@ -1,7 +1,7 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Semaphore.{Semaphore}
 
 error Boom
@@ -10,12 +10,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -38,7 +38,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     # At most 2 of the 5 tasks hold a permit at once.
     ns = with s = Semaphore(permits: 2) {
       Task.map(
@@ -55,12 +55,12 @@ fn main() -> () uses { Async } {
 
     # First in, first out: a task that asks for more permits than are free makes the tasks
     # behind it wait, and try_with_permit does not go ahead of it.
-    with s = Semaphore(permits: 3), gate = Deferred {
-      with tasks = Task.Group {
+    with s = Semaphore(permits: 3), gate = Queue(capacity: 1) {
+      with tasks = Tasks {
         a = tasks.start(
           || Semaphore.with_permits(s, 2, || {
             dbg("a holds 2")
-            gate.await()
+            gate.take() escape { QueueClosed -> panic("closed") }
             dbg("a gives 2 back")
           }),
         )
@@ -68,7 +68,7 @@ fn main() -> () uses { Async } {
         c = tasks.start(|| Semaphore.with_permit(s, || dbg("c holds 1")))
         d = tasks.start(|| {
           dbg("try while b waits: #{Semaphore.try_with_permit(s, || 1)}, #{s.available()} free")
-          gate.complete(())
+          gate.try_offer(())
         })
         a.join()
         b.join()
@@ -86,40 +86,40 @@ fn main() -> () uses { Async } {
     }
 
     # The permits come back however f ends.
-    with s = Semaphore(permits: 1), started = Deferred {
+    with s = Semaphore(permits: 1), started = Queue(capacity: 1) {
       r = Semaphore.with_permit(s, || boom()) escape { Boom -> -1 }
       dbg("after an error: #{r}, #{s.available()} free")
       t = Semaphore.try_with_permit(s, || boom()) escape { Boom -> None }
       dbg("after an error in try: #{t}, #{s.available()} free")
       dbg(show(Exit.attempt(|| Semaphore.with_permit(s, || panic("broken")))))
       dbg("after a defect: #{s.available()} free")
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(
           || Semaphore.with_permit(s, || {
-            started.complete(())
+            started.try_offer(())
             spin(1000)
           }),
         )
-        started.await()
+        started.take() escape { QueueClosed -> panic("closed") }
         dbg("held: #{s.available()} free")
       }
       dbg("after an interruption: #{s.available()} free")
     }
 
     # A task interrupted while it waits leaves the line and takes no permit.
-    with s = Semaphore(permits: 2), gate = Deferred[()], ready = Deferred[()] {
-      with tasks = Task.Group {
-        tasks.start(|| Semaphore.with_permit(s, || gate.await()))
+    with s = Semaphore(permits: 2), gate = Queue[()](capacity: 1), ready = Queue[()](capacity: 1) {
+      with tasks = Tasks {
+        tasks.start(|| Semaphore.with_permit(s, || gate.take() escape { QueueClosed -> panic("closed") }))
         # Ending the with of a group interrupts its tasks.
-        with stop = Task.Group {
+        with stop = Tasks {
           stop.start(|| Semaphore.with_permits(s, 2, || dbg("big runs")))
           tasks.start(|| Semaphore.with_permit(s, || dbg("small runs")))
-          stop.start(|| ready.complete(()))
-          ready.await()
+          stop.start(|| ready.try_offer(()))
+          ready.take() escape { QueueClosed -> panic("closed") }
           dbg("try while big waits: #{Semaphore.try_with_permit(s, || 0)}")
         }
         dbg("big interrupted, #{s.available()} free")
-        gate.complete(())
+        gate.try_offer(())
       }
     }
 

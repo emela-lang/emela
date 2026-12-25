@@ -4,7 +4,7 @@ expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/intrinsic_handler.emel
 ---
 @intrinsic
-pub handler Deferred[A]: Deferred[A]
+pub handler Queue[A]: Queue[A]
 
 @intrinsic
 pub handler Queue[A](capacity: Int): Queue[A]

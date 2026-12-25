@@ -1,5 +1,5 @@
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -9,12 +9,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -51,15 +51,15 @@ handler SlowRes: Name {
   }
 }
 
-## Nothing completes the Deferred: when every fiber waits for it, the run is exhausted. Every task
+## Nothing completes the Queue: when every fiber waits for it, the run is exhausted. Every task
 ## unwinds and runs its releases from the inside, and main gets the defect.
 fn main() -> () uses { Async } {
-  with Ticks, Res {
-    with d = Deferred[()] {
-      with tasks = Task.Group {
+  with d = Queue[()](capacity: 1) {
+    with Tasks, Ticks, Res {
+      with tasks = Tasks {
         tasks.start(|| {
           with SlowRes {
-            d.await()
+            d.take() escape { QueueClosed -> panic("closed") }
             print("never")
           }
         })
@@ -67,11 +67,11 @@ fn main() -> () uses { Async } {
           with Res {
             spin(20)
             print("child waits")
-            d.await()
+            d.take() escape { QueueClosed -> panic("closed") }
           }
         })
         print("body waits")
-        d.await()
+        d.take() escape { QueueClosed -> panic("closed") }
         print("never either")
       }
     }

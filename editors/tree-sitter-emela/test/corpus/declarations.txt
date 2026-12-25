@@ -832,7 +832,7 @@ fn f(fs: use Files) {
 ==================
 Capability-bound types and borrowed parameters
 ==================
-type Task[A] uses TaskGroup
+type Task[A] uses Tasks
 
 type Conn(id: Int) uses Db[Int] derive Show
 

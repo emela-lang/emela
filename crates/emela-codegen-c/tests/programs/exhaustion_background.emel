@@ -1,7 +1,7 @@
 # A background waits for its tasks. When they reach exhaustion while its release waits, the with ends
 # with that defect; a task that waits for the host is not exhausted.
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Task.{Task}
 
@@ -38,20 +38,20 @@ fn served() -> String uses { Async, Nap, Io } {
 
 fn forgotten() -> String uses { Async, Io } {
   with (
-    d = Deferred[Int],
+    d = Queue[Int](capacity: 1),
     bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")),
   ) {
-    bg.start(|| print("got #{d.await()}"))
+    bg.start(|| print("got #{d.take() escape { QueueClosed -> panic("closed") }}"))
     "body"
   }
 }
 
 fn failing() -> String uses { Async, Io } {
   with (
-    d = Deferred[Int],
+    d = Queue[Int](capacity: 1),
     bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")),
   ) {
-    bg.start(|| print("got #{d.await()}"))
+    bg.start(|| print("got #{d.take() escape { QueueClosed -> panic("closed") }}"))
     panic("the body")
   }
 }

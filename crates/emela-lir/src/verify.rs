@@ -1218,8 +1218,7 @@ impl Checker<'_> {
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
                     FiberOp::Fork
-                    | FiberOp::Deferred
-                    | FiberOp::Poll
+                    | FiberOp::Mark
                     | FiberOp::CauseToString
                     | FiberOp::Semaphore
                     | FiberOp::Queue
@@ -1229,10 +1228,10 @@ impl Checker<'_> {
                     | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::Complete
-                    | FiberOp::TryAcquire
+                    FiberOp::TryAcquire
                     | FiberOp::Offer
                     | FiberOp::TryOffer
+                    | FiberOp::IsClosed
                     | FiberOp::Available
                     | FiberOp::Size => Expect::Exactly(Repr::I32),
                     FiberOp::CauseRaise { .. }
@@ -1244,7 +1243,6 @@ impl Checker<'_> {
                     | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
                     FiberOp::Scope { .. }
                     | FiberOp::Join
-                    | FiberOp::DeferredAwait
                     | FiberOp::GeneratorResult { .. }
                     | FiberOp::Yield => Expect::Unknown,
                 }

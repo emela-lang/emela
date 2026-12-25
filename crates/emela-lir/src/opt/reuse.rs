@@ -89,7 +89,7 @@
 //! object, its count is at least two (the slot's reference and the operand's), so the release
 //! leaves at least one and the following store cannot free it. A release in this runtime runs no
 //! user code: the finalizers of the C and WASM runtimes are the runtime's own fiber, scope
-//! and `Deferred` bookkeeping, so releasing the slots one at a time in slot order has no
+//! and queue bookkeeping, so releasing the slots one at a time in slot order has no
 //! observable order. The set of references released is exactly the one the old block's drop would
 //! have released, once each.
 //!

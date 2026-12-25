@@ -1,7 +1,7 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause, CauseKind, Fail, Die}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -15,12 +15,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -67,8 +67,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    r = with tasks = Task.Group {
+  with Tasks, Ticks {
+    r = with tasks = Tasks {
       tasks.start(|| with Res { spin(1000) })
       tasks.start(|| {
         spin(10)
@@ -79,7 +79,7 @@ fn main() -> () uses { Async } {
       1
     } escape { Boom -> -1 }
     print("group #{r}")
-    v = with tasks = Task.Group {
+    v = with tasks = Tasks {
       tasks.start(|| with Res { spin(1000) })
       spin(10)
       2
@@ -89,8 +89,8 @@ fn main() -> () uses { Async } {
     print(show(Exit.attempt(|| panic("bad"))))
     print(show(Exit.attempt(|| fetch(1, 1))))
     # To stop one task, start it in a group of its own and end the with of that group.
-    with tasks = Task.Group {
-      with stoppable = Task.Group {
+    with tasks = Tasks {
+      with stoppable = Tasks {
         stoppable.start(|| with Res { spin(1000) })
         spin(10)
         print("stopping")
@@ -98,7 +98,7 @@ fn main() -> () uses { Async } {
       ok = tasks.start(|| 7)
       print("join #{show(Exit.attempt(|| ok.join()))}")
     }
-    raised = with tasks = Task.Group {
+    raised = with tasks = Tasks {
       Exit.attempt(|| boom()) match {
         Success(v) -> v
         Failure(c) -> Cause.raise(c)
@@ -106,7 +106,7 @@ fn main() -> () uses { Async } {
     } escape { Boom -> -2 }
     print("raise #{raised}")
     e = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           spin(5)
           fail NotFound(id: 1)
@@ -125,7 +125,7 @@ fn main() -> () uses { Async } {
     })
     print(show(e))
     d = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           spin(5)
           panic("first")
@@ -140,10 +140,10 @@ fn main() -> () uses { Async } {
       }
     })
     print(show(d))
-    # A task waiting on a Deferred that no one fills is interrupted when its group ends.
-    with dd = Deferred[Int], tasks = Task.Group {
+    # A task waiting on a Queue that no one fills is interrupted when its group ends.
+    with dd = Queue[Int](capacity: 1), tasks = Tasks {
       tasks.start(|| {
-        with Res { dd.await() }
+        with Res { dd.take() escape { QueueClosed -> panic("closed") } }
       })
       spin(10)
       print("leaving the waiter")

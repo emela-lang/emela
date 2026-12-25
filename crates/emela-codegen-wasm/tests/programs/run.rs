@@ -966,7 +966,7 @@ fn option_and_array_get_fusions() {
         "option-array",
         r#"
 import Std.Array.{Array}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 fn via_match(a: Array[Int], i: Int, d: Int) -> Int {
@@ -986,8 +986,8 @@ fn traced_default(d: Int) -> Int {
   d
 }
 
-fn or_suspending(a: Array[Int], i: Int) -> Int {
-  with tasks = Task.Group {
+fn or_suspending(a: Array[Int], i: Int) -> Int uses { Async } {
+  with tasks = Tasks {
     Array.get(a, i) |> Option.or(tasks.start(|| 7).join())
   }
 }
@@ -1064,7 +1064,7 @@ fn list_fold_and_map_over_a_range() {
     let Some(out) = stderr(
         "range-fold-map",
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 error Missing
@@ -1078,7 +1078,7 @@ fn traced(label: String, value: Int) -> Int {
   value
 }
 
-fn main() {
+fn main() -> () uses { Async, Io } {
   dbg(List.fold(List.range(0, 0), 7, add))
   dbg(List.fold(List.range(1, 0), 7, add))
   dbg(List.fold(List.range(-3, 3), 0, add))
@@ -1088,7 +1088,7 @@ fn main() {
   dbg(List.fold(List.range(0, 4), 0, |acc, x| {
     if x == 2 { fail Missing } else { acc + x }
   }) escape { Missing -> -1 })
-  dbg(with tasks = Task.Group {
+  dbg(with tasks = Tasks {
     List.fold(List.range(0, 3), 0, |acc, x| tasks.start(|| acc + x).join())
   })
   (value, updates) = State.run(0, || {
@@ -1108,6 +1108,7 @@ fn main() {
   })
   dbg((mapped, map_updates))
   dbg(List.map(List.range(0, 3), |x| Int.to_string(x)))
+  ()
 }
 "#,
     ) else {

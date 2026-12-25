@@ -116,7 +116,7 @@ fn several_fibers_sleep_in_the_order_of_their_wake_times() {
     let Some(run) = run(
         "clock-many-sleepers",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
@@ -131,7 +131,7 @@ fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with TestClock {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         a = tasks.start(|| sleeper("a", 100))
         b = tasks.start(|| sleeper("b", 50))
         a.join()
@@ -253,7 +253,7 @@ fn main() {
 
 #[test]
 fn an_interrupted_sleeper_reports_interrupted() {
-    // The handler sleeps, then waits for a Deferred that nothing completes, so the run
+    // The handler sleeps, then waits for a Queue(capacity: 1) that nothing completes, so the run
     // stalls and unwinds as interrupted (spec 14.5), which is exit code 130 on every target.
     let Some(_) = wasmtime() else { return };
     let Some(run) = run(
@@ -262,7 +262,7 @@ fn an_interrupted_sleeper_reports_interrupted() {
 import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Outer {
   suspend fn go() -> Int
@@ -273,7 +273,7 @@ handler Ignoring: Outer {
     clock = use Clock
     clock.sleep(10)
     dbg("waiting")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -281,7 +281,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with Deferred[Int], Ignoring {
+      with Queue[Int](capacity: 1), Ignoring {
         dbg("go #{(use Outer).go()}")
       }
     }

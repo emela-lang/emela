@@ -593,13 +593,13 @@ impl<'s> Lower<'s> {
         match op {
             FiberOp::Scope { .. } => fn_ret(self, first),
             FiberOp::Fork
-            | FiberOp::Deferred
+            | FiberOp::Mark
             | FiberOp::Semaphore
             | FiberOp::Queue
             | FiberOp::Generator => TypeId::ANY,
             FiberOp::GeneratorResult { .. } => nth_arg(self, first, 2),
             FiberOp::Yield => nth_arg(self, first, 1),
-            FiberOp::Join | FiberOp::DeferredAwait => enum_arg(self, first),
+            FiberOp::Join => enum_arg(self, first),
             FiberOp::Attempt { exit, .. } => {
                 let a = fn_ret(self, first);
                 exit_type(self, exit, a)
@@ -610,11 +610,11 @@ impl<'s> Lower<'s> {
             | FiberOp::Label { .. }
             | FiberOp::Since
             | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
+            FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer | FiberOp::IsClosed => {
                 TypeId::BOOL
             }
             FiberOp::Available | FiberOp::Size => TypeId::INT,
-            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll | FiberOp::GeneratorNext => {
+            FiberOp::Take | FiberOp::QueuePoll | FiberOp::GeneratorNext => {
                 let a = enum_arg(self, first);
                 let option = self.sh.core.option_enum();
                 self.intern(Type::Enum(option, vec![a]))

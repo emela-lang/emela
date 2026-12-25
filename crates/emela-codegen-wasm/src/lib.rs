@@ -17,8 +17,8 @@
 //! frames (`emit::suspend`) and a FIFO continuation scheduler (`emit::runtime::fiber::sched`). A sleep
 //! starts `wasi:clocks/monotonic-clock.wait-for` as an asynchronous subtask and the scheduler waits
 //! on its waitable set only when it has no continuation left (`emit::runtime::fiber::async_bridge`);
-//! TestClock uses the same suspension without a host timer. Tasks, groups, the fiber operations
-//! and `Deferred` run on the same scheduler (`emit::runtime::fiber`), and `Exit.attempt` and
+//! TestClock uses the same suspension without a host timer. Tasks, groups and the fiber
+//! operations run on the same scheduler (`emit::runtime::fiber`), and `Exit.attempt` and
 //! `Std.Cause` run on the current fiber (`emit::runtime::fiber::attempt`). External functions outside the
 //! bundled `Std` hosts are the unsupported part of the target (spec `[target.wasm.external]`); a
 //! stalling run is unwound as interrupted (spec 14.5). The Unicode tables for grapheme clusters

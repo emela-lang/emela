@@ -479,7 +479,7 @@ fn a_frame_saved_at_a_real_suspension_restores_its_leaves() {
 /// A continuation dropped while suspended: the saved record's leaves own nothing, so freeing the
 /// frame runs no release and leaks nothing; the `with` releases still run in order.
 const DROPPED_CONTINUATION: &str = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 type Point(x: Int, y: Int)
 
@@ -490,7 +490,7 @@ effect Wait {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -511,7 +511,7 @@ fn waits(p: Point) -> Int uses { Wait } {
 
 fn main() -> () uses { Async } {
   with Res {
-    with Deferred[Int], Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("never #{waits(Point(x: 3, y: 4))}")
     }
     dbg("after with")

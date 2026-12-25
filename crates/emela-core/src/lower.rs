@@ -967,6 +967,11 @@ impl<'a> Lowerer<'a> {
             .effect_ops(def)
             .to_vec()
             .into_iter()
+            // `join` of Tasks is a runtime operation on the task (`FiberOp::Join`), so the handler
+            // value does not carry it. It is declared after `start`, so no index changes.
+            .filter(|&op| !self.is_join_op(op))
+            .collect::<Vec<_>>()
+            .into_iter()
             .map(|op| self.op_def(owner, op, &op_args))
             .collect();
         // Handler members follow the operations (`lower/member.rs`).
@@ -1201,16 +1206,11 @@ impl<'a> Lowerer<'a> {
         // The init and the release of an inner handler of a handler member without `suspend` do
         // not suspend (E4303, `[effect.decl]`).
         let plain = member::implements_plain_member(self.hir, h);
-        let suspends = |cx: &Self, body: ExprId| {
-            !plain
-                && cx
-                    .types
-                    .effects
-                    .get(body)
-                    .is_some_and(|r| r.effect_tags().any(|t| !cx.is_immediate_effect(t.def)))
+        let suspends = |cx: &Self, body: ExprId, release: bool| {
+            !plain && cx.handler_part_suspends(def, body, release)
         };
         let init = self.module.declare(&format!("{name}$init"), false);
-        self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b));
+        self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b, false));
         self.module.functions[init].fails = self
             .types
             .handler_fails
@@ -1218,7 +1218,7 @@ impl<'a> Lowerer<'a> {
             .is_some_and(|r| !r.is_empty());
         let release = h.release.map(|(_, body)| {
             let f = self.module.declare(&format!("{name}$release"), false);
-            self.module.functions[f].suspends = suspends(self, body);
+            self.module.functions[f].suspends = suspends(self, body, true);
             f
         });
         self.handler_parts.insert(def, (init, release));

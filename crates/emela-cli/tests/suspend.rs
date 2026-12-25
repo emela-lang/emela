@@ -73,7 +73,7 @@ impl Drop for Project {
 
 /// The bundled Console that the programs print with (spec 15.2).
 const IMPORTS: &str =
-    "import Std.Console.{Console, SystemConsole}\nimport Std.Deferred.{Deferred}\n";
+    "import Std.Console.{Console, SystemConsole}\nimport Std.Queue.{Queue, QueueClosed}\n";
 
 const CLOCK_MJS: &str =
     "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }\n";
@@ -146,15 +146,15 @@ fn a_wait_that_never_ends_is_a_defect() {
         "dropped",
         r#"handler NeverClock: Clock {
   fn sleep(ms) {
-    deferred <- Deferred[Int]
-    deferred.await()
+    q <- Queue[Int]
+    q.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
 fn main() {
   with SystemConsole {
     console <- Console
-    with Deferred[Int], NeverClock {
+    with Queue[Int](capacity: 1), NeverClock {
       console.print_line("before")
       clock <- Clock
       clock.sleep(1)
@@ -170,7 +170,7 @@ fn main() {
         (
             Some(101),
             "before\n",
-            "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n"
+            "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
         )
     );
 }
@@ -182,8 +182,8 @@ fn tests_wait_for_clocks() {
         "test",
         r#"handler NeverClock: Clock {
   fn sleep(ms) {
-    deferred <- Deferred[Int]
-    deferred.await()
+    q <- Queue[Int]
+    q.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -205,7 +205,7 @@ fn instant() {
 
 @test
 fn never_ends() {
-  with Deferred[Int], NeverClock {
+  with Queue[Int](capacity: 1), NeverClock {
     clock <- Clock
     clock.sleep(1)
   }

@@ -1,0 +1,67 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E2115]: Deferred was replaced by Queue
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Std.Deferred.{Deferred}
+   │        ──────┬─────  
+   │              ╰─────── 
+───╯
+   = help: use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for `await`; for a stop signal, `close`, and `is_closed` at each step
+
+error[E2115]: `TaskGroup` was renamed `Tasks`
+   ╭─[ src/main.emel:4:18 ]
+   │
+ 4 │ import Std.Task.{TaskGroup}
+   │                  ────┬────  
+   │                      ╰────── 
+───╯
+   = help: write `Tasks`
+
+error[E2115]: `TaskGroup` was renamed `Tasks`
+   ╭─[ src/main.emel:6:23 ]
+   │
+ 6 │ fn through(tasks: use TaskGroup[{}, {}]) {
+   │                       ────┬────  
+   │                           ╰────── 
+───╯
+   = help: write `Tasks`
+
+error[E2101]: cannot find handler, layer or label `Deferred` in this scope
+    ╭─[ src/main.emel:12:12 ]
+    │
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    │            ────┬───  
+    │                ╰───── 
+────╯
+
+error[E2115]: `Group` was renamed `Tasks`
+    ╭─[ src/main.emel:12:59 ]
+    │
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+    │                                                           ──┬──  
+    │                                                             ╰──── 
+────╯
+   = help: write `Tasks`
+
+error[E4409]: `join` is called on a `Task`, not through a capability
+   ╭─[ src/main.emel:8:9 ]
+   │
+ 8 │   tasks.join(t)
+   │         ──┬─  
+   │           ╰─── 
+───╯
+   = help: call it as `task.join()`
+
+error[E2115]: `poll` was renamed `try_take`
+    ╭─[ src/main.emel:15:7 ]
+    │
+ 15 │     q.poll()
+    │       ──┬─  
+    │         ╰─── 
+────╯
+   = help: write `try_take`
+
+7 errors

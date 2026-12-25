@@ -732,24 +732,24 @@ fn wasm_serves_the_same_as_js() {
 const STALLS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> ()
 }
 
-## Waits for a Deferred that nothing completes: the launch stalls.
+## Waits for a Queue that nothing completes: the launch stalls.
 handler Forgets: Wait {
   fn wait() {
-    deferred <- Deferred[()]
-    deferred.await()
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
   if Request.path(request) == "/stall" {
-    with Deferred[()], Forgets { (use Wait).wait() }
+    with Queue[()](capacity: 1), Forgets { (use Wait).wait() }
   }
   Response.new(200, "ok")
 }
@@ -786,7 +786,7 @@ await show(new Request("http://example.com/ok"));
         stdout,
         "500\n200 [[\"content-type\",\"text/plain;charset=UTF-8\"]] \"ok\"\n"
     );
-    let defect = "defect: deadlock\nnote: the body waits in `await` of `Deferred[()]`\n";
+    let defect = "defect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n";
     assert_eq!(stderr, defect);
     assert_eq!(js_statuses, "500 200");
     assert_eq!(lines, defect);
@@ -846,7 +846,7 @@ const SPAWNS: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
 import Std.Task.{Spawn}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Clock.{Clock, SystemClock}
 import Std.Console.{Console, SystemConsole}
 
@@ -856,11 +856,11 @@ effect Wait {
   suspend fn wait() -> ()
 }
 
-## Waits for a Deferred that nothing completes: the task stalls.
+## Waits for a Queue that nothing completes: the task stalls.
 handler Forgets: Wait {
   fn wait() {
-    deferred <- Deferred[()]
-    deferred.await()
+    q <- Queue[()]
+    q.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -876,7 +876,7 @@ fn later(line: String) uses { Async, Io } {
 fn broken() -> () fails Broken { fail Broken }
 
 fn stalls() uses { Async } {
-  with Deferred[()], Forgets {
+  with Queue[()](capacity: 1), Forgets {
     wait <- Wait
     wait.wait()
   }
@@ -928,7 +928,7 @@ console.log("ended");
     );
     assert_eq!(
         stderr,
-        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: a task waits in `await` of `Deferred[()]`\n"
+        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: a task waits in `take` of `Queue[()]`\n"
     );
 }
 

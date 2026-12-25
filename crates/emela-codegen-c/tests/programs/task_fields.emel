@@ -1,0 +1,59 @@
+## The implementation of a suspend fn operation waits for a task or a
+## Queue in a field of the handler, also one in a list (`[task.group]`, `[effect.handler]`).
+
+import Std.Clock.{Clock, SystemClock}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Wait {
+  suspend fn wait(n: Int) -> Int
+}
+
+handler ByTask(task: Task[Int]): Wait {
+  init(task: Task[Int]) { Self(task:) }
+  fn wait(n) { self.task.join() + n }
+}
+
+handler ByAll(tasks: List[Task[Int]]): Wait {
+  init(tasks: List[Task[Int]]) { Self(tasks:) }
+  fn wait(n) { self.tasks.map(|t| t.join()).fold(n, |a, b| a + b) }
+}
+
+handler ByQueues(queues: List[use Queue[Int]]): Wait {
+  init(queues: List[use Queue[Int]]) { Self(queues:) }
+  fn wait(n) {
+    self.queues.map(|q| q.take() escape { QueueClosed -> 0 }).fold(n, |a, b| a + b)
+  }
+}
+
+fn use_it() -> Int uses { Wait } {
+  w <- Wait
+  w.wait(1)
+}
+
+fn main() -> () uses { Async, Io } {
+  with SystemClock { run() }
+}
+
+fn run() -> () uses { Clock, Io } {
+  with q = Queue(capacity: 1), tasks = Tasks {
+    t = tasks.start(|| q.take() escape { QueueClosed -> 0 })
+    late = tasks.start(|| {
+      t.join()
+      q.try_offer(100)
+    })
+    tasks.start(|| {
+      clock <- Clock
+      clock.sleep(1)
+      q.try_offer(41)
+    })
+    with ByTask(task: t) { print("value #{use_it()}") }
+    with ByAll(tasks: [t, tasks.start(|| t.join() * 2)]) { print("all #{use_it()}") }
+    with ByQueues(queues: [q]) { print("queues #{use_it()}") }
+    print("late #{late.join()}")
+  }
+}

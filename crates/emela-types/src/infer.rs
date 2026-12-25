@@ -533,7 +533,7 @@ impl InferCtx {
     /// `State.run(initial, body)` from the body's R). Otherwise changes nothing and returns false.
     ///
     /// `a` is on the containing side (the declared or provided set) and `b` on the contained side
-    /// (the required one). Set type arguments (the `E` and `R` of `TaskGroup[E, R]`, spec 11.2) only
+    /// (the required one). Set type arguments (the `E` and `R` of `Tasks[E, R]`, spec 11.2) only
     /// need `b`'s sets to be contained in `a`'s: a scope whose children may fail with more errors
     /// or use more effects serves code that forks fewer. The constraints are recorded and solved
     /// with the others.
@@ -542,7 +542,7 @@ impl InferCtx {
             return false;
         }
         // The name of an effect recorded by a capability-bound type has no type arguments
-        // (`Task[A]` records the name TaskGroup, `[type.rules]`): it is that effect with any.
+        // (`Task[A]` records the name Tasks, `[type.rules]`): it is that effect with any.
         if a.args.is_empty() || b.args.is_empty() {
             return true;
         }

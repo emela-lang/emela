@@ -371,7 +371,7 @@ pub enum DiagnosticKind {
     /// cycle, repeating the first one at the end.
     LayerCycle { cycle: Vec<SmolStr> },
     /// The base of a label cannot be used (E4201, issue #255): another label, or a built-in
-    /// effect (Async, TaskGroup).
+    /// effect (Async, Tasks).
     LabelBase {
         label: SmolStr,
         base: SmolStr,
@@ -406,9 +406,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         is_member: bool,
     },
-    /// A handler or a handler member written for a built-in effect such as TaskGroup (E4003,
+    /// A handler or a handler member written for a built-in effect such as Tasks (E4003,
     /// `[task.group]`, `[effect.decl]`). `provider` names the handler that provides it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     IntrinsicHandler {
         handler: SmolStr,
         effect: SmolStr,
@@ -516,6 +516,12 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
+    /// a capability rather than on the value (E4409, `[task.group]`).
+    /// `ty` is the type of the value.
+    BoundOpThroughCapability { op: SmolStr, ty: SmolStr },
+    /// An operation of the bundled std by its old name (E2115, `[task.queue]`).
+    RenamedOperation { old: SmolStr, new: SmolStr },
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
@@ -605,6 +611,8 @@ pub enum SuspendingCall {
     /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
     /// (`[effect.decl]`).
     Member { effect: SmolStr, member: SmolStr },
+    /// A `with` that opens `handler`, whose release (or otherwise init) may suspend.
+    Handler { handler: SmolStr, release: bool },
     /// A call of a function or function value whose R is not Immediate. `callee` is the name of
     /// the function or local variable called; `effects` lists the effects in R that may suspend
     /// (those with a suspend fn, or Async).
@@ -761,7 +769,7 @@ pub enum LeakFrom {
     /// The `with` that made it.
     With,
     /// A function that provides its effect, or the capability, to the function passed to it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     Call(SmolStr),
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),

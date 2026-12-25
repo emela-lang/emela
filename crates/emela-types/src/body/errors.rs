@@ -644,7 +644,7 @@ impl BodyInfer<'_> {
     /// they are the whole point of the comparison. While solving, a constraint already recorded
     /// is not added again, so the rounds end.
     pub(super) fn solve_errors(&mut self) {
-        // Comparing tags with set type arguments (`TaskGroup[E, R]`, spec 11.2) and placing the
+        // Comparing tags with set type arguments (`Tasks[E, R]`, spec 11.2) and placing the
         // solved E and R of the group's definitions at their references
         // ([`Self::place_instance_sets`]) add constraints while solving, so solve again until no
         // new constraint appears.
@@ -1413,7 +1413,7 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// If `origin` is a `with` whose items start tasks (`Task.Group`, `Task.Background`) and some
+    /// If `origin` is a `with` whose items start tasks (`Tasks`, `Task.Background`) and some
     /// of `elems` are required by a task started in its body (through the R of the item,
     /// `[task.group]`), the call of `start` that started it: E4301 points there, with the note
     /// that tasks get their handlers from outside the `with`.

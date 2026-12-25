@@ -1,11 +1,10 @@
 # What local exhaustion is and is not: `Exit.attempt` observes it, closing stays an interruption,
 # the releases run, and what waits outside the driver is not exhausted.
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Queue.{Queue, QueueClosed}
 import Std.Semaphore.{Semaphore}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -47,7 +46,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () {
 
 ## The body ends at once: the group closes its tasks, which is not exhaustion.
 fn closing() -> Int fails QueueClosed uses { Async, Io } {
-  with q = Queue[Int](capacity: 1), group = Task.Group {
+  with q = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| {
       with Released("closed task") { q.take() }
     })
@@ -57,7 +56,7 @@ fn closing() -> Int fails QueueClosed uses { Async, Io } {
 
 ## An item without a name is shown as its effect, and the releases run before the defect.
 fn unnamed() -> Int fails QueueClosed uses { Async, Io } {
-  with Queue[Int](capacity: 1), sem = Semaphore(permits: 1), group = Task.Group {
+  with Queue[Int](capacity: 1), sem = Semaphore(permits: 1), group = Tasks {
     t = group.start(|| {
       with Released("task") {
         q <- Queue[Int]
@@ -75,7 +74,7 @@ fn unnamed() -> Int fails QueueClosed uses { Async, Io } {
 
 ## A task blocked on offer, and more tasks than the notes list.
 fn many() -> Int fails QueueClosed uses { Async, Io } {
-  with q = Queue[Int](capacity: 1), d = Deferred[Int], group = Task.Group {
+  with q = Queue[Int](capacity: 1), d = Queue[Int](capacity: 1), group = Tasks {
     q.offer(0)
     _ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(
       |n| group.start(|| {
@@ -83,20 +82,20 @@ fn many() -> Int fails QueueClosed uses { Async, Io } {
         n
       }),
     )
-    d.await()
+    d.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
 ## Only the inner group is exhausted. The outer one goes on, whatever waits for the host there.
 fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
-  with outer = Task.Group {
+  with outer = Tasks {
     slow = outer.start(|| {
       n = nap(20)
       print("slept")
       n
     })
     stuck = Exit.attempt(|| {
-      with d = Deferred[Int], group = Task.Group { group.start(|| d.await()).join() }
+      with d = Queue[Int](capacity: 1), group = Tasks { group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join() }
     })
     show("stuck", stuck)
     slow.join()
@@ -105,10 +104,10 @@ fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
 
 ## The tasks of the inner group wait for a queue outside it, so only the outer one is exhausted.
 fn outside() -> Int fails QueueClosed uses { Async, Io } {
-  with q = Queue[Int](capacity: 1), outer = Task.Group {
+  with q = Queue[Int](capacity: 1), outer = Tasks {
     outer.start(|| {
-      with d = Deferred[Int], group = Task.Group {
-        _ = group.start(|| d.await())
+      with d = Queue[Int](capacity: 1), group = Tasks {
+        _ = group.start(|| d.take() escape { QueueClosed -> panic("closed") })
         group.start(|| q.take()).join()
       }
     }).join()
@@ -117,19 +116,19 @@ fn outside() -> Int fails QueueClosed uses { Async, Io } {
 
 ## The same, but the outer task offers later: nothing is exhausted.
 fn offered() -> Int fails QueueClosed uses { Async, Nap, Io } {
-  with q = Queue[Int](capacity: 1), outer = Task.Group {
+  with q = Queue[Int](capacity: 1), outer = Tasks {
     _ = outer.start(|| {
       _ = nap(5)
       q.offer(7)
       0
     })
-    with group = Task.Group { group.start(|| q.take()).join() }
+    with group = Tasks { group.start(|| q.take()).join() }
   }
 }
 
 ## A release that waits for what no one will give is cut short, and the outer releases run.
 fn held() -> Int fails QueueClosed uses { Async, Io } {
-  with never = Queue[Int](capacity: 1), group = Task.Group {
+  with never = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| {
       with Released("around") {
         with inner = Task.Background(on_failure: |_| ()) {

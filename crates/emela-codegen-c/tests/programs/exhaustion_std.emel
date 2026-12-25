@@ -1,10 +1,9 @@
 # A wait inside a function of std is shown by the function the program called, not by what std is
 # made of. Drivers of one with nest in the order of the items.
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Queue.{Queue, QueueClosed}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -19,7 +18,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () {
 
 ## The tasks wait outside the group of `race`, so the group around it is the one exhausted.
 fn race() -> Int fails QueueClosed uses { Async, Io } {
-  with a = Queue[Int](capacity: 1), group = Task.Group {
+  with a = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| Task.race([|| a.take()]))
     Task.race([|| a.take(), || a.take()])
   }
@@ -27,9 +26,9 @@ fn race() -> Int fails QueueClosed uses { Async, Io } {
 
 ## Waits for what no one gives. Its with holds a group, so its R is not Immediate.
 fn idle() -> Int uses { Async, Io } {
-  with d = Deferred[Int] {
-    n = with Task.Group { 1 }
-    n + d.await()
+  with d = Queue[Int](capacity: 1) {
+    n = with Tasks { 1 }
+    n + d.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -46,8 +45,8 @@ fn both() -> Int uses { Async, Io } {
 ## `b` is inside `a`: a task of `b` waits for one of `a`, so `a` is the one exhausted, with the
 ## tasks of both.
 fn nested() -> Int uses { Async, Io } {
-  with d = Deferred[Int], a = Task.Group, b = Task.Group {
-    t = a.start(|| d.await())
+  with d = Queue[Int](capacity: 1), a = Tasks, b = Tasks {
+    t = a.start(|| d.take() escape { QueueClosed -> panic("closed") })
     b.start(|| t.join()).join()
   }
 }

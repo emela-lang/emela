@@ -3,7 +3,7 @@ source: crates/emela-core/tests/lower.rs
 expression: "mine.join(\"\\n\\n\")"
 ---
 export suspend fn main(ev%0: evidence) -> () {
-  let mark%1: any = fiber#deferred()
+  let mark%1: any = fiber#mark()
   with {
     let arg%2: fn(Std.Cause.Cause[{fails}]) -> () ev = fn(c%3: Std.Cause.Cause[{fails}], ev%4: evidence) -> () {
       (use[Log](ev%4)).Log#info(fiber#cause_to_string(c%3))

@@ -23,7 +23,7 @@
 use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res, Span, WithItem};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, ImmediateObligation};
+use super::{BodyInfer, ImmediateObligation, NonSuspendingBody, WaitingPart};
 use crate::decl::lower::{is_immediate_effect, is_immediate_param};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, PureSource, SuspendingCall};
 use crate::ty::{CapElem, IMMEDIATE, PURE, Row, RowElem, Tag, Ty, TyParam};
@@ -227,7 +227,7 @@ impl BodyInfer<'_> {
                     }
                     // So does a capability in a field of the handler.
                     e if self.field_set(fields, e).is_some() => {
-                        for effect in self.deciding_effects(fields, e) {
+                        for effect in self.deciding_effects(fields.map(SetsOf::Fields), e) {
                             let name = &program.defs[effect.def].name;
                             if !is_immediate_effect(program, effect.def) && !effects.contains(name)
                             {
@@ -264,6 +264,25 @@ impl BodyInfer<'_> {
     }
 }
 
+/// The capability sets that `Bound(i)` names in a part of a handler.
+#[derive(Clone, Copy)]
+enum SetsOf {
+    /// Those of its fields: an operation body, the release.
+    Fields(DefId),
+    /// Those of the parameters of its init.
+    Init(DefId),
+}
+
+impl SetsOf {
+    fn part(handler: DefId, release: bool) -> Self {
+        if release {
+            SetsOf::Fields(handler)
+        } else {
+            SetsOf::Init(handler)
+        }
+    }
+}
+
 impl<'a> BodyInfer<'a> {
     /// The set of a field that `elem` is in an operation body or the release of the handler
     /// `fields` ([`Self::field_sets`]).
@@ -280,19 +299,29 @@ impl<'a> BodyInfer<'a> {
         params.get(*i as usize).filter(|_| *i as usize >= visible)
     }
 
+    /// The effects of the capability set that `elem` is in a part of a handler: of a field in an
+    /// operation body or the release, of a parameter in the init.
+    fn part_set(&self, sets: Option<SetsOf>, elem: &RowElem) -> Option<&'a [Tag]> {
+        match (sets?, elem) {
+            (SetsOf::Fields(handler), _) => self.field_set(Some(handler), elem)?.caps.as_deref(),
+            (SetsOf::Init(handler), RowElem::Bound(i)) => {
+                let params = self.sigs.init_params(handler)?;
+                params.cap_effects.get(*i as usize).map(Vec::as_slice)
+            }
+            _ => None,
+        }
+    }
+
     /// The effects that decide whether a call with `elem` in its R may suspend: an effect, or
     /// the effect of a capability (`[effect.use]`). Those of the declared type for a capability
-    /// in a field of the handler `fields`.
-    fn deciding_effects<'e>(&self, fields: Option<DefId>, elem: &'e RowElem) -> &'e [Tag]
+    /// in a field, or in a parameter of an init, of the handler `sets` names.
+    fn deciding_effects<'e>(&self, sets: Option<SetsOf>, elem: &'e RowElem) -> &'e [Tag]
     where
         'a: 'e,
     {
         match elem.effect_tag() {
             Some(tag) => std::slice::from_ref(tag),
-            None => self
-                .field_set(fields, elem)
-                .and_then(|p| p.caps.as_deref())
-                .unwrap_or_default(),
+            None => self.part_set(sets, elem).unwrap_or_default(),
         }
     }
 
@@ -307,15 +336,26 @@ impl<'a> BodyInfer<'a> {
     ///
     /// The init and the release of an inner handler that implements a handler member without
     /// `suspend` are checked the same way (`[effect.decl]`).
+    ///
+    /// A `with` that opens a handler whose init or release may suspend is a call that may suspend
+    /// too. Whether one does is known only once every handler is inferred, so the bodies are kept
+    /// for it ([`crate::check::waiting_handlers`]).
     pub(super) fn check_fn_op_bodies(&mut self) {
         let program = self.program;
-        // The last is the handler whose fields `Bound(i)` names: not in an init.
-        type Body = (DefId, Option<usize>, ExprId, Option<DefId>);
+        self.find_waiting_parts();
+        type Body = (DefId, Option<usize>, ExprId, Option<SetsOf>);
         let mut bodies: Vec<Body> = self
             .handler_bodies
             .iter()
             .filter(|b| !b.suspend)
-            .map(|b| (b.handler, Some(b.index), b.body, Some(b.handler)))
+            .map(|b| {
+                (
+                    b.handler,
+                    Some(b.index),
+                    b.body,
+                    Some(SetsOf::Fields(b.handler)),
+                )
+            })
             .collect();
         bodies.extend(
             self.handler_parts
@@ -332,28 +372,23 @@ impl<'a> BodyInfer<'a> {
                         )
                     )
                 })
-                .map(|p| (p.handler, None, p.body, p.release.then_some(p.handler))),
+                .map(|p| {
+                    (
+                        p.handler,
+                        None,
+                        p.body,
+                        Some(SetsOf::part(p.handler, p.release)),
+                    )
+                }),
         );
-        for (handler, index, body, fields) in bodies {
+        for (handler, index, body, sets) in bodies {
             let Some(Item::Handler(h)) = program.item(handler) else {
                 continue;
             };
             // If the body's R is Immediate, the body does not suspend even if it contains calls
             // that may (inside a `with` of a handler that does not wait), so pass without
             // looking at the calls.
-            let row = self
-                .expr_effects
-                .get(body)
-                .cloned()
-                .map(|r| self.ctx.resolve_row(&r));
-            let immediate = row.is_some_and(|r| {
-                r.elems().iter().all(|e| {
-                    self.deciding_effects(fields, e)
-                        .iter()
-                        .all(|effect| is_immediate_effect(program, effect.def))
-                })
-            });
-            if immediate {
+            if self.immediate_body(body, sets) {
                 continue;
             }
             let report = |call: SuspendingCall| match index {
@@ -376,40 +411,101 @@ impl<'a> BodyInfer<'a> {
                     }
                 }
             };
-            let mut stack = vec![body];
-            while let Some(expr) = stack.pop() {
-                let callee = match &program.exprs[expr].kind {
-                    ExprKind::Call { callee, .. } => Some(*callee),
-                    // `x |> f` is `f(x)`. If the right side is a call, count that call expression.
-                    ExprKind::Binary {
-                        op: BinaryOp::Pipe,
-                        rhs,
-                        ..
-                    } if !matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) => Some(*rhs),
-                    _ => None,
-                };
-                if let Some(call) = callee.and_then(|c| self.suspending_call(c, fields)) {
-                    self.diags.push(Diagnostic {
-                        span: Some(program.exprs[expr].span),
-                        kind: report(call),
-                    });
-                }
-                // Opening a suspend handler member as an item of `with` may suspend, there and
-                // where the `with` ends (`[effect.decl]`).
-                if let ExprKind::With { handlers, .. } = &program.exprs[expr].kind {
-                    for (i, item) in handlers.iter().enumerate() {
-                        if let Some(call) = self.suspending_member_item(expr, handlers, i) {
-                            self.diags.push(Diagnostic {
-                                span: Some(item.span),
-                                kind: report(call),
-                            });
-                        }
-                    }
-                }
-                // Push in reverse so reports come in source order.
-                stack.extend(self.sub_exprs(expr).into_iter().rev());
+            let (calls, withs) = self.suspending_calls(body, sets);
+            for (span, call) in calls {
+                self.diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: report(call),
+                });
+            }
+            if !withs.is_empty() {
+                // The call is filled in per item.
+                let kind = report(SuspendingCall::Handler {
+                    handler: SmolStr::default(),
+                    release: false,
+                });
+                self.non_suspending_bodies
+                    .push(NonSuspendingBody { withs, kind });
             }
         }
+    }
+
+    /// Records which inits and releases of the group's handlers may suspend.
+    fn find_waiting_parts(&mut self) {
+        let parts: Vec<_> = self
+            .handler_parts
+            .iter()
+            .map(|p| (p.handler, p.body, p.release))
+            .collect();
+        for (handler, body, release) in parts {
+            let sets = Some(SetsOf::part(handler, release));
+            if self.immediate_body(body, sets) {
+                continue;
+            }
+            let (calls, withs) = self.suspending_calls(body, sets);
+            self.waiting_parts.push(WaitingPart {
+                handler,
+                release,
+                waits: !calls.is_empty(),
+                withs,
+            });
+        }
+    }
+
+    /// Whether the R of `body` is Immediate.
+    fn immediate_body(&mut self, body: ExprId, sets: Option<SetsOf>) -> bool {
+        let row = self
+            .expr_effects
+            .get(body)
+            .cloned()
+            .map(|r| self.ctx.resolve_row(&r));
+        row.is_some_and(|r| {
+            r.elems().iter().all(|e| {
+                self.deciding_effects(sets, e)
+                    .iter()
+                    .all(|effect| is_immediate_effect(self.program, effect.def))
+            })
+        })
+    }
+
+    /// The calls in `body` that may suspend, in source order, and the `with` expressions in it.
+    fn suspending_calls(
+        &mut self,
+        body: ExprId,
+        sets: Option<SetsOf>,
+    ) -> (Vec<(Span, SuspendingCall)>, Vec<ExprId>) {
+        let program = self.program;
+        let mut calls = Vec::new();
+        let mut withs = Vec::new();
+        let mut stack = vec![body];
+        while let Some(expr) = stack.pop() {
+            let callee = match &program.exprs[expr].kind {
+                ExprKind::Call { callee, .. } => Some(*callee),
+                // `x |> f` is `f(x)`. If the right side is a call, count that call expression.
+                ExprKind::Binary {
+                    op: BinaryOp::Pipe,
+                    rhs,
+                    ..
+                } if !matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) => Some(*rhs),
+                _ => None,
+            };
+            if let Some(call) = callee.and_then(|c| self.suspending_call(c, sets)) {
+                calls.push((program.exprs[expr].span, call));
+            }
+            // Opening a suspend handler member as an item of `with` may suspend, there and
+            // where the `with` ends (`[effect.decl]`).
+            if let ExprKind::With { handlers, .. } = &program.exprs[expr].kind {
+                withs.push(expr);
+                for (i, item) in handlers.iter().enumerate() {
+                    if let Some(call) = self.suspending_member_item(expr, handlers, i) {
+                        calls.push((item.span, call));
+                    }
+                }
+            }
+            // Push in reverse so reports come in source order.
+            stack.extend(self.sub_exprs(expr).into_iter().rev());
+        }
+        (calls, withs)
     }
 
     /// Why a call of `callee` may suspend, if it may (spec 8.1).
@@ -420,8 +516,8 @@ impl<'a> BodyInfer<'a> {
     ///   Immediate. Not suspending is never inferred from the function's body, since signatures
     ///   carry no suspension marker.
     ///
-    /// `fields` is the handler whose operation body or release has the call.
-    fn suspending_call(&mut self, callee: ExprId, fields: Option<DefId>) -> Option<SuspendingCall> {
+    /// `sets` tells which part of a handler has the call.
+    fn suspending_call(&mut self, callee: ExprId, sets: Option<SetsOf>) -> Option<SuspendingCall> {
         let program = self.program;
         if let Some(&member) = self.member_opens.get(callee) {
             return self.suspending_member(member);
@@ -462,7 +558,7 @@ impl<'a> BodyInfer<'a> {
         let deciding = row
             .elems()
             .iter()
-            .flat_map(|e| self.deciding_effects(fields, e));
+            .flat_map(|e| self.deciding_effects(sets, e));
         for effect in deciding {
             let name = &program.defs[effect.def].name;
             if !is_immediate_effect(program, effect.def) && !effects.contains(name) {

@@ -8,43 +8,43 @@ got 1
 released body
 waits: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 released inner task
 stopped: defect: deadlock
 note: the body waits in `take` of `q`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 moves: 71
 resumed: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 caller: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 slept
 at once: 0
 tasks: 1
 two calls: defect: deadlock
 note: the body waits in `join`
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 note: a task waits in `next` of `g`
 released generator
 next: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 again: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 slept
 driver: 7
 continued: 8
 opened inside: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 closing: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 in std: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 note: a task waits in `Task.race`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 in place: defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`
 --- stderr
 5

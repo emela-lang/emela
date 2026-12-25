@@ -1334,7 +1334,7 @@ fn main() {
         "task_queue",
         include_str!("../../emela-codegen-c/tests/programs/task_queue.emel"),
     ),
-    // `[task.deferred]`, `[task.queue]`, `[task.semaphore]`: the built-in handlers as items of a
+    // `[task.queue]`, `[task.semaphore]`: the built-in handlers as items of a
     // with, Permits and TryPermits, their defects, and dbg of the capabilities.
     (
         "builtin_handlers",

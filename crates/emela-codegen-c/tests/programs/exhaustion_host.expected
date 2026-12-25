@@ -6,7 +6,7 @@ note: a task waits for `never`
 released task
 group: defect: the host will not complete `never`
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 note: a task waits for `never`
 siblings: defect: the host will not complete `never`
 note: the body waits in `join`
@@ -21,13 +21,13 @@ note: the body waits in `join`
 note: a task waits for `never`
 task goes on
 observed: ended
-deferred: defect: deadlock
+queue: defect: deadlock
 note: the body waits in `join`
-note: a task waits in `await` of `d`
+note: a task waits in `take` of `d`
 released waiting
 closed: defect: deadlock
-note: the body waits in `await` of `d`
-note: a task waits in `await` of `d`
+note: the body waits in `take` of `d`
+note: a task waits in `take` of `d`
 main goes on
 body
 failed defect: the host will not complete `never`

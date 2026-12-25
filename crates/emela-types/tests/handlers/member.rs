@@ -668,10 +668,10 @@ fn opened(c: use Counter) -> Int {
 fn handler_member_invalid_effects() {
     insta::assert_snapshot!(render_bodies(
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 import Std.Semaphore.{Permit}
 import Std.State.{State}
-import Std.Task.{TaskGroup}
+import Std.Task.{Tasks}
 
 effect Log {
   fn write(s: String) -> ()
@@ -696,9 +696,9 @@ effect Bad {
   handler OpenAsync(): Async
   handler OpenHost(): ProcessHost
   handler OpenExt(): External
-  handler OpenDef(): Deferred[Int]
+  handler OpenDef(): Queue[Int]
   handler OpenPerm(): Permit
-  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenGroup(): Tasks[{}, {}]
   handler OpenDup(): Log + Log
   handler OpenClash(): Log + OtherLog
   handler OpenMemberClash(): HasSubA + HasSubB

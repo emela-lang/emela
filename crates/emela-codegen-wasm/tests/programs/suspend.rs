@@ -103,7 +103,7 @@ fn a_dropped_continuation_in_a_non_suspending_function_is_interrupted() {
     let Some(run) = run_code(
         "suspend-dropped",
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> Int
@@ -112,7 +112,7 @@ effect Wait {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    with d = Deferred[Int] { d.await() }
+    with d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
   }
 }
 
@@ -165,7 +165,7 @@ fn a_dropped_continuation_in_a_suspending_main_stalls() {
     let Some(run) = run_code(
         "suspend-stall",
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> Int
@@ -174,7 +174,7 @@ effect Wait {
 handler Ignores: Wait {
   fn wait() {
     dbg("waiting")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -190,7 +190,7 @@ handler Res: Name {
 
 fn main() -> () uses { Async } {
   with Res {
-    with Deferred[Int], Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("never #{(use Wait).wait()}")
     }
     dbg("after with")
@@ -251,7 +251,7 @@ fn a_waiting_operation_inside_a_waiting_implementation_is_unwound() {
     let Some(run) = run_code(
         "suspend-nested-waits",
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Inner {
   suspend fn inner() -> Int
@@ -260,7 +260,7 @@ effect Inner {
 handler Stuck: Inner {
   fn inner() {
     dbg("inner waits")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -305,7 +305,7 @@ handler ResOuter: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Deferred[Int], Stuck, Middles, Outers {
+  with Queue[Int](capacity: 1), Stuck, Middles, Outers {
     dbg((use Outer).outer())
     ()
   }
@@ -328,7 +328,7 @@ fn a_defect_in_an_unwound_implementation_replaces_the_interruption() {
     let Some(run) = run_code(
         "suspend-impl-release-defect",
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> Int
@@ -337,7 +337,7 @@ effect Wait {
 handler Stuck: Wait {
   fn wait() {
     dbg("waits")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -367,7 +367,7 @@ handler Boom: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Deferred[Int], Stuck, Outers {
+  with Queue[Int](capacity: 1), Stuck, Outers {
     dbg((use Outer).outer())
     ()
   }
@@ -389,19 +389,19 @@ fn an_interrupted_test_is_reported() {
     // `interrupted` outcome (spec 13.4, 14.5).
     let Some(_) = wasmtime() else { return };
     let src = r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  fn wait() { (use Deferred[Int]).await() }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 @test
 fn interrupted_one() -> () uses { Async, Io } {
-  with Deferred[Int], Ignores {
+  with Queue[Int](capacity: 1), Ignores {
     dbg((use Wait).wait())
     ()
   }

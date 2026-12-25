@@ -20,7 +20,7 @@ impl BodyInfer<'_> {
     /// - Handlers for a host effect cannot be written (`[effect.host]`).
     pub(super) fn infer_handler(&mut self, def: DefId, item: &HandlerItem) {
         let program = self.program;
-        // The runtime implements a built-in handler (`Deferred`, `[kw.annotation]`): it has no
+        // The runtime implements a built-in handler (`Queue`, `[kw.annotation]`): it has no
         // init, release or operations to check.
         if item.is_intrinsic {
             return;
@@ -45,7 +45,7 @@ impl BodyInfer<'_> {
                 return;
             }
             // Only a built-in handler, or the scope function, provides a built-in effect
-            // (`Task.Group`, `[task.group]`; `Deferred`, `[task.deferred]`).
+            // (`Tasks`, `[task.group]`; `Queue`, `[task.queue]`).
             if is_intrinsic_effect(program, effect) {
                 let name = program.defs[effect].name.clone();
                 self.diags.push(Diagnostic {

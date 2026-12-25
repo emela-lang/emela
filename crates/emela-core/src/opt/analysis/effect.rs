@@ -798,7 +798,6 @@ fn fiber_waits(op: FiberOp) -> bool {
         op,
         FiberOp::Scope { .. }
             | FiberOp::Join
-            | FiberOp::DeferredAwait
             | FiberOp::Attempt { .. }
             | FiberOp::GeneratorNext
             | FiberOp::Yield

@@ -1,19 +1,19 @@
 //! Lowering concurrency (spec chapter 11).
 //!
 //! `@intrinsic` functions of `Std.Task`, `Std.Exit` and `Std.Cause` are lowered to `Expr::Fiber`
-//! in the Core IR ([`FiberFn`]). An item of a with that names the built-in handler `Task.Group` or
+//! in the Core IR ([`FiberFn`]). An item of a with that names the built-in handler `Tasks` or
 //! `Task.Background` makes a run-time scope, and its capability is a handler value that lowering
 //! builds there ([`TaskItem`]). Its operation start becomes an ordinary operation call that wraps
-//! the task function at the call site ([`StartCall`]). The built-in handlers Deferred, Queue and
-//! Semaphore are lowered in `lower/builtin_handler.rs`.
+//! the task function at the call site ([`StartCall`]). The built-in handlers Queue and Semaphore
+//! are lowered in `lower/builtin_handler.rs`.
 //!
 //! The rest of the with (the items after the group and the body) runs inside the run-time scope:
 //!
 //! ```text
-//! with a = A, tasks = Task.Group, b = B { body }
+//! with a = A, tasks = Tasks, b = B { body }
 //! ⇒ with a = A {
 //!     fiber#scope(fn(s) {
-//!       with tasks = TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }, b = B { body }
+//!       with tasks = Tasks { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }, b = B { body }
 //!     })
 //!   }
 //! ```
@@ -35,10 +35,14 @@
 //! task function runs inside `Exit.attempt`, and a `Failure` is passed to `on_failure`. An
 //! interruption is not caught by attempt, so `on_failure` is not called for it.
 //!
-//! The TaskGroup key is always `Std.Task.TaskGroup[_, _]`: its type arguments are sets, which keys
-//! leave out. In nested groups, `use TaskGroup` finds the innermost handler, and a capability value
+//! The Tasks key is always `Std.Task.Tasks[_, _]`: its type arguments are sets, which keys
+//! leave out. In nested groups, `use Tasks` finds the innermost handler, and a capability value
 //! taken out in an outer group starts into that outer group. Since a task's table holds the
 //! capability value that started it, the tasks of an inner group start their siblings into it.
+//!
+//! Waiting for a task is the operation join of its group, called only through the function `join` of `Std.Task`. The task itself is all the runtime
+//! needs, so the call is `FiberOp::Join` and the handler value has no slot for join
+//! ([`Lowerer::is_join_op`]).
 
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
@@ -73,7 +77,7 @@ impl FiberFn {
     }
 }
 
-/// An item of a with that names `Task.Group` or `Task.Background`, found while lowering the with.
+/// An item of a with that names `Tasks` or `Task.Background`, found while lowering the with.
 /// Its bind is a placeholder until [`Lowerer::wrap_task_items`] puts the rest of the with inside
 /// the run-time scope.
 pub(super) struct TaskItem {
@@ -81,7 +85,7 @@ pub(super) struct TaskItem {
     pub(super) at: usize,
     /// The local its handler value is bound to.
     pub(super) local: Local,
-    /// The IR effect it provides (TaskGroup or Spawn).
+    /// The IR effect it provides (Tasks or Spawn).
     pub(super) effect: EffectId,
     /// A background, and its `on_failure` with how to call it.
     pub(super) background: Option<OnFailure>,
@@ -105,11 +109,11 @@ pub(super) struct OnFailure {
 /// ```text
 /// let c = tasks
 /// let x = f
-/// c.start(fn(ev) { x(ev + { TaskGroup: c }) })
+/// c.start(fn(ev) { x(ev + { Tasks: c }) })
 /// ```
 ///
 /// The wrapped function is called by start's implementation in the handler value of the item
-/// ([`TaskItem`]) with the table at the with. The task's TaskGroup is the capability value `c`
+/// ([`TaskItem`]) with the table at the with. The task's Tasks is the capability value `c`
 /// that started it, so the task can start siblings (`[task.group]`). If `f`'s R needs no table,
 /// none is passed.
 pub(super) struct StartCall {
@@ -280,7 +284,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether the built-in handler that provides `effect` makes a run-time scope: the effect has
-    /// the operation start (TaskGroup, Spawn). `Some(true)` for a background: start returns `()`
+    /// the operation start (Tasks, Spawn). `Some(true)` for a background: start returns `()`
     /// (Spawn, `[task.background]`).
     pub(super) fn task_handler(&self, effect: EffectId) -> Option<bool> {
         let def = self.module.effects[effect]
@@ -401,7 +405,7 @@ impl Lowerer<'_> {
             Some(mark) => Expr::Let {
                 var: mark,
                 value: Box::new(Expr::Fiber {
-                    op: FiberOp::Deferred,
+                    op: FiberOp::Mark,
                     args: Vec::new(),
                 }),
                 body: Box::new(with),
@@ -413,7 +417,7 @@ impl Lowerer<'_> {
     /// The handler value of a group or a background on the run-time scope `scope`:
     ///
     /// ```text
-    /// TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }
+    /// Tasks { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }
     /// Spawn { start: fn(g) { fiber#fork(s, fn() { attempt(fn() { g(ev) }) match {
     ///   Failure(c) -> on_failure(c), _ -> () } }); () } }
     /// ```
@@ -567,7 +571,7 @@ impl Lowerer<'_> {
             suspends: false,
         };
         Expr::Handler {
-            name: if background { "Background" } else { "Group" }.to_owned(),
+            name: if background { "Background" } else { "Tasks" }.to_owned(),
             effect,
             ops,
         }
@@ -587,7 +591,7 @@ impl Lowerer<'_> {
     }
 
     /// Prepares lowering a start call on the capability value `handler` (whose type's tag is
-    /// `tag`, TaskGroup or Spawn). `op_ty` is the instantiated type of start.
+    /// `tag`, Tasks or Spawn). `op_ty` is the instantiated type of start.
     pub(super) fn start_call(
         &mut self,
         handler: Expr,
@@ -656,7 +660,16 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Whether operation `op` on a capability value is start of TaskGroup or Spawn.
+    /// Whether `op` is the operation join of Tasks (`[task.group]`).
+    pub(super) fn is_join_op(&self, op: DefId) -> bool {
+        let data = &self.hir.defs[op];
+        data.name == "join"
+            && data
+                .parent
+                .is_some_and(|effect| self.is_intrinsic_effect(effect))
+    }
+
+    /// Whether operation `op` on a capability value is start of Tasks or Spawn.
     pub(super) fn is_start_op(&self, effect: DefId, op: DefId) -> bool {
         self.is_intrinsic_effect(effect) && self.hir.defs[op].name == "start"
     }

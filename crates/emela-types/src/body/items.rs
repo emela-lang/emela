@@ -150,9 +150,7 @@ impl BodyInfer<'_> {
 
     /// The E (`SetKind::Errors`) or the R (`SetKind::Effects`) that the built-in handler
     /// `handler` adds to its `with`, at an item with the type arguments `ty_args`: the sets of
-    /// its set type parameters of that kind, and Async for the R of one that starts tasks
-    /// (`[task.group]`, `[task.background]`). The body of a `Generator` runs inside `next`
-    /// (`[api.std.generator]`), which needs nothing from the host by itself. The errors of the tasks of a handler whose init takes parameters
+    /// its set type parameters of that kind. The errors of the tasks of a handler whose init takes parameters
     /// (`Background(on_failure:)`) go to them, not to the `with`. `None` for other handlers.
     pub(super) fn builtin_handler_sets(
         &self,
@@ -184,17 +182,6 @@ impl BodyInfer<'_> {
         }
         if !any {
             return None;
-        }
-        // The effect of a handler that starts tasks has no operation that suspends.
-        let starts_tasks = h.effects.iter().all(|e| match e.res {
-            Res::Def(e) => crate::decl::lower::is_immediate_effect(program, e),
-            _ => false,
-        });
-        if kind == crate::ty::SetKind::Effects
-            && starts_tasks
-            && let Some(async_) = program.prelude_def("Async")
-        {
-            row.insert(RowElem::Tag(Tag::new(async_)));
         }
         Some(row)
     }

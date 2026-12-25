@@ -1035,7 +1035,7 @@ impl Builder<'_> {
         self.assign_result(cx, ins, dst, ret, ret_leaves);
     }
 
-    /// the run-time scope of a group, `fork`, `join`, the Deferred operations and the
+    /// the run-time scope of a group, `fork`, `join`, and the
     /// operations of `Std.Cause` (spec chapter 11), with the runtime of `runtime::fiber`.
     pub(super) fn fiber(
         &mut self,
@@ -1060,6 +1060,7 @@ impl Builder<'_> {
             | FiberOp::Take
             | FiberOp::QueuePoll
             | FiberOp::Size
+            | FiberOp::IsClosed
             | FiberOp::Close => {
                 let (name, ret) = match op {
                     FiberOp::Semaphore => ("fb_semaphore", Some(Repr::Ref)),
@@ -1071,6 +1072,7 @@ impl Builder<'_> {
                     FiberOp::Take => ("fb_take", Some(Repr::Ref)),
                     FiberOp::QueuePoll => ("fb_queue_poll", Some(Repr::Ref)),
                     FiberOp::Size => ("fb_queue_size", Some(Repr::I32)),
+                    FiberOp::IsClosed => ("fb_queue_is_closed", Some(Repr::I32)),
                     _ => ("fb_queue_close", None),
                 };
                 for a in args {
@@ -1111,6 +1113,16 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::I32);
             }
+            // A group in a function that does not suspend needs a run of its own, which this runtime does not have yet. Joining a task
+            // in place would unwind the program as interrupted instead.
+            FiberOp::Scope { .. } if !cx.f.suspends => {
+                let message = format!(
+                    "the function `{}` opens a `Tasks` or `Background` where nothing suspends, which target `wasm` does not support yet",
+                    cx.f.name
+                );
+                self.errors
+                    .push(WasmError::new(WasmErrorKind::Unsupported, message));
+            }
             FiberOp::Scope { background, .. } => {
                 let ret = self.operand_fn_ret(cx, &args[0]);
                 let repr = self.repr(ret);
@@ -1138,9 +1150,8 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
-            FiberOp::Deferred => {
-                let f = self.rt("fb_deferred");
-                ins.call(f);
+            FiberOp::Mark => {
+                ins.i32_const(0);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
             FiberOp::Join => {
@@ -1150,49 +1161,6 @@ impl Builder<'_> {
                 let f = self.rt("fb_join");
                 ins.call(f);
                 self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Complete => {
-                let repr = self.operand_repr_of(cx, &args[1]);
-                self.operand(cx, ins, &args[0]);
-                // A value without representation is passed as the zero word (the C runtime's
-                // `em_deferred_complete`).
-                if repr == Repr::Void {
-                    ins.i64_const(0);
-                } else {
-                    self.operand(cx, ins, &args[1]);
-                    if repr == Repr::F64 {
-                        ins.i64_reinterpret_f64();
-                    } else if repr != Repr::I64 {
-                        ins.i64_extend_i32_u();
-                    }
-                }
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_complete");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::I32);
-            }
-            FiberOp::DeferredAwait => {
-                let repr = self.dst_repr(cx, dst);
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_deferred_await");
-                ins.call(f);
-                self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Poll => {
-                let (some, none, repr) = match dst {
-                    Some(d) => self
-                        .option_parts(cx.f.vars[d].ty)
-                        .unwrap_or_else(|| panic!("Deferred.poll without an Option type")),
-                    None => return,
-                };
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const(repr_code(repr));
-                ins.i32_const(some as i32);
-                ins.i32_const(none as i32);
-                let f = self.rt("fb_poll");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::Ref);
             }
             FiberOp::Attempt { suspends, .. } => {
                 let Some(Operand::Var(f)) = args.first() else {
@@ -1313,7 +1281,7 @@ impl Builder<'_> {
         }
     }
 
-    /// The representation of a `join` or `Deferred.await` result. Without a destination the value
+    /// The representation of a `join` result. Without a destination the value
     /// is unused; it is read as a reference and released.
     pub(super) fn dst_repr(&self, cx: &FnCtx<'_>, dst: Option<VarId>) -> Repr {
         match dst {

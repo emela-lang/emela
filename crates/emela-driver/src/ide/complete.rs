@@ -969,7 +969,7 @@ impl<'a> Tokens<'a> {
                     if self.word_before(open, "uses") {
                         return Some(Slot::Effect);
                     }
-                    // `TaskGroup[E, { `: an effect set as a type argument.
+                    // `Tasks[E, { `: an effect set as a type argument.
                     if enclosing.is_some_and(|e| self.type_args(e))
                         && matches!(self.kind(open - 1), Some(K::L_BRACK | K::COMMA))
                     {

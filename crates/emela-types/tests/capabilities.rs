@@ -555,17 +555,17 @@ handler Ticking: Counter {
 fn errors_record_capabilities() {
     insta::assert_snapshot!(render_bodies(
         r#"
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 error Leak(f: Task[Int])
 
-fn raise(s: use TaskGroup[{}, {}]) {
+fn raise(s: use Tasks[{}, {}]) {
   f = s.start(|| 1)
   fail Leak(f:)
 }
 
 fn caught() uses { Async } {
-  with s = Task.Group {
+  with s = Tasks {
     raise(s) escape {
       Leak(f:) -> ()
     }
@@ -573,14 +573,14 @@ fn caught() uses { Async } {
 }
 
 fn leaves() -> Int fails Leak uses { Async } {
-  with s = Task.Group {
+  with s = Tasks {
     f = s.start(|| 1)
     if True { fail Leak(f:) } else { f.join() }
   }
 }
 
 fn taken_out() uses { Async } {
-  with s = Task.Group {
+  with s = Tasks {
     f = s.start(|| 1)
     (if True { fail Leak(f:) } else { f }) escape {
       Leak(f:) -> f

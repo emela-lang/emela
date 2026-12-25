@@ -4,7 +4,7 @@ import Std.Clock.{Clock, SystemClock}
 import Std.Cause.{Cause}
 import Std.Exit.{Success, Failure}
 import Std.Exit
-import Std.Task.{Task}
+import Std.Task.{Tasks}
 import Std.Seq
 
 effect Res { fn name() -> String }
@@ -44,7 +44,7 @@ fn broken() -> () uses { Yield[Int, ()], Io } {
 
 # A task of the group fails while the generator is stopped.
 fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
-  with tasks = Task.Group {
+  with tasks = Tasks {
     c <- Clock
     tasks.start(|| {
       c.sleep(5)

@@ -252,7 +252,7 @@ fn main() {
 
 /// Declarations for end-to-end checks of stateful handlers and layers (spec 8.4, 8.5). `Pool`
 /// prints to `Console` on init and release. `Fragile` panics on release.
-const STATEFUL: &str = r#"import Std.Deferred.{Deferred}
+const STATEFUL: &str = r#"import Std.Queue.{Queue, QueueClosed}
 import Std.Console.{Console, SystemConsole}
 import Std.Clock.{Clock, SystemClock}
 
@@ -310,7 +310,7 @@ handler Fragile: Wait {
 }
 
 handler Stuck: Wait {
-  fn forever() { (use Deferred[()]).await() }
+  fn forever() { (use Queue[()]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 layer AppLive {
@@ -427,11 +427,11 @@ fn exhausted_main_releases_first() {
     for (name, main) in [
         (
             "stateful-interrupted",
-            "fn main() {\n  with SystemConsole, AppLive, Deferred[()], Stuck { (use Wait).forever() }\n}\n",
+            "fn main() {\n  with SystemConsole, AppLive, Queue[()](capacity: 1), Stuck { (use Wait).forever() }\n}\n",
         ),
         (
             "stateful-interrupted-async",
-            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Deferred[()], Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
+            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Queue[()](capacity: 1), Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
         ),
     ] {
         let output = run_stateful(name, main);
@@ -440,7 +440,7 @@ fn exhausted_main_releases_first() {
             (
                 DEFECT_EXIT_CODE,
                 "open db://app\nclose db://app\n",
-                "defect: deadlock\nnote: the body waits in `await` of `Deferred[()]`\n"
+                "defect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n"
             ),
             "{name}"
         );

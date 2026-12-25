@@ -1,4 +1,4 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -10,12 +10,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -48,14 +48,14 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() -> () uses { Async } {
-  with Ticks, Outer {
-    total = with tasks = Task.Group {
+  with Tasks, Ticks, Outer {
+    total = with tasks = Tasks {
       a = tasks.start(|| fetch(1, 60))
       b = tasks.start(|| fetch(2, 10))
       a.join() + b.join()
     }
     print("total #{total}")
-    with tasks = Task.Group {
+    with tasks = Tasks {
       outside = || print((use Name).name())
       with Inner {
         a = tasks.start(outside)
@@ -65,7 +65,7 @@ fn main() -> () uses { Async } {
         b.join()
       }
     }
-    with tasks = Task.Group {
+    with tasks = Tasks {
       a = tasks.start(|| {
         b = tasks.start(|| fetch(2, 10))
         print("child")
@@ -73,9 +73,9 @@ fn main() -> () uses { Async } {
       })
       print("joined #{a.join()}")
     }
-    r = with outer = Task.Group {
+    r = with outer = Tasks {
       late = outer.start(|| fetch(9, 50))
-      inner = with tasks = Task.Group {
+      inner = with tasks = Tasks {
         tasks.start(|| {
           h = tasks.start(|| boom())
           h.join()
@@ -87,7 +87,7 @@ fn main() -> () uses { Async } {
       late.join()
     }
     print("outer #{r}")
-    floats = with tasks = Task.Group {
+    floats = with tasks = Tasks {
       x = tasks.start(|| 1.5)
       y = tasks.start(|| Int64.from_int(7))
       u = tasks.start(|| print("unit child"))

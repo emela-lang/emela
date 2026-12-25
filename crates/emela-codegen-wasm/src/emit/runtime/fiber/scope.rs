@@ -15,6 +15,17 @@ pub(super) fn scope(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let sdesc = plan(b).scope_desc;
     let bdesc = plan(b).scope_body_desc;
     let table = plan(b).scope_body_table;
+    // Inside a call from a function that does not suspend, a group would need a run of its own
+    // (`FiberOp::Scope` in `lower.rs`), which this runtime does not have yet.
+    let sync = super::sched::cell(b, |p| p.sync_depth);
+    ins.i32_const(sync as i32);
+    ins.i32_load(mem(0, 4));
+    ins.if_(BlockType::Empty);
+    let msg = plan(b).msg_scope_sync;
+    raise_msg(b, ins, msg);
+    ins.i64_const(0);
+    ins.return_();
+    ins.end();
     c(ins, S_SLOTS);
     c(ins, sdesc as i32);
     call(b, ins, "alloc");

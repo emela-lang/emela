@@ -1,17 +1,17 @@
-//! Built-in handlers: `Deferred`, `Queue` and `Semaphore` (`[task.deferred]`, `[task.queue]`,
-//! `[task.semaphore]`).
+//! Built-in handlers: `Queue` and `Semaphore` (`[task.queue]`, `[task.semaphore]`), and those of
+//! `Std.Generator`.
 //!
 //! A built-in handler has no body: the runtime holds what it makes. An item of a with that names
 //! one makes the runtime object with a concurrency operation of the Core IR, and binds a handler
 //! value whose operations are lambdas over that object:
 //!
 //! ```text
-//! with d = Deferred { … }
-//! ⇒ let c = fiber#deferred()
-//!   let d = Deferred {
-//!     complete: fn(v) { fiber#complete(c, v) },
-//!     await: fn() { fiber#deferred_await(c) },
-//!     poll: fn() { fiber#poll(c) },
+//! with q = Queue(capacity: 1) { … }
+//! ⇒ let c = fiber#queue(1)
+//!   let q = Queue {
+//!     try_offer: fn(v) { fiber#try_offer(c, v) },
+//!     try_take: fn() { fiber#try_take(c) },
+//!     …
 //!   }
 //! ```
 //!
@@ -21,7 +21,7 @@
 //! through them keep their types.
 //!
 //! The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
-//! operation that waits (`await`, `offer`, `take`, opening `Permits`) takes the object with it and
+//! operation that waits (`offer`, `take`, opening `Permits`) takes the object with it and
 //! waits in place in the calling task ([`Lowerer::builtin_op_call`]), so a task interrupted while
 //! it waits loses nothing it was given. The handler value still implements those operations, for
 //! completeness. `offer` and `take` report a closed queue as a value,
@@ -46,7 +46,6 @@ const CELL_OP: &str = "$cell";
 /// The built-in handlers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Builtin {
-    Deferred,
     Queue,
     Semaphore,
     Generator,
@@ -57,7 +56,7 @@ enum Builtin {
 
 impl Lowerer<'_> {
     /// How `dbg` shows a capability of `effect` (`EffectDef::display`): the built-in effects of
-    /// the built-in handlers Deferred, Queue and Semaphore.
+    /// the built-in handlers of the bundled std.
     pub(super) fn capability_display(&self, effect: DefId) -> Option<&'static str> {
         if !self.is_intrinsic_effect(effect) {
             return None;
@@ -70,7 +69,6 @@ impl Lowerer<'_> {
             self.modules[m].name.to_string().as_str(),
             data.name.as_str(),
         ) {
-            ("Std.Deferred", "Deferred") => Some("<deferred>"),
             ("Std.Queue", "Queue") => Some("<queue>"),
             ("Std.Semaphore", "Semaphore") => Some("<semaphore>"),
             ("Std.Generator", "Generator") => Some("<generator>"),
@@ -87,7 +85,6 @@ impl Lowerer<'_> {
     /// The built-in handler whose capabilities are of the effect `effect`.
     fn builtin_of(&self, effect: EffectId) -> Option<Builtin> {
         match self.module.effects[effect].display? {
-            "<deferred>" => Some(Builtin::Deferred),
             "<queue>" => Some(Builtin::Queue),
             "<semaphore>" => Some(Builtin::Semaphore),
             "<generator>" => Some(Builtin::Generator),
@@ -105,7 +102,6 @@ impl Lowerer<'_> {
         args: &[TypeId],
     ) -> Option<OpDef> {
         let name = match display? {
-            "<deferred>" => "Std.Deferred.Deferred",
             "<queue>" => "Std.Queue.Queue",
             "<semaphore>" => "Std.Semaphore.Semaphore",
             // Y, I and A: the E of the effect is not in the types of the runtime object.
@@ -133,7 +129,6 @@ impl Lowerer<'_> {
     ) -> Option<Expr> {
         let name = self.hir.defs[handler].name.to_string();
         let make = match self.builtin_of(effect)? {
-            Builtin::Deferred => FiberOp::Deferred,
             Builtin::Queue => FiberOp::Queue,
             Builtin::Semaphore => FiberOp::Semaphore,
             Builtin::Generator => FiberOp::Generator,
@@ -318,9 +313,6 @@ impl Lowerer<'_> {
         let fiber = |op: FiberOp, args: Vec<Expr>| Expr::Fiber { op, args };
         Some(match (which, op.name.as_str()) {
             (_, CELL_OP) => c(),
-            (Builtin::Deferred, "complete") => fiber(FiberOp::Complete, vec![c(), p(0)]),
-            (Builtin::Deferred, "await") => fiber(FiberOp::DeferredAwait, vec![c()]),
-            (Builtin::Deferred, "poll") => fiber(FiberOp::Poll, vec![c()]),
             (Builtin::Queue, "offer") => {
                 let closed = self.std_error("Std.Queue", "QueueClosed")?;
                 Expr::If {
@@ -353,9 +345,10 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Queue, "try_offer") => fiber(FiberOp::TryOffer, vec![c(), p(0)]),
-            (Builtin::Queue, "poll") => fiber(FiberOp::QueuePoll, vec![c()]),
+            (Builtin::Queue, "try_take") => fiber(FiberOp::QueuePoll, vec![c()]),
             (Builtin::Queue, "size") => fiber(FiberOp::Size, vec![c()]),
             (Builtin::Queue, "close") => fiber(FiberOp::Close, vec![c()]),
+            (Builtin::Queue, "is_closed") => fiber(FiberOp::IsClosed, vec![c()]),
             (Builtin::Semaphore, "available") => fiber(FiberOp::Available, vec![c()]),
             (Builtin::Semaphore, "Permits") => {
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;

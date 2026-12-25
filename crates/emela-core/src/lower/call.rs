@@ -195,7 +195,7 @@ impl<'a> Lowerer<'a> {
             let (handler, _) = self
                 .cap_table(value, &tags, op)
                 .expect("the operation's effect is one of the capability's");
-            // start of TaskGroup and Spawn wraps the task function (`fiber.rs`).
+            // start of Tasks and Spawn wraps the task function (`fiber.rs`).
             if self.is_start_op(tag.def, op) {
                 let op_ty = self.expr_ty(callee).clone();
                 return match self.start_call(handler, &tag, &op_ty, callee) {

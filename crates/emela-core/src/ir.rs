@@ -434,7 +434,7 @@ pub struct EffectDef {
     /// `State.State[Int]`); the same as `name` for an effect without type parameters.
     pub decl: String,
     /// The type arguments of the instantiation, in the declaration's parameter order. Set type
-    /// arguments (`TaskGroup[E, R]`, `[task.group]`) have no IR type and are the placeholder `()`. A
+    /// arguments (`Tasks[E, R]`, `[task.group]`) have no IR type and are the placeholder `()`. A
     /// `Type::Param(i)` is a type parameter of the function whose body uses the effect (the key
     /// `State[$modify.0]` is used only in the body of `modify`), as in that function's local types.
     pub args: Vec<TypeId>,
@@ -445,8 +445,8 @@ pub struct EffectDef {
     /// has type `Type::Handler(base)`, and a table binding of the label holds a handler of the
     /// base. `ops` are the base's.
     pub label_of: Option<EffectId>,
-    /// How the debug display (`dbg`) shows a capability of the effect: `<deferred>`, `<queue>`
-    /// and `<semaphore>` for those of the built-in handlers (`[task.deferred]`, `[task.queue]`,
+    /// How the debug display (`dbg`) shows a capability of the effect: `<queue>`
+    /// and `<semaphore>` for those of the built-in handlers (`[task.queue]`,
     /// `[task.semaphore]`). `None` for every other effect, whose capabilities cannot be shown.
     pub display: Option<&'static str>,
 }
@@ -468,9 +468,9 @@ impl EffectDef {
 /// An effect operation (spec 8.1), with its types for the instantiation of its effect.
 ///
 /// An operation may have type parameters of its own only in built-in effects (`fork[A]` and
-/// `deferred[A]` of Scope, spec 8.1, 11.2). They are `Type::Param(0..type_params)` in `params` and
+/// `start[A]` of Tasks, spec 8.1, 11.2). They are `Type::Param(0..type_params)` in `params` and
 /// `ret`, instantiated per call by `Callee::Op::ty_args`. The type arguments of built-in effects
-/// are sets (`TaskGroup[E, R]`), so such an operation's types contain no other `Type::Param`. A
+/// are sets (`Tasks[E, R]`), so such an operation's types contain no other `Type::Param`. A
 /// handler implements a generic operation for every instantiation at once, so its implementation
 /// sees the operation's own type parameters as `Type::Any`.
 ///
@@ -733,7 +733,7 @@ pub enum Type {
     FiberScope,
     /// A value whose type differs per use and is not tracked: inside the handler of a group, the
     /// task function that start receives (the `A` of `start[A]`, `[task.group]`) and the handles that
-    /// `FiberOp::Fork` and `FiberOp::Deferred` return. Only built-in effects have generic
+    /// `FiberOp::Fork` returns. Only built-in effects have generic
     /// operations (spec 8.1), and lowering builds their handlers. Backends give it a uniform
     /// representation. A handler's implementation of a generic operation sees the operation's own
     /// type parameters as `Any` too (`OpDef`).
@@ -1492,14 +1492,14 @@ impl Expr {
 /// operations they follow from the operation. The two that vary carry them in the variant
 /// (`Scope { fails }`, from the body's E, and `Attempt { suspends }`, from `f`'s R).
 ///
-/// Run-time scopes of groups, tasks (`Task[A]`), Deferreds, Semaphores,
+/// Run-time scopes of groups, tasks (`Task[A]`), Semaphores,
 /// Queues and causes (`Cause[E]`) are opaque values chosen by the backend. Capability values may
 /// be put in evidence tables with `Expr::Provide`. Exit (`Std.Exit`) and CauseKind (`Std.Cause`)
 /// are represented like user enums, with constructor order given by `EXIT_SUCCESS`,
 /// `EXIT_FAILURE` and `CAUSE_FAIL`, `CAUSE_DIE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FiberOp {
-    /// The run-time scope of an item of a with that names `Task.Group` or `Task.Background`
+    /// The run-time scope of an item of a with that names `Tasks` or `Task.Background`
     /// (`[task.group]`, `[task.background]`). `[body]`, where `body` is a function value taking
     /// the run-time scope; it runs the rest of the with (`lower/fiber.rs`). `fails` tells whether
     /// the body's (and the tasks') E is not empty.
@@ -1520,9 +1520,10 @@ pub enum FiberOp {
     /// value run as a task. The value is the task. Not a suspension point (the task starts when
     /// the starting task next suspends).
     Fork,
-    /// The init of the built-in handler `Deferred` (`[task.deferred]`). `[]`. The value is an
-    /// empty Deferred.
-    Deferred,
+    /// The moment a with that opens a group or a background begins, before its first item. `[]`.
+    /// The value is what `Since` takes. The WASM backend, which has no exhaustion yet, gives a
+    /// null reference.
+    Mark,
     /// `Task.join(task)` (`[task.cause]`). `[task]`. The task's value. If the task failed or was
     /// interrupted (seen only while a release holds off an interruption), the caller unwinds as
     /// interrupted.
@@ -1531,14 +1532,6 @@ pub enum FiberOp {
     /// `Failure` of the `exit` enum. Interrupt is not caught. `suspends` tells whether `f` may
     /// suspend (the same rule as `Callee::Indirect` of `Expr::Call::suspends`).
     Attempt { exit: EnumId, suspends: bool },
-    /// `complete(value)` of a Deferred (`[task.deferred]`). `[deferred, value]`. The value is a Bool. Not a
-    /// suspension point.
-    Complete,
-    /// `await()` of a Deferred (`[task.deferred]`). `[deferred]`. Waits until a value is set.
-    DeferredAwait,
-    /// `poll()` of a Deferred (`[task.deferred]`). `[deferred]`. The value is Prelude's Option
-    /// (`Module::option_enum`).
-    Poll,
     /// The init of the built-in handler `Semaphore` (`[task.semaphore]`). `[permits]`. The value
     /// is a new Semaphore with `permits` permits; a defect if `permits` is less than 1.
     Semaphore,
@@ -1568,23 +1561,25 @@ pub enum FiberOp {
     Take,
     /// `try_offer(value)` of a Queue (`[task.queue]`). `[queue, value]`. The value is a Bool.
     TryOffer,
-    /// `poll()` of a Queue (`[task.queue]`). `[queue]`. The value is Prelude's Option.
+    /// `try_take()` of a Queue (`[task.queue]`). `[queue]`. The value is Prelude's Option.
     QueuePoll,
     /// `size()` of a Queue (`[task.queue]`). `[queue]`. The value is an Int.
     Size,
     /// `close()` of a Queue (`[task.queue]`). `[queue]`. The value is `()`.
     Close,
-    /// Names the runtime object of a Deferred, a Semaphore or a Queue for the notes of an
+    /// Names the runtime object of a Semaphore or a Queue for the notes of an
     /// exhaustion. The WASM backend, which has no notes yet, ignores it. `[object, name]`, where `name` is a String: the name of
     /// its with item, or its effect when the item has none. With `std`, `name` is the public
     /// function of std that makes the object, and the notes show it instead of the operation; the
     /// object may then also be the run-time scope of a group or a background. The value is `()`.
     Label { std: bool },
     /// Tells the run-time scope of a group or a background which objects the same with made,
-    /// to find a local exhaustion. The WASM backend ignores it. `[scope, mark]`, where `mark` is a Deferred made before the first
+    /// to find a local exhaustion. The WASM backend ignores it. `[scope, mark]`, where `mark` is the `Mark` made before the first
     /// item of the with. A wait for an object made after it is answered inside the scope. The
     /// value is `()`.
     Since,
+    /// `is_closed()` of a Queue (`[task.queue]`). `[queue]`. The value is a Bool.
+    IsClosed,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
     CauseKind { kind: EnumId },
     /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
@@ -1624,9 +1619,8 @@ pub const CAUSE_DIE: usize = 1;
 impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
-            FiberOp::Deferred => 0,
+            FiberOp::Mark => 0,
             FiberOp::Fork
-            | FiberOp::Complete
             | FiberOp::Acquire
             | FiberOp::TryAcquire
             | FiberOp::Release
@@ -1644,7 +1638,6 @@ impl FiberOp {
         match self {
             FiberOp::Scope { .. }
             | FiberOp::Join
-            | FiberOp::DeferredAwait
             | FiberOp::Acquire
             | FiberOp::Offer
             | FiberOp::Take
@@ -1653,7 +1646,7 @@ impl FiberOp {
             | FiberOp::GeneratorClose => true,
             FiberOp::Attempt { suspends, .. } => suspends,
             FiberOp::Fork
-            | FiberOp::Deferred
+            | FiberOp::Mark
             | FiberOp::Semaphore
             | FiberOp::Queue
             | FiberOp::TryAcquire
@@ -1663,8 +1656,7 @@ impl FiberOp {
             | FiberOp::QueuePoll
             | FiberOp::Size
             | FiberOp::Close
-            | FiberOp::Complete
-            | FiberOp::Poll
+            | FiberOp::IsClosed
             | FiberOp::Label { .. }
             | FiberOp::Since
             | FiberOp::CauseKind { .. }
@@ -1690,12 +1682,9 @@ impl FiberOp {
         match self {
             FiberOp::Scope { .. } => "scope",
             FiberOp::Fork => "fork",
-            FiberOp::Deferred => "deferred",
+            FiberOp::Mark => "mark",
             FiberOp::Join => "join",
             FiberOp::Attempt { .. } => "attempt",
-            FiberOp::Complete => "complete",
-            FiberOp::DeferredAwait => "deferred_await",
-            FiberOp::Poll => "poll",
             FiberOp::Semaphore => "semaphore",
             FiberOp::Queue => "queue",
             FiberOp::Acquire => "acquire",
@@ -1711,6 +1700,7 @@ impl FiberOp {
             FiberOp::Label { std: false } => "label",
             FiberOp::Label { std: true } => "label_std",
             FiberOp::Since => "since",
+            FiberOp::IsClosed => "is_closed",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",

@@ -1,7 +1,7 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -11,12 +11,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -86,9 +86,9 @@ fn deep(n: Int) -> Int uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks, Ticks {
     # Ending the with of a group interrupts its tasks; the release waits for their releases.
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| {
         with SlowRes {
           spin(1000)
@@ -99,7 +99,7 @@ fn main() -> () uses { Async } {
     }
     print("interrupted")
     bad = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Tasks {
         tasks.start(|| {
           Exit.attempt(|| {
             with BadRes {
@@ -116,8 +116,8 @@ fn main() -> () uses { Async } {
     })
     print("bad #{show(bad)}")
     with Slowly {
-      with tasks = Task.Group {
-        with stop = Task.Group {
+      with tasks = Tasks {
+        with stop = Tasks {
           stop.start(|| (use Slow).slow(1000))
           spin(15)
         }

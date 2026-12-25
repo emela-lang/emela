@@ -16,6 +16,5 @@ Some("ran")
 "defect: `TryPermits` asked for 4 permits of a semaphore with 3"
 "body: the holder holds, the waiter waits, 0 free"
 "after the scope, 1 free"
-<deferred>
 <queue>
 <semaphore>

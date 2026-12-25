@@ -1,7 +1,7 @@
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
-import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -11,11 +11,11 @@ effect Wait {
   suspend fn wait() -> Int
 }
 
-## Waits for a Deferred that nothing completes, until its task is interrupted.
+## Waits for a Queue that nothing completes, until its task is interrupted.
 handler Parked: Wait {
   fn wait() {
     print("parked")
-    (use Deferred[Int]).await()
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -57,8 +57,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Deferred[Int], Parked {
-    with tasks = Task.Group {
+  with Queue[Int](capacity: 1), Parked {
+    with tasks = Tasks {
       tasks.start(|| {
         with Loud {
           r = Exit.attempt(|| {

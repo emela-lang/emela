@@ -664,7 +664,7 @@ impl Emitter<'_> {
             // Only `dbg` shows a function (`[trait.builtin]`): a function type has no Show, so
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
-            // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
+            // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
             Type::Handler(e) => match self.m.effects[*e].display {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),

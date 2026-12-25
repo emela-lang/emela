@@ -1,6 +1,6 @@
 import Std.Clock.{Clock, SystemClock}
-import Std.Deferred.{Deferred}
-import Std.Task
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
 
 # An interrupted caller waits until the implementation of the operation it called has unwound: the
 # withs of the implementation are inside those of the caller, so their releases end first
@@ -68,7 +68,7 @@ fn main() {
     dbg("after outer")
 
     # Two tasks at once: the group waits for both.
-    with tasks = Task.Group {
+    with tasks = Tasks {
       tasks.start(|| inner.inner(60000))
       tasks.start(|| inner.inner(60000))
       clock.sleep(5)
@@ -76,7 +76,7 @@ fn main() {
     dbg("after the group")
 
     # A failure of a sibling interrupts the caller.
-    with d = Deferred {
+    with d = Queue(capacity: 1) {
       r = {
         Task.both(|| outer.outer(60000), || {
           clock.sleep(5)
@@ -87,8 +87,8 @@ fn main() {
         Stop -> "stopped"
       }
       dbg(r)
-      d.complete(1)
-      dbg(d.await())
+      d.try_offer(1)
+      dbg(d.take() escape { QueueClosed -> panic("closed") })
     }
 
     # Without an interruption nothing changes.

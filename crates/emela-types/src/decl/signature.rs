@@ -37,6 +37,9 @@ pub struct InitParams {
     /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with (or nested
     /// layer) that runs the init or opens the layer decides them.
     pub caps: usize,
+    /// The effects of each capability set, which decide whether the init may suspend
+    /// (`[effect.use]`).
+    pub cap_effects: Vec<Vec<Tag>>,
     /// The parameter name for each capability set `Bound(0)` and on, for hover and signature help
     /// (`[lsp.hover]`, `[lsp.completion]`).
     pub cap_names: Vec<SmolStr>,
@@ -896,8 +899,8 @@ fn op_signature(
     // A task started through a built-in effect may use the effect itself (to start a sibling),
     // and that is provided by the same group, not from outside (`[task.group]`): a function-typed
     // parameter whose `uses` names the effect's set type parameter also gets the effect with its
-    // own type parameters (`start[A](f: fn() -> A fails E uses { TaskGroup[E, R], R })`).
-    // Inclusion then only requires the task's `TaskGroup` arguments to be contained in the
+    // own type parameters (`start[A](f: fn() -> A fails E uses { Tasks[E, R], R })`).
+    // Inclusion then only requires the task's `Tasks` arguments to be contained in the
     // group's.
     let params = match effect {
         Some(e) if is_intrinsic_effect(program, e) => {
@@ -1218,7 +1221,7 @@ fn member_signature(
     sig
 }
 
-/// A built-in effect applied to its own type parameters (`TaskGroup[E, R]` as `Bound(0)`,
+/// A built-in effect applied to its own type parameters (`Tasks[E, R]` as `Bound(0)`,
 /// `Bound(1)`).
 fn own_tag(ty_table: &TyTable, effect: DefId, n: usize) -> Tag {
     let args = (0..n)
@@ -1236,9 +1239,9 @@ fn own_tag(ty_table: &TyTable, effect: DefId, n: usize) -> Tag {
 /// Adds `own` to the `uses` of a function type that names one of the effect's set type
 /// parameters (the first `n` scheme parameters).
 ///
-/// Without it, the task's `TaskGroup[?e, ?r]` would become a lower bound of `?r` itself: the
-/// group would demand `TaskGroup` from outside (E4301, and the checker could overflow its stack),
-/// and in nested groups the task's `TaskGroup` would be met by the outer group while lowering
+/// Without it, the task's `Tasks[?e, ?r]` would become a lower bound of `?r` itself: the
+/// group would demand `Tasks` from outside (E4301, and the checker could overflow its stack),
+/// and in nested groups the task's `Tasks` would be met by the outer group while lowering
 /// points it at the inner one.
 fn with_own_tag(ty: Ty, own: &Tag, n: usize) -> Ty {
     let Ty::Fn(mut f) = ty else {
@@ -1261,7 +1264,7 @@ fn with_own_tag(ty: Ty, own: &Tag, n: usize) -> Ty {
 /// their `:` ([`TyTable::effect_param_kinds`]), becomes a set, so it is E4009. Operations cannot have
 /// their own type parameters (E1213).
 ///
-/// Built-in effects (`TaskGroup`, `[task.group]`) may have both.
+/// Built-in effects (`Tasks`, `[task.group]`) may have both.
 fn check_effect_params(
     program: &Program,
     ty_table: &TyTable,
@@ -1330,7 +1333,7 @@ fn check_handler_params(
         }
         return;
     }
-    // A built-in handler may have set type parameters (`Group[E, R]`, `[task.group]`).
+    // A built-in handler may have set type parameters (`Tasks[E, R]`, `[task.group]`).
     if item.type_params.is_empty() || item.is_intrinsic {
         return;
     }
@@ -1668,6 +1671,7 @@ fn init_params(
         tys,
         labels: param_labels(program, params),
         caps: found.len(),
+        cap_effects: found.iter().map(|(tags, _)| tags.clone()).collect(),
         cap_names: cap_param_names(found),
     }
 }
@@ -1726,6 +1730,7 @@ fn layer_params(
         tys,
         labels: param_labels(program, params),
         caps: found.len(),
+        cap_effects: found.iter().map(|(tags, _)| tags.clone()).collect(),
         cap_names: cap_param_names(found),
     }
 }

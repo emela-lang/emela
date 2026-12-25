@@ -16,7 +16,7 @@
 //! equal, and also when:
 //!
 //! - `A` is `Never` (the value never arrives);
-//! - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#deferred`,
+//! - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#mark`,
 //!   `fiber#semaphore` and `fiber#queue`, `Type::Any`);
 //! - `B` is `Evidence` and `A` is `()`: where there is no evidence table, `()` is passed (the callee
 //!   does not use it, as the type checker has checked R);
@@ -988,7 +988,7 @@ impl<'a> Verifier<'a> {
                 if let Some(t) = first {
                     self.expect(t, TypeId::FIBER_SCOPE, "scope");
                 }
-                if let (FiberOp::Fork, Some(&child)) = (op, tys.get(1)) {
+                if let Some(&child) = tys.get(1) {
                     let ok = match self.t.ty(child) {
                         Type::Fn(f) => f.params.is_empty() && !f.ev,
                         _ => false,
@@ -1011,8 +1011,8 @@ impl<'a> Verifier<'a> {
                     self.expect(n, TypeId::INT, "n");
                 }
             }
-            // `deferred: Deferred[A]`, `value: A`; `queue: Queue[A]`, `value: A`.
-            FiberOp::Complete | FiberOp::Offer | FiberOp::TryOffer => {
+            // `queue: Queue[A]`, `value: A`.
+            FiberOp::Offer | FiberOp::TryOffer => {
                 if let (Some(d), Some(&v)) = (first, tys.get(1)) {
                     let a = self.t.enum_arg(d, 0);
                     self.expect(v, a, "value");

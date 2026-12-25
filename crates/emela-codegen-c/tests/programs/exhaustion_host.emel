@@ -2,9 +2,9 @@
 # host gets the defect at the call of the external function, and `Exit.attempt` observes it. When none
 # does, what waits is closed, and `main` gets the defect where it waits.
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Exit.{Exit, Failure, Success}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -83,22 +83,22 @@ fn main() {
   with Hosts {
     attempt("direct", || with Released("direct") { ask() })
     attempt("group", || {
-      with d = Deferred[()], group = Task.Group {
-        _ = group.start(|| d.await())
+      with d = Queue[()](capacity: 1), group = Tasks {
+        _ = group.start(|| d.take() escape { QueueClosed -> panic("closed") })
         t = group.start(|| with Released("task") { ask() })
         t.join()
       }
     })
     # Both tasks get a defect: the first is the result, the other a note.
     attempt("siblings", || {
-      with group = Task.Group {
+      with group = Tasks {
         _ = group.start(|| ask())
         group.start(|| ask_other()).join()
       }
     })
     # A task that observes its own defect goes on, and so does its group.
     attempt("observed", || {
-      with group = Task.Group {
+      with group = Tasks {
         t = group.start(|| {
           attempt("task", || ask())
           print("task goes on")
@@ -107,16 +107,16 @@ fn main() {
       }
     })
     # Not inside a group, so no driver finds it before the host does.
-    attempt("deferred", || {
-      with d = Deferred[()] {
-        with group = Task.Group { group.start(|| d.await()).join() }
+    attempt("queue", || {
+      with d = Queue[()](capacity: 1) {
+        with group = Tasks { group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join() }
       }
     })
     # The task is closed before `main` gets the defect.
-    with d = Deferred[()] {
-      with group = Task.Group {
-        _ = group.start(|| with Released("waiting") { d.await() })
-        Exit.attempt(|| d.await()) match {
+    with d = Queue[()](capacity: 1) {
+      with group = Tasks {
+        _ = group.start(|| with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } })
+        Exit.attempt(|| d.take() escape { QueueClosed -> panic("closed") }) match {
           Success(_) -> print("closed: ended")
           Failure(c) -> print("closed: #{Cause.to_string(c)}")
         }

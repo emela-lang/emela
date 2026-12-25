@@ -3,59 +3,95 @@ source: crates/emela-lir/tests/from_core.rs
 expression: "parts(&m, &[\"main\"])"
 ---
 export suspend fn main() -> i32 (Int) {
-  t%0: ref (any) = fiber deferred()
-  deferred%1: ref (Std.Deferred.Deferred[()]) = coerce t%0
-  fiber label(deferred%1, "d")
-  f%3: ref (fn(()) -> Bool) = closure() [deferred%1] {
-    t%2: i32 (Bool) = fiber complete(deferred%1, ())
-    return t%2
-  }
-  f%4: ref (fn() -> () suspends) = suspend closure() [deferred%1] {
-    fiber deferred_await(deferred%1)!
+  t%0: ref (any) = fiber queue(1)
+  queue%1: ref (Std.Queue.Queue[()]) = coerce t%0
+  fiber label(queue%1, "d")
+  f%4: ref (fn(()) -> () fails suspends) = suspend closure() [queue%1] {
+    t%2: i32 (Bool) = fiber offer(queue%1, ())!
+    if t%2 {} else {
+      t%3: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+      fail t%3
+    }
     return
   }
-  f%6: ref (fn() -> Option[()]) = closure() [deferred%1] {
-    t%5: ref (Option[()]) = fiber poll(deferred%1)
-    return t%5
-  }
-  f%7: ref (fn() -> Std.Deferred.Deferred[()]) = closure() [deferred%1] {
-    return deferred%1
-  }
-  h%8: ref (handler Std.Deferred.Deferred[()]) = handler Deferred: Std.Deferred.Deferred[()] { complete: f%3, await: f%4, poll: f%6, $cell: f%7 }
-  ev%9: ref (evidence) = ev_extend([])
-  f%33: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%10: ref (fiber_scope)) [ev%9, h%8] {
-    f%15: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%11: ref (fn(evidence) -> any suspends)) [ev%9, s%10] {
-      f%13: ref (fn() -> any suspends) = suspend closure() [g%11, ev%9] {
-        t%12: ref (any) = call_indirect g%11(ev%9)!
-        return t%12
+  f%7: ref (fn() -> () fails suspends) = suspend closure() [queue%1] {
+    t%5: ref (Option[()]) = fiber take(queue%1)!
+    block 'match%0 {
+      block 'next%1 {
+        switch tag(t%5) {
+          case Option.Some {
+            break 'match%0
+          }
+          default {
+            break 'next%1
+          }
+        }
+        unreachable
       }
-      t%14: ref (any) = fiber fork(s%10, f%13)
-      return t%14
+      t%6: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+      fail t%6
     }
-    h%16: ref (handler Std.Task.TaskGroup[_, _]) = handler Group: Std.Task.TaskGroup[_, _] { start: f%15 }
-    f%19: ref (fn() -> List[Int] ev) = closure(ev%17: ref (evidence)) [] {
-      t%18: ref (List[Int]) = list[1]
-      return t%18
+    return
+  }
+  f%9: ref (fn(()) -> Bool) = closure() [queue%1] {
+    t%8: i32 (Bool) = fiber try_offer(queue%1, ())
+    return t%8
+  }
+  f%11: ref (fn() -> Option[()]) = closure() [queue%1] {
+    t%10: ref (Option[()]) = fiber queue_poll(queue%1)
+    return t%10
+  }
+  f%13: ref (fn() -> Int) = closure() [queue%1] {
+    t%12: i32 (Int) = fiber size(queue%1)
+    return t%12
+  }
+  f%14: ref (fn() -> ()) = closure() [queue%1] {
+    fiber close(queue%1)
+    return
+  }
+  f%16: ref (fn() -> Bool) = closure() [queue%1] {
+    t%15: i32 (Bool) = fiber is_closed(queue%1)
+    return t%15
+  }
+  f%17: ref (fn() -> Std.Queue.Queue[()]) = closure() [queue%1] {
+    return queue%1
+  }
+  h%18: ref (handler Std.Queue.Queue[()]) = handler Queue: Std.Queue.Queue[()] { offer: f%4, take: f%7, try_offer: f%9, try_take: f%11, size: f%13, close: f%14, is_closed: f%16, $cell: f%17 }
+  ev%19: ref (evidence) = ev_extend([])
+  f%44: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%20: ref (fiber_scope)) [ev%19, h%18] {
+    f%25: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%21: ref (fn(evidence) -> any suspends)) [ev%19, s%20] {
+      f%23: ref (fn() -> any suspends) = suspend closure() [g%21, ev%19] {
+        t%22: ref (any) = call_indirect g%21(ev%19)!
+        return t%22
+      }
+      t%24: ref (any) = fiber fork(s%20, f%23)
+      return t%24
     }
-    f%23: ref (fn(evidence) -> List[Int]) = closure(ev%20: ref (evidence)) [h%16, f%19] {
-      t%21: ref (evidence) = ev_extend(ev%20, [Std.Task.TaskGroup[_, _]: h%16])
-      t%22: ref (List[Int]) = call_indirect f%19(t%21)
-      return t%22
-    }
-    a%24: ref (Std.Task.Task[List[Int]]) = call_op h%16.Std.Task.TaskGroup[_, _]#start(f%23)
-    _%25: i32 (Bool) = call_op h%8.Std.Deferred.Deferred[()]#complete()
-    f%27: ref (fn() -> Int ev) = closure(ev%26: ref (evidence)) [] {
-      return 3
-    }
-    f%29: ref (fn() -> Int) = closure() [f%27, ev%9] {
-      t%28: i32 (Int) = call_indirect f%27(ev%9)
+    h%26: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%25 }
+    f%29: ref (fn() -> List[Int] ev) = closure(ev%27: ref (evidence)) [] {
+      t%28: ref (List[Int]) = list[1]
       return t%28
     }
-    e%30: ref (Std.Exit.Exit[Int, ()]) = fiber attempt(f%29)
-    t%31: ref (List[Int]) = fiber join(a%24)!
-    t%32: i32 (Int) = call List.length[Int](t%31)
-    return t%32
+    f%30: ref (fn() -> List[Int] suspends ev) = coerce f%29
+    f%34: ref (fn(evidence) -> List[Int] suspends) = suspend closure(ev%31: ref (evidence)) [h%26, f%30] {
+      t%32: ref (evidence) = ev_extend(ev%31, [Std.Task.Tasks[_, _]: h%26])
+      t%33: ref (List[Int]) = call_indirect f%30(t%32)!
+      return t%33
+    }
+    a%35: ref (Std.Task.Task[List[Int]]) = call_op h%26.Std.Task.Tasks[_, _]#start(f%34)
+    _%36: i32 (Bool) = call_op h%18.Std.Queue.Queue[()]#try_offer()
+    f%38: ref (fn() -> Int ev) = closure(ev%37: ref (evidence)) [] {
+      return 3
+    }
+    f%40: ref (fn() -> Int) = closure() [f%38, ev%19] {
+      t%39: i32 (Int) = call_indirect f%38(ev%19)
+      return t%39
+    }
+    e%41: ref (Std.Exit.Exit[Int, ()]) = fiber attempt(f%40)
+    t%42: ref (List[Int]) = fiber join(a%35)!
+    t%43: i32 (Int) = call List.length[Int](t%42)
+    return t%43
   }
-  t%34: i32 (Int) = fiber scope(f%33)!
-  return t%34
+  t%45: i32 (Int) = fiber scope(f%44)!
+  return t%45
 }

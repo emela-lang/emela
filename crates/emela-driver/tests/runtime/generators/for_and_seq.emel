@@ -1,7 +1,7 @@
 # `for`, `break`, `Std.Seq`, and waiting in a generator (`[fn.for]`, `[api.std.seq]`).
 import Std.Generator.{Generator, Yield, Yielded, Done}
 import Std.Seq
-import Std.Task.{Task}
+import Std.Task.{Tasks}
 import Std.Clock.{Clock, SystemClock}
 
 effect Res {
@@ -76,7 +76,7 @@ fn ticks() -> () uses { Yield[Int, ()], Clock, Io } {
 
 fn grouped() -> () uses { Yield[Int, ()], Clock, Async, Io } {
   c <- Clock
-  with tasks = Task.Group {
+  with tasks = Tasks {
     a = tasks.start(|| {
       c.sleep(5)
       10

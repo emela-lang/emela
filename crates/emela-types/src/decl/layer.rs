@@ -1128,7 +1128,7 @@ fn all_same_shape(a: &[Ty], b: &[Ty]) -> bool {
 /// `i` depends on `j` when `j` provides by name an effect among `i`'s dependencies that is not one
 /// of `i`'s own effects ([`Entry::own`], `[effect.with]`), or when `i`'s dependencies include the
 /// capability of the item `j` comes from in the `with` expression `with`, written before `i`'s:
-/// the tasks of `Task.Group` and `Task.Background` may use the named items written before them,
+/// the tasks of `Tasks` and `Task.Background` may use the named items written before them,
 /// which then have to be released after the tasks end (`[effect.with]`, `[dyn.with]`). The
 /// capability of an item written after them is E4405 already (`check_task_items`), and is not
 /// counted, so that it is not reported again as a cycle. The type arguments of `entries` and

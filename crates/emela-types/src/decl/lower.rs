@@ -178,6 +178,19 @@ pub struct DeclCaps {
     pub(crate) effects: Vec<Vec<Tag>>,
 }
 
+impl DeclCaps {
+    /// The effects of the capabilities in the set type parameter `i` of the declaration, if it is
+    /// one of the hidden ones.
+    pub fn hidden_effects(&self, i: u32) -> impl Iterator<Item = DefId> {
+        (i as usize)
+            .checked_sub(self.visible)
+            .and_then(|i| self.effects.get(i))
+            .into_iter()
+            .flatten()
+            .map(|tag| tag.def)
+    }
+}
+
 /// Gives the capability sets in the field types of `owner` its hidden set type parameters
 /// ([`DeclCaps`]).
 pub(crate) struct FieldCaps {
@@ -621,7 +634,7 @@ impl TyTable {
     }
 
     /// The kinds of the `n` type parameters of `def`: a set where [`Self::set_kind`] says so
-    /// (the `E` and `R` of the built-in handler `Group[E, R]`, `[task.group]`).
+    /// (the `E` and `R` of the built-in handler `Tasks[E, R]`, `[task.group]`).
     pub(crate) fn param_kinds(&self, def: DefId, n: usize) -> Vec<ParamKind> {
         (0..n)
             .map(|i| match self.set_kind(def, i) {
@@ -933,7 +946,7 @@ impl TyTable {
             result_caps: scope.result_caps,
             quant: None,
         };
-        // Set type parameters of built-in effects (the `E` and `R` of `TaskGroup[E, R]`) take sets,
+        // Set type parameters of built-in effects (the `E` and `R` of `Tasks[E, R]`) take sets,
         // written like set type arguments of named types (spec 8.1, 9.2).
         let args = args
             .iter()
@@ -1312,7 +1325,7 @@ fn decl_params(program: &Program, def: DefId, sets: &[Option<SetKind>]) -> Vec<T
                 .enumerate()
                 .map(|(i, tp)| {
                     let name = program.defs[tp.def].name.clone();
-                    // The set type parameters of a built-in handler (`Group[E, R]`).
+                    // The set type parameters of a built-in handler (`Tasks[E, R]`).
                     if sets.get(i).copied().flatten().is_some() {
                         return TyParam::set(name);
                     }
@@ -1454,7 +1467,7 @@ pub(crate) fn prelude_bounds(program: &Program, tp: &TypeParam, name: &str) -> V
         .collect()
 }
 
-/// Whether an effect is a built-in effect of the bundled sources (`@intrinsic effect TaskGroup`,
+/// Whether an effect is a built-in effect of the bundled sources (`@intrinsic effect Tasks`,
 /// spec 11.2). Only built-in effects may have set type parameters and operation type parameters,
 /// and no handler may implement them (spec 8.1).
 pub(crate) fn is_intrinsic_effect(program: &Program, effect: DefId) -> bool {
@@ -1518,7 +1531,7 @@ fn classify_sets(
 
 /// Decides like [`classify_sets`], also counting the set type arguments of built-in effects in a
 /// fn's own `uses` clause (the `E` and `R` of
-/// `fn crawl[E, R](tasks: use TaskGroup[E, R]) -> ()`, `[task.group]`).
+/// `fn crawl[E, R](tasks: use Tasks[E, R]) -> ()`, `[task.group]`).
 fn classify_fn_sets(
     program: &Program,
     decls: &DeclSets,
@@ -1670,7 +1683,7 @@ fn mark_params(
 
 /// Elements of an effect set. A type parameter itself is a set; an effect's type arguments (the
 /// `S` of `State[S]`, spec 8.1) are ordinary types, except at the set type parameters of a
-/// built-in effect (the `E` and `R` of `TaskGroup[E, R]`).
+/// built-in effect (the `E` and `R` of `Tasks[E, R]`).
 pub(crate) fn mark_effect(
     program: &Program,
     decls: &DeclSets,
@@ -1698,8 +1711,8 @@ pub(crate) fn mark_effect(
     }
 }
 
-/// Type parameters written in a set type argument of a built-in effect (`TaskGroup[E, R]`,
-/// `TaskGroup[E | Timeout, { R, Log }]`) are sets of that kind.
+/// Type parameters written in a set type argument of a built-in effect (`Tasks[E, R]`,
+/// `Tasks[E | Timeout, { R, Log }]`) are sets of that kind.
 fn mark_set_arg(
     program: &Program,
     position: &dyn Fn(&Res) -> Option<usize>,
@@ -1749,7 +1762,7 @@ fn decl_sets(program: &Program) -> DeclSets {
         .collect();
     let mut sets = DeclSets::default();
     // Built-in effects decide the kinds of their type parameters from the signatures of their
-    // operations and handler members, like the field types of a type (`TaskGroup[E, R]`,
+    // operations and handler members, like the field types of a type (`Tasks[E, R]`,
     // `[task.group]`). Other effects take ordinary types only (E4009, `[effect.decl]`).
     for (def, _) in program.defs.iter() {
         if !is_intrinsic_effect(program, def) {
@@ -1784,7 +1797,7 @@ fn decl_sets(program: &Program) -> DeclSets {
         }
     }
     // Built-in handlers decide them from the effects they implement and the parameters of their
-    // init (`Group[E, R]: TaskGroup[E, R]`, `[task.group]`). They are the only handlers with set
+    // init (`Tasks[E, R]: Tasks[E, R]`, `[task.group]`). They are the only handlers with set
     // type parameters.
     for (def, _) in program.defs.iter() {
         let Some(Item::Handler(h)) = program.item(def) else {

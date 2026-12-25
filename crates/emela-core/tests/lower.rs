@@ -866,13 +866,12 @@ fn main() {
 #[test]
 fn exhaustion_names_the_items_of_a_with() {
     let src = "\
-import Std.Deferred.{Deferred}
-import Std.Queue.{Queue}
-import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred[Int], Queue[Int](1), group = Task.Group {
-    group.start(|| d.await()).join()
+  with d = Queue[Int](capacity: 1), Queue[Int](1), group = Tasks {
+    group.start(|| d.take() escape { QueueClosed -> panic(\"closed\") }).join()
   }
 }
 ";
@@ -900,10 +899,10 @@ fn main() -> Int uses { Async } { Task.race([|| 1]) }
     assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
 }
 
-/// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time
+/// Concurrency (spec chapter 11). An item `Tasks` runs the rest of the with in a run-time
 /// scope and binds the handler of the group (start), and start wraps the task function.
-/// `with d = Deferred` makes the Deferred and binds a handler value over it (`[task.deferred]`). A
-/// task runs with the table at the with plus the starting capability value as TaskGroup
+/// `with d = Queue(capacity: 1)` makes the Queue and binds a handler value over it (`[task.queue]`). A
+/// task runs with the table at the with plus the starting capability value as Tasks
 /// (`[task.group]`). attempt wraps a function with an R into one that calls it with the current
 /// table.
 #[test]
@@ -911,21 +910,21 @@ fn task_group_start_and_attempt() {
     let m = lower_files(&[(
         "main.emel",
         "\
-import Std.Task.{Task}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
 
 effect Log { fn info(msg: String) -> () }
 
 fn main() -> Int uses { Log, Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks {
       a = s.start(|| (use Log).info(\"a\"))
       b = s.start(|| 2)
-      d.complete(1)
+      d.try_offer(1)
       a.join()
       e = Exit.attempt(|| (use Log).info(\"e\"))
-      b.join() + d.await()
+      b.join() + d.take() escape { QueueClosed -> panic(\"closed\") }
     }
   }
 }

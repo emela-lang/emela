@@ -5,4 +5,4 @@ init res
 release res
 --- stderr
 defect: deadlock
-note: the body waits in `await` of `d`
+note: the body waits in `take` of `d`

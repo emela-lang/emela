@@ -1666,7 +1666,7 @@ em_ref em_from_host_bytes(em_bytes r, const char *function) {
  * order. Continuations are lists of frames (see the header) instead of generators:
  *
  * - A run (`em_root`: main or one test) is a scheduler of fibers on one thread. Jobs run in the
- *   order they are queued. A fiber woken by another (a child that ended, a completed Deferred) is
+ *   order they are queued. A fiber woken by another (a child that ended, a value put in a Queue) is
  *   queued and runs after the running one suspends.
  * - A suspension starts at a request: a `suspend fn` external function not
  *   completed in place, or a fiber operation that waits. The request makes a wait (`em_wait`) and sets
@@ -2151,8 +2151,8 @@ typedef struct em_wait {
 
 static void em_task_cancel(em_htask *t);
 
-/* A waiter of join or of a Deferred. */
-enum { EM_VERB_JOIN, EM_VERB_DEFERRED };
+/* A waiter of join. */
+enum { EM_VERB_JOIN };
 
 typedef struct em_watch {
   em_wait *w;
@@ -2225,7 +2225,7 @@ struct em_scope {
   em_ref label;
 };
 
-/* What the exhaustion knows of a Deferred, a Semaphore or a Queue: its age and its name (a String,
+/* What the exhaustion knows of a Semaphore or a Queue: its age and its name (a String,
  * counted, or NULL), or with `std` the function of std that made it. The first field of each of them,
  * since `em_fiber_label` takes any. */
 typedef struct em_cell {
@@ -2233,15 +2233,6 @@ typedef struct em_cell {
   em_ref label;
   bool std;
 } em_cell;
-
-typedef struct em_deferred {
-  em_cell cell;
-  em_ref self;
-  bool full;
-  bool ref;
-  em_word value;
-  em_vec waiters;
-} em_deferred;
 
 enum {
   EM_JOB_ENTRY,
@@ -2277,6 +2268,9 @@ struct em_root {
   em_input result;
   int32_t result_repr;
   em_word (*entry)(void);
+  /* Without an entry: the body of the group that the run is (`em_fiber_scope_sync`; borrowed). */
+  em_ref scope_body;
+  bool background;
   em_queue queue;
   em_wait *first_wait, *last_wait;
   /* Fibers that have not ended (counted). */
@@ -2289,6 +2283,10 @@ struct em_root {
   em_queue started;
   em_vec suspects;
   bool paused;
+  /* A run in place (`em_fiber_scope_sync`), which never waits for the host. */
+  bool sync;
+  /* The run around it, whose code called into this one. */
+  em_root *outer;
 };
 
 bool em_suspending = false;
@@ -2454,7 +2452,7 @@ static void em_drain(em_root *r) {
   r->running = true;
   int switches = 0;
   while (!r->over && r->queue.len > 0) {
-    if (++switches > EM_HOST_SWITCHES) {
+    if (!r->sync && ++switches > EM_HOST_SWITCHES) {
       /* `em_run` goes on after a turn of the event loop. */
       r->paused = true;
       break;
@@ -2501,7 +2499,7 @@ static void em_drop_wait(em_root *r, em_wait *w) {
 
 static void em_fiber_fin(em_ref o);
 static void em_scope_fin(em_ref o);
-static void em_deferred_fin(em_ref o);
+static void em_mark_fin(em_ref o);
 static void em_semaphore_fin(em_ref o);
 static void em_qcell_fin(em_ref o);
 
@@ -2509,8 +2507,8 @@ static const em_desc em_desc_fiber = {EM_KIND_RUNTIME, 1, 0, -1, "Fiber", NULL, 
                                       0, em_fiber_fin};
 static const em_desc em_desc_scope = {EM_KIND_RUNTIME, 1, 0, -1, "Scope", NULL, em_refs_none,
                                       0, em_scope_fin};
-static const em_desc em_desc_deferred = {EM_KIND_RUNTIME, 1, 0, -1, "Deferred", NULL,
-                                         em_refs_none, 0, em_deferred_fin};
+static const em_desc em_desc_mark = {EM_KIND_RUNTIME, 1, 0, -1, "Mark", NULL, em_refs_none,
+                                     0, em_mark_fin};
 static const em_desc em_desc_semaphore = {EM_KIND_RUNTIME, 1, 0, -1, "Semaphore", NULL,
                                           em_refs_none, 0, em_semaphore_fin};
 static const em_desc em_desc_qcell = {EM_KIND_RUNTIME, 1, 0, -1, "Queue", NULL, em_refs_none,
@@ -2821,7 +2819,8 @@ static void em_fiber_begin(em_root *r, em_fiber *f, em_ref fn) {
   em_cur = f;
   em_word out;
   if (fn == NULL) {
-    out = r->entry();
+    out = r->entry != NULL ? r->entry()
+                           : em_fiber_scope(r->scope_body, r->result_repr, r->background);
   } else {
     out.p = ((em_ref (*)(em_ref))em_closure_fn(fn))(fn);
     em_drop(fn);
@@ -4012,6 +4011,21 @@ void em_fiber_since(em_ref so, em_ref mark) {
   em_scope_of(so)->from = ((em_cell *)mark->slots[0].h)->seq;
 }
 
+/* Frees an ended run and the fibers left. */
+static void em_root_free(em_root *r) {
+  for (size_t i = 0; i < r->fibers.len; i++) {
+    em_fiber *f = r->fibers.items[i];
+    if (f == NULL) continue;
+    f->listed = false;
+    em_drop(f->self);
+  }
+  em_ivec_free(&r->fibers);
+  free(r->queue.items);
+  free(r->started.items);
+  em_vec_free(&r->suspects);
+  em_rt_free(r);
+}
+
 void em_run(em_word (*entry)(void), int32_t repr) {
   em_root *r = em_rt_alloc(sizeof(em_root));
   r->entry = entry;
@@ -4057,18 +4071,64 @@ void em_run(em_word (*entry)(void), int32_t repr) {
       if (repr == EM_REPR_REF) em_drop(in.value.p);
       break;
   }
-  for (size_t i = 0; i < r->fibers.len; i++) {
-    em_fiber *f = r->fibers.items[i];
-    if (f == NULL) continue;
-    f->listed = false;
-    em_drop(f->self);
-  }
-  em_ivec_free(&r->fibers);
-  free(r->queue.items);
-  free(r->started.items);
-  em_vec_free(&r->suspects);
+  em_root_free(r);
   em_root_cur = prev;
-  em_rt_free(r);
+}
+
+/* The defect `exhausted` (taken), with a note on the defect in `in` (taken) of a release that ran
+ * after it, if there is one (`$withRelease`). */
+static em_ref em_with_release(em_ref exhausted, em_input in) {
+  if (in.mode != EM_THROW || em_is_interrupted(in.value.p)) {
+    em_input_drop(in);
+    return exhausted;
+  }
+  em_ref cause = em_cause_new(EM_CAUSE_DIE, exhausted);
+  em_ref other = em_cause_new(EM_CAUSE_DIE, in.value.p);
+  em_cause_note(cause, other);
+  exhausted = cause->slots[1].p;
+  em_dup(exhausted);
+  em_drop(cause);
+  em_drop(other);
+  return exhausted;
+}
+
+/* The scope of a group in a function that does not suspend (`$sync` of `$scope`): R is Immediate, so
+ * the tasks wait only for each other, and a run of its own finishes them in place. What cannot go on
+ * is exhausted. A task may wake a fiber of the run around it (an operation whose handler holds a
+ * Queue): that fiber's job waits in the queue of its own run. */
+em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background) {
+  em_root *r = em_rt_alloc(sizeof(em_root));
+  r->scope_body = body;
+  r->background = background;
+  r->result_repr = repr;
+  r->sync = true;
+  r->outer = em_root_cur;
+  em_root *prev = em_root_cur;
+  int prev_depth = em_sync_depth;
+  em_root_cur = r;
+  em_sync_depth = 0;
+  em_fiber *main = em_fiber_new(r, NULL);
+  r->main = main;
+  em_dup(main->self);
+  em_job job = em_job_of(EM_JOB_ENTRY, NULL);
+  job.fiber = main;
+  em_schedule(r, job);
+  em_ref exhausted = r->over ? NULL : em_exhausted(r, "deadlock", NULL, NULL, main);
+  /* Each round cuts short the releases left suspended, so this ends. */
+  while (!r->over && r->first_wait != NULL) em_root_interrupt(r);
+  if (!r->over) em_root_finish(r, em_in_ref(EM_THROW, em_interrupted_new(NULL)));
+  em_input in = r->result;
+  em_root_free(r);
+  em_root_cur = prev;
+  em_sync_depth = prev_depth;
+  if (exhausted != NULL) {
+    em_defect = em_with_release(exhausted, in);
+    return em_zero();
+  }
+  if (in.mode == EM_FAIL) em_failure = in.value.p;
+  else if (in.mode == EM_THROW) em_defect = in.value.p;
+  else return in.value;
+  return em_zero();
 }
 
 /* ---- Suspension points and holds (spec 11.4) ---- */
@@ -4149,19 +4209,7 @@ void em_sync_leave(void) {
   }
   em_sync_depth--;
   if (exhausted != NULL) {
-    if (in.mode == EM_THROW && !em_is_interrupted(in.value.p)) {
-      /* A release failed: a note, as for a task of a group. */
-      em_ref cause = em_cause_new(EM_CAUSE_DIE, exhausted);
-      em_ref other = em_cause_new(EM_CAUSE_DIE, in.value.p);
-      em_cause_note(cause, other);
-      exhausted = cause->slots[1].p;
-      em_dup(exhausted);
-      em_drop(cause);
-      em_drop(other);
-    } else {
-      em_input_drop(in);
-    }
-    em_defect = exhausted;
+    em_defect = em_with_release(exhausted, in);
     return;
   }
   if (in.mode == EM_THROW) {
@@ -4181,11 +4229,11 @@ static em_word em_attempt_resume(em_ref fr, em_word in);
 static const uint8_t em_refs_scope_body[5] = {0, 0, 1, 1, 0};
 static const uint8_t em_refs_scope_close_ref[7] = {0, 0, 1, 1, 0, 0, 1};
 static const uint8_t em_refs_scope_close_val[7] = {0, 0, 1, 1, 0, 0, 0};
-static const em_desc em_desc_scope_body = {EM_KIND_FIELDS, 5, 0, -1, "Task.Group", NULL,
+static const em_desc em_desc_scope_body = {EM_KIND_FIELDS, 5, 0, -1, "Tasks", NULL,
                                            em_refs_scope_body, 0, NULL};
-static const em_desc em_desc_scope_close_ref = {EM_KIND_FIELDS, 7, 0, -1, "Task.Group", NULL,
+static const em_desc em_desc_scope_close_ref = {EM_KIND_FIELDS, 7, 0, -1, "Tasks", NULL,
                                                 em_refs_scope_close_ref, 0, NULL};
-static const em_desc em_desc_scope_close_val = {EM_KIND_FIELDS, 7, 0, -1, "Task.Group", NULL,
+static const em_desc em_desc_scope_close_val = {EM_KIND_FIELDS, 7, 0, -1, "Tasks", NULL,
                                                 em_refs_scope_close_val, 0, NULL};
 static const em_desc em_desc_attempt = {EM_KIND_FIELDS, 4, 0, -1, "Exit.attempt", NULL,
                                         em_refs_frame1, 0, NULL};
@@ -4343,6 +4391,9 @@ static em_word em_scope_close_resume(em_ref fr, em_word in) {
 }
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background) {
+  /* Inside a call from a function that does not suspend, whose fiber cannot wait (`em_sync_enter`):
+   * a group in a function of suspending sets (`Task.map`) finishes in place too. */
+  if (em_sync_depth > 0) return em_fiber_scope_sync(body, repr, background);
   em_fiber *f = em_cur;
   if (f == NULL) em_unreachable();
   em_scope *s = em_rt_alloc(sizeof(em_scope));
@@ -4391,10 +4442,11 @@ static bool em_scope_interrupted(em_scope *s) {
 em_ref em_fiber_fork(em_ref so, em_ref fn) {
   em_scope *s = em_scope_of(so);
   if (s->closed) {
-    em_raise_cstr("task group was used after it closed");
+    em_raise_cstr("tasks were used after they closed");
     return NULL;
   }
-  em_root *r = em_root_cur;
+  /* Of the group, which may be outside a run in place (`em_fiber_scope_sync`). */
+  em_root *r = s->fiber->root;
   em_fiber *child = em_fiber_new(r, s);
   em_ivec_push(&s->children, child, offsetof(em_fiber, scope_at));
   if (s->background && em_scope_interrupted(s)) em_vec_push(&child->pending, NULL);
@@ -4464,77 +4516,22 @@ em_ref em_fiber_attempt(em_ref fn, int32_t repr) {
   return em_attempt_finish(repr, em_input_taken(out, repr == EM_REPR_REF));
 }
 
-/* ---- Deferred (`[task.deferred]`) ----
- *
- * A Deferred, a Semaphore and a Queue live as long as the with of their built-in handler, and the
- * types keep their capabilities from leaving it, so they are not tied to a scope. */
+/* ---- When a with began (`$beginMark`) ---- */
 
-static void em_deferred_fin(em_ref o) {
-  em_deferred *d = (em_deferred *)o->slots[0].h;
-  if (d->full && d->ref) em_drop(d->value.p);
-  for (size_t i = 0; i < d->waiters.len; i++) {
-    em_watch *watch = d->waiters.items[i];
-    em_wait_unref(watch->w);
-    free(watch);
-  }
-  em_vec_free(&d->waiters);
-  em_drop(d->cell.label);
-  em_rt_free(d);
-}
+static void em_mark_fin(em_ref o) { em_rt_free(o->slots[0].h); }
 
-static em_deferred *em_deferred_of(em_ref o) { return (em_deferred *)o->slots[0].h; }
-
-em_ref em_fiber_deferred(void) {
-  em_deferred *d = em_rt_alloc(sizeof(em_deferred));
-  em_ref o = em_alloc(&em_desc_deferred, 1);
-  o->slots[0].h = d;
-  d->self = o;
-  d->cell.seq = ++em_ages;
+em_ref em_fiber_mark(void) {
+  em_cell *c = em_rt_alloc(sizeof(em_cell));
+  em_ref o = em_alloc(&em_desc_mark, 1);
+  o->slots[0].h = c;
+  c->seq = ++em_ages;
   return o;
 }
 
-int32_t em_deferred_complete(em_ref o, em_word value, int32_t repr) {
-  em_deferred *d = em_deferred_of(o);
-  if (d->full) return 0;
-  d->full = true;
-  d->ref = repr == EM_REPR_REF;
-  d->value = value;
-  if (d->ref) em_dup(value.p);
-  em_vec waiters = d->waiters;
-  memset(&d->waiters, 0, sizeof d->waiters);
-  for (size_t i = 0; i < waiters.len; i++) {
-    em_watch *watch = waiters.items[i];
-    if (d->ref) em_dup(value.p);
-    em_cont(watch->w, em_in_value(value, d->ref));
-    em_wait_unref(watch->w);
-    free(watch);
-  }
-  em_vec_free(&waiters);
-  return 1;
-}
-
-em_word em_deferred_await(em_ref o, int32_t repr) {
-  if (em_interrupt_here()) return em_zero();
-  em_deferred *d = em_deferred_of(o);
-  if (d->full) {
-    if (d->ref) em_dup(d->value.p);
-    return d->value;
-  }
-  em_wait *w = em_wait_new(EM_WAIT_FIBER, false);
-  em_wait_on(w, "await", d->cell.seq, d->cell.label, d->cell.std);
-  em_watch_add(&d->waiters, w, EM_VERB_DEFERRED, repr);
-  em_suspend_on(w);
-  return em_zero();
-}
-
-em_ref em_deferred_poll(em_ref o, int32_t repr) {
-  em_deferred *d = em_deferred_of(o);
-  if (!d->full) return EM_NONE;
-  if (d->ref) em_dup(d->value.p);
-  return em_some(d->value, repr == EM_REPR_REF);
-}
-
 /* ---- Semaphore and Queue (`[task.semaphore]`, `[task.queue]`) ----
+ *
+ * They live as long as the with of their built-in handler, and the types keep their capabilities
+ * from leaving it, so they are not tied to a scope.
  *
  * Fibers wait in first-in first-out lines (`em_line` of `em_line_entry`). A fiber given what it
  * waits for (permits, a value, the news that the queue is closed) is taken out of the line and
@@ -4893,6 +4890,8 @@ int32_t em_queue_size(em_ref o) {
   return (int32_t)em_line_len(&q->items);
 }
 
+int32_t em_queue_is_closed(em_ref o) { return em_qcell_of(o)->closed; }
+
 /* The fibers waiting to take or to offer stop with QueueClosed. */
 void em_queue_close(em_ref o) {
   em_qcell *q = em_qcell_of(o);
@@ -4953,8 +4952,7 @@ static bool em_reader_gone(FILE *f) {
  * (the pending defect), unless the run has already ended. */
 static void em_close_stdout(void) {
   em_stdout_closed = true;
-  em_root *r = em_root_cur;
-  if (r != NULL && !r->over) {
+  for (em_root *r = em_root_cur; r != NULL && !r->over; r = r->outer) {
     for (size_t i = 0; i < r->fibers.len; i++) {
       em_fiber *f = r->fibers.items[i];
       if (f == NULL) continue;

@@ -1,4 +1,4 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -10,12 +10,12 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Lets the other tasks that can run go first: it waits for a task that ends at once.
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
   fn tick() {
-    with turn = Task.Group {
-      turn.start(|| ()).join()
-    }
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
   }
 }
 
@@ -49,8 +49,8 @@ handler FailsEarly: Late {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks, Slowly {
-    with tasks = Task.Group {
+  with Tasks, Ticks, Slowly {
+    with tasks = Tasks {
       a = tasks.start(|| {
         v = (use Slow).slow(15)
         print("caller got #{v}")

@@ -104,7 +104,7 @@ export function $wellFormed(s) {
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
 // function value: its implementation returns the result (`[effect.handler]`). An `@external suspend fn` is
-// `yield $await(promise)`, and a fiber operation that waits (join, Deferred.await, ...) is `yield` of a
+// `yield $await(promise)`, and a fiber operation that waits (join, take, ...) is `yield` of a
 // `$FiberRequest`; the request is sent up to the scheduler ($step) that runs the fiber's outermost generator.
 
 class $Await {
@@ -185,7 +185,7 @@ let $ages = 0;
 const $HOST_SWITCHES = 1000;
 const $NOTES = 10;
 
-// Names a cell (a Deferred, a Semaphore, a Queue) for the notes.
+// Names a cell (a Semaphore, a Queue) for the notes.
 export function $label(cell, name) {
   cell.label = name;
 }
@@ -248,7 +248,7 @@ export function* $maybe(result) {
 // ---- The scheduler (spec chapter 11, 14.5) ----
 //
 // A run (main or a test function) is a `$Root`, a scheduler of fibers on one thread. Every fiber is advanced by
-// `$step`, and only one runs at a time: a fiber woken by another (a child that ended, a completed Deferred) is put
+// `$step`, and only one runs at a time: a fiber woken by another (a child that ended, a value put in a Queue) is put
 // on the queue and runs after the running one suspends. Tasks run in the order they were queued, so the order of
 // switches is the same on every run. A host callback queues the continuation and drains the
 // queue inside that call, so the continuation runs inside the callback.
@@ -770,7 +770,7 @@ function $withRelease(exhausted, error) {
   return exhausted;
 }
 
-// A request to the scheduler (`Deferred.await`, `Permits`, `offer`, `take`) inside a non-suspending function
+// A request to the scheduler (`Permits`, `offer`, `take`) inside a non-suspending function
 // (issue #942). The capability was made where R is Immediate, so no other fiber can serve it later.
 export function $syncWait(request) {
   return $sync(
@@ -1094,7 +1094,7 @@ export function* $scope(body, background = false) {
 // starts running, so it ends without calling `f` and `on_failure` is not called for it (`[task.background]`). The
 // release waits for it like any other task.
 export function $fork(scope, f) {
-  if (scope.closed) throw new $Defect("task group was used after it closed");
+  if (scope.closed) throw new $Defect("tasks were used after they closed");
   const root = scope.fiber.root;
   const child = new $Fiber(root, scope);
   scope.children.add(child);
@@ -1159,17 +1159,7 @@ function $exit(tag, value) {
   return { $tag: tag, $0: value };
 }
 
-// A Deferred (`[task.deferred]`): written at most once. Its lifetime is the with of the built-in handler `Deferred`.
-class $DeferredCell {
-  constructor() {
-    // Its age (`$mark`), the scope it was made in, and what the notes call it.
-    $mark(this);
-    this.full = false;
-    this.value = undefined;
-    this.waiters = [];
-  }
-}
-
+// Gives a cell (a Semaphore, a Queue) its age, the scope it was made in, and what the notes call it.
 function $mark(cell) {
   cell.seq = ++$ages;
   cell.parent = $current?.inner ?? null;
@@ -1177,34 +1167,11 @@ function $mark(cell) {
   cell.std = false;
 }
 
-// The init of the built-in handler `Deferred` (`[task.deferred]`).
-export function $deferred() {
-  return new $DeferredCell();
-}
-
-// `complete(value)` of a Deferred (`[task.deferred]`). Wakes every fiber waiting for it.
-export function $complete(d, value) {
-  if (d.full) return false;
-  d.full = true;
-  d.value = value;
-  const waiters = d.waiters;
-  d.waiters = [];
-  for (const wake of waiters) wake("next", value);
-  return true;
-}
-
-// `await()` of a Deferred (`[task.deferred]`).
-export function $deferredAwait(d) {
-  return new $FiberRequest((_, wake) => {
-    if (d.full) return { mode: "next", value: d.value };
-    d.waiters.push(wake);
-    return undefined;
-  }, "await", d);
-}
-
-// `poll()` of a Deferred (`[task.deferred]`).
-export function $poll(d) {
-  return d.full ? { $tag: 0, $0: d.value } : $None;
+// The moment a with that opens a group or a background begins (`$since`).
+export function $beginMark() {
+  const mark = {};
+  $mark(mark);
+  return mark;
 }
 
 // ---- Generators (`[api.std.generator]`) ----
@@ -1696,7 +1663,7 @@ export function $tryOffer(q, value) {
   return true;
 }
 
-// `poll()` of a Queue (`[task.queue]`).
+// `try_take()` of a Queue (`[task.queue]`).
 export function $queuePoll(q) {
   return q.items.length > 0 ? { $tag: 0, $0: q.shift() } : $None;
 }
@@ -1704,6 +1671,11 @@ export function $queuePoll(q) {
 // `size()` of a Queue (`[task.queue]`).
 export function $size(q) {
   return q.items.length;
+}
+
+// `is_closed()` of a Queue (`[task.queue]`).
+export function $isClosed(q) {
+  return q.closed;
 }
 
 // `close()` of a Queue (`[task.queue]`). The fibers waiting to take or to offer stop with `QueueClosed`.

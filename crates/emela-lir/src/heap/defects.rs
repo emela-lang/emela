@@ -251,7 +251,6 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         // waiting.
         FiberOp::Scope { .. }
         | FiberOp::Join
-        | FiberOp::DeferredAwait
         | FiberOp::CauseRaise { .. }
         // A group used after it closed (`[task.group]`).
         | FiberOp::Fork
@@ -271,11 +270,9 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::GeneratorNext
         | FiberOp::Yield
         | FiberOp::GeneratorClose => true,
-        // A Deferred, Semaphore and Queue live as long as the with that made them, and the types
-        // keep them from leaving it, so using one cannot fail (`[task.deferred]`).
-        FiberOp::Deferred
-        | FiberOp::Complete
-        | FiberOp::Poll
+        // A Semaphore and Queue live as long as the with that made them, and the types
+        // keep them from leaving it, so using one cannot fail.
+        FiberOp::Mark
         | FiberOp::Available
         | FiberOp::TryOffer
         | FiberOp::QueuePoll
@@ -283,6 +280,7 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Close
         | FiberOp::Label { .. }
         | FiberOp::Since
+        | FiberOp::IsClosed
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
         | FiberOp::Release

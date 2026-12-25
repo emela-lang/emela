@@ -1,0 +1,25 @@
+---
+source: crates/emela-types/tests/task.rs
+expression: "render(r#\"# experimental: generator\nimport Std.Task\nimport Std.Task.{Task, Tasks}\n\nerror Boom\n\neffect Log {\n  fn info(s: String) -> ()\n}\n\nfn boom() -> Int fails Boom { fail Boom }\n\nfn wait_for(t: Task[Int]) { t.join() + 1 }\n\nfn wait_all(ts: List[Task[Int]]) { ts.map(|t| t.join()) }\n\nfn immediate(n: Int) -> Int uses {} {\n  with tasks = Tasks {\n    a = tasks.start(|| n)\n    b = tasks.start(|| a.join() + 1)\n    wait_for(a) + b.join()\n  }\n}\n\nfn fails() -> Int fails Boom uses { Log } {\n  with tasks = Tasks {\n    t = tasks.start(|| {\n      log <- Log\n      log.info(\"x\")\n      boom()\n    })\n    t.join()\n  }\n}\n\nfn nested() -> Int uses {} {\n  with outer = Tasks {\n    a = outer.start(|| 1)\n    with inner = Tasks {\n      b = inner.start(|| a.join())\n      a.join() + b.join()\n    }\n  }\n}\n\nfn combined() -> List[Int] uses {} { Task.map([1, 2], |n| n + 1) }\n\"#)"
+---
+boom: fn() -> Int fails Boom
+wait_for: fn(Task[Int]) -> Int uses { t }
+  t: Task[Int]
+wait_all: fn(List[Task[Int]]) -> List[Int] uses { ts }
+  ts: List[Task[Int]]
+  t: Task[Int]
+immediate: fn(Int) -> Int
+  n: Int
+  tasks: use Tasks[{}, tasks]
+  a: Task[Int]
+  b: Task[Int]
+fails: fn() -> Int fails Boom uses { Log }
+  tasks: use Tasks[Boom, Log]
+  t: Task[Int]
+nested: fn() -> Int
+  outer: use Tasks[{}, {}]
+  a: Task[Int]
+  inner: use Tasks[{}, outer]
+  b: Task[Int]
+combined: fn() -> List[Int]
+  n: Int

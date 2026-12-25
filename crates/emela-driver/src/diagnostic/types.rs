@@ -555,6 +555,22 @@ impl Diagnostic {
                 Some(code::UNKNOWN_OPERATION),
                 format!("effect `{effect}` has no operation `{op}`"),
             ),
+            TypeDiagnosticKind::BoundOpThroughCapability { op, ty } => {
+                help = Some(format!("call it as `{}.{op}()`", ty.to_lowercase()));
+                (
+                    Severity::Error,
+                    Some(code::JOIN_THROUGH_CAPABILITY),
+                    format!("`{op}` is called on a `{ty}`, not through a capability"),
+                )
+            }
+            TypeDiagnosticKind::RenamedOperation { old, new } => {
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Error,
+                    Some(code::RENAMED_IN_STD),
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
             TypeDiagnosticKind::UnhandledEffects {
                 effects,
                 context,
@@ -1325,7 +1341,7 @@ impl Diagnostic {
                         help = Some(declare);
                         format!("external function `{callee}` may suspend")
                     }
-                    SuspendingCall::Member { .. } => {
+                    SuspendingCall::Member { .. } | SuspendingCall::Handler { .. } => {
                         help = Some(declare);
                         suspending_cause(call)
                     }
@@ -1782,6 +1798,10 @@ fn suspending_cause(call: &SuspendingCall) -> String {
             format!(
                 "handler member `{member}` of `{effect}` is a `suspend handler` and may suspend"
             )
+        }
+        SuspendingCall::Handler { handler, release } => {
+            let part = if *release { "release" } else { "init" };
+            format!("the {part} of handler `{handler}` may suspend")
         }
         SuspendingCall::Fn { callee, effects } => {
             let list = quoted_list("effect", "effects", effects);

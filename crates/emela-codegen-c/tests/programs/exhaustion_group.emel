@@ -1,10 +1,10 @@
 # Local exhaustion: every task of the group and its body wait for something that only the group
 # answers. The program ends with a defect that lists the waits in the order they started.
 import Std.Queue.{Queue, QueueClosed}
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
-fn main() -> () fails QueueClosed {
-  with a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), group = Task.Group {
+fn main() -> () fails QueueClosed uses { Async, Io } {
+  with a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), group = Tasks {
     t = group.start(|| {
       x = a.take()
       b.offer(x)

@@ -294,15 +294,15 @@ fn main() {
 fn tasks() {
     let m = program(
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Queue(capacity: 1) {
+    with s = Tasks {
       a = s.start(|| [1])
-      d.complete(())
+      d.try_offer(())
       e = Exit.attempt(|| 3)
       List.length(a.join())
     }
@@ -319,7 +319,7 @@ fn main() -> Int uses { Async } {
 fn start_boxes_and_suspending_releases_hold() {
     let m = program(
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 effect Wait {
   suspend fn wait() -> ()
@@ -333,7 +333,7 @@ handler Later: Wait {
 
 fn main() -> Int uses { Async, Wait } {
   with Later { () }
-  with s = Task.Group {
+  with s = Tasks {
     a = s.start(|| 1)
     a.join()
   }
