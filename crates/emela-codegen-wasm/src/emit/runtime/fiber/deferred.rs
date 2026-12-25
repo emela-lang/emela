@@ -336,6 +336,7 @@ pub(super) fn poll(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 pub(super) fn yield_(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 1;
     const W: u32 = 2;
+    kernel::leave(b, ins, None);
     i32_const_cell(b, ins, |p| p.cur_fiber);
     ins.i32_load(mem(0, 4));
     ins.local_tee(F);
@@ -385,6 +386,7 @@ pub(super) fn yield_(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 /// `fb_hold()` / `fb_unhold()`: a release that may suspend is not interrupted (spec 11.4).
 pub(super) fn hold(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
+    kernel::hold(b, ins, 1);
     i32_const_cell(b, ins, |p| p.cur_fiber);
     ins.i32_load(mem(0, 4));
     ins.local_tee(F);
@@ -401,6 +403,7 @@ pub(super) fn hold(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 
 pub(super) fn unhold(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
+    kernel::hold(b, ins, -1);
     i32_const_cell(b, ins, |p| p.cur_fiber);
     ins.i32_load(mem(0, 4));
     ins.local_tee(F);
@@ -418,6 +421,7 @@ pub(super) fn unhold(b: &mut Builder<'_>, ins: &mut InstructionSink) {
 /// current fiber's main continuation, or of an implementation whose caller was dropped (spec 11.4).
 pub(super) fn interrupt_here(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const F: u32 = 0;
+    kernel::leave(b, ins, Some(0));
     i32_const_cell(b, ins, |p| p.cur_fiber);
     ins.i32_load(mem(0, 4));
     ins.local_tee(F);

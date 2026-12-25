@@ -1,7 +1,7 @@
 //! The runtime written in Emela (`Std.Runtime` on `Std.Kernel`, experiment
 //! `docs/runtime-in-emela.md`).
 //!
-//! [`portable`] calls it directly, on JS and native. [`existing_programs`] runs programs written
+//! [`portable`] calls it directly, on JS, native and wasm. [`existing_programs`] runs programs written
 //! for the built-in tools: it builds them for JS as they are, puts the functions of `Std.Runtime`
 //! in the place of the scheduler of `runtime.mjs` (`kernel/bridge.mjs`), and expects what the
 //! program does with `runtime.mjs` itself.
@@ -10,8 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use emela_driver::{
-    CoreC, CoreJs, Input, Lower, OsFs, Output, RunOptions, Target, build, cc_command, render, run,
+    Analysis, CoreC, CoreJs, CoreWasm, Input, Lower, OsFs, Output, RunOptions, RunOutput, Target,
+    build, cc_command, js_host_program, render, run, wasmtime_program,
 };
+
+use crate::wasm_common::have_wasmtime;
 
 const POME: &str = "[experimental]\ngenerator = true\n";
 
@@ -222,48 +225,59 @@ fn existing_programs() {
     assert!(failed.is_empty(), "{}", failed.join("\n\n"));
 }
 
-/// The same source of the runtime runs on JS and native, and leaves nothing allocated on native.
-/// Its generator needs nothing from the native target, which has no `Std.Generator`.
+/// The same source of the runtime runs on every target, and leaves nothing allocated on native.
+/// Its generator needs nothing from native and wasm, which have no `Std.Generator`.
 #[test]
 fn portable() {
-    let js = run_on(Target::Js, None);
+    let js = run_on(Target::Js, |input, lower, options| {
+        run(&OsFs, input, lower, &mut CoreJs, options, |_, _| {})
+    });
     insta::assert_snapshot!(js);
     let (cc, mut flags) = cc_command();
-    if !Command::new(&cc)
+    if Command::new(&cc)
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success())
     {
+        flags.push("-DEMELA_LEAK_CHECK".to_owned());
+        let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
+        let mut c = CoreC::with_cc(cc, &flags);
+        let native = run_on(Target::Native, |input, lower, options| {
+            run(&OsFs, input, lower, &mut c, options, |_, _| {})
+        });
+        assert_eq!(native, js);
+    } else {
         eprintln!("skipping C: cannot start the C compiler `{}`", cc.display());
-        return;
     }
-    flags.push("-DEMELA_LEAK_CHECK".to_owned());
-    let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    assert_eq!(run_on(Target::Native, Some(CoreC::with_cc(cc, &flags))), js);
+    if have_wasmtime() {
+        let wasm = run_on(Target::Wasm, |input, lower, options| {
+            let mut backend = CoreWasm::default();
+            run(&OsFs, input, lower, &mut backend, options, |_, _| {})
+        });
+        assert_eq!(wasm, js);
+    }
 }
 
-fn run_on(target: Target, c: Option<CoreC>) -> String {
+/// Runs `kernel/portable.emel` on `target` with `run`, and returns what it did.
+fn run_on(
+    target: Target,
+    run: impl FnOnce(&Input, &mut Lower, &RunOptions) -> (Analysis, Option<RunOutput>),
+) -> String {
     let out_dir = out_dir(&format!("portable-{target}"));
     let app = project(include_str!("kernel/portable.emel"), &out_dir);
     let input = Input::resolve(&OsFs, &app).unwrap();
     let options = RunOptions {
         out_dir,
-        js_host: emela_driver::js_host_program(),
+        js_host: if target == Target::Wasm {
+            wasmtime_program()
+        } else {
+            js_host_program()
+        },
         args: Vec::new(),
         output: Output::Capture,
     };
-    let mut frontend = Lower::default().with_target(target);
-    let (analysis, output) = match c {
-        None => run(
-            &OsFs,
-            &input,
-            &mut frontend,
-            &mut CoreJs,
-            &options,
-            |_, _| {},
-        ),
-        Some(mut c) => run(&OsFs, &input, &mut frontend, &mut c, &options, |_, _| {}),
-    };
+    let mut lower = Lower::default().with_target(target);
+    let (analysis, output) = run(&input, &mut lower, &options);
     let _ = std::fs::remove_dir_all(&options.out_dir);
     let output = output.unwrap_or_else(|| {
         panic!(

@@ -15,8 +15,10 @@ leaves the decision open ([Points for the specification](#points-for-the-specifi
   The other 17 depend on something that is missing here ([What does not pass](#what-does-not-pass)).
 - On native the same source runs, with the same output as JS and nothing left allocated. This
   includes a generator, which the native target does not have otherwise.
-- On wasm it does not run: the intrinsics are not implemented there, and the compiler says so.
-- It is 1.1 to 1.2 times as slow as the present runtime on JS and about 3 times on native.
+- On wasm the same source runs too, with the same output as JS, a generator included. Interrupting a
+  task cancels its sleep.
+- It is 1.1 to 1.2 times as slow as the present runtime on JS, about 3 times on native and 4 to 5
+  times on wasm.
 
 ## The line between the target and std
 
@@ -102,7 +104,7 @@ runtimes, not the result of removing them.
 |---|---|---|---|
 | JS, `runtime.mjs` (the concurrent part) | about 1,780 | about 1,500 | 125 (written) |
 | native, `emela_runtime.c` (suspension to Queue) | about 3,700 | about 2,000 | about 200 (written) |
-| wasm, `emit/runtime/fiber/` | 8,275 | 5,500 to 6,000 | 400 to 600 (a guess, not written) |
+| wasm, `emit/runtime/fiber/` | 8,275 | 5,500 to 6,000 | about 640 (written) |
 
 The largest parts that stay are the event loop and the host boundary on native, and the frames and
 the unwinding on wasm. About 9,000 lines would go, for these in Emela:
@@ -118,9 +120,11 @@ native and wasm also have no Generator yet, and would not need one written for t
 - `crates/emela-core/lib/std/kernel.emel`, `runtime.emel`: bundled as `Std.Kernel` and
   `Std.Runtime`. Nothing in the compiler or in std uses them, so programs call
   the present runtime as before; the JS runtime contains the kernel as unused code.
-- `FiberOp::Kernel` in the Core IR, and its implementation in `runtime.mjs` and `emela_runtime.c`.
+- `FiberOp::Kernel` in the Core IR, and its implementation in `runtime.mjs`, `emela_runtime.c` and
+  `emit/runtime/fiber/kernel.rs` of `emela-codegen-wasm`. On wasm the kernel is only part of a
+  program that uses it.
 - `crates/emela-driver/tests/runtime/kernel.rs`:
-  - `portable` calls `Std.Runtime` directly, on JS and native, with the leak check;
+  - `portable` calls `Std.Runtime` directly, on JS, native (with the leak check) and wasm;
   - `existing_programs` builds a program for JS as it is, and replaces the scheduler of
     `runtime.mjs` with the functions compiled from `Std.Runtime` (`kernel/bridge.mjs`). This works
     on JS only, because its values have no static representation. For the other targets the
@@ -144,7 +148,8 @@ attempts and exhaustion, and all of `tests/runtime/generators`.
 
 ### Speed
 
-Rough: the best of three runs of a release build, the start of the process included, on one machine.
+Rough: the best of three or four runs of what `emela build` makes (optimised, which is its default), the
+start of the process included, on one machine.
 
 | | present | in Emela |
 |---|---|---|
@@ -152,13 +157,40 @@ Rough: the best of three runs of a release build, the start of the process inclu
 | JS, 60,000 groups of two tasks, joined | 0.283 s | 0.316 s |
 | native, the queue | 0.020 s | 0.053 s |
 | native, the groups | 0.027 s | 0.073 s |
+| wasm, the queue | 0.036 s | 0.150 s |
+| wasm, the groups | 0.030 s | 0.154 s |
+
+The wasm module of these programs grows from 46 kB to 85 kB. The present runtime is still in it, so
+this is the size of the shared part and the kernel, not the difference after a replacement.
+
+A profile of the queue on native, of the shared part (about 650 samples):
+
+- about a third is allocating and freeing. A wait makes a waiter, its slot, a closure to leave the
+  line, a closure for the job and the nodes of the lists;
+- 14 % is reading `WORLD`: a const is a function that checks each time whether it is evaluated;
+- 6 % is the yields for fairness, which do nothing here.
+
+wasm was not profiled.
+
+### What the kernel needed on wasm
+
+The frames were enough. Three things had to change around them, all of them also on native:
+
+- The implementation of a `suspend fn` operation runs as part of the code of its caller, so the call
+  leaves a frame when the implementation suspends.
+- A release holds back the interruptions of the running code, not of a fiber.
+- The loop of the host goes on after `main` while code of the kernel waits for it.
+
+A sleep is the only operation of the host that code of the kernel waits for on wasm now. The other
+`suspend fn`s of the host were not tried.
 
 ## Points for the specification
 
 These are not decided here.
 
 1. Whether std may contain modules that only std can import, and how that is written. Without it,
-   `Std.Kernel` is part of the public API.
+   `Std.Kernel` and `Std.Runtime` are part of the public API
+   ([What a public runtime would cost](#what-a-public-runtime-would-cost)).
 2. Whether a const may hold mutable state in such a module, or the kernel gives the scheduler one
    root value.
 3. When an interruption reaches a task that is stopped at a `yield`, because a sibling failed: at
@@ -171,10 +203,31 @@ These are not decided here.
 5. Whether mutual tail calls are loops. This is a matter of the whole language, and the runtime can
    do without.
 
+## What a public runtime would cost
+
+`Std.Kernel` and `Std.Runtime` can be imported by every program in this prototype. These were tried
+on JS, native and wasm:
+
+- A function without effects returns another value on each call, with a cell in a const. The type
+  `fn() -> Int` no longer says that a call can be moved, repeated or left out.
+- Code made with `create` inside a with, stored in a cell and resumed later, uses a handler after its
+  release.
+- `Runtime.fork` on a scope that has ended is accepted, and the task never runs. Nothing reports it.
+- Tasks of the present runtime cannot be joined inside a task of `Std.Runtime`, because there are two
+  schedulers. On native and wasm the kernel refuses the wait with a defect; on JS the defect is an
+  internal `TypeError`. This ends when the present runtime is replaced.
+
+`Std.Runtime` without `Std.Kernel` still has the third. It also shows its records: the fields of
+`Fiber`, `Scope` and `Queue` are cells, `drain` and `start` belong to the target, and each name could
+no longer change without breaking programs. What programs need is already in `Std.Task`, `Std.Queue`
+and the like, whose types prevent this. So the two modules should be internal to std, and the
+public modules should call them.
+
 ## What is not known
 
-- wasm. Its frames and its unwinding in place look sufficient for `create`, `resume` and `stop`, but
-  nothing was built. The estimate for wasm is the least certain number here, and also the largest.
+- What can really be removed on wasm. The number is the largest here, and it is an estimate.
+- Leaks on wasm. The target has no leak check. The two programs of the measurement run in the memory
+  the module starts with, whatever limit is set, but the limit was not seen to take effect.
 - The cost of local exhaustion. Counting the waits of each scope adds work to every wait, and the
   names in the notes have to come from the compiler. The speed above does not include it.
 - The lowering of `with tasks = Task.Group`, Queue and the rest to calls of `Std.Runtime`. With it
@@ -187,6 +240,6 @@ These are not decided here.
 
 ## Assessment
 
-Direction (A) works on JS and native. The next step with the most information is wasm: implement the
-seven intrinsics there and run `portable`. If that holds, local exhaustion comes next, since it is
-the largest piece of the shared part that is still missing.
+Direction (A) works on JS, native and wasm: one source, seven intrinsics, 125 to about 640 lines per
+target. Local exhaustion comes next, since it is the largest piece of the shared part that is still
+missing.

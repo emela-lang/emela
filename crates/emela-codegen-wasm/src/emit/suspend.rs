@@ -122,12 +122,14 @@ pub(crate) fn is_machine(f: &Function) -> bool {
 /// Whether the program needs the suspend runtime at all: any suspending function, or any value
 /// that may suspend (a `suspend fn` operation, a suspending call, a fairness yield).
 pub(crate) fn used(b: &Builder<'_>) -> bool {
-    b.m.functions.iter().any(|(_, f)| {
-        f.suspends
-            || f.stmts
-                .iter()
-                .any(|(_, s)| matches!(s, Stmt::Let { value, .. } if emela_lir::may_suspend(value)))
-    })
+    // `Std.Kernel` runs code with this runtime, also when none of it stops.
+    b.uses_kernel()
+        || b.m.functions.iter().any(|(_, f)| {
+            f.suspends
+                || f.stmts.iter().any(
+                    |(_, s)| matches!(s, Stmt::Let { value, .. } if emela_lir::may_suspend(value)),
+                )
+        })
 }
 
 /// Reserves the state-machine bodies and their trampolines. They come right after the IR

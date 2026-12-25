@@ -35,6 +35,7 @@ pub(super) mod async_bridge;
 pub(in crate::emit) mod attempt;
 mod deferred;
 mod interrupt;
+pub(super) mod kernel;
 pub(super) mod line;
 mod note;
 mod queue;
@@ -190,6 +191,7 @@ pub(super) const WK_CALLER: i32 = 4; // a caller waiting for an operation implem
 pub(super) const WK_HOST: i32 = 5; // a host timer
 pub(super) const WK_TEST: i32 = 6; // a TestClock sleeper
 pub(super) const WK_LINE: i32 = 7; // a line of a Semaphore or Queue (`runtime::fiber::line`)
+pub(super) const WK_KERNEL: i32 = 8; // a sleeper that code of `Std.Kernel` waits for (`kernel`)
 /// The verb of a wait registered on a fiber.
 const WV_JOIN: i32 = 0;
 
@@ -315,6 +317,8 @@ pub(crate) struct Plan {
     pub(crate) note_other: u32,
     /// The Semaphores and Queues (`runtime::fiber::line`).
     pub(crate) line: line::Plan,
+    /// `Std.Kernel` (`runtime::fiber::kernel`).
+    pub(crate) kernel: kernel::Plan,
 }
 
 pub(super) fn plan<'a>(b: &'a Builder<'_>) -> &'a Plan {
@@ -813,6 +817,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
     let failed_after = msg(b, b" failed after resume: ");
     let note_other = msg(b, b"note: another task also failed: ");
     let line = line::prepare(b);
+    let kernel = kernel::prepare(b);
     // The job ring and its free list. The queue takes a slot per wake instead of allocating; a
     // run releases every job before the next one starts (`finish_run`), so the list is ready then.
     let job_ring = b.alloc_static(JOB_ENTRIES * JOB_BYTES);
@@ -873,6 +878,7 @@ pub(crate) fn prepare(b: &mut Builder<'_>) {
         failed_after,
         note_other,
         line,
+        kernel,
     });
 }
 

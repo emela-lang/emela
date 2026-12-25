@@ -282,6 +282,13 @@ const MODULES: &[RuntimeModule] = &[
         emit: number::unsigned::emit,
         used: number::unsigned::used,
     },
+    RuntimeModule {
+        funcs: fiber::kernel::FUNCS,
+        locals: fiber::kernel::locals,
+        setup: no_setup,
+        emit: fiber::kernel::emit,
+        used: fiber::kernel::used,
+    },
 ];
 
 /// Reserves the runtime functions in the function index space.

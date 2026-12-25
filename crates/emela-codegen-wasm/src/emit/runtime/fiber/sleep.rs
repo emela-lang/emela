@@ -199,6 +199,7 @@ pub(super) fn idle(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let drop_subtask = b.subtask_drop();
     g(ins, HANDLE);
     ins.call(drop_subtask);
+    kernel::wake_sleeper(b, ins, FOUND);
     g(ins, FOUND);
     c(ins, 0);
     ins.i64_const(0);
@@ -310,6 +311,7 @@ pub(super) fn wake_test(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_and();
     ins.local_set(TAIL);
     stl(ins, BEST, W_FLAGS, TAIL);
+    kernel::wake_sleeper(b, ins, BEST);
     g(ins, BEST);
     c(ins, 0);
     ins.i64_const(0);

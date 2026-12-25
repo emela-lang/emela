@@ -86,6 +86,7 @@ pub(super) fn root_begin(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     i32_const_cell(b, ins, |p| p.run_over);
     c(ins, 0);
     ins.i32_store(mem(0, 4));
+    kernel::reset(b, ins);
     // The notes belong to the run's result, which is reported after the run: drop them when the
     // next run starts.
     let clear = b.rt("fb_notes_clear");
@@ -225,6 +226,7 @@ pub(super) fn root_run(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.br(1);
     ins.end();
     ins.end();
+    kernel::run_ended(b, ins);
     let finish_run = b.rt("fb_finish_run");
     ins.call(finish_run);
 }

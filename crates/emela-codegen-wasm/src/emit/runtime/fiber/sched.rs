@@ -570,6 +570,7 @@ fn perform_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let cur_main = cur_main_cell(b);
     let out_mode = cell(b, |p| p.out_mode);
     let out_word = cell(b, |p| p.out_word);
+    super::kernel::perform_suspended(b, ins, TMP);
     ins.local_get(0);
     ins.i32_load(mem(HDR + 8, 4));
     ins.local_set(P);

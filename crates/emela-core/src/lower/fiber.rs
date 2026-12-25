@@ -202,11 +202,13 @@ pub(super) struct AttemptCall {
 
 impl AttemptCall {
     pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
-        let [f]: [Expr; 1] = args.try_into().expect("Exit.attempt takes one argument");
+        // The function is the only or the last argument.
         let op = self.op;
+        let mut args = args;
         let Some(ev) = self.ev else {
-            return Expr::Fiber { op, args: vec![f] };
+            return Expr::Fiber { op, args };
         };
+        let f = args.pop().expect("an operation that takes a function");
         let wrapped = Expr::Lambda {
             params: Vec::new(),
             ty: self.wrapped_ty,
@@ -221,9 +223,9 @@ impl AttemptCall {
         Expr::Let {
             var: self.f,
             value: Box::new(f),
-            body: Box::new(Expr::Fiber {
-                op,
-                args: vec![wrapped],
+            body: Box::new({
+                args.push(wrapped);
+                Expr::Fiber { op, args }
             }),
         }
     }
@@ -267,10 +269,12 @@ impl Lowerer<'_> {
                 Some(Ok(Target::Builtin { op, ty_args }))
             }
             // The runtime calls these functions without an evidence table, so they are wrapped
-            // like the function of attempt. `wake` of `HostWait` is the second argument.
-            FiberFn::Kernel(op) if op != KernelOp::Create => simple(FiberOp::Kernel(op)),
+            // like the function of attempt.
+            FiberFn::Kernel(op) if !matches!(op, KernelOp::Create | KernelOp::HostWait) => {
+                simple(FiberOp::Kernel(op))
+            }
             FiberFn::Attempt | FiberFn::Kernel(_) => {
-                let Some(f_ty) = fn_ty.params.first() else {
+                let Some(f_ty) = fn_ty.params.last() else {
                     return Some(Err(self.unsupported(&data.name, span)));
                 };
                 let f_call = Call {

@@ -1,4 +1,5 @@
 # The runtime written in Emela (`Std.Runtime`), called directly, on every target with `Std.Kernel`.
+import Std.Clock.{Clock, SystemClock}
 import Std.Exit
 import Std.Exit.{Exit, Failure, Success}
 import Std.Runtime
@@ -16,16 +17,6 @@ handler Res(name: String): Named {
 }
 
 effect Named { fn name() -> String }
-
-@external(js, "./sleep.mjs", "sleep")
-@external(c, "./sleep.c", "emela_test_sleep")
-suspend fn sleep_ms(ms: Int) -> Int
-
-effect Nap { suspend fn sleep(ms: Int) -> Int }
-
-handler Naps: Nap {
-  fn sleep(ms) { sleep_ms(ms) }
-}
 
 fn waits() -> Bool uses { Async } {
   q: Queue[Int] = Runtime.queue(1)
@@ -53,15 +44,18 @@ fn queues() -> () uses { Async } {
 }
 
 # A failure interrupts the other tasks and the body, and runs their releases.
-fn failures() -> () uses { Async, Nap } {
-  nap <- Nap
+fn failures() -> () uses { Async, Clock } {
+  clock <- Clock
   r = Exit.attempt(|| {
     Runtime.scope(
       |s| {
         _ = Runtime.fork(s, || {
           with Res("task") { waits() }
         })
-        _ = Runtime.fork(s, || if nap.sleep(5) > 0 { fail Boom } else { () })
+        _ = Runtime.fork(s, || {
+          clock.sleep(5)
+          fail Boom
+        })
         with Res("body") { waits() }
       },
       False,
@@ -77,13 +71,19 @@ fn failures() -> () uses { Async, Nap } {
 }
 
 # The completions of the host arrive in their order.
-fn host() -> () uses { Async, Nap } {
-  nap <- Nap
+fn host() -> () uses { Async, Clock } {
+  clock <- Clock
   dbg(
     Runtime.scope(
       |s| {
-        a = Runtime.fork(s, || nap.sleep(30))
-        b = Runtime.fork(s, || nap.sleep(10))
+        a = Runtime.fork(s, || {
+          clock.sleep(30)
+          30
+        })
+        b = Runtime.fork(s, || {
+          clock.sleep(10)
+          10
+        })
         dbg(Runtime.join(b))
         Runtime.join(a)
       },
@@ -113,7 +113,7 @@ fn generators() -> () uses { Async } {
 fn main() -> () {
   _ = Runtime.start(
     || {
-      with Naps {
+      with SystemClock {
         queues()
         failures()
         host()

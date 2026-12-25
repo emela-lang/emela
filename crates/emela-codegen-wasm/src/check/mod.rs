@@ -29,12 +29,6 @@ pub(crate) fn unsupported(m: &Module, reach: &Reachability) -> Vec<WasmError> {
             }
             continue;
         }
-        if uses_kernel(f) {
-            found.report(
-                WasmErrorKind::Unsupported,
-                "`Std.Kernel` is not supported on target `wasm` yet".to_owned(),
-            );
-        }
         if makes_generator(f) {
             found.report(
                 WasmErrorKind::Unsupported,
@@ -59,22 +53,6 @@ pub(crate) fn unsupported(m: &Module, reach: &Reachability) -> Vec<WasmError> {
         }
     }
     found.finish()
-}
-
-/// Whether `f` uses `Std.Kernel` (experiment, `docs/runtime-in-emela.md`).
-fn uses_kernel(f: &Function) -> bool {
-    f.stmts.iter().any(|(_, s)| {
-        matches!(
-            s,
-            Stmt::Let {
-                value: Value::Fiber {
-                    op: FiberOp::Kernel(_),
-                    ..
-                },
-                ..
-            }
-        )
-    })
 }
 
 /// Whether `f` makes a generator (`[api.std.generator]`). Every other operation of generators needs

@@ -1125,7 +1125,26 @@ impl Builder<'_> {
             | FiberOp::GeneratorResult { .. }
             | FiberOp::Yield
             | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
-            FiberOp::Kernel(_) => unreachable!("the kernel is not supported"),
+            // `Std.Kernel` (`runtime::fiber::kernel`): the operands in order, and the result, if any.
+            FiberOp::Kernel(op) => {
+                let (name, ret) = match op {
+                    KernelOp::Create => ("k_create", Some(Repr::Ref)),
+                    KernelOp::Resume => ("k_resume", Some(Repr::I32)),
+                    KernelOp::Held => ("k_held", Some(Repr::I32)),
+                    KernelOp::Stop => ("k_stop", None),
+                    KernelOp::HostWait => ("k_host_wait", None),
+                    KernelOp::HostCancel => ("k_host_cancel", None),
+                    KernelOp::Note => ("fb_note", None),
+                };
+                for a in args {
+                    self.operand(cx, ins, a);
+                }
+                let f = self.rt(name);
+                ins.call(f);
+                if let Some(repr) = ret {
+                    self.assign(cx, ins, dst, repr);
+                }
+            }
             FiberOp::Offer | FiberOp::TryOffer => {
                 let repr = self.operand_repr_of(cx, &args[1]);
                 self.operand(cx, ins, &args[0]);
