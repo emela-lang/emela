@@ -403,6 +403,7 @@ impl<'a> Lowerer<'a> {
             None => TypeId::UNIT,
         };
         let result = self.ty(&body.ret);
+        let body_ty = self.ty(&f.params[1]);
         let update_ty = self.module.func(FnType {
             params: vec![state],
             ret: state,
@@ -431,6 +432,7 @@ impl<'a> Lowerer<'a> {
             handler: self.module.local("state", handler_ty),
             value: self.module.local("value", state),
             f: self.module.local("f", update_ty),
+            body: self.module.local("body", body_ty),
             result: self.module.local("result", result),
         })
     }

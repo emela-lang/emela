@@ -1,0 +1,182 @@
+# `State.run` whose body is an expression that chooses a function (`[effect.state]`): the call fails
+# and suspends as the chosen function does, whichever branch that function is in.
+import Std.Array.{Array}
+import Std.Clock.{Clock, SystemClock}
+import Std.State.{State}
+
+error Missing(key: Int)
+
+fn current() -> Int uses { State[Int] } {
+  state <- State[Int]
+  state.update(|n| n + 1)
+  state.get()
+}
+
+fn failing() -> Int fails Missing uses { State[Int] } {
+  state <- State[Int]
+  state.update(|n| n * 10)
+  fail Missing(key: state.get())
+}
+
+# The state carries over the suspension.
+fn slow() -> Int uses { State[Int], Clock, Async } {
+  state <- State[Int]
+  clock <- Clock
+  state.update(|n| n + 10)
+  clock.sleep(1)
+  state.update(|n| n * 2)
+  state.get() + 1
+}
+
+# The initial value, the condition and the body run in this order, each once.
+fn by_if(x: Int) -> (Int, Int) fails Missing {
+  result = State.run(dbg(5), if dbg(x) > 0 { current } else { failing })
+  dbg("returned")
+  result
+}
+
+fn by_match(x: Int) -> (Int, Int) fails Missing {
+  result = State.run(
+    5,
+    x match {
+      1 -> current
+      _ -> failing
+    },
+  )
+  dbg("returned")
+  result
+}
+
+fn by_option(x: Option[Int]) -> (Int, Int) fails Missing {
+  result = State.run(
+    5,
+    x match {
+      None    -> failing
+      Some(_) -> current
+    },
+  )
+  dbg("returned")
+  result
+}
+
+fn by_element(xs: Array[Int], i: Int) -> (Int, Int) fails Missing {
+  result = State.run(
+    5,
+    Array.get(xs, i) match {
+      None    -> failing
+      Some(_) -> current
+    },
+  )
+  dbg("returned")
+  result
+}
+
+fn by_block(x: Int) -> (Int, Int) fails Missing {
+  result = State.run(
+    5,
+    {
+      y = dbg(x) + 1
+      if y > 1 { current } else { failing }
+    },
+  )
+  dbg("returned")
+  result
+}
+
+# The function that chooses is small enough to be inlined into the call.
+fn choose(x: Int) -> fn() -> Int fails Missing uses { State[Int] } {
+  if x > 0 { current } else { failing }
+}
+
+fn by_call(x: Int) -> (Int, Int) fails Missing {
+  result = State.run(5, choose(x))
+  dbg("returned")
+  result
+}
+
+# A branch that fails before it gives a function.
+fn or_fail(x: Int) -> (Int, Int) fails Missing {
+  result = State.run(5, if x > 0 { current } else { fail Missing(key: x) })
+  dbg("returned")
+  result
+}
+
+fn waiting(x: Int) -> (Int, Int) uses { Clock, Async } {
+  State.run(5, if x > 0 { current } else { slow })
+}
+
+fn waiting_option(x: Option[Int]) -> (Int, Int) uses { Clock, Async } {
+  State.run(
+    5,
+    x match {
+      None    -> slow
+      Some(_) -> current
+    },
+  )
+}
+
+# One function fails and the other suspends.
+fn either(x: Int) -> (Int, Int) fails Missing uses { Clock, Async } {
+  result = State.run(5, if x > 0 { failing } else { slow })
+  dbg("returned")
+  result
+}
+
+# The other function is a parameter, whose E and R differ from call to call.
+fn or_other[E, R](x: Int, other: fn() -> Int fails E uses { State[Int], R }) -> (Int, Int)
+  fails E
+  uses { R } {
+  result = State.run(5, if x > 0 { current } else { other })
+  dbg("returned")
+  result
+}
+
+# The result is a reference, which must not be read after the failure.
+fn name() -> String uses { State[Int] } {
+  "name"
+}
+
+fn no_name() -> String fails Missing uses { State[Int] } {
+  fail Missing(key: 3)
+}
+
+fn text(x: Int) -> (String, Int) fails Missing {
+  result = State.run(5, if x > 0 { name } else { no_name })
+  dbg(result)
+}
+
+fn caught[R](body: fn() -> (Int, Int) fails Missing uses { R }) -> (Int, Int) uses { R } {
+  body() escape { Missing(key:) -> (-1, key) }
+}
+
+fn main() {
+  with SystemClock {
+    dbg(caught(|| by_if(1)))
+    dbg(caught(|| by_if(0)))
+    dbg(caught(|| by_match(1)))
+    dbg(caught(|| by_match(0)))
+    dbg(caught(|| by_option(Some(1))))
+    dbg(caught(|| by_option(None)))
+    dbg(caught(|| by_element(Array.from_list([1]), 0)))
+    dbg(caught(|| by_element(Array.from_list([1]), 1)))
+    dbg(caught(|| by_block(1)))
+    dbg(caught(|| by_block(0)))
+    dbg(caught(|| by_call(1)))
+    dbg(caught(|| by_call(0)))
+    dbg(caught(|| or_fail(1)))
+    dbg(caught(|| or_fail(0)))
+    dbg(waiting(1))
+    dbg(waiting(0))
+    dbg(waiting_option(Some(1)))
+    dbg(waiting_option(None))
+    dbg(caught(|| either(1)))
+    dbg(caught(|| either(0)))
+    dbg(or_other(1, current))
+    dbg(or_other(0, current))
+    dbg(caught(|| or_other(0, failing)))
+    dbg(or_other(0, slow))
+    dbg(text(1) escape { Missing(key:) -> ("missing", key) })
+    dbg(text(0) escape { Missing(key:) -> ("missing", key) })
+    ()
+  }
+}

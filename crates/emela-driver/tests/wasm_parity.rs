@@ -1746,6 +1746,12 @@ fn main() {
         "suspend_record_argument",
         include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
     ),
+    // A record and a tuple as results of a call through a function value that may suspend, where
+    // no function with that result does.
+    (
+        "suspend_value_record_result",
+        include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops

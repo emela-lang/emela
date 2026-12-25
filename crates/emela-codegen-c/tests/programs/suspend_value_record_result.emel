@@ -1,0 +1,30 @@
+# A call through a function value that may suspend and that returns several scalars, in a program
+# where no function with that result suspends.
+import Std.State.{State}
+
+type Point(x: Float, y: Float)
+
+fn point() -> Point {
+  Point(x: 1.5, y: 2.5)
+}
+
+fn pair() -> (Int, Int) {
+  (1, 2)
+}
+
+fn moved(f: fn() -> Point uses { Async }) -> Float uses { Async } {
+  p = f()
+  p.x + p.y
+}
+
+# `State.run` calls the chosen function through a value of the type of the parameter.
+fn chosen(x: Int, f: fn() -> (Int, Int) uses { Async }) -> ((Int, Int), Int) uses { Async } {
+  State.run(5, if x > 0 { pair } else { f })
+}
+
+fn main() {
+  dbg(moved(point))
+  dbg(chosen(1, pair))
+  dbg(chosen(0, pair))
+  ()
+}

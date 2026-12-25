@@ -250,7 +250,8 @@ fn a_profiler_that_fails_is_e9104() {
                   echo 'not allowed' >&2\nprintf '%05000d' 0 >&2\nexit 1";
     let profiler = profiler(&dir, script);
     let backend = CoreC::default().with_profiler_command(&profiler);
-    let (analysis, output, _) = run_profiled(&dir, &[], backend);
+    // Without an argument `outer(0)` of `MAIN` never ends when the C is optimised.
+    let (analysis, output, _) = run_profiled(&dir, &["x"], backend);
     assert_eq!(output, None);
     let last = analysis.diagnostics.last().unwrap();
     assert_eq!(last.code, Some("E9104"));
