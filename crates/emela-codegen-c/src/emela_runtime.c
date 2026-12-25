@@ -2241,6 +2241,8 @@ struct em_fiber {
   /* Once ended: how (a child's value is `Any`, a reference). */
   em_input result;
   em_ref cause;
+  /* The defect of the exhaustion that closed it (counted), or NULL. */
+  em_ref exhausted;
   em_vec watchers;
 };
 
@@ -2579,6 +2581,7 @@ static void em_fiber_fin(em_ref o) {
   }
   if (f->ended) em_input_drop(f->result);
   em_drop(f->cause);
+  em_drop(f->exhausted);
   for (size_t i = 0; i < f->watchers.len; i++) {
     em_watch *watch = f->watchers.items[i];
     em_wait_unref(watch->w);
@@ -2667,13 +2670,16 @@ static em_input em_watch_settle(em_fiber *c, int verb, int32_t repr) {
   em_ref cause = c->cause;
   switch (verb) {
     /* A task that failed or was interrupted has unwound its whole group, so a joiner that sees
-     * it (only while it runs a release) unwinds as interrupted (`[task.cause]`). */
+     * it (only while it runs a release) unwinds as interrupted (`[task.cause]`). A task that an
+     * exhaustion closed ended with that defect, which the joiner gets again. */
     case EM_VERB_JOIN:
       if (cause == NULL) {
         em_dup(c->result.value.p);
         return em_in_value(em_unbox(c->result.value.p, repr), repr == EM_REPR_REF);
       }
-      return em_in_ref(EM_THROW, em_interrupted_new(NULL));
+      if (c->exhausted == NULL) return em_in_ref(EM_THROW, em_interrupted_new(NULL));
+      em_dup(c->exhausted);
+      return em_in_ref(EM_THROW, c->exhausted);
     default:
       return em_in_value(em_zero(), false);
   }
@@ -2691,6 +2697,12 @@ static void em_fiber_finish(em_fiber *f, em_input in) {
   }
   f->ended = true;
   f->cause = em_cause_of(in);
+  if (f->cause != NULL && f->cause->slots[0].i == EM_CAUSE_INTERRUPT && f->scope != NULL) {
+    for (em_with *w = f->scope->with; w != NULL && f->exhausted == NULL; w = w->parent) {
+      f->exhausted = w->defect;
+    }
+    em_dup(f->exhausted);
+  }
   f->wait = NULL;
   if (f->scope == NULL) {
     f->result = em_in_value(em_zero(), false);

@@ -304,15 +304,15 @@ fn closing_with() -> Int uses { Async, Console, Io } {
   }
 }
 
-## The body is stopped at a `yield` in a task, and nothing calls `next`.
+## Two tasks of the body are stopped at a `yield`, and nothing calls `next`: both are listed.
 fn no_next() -> Int uses { Async, Console, Io } {
   with (
     q = Queue[Int](1),
     g = Generator(|_: ()| {
       with tasks = Tasks {
-        tasks.start(|| with Released("yielding") { yield 1 })
+        a = tasks.start(|| with Released("yielding") { yield 1 })
         tasks.start(|| yield 2)
-        ()
+        a.join()
       }
     }),
   ) {

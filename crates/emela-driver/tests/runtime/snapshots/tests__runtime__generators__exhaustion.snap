@@ -11,6 +11,7 @@ note: the body waits in `join`
 note: a task waits in `take` of `d`
 released inner task
 stopped: defect: deadlock
+note: a task waits in `yield`
 note: the body waits in `take` of `q`
 note: a task waits in `take` of `d`
 moves: 71
@@ -42,7 +43,11 @@ closing: defect: deadlock
 note: the body waits in `take` of `d`
 closing with: defect: deadlock
 note: a task waits in `take` of `d`
+released yielding
 no next: defect: deadlock
+note: a task waits in `join`
+note: a task waits in `yield`
+note: a task waits in `yield`
 note: the body waits in `take` of `q`
 beside: 6
 fed in place: 8

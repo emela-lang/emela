@@ -106,6 +106,7 @@ const SKIPPED: &[Skipped] = &[
             "exhaustion_host",
             "exhaustion_host_turn",
             "exhaustion_local",
+            "exhaustion_join",
             "exhaustion_with",
         ],
     },

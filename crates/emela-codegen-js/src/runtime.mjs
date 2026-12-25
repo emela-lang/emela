@@ -247,7 +247,8 @@ function $exhausted(message, waits, body, global = false) {
     }
     const who = $runsFor(wait.fiber, body) ? "the body" : "a task";
     const { label, std } = wait.target ?? {};
-    const what = std ? `\`${label}\`` : `\`${wait.op}\`${label === undefined ? "" : ` of \`${label}\``}`;
+    // The generator that code stopped at a `yield` belongs to is not named.
+    const what = wait.op === "yield" ? "`yield`" : std ? `\`${label}\`` : `\`${wait.op}\`${label === undefined ? "" : ` of \`${label}\``}`;
     lines.push(`note: ${who} waits in ${what}`);
   }
   if (waits.length > $NOTES) lines.push(`note: and ${waits.length - $NOTES} more tasks wait`);
@@ -405,12 +406,12 @@ class $Root {
 
   // What the fibers inside the with `w` (all of them for null) wait for, in the order they started to wait. A release
   // that waits for the tasks or the body it closes is left out, since those are listed. So is the `next` that a generator
-  // is running for, since what holds it is in the body, and code stopped at a `yield`, which only its generator continues.
+  // is running for, since what holds it is in the body.
   waiting(w) {
     return [...this.waits].filter(
       (wait) =>
         !wait.closing &&
-        !(wait.target instanceof $Generator && (wait.op === "yield" || $nextOf(wait.target.fiber) === wait.fiber)) &&
+        !(wait.op === "next" && $nextOf(wait.target.fiber) === wait.fiber) &&
         (w === null || wait.fiber.inside(w)),
     );
   }
@@ -558,6 +559,8 @@ class $Fiber {
     // Once it ended: `{ ok, value }`, and the cause (a `$Cause`, or null when it returned a value).
     this.result = undefined;
     this.cause = null;
+    // The defect of the exhaustion that closed it.
+    this.exhausted = undefined;
     // Called once when it ends.
     this.watchers = [];
     root.fibers.add(this);
@@ -594,6 +597,11 @@ class $Fiber {
       : $isInterrupted(value)
         ? new $Cause($CAUSE_INTERRUPT, undefined)
         : new $Cause($CAUSE_DIE, value);
+    if (this.cause?.kind === $CAUSE_INTERRUPT && this.scope !== null) {
+      for (let w = this.scope.with; w !== null && this.exhausted === undefined; w = w.parent) {
+        this.exhausted = w.defect?.message;
+      }
+    }
     this.wait = null;
     this.root.fibers.delete(this);
     if (this.scope === null) {
@@ -1175,14 +1183,16 @@ export function $fork(scope, f) {
 }
 
 // `Task.join(h)` (11.6). A task that failed or was interrupted has unwound its whole group, so a joiner that sees it
-// (only while it runs a release) unwinds as interrupted.
+// (only while it runs a release) unwinds as interrupted. A task that an exhaustion closed ended with that defect, which
+// the joiner gets again.
 export function $join(h) {
   return new $FiberRequest(
     (_, wake) =>
       h.watch(wake, () => {
         const cause = h.cause;
         if (cause === null) return { mode: "next", value: h.result.value };
-        return { mode: "throw", value: new $Interrupted() };
+        const { exhausted } = h;
+        return { mode: "throw", value: exhausted === undefined ? new $Interrupted() : new $Defect(exhausted) };
       }),
     "join",
     h.scope,

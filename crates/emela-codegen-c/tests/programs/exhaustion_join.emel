@@ -1,0 +1,109 @@
+# A task that an exhaustion closed has ended with that defect: joining it gives the same defect again.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+fn never() -> () uses { Async }
+
+effect Host {
+  suspend fn ask() -> ()
+}
+
+handler Hosts: Host {
+  fn ask() { never() }
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+## Joins `task` in its release.
+handler Joins(task: Task[Int]): Mark {
+  init(task: Task[Int]) { Self(task:) }
+  fn mark() { () }
+  release {
+    print("joins")
+    print("joined #{self.task.join()}")
+  }
+}
+
+## Waits in its release for what nothing gives.
+handler Waits(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    print("waits")
+    print("got #{take(self.q)}")
+  }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> panic("closed") } }
+
+fn show(name: String, f: fn() -> Int uses { Async, Host }) -> () uses { Async, Host } {
+  Exit.attempt(f) match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## The release that waits is cut short, which ends the task too. The next release joins it.
+fn in_release() -> Int {
+  with d = Queue[Int](1), tasks = Tasks {
+    t = tasks.start(|| take(d))
+    with Joins(t) {
+      with Waits(d) { take(d) }
+    }
+  }
+}
+
+## The same for a task that joins its sibling in a release.
+fn sibling() -> Int {
+  with d = Queue[Int](1), tasks = Tasks {
+    t = tasks.start(|| take(d))
+    tasks.start(|| with Joins(t) { take(d) }).join()
+  }
+}
+
+## The host completes nothing: `ask` fails, and the task that waits for `d` is not closed by that, since the
+## body can still offer. Joining it then exhausts the with.
+fn after_global() -> Int uses { Async, Host } {
+  with d = Queue[Int](1), tasks = Tasks {
+    h <- Host
+    t = tasks.start(|| take(d))
+    Exit.attempt(|| h.ask()) match {
+      Success(_) -> print("not reached")
+      Failure(c) -> print("caught #{Cause.to_string(c)}")
+    }
+    t.join()
+  }
+}
+
+## The body offers after the same defect, and the task goes on.
+fn goes_on() -> Int uses { Async, Host } {
+  with d = Queue[Int](1), tasks = Tasks {
+    h <- Host
+    t = tasks.start(|| take(d))
+    Exit.attempt(|| h.ask()) match {
+      Success(_) -> print("not reached")
+      Failure(_) -> ()
+    }
+    _ = d.try_offer(4)
+    t.join()
+  }
+}
+
+fn main() {
+  with Hosts {
+    show("in release", || in_release())
+    show("sibling", || sibling())
+    show("after global", || after_global())
+    show("goes on", || goes_on())
+  }
+}
