@@ -171,7 +171,7 @@ Running:
 - When the environment variable `EMELA_LIB_DIR` is set and not empty, its value names a directory, and every command reads the sources of the bundled core and std, together with the host files that their `@external` names (`.mjs`, `.c`), from that directory instead of the copies built into the compiler. A relative path is resolved against the current directory.
 - The directory has the layout of the bundled sources: `core/list.emel`, `std/console.emel`, `std/console.mjs`.
 - The set of bundled modules does not change. For each module that the compiler bundles, the command reads the file at that module's path; other files in the directory are not read. A module is added to core or std only by a change to the compiler.
-- The sources read from the directory are the bundled core and std in every respect: `@intrinsic` and `@internal` are allowed in them (3.5), and `emela --version` prints the same version.
+- The sources read from the directory are the bundled core and std in every respect: `@intrinsic` is allowed in them (3.5), they can import the modules under `Rootstock`, and `emela --version` prints the same version.
 - A file of the directory that is missing is E9001, and one that cannot be read is E9002. The command does not fall back to the copies built into the compiler.
 - No command warns that the variable is set; `emela doctor` reports its value (`[cmd.doctor]`).
 - The variable is for developing core and std. Its behavior MAY change in any release without deprecation.

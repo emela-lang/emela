@@ -2,7 +2,7 @@
 
 This document defines the API of the `.emel` sources bundled with the compiler. Chapter 15 (`[lib]`) defines the scope of the standard library, how it is divided into layers, and the API conventions (`[lib.api-rules]`); this document defines the declarations, signatures, and behavior of the individual modules. If Chapter 15 and this document disagree, Chapter 15 takes precedence.
 
-- core (`lib/core/`) is the Prelude and the modules that have `@intrinsic`. They have short names (`List`, `String`) and are usable without an import (`[lib.layers]`).
+- core (`lib/core/`) is the Prelude and the modules that have `@intrinsic`. They have short names (`List`, `String`) and are usable without an import (`[lib.layers]`). The modules under `Rootstock` are not listed here.
 - std (`lib/std/`) is the modules under `Std`. They are used through an import, as in `import Std.Console.{Console, SystemConsole}`.
 - The "Implementation" column of the tables is informative. `intrinsic` is a declaration without a body that uses the implementation of a built-in function. `runtime` is a type whose contents the runtime holds. `Emela` is a declaration whose body is written in the source.
 - The subject is the first argument, so a function can be written with a pipe, as in `xs |> List.map(f)`.
@@ -122,7 +122,6 @@ impl (`[trait.builtin]`): `impl Result[A: Eq, E: Eq]: Eq`, `impl Result[A: Ord, 
 | `from_code_point` | `from_code_point(n: Int) -> Option[String]` | intrinsic | `None` if not a scalar value |
 | `to_ascii_lowercase` | `to_ascii_lowercase(s: String) -> String` | Emela | Converts only A to Z into a to z |
 | `to_ascii_uppercase` | `to_ascii_uppercase(s: String) -> String` | Emela | Converts only a to z into A to Z |
-| `show_nested` | `show_nested[A: Show](value: A) -> String` | intrinsic | `@internal`. The representation of a value placed inside another value (`[trait.builtin]`). A String is enclosed in `"`, and anything else uses `Show.show`. Used by the Show impls in core |
 
 - `split(s, "")` splits by grapheme cluster (the same result as `chars(s)`). `split("", "")` is `[]`. With a non-empty separator, `split("", ",")` is `[""]`. In both cases, `List.join(String.split(s, sep), sep) == s` holds.
 - `contains`, `starts_with`, `ends_with`, and `split` match on the sequence of code points and do not look at grapheme cluster boundaries (`String.contains("e\u{301}", "e")` is True).
