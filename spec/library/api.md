@@ -843,7 +843,7 @@ The client effect, its errors, and the entry adapter for HTTP services. Requests
 | `TestHttp` | `handler TestHttp: Http` | The state is `State[TestServer]`. Appends the request to `sent` and resumes immediately with the response from `respond`. `None` means ConnectionFailed |
 | `Incoming` | `@external type Incoming` | The request as the host handed it over. Used only when writing an export by hand |
 | `Outgoing` | `@external type Outgoing` | The response for the host to send |
-| `serve` | `serve[E, F](app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async }, incoming: Incoming) -> Outgoing uses { Async }` | An entry adapter (`[ext.entry]`). `@entry(Http.serve)` makes the fn the entry of an HTTP service (`[lib.http-service]`) |
+| `serve` | `serve[E, F](app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost }, incoming: Incoming) -> Outgoing uses { Async, ProcessHost }` | An entry adapter (`[ext.entry]`). `@entry(Http.serve)` makes the fn the entry of an HTTP service (`[lib.http-service]`) |
 
 - `request`, `add_header`, `header`, `headers`, `encode_query`, `require_ok`, and `response` remain for one minor version with `@deprecated`, pointing to their new places (`Request.new`, `Request.add_header`, `Response.header`, `Response.header_values`, `Request.encode_query`, `Response.require_ok`, `Response.new`).
 - The message of ConnectionFailed is the text of the host's exception. If cause information is available, the cause's code and text, joined by a space, are appended after `: ` (`fetch failed: ECONNREFUSED connect ECONNREFUSED 127.0.0.1:1234`). The text depends on the host.
