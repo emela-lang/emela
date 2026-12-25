@@ -4,88 +4,94 @@ expression: "mine.join(\"\\n\\n\")"
 ---
 export suspend fn main(ev%0: evidence) -> Int fails {
   with {
-    let arg%1: Int = 2
-    let h%2: handler Std.Semaphore.Semaphore = {
-      let semaphore%3: Std.Semaphore.Semaphore = fiber#semaphore(arg%1)
-      let _%4: () = fiber#label(semaphore%3, "s")
+    let with%1: any = fiber#with_begin() cleanup with {
+      fiber#with_end(with%1)
+    }
+    let arg%2: Int = 2
+    let h%3: handler Std.Semaphore.Semaphore = {
+      let semaphore%4: Std.Semaphore.Semaphore = fiber#semaphore(arg%2)
+      let _%5: () = fiber#label(semaphore%4, "s")
       handler Semaphore: Std.Semaphore.Semaphore {
         available: fn() -> Int {
-          fiber#available(semaphore%3)
+          fiber#available(semaphore%4)
         }
-        Permits: suspend fn(x%5: Int) -> (handler Std.Semaphore.Permit, fn() -> () suspends) {
-          let _%6: () = fiber#acquire(semaphore%3, x%5)!
+        Permits: suspend fn(x%6: Int) -> (handler Std.Semaphore.Permit, fn() -> () suspends) {
+          let _%7: () = fiber#acquire(semaphore%4, x%6)!
           (handler Permit: Std.Semaphore.Permit {
             count: fn() -> Int {
-              x%5
+              x%6
             }
           }, suspend fn() -> () {
-            fiber#release(semaphore%3, x%5)
+            fiber#release(semaphore%4, x%6)
           })
         }
-        TryPermits: fn(x%7: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
-          if fiber#try_acquire(semaphore%3, x%7) {
+        TryPermits: fn(x%8: Int) -> (handler Std.Semaphore.Permit, fn() -> ()) fails {
+          if fiber#try_acquire(semaphore%4, x%8) {
             (handler Permit: Std.Semaphore.Permit {
               count: fn() -> Int {
-                x%7
+                x%8
               }
             }, fn() -> () {
-              fiber#release(semaphore%3, x%7)
+              fiber#release(semaphore%4, x%8)
             })
           } else {
             fail Std.Semaphore.NoPermits.NoPermits
           }
         }
         $cell: fn() -> Std.Semaphore.Semaphore {
-          semaphore%3
+          semaphore%4
         }
       }
     }
-    let ev%8: evidence = provide(ev%0;)
+    let ev%9: evidence = provide(ev%0;)
   } {
     with {
-      let arg%9: Int = 1
-      let h%10: handler Std.Queue.Queue[String] = {
-        let queue%11: Std.Queue.Queue[String] = fiber#queue(arg%9)
-        let _%12: () = fiber#label(queue%11, "q")
+      let with%10: any = fiber#with_begin() cleanup with {
+        fiber#with_end(with%10)
+      }
+      let arg%11: Int = 1
+      let h%12: handler Std.Queue.Queue[String] = {
+        let queue%13: Std.Queue.Queue[String] = fiber#queue(arg%11)
+        let _%14: () = fiber#label(queue%13, "q")
         handler Queue: Std.Queue.Queue[String] {
-          offer: suspend fn(x%13: String) -> () fails {
-            if fiber#offer(queue%11, x%13)! {
+          offer: suspend fn(x%15: String) -> () fails {
+            if fiber#offer(queue%13, x%15)! {
               ()
             } else {
               fail Std.Queue.QueueClosed.QueueClosed
             }
           }
           take: suspend fn() -> String fails {
-            match fiber#take(queue%11)! {
-              Option.Some(x%14) -> x%14
+            match fiber#take(queue%13)! {
+              Option.Some(x%16) -> x%16
               _ -> fail Std.Queue.QueueClosed.QueueClosed
             }
           }
-          try_offer: fn(x%15: String) -> Bool {
-            fiber#try_offer(queue%11, x%15)
+          try_offer: fn(x%17: String) -> Bool {
+            fiber#try_offer(queue%13, x%17)
           }
           try_take: fn() -> Option[String] {
-            fiber#queue_poll(queue%11)
+            fiber#queue_poll(queue%13)
           }
           size: fn() -> Int {
-            fiber#size(queue%11)
+            fiber#size(queue%13)
           }
           close: fn() -> () {
-            fiber#close(queue%11)
+            fiber#close(queue%13)
           }
           is_closed: fn() -> Bool {
-            fiber#is_closed(queue%11)
+            fiber#is_closed(queue%13)
           }
           $cell: fn() -> Std.Queue.Queue[String] {
-            queue%11
+            queue%13
           }
         }
       }
-      let ev%16: evidence = provide(ev%8;)
+      let ev%18: evidence = provide(ev%9;)
     } {
-      let _%17: String = passed$suspend1[{suspends, ev}](h%10, ev%16)!?
-      let _%18: Option[Int] = tried$suspend1[{suspends, ev}](h%2, ev%16)!
-      limited$suspend1[{suspends, ev}](h%2, ev%16)!
+      let _%19: String = passed$suspend1[{suspends, ev}](h%12, ev%18)!?
+      let _%20: Option[Int] = tried$suspend1[{suspends, ev}](h%3, ev%18)!
+      limited$suspend1[{suspends, ev}](h%3, ev%18)!
     }
   }
 }

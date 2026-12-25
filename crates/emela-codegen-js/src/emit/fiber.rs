@@ -14,8 +14,8 @@
 //! Semaphore and Queue do not require Async, so `with q = Queue(capacity: 1) { q.take() }` leaves
 //! R Immediate (`[effect.with]`, `[task.queue]`) and the function is not a generator (issue #942).
 //! No other fiber can use a capability made there, so the request either is served on the
-//! spot or is never served. `$syncWait` runs it in place and throws `$Interrupted` when it is not
-//! served (`[dyn.suspend]`).
+//! spot or is never served. `$syncWait` runs it in place. When it is not served, the with that made the
+//! capability is exhausted, and the code inside it unwinds to its end.
 //!
 //! `Tasks` does not require Async either, so a group whose tasks have an Immediate R is written in
 //! a function that is not a generator. `$sync` runs its scope to
@@ -51,7 +51,7 @@ impl Emitter<'_> {
             // A background passes the flag after the body (`$scope`).
             FiberOp::Scope { .. } => ("$scope", Wait::Generator),
             FiberOp::Fork => ("$fork", Wait::No),
-            FiberOp::Mark => ("$beginMark", Wait::No),
+            FiberOp::WithBegin => ("$withBegin", Wait::No),
             FiberOp::Join => ("$join", Wait::Request),
             FiberOp::Attempt { suspends, .. } => {
                 let call = format!("{}({vs})", self.rt("$attempt"));
@@ -77,7 +77,7 @@ impl Emitter<'_> {
             FiberOp::Close => ("$close", Wait::No),
             FiberOp::Label { std: false } => ("$label", Wait::No),
             FiberOp::Label { std: true } => ("$labelStd", Wait::No),
-            FiberOp::Since => ("$since", Wait::No),
+            FiberOp::WithEnd => ("$withEnd", Wait::No),
             FiberOp::IsClosed => ("$isClosed", Wait::No),
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
@@ -85,21 +85,8 @@ impl Emitter<'_> {
             FiberOp::Generator => ("$generator", Wait::No),
             FiberOp::GeneratorResult { .. } => ("$generatorResult", Wait::No),
             FiberOp::Yield => ("$yield", Wait::Request),
-            // In a function that does not suspend, the body is served on the spot or never.
-            FiberOp::GeneratorNext | FiberOp::GeneratorClose => {
-                let next = op == FiberOp::GeneratorNext;
-                let f = match (next, self.generator) {
-                    (true, true) => "$generatorNext",
-                    (true, false) => "$generatorNextSync",
-                    (false, true) => "$generatorClose",
-                    (false, false) => "$generatorCloseSync",
-                };
-                let call = format!("{}({vs})", self.rt(f));
-                if !self.generator {
-                    return call;
-                }
-                return format!("(yield* {call})");
-            }
+            FiberOp::GeneratorNext => ("$generatorNext", Wait::Generator),
+            FiberOp::GeneratorClose => ("$generatorClose", Wait::Generator),
         };
         // A background passes the flag after the body (`$scope`).
         let call = match op {

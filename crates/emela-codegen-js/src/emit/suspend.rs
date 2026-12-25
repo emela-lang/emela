@@ -16,8 +16,8 @@
 //!
 //! Suspending calls can also appear in a non-suspending function (R is Immediate) inside a `with`
 //! of a handler that does not wait (the InstantClock of spec 8.7). There the generator is run to
-//! completion on the spot with `$sync`. If it stays suspended, it is exhausted, and `$sync` throws
-//! the defect.
+//! completion on the spot with `$sync`. If it stays suspended, a with is exhausted, and `$sync` throws
+//! the interruption that unwinds to the end of it.
 //!
 //! A call of a suspend fn operation in a generator is a suspension point, where a pending
 //! interruption takes effect (`[task.interrupt]`): `($point() && (yield $pause()), (yield* ...))`.

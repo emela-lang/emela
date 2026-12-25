@@ -4,6 +4,7 @@
 //! and layer wiring (spec 8.5) are done here, so backends only see desugared IR.
 
 pub mod build;
+mod exhaustion;
 pub mod intrinsics;
 mod ir;
 mod lower;
@@ -16,6 +17,7 @@ pub mod tail;
 #[cfg(test)]
 mod tests;
 
+pub use exhaustion::remove_with_ends;
 pub use intrinsics::{Builtin, BuiltinInfo, Sig, SigCons};
 pub use ir::dump::dump;
 pub use ir::typing::Typer;

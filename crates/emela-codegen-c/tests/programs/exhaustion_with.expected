@@ -1,0 +1,34 @@
+exit: 0
+--- stdout
+item before: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+slept
+before: 20
+item after: defect: deadlock
+note: the body waits in `take` of `d`
+released alone
+no group: defect: deadlock
+note: the body waits in `take` of `d`
+slept
+alone: 20
+released inner
+outer queue: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `q`
+offered: 8
+late ended
+with host: defect: deadlock
+note: the body waits in `take` of `d`
+note: a task waits in `take` of `d`
+test clock: 3
+inside: defect: deadlock
+note: the body waits in `take` of `d`
+breaks: defect: deadlock
+note: the body waits in `take` of `d`
+note: a release also failed: the release of second
+note: the release of handler Breaks also failed: the release of first
+asked: defect: deadlock
+note: the body waits in `take` of `d`
+in place: 42
+--- stderr

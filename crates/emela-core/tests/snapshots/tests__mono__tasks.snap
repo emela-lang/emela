@@ -19,86 +19,95 @@ effect Std.Task.Tasks[_, _] = Std.Task.Tasks[(), ()] {
 
 export suspend fn main() -> Int {
   with {
-    let arg%0: Int = 1
-    let h%1: handler Std.Queue.Queue[String] = {
-      let queue%2: Std.Queue.Queue[String] = fiber#queue(arg%0)
-      let _%3: () = fiber#label(queue%2, "d")
+    let with%0: any = fiber#with_begin() cleanup with {
+      fiber#with_end(with%0)
+    }
+    let arg%1: Int = 1
+    let h%2: handler Std.Queue.Queue[String] = {
+      let queue%3: Std.Queue.Queue[String] = fiber#queue(arg%1)
+      let _%4: () = fiber#label(queue%3, "d")
       handler Queue: Std.Queue.Queue[String] {
-        offer: suspend fn(x%4: String) -> () fails {
-          if fiber#offer(queue%2, x%4)! {
+        offer: suspend fn(x%5: String) -> () fails {
+          if fiber#offer(queue%3, x%5)! {
             ()
           } else {
             fail Std.Queue.QueueClosed.QueueClosed
           }
         }
         take: suspend fn() -> String fails {
-          match fiber#take(queue%2)! {
-            Option.Some(x%5) -> x%5
+          match fiber#take(queue%3)! {
+            Option.Some(x%6) -> x%6
             _ -> fail Std.Queue.QueueClosed.QueueClosed
           }
         }
-        try_offer: fn(x%6: String) -> Bool {
-          fiber#try_offer(queue%2, x%6)
+        try_offer: fn(x%7: String) -> Bool {
+          fiber#try_offer(queue%3, x%7)
         }
         try_take: fn() -> Option[String] {
-          fiber#queue_poll(queue%2)
+          fiber#queue_poll(queue%3)
         }
         size: fn() -> Int {
-          fiber#size(queue%2)
+          fiber#size(queue%3)
         }
         close: fn() -> () {
-          fiber#close(queue%2)
+          fiber#close(queue%3)
         }
         is_closed: fn() -> Bool {
-          fiber#is_closed(queue%2)
+          fiber#is_closed(queue%3)
         }
         $cell: fn() -> Std.Queue.Queue[String] {
-          queue%2
+          queue%3
         }
       }
     }
-    let ev%7: evidence = provide(;)
+    let ev%8: evidence = provide(;)
   } {
-    fiber#scope(suspend fn(s%8: fiber_scope) -> Int {
-      with {
-        let h%9: handler Std.Task.Tasks[_, _] = handler Tasks: Std.Task.Tasks[_, _] {
-          start: fn(g%10: fn(evidence) -> any suspends) -> any {
-            fiber#fork(s%8, suspend fn() -> any {
-              (g%10)(ev%7)!
+    with {
+      let with%9: any = fiber#with_begin() cleanup with {
+        fiber#with_end(with%9)
+      }
+    } {
+      fiber#scope(suspend fn(s%10: fiber_scope) -> Int {
+        with {
+          let h%11: handler Std.Task.Tasks[_, _] = handler Tasks: Std.Task.Tasks[_, _] {
+            start: fn(g%12: fn(evidence) -> any suspends) -> any {
+              fiber#fork(s%10, suspend fn() -> any {
+                (g%12)(ev%8)!
+              })
+            }
+          }
+          let ev%13: evidence = ev%8
+        } {
+          let a%14: Std.Task.Task[List[Int]] = {
+            let tasks%15: handler Std.Task.Tasks[_, _] = h%11
+            let f%16: fn() -> List[Int] suspends ev = fn(ev%17: evidence) -> List[Int] {
+              [1]: List[Int]
+            }
+            tasks%15.Std.Task.Tasks[_, _]#start[List[Int], ()](suspend fn(ev%18: evidence) -> List[Int] {
+              (f%16)(provide(ev%18; Std.Task.Tasks[_, _] = tasks%15))!
             })
           }
-        }
-        let ev%11: evidence = ev%7
-      } {
-        let a%12: Std.Task.Task[List[Int]] = {
-          let tasks%13: handler Std.Task.Tasks[_, _] = h%9
-          let f%14: fn() -> List[Int] suspends ev = fn(ev%15: evidence) -> List[Int] {
-            [1]: List[Int]
+          let b%19: Std.Task.Task[Int] = {
+            let tasks%20: handler Std.Task.Tasks[_, _] = h%11
+            let f%21: fn() -> Int suspends ev = fn(ev%22: evidence) -> Int {
+              2
+            }
+            tasks%20.Std.Task.Tasks[_, _]#start[Int, ()](suspend fn(ev%23: evidence) -> Int {
+              (f%21)(provide(ev%23; Std.Task.Tasks[_, _] = tasks%20))!
+            })
           }
-          tasks%13.Std.Task.Tasks[_, _]#start[List[Int], ()](suspend fn(ev%16: evidence) -> List[Int] {
-            (f%14)(provide(ev%16; Std.Task.Tasks[_, _] = tasks%13))!
-          })
-        }
-        let b%17: Std.Task.Task[Int] = {
-          let tasks%18: handler Std.Task.Tasks[_, _] = h%9
-          let f%19: fn() -> Int suspends ev = fn(ev%20: evidence) -> Int {
-            2
+          let _%24: Bool = h%2.Std.Queue.Queue[String]#try_offer("x")
+          let e%25: Std.Exit.Exit[Int, {}] = {
+            let f%26: fn() -> Int ev = fn(ev%27: evidence) -> Int {
+              3
+            }
+            fiber#attempt[Std.Exit.Exit](fn() -> Int {
+              (f%26)(ev%13)
+            })
           }
-          tasks%18.Std.Task.Tasks[_, _]#start[Int, ()](suspend fn(ev%21: evidence) -> Int {
-            (f%19)(provide(ev%21; Std.Task.Tasks[_, _] = tasks%18))!
-          })
+          (List.length[Int](fiber#join(a%14)!) +[Int] fiber#join(b%19)!)
         }
-        let _%22: Bool = h%1.Std.Queue.Queue[String]#try_offer("x")
-        let e%23: Std.Exit.Exit[Int, {}] = {
-          let f%24: fn() -> Int ev = fn(ev%25: evidence) -> Int {
-            3
-          }
-          fiber#attempt[Std.Exit.Exit](fn() -> Int {
-            (f%24)(ev%11)
-          })
-        }
-        (List.length[Int](fiber#join(a%12)!) +[Int] fiber#join(b%17)!)
-      }
-    })!
+      })!
+    }
   }
 }

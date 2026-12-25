@@ -1,5 +1,5 @@
 # What local exhaustion is and is not: `Exit.attempt` observes it, closing stays an interruption,
-# the releases run, and what waits outside the driver is not exhausted.
+# the releases run, and what waits outside the with is not exhausted.
 import Std.Cause.{Cause}
 import Std.Exit.{Exit, Failure, Success}
 import Std.Queue.{Queue, QueueClosed}
@@ -86,7 +86,7 @@ fn many() -> Int fails QueueClosed uses { Async, Io } {
   }
 }
 
-## Only the inner group is exhausted. The outer one goes on, whatever waits for the host there.
+## Only the inner with is exhausted. The outer one goes on, whatever waits for the host there.
 fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
   with outer = Tasks {
     slow = outer.start(|| {
@@ -104,7 +104,7 @@ fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
   }
 }
 
-## The tasks of the inner group wait for a queue outside it, so only the outer one is exhausted.
+## A task of the inner group waits for a queue outside its with, so only the outer with is exhausted.
 fn outside() -> Int fails QueueClosed uses { Async, Io } {
   with q = Queue[Int](capacity: 1), outer = Tasks {
     outer.start(|| {

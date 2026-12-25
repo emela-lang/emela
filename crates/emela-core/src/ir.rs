@@ -1520,10 +1520,12 @@ pub enum FiberOp {
     /// value run as a task. The value is the task. Not a suspension point (the task starts when
     /// the starting task next suspends).
     Fork,
-    /// The moment a with that opens a group or a background begins, before its first item. `[]`.
-    /// The value is what `Since` takes. The WASM backend, which has no exhaustion yet, gives a
-    /// null reference.
-    Mark,
+    /// The begin of a with that makes a Queue, a Semaphore, a Generator, a group or a background,
+    /// before its first item. `[]`. The value is the run-time with, which `WithEnd` takes. What the
+    /// items make belongs to it: when all the code inside it waits for what it or a with inside it
+    /// made, it is exhausted, and the code inside it is closed. The WASM backend, which has no
+    /// exhaustion yet, gives a null reference.
+    WithBegin,
     /// `Task.join(task)` (`[task.cause]`). `[task]`. The task's value. If the task failed or was
     /// interrupted (seen only while a release holds off an interruption), the caller unwinds as
     /// interrupted.
@@ -1573,11 +1575,9 @@ pub enum FiberOp {
     /// function of std that makes the object, and the notes show it instead of the operation; the
     /// object may then also be the run-time scope of a group or a background. The value is `()`.
     Label { std: bool },
-    /// Tells the run-time scope of a group or a background which objects the same with made,
-    /// to find a local exhaustion. The WASM backend ignores it. `[scope, mark]`, where `mark` is the `Mark` made before the first
-    /// item of the with. A wait for an object made after it is answered inside the scope. The
-    /// value is `()`.
-    Since,
+    /// The end of a with, after the releases of its items. `[with]`, the value of `WithBegin`. The
+    /// value is `()`; the defect `deadlock` if the with was exhausted. The WASM backend ignores it.
+    WithEnd,
     /// `is_closed()` of a Queue (`[task.queue]`). `[queue]`. The value is a Bool.
     IsClosed,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
@@ -1619,7 +1619,7 @@ pub const CAUSE_DIE: usize = 1;
 impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
-            FiberOp::Mark => 0,
+            FiberOp::WithBegin => 0,
             FiberOp::Fork
             | FiberOp::Acquire
             | FiberOp::TryAcquire
@@ -1627,7 +1627,6 @@ impl FiberOp {
             | FiberOp::Offer
             | FiberOp::TryOffer
             | FiberOp::Label { .. }
-            | FiberOp::Since
             | FiberOp::GeneratorNext
             | FiberOp::Yield => 2,
             _ => 1,
@@ -1646,7 +1645,7 @@ impl FiberOp {
             | FiberOp::GeneratorClose => true,
             FiberOp::Attempt { suspends, .. } => suspends,
             FiberOp::Fork
-            | FiberOp::Mark
+            | FiberOp::WithBegin
             | FiberOp::Semaphore
             | FiberOp::Queue
             | FiberOp::TryAcquire
@@ -1658,7 +1657,7 @@ impl FiberOp {
             | FiberOp::Close
             | FiberOp::IsClosed
             | FiberOp::Label { .. }
-            | FiberOp::Since
+            | FiberOp::WithEnd
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
             | FiberOp::CauseRaise { .. }
@@ -1682,7 +1681,7 @@ impl FiberOp {
         match self {
             FiberOp::Scope { .. } => "scope",
             FiberOp::Fork => "fork",
-            FiberOp::Mark => "mark",
+            FiberOp::WithBegin => "with_begin",
             FiberOp::Join => "join",
             FiberOp::Attempt { .. } => "attempt",
             FiberOp::Semaphore => "semaphore",
@@ -1699,7 +1698,7 @@ impl FiberOp {
             FiberOp::Close => "close",
             FiberOp::Label { std: false } => "label",
             FiberOp::Label { std: true } => "label_std",
-            FiberOp::Since => "since",
+            FiberOp::WithEnd => "with_end",
             FiberOp::IsClosed => "is_closed",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
@@ -1766,6 +1765,10 @@ impl WithBind {
         }
     }
 }
+
+/// The `Release::handler` of the release that ends a with (`FiberOp::WithEnd`), which is not of a
+/// handler. No handler has this name, since it is a keyword.
+pub const WITH_END: &str = "with";
 
 /// The cleanup when leaving a `with` (spec 8.4, 14.2).
 ///

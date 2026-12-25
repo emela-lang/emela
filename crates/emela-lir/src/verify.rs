@@ -1218,7 +1218,7 @@ impl Checker<'_> {
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
                     FiberOp::Fork
-                    | FiberOp::Mark
+                    | FiberOp::WithBegin
                     | FiberOp::CauseToString
                     | FiberOp::Semaphore
                     | FiberOp::Queue
@@ -1239,7 +1239,7 @@ impl Checker<'_> {
                     | FiberOp::Release
                     | FiberOp::Close
                     | FiberOp::Label { .. }
-                    | FiberOp::Since
+                    | FiberOp::WithEnd
                     | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
                     FiberOp::Scope { .. }
                     | FiberOp::Join

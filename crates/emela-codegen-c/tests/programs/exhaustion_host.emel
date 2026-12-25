@@ -1,6 +1,6 @@
 # Global exhaustion: the host will not complete what a task waits for. Each task that waits for the
-# host gets the defect at the call of the external function, and `Exit.attempt` observes it. When none
-# does, what waits is closed, and `main` gets the defect where it waits.
+# host gets the defect at the call of the external function, and `Exit.attempt` observes it. Withs whose
+# code waits only inside them end with `deadlock` before.
 import Std.Cause.{Cause}
 import Std.Queue.{Queue, QueueClosed}
 import Std.Exit.{Exit, Failure, Success}
@@ -106,7 +106,7 @@ fn main() {
         t.join()
       }
     })
-    # Not inside a group, so no driver finds it before the host does.
+    # Not global: the with of `d` finds it, whatever the host still does.
     attempt("queue", || {
       with d = Queue[()](capacity: 1) {
         with group = Tasks {
@@ -114,19 +114,21 @@ fn main() {
         }
       }
     })
-    # The task is closed before `main` gets the defect.
-    with d = Queue[()](capacity: 1) {
-      with group = Tasks {
-        _ = group.start(
-          || with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } },
-        )
-        Exit.attempt(|| d.take() escape { QueueClosed -> panic("closed") }) match {
-          Success(_) -> print("closed: ended")
-          Failure(c) -> print("closed: #{Cause.to_string(c)}")
+    # The `Exit.attempt` is inside the exhausted with, so it is closed too.
+    attempt("closed", || {
+      with d = Queue[()](capacity: 1) {
+        with group = Tasks {
+          _ = group.start(
+            || with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } },
+          )
+          Exit.attempt(|| d.take() escape { QueueClosed -> panic("closed") }) match {
+            Success(_) -> print("not reached")
+            Failure(_) -> print("not reached")
+          }
         }
-        print("main goes on")
       }
-    }
+    })
+    print("main goes on")
     attempt("background", || {
       with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
         bg.start(|| ask())

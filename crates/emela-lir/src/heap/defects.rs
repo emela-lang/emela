@@ -268,18 +268,19 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         // The body's defects, a `next` after the end, and an interruption at a `yield`
         // (`[api.std.generator]`).
         | FiberOp::GeneratorNext
+        // The defect of an exhausted with.
+        | FiberOp::WithEnd
         | FiberOp::Yield
         | FiberOp::GeneratorClose => true,
         // A Semaphore and Queue live as long as the with that made them, and the types
         // keep them from leaving it, so using one cannot fail.
-        FiberOp::Mark
+        FiberOp::WithBegin
         | FiberOp::Available
         | FiberOp::TryOffer
         | FiberOp::QueuePoll
         | FiberOp::Size
         | FiberOp::Close
         | FiberOp::Label { .. }
-        | FiberOp::Since
         | FiberOp::IsClosed
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString

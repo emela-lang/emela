@@ -928,7 +928,7 @@ console.log("ended");
     );
     assert_eq!(
         stderr,
-        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: a task waits in `take` of `Queue[()]`\n"
+        "error: Broken\nerror: Broken\ndefect: deadlock\nnote: the body waits in `take` of `Queue[()]`\n"
     );
 }
 

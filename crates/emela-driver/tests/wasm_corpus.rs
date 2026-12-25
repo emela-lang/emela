@@ -106,6 +106,7 @@ const SKIPPED: &[Skipped] = &[
             "exhaustion_host",
             "exhaustion_host_turn",
             "exhaustion_local",
+            "exhaustion_with",
         ],
     },
     // A const cannot have Io (`[effect.host-access]`), so only a `pure fn` of the program can print

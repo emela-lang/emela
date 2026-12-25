@@ -10,6 +10,8 @@ x 1
 boom
 later 1
 later 2
+later 3
+not reached
 boom later
 left 5
 after left
@@ -19,6 +21,8 @@ x 1
 boom
 later 1
 later 2
+later 3
+not reached
 boom later
 end
 --- stderr

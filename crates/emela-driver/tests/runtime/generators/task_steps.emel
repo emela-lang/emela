@@ -26,7 +26,8 @@ fn show(n: Int) -> () fails Boom uses {} {
   for x <- failing(n) { print("x #{x}") }
 }
 
-## Fails while the body is stopped: b ran in the same step as a.
+## The offer wakes the second task, which runs when the running one waits: nothing does until the body
+## ends.
 fn later(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
   with q = Queue(capacity: 1), tasks = Tasks {
     a = tasks.start(|| n)

@@ -509,10 +509,12 @@ void em_frame_push(em_ref frame);
 void em_frame_free(em_ref frame);
 
 /* A suspending call in a non-suspending function (spec 8.7). If it comes back suspended, the
- * continuation will never be resumed: it is unwound at once as interrupted (spec 14.5), and the
- * interruption is the pending defect. */
+ * continuation will never be resumed: the with that made what it waits for is exhausted, and it is unwound at
+ * once as interrupted up to the end of that with (spec 14.5). `em_sync_leave` tells whether the call
+ * then ended with a value, which is in `em_sync_value`. */
 void em_sync_enter(void);
-void em_sync_leave(void);
+bool em_sync_leave(void);
+extern em_word em_sync_value;
 
 /* RuntimeOp::YieldPerform: a call of a `suspend fn` operation follows, where a pending interruption
  * takes effect (`[task.interrupt]`). */
@@ -532,12 +534,12 @@ void em_fiber_label(em_ref o, em_ref name);
 /* The same for what the public function `name` of std makes, a scope included: the notes show the
  * function instead of the operation. */
 void em_fiber_label_std(em_ref o, em_ref name);
-/* The with of the scope `so` began when `mark` was made. */
-void em_fiber_since(em_ref so, em_ref mark);
+/* The begin of a with that makes a Semaphore, a Queue, a group or a background, before its first item, and
+ * its end, after its items were released: the defect of the with if it was exhausted. */
+em_ref em_fiber_with_begin(void);
+void em_fiber_with_end(em_ref with);
 /* `em_fiber_scope` in a function that does not suspend: the group runs to its end in place. */
 em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
-/* The moment a with that opens a group or a background begins (`em_fiber_since`). */
-em_ref em_fiber_mark(void);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);
 em_ref em_fiber_semaphore(int32_t permits);

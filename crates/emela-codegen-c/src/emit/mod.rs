@@ -1020,7 +1020,27 @@ impl<'m> Emitter<'m> {
                     None => self.value(cx, *dst, value),
                 }
                 if sync {
-                    cx.w.stmt("em_sync_leave()");
+                    // It came back suspended, and still ended with a value.
+                    match *dst {
+                        Some(d) if f.vars[d].repr != Repr::Void => {
+                            cx.w.if_begin("em_sync_leave()");
+                            match self.ct(f.vars[d].ty) {
+                                CTy::Scalar(r) => {
+                                    cx.w.assign(&var(d), &format!("em_sync_value.{}", acc(r)));
+                                }
+                                CTy::Agg(_) => {
+                                    let v = format!("&{}", var(d));
+                                    cx.w.stmt(&call(
+                                        "em_unbox_value",
+                                        [v.as_str(), "em_sync_value.p"],
+                                    ));
+                                    cx.w.stmt("em_drop(em_sync_value.p)");
+                                }
+                            }
+                            cx.w.end();
+                        }
+                        _ => cx.w.stmt("em_sync_leave()"),
+                    }
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1466,9 +1486,9 @@ impl<'m> Emitter<'m> {
                 };
                 cx.w.stmt(&call(f, &a[..2]));
             }
-            FiberOp::Since => cx.w.stmt(&call("em_fiber_since", &a[..2])),
+            FiberOp::WithEnd => cx.w.stmt(&call("em_fiber_with_end", &a[..1])),
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
-            FiberOp::Mark => Self::assign(cx, dst, &call("em_fiber_mark", &a[..0])),
+            FiberOp::WithBegin => Self::assign(cx, dst, &call("em_fiber_with_begin", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
             FiberOp::Attempt { .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));

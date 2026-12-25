@@ -862,7 +862,7 @@ fn main() {
 }
 
 /// The proposal `exhaustion`: a with names what its items make, by the item or else by the effect,
-/// for the notes of an exhaustion, and tells a group when the with began.
+/// for the notes of an exhaustion, and begins and ends for the runtime, whatever its items make.
 #[test]
 fn exhaustion_names_the_items_of_a_with() {
     let src = "\
@@ -878,7 +878,8 @@ fn main() -> Int uses { Async } {
     let text = dump(&lower_files(&[("main.emel", src)]));
     assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
     assert_eq!(text.matches("fiber#label_std").count(), 0, "{text}");
-    assert_eq!(text.matches("fiber#since").count(), 1, "{text}");
+    assert_eq!(text.matches("fiber#with_begin").count(), 1, "{text}");
+    assert_eq!(text.matches("fiber#with_end").count(), 1, "{text}");
     assert!(
         text.contains("\"d\"") && text.contains("\"Queue[Int]\""),
         "{text}"

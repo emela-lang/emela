@@ -23,7 +23,7 @@ at once: 0
 tasks: 1
 two calls: defect: deadlock
 note: the body waits in `join`
-note: the body waits in `take` of `d`
+note: a task waits in `take` of `d`
 note: a task waits in `next` of `g`
 released generator
 next: defect: deadlock
@@ -40,6 +40,12 @@ note: the body waits in `join`
 note: a task waits in `take` of `d`
 closing: defect: deadlock
 note: the body waits in `take` of `d`
+closing with: defect: deadlock
+note: a task waits in `take` of `d`
+no next: defect: deadlock
+note: the body waits in `take` of `q`
+beside: 6
+fed in place: 8
 in std: defect: deadlock
 note: the body waits in `take` of `d`
 note: a task waits in `Task.race`

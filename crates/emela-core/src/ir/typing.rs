@@ -371,7 +371,7 @@ impl<'a> Typer<'a> {
             FiberOp::Scope { .. } => self.fn_ret(first),
             // Handles whose types differ per use (`Type::Any`).
             FiberOp::Fork
-            | FiberOp::Mark
+            | FiberOp::WithBegin
             | FiberOp::Semaphore
             | FiberOp::Queue
             | FiberOp::Generator => TypeId::ANY,
@@ -389,7 +389,7 @@ impl<'a> Typer<'a> {
             | FiberOp::Release
             | FiberOp::Close
             | FiberOp::Label { .. }
-            | FiberOp::Since
+            | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
             FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer | FiberOp::IsClosed => {
                 TypeId::BOOL

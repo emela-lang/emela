@@ -246,7 +246,9 @@ pub fn compile_with_wasm_options(
             .collect(),
         Entry::Tests(tests) => tests.iter().map(|t| t.function).collect(),
     };
-    let (mono, copies) = emela_core::monomorphize_from(core, &roots);
+    let (mut mono, copies) = emela_core::monomorphize_from(core, &roots);
+    // This target finds no exhaustion yet.
+    emela_core::remove_with_ends(&mut mono);
     // The Flow IR functions are the Core functions in the same order, so a test keeps the index
     // of its copy.
     let mut entry = match entry {

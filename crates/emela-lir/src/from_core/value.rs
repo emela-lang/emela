@@ -593,7 +593,7 @@ impl<'s> Lower<'s> {
         match op {
             FiberOp::Scope { .. } => fn_ret(self, first),
             FiberOp::Fork
-            | FiberOp::Mark
+            | FiberOp::WithBegin
             | FiberOp::Semaphore
             | FiberOp::Queue
             | FiberOp::Generator => TypeId::ANY,
@@ -608,7 +608,7 @@ impl<'s> Lower<'s> {
             | FiberOp::Release
             | FiberOp::Close
             | FiberOp::Label { .. }
-            | FiberOp::Since
+            | FiberOp::WithEnd
             | FiberOp::GeneratorClose => TypeId::UNIT,
             FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer | FiberOp::IsClosed => {
                 TypeId::BOOL

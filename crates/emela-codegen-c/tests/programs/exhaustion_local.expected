@@ -2,8 +2,8 @@ exit: 0
 --- stdout
 released closed task
 closing: 1
-released task
 released body
+released task
 unnamed: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `take` of `Queue[Int]`

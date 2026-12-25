@@ -1046,9 +1046,9 @@ impl Builder<'_> {
         args: &[Operand],
     ) {
         match op {
-            // Only the notes and the scopes of an exhaustion need them, which this target does not
-            // have yet. The operands are variables or constants.
-            FiberOp::Label { .. } | FiberOp::Since => {}
+            // Only an exhaustion needs them, which this target does not find yet
+            // (`emela_core::remove_with_ends`). The operands are variables or constants.
+            FiberOp::Label { .. } | FiberOp::WithEnd => {}
             // The Semaphore and Queue operations (`runtime::fiber::line`): the operands in order, and
             // the result, if any, in the destination.
             FiberOp::Semaphore
@@ -1150,7 +1150,7 @@ impl Builder<'_> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
-            FiberOp::Mark => {
+            FiberOp::WithBegin => {
                 ins.i32_const(0);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
