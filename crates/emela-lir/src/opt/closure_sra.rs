@@ -532,6 +532,7 @@ fn clone(m: &mut Module, candidate: &Candidate) -> FnId {
 
     let name = unique_name(m, &format!("{}$sra", src.name));
     let mut out = Function::new(&name);
+    out.origin = src.origin.clone();
     out.ret = src.ret;
     out.fails = src.fails;
     out.suspends = src.suspends;
