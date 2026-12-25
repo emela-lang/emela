@@ -49,6 +49,28 @@ impl Emitter<'_> {
                 };
                 call(name, [a[0].as_str(), desc.as_str()])
             }
+            // The value is passed as a word, or as the address of a copy of the struct, so the value
+            // itself can stay in registers.
+            Builtin::ArrayFill => {
+                let desc = self.array_of(dst.map(|d| f.vars[d].ty));
+                match args {
+                    [value, _] => match self.values.index(Self::operand_ty(f, value)) {
+                        Some(i) => {
+                            let copy = format!("({}[1]){{{}}}", self.values.get(i).c_ty, a[0]);
+                            call("em_array_fill_agg", [copy, a[1].clone(), desc])
+                        }
+                        None => {
+                            let value = self.word(f, value);
+                            call("em_array_fill", [value, a[1].clone(), desc])
+                        }
+                    },
+                    // A `()` has no representation and is not among the arguments.
+                    _ => {
+                        let value = word_of(Repr::Void, "0");
+                        call("em_array_fill", [value, a[0].clone(), desc])
+                    }
+                }
+            }
             Builtin::ArrayToList => match self.elem_of(f, &args[0]) {
                 Some(i) => {
                     let elem = self.elem_desc(i);

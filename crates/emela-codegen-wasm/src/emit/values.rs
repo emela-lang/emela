@@ -28,9 +28,9 @@
 //! - the result of a suspending function when it has more than one leaf: the trampoline reports it
 //!   through the runtime's one-word resume channel;
 //! - an element of `Cell` (its content is one word and is excluded with the type it contains);
-//! - an argument of a builtin or a runtime operation (except `Array.set`, whose value is boxed),
-//!   and a function value passed to a fiber operation (its thunk passes the result as one word,
-//!   selected by representation).
+//! - an argument of a builtin or a runtime operation (except `Array.set` and `Array.fill`, whose
+//!   value is boxed), and a function value passed to a fiber operation (its thunk passes the result
+//!   as one word, selected by representation).
 //!
 //! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
 //! keeps its boxed representation everywhere. The exclusion is a whole-module property: a type is
@@ -493,6 +493,11 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                         mark(a);
                     }
                 }
+                // The emitter boxes the value of `Array.fill`, so its type may stay by value.
+                Value::Builtin {
+                    op: Builtin::ArrayFill,
+                    ..
+                } => {}
                 // The `map_range` loop calls the closure with the signature of its layout and boxes
                 // the leaves it returns, so the element type may stay by value.
                 Value::Builtin {

@@ -269,6 +269,39 @@ fn main() {{
     assert!(has_lit(main, &Lit::Int(largest)), "{}", dump(&m));
 }
 
+/// The fuel bounds the length of an `Array.repeat`: an array that no memory holds is left to run,
+/// and leaves the fuel to the rest.
+#[test]
+fn an_array_repeat_is_evaluated_within_the_fuel() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Array.{Array}
+
+fn sum(a: Array[Int], i: Int, acc: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> sum(a, i + 1, acc + x)
+    None    -> acc
+  }
+}
+
+fn main() {
+  dbg(sum(Array.repeat(3, 2000000000), 0, 0))
+  dbg(sum(Array.set(Array.repeat(3, 10000), 9999, 5), 0, 0))
+  dbg(sum(Array.repeat(3, -1), 0, 7))
+  ()
+}
+",
+    )];
+    let (m, stats) = lower_files_mono_with_stats(&files, "c", true);
+    assert!(stats.ceval >= 1, "{stats:?}");
+    let main = body(&m, "main");
+    assert!(has_lit(main, &Lit::Int(30_002)), "{}", dump(&m));
+    assert!(has_lit(main, &Lit::Int(7)), "{}", dump(&m));
+    let calls = count(main, &|e| matches!(e, Expr::Call { .. }));
+    assert_eq!(calls, 1, "{}", dump(&m));
+}
+
 /// `Array.map` of a constant array is evaluated also when it was fused into a loop over positions,
 /// and an array that is written keeps its value where it is read again.
 #[test]

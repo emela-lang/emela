@@ -4,10 +4,11 @@
 # represents (a length and a flat block of elements), so a user's own type named `Array` stays a
 # different type. Its values are made only by the functions here.
 #
-# The intrinsics are the operations that need the representation: building from and reading out
-# the elements, the size, reading and replacing one element, slicing and joining. The rest is
-# written in Emela over them, so it behaves the same on every target. Loops are self tail calls
-# over positions (`[fn.loop]`), so long arrays do not use the stack.
+# The intrinsics are the operations that need the representation: building from a list or from
+# copies of one value, reading out the elements, the size, reading and replacing one element,
+# slicing and joining. The rest is written in Emela over them, so it behaves the same on every
+# target. Loops are self tail calls over positions (`[fn.loop]`), so long arrays do not use the
+# stack.
 
 ## An immutable sequence of values of type `A`, of fixed length, read by position.
 @intrinsic
@@ -28,12 +29,15 @@ pub fn to_list[A](a: Array[A]) -> List[A]
 
 ## `count` copies of `value`. Empty if `count` is not positive.
 pub fn repeat[A](value: A, count: Int) -> Array[A] {
-  from_list(repeat_onto(value, count, []))
+  fill(value, count)
 }
 
-fn repeat_onto[A](value: A, count: Int, acc: List[A]) -> List[A] {
-  if count <= 0 { acc } else { repeat_onto(value, count - 1, [value, ..acc]) }
-}
+# `repeat` as a builtin. Written over `from_list`, it would make a list of the copies first. The
+# optimiser can remove that list (`range_map_array`), but on native and WASM the loop it leaves
+# calls a function for each element and may raise a defect, so each call of a function that
+# contains a `repeat` would then test for one.
+@intrinsic
+fn fill[A](value: A, count: Int) -> Array[A]
 
 ## The number of elements.
 @intrinsic

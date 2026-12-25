@@ -164,6 +164,44 @@ impl<'m> Builder<'m> {
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
             }
+            // The value goes as an 8-byte word, or as a box whose slots are copied. A value held in
+            // locals is boxed for the call, and that box is released after it.
+            ArrayFill => {
+                let Some(d) = dst else {
+                    self.internal(format!("array without a destination in {}", cx.f.name));
+                    return;
+                };
+                let ty = cx.f.vars[d].ty;
+                let agg = self.inline_array_elem(ty).is_some();
+                let desc = self.array_desc(ty);
+                // A `()` has no representation and is not among the arguments.
+                let (value, count) = match args {
+                    [value, count] => (Some(value), count),
+                    _ => (None, &args[0]),
+                };
+                let mut temporary = None;
+                match value {
+                    Some(Operand::Var(v)) if cx.aggregate(*v).is_some() => {
+                        self.box_value(cx, ins, *v);
+                        if !agg {
+                            ins.i64_extend_i32_u();
+                        }
+                        temporary = cx.box_ref;
+                    }
+                    Some(value) if agg => self.operand(cx, ins, value),
+                    _ => self.word(cx, ins, value),
+                }
+                self.operand(cx, ins, count);
+                ins.i32_const(desc as i32);
+                let f = self.rt(if agg { "array_fill_agg" } else { "array_fill" });
+                ins.call(f);
+                if let Some(value) = temporary {
+                    ins.local_get(value);
+                    let drop = self.rt("drop");
+                    ins.call(drop);
+                }
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
             ArrayToList => {
                 if dst.is_none() {
                     self.internal(format!("array without a destination in {}", cx.f.name));
@@ -546,20 +584,7 @@ impl<'m> Builder<'m> {
                     self.assign(cx, ins, dst, Repr::Ref);
                     return;
                 }
-                match value.map_or(Repr::Void, |v| Self::operand_repr(cx.f, v)) {
-                    Repr::I32 | Repr::Ref => {
-                        self.operand(cx, ins, &args[2]);
-                        ins.i64_extend_i32_u();
-                    }
-                    Repr::I64 => self.operand(cx, ins, &args[2]),
-                    Repr::F64 => {
-                        self.operand(cx, ins, &args[2]);
-                        ins.i64_reinterpret_f64();
-                    }
-                    Repr::Void => {
-                        ins.i64_const(0);
-                    }
-                }
+                self.word(cx, ins, value);
                 let f = self.rt("array_set");
                 ins.call(f);
                 self.assign(cx, ins, dst, Repr::Ref);
@@ -954,6 +979,27 @@ impl<'m> Builder<'m> {
             }
             other => {
                 self.internal(format!("builtin {other:?} left in {}", cx.f.name));
+            }
+        }
+    }
+
+    /// Pushes `value` as the 8-byte word that an array holds. `None` is a `()`, whose word is 0.
+    fn word(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, value: Option<&Operand>) {
+        let Some(value) = value else {
+            ins.i64_const(0);
+            return;
+        };
+        self.operand(cx, ins, value);
+        match Self::operand_repr(cx.f, value) {
+            Repr::I32 | Repr::Ref => {
+                ins.i64_extend_i32_u();
+            }
+            Repr::I64 => {}
+            Repr::F64 => {
+                ins.i64_reinterpret_f64();
+            }
+            Repr::Void => {
+                ins.i64_const(0);
             }
         }
     }

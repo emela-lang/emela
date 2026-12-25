@@ -1846,6 +1846,14 @@ export function $arrayFromList(xs) {
   return out;
 }
 
+// By `push`, as V8 looks for a hole at each read of an array that `new Array(n)` made, even a full
+// one.
+export function $arrayFill(value, count) {
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(value);
+  return out;
+}
+
 // The Core IR fusion of `Array.from_list(List.map(List.range(lo, hi), f))`: the array of `f(i)`
 // for each `i` from `lo` up to `hi`, making neither the range nor the mapped list. A defect from
 // `f` is thrown out of the loop like any other defect; the unfinished array is left to the
