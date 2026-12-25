@@ -831,3 +831,37 @@ fn use_wrap(store: use Store[Int]) -> Int uses { store, Cell[Int] } {
     );
     client.shutdown();
 }
+
+/// Hover on a handler shows requires(H) (`[type.rules]`), which includes the capabilities that
+/// its init gives the fields, by the parameter of init, although no operation of them is called.
+#[test]
+fn hover_shows_the_capabilities_in_fields() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+handler Sized(files: use Files): Files {
+  init(fs: use Files) { Self(files: fs) }
+  fn size() { 0 }
+}
+
+layer App(source: use Files) {
+  Sized(fs: source)
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 4, 9)),
+        "```emela\nhandler Sized(files: use Files): Files\ninit(fs: use Files)\nuses { fs }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 9, 7)),
+        "```emela\nlayer App(source: use Files) { Sized }\nuses { source }\n```"
+    );
+    client.shutdown();
+}

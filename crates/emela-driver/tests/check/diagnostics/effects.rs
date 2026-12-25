@@ -1954,3 +1954,70 @@ fn no_with() {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// An operation that is not a `suspend fn` opens a handler with the queue of its field, and calls
+/// an operation that waits for the queue (`[effect.use]`, `[effect.handler]`): the queue is in the
+/// R of the `with`, so the body may suspend (E4303). Before, the program passed the check and was
+/// interrupted inside `run`. So does passing the queue to a fn.
+#[test]
+fn fn_operation_waits_through_a_field() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+
+effect IntSink {
+  suspend fn put_int(message: Int) -> () fails QueueClosed
+}
+
+handler IntQueueSink(queue: use Queue[Int]): IntSink {
+  init(queue: use Queue[Int]) { Self(queue:) }
+
+  suspend fn put_int(message, resume) {
+    self.queue.offer(message)
+    resume(())
+  }
+}
+
+effect Run {
+  fn run() -> () fails QueueClosed
+  fn fill() -> () fails QueueClosed
+}
+
+fn fill_queue(q: use Queue[Int]) -> () fails QueueClosed {
+  with IntQueueSink(queue: q) {
+    s <- IntSink
+    s.put_int(1)
+  }
+}
+
+handler Runner(q: use Queue[Int]): Run {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with IntQueueSink(queue: self.q) {
+      s <- IntSink
+      s.put_int(1)
+      s.put_int(2)
+    }
+  }
+
+  fn fill() { fill_queue(self.q) }
+}
+
+fn main() -> () fails QueueClosed {
+  with q = Queue[Int](capacity: 1) {
+    with Runner(q:) {
+      r <- Run
+      r.run()
+    }
+  }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
