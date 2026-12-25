@@ -1561,14 +1561,6 @@ class $Line {
     const i = this.items.indexOf(entry, this.head);
     if (i >= 0) this.items.splice(i, 1);
   }
-
-  // Takes every entry out, front first.
-  takeAll() {
-    const all = this.items.slice(this.head);
-    this.items = [];
-    this.head = 0;
-    return all;
-  }
 }
 
 function $leave(line, entry) {
