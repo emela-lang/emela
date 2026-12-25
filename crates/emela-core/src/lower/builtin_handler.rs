@@ -121,13 +121,15 @@ impl Lowerer<'_> {
     }
 
     /// The handler value of the built-in handler `handler`, which provides `effect`, made with the
-    /// arguments of its init (`args`). The value binds the runtime object it makes. `None` for a
-    /// built-in handler this lowering does not know.
+    /// arguments of its init (`args`). The value binds the runtime object it makes, which the notes
+    /// of an exhaustion call `shown` (`FiberOp::Label`). `None` for a built-in handler this
+    /// lowering does not know.
     pub(super) fn builtin_handler(
         &mut self,
         handler: DefId,
         effect: EffectId,
         args: Vec<Expr>,
+        shown: &str,
     ) -> Option<Expr> {
         let name = self.hir.defs[handler].name.to_string();
         let make = match self.builtin_of(effect)? {
@@ -139,12 +141,44 @@ impl Lowerer<'_> {
         };
         let cell_ty = self.cell_ty(effect)?;
         let cell = self.module.local(&name.to_lowercase(), cell_ty);
-        let handler = self.cell_handler(name, effect, cell)?;
+        let mut handler = self.cell_handler(name, effect, cell)?;
+        let (std, shown) = match self.std_function() {
+            Some(function) => (true, function),
+            None => (false, shown.to_owned()),
+        };
+        handler = self.labelled(cell, std, shown, handler);
         Some(Expr::Let {
             var: cell,
             value: Box::new(Expr::Fiber { op: make, args }),
             body: Box::new(handler),
         })
+    }
+
+    /// `rest` after `FiberOp::Label` of `object`.
+    pub(super) fn labelled(&mut self, object: Local, std: bool, name: String, rest: Expr) -> Expr {
+        Expr::Let {
+            var: self.module.local("_", TypeId::UNIT),
+            value: Box::new(Expr::Fiber {
+                op: FiberOp::Label { std },
+                args: vec![Expr::Var(object), Expr::Lit(Lit::String(name))],
+            }),
+            body: Box::new(rest),
+        }
+    }
+
+    /// The function being lowered as a program calls it (`Task.race`), if it is a public function
+    /// of std: the notes of an exhaustion show it for a wait of what it makes.
+    pub(super) fn std_function(&self) -> Option<String> {
+        let def = &self.hir.defs[self.current_def?];
+        let DefModule::Source(module) = def.module else {
+            return None;
+        };
+        if !self.hir.modules.get(module)?.is_core || !def.is_pub {
+            return None;
+        }
+        let module = self.modules[module].name.to_string();
+        let module = module.rsplit('.').next()?;
+        Some(format!("{module}.{}", def.name))
     }
 
     /// The type of the runtime object of the capabilities of `effect`.

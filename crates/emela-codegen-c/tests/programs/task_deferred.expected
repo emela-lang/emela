@@ -12,9 +12,9 @@ fetched 4
 race 40
 fetched 5
 both 50 x
+fetched 3
 fetched 2
 fetched 1
-fetched 3
 map [10, 20, 30]
 race failed -1
 --- stderr

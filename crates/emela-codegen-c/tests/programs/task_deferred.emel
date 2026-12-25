@@ -11,8 +11,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -23,7 +28,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   print("fetched #{n}")
   n * 10
 }
@@ -37,7 +42,7 @@ fn main() -> () uses { Async } {
         a = tasks.start(|| d.await() + 1)
         b = tasks.start(|| d.await() + 2)
         tasks.start(|| {
-          spin(1000)
+          spin(10)
           d.complete(40)
         })
         print("poll #{d.poll()}")

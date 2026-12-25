@@ -74,6 +74,9 @@ impl Emitter<'_> {
             FiberOp::QueuePoll => ("$queuePoll", Wait::No),
             FiberOp::Size => ("$size", Wait::No),
             FiberOp::Close => ("$close", Wait::No),
+            FiberOp::Label { std: false } => ("$label", Wait::No),
+            FiberOp::Label { std: true } => ("$labelStd", Wait::No),
+            FiberOp::Since => ("$since", Wait::No),
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
@@ -93,9 +96,7 @@ impl Emitter<'_> {
                 if !self.generator {
                     return call;
                 }
-                let call = format!("(yield* {call})");
-                // A loop over a generator that never waits must let the other fibers run.
-                return if next { self.paused(call) } else { call };
+                return format!("(yield* {call})");
             }
         };
         // A background passes the flag after the body (`$scope`).

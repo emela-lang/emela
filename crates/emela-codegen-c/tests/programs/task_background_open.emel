@@ -14,10 +14,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Resumes in place: a suspending call that yields to other tasks only every so many calls (the
-## fairness budget, `[task.basic]`), the same on every target.
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -28,14 +31,14 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-## Takes `ticks` hundred suspending calls, then prints.
+## Lets the others go `ticks` times, then prints.
 fn work(name: String, ticks: Int) -> () uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   say("done #{name}")
 }
 
 fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   say("failing #{name}")
   fail Boom
 }
@@ -90,7 +93,7 @@ fn main() -> () uses { Async } {
         work("e", 20)
         bg.start(|| work("f", 10))
       })
-      spin(3000)
+      spin(30)
       bg.start(|| work("g", 10))
     }
     say("after the second background")
@@ -135,7 +138,7 @@ fn main() -> () uses { Async } {
           }
         })
         tasks.start(|| boom("k", 20))
-        spin(40000)
+        spin(400)
       }
     }))
     # Interrupted from outside while the body runs: a task that a release in the body starts
@@ -150,7 +153,7 @@ fn main() -> () uses { Async } {
           }
         })
         tasks.start(|| boom("m", 20))
-        spin(40000)
+        spin(400)
       }
     }))
   }

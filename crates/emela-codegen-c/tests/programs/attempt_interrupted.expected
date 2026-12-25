@@ -1,7 +1,8 @@
-exit: 130
+exit: 0
 --- stdout
 init res
 parked
 release res
+attempt returned defect: deadlock
+note: the body waits in `await` of `d`
 --- stderr
-interrupted

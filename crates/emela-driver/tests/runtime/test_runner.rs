@@ -849,7 +849,7 @@ fn printed() {
 }
 
 #[test]
-fn suspended_tests_are_awaited_or_interrupted() {
+fn suspended_tests_are_awaited_or_exhausted() {
     // A suspending test function is awaited. A test whose wait never ends, or that
     // hits a defect inside a host callback, is reported as failed and the rest continue
     // (spec 14.5).
@@ -917,7 +917,7 @@ fn suspended_tests_are_awaited_or_interrupted() {
         binds: vec![pool, WithBind::new(h, call(never, vec![]))],
         body: Box::new(suspend::forever(wait, h)),
     };
-    case(&mut m, "releases_when_interrupted", true, releasing);
+    case(&mut m, "releases_when_exhausted", true, releasing);
 
     let (report, out) = run_ir("suspend", TestModule { module: m, tests }, None);
     let outcomes: Vec<_> = report
@@ -929,18 +929,28 @@ fn suspended_tests_are_awaited_or_interrupted() {
         outcomes,
         [
             ("awaits", TestOutcome::Passed),
-            ("waits_forever", TestOutcome::Interrupted),
+            (
+                "waits_forever",
+                TestOutcome::Defect(
+                    "the host will not complete `pending`\nnote: a task waits for `pending`".into()
+                )
+            ),
             ("panics_later", TestOutcome::Defect("late".into())),
             ("plain", TestOutcome::Passed),
-            ("releases_when_interrupted", TestOutcome::Interrupted),
+            (
+                "releases_when_exhausted",
+                TestOutcome::Defect(
+                    "the host will not complete `pending`\nnote: a task waits for `pending`".into()
+                )
+            ),
         ]
     );
     assert!(
-        out.contains("released\ntest releases_when_interrupted ... FAILED\n"),
+        out.contains("released\ntest releases_when_exhausted ... FAILED\n"),
         "{out}"
     );
     assert!(
-        out.contains("---- waits_forever ----\ninterrupted\n"),
+        out.contains("---- waits_forever ----\ndefect: the host will not complete `pending`\n"),
         "{out}"
     );
 }
@@ -1049,7 +1059,12 @@ fn stuck() {
         [
             ("finds".to_owned(), TestOutcome::Passed),
             ("init_fails".to_owned(), TestOutcome::Error("Down".into())),
-            ("stuck".to_owned(), TestOutcome::Interrupted),
+            (
+                "stuck".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock\nnote: the body waits in `await` of `Deferred[()]`".into()
+                )
+            ),
         ]
     );
     assert!(
@@ -1451,8 +1466,9 @@ fn agent_failures_show_where_the_assert_is() {
     );
 }
 
-/// Each test is a run of its own: after a test that stalls and unwinds as interrupted, the next
-/// test's `Exit.attempt` catches a defect again (`[task.cause]`). The same on every target.
+/// Each test is a run of its own: after a test that stalls and unwinds, the next test's
+/// `Exit.attempt` catches a defect again (`[task.cause]`). The same on every target, except that a
+/// stalled test ends as interrupted on WASM, which has no exhaustion yet.
 #[test]
 fn an_attempt_after_a_stalled_test_catches_a_defect() {
     let fs = MemoryFiles::new([
@@ -1487,14 +1503,32 @@ fn catches() -> () uses { Async } {
         ),
     ]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let (out, _) = run_everywhere_with("attempt-after-stall", &fs, &input, Reporter::Agent);
-    assert_eq!(
-        out,
-        "FAIL stalls\n\
-         interrupted\n\
-         \n\
-         test result: FAILED. 1 passed; 1 failed; 0 filtered out\n"
-    );
+    for target in [Target::Js, Target::Native, Target::Wasm] {
+        let Some((analysis, _, out)) =
+            run_on("attempt-after-stall", &fs, &input, target, Reporter::Agent)
+        else {
+            continue;
+        };
+        assert!(
+            !analysis.has_errors(),
+            "{target}: {:?}",
+            analysis.diagnostics
+        );
+        let stalled = match target {
+            Target::Wasm => "interrupted",
+            _ => "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`",
+        };
+        assert_eq!(
+            out,
+            format!(
+                "FAIL stalls\n\
+                 {stalled}\n\
+                 \n\
+                 test result: FAILED. 1 passed; 1 failed; 0 filtered out\n"
+            ),
+            "{target}"
+        );
+    }
 }
 
 #[test]

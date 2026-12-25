@@ -1455,6 +1455,15 @@ impl<'m> Emitter<'m> {
                     call("em_fiber_scope", [a[0].as_str(), repr_code(repr), flag]),
                 );
             }
+            FiberOp::Label { std } => {
+                let f = if std {
+                    "em_fiber_label_std"
+                } else {
+                    "em_fiber_label"
+                };
+                cx.w.stmt(&call(f, &a[..2]));
+            }
+            FiberOp::Since => cx.w.stmt(&call("em_fiber_since", &a[..2])),
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
             FiberOp::Deferred => Self::assign(cx, dst, &call("em_fiber_deferred", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),

@@ -9,7 +9,7 @@ effect Wait {
 }
 
 ## Waits for a Deferred that nothing completes, and does not need Async: in a function that does not
-## suspend, the wait unwinds as interrupted at once (spec 8.7, 14.5).
+## suspend, the wait is exhausted at once, and unwinds before the defect ends the program.
 handler Ignores: Wait {
   fn wait() {
     print("waiting")

@@ -38,8 +38,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
   }
 }
 
-## Without Async nothing can end the wait: it unwinds as interrupted at once (spec 8.7, 14.5), and
-## attempt does not catch the interruption (spec 11.5).
+## Without Async nothing outside can end the wait: it is exhausted at once (the proposal
+## `exhaustion`), and attempt observes the defect.
 fn main() {
   with Parked {
     r = Exit.attempt(|| {

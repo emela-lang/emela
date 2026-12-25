@@ -370,7 +370,11 @@ impl Emitter<'_> {
         self.line("} catch ($e) {");
         self.line(&format!("  throw {foreign}($e);"));
         self.line("}");
-        let wait = format!("(yield {}($p, $c))", self.rt("$await"));
+        let name = match site {
+            Site::Return(name) => format!(", {}", js_string(name)),
+            _ => String::new(),
+        };
+        let wait = format!("(yield {}($p, $c{name}))", self.rt("$await"));
         match ret {
             TypeId::UNIT => {
                 self.line(&format!("{wait};"));

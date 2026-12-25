@@ -12,9 +12,9 @@ release slow starts
 release slow ends
 slow interrupted
 init slow
-impl returns 1000
+impl returns 10
 release slow starts
 release slow ends
-slow joined 1000
+slow joined 10
 deep 300
 --- stderr

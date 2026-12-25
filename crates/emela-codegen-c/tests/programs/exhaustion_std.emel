@@ -1,0 +1,60 @@
+# A wait inside a function of std is shown by the function the program called, not by what std is
+# made of. Drivers of one with nest in the order of the items.
+import Std.Cause.{Cause}
+import Std.Deferred.{Deferred}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+fn show[E](name: String, exit: Exit[Int, E]) -> () {
+  exit match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## The tasks wait outside the group of `race`, so the group around it is the one exhausted.
+fn race() -> Int fails QueueClosed uses { Async } {
+  with a = Queue[Int](capacity: 1), group = Task.Group {
+    _ = group.start(|| Task.race([|| a.take()]))
+    Task.race([|| a.take(), || a.take()])
+  }
+}
+
+## Waits for what no one gives. Its with holds a group, so its R is not Immediate.
+fn idle() -> Int uses { Async } {
+  with d = Deferred[Int] {
+    n = with Task.Group { 1 }
+    n + d.await()
+  }
+}
+
+## The group inside `all` is exhausted itself.
+fn all() -> Int uses { Async } {
+  Task.all([|| idle(), || 1]).length()
+}
+
+fn both() -> Int uses { Async } {
+  (a, _) = Task.both(|| idle(), || 1)
+  a
+}
+
+## `b` is inside `a`: a task of `b` waits for one of `a`, so `a` is the one exhausted, with the
+## tasks of both.
+fn nested() -> Int uses { Async } {
+  with d = Deferred[Int], a = Task.Group, b = Task.Group {
+    t = a.start(|| d.await())
+    b.start(|| t.join()).join()
+  }
+}
+
+fn main() {
+  show("race", Exit.attempt(|| race()))
+  show("all", Exit.attempt(|| all()))
+  show("both", Exit.attempt(|| both()))
+  show("nested", Exit.attempt(|| nested()))
+}

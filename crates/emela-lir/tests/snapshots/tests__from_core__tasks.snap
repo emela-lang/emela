@@ -5,6 +5,7 @@ expression: "parts(&m, &[\"main\"])"
 export suspend fn main() -> i32 (Int) {
   t%0: ref (any) = fiber deferred()
   deferred%1: ref (Std.Deferred.Deferred[()]) = coerce t%0
+  fiber label(deferred%1, "d")
   f%3: ref (fn(()) -> Bool) = closure() [deferred%1] {
     t%2: i32 (Bool) = fiber complete(deferred%1, ())
     return t%2

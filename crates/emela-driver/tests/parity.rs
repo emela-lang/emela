@@ -509,8 +509,13 @@ fn after_the_others() {
             TestOutcome::Passed,
             TestOutcome::Error("Boom".into()),
             TestOutcome::Defect("child".into()),
-            TestOutcome::Interrupted,
-            TestOutcome::Interrupted,
+            TestOutcome::Defect(
+                "deadlock\nnote: the body waits in `join`\nnote: a task waits in `await` of `d`"
+                    .into()
+            ),
+            TestOutcome::Defect(
+                "deadlock\nnote: the body waits in `await` of `Deferred[Int]`".into()
+            ),
             TestOutcome::Passed,
         ]
     );

@@ -1050,7 +1050,7 @@ fn suspend_externals_misbehaving() {
                 "host_defect".to_owned(),
                 TestOutcome::Defect("disk on fire".to_owned())
             ),
-            ("abandoned".to_owned(), TestOutcome::Interrupted),
+            ("abandoned".to_owned(), TestOutcome::Defect("the host will not complete `host_forgotten`\nnote: a task waits for `host_forgotten`".to_owned())),
             // The kept task was freed before the second completion (spec 12.6: exactly once).
             (
                 "completed_again_from_a_callback".to_owned(),

@@ -13,12 +13,12 @@ handler Ticks: Tick {
   fn tick() { () }
 }
 
-## A suspending function that does not suspend: calls of it count for fairness too.
+## A suspending function that does not suspend.
 fn step(n: Int) -> Int uses { Tick } { n + 1 }
 
-## Counts to `n` with suspending calls, printing every `every` calls. Tasks that never wait still
-## take turns: each yields every so many suspending calls (`[task.basic]`), and the order is the same
-## on every target.
+## Counts to `n` with suspending calls, printing every `every` calls. A task that never waits keeps the
+## thread until it ends: nothing makes it yield after a number of calls (`[task.basic]`, the proposal
+## `exhaustion`).
 fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick } {
   if i == n { i } else {
     if i % every == 0 { print("#{name} #{i}") } else { () }

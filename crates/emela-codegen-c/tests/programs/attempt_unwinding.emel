@@ -1,6 +1,7 @@
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 import Std.Deferred.{Deferred}
+import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
@@ -10,7 +11,7 @@ effect Wait {
   suspend fn wait() -> Int
 }
 
-## Waits for a Deferred that nothing completes: the run stalls.
+## Waits for a Deferred that nothing completes, until its task is interrupted.
 handler Parked: Wait {
   fn wait() {
     print("parked")
@@ -31,7 +32,7 @@ handler Res(label: String): Name {
   release { print("release #{self.label}") }
 }
 
-## A release that uses attempt while the run unwinds as interrupted: a defect is not caught
+## A release that uses attempt while its task unwinds as interrupted: a defect is not caught
 ## there, so it replaces the interruption (spec 11.5, 14.4).
 handler Loud: Name {
   init { Self }
@@ -57,14 +58,21 @@ fn show[A, E](e: Exit[A, E]) -> String {
 
 fn main() -> () uses { Async } {
   with Deferred[Int], Parked {
-    with Loud {
-      r = Exit.attempt(|| {
-        with Res {
-          n = (use Wait).wait()
-          print("not resumed #{n}")
+    with tasks = Task.Group {
+      tasks.start(|| {
+        with Loud {
+          r = Exit.attempt(|| {
+            with Res {
+              n = (use Wait).wait()
+              print("not resumed #{n}")
+            }
+          })
+          print("attempt returned #{show(r)}")
         }
       })
-      print("attempt returned #{show(r)}")
+      # The first task waits by the time this one ends.
+      tasks.start(|| ()).join()
+      print("body ends")
     }
   }
 }

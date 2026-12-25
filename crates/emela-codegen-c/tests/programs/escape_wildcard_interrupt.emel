@@ -10,8 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -24,7 +29,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn fail_late() -> String fails Empty uses { Tick } {
-  spin(100000)
+  spin(1000)
   fail Empty
 }
 
@@ -35,7 +40,7 @@ fn main() -> () uses { Async } {
     with tasks = Task.Group {
       with stop = Task.Group {
         stop.start(|| print(fail_late() escape { _ -> "caught" }))
-        spin(1000)
+        spin(10)
       }
       print("interrupted")
     }

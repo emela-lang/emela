@@ -514,10 +514,9 @@ void em_frame_free(em_ref frame);
 void em_sync_enter(void);
 void em_sync_leave(void);
 
-/* RuntimeOp::Yield and YieldPerform: the fairness yield before a suspending call (spec 11.1).
- * `perform`: the call is of a `suspend fn` operation, where a pending interruption also takes
- * effect (`[task.interrupt]`). */
-void em_yield(bool perform);
+/* RuntimeOp::YieldPerform: a call of a `suspend fn` operation follows, where a pending interruption
+ * takes effect (`[task.interrupt]`). */
+void em_point(void);
 /* RuntimeOp::Hold and Unhold: a release that may suspend is not interrupted (spec 11.4). */
 void em_hold(void);
 void em_unhold(void);
@@ -528,6 +527,13 @@ void em_unhold(void);
 
 em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
 em_ref em_fiber_fork(em_ref scope, em_ref f);
+/* Names a Deferred, a Semaphore or a Queue for the notes of an exhaustion. */
+void em_fiber_label(em_ref o, em_ref name);
+/* The same for what the public function `name` of std makes, a scope included: the notes show the
+ * function instead of the operation. */
+void em_fiber_label_std(em_ref o, em_ref name);
+/* The with of the scope `so` began when the Deferred `mark` was made. */
+void em_fiber_since(em_ref so, em_ref mark);
 em_ref em_fiber_deferred(void);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
 em_ref em_fiber_attempt(em_ref f, int32_t repr);

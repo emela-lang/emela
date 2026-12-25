@@ -1,5 +1,5 @@
 //! Suspension behaviour that the JS, C and WASM targets must agree on (spec chapter 16, 14.4,
-//! 14.5): a release that fails while the run unwinds as interrupted, a release that suspends, and
+//! 14.5): a release that fails while the run unwinds, a release that suspends, and
 //! the order releases run in when a continuation is unwound.
 //!
 //! Needs node, wasmtime and a C compiler (`EMELA_CC` or `cc`); the tests are skipped with a
@@ -91,6 +91,26 @@ fn run_on(name: &str, src: &str, target: Target) -> Result<Outcome, Vec<String>>
 /// Runs `src` on all three targets and returns the common outcome, or `None` when a tool is
 /// missing. A target that does not build fails the test.
 fn compare(name: &str, src: &str) -> Option<Outcome> {
+    let [js, native, wasm] = outcomes(name, src)?;
+    assert_eq!(native, js, "{name}: js and native disagree");
+    assert_eq!(wasm, js, "{name}: js and wasm disagree");
+    Some(js)
+}
+
+/// Runs `src`, which stalls, on all three targets. JS and native end with the defect of the
+/// exhaustion; WASM has no exhaustion yet and ends as `wasm`. What the program wrote before,
+/// `written`, is the same.
+fn stalls(name: &str, src: &str, written: &str, defect: &str, wasm: (i32, &str)) {
+    let Some(outcomes) = outcomes(name, src) else {
+        return;
+    };
+    let exhausted = (101, String::new(), format!("{written}{defect}"));
+    let unwound = (wasm.0, String::new(), format!("{written}{}", wasm.1));
+    assert_eq!(outcomes, [exhausted.clone(), exhausted, unwound], "{name}");
+}
+
+/// Runs `src` on JS, native and WASM, or gives `None` when a tool is missing.
+fn outcomes(name: &str, src: &str) -> Option<[Outcome; 3]> {
     let (cc, _) = cc_command();
     let tools = [
         (Target::Js, js_host_program()),
@@ -106,26 +126,15 @@ fn compare(name: &str, src: &str) -> Option<Outcome> {
             return None;
         }
     }
-    let mut outcomes = Vec::new();
-    for (target, _) in &tools {
-        let outcome = run_on(name, src, *target).unwrap_or_else(|messages| {
+    Some(tools.map(|(target, _)| {
+        run_on(name, src, target).unwrap_or_else(|messages| {
             panic!("{name}: {target} did not build:\n{}", messages.join("\n"))
-        });
-        outcomes.push((*target, outcome));
-    }
-    let (first_target, first) = &outcomes[0];
-    for (target, outcome) in &outcomes[1..] {
-        assert_eq!(
-            outcome, first,
-            "{name}: {first_target} and {target} disagree:\n{first_target}: {first:?}\n\
-             {target}: {outcome:?}",
-        );
-    }
-    Some(first.clone())
+        })
+    }))
 }
 
-/// A release that fails while the run unwinds as interrupted: the defect replaces the
-/// interruption (spec 14.4), so the run ends as a defect, not as `interrupted`.
+/// A release that fails while the defect of an exhaustion unwinds is a note of that defect. On WASM
+/// the defect of the release replaces the interruption.
 const RELEASE_DEFECT: &str = r#"
 import Std.Deferred.{Deferred}
 effect Wait {
@@ -268,48 +277,36 @@ fn main() -> () uses { Async } {
 "#;
 
 #[test]
-fn a_release_defect_replaces_an_interruption() {
-    let Some((code, _stdout, stderr)) = compare("release-defect", RELEASE_DEFECT) else {
-        return;
-    };
-    assert_eq!(code, 101, "{stderr}");
-    assert!(
-        stderr.contains("defect: division by zero"),
-        "the release's defect must be the result: {stderr}"
-    );
-    assert!(
-        !stderr.contains("interrupted"),
-        "the interruption must not replace the release's defect: {stderr}"
+fn a_release_defect_while_a_defect_unwinds_is_a_note() {
+    stalls(
+        "release-defect",
+        RELEASE_DEFECT,
+        "\"release res\"\n",
+        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\nnote: the release of handler Res also failed: division by zero\n",
+        (101, "defect: division by zero\n"),
     );
 }
 
 #[test]
 fn a_release_that_suspends_runs() {
-    let Some((code, _stdout, stderr)) = compare("release-suspends", RELEASE_SUSPENDS) else {
-        return;
-    };
-    assert_eq!(code, 130, "{stderr}");
-    assert!(
-        stderr.contains("\"release res\"\n\"tick 1\"\n"),
-        "the release and its in-place resume must run: {stderr}"
+    stalls(
+        "release-suspends",
+        RELEASE_SUSPENDS,
+        "\"release res\"\n\"tick 1\"\n",
+        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        (130, "interrupted\n"),
     );
-    assert!(stderr.ends_with("interrupted\n"), "{stderr}");
-    assert!(!stderr.contains("not reached"), "{stderr}");
 }
 
 #[test]
 fn releases_run_from_the_inside() {
-    let Some((code, _stdout, stderr)) = compare("nested-releases", NESTED_RELEASES) else {
-        return;
-    };
-    assert_eq!(code, 130, "{stderr}");
-    let inner = stderr.find("\"release inner\"").expect(&stderr);
-    let outer = stderr.find("\"release outer\"").expect(&stderr);
-    assert!(
-        inner < outer,
-        "the implementation's release is inside the caller's: {stderr}"
+    stalls(
+        "nested-releases",
+        NESTED_RELEASES,
+        "\"impl body\"\n\"release inner\"\n\"release outer\"\n",
+        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        (130, "interrupted\n"),
     );
-    assert!(!stderr.contains("impl after wait"), "{stderr}");
 }
 
 /// The TestClock is virtual on every target (spec 8.8): it advances only when the run stalls, a
@@ -455,7 +452,7 @@ fn an_implementation_resumes_more_than_once_on_the_real_clock() {
 }
 
 /// A non-suspending function that suspends inside an operation implementation that already
-/// resumed from a sleep: the function's continuation is unwound as interrupted at once (spec
+/// resumed from a sleep: the function's continuation is unwound at once (spec
 /// 14.5), and the implementation is inside the caller's continuation, so `inner`'s release runs
 /// before `main`'s (spec 14.2). The parked cascade of the sleep must not be unwound ahead of it.
 const SYNC_AFTER_PARK: &str = r#"
@@ -533,16 +530,12 @@ fn main() {
 
 #[test]
 fn a_sync_suspension_after_a_park_unwinds_from_the_inside() {
-    let Some(outcome) = compare("sync-after-park", SYNC_AFTER_PARK) else {
-        return;
-    };
-    assert_eq!(
-        outcome,
-        (
-            130,
-            String::new(),
-            "\"woke\"\n\"waiting\"\n\"release inner\"\n\"release main\"\ninterrupted\n".to_owned()
-        )
+    stalls(
+        "sync-after-park",
+        SYNC_AFTER_PARK,
+        "\"woke\"\n\"waiting\"\n\"release inner\"\n\"release main\"\n",
+        "defect: deadlock\nnote: the body waits in `await` of `d`\n",
+        (130, "interrupted\n"),
     );
 }
 
@@ -608,16 +601,12 @@ fn main() {
 
 #[test]
 fn a_cascade_after_a_resume_keeps_the_outer_operation() {
-    let Some(outcome) = compare("cascade-after-resume", CASCADE_AFTER_RESUME) else {
-        return;
-    };
-    assert_eq!(
-        outcome,
-        (
-            130,
-            String::new(),
-            "\"go woke\"\n\"ping waits\"\n\"release main\"\ninterrupted\n".to_owned()
-        )
+    stalls(
+        "cascade-after-resume",
+        CASCADE_AFTER_RESUME,
+        "\"go woke\"\n\"ping waits\"\n\"release main\"\n",
+        "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n",
+        (130, "interrupted\n"),
     );
 }
 

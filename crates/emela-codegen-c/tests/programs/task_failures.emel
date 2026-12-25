@@ -15,8 +15,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 effect Name {
@@ -40,7 +45,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   print("fetched #{n}")
   n * 10
 }
@@ -64,19 +69,19 @@ fn show[A, E](e: Exit[A, E]) -> String {
 fn main() -> () uses { Async } {
   with Ticks {
     r = with tasks = Task.Group {
-      tasks.start(|| with Res { spin(100000) })
+      tasks.start(|| with Res { spin(1000) })
       tasks.start(|| {
-        spin(1000)
+        spin(10)
         boom()
       })
-      spin(100000)
+      spin(1000)
       print("not reached")
       1
     } escape { Boom -> -1 }
     print("group #{r}")
     v = with tasks = Task.Group {
-      tasks.start(|| with Res { spin(100000) })
-      spin(1000)
+      tasks.start(|| with Res { spin(1000) })
+      spin(10)
       2
     }
     print("value #{v}")
@@ -86,8 +91,8 @@ fn main() -> () uses { Async } {
     # To stop one task, start it in a group of its own and end the with of that group.
     with tasks = Task.Group {
       with stoppable = Task.Group {
-        stoppable.start(|| with Res { spin(100000) })
-        spin(1000)
+        stoppable.start(|| with Res { spin(1000) })
+        spin(10)
         print("stopping")
       }
       ok = tasks.start(|| 7)
@@ -103,18 +108,18 @@ fn main() -> () uses { Async } {
     e = Exit.attempt(|| {
       with tasks = Task.Group {
         tasks.start(|| {
-          spin(500)
+          spin(5)
           fail NotFound(id: 1)
         })
         tasks.start(|| {
-          spin(1000)
+          spin(10)
           panic("second")
         })
         tasks.start(|| {
-          spin(1500)
+          spin(15)
           boom()
         })
-        spin(100000)
+        spin(1000)
         0
       }
     })
@@ -122,15 +127,15 @@ fn main() -> () uses { Async } {
     d = Exit.attempt(|| {
       with tasks = Task.Group {
         tasks.start(|| {
-          spin(500)
+          spin(5)
           panic("first")
         })
-        tasks.start(|| with Res { spin(100000) })
+        tasks.start(|| with Res { spin(1000) })
         tasks.start(|| {
-          spin(1000)
+          spin(10)
           fail NotFound(id: 2)
         })
-        spin(100000)
+        spin(1000)
         0
       }
     })
@@ -140,7 +145,7 @@ fn main() -> () uses { Async } {
       tasks.start(|| {
         with Res { dd.await() }
       })
-      spin(1000)
+      spin(10)
       print("leaving the waiter")
     }
   }

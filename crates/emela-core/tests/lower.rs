@@ -861,6 +861,45 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
+/// The proposal `exhaustion`: a with names what its items make, by the item or else by the effect,
+/// for the notes of an exhaustion, and tells a group when the with began.
+#[test]
+fn exhaustion_names_the_items_of_a_with() {
+    let src = "\
+import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task.{Task}
+
+fn main() -> Int uses { Async } {
+  with d = Deferred[Int], Queue[Int](1), group = Task.Group {
+    group.start(|| d.await()).join()
+  }
+}
+";
+    let text = dump(&lower_files(&[("main.emel", src)]));
+    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 0, "{text}");
+    assert_eq!(text.matches("fiber#since").count(), 1, "{text}");
+    assert!(
+        text.contains("\"d\"") && text.contains("\"Queue[Int]\""),
+        "{text}"
+    );
+
+    // What a public function of std makes is named after the function, its group included.
+    let std = lower_files(&[(
+        "main.emel",
+        "\
+import Std.Task.{Task}
+
+fn main() -> Int uses { Async } { Task.race([|| 1]) }
+",
+    )]);
+    let text = dump(&std);
+    assert_eq!(text.matches("fiber#label").count(), 2, "{text}");
+    assert_eq!(text.matches("fiber#label_std").count(), 2, "{text}");
+    assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
+}
+
 /// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time
 /// scope and binds the handler of the group (start), and start wraps the task function.
 /// `with d = Deferred` makes the Deferred and binds a handler value over it (`[task.deferred]`). A

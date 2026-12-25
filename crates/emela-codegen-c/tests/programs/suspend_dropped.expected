@@ -1,4 +1,4 @@
-exit: 130
+exit: 101
 --- stdout
 after wait 7
 now 7
@@ -6,4 +6,5 @@ release res
 waiting
 release res
 --- stderr
-interrupted
+defect: deadlock
+note: the body waits in `await` of `d`

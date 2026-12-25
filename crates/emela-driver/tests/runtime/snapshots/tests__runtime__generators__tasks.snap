@@ -6,10 +6,10 @@ exit 0
 --- stdout
 --- stderr
 Yielded("body i1")
-Yielded("a1")
-Yielded("b1")
 "body got i2"
+Yielded("a1")
 "a1 got i3"
+Yielded("b1")
 "b1 got i4"
 Yielded("a2")
 "a2 got i5"
@@ -25,12 +25,12 @@ Done(())
 (2, Yielded("two"))
 (3, Done((20, 30)))
 (4, Done((20, 30)))
-(1, Yielded(1))
 "task 1 got 20"
-(2, Yielded(2))
+(1, Yielded(1))
 "task 2 got 30"
-(3, Yielded(3))
+(2, Yielded(2))
 "task 3 got 40"
+(3, Yielded(3))
 (4, Done(()))
 Yielded(1)
 Done(3)

@@ -22,13 +22,14 @@ fn assert_well_typed(m: &Module) {
 /// (`sync` / `async`).
 ///
 /// - a value: `sync 42`; an error: `async error: Oops`; a defect: `sync defect: …`
-/// - the event loop emptied while it waits, or a call that waits in a non-suspending function:
-///   `interrupted`
+/// - the event loop emptied while it waits, or a call that waits in a non-suspending function: the
+///   defect of an exhaustion
 /// - a defect inside a host callback: `defect: …`
 const HARNESS: &str = r#"import * as m from "./main.mjs";
 globalThis.hostNever = () => new Promise(() => {});
 let over = false;
 let sync = true;
+let stalled;
 const out = (s) => process.stdout.write(s + "\n");
 const describe = (e) =>
   e?.name === "Interrupted"
@@ -48,13 +49,12 @@ const crash = (e) => {
 process.on("uncaughtException", crash);
 process.on("beforeExit", () => {
   if (over) return;
-  over = true;
-  out("interrupted");
+  stalled();
 });
 try {
   const v = m.main();
   if (Object.prototype.toString.call(v) === "[object Generator]") {
-    m.$start(v, (ok, r) => {
+    stalled = m.$start(v, (ok, r) => {
       if (over) return;
       over = true;
       out((sync ? "sync " : "async ") + (ok ? show(r) : describe(r)));
@@ -230,10 +230,8 @@ fn suspend_main(
 
 #[test]
 fn an_implementation_that_does_not_wait_does_not_suspend() {
-    // The caller goes on at once with the result. Suspending calls
-    // inside a 100,000-iteration self tail call loop do not grow the stack. The loop yields for
-    // fairness now and then, through the host's event loop too (spec 11.1), so it finishes after
-    // `$start` returns.
+    // The caller goes on at once with the result. Suspending calls inside a 100,000-iteration self
+    // tail call loop do not grow the stack. The loop never waits, so it finishes inside `$start`.
     let mut m = Module::new();
     let clock = clock(&mut m);
     let instant = clock_handler(&mut m, clock, "InstantClock", false, |_, ms| var(ms));
@@ -266,7 +264,7 @@ fn an_implementation_that_does_not_wait_does_not_suspend() {
     suspend_main(&mut m, clock, instant, |_, h| {
         call_suspends(count, vec![var(h), int(100_000), int(0)])
     });
-    assert_eq!(run("immediate", m), "async 100000\n");
+    assert_eq!(run("immediate", m), "sync 100000\n");
 }
 
 #[test]
@@ -313,8 +311,8 @@ fn a_waiting_implementation_returns_its_result() {
 }
 
 #[test]
-fn a_wait_that_never_ends_interrupts_main() {
-    // When the event loop empties, main is unwound as interrupted (spec 14.5).
+fn a_wait_that_never_ends_is_a_defect() {
+    // When the event loop empties, the host completes nothing more: a defect where main waits.
     let mut m = Module::new();
     let clock = clock(&mut m);
     let never = never(&mut m);
@@ -322,7 +320,10 @@ fn a_wait_that_never_ends_interrupts_main() {
         call_suspends(never, vec![])
     });
     suspend_main(&mut m, clock, never, |_, h| sleep(h, clock, 1));
-    assert_eq!(run("never_ends", m), "interrupted\n");
+    assert_eq!(
+        run("never_ends", m),
+        "async defect: the host will not complete `never`\nnote: a task waits for `never`\n"
+    );
 }
 
 #[test]
@@ -468,7 +469,7 @@ fn functions_without_the_mark_are_unchanged() {
 fn immediate_contexts_run_suspending_calls_in_place() {
     // Suspending calls can appear in a non-suspending function (R is Immediate) inside a `with`
     // of a handler that does not wait (spec 8.7). They run to completion on the spot; one that
-    // waits is interrupted.
+    // waits is exhausted.
     let mut m = Module::new();
     let clock_effect = clock(&mut m);
     let instant = clock_handler(&mut m, clock_effect, "InstantClock", false, |_, ms| var(ms));
@@ -520,5 +521,8 @@ fn immediate_contexts_run_suspending_calls_in_place() {
             body: Box::new(sleep(h, clock_effect, 1)),
         },
     );
-    assert_eq!(run("sync_never_ends", m), "interrupted\n");
+    assert_eq!(
+        run("sync_never_ends", m),
+        "defect: deadlock\nnote: a task waits for `never`\n"
+    );
 }

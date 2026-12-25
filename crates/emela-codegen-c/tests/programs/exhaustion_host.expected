@@ -1,0 +1,46 @@
+exit: 101
+--- stdout
+released direct
+direct: defect: the host will not complete `never`
+note: a task waits for `never`
+released task
+group: defect: the host will not complete `never`
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+note: a task waits for `never`
+siblings: defect: the host will not complete `never`
+note: the body waits in `join`
+note: a task waits for `never`
+note: a task waits for `silent`
+note: another task also failed: defect: the host will not complete `silent`
+note: the body waits in `join`
+note: a task waits for `never`
+note: a task waits for `silent`
+task: defect: the host will not complete `never`
+note: the body waits in `join`
+note: a task waits for `never`
+task goes on
+observed: ended
+deferred: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `await` of `d`
+released waiting
+closed: defect: deadlock
+note: the body waits in `await` of `d`
+note: a task waits in `await` of `d`
+main goes on
+body
+failed defect: the host will not complete `never`
+note: a task waits for `never`
+background: ended
+task ended
+raised: defect: the host will not complete `never`
+note: a task waits for `never`
+released main
+failed defect: the host will not complete `never`
+note: a task waits for `never`
+note: a task waits for `never`
+--- stderr
+defect: the host will not complete `never`
+note: a task waits for `never`
+note: a task waits for `never`

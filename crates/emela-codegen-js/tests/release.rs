@@ -23,7 +23,7 @@ fn assert_well_typed(m: &Module) {
 ///
 /// - a value: `42` (a suspending main prints `sync 42` / `async 42`); an error: `error: Oops`;
 ///   a defect: `defect: …`
-/// - unwound while suspended: `interrupted`
+/// - nothing can end its wait: the defect of an exhaustion
 const HARNESS: &str = r#"import * as m from "./main.mjs";
 globalThis.hostWait = (ms) => new Promise((f) => setTimeout(() => f(), ms));
 globalThis.hostNever = () => new Promise(() => {});
@@ -497,7 +497,7 @@ fn releases_run_after_a_wait() {
 #[test]
 fn dropped_continuations_release_from_the_inside() {
     // A main whose wait never ends runs the releases of open `with`s from the inside out, then
-    // ends as interrupted (spec 14.5). The inner `with` is inside the generator behind `yield*`.
+    // ends with the defect. The inner `with` is inside the generator behind `yield*`.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
@@ -524,7 +524,8 @@ fn dropped_continuations_release_from_the_inside() {
     main_fn(&mut m, true, TypeId::UNIT, body);
     assert_eq!(
         run("dropped", m),
-        "init A\ninit B\nrelease B\nrelease A\nasync interrupted\n"
+        "init A\ninit B\nrelease B\nrelease A\n\
+         async defect: the host will not complete `never`\nnote: a task waits for `never`\n"
     );
 }
 
@@ -560,14 +561,14 @@ fn immediate_contexts_release_when_dropped() {
     main_fn(&mut m, false, TypeId::UNIT, body);
     assert_eq!(
         run("sync_dropped", m),
-        "init A\ninit B\nrelease B\nrelease A\ninterrupted\n"
+        "init A\ninit B\nrelease B\nrelease A\ndefect: deadlock\nnote: a task waits for `never`\n"
     );
 }
 
 #[test]
 fn releases_may_suspend() {
     // A release may call suspend operations (spec 8.4). Resumed later, it continues. The same
-    // holds when unwinding while suspended (interrupted comes after release finishes).
+    // holds when unwinding by an exhaustion (the defect comes after the release finishes).
     for (name, dropped, expected) in [
         (
             "release_suspends",
@@ -577,7 +578,8 @@ fn releases_may_suspend() {
         (
             "release_suspends_dropped",
             true,
-            "init A\nrelease A\nslept\nasync interrupted\n",
+            "init A\nrelease A\nslept\n\
+             async defect: the host will not complete `never`\nnote: a task waits for `never`\n",
         ),
     ] {
         let mut m = Module::new();
@@ -613,9 +615,8 @@ fn releases_may_suspend() {
 }
 
 #[test]
-fn a_release_defect_while_interrupted_is_the_result() {
-    // A release defect while unwinding a suspension becomes that run's defect. The remaining
-    // releases still run.
+fn a_release_defect_while_unwinding_is_a_note() {
+    // A release defect while a defect unwinds is a note of it. The remaining releases still run.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
@@ -633,6 +634,8 @@ fn a_release_defect_while_interrupted_is_the_result() {
     main_fn(&mut m, true, TypeId::UNIT, with(binds, sleep(c, clock, 1)));
     assert_eq!(
         run("interrupted_release_defect", m),
-        "init A\nrelease B\nrelease A\nasync defect: B broke\n"
+        "init A\nrelease B\nrelease A\n\
+         async defect: the host will not complete `never`\nnote: a task waits for `never`\n\
+         note: the release of handler B also failed: B broke\n"
     );
 }

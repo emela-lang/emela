@@ -1046,6 +1046,9 @@ impl Builder<'_> {
         args: &[Operand],
     ) {
         match op {
+            // Only the notes and the scopes of an exhaustion need them, which this target does not
+            // have yet. The operands are variables or constants.
+            FiberOp::Label { .. } | FiberOp::Since => {}
             // The Semaphore and Queue operations (`runtime::fiber::line`): the operands in order, and
             // the result, if any, in the destination.
             FiberOp::Semaphore

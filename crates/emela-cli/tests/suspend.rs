@@ -141,7 +141,7 @@ fn main() {
 }
 
 #[test]
-fn a_wait_that_never_ends_interrupts_main() {
+fn a_wait_that_never_ends_is_a_defect() {
     let project = Project::new(
         "dropped",
         r#"handler NeverClock: Clock {
@@ -167,7 +167,11 @@ fn main() {
     let (code, stdout, stderr) = project.emela(&["run"]);
     assert_eq!(
         (code, stdout.as_str(), stderr.as_str()),
-        (Some(130), "before\n", "interrupted\n")
+        (
+            Some(101),
+            "before\n",
+            "defect: deadlock\nnote: the body waits in `await` of `Deferred[Int]`\n"
+        )
     );
 }
 
@@ -215,7 +219,7 @@ fn never_ends() {
         "{stdout}"
     );
     assert!(
-        stdout.contains("---- never_ends ----\ninterrupted\n"),
+        stdout.contains("---- never_ends ----\ndefect: deadlock\n"),
         "{stdout}"
     );
 }

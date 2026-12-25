@@ -813,3 +813,58 @@ fn race_takes_the_earliest() {
         started.elapsed()
     );
 }
+
+#[test]
+fn exhaustion_fails_the_test() {
+    // The proposal `exhaustion`: a group whose tasks all wait for each
+    // other fails the test with a defect, and the next test still runs. Virtual time passes before
+    // the wait for a sleeper counts as an exhaustion.
+    let outcomes = run_tests(
+        "exhaustion",
+        r##"
+import Std.Clock.{Clock, TestClock}
+import Std.Instant.{Instant}
+import Std.Queue.{Queue}
+import Std.State.{State}
+import Std.Task.{Task}
+
+@test
+fn deadlock() {
+  with a = Queue[Int](1), group = Task.Group {
+    group.start(|| a.take()).join()
+  }
+}
+
+@test
+fn sleeps() {
+  (n, _) = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
+    with TestClock {
+      with a = Queue[Int](1), group = Task.Group {
+        group.start(|| {
+          clock <- Clock
+          clock.sleep(1000)
+          a.offer(1)
+        })
+        a.take()
+      }
+    }
+  })
+  assert n == 1
+}
+"##,
+    );
+    assert_eq!(
+        outcomes,
+        [
+            (
+                "deadlock".to_owned(),
+                TestOutcome::Defect(
+                    "deadlock\nnote: the body waits in `join`\n\
+                     note: a task waits in `take` of `a`"
+                        .into()
+                )
+            ),
+            ("sleeps".to_owned(), TestOutcome::Passed),
+        ]
+    );
+}

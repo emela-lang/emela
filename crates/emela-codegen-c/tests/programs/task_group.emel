@@ -10,10 +10,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Resumes in place: a suspending call that yields to other tasks only every so many calls (the
-## fairness budget, `[task.basic]`), the same on every target.
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 effect Name {
@@ -35,9 +38,9 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-## Takes `ticks` hundred suspending calls, then prints and returns `n * 10`.
+## Lets the others go `ticks` times, then prints and returns `n * 10`.
 fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   print("fetched #{n}")
   n * 10
 }
@@ -77,7 +80,7 @@ fn main() -> () uses { Async } {
           h = tasks.start(|| boom())
           h.join()
         })
-        spin(100000)
+        spin(1000)
         0
       } escape { Boom -> -1 }
       print("inner #{inner}")

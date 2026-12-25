@@ -934,9 +934,9 @@ fn starting_on_a_closed_group_is_a_defect() {
 }
 
 #[test]
-fn a_dropped_continuation_in_a_child_interrupts_only_that_child() {
-    // A suspend operation dropped inside a non-suspending function (`$sync`) unwinds that fiber
-    // as interrupted; the scope goes on (11.5, 14.5).
+fn an_exhausted_call_in_a_child_fails_the_child() {
+    // A wait inside a non-suspending function (`$sync`) that nothing can end is a defect of the
+    // child, which closes the scope as any other defect does.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (c, n, s, h) = (
@@ -971,7 +971,10 @@ fn a_dropped_continuation_in_a_child_interrupts_only_that_child() {
         TypeId::INT,
         k.clocks(c, n, k.scope(s, false, body)),
     );
-    assert_eq!(run("sync_child", m), "body goes on\nasync 0\n");
+    assert_eq!(
+        run("sync_child", m),
+        "sync defect: deadlock\nnote: a task waits for `never`\n"
+    );
 }
 
 #[test]
@@ -1068,8 +1071,8 @@ fn an_inner_scope_failure_only_unwinds_its_body() {
 
 #[test]
 fn a_dropped_main_unwinds_its_children() {
-    // When nothing can wake any fiber, the run unwinds as interrupted, children included
-    // (14.5).
+    // When the host completes nothing more, the fiber that waits for it gets a defect, which closes
+    // the others.
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let (c, n, s, h) = (
@@ -1084,7 +1087,9 @@ fn a_dropped_main_unwinds_its_children() {
     main_fn(&mut m, true, TypeId::UNIT, k.clocks(c, n, main));
     assert_eq!(
         run("dropped_main", m),
-        "init M\ninit A\nrelease A\nrelease M\nasync interrupted\n"
+        "init M\ninit A\nrelease A\nrelease M\n\
+         async defect: the host will not complete `never`\n\
+         note: the body waits in `join`\nnote: a task waits for `never`\n"
     );
 }
 
@@ -1226,9 +1231,9 @@ fn waiting_clock(m: &mut Module, clock: EffectId, name: &str, wait: FnId) -> FnI
 }
 
 #[test]
-fn a_busy_fiber_yields_to_the_others() {
+fn a_busy_fiber_keeps_the_thread() {
     // A fiber running a long suspending loop that never really suspends (its clock returns at
-    // once) yields for fairness, so the heartbeat fiber and its host timer keep going (11.1).
+    // once) runs until it ends: nothing makes it yield to the heartbeat fiber (`[task.basic]`).
     let mut m = Module::new();
     let k = Kit::new(&mut m);
     let instant = m.declare("InstantClock", false);
@@ -1325,7 +1330,7 @@ fn a_busy_fiber_yields_to_the_others() {
         TypeId::INT,
         k.clocks(c, n, k.scope(s, false, body)),
     );
-    assert_eq!(run("fairness", m), "beat\nbeat\nbeat\nbusy done\nasync 0\n");
+    assert_eq!(run("busy", m), "busy done\nsync 0\n");
 }
 
 #[test]

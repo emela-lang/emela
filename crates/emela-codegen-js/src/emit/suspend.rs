@@ -16,21 +16,13 @@
 //!
 //! Suspending calls can also appear in a non-suspending function (R is Immediate) inside a `with`
 //! of a handler that does not wait (the InstantClock of spec 8.7). There the generator is run to
-//! completion on the spot with `$sync`. If it stays suspended, `$Interrupted` is thrown (spec 14.5).
+//! completion on the spot with `$sync`. If it stays suspended, it is exhausted, and `$sync` throws
+//! the defect.
 //!
-//! Each suspending call in a generator spends the running fiber's budget first and yields to the
-//! other fibers when it runs out (spec 11.1): `($spend() && (yield $pause()), (yield* f(x)))`.
-//! A call of a suspend fn operation is also a suspension point, where a pending interruption takes
-//! effect (`[task.interrupt]`): it uses `$point` in place of `$spend`.
-//! Functions that do not suspend (R is Immediate) get nothing, so they run in one go.
-//!
-//! The yield is inserted here, not by lowering: the `suspends` marks already decide where it
-//! goes, so the output alone is enough and the IR stays free of scheduling details. Fiber
-//! operations (join, ...) and the suspending operations of `Expr::Fiber` get no yield in front:
-//! they are suspension points themselves, and cheap when they return at once. Measured on an
-//! Apple M3 with node 22 (2026-10-13), the overhead was within the noise of the measurement (at
-//! most about 10%) both for a loop of 10 million suspending calls and for 2 million suspend fn
-//! operations that return in place.
+//! A call of a suspend fn operation in a generator is a suspension point, where a pending
+//! interruption takes effect (`[task.interrupt]`): `($point() && (yield $pause()), (yield* ...))`.
+//! Nothing else is put in front of a suspending call: a fiber runs until it waits (`[task.basic]`),
+//! and what it waits for (join, an `@external suspend fn`, ...) is a suspension point itself.
 //!
 //! Why generators and not CPS: functions without suspending calls are emitted unchanged. A
 //! `$Fail` comes back as the generator's return value just the same, and self tail call loops
@@ -65,7 +57,7 @@ impl Emitter<'_> {
                 if !self.generator {
                     return format!("{}({call})", self.rt("$sync"));
                 }
-                self.paused(format!("(yield* {call})"))
+                format!("(yield* {call})")
             }
             // Function values and implementations of operations may turn out not to suspend;
             // `$maybe` tells them apart.
@@ -97,16 +89,8 @@ impl Emitter<'_> {
                     let pause = self.rt("$pause");
                     return format!("({point}() && (yield {pause}()), {call})");
                 }
-                self.paused(call)
+                call
             }
         }
-    }
-
-    /// A suspending call `call` in a generator, preceded by the yield for fairness (spec 11.1):
-    /// the call spends the fiber's budget, and the fiber yields to the others when it runs out.
-    pub(super) fn paused(&mut self, call: String) -> String {
-        let spend = self.rt("$spend");
-        let pause = self.rt("$pause");
-        format!("({spend}() && (yield {pause}()), {call})")
     }
 }

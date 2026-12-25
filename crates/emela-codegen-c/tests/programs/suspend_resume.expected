@@ -1,8 +1,8 @@
 exit: 0
 --- stdout
 other fiber
-impl returns 3000
-caller got 3000
-joined 3001
+impl returns 30
+caller got 30
+joined 31
 failed early -1
 --- stderr

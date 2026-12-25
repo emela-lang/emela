@@ -14,10 +14,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
-## Resumes in place: a suspending call that yields to other tasks only every so many calls (the
-## fairness budget, `[task.basic]`), the same on every target.
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -27,20 +30,20 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-## Takes `ticks` hundred suspending calls, then prints.
+## Lets the others go `ticks` times, then prints.
 fn work(name: String, ticks: Int) -> () uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   say("done #{name}")
 }
 
 fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   say("failing #{name}")
   fail Boom
 }
 
 fn die(name: String, ticks: Int) -> () uses { Tick } {
-  spin(ticks * 100)
+  spin(ticks)
   say("dying #{name}")
   panic("bad")
 }
@@ -83,7 +86,7 @@ fn main() -> () uses { Async } {
       bg.start(|| boom("c", 10))
       bg.start(|| die("d", 20))
       bg.start(|| work("e", 30))
-      spin(4000)
+      spin(40)
       say("body still runs")
     }
     # The body fails: the tasks are still waited for, and the with fails with the body's error.
@@ -107,7 +110,7 @@ fn main() -> () uses { Async } {
     show(Exit.attempt(|| {
       with bg = Task.Background(on_failure: |_| panic("on_failure")) {
         bg.start(|| boom("m", 10))
-        spin(2000)
+        spin(20)
         panic("body")
       }
     }))
@@ -128,7 +131,7 @@ fn main() -> () uses { Async } {
           say("not reached")
         })
         tasks.start(|| boom("j", 20))
-        spin(40000)
+        spin(400)
       }
     }))
     # Interrupted while the body runs: the tasks are interrupted too.
@@ -145,7 +148,7 @@ fn main() -> () uses { Async } {
           }
         })
         tasks.start(|| boom("l", 20))
-        spin(40000)
+        spin(400)
       }
     }))
   }

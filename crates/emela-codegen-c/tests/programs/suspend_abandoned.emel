@@ -9,8 +9,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -41,13 +46,13 @@ handler SlowRes: Name {
   }
   fn name() { "slow" }
   release {
-    spin(3000)
+    spin(30)
     print("release slow")
   }
 }
 
-## Nothing resumes the continuations waiting for the Deferred: when the run stalls, every fiber
-## unwinds as interrupted and runs its releases from the inside (spec 14.5).
+## Nothing completes the Deferred: when every fiber waits for it, the run is exhausted. Every task
+## unwinds and runs its releases from the inside, and main gets the defect.
 fn main() -> () uses { Async } {
   with Ticks, Res {
     with d = Deferred[()] {
@@ -60,7 +65,7 @@ fn main() -> () uses { Async } {
         })
         tasks.start(|| {
           with Res {
-            spin(2000)
+            spin(20)
             print("child waits")
             d.await()
           }

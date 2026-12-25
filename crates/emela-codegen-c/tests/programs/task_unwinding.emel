@@ -11,8 +11,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task that ends at once.
 handler Ticks: Tick {
-  fn tick() { () }
+  fn tick() {
+    with turn = Task.Group {
+      turn.start(|| ()).join()
+    }
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -35,7 +40,7 @@ handler SlowRes: Name {
   fn name() { "slow" }
   release {
     print("release slow starts")
-    spin(5000)
+    spin(50)
     print("release slow ends")
   }
 }
@@ -73,7 +78,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 ## Recursion that suspends at the bottom: the frames are resumed one by one by the driver loop.
 fn deep(n: Int) -> Int uses { Tick } {
   if n == 0 {
-    spin(2000)
+    spin(20)
     0
   } else {
     deep(n - 1) + 1
@@ -86,10 +91,10 @@ fn main() -> () uses { Async } {
     with tasks = Task.Group {
       tasks.start(|| {
         with SlowRes {
-          spin(100000)
+          spin(1000)
         }
       })
-      spin(1500)
+      spin(15)
       print("interrupting")
     }
     print("interrupted")
@@ -98,14 +103,14 @@ fn main() -> () uses { Async } {
         tasks.start(|| {
           Exit.attempt(|| {
             with BadRes {
-              spin(100000)
+              spin(1000)
             }
           }) match {
             Success(_) -> print("attempt success")
             Failure(c) -> print("attempt caught #{Cause.to_string(c)}")
           }
         })
-        spin(1500)
+        spin(15)
         print("body ends")
       }
     })
@@ -113,11 +118,11 @@ fn main() -> () uses { Async } {
     with Slowly {
       with tasks = Task.Group {
         with stop = Task.Group {
-          stop.start(|| (use Slow).slow(100000))
-          spin(1500)
+          stop.start(|| (use Slow).slow(1000))
+          spin(15)
         }
         print("slow interrupted")
-        k = tasks.start(|| (use Slow).slow(1000))
+        k = tasks.start(|| (use Slow).slow(10))
         print("slow joined #{k.join()}")
       }
     }

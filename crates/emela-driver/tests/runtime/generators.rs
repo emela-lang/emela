@@ -76,6 +76,16 @@ fn implementations() {
     ));
 }
 
+/// With exhaustion: what the body waits for is what the `next` that runs it waits for. The body and
+/// its tasks belong to the scope the generator was made in, also while it is stopped.
+#[test]
+fn exhaustion() {
+    insta::assert_snapshot!(run_js(
+        "exhaustion",
+        include_str!("generators/exhaustion.emel")
+    ));
+}
+
 #[test]
 fn from_list() {
     insta::assert_snapshot!(run_js("list", include_str!("generators/from_list.emel")));

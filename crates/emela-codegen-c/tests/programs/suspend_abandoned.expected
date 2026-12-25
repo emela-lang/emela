@@ -1,4 +1,4 @@
-exit: 130
+exit: 101
 --- stdout
 init res
 body waits
@@ -9,4 +9,7 @@ release res
 release slow
 release res
 --- stderr
-interrupted
+defect: deadlock
+note: the body waits in `await` of `d`
+note: a task waits in `await` of `d`
+note: a task waits in `await` of `d`
