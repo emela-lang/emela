@@ -47,6 +47,8 @@ pub struct TestReport {
     pub filtered_out: usize,
     /// node's stderr (`dbg` output and such), only with [`crate::Output::Capture`].
     pub stderr: Vec<u8>,
+    /// The summary of the profile, for a profiling build (`[cmd.profile]`).
+    pub profile: Option<String>,
 }
 
 impl TestReport {

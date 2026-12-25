@@ -1,0 +1,7 @@
+---
+source: crates/emela-types/tests/methods.rs
+expression: "render_bodies(&format!(\"# experimental: unsigned-int\\n{DYNAMIC_UINT}\"))"
+---
+call: fn(Dynamic) -> {unknown}
+  d: Dynamic
+`uint` AmbiguousMethod { ty: Named(Idx::<TyConData>(16), []), name: "uint", field: false, qualified: ["Dynamic.uint", "Width.uint"], receiver: Some("d") }

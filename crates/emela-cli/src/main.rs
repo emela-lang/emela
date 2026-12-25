@@ -9,8 +9,8 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use emela_driver::{
     Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, FileSystem,
-    Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Reporter, RunOptions, Runner, SourceDb,
-    Target, TestBackend, TestModule, TestOptions, Typecheck,
+    Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter, RunOptions, Runner,
+    SourceDb, Target, TestBackend, TestModule, TestOptions, Typecheck,
 };
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -58,6 +58,10 @@ enum Command {
         /// The target [default: `[build].target` of Pome.toml, or js]
         #[arg(long, value_enum)]
         target: Option<TargetArg>,
+        /// Make a profiling build, whose symbols are the paths of Emela functions (`--target native`
+        /// only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -76,6 +80,10 @@ enum Command {
         /// Arguments passed to the program (write them after `--`)
         #[arg(last = true)]
         args: Vec<OsString>,
+        /// Run under the sampling profiler of the system (`sample` or `perf`) and show where the
+        /// time goes, by Emela function (`--target native` only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -96,6 +104,10 @@ enum Command {
         /// plain otherwise]
         #[arg(long, value_enum)]
         reporter: Option<ReporterArg>,
+        /// Run the tests under the sampling profiler of the system (`sample` or `perf`) and show
+        /// where the time goes, by Emela function and by test (`--target native` only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -230,12 +242,14 @@ fn main() -> ExitCode {
             path,
             out_dir,
             target,
+            profile,
             no_opt,
         } => build(
             &path_or_current(path),
             out_dir,
             target,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Run {
@@ -243,6 +257,7 @@ fn main() -> ExitCode {
             out_dir,
             target,
             args,
+            profile,
             no_opt,
         } => run(
             &path_or_current(path),
@@ -250,6 +265,7 @@ fn main() -> ExitCode {
             target,
             args,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Test {
@@ -258,6 +274,7 @@ fn main() -> ExitCode {
             out_dir,
             target,
             reporter,
+            profile,
             no_opt,
         } => test(
             &path_or_current(path),
@@ -266,6 +283,7 @@ fn main() -> ExitCode {
             target,
             reporter,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Fmt { paths, check } => fmt(paths, check),
@@ -434,6 +452,30 @@ fn resolve_target(input: &Input, flag: Option<TargetArg>, default: Target) -> Op
     Some(target)
 }
 
+/// Ends the command `name` when `--profile` is given with a target other than `native`: an error in
+/// the command-line arguments, like an unknown value of `--target` (`[cmd.profile]`).
+fn check_profile_target(name: &str, target: Target) {
+    if target == Target::Native {
+        return;
+    }
+    let mut command = Cli::command();
+    command.build();
+    command
+        .find_subcommand_mut(name)
+        .expect("the subcommand exists")
+        .error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!("`--profile` needs `--target native`, but the target is `{target}`"),
+        )
+        .exit();
+}
+
+fn native(optimize: bool, profile: bool) -> CoreC {
+    CoreC::default()
+        .with_optimize(optimize)
+        .with_profiling(profile)
+}
+
 /// An empty source database that shows paths relative to the project, as the diagnostics of the
 /// pipeline do.
 fn project_sources(input: &Input) -> SourceDb {
@@ -447,6 +489,7 @@ fn build(
     out_dir: Option<PathBuf>,
     target: Option<TargetArg>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, false, experimental) else {
@@ -455,6 +498,9 @@ fn build(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("build", target);
+    }
     let out_dir = out_dir.unwrap_or_else(|| input.default_out_dir_for(target));
     let mut frontend = Lower::default().with_target(target).with_optimize(optimize);
     let (analysis, _) = match target {
@@ -463,7 +509,7 @@ fn build(
             &OsFs,
             &input,
             &mut frontend,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             &out_dir,
         ),
         Target::Wasm => emela_driver::build(
@@ -483,6 +529,7 @@ fn run(
     target: Option<TargetArg>,
     args: Vec<OsString>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, false, experimental) else {
@@ -491,6 +538,9 @@ fn run(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("run", target);
+    }
     let options = RunOptions {
         out_dir: out_dir.unwrap_or_else(|| input.default_out_dir_for(target)),
         js_host: js_host(target),
@@ -503,7 +553,7 @@ fn run(
             &input,
             &options,
             target,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             optimize,
         ),
         Target::Wasm => run_with(
@@ -543,7 +593,10 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     );
     match output {
         // Pass the program's exit code through, truncated to 8 bits like a shell does.
-        Some(output) => ExitCode::from(output.code as u8),
+        Some(output) => {
+            print_rendered(output.profile.as_deref().unwrap_or_default());
+            ExitCode::from(output.code as u8)
+        }
         None => {
             // Diagnostics about failing to start the program were appended after those already
             // printed.
@@ -558,6 +611,7 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn test(
     path: &Path,
     filter: Option<String>,
@@ -565,6 +619,7 @@ fn test(
     target: Option<TargetArg>,
     reporter: Option<ReporterArg>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
@@ -573,6 +628,9 @@ fn test(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("test", target);
+    }
     let options = TestOptions {
         out_dir: out_dir.unwrap_or_else(|| emela_driver::default_test_out_dir_for(&input, target)),
         js_host: js_host(target),
@@ -593,7 +651,7 @@ fn test(
             &input,
             &options,
             target,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             optimize,
         ),
         Target::Wasm => test_with(
@@ -632,7 +690,10 @@ fn test_with<B: TestBackend<TestModule>>(
         &mut stdout.lock(),
     );
     match report {
-        Some(report) => ExitCode::from(report.exit_code()),
+        Some(report) => {
+            print_rendered(report.profile.as_deref().unwrap_or_default());
+            ExitCode::from(report.exit_code())
+        }
         None => {
             let rest = &analysis.diagnostics[reported..];
             if rest.is_empty() {
@@ -880,6 +941,10 @@ where
     fn runner(&self) -> Runner {
         Backend::<P>::runner(&self.0)
     }
+
+    fn profiler(&self) -> Option<Profiler> {
+        Backend::<P>::profiler(&self.0)
+    }
 }
 
 impl<P> TestBackend<P> for Native
@@ -905,6 +970,10 @@ where
 
     fn runner(&self) -> Runner {
         TestBackend::<P>::runner(&self.0)
+    }
+
+    fn profiler(&self) -> Option<Profiler> {
+        TestBackend::<P>::profiler(&self.0)
     }
 }
 

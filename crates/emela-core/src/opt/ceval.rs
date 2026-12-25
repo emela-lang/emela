@@ -18,7 +18,8 @@
 //!                operation, a call that may fail or suspend, an external function, `dbg`,
 //!                `inspect`, `panic`, `todo`, an assertion, a builtin it does not implement, a
 //!                division by zero, an index out of bounds, a match no arm takes). The evaluation
-//!                of one module takes at most FUEL steps in all.
+//!                of one module takes at most FUEL steps in all, where a copy of an array and
+//!                an `Array.fill` count by their length.
 //! Postconditions: the replaced expression is a literal, a tuple, a constructor or a list
 //!                 literal of at most MAX_NODES nodes, of the replaced expression's type. A binding
 //!                 is removed only when its value was evaluated so and it has no read left.
@@ -40,6 +41,15 @@
 //! data by identity) for the evaluation of one expression. A recursion that recomputes the same
 //! calls (a naive Fibonacci, a tree built from equal subtrees) then costs the number of distinct
 //! calls, not the number of calls.
+//!
+//! # Arrays written in place
+//!
+//! `Array.set` copies the array unless nothing else holds it. A loop that passes itself
+//! `set(xs, i, v)` for its variable `xs` holds it once more, in `xs`, which the `recur` overwrites
+//! next. The interpreter therefore takes the array out of `xs` first ([`Interp::set_own`]), or a
+//! loop over n elements would copy n arrays. A variable read after its value was taken has no
+//! value, which stops the evaluation, so this can only leave an expression to run time. A copy that
+//! is made takes fuel in proportion to its length, so that the fuel bounds the time.
 
 use std::rc::Rc;
 
@@ -57,6 +67,12 @@ pub const FUEL: u64 = 100_000_000;
 pub const FUEL: u64 = 5_000_000;
 /// The largest value written back, in expression nodes.
 pub const MAX_NODES: usize = 4096;
+/// The longest array the interpreter makes from a range. The length of a range is a number, not
+/// something the program wrote out, so the work it asks for is bounded here.
+const MAX_RANGE: i32 = MAX_NODES as i32;
+/// The steps that each element of an `Array.fill` takes. Nothing is computed for it, so they are
+/// for its memory: all of FUEL makes arrays of a few hundred megabytes.
+const FILLED: u64 = 12;
 /// The most results remembered in the evaluation of one expression.
 const MAX_MEMO: usize = 4_000_000;
 /// The deepest nesting of evaluations, which bounds the interpreter's stack. A debug build's
@@ -169,6 +185,8 @@ struct Interp<'a> {
     depth: u32,
     memo: FxHashMap<(FnId, Vec<Key>), V>,
     free: FxHashMap<*const Expr, Rc<[Local]>>,
+    /// The variables of the loops being evaluated, the innermost last.
+    loops: Vec<*const [Local]>,
     /// Whether each function calls itself, so that remembering its results may pay.
     recursive: FxHashMap<FnId, bool>,
     /// A cell was made: a call may now read or write state, so its result is no longer a function
@@ -192,6 +210,12 @@ impl Env {
             None => self.0.push((x, v)),
         }
     }
+
+    /// Takes the value of `x` out, so that `x` has none until it is bound again.
+    fn take(&mut self, x: &Local) -> Option<V> {
+        let i = self.0.iter().rposition(|(y, _)| y == x)?;
+        Some(self.0.swap_remove(i).1)
+    }
 }
 
 impl FromIterator<(Local, V)> for Env {
@@ -209,6 +233,17 @@ impl<'a> Interp<'a> {
             return Err(Stop::Bail);
         }
         self.fuel -= 1;
+        Ok(())
+    }
+
+    /// Pays for the copy of `n` elements. Eight elements take about as long as one step.
+    fn copy(&mut self, n: usize) -> R<()> {
+        let steps = n as u64 / 8;
+        if self.fuel < steps {
+            self.fuel = 0;
+            return Err(Stop::Bail);
+        }
+        self.fuel -= steps;
         Ok(())
     }
 
@@ -380,7 +415,10 @@ impl<'a> Interp<'a> {
                     env.insert(*x, v);
                 }
                 loop {
-                    match self.eval(body, env) {
+                    self.loops.push(vars.as_slice() as *const [Local]);
+                    let r = self.eval(body, env);
+                    self.loops.pop();
+                    match r {
                         Err(Stop::Recur(vs)) => {
                             for (x, v) in vars.iter().zip(vs) {
                                 env.insert(*x, v);
@@ -441,8 +479,11 @@ impl<'a> Interp<'a> {
             }
             Expr::Recur(args) => {
                 let mut vs = Vec::with_capacity(args.len());
-                for a in args {
-                    vs.push(self.eval(a, env)?);
+                for (i, a) in args.iter().enumerate() {
+                    vs.push(match self.set_own(a, &args[i + 1..], env)? {
+                        Some(v) => v,
+                        None => self.eval(a, env)?,
+                    });
                 }
                 Err(Stop::Recur(vs))
             }
@@ -450,7 +491,38 @@ impl<'a> Interp<'a> {
         }
     }
 
-    /// The free variables of the lambda `e`, computed once per lambda.
+    /// Evaluates the argument `a` of a `recur` when it is `Array.set(x, i, v)` of a variable `x` of
+    /// that loop which no argument after it (`rest`) reads: `x` gives up its array, so the write
+    /// is in place when nothing else holds the array.
+    fn set_own(&mut self, a: &Expr, rest: &[Expr], env: &mut Env) -> R<Option<V>> {
+        let Expr::Builtin {
+            op: Builtin::ArraySet,
+            args,
+            ..
+        } = a
+        else {
+            return Ok(None);
+        };
+        let [Expr::Var(x), index, value] = args.as_slice() else {
+            return Ok(None);
+        };
+        // SAFETY: the loop is being evaluated, so the expression that holds its variables lives.
+        let own = self
+            .loops
+            .last()
+            .is_some_and(|vars| unsafe { &**vars }.contains(x));
+        if !own || rest.iter().any(|e| self.free_of(e).contains(x)) {
+            return Ok(None);
+        }
+        self.tick()?;
+        let index = self.eval(index, env)?;
+        let value = self.eval(value, env)?;
+        let array = env.take(x).ok_or(Stop::Bail)?;
+        self.builtin(Builtin::ArraySet, vec![array, index, value])
+            .map(Some)
+    }
+
+    /// The free variables of `e`, computed once per expression.
     fn free_of(&mut self, e: &Expr) -> Rc<[Local]> {
         let key = e as *const Expr;
         if let Some(f) = self.free.get(&key) {
@@ -513,8 +585,26 @@ impl<'a> Interp<'a> {
         }
     }
 
-    fn builtin(&mut self, op: Builtin, a: Vec<V>) -> R<V> {
+    fn builtin(&mut self, op: Builtin, mut a: Vec<V>) -> R<V> {
         use Builtin::*;
+        // The array is moved out of the arguments, so it is copied only when something else
+        // holds it.
+        if op == ArraySet {
+            let (Some(v), Some(V::Int(i)), Some(V::Arr(mut a)), None) =
+                (a.pop(), a.pop(), a.pop(), a.pop())
+            else {
+                return Err(Stop::Bail);
+            };
+            let i = usize::try_from(i).map_err(|_| Stop::Bail)?;
+            if i >= a.len() {
+                return Err(Stop::Bail);
+            }
+            if Rc::strong_count(&a) > 1 {
+                self.copy(a.len())?;
+            }
+            Rc::make_mut(&mut a)[i] = v;
+            return Ok(V::Arr(a));
+        }
         let some = |v: V| -> R<V> {
             let id = self.m.option.ok_or(Stop::Bail)?;
             Ok(V::Ctor(
@@ -604,6 +694,13 @@ impl<'a> Interp<'a> {
             }
             (ArrayFromList, [l]) => Ok(V::Arr(Rc::new(list_vec(l)?))),
             (ArrayToList, [V::Arr(a)]) => Ok(vec_list(a)),
+            // One that is too long for the fuel takes none, as nothing was done for it.
+            (ArrayFill, [v, V::Int(n)]) => {
+                let n = u32::try_from(*n).unwrap_or(0);
+                let steps = u64::from(n) * FILLED;
+                self.fuel = self.fuel.checked_sub(steps).ok_or(Stop::Bail)?;
+                Ok(V::Arr(Rc::new(vec![v.clone(); n as usize])))
+            }
             (ArraySize, [V::Arr(a)]) => Ok(V::Int(i32::try_from(a.len()).map_err(|_| Stop::Bail)?)),
             (ArrayGet, [V::Arr(a), V::Int(i)]) => {
                 match usize::try_from(*i).ok().and_then(|i| a.get(i)) {
@@ -621,14 +718,23 @@ impl<'a> Interp<'a> {
                 .and_then(|i| a.get(i))
                 .cloned()
                 .ok_or(Stop::Bail),
-            (ArraySet, [V::Arr(a), V::Int(i), v]) => {
-                let i = usize::try_from(*i).map_err(|_| Stop::Bail)?;
-                if i >= a.len() {
+            (ArraySlice, [V::Arr(a), V::Int(from), V::Int(to)]) => {
+                let at = |i: i32| usize::try_from(i).map_or(0, |i| i.min(a.len()));
+                let (from, to) = (at(*from), at(*to));
+                self.copy(to.saturating_sub(from))?;
+                Ok(V::Arr(Rc::new(
+                    a.get(from..to).map_or_else(Vec::new, <[V]>::to_vec),
+                )))
+            }
+            (ArrayMapRange, [V::Int(lo), V::Int(hi), f]) => {
+                let n = hi.checked_sub(*lo).ok_or(Stop::Bail)?;
+                if n > MAX_RANGE {
                     return Err(Stop::Bail);
                 }
-                let mut a = a.clone();
-                Rc::make_mut(&mut a)[i] = v.clone();
-                Ok(V::Arr(a))
+                (*lo..*hi)
+                    .map(|i| self.apply(f, vec![V::Int(i)]))
+                    .collect::<R<Vec<V>>>()
+                    .map(|vs| V::Arr(Rc::new(vs)))
             }
             _ => Err(Stop::Bail),
         }
@@ -1028,6 +1134,7 @@ fn try_eval(cx: &mut Cx<'_>, e: &Expr, known: &Known) -> Option<V> {
         depth: 0,
         memo: FxHashMap::default(),
         free: FxHashMap::default(),
+        loops: Vec::new(),
         recursive: FxHashMap::default(),
         stateful: false,
     };

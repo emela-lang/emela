@@ -1,8 +1,9 @@
 //! Analyses of the Core IR, shared by the rules that need them.
 //!
 //! An analysis answers a question about the module (`which functions may fail`, `where is a local
-//! used`, `which calls are in a cycle`, `what range may a local hold`) without changing it. The
-//! reduction rules and the later passes ask for a fact instead of walking the IR again.
+//! used`, `which calls are in a cycle`, `what range may a local hold`, `which arrays have the same
+//! size`) without changing it. The reduction rules and the later passes ask for a fact instead of
+//! walking the IR again.
 //!
 //! # Contract
 //!
@@ -21,9 +22,10 @@
 //! # Status
 //!
 //! B0/PR-002 fixes the API. B1/PR-020 implements [`effect`], B2/PR-021 implements [`uses`] and
-//! [`callgraph`], and B5/PR-024 implements [`ranges`]: their [`Analysis`] implementations return
-//! `Known` for a well-formed module. The analyses of the LIR (`emela_lir::opt::analysis`) are
-//! implemented by their own pull requests (B3, B4, B6).
+//! [`callgraph`], and B5/PR-024 implements [`ranges`]; [`sizes`] came later, for the loops over
+//! arrays. Their [`Analysis`] implementations return `Known` for a well-formed module. The
+//! analyses of the LIR (`emela_lir::opt::analysis`) are implemented by their own pull requests
+//! (B3, B4, B6).
 
 use std::any::Any;
 
@@ -34,6 +36,7 @@ use crate::ir::Module;
 pub mod callgraph;
 pub mod effect;
 pub mod ranges;
+pub mod sizes;
 pub mod uses;
 
 /// A fact an analysis may or may not know.
@@ -116,6 +119,8 @@ pub enum AnalysisId {
     CallGraph,
     /// Ranges of integer locals and induction variables (`ranges`).
     Ranges,
+    /// Equal sizes of arrays, and the counters that stay below them (`sizes`).
+    Sizes,
 }
 
 struct Entry {
@@ -212,6 +217,8 @@ mod tests {
         assert_eq!(uses::Uses::ID, AnalysisId::Uses);
         assert_eq!(callgraph::CallGraphAnalysis::ID, AnalysisId::CallGraph);
         assert_eq!(ranges::RangesAnalysis::ID, AnalysisId::Ranges);
+        assert_eq!(sizes::Sizes::ID, AnalysisId::Sizes);
+        assert!(sizes::analyze(&m).is_known());
         assert_eq!(
             ranges::analyze(&m),
             Fact::Known(ranges::ModuleRanges::default())

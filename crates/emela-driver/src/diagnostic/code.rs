@@ -244,10 +244,13 @@ pub const CANNOT_READ: &str = "E9002";
 pub const CANNOT_WRITE_OUTPUT: &str = "E9003";
 
 // E91xx: external tools
-/// An external tool (the JS host, cc, wasmtime) is not found, cannot be started, or is too
-/// old (`[cmd.build]`, `[target.native.cc]`, `[target.wasm.run]`).
+/// An external tool (the JS host, cc, wasmtime, the profiler) is not found, cannot be started,
+/// or is too old (`[cmd.build]`, `[target.native.cc]`, `[target.wasm.run]`, `[cmd.profile]`).
 pub const TOOL_UNAVAILABLE: &str = "E9101";
 pub const INVALID_JS_OUTPUT: &str = "E9102";
 pub const CC_FAILED: &str = "E9103";
+/// The profiler of `--profile` started but failed, or may not sample the program
+/// (`[cmd.profile]`).
+pub const PROFILER_FAILED: &str = "E9104";
 /// `EMELA_NODE` was read to choose the JS host (`[cmd.build]`).
 pub const NODE_ENV_DEPRECATED: &str = "W9101";

@@ -781,7 +781,7 @@ impl<'a> BodyInfer<'a> {
                 .program
                 .modules
                 .get(*module)
-                .is_none_or(|items| items.unsigned_int),
+                .is_none_or(|items| items.sees_feature(emela_resolve::UNSIGNED_INT)),
             _ => true,
         }
     }

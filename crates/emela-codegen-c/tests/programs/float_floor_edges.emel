@@ -1,0 +1,16 @@
+# Float.floor at the ends of Int, around zero and between two Ints. The numbers are read at run
+# time, so nothing here is computed by the compiler.
+fn floor(text: String) -> Int {
+  Float.floor(Float.parse(text) escape { ParseError(_) -> 0.0 })
+}
+
+fn main() {
+  dbg(List.map([
+    "0.0", "-0.0", "0.9999999999999999", "-0.0000000001", "-0.5", "-1.0", "-1.0000000000000002",
+    "2.5", "-2.5", "1e-320", "-1e-320", "2147483646.9999998", "2147483647.0", "2147483647.9999998",
+    "-2147483647.0", "-2147483647.0000005", "-2147483647.5", "-2147483648.0",
+  ], |text| (text, floor(text))))
+  # Below the smallest Int by the least a Float can be.
+  dbg(floor("-2147483648.0000005"))
+  ()
+}

@@ -11,5 +11,7 @@ mod fold;
 mod inline;
 mod iota;
 mod post_mono_delta;
+mod rebuild;
 mod skeleton;
+mod split_vars;
 mod zeta;

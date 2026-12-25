@@ -129,8 +129,29 @@ static void em_stat_count(const em_desc *desc) {
  *
  * There is one bin per slot count from 0 to EM_BIN_MAX, so blocks of 16 to 256 bytes in steps of
  * 8. A bin is LIFO, and blocks are neither split nor merged. em_live counts objects, not blocks,
- * and does not change. */
+ * and does not change.
+ *
+ * A block in a bin is still allocated for the address sanitizer, so a read after the release would
+ * not be reported. Under the sanitizer the slots of such a block are therefore poisoned. The
+ * header is not: it links the bin, and the leak checker follows the link. */
 #define EM_BIN_MAX 30
+
+#if defined(__SANITIZE_ADDRESS__)
+#define EM_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define EM_ASAN 1
+#endif
+#endif
+#ifdef EM_ASAN
+void __asan_poison_memory_region(void const volatile *addr, size_t size);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+#define EM_POISON(o, n) __asan_poison_memory_region((o)->slots, (n) * sizeof(em_word))
+#define EM_UNPOISON(o, n) __asan_unpoison_memory_region((o)->slots, (n) * sizeof(em_word))
+#else
+#define EM_POISON(o, n) ((void)0)
+#define EM_UNPOISON(o, n) ((void)0)
+#endif
 
 static em_ref em_bins[EM_BIN_MAX + 1];
 
@@ -140,6 +161,7 @@ static void em_release_block(em_ref x) {
   if (d->kind == EM_KIND_FIELDS && d->nfields <= EM_BIN_MAX) {
     x->hdr.u.next = em_bins[d->nfields];
     em_bins[d->nfields] = x;
+    EM_POISON(x, d->nfields);
   } else {
     free(x);
   }
@@ -163,6 +185,7 @@ em_ref em_alloc(const em_desc *desc, size_t nslots) {
   if (binned && em_bins[slots] != NULL) {
     o = em_bins[slots];
     em_bins[slots] = o->hdr.u.next;
+    EM_UNPOISON(o, slots);
   } else {
     o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
     if (o == NULL) em_out_of_memory();
@@ -276,9 +299,6 @@ em_ref em_host_box(void *h) {
 }
 
 /* ---- Strings ---- */
-
-#define EM_STR_LEN(s) ((size_t)(s)->slots[0].l)
-#define EM_STR_BYTES(s) ((char *)&(s)->slots[1])
 
 static em_ref em_str_alloc(size_t len) {
   em_ref s = em_alloc(&em_desc_string, 1 + (len + 1 + sizeof(em_word) - 1) / sizeof(em_word));
@@ -788,6 +808,16 @@ em_ref em_array_from_list(em_ref xs, const em_desc *desc) {
   return a;
 }
 
+em_ref em_array_fill(em_word value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  for (int64_t i = 1; i <= n; i++) a->slots[i] = value;
+  if (desc->refs[0] != 0) {
+    for (int64_t i = 0; i < n; i++) em_dup(value.p);
+  }
+  return a;
+}
+
 /* A new array of `n` elements, uninitialized: what `$Array.map_range` fills. Its loop writes each
  * element before the next call; a defect from the mapped function stops the loop there, shortens
  * the array to the elements already written and releases it, so no uninitialized slot is ever
@@ -866,6 +896,20 @@ em_ref em_array_concat(em_ref parts, const em_desc *desc) {
 }
 
 /* ---- Arrays of values held by value ---- */
+
+em_ref em_array_fill_agg(const void *value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  char *elems = em_array_at(a, 0);
+  size_t size = desc->value_size;
+  size_t end = (size_t)n * size;
+  if (n > 0) memcpy(elems, value, size);
+  /* The bytes written so far are copied behind themselves until the array is full. */
+  for (size_t done = size; done < end; done *= 2) {
+    memcpy(elems + done, elems, done < end - done ? done : end - done);
+  }
+  return a;
+}
 
 em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem) {
   if (index < 0 || index >= EM_ARRAY_LEN(a)) return EM_NONE;
@@ -1245,7 +1289,7 @@ static int32_t em_float_to_int(double x, double r) {
   return (int32_t)r;
 }
 
-int32_t em_float_floor(double x) { return em_float_to_int(x, floor(x)); }
+int32_t em_float_to_int_defect(double x) { return em_float_to_int(x, NAN); }
 int32_t em_float_ceil(double x) { return em_float_to_int(x, ceil(x)); }
 /* 0.5 rounds away from zero (spec 16.1). */
 int32_t em_float_round(double x) { return em_float_to_int(x, round(x)); }
@@ -5195,6 +5239,11 @@ static void em_json_string(const char *s, size_t n) {
     }
   }
   putchar('"');
+}
+
+void em_test_start(void) {
+  fputs(EM_TEST_EVENT "{\"event\":\"start\"}\n", stdout);
+  fflush(stdout);
 }
 
 void em_test_result(const char *name) {

@@ -89,6 +89,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
@@ -96,11 +98,15 @@ fn only(id: LawId) -> Laws {
         LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
+        LawId::ArrayFilter => laws.array_filter = true,
+        LawId::ArrayFold => laws.array_fold = true,
+        LawId::ArrayMap => laws.array_map = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }
@@ -110,6 +116,8 @@ fn counter(stats: Stats, id: LawId) -> u32 {
     match id {
         LawId::OptionOr => stats.option_or,
         LawId::ArrayGetMatch => stats.array_get_match,
+        LawId::BytesOptionOr => stats.bytes_option_or,
+        LawId::BytesGetMatch => stats.bytes_get_match,
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
@@ -117,10 +125,13 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
+        LawId::ArrayFilter => stats.array_filter,
+        LawId::ArrayFold => stats.array_fold,
+        LawId::ArrayMap => stats.array_map,
         LawId::RangeFold => stats.range_fold,
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,
-        LawId::ArrayPipeline | LawId::StringConcat => 0,
+        LawId::ArrayPipeline | LawId::StringConcat | LawId::ArrayCompose => 0,
     }
 }
 

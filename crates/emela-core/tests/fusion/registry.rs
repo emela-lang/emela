@@ -2,6 +2,7 @@
 //!
 //! These fix the properties the registry has to have: the ids are unique, the registry order is the
 //! pipeline order, the flags default to every implemented law, a disabled law contributes nothing,
+//! a law of the stage after monomorphisation does nothing in a sweep,
 //! a reserved law never runs, and the per-sweep budget stops a sweep and counts what it stopped as
 //! a deopt.
 
@@ -14,13 +15,15 @@ use emela_core::opt::{CoreFn, CoreFns, Options, Stats};
 use emela_core::{Module, dump, opt};
 use support::lower_files_with;
 
-/// A program each implemented law fires on: `Option.or`, a `match Array.get`, a fold and a map
-/// over a range, an array built from a mapped range, a chain of `String.append` calls, the three
-/// pipelines of D3/PR-030, a fold over a filter, a filter over a map, and the two array pipelines of D4/PR-031.
+/// A program each implemented law fires on: `Option.or`, a `match Array.get`, the same two on
+/// `Bytes.get`, a fold and a map over a range, an array built from a mapped range, a chain of
+/// `String.append` calls, the three pipelines of D3/PR-030, a fold over a filter, a filter over a
+/// map, the two array pipelines of D4/PR-031, and a filter of an array through a list.
 const PROGRAM: &[(&str, &str)] = &[(
     "main.emel",
     "\
 import Std.Array.{Array}
+import Std.Bytes.{Bytes}
 
 fn inc(x: Int) -> Int {
   x + 1
@@ -37,6 +40,12 @@ fn main() {
     Some(x) -> x
     None -> -1
   })
+  ab = Bytes.encode_utf8(\"ab\")
+  dbg(Bytes.get(ab, 1) |> Option.or(0))
+  dbg(Bytes.get(ab, 2) match {
+    Some(x) -> x
+    None -> -1
+  })
   dbg(inc(List.fold(List.range(0, 3), 0, |acc, x| acc + x)))
   dbg(List.map(List.range(0, 3), |x| inc(x * 2)))
   dbg(Array.size(Array.from_list(List.map(List.range(0, 3), |x| inc(x)))))
@@ -48,14 +57,17 @@ fn main() {
   dbg(List.filter(List.map([1, 2, 3], |x| x + 1), |x| x > 2))
   dbg(Array.map(Array.map(xs, inc), |x| x * 2))
   dbg(Array.fold(Array.map(xs, inc), 0, |a, b| a + b))
+  dbg(Array.from_list(List.filter(Array.to_list(xs), |x| x > 1)))
 }
 ",
 )];
 
-/// Every implemented law, in pipeline order. All of them are on in `Laws::default`.
-const IMPLEMENTED: [LawId; 13] = [
+/// Every law that runs in the sweeps, in pipeline order. All of them are on in `Laws::default`.
+const IMPLEMENTED: [LawId; 18] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
+    LawId::BytesOptionOr,
+    LawId::BytesGetMatch,
     LawId::MapMap,
     LawId::FoldFilter,
     LawId::FoldMap,
@@ -63,22 +75,31 @@ const IMPLEMENTED: [LawId; 13] = [
     LawId::FilterMap,
     LawId::ArrayMapMap,
     LawId::ArrayFoldMap,
+    LawId::ArrayFilter,
+    LawId::ArrayFold,
+    LawId::ArrayMap,
     LawId::RangeFold,
     LawId::RangeMapArray,
     LawId::RangeMap,
     LawId::StringConcat,
 ];
 
-/// The laws on in [`Laws::default`]: every implemented law.
-const DEFAULT_ON: [LawId; 13] = IMPLEMENTED;
+/// The laws of the sweeps that are on in [`Laws::default`]: all of them.
+const DEFAULT_ON: [LawId; 18] = IMPLEMENTED;
+
+/// The laws that run once after monomorphisation. They are on in [`Laws::default`] too, and their
+/// own tests are in `compose.rs`.
+const AFTER_MONOMORPHIZATION: [LawId; 1] = [LawId::ArrayCompose];
 
 /// The laws registered for a later pull request, in the order they will be inserted.
 const RESERVED: [LawId; 1] = [LawId::ArrayPipeline];
 
-/// The registry order: the implemented laws in pipeline order, then the reserved ones.
-const REGISTRY_ORDER: [LawId; 14] = [
+/// The registry order: the laws in pipeline order, then the reserved ones.
+const REGISTRY_ORDER: [LawId; 20] = [
     LawId::OptionOr,
     LawId::ArrayGetMatch,
+    LawId::BytesOptionOr,
+    LawId::BytesGetMatch,
     LawId::MapMap,
     LawId::FoldFilter,
     LawId::FoldMap,
@@ -86,10 +107,14 @@ const REGISTRY_ORDER: [LawId; 14] = [
     LawId::FilterMap,
     LawId::ArrayMapMap,
     LawId::ArrayFoldMap,
+    LawId::ArrayFilter,
+    LawId::ArrayFold,
+    LawId::ArrayMap,
     LawId::RangeFold,
     LawId::RangeMapArray,
     LawId::RangeMap,
     LawId::StringConcat,
+    LawId::ArrayCompose,
     LawId::ArrayPipeline,
 ];
 
@@ -129,6 +154,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
@@ -136,10 +163,14 @@ fn only(id: LawId) -> Laws {
         LawId::MapFilter => laws.map_filter = true,
         LawId::ArrayMapMap => laws.array_map_map = true,
         LawId::ArrayFoldMap => laws.array_fold_map = true,
+        LawId::ArrayFilter => laws.array_filter = true,
+        LawId::ArrayFold => laws.array_fold = true,
+        LawId::ArrayMap => laws.array_map = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
     }
     laws
@@ -150,6 +181,8 @@ fn counter(stats: Stats, id: LawId) -> Option<u32> {
     Some(match id {
         LawId::OptionOr => stats.option_or,
         LawId::ArrayGetMatch => stats.array_get_match,
+        LawId::BytesOptionOr => stats.bytes_option_or,
+        LawId::BytesGetMatch => stats.bytes_get_match,
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
@@ -157,10 +190,14 @@ fn counter(stats: Stats, id: LawId) -> Option<u32> {
         LawId::MapFilter => stats.map_filter,
         LawId::ArrayMapMap => stats.array_map_map,
         LawId::ArrayFoldMap => stats.array_fold_map,
+        LawId::ArrayFilter => stats.array_filter,
+        LawId::ArrayFold => stats.array_fold,
+        LawId::ArrayMap => stats.array_map,
         LawId::RangeFold => stats.range_fold,
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,
         LawId::StringConcat => stats.string_concat,
+        LawId::ArrayCompose => stats.array_compose,
         LawId::ArrayPipeline => return None,
     })
 }
@@ -178,25 +215,36 @@ fn the_law_ids_are_unique() {
     }
 }
 
-/// The registry is the pipeline: the implemented laws are listed in the order the pipeline runs
-/// them, and the reserved ones sit where they will be inserted.
+/// The registry is the pipeline: the laws are listed in the order the pipeline runs them, those
+/// after monomorphisation last, and the reserved ones sit where they will be inserted.
 #[test]
 fn the_registry_is_in_pipeline_order() {
     let order: Vec<LawId> = fusion::laws().iter().map(|law| law.id).collect();
     assert_eq!(order, REGISTRY_ORDER);
-    assert_eq!(&order[..IMPLEMENTED.len()], &IMPLEMENTED);
-    assert_eq!(&order[IMPLEMENTED.len()..], &RESERVED);
+    let (sweeps, others) = order.split_at(IMPLEMENTED.len());
+    assert_eq!(sweeps, &IMPLEMENTED);
+    let (after, reserved) = others.split_at(AFTER_MONOMORPHIZATION.len());
+    assert_eq!(after, &AFTER_MONOMORPHIZATION);
+    assert_eq!(reserved, &RESERVED);
+    for law in fusion::laws() {
+        assert_eq!(
+            law.after_monomorphization(),
+            AFTER_MONOMORPHIZATION.contains(&law.id),
+            "{} runs in the wrong stage",
+            law.rule_id()
+        );
+    }
 }
 
 /// `Default` turns every implemented law on and the reserved one off.
 #[test]
 fn the_default_flags_are_the_implemented_laws() {
     let default = Laws::default();
-    for id in DEFAULT_ON {
+    for id in DEFAULT_ON.into_iter().chain(AFTER_MONOMORPHIZATION) {
         assert!(default.is_enabled(id), "{} is off by default", id.rule_id());
     }
     for law in fusion::laws() {
-        if !DEFAULT_ON.contains(&law.id) {
+        if RESERVED.contains(&law.id) {
             assert!(
                 !default.is_enabled(law.id),
                 "{} is on by default",
@@ -242,7 +290,7 @@ fn the_reserved_laws_are_not_implemented_and_do_not_run() {
     for law in fusion::laws() {
         assert_eq!(
             law.implemented(),
-            IMPLEMENTED.contains(&law.id),
+            !RESERVED.contains(&law.id),
             "{} has the wrong status",
             law.rule_id()
         );
@@ -293,7 +341,21 @@ fn an_empty_registry_changes_nothing() {
     assert_eq!(dump(&module), before);
 }
 
-/// Each implemented law fires on its own and fills only its own counter; the other laws of a
+/// A law of the stage after monomorphisation has a body, but a sweep does not call it.
+#[test]
+fn a_law_after_monomorphisation_does_nothing_in_a_sweep() {
+    let (module, core_fns) = fixture();
+    let before = dump(&module);
+    for id in AFTER_MONOMORPHIZATION {
+        let mut m = module.clone();
+        let mut stats = Stats::default();
+        assert_eq!(fusion::run(&mut m, &core_fns, only(id), &mut stats), 0);
+        assert_eq!(stats, Stats::default(), "{}", id.rule_id());
+        assert_eq!(dump(&m), before, "{}", id.rule_id());
+    }
+}
+
+/// Each law of the sweeps fires on its own and fills only its own counter; the other laws of a
 /// disabled flag stay out entirely.
 #[test]
 fn one_law_at_a_time_fills_only_its_own_counter() {

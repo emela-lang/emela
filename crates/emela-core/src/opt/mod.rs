@@ -27,6 +27,8 @@
 //! | `loop::unswitch` | [`Stats::hoist`] | Loop unswitching (A9/PR-018) |
 //! | `fusion::run`: `option_or` | [`Stats::option_or`] | Option fusion |
 //! | `fusion::run`: `array_get_match` | [`Stats::array_get_match`] | Option fusion |
+//! | `fusion::run`: `bytes_option_or` | [`Stats::bytes_option_or`] | Option fusion |
+//! | `fusion::run`: `bytes_get_match` | [`Stats::bytes_get_match`] | Option fusion |
 //! | `fusion::run`: `map_map` | [`Stats::map_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `fold_map` | [`Stats::fold_map`] | map fusion (D3/PR-030) |
 //! | `fusion::run`: `filter_map` | [`Stats::filter_map`] | filter fusion (D3/PR-030) |
@@ -34,6 +36,9 @@
 //! | `fusion::run`: `map_filter` | [`Stats::map_filter`] | filter fusion |
 //! | `fusion::run`: `array_map_map` | [`Stats::array_map_map`] | array fusion (D4/PR-031) |
 //! | `fusion::run`: `array_fold_map` | [`Stats::array_fold_map`] | array fusion (D4/PR-031) |
+//! | `fusion::run`: `array_filter` | [`Stats::array_filter`] | loops over positions |
+//! | `fusion::run`: `array_fold` | [`Stats::array_fold`] | loops over positions |
+//! | `fusion::run`: `array_map` | [`Stats::array_map`] | loops over positions |
 //! | `fusion::run`: `range_fold` | [`Stats::range_fold`] | range fusion |
 //! | `fusion::run`: `range_map_array` | [`Stats::map_range`] | range fusion |
 //! | `fusion::run`: `range_map` | [`Stats::range_map`] | range fusion |
@@ -43,6 +48,8 @@
 //! | `reduce::delta` | [`Stats::delta`] | δ reduction (A8/PR-017) |
 //! | `reduce::beta` | [`Stats::beta`] | β reduction (A3/PR-012) |
 //! | `reduce::iota` | [`Stats::iota`] | ι reduction (A5/PR-014) |
+//! | `reduce::rebuild` | [`Stats::rebuild`] | reuse of a matched value |
+//! | `loop::split_vars` | [`Stats::split_vars`] | loop variables of an `Option` of numbers |
 //! | `reduce::fold` | [`Stats::constant`] | constant folding (A6/PR-015) |
 //! | `reduce::algebra` | [`Stats::algebra`] | algebraic reduction (A7/PR-016) |
 //! | `reduce::cse` | [`Stats::cse`] | common subexpression elimination (A12/PR-041) |
@@ -65,8 +72,8 @@
 //!   (`map_map`, `fold_map`, `filter_map`) come before the range laws, because the call they build
 //!   (`List.map(xs, λx. g(f x))`, `List.fold(xs, init, λa, x. g(a, f x))`) is what the range laws
 //!   fuse next, in the same sweep, when `xs` is a range. The array laws (`array_map_map`,
-//!   `array_fold_map`) follow them: they build `Array.map`/`Array.fold` calls that no later law
-//!   fuses, so their position only has to be after the array identity is recorded.
+//!   `array_fold_map`) follow them: they build the `Array.map`/`Array.fold` calls that
+//!   `array_fold` and `array_map` turn into loops next, in the same sweep.
 //!   `range_map_array` comes before `range_map`, which would otherwise rewrite the `List.map`
 //!   inside the `Array.from_list` it is
 //!   looking for. `string_concat` runs last, after the range laws, because it matches a tree of
@@ -89,6 +96,11 @@
 //! - **ι, then constant folding and algebra.** δ and β expose a known constructor and a constant
 //!   condition; ι removes the match, and folding and the algebraic laws simplify the values and
 //!   conditions it leaves in the same sweep.
+//! - **The reuse of a matched value after ι.** It replaces a constructor by the variable that an
+//!   enclosing `match` took apart; ι first removes the matches of constructors that are known.
+//! - **The split of loop variables after that.** By then the step of a fold is in its loop, and an
+//!   accumulator that is put together again is the accumulator, which the loop passes on without
+//!   making a value. The constant folder simplifies the tests it leaves.
 //! - **CSE after the reductions.** Folding and the algebraic laws leave the operands of a pure
 //!   expression in their simplest form, so two occurrences that were written differently but are
 //!   now equal become one. CSE only rewrites `let` chains, so it neither disturbs the fusions nor
@@ -129,10 +141,10 @@
 //! [`Options::default`].
 //!
 //! [`Rules::default`] turns every reduction rule of the default pipeline on: `zeta`, `beta`,
-//! `eta`, `iota`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
+//! `eta`, `iota`, `rebuild`, `delta`, `fold` and `algebra`. `bounds` (A11/PR-040) and `cse` (A12/PR-041) are
 //! implemented but off until their integrations; [`Rules::all`] turns every flag on and
-//! [`Rules::none`] turns every flag off. `loop::unswitch` and
-//! `loop::invariant_vars` are loop transformations, not reduction rules, and have no flag: they run
+//! [`Rules::none`] turns every flag off. `loop::unswitch`,
+//! `loop::invariant_vars` and `loop::split_vars` are loop transformations, not reduction rules, and have no flag: they run
 //! whatever the flags say.
 //! The flags are a programmatic API only: no command-line flag is added.
 //!
@@ -175,12 +187,17 @@
 //! # After monomorphisation
 //!
 //! A build checks the module and monomorphizes it after [`run`] (`crate::mono`), and then runs one
-//! further stage on the monomorphic module: δ reduction alone, through
-//! `delta_after_monomorphization`. Nothing else runs there. This is not a second pipeline and it
-//! has no fixed point of its own; the stage is deliberately δ only, with the rule's existing
-//! contract, budget and counter.
+//! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
+//! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
+//! is not a second pipeline and it has no fixed point of its own; each runs once, with its
+//! existing contract, budget and counter.
 //!
-//! The reason is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
+//! `array_get_match` runs there because it declines an element type that is a type parameter,
+//! which may be instantiated with a type without representation. A generic function such as
+//! `Array.sort_by` therefore keeps its `match Array.get(a, i)` until its copy has a concrete
+//! element type; without the second run every element it reads is wrapped in a `Some`.
+//!
+//! The reason for δ is the rule's `set_params` precondition. Before monomorphisation a callee whose E or
 //! R still mentions a set type parameter is left as a call, because its evidence and type
 //! arguments do not substitute with [`crate::ir::TypeTable::subst`] alone. A small higher-order
 //! wrapper such as `fn apply(f, x) { f(x) }` is exactly such a callee. After monomorphisation its
@@ -192,7 +209,7 @@
 //! for the output function ids: each output function is followed through
 //! `Monomorphized::origins` to the input function it copies, and then through the identity map
 //! lowering built. A stale or empty map would let δ copy a reserved bundled collection function
-//! (`List.fold`, `List.reverse`, ...) into every caller. See `delta_after_monomorphization` and
+//! (`List.fold`, `List.reverse`, ...) into every caller. See `after_monomorphization` and
 //! [`reduce::delta`] for the stage and the contract.
 //!
 //! # Pass contract
@@ -233,9 +250,12 @@ use crate::ir::{Expr, FnId, Lit, Module};
 
 pub mod analysis;
 pub mod ceval;
+pub mod elementwise;
 pub mod fusion;
 pub mod r#loop;
 pub mod reduce;
+#[cfg(test)]
+mod testing;
 
 /// The result of one reduction rule over one module.
 ///
@@ -274,6 +294,8 @@ pub struct Rules {
     pub eta: bool,
     /// ι reduction: a match of a known constructor.
     pub iota: bool,
+    /// A constructor of exactly the fields an enclosing `match` bound is the matched value.
+    pub rebuild: bool,
     /// δ reduction: expansion of a direct call (inlining), within a budget.
     pub delta: bool,
     /// Constant folding.
@@ -286,6 +308,18 @@ pub struct Rules {
     /// Common subexpression elimination of a straight-line `let` chain (A12/PR-041). Off in
     /// [`Rules::default`] until the M5 integration.
     pub cse: bool,
+    /// Names for the parts of a `let`-bound value. This rule and the four after it run only after
+    /// monomorphisation, in the group [`elementwise`].
+    pub flatten: bool,
+    /// A field of a known constructor is its argument.
+    pub project: bool,
+    /// Copy propagation into the loops of `ArrayMapRange`.
+    pub copy: bool,
+    /// Removal of a `let` that is not read and does nothing.
+    pub dead: bool,
+    /// Removal of an index test that is always true, because the index counts a loop over an array
+    /// of the same size.
+    pub in_range: bool,
 }
 
 impl Rules {
@@ -296,11 +330,17 @@ impl Rules {
             beta: true,
             eta: true,
             iota: true,
+            rebuild: true,
             delta: true,
             fold: true,
             algebra: true,
             bounds: true,
             cse: true,
+            flatten: true,
+            project: true,
+            copy: true,
+            dead: true,
+            in_range: true,
         }
     }
 
@@ -311,11 +351,17 @@ impl Rules {
             beta: false,
             eta: false,
             iota: false,
+            rebuild: false,
             delta: false,
             fold: false,
             algebra: false,
             bounds: false,
             cse: false,
+            flatten: false,
+            project: false,
+            copy: false,
+            dead: false,
+            in_range: false,
         }
     }
 }
@@ -331,11 +377,17 @@ impl Default for Rules {
             beta: true,
             eta: true,
             iota: true,
+            rebuild: true,
             delta: true,
             fold: true,
             algebra: true,
             bounds: false,
             cse: false,
+            flatten: true,
+            project: true,
+            copy: true,
+            dead: true,
+            in_range: true,
         }
     }
 }
@@ -407,8 +459,15 @@ pub struct Stats {
     /// Loop variables removed by [`r#loop::invariant_vars`] because every `Recur` of their loop
     /// passed them back unchanged.
     pub invariant_vars: u32,
+    /// Loop variables replaced by a flag and numbers by [`r#loop::split_vars`].
+    pub split_vars: u32,
     /// `match Array.get(a, i) { Some(x) -> …; None -> … }` rewritten to a bounds test and a load.
     pub array_get_match: u32,
+    /// `Option.or(Bytes.get(b, i), d)` rewritten to the internal `BytesGetOr`.
+    pub bytes_option_or: u32,
+    /// `match Bytes.get(b, i) { Some(x) -> …; None -> … }` rewritten to a `match` on a
+    /// `BytesGetOr`.
+    pub bytes_get_match: u32,
     /// `List.fold(List.range(lo, hi), init, f)` rewritten to a loop over an integer counter.
     pub range_fold: u32,
     /// `List.map(List.range(lo, hi), f)` rewritten to a loop that no longer builds the range's
@@ -442,6 +501,12 @@ pub struct Stats {
     /// `Array.fold(a, init, λacc, x. g(acc, f x))`: one traversal and no intermediate array
     /// (D4/PR-031).
     pub array_fold_map: u32,
+    /// Filters of an array turned into a loop over its positions.
+    pub array_filter: u32,
+    /// Folds of an array turned into a loop over its positions.
+    pub array_fold: u32,
+    /// Maps of an array turned into `ArrayMapRange`.
+    pub array_map: u32,
     /// A chain of three or more `String.append` calls fused into one `Expr::Concat`, which the
     /// backend builds with one allocation (D5/PR-032).
     pub string_concat: u32,
@@ -453,6 +518,8 @@ pub struct Stats {
     pub eta: u32,
     /// ι reductions: matches of a known constructor removed.
     pub iota: u32,
+    /// Constructors of the fields an enclosing `match` bound replaced by the matched value.
+    pub rebuild: u32,
     /// δ reductions: direct calls expanded within the budget. This is the counter the historical
     /// `inline` field became in A10/PR-019; one expansion is counted here once.
     pub delta: u32,
@@ -465,6 +532,21 @@ pub struct Stats {
     pub bounds: u32,
     /// Common subexpressions removed by [`reduce::cse`] (A12/PR-041).
     pub cse: u32,
+    /// Bindings moved in front of the `let` whose value they were in, and arguments of a
+    /// `let`-bound constructor that got a name. This counter and the five after it are those of
+    /// the group [`elementwise`], which runs once, after monomorphisation.
+    pub flatten: u32,
+    /// Reads of a field of a known constructor replaced by its argument.
+    pub project: u32,
+    /// Copies propagated by the group, also into the loops of `ArrayMapRange`.
+    pub copy: u32,
+    /// Bindings removed because nothing reads them and their value does nothing.
+    pub dead: u32,
+    /// Index tests removed because the index counts a loop over an array of the same size.
+    pub in_range: u32,
+    /// Loops over an array composed into the loop that read the array they built: one loop and
+    /// one array less each.
+    pub array_compose: u32,
     /// Sites a rule examined and left alone: a failed precondition, or an analysis that answered
     /// `Unknown`. A deopt is not a rewrite and does not keep the fixed-point loop going.
     pub deopt: u32,
@@ -483,8 +565,11 @@ impl Stats {
     pub fn merge(&mut self, other: Stats) {
         self.hoist += other.hoist;
         self.invariant_vars += other.invariant_vars;
+        self.split_vars += other.split_vars;
         self.option_or += other.option_or;
         self.array_get_match += other.array_get_match;
+        self.bytes_option_or += other.bytes_option_or;
+        self.bytes_get_match += other.bytes_get_match;
         self.range_fold += other.range_fold;
         self.range_map += other.range_map;
         self.map_range += other.map_range;
@@ -497,16 +582,26 @@ impl Stats {
         self.ceval += other.ceval;
         self.array_map_map += other.array_map_map;
         self.array_fold_map += other.array_fold_map;
+        self.array_filter += other.array_filter;
+        self.array_fold += other.array_fold;
+        self.array_map += other.array_map;
         self.string_concat += other.string_concat;
         self.zeta += other.zeta;
         self.beta += other.beta;
         self.eta += other.eta;
         self.iota += other.iota;
+        self.rebuild += other.rebuild;
         self.delta += other.delta;
         self.constant += other.constant;
         self.algebra += other.algebra;
         self.bounds += other.bounds;
         self.cse += other.cse;
+        self.flatten += other.flatten;
+        self.project += other.project;
+        self.copy += other.copy;
+        self.dead += other.dead;
+        self.in_range += other.in_range;
+        self.array_compose += other.array_compose;
         self.deopt += other.deopt;
         self.passes += other.passes;
     }
@@ -519,8 +614,11 @@ impl Stats {
     pub fn is_empty(&self) -> bool {
         self.hoist == 0
             && self.invariant_vars == 0
+            && self.split_vars == 0
             && self.option_or == 0
             && self.array_get_match == 0
+            && self.bytes_option_or == 0
+            && self.bytes_get_match == 0
             && self.range_fold == 0
             && self.range_map == 0
             && self.map_range == 0
@@ -533,16 +631,26 @@ impl Stats {
             && self.ceval == 0
             && self.array_map_map == 0
             && self.array_fold_map == 0
+            && self.array_filter == 0
+            && self.array_fold == 0
+            && self.array_map == 0
             && self.string_concat == 0
             && self.zeta == 0
             && self.beta == 0
             && self.eta == 0
             && self.iota == 0
+            && self.rebuild == 0
             && self.delta == 0
             && self.constant == 0
             && self.algebra == 0
             && self.bounds == 0
             && self.cse == 0
+            && self.flatten == 0
+            && self.project == 0
+            && self.copy == 0
+            && self.dead == 0
+            && self.in_range == 0
+            && self.array_compose == 0
     }
 }
 
@@ -576,8 +684,8 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, optimize: bool) -> Stats {
 ///
 /// The sequence is the order in the pipeline table above. A rule whose flag is off is skipped
 /// entirely, so its counter stays zero; a fusion law whose flag is off is skipped entirely too and
-/// contributes nothing. The loop transformations (the unswitch and the loop-invariant variables)
-/// have no flag and always run. Like [`run`], this applies the whole sweep until it changes nothing
+/// contributes nothing. The loop transformations (the unswitch, the loop-invariant variables and
+/// the split variables) have no flag and always run. Like [`run`], this applies the whole sweep until it changes nothing
 /// and records the sweep count in [`Stats::passes`].
 pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     let rules = options.rules;
@@ -634,6 +742,13 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
             sweep.deopt += done.deopt;
             check(m);
         }
+        if rules.rebuild {
+            let done = reduce::rebuild(m);
+            sweep.rebuild += done.applied;
+            check(m);
+        }
+        sweep.merge(r#loop::split_vars(m));
+        check(m);
         if rules.fold {
             let done = reduce::fold(m);
             sweep.constant += done.applied;
@@ -674,30 +789,53 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
     stats
 }
 
-/// Runs δ reduction once on a monomorphic module: the stage after monomorphisation.
+/// Runs the stage after monomorphisation: the laws `array_get_match` and `array_map`, ζ and δ
+/// reduction, the group [`elementwise`] and the compile-time evaluation, once each, on a
+/// monomorphic module.
 ///
 /// The input must be the module [`crate::mono`] produced, with `core_fns` rebuilt for its function
-/// ids. This calls [`reduce::delta`] once with the rule's existing budget; there is no other
-/// reduction, no fusion law and no fixed-point loop. The returned [`Stats`] fills only
-/// [`Stats::delta`] and [`Stats::deopt`], which the caller merges with the counters of [`run`].
-/// [`Stats::passes`] stays zero: it counts sweeps of [`run_with`], not stages.
+/// ids. Every rule keeps its existing budget, and there is no fixed-point loop over the stage. The
+/// caller merges the returned [`Stats`] with the counters of [`run`]. [`Stats::passes`] stays zero:
+/// it counts sweeps of [`run_with`], not stages. `options` turns single rules and laws off; the
+/// compile-time evaluation has no flag.
+///
+/// The fusion laws come first, so that δ measures and copies a body without the `Some` and the
+/// call. ζ runs only when one of them changed something: it removes the copies of the array and
+/// the index they bind, which would otherwise count a reference per read.
 ///
 /// δ keeps its contract and is not a different rule here; the only difference is that the module
 /// is monomorphic, so a callee with no set type parameters (an effect-polymorphic wrapper before
 /// it was copied) is eligible. The [`CoreFns`] map must be rebuilt for the monomorphic function
 /// ids, or the reserved bundled functions would become candidates; see the module's
 /// "After monomorphisation" section.
-pub(crate) fn delta_after_monomorphization(m: &mut Module, core_fns: &CoreFns) -> Stats {
-    let done = reduce::delta(m, core_fns);
-    check(m);
-    let evaluated = ceval::ceval(m);
-    check(m);
-    Stats {
-        delta: done.applied,
-        deopt: done.deopt,
-        ceval: evaluated,
-        ..Stats::default()
+///
+/// The group [`elementwise`] follows δ, which has copied the operations of a library into the
+/// function that chains them. The compile-time evaluation is last, so it also evaluates what the
+/// group leaves closed.
+pub(crate) fn after_monomorphization(
+    m: &mut Module,
+    core_fns: &CoreFns,
+    options: Options,
+) -> Stats {
+    let rules = options.rules;
+    let mut stats = fusion::after_monomorphization(m, core_fns, options.laws);
+    if !stats.is_empty() && rules.zeta {
+        let done = reduce::zeta(m);
+        stats.zeta += done.applied;
+        stats.deopt += done.deopt;
+        check(m);
     }
+    if rules.delta {
+        let done = reduce::delta(m, core_fns);
+        stats.delta += done.applied;
+        stats.deopt += done.deopt;
+        check(m);
+    }
+    stats.merge(elementwise::run(m, options));
+    check(m);
+    stats.ceval += ceval::ceval(m);
+    check(m);
+    stats
 }
 
 /// Applies `f` to the body of every function, with the module to allocate locals in.
@@ -790,6 +928,26 @@ mod tests {
         assert!(!total.is_empty());
     }
 
+    /// A run that only fuses reads of bytes changed something, so the fixed-point loop goes on.
+    #[test]
+    fn a_fused_read_of_a_byte_is_a_rewrite() {
+        let mut total = Stats::default();
+        for read in [
+            Stats {
+                bytes_option_or: 1,
+                ..Stats::default()
+            },
+            Stats {
+                bytes_get_match: 2,
+                ..Stats::default()
+            },
+        ] {
+            assert!(!read.is_empty(), "{read:?}");
+            total.merge(read);
+        }
+        assert_eq!((total.bytes_option_or, total.bytes_get_match), (1, 2));
+    }
+
     /// A deopt is not a rewrite: it does not make a run non-empty and it does not keep the
     /// fixed-point loop going.
     #[test]
@@ -820,7 +978,7 @@ mod tests {
     #[test]
     fn the_rule_flags_have_the_default_pipeline() {
         let all = Rules::all();
-        assert!(all.zeta && all.beta && all.eta && all.iota && all.delta);
+        assert!(all.zeta && all.beta && all.eta && all.iota && all.rebuild && all.delta);
         assert!(all.fold && all.algebra && all.bounds && all.cse);
 
         let none = Rules::none();
@@ -829,6 +987,7 @@ mod tests {
                 || none.beta
                 || none.eta
                 || none.iota
+                || none.rebuild
                 || none.delta
                 || none.fold
                 || none.algebra

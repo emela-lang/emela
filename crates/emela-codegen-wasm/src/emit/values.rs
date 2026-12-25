@@ -28,11 +28,9 @@
 //! - the result of a suspending function when it has more than one leaf: the trampoline reports it
 //!   through the runtime's one-word resume channel;
 //! - an element of `Cell` (its content is one word and is excluded with the type it contains);
-//! - an argument of a builtin or a runtime operation (except `Array.set`, whose value is boxed),
-//!   and a function value passed to a fiber operation (its thunk passes the result as one word,
-//!   selected by representation);
-//! - the element type of an array whose module uses `Array.map_range`, whose loop calls the
-//!   closure with one `em_word` result.
+//! - an argument of a builtin or a runtime operation (except `Array.set` and `Array.fill`, whose
+//!   value is boxed), and a function value passed to a fiber operation (its thunk passes the result
+//!   as one word, selected by representation).
 //!
 //! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
 //! keeps its boxed representation everywhere. The exclusion is a whole-module property: a type is
@@ -495,18 +493,17 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                         mark(a);
                     }
                 }
-                // The `map_range` loop calls the closure through a one-word result, so the
-                // element type keeps the boxed form (E2's inline form copies a box).
+                // The emitter boxes the value of `Array.fill`, so its type may stay by value.
+                Value::Builtin {
+                    op: Builtin::ArrayFill,
+                    ..
+                } => {}
+                // The `map_range` loop calls the closure with the signature of its layout and boxes
+                // the leaves it returns, so the element type may stay by value.
                 Value::Builtin {
                     op: Builtin::ArrayMapRange,
                     ..
-                } => {
-                    if let Some(d) = dst
-                        && let Type::Array(elem) = core.ty(f.vars[*d].ty)
-                    {
-                        mark_subtree(core, *elem, &mut out);
-                    }
-                }
+                } => {}
                 Value::Builtin { args, .. } => {
                     for a in args {
                         mark(a);
@@ -968,9 +965,8 @@ mod tests {
     }
 
     #[test]
-    fn a_value_mapped_into_an_array_keeps_the_box() {
-        // The `map_range` loop calls the closure through a one-word result, so the element type
-        // keeps the boxed form.
+    fn a_value_mapped_into_an_array_is_held_by_value() {
+        // The `map_range` loop boxes the leaves the closure returns.
         let mut core = emela_core::Module::new();
         let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
         let array = core.types.intern(Type::Array(rec));
@@ -990,7 +986,7 @@ mod tests {
                 },
             );
         });
-        assert_eq!(values.index(rec), None);
+        assert!(values.index(rec).is_some());
     }
 
     #[test]

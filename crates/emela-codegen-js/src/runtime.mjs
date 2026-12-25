@@ -1771,6 +1771,12 @@ export function $bytesGet(b, i) {
   return i >= 0 && i < b.length ? { $tag: 0, $0: b[i] } : $None;
 }
 
+// The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`: `d` has already been
+// evaluated. One comparison tests both ends: `>>> 0` makes a negative `i` larger than any size.
+export function $bytesGetOr(b, i, d) {
+  return (i >>> 0) < b.length ? b[i] : d;
+}
+
 // Both ends are clamped to 0 to the size; empty if `from` is not less than `to`.
 export function $bytesSlice(b, from, to) {
   const f = Math.min(Math.max(from, 0), b.length);
@@ -1843,6 +1849,14 @@ export function $hostUint64(v, message) {
 export function $arrayFromList(xs) {
   const out = [];
   for (let p = xs; p !== null; p = p.t) out.push(p.h);
+  return out;
+}
+
+// By `push`, as V8 looks for a hole at each read of an array that `new Array(n)` made, even a full
+// one.
+export function $arrayFill(value, count) {
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(value);
   return out;
 }
 

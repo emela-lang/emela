@@ -28,8 +28,9 @@
 //!
 //! # The boxed form
 //!
-//! A value of such a type still has to be a heap reference in three places: a list element, a
-//! closure environment slot, and the field of an enum value (`Some(body)`, `Any`). There the
+//! A value of such a type still has to be a heap reference in five places: a list element, a
+//! closure environment slot, the field of an enum value (`Some(body)`, `Any`), the slot of a
+//! state-machine frame, and the remembered value of a `const`. There the
 //! emitter boxes it: a heap object whose slots are the bytes of the struct, one 8-byte slot per 8
 //! bytes. Every field is exactly 8 bytes wide (a 32-bit scalar is padded) or a nested struct of
 //! 8-byte fields, so a box and a struct have the same layout, and boxing and unboxing are
@@ -41,9 +42,7 @@
 //! A type is held by value only if the whole program uses it in ways the emitter converts. The
 //! following keep the boxed representation for the type:
 //!
-//! - a value live across a suspension point: a state-machine frame slots values as words;
 //! - an argument of a fiber or runtime operation, or of a `Cell`;
-//! - the result of a `const fn`, whose cache is a word;
 //! - a type with a field that is not a scalar or such an aggregate (`String`, `List`, a
 //!   multi-variant enum, `Any`, …): that field is a reference.
 //!
@@ -317,29 +316,15 @@ impl<'m> Values<'m> {
 fn excluded(m: &Module) -> FxHashSet<TypeId> {
     let mut out = FxHashSet::default();
     for (_, f) in m.functions.iter() {
-        if f.constant {
-            out.insert(f.ret);
-        }
         let var = |v: &Operand, out: &mut FxHashSet<TypeId>| {
             if let Operand::Var(v) = v {
                 out.insert(f.vars[*v].ty);
             }
         };
         for (_, stmt) in f.stmts.iter() {
-            let Stmt::Let {
-                dst,
-                value,
-                on_suspend,
-                ..
-            } = stmt
-            else {
+            let Stmt::Let { dst, value, .. } = stmt else {
                 continue;
             };
-            if let Some(edge) = on_suspend {
-                for &v in &edge.saved {
-                    out.insert(f.vars[v].ty);
-                }
-            }
             // A word comes back from a fiber operation, a runtime operation, a suspension and a
             // suspending effect operation; none of them can hold a value.
             let word_result = matches!(

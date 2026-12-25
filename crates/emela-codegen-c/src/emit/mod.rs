@@ -32,6 +32,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::check::display_name;
 use crate::layout::Values;
 use crate::names;
+use crate::symbols::Symbols;
 use crate::writer::{Writer, call, init_list, param, signature};
 use crate::{CError, CErrorKind, COutput, RUNTIME_H_FILE};
 
@@ -85,7 +86,12 @@ impl Run {
     }
 }
 
-pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec<CError>> {
+pub(crate) fn emit(
+    m: &Module,
+    entry: &Run,
+    values: bool,
+    profiling: bool,
+) -> Result<COutput, Vec<CError>> {
     assert_eq!(
         m.stage,
         Stage::RefCounted,
@@ -108,6 +114,7 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         lits: FxHashMap::default(),
         nullary: FxHashMap::default(),
         closures: FxHashMap::default(),
+        inline: inline_functions(m),
         statics: Writer::new(),
         types: Writer::new(),
         host_protos: Writer::new(),
@@ -117,23 +124,25 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         consts: Vec::new(),
         error_shows: m.error_shows.iter().copied().collect(),
         errors: Vec::new(),
+        symbols: profiling.then(Symbols::default),
     };
     e.values.declare(&mut e.types);
     let mut protos = Writer::new();
     let mut bodies = Writer::new();
     for (id, f) in m.functions.iter() {
-        protos.static_proto(&e.signature(id, f, if f.constant { "_init" } else { "" }));
+        let machine = is_machine(f);
         if f.constant {
-            protos.static_proto(&e.signature(id, f, ""));
+            let sig = e.signature(id, f, "_init");
+            e.labelled_proto(&mut protos, id, "init", false, &sig);
         }
-        if is_machine(f) {
+        let sig = e.signature(id, f, "");
+        e.labelled_proto(&mut protos, id, "", f.constant || machine, &sig);
+        if machine {
+            let sig = e.machine_signature(id, f);
+            e.labelled_proto(&mut protos, id, "sm", false, &sig);
             let name = &e.fn_names[ix(id)];
-            protos.static_proto(&e.machine_signature(id, f));
-            protos.static_proto(&signature(
-                "em_word",
-                &format!("{name}_resume"),
-                ["em_ref", "em_word"],
-            ));
+            let sig = signature("em_word", &format!("{name}_resume"), ["em_ref", "em_word"]);
+            e.labelled_proto(&mut protos, id, "resume", true, &sig);
         }
     }
     for (id, f) in m.functions.iter() {
@@ -180,6 +189,7 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         main: out.finish(),
         bundled,
         host_files: e.host_files,
+        symbols: e.symbols.map(Symbols::finish).unwrap_or_default(),
     })
 }
 
@@ -213,6 +223,8 @@ struct Emitter<'m> {
     nullary: FxHashMap<usize, usize>,
     /// Static closure records without captures, by function.
     closures: FxHashMap<FnId, usize>,
+    /// The functions to mark `inline` ([`inline_functions`]).
+    inline: FxHashSet<FnId>,
     /// Descriptors, literals and other static data, in order of first use.
     statics: Writer,
     /// The declarations of the struct types, before every use.
@@ -227,6 +239,8 @@ struct Emitter<'m> {
     /// failure that reaches the entry.
     error_shows: FxHashMap<EnumId, FnId>,
     errors: Vec<CError>,
+    /// The symbols of the functions, in a profiling build.
+    symbols: Option<Symbols>,
 }
 
 /// Where a `yield` goes: the destination of the enclosing statement and the label after it.
@@ -279,8 +293,46 @@ struct Cx<'a> {
 /// goes.
 struct ResumePoint {
     state: u32,
-    saved: Vec<VarId>,
+    /// Each saved variable, and whether its type is held by value: then the frame's slot is a box.
+    saved: Vec<(VarId, bool)>,
     dst: Option<VarId>,
+}
+
+/// The most statements a function may have to be marked `inline`.
+const MAX_INLINE_STMTS: usize = 64;
+
+/// The functions to mark `inline`: small, without a loop, and called by a function that has one.
+///
+/// A step of a loop is often a helper of a few comparisons, each of which may stop the program. A
+/// C compiler counts those exits and leaves the helper as a call per element. The mark is a hint:
+/// the C compiler still decides, and the program means the same either way. Marking only what a
+/// loop may repeat keeps the code from growing where a call costs nothing noticeable.
+fn inline_functions(m: &Module) -> FxHashSet<FnId> {
+    let loops = |f: &Function| f.stmts.iter().any(|(_, s)| matches!(s, Stmt::Loop { .. }));
+    let small = |f: &Function| {
+        f.external.is_none()
+            && !f.constant
+            && !is_machine(f)
+            && f.stmts.len() <= MAX_INLINE_STMTS
+            && !loops(f)
+    };
+    m.functions
+        .iter()
+        .filter(|(_, f)| loops(f))
+        .flat_map(|(_, f)| f.stmts.iter())
+        .filter_map(|(_, s)| match s {
+            Stmt::Let {
+                value:
+                    Value::Call {
+                        callee: Callee::Direct(callee),
+                        ..
+                    },
+                ..
+            } => Some(*callee),
+            _ => None,
+        })
+        .filter(|&callee| small(&m.functions[callee]))
+        .collect()
 }
 
 /// Whether the function is emitted as a state machine: a suspending function with suspension
@@ -306,8 +358,18 @@ fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
         w.switch("em_fr->slots[1].i", |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
-                    for (i, &v) in r.saved.iter().enumerate() {
-                        w.assign(&var(v), &format!("em_fr->{}", slot(i + 3, f.vars[v].repr)));
+                    for (i, &(v, boxed)) in r.saved.iter().enumerate() {
+                        let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
+                        if boxed {
+                            // The frame owns the box; the struct is its bytes and owns nothing.
+                            w.stmt(&call(
+                                "em_unbox_value",
+                                [format!("&{}", var(v)), from.clone()],
+                            ));
+                            w.stmt(&call("em_drop", [from]));
+                        } else {
+                            w.assign(&var(v), &from);
+                        }
                     }
                     w.stmt("em_frame_free(em_fr)");
                     if let Some(d) = r.dst {
@@ -520,6 +582,25 @@ impl<'m> Emitter<'m> {
         ));
     }
 
+    /// The prototype `static SIG;` of a C function made for `id`, whose C name is that of `id`
+    /// with `_role` (nothing for an empty `role`). In a profiling build it has an assembler label
+    /// with the symbol of the function ([`Symbols::add`]). The label is on the prototype because a
+    /// function definition cannot have one.
+    fn labelled_proto(&mut self, out: &mut Writer, id: FnId, role: &str, wrapper: bool, sig: &str) {
+        let mut c_name = self.fn_names[ix(id)].clone();
+        if !role.is_empty() {
+            c_name = format!("{c_name}_{role}");
+        }
+        let symbol = self
+            .symbols
+            .as_mut()
+            .and_then(|s| s.add(&self.m.functions[id], c_name, role, wrapper));
+        match symbol {
+            Some(symbol) => out.static_proto(&format!("{sig} __asm__(\"{symbol}\")")),
+            None => out.static_proto(sig),
+        }
+    }
+
     /// `RET name(PARAMS)`.
     fn signature(&self, id: FnId, f: &Function, suffix: &str) -> String {
         let params = f
@@ -685,7 +766,7 @@ impl<'m> Emitter<'m> {
             })
             .collect();
         out.comment(&f.name);
-        out.static_func(&sig, |w| {
+        let write = |w: &mut Writer| {
             for (ct, v, init) in &locals {
                 w.decl(ct, v, Some(init));
             }
@@ -693,7 +774,12 @@ impl<'m> Emitter<'m> {
                 resume_dispatch(w, f, &cx.resumes);
             }
             w.append(cx.w);
-        });
+        };
+        if self.inline.contains(&id) {
+            out.inline_func(&sig, write);
+        } else {
+            out.static_func(&sig, write);
+        }
         if let Some(name) = &machine {
             self.machine_wrappers(out, id, f, name, ret);
         }
@@ -760,10 +846,10 @@ impl<'m> Emitter<'m> {
     /// The function a const's callers call: evaluates the body once and remembers the value or
     /// the defect (spec 5.6).
     fn const_wrapper(&mut self, out: &mut Writer, id: FnId, f: &Function, ret: CTy) {
-        let CTy::Scalar(ret) = ret else {
-            // A type held by value is never the result of a const fn (see `layout::excluded`).
-            self.internal(format!("the const fn {} returns a value", f.name));
-            return;
+        // A value is remembered as a box, whose bytes every reader copies out.
+        let (ret, value) = match ret {
+            CTy::Scalar(r) => (r, None),
+            CTy::Agg(i) => (Repr::Ref, Some((i, self.cty(ret).to_owned()))),
         };
         let n = ix(id);
         let name = &self.fn_names[n];
@@ -784,7 +870,25 @@ impl<'m> Emitter<'m> {
         let init = call(&format!("{name}_init"), [""; 0]);
         out.static_func(&self.signature(id, f, ""), |w| {
             w.decl("em_word", "w", None);
-            if ret == Repr::Void {
+            if let Some((i, c_ty)) = &value {
+                w.if_begin(&enter);
+                w.decl(c_ty, "ready", Some("{0}"));
+                w.if_("w.p != NULL", |w| {
+                    w.stmt(&call("em_unbox_value", ["&ready", "w.p"]));
+                    w.stmt(&call("em_drop", ["w.p"]));
+                });
+                w.ret(Some("ready"));
+                w.end();
+                w.decl(c_ty, "v", Some(&init));
+                w.assign("w.l", "0");
+                let boxed = self.box_of("v", *i);
+                w.if_("em_defect == NULL", |w| w.assign("w.p", &boxed));
+                w.stmt(&leave);
+                // `em_const_leave` keeps one reference and leaves the caller's: the box has no
+                // other owner here.
+                w.if_("w.p != NULL", |w| w.stmt(&call("em_drop", ["w.p"])));
+                w.ret(Some("v"));
+            } else if ret == Repr::Void {
                 w.if_return(&enter, None);
                 w.stmt(&init);
                 w.assign("w.l", "0");
@@ -1104,8 +1208,8 @@ impl<'m> Emitter<'m> {
         );
         cx.w.decl("em_ref", "fr", Some(&frame));
         for (i, &v) in edge.saved.iter().enumerate() {
-            let r = f.vars[v].repr;
-            cx.w.assign(&format!("fr->slots[{}]", i + 3), &word_of(r, &var(v)));
+            let w = self.word(f, &Operand::Var(v));
+            cx.w.assign(&format!("fr->slots[{}]", i + 3), &w);
         }
         cx.w.stmt("em_frame_push(fr)");
         cx.dummy_return();
@@ -1113,7 +1217,11 @@ impl<'m> Emitter<'m> {
         cx.w.label_at_margin(&format!("em_r{}", edge.state));
         cx.resumes.push(ResumePoint {
             state: edge.state,
-            saved: edge.saved.clone(),
+            saved: edge
+                .saved
+                .iter()
+                .map(|&v| (v, self.values.index(f.vars[v].ty).is_some()))
+                .collect(),
             dst,
         });
     }

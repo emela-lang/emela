@@ -18,19 +18,25 @@ to observable behaviour. Optimisation never appears in `spec/` as a guarantee.
 
 ```text
 Core IR (target-neutral, before monomorphisation)
-  1 reductions      β ζ η ι δ, constant folding, algebra
-  2 fusion          range / map / fold / filter, Option and Array.get, strings
-  3 loops           unswitching, removal of loop-invariant loop variables;
+  1 reductions      β ζ η ι δ, reuse of a matched value, constant folding,
+                    algebra
+  2 fusion          range / map / fold / filter over List and Array, Option
+                    and Array.get or Bytes.get, strings
+  3 loops           unswitching, removal of loop-invariant loop variables,
+                    split of a loop variable of numbers;
                     loop-invariant motion and induction variables are
                     reserved
   4 analyses        effects and defects, uses, call graph, ranges
 Monomorphic Core IR (after monomorphisation)
-  5 δ stage         one δ-only pass over the monomorphic copies: the rule of
-                    1 with the same budget, run where a callee that was
-                    effect-polymorphic before (a higher-order wrapper) is
+  5 δ stage         one pass over the monomorphic copies: the fusion of a
+                    match on Array.get, whose element type is concrete only
+                    here, with ζ for the bindings it leaves, and then δ, the
+                    rule of 1 with the same budget, run where a callee that
+                    was effect-polymorphic before (a higher-order wrapper) is
                     concrete. The CoreFns identity map is rebuilt through
                     Monomorphized::origins, so the reserved bundled functions
-                    stay calls. No other rule or fusion law runs here.
+                    stay calls. No other rule or fusion law runs here;
+                    compile-time evaluation (below) follows it.
 LIR (after lowering; heap passes after reference counting)
   5 LIR             analyses: escape, liveness, borrow, ownership;
                     passes: SRA of tuples, rc cleanup with the borrow
@@ -114,7 +120,9 @@ implements the operations with the targets' semantics and stops at anything else
 that reaches the host, a failure, a suspension, a defect, a `with` that has a release, a builtin it
 does not implement, or the end of the fuel. A stopped expression stays as it was, so behaviour does
 not change; only running time, code size and compile time do. Calls of self-recursive functions are
-remembered by their arguments within one evaluation, until a cell is made.
+remembered by their arguments within one evaluation, until a cell is made. An `Array.set` writes in
+place when nothing else holds the array, as at run time. A copy and an `Array.repeat` take fuel by
+their length.
 
 This moves work from run time to compile time, which the non-goals above exclude for runtime
 profiling and JIT but not for evaluation at compile time. The fuel bounds the cost: 10^8 steps in
@@ -135,6 +143,105 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
   keeping the order. 100,000 tasks in one `Task.map`: 3.66 s to 0.027 s on C and 3.3 s to 0.4 s on
   JS; 300,000 values through a `Queue`: 6.05 s to 0.01 s on C and 6.24 s to 0.15 s on JS.
 
+### Arrays without lists, boxes or options
+
+An `Array` is a function of its positions, so the traversals of the std become loops over a counter
+(`array_fold`, `array_filter`, `array_map`), and `Array.sort_by` merges between two arrays. None of
+them makes a `List`. The array of a `List.range` that only such a traversal reads is the counter
+itself. `Array.repeat` fills its array with a builtin, so it makes no `List` either.
+
+A fold that keeps the best element takes its accumulator apart and puts it together again for each
+element. A constructor of exactly the fields that an enclosing `match` bound is replaced by the
+matched value (`rebuild`), so only a better element allocates. The rule is limited to plain data:
+using the matched value keeps it alive, and a field that is an array would then be held twice, which
+turns an `Array.set` in place into a copy.
+
+When the accumulator is an enum of two variants that hold only numbers, such as
+`Option[(Int, Float)]`, the loop holds a flag and the numbers instead of the value, and makes the
+value once, when it ends (`split_vars`). What follows the choice of the next accumulator is copied
+into the branches that choose, within a budget. The accumulator has to start as a constructor: a
+loop that gets it as an argument keeps the value, because it would otherwise make a new one at each
+exit.
+
+Measured on folds of 200,000 elements (arm64, 200 runs, ms before and after): a running sum and
+count in an `Option` 400 to 22 on native, 410 to 24 on WASM and 270 to 39 on JS; the smallest of an
+`Option[(Int, Float)]` 92 to 41, 74 to 35 and 89 to 45. A fold that rarely replaces the value can
+lose. One that keeps a single `Float` goes from 16 to 20 on native with clang (arm64), and from 25 to
+73 with gcc (x86-64), which computes both outcomes instead of branching (16 with `-fno-if-conversion
+-fno-if-conversion2`). A nearest neighbour that matches on `Array.get` in the fold, over 1,000,000
+elements, goes from 106 to 177 on WASM (100 runs), where wasmtime keeps the number in a stack slot
+across iterations; it gains on native and JS.
+
+The JS backend starts a loop variable that is a Float as `+x` when no iteration needs it as an
+object (`held_as_numbers`), so that V8 holds it as a number instead of making an object for it in
+every iteration. An inner loop that passes nine of them on, 2,000,000 iterations: 56 ms to 34 ms
+(x86-64, Node 26). A loop that is entered once and runs long gains nothing: V8 compiles it from the
+middle, where it does not see the first value. A loop that ends can cost one object for each such
+variable, which it would have held already: a program whose loops nearly always end at their first
+test takes 1.2 to 1.5 times as long with one Float, and two to three times as long with eight.
+
+The C backend writes an element of an array in place without a call when the array is held once, and
+marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
+machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and
+by less than 0.01% with clang 21.
+
+A read of a `Bytes` makes no `Option` where the program takes it apart at once.
+`Option.or(Bytes.get(b, i), d)` is one read that gives `d` out of range (`bytes_option_or`). A
+`match` on `Bytes.get(b, i)` with the two arms `Some(x)` and `None`, without a guard, is a `match`
+on the read that gives -1 out of range (`bytes_get_match`): a byte is 0 to 255. `Bytes.decode_utf8`
+and the comparison of two `Bytes` read their bytes this way.
+
+On JS one shape loses: a loop over a long `Bytes` that reads with `Option.or` and makes nested
+records in each iteration. In the code that V8 compiles from the middle of such a loop it no longer
+removes the records, as in the same loop over an `Array`. Reading 10,000,000 bytes once goes from
+about 140 to 250 ms (x86-64, Node 26).
+
+### One loop for a chain of array operations
+
+A library that works on arrays makes a new array for each operation: `a.add(b.scale(k)).sub(c)` of
+vectors is three loops, and two of the three arrays live only until the next loop has read them. The
+group `opt::elementwise` of the Core IR makes it one loop. It runs once, after monomorphisation and
+δ reduction, because before them an element has a type parameter as its type and `x.add(y)` is a
+call of a trait function that may do anything.
+
+The law is `array_compose`: a loop that reads the array of another loop at its own position computes
+the element itself. Five small passes bring the program into the form the law looks for, each with a
+flag and a counter: names for the parts of a value (`flatten`), a field of a known record is its
+argument (`project`), copies (`copy`), bindings nothing reads (`dead`), and the test of an index
+that counts a loop over an array of the same size (`in_range`). The last one needs to know that two
+arrays have the same size. The analysis `sizes` learns that from the checks of the program itself,
+such as `if Array.size(x) != Array.size(y) { panic(…) }`. It assumes nothing about the types of a
+library.
+
+The preconditions keep the order of what a program can observe:
+
+- The element must be total. One that divides by an `Int`, or that still tests an index, stays in
+  its own loop, because its defect could otherwise come after another one.
+- The array between is read only at the position of the reader, and by `Array.size`. If a program
+  returns, captures or stores it, or two loops that stay two read it, it is built.
+- Nothing between the two loops may write an array. An `Array.set` writes in place when nothing else
+  refers to the array, and a later read by the moved element would turn the write into a copy.
+- Every operation on a `Float` is the one it was, on the same operands. The results are the same
+  bits.
+
+The element is moved, not copied, and the body of a composed loop has at most `MAX_COMPOSED_NODES`
+nodes. A function in which no loop is composed and no test removed is left as it was.
+
+Not done: a loop with an accumulator as the reader. `Array.fold` and a dot product still read an
+array that was built for them.
+
+Measured on `a.add(b.scale(k)).sub(c)` of vectors of `Float` that are generic over the element
+(arm64, clang, the best of five, ms before and after):
+
+| Elements, times | native | JS | WASM |
+|---|---|---|---|
+| 8, 2,000,000 | 472 to 126 | 221 to 91 | 699 to 202 |
+| 1,000, 40,000 | 561 to 119 | 532 to 218 | 1397 to 180 |
+| 100,000, 200 | 285 to 47 | 660 to 185 | 368 to 69 |
+
+The time the compiler takes does not change measurably for an array literal of 12,000 numbers, nor
+for a chain of 400 operations.
+
 ## Terms
 
 | Term | Meaning |
@@ -144,6 +251,8 @@ whose result depends on its input, or whose closed work exceeds the fuel, runs a
 | η reduction | `λx. f x` becomes `f` when `x` does not occur in `f` and the calling conventions agree. |
 | ι reduction | A `match` on a known constructor takes the matching arm and binds its fields. |
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
+| rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
+| split | A loop variable that is an enum of numbers is replaced by its tag and its fields. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
 | RC | Reference counting: `dup` and `drop` make ownership explicit; rc cleanup removes a pair that only borrows. |
@@ -176,11 +285,12 @@ changing behaviour is not.
 
 | Where | What |
 |---|---|
-| [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the δ-only stage after monomorphisation. |
-| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `delta`, `fold`, `algebra`, `bounds` and `cse`. |
+| [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
+| [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`; and the passes of the group `elementwise`: `flatten`, `project`, `copy`, `dead` and `in_range`. |
+| [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
-| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch and the removal of loop-invariant loop variables; LICM and induction variables are reserved. |
-| [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges. |
+| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers; LICM and induction variables are reserved. |
+| [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
 | [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse of a uniquely owned, same-constructor record, whose old reference fields it releases first (C4/PR-042) is opt-in, and record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |

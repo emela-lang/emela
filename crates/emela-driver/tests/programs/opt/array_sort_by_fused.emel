@@ -1,0 +1,40 @@
+# A pair for `Array.sort_by`: it makes the calls of `List.sort_by`, in the same order
+# (`array_sort_by_expanded.emel` sorts the list).
+import Std.Array.{Array}
+
+type Item(key: Float, at: Int)
+
+fn items(n: Int) -> List[Item] {
+  List.map(List.range(0, n), |i| {
+    r = (i * 7919 + 13) % 11
+    Item(key: if r == 3 { 0.0 / 0.0 } else if r == 5 { -0.0 } else { Float.from_int(r - 5) }, at: i)
+  })
+}
+
+# Not an order when a key is NaN: the result then depends on which calls are made.
+fn by_key(a: Item, b: Item) -> Ordering {
+  if a.key < b.key { Less } else if a.key > b.key { Greater } else { Equal }
+}
+
+fn sort_items(xs: List[Item], f: fn(Item, Item) -> Ordering) -> List[Item] {
+  Array.to_list(Array.sort_by(Array.from_list(xs), f))
+}
+
+fn check(n: Int) -> () {
+  # Shows each call of the comparison, so that the calls and their order are compared too.
+  sorted = sort_items(items(n), |a, b| {
+    if n < 8 { dbg((a.at, b.at)) } else { (0, 0) }
+    by_key(a, b)
+  })
+  dbg(List.map(sorted, |p| p.at))
+  ()
+}
+
+fn main() {
+  List.range(0, 20).each(check)
+  check(64)
+  check(65)
+  words = ["b", "a", "", "ab", "b", "c"]
+  dbg(Array.sort(Array.from_list(words)))
+  ()
+}

@@ -1098,6 +1098,10 @@ fn main() {
 "#,
     ),
     (
+        "float_loops",
+        include_str!("../../emela-codegen-c/tests/programs/float_loops.emel"),
+    ),
+    (
         "floats",
         r#"
 fn parse(s: String) -> String {
@@ -1287,6 +1291,10 @@ fn main() {
         include_str!("../../emela-codegen-c/tests/programs/bytes.emel"),
     ),
     (
+        "bytes_get",
+        include_str!("../../emela-codegen-c/tests/programs/bytes_get.emel"),
+    ),
+    (
         "bytes_hex_defect",
         include_str!("../../emela-codegen-c/tests/programs/bytes_hex_defect.emel"),
     ),
@@ -1311,6 +1319,10 @@ fn main() {
     (
         "array",
         include_str!("../../emela-codegen-c/tests/programs/array.emel"),
+    ),
+    (
+        "array_repeat",
+        include_str!("../../emela-codegen-c/tests/programs/array_repeat.emel"),
     ),
     (
         "array_set_defect",

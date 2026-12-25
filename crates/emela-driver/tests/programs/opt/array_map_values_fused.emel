@@ -1,0 +1,28 @@
+# A pair for `array_map` with record elements that are held by value on the native and WASM
+# targets: every leaf type, a record in a record, and a record mapped to itself.
+import Std.Array.{Array}
+
+type Leaf(on: Bool, n: Int, big: Int64, x: Float)
+type Pair(a: Leaf, k: Int, b: Leaf)
+
+fn leaf(i: Int) -> Leaf {
+  Leaf(on: i % 2 == 0, n: i, big: Int64.from_int(i) * Int64.from_int(1000000), x: Float.from_int(i) / 4.0)
+}
+fn pair(i: Int) -> Pair { Pair(a: leaf(i), k: 0 - i, b: leaf(i + 1)) }
+fn swap(p: Pair) -> Pair { Pair(a: p.b, k: p.k * 2, b: p.a) }
+
+fn leaves(a: Array[Int]) -> Array[Leaf] { Array.map(a, leaf) }
+fn pairs(a: Array[Int]) -> Array[Pair] { Array.map(a, pair) }
+fn swapped(a: Array[Pair]) -> Array[Pair] { Array.map(a, swap) }
+
+fn show(l: Leaf) -> String { "#{l.on} #{l.n} #{l.big} #{l.x}" }
+
+fn main() {
+  a = Array.from_list([3, 0, -7])
+  dbg(Array.map(leaves(a), show))
+  ps = pairs(a)
+  dbg(Array.map(swapped(swapped(ps)), |p| "#{show(p.a)} | #{p.k} | #{show(p.b)}"))
+  dbg(Array.map(swapped(ps), |p| show(p.a)))
+  dbg(Array.size(pairs(Array.from_list([]))))
+  ()
+}

@@ -1,0 +1,212 @@
+# Reads of one byte, `Bytes.get(b, i)`, that a `match` or `Option.or` takes apart at once: the Core
+# IR fusions `bytes_get_match` and `bytes_option_or` make them reads without the `Option`. The
+# shapes they leave alone are here too. The tests run this on JS and C (with the leak check) and on
+# WASM.
+import Std.Bytes.{Bytes}
+import Std.State.{State}
+
+const TEXT: Bytes = Bytes.encode_utf8("abc")
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+handler Console: Log {
+  fn log(msg) {
+    dbg(msg)
+    ()
+  }
+}
+
+error OutOfBytes(at: Int)
+
+# The fused shapes: the two arms in either order, a `Some` whose byte is not read, and `Option.or`.
+fn some_first(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None    -> -1
+  }
+}
+
+fn none_first(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) match {
+    None    -> -1
+    Some(x) -> x * 2
+  }
+}
+
+fn present(b: Bytes, i: Int) -> Bool {
+  Bytes.get(b, i) match {
+    Some(_) -> True
+    None    -> False
+  }
+}
+
+fn or_zero(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i).or(0)
+}
+
+# A read whose index is a read, and a default that is one.
+fn nested(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, Bytes.get(b, i).or(0) - 97) match {
+    Some(x) -> Bytes.get(b, x - 98).or(Bytes.get(b, 0).or(9))
+    None    -> Bytes.get(b, 1).or(8)
+  }
+}
+
+# An arm that fails.
+fn byte(b: Bytes, i: Int) -> Int fails OutOfBytes {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None    -> fail OutOfBytes(i)
+  }
+}
+
+fn sum(b: Bytes, i: Int, acc: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> sum(b, i + 1, acc + x)
+    None    -> acc
+  }
+}
+
+# The bytes are captured, and made by the expression that is read.
+fn all(b: Bytes) -> List[Int] {
+  List.range(-1, 4).map(|i| Bytes.get(b, i).or(-1))
+}
+
+fn after_text(n: Int) -> Int {
+  Bytes.get(Bytes.concat([TEXT, Bytes.encode_utf8("#{n}")]), 3).or(0)
+}
+
+# The bytes are still used after the read.
+fn split(b: Bytes, i: Int) -> (Int, List[Int]) {
+  first = Bytes.get(b, i).or(0)
+  (first, Bytes.to_list(Bytes.slice(b, i + 1, Bytes.size(b))))
+}
+
+# Shapes the fusions leave alone: a guard, a literal pattern, a bound read, and a user's `or`.
+fn guarded(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) where x > 97 -> x
+    Some(_)              -> 1
+    None                 -> 0
+  }
+}
+
+fn literal(b: Bytes, i: Int) -> String {
+  Bytes.get(b, i) match {
+    Some(97) -> "a"
+    Some(x)  -> "#{x}"
+    _        -> "none"
+  }
+}
+
+fn bound(b: Bytes, i: Int) -> Int {
+  read = Bytes.get(b, i)
+  twice = read.or(-7) * 2
+  read match {
+    Some(x) -> x + twice
+    None    -> twice
+  }
+}
+
+fn or(x: Option[Int], d: Int) -> Int {
+  x match {
+    Some(v) -> v + 1000
+    None    -> d
+  }
+}
+
+fn users_or(b: Bytes, i: Int) -> Int {
+  or(Bytes.get(b, i), 5)
+}
+
+# Arms that are functions, of which one may fail: a call of the chosen one looks for the failure.
+fn failing() -> Int fails OutOfBytes uses { State[Int] } {
+  fail OutOfBytes(3)
+}
+
+fn current() -> Int uses { State[Int] } {
+  state <- State[Int]
+  state.get()
+}
+
+fn chosen(b: Bytes, i: Int) -> (Int, Int) fails OutOfBytes {
+  result = State.run(
+    5,
+    Bytes.get(b, i) match {
+      Some(_) -> failing
+      None    -> current
+    },
+  )
+  dbg("no failure")
+  result
+}
+
+# The bytes, the index and the default are evaluated once each, in that order, and the default also
+# when the index is in range.
+fn traced(name: String, x: Int) -> Int uses { Log } {
+  log <- Log
+  log.log("#{name} #{x}")
+  x
+}
+
+fn opened(b: Bytes) -> Bytes uses { Log } {
+  log <- Log
+  log.log("bytes")
+  b
+}
+
+fn traced_or(b: Bytes, i: Int) -> Int uses { Log } {
+  Bytes.get(opened(b), traced("index", i)).or(traced("default", 40)) + traced("after", 1)
+}
+
+fn traced_match(b: Bytes, i: Int) -> Int uses { Log } {
+  Bytes.get(opened(b), traced("index", i)) match {
+    Some(x) -> traced("some", x)
+    None    -> traced("none", -1)
+  }
+}
+
+# The comparison of two `Bytes` in the std reads both this way.
+fn orders(all: List[Bytes]) -> List[List[Ordering]] {
+  all.map(|a| all.map(|b| Ord.compare(a, b)))
+}
+
+fn main() {
+  limits = Bytes.from_list([0, 127, 128, 255]).or(Bytes.empty())
+  dbg(List.map([-2147483647 - 1, -1, 0, 1, 2, 3, 4, 2147483647], |i| some_first(limits, i)))
+  dbg(List.map([-1, 0, 2, 3], |i| none_first(TEXT, i)))
+  dbg(List.map([-1, 0, 2, 3], |i| present(TEXT, i)))
+  dbg(List.map([-1, 0, 2, 3], |i| or_zero(TEXT, i)))
+  dbg([some_first(Bytes.empty(), 0), or_zero(Bytes.empty(), 0)])
+  dbg(List.map([0, 1, 2, 3], |i| nested(TEXT, i)))
+  dbg(byte(TEXT, 1) escape { OutOfBytes(at) -> -at })
+  dbg(byte(TEXT, 7) escape { OutOfBytes(at) -> -at })
+  dbg(sum(limits, 0, 0))
+  dbg(all(TEXT))
+  dbg([after_text(1), after_text(23)])
+  dbg(split(TEXT, 0))
+  dbg(split(TEXT, 5))
+
+  dbg([guarded(TEXT, 0), guarded(TEXT, 1), guarded(TEXT, 9)])
+  dbg([literal(TEXT, 0), literal(TEXT, 1), literal(TEXT, 9)])
+  dbg([bound(TEXT, 1), bound(TEXT, 9)])
+  dbg([users_or(TEXT, 1), users_or(TEXT, 9)])
+  dbg(chosen(TEXT, 0) escape { OutOfBytes(at) -> (-at, -at) })
+  dbg(chosen(TEXT, 9) escape { OutOfBytes(at) -> (-at, -at) })
+
+  # In ascending order: the end comes before a byte of 0, and the bytes are unsigned.
+  ascending = ["", "00", "0000", "01", "7f", "80", "ff", "ff00"].map(|hex| {
+    Bytes.from_hex(hex).or(Bytes.empty())
+  })
+  dbg(orders(ascending))
+
+  with Console {
+    dbg(traced_or(TEXT, 1))
+    dbg(traced_or(TEXT, 3))
+    dbg(traced_match(TEXT, 2))
+    dbg(traced_match(TEXT, -5))
+  }
+  ()
+}
