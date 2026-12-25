@@ -1019,18 +1019,17 @@ impl<'a> Verifier<'a> {
                     }
                 }
             }
-            // `generator: Generator[Y, I, A]`, `input: I`.
-            FiberOp::GeneratorNext => {
-                if let (Some(g), Some(&input)) = (first, tys.get(1)) {
-                    let i = self.t.enum_arg(g, 1);
-                    self.expect(input, i, "input");
-                }
-            }
-            // `generator: Yield[Y, I]`, `value: Y`.
-            FiberOp::Yield => {
-                if let (Some(g), Some(&value)) = (first, tys.get(1)) {
-                    let y = self.t.enum_arg(g, 0);
-                    self.expect(value, y, "value");
+            // `run: fn() -> ()` and `changed: fn() -> ()` without the evidence table.
+            FiberOp::Begin => {
+                for &f in tys.iter().skip(2) {
+                    let ok = match self.t.ty(f) {
+                        Type::Fn(f) => f.params.is_empty() && !f.ev && f.ret == TypeId::UNIT,
+                        _ => false,
+                    };
+                    if !ok {
+                        let message = format!("fiber#begin with a {}", self.name(f));
+                        self.error(message);
+                    }
                 }
             }
             // `f: fn() -> A` without the evidence table.

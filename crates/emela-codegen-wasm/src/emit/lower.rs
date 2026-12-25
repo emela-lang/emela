@@ -1078,11 +1078,9 @@ impl Builder<'_> {
                 ins.call(f);
             }
             // Rejected before emission (`check.rs`).
-            FiberOp::Generator
-            | FiberOp::GeneratorNext
-            | FiberOp::GeneratorResult { .. }
-            | FiberOp::Yield
-            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
+            FiberOp::Begin | FiberOp::Resume | FiberOp::Close => {
+                unreachable!("generators are not supported")
+            }
             // A group in a function that does not suspend needs a run of its own, which this runtime does not have yet. Joining a task
             // in place would unwind the program as interrupted instead.
             FiberOp::Scope { .. } if !cx.f.suspends => {

@@ -15,13 +15,10 @@
 //!   }
 //! ```
 //!
-//! The object of a Queue or a Semaphore is a value of the runtime written in Emela
-//! (`Rootstock.Runtime`), and its operations are direct calls of the functions there
-//! ([`Lowerer::runtime_call`]). The objects of `Std.Generator` are made and used by concurrency
-//! operations of the Core IR (`fiber#generator`), and typed as opaque external types
-//! (`EnumDef::external`), so that the values that pass through them keep their types.
+//! The object is a value of the runtime written in Emela (`Rootstock.Runtime`), and its operations
+//! are direct calls of the functions there ([`Lowerer::runtime_call`]).
 //!
-//! Their releases do nothing: a task that can use the capability is in a group whose with is
+//! The releases of a Queue and a Semaphore do nothing: a task that can use the capability is in a group whose with is
 //! inside the with of the item, so none is left when it ends.
 //!
 //! The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
@@ -39,8 +36,7 @@ use emela_resolve::hir::{DefId, DefModule, Item};
 
 use super::Lowerer;
 use crate::ir::{
-    Arm, Callee, CtorRef, EffectId, EnumDef, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type,
-    TypeId,
+    Arm, Callee, CtorRef, EffectId, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
 };
 
 /// The name of the operation that returns the runtime object (`Lowerer::cell_op`). It cannot
@@ -106,34 +102,22 @@ impl Lowerer<'_> {
         args: &[TypeId],
     ) -> Option<OpDef> {
         let name = match display? {
-            shown @ ("<queue>" | "<semaphore>") => {
-                let name = if shown == "<queue>" {
-                    "Queue"
-                } else {
-                    "Semaphore"
-                };
-                let object = self.runtime_defs(name);
-                let object = object.filter_map(|def| self.enums.get(def)).next();
-                let object =
-                    *object.unwrap_or_else(|| panic!("no type {name} in Rootstock.Runtime"));
-                let ty = self.module.enum_type(object, args.to_vec());
-                return Some(OpDef::new(CELL_OP, Vec::new(), ty));
-            }
-            // Y, I and A: the E of the effect is not in the types of the runtime object.
-            "<generator>" => {
-                let ty = self.runtime_cell("Std.Generator.Generator", args[..3].to_vec());
-                return Some(OpDef::new(CELL_OP, Vec::new(), ty));
-            }
-            "<yield>" => "Std.Generator.Yield",
+            "<queue>" => "Queue",
+            "<semaphore>" => "Semaphore",
+            "<generator>" => "Generator",
+            "<yield>" => "Yields",
             _ => return None,
         };
-        let ty = self.runtime_cell(name, args.to_vec());
+        let object = self.runtime_defs(name);
+        let object = object.filter_map(|def| self.enums.get(def)).next();
+        let object = *object.unwrap_or_else(|| panic!("no type {name} in Rootstock.Runtime"));
+        let ty = self.module.enum_type(object, args.to_vec());
         Some(OpDef::new(CELL_OP, Vec::new(), ty))
     }
 
     /// The handler value of the built-in handler `handler`, which provides `effect`, made with the
     /// arguments of its init (`args`). The value binds the runtime object it makes, which the notes
-    /// of an exhaustion call `shown` (`FiberOp::Label`). `None` for a built-in handler this
+    /// of an exhaustion call `shown` (`FiberOp::Owner`). `None` for a built-in handler this
     /// lowering does not know.
     pub(super) fn builtin_handler(
         &mut self,
@@ -151,31 +135,20 @@ impl Lowerer<'_> {
             Some(function) => (true, function),
             None => (false, shown.to_owned()),
         };
-        let make = match which {
-            Builtin::Queue | Builtin::Semaphore => {
-                let init = if which == Builtin::Queue {
-                    "queue"
-                } else {
-                    "semaphore"
-                };
-                let owner = Expr::Fiber {
-                    op: FiberOp::Owner { std },
-                    args: vec![Expr::Lit(Lit::String(shown))],
-                };
-                let args = std::iter::once(owner).chain(args).collect();
-                return Some(Expr::Let {
-                    var: cell,
-                    value: Box::new(self.runtime_call(init, cell_ty, args)),
-                    body: Box::new(handler),
-                });
-            }
-            Builtin::Generator => FiberOp::Generator,
+        let init = match which {
+            Builtin::Queue => "queue",
+            Builtin::Semaphore => "semaphore",
+            Builtin::Generator => "generator",
             Builtin::Yield => return None,
         };
-        let handler = self.labelled(cell, std, shown, handler);
+        let owner = Expr::Fiber {
+            op: FiberOp::Owner { std },
+            args: vec![Expr::Lit(Lit::String(shown))],
+        };
+        let args = std::iter::once(owner).chain(args).collect();
         Some(Expr::Let {
             var: cell,
-            value: Box::new(Expr::Fiber { op: make, args }),
+            value: Box::new(self.runtime_call(init, cell_ty, args)),
             body: Box::new(handler),
         })
     }
@@ -192,7 +165,18 @@ impl Lowerer<'_> {
 
     /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
     /// the runtime object of type `cell_ty`.
-    fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
+    pub(super) fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
+        self.runtime_call_marked(name, cell_ty, args, false)
+    }
+
+    /// [`Self::runtime_call`] of a function that may fail, if `fails`.
+    fn runtime_call_marked(
+        &mut self,
+        name: &str,
+        cell_ty: TypeId,
+        args: Vec<Expr>,
+        fails: bool,
+    ) -> Expr {
         let def = self.runtime_defs(name).next();
         let def = def.unwrap_or_else(|| panic!("no fn {name} in Rootstock.Runtime"));
         let f = self.fn_id(def, 0);
@@ -200,7 +184,7 @@ impl Lowerer<'_> {
             Type::Enum(_, args) => args.clone(),
             _ => Vec::new(),
         };
-        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
+        super::generic_call(super::direct_marked(&self.module, f, args, fails), &ty_args)
     }
 
     /// `rest` after `FiberOp::Label` of `object`.
@@ -364,7 +348,6 @@ impl Lowerer<'_> {
     ) -> Option<Expr> {
         let c = || Expr::Var(cell);
         let p = |i: usize| Expr::Var(params[i]);
-        let fiber = |op: FiberOp, args: Vec<Expr>| Expr::Fiber { op, args };
         let cell_ty = self.module.locals[cell].ty;
         Some(match (which, op.name.as_str()) {
             (_, CELL_OP) => c(),
@@ -423,8 +406,11 @@ impl Lowerer<'_> {
                     else_: Box::new(fail(none)),
                 }
             }
-            (Builtin::Generator, "next") => self.next_value(op, cell, params[0])?,
-            (Builtin::Yield, "yield") => fiber(FiberOp::Yield, vec![c(), p(0)]),
+            (Builtin::Generator, "next") => {
+                let args = vec![c(), p(0)];
+                self.runtime_call_marked("next", cell_ty, args, op.fails)
+            }
+            (Builtin::Yield, "yield") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
             _ => return None,
         })
     }
@@ -487,27 +473,6 @@ impl Lowerer<'_> {
             suspends: suspend,
         };
         Some(Expr::Tuple(vec![value, release]))
-    }
-
-    /// The opaque type of the runtime object of a built-in handler. Added once per module.
-    fn runtime_cell(&mut self, name: &str, args: Vec<TypeId>) -> TypeId {
-        let found = self
-            .module
-            .enums
-            .iter()
-            .find(|(_, e)| e.external && e.name == name)
-            .map(|(id, _)| id);
-        let id = match found {
-            Some(id) => id,
-            None => self.module.add_enum(EnumDef {
-                name: name.to_owned(),
-                params: args.len(),
-                variants: Vec::new(),
-                error: false,
-                external: true,
-            }),
-        };
-        self.module.enum_type(id, args)
     }
 
     /// The constructor `name` (of an error or of an enum) of the bundled module `module`.

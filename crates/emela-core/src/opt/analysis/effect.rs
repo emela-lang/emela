@@ -790,7 +790,6 @@ fn fiber_may_defect(op: FiberOp) -> bool {
         op,
         FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
-            | FiberOp::Generator
             | FiberOp::Owner { .. }
             | FiberOp::Waiter
             | FiberOp::Wake
@@ -804,8 +803,8 @@ fn fiber_waits(op: FiberOp) -> bool {
         FiberOp::Scope { .. }
             | FiberOp::Join
             | FiberOp::Attempt { .. }
-            | FiberOp::GeneratorNext
-            | FiberOp::Yield
-            | FiberOp::GeneratorClose
+            | FiberOp::Begin
+            | FiberOp::Resume
+            | FiberOp::Close
     )
 }

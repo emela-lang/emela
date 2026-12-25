@@ -236,6 +236,10 @@ mod tests {
         ("Rootstock.Kernel", "checkpoint"),
         ("Rootstock.Kernel", "wait"),
         ("Rootstock.Kernel", "wake"),
+        ("Rootstock.Kernel", "begin"),
+        ("Rootstock.Kernel", "resume"),
+        ("Rootstock.Kernel", "close"),
+        ("Rootstock.Kernel", "attempt"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number

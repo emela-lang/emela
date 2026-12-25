@@ -4726,7 +4726,7 @@ em_word em_fiber_join(em_ref h, int32_t repr) {
 
 /* ---- Exit.attempt (spec 11.5) ---- */
 
-static em_ref em_attempt_finish(int32_t repr, em_input in) {
+static em_ref em_attempt_finish(int32_t repr, bool keep, em_input in) {
   em_word v;
   switch (in.mode) {
     case EM_THROW:
@@ -4734,8 +4734,9 @@ static em_ref em_attempt_finish(int32_t repr, em_input in) {
         em_defect = in.value.p;
         return NULL;
       }
-      /* The program goes on, so raising it again later is an ordinary defect. */
-      if ((in.value.p->hdr.u.h.aux & EM_AUX_GLOBAL) != 0) in.value.p->hdr.u.h.aux &= ~EM_AUX_GLOBAL;
+      /* The program goes on, so raising it again later is an ordinary defect, but with `keep`
+       * (`Kernel.attempt`). */
+      if (!keep && (in.value.p->hdr.u.h.aux & EM_AUX_GLOBAL) != 0) in.value.p->hdr.u.h.aux &= ~EM_AUX_GLOBAL;
       v.p = em_cause_new(EM_CAUSE_DIE, in.value.p);
       return em_exit_new(1, v, true);
     case EM_FAIL:
@@ -4748,22 +4749,23 @@ static em_ref em_attempt_finish(int32_t repr, em_input in) {
 
 static em_word em_attempt_resume(em_ref fr, em_word in) {
   int32_t repr = fr->slots[3].i;
+  bool keep = fr->slots[1].i != 0;
   em_frame_free(fr);
   em_word out;
-  out.p = em_attempt_finish(repr, em_input_taken(in, repr == EM_REPR_REF));
+  out.p = em_attempt_finish(repr, keep, em_input_taken(in, repr == EM_REPR_REF));
   return out;
 }
 
-em_ref em_fiber_attempt(em_ref fn, int32_t repr) {
+em_ref em_fiber_attempt(em_ref fn, int32_t repr, bool keep) {
   em_word out = em_call0(fn, repr);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_desc_attempt, em_attempt_resume, 0, 1);
+    em_ref fr = em_frame_new(&em_desc_attempt, em_attempt_resume, keep, 1);
     fr->slots[3].l = 0;
     fr->slots[3].i = repr;
     em_frame_push(fr);
     return NULL;
   }
-  return em_attempt_finish(repr, em_input_taken(out, repr == EM_REPR_REF));
+  return em_attempt_finish(repr, keep, em_input_taken(out, repr == EM_REPR_REF));
 }
 
 /* ---- The begin and the end of a with (`$withBegin`, `$withEnd`) ---- */

@@ -62,7 +62,8 @@ use crate::ir::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FiberFn {
     Join,
-    Attempt,
+    /// With `true`, `Rootstock.Kernel.attempt` (`FiberOp::Attempt::keep`).
+    Attempt(bool),
     CauseKind,
     CauseToString,
     CauseRaise,
@@ -77,7 +78,8 @@ impl FiberFn {
     pub(super) fn lookup(module: &str, name: &str) -> Option<FiberFn> {
         Some(match (module, name) {
             ("Std.Task", "join") => FiberFn::Join,
-            ("Std.Exit", "attempt") => FiberFn::Attempt,
+            ("Std.Exit", "attempt") => FiberFn::Attempt(false),
+            ("Rootstock.Kernel", "attempt") => FiberFn::Attempt(true),
             ("Std.Cause", "kind") => FiberFn::CauseKind,
             ("Std.Cause", "to_string") => FiberFn::CauseToString,
             ("Std.Cause", "raise") => FiberFn::CauseRaise,
@@ -85,6 +87,9 @@ impl FiberFn {
             ("Rootstock.Kernel", "checkpoint") => FiberFn::Kernel(FiberOp::Checkpoint),
             ("Rootstock.Kernel", "wait") => FiberFn::Kernel(FiberOp::Wait),
             ("Rootstock.Kernel", "wake") => FiberFn::Kernel(FiberOp::Wake),
+            ("Rootstock.Kernel", "begin") => FiberFn::Kernel(FiberOp::Begin),
+            ("Rootstock.Kernel", "resume") => FiberFn::Kernel(FiberOp::Resume),
+            ("Rootstock.Kernel", "close") => FiberFn::Kernel(FiberOp::Close),
             ("Rootstock.Kernel", "cell") => FiberFn::Cell(Builtin::CellNew),
             ("Rootstock.Kernel", "read") => FiberFn::Cell(Builtin::CellGet),
             ("Rootstock.Kernel", "write") => FiberFn::Cell(Builtin::CellSet),
@@ -194,45 +199,56 @@ impl StartCall {
     }
 }
 
-/// What is needed to lower `Exit.attempt(f)` and `Kernel.wait(…, f)`, whose last argument is a
-/// function that the runtime calls. If `f`'s R needs a table, `f` is wrapped in a parameterless
-/// function that calls it with the current table (the runtime calls `f` with no arguments).
+/// What is needed to lower `Exit.attempt(f)` and the operations of `Rootstock.Kernel` whose last
+/// arguments are functions that the runtime calls. If the R of such a function needs a table, it is
+/// wrapped in a parameterless function that calls it with the current table (the runtime calls it
+/// with no arguments).
 pub(super) struct AttemptCall {
     op: FiberOp,
-    f_call: Call,
-    /// The current evidence table to pass to `f`; `None` if it needs none.
+    /// The last arguments.
+    fns: Vec<FnArg>,
+}
+
+/// A function that the runtime calls.
+struct FnArg {
+    call: Call,
+    /// The current evidence table to pass to it; `None` if it needs none.
     ev: Option<Expr>,
-    /// The type of `f` wrapped in a parameterless function.
+    /// Its type wrapped in a parameterless function.
     wrapped_ty: TypeId,
     f: Local,
 }
 
 impl AttemptCall {
-    /// `args` before the function are variables, literals or fields of variables (the calls in
-    /// `Rootstock.Runtime`), so it does not matter that the function is evaluated first.
+    /// `args` before the functions, and functions that need no table, are variables, literals,
+    /// lambdas or fields of variables, or a call of no effect (the calls in `Rootstock.Runtime`), so
+    /// it does not matter that the functions are evaluated first.
     pub(super) fn apply(self, mut args: Vec<Expr>) -> Expr {
-        let op = self.op;
-        let Some(ev) = self.ev else {
-            return Expr::Fiber { op, args };
-        };
-        let f = args.pop().expect("an operation that takes a function");
-        let wrapped = Expr::Lambda {
-            params: Vec::new(),
-            ty: self.wrapped_ty,
-            body: Box::new(Expr::Call {
-                callee: Callee::Indirect(Box::new(Expr::Var(self.f))),
-                args: vec![ev],
-                fails: self.f_call.fails,
-                suspends: self.f_call.suspends,
-            }),
-            suspends: self.f_call.suspends,
-        };
-        args.push(wrapped);
-        Expr::Let {
-            var: self.f,
-            value: Box::new(f),
-            body: Box::new(Expr::Fiber { op, args }),
+        let mut lets = Vec::new();
+        let first = args.len() - self.fns.len();
+        for (arg, f) in args[first..].iter_mut().zip(self.fns) {
+            let Some(ev) = f.ev else { continue };
+            let wrapped = Expr::Lambda {
+                params: Vec::new(),
+                ty: f.wrapped_ty,
+                body: Box::new(Expr::Call {
+                    callee: Callee::Indirect(Box::new(Expr::Var(f.f))),
+                    args: vec![ev],
+                    fails: f.call.fails,
+                    suspends: f.call.suspends,
+                }),
+                suspends: f.call.suspends,
+            };
+            lets.push((f.f, std::mem::replace(arg, wrapped)));
         }
+        let op = Expr::Fiber { op: self.op, args };
+        lets.into_iter()
+            .rev()
+            .fold(op, |body, (var, value)| Expr::Let {
+                var,
+                value: Box::new(value),
+                body: Box::new(body),
+            })
     }
 }
 
@@ -273,33 +289,36 @@ impl Lowerer<'_> {
                 };
                 Some(Ok(Target::Builtin { op, ty_args }))
             }
-            FiberFn::Kernel(op) if op != FiberOp::Wait => simple(op),
-            FiberFn::Attempt | FiberFn::Kernel(_) => {
-                let Some(f_ty) = fn_ty.params.last() else {
-                    return Some(Err(self.unsupported(&data.name, span)));
-                };
-                let f_call = Call {
-                    fails: matches!(f_ty, Ty::Fn(f) if !f.fails.is_empty()),
-                    suspends: self.ty_suspends(f_ty),
-                };
-                let op = match (which, self.ret_enum(&fn_ty)) {
-                    (FiberFn::Kernel(op), _) => op,
-                    (_, Some(exit)) => FiberOp::Attempt {
+            FiberFn::Kernel(op) if !matches!(op, FiberOp::Wait | FiberOp::Begin) => simple(op),
+            FiberFn::Attempt(_) | FiberFn::Kernel(_) => {
+                let mut fns = Vec::new();
+                for ty in &fn_ty.params {
+                    let Ty::Fn(f) = ty else { continue };
+                    let call = Call {
+                        fails: !f.fails.is_empty(),
+                        suspends: self.ty_suspends(ty),
+                    };
+                    let ev = self.ty_takes_ev(ty).then(|| self.ev_arg());
+                    let wrapped_ty = self.wrapped_ty(ty, Vec::new(), call);
+                    let ir_ty = self.ty(ty);
+                    let f = self.module.local("f", ir_ty);
+                    fns.push(FnArg {
+                        call,
+                        ev,
+                        wrapped_ty,
+                        f,
+                    });
+                }
+                let op = match (which, fns.first(), self.ret_enum(&fn_ty)) {
+                    (FiberFn::Kernel(op), ..) => op,
+                    (FiberFn::Attempt(keep), Some(f), Some(exit)) => FiberOp::Attempt {
                         exit,
-                        suspends: f_call.suspends,
+                        suspends: f.call.suspends,
+                        keep,
                     },
                     _ => return Some(Err(self.unsupported("Exit.attempt", span))),
                 };
-                let ev = self.ty_takes_ev(f_ty).then(|| self.ev_arg());
-                let wrapped_ty = self.wrapped_ty(f_ty, Vec::new(), f_call);
-                let f_ty = self.ty(f_ty);
-                Some(Ok(Target::Attempt(Box::new(AttemptCall {
-                    op,
-                    f_call,
-                    ev,
-                    wrapped_ty,
-                    f: self.module.local("f", f_ty),
-                }))))
+                Some(Ok(Target::Attempt(Box::new(AttemptCall { op, fns }))))
             }
         }
     }
@@ -493,6 +512,7 @@ impl Lowerer<'_> {
                         op: FiberOp::Attempt {
                             exit,
                             suspends: true,
+                            keep: false,
                         },
                         args: vec![Expr::Lambda {
                             params: Vec::new(),

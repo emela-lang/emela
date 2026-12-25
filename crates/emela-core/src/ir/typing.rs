@@ -183,12 +183,9 @@ impl<'a> Typer<'a> {
             Expr::Provide { .. } => TypeId::EVIDENCE,
             Expr::Fiber { op, args } => {
                 let first = match op {
-                    FiberOp::Scope { .. }
-                    | FiberOp::Join
-                    | FiberOp::Attempt { .. }
-                    | FiberOp::GeneratorNext
-                    | FiberOp::GeneratorResult { .. }
-                    | FiberOp::Yield => args.first().map(|a| self.type_of(a)),
+                    FiberOp::Scope { .. } | FiberOp::Join | FiberOp::Attempt { .. } => {
+                        args.first().map(|a| self.type_of(a))
+                    }
                     _ => None,
                 };
                 self.fiber_result(*op, first)
@@ -360,22 +357,16 @@ impl<'a> Typer<'a> {
     }
 
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt`, `GeneratorNext`,
-    /// `GeneratorResult` and `Yield`.
+    /// `Scope`, `Join` and `Attempt`.
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
             // `body: fn(scope) -> A` → `A`.
             FiberOp::Scope { .. } => self.fn_ret(first),
             // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork
-            | FiberOp::WithBegin
-            | FiberOp::Owner { .. }
-            | FiberOp::Waiter
-            | FiberOp::Generator => TypeId::ANY,
-            // The runtime objects of a Generator (`[Y, I, A]`) and of its Yield (`[Y, I]`).
-            FiberOp::GeneratorResult { .. } => self.enum_arg(first, 2),
-            FiberOp::Yield => self.enum_arg(first, 1),
+            FiberOp::Fork | FiberOp::WithBegin | FiberOp::Owner { .. } | FiberOp::Waiter => {
+                TypeId::ANY
+            }
             // `Task[A] -> A`.
             FiberOp::Join => self.enum_arg(first, 0),
             // `fn() -> A fails E` → `Exit[A, E]`.
@@ -388,12 +379,9 @@ impl<'a> Typer<'a> {
             | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
-            | FiberOp::GeneratorClose => TypeId::UNIT,
-            // `Generator[Y, I, A] -> Option[Y]`.
-            FiberOp::GeneratorNext => {
-                let a = self.enum_arg(first, 0);
-                self.option(a)
-            }
+            | FiberOp::Begin
+            | FiberOp::Resume
+            | FiberOp::Close => TypeId::UNIT,
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.m.enums[kind].params];
                 self.intern(Type::Enum(kind, args))

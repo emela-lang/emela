@@ -52,6 +52,14 @@ enum Rootstock.Runtime.Semaphore {
   Semaphore(owner: Rootstock.Kernel.Owner, permits: Int, free: cell Int, waits: Rootstock.Runtime.Waits[Int, ()])
 }
 
+enum Rootstock.Runtime.Yields[A, B] {
+  Yields(owner: Rootstock.Kernel.Owner, calls: Rootstock.Runtime.Waits[B, Option[A]], stops: Rootstock.Runtime.Waits[A, Option[B]], returned: cell Int)
+}
+
+enum Rootstock.Runtime.Generator[A, B, C, D] {
+  Generator(yields: Rootstock.Runtime.Yields[A, B], body: fn(Rootstock.Runtime.Yields[A, B], B) -> C fails suspends ev (E {D}, R {suspends}), begun: cell Bool, result: cell Option[Std.Exit.Exit[C, {D}]])
+}
+
 enum Std.Duration.Duration {
   Duration(milliseconds: Int64)
 }

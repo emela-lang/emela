@@ -53,8 +53,9 @@ impl Emitter<'_> {
             FiberOp::Fork => ("$fork", Wait::No),
             FiberOp::WithBegin => ("$withBegin", Wait::No),
             FiberOp::Join => ("$join", Wait::Request),
-            FiberOp::Attempt { suspends, .. } => {
-                let call = format!("{}({vs})", self.rt("$attempt"));
+            FiberOp::Attempt { suspends, keep, .. } => {
+                let keep = if keep { ", true" } else { "" };
+                let call = format!("{}({vs}{keep})", self.rt("$attempt"));
                 if !suspends {
                     return call;
                 }
@@ -81,11 +82,9 @@ impl Emitter<'_> {
             FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
             FiberOp::CauseToString => ("$causeToString", Wait::No),
             FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
-            FiberOp::Generator => ("$generator", Wait::No),
-            FiberOp::GeneratorResult { .. } => ("$generatorResult", Wait::No),
-            FiberOp::Yield => ("$yield", Wait::Request),
-            FiberOp::GeneratorNext => ("$generatorNext", Wait::Generator),
-            FiberOp::GeneratorClose => ("$generatorClose", Wait::Generator),
+            FiberOp::Begin => ("$begin", Wait::No),
+            FiberOp::Resume => ("$resume", Wait::No),
+            FiberOp::Close => ("$close", Wait::Generator),
         };
         // A background passes the flag after the body (`$scope`), and an owner after the name.
         let call = match op {

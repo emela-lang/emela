@@ -551,9 +551,6 @@ impl<'s> Lower<'s> {
                 fails: false,
                 background,
             },
-            FiberOp::GeneratorResult { fails: true } if !self.fails && self.fail.is_empty() => {
-                FiberOp::GeneratorResult { fails: false }
-            }
             FiberOp::CauseRaise { fails: true } if !self.fails && self.fail.is_empty() => {
                 FiberOp::CauseRaise { fails: false }
             }
@@ -594,13 +591,9 @@ impl<'s> Lower<'s> {
         };
         match op {
             FiberOp::Scope { .. } => fn_ret(self, first),
-            FiberOp::Fork
-            | FiberOp::WithBegin
-            | FiberOp::Owner { .. }
-            | FiberOp::Waiter
-            | FiberOp::Generator => TypeId::ANY,
-            FiberOp::GeneratorResult { .. } => nth_arg(self, first, 2),
-            FiberOp::Yield => nth_arg(self, first, 1),
+            FiberOp::Fork | FiberOp::WithBegin | FiberOp::Owner { .. } | FiberOp::Waiter => {
+                TypeId::ANY
+            }
             FiberOp::Join => enum_arg(self, first),
             FiberOp::Attempt { exit, .. } => {
                 let a = fn_ret(self, first);
@@ -611,12 +604,9 @@ impl<'s> Lower<'s> {
             | FiberOp::Wake
             | FiberOp::Label { .. }
             | FiberOp::WithEnd
-            | FiberOp::GeneratorClose => TypeId::UNIT,
-            FiberOp::GeneratorNext => {
-                let a = enum_arg(self, first);
-                let option = self.sh.core.option_enum();
-                self.intern(Type::Enum(option, vec![a]))
-            }
+            | FiberOp::Begin
+            | FiberOp::Resume
+            | FiberOp::Close => TypeId::UNIT,
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.sh.core.enums[kind].params];
                 self.intern(Type::Enum(kind, args))

@@ -86,6 +86,16 @@ fn exhaustion() {
     ));
 }
 
+/// The host will not complete what the body waits for: `next` ends with the defect of that call, and
+/// the releases around it wait for nothing more.
+#[test]
+fn host_exhaustion() {
+    insta::assert_snapshot!(run_js(
+        "host",
+        include_str!("generators/host_exhaustion.emel")
+    ));
+}
+
 /// Tasks started in a body are joined, fail and are closed across its steps, also when the `for`
 /// is in a function that does not suspend (`[task.group]`).
 #[test]

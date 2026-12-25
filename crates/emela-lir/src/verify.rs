@@ -1221,9 +1221,7 @@ impl Checker<'_> {
                     | FiberOp::WithBegin
                     | FiberOp::CauseToString
                     | FiberOp::Owner { .. }
-                    | FiberOp::Waiter
-                    | FiberOp::Generator
-                    | FiberOp::GeneratorNext => Expect::Exactly(Repr::Ref),
+                    | FiberOp::Waiter => Expect::Exactly(Repr::Ref),
                     FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
                     FiberOp::CauseRaise { .. }
@@ -1232,11 +1230,10 @@ impl Checker<'_> {
                     | FiberOp::Wake
                     | FiberOp::Label { .. }
                     | FiberOp::WithEnd
-                    | FiberOp::GeneratorClose => Expect::Exactly(Repr::Void),
-                    FiberOp::Scope { .. }
-                    | FiberOp::Join
-                    | FiberOp::GeneratorResult { .. }
-                    | FiberOp::Yield => Expect::Unknown,
+                    | FiberOp::Begin
+                    | FiberOp::Resume
+                    | FiberOp::Close => Expect::Exactly(Repr::Void),
+                    FiberOp::Scope { .. } | FiberOp::Join => Expect::Unknown,
                 }
             }
             Value::IsError { error, enum_id } | Value::AsError { error, enum_id } => {

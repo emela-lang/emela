@@ -574,7 +574,7 @@ void em_fiber_with_end(em_ref with);
 /* `em_fiber_scope` in a function that does not suspend: the group runs to its end in place. */
 em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
 em_word em_fiber_join(em_ref fiber, int32_t repr);
-em_ref em_fiber_attempt(em_ref f, int32_t repr);
+em_ref em_fiber_attempt(em_ref f, int32_t repr, bool keep);
 /* `Rootstock.Kernel` (`FiberOp::Owner` and the operations after it). */
 em_ref em_fiber_owner(em_ref name, bool std);
 em_ref em_fiber_waiter(void);

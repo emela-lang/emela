@@ -1519,7 +1519,13 @@ pub enum FiberOp {
     /// `Exit.attempt(f)` (`[task.cause]`). `[f]`. Calls `f` on the spot and turns Fail and Die into
     /// `Failure` of the `exit` enum. Interrupt is not caught. `suspends` tells whether `f` may
     /// suspend (the same rule as `Callee::Indirect` of `Expr::Call::suspends`).
-    Attempt { exit: EnumId, suspends: bool },
+    /// `keep`: `Rootstock.Kernel.attempt`, whose result is raised again; a defect that tells that
+    /// the host will answer no more stays one.
+    Attempt {
+        exit: EnumId,
+        suspends: bool,
+        keep: bool,
+    },
     /// What the waits for an object of the runtime written in Emela (`Rootstock.Runtime`) are for
     /// (`Owner` of `Rootstock.Kernel`). `[name]`, a String with the meaning it has for `Label`. The
     /// value holds it and the innermost with that is open here (`WithBegin`). The WASM backend,
@@ -1554,24 +1560,17 @@ pub enum FiberOp {
     /// `Cause.raise(c)` (`[task.cause]`). `[cause]`. Fail becomes a failure and Die a defect. The
     /// type is Never, but it may fail. `fails` tells whether the cause's E is not empty.
     CauseRaise { fails: bool },
-    /// The init of the built-in handler `Generator` (`[api.std.generator]`). `[driver]`, a
-    /// function value taking the generator as its `Yield` sees it and the first input, which runs
-    /// the body (`lower/generator.rs`). The value is a generator that has not started.
-    Generator,
-    /// `next(input)` of a Generator without its result (`[api.std.generator]`).
-    /// `[generator, input]`. Runs the body, on a fiber of its own, until it or a task inside it
-    /// yields, or until it ends. The value is Prelude's Option: `Some` of what was yielded, `None`
-    /// when it ended, also when it had ended before. Calls at the same time wait in order.
-    GeneratorNext,
-    /// The value the body ended with, once `GeneratorNext` returned `None`.
-    /// `[generator]`. `fails` tells whether the body's E is not empty. Not a suspension point.
-    GeneratorResult { fails: bool },
-    /// `yield value` (`[api.std.generator]`). `[generator, value]`. Stops the code that yields; the
-    /// value is the input of the `next` that continues it.
-    Yield,
-    /// The release of a Generator (`[api.std.generator]`). `[generator]`. Unwinds a body
-    /// that has not ended as interrupted. The value is `()`.
-    GeneratorClose,
+    /// `Rootstock.Kernel.begin`: runs the code of an owner on a fiber of its own.
+    /// `[owner, caller, run, changed]`; `run` is a parameterless function value that may suspend
+    /// and fail, and `changed` is `fn() -> ()`. The value is `()`. Not a suspension point: the running
+    /// fiber goes on when the code first waits.
+    Begin,
+    /// `Rootstock.Kernel.resume`: continues the code of an owner. `[owner, caller, stopped]`. The
+    /// value is `()`. Not a suspension point, as [`FiberOp::Begin`].
+    Resume,
+    /// `Rootstock.Kernel.close`: interrupts the code of an owner and waits until it ended.
+    /// `[owner]`. The value is `()`.
+    Close,
 }
 
 /// The index of `Success(A)` in `Exit`.
@@ -1587,20 +1586,16 @@ impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
             FiberOp::WithBegin | FiberOp::Waiter | FiberOp::Checkpoint => 0,
-            FiberOp::Wait => 4,
-            FiberOp::Fork | FiberOp::Label { .. } | FiberOp::GeneratorNext | FiberOp::Yield => 2,
+            FiberOp::Wait | FiberOp::Begin => 4,
+            FiberOp::Resume => 3,
+            FiberOp::Fork | FiberOp::Label { .. } => 2,
             _ => 1,
         }
     }
 
     pub fn suspends(self) -> bool {
         match self {
-            FiberOp::Scope { .. }
-            | FiberOp::Join
-            | FiberOp::Wait
-            | FiberOp::GeneratorNext
-            | FiberOp::Yield
-            | FiberOp::GeneratorClose => true,
+            FiberOp::Scope { .. } | FiberOp::Join | FiberOp::Wait | FiberOp::Close => true,
             FiberOp::Attempt { suspends, .. } => suspends,
             FiberOp::Fork
             | FiberOp::WithBegin
@@ -1613,17 +1608,15 @@ impl FiberOp {
             | FiberOp::CauseKind { .. }
             | FiberOp::CauseToString
             | FiberOp::CauseRaise { .. }
-            | FiberOp::Generator
-            | FiberOp::GeneratorResult { .. } => false,
+            | FiberOp::Begin
+            | FiberOp::Resume => false,
         }
     }
 
     /// Whether it may fail (whether the result must be checked).
     pub fn fails(self) -> bool {
         match self {
-            FiberOp::Scope { fails, .. }
-            | FiberOp::CauseRaise { fails }
-            | FiberOp::GeneratorResult { fails } => fails,
+            FiberOp::Scope { fails, .. } | FiberOp::CauseRaise { fails } => fails,
             _ => false,
         }
     }
@@ -1635,7 +1628,8 @@ impl FiberOp {
             FiberOp::Fork => "fork",
             FiberOp::WithBegin => "with_begin",
             FiberOp::Join => "join",
-            FiberOp::Attempt { .. } => "attempt",
+            FiberOp::Attempt { keep: false, .. } => "attempt",
+            FiberOp::Attempt { keep: true, .. } => "attempt_keep",
             FiberOp::Owner { std: false } => "owner",
             FiberOp::Owner { std: true } => "owner_std",
             FiberOp::Waiter => "waiter",
@@ -1648,11 +1642,9 @@ impl FiberOp {
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",
-            FiberOp::Generator => "generator",
-            FiberOp::GeneratorNext => "generator_next",
-            FiberOp::GeneratorResult { .. } => "generator_result",
-            FiberOp::Yield => "yield",
-            FiberOp::GeneratorClose => "generator_close",
+            FiberOp::Begin => "begin",
+            FiberOp::Resume => "resume",
+            FiberOp::Close => "close",
         }
     }
 }

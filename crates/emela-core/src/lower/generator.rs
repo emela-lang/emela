@@ -3,29 +3,21 @@
 //!
 //! ```text
 //! with g = Generator(body) { … }
-//! ⇒ let c = fiber#generator(fn(y, input) {
-//!     body(input, ev + Yield { yield_: fn(v) { fiber#yield(y, v) } })
+//! ⇒ let c = Rootstock.Runtime.generator(fiber#owner("g"), fn(y, input) {
+//!     body(input, ev + Yield { yield_: fn(v) { Rootstock.Runtime.yield_value(y, v) } })
 //!   })
-//!   with g = Generator { next: … } release { fiber#generator_close(c) } { … }
-//!
-//! g.next(input)
-//! ⇒ match fiber#generator_next(c, input) {
-//!     Some(v) -> Yielded(v)
-//!     _       -> Done(fiber#generator_result(c))
-//!   }
+//!   with g = Generator { next: … } release { Rootstock.Runtime.close_generator(c) } { … }
 //! ```
 //!
-//! The runtime object of `Yield` is the generator itself, under a type that leaves out what the
-//! body ends with, which `Yield` does not know. `next` and `yield` wait in place in the caller
-//! (`Lowerer::builtin_op_call`): the body runs on the fiber that calls `next`, and a `yield` stops
-//! exactly the part of that fiber from the `next` on. The runtimes know neither `Step` nor the
-//! error the body fails with; the call site builds both.
+//! The runtime object of `Yield` is a part of the generator that leaves out what the body ends
+//! with, which `Yield` does not know. `next` and `yield` wait in place in the caller
+//! (`Lowerer::builtin_op_call`).
 
 use emela_resolve::hir::DefKind;
 use emela_types::{Tag, Ty};
 
 use super::Lowerer;
-use crate::ir::{Arm, Callee, EffectId, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type};
+use crate::ir::{Callee, EffectId, Expr, FnType, Lit, Local, Type};
 
 /// The bundled module of the effects and the handler.
 pub(super) const GENERATOR: &str = "Std.Generator";
@@ -37,7 +29,7 @@ impl Lowerer<'_> {
     }
 
     /// The function that runs the body `body` (of the type `body_ty`) of a Generator of `effect`,
-    /// the argument of `FiberOp::Generator`. `ty_args` are the type arguments of the handler and
+    /// the argument of `Runtime.generator`. `ty_args` are the type arguments of the handler and
     /// `ev` is the evidence table of what the body uses besides `Yield`.
     pub(super) fn generator_driver(
         &mut self,
@@ -89,12 +81,15 @@ impl Lowerer<'_> {
             ret,
             fails: next.fails,
             suspends,
-            ev: false,
+            // The type of a function value of the language, as which `Runtime.generator` takes it.
+            ev: true,
             uses: false,
             sets: None,
         });
+        // The body gets the table of the with instead.
+        let caller_ev = self.ev_local();
         let mut driver = Expr::Lambda {
-            params: vec![y, input],
+            params: vec![y, input, caller_ev],
             ty,
             body: Box::new(call),
             suspends,
@@ -114,53 +109,9 @@ impl Lowerer<'_> {
     }
 
     /// The release of the Generator `handler`.
-    pub(super) fn generator_close(&self, handler: Local, effect: EffectId) -> Option<Expr> {
-        Some(Expr::Fiber {
-            op: FiberOp::GeneratorClose,
-            args: vec![self.take_cell(Expr::Var(handler), effect)?],
-        })
-    }
-
-    /// The value of `next`, the operation `op`, of the Generator whose runtime object is `cell`.
-    pub(super) fn next_value(&mut self, op: &OpDef, cell: Local, input: Local) -> Option<Expr> {
-        let yielded = self.std_error(GENERATOR, "Yielded")?;
-        let done = self.std_error(GENERATOR, "Done")?;
-        let Type::Enum(_, step_args) = self.module.ty(op.ret).clone() else {
-            return None;
-        };
-        let some = self.module.some_ctor();
-        let v = self.module.local("v", *step_args.first()?);
-        let step = |ctor, arg: Expr| Expr::Ctor {
-            ctor,
-            ty_args: step_args.clone(),
-            args: vec![arg],
-        };
-        Some(Expr::Match {
-            scrutinee: Box::new(Expr::Fiber {
-                op: FiberOp::GeneratorNext,
-                args: vec![Expr::Var(cell), Expr::Var(input)],
-            }),
-            arms: vec![
-                Arm {
-                    pat: Pat::Ctor {
-                        ctor: some,
-                        fields: vec![Pat::Bind(v)],
-                    },
-                    guard: None,
-                    body: step(yielded, Expr::Var(v)),
-                },
-                Arm {
-                    pat: Pat::Wild,
-                    guard: None,
-                    body: step(
-                        done,
-                        Expr::Fiber {
-                            op: FiberOp::GeneratorResult { fails: op.fails },
-                            args: vec![Expr::Var(cell)],
-                        },
-                    ),
-                },
-            ],
-        })
+    pub(super) fn generator_close(&mut self, handler: Local, effect: EffectId) -> Option<Expr> {
+        let cell = self.take_cell(Expr::Var(handler), effect)?;
+        let cell_ty = self.cell_ty(effect)?;
+        Some(self.runtime_call("close_generator", cell_ty, vec![cell]))
     }
 }

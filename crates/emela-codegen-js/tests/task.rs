@@ -414,6 +414,7 @@ impl Kit {
             FiberOp::Attempt {
                 exit: self.exit,
                 suspends,
+                keep: false,
             },
             vec![f],
         )

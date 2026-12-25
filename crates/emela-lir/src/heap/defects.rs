@@ -260,13 +260,10 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
         // defect while the fiber unwinds by one (spec 11.5).
         | FiberOp::Attempt { .. }
-        // The body's defects, a `next` after the end, and an interruption at a `yield`
-        // (`[api.std.generator]`).
-        | FiberOp::GeneratorNext
+        // A defect of the code that is closed.
+        | FiberOp::Close
         // The defect of an exhausted with.
-        | FiberOp::WithEnd
-        | FiberOp::Yield
-        | FiberOp::GeneratorClose => true,
+        | FiberOp::WithEnd => true,
         FiberOp::WithBegin
         | FiberOp::Owner { .. }
         | FiberOp::Waiter
@@ -274,8 +271,8 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Label { .. }
         | FiberOp::CauseKind { .. }
         | FiberOp::CauseToString
-        | FiberOp::Generator
-        | FiberOp::GeneratorResult { .. } => false,
+        | FiberOp::Begin
+        | FiberOp::Resume => false,
     }
 }
 

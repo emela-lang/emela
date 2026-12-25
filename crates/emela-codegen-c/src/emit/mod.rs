@@ -1489,9 +1489,11 @@ impl<'m> Emitter<'m> {
             FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
             FiberOp::WithBegin => Self::assign(cx, dst, &call("em_fiber_with_begin", &a[..0])),
             FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
-            FiberOp::Attempt { .. } => {
+            FiberOp::Attempt { keep, .. } => {
                 let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
-                Self::assign(cx, dst, &op_call("em_fiber_attempt", repr));
+                let keep = if keep { "true" } else { "false" };
+                let args = [a[0].as_str(), repr_code(repr), keep];
+                Self::assign(cx, dst, &call("em_fiber_attempt", args));
             }
             FiberOp::CauseKind { .. } => {
                 Self::assign(cx, dst, &call("em_cause_kind", &a[..1]));
@@ -1509,11 +1511,9 @@ impl<'m> Emitter<'m> {
             FiberOp::Wait => cx.w.stmt(&call("em_fiber_wait", &a[..4])),
             FiberOp::Wake => cx.w.stmt(&call("em_fiber_wake", &a[..1])),
             // Rejected before emission (`check.rs`).
-            FiberOp::Generator
-            | FiberOp::GeneratorNext
-            | FiberOp::GeneratorResult { .. }
-            | FiberOp::Yield
-            | FiberOp::GeneratorClose => unreachable!("generators are not supported"),
+            FiberOp::Begin | FiberOp::Resume | FiberOp::Close => {
+                unreachable!("generators are not supported")
+            }
         }
     }
 

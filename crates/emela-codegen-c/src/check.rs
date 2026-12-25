@@ -19,7 +19,7 @@ pub(crate) fn unsupported(m: &Module) -> Vec<CError> {
             }
             continue;
         }
-        if makes_generator(f) {
+        if runs_generator(f) {
             found.report(
                 CErrorKind::Unsupported,
                 "`Std.Generator` is not supported on target `native` yet".to_owned(),
@@ -29,15 +29,15 @@ pub(crate) fn unsupported(m: &Module) -> Vec<CError> {
     found.errors
 }
 
-/// Whether `f` makes a generator (`[api.std.generator]`). Every other operation of generators needs
-/// one, so this finds every program that uses them.
-fn makes_generator(f: &Function) -> bool {
+/// Whether `f` runs the code of a generator (`[api.std.generator]`). The capability of every
+/// generator can, so this finds every program that uses them.
+fn runs_generator(f: &Function) -> bool {
     f.stmts.iter().any(|(_, s)| {
         matches!(
             s,
             Stmt::Let {
                 value: Value::Fiber {
-                    op: FiberOp::Generator,
+                    op: FiberOp::Begin,
                     ..
                 },
                 ..

@@ -4,6 +4,9 @@
 
 import Rootstock.Kernel
 import Rootstock.Kernel.{Cell, Owner, Waiter, cell, read, write}
+import Std.Cause
+import Std.Exit.{Exit, Failure, Success}
+import Std.Generator.{Done, Step, Yielded}
 
 # ---- Lines ----
 
@@ -283,4 +286,143 @@ fn grant(s: Semaphore) -> () {
     }
     _ -> ()
   }
+}
+
+# ---- Generator (`[api.std.generator]`) ----
+
+## What the code of a generator uses. `calls` are the calls of `next` that wait, with their inputs,
+## and `stops` the code that is stopped at a `yield`, with its values. `returned` is the `id` of the
+## stop whose value a `next` returned: it is the first of `stops`, and goes on with the next input.
+pub type Yields[Y, I](
+  owner: Owner,
+  calls: Waits[I, Option[Y]],
+  stops: Waits[Y, Option[I]],
+  returned: Cell[Int],
+)
+
+## `result` is how the body ended.
+pub type Generator[Y, I, A, E](
+  yields: Yields[Y, I],
+  body: fn(Yields[Y, I], I) -> A fails E uses { Async },
+  begun: Cell[Bool],
+  result: Cell[Option[Exit[A, E]]],
+)
+
+## The init of the built-in handler `Generator`. `body` runs its body, which yields to its argument.
+pub fn generator[Y, I, A, E](
+  owner: Owner,
+  body: fn(Yields[Y, I], I) -> A fails E uses { Async },
+) -> Generator[Y, I, A, E] {
+  Generator(
+    yields: Yields(owner:, calls: waits(), stops: waits(), returned: cell(-1)),
+    body:,
+    begun: cell(False),
+    result: cell(None),
+  )
+}
+
+## Gives the code `input`, and returns the first value that was yielded and not returned yet, or how
+## the body ended. Waits behind the calls made before.
+pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Step[Y, A] fails E uses { Async } {
+  calls = g.yields.calls
+  answer = now_or_wait(
+    calls,
+    g.yields.owner,
+    "next",
+    input,
+    None,
+    || if read(calls.line.size) > 0 { None } else { step(g, Kernel.waiter(), input) },
+    || serve_calls(g),
+  )
+  answer match {
+    Some(value) -> Yielded(value)
+    None -> read(g.result) match {
+      Some(Success(value)) -> Done(value)
+      Some(Failure(cause)) -> Cause.raise(cause)
+      None                 -> panic("a generator ended without a result")
+    }
+  }
+}
+
+## Serves the calls at the front while there is something to give them. The first one gives its
+## input when the one before it has returned.
+fn serve_calls[Y, I, A, E](g: Generator[Y, I, A, E]) -> () {
+  calls = g.yields.calls.line
+  read(calls.front) match {
+    [call, ..] -> step(g, call.waiter, call.value) match {
+      Some(answer) -> {
+        shift(calls)
+        serve(call, answer)
+        serve_calls(g)
+      }
+      None -> ()
+    }
+    [] -> ()
+  }
+}
+
+## Runs the code for the call `caller`, whose turn it is, until it stops, and returns the answer of
+## the call if there is one. `input` goes to the code whose value was returned last. If that was
+## interrupted, or an interrupted call gave it its input, the code is not stopped and `input` is
+## discarded.
+fn step[Y, I, A, E](g: Generator[Y, I, A, E], caller: Waiter, input: I) -> Option[Option[Y]] {
+  y = g.yields
+  if read(g.begun) {
+    Kernel.resume(
+      y.owner,
+      caller,
+      returned_stop(y) match {
+        Some(stop) -> {
+          shift(y.stops.line)
+          write(stop.answer, Some(input))
+          stop.waiter
+        }
+        None -> Kernel.waiter()
+      },
+    )
+  } else {
+    write(g.begun, True)
+    Kernel.begin(y.owner, caller, || run_body(g, input), || serve_calls(g))
+  }
+  read(y.stops.line.front) match {
+    [stop, ..] -> {
+      write(y.returned, stop.id)
+      Some(Some(stop.value))
+    }
+    [] -> read(g.result) match {
+      Some(_) -> Some(None)
+      None    -> None
+    }
+  }
+}
+
+## Raises a defect again, since it is one of the release if that ends the body.
+fn run_body[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> () fails E uses { Async } {
+  result = Kernel.attempt(|| (g.body)(g.yields, input))
+  write(g.result, Some(result))
+  result match {
+    Success(_)     -> ()
+    Failure(cause) -> Cause.raise(cause)
+  }
+}
+
+## The code whose value was returned last, if it is still stopped.
+fn returned_stop[Y, I](y: Yields[Y, I]) -> Option[Waiting[Y, Option[I]]] {
+  read(y.stops.line.front) match {
+    [stop, ..] where stop.id == read(y.returned) -> Some(stop)
+    _                                            -> None
+  }
+}
+
+## `yield value`: stops until the `next` after the one that returns `value`.
+pub fn yield_value[Y, I](y: Yields[Y, I], value: Y) -> I uses { Async } {
+  now_or_wait(y.stops, y.owner, "yield", value, None, || None, || ()) match {
+    Some(input) -> input
+    None        -> panic("a yield went on without an input")
+  }
+}
+
+## The release: a body that has not ended is interrupted.
+pub fn close_generator[Y, I, A, E](g: Generator[Y, I, A, E]) -> () uses { Async } {
+  Kernel.close(g.yields.owner)
 }
