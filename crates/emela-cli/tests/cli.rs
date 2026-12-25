@@ -1241,8 +1241,8 @@ fn const_cycles() {
 }
 
 /// `emela run` of an HTTP service (`[cmd.build]`, `[target.wasm.run]`): no `main` is needed, JS
-/// runs `serve.mjs` on node and WASM runs `wasmtime serve -S p3=y,cli=y`, each with the arguments
-/// after `--`. A script that prints its arguments stands in for node and wasmtime.
+/// runs `serve.mjs` on node and WASM runs `wasmtime serve -S p3=y,cli=y,inherit-env=y`, each with
+/// the arguments after `--`. A script that prints its arguments stands in for node and wasmtime.
 #[cfg(unix)]
 #[test]
 fn run_starts_the_server_of_an_http_service() {
@@ -1298,7 +1298,7 @@ fn run_starts_the_server_of_an_http_service() {
         (
             Some(0),
             format!(
-                "serve -S p3=y,cli=y --addr 127.0.0.1:0 {}\n",
+                "serve -S p3=y,cli=y,inherit-env=y --addr 127.0.0.1:0 {}\n",
                 dir.join("wasm/main.wasm").display()
             )
         )

@@ -1,0 +1,21 @@
+import Std.Env.{Env}
+import Std.Process.{Process, Stdout}
+
+fn seen() -> List[Option[String]] uses { Env } {
+  env <- Env
+  ["EMELA_TEST_SET", "EMELA_TEST_EMPTY", "EMELA_TEST_UNSET"].map(|name| env.get(name))
+}
+
+fn main() {
+  with Process {
+    stdout <- Stdout
+    stdout.print_line("#{seen()}")
+  }
+}
+
+@test
+fn a_test_has_it_too() {
+  with Process {
+    assert seen() == [Some("hello"), Some(""), None]
+  }
+}

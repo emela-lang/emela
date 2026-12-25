@@ -242,6 +242,9 @@ pub fn wasmtime_program() -> PathBuf {
 /// The output is a component exporting `wasi:cli/run@0.3.0`; p3 is not enabled by every
 /// wasmtime version, so the flag is explicit even where it is currently the default.
 ///
+/// wasmtime hides the environment variables from a component by default. `inherit-env` shows it
+/// those of the command, which the JS host and the C executable inherit (`[target.wasm.run]`).
+///
 /// The program's work directory is preopened (the `--dir` equivalent), so `Std.FileSystem` sees
 /// the same directory the JS and C runs use. The path is the child's work directory (see
 /// [`with_program_cwd`]) or `.` when the driver did not set one; the guest resolves relative
@@ -255,7 +258,7 @@ pub fn wasmtime_program() -> PathBuf {
 /// reach it.
 pub(crate) fn wasmtime_run_command(wasmtime: &Path, entry: &Path) -> Command {
     let mut command = Command::new(wasmtime);
-    command.arg("run").arg("-S").arg("p3=y");
+    command.arg("run").arg("-S").arg("p3=y,inherit-env=y");
     // The child's work directory is the root `Std.FileSystem` resolves relative paths
     // against. It is passed as an absolute path (see `preopen_dir`) so changing the child's
     // directory cannot resolve it a second time.
@@ -461,8 +464,8 @@ pub(crate) fn wasmtime_command(
     }))
 }
 
-/// The command that serves the HTTP service `entry` with `wasmtime serve -S p3=y,cli=y`
-/// (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
+/// The command that serves the HTTP service `entry` with
+/// `wasmtime serve -S p3=y,cli=y,inherit-env=y` (`[target.wasm.run]`). `args` go to wasmtime, before the component. E9101 if the wasmtime is
 /// too old.
 pub(crate) fn wasmtime_serve_command(
     entry: &Path,
@@ -474,7 +477,7 @@ pub(crate) fn wasmtime_serve_command(
     command
         .arg("serve")
         .arg("-S")
-        .arg("p3=y,cli=y")
+        .arg("p3=y,cli=y,inherit-env=y")
         .args(args)
         .arg(entry_for_child(entry))
         .stdin(Stdio::inherit());
