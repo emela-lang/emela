@@ -19,7 +19,8 @@
 //!   and the `resume_<repr>` thunk for an operation); a one-leaf function result is that word.
 //! - a record passed to a fiber operation. Its thunk (`runtime::fiber::thunk`) is chosen by
 //!   representation and carries one result word, so the type of the function value and its result
-//!   stay boxed.
+//!   stay boxed. So do those of a function passed to `start` of a task group, whose one
+//!   implementation takes the result of every task function as a reference.
 //!
 //! The option is on by default since E1 step 6; every test here also builds the boxed form
 //! explicitly, so the boxed path stays exercised.
@@ -740,6 +741,35 @@ fn a_fiber_attempt_record_result_stays_boxed() {
         "a record crossing a fiber thunk must stay boxed: the thunk carries one word"
     );
     same_output("suspend-attempt", &off, &on, "", "3\n");
+}
+
+/// `start` of a task group has one implementation, which calls every task function as one that
+/// returns a reference. No join reads these results.
+const START: &str = r#"
+import Std.Task.{Task}
+
+type Point(x: Int, y: Int)
+
+type Meter(v: Float)
+
+fn main() -> () uses { Async } {
+  with tasks = Task.Group {
+    tasks.start(|| Point(x: 1, y: 2))
+    tasks.start(|| Meter(v: 1.5))
+    dbg(tasks.start(|| 3).join())
+    ()
+  }
+}
+"#;
+
+#[test]
+fn a_task_function_record_result_stays_boxed() {
+    let (off, on) = compile_pair("suspend-start", START);
+    assert_eq!(
+        off, on,
+        "`start` takes the result of a task function as a reference: it must stay boxed"
+    );
+    same_output("suspend-start", &off, &on, "", "3\n");
 }
 
 /// The memory each program may grow to: one 64 KiB page. The module's static data fits in it, so

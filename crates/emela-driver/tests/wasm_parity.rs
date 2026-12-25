@@ -1365,6 +1365,11 @@ fn main() {
         "task_background_open",
         include_str!("../../emela-codegen-c/tests/programs/task_background_open.emel"),
     ),
+    // Records and tuples of numbers as the results of task functions that nothing joins.
+    (
+        "task_value_result",
+        include_str!("../../emela-codegen-c/tests/programs/task_value_result.emel"),
+    ),
     // `[trait.derive]`: derived Encode, Decode, ObjectKey and Shaped, with `@key` and `@tag`.
     (
         "derive_encode_decode",
