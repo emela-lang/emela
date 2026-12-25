@@ -496,6 +496,7 @@ impl<'m> Builder<'m> {
                     | Builtin::ArrayGet
                     | Builtin::ArrayGetOr
                     | Builtin::ArrayLoadUnchecked
+                    | Builtin::ArrayStoreUnchecked
                     | Builtin::ArraySet
                     | Builtin::ArraySlice
                     | Builtin::ArrayConcat

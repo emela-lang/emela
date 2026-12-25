@@ -136,18 +136,45 @@ impl Emitter<'_> {
                     );
                     return;
                 }
-                None => {
-                    let refs = self.elem_refs(f, args, &a[0]);
-                    let value = call(
-                        "em_array_load_unchecked",
-                        [a[0].clone(), a[1].clone(), refs],
-                    );
-                    match dst {
-                        Some(d) => format!("{value}.{}", acc(f.vars[d].repr)),
-                        None => value,
+                None => match dst.map(|d| f.vars[d].repr) {
+                    // A number is read through a pointer to numbers rather than as a word (see
+                    // `EM_ARRAY_F64`).
+                    Some(Repr::F64) => {
+                        format!("EM_ARRAY_F64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
                     }
-                }
+                    Some(Repr::I64) => {
+                        format!("EM_ARRAY_I64({0})[EM_READ_AT({0}, {1})]", a[0], a[1])
+                    }
+                    repr => {
+                        let refs = self.elem_refs(f, args, &a[0]);
+                        let value = call(
+                            "em_array_load_unchecked",
+                            [a[0].clone(), a[1].clone(), refs],
+                        );
+                        match repr {
+                            Some(repr) => format!("{value}.{}", acc(repr)),
+                            None => value,
+                        }
+                    }
+                },
             },
+            // The position is in range and nothing else holds the array (`opt::array_loops`), so
+            // this is the store alone. The elements are numbers. The array itself is the value.
+            Builtin::ArrayStoreUnchecked => {
+                let repr = Self::operand_repr(f, &args[2]);
+                let at = call("EM_WRITE_AT", [&a[0], &a[1]]);
+                let to = match repr {
+                    Repr::F64 => format!("EM_ARRAY_F64({})[{at}]", a[0]),
+                    Repr::I64 => format!("EM_ARRAY_I64({})[{at}]", a[0]),
+                    Repr::I32 => format!("{}->slots[1 + {at}].i", a[0]),
+                    Repr::Ref | Repr::Void => {
+                        self.internal(format!("an unchecked store of a `{repr}` in {}", f.name));
+                        return;
+                    }
+                };
+                cx.w.assign(&to, &a[2]);
+                a[0].clone()
+            }
             // Consumes the array (`heap::rc`); the value is passed as a word, or as the struct.
             Builtin::ArraySet => match self.elem_of(f, &args[0]) {
                 // The write in place is inline and typed. The runtime gets the address of a copy,

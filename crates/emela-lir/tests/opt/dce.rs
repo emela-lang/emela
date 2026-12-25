@@ -19,6 +19,7 @@ use support::try_lower_with_opt;
 fn only_dce(dce: bool) -> Options {
     Options {
         rules: LirRules {
+            array_loops: false,
             sra: false,
             sra_records: false,
             devirt: false,

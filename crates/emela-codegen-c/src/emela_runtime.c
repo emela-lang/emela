@@ -790,6 +790,28 @@ em_ref em_box_value(const void *value, const em_desc *desc) {
   return o;
 }
 
+em_ref em_array_own_copy(em_ref a) {
+  em_ref out = em_array_copy(a, 0, EM_ARRAY_LEN(a));
+  em_drop(a);
+  return out;
+}
+
+#ifdef EM_CHECK_ARRAYS
+static void em_unproved(const char *what, em_ref a, int32_t index) {
+  fprintf(stderr, "the compiler was wrong about a %s: position %" PRId32 ", size %" PRId64
+          ", count %" PRIu32 "\n", what, index, EM_ARRAY_LEN(a), a->hdr.u.h.rc);
+  abort();
+}
+int32_t em_proved_read(em_ref a, int32_t index) {
+  if (index < 0 || index >= EM_ARRAY_LEN(a)) em_unproved("read", a, index);
+  return index;
+}
+int32_t em_proved_write(em_ref a, int32_t index) {
+  if (!em_array_owned_at(a, index)) em_unproved("write", a, index);
+  return index;
+}
+#endif
+
 em_ref em_array_from_list(em_ref xs, const em_desc *desc) {
   int64_t n = 0;
   for (em_ref p = xs; p != NULL; p = p->slots[1].p) n++;

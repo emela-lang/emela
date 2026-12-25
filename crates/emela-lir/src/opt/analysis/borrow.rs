@@ -361,9 +361,11 @@ impl Walk<'_> {
                 match op {
                     // It consumes the pending defect it is given, and a defect message is kept as
                     // the pending defect.
-                    RuntimeOp::DefectResume | RuntimeOp::Defect | RuntimeOp::DefectAt => {
-                        self.keep(args)
-                    }
+                    // The value of `array_own` is its argument or a copy of it.
+                    RuntimeOp::DefectResume
+                    | RuntimeOp::Defect
+                    | RuntimeOp::DefectAt
+                    | RuntimeOp::ArrayOwn => self.keep(args),
                     // These read their arguments and keep no reference.
                     RuntimeOp::ShowString
                     | RuntimeOp::Concat
@@ -373,7 +375,8 @@ impl Walk<'_> {
                     | RuntimeOp::Hold
                     | RuntimeOp::Unhold
                     | RuntimeOp::Yield
-                    | RuntimeOp::YieldPerform => {}
+                    | RuntimeOp::YieldPerform
+                    | RuntimeOp::ArrayNew => {}
                 }
             }
             // Reads: the value stays in its variable.
@@ -426,7 +429,7 @@ impl Walk<'_> {
 /// index is read.
 fn reads_argument(op: Builtin, index: usize) -> bool {
     match op {
-        Builtin::ArraySet => index == 1,
+        Builtin::ArraySet | Builtin::ArrayStoreUnchecked => index == 1,
         // The array and the index; the default of `get_or` is argument 2.
         Builtin::ArrayGet | Builtin::ArrayGetOr => index <= 1,
         Builtin::ArraySize

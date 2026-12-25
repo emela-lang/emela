@@ -1,0 +1,206 @@
+# Arrays made from the numbers of a range: elements of every kind, positions that fit, that do not in
+# the first turn, in the last one or in between, functions that stop at a defect, that read nothing,
+# and that hold other arrays.
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+fn at[T](values: Array[T], index: Int) -> T {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn tried(f: fn() -> String) -> String {
+  Exit.attempt(f) match {
+    Success(s) -> s
+    Failure(c) -> Cause.to_string(c)
+  }
+}
+
+fn number(s: String) -> Int {
+  Int.parse(s) escape { _ -> 0 }
+}
+
+fn numbers(n: Int) -> Array[Float] {
+  Array.from_list(List.range(0, n).map(|i| Float.from_int(i * i % 7) + 0.5))
+}
+
+fn show(a: Array[Float]) -> String {
+  Array.fold(a, "", |s, x| "#{s} #{x}")
+}
+
+fn ints(a: Array[Int]) -> String {
+  Array.fold(a, "", |s, x| "#{s} #{x}")
+}
+
+fn rest(a: Array[Float], from: Int, to: Int) -> Array[Float] {
+  Array.from_list(List.range(0, to).map(|i| at(a, from + i)))
+}
+
+fn rest_from_one(a: Array[Float], n: Int) -> Array[Float] {
+  Array.from_list(List.range(1, n).map(|i| at(a, i)))
+}
+
+fn rest_from_max(a: Array[Float], n: Int) -> Array[Float] {
+  Array.from_list(List.range(2147483640, n).map(|i| at(a, i - 2147483640)))
+}
+
+fn rest_from_least(n: Int) -> Array[Int] {
+  Array.from_list(List.range(-3, n).map(|i| i * i))
+}
+
+fn sums(a: Array[Float], b: Array[Float]) -> Array[Float] {
+  Array.from_list(List.range(0, Array.size(a)).map(|i| at(a, i) + at(b, i)))
+}
+
+fn combined(a: Array[Float], b: Array[Float], c: Array[Float], k: Float) -> Array[Float] {
+  Array.from_list(List.range(0, Array.size(a)).map(|i| at(a, i) + at(b, i) * k - at(c, i)))
+}
+
+fn with_first(x: Float, a: Array[Float]) -> Array[Float] {
+  Array.from_list(List.range(0, Array.size(a) + 1).map(|i| if i == 0 { x } else { at(a, i - 1) }))
+}
+
+fn column(a: Array[Float], rows: Int, columns: Int, j: Int) -> Array[Float] {
+  Array.from_list(List.range(0, rows).map(|i| at(a, i * columns + j)))
+}
+
+fn stops(n: Int, stop: Int) -> Array[Int] {
+  Array.from_list(List.range(0, n).map(|i| if i == stop { panic("stop at #{i}") } else { i }))
+}
+
+fn divided(n: Int, by: Int) -> Array[Int] {
+  Array.from_list(List.range(0, n).map(|i| 12 / (by - i)))
+}
+
+fn taken(a: Array[Float], places: Array[Int]) -> Array[Float] {
+  Array.from_list(List.range(0, Array.size(places)).map(|i| at(a, at(places, i))))
+}
+
+fn scaled(a: Array[Float], k: Int, n: Int) -> Array[Float] {
+  Array.from_list(List.range(0, n).map(|i| at(a, i) * at(a, k)))
+}
+
+# The function is used twice, so it stays.
+fn twice(n: Int, k: Int) -> (Array[Int], Array[Int]) {
+  f = |i: Int| i * k
+  (Array.from_list(List.range(0, n).map(f)), Array.from_list(List.range(2, n).map(f)))
+}
+
+# Loops and other arrays in the function.
+fn table(n: Int) -> Array[Int] {
+  Array.from_list(
+    List.range(0, n).map(|i| {
+      loop go(j: 0, s: 0) { if j == i { s } else { go(j + 1, s + j * i) } }
+    }),
+  )
+}
+
+fn table_of_rows(n: Int) -> Array[Array[Int]] {
+  Array.from_list(List.range(0, n).map(|i| Array.from_list(List.range(0, i).map(|j| i * 10 + j))))
+}
+
+type Point(x: Float, y: Float)
+
+# In a loop: every array of a turn is made from the one before.
+fn smoothed(a: Array[Float], times: Int) -> Array[Float] {
+  loop go(k: 0, a:) {
+    if k == times {
+      a
+    } else {
+      n = Array.size(a)
+      go(
+        k + 1,
+        Array.from_list(
+          List.range(0, n).map(|i| {
+            left = if i == 0 { at(a, 0) } else { at(a, i - 1) }
+            right = if i == n - 1 { at(a, i) } else { at(a, i + 1) }
+            left * 0.25 + at(a, i) * 0.5 + right * 0.25
+          }),
+        ),
+      )
+    }
+  }
+}
+
+fn each(name: String, f: fn(Int, Int) -> String) {
+  ranges = [
+    (0, 0),
+    (0, 1),
+    (0, 9),
+    (0, 10),
+    (0, 11),
+    (3, 7),
+    (3, 8),
+    (9, 1),
+    (9, 2),
+    (10, 0),
+    (10, 1),
+    (-1, 4),
+    (-1, 0),
+    (-3, 2),
+    (2147483647, 1),
+    (2147483640, 20),
+    (-2147483647 - 1, 3),
+    (5, 5),
+    (4, -1),
+    (0, -5),
+  ]
+  List.each(ranges, |r| {
+    (p, n) = r
+    dbg("#{name} #{p} #{n}: #{tried(|| f(p, n))}")
+    ()
+  })
+}
+
+fn main() {
+  a = numbers(number("10"))
+  b = numbers(number("12"))
+  each("rest", |p, n| show(rest(a, p, n)))
+  each("rest from one", |_, n| show(rest_from_one(a, n)))
+  each(
+    "rest from max",
+    |p, n| if n < 0 || n > 7 { "skipped" } else { show(rest_from_max(a, 2147483640 + n)) },
+  )
+  each("rest from least", |_, n| ints(rest_from_least(n)))
+  each("sums", |_, n| if n < 0 { "skipped" } else { show(sums(numbers(n), a)) })
+  each(
+    "combined",
+    |p, n| if n < 0 || p < 0 || p > 12 {
+      "skipped"
+    } else {
+      show(combined(numbers(n), a, numbers(p), 0.5))
+    },
+  )
+  each("with first", |_, n| show(with_first(0.125, numbers(n))))
+  each("column", |p, n| show(column(b, n, 3, p)))
+  each("stops", |p, n| ints(stops(n, p)))
+  each("divided", |p, n| ints(divided(n, p)))
+  each(
+    "taken",
+    |p, n| if p == 0 || p == 9 { show(taken(a, Array.from_list([p, 2, n]))) } else { "skipped" },
+  )
+  each("scaled", |p, n| show(scaled(a, p, n)))
+  each("twice", |p, n| {
+    (x, y) = twice(n, p)
+    "#{ints(x)} |#{ints(y)}"
+  })
+  each("table", |_, n| ints(table(n)))
+  each("rows", |_, n| Array.fold(table_of_rows(n), "", |s, r| "#{s} [#{ints(r)}]"))
+  each("smoothed", |_, n| if n < 0 { "skipped" } else { show(smoothed(a, n)) })
+  each("kinds", |p, n| {
+    x = Array.from_list(List.range(0, n).map(|i| Int64.from_int(i) * Int64.from_int(p)))
+    y = Array.from_list(List.range(0, n).map(|i| i % 2 == 0))
+    z = Array.from_list(List.range(0, n).map(|i| Float.from_int(i) / 0.0))
+    v = Array.from_list(List.range(0, n).map(|i| "s#{i}"))
+    w = Array.from_list(List.range(0, n).map(|i| Point(x: at(a, i), y: 1.0)))
+    u = Array.from_list(List.range(0, n).map(|i| Some(i)))
+    e = Array.from_list(List.range(0, n).map(|_| ()))
+    "#{Array.fold(x, "", |s, x| "#{s} #{x}")} #{Array.fold(y, "", |s, x| "#{s} #{x}")} #{Array.size(z)} #{Array.fold(v, "", |s, x| "#{s} #{x}")} #{Array.fold(w, "", |s, p| "#{s} #{p.x}")} #{Array.fold(u, 0, |s, x| s + x.or(100))} #{Array.size(e)}"
+  })
+  dbg(show(a))
+  dbg(show(b))
+  ()
+}

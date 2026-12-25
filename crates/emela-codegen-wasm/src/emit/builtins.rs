@@ -550,6 +550,37 @@ impl<'m> Builder<'m> {
                 ins.end();
                 ins.end();
             }
+            // The position is in range and nothing else holds the array (`array_loops` in the low
+            // IR), so this is the store alone; the elements are numbers. The value is the array.
+            ArrayStoreUnchecked => {
+                let repr = Self::operand_repr(cx.f, &args[2]);
+                self.operand(cx, ins, &args[0]);
+                ins.i32_const((HDR + 8) as i32);
+                ins.i32_add();
+                self.operand(cx, ins, &args[1]);
+                ins.i32_const(3);
+                ins.i32_shl();
+                ins.i32_add();
+                self.operand(cx, ins, &args[2]);
+                match repr {
+                    Repr::I32 => {
+                        ins.i32_store(mem(0, 4));
+                    }
+                    Repr::I64 => {
+                        ins.i64_store(mem(0, 8));
+                    }
+                    Repr::F64 => {
+                        ins.f64_store(mem(0, 8));
+                    }
+                    Repr::Ref | Repr::Void => {
+                        let name = &cx.f.name;
+                        self.internal(format!("an unchecked store of a `{repr}` in {name}"));
+                        return;
+                    }
+                }
+                self.operand(cx, ins, &args[0]);
+                self.assign(cx, ins, dst, Repr::Ref);
+            }
             // Consumes the array (`heap::rc`); the value goes as an 8-byte word.
             ArraySet => {
                 // A `()` has no representation and is not among the arguments; its word is 0.
