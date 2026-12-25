@@ -17,7 +17,7 @@ leaves the decision open ([Points for the specification](#points-for-the-specifi
   includes a generator, which the native target does not have otherwise.
 - On wasm the same source runs too, with the same output as JS, a generator included. Interrupting a
   task cancels its sleep.
-- It is 1.1 to 1.2 times as slow as the present runtime on JS, about 3 times on native and 4 to 5
+- It is 1.1 to 1.2 times as slow as the present runtime on JS, 2 to 3.5 times on native and 4 to 6
   times on wasm.
 
 ## The line between the target and std
