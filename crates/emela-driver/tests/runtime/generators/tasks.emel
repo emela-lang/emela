@@ -1,6 +1,7 @@
 # Tasks that yield, and calls of `next` at the same time (`[api.std.generator]`).
 import Std.Generator.{Generator, Yield}
 import Std.Clock.{Clock, SystemClock}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Task
 import Std.Task.{Tasks}
 
@@ -178,6 +179,44 @@ fn interrupted() -> () uses { Clock, Async, Io } {
   }
 }
 
+# A `next` that was given a value, and is interrupted before its task runs again, returns the value,
+# and the interruption takes effect at the next suspension point. The second task runs between the `yield`
+# and the task that called `next`, so the main task closes the group in between.
+fn given_before_interrupted() -> () uses { Async, Io } {
+  with go = Queue(capacity: 2), wake = Queue(capacity: 1), back = Queue(capacity: 1) {
+    with g = Generator(|_: ()| gives(go)) {
+      with tasks = Tasks {
+        tasks.start(|| {
+          dbg(g.next(()))
+          back.take() escape { QueueClosed -> () }
+          dbg("not reached")
+          ()
+        })
+        _ = tasks.start(|| {
+          wake.take() escape { QueueClosed -> () }
+          back.try_offer(())
+        })
+        tasks.start(|| ()).join()
+        go.try_offer(())
+        wake.try_offer(())
+        back.take() escape { QueueClosed -> () }
+        dbg("closing")
+      }
+      dbg(g.next(()))
+      ()
+    }
+  }
+}
+
+fn gives(go: use Queue[()]) -> () uses { Yield[Int, ()] } {
+  with tasks = Tasks {
+    tasks.start(|| {
+      go.take() escape { QueueClosed -> () }
+      yield 1
+    }).join()
+  }
+}
+
 # After an interrupted `next`, the next call returns the value of the code that went on, and its
 # input has no `yield` to go to: it is discarded.
 fn discarded_after_interruption() -> () uses { Clock, Async, Io } {
@@ -277,6 +316,7 @@ fn main() {
     callers_and_tasks()
     ended()
     interrupted()
+    given_before_interrupted()
     discarded_after_interruption()
     stopped_task_ends()
     closed()

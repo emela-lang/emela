@@ -41,6 +41,9 @@ Yielded(1)
 None
 Yielded(1)
 "released in"
+"closing"
+Yielded(1)
+Done(())
 None
 Yielded("first a")
 None

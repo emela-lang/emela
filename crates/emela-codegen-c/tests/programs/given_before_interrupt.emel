@@ -1,0 +1,70 @@
+# What a waiting task was given is not lost when the task is interrupted before it runs again
+# (`[task.queue]`, `[task.semaphore]`): it goes on with it, and unwinds at its next suspension point.
+import Std.Queue.{Queue, QueueClosed}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Task, Tasks}
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+fn stop_here(q: use Queue[Int], what: String) -> () uses { Io } {
+  q.take() escape { QueueClosed -> 0 }
+  say("not reached: #{what}")
+}
+
+fn taken() -> () uses { Async, Io } {
+  with q = Queue[Int](capacity: 1), never = Queue[Int](capacity: 1) {
+    with tasks = Tasks {
+      tasks.start(|| {
+        n = q.take() escape { QueueClosed -> 0 }
+        dbg("took #{n}")
+        stop_here(never, "take")
+      })
+      tasks.start(|| ()).join()
+      dbg(q.try_offer(5))
+    }
+    say("left #{q.size()}")
+  }
+}
+
+fn offered() -> () uses { Async, Io } {
+  with q = Queue[Int](capacity: 1), never = Queue[Int](capacity: 1) {
+    q.try_offer(1)
+    with tasks = Tasks {
+      tasks.start(|| {
+        q.offer(2) escape { QueueClosed -> say("closed") }
+        dbg("offered")
+        stop_here(never, "offer")
+      })
+      tasks.start(|| ()).join()
+      dbg(q.try_take())
+    }
+    say("left #{q.try_take()}")
+  }
+}
+
+fn permitted() -> () uses { Async, Io } {
+  with s = Semaphore(permits: 1), never = Queue[Int](capacity: 1) {
+    with tasks = Tasks {
+      with s.Permits(1) {
+        tasks.start(|| {
+          with s.Permits(1) {
+            dbg("permitted, left #{s.available()}")
+            stop_here(never, "permits")
+          }
+        })
+        tasks.start(|| ()).join()
+      }
+      dbg("given")
+    }
+    say("left #{s.available()}")
+  }
+}
+
+fn main() -> () uses { Async, Io } {
+  taken()
+  offered()
+  permitted()
+}
