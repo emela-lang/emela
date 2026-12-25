@@ -31,8 +31,9 @@
 //! - an argument of a builtin or a runtime operation (except `Array.set` and `Array.fill`, whose
 //!   value is boxed), and a function value passed to a fiber operation (its thunk passes the result
 //!   as one word, selected by representation);
-//! - a function value passed to an effect operation with type parameters of its own (`start[A]` of
-//!   `TaskGroup`): the operation's one implementation takes every `A` as a reference.
+//! - the result of a function value passed to an effect operation with type parameters of its own
+//!   (`start[A]` of `TaskGroup`): the operation's one implementation takes every `A` as a
+//!   reference.
 //!
 //! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
 //! keeps its boxed representation everywhere. The exclusion is a whole-module property: a type is
@@ -57,8 +58,9 @@
 //! same function type. A suspending operation's *result* stays boxed, because it is delivered
 //! through the one-word resume channel (`perform_new`/`perform_end`). A function value passed to a
 //! fiber operation stays boxed with its parameters and result, because a fiber thunk calls it and
-//! carries one word (E1 step 4's documented limits), and so does one passed to an operation with
-//! type parameters of its own, whose implementation calls it as a function that returns `Any`.
+//! carries one word (E1 step 4's documented limits). So does the result of one passed to an
+//! operation with type parameters of its own, whose implementation calls it as a function that
+//! returns `Any`.
 //! No proposal is needed: `[target.unspecified]` leaves the memory representation of values to
 //! the implementation, and this changes only how many objects are allocated.
 //!
@@ -524,7 +526,8 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                 }
                 // An operation with type parameters of its own (`start[A]` of TaskGroup) has one
                 // implementation, which calls the function it is given as one that returns `Any`:
-                // the signature of a boxed result, whatever `A` is.
+                // the signature of a boxed result, whatever `A` is. What the result contains may
+                // stay by value.
                 Value::Call {
                     callee: Callee::Op { effect, op, .. },
                     args,
@@ -532,7 +535,11 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                 } if core.effects[*effect].ops[*op].type_params > 0 => {
                     for a in args {
                         if let Operand::Var(v) = a {
-                            mark_subtree(core, f.vars[*v].ty, &mut out);
+                            let ty = f.vars[*v].ty;
+                            out.insert(ty);
+                            if let Type::Fn(ft) = core.ty(ty) {
+                                out.insert(ft.ret);
+                            }
                         }
                     }
                 }
@@ -796,15 +803,16 @@ mod tests {
         assert_eq!(values.index(rec), None);
     }
 
-    /// Whether `Point` is held by value in a module that passes a function returning it to an
-    /// operation with `type_params` type parameters of its own.
-    fn by_value_as_a_result_for_an_operation(type_params: usize) -> bool {
+    /// Whether `Point` is held by value in a module that passes a function returning it, or a list
+    /// of it, to an operation with `type_params` type parameters of its own.
+    fn by_value_as_a_result_for_an_operation(type_params: usize, list: bool) -> bool {
         let mut core = emela_core::Module::new();
         let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
-        let point = core.fn_type(Vec::new(), rec);
+        let result = if list { core.list(rec) } else { rec };
+        let task = core.fn_type(Vec::new(), result);
         let a = core.type_param(0);
         let param = if type_params == 0 {
-            point
+            task
         } else {
             core.fn_type(Vec::new(), a)
         };
@@ -817,7 +825,7 @@ mod tests {
         let values = values_of(core, |b| {
             b.assign("p", rec, Value::Const(Const::Unit));
             let handler = b.assign("h", group, Value::Const(Const::Unit));
-            let f = b.assign("f", point, Value::Const(Const::Unit));
+            let f = b.assign("f", task, Value::Const(Const::Unit));
             b.let_(
                 None,
                 Value::Call {
@@ -838,8 +846,10 @@ mod tests {
     #[test]
     fn a_result_for_an_operation_with_type_parameters_keeps_the_box() {
         // Its one implementation takes the result as a reference, whatever the type is.
-        assert!(by_value_as_a_result_for_an_operation(0));
-        assert!(!by_value_as_a_result_for_an_operation(1));
+        assert!(by_value_as_a_result_for_an_operation(0, false));
+        assert!(!by_value_as_a_result_for_an_operation(1, false));
+        // A list is one already, whatever it holds.
+        assert!(by_value_as_a_result_for_an_operation(1, true));
     }
 
     #[test]

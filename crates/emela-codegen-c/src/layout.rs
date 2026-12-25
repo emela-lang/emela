@@ -544,15 +544,16 @@ mod tests {
         assert_eq!(values.index(rec), None);
     }
 
-    /// Whether `Point` is held by value in a module that passes a function returning it to an
-    /// operation with `type_params` type parameters of its own.
-    fn by_value_as_a_result_for_an_operation(type_params: usize) -> bool {
+    /// Whether `Point` is held by value in a module that passes a function returning it, or a list
+    /// of it, to an operation with `type_params` type parameters of its own.
+    fn by_value_as_a_result_for_an_operation(type_params: usize, list: bool) -> bool {
         let mut core = emela_core::Module::new();
         let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
-        let point = core.fn_type(Vec::new(), rec);
+        let result = if list { core.list(rec) } else { rec };
+        let task = core.fn_type(Vec::new(), result);
         let a = core.type_param(0);
         let param = if type_params == 0 {
-            point
+            task
         } else {
             core.fn_type(Vec::new(), a)
         };
@@ -565,7 +566,7 @@ mod tests {
         let values = values_of(core, |b| {
             b.assign("p", rec, Value::Const(Const::Unit));
             let handler = b.assign("h", group, Value::Const(Const::Unit));
-            let f = b.assign("f", point, Value::Const(Const::Unit));
+            let f = b.assign("f", task, Value::Const(Const::Unit));
             b.let_(
                 None,
                 Value::Call {
@@ -586,7 +587,9 @@ mod tests {
     #[test]
     fn a_result_for_an_operation_with_type_parameters_keeps_the_box() {
         // Its one implementation takes the result as a reference, whatever the type is.
-        assert!(by_value_as_a_result_for_an_operation(0));
-        assert!(!by_value_as_a_result_for_an_operation(1));
+        assert!(by_value_as_a_result_for_an_operation(0, false));
+        assert!(!by_value_as_a_result_for_an_operation(1, false));
+        // A list is one already, whatever it holds.
+        assert!(by_value_as_a_result_for_an_operation(1, true));
     }
 }
