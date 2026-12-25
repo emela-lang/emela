@@ -1,0 +1,76 @@
+---
+source: crates/emela-core/tests/lower.rs
+expression: "mine.join(\"\\n\\n\")"
+---
+fn chosen(x%0: Int) -> (Int, Int) fails {
+  let cell%1: cell Int = @$Cell.new[Int](1)
+  let body%2: fn() -> Int fails ev = if (x%0 >[Int] 0) {
+    zero
+  } else {
+    failing
+  }
+  let state%3: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
+    get: fn() -> Int {
+      @$Cell.get[Int](cell%1)
+    }
+    set: fn(value%4: Int) -> () {
+      @$Cell.set[Int](cell%1, value%4)
+    }
+    update: fn(f%5: fn(Int) -> Int ev) -> () {
+      @$Cell.set[Int](cell%1, (f%5)(@$Cell.get[Int](cell%1), ()))
+    }
+  }
+  let result%6: Int = (body%2)(provide(; Std.State.State[Int] = state%3))?
+  (result%6, @$Cell.get[Int](cell%1))
+}
+
+fn direct(body%0: fn() -> Int fails ev) -> (Int, Int) fails {
+  let _%1: (Int, Int) = {
+    let cell%2: cell Int = @$Cell.new[Int](2)
+    let state%3: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
+      get: fn() -> Int {
+        @$Cell.get[Int](cell%2)
+      }
+      set: fn(value%4: Int) -> () {
+        @$Cell.set[Int](cell%2, value%4)
+      }
+      update: fn(f%5: fn(Int) -> Int ev) -> () {
+        @$Cell.set[Int](cell%2, (f%5)(@$Cell.get[Int](cell%2), ()))
+      }
+    }
+    let result%6: Int = (failing)(provide(; Std.State.State[Int] = state%3))?
+    (result%6, @$Cell.get[Int](cell%2))
+  }
+  let _%7: (Int, Int) = {
+    let cell%8: cell Int = @$Cell.new[Int](3)
+    let state%9: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
+      get: fn() -> Int {
+        @$Cell.get[Int](cell%8)
+      }
+      set: fn(value%10: Int) -> () {
+        @$Cell.set[Int](cell%8, value%10)
+      }
+      update: fn(f%11: fn(Int) -> Int ev) -> () {
+        @$Cell.set[Int](cell%8, (f%11)(@$Cell.get[Int](cell%8), ()))
+      }
+    }
+    let result%12: Int = (fn(ev%13: evidence) -> Int fails {
+      failing(ev%13)?
+    })(provide(; Std.State.State[Int] = state%9))?
+    (result%12, @$Cell.get[Int](cell%8))
+  }
+  let cell%14: cell Int = @$Cell.new[Int](4)
+  let state%15: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
+    get: fn() -> Int {
+      @$Cell.get[Int](cell%14)
+    }
+    set: fn(value%16: Int) -> () {
+      @$Cell.set[Int](cell%14, value%16)
+    }
+    update: fn(f%17: fn(Int) -> Int ev) -> () {
+      @$Cell.set[Int](cell%14, (f%17)(@$Cell.get[Int](cell%14), ()))
+    }
+  }
+  let result%18: Int = (body%0)(provide(; Std.State.State[Int] = state%15))?
+  (result%18, @$Cell.get[Int](cell%14))
+}

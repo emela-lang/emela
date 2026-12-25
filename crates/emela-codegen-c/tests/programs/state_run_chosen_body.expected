@@ -1,0 +1,47 @@
+exit: 0
+--- stdout
+--- stderr
+5
+1
+"returned"
+(6, 6)
+5
+0
+(-1, 50)
+"returned"
+(6, 6)
+(-1, 50)
+"returned"
+(6, 6)
+(-1, 50)
+"returned"
+(6, 6)
+(-1, 50)
+1
+"returned"
+(6, 6)
+0
+(-1, 50)
+"returned"
+(6, 6)
+(-1, 50)
+"returned"
+(6, 6)
+(-1, 0)
+(6, 6)
+(31, 30)
+(6, 6)
+(31, 30)
+(-1, 50)
+"returned"
+(31, 30)
+"returned"
+(6, 6)
+"returned"
+(6, 6)
+(-1, 50)
+"returned"
+(31, 30)
+("name", 5)
+("name", 5)
+("missing", 3)
