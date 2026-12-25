@@ -7,7 +7,7 @@ import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Name {
   fn name() -> String

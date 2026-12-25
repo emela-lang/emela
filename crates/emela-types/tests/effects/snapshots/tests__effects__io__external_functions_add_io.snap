@@ -1,0 +1,28 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(r#\"\neffect Log {\n  fn info(msg: String) -> ()\n}\n\n@external(js, \"./h.mjs\", \"write\")\nfn host_write(s: String) -> ()\n\n@external(js, \"./h.mjs\", \"read\")\nfn host_read(path: String) -> String uses { ProcessHost }\n\n@external(js, \"./h.mjs\", \"wait\")\nsuspend fn wait() -> ()\n\n@external(js, \"./h.mjs\", \"waitEmpty\")\nsuspend fn wait_empty() -> () uses {}\n\n@external(js, \"./h.mjs\", \"fold\")\npure fn fold_case(s: String) -> String\n\n@external(js, \"./h.mjs\", \"old\")\nfn old_fold(s: String) -> String uses {}\n\n@external(js, \"./h.mjs\", \"back\")\nfn take_back() -> fn(String) -> ()\n\n@external(js, \"./h.mjs\", \"pureBack\")\npure fn pure_back() -> fn(String) -> ()\n\nhandler FileLog: Log {\n  fn info(msg) { host_write(msg) }\n}\n\nfn greet() {\n  with FileLog {\n    log <- Log\n    log.info(\"x\")\n  }\n}\n\nfn folded() { old_fold(fold_case(\"X\")) }\n\nfn main() { greet() }\n\"#)"
+---
+host_write: fn(String) -> () uses { Io, Main.External }
+host_read: fn(String) -> String uses { Io, ProcessHost, Main.External }
+wait: fn() -> () uses { Async, Io, Main.External }
+wait_empty: fn() -> () uses { Async, Io, Main.External }
+fold_case: fn(String) -> String
+old_fold: fn(String) -> String
+take_back: fn() -> (fn(String) -> () uses { Io, Main.External }) uses { Io, Main.External }
+pure_back: fn() -> fn(String) -> ()
+greet: fn() -> () uses { Io }
+folded: fn() -> String
+main: fn() -> () uses { Io }
+handler FileLog: use Io
+`uses {}` ExternalUsesNothing
+--- R
+{ host_write(msg) }: { Io, Main.External }
+host_write(msg): { Io, Main.External }
+{   with FileLog {     log <- Log     log.info("x")   } }: Io
+with FileLog {     log <- Log     log.info("x")   }: Io
+{     log <- Log     log.info("x")   }: Log
+log.info("x"): Log
+log.info: Log
+log: Log
+{ greet() }: Io
+greet(): Io

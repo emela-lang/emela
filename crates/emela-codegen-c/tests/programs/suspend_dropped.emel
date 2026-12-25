@@ -2,7 +2,7 @@ import Std.Deferred.{Deferred}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Wait {
   suspend fn wait() -> Int
@@ -31,7 +31,7 @@ handler Res(label: String): Name {
   release { print("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   print("after wait #{n}")
   n

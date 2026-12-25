@@ -45,6 +45,7 @@ mod members;
 mod methods;
 mod operators;
 mod patterns;
+mod pure;
 mod refs;
 mod suspend;
 mod with;
@@ -386,6 +387,10 @@ pub(crate) struct BodyInfer<'a> {
     self_obligations: Vec<SelfObligation>,
     /// Set variables that get an `Immediate` bound when generalized.
     immediate_vars: rustc_hash::FxHashSet<RowVar>,
+    /// Effect sets required to be `Pure` (`body/pure.rs`).
+    pures: Vec<pure::PureObligation>,
+    /// Set variables that get a `Pure` bound when generalized.
+    pure_vars: rustc_hash::FxHashSet<RowVar>,
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
@@ -540,6 +545,8 @@ impl<'a> BodyInfer<'a> {
             item_obligations: Vec::new(),
             self_obligations: Vec::new(),
             immediate_vars: Default::default(),
+            pures: Vec::new(),
+            pure_vars: Default::default(),
         }
     }
 
@@ -915,6 +922,7 @@ impl<'a> BodyInfer<'a> {
         self.check_leaks();
         self.check_infinite_sets();
         self.check_immediates();
+        self.check_pures();
         self.check_fn_op_bodies();
         self.check_handler_cycles();
         self.find_bound_item_redirects();
@@ -930,9 +938,13 @@ impl<'a> BodyInfer<'a> {
                 _ => Vec::new(),
             };
             // Top level, so no environment type variables.
-            let (scheme, rows, tys) =
-                self.ctx
-                    .generalize_bounded(&ty, params, &[], &self.immediate_vars);
+            let (scheme, rows, tys) = self.ctx.generalize_bounded(
+                &ty,
+                params,
+                &[],
+                &self.immediate_vars,
+                &self.pure_vars,
+            );
             inferred.push((def, Signature { scheme, labels }));
             generalized_rows.push((def, rows));
             generalized_tys.push((def, tys));
@@ -2009,6 +2021,8 @@ struct ImmediateObligation {
     /// For a callback of an external function: the External of the module that declares it,
     /// which may be in its R (`[effect.external]`).
     allowed_external: Option<DefId>,
+    /// For a callback of a pure fn, which must also be Pure (`body/pure.rs`).
+    pure: bool,
 }
 
 /// A type that must satisfy a trait: the instantiation of a constrained type parameter at a

@@ -28,14 +28,14 @@ handler Broken(n: String): Res {
 
 error Bad derive Show
 
-fn slow() -> () uses { Yield[Int, ()], Clock } {
+fn slow() -> () uses { Yield[Int, ()], Clock, Io } {
   with Slow("a") {
     yield 1
     yield 2
   }
 }
 
-fn broken() -> () uses { Yield[Int, ()] } {
+fn broken() -> () uses { Yield[Int, ()], Io } {
   with Broken("b") {
     yield 1
     yield 2
@@ -43,7 +43,7 @@ fn broken() -> () uses { Yield[Int, ()] } {
 }
 
 # A task of the group fails while the generator is stopped.
-fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async } {
+fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
   with tasks = Task.Group {
     c <- Clock
     tasks.start(|| {
@@ -57,7 +57,7 @@ fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async } {
   }
 }
 
-fn attempt(name: String, f: fn() -> () uses { Clock, Async }) -> () uses { Clock, Async } {
+fn attempt(name: String, f: fn() -> () uses { Clock, Async, Io }) -> () uses { Clock, Async, Io } {
   result = Exit.attempt(f) match {
     Success(_)     -> "ok"
     Failure(cause) -> Cause.to_string(cause)

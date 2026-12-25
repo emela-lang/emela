@@ -130,7 +130,7 @@ handler Res(label: String): Name {
   release { dbg("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   dbg("after wait #{n}")
   n
@@ -400,7 +400,7 @@ handler Ignores: Wait {
 }
 
 @test
-fn interrupted_one() -> () uses { Async } {
+fn interrupted_one() -> () uses { Async, Io } {
   with Deferred[Int], Ignores {
     dbg((use Wait).wait())
     ()
@@ -480,7 +480,7 @@ handler Ticks: Tick {{
   fn tick() {{ 1 }}
 }}
 {name}
-fn work() -> Int uses {{ Tick }} {{
+fn work() -> Int uses {{ Tick, Io }} {{
 {work}
 }}
 

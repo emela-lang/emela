@@ -1,7 +1,7 @@
 # `next` and its input (`[api.std.generator]`).
 import Std.Generator.{Generator, Yield, Yielded, Done}
 
-fn three() -> () uses { Yield[Int, ()] } {
+fn three() -> () uses { Yield[Int, ()], Io } {
   yield 1
   yield 2
   yield 3

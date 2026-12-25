@@ -32,12 +32,12 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 ## Lets the others go `ticks` times, then prints.
-fn work(name: String, ticks: Int) -> () uses { Tick } {
+fn work(name: String, ticks: Int) -> () uses { Tick, Io } {
   spin(ticks)
   say("done #{name}")
 }
 
-fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
+fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick, Io } {
   spin(ticks)
   say("failing #{name}")
   fail Boom

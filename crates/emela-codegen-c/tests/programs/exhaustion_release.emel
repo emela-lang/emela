@@ -7,7 +7,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Gate {
   suspend fn pass() -> Int
@@ -54,7 +54,7 @@ fn in_place() -> Int {
   }
 }
 
-fn waits() -> Int uses { Async } {
+fn waits() -> Int uses { Async, Io } {
   with d = Deferred[Int], group = Task.Group {
     group.start(|| {
       with Gated(d:) {
@@ -77,7 +77,7 @@ handler Closing(name: String, d: use Deferred[Int]): Gate {
 }
 
 ## The task ends its body, and waits in the release of the inner handler.
-fn closes() -> Int uses { Async } {
+fn closes() -> Int uses { Async, Io } {
   with d = Deferred[Int], group = Task.Group {
     group.start(|| {
       with Closing("outer", d) {

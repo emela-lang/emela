@@ -25,7 +25,7 @@ fn console_error(text: String) -> ()
 
 ## Writes to the host's standard output and standard error, through the same path as SystemStdout
 ## and SystemStderr of `Std.Process` (JS: file descriptors 1 and 2, or `console.log` and
-## `console.error` on a host without them; C `stdout` and `stderr`). Stateless.
+## `console.error` on a host without them; C `stdout` and `stderr`). Stateless. Requires Io.
 pub handler SystemConsole: Console {
   fn print_line(text) { console_log(text) }
   fn print_error_line(text) { console_error(text) }

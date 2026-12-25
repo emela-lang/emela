@@ -412,7 +412,7 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn once() -> String uses { Async, Tick } {
+fn once() -> String uses { Async, Tick, Io } {
   caught = Exit.attempt(|| {
     with tasks = Task.Group {
       tasks.start(|| {
@@ -583,7 +583,7 @@ handler Ticks: Tick {
   fn tick() { () }
 }
 
-fn step(n: Int, tag: String) -> Int uses { Tick } {
+fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
   if n == 0 {
     0
   } else {

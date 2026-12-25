@@ -41,6 +41,8 @@ syntax match emelaFunctionCall "\<[a-z_]\w*\ze("
 
 syntax keyword emelaInclude      import nextgroup=emelaModulePath skipwhite
 syntax keyword emelaStorageClass pub opaque suspend
+" `pure` is a keyword only before `fn` ([kw.contextual]).
+syntax match   emelaStorageClass "\<pure\ze\s\+\%(suspend\s\+\)\?fn\>"
 syntax keyword emelaKeyword      fn nextgroup=emelaFuncDecl skipwhite
 syntax keyword emelaKeyword      const nextgroup=emelaConstDecl skipwhite
 syntax keyword emelaKeyword      impl

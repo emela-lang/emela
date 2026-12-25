@@ -1,0 +1,16 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(r#\"\n@external(js, \"./x.mjs\", \"a\")\nfn a() -> () uses { Io }\n\n@external(js, \"./x.mjs\", \"b\")\nfn b() -> () uses { External, ProcessHost }\n\n@external(js, \"./x.mjs\", \"c\")\npure fn c() -> () uses { ProcessHost }\n\n@external(js, \"./x.mjs\", \"d\")\npure fn d() -> () uses {}\n\n@external(js, \"./x.mjs\", \"e\")\nfn e() -> () uses {}\n\n@external(js, \"./x.mjs\", \"f\")\nsuspend fn f() -> () uses {}\n\"#)"
+---
+a: fn() -> () uses { Io, Main.External }
+b: fn() -> () uses { Io, ProcessHost, Main.External }
+c: fn() -> () uses { ProcessHost }
+d: fn() -> ()
+e: fn() -> ()
+f: fn() -> () uses { Async, Io, Main.External }
+`Io` ExternalUses { function: "a", added: Some("Io") }
+`External` ExternalUses { function: "b", added: Some("External") }
+`uses { ProcessHost }` UsesOnPure
+`uses {}` UsesOnPure
+`uses {}` ExternalUsesNothing
+--- R

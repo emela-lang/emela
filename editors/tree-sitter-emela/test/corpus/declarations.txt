@@ -33,6 +33,9 @@ fn works() {
 @external(wasm, "wasi:http/client", "fetch")
 pub suspend fn fetch(url: String) -> String
 
+@external(js, "Math.sin")
+pub pure fn sin(x: Float) -> Float
+
 pub const MAX_SIZE: Int = 1_000
 
 ---
@@ -59,6 +62,23 @@ pub const MAX_SIZE: Int = 1_000
       (annotation_argument
         (string
           (string_content)))
+      (annotation_argument
+        (string
+          (string_content))))
+    (visibility)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier)))
+  (function_declaration
+    (annotation
+      (identifier)
+      (annotation_argument
+        (identifier))
       (annotation_argument
         (string
           (string_content))))

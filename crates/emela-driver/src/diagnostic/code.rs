@@ -204,13 +204,13 @@ pub const LABEL_MISMATCH: &str = "E4203";
 pub const LABEL_PROVIDED_TWICE: &str = "E4204";
 pub const UNUSED_LABEL_PROVIDER: &str = "W4201";
 
-// E43xx: R, Immediate and suspension
+// E43xx: R, Immediate, Pure and suspension
 /// The R of a body or of a function value is not included in the R that the declaration,
 /// the context or the expected function type allows (spec 8.3, 9.3).
 pub const UNDECLARED_EFFECTS: &str = "E4301";
 pub const NOT_IMMEDIATE: &str = "E4302";
 pub const SUSPENDING_FN_OP: &str = "E4303";
-pub const IMMEDIATE_ON_NON_EFFECT: &str = "E4304";
+pub const SET_CONSTRAINT_ON_NON_EFFECT: &str = "E4304";
 
 // E44xx: capabilities
 pub const UNKNOWN_OPERATION: &str = "E4401";
@@ -229,6 +229,11 @@ pub const MISSING_EXTERNAL_TARGET: &str = "E5001";
 pub const EXTERNAL_USES: &str = "E5002";
 pub const CALLBACK_EFFECT: &str = "E5003";
 pub const BORROWED_POSITION: &str = "E5004";
+/// `[ext.decl]`: `uses {}` on an external function that is not a `suspend fn`, until the minor
+/// version after the one that adds `Io`.
+pub const EXTERNAL_USES_NOTHING: &str = "W5001";
+/// `[ext.boundary]`: `@borrowed` on a parameter of function type of a pure fn.
+pub const BORROWED_ON_PURE: &str = "W5002";
 
 // E51xx: `@export` and `@entry`
 pub const NOT_BOUNDARY_EXPORT: &str = "E5101";

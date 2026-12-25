@@ -5,6 +5,6 @@ expression: "render_bodies(r##\"\nimport Std.Console.{Console}\nimport Std.Proce
 quote: fn(String) -> () fails InvalidInput | StdinFailure uses { Console, Stdin }
   prefix: String
   line: String
-main: fn() -> () fails InvalidInput | StdinFailure uses { Async, ProcessHost }
+main: fn() -> () fails InvalidInput | StdinFailure uses { Async, Io, ProcessHost }
   p: String
   prefix: String

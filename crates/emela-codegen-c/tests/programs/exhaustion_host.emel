@@ -8,7 +8,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 @external(js, "./never.mjs", "never")
 @external(c, "./never.c", "emela_test_never")
@@ -34,12 +34,12 @@ handler Hosts: Host {
   fn nap(ms) { sleep(ms) }
 }
 
-fn ask() -> () uses { Host } {
+fn ask() -> () uses { Host, Io } {
   h <- Host
   h.ask()
 }
 
-fn ask_other() -> () uses { Host } {
+fn ask_other() -> () uses { Host, Io } {
   h <- Host
   h.ask_other()
 }
@@ -56,7 +56,7 @@ handler Released(name: String): Mark {
 
 ## Raises the defect it caught again after it started a task: the program went on, so the release waits
 ## for the task.
-fn raised() -> () uses { Async, Host } {
+fn raised() -> () uses { Async, Host, Io } {
   with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
     Exit.attempt(|| ask()) match {
       Success(_) -> ()
@@ -72,7 +72,7 @@ fn raised() -> () uses { Async, Host } {
   }
 }
 
-fn attempt(name: String, f: fn() -> () uses { Async, Host }) -> () uses { Async, Host } {
+fn attempt(name: String, f: fn() -> () uses { Async, Host, Io }) -> () uses { Async, Host, Io } {
   Exit.attempt(f) match {
     Success(_) -> print("#{name}: ended")
     Failure(c) -> print("#{name}: #{Cause.to_string(c)}")

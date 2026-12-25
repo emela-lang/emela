@@ -188,8 +188,17 @@ impl<'t> Parser<'t> {
     /// recovery from a broken declaration finds the next one.
     pub(crate) fn at_decl_start(&self) -> bool {
         let kind = self.current();
+        if self.at_line_start() && self.at_pure_fn() {
+            return true;
+        }
         let line_start = self.tokens.get(self.pos).is_some_and(|t| t.line_start);
         line_start && DECL_START.contains(&kind) && !(kind == FN_KW && self.nth(1) == L_PAREN)
+    }
+
+    /// At `pure fn` or `pure suspend fn`: elsewhere `pure` is a name (`[kw.contextual]`).
+    pub(crate) fn at_pure_fn(&self) -> bool {
+        self.at_contextual_kw("pure")
+            && (self.nth(1) == FN_KW || (self.nth(1) == SUSPEND_KW && self.nth(2) == FN_KW))
     }
 
     /// The indentation of the current token's line.
@@ -209,7 +218,7 @@ impl<'t> Parser<'t> {
     /// in a declaration body start with `fn` at the start of a line, so inside a body this is the
     /// recovery sync point.
     pub(crate) fn at_top_decl_start(&self) -> bool {
-        self.at_decl_start() && !matches!(self.current(), FN_KW | SUSPEND_KW)
+        self.at_decl_start() && !matches!(self.current(), FN_KW | SUSPEND_KW) && !self.at_pure_fn()
     }
 
     pub(crate) fn at_line_start(&self) -> bool {

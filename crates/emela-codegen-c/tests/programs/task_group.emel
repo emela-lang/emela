@@ -2,7 +2,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Boom
 
@@ -39,7 +39,7 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 ## Lets the others go `ticks` times, then prints and returns `n * 10`.
-fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
   spin(ticks)
   print("fetched #{n}")
   n * 10

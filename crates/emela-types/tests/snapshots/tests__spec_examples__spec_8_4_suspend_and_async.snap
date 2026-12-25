@@ -2,8 +2,8 @@
 source: crates/emela-types/tests/spec_examples.rs
 expression: "render_bodies(r#\"\ntype Instant(ms: Int)  # 補\n\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Instant\n}\n\n@external(js, \"setTimeout\")  # 補\nsuspend fn set_timeout(ms: Int) -> ()\n\n@external(js, \"Date.now\")  # 補\nfn date_now() -> Instant\n\nhandler SystemClock: Clock {\n  fn sleep(ms) { set_timeout(ms) }\n  fn now() { date_now() }\n}\n\nhandler InstantClock: Clock {  # 補\n  fn sleep(ms) { () }\n  fn now() { Instant(ms: 0) }\n}\n\nfn nap() {  # 補\n  (use Clock).sleep(1000)\n  (use Clock).now()\n}\n\nfn real() { with SystemClock { nap() } }  # 補\n\nfn instant() { with InstantClock { nap() } }  # 補\n\"#)"
 ---
-set_timeout: fn(Int) -> () uses { Async, Main.External }
-date_now: fn() -> Instant uses { Main.External }
+set_timeout: fn(Int) -> () uses { Async, Io, Main.External }
+date_now: fn() -> Instant uses { Io, Main.External }
 nap: fn() -> Instant uses { Clock }
-real: fn() -> Instant uses { Async }
+real: fn() -> Instant uses { Async, Io }
 instant: fn() -> Instant

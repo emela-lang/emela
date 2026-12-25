@@ -2,15 +2,15 @@
 source: crates/emela-types/tests/effects/suspend.rs
 expression: "render_effects(r#\"\neffect Clock {\n  suspend fn sleep(ms: Int) -> ()\n  fn now() -> Int\n}\n\neffect Ask {\n  suspend fn ask() -> Int\n}\n\n@external(js, \"./ffi.mjs\", \"sleep\")\nsuspend fn set_timeout(ms: Int) -> ()\n\nhandler InstantClock: Clock {\n  fn sleep(ms) { () }\n  fn now() { 0 }\n}\n\nhandler SystemClock: Clock {\n  fn sleep(ms) { set_timeout(ms) }\n  fn now() { 0 }\n}\n\nhandler Stored: Clock {\n  suspend fn sleep(ms, resume) {\n    r = resume\n    r(())\n  }\n  suspend fn now() { 0 }\n}\n\nhandler WrongValue: Ask {\n  fn ask() { \"x\" }\n}\n\nhandler ReturnsValue: Ask {\n  suspend fn ask() { 42 }\n}\n\nhandler TakesResume: Ask {\n  fn ask(resume) { 42 }\n}\n\nhandler Mismatched: Clock {\n  fn sleep(ms) { () }\n  fn now() { 0 }\n}\n\nfn nap() {\n  (use Clock).sleep(10)\n  (use Clock).now()\n}\n\nfn instant() { with InstantClock { nap() } }\n\nfn waits() { with SystemClock { nap() } }\n\nfn pure_only() -> Int uses {} { with SystemClock { nap() } }\n\nfn main() {\n  with SystemClock { nap() }\n}\n\nfn test_waits() {\n  with SystemClock { nap() }\n}\n\"#)"
 ---
-set_timeout: fn(Int) -> () uses { Async, Main.External }
+set_timeout: fn(Int) -> () uses { Async, Io, Main.External }
 nap: fn() -> Int uses { Clock }
 instant: fn() -> Int
-waits: fn() -> Int uses { Async }
+waits: fn() -> Int uses { Async, Io }
 pure_only: fn() -> Int
-main: fn() -> Int uses { Async }
-test_waits: fn() -> Int uses { Async }
+main: fn() -> Int uses { Async, Io }
+test_waits: fn() -> Int uses { Async, Io }
 handler InstantClock: use {}
-handler SystemClock: use Async
+handler SystemClock: use { Async, Io }
 handler Stored: use {}
 handler WrongValue: use {}
 handler ReturnsValue: use {}
@@ -21,11 +21,11 @@ handler Mismatched: use {}
 `"x"` mismatch: expected `Int`, found `String`
 `ask` SuspendImpl { op: "ask", takes_resume: false }
 `ask` HandlerOpArgCount { op: "ask", expected: 0, found: 1 }
-`with SystemClock { nap() }` unhandled effects Async (Declared) [host Async]
+`with SystemClock { nap() }` unhandled effects Async, Io (Declared) [host Async, Io] [Io from `SystemClock`]
 `main` MainValueDiscarded { ty: "Int" }
 --- R
-{ set_timeout(ms) }: { Async, Main.External }
-set_timeout(ms): { Async, Main.External }
+{ set_timeout(ms) }: { Async, Io, Main.External }
+set_timeout(ms): { Async, Io, Main.External }
 {   (use Clock).sleep(10)   (use Clock).now() }: Clock
 (use Clock).sleep(10): Clock
 (use Clock).sleep: Clock
@@ -35,19 +35,19 @@ use Clock: Clock
 use Clock: Clock
 { nap() }: Clock
 nap(): Clock
-{ with SystemClock { nap() } }: Async
-with SystemClock { nap() }: Async
+{ with SystemClock { nap() } }: { Async, Io }
+with SystemClock { nap() }: { Async, Io }
 { nap() }: Clock
 nap(): Clock
-{ with SystemClock { nap() } }: Async
-with SystemClock { nap() }: Async
+{ with SystemClock { nap() } }: { Async, Io }
+with SystemClock { nap() }: { Async, Io }
 { nap() }: Clock
 nap(): Clock
-{   with SystemClock { nap() } }: Async
-with SystemClock { nap() }: Async
+{   with SystemClock { nap() } }: { Async, Io }
+with SystemClock { nap() }: { Async, Io }
 { nap() }: Clock
 nap(): Clock
-{   with SystemClock { nap() } }: Async
-with SystemClock { nap() }: Async
+{   with SystemClock { nap() } }: { Async, Io }
+with SystemClock { nap() }: { Async, Io }
 { nap() }: Clock
 nap(): Clock

@@ -639,16 +639,16 @@ fn js_bytes_cross_as_uint8_array() {
     let main = r##"import Std.Bytes.{Bytes}
 
 @external(js, "globalThis.hostBytes")
-fn host_bytes() -> Bytes uses {}
+pure fn host_bytes() -> Bytes
 
 @external(js, "globalThis.laterBytes")
 suspend fn later_bytes() -> Bytes
 
 @external(js, "globalThis.mutate")
-fn mutate() -> () uses {}
+pure fn mutate() -> ()
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(Bytes) -> Int) -> Int uses {}
+pure fn apply(f: fn(Bytes) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Bytes
@@ -762,19 +762,19 @@ fn js_unsigned_values_are_checked_from_the_host() {
     let main = r##"import Std.Array.{Array}
 
 @external(js, "globalThis.hostByte")
-fn host_byte() -> UInt8 uses {}
+pure fn host_byte() -> UInt8
 
 @external(js, "globalThis.hostLevels")
-fn host_levels() -> Array[UInt8] uses {}
+pure fn host_levels() -> Array[UInt8]
 
 @external(js, "globalThis.hostWord")
-fn host_word() -> UInt uses {}
+pure fn host_word() -> UInt
 
 @external(js, "globalThis.hostLong")
-fn host_long() -> UInt64 uses {}
+pure fn host_long() -> UInt64
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(UInt) -> UInt) -> UInt uses {}
+pure fn apply(f: fn(UInt) -> UInt) -> UInt
 
 @export(js, "byte")
 fn byte() -> UInt8 { host_byte() }
@@ -906,28 +906,28 @@ fn js_arrays_cross_as_js_arrays() {
 import Std.Bytes.{Bytes}
 
 @external(js, "globalThis.hostRows")
-fn host_rows() -> Array[String] uses {}
+pure fn host_rows() -> Array[String]
 
 @external(js, "globalThis.hostGrid")
-fn host_grid() -> Array[Array[Int]] uses {}
+pure fn host_grid() -> Array[Array[Int]]
 
 @external(js, "globalThis.hostChunks")
-fn host_chunks() -> Array[Bytes] uses {}
+pure fn host_chunks() -> Array[Bytes]
 
 @external(js, "globalThis.hostUnits")
-fn host_units() -> Array[()] uses {}
+pure fn host_units() -> Array[()]
 
 @external(js, "globalThis.laterRows")
 suspend fn later_rows() -> Array[String]
 
 @external(js, "globalThis.mutate")
-fn mutate() -> () uses {}
+pure fn mutate() -> ()
 
 @external(js, "globalThis.sum")
-fn sum(xs: Array[Int]) -> Int uses {}
+pure fn sum(xs: Array[Int]) -> Int
 
 @external(js, "globalThis.apply")
-fn apply(f: fn(Array[Int]) -> Int) -> Int uses {}
+pure fn apply(f: fn(Array[Int]) -> Int) -> Int
 
 effect Source {
   suspend fn next() -> Array[String]

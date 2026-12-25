@@ -1,0 +1,59 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"import Std.State.{{State}}\n{RANDOM}\nconst ROLLED: Int = roll()\n\nconst OPENED: Int = with HostDice {{\n  dice <- Dice\n  dice.roll()\n}}\n\ntrait Sized {{\n  fn size(self) -> Int\n}}\n\ntype Box(n: Int)\n\nimpl Box: Sized {{\n  fn size(self) {{ roll() }}\n}}\n\nfn declared() -> Int uses {{ Io }} {{ roll() }}\n\nfn undeclared() -> Int uses {{}} {{ roll() }}\n\nfn async_only() -> Int uses {{ Async }} {{ roll() }}\n\nfn value() {{\n  f: fn() -> Int uses {{}} = || roll()\n  f()\n}}\n\nfn updated() {{\n  State.run(0, || {{\n    st <- State[Int]\n    st.update(|_| roll())\n  }})\n}}\n\nhandler Host: Io {{\n}}\n\nfn grab() {{ use Io }}\n\nfn main() uses {{}} {{ roll() }}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+declared: fn() -> Int uses { Io }
+undeclared: fn() -> Int
+async_only: fn() -> Int uses { Async }
+value: fn() -> Int
+updated: fn() -> ((), Int)
+grab: fn() -> {unknown}
+main: fn() -> Int
+handler HostDice: use Io
+handler Host: use {}
+`roll()` unhandled effects Io (Const) [host Io] [Io from `roll`]
+`with HostDice {
+  dice <- Dice
+  dice.roll()
+}` unhandled effects Io (Const) [host Io] [Io from `HostDice`]
+`roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
+`roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
+`roll()` unhandled effects Io (Declared) [host Io] [Io from `roll`]
+`|| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
+`|_| roll()` effect set mismatch: expected `uses {}`, found `uses { Io }`
+`Host` HostEffectHandler { handler: "Host", effect: "Io", is_member: false }
+`use Io` UseHostEffect { effect: "Io", external: false }
+`main` MainValueDiscarded { ty: "Int" }
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+roll(): Io
+with HostDice {   dice <- Dice   dice.roll() }: Io
+{   dice <- Dice   dice.roll() }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{ roll() }: Io
+roll(): Io
+{ roll() }: Io
+roll(): Io
+{ roll() }: Io
+roll(): Io
+{ roll() }: Io
+roll(): Io
+roll(): Io
+{     st <- State[Int]     st.update(|_| roll())   }: State[Int]
+st.update(|_| roll()): State[Int]
+st.update: State[Int]
+st: State[Int]
+roll(): Io
+{ roll() }: Io
+roll(): Io

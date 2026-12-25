@@ -258,7 +258,7 @@ handler InnerRes: Name {
   release { dbg("release inner") }
 }
 
-fn caller() -> Int uses { Go } {
+fn caller() -> Int uses { Go, Io } {
   with OuterRes {
     v = (use Go).go()
     dbg("caller got #{v}")

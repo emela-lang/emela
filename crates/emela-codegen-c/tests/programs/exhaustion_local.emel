@@ -9,7 +9,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 @external(js, "./sleep.mjs", "sleep")
 @external(c, "./sleep.c", "emela_test_sleep")
@@ -23,7 +23,7 @@ handler Naps: Nap {
   fn nap(ms) { sleep(ms) }
 }
 
-fn nap(ms: Int) -> Int uses { Nap } {
+fn nap(ms: Int) -> Int uses { Nap, Io } {
   n <- Nap
   n.nap(ms)
 }
@@ -46,7 +46,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () {
 }
 
 ## The body ends at once: the group closes its tasks, which is not exhaustion.
-fn closing() -> Int fails QueueClosed uses { Async } {
+fn closing() -> Int fails QueueClosed uses { Async, Io } {
   with q = Queue[Int](capacity: 1), group = Task.Group {
     _ = group.start(|| {
       with Released("closed task") { q.take() }
@@ -56,7 +56,7 @@ fn closing() -> Int fails QueueClosed uses { Async } {
 }
 
 ## An item without a name is shown as its effect, and the releases run before the defect.
-fn unnamed() -> Int fails QueueClosed uses { Async } {
+fn unnamed() -> Int fails QueueClosed uses { Async, Io } {
   with Queue[Int](capacity: 1), sem = Semaphore(permits: 1), group = Task.Group {
     t = group.start(|| {
       with Released("task") {
@@ -74,7 +74,7 @@ fn unnamed() -> Int fails QueueClosed uses { Async } {
 }
 
 ## A task blocked on offer, and more tasks than the notes list.
-fn many() -> Int fails QueueClosed uses { Async } {
+fn many() -> Int fails QueueClosed uses { Async, Io } {
   with q = Queue[Int](capacity: 1), d = Deferred[Int], group = Task.Group {
     q.offer(0)
     _ = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(
@@ -88,7 +88,7 @@ fn many() -> Int fails QueueClosed uses { Async } {
 }
 
 ## Only the inner group is exhausted. The outer one goes on, whatever waits for the host there.
-fn inner() -> Int fails QueueClosed uses { Async, Nap } {
+fn inner() -> Int fails QueueClosed uses { Async, Nap, Io } {
   with outer = Task.Group {
     slow = outer.start(|| {
       n = nap(20)
@@ -104,7 +104,7 @@ fn inner() -> Int fails QueueClosed uses { Async, Nap } {
 }
 
 ## The tasks of the inner group wait for a queue outside it, so only the outer one is exhausted.
-fn outside() -> Int fails QueueClosed uses { Async } {
+fn outside() -> Int fails QueueClosed uses { Async, Io } {
   with q = Queue[Int](capacity: 1), outer = Task.Group {
     outer.start(|| {
       with d = Deferred[Int], group = Task.Group {
@@ -116,7 +116,7 @@ fn outside() -> Int fails QueueClosed uses { Async } {
 }
 
 ## The same, but the outer task offers later: nothing is exhausted.
-fn offered() -> Int fails QueueClosed uses { Async, Nap } {
+fn offered() -> Int fails QueueClosed uses { Async, Nap, Io } {
   with q = Queue[Int](capacity: 1), outer = Task.Group {
     _ = outer.start(|| {
       _ = nap(5)
@@ -128,7 +128,7 @@ fn offered() -> Int fails QueueClosed uses { Async, Nap } {
 }
 
 ## A release that waits for what no one will give is cut short, and the outer releases run.
-fn held() -> Int fails QueueClosed uses { Async } {
+fn held() -> Int fails QueueClosed uses { Async, Io } {
   with never = Queue[Int](capacity: 1), group = Task.Group {
     _ = group.start(|| {
       with Released("around") {

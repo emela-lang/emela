@@ -97,6 +97,14 @@ const SKIPPED: &[Skipped] = &[
             "exhaustion_local",
         ],
     },
+    // A const cannot have Io (`[effect.host-access]`), so only a `pure fn` of the program can print
+    // in one, and the target does not take it (`[target.wasm.external]`).
+    Skipped {
+        feature: "printing in a const",
+        reason: "a const can print only through an external function of the program",
+        expected_failures: &["constant values cannot use effect `Io`"],
+        programs: &["const_self_release"],
+    },
 ];
 
 /// `exit: N`, `--- stdout`, `--- stderr`: the format the C corpus test parses.
@@ -146,9 +154,16 @@ fn skip_of(name: &str) -> Option<&'static Skipped> {
 
 /// Replaces the corpus `print` external with a function that writes the line through
 /// `Std.Console` (whose WASI 0.3 stdout host the WASM target provides) and imports `Std.Console`.
+/// `print` of the corpus is a `pure fn`, but this one has Io, so a function that prints and has a
+/// `uses` clause must contain Io in it.
 /// Programs without `print` (for example `core_bool`) are returned unchanged.
 fn with_wasm_print(src: &str) -> String {
-    if !src.lines().any(|line| line.starts_with("fn print(")) {
+    let is_print = |line: &str| {
+        line.strip_prefix("pure ")
+            .unwrap_or(line)
+            .starts_with("fn print(")
+    };
+    if !src.lines().any(is_print) {
         return src.to_owned();
     }
     let mut out = String::from("import Std.Console.{Console, SystemConsole}\n");
@@ -158,9 +173,9 @@ fn with_wasm_print(src: &str) -> String {
             attributes.push(line);
             continue;
         }
-        if line.starts_with("fn print(") {
+        if is_print(line) {
             out.push_str(
-                "fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
+                "fn print(s: String) -> () uses { Io } {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
             );
         } else {
             for attribute in attributes.iter() {

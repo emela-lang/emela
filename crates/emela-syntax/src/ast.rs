@@ -77,6 +77,10 @@ ast_node!(
 );
 
 impl FnDecl {
+    /// Whether `pure` is written (`[ext.decl]`).
+    pub fn is_pure(&self) -> bool {
+        self.0.children().any(|n| n.kind() == PURE_MARK)
+    }
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }

@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::Span;
+use emela_resolve::hir::{PureForm, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -239,6 +239,8 @@ pub enum DiagnosticKind {
         /// The module whose External is one of `effects` (`[effect.external]`): only the
         /// handlers of that module remove it. Boxed to keep the diagnostic small.
         external: Option<Box<SmolStr>>,
+        /// Where Io comes from, when it is one of `effects` (`[effect.host-access]`).
+        io: Option<Box<IoSource>>,
     },
     /// A function value's R not contained in the expected function type's R (E4301, spec 9.2).
     /// `expected` and `found` are displayed effect sets (`{ Logger, Clock }`, or `{}` if empty).
@@ -420,10 +422,20 @@ pub enum DiagnosticKind {
     /// has operations; only the host provides them. `external` tells External apart.
     UseHostEffect { effect: SmolStr, external: bool },
     /// An effect other than ProcessHost and PageHost in the uses clause of an external function
-    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `external`
-    /// is true when the effect is External, which is added without being written
-    /// (`[effect.external]`).
-    ExternalUses { function: SmolStr, external: bool },
+    /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `added`
+    /// is its name when it is External or Io, which are added without being written.
+    ExternalUses {
+        function: SmolStr,
+        added: Option<SmolStr>,
+    },
+    /// A uses clause on a pure fn (E5002, `[ext.decl]`). At the clause.
+    UsesOnPure,
+    /// `uses {}` on an external function that is not a `suspend fn`, which declares a pure fn
+    /// (W5001, `[ext.decl]`). At the clause.
+    ExternalUsesNothing,
+    /// `@borrowed` on a parameter of function type of a pure fn (W5002, `[ext.boundary]`): the
+    /// callback has no capability in its R.
+    BorrowedOnPure { function: SmolStr, form: PureForm },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
     /// The body of an implementation of a non-suspend operation contains a call that may suspend
@@ -449,6 +461,15 @@ pub enum DiagnosticKind {
         effects: Vec<SmolStr>,
         sets: Vec<SmolStr>,
         required: ImmediateSource,
+    },
+    /// An effect set required to be `Pure` has elements that are not host kinds (E4302,
+    /// `[type.effect-bound]`): `effects`, the capabilities `caps`, and `sets`, set type parameters
+    /// without a `Pure` bound. `required` says what required it.
+    NotPure {
+        effects: Vec<SmolStr>,
+        caps: Vec<SmolStr>,
+        sets: Vec<SmolStr>,
+        required: PureSource,
     },
     /// The R of a callback passed to or returned from an external function contains effects
     /// (E5003, `[ext.boundary]`): the host calls it without handlers. `callee` is the external
@@ -498,12 +519,16 @@ pub enum DiagnosticKind {
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
-    /// `Immediate` on a type parameter that is not an effect set (E4304, spec 9.5).
-    ImmediateOnNonEffect { param: SmolStr },
+    /// `Immediate` or `Pure` (`constraint`) on a type parameter that is not an effect set (E4304,
+    /// spec 9.5).
+    SetConstraintOnNonEffect {
+        constraint: &'static str,
+        param: SmolStr,
+    },
     /// `Capability` on an error set or effect set type parameter (E4408, `[trait.builtin]`).
     /// `set` is the clause the parameter is used in.
     CapabilityOnSet { param: SmolStr, set: SetKind },
-    /// An impl of a built-in trait that is determined automatically, Immediate or Capability
+    /// An impl of a built-in trait that is determined automatically, Immediate, Pure or Capability
     /// (E3312, `[trait.builtin]`).
     AutoTraitImpl { trait_name: SmolStr },
     /// A set (`{ Db }`, `A | B`) in a non-set type argument position (E3008, spec 9.2).
@@ -633,35 +658,55 @@ pub enum InnerHandlerMismatch {
     Effect { expected: SmolStr, found: SmolStr },
 }
 
+/// Where the host effect Io in a body comes from, for the note of E4301 (`[effect.host-access]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IoSource {
+    /// The item of a with whose handler requires it, or the function whose call adds it.
+    Named(SmolStr),
+    /// A call of a callee without a name.
+    Call,
+}
+
+/// What required an effect set to be `Pure` (`[type.effect-bound]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PureSource {
+    /// The type parameter `param` of `callee`, written or inferred with `: Pure`.
+    Bound { param: SmolStr, callee: SmolStr },
+    /// A callback passed to the pure fn `callee`.
+    Callback { callee: SmolStr, form: PureForm },
+    /// A uses clause written in a parameter type of the pure fn `callee`.
+    Declared { callee: SmolStr, form: PureForm },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EffectContext {
     /// A `uses` clause written on the fn (spec 9.3).
     Declared,
     /// A const's value, which cannot have effects (spec 5.6).
     Const,
-    /// `main`, whose R must be empty except for Async and ProcessHost (spec 8.3,
+    /// `main`, whose R must be empty except for Async, Io and ProcessHost (spec 8.3,
     /// `[effect.host]`).
     Main,
-    /// A test function, whose R must be empty except for Async and ProcessHost (spec 13.3).
+    /// A test function, whose R must be empty except for Async, Io and ProcessHost (spec 13.3).
     Test { name: SmolStr },
-    /// An `@export` fn, whose R must be empty except for Async (`[ext.export]`) and, for an entry
-    /// adapter and a fn made by `@entry`, the host effects that the adapter declares
-    /// (`[ext.entry]`). `hosts` lists the host effects other than Async.
+    /// An `@export` fn, whose R must be empty except for Async and Io (`[ext.export]`) and, for an entry
+    /// adapter and a fn made by `@entry`, the host kinds that the adapter declares
+    /// (`[ext.entry]`), which `hosts` lists.
     Export { name: SmolStr, hosts: Vec<SmolStr> },
     /// The arguments of a layer item, which MUST be pure (`[effect.layer]`).
     LayerArg(Box<LayerArg>),
 }
 
 impl EffectContext {
-    /// The host effects that the entry of this context provides (`[effect.host]`), Async first.
+    /// The host effects that the entry of this context provides (`[effect.host]`), Async and Io first.
     /// Empty for a context that is not an entry.
     pub fn provided_hosts(&self) -> Vec<SmolStr> {
         match self {
             EffectContext::Main | EffectContext::Test { .. } => {
-                vec!["Async".into(), "ProcessHost".into()]
+                vec!["Async".into(), "Io".into(), "ProcessHost".into()]
             }
             EffectContext::Export { hosts, .. } => {
-                let mut all = vec![SmolStr::new("Async")];
+                let mut all = vec![SmolStr::new("Async"), SmolStr::new("Io")];
                 all.extend(hosts.iter().cloned());
                 all
             }
@@ -694,6 +739,8 @@ impl DiagnosticKind {
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
+                | DiagnosticKind::ExternalUsesNothing
+                | DiagnosticKind::BorrowedOnPure { .. }
         )
     }
 }

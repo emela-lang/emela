@@ -113,6 +113,13 @@ fn decl(p: &mut Parser<'_>, m: Marker) {
             "`impl` cannot have `pub` or annotations",
         );
     }
+    // `pure` is a node of its own, so that the name of the fn is still the only name token of the
+    // declaration.
+    if p.at_pure_fn() {
+        let mark = p.start();
+        p.bump();
+        mark.complete(p, PURE_MARK);
+    }
     match p.current() {
         FN_KW | SUSPEND_KW => fn_decl(p, m, false),
         TYPE_KW => type_decl(p, m),
@@ -237,12 +244,13 @@ fn handler_effects(p: &mut Parser<'_>) {
     }
 }
 
-/// `[ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")" [ signature ] [ block ]`
+/// `[ "pure" ] [ "suspend" ] "fn" lower_name [ type_params ] "(" [ params ] ")" [ signature ] [ block ]`
 ///
 /// `signature = [ "->" type [ "fails" error_set ] ] [ "uses" effect_set ]`
 ///
 /// With `patterns` (an fn in an impl or a handler), each parameter is a pattern with an optional
-/// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`).
+/// type (`pat_param`, `[fn.decl]`); otherwise it is a name (`param`). `pure` is read by [`decl`],
+/// since only a top-level fn has it.
 fn fn_decl(p: &mut Parser<'_>, m: Marker, patterns: bool) {
     fn_head_and_body(p, patterns);
     m.complete(p, FN_DECL);

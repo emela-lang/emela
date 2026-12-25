@@ -30,15 +30,15 @@
 use crate::sparse::SparseMap;
 use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, substitute_row};
 use emela_resolve::hir::{
-    Arm, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId, PatKind,
-    Program, Res, Span, Stmt, StrPart,
+    Arm, BinaryOp, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId,
+    PatKind, Program, Res, Span, Stmt, StrPart, WithItem,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
-use crate::diagnostic::{BoundItem, EffectContext, LayerArg};
+use crate::diagnostic::{BoundItem, EffectContext, IoSource, LayerArg};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::exhaustiveness::coverage::Shapes;
 use crate::infer::{Origin, SetKind, Subset};
@@ -1311,6 +1311,10 @@ impl BodyInfer<'_> {
                 .find_map(|e| self.bound_provider(&rows, body, e))
                 .map(Box::new);
             let external = external_module(program, &elems).map(Box::new);
+            let io = elems
+                .iter()
+                .find(|e| matches!(e, RowElem::Tag(t) if program.prelude_def("Io") == Some(t.def)))
+                .map(|e| Box::new(self.io_source(&rows, started.unwrap_or(origin), e)));
             self.diags.push(Diagnostic {
                 span: Some(self.program.exprs[started.unwrap_or(origin)].span),
                 kind: DiagnosticKind::UnhandledEffects {
@@ -1321,8 +1325,91 @@ impl BodyInfer<'_> {
                     process,
                     bound,
                     external,
+                    io,
                 },
             });
+        }
+    }
+
+    /// Where the Io (`io`) that `expr` adds comes from (`[effect.host-access]`): the item of the
+    /// innermost with whose handler requires it, the first of them in source order, or the
+    /// function whose call adds it. `expr` is where [`Self::origin_of`] stops, or a call of
+    /// `start`, whose task is searched.
+    fn io_source(&mut self, rows: &SparseMap<ExprId, Row>, expr: ExprId, io: &RowElem) -> IoSource {
+        let program = self.program;
+        match &program.exprs[expr].kind {
+            ExprKind::With { handlers, .. } => {
+                let insts = self.item_insts(expr, handlers);
+                let entries = crate::decl::layer::with_entries(
+                    program,
+                    self.sigs,
+                    self.ty_table,
+                    handlers,
+                    &insts,
+                );
+                let mut requires: Vec<usize> = Vec::new();
+                for e in &entries {
+                    if let Some(h) = e.handler()
+                        && self.ctx.resolve_row(&self.handler_deps(h)).contains(io)
+                    {
+                        requires.push(e.origin);
+                    }
+                }
+                // An item that opens a handler member requires what the member declares.
+                for (i, f) in self.with_members.get(expr).cloned().unwrap_or_default() {
+                    if self.ctx.resolve_row(&f.uses).contains(io) {
+                        requires.push(i);
+                    }
+                }
+                let item = requires.into_iter().min().map(|i| &handlers[i]);
+                match item.and_then(|item| self.item_name(item)) {
+                    Some(name) => IoSource::Named(name),
+                    None => IoSource::Call,
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                // A task: what the function given to `start` reaches.
+                if !rows.get(expr).is_some_and(|r| r.contains(io))
+                    && let Some(task) = args.first()
+                {
+                    return match &program.exprs[task.value].kind {
+                        ExprKind::Lambda { body, .. } => {
+                            let origin = self.origin_of(rows, *body, io);
+                            self.io_source(rows, origin, io)
+                        }
+                        _ => self.named_source(task.value),
+                    };
+                }
+                self.named_source(*callee)
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Pipe,
+                rhs,
+                ..
+            } => self.named_source(*rhs),
+            _ => self.named_source(expr),
+        }
+    }
+
+    /// The name of the function that `callee` refers to.
+    fn named_source(&self, callee: ExprId) -> IoSource {
+        let program = self.program;
+        match &program.exprs[callee].kind {
+            ExprKind::Path(Res::Local(l)) => IoSource::Named(program.locals[*l].name.clone()),
+            _ => match self.callee_def(callee) {
+                Some(def) => IoSource::Named(program.defs[def].name.clone()),
+                None => IoSource::Call,
+            },
+        }
+    }
+
+    /// The handler or the layer that an item of a with lists, as named there: the one after `by`
+    /// for a label item.
+    fn item_name(&self, item: &WithItem) -> Option<SmolStr> {
+        match item.supplier().0 {
+            Res::Def(d) => Some(self.program.defs[d].name.clone()),
+            // A member of a capability (`fs.Open(path)`).
+            _ => item.supplier_cap().map(|(_, member)| member.name.clone()),
         }
     }
 

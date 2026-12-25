@@ -6,7 +6,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Tick {
   suspend fn tick() -> ()
@@ -17,7 +17,7 @@ handler Ticks: Tick {
 }
 
 ## Never waits: every tick is answered on the spot, so no other task runs in between.
-fn count(name: String, i: Int) -> Int uses { Tick } {
+fn count(name: String, i: Int) -> Int uses { Tick, Io } {
   if i == 60000 {
     i
   } else {
@@ -28,7 +28,7 @@ fn count(name: String, i: Int) -> Int uses { Tick } {
   }
 }
 
-fn main() -> () fails QueueClosed uses { Async } {
+fn main() -> () fails QueueClosed uses { Async, Io } {
   with Ticks, q = Queue[Int](capacity: 1), d = Deferred[Int], group = Task.Group {
     a = group.start(|| count("a", 0))
     b = group.start(|| count("b", 0))

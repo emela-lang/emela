@@ -8,7 +8,7 @@ import Std.Task.{Task}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 fn show[E](name: String, exit: Exit[Int, E]) -> () {
   exit match {
@@ -18,7 +18,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () {
 }
 
 ## The tasks wait outside the group of `race`, so the group around it is the one exhausted.
-fn race() -> Int fails QueueClosed uses { Async } {
+fn race() -> Int fails QueueClosed uses { Async, Io } {
   with a = Queue[Int](capacity: 1), group = Task.Group {
     _ = group.start(|| Task.race([|| a.take()]))
     Task.race([|| a.take(), || a.take()])
@@ -26,7 +26,7 @@ fn race() -> Int fails QueueClosed uses { Async } {
 }
 
 ## Waits for what no one gives. Its with holds a group, so its R is not Immediate.
-fn idle() -> Int uses { Async } {
+fn idle() -> Int uses { Async, Io } {
   with d = Deferred[Int] {
     n = with Task.Group { 1 }
     n + d.await()
@@ -34,18 +34,18 @@ fn idle() -> Int uses { Async } {
 }
 
 ## The group inside `all` is exhausted itself.
-fn all() -> Int uses { Async } {
+fn all() -> Int uses { Async, Io } {
   Task.all([|| idle(), || 1]).length()
 }
 
-fn both() -> Int uses { Async } {
+fn both() -> Int uses { Async, Io } {
   (a, _) = Task.both(|| idle(), || 1)
   a
 }
 
 ## `b` is inside `a`: a task of `b` waits for one of `a`, so `a` is the one exhausted, with the
 ## tasks of both.
-fn nested() -> Int uses { Async } {
+fn nested() -> Int uses { Async, Io } {
   with d = Deferred[Int], a = Task.Group, b = Task.Group {
     t = a.start(|| d.await())
     b.start(|| t.join()).join()

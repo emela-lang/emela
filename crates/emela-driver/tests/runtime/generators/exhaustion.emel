@@ -20,12 +20,12 @@ handler Released(name: String): Mark {
   release { say("released #{self.name}") }
 }
 
-fn say(s: String) -> () uses { Console } {
+fn say(s: String) -> () uses { Console, Io } {
   c <- Console
   c.print_line(s)
 }
 
-fn show[E](name: String, exit: Exit[Int, E]) -> () uses { Console } {
+fn show[E](name: String, exit: Exit[Int, E]) -> () uses { Console, Io } {
   exit match {
     Success(n) -> say("#{name}: #{n}")
     Failure(c) -> say("#{name}: #{Cause.to_string(c)}")
@@ -33,7 +33,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () uses { Console } {
 }
 
 ## A task waits in the body of its generator. The releases of the body run.
-fn waits() -> Int uses { Async, Console } {
+fn waits() -> Int uses { Async, Console, Io } {
   with d = Deferred[Int], group = Task.Group {
     group.start(|| {
       for x <- {
@@ -51,7 +51,7 @@ fn waits() -> Int uses { Async, Console } {
 
 ## The body is stopped with a group open. The caller waits outside that group, so the group around
 ## the generator is the one exhausted.
-fn stopped() -> Int uses { Async, Console } {
+fn stopped() -> Int uses { Async, Console, Io } {
   with q = Queue[Int](1), group = Task.Group {
     for _ <- {
       with d = Deferred[Int], inner = Task.Group {
@@ -67,7 +67,7 @@ fn stopped() -> Int uses { Async, Console } {
 
 ## The groups around `next` change, and the task of the body goes on while it is stopped. Nothing
 ## is exhausted.
-fn moves() -> Int uses { Async, Clock, Console } {
+fn moves() -> Int uses { Async, Clock, Console, Io } {
   with q = Queue[Int](1) {
     with g = Generator(|_: ()| {
       with d = Deferred[Int], inner = Task.Group {
@@ -105,7 +105,7 @@ fn moves() -> Int uses { Async, Clock, Console } {
 
 ## The group of the body is around its wait again when the generator goes on under another caller,
 ## so that group is the one exhausted.
-fn resumed() -> Int uses { Async, Console } {
+fn resumed() -> Int uses { Async, Console, Io } {
   with g = Generator(|_: ()| {
     with d = Deferred[Int], inner = Task.Group {
       yield 0
@@ -125,7 +125,7 @@ fn resumed() -> Int uses { Async, Console } {
 
 ## The task of the stopped body is outside the group that called `next`: that group is exhausted at
 ## once, before the task ends.
-fn at_once() -> Int uses { Async, Clock, Console } {
+fn at_once() -> Int uses { Async, Clock, Console, Io } {
   with g = Generator(|_: ()| {
     with inner = Task.Group {
       t = inner.start(|| {
@@ -153,7 +153,7 @@ fn at_once() -> Int uses { Async, Clock, Console } {
 }
 
 ## A task of the body yields while the group waits for `next`: nothing is exhausted.
-fn tasks() -> Int uses { Async } {
+fn tasks() -> Int uses { Async, Io } {
   with group = Task.Group {
     group.start(|| {
       for x <- {
@@ -175,7 +175,7 @@ fn tasks() -> Int uses { Async } {
 
 ## Two calls of `next` wait. The first is listed as what the body of the generator waits for, which is
 ## code of the body of the with, whichever task runs it.
-fn two_calls() -> Int uses { Async } {
+fn two_calls() -> Int uses { Async, Io } {
   with d = Deferred[Int], group = Task.Group {
     with g = Generator(|_: ()| {
       yield 1
@@ -198,7 +198,7 @@ fn two_calls() -> Int uses { Async } {
 
 ## Everything inside the generator waits inside it: the caller of `next` gets the defect at once,
 ## whatever runs outside, after the releases of the body. The next call gives the same.
-fn driver() -> Int uses { Async, Clock, Console } {
+fn driver() -> Int uses { Async, Clock, Console, Io } {
   with outer = Task.Group {
     slow = outer.start(|| {
       clock <- Clock
@@ -233,7 +233,7 @@ fn driver() -> Int uses { Async, Clock, Console } {
 }
 
 ## A stopped generator is not exhausted: its task waits for what the next `next` gives.
-fn continued() -> Int uses { Async, Clock } {
+fn continued() -> Int uses { Async, Clock, Io } {
   with g = Generator(|_: ()| {
     with d = Deferred[Int] {
       with inner = Task.Group {
@@ -255,7 +255,7 @@ fn continued() -> Int uses { Async, Clock } {
 }
 
 ## The body of the generator opened the with that is exhausted, and another task runs it.
-fn opened_inside() -> Int uses { Async } {
+fn opened_inside() -> Int uses { Async, Io } {
   with g = Generator(|_: ()| {
     with d = Deferred[Int], inner = Task.Group {
       yield 0
@@ -273,7 +273,7 @@ fn opened_inside() -> Int uses { Async } {
 }
 
 ## The release of a generator whose body waits in a release for what only the body made.
-fn closing() -> Int uses { Async, Console } {
+fn closing() -> Int uses { Async, Console, Io } {
   with g = Generator(|_: ()| {
     with d = Deferred[Int] {
       with Waiting(d) { yield 1 }
@@ -291,7 +291,7 @@ handler Waiting(d: use Deferred[Int]): Mark {
 }
 
 ## A generator inside a function of std.
-fn in_std() -> Int uses { Async } {
+fn in_std() -> Int uses { Async, Io } {
   with d = Deferred[Int], group = Task.Group {
     _ = group.start(|| Task.race([|| d.await()]))
     Seq.to_list(|| {

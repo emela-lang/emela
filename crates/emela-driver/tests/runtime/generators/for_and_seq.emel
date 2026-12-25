@@ -22,7 +22,7 @@ handler Open(n: String): Res {
 
 error Bad(n: Int)
 
-fn lines(n: Int) -> () uses { Yield[Int, ()] } {
+fn lines(n: Int) -> () uses { Yield[Int, ()], Io } {
   with Open("a#{n}") {
     loop go(i: 0) {
       if i < n {
@@ -33,7 +33,7 @@ fn lines(n: Int) -> () uses { Yield[Int, ()] } {
   }
 }
 
-fn failing() -> () fails Bad uses { Yield[Int, ()] } {
+fn failing() -> () fails Bad uses { Yield[Int, ()], Io } {
   yield 1
   fail Bad(n: 9)
 }
@@ -60,21 +60,21 @@ fn body_fails() -> () fails Bad {
   }
 }
 
-fn forever() -> () uses { Yield[Int, ()] } {
+fn forever() -> () uses { Yield[Int, ()], Io } {
   loop go(i: 0) {
     yield i
     go(i + 1)
   }
 }
 
-fn ticks() -> () uses { Yield[Int, ()], Clock } {
+fn ticks() -> () uses { Yield[Int, ()], Clock, Io } {
   c <- Clock
   yield 1
   c.sleep(5)
   yield 2
 }
 
-fn grouped() -> () uses { Yield[Int, ()], Clock, Async } {
+fn grouped() -> () uses { Yield[Int, ()], Clock, Async, Io } {
   c <- Clock
   with tasks = Task.Group {
     a = tasks.start(|| {

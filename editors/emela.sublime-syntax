@@ -191,7 +191,7 @@ contexts:
       scope: storage.type.function.emela
     - match: '\b(type|enum|error|effect|handler|layer|trait|const)\b'
       scope: storage.type.emela
-    - match: '\b(pub|opaque|suspend)\b'
+    - match: '\b(pub|opaque|suspend)\b|\bpure\b(?=\s+(fn|suspend)\b)'
       scope: storage.modifier.emela
     - match: '\b(impl|use|with|assert)\b'
       scope: keyword.other.emela

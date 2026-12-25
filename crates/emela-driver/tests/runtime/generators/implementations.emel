@@ -32,7 +32,7 @@ handler Halving: Half {
   }
 }
 
-fn body() -> () uses { Yield[Int, ()] } {
+fn body() -> () uses { Yield[Int, ()], Io } {
   with e = Yielding {
     a = e.emit(1)
     b = e.emit(a)

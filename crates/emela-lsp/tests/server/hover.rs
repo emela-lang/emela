@@ -165,11 +165,11 @@ fn hover_shows_external_with_its_module() {
     };
     assert_eq!(
         text(client.hover("/app/src/log.emel", 3, 4)),
-        "```emela\ntagged: fn(String) -> () uses { Log.External }\n```"
+        "```emela\ntagged: fn(String) -> () uses { Io, Log.External }\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 2, 4)),
-        "```emela\nlater: fn() -> fn(String) -> () uses { Log.External }\n```"
+        "```emela\nlater: fn() -> fn(String) -> () uses { Io, Log.External }\n```"
     );
     client.shutdown();
 }
@@ -418,7 +418,7 @@ fn hover_shows_suspend_and_async() {
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 7, 10)),
-        "```emela\nhandler JsClock: Clock\nuses { Async }\n```"
+        "```emela\nhandler JsClock: Clock\nuses { Async, Io }\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 14, 31)),
@@ -427,7 +427,7 @@ fn hover_shows_suspend_and_async() {
     // Async may remain in main's R (spec 8.3).
     assert_eq!(
         text(client.hover("/app/src/main.emel", 13, 4)),
-        "```emela\nmain: fn() -> () uses { Async }\n```"
+        "```emela\nmain: fn() -> () uses { Async, Io }\n```"
     );
     client.shutdown();
 }
@@ -858,5 +858,29 @@ layer App(source: use Files) {
         text(client.hover("/app/src/main.emel", 9, 7)),
         "```emela\nlayer App(source: use Files) { Sized }\nuses { source }\n```"
     );
+    client.shutdown();
+}
+
+/// A pure fn is shown with `pure` where a suspend fn has `suspend` (`[lsp.hover]`), also one
+/// declared with `uses {}` (W5001).
+#[test]
+fn hover_shows_pure_fn() {
+    let src = "@external(js, \"Math.sin\")\npure fn sin(x: Float) -> Float\n\n@external(js, \"Math.cos\")\nfn cos(x: Float) -> Float uses {}\n\n@external(js, \"Math.random\")\nfn random() -> Float\n";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    for (at, expected) in [
+        ((1, 9), "sin: pure fn(Float) -> Float"),
+        ((4, 4), "cos: pure fn(Float) -> Float"),
+        ((7, 4), "random: fn() -> Float uses { Io, Main.External }"),
+    ] {
+        assert_eq!(
+            text(client.hover("/app/src/main.emel", at.0, at.1)),
+            format!("```emela\n{expected}\n```")
+        );
+    }
     client.shutdown();
 }

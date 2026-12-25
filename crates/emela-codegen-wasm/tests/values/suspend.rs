@@ -369,7 +369,7 @@ fn local() -> Int uses { Wait } {
   p.x + p.y + n
 }
 
-fn mixed(m: Mix) -> Int uses { Wait } {
+fn mixed(m: Mix) -> Int uses { Wait, Io } {
   n = (use Wait).wait()
   dbg(m.f)
   m.n + Int64.to_int(m.big) + n

@@ -141,7 +141,7 @@ fn method_name(method: Method) -> String {
 
 ## The host's HTTP client (JS `fetch`). It follows redirects, keeps no cookies and ignores the
 ## proxy environment variables. Interrupting the fiber waiting on `send` aborts the request
-## (`[ext.call]`).
+## (`[ext.call]`). Requires Async and Io.
 pub handler SystemHttp: Http {
   fn send(request) {
     start = host_request(method_name(request.method), request.url, request.body)
@@ -214,10 +214,10 @@ pub type Outgoing
 @export(js, "default", "fetch")
 @export(wasm, "wasi:http/handler@0.3.0", "handle")
 pub fn serve[E, F](
-  app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost },
+  app: fn(Request) -> Response fails E uses { Spawn[F, { Async, Io }], Async, Io, ProcessHost },
   incoming: Incoming,
 ) -> Outgoing
-  uses { Async, ProcessHost } {
+  uses { Async, Io, ProcessHost } {
   received = with SystemHostHttp {
     host <- HostHttp
     host.read(incoming)
@@ -235,18 +235,21 @@ const ALLOW: String = "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS"
 ## Hands `res` to the host for `incoming`, and returns it as the value of `serve` as well.
 fn answer(incoming: Incoming, res: Response) -> Outgoing {
   outgoing = to_outgoing(res)
-  host_respond(incoming, outgoing)
+  with SystemHostHttp {
+    host <- HostHttp
+    host.respond(incoming, outgoing)
+  }
   outgoing
 }
 
 ## Runs `app` inside the background of the launch, and answers with how it ends before the
 ## release of the background waits for the tasks `app` started.
 fn launch[E, F](
-  app: fn(Request) -> Response fails E uses { Spawn[F, { Async }], Async, ProcessHost },
+  app: fn(Request) -> Response fails E uses { Spawn[F, { Async, Io }], Async, Io, ProcessHost },
   request: Request,
   incoming: Incoming,
 ) -> Outgoing
-  uses { Async, ProcessHost } {
+  uses { Async, Io, ProcessHost } {
   with Task.Background(on_failure: |cause| print_error(cause.to_string())) {
     res = Exit.attempt(|| app(request)) match {
       Success(res) -> invalid_reason(res) match {
@@ -416,22 +419,27 @@ fn to_outgoing(res: Response) -> Outgoing {
   host_finish(draft)
 }
 
-## Reads an incoming request on the host. Reading the body suspends, and an external function that
-## suspends is called only inside a handler (`[ext.call]`), so it is an operation of this private
-## effect.
+## Reads an incoming request on the host, and hands the host its response. An external function that
+## reaches the host is called only inside a handler (`[ext.call]`), so both are operations of this
+## private effect.
 effect HostHttp {
   suspend fn read(incoming: Incoming) -> Received
+  fn respond(incoming: Incoming, outgoing: Outgoing) -> ()
 }
 
 handler SystemHostHttp: HostHttp {
   fn read(incoming) {
     host_read(incoming)
   }
+  fn respond(incoming, outgoing) { host_respond(incoming, outgoing) }
 }
 
 ## A request read on the host: its method, URL, headers and whole body. `List` cannot cross the
 ## external function boundary (`[ext.boundary]`), so the headers are read one by one by index. On
 ## WASM the runtime keeps the request being served, so the value only stands for it.
+##
+## The functions that read it are pure fns there too (`[ext.decl]`): only this module calls them,
+## after `host_read` of the same launch, and the runtime serves one launch at a time.
 @external
 type Received
 
@@ -442,51 +450,53 @@ suspend fn host_read(incoming: Incoming) -> Received
 ## Whether the body is UTF-8. When it is not, the body is empty.
 @external(js, "./http.mjs", "receivedText")
 @external(wasm, "emela:runtime/http@0.1.0", "received-text")
-fn host_received_text(received: Received) -> Bool uses {}
+pure fn host_received_text(received: Received) -> Bool
 
 @external(js, "./http.mjs", "receivedMethod")
 @external(wasm, "emela:runtime/http@0.1.0", "received-method")
-fn host_received_method(received: Received) -> String uses {}
+pure fn host_received_method(received: Received) -> String
 
 @external(js, "./http.mjs", "receivedUrl")
 @external(wasm, "emela:runtime/http@0.1.0", "received-url")
-fn host_received_url(received: Received) -> String uses {}
+pure fn host_received_url(received: Received) -> String
 
 @external(js, "./http.mjs", "body")
 @external(wasm, "emela:runtime/http@0.1.0", "received-body")
-fn host_received_body(received: Received) -> String uses {}
+pure fn host_received_body(received: Received) -> String
 
 @external(js, "./http.mjs", "headerCount")
 @external(wasm, "emela:runtime/http@0.1.0", "received-header-count")
-fn host_received_header_count(received: Received) -> Int uses {}
+pure fn host_received_header_count(received: Received) -> Int
 
 @external(js, "./http.mjs", "headerName")
 @external(wasm, "emela:runtime/http@0.1.0", "received-header-name")
-fn host_received_header_name(received: Received, index: Int) -> String uses {}
+pure fn host_received_header_name(received: Received, index: Int) -> String
 
 @external(js, "./http.mjs", "headerValue")
 @external(wasm, "emela:runtime/http@0.1.0", "received-header-value")
-fn host_received_header_value(received: Received, index: Int) -> String uses {}
+pure fn host_received_header_value(received: Received, index: Int) -> String
 
 ## The response being built on the host. On WASM the runtime keeps the response being built, so
-## the value only stands for it.
+## the value only stands for it. The functions that build it are pure fns there too
+## (`[ext.decl]`): each call takes the result of the one before, and the runtime serves one launch
+## at a time.
 @external
 type Draft
 
 @external(js, "./http.mjs", "newDraft")
 @external(wasm, "emela:runtime/http@0.1.0", "new-draft")
-fn host_draft(status: Int, body: String) -> Draft uses {}
+pure fn host_draft(status: Int, body: String) -> Draft
 
 @external(js, "./http.mjs", "withHeader")
 @external(wasm, "emela:runtime/http@0.1.0", "draft-header")
-fn host_draft_header(draft: Draft, name: String, value: String) -> Draft uses {}
+pure fn host_draft_header(draft: Draft, name: String, value: String) -> Draft
 
 @external(js, "./http.mjs", "finishDraft")
 @external(wasm, "emela:runtime/http@0.1.0", "finish-draft")
-fn host_finish(draft: Draft) -> Outgoing uses {}
+pure fn host_finish(draft: Draft) -> Outgoing
 
 ## Hands `outgoing` to the host as the response to `incoming`, before the launch ends. Only the
 ## first call for a request has an effect; `serve` returns the same response after it.
 @external(js, "./http.mjs", "respond")
 @external(wasm, "emela:runtime/http@0.1.0", "respond")
-fn host_respond(incoming: Incoming, outgoing: Outgoing) -> () uses {}
+fn host_respond(incoming: Incoming, outgoing: Outgoing) -> ()
