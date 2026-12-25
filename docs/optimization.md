@@ -172,6 +172,14 @@ lose. One that keeps a single `Float` goes from 16 to 20 on native with clang (a
 elements, goes from 106 to 177 on WASM (100 runs), where wasmtime keeps the number in a stack slot
 across iterations; it gains on native and JS.
 
+The JS backend starts a loop variable that is a Float as `+x` when no iteration needs it as an
+object (`held_as_numbers`), so that V8 holds it as a number instead of making an object for it in
+every iteration. An inner loop that passes nine of them on, 2,000,000 iterations: 56 ms to 34 ms
+(x86-64, Node 26). A loop that is entered once and runs long gains nothing: V8 compiles it from the
+middle, where it does not see the first value. A loop that ends can cost one object for each such
+variable, which it would have held already: a program whose loops nearly always end at their first
+test takes 1.2 to 1.5 times as long with one Float, and two to three times as long with eight.
+
 The C backend writes an element of an array in place without a call when the array is held once, and
 marks a small helper that a loop calls `inline`. The mark is a hint. With it and `rebuild`, the
 machine code of the programs of `crates/emela-codegen-c/tests/programs` grew by 0.3% with gcc 13 and

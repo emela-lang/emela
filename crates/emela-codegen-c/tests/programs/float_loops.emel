@@ -1,0 +1,59 @@
+# Loops that pass a Float on. JS starts such a variable as `+x` where that saves an object in every
+# iteration, which must not change the value: not the sign of a zero, not NaN, not an infinity.
+# `main` takes its numbers from `dbg`, so that the loops run in the program and not in the compiler.
+fn halve(x: Float, n: Int) -> Float {
+  if n == 0 { x } else { halve(x * 0.5, n - 1) }
+}
+
+# `1.0 / x` tells the zeros apart.
+fn sign(x: Float) -> Float { 1.0 / x }
+
+# The loop returns what it started with when `n` is 0.
+fn show(name: String, x: Float) -> () {
+  dbg((name, halve(x, 0), sign(halve(x, 0)), halve(x, 3), sign(halve(x, 3))))
+  ()
+}
+
+# `far` goes to a function in every iteration, `near` only to operators.
+fn walk(i: Int, near: Float, far: Float) -> (Float, Float) {
+  if i == 0 {
+    (near, far)
+  } else {
+    walk(i - 1, if near < 3.0 { near + 0.75 } else { -near }, halve(far, 1) + 0.25)
+  }
+}
+
+# Each iteration makes a function that captures `x`.
+fn adders(i: Int, x: Float, fs: List[fn(Float) -> Float]) -> List[fn(Float) -> Float] {
+  if i == 0 { fs } else { adders(i - 1, x + 1.5, [|y| x + y, ..fs]) }
+}
+
+# The fold is a loop inside the other one, and starts with its variable.
+fn nested(i: Int, x: Float) -> Float {
+  if i == 0 {
+    x
+  } else {
+    nested(i - 1, List.fold(List.range(0, i), from: x, f: |y, _| y * 0.5) + 1.0)
+  }
+}
+
+# Three variables that change places.
+fn rotate(i: Int, a: Float, b: Float, c: Float) -> (Float, Float, Float) {
+  if i == 0 { (a, b, c) } else { rotate(i - 1, b, c, a) }
+}
+
+fn main() -> () {
+  zero = dbg(0.0)
+  n = dbg(7)
+  show("zero", zero)
+  show("minus zero", -zero)
+  show("NaN", zero / zero)
+  show("infinity", 1.0 / zero)
+  show("minus infinity", -1.0 / zero)
+  show("least", zero + 5.0e-324)
+  dbg(walk(n, -0.5, 10.0))
+  dbg(adders(n, 0.25, []).map(|f| f(1.0)))
+  dbg(nested(n, 100.0))
+  dbg(rotate(n, 0.5, -zero, 1.0e300))
+  ()
+}

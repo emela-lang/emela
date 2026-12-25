@@ -1098,6 +1098,10 @@ fn main() {
 "#,
     ),
     (
+        "float_loops",
+        include_str!("../../emela-codegen-c/tests/programs/float_loops.emel"),
+    ),
+    (
         "floats",
         r#"
 fn parse(s: String) -> String {
