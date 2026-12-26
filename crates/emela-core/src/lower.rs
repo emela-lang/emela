@@ -1233,8 +1233,9 @@ impl<'a> Lowerer<'a> {
     /// exist yet. Bodies are lowered in `define_fn` together with the function returning the
     /// handler value (`fn_id(def, 0)`).
     ///
-    /// Whether they may suspend is decided by the R of the body expressions (init awaiting an
-    /// `@external suspend fn`, say).
+    /// Whether they may suspend is what the type checker decided for E4303 (`[effect.decl]`): an
+    /// operation that is not a `suspend fn` may open a handler whose init and release do not, and
+    /// its callers do not wait for it.
     fn handler_fns(&mut self, def: DefId) -> (FnId, Option<FnId>) {
         if let Some(&fns) = self.handler_parts.get(&def) {
             return fns;
@@ -1244,25 +1245,21 @@ impl<'a> Lowerer<'a> {
             unreachable!("a handler definition");
         };
         let name = self.ir_name(def);
-        // The init and the release of an inner handler of a handler member without `suspend` do
-        // not suspend (E4303, `[effect.decl]`).
-        let plain = member::implements_plain_member(self.hir, h);
-        let suspends = |cx: &Self, body: ExprId, release: bool| {
-            !plain && cx.handler_part_suspends(def, body, release)
-        };
+        let suspends = |release| self.types.waiting_parts.contains(&(def, release));
+        let (init_suspends, release_suspends) = (suspends(false), suspends(true));
         let origin = self.origin(def);
         let init = self.module.declare(&format!("{name}$init"), false);
         self.module.functions[init].origin = Some(Arc::clone(&origin));
-        self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b, false));
+        self.module.functions[init].suspends = init_suspends;
         self.module.functions[init].fails = self
             .types
             .handler_fails
             .get(def)
             .is_some_and(|r| !r.is_empty());
-        let release = h.release.map(|(_, body)| {
+        let release = h.release.map(|_| {
             let f = self.module.declare(&format!("{name}$release"), false);
             self.module.functions[f].origin = Some(origin);
-            self.module.functions[f].suspends = suspends(self, body, true);
+            self.module.functions[f].suspends = release_suspends;
             f
         });
         self.handler_parts.insert(def, (init, release));
