@@ -1,6 +1,9 @@
 //! The native target (`[target.native]`) through the `emela build`, `run` and `test` paths: the
 //! output is compiled with the C compiler (`EMELA_CC` or `cc`) and run. Tests that need cc are skipped, with a
 //! message, when it cannot start.
+//!
+//! The run on Bun in `.github/workflows/ci-rust.yml` leaves out this module, except the tests it
+//! names. When adding a test here that also runs on JS, add its name there.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -552,6 +555,9 @@ fn raises_a_defect() {
 
 /// A failed comparison shows both sides with `inspect` (spec 13.2, 10.6), values of a type
 /// parameter too, the same on JS and C. Sides whose type does not satisfy Show are not shown.
+///
+/// The run on Bun in `.github/workflows/ci-rust.yml` selects this test by its name: change the
+/// name there too when renaming it, or the test silently stops running on Bun.
 #[test]
 fn assert_shows_both_sides_with_inspect() {
     if !have_cc() {
