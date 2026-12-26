@@ -187,7 +187,7 @@ em_ref em_alloc(const em_desc *desc, size_t nslots) {
     em_bins[slots] = o->hdr.u.next;
     EM_UNPOISON(o, slots);
   } else {
-    o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
+    o = malloc(offsetof(em_obj, slots) + slots * sizeof(em_word));
     if (o == NULL) em_out_of_memory();
   }
   o->hdr.u.h.rc = 1;
@@ -484,10 +484,10 @@ em_ref em_string_append_owned(em_ref a, em_ref b) {
     em_drop(a);
     return s;
   }
-  size_t need = sizeof(em_hdr) + sizeof(em_word) + na + nb + 1;
+  size_t need = offsetof(em_obj, slots) + sizeof(em_word) + na + nb + 1;
   size_t have = EM_USABLE_SIZE(a);
   if (have < need) {
-    size_t grow = sizeof(em_hdr) + sizeof(em_word) + 2 * (na + nb) + 1;
+    size_t grow = offsetof(em_obj, slots) + sizeof(em_word) + 2 * (na + nb) + 1;
     em_ref s = realloc(a, grow);
     if (s == NULL) em_out_of_memory();
     a = s;
