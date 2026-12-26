@@ -63,6 +63,20 @@ Syntax highlighting and language server setups for VS Code, Neovim, Zed and
 `bat` are under [`editors/`](editors); see
 [`docs/syntax-highlight.md`](docs/syntax-highlight.md).
 
+### The next version
+
+`main` is where the next version is developed, including its breaking changes. To try it, build
+it with [Rust](https://rustup.rs):
+
+```sh
+git clone https://github.com/emela-lang/emela
+cd emela
+cargo install --path crates/emela-cli --locked
+emela --version # emela <next version>-dev+<commit>
+```
+
+This puts `emela` in `~/.cargo/bin`. To update, `git pull` and install again.
+
 ### Coding agents
 
 The skill [`emela-write`](skills/emela-write) teaches a coding agent to write, check and test
