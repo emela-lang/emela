@@ -84,6 +84,10 @@ impl FnDecl {
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
+    /// Whether it is `fn name by e`, which is not implemented.
+    pub fn is_delegated(&self) -> bool {
+        crate::validation::delegation(&self.0).is_some()
+    }
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, LOWER_NAME)
     }

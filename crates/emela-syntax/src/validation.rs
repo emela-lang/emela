@@ -493,7 +493,12 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
         Some(HANDLER_DECL) => {
-            if !has_body {
+            if let Some(by) = delegation(node) {
+                // `suspend fn name by e` is E4017 of the type checker.
+                if !has_token(node, SUSPEND_KW) {
+                    unsupported_by(&by, out);
+                }
+            } else if !has_body {
                 missing_body(node, out);
             }
         }
@@ -509,7 +514,9 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     "impl methods take their signature from the trait",
                 );
             }
-            if !has_body {
+            if let Some(by) = delegation(node) {
+                unsupported_by(&by, out);
+            } else if !has_body {
                 missing_body(node, out);
             }
         }
@@ -775,6 +782,25 @@ fn annot_string(arg: &SyntaxNode) -> Option<bool> {
     }
     let string = child_kind(arg, STRING)?;
     Some(child_kind(&string, INTERP).is_none())
+}
+
+/// The `by e` of `fn name by e`, which the parser reads into an ERROR.
+pub(crate) fn delegation(node: &SyntaxNode) -> Option<SyntaxNode> {
+    child_kind(node, ERROR).filter(|e| {
+        e.descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia())
+            .is_some_and(|t| t.text() == "by")
+    })
+}
+
+fn unsupported_by(by: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    error(
+        out,
+        by.text_range(),
+        DiagnosticCode::ExpectedToken,
+        "expected `(`: `by` after the name of a function is not supported yet",
+    );
 }
 
 fn missing_body(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {

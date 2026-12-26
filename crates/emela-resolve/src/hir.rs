@@ -124,6 +124,9 @@ pub enum LocalKind {
     /// body starts with a binding of the pattern to it. The name is the pattern's text, for
     /// display.
     PatParam,
+    /// The capability that a `for` passes to its right side, which is a function of it
+    /// (`[fn.loop]`). It has no name in scope.
+    ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
     /// The name of a local fn (`[fn.local]`). Its parameters are [`LocalKind::Param`].
@@ -822,6 +825,8 @@ pub struct HandlerOp {
     pub op: Res,
     /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
+    /// Written `fn name by e`, which is not implemented and has been reported.
+    pub is_delegated: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
     pub params: Vec<Param>,
@@ -881,6 +886,8 @@ pub struct ImplFn {
     pub name: Label,
     /// The trait function implemented.
     pub trait_fn: Res,
+    /// As [`HandlerOp::is_delegated`].
+    pub is_delegated: bool,
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }

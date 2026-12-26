@@ -989,6 +989,7 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
+                    is_delegated: f.is_delegated(),
                     self_local,
                     params,
                     body,
@@ -1239,6 +1240,7 @@ impl Lower<'_, '_> {
                         span: self.span(range),
                     },
                     trait_fn,
+                    is_delegated: f.is_delegated(),
                     params,
                     body,
                 })
