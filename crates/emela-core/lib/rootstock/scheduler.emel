@@ -882,7 +882,7 @@ fn interrupt_root(root: Root) -> () {
 }
 
 fn cut(root: Root, chosen: fn(Wait) -> Bool) -> () {
-  waits(root).reverse().filter(|wait| !wait.closing && chosen(wait)).each(|wait| {
+  waits(root).filter(|wait| !wait.closing && chosen(wait)).each(|wait| {
     if read(wait.live) {
       drop(wait)
       push(root.queue, Unwind(wait.fiber))
@@ -1106,19 +1106,43 @@ fn runs_code_for(wait: Wait) -> Bool {
 }
 
 ## Closes the code inside the exhausted `w`: its body is interrupted, and the releases of its items
-## close the rest. What is left when that moves nothing waits in releases, which are cut short.
+## close the rest. If the body waits in a release, which is not interrupted, its tasks are, since their
+## releases may answer it. When all the code waits again, the releases that wait are cut short.
 fn exhaust_with(root: Root, w: With) -> () {
-  before = waits(root).length()
+  before = waits(root)
+  moved = || waits(root).length() != before.length()
+  inside = before.filter(|wait| is_inside(read(wait.fiber.inner), w.id))
   if is_exhausted(w.exhaustion) {
     ()
   } else {
     exhaust(w.exhaustion, exhausted("deadlock", listed(root, Some(w)), Some(w.fiber)))
     interrupt(w.fiber, Target(id: w.id, depth: w.depth, closing: Some(w.exhaustion)))
+    if moved() {
+      ()
+    } else {
+      inside.map(|wait| wait.fiber).filter(is_task).sort_by(|a, b| a.id.compare(b.id)).each(
+        |task| interrupt(task, whole()),
+      )
+    }
   }
-  if waits(root).length() == before {
-    cut(root, |wait| is_inside(read(wait.fiber.inner), w.id))
-  } else {
+  if moved() {
     ()
+  } else {
+    held = inside.filter(|wait| !wait.closing && read(wait.fiber.holds) > 0)
+    cut(root, |wait| {
+      if held.is_empty() {
+        is_inside(read(wait.fiber.inner), w.id)
+      } else {
+        held.any(|h| h.id == wait.id)
+      }
+    })
+  }
+}
+
+fn is_task(fiber: Fiber) -> Bool {
+  fiber.parent match {
+    Group(_) -> True
+    _        -> False
   }
 }
 

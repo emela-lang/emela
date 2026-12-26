@@ -1,0 +1,116 @@
+# Global exhaustion in a release: a call that waits for the host there ends with the defect too, in the
+# order in which the calls started to wait (`[dyn.suspend]`).
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+suspend fn never() -> ()
+
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+suspend fn other() -> ()
+
+effect Ask {
+  suspend fn ask() -> ()
+  suspend fn ask_other() -> ()
+}
+
+handler Host: Ask {
+  fn ask() { never() }
+  fn ask_other() { other() }
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Asks(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release {
+    dbg("#{self.name} asks")
+    Exit.attempt(|| ask()) match {
+      Success(_) -> dbg("not reached")
+      Failure(c) -> dbg("#{self.name}: #{Cause.to_string(c)}")
+    }
+    dbg("#{self.name} goes on")
+    ()
+  }
+}
+
+handler Breaks: Mark {
+  fn mark() { () }
+  release { ask() }
+}
+
+fn ask() -> () uses { Ask, Io } {
+  a <- Ask
+  a.ask()
+}
+
+fn ask_other() -> () uses { Ask, Io } {
+  a <- Ask
+  a.ask_other()
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> -1 } }
+
+fn show(name: String, f: fn() -> Int uses { Ask, Io }) -> () uses { Ask, Io } {
+  dbg("-- #{name}")
+  Exit.attempt(f) match {
+    Success(n) -> dbg("#{n}")
+    Failure(c) -> dbg(Cause.to_string(c))
+  }
+  ()
+}
+
+fn main() {
+  with Host { run() }
+}
+
+fn run() -> () uses { Ask, Io } {
+  show("in a release", || with Asks("a") { 1 })
+  show("a release that fails", || with Breaks { 2 })
+  show(
+    "a release after a defect of the host",
+    || with Asks("b") {
+      ask()
+      3
+    },
+  )
+  show(
+    "a task in a release",
+    || with tasks = Tasks {
+      a = tasks.start(|| with Asks("c") { 4 })
+      b = tasks.start(
+        || Exit.attempt(|| ask_other()) match {
+          Success(_) -> 0
+          Failure(c) -> {
+            dbg("task: #{Cause.to_string(c)}")
+            5
+          }
+        },
+      )
+      a.join() + b.join()
+    },
+  )
+  show(
+    "others go on waiting",
+    || with q = Queue[Int](1), tasks = Tasks {
+      t = tasks.start(|| take(q))
+      with Asks("d") { () }
+      q.try_offer(6)
+      t.join()
+    },
+  )
+  show(
+    "a release while the with closes",
+    || with q = Queue[Int](1) {
+      with Asks("e") { take(q) }
+    },
+  )
+}

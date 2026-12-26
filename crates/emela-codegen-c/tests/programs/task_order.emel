@@ -1,0 +1,160 @@
+# The order in which tasks run and are interrupted (`[task.basic]`).
+import Std.Cause
+import Std.Clock.{Clock, SystemClock}
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+import Std.Task.{Task, Tasks}
+
+error Boom derive Show
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Says(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { say("released #{self.name}") }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> -1 } }
+
+fn waits(name: String, q: use Queue[Int]) -> Int uses { Io } { with Says(name) { take(q) } }
+
+fn show(name: String, f: fn() -> Int fails Boom uses { Clock, Io }) -> () uses { Clock, Io } {
+  say("-- #{name}")
+  Exit.attempt(f) match {
+    Success(n) -> say("#{n}")
+    Failure(c) -> say(Cause.to_string(c))
+  }
+}
+
+## Lets the tasks run up to where they wait.
+fn turn() -> () { with t = Tasks { t.start(|| ()).join() } }
+
+fn closing() -> Int uses { Io } {
+  with q = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| waits("a", q))
+    tasks.start(|| waits("b", q))
+    tasks.start(|| waits("c", q))
+    with never = Queue[Int](1), t = Tasks {
+      t.start(|| never.try_offer(1)).join()
+      1
+    }
+  }
+}
+
+fn sibling_fails() -> Int fails Boom uses { Clock, Io } {
+  with q = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| waits("a", q))
+    tasks.start(|| {
+      c <- Clock
+      c.sleep(2)
+      fail Boom
+    })
+    tasks.start(|| waits("c", q))
+    with Says("body") { take(q) }
+  }
+}
+
+fn background() -> Int uses { Clock, Io } {
+  Task.timeout(2, || {
+    with q = Queue[Int](1), bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| {
+        waits("a", q)
+        ()
+      })
+      bg.start(|| {
+        waits("b", q)
+        ()
+      })
+      c <- Clock
+      with Says("body") { c.sleep(1000) }
+      1
+    }
+  }) match {
+    Some(n) -> n
+    None    -> 0
+  }
+}
+
+fn queue_close() -> Int uses { Io } {
+  with q = Queue[Int](1), tasks = Tasks {
+    ts = [1, 2, 3].map(
+      |n| tasks.start(|| {
+        x = take(q)
+        say("closed #{n}")
+        x
+      }),
+    )
+    tasks.start(|| {
+      q.close()
+      say("close returned")
+    })
+    ts.map(|t| t.join()).fold(0, |a, b| a + b)
+  }
+}
+
+fn joins() -> Int uses { Io } {
+  with q = Queue[Int](1), outer = Tasks {
+    t = outer.start(|| take(q))
+    with tasks = Tasks {
+      ts = [1, 2, 3].map(
+        |n| tasks.start(|| {
+          x = t.join()
+          say("joined #{n}")
+          x
+        }),
+      )
+      tasks.start(|| q.try_offer(7))
+      ts.map(|t| t.join()).fold(0, |a, b| a + b)
+    }
+  }
+}
+
+fn started() -> Int uses { Io } {
+  with tasks = Tasks {
+    a = tasks.start(|| say("first"))
+    b = tasks.start(|| say("second"))
+    say("starter goes on")
+    b.join()
+    a.join()
+    0
+  }
+}
+
+## A started task and a woken one: in the order in which they became able to run.
+fn mixed() -> Int uses { Io } {
+  with q = Queue[Int](1), tasks = Tasks {
+    a = tasks.start(|| {
+      take(q)
+      say("woken")
+    })
+    turn()
+    q.try_offer(1)
+    b = tasks.start(|| say("started"))
+    say("both can run")
+    a.join()
+    b.join()
+    0
+  }
+}
+
+fn main() {
+  with SystemClock {
+    show("closing", || closing())
+    show("sibling fails", || sibling_fails())
+    show("background", || background())
+    show("queue close", || queue_close())
+    show("joins", || joins())
+    show("started", || started())
+    show("mixed", || mixed())
+  }
+}

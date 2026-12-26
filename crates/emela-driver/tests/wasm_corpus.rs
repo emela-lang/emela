@@ -60,7 +60,11 @@ const SKIPPED: &[Skipped] = &[
         feature: "a wait that the host will not complete",
         reason: "the programs' `never` has no WASM host",
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
-        programs: &["exhaustion_host", "exhaustion_join"],
+        programs: &[
+            "exhaustion_host",
+            "exhaustion_host_release",
+            "exhaustion_join",
+        ],
     },
     // A const cannot have Io (`[effect.host-access]`), so only a `pure fn` of the program can print
     // in one, and the target does not take it (`[target.wasm.external]`).

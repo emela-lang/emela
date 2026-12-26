@@ -1,0 +1,146 @@
+# The releases that run when an exhausted with closes can wait as any other release. When all the code
+# inside waits again, those that wait are cut off (`[dyn.with]`).
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+import Std.Task.{Task, Tasks}
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Says(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { say("released #{self.name}") }
+}
+
+## Its release waits for a value, and says what it got.
+handler Takes(name: String, q: use Queue[Int]): Mark {
+  init(name: String, q: use Queue[Int]) { Self(name:, q:) }
+  fn mark() { () }
+  release {
+    say("#{self.name} takes")
+    Exit.attempt(|| take(self.q)) match {
+      Success(n) -> say("#{self.name} got #{n}")
+      Failure(c) -> say("#{self.name} observed #{Cause.to_string(c)}")
+    }
+  }
+}
+
+handler Gives(name: String, q: use Queue[Int], n: Int): Mark {
+  init(name: String, q: use Queue[Int], n: Int) { Self(name:, q:, n:) }
+  fn mark() { () }
+  release {
+    say("#{self.name} gives")
+    self.q.offer(self.n) escape { QueueClosed -> () }
+  }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> -1 } }
+
+fn show(name: String, f: fn() -> Int uses { Io }) -> () uses { Io } {
+  say("-- #{name}")
+  Exit.attempt(f) match {
+    Success(n) -> say("#{n}")
+    Failure(c) -> say(Cause.to_string(c))
+  }
+}
+
+## The release of one task gives what that of the other waits for.
+fn answered() -> Int uses { Io } {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Takes("a", r) { take(d) })
+    tasks.start(|| with Gives("b", r, 5) { take(d) })
+    take(d)
+  }
+}
+
+## More than once: each release waits for the next one.
+fn chain() -> Int uses { Io } {
+  with d = Queue[Int](1), r = Queue[Int](1), s = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Takes("a", r) { take(d) })
+    tasks.start(|| with Gives("b", r, 5) { with Takes("b", s) { take(d) } })
+    tasks.start(|| with Gives("c", s, 6) { take(d) })
+    take(d)
+  }
+}
+
+## A task started in the release answers it.
+fn own_group() -> Int uses { Io } {
+  with d = Queue[Int](1), r = Queue[Int](1) {
+    with Asks(r) { take(d) }
+  }
+}
+
+handler Asks(q: use Queue[Int]): Mark {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn mark() { () }
+  release {
+    with tasks = Tasks {
+      t = tasks.start(|| take(self.q))
+      tasks.start(|| self.q.try_offer(3))
+      say("asked #{t.join()}")
+    }
+  }
+}
+
+## Nothing gives it: cut off, and the attempt in it does not see that. The next release runs.
+fn cut_off() -> Int uses { Io } {
+  with d = Queue[Int](1), Says("next") {
+    with Takes("a", d) { take(d) }
+  }
+}
+
+## Two that wait again after one was answered.
+fn cut_later() -> Int uses { Io } {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Says("a"), Takes("a", d) { with Takes("a", r) { take(d) } })
+    tasks.start(|| with Says("b"), Takes("b", d) { with Gives("b", r, 5) { take(d) } })
+    take(d)
+  }
+}
+
+## The body waits in a release when the with is found exhausted, and the tasks wait outside one.
+fn body_in_release() -> Int uses { Io } {
+  with d = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Says("a") { take(d) })
+    tasks.start(|| with Says("b") { take(d) })
+    with Takes("body", d) { 1 }
+  }
+}
+
+## A task waits in a release, and the body does not.
+fn task_in_release() -> Int uses { Io } {
+  with d = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Takes("a", d) { 1 })
+    tasks.start(|| with Says("b") { take(d) })
+    with Says("body") { take(d) }
+  }
+}
+
+## The body in a release could be answered by the release of a task.
+fn answered_by_task() -> Int uses { Io } {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+    tasks.start(|| with Gives("a", r, 8) { take(d) })
+    with Takes("body", r) { 1 }
+  }
+}
+
+fn main() {
+  show("answered", || answered())
+  show("chain", || chain())
+  show("own group", || own_group())
+  show("cut off", || cut_off())
+  show("cut later", || cut_later())
+  show("body in release", || body_in_release())
+  show("task in release", || task_in_release())
+  show("answered by task", || answered_by_task())
+}
