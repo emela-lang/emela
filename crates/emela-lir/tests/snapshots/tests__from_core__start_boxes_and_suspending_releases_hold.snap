@@ -10,11 +10,11 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
     runtime hold()
     call Later$release(self%1, ev%0)!
   }
-  f%34: ref (fn() -> Int suspends ev) = suspend closure(ev%3: ref (evidence)) [ev%0] {
+  f%32: ref (fn() -> Int suspends ev) = suspend closure(ev%3: ref (evidence)) [ev%0] {
     with%4: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
-    t%33: i32 (Int) = protect {
+    t%31: i32 (Int) = protect {
       t%5: ref (Option[Rootstock.Scheduler.Name]) = make Option.None
-      f%28: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%6: ref (Rootstock.Scheduler.Scope), ev%7: ref (evidence)) [ev%0] {
+      f%26: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%6: ref (Rootstock.Scheduler.Scope), ev%7: ref (evidence)) [ev%0] {
         f%13: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%8: ref (fn(evidence) -> any suspends)) [ev%0, s%6] {
           f%11: ref (fn() -> any suspends ev) = suspend closure(ev%9: ref (evidence)) [g%8, ev%0] {
             t%10: ref (any) = call_indirect g%8(ev%0)!
@@ -27,57 +27,55 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
         f%16: ref (fn() -> Int ev) = closure(ev%15: ref (evidence)) [] {
           return 1
         }
-        f%17: ref (fn() -> Int suspends ev) = coerce f%16
-        f%21: ref (fn(evidence) -> Int suspends) = suspend closure(ev%18: ref (evidence)) [h%14, f%17] {
-          t%19: ref (evidence) = ev_extend(ev%18, [Std.Task.Tasks[_, _]: h%14])
-          t%20: i32 (Int) = call_indirect f%17(t%19)!
-          return t%20
+        f%19: ref (fn(evidence) -> Int) = closure(ev%17: ref (evidence)) [f%16] {
+          t%18: i32 (Int) = call_indirect f%16(ev%17)
+          return t%18
         }
-        f%25: ref (fn(evidence) -> any suspends) = suspend closure(x%22: ref (evidence)) [f%21] {
-          r%23: i32 (Int) = call_indirect f%21(x%22)!
-          a%24: ref (any) = coerce r%23
-          return a%24
+        f%23: ref (fn(evidence) -> any) = closure(x%20: ref (evidence)) [f%19] {
+          r%21: i32 (Int) = call_indirect f%19(x%20)
+          a%22: ref (any) = coerce r%21
+          return a%22
         }
-        a%26: ref (Std.Task.Task[Int]) = call_op h%14.Std.Task.Tasks[_, _]#start(f%25)
-        t%27: i32 (Int) = call Rootstock.Scheduler.join[Int](a%26)!
-        return t%27
+        a%24: ref (Std.Task.Task[Int]) = call_op h%14.Std.Task.Tasks[_, _]#start(f%23)
+        t%25: i32 (Int) = call Rootstock.Scheduler.join[Int](a%24)!
+        return t%25
       }
-      t%29: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%5, f%28)!
-      t%32: i32 (Int) = block 'match%0 {
-        switch tag(t%29) {
+      t%27: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%5, f%26)!
+      t%30: i32 (Int) = block 'match%0 {
+        switch tag(t%27) {
           case Std.Exit.Exit.Success {
-            x%30: i32 (Int) = field t%29 Std.Exit.Exit.Success#0
-            break 'match%0(x%30)
+            x%28: i32 (Int) = field t%27 Std.Exit.Exit.Success#0
+            break 'match%0(x%28)
           }
           case Std.Exit.Exit.Failure {
-            x%31: ref (Std.Cause.Cause[{}]) = field t%29 Std.Exit.Exit.Failure#0
-            fiber cause_raise(x%31)
+            x%29: ref (Std.Cause.Cause[{}]) = field t%27 Std.Exit.Exit.Failure#0
+            fiber cause_raise(x%29)
             unreachable
           }
         }
         unreachable
       }
-      yield t%32
+      yield t%30
     } cleanup {
       runtime release("with")
       call Rootstock.Scheduler.with_end(with%4)
     }
-    return t%33
+    return t%31
   }
-  t%35: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%34)
-  t%38: i32 (Int) = block 'match%1 {
-    switch tag(t%35) {
+  t%33: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%32)
+  t%36: i32 (Int) = block 'match%1 {
+    switch tag(t%33) {
       case Std.Exit.Exit.Success {
-        x%36: i32 (Int) = field t%35 Std.Exit.Exit.Success#0
-        break 'match%1(x%36)
+        x%34: i32 (Int) = field t%33 Std.Exit.Exit.Success#0
+        break 'match%1(x%34)
       }
       case Std.Exit.Exit.Failure {
-        x%37: ref (Std.Cause.Cause[{}]) = field t%35 Std.Exit.Exit.Failure#0
-        fiber cause_raise(x%37)
+        x%35: ref (Std.Cause.Cause[{}]) = field t%33 Std.Exit.Exit.Failure#0
+        fiber cause_raise(x%35)
         unreachable
       }
     }
     unreachable
   }
-  return t%38
+  return t%36
 }

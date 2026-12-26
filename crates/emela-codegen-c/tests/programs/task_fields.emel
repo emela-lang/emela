@@ -40,20 +40,22 @@ fn main() -> () uses { Async, Io } {
 }
 
 fn run() -> () uses { Clock, Io } {
-  with q = Queue(capacity: 1), tasks = Tasks {
-    t = tasks.start(|| q.take() escape { QueueClosed -> 0 })
-    late = tasks.start(|| {
-      t.join()
-      q.try_offer(100)
-    })
-    tasks.start(|| {
-      clock <- Clock
-      clock.sleep(1)
-      q.try_offer(41)
-    })
-    with ByTask(task: t) { print("value #{use_it()}") }
-    with ByAll(tasks: [t, tasks.start(|| t.join() * 2)]) { print("all #{use_it()}") }
-    with ByQueues(queues: [q]) { print("queues #{use_it()}") }
-    print("late #{late.join()}")
+  with q = Queue(capacity: 1), first = Tasks {
+    t = first.start(|| q.take() escape { QueueClosed -> 0 })
+    with tasks = Tasks {
+      late = tasks.start(|| {
+        t.join()
+        q.try_offer(100)
+      })
+      tasks.start(|| {
+        clock <- Clock
+        clock.sleep(1)
+        q.try_offer(41)
+      })
+      with ByTask(task: t) { print("value #{use_it()}") }
+      with ByAll(tasks: [t, tasks.start(|| t.join() * 2)]) { print("all #{use_it()}") }
+      with ByQueues(queues: [q]) { print("queues #{use_it()}") }
+      print("late #{late.join()}")
+    }
   }
 }

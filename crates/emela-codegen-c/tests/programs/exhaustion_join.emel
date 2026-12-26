@@ -64,11 +64,13 @@ fn in_release() -> Int {
   }
 }
 
-## The same for a task that joins its sibling in a release.
-fn sibling() -> Int {
-  with d = Queue[Int](1), tasks = Tasks {
-    t = tasks.start(|| take(d))
-    tasks.start(|| with Joins(t) { take(d) }).join()
+## The same for a task that joins one of the group outside its own in a release.
+fn outside() -> Int {
+  with d = Queue[Int](1), outer = Tasks {
+    t = outer.start(|| take(d))
+    with tasks = Tasks {
+      tasks.start(|| with Joins(t) { take(d) }).join()
+    }
   }
 }
 
@@ -103,7 +105,7 @@ fn goes_on() -> Int uses { Async, Host } {
 fn main() {
   with Hosts {
     show("in release", || in_release())
-    show("sibling", || sibling())
+    show("outside", || outside())
     show("after global", || after_global())
     show("goes on", || goes_on())
   }

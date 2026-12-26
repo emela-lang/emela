@@ -469,22 +469,23 @@ fn main() {
 }
 
 #[test]
-fn tasks_start_siblings_into_their_own_group() {
-    // `[task.group]`: a task can start siblings into its group, and the group waits for them too.
-    // With nested groups, a task of the inner group starts into the inner group, and the
-    // capability of the outer group starts into the outer group. An error from a task started by a
-    // task of the inner group reaches the inner group.
+fn tasks_open_groups_of_their_own() {
+    // `[task.group]`: a task that needs more tasks opens a group of its own, and one of an inner
+    // group starts tasks of the outer one. An error of a task reaches the group it was started in,
+    // and through the task that opened it the group around.
     let (code, out, err) = run_main(
-        "siblings",
+        "own_groups",
         &source(
             r##"
 fn main() {
   with SystemConsole, SystemClock {
     with tasks = Tasks {
       a = tasks.start(|| {
-        b = tasks.start(|| fetch(2, 10))
-        say("child")
-        b.join()
+        with own = Tasks {
+          b = own.start(|| fetch(2, 10))
+          say("child")
+          b.join()
+        }
       })
       say("joined #{a.join()}")
     }
@@ -492,8 +493,8 @@ fn main() {
       late = outer.start(|| fetch(9, 50))
       inner = with tasks = Tasks {
         tasks.start(|| {
-          h = tasks.start(|| boom())
-          h.join()
+          outer.start(|| fetch(3, 5))
+          with own = Tasks { own.start(|| boom()).join() }
         })
         (use Clock).sleep(1000)
         0
@@ -511,7 +512,7 @@ fn main() {
         (code, out.as_str(), err.as_str()),
         (
             0,
-            "child\nfetched 2\njoined 20\ninner -1\nfetched 9\nouter 90\n",
+            "child\nfetched 2\njoined 20\ninner -1\nfetched 3\nfetched 9\nouter 90\n",
             ""
         )
     );

@@ -389,6 +389,8 @@ pub(crate) struct BodyInfer<'a> {
     /// (`Group[E, R]`), with the `with` and the index of the item. Such a set may have the
     /// capabilities of the items before it in the same `with` (`[task.group]`).
     item_set_vars: rustc_hash::FxHashMap<crate::ty::RowVar, (ExprId, u32)>,
+    /// Those of them that have the name of the effect their own item provides, reported as E4405.
+    leaked_items: rustc_hash::FxHashSet<crate::ty::RowVar>,
     /// Layers of this group → per member, the type arguments it gives a handler with type
     /// parameters.
     layer_insts: Vec<(DefId, Vec<items::ItemInst>)>,
@@ -562,6 +564,7 @@ impl<'a> BodyInfer<'a> {
             layer_args: Vec::new(),
             item_insts: SparseMap::new(),
             item_set_vars: Default::default(),
+            leaked_items: Default::default(),
             layer_insts: Vec::new(),
             layer_members: Vec::new(),
             layer_cap_args: Vec::new(),

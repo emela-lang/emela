@@ -23,9 +23,7 @@
 //! So the release of the group (waiting for its tasks) runs after those of the items after it and
 //! before those of the items before it (`[effect.with]`). A task uses the handlers in effect
 //! outside the with, and those of the items before the group (`[task.group]`): `ev` is that table,
-//! captured by the handler value, and start's implementation calls the task with it. The group
-//! itself is the capability value that started the task (added when the call site wraps the task
-//! function), so a task can start siblings.
+//! captured by the handler value, and start's implementation calls the task with it.
 //!
 //! Why a handler value, rather than passing the run-time scope to `Scheduler.fork` directly: the
 //! task's table must be tied to the capability value, since it is the table at the with, not where
@@ -39,8 +37,7 @@
 //!
 //! The Tasks key is always `Std.Task.Tasks[_, _]`: its type arguments are sets, which keys
 //! leave out. In nested groups, `use Tasks` finds the innermost handler, and a capability value
-//! taken out in an outer group starts into that outer group. Since a task's table holds the
-//! capability value that started it, the tasks of an inner group start their siblings into it.
+//! taken out in an outer group starts into that outer group.
 //!
 //! Such a with also has a begin and an end of its own around all of its items (`Scheduler.with_begin`,
 //! left out above), as every with that a built-in handler is an item of has: a with is what is exhausted,
@@ -170,13 +167,11 @@ pub(super) struct OnFailure {
 /// ```text
 /// let c = tasks
 /// let x = f
-/// c.start(fn(ev) { x(ev + { Tasks: c }) })
+/// c.start(fn(ev) { x(ev) })
 /// ```
 ///
 /// The wrapped function is called by start's implementation in the handler value of the item
-/// ([`TaskItem`]) with the table at the with. The task's Tasks is the capability value `c`
-/// that started it, so the task can start siblings (`[task.group]`). If `f`'s R needs no table,
-/// none is passed.
+/// ([`TaskItem`]) with the table at the with. If `f`'s R needs no table, none is passed.
 pub(super) struct StartCall {
     /// The capability value expression.
     pub(super) handler: Expr,
@@ -199,10 +194,7 @@ impl StartCall {
     pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
         let [f]: [Expr; 1] = args.try_into().expect("start takes one argument");
         let child_args = if self.f_takes_ev {
-            vec![Expr::Provide {
-                base: Some(Box::new(Expr::Var(self.ev))),
-                bindings: vec![(self.effect, Expr::Var(self.cap))],
-            }]
+            vec![Expr::Var(self.ev)]
         } else {
             Vec::new()
         };

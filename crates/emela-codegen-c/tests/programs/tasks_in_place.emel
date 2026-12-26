@@ -25,10 +25,12 @@ handler ToQueue(queue: use Queue[String]): Log {
 }
 
 fn sum(n: Int) -> Int uses { Io } {
-  with tasks = Tasks {
-    a = tasks.start(|| n)
-    b = tasks.start(|| a.join() + 1)
-    a.join() + b.join()
+  with outer = Tasks {
+    a = outer.start(|| n)
+    with tasks = Tasks {
+      b = tasks.start(|| a.join() + 1)
+      a.join() + b.join()
+    }
   }
 }
 

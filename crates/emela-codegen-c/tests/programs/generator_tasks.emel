@@ -33,12 +33,14 @@ fn main() -> () uses { Async, Io } {
 }
 
 fn run() -> () uses { Clock, Io } {
-  # A task joins a sibling, and starts one through the capability.
-  with tasks = Tasks {
-    a = tasks.start(|| slow("a", 20))
-    b = tasks.start(|| "#{a.join()}b")
-    c = tasks.start(|| tasks.start(|| slow("c", 1)).join())
-    print("#{join_all(tasks, [b, c, a])}")
+  # A task joins one of the group outside its own, and opens a group of its own.
+  with outer = Tasks {
+    a = outer.start(|| slow("a", 20))
+    with tasks = Tasks {
+      b = tasks.start(|| "#{a.join()}b")
+      c = tasks.start(|| with own = Tasks { own.start(|| slow("c", 1)).join() })
+      print("#{List.append(join_all(tasks, [b, c]), join_all(outer, [a]))}")
+    }
   }
   print("race #{Task.race([|| slow("late", 2000), || slow("first", 5)])}")
   print(

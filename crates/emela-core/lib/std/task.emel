@@ -23,7 +23,7 @@ import Std.Queue.{Queue, QueueClosed}
 @intrinsic
 pub effect Tasks[E, R] {
   ## Starts `f` as a task. The task starts running the next time the starting task suspends. `f`
-  ## may use the capability itself, to start and to join siblings.
+  ## cannot use the capability itself: the body starts and joins the tasks.
   fn start[A](f: fn() -> A fails E uses { R }) -> Task[A]
   ## Waits for `task` to end and returns its value. Called only through the function `join`.
   suspend fn join[A](task: Task[A]) -> A

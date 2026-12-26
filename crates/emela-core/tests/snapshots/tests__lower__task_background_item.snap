@@ -36,7 +36,7 @@ export suspend fn main(ev%0: evidence) -> () {
               (use[Log](ev%19)).Log#info("a")
             }
             tasks%17.Std.Task.Spawn[_, _]#start(fn(ev%20: evidence) -> () fails {
-              (f%18)(provide(ev%20; Std.Task.Spawn[_, _] = tasks%17))?
+              (f%18)(ev%20)?
             })
           }
           let _%21: () = {
@@ -45,7 +45,7 @@ export suspend fn main(ev%0: evidence) -> () {
               fail Oops.Oops
             }
             tasks%22.Std.Task.Spawn[_, _]#start(fn(ev%25: evidence) -> () fails {
-              (f%23)(provide(ev%25; Std.Task.Spawn[_, _] = tasks%22))?
+              (f%23)(ev%25)?
             })
           }
           ()

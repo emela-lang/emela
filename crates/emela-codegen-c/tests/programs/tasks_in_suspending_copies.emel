@@ -21,10 +21,12 @@ fn slow(n: Int) -> Int uses { Nap } {
 }
 
 fn sum(a: Int, b: Int) -> Int uses { Nap } {
-  with tasks = Tasks {
-    x = tasks.start(|| slow(a))
-    y = tasks.start(|| x.join() + slow(b))
-    y.join()
+  with outer = Tasks {
+    x = outer.start(|| slow(a))
+    with tasks = Tasks {
+      y = tasks.start(|| x.join() + slow(b))
+      y.join()
+    }
   }
 }
 

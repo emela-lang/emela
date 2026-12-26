@@ -10,13 +10,17 @@ import Std.Task.{Task, Tasks, join}
 pure fn print(s: String) -> ()
 
 fn forms(n: Int) -> Int uses {} {
-  with tasks = Tasks {
-    a = tasks.start(|| n)
-    b = tasks.start(|| join(a) + 1)
-    c = tasks.start(|| b |> join)
-    Task.join(a)
-      + [a, b, c].map(join).fold(0, |x, y| x + y)
-      + [c].map(Task.join).fold(0, |x, y| x + y)
+  with first = Tasks {
+    a = first.start(|| n)
+    with second = Tasks {
+      b = second.start(|| join(a) + 1)
+      with third = Tasks {
+        c = third.start(|| b |> join)
+        Task.join(a)
+          + [a, b, c].map(join).fold(0, |x, y| x + y)
+          + [c].map(Task.join).fold(0, |x, y| x + y)
+      }
+    }
   }
 }
 

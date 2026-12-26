@@ -430,16 +430,21 @@ impl BodyInfer<'_> {
                 .filter(|e| !entry.own.contains(e))
                 .cloned()
                 .collect();
-            // The tasks of a built-in handler may use the capabilities of the items before it, and
-            // its own to start siblings (`[task.group]`); they are met in the same `with`. Those
-            // of the items after it are removed too, so that they do not leave through the R of
-            // the `with`: the set type argument of the item reports them (`check_task_items`).
+            // The tasks of a built-in handler may use the capabilities of the items before it
+            // (`[task.group]`); they are met in the same `with`. Its own and those of the items after it
+            // are removed too, so that they do not leave through the R of the `with`: the set type
+            // argument of the item reports them (`check_task_items`).
             if let Supplier::Handler(h) = &entry.supplier
                 && self
                     .builtin_handler_sets(*h, &entry.ty_args, SetKind::Effects)
                     .is_some()
             {
-                let mut minus: Vec<RowElem> = others.into_iter().map(RowElem::Tag).collect();
+                let own = entry
+                    .own
+                    .iter()
+                    .filter(|t| entry.named && self.is_group(t.def));
+                let others = others.into_iter().chain(own.cloned());
+                let mut minus: Vec<RowElem> = others.map(RowElem::Tag).collect();
                 minus.extend((0..items.len() as u32).map(|i| {
                     RowElem::Cap(CapElem {
                         id: CapId::Item {

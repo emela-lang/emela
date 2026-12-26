@@ -513,8 +513,8 @@ impl InferCtx {
             },
             RowElem::Tag(t) => Row::of_tag(t.map_args(|a| self.resolve(a))),
             // The set arguments of the effect of a capability are not followed: the R of a task
-            // that starts siblings holds the capability of its group, whose effect has that R as
-            // an argument (`[task.group]`).
+            // may hold the capability of its group (E4405, `[task.group]`), whose effect has that R
+            // as an argument.
             RowElem::Cap(c) => Row::from_elems([RowElem::Cap(crate::ty::CapElem {
                 tag: c.tag.map_args(|a| match a {
                     Ty::Set(..) => a.clone(),

@@ -32,7 +32,9 @@ handler Inner: Name {
 }
 
 fn spin(n: Int) -> () uses { Tick } {
-  if n == 0 { () } else {
+  if n == 0 {
+    ()
+  } else {
     (use Tick).tick()
     spin(n - 1)
   }
@@ -66,20 +68,19 @@ fn main() -> () uses { Async } {
       }
     }
     with tasks = Tasks {
-      a = tasks.start(|| {
-        b = tasks.start(|| fetch(2, 10))
-        print("child")
-        b.join()
-      })
+      a = tasks.start(
+        || with own = Tasks {
+          b = own.start(|| fetch(2, 10))
+          print("child")
+          b.join()
+        },
+      )
       print("joined #{a.join()}")
     }
     r = with outer = Tasks {
       late = outer.start(|| fetch(9, 50))
       inner = with tasks = Tasks {
-        tasks.start(|| {
-          h = tasks.start(|| boom())
-          h.join()
-        })
+        tasks.start(|| with own = Tasks { own.start(|| boom()).join() })
         spin(1000)
         0
       } escape { Boom -> -1 }

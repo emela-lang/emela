@@ -19,26 +19,28 @@ handler AtInit(n: Int): Total {
 }
 
 fn main() -> () uses { Async, Io } {
-  with q = Queue[Int](capacity: 1), later = Queue[Int](capacity: 1), tasks = Tasks {
-    slow = tasks.start(|| later.take() escape { QueueClosed -> 0 })
-    a = tasks.start(|| {
-      with AtInit(q) {
-        t <- Total
-        t.total()
-      }
-    })
-    b = tasks.start(|| {
-      with AtRelease(task: slow) {
-        t <- Total
-        t.total()
-      }
-    })
-    tasks.start(|| {
-      dbg("others run")
-      q.try_offer(9)
-      later.try_offer(5)
-    })
-    dbg("got #{a.join()} #{b.join()}")
+  with q = Queue[Int](capacity: 1), later = Queue[Int](capacity: 1), outer = Tasks {
+    slow = outer.start(|| later.take() escape { QueueClosed -> 0 })
+    with tasks = Tasks {
+      a = tasks.start(|| {
+        with AtInit(q) {
+          t <- Total
+          t.total()
+        }
+      })
+      b = tasks.start(|| {
+        with AtRelease(task: slow) {
+          t <- Total
+          t.total()
+        }
+      })
+      tasks.start(|| {
+        dbg("others run")
+        q.try_offer(9)
+        later.try_offer(5)
+      })
+      dbg("got #{a.join()} #{b.join()}")
+    }
   }
   ()
 }

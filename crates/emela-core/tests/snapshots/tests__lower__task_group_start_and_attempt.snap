@@ -84,20 +84,20 @@ export suspend fn main(ev%0: evidence) -> Int {
           } {
             let a%17: Std.Task.Task[()] = {
               let tasks%18: handler Std.Task.Tasks[_, _] = h%13
-              let f%19: fn() -> () suspends ev = fn(ev%20: evidence) -> () {
+              let f%19: fn() -> () ev = fn(ev%20: evidence) -> () {
                 (use[Log](ev%20)).Log#info("a")
               }
-              tasks%18.Std.Task.Tasks[_, _]#start[(), ()](suspend fn(ev%21: evidence) -> () {
-                (f%19)(provide(ev%21; Std.Task.Tasks[_, _] = tasks%18))!
+              tasks%18.Std.Task.Tasks[_, _]#start[(), ()](fn(ev%21: evidence) -> () {
+                (f%19)(ev%21)
               })
             }
             let b%22: Std.Task.Task[Int] = {
               let tasks%23: handler Std.Task.Tasks[_, _] = h%13
-              let f%24: fn() -> Int suspends ev = fn(ev%25: evidence) -> Int {
+              let f%24: fn() -> Int ev = fn(ev%25: evidence) -> Int {
                 2
               }
-              tasks%23.Std.Task.Tasks[_, _]#start[Int, ()](suspend fn(ev%26: evidence) -> Int {
-                (f%24)(provide(ev%26; Std.Task.Tasks[_, _] = tasks%23))!
+              tasks%23.Std.Task.Tasks[_, _]#start[Int, ()](fn(ev%26: evidence) -> Int {
+                (f%24)(ev%26)
               })
             }
             let _%27: Bool = h%4.Std.Queue.Queue[Int]#try_offer(1)

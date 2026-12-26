@@ -1960,12 +1960,12 @@ impl BodyInfer<'_> {
                     continue;
                 }
                 // The set type argument of a built-in handler at an item may have the
-                // capabilities of the items before it, and its own (`[task.group]`).
+                // capabilities of the items before it (`[task.group]`).
                 if let CapId::Item { with, item } = c.id
                     && self
                         .item_set_vars
                         .get(&v)
-                        .is_some_and(|&(w, i)| w == with && item <= i)
+                        .is_some_and(|&(w, i)| w == with && item < i)
                 {
                     continue;
                 }
@@ -2002,6 +2002,7 @@ impl BodyInfer<'_> {
             self.ctx.resolve_row(&Row::var(v));
         }
         let mut cyclic = self.ctx.take_cyclic_rows();
+        cyclic.retain(|v| !self.leaked_items.contains(v));
         cyclic.sort_by_key(|v| v.index());
         let mut spans: Vec<Option<Span>> = Vec::new();
         for v in cyclic {
@@ -2028,9 +2029,10 @@ impl BodyInfer<'_> {
     }
 
     /// The R of the tasks of a group or a background is provided outside its with, and by the
-    /// items before it (`[task.group]`): a capability of an item after it, or of a with inside its
-    /// body, leaves through the set type argument of the item. Reported at the item, before the
-    /// same leak is found where the R of the with flows.
+    /// items before it (`[task.group]`): its own capability, that of an item after it, or one of a with
+    /// inside its body leaves through the set type argument of the item, and so does the name of the
+    /// effect that it provides. Reported at the item, before the same leak is found where the R of
+    /// the with flows.
     fn check_task_items(&mut self) {
         let program = self.program;
         let vars: Vec<(crate::ty::RowVar, (ExprId, u32))> =
@@ -2043,12 +2045,41 @@ impl BodyInfer<'_> {
             let row = self.ctx.resolve_row(&Row::var(v));
             for c in row.caps() {
                 let allowed =
-                    matches!(c.id, CapId::Item { with: w, item } if w == with && item <= i);
+                    matches!(c.id, CapId::Item { with: w, item } if w == with && item < i);
                 if !allowed && !self.ctx.may_hold(v, c) {
-                    self.push_leak(c, span);
+                    let own =
+                        matches!(c.id, CapId::Item { with: w, item } if w == with && item == i);
+                    let entered = self.cap_provenance.get(&(v, c.id)).copied().flatten();
+                    self.push_leak(c, entered.filter(|_| own).or(span));
                 }
             }
+            let own = self.group_by_name(with, handlers, i as usize);
+            if let Some(t) = row.tags().find(|t| Some(t.def) == own) {
+                let cap = CapElem {
+                    id: CapId::Item { with, item: i },
+                    name: program.defs[t.def].name.clone(),
+                    tag: t.clone(),
+                };
+                self.push_leak(&cap, span);
+                self.leaked_items.insert(v);
+            }
         }
+    }
+
+    /// The effect that the group or the background at the item `i` of `with` provides by name.
+    fn group_by_name(&self, with: ExprId, items: &[WithItem], i: usize) -> Option<DefId> {
+        let insts = self.item_insts(with, items);
+        let entries =
+            crate::decl::layer::with_entries(self.program, self.sigs, self.ty_table, items, &insts);
+        let entry = entries.iter().find(|e| e.origin == i && e.named)?;
+        self.is_group(entry.effect.def).then_some(entry.effect.def)
+    }
+
+    /// Whether `effect` is that of a group or a background (`[task.group]`, `[task.background]`).
+    pub(super) fn is_group(&self, effect: DefId) -> bool {
+        ["Tasks", "Spawn"]
+            .iter()
+            .any(|name| self.program.std_def("Task", name) == Some(effect))
     }
 
     /// The value of a `with` body cannot have a capability that the `with` made, nor the name of

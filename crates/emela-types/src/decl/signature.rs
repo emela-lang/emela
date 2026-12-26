@@ -904,22 +904,6 @@ fn op_signature(
     let param_caps = param_caps.found();
     let caps_uses =
         Row::from_elems((0..param_caps.len()).map(|i| RowElem::Bound((defs.len() + i) as u32)));
-    // A task started through a built-in effect may use the effect itself (to start a sibling),
-    // and that is provided by the same group, not from outside (`[task.group]`): a function-typed
-    // parameter whose `uses` names the effect's set type parameter also gets the effect with its
-    // own type parameters (`start[A](f: fn() -> A fails E uses { Tasks[E, R], R })`).
-    // Inclusion then only requires the task's `Tasks` arguments to be contained in the
-    // group's.
-    let params = match effect {
-        Some(e) if is_intrinsic_effect(program, e) => {
-            let own = own_tag(ty_table, e, effect_defs.len());
-            params
-                .into_iter()
-                .map(|p| with_own_tag(p, &own, effect_defs.len()))
-                .collect()
-        }
-        _ => params,
-    };
     // A capability-bound type of the operation's own effect in the result records the receiver
     // (`[effect.handler]`): a set type parameter after the others, which a call fills with the
     // set of the capability it is called on, and a handler with its `self`.
@@ -1227,43 +1211,6 @@ fn member_signature(
         }
     }
     sig
-}
-
-/// A built-in effect applied to its own type parameters (`Tasks[E, R]` as `Bound(0)`,
-/// `Bound(1)`).
-fn own_tag(ty_table: &TyTable, effect: DefId, n: usize) -> Tag {
-    let args = (0..n)
-        .map(|i| {
-            let bound = i as u32;
-            match ty_table.set_kind(effect, i) {
-                Some(kind) => Ty::Set(kind, Row::from_elems([RowElem::Bound(bound)])),
-                None => Ty::Bound(bound),
-            }
-        })
-        .collect();
-    Tag::with_args(effect, args)
-}
-
-/// Adds `own` to the `uses` of a function type that names one of the effect's set type
-/// parameters (the first `n` scheme parameters).
-///
-/// Without it, the task's `Tasks[?e, ?r]` would become a lower bound of `?r` itself: the
-/// group would demand `Tasks` from outside (E4301, and the checker could overflow its stack),
-/// and in nested groups the task's `Tasks` would be met by the outer group while lowering
-/// points it at the inner one.
-fn with_own_tag(ty: Ty, own: &Tag, n: usize) -> Ty {
-    let Ty::Fn(mut f) = ty else {
-        return ty;
-    };
-    let names_param = f
-        .uses
-        .elems()
-        .iter()
-        .any(|e| matches!(e, RowElem::Bound(i) if (*i as usize) < n));
-    if names_param {
-        f.uses.insert(RowElem::Tag(own.clone()));
-    }
-    Ty::Fn(f)
 }
 
 /// Effect type parameters are ordinary types only (`[effect.decl]`). A type parameter written

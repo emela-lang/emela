@@ -6,7 +6,7 @@ in release: defect: deadlock
 note: the body waits in `take` of `d`
 note: a task waits in `take` of `d`
 joins
-sibling: defect: deadlock
+outside: defect: deadlock
 note: the body waits in `join`
 note: a task waits in `take` of `d`
 note: a task waits in `take` of `d`

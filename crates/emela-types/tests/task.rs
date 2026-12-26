@@ -593,16 +593,16 @@ fn wrapped() -> List[Int] uses { Wrap } {
     ));
 }
 
-/// A task may start its siblings (`[task.group]`): the R of a task may have the capability of its
-/// group, or Tasks by name, provided by the group it was started in. The errors and effects of
-/// the siblings it starts still reach the group. A function that uses Tasks by name starts
-/// tasks recursively under an unbound group; a bound group provides nothing by name
-/// (`[effect.with]`), so its body's Tasks is left to the caller.
+/// A task cannot use its own group (E4405, `[task.group]`): the capability that started it, a Task
+/// that the capability started, or the name Tasks of a group without a name. A function whose tasks
+/// use Tasks by name needs a set that has itself. A bound group provides nothing by name
+/// (`[effect.with]`), so its body's Tasks is left to the caller. A task may use a group outside its
+/// own.
 #[test]
-fn tasks_start_siblings() {
+fn a_task_cannot_use_its_own_group() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task, Tasks}
+import Std.Task.{Spawn, Task, Tasks}
 import Std.Console.{Console, SystemConsole}
 
 error Boom
@@ -649,6 +649,60 @@ fn recursive() {
 fn bound_group_by_name() {
   with tasks = Tasks { spawn_tree(3) }
 }
+
+fn joins_sibling() -> Int {
+  with tasks = Tasks {
+    a = tasks.start(|| 1)
+    tasks.start(|| a.join()).join()
+  }
+}
+
+fn by_name() -> Int uses { Console } {
+  with Tasks {
+    t <- Tasks
+    t.start(|| {
+      u <- Tasks
+      u.start(|| {
+        (use Console).print_line("x")
+        1
+      }).join()
+    }).join()
+  }
+}
+
+fn two(c: Bool) -> Int {
+  with outer = Tasks {
+    with inner = Tasks {
+      which = if c { outer } else { inner }
+      which.start(|| which.start(|| 1).join()).join()
+    }
+  }
+}
+
+fn background() -> () {
+  with bg = Task.Background(on_failure: |_| ()) {
+    bg.start(|| bg.start(|| ()))
+  }
+}
+
+fn background_by_name() -> () {
+  with Task.Background(on_failure: |_| ()) {
+    s <- Spawn
+    s.start(|| (use Spawn).start(|| ()))
+  }
+}
+
+fn group_outside() -> Int {
+  with outer = Tasks {
+    with inner = Tasks { inner.start(|| outer.start(|| 1).join()).join() }
+  }
+}
+
+fn name_outside() -> Int {
+  with Tasks {
+    with inner = Tasks { inner.start(|| (use Tasks).start(|| 1).join()).join() }
+  }
+}
 "#
     ));
 }
@@ -673,7 +727,7 @@ fn nested() {
     outer.start(|| boom())
     inner = with tasks = Tasks {
       tasks.start(|| {
-        tasks.start(|| bust())
+        with own = Tasks { own.start(|| bust()).join() }
         ()
       })
       outer.start(|| boom())
@@ -811,8 +865,8 @@ fn no_async_in_the_bundled_modules() {
 
 /// `[task.group]`: `task.join()` is the join of the capability that the type of
 /// the task records, so a function that joins a task it is given requires that capability and
-/// nothing else, and a with that provides it leaves no Async in R. Tasks join their siblings, and
-/// a task of the outer group may be joined inside the inner one.
+/// nothing else, and a with that provides it leaves no Async in R. A task of the outer group may be
+/// joined inside the inner one, also by its tasks.
 #[test]
 fn join_requires_the_tasks_of_the_task() {
     insta::assert_snapshot!(render(
@@ -832,10 +886,12 @@ fn wait_for(t: Task[Int]) { t.join() + 1 }
 fn wait_all(ts: List[Task[Int]]) { ts.map(|t| t.join()) }
 
 fn immediate(n: Int) -> Int uses {} {
-  with tasks = Tasks {
-    a = tasks.start(|| n)
-    b = tasks.start(|| a.join() + 1)
-    wait_for(a) + b.join()
+  with first = Tasks {
+    a = first.start(|| n)
+    with tasks = Tasks {
+      b = tasks.start(|| a.join() + 1)
+      wait_for(a) + b.join()
+    }
   }
 }
 
@@ -887,10 +943,12 @@ fn each(ts: List[Task[Int]]) { ts.map(join) }
 fn each_qualified(ts: List[Task[Int]]) { ts.map(Task.join) }
 
 fn closed(n: Int) -> Int uses {} {
-  with tasks = Tasks {
-    a = tasks.start(|| n)
-    b = tasks.start(|| join(a) + 1)
-    Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)
+  with first = Tasks {
+    a = first.start(|| n)
+    with tasks = Tasks {
+      b = tasks.start(|| join(a) + 1)
+      Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)
+    }
   }
 }
 "#
