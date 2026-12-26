@@ -19,9 +19,10 @@ const BINS: u32 = (MAX_CLASS - HDR) / 8 + 1;
 /// Where [`setup`] records the offset of the bin heads in `Builder::rt_data`. There is one i32
 /// head per size class: the first free block of that size, linked to the next through `aux`.
 const BINS_KEY: &str = "alloc.bins";
-/// Where [`setup`] records the offset of the count of blocks in the bins. It is zero exactly
-/// when every bin is empty, so an allocation in a phase that only bumps skips the search.
-const COUNT_KEY: &str = "alloc.count";
+/// Where [`setup`] records the offset of the bin map: bit `i` is set exactly when bin `i` has a
+/// block. An allocation whose own bin is empty finds the next larger one without a search.
+const MAP_KEY: &str = "alloc.map";
+const _: () = assert!(BINS <= 32, "the bin map is an i32");
 
 pub(super) const FUNCS: &[Sig] = &[
     ("alloc", &[ValType::I32, ValType::I32], &[ValType::I32]),
@@ -67,8 +68,8 @@ pub(super) fn setup(b: &mut Builder) {
     b.rt_data.insert(OOM_MESSAGE_KEY, off);
     let bins = b.alloc_static(BINS * 4);
     b.rt_data.insert(BINS_KEY, bins);
-    let count = b.alloc_static(4);
-    b.rt_data.insert(COUNT_KEY, count);
+    let map = b.alloc_static(4);
+    b.rt_data.insert(MAP_KEY, map);
 }
 
 pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bool {
@@ -88,13 +89,16 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
     true
 }
 
-/// Whether a function of the module has a `drop` drop specialisation classified as a block release
-/// (C3/PR-027). The runtime module of [`DROP_BLOCK_FUNCS`] is only registered when one has, so a
+/// Whether a function of the module releases a block without walking it: a `drop` classified so
+/// (C3/PR-027), or a value taken apart (`opt::reuse`). The runtime module of [`DROP_BLOCK_FUNCS`] is only registered when one has, so a
 /// program the flag did not run on keeps its bytes.
 pub(super) fn drop_block_used(b: &Builder) -> bool {
-    b.m.functions
-        .iter()
-        .any(|(_, f)| f.drop_kinds.values().any(|k| *k == DropKind::Block))
+    b.m.functions.iter().any(|(_, f)| {
+        f.drop_kinds
+            .values()
+            .any(|k| matches!(k, DropKind::Block | DropKind::Cell(_)))
+            || f.unpacks.values().any(|u| u.cell.is_none())
+    })
 }
 
 // ---- allocation and reference counting ----
@@ -134,17 +138,28 @@ fn bins_offset(b: &Builder) -> u32 {
         .expect("alloc::setup writes the bin heads")
 }
 
-fn count_offset(b: &Builder) -> u32 {
+fn map_offset(b: &Builder) -> u32 {
     *b.rt_data
-        .get(COUNT_KEY)
-        .expect("alloc::setup writes the bin count")
+        .get(MAP_KEY)
+        .expect("alloc::setup writes the bin map")
+}
+
+/// Pushes the bit in the bin map of the bin whose slot address is in `slot`.
+fn bin_bit(b: &Builder, ins: &mut InstructionSink, slot: u32) {
+    ins.i32_const(1);
+    ins.local_get(slot);
+    ins.i32_const(bins_offset(b) as i32);
+    ins.i32_sub();
+    ins.i32_const(2);
+    ins.i32_shr_u();
+    ins.i32_shl();
 }
 
 /// Allocates a block for an object of `size` slots and stores `descriptor` in its header.
 ///
 /// A free block is reused before the bump pointer moves. Blocks up to [`MAX_CLASS`] come from
-/// `BINS` size-class bins, one per block size, searched upward from the requested class so the
-/// smallest fitting block is taken. A block keeps the size class of its block when a smaller
+/// `BINS` size-class bins, one per block size: the requested class if it has a block, else the next
+/// larger one that has, so the smallest fitting block is taken. A block keeps the size class of its block when a smaller
 /// object reuses it, and `drop` gives the whole block back to that class.
 ///
 /// A request no bin can serve falls back to the address-ordered first-fit list in `G_FREE`, then
@@ -159,49 +174,58 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_const(HDR as i32);
     ins.i32_add();
     ins.local_set(ALLOC_NEED);
-    // The size-class path, for a block no larger than the last bin. The count of bin blocks
-    // keeps a phase that only bumps from walking the bins; otherwise they are searched from the
-    // requested class upward, so the block taken is the smallest one that fits.
+    // The size-class path, for a block no larger than the last bin.
     ins.local_get(ALLOC_NEED);
     ins.i32_const(MAX_CLASS as i32);
     ins.i32_le_u();
     ins.if_(BlockType::Empty);
-    ins.i32_const(count_offset(b) as i32);
-    ins.i32_load(mem(0, 4));
-    ins.if_(BlockType::Empty);
     bin_slot(b, ins, ALLOC_NEED, ALLOC_IDX);
-    ins.block(BlockType::Empty);
-    ins.loop_(BlockType::Empty);
-    ins.local_get(ALLOC_IDX);
-    ins.i32_const((bins_offset(b) + BINS * 4) as i32);
-    ins.i32_ge_u();
-    ins.br_if(1);
     ins.local_get(ALLOC_IDX);
     ins.i32_load(mem(0, 4));
-    ins.local_set(ALLOC_CUR);
-    ins.local_get(ALLOC_CUR);
+    ins.local_tee(ALLOC_CUR);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
-    ins.local_get(ALLOC_IDX);
-    ins.i32_const(4);
-    ins.i32_add();
-    ins.local_set(ALLOC_IDX);
-    ins.br(1);
-    ins.end();
-    // Pop the head of the bin. The block's size word still names its bin, so reuse does not
-    // recompute it.
-    ins.local_get(ALLOC_CUR);
-    ins.i32_load(mem(4, 4));
-    ins.local_set(ALLOC_NEXT);
+    // The bin is empty: the lowest bit of the map from the requested class up names the next one.
+    ins.i32_const(map_offset(b) as i32);
+    ins.i32_load(mem(0, 4));
+    ins.local_get(ALLOC_NEED);
+    ins.i32_const(HDR as i32);
+    ins.i32_sub();
+    ins.i32_const(3);
+    ins.i32_shr_u();
+    ins.i32_shr_u();
+    ins.local_tee(ALLOC_NEXT);
+    ins.if_(BlockType::Empty);
     ins.local_get(ALLOC_IDX);
     ins.local_get(ALLOC_NEXT);
-    ins.i32_store(mem(0, 4));
-    ins.i32_const(count_offset(b) as i32);
-    ins.i32_const(count_offset(b) as i32);
+    ins.i32_ctz();
+    ins.i32_const(2);
+    ins.i32_shl();
+    ins.i32_add();
+    ins.local_tee(ALLOC_IDX);
     ins.i32_load(mem(0, 4));
-    ins.i32_const(1);
-    ins.i32_sub();
+    ins.local_set(ALLOC_CUR);
+    ins.end();
+    ins.end();
+    ins.local_get(ALLOC_CUR);
+    ins.if_(BlockType::Empty);
+    // Pop the head of the bin. The block's size word still names its bin, so reuse does not
+    // recompute it.
+    ins.local_get(ALLOC_IDX);
+    ins.local_get(ALLOC_CUR);
+    ins.i32_load(mem(4, 4));
+    ins.local_tee(ALLOC_NEXT);
     ins.i32_store(mem(0, 4));
+    ins.local_get(ALLOC_NEXT);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(map_offset(b) as i32);
+    ins.i32_const(map_offset(b) as i32);
+    ins.i32_load(mem(0, 4));
+    bin_bit(b, ins, ALLOC_IDX);
+    ins.i32_xor();
+    ins.i32_store(mem(0, 4));
+    ins.end();
     ins.local_get(ALLOC_CUR);
     ins.i32_const(1);
     ins.i32_store(mem(0, 4));
@@ -210,8 +234,6 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_store(mem(8, 4));
     ins.local_get(ALLOC_CUR);
     ins.return_();
-    ins.end();
-    ins.end();
     ins.end();
     ins.end();
     // First fit over the blocks larger than the last class.
@@ -736,14 +758,20 @@ fn free_raw(b: &Builder, ins: &mut InstructionSink, q: u32, size: u32) {
     ins.local_get(SLOT);
     ins.i32_load(mem(0, 4));
     ins.i32_store(mem(4, 4));
+    // The bin was empty when the link just written is null.
+    ins.local_get(q);
+    ins.i32_load(mem(4, 4));
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(map_offset(b) as i32);
+    ins.i32_const(map_offset(b) as i32);
+    ins.i32_load(mem(0, 4));
+    bin_bit(b, ins, SLOT);
+    ins.i32_or();
+    ins.i32_store(mem(0, 4));
+    ins.end();
     ins.local_get(SLOT);
     ins.local_get(q);
-    ins.i32_store(mem(0, 4));
-    ins.i32_const(count_offset(b) as i32);
-    ins.i32_const(count_offset(b) as i32);
-    ins.i32_load(mem(0, 4));
-    ins.i32_const(1);
-    ins.i32_add();
     ins.i32_store(mem(0, 4));
     ins.else_();
     ins.local_get(q);

@@ -182,6 +182,47 @@ static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
   return em_alloc_slow(desc, nslots);
 }
 
+/* ---- Taking a value apart ----
+ *
+ * What the emitted code makes of a `drop` whose value is moved out of its cell (the LIR pass
+ * `opt::reuse`). A cell is an object with fields (EM_KIND_FIELDS) that the program made, so its
+ * slot count is that of its descriptor. */
+
+/* Whether `o` (not NULL) is held once. Static data (0) is not. */
+static inline bool em_unique(em_ref o) { return o->hdr.u.h.rc == 1; }
+
+/* Gives up a reference that is not the last one. */
+static inline void em_drop_shared(em_ref o) {
+  if (o->hdr.u.h.rc != 0) o->hdr.u.h.rc--;
+}
+
+/* Gives back a cell of `nslots` slots whose references have been moved or released. */
+static inline void em_cell_free(em_ref o, size_t nslots) {
+#if !defined(EM_ASAN)
+  if (nslots <= EM_BIN_MAX) {
+    o->hdr.u.next = em_bins[nslots];
+    em_bins[nslots] = o;
+    em_live--;
+    return;
+  }
+#endif
+  (void)nslots;
+  em_free_block(o);
+}
+
+/* Gives back a cell that nothing was written into, if there is one (NULL otherwise). */
+static inline void em_cell_drop(em_ref cell, size_t nslots) {
+  if (cell != NULL) em_cell_free(cell, nslots);
+}
+
+/* The cell as a new object of `desc`, or a new one if `cell` is NULL. The count of a cell is 1. */
+static inline em_ref em_alloc_in(em_ref cell, const em_desc *desc, size_t nslots) {
+  if (cell == NULL) return em_alloc(desc, nslots);
+  cell->hdr.u.h.aux = 0;
+  cell->hdr.desc = desc;
+  return cell;
+}
+
 /* ---- Pending defect and failure ---- */
 
 /* The pending defect (a String), or NULL. */
@@ -247,11 +288,15 @@ extern const em_desc em_desc_box_val;
 extern const em_desc em_desc_cell_val;
 extern const em_desc em_desc_cell_ref;
 
-static inline em_ref em_cons(em_word head, bool ref, em_ref tail) {
-  em_ref c = em_alloc(ref ? &em_desc_cons_ref : &em_desc_cons_val, 2);
+static inline em_ref em_cons_in(em_ref cell, em_word head, bool ref, em_ref tail) {
+  em_ref c = em_alloc_in(cell, ref ? &em_desc_cons_ref : &em_desc_cons_val, 2);
   c->slots[0] = head;
   c->slots[1].p = tail;
   return c;
+}
+
+static inline em_ref em_cons(em_word head, bool ref, em_ref tail) {
+  return em_cons_in(NULL, head, ref, tail);
 }
 
 /* Evidence tables. `em_ev_new` consumes `base` (or NULL) and leaves `n` bindings to set. */

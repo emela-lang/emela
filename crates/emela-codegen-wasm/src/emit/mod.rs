@@ -39,7 +39,7 @@ mod values;
 use emela_core::{Builtin, EnumId, FiberOp, KernelOp, OPTION_NONE, OPTION_SOME, Type, TypeId};
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
-    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of, repr_of_subst,
+    SeqId, Stage, Stmt, StmtId, SwitchOn, Term, Value, VarId, enum_repr, repr_of,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use wasm_encoder::{
@@ -1052,10 +1052,27 @@ impl<'m> Builder<'m> {
         desc: u32,
         nslots: usize,
     ) {
-        ins.i32_const(nslots as i32);
-        ins.i32_const(desc as i32);
         let alloc = self.rt("alloc");
-        ins.call(alloc);
+        let new = |ins: &mut InstructionSink| {
+            ins.i32_const(nslots as i32);
+            ins.i32_const(desc as i32);
+            ins.call(alloc);
+        };
+        if let Some(cell) = cx.cell.take() {
+            // The count of a cell is 1, and its block is at least as large as the new object's.
+            let cell = cx.local(cell);
+            ins.local_get(cell);
+            ins.if_(BlockType::Result(ValType::I32));
+            ins.local_get(cell);
+            ins.i32_const(desc as i32);
+            ins.i32_store(mem(8, 4));
+            ins.local_get(cell);
+            ins.else_();
+            new(ins);
+            ins.end();
+        } else {
+            new(ins);
+        }
         ins.local_set(cx.local(dst));
     }
 
@@ -1611,6 +1628,9 @@ struct FnCtx<'a> {
     box_ref: Option<u32>,
     decls: Vec<(u32, ValType)>,
     labels: Vec<Lbl>,
+    /// The cell that the next allocation of the statement being emitted writes into
+    /// ([`Function::reuse`]).
+    cell: Option<VarId>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -1700,6 +1720,7 @@ impl<'a> FnCtx<'a> {
             box_ref,
             decls,
             labels: Vec::new(),
+            cell: None,
         }
     }
 

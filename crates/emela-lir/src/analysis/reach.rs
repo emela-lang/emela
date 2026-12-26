@@ -560,6 +560,7 @@ pub fn prune_functions(m: &mut Module, roots: &[FnId], reach: &Reachability) -> 
                 f.seqs.clear();
                 f.labels.clear();
                 f.drop_kinds.clear();
+                f.unpacks.clear();
                 f.reuse.clear();
                 let body = f.seqs.alloc(crate::ir::Seq {
                     stmts: Vec::new(),

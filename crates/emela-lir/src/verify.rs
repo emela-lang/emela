@@ -28,7 +28,7 @@ use rustc_hash::FxHashSet;
 
 use crate::ir::{
     Callee, CaseKey, Function, LabelId, Module, OnFail, Operand, RuntimeOp, SeqId, Stage, Stmt,
-    SwitchOn, Term, Value, VarId,
+    StmtId, SwitchOn, Term, Value, VarId,
 };
 use crate::repr::{Repr, enum_repr, repr_of, repr_of_subst};
 
@@ -473,7 +473,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let stmt = &f.stmts[s];
-                c.stmt(stmt);
+                c.stmt(s, stmt);
                 if let Some(d) = stmt.dst() {
                     c.define(d);
                 }
@@ -482,7 +482,10 @@ impl Checker<'_> {
         });
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    fn stmt(&mut self, id: StmtId, s: &Stmt) {
+        if let Some(&cell) = self.f.reuse.get(&id) {
+            self.use_var(cell);
+        }
         match s {
             Stmt::Let {
                 dst,
@@ -575,6 +578,14 @@ impl Checker<'_> {
                 self.stage_at_least(Stage::RefCounted, "dup and drop");
                 let r = self.use_var(*v);
                 self.expect(r, Repr::Ref, "dup or drop");
+                if let Some(unpack) = self.f.unpacks.get(&id) {
+                    for &(_, x) in &unpack.moved {
+                        self.use_var(x);
+                    }
+                    if let Some(cell) = unpack.cell {
+                        self.define(cell);
+                    }
+                }
             }
             Stmt::Protect { dst, body, cleanup } => {
                 self.stage_at_most(Stage::ClosuresConverted, "protect");

@@ -11,8 +11,7 @@ fn count(s%0: ref (Shape)) -> i32 (Int) {
       }
       case Shape.Group {
         x%1: ref (List[Shape]) = field s%0 Shape.Group#0
-        dup x%1
-        drop s%0
+        drop s%0 moves [x%1]
         t%2: i32 (Int) = call sum(x%1, 0)
         break 'match%0(t%2)
       }
@@ -31,10 +30,8 @@ fn sum(items%0: ref (List[Shape]), acc%1: i32 (Int)) -> i32 (Int) {
         break 'match%0(acc%3)
       } else {
         head%5: ref (Shape) = list_head items%2
-        dup head%5
         tail%6: ref (List[Shape]) = list_tail items%2
-        dup tail%6
-        drop items%2
+        drop items%2 moves [head%5, tail%6]
         t%7: i32 (Int) = call count(head%5)
         t%8: i32 (Int) = acc%3 +[i32] t%7
         recur(tail%6, t%8)

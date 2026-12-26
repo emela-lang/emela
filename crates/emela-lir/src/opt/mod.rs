@@ -41,7 +41,7 @@
 //! | [`closure_sra`] | [`Stats::sra_closures`] | [`run_mid`] | scalar captures of a closure record that E5 made direct, behind [`LirRules::sra_closures`], on by default (C5/PR-043) |
 //! | [`rc`] cleanup | [`Stats::rc_pairs`], [`Stats::rc_borrow_pairs`] | [`run_heap`] | `dup`/`drop` pairs, with the local-base borrow elision on by default ([`LirRules::rc_borrow`], C1/PR-025) |
 //! | drop specialisation | [`Stats::drop_specialized`], [`Stats::drop_deopts`] | [`run_heap`] | a type-directed block drop for reference-free values behind [`LirRules::drop_spec`], opt-in (C3/PR-027) until its measured size cost pays for a runtime gain |
-//! | reuse / FBIP | [`Stats::reuse`], [`Stats::reuse_deopts`] | [`run_heap`] | a uniquely owned constructor rewritten in place, its old reference fields released first, behind [`LirRules::reuse`], off by default (C4/PR-042) |
+//! | reuse / FBIP ([`defer`], [`reuse`]) | [`Stats::reuse`], [`Stats::unpacked`], [`Stats::rc_deferred`] | [`run_heap`] | the slots a `match` binds are moved out of a value held once, and its cell is written again by a constructor of the same size. [`LirRules::reuse`], on by default (C4) |
 //! | [`dce`] | [`Stats::dce`] | [`run_heap`] | dead pure `let`s with scalar destinations, on by default (C7/PR-028) |
 //! | [`switch`] | [`Stats::switch_cases_merged`], [`Stats::switch_direct`] | [`run_heap`] | canonical switch cases, shared bodies and direct bodies behind [`LirRules::switch`], on by default (E4) |
 //! | [`frame_prune`] | — | — | read-only analysis (C7/PR-028): the corpus has no stale saved slot, so no pass prunes a frame |
@@ -76,9 +76,8 @@
 //! a dispatch whose arms are all one body.
 //! Drop specialisation stays opt-in: with it on, the default build's native binary grew by up to
 //! 7.5% and its C source by up to 3.7% in the M3 measurement, with no measured runtime gain, and
-//! the plan requires a reason and approval for a size increase over 2%. Reuse is off by default
-//! too: it is the first, conservative slice of C4, and its output must stay what it was until a
-//! later change turns it on. The flags are a programmatic API only: no command-line flag is added.
+//! the plan requires a reason and approval for a size increase over 2%. Reuse is on by default: the
+//! measurement is in `docs/optimization.md`. The flags are a programmatic API only: no command-line flag is added.
 //! The loops over arrays are over that 2% in programs that are mostly such loops: 6.6% of machine
 //! code and 31% of C source in the linear algebra measured in `docs/optimization.md`. The reason
 //! for it is that the matrix product there takes a quarter to a sixth of the time at `n = 64`, and
@@ -100,6 +99,7 @@ mod array_loops;
 pub(crate) mod borrow_signature;
 pub mod closure_sra;
 pub mod dce;
+pub(crate) mod defer;
 pub mod devirt;
 pub mod drop_spec;
 pub(crate) mod escape;
@@ -179,12 +179,13 @@ pub struct Stats {
     /// `drop`s [`drop_spec`] left generic, one per statement: a value whose payload may hold a
     /// reference or whose type has a finalizer.
     pub drop_deopts: u32,
-    /// Constructors [`reuse`] forced a uniquely owned block to be written again instead of
-    /// allocating a new one (C4/PR-042), one per `Make` statement.
+    /// Constructors that [`reuse`] lets write into the cell of a value released before them, one
+    /// per statement. Whether one does is decided at run time.
     pub reuse: u32,
-    /// Candidate pairs [`reuse`] left as a drop and an allocation, one per adjacent `drop` and
-    /// `Make` of the same constructor whose conditions did not hold.
-    pub reuse_deopts: u32,
+    /// `drop`s that [`reuse`] made move slots out of the value instead of counting them.
+    pub unpacked: u32,
+    /// `dup`/`drop` pairs of a view that disappeared when [`defer`] moved the `dup` down.
+    pub rc_deferred: u32,
 }
 
 impl Stats {
@@ -213,7 +214,8 @@ impl Stats {
         self.drop_specialized += other.drop_specialized;
         self.drop_deopts += other.drop_deopts;
         self.reuse += other.reuse;
-        self.reuse_deopts += other.reuse_deopts;
+        self.unpacked += other.unpacked;
+        self.rc_deferred += other.rc_deferred;
     }
 }
 
@@ -272,10 +274,10 @@ pub struct LirRules {
     /// default. This is not a rewrite of the Heap IR: it changes the calling convention the
     /// counting pass follows.
     pub borrow: bool,
-    /// Perceus reuse at [`run_heap`] (C4/PR-042): a `drop` of a uniquely owned object of the same
-    /// constructor as the `Make` right after it is removed, and the `Make` writes its fields into
-    /// the old block instead of allocating, releasing the references the old fields held ([`reuse`]).
-    /// Off by default: the default build's output stays what it was.
+    /// Perceus reuse at [`run_heap`] (C4): what a `match` binds is moved out of a value that is held
+    /// once instead of being counted, and the cell of that value is written again by a constructor
+    /// of the same size ([`defer`], [`reuse`]). Borrow inference then leaves a parameter owned when
+    /// its cell could be reused. On by default.
     pub reuse: bool,
     /// Switch normalisation at [`run_heap`] (E4): cases with the same body are joined into one
     /// case with several sorted keys, duplicate keys are dropped, the cases are ordered by key,
@@ -343,8 +345,8 @@ impl Default for LirRules {
     /// on WASM and 0.849–0.852x on C with both on, the WASM output of the other 16 benchmark cases
     /// is byte-identical, and the passes are covered by `tests/opt/closure_sra.rs` end to end. Drop
     /// specialisation stays opt-in because its default-build size cost has no measured runtime
-    /// gain; reuse stays opt-in so that the default build's output is unchanged; record SRA stays
-    /// off because it rewrites nothing on the corpus; frame pruning has no pass, because
+    /// gain; reuse is on because programs that rebuild lists and trees run in 0.2 to 0.7 of
+    /// the time (`docs/optimization.md`); record SRA stays off because it rewrites nothing on the corpus; frame pruning has no pass, because
     /// [`frame_prune::scan`] finds no stale saved slot on the corpus. Reachability function
     /// pruning is off: it changes the C source and the WASM function indices, so the default
     /// output and the byte pins stay what they were.
@@ -360,7 +362,7 @@ impl Default for LirRules {
             dce: true,
             drop_spec: false,
             borrow: true,
-            reuse: false,
+            reuse: true,
             switch: true,
             prune: false,
         }
@@ -371,8 +373,9 @@ impl Default for LirRules {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     /// Which LIR passes to run. [`LirRules::default`] by default: SRA, the `rc` cleanup with the
-    /// borrow elision, DCE, borrow inference, switch normalisation, and closure devirtualisation
-    /// with closure SRA, with record SRA, drop specialisation, reuse and reachability pruning off.
+    /// borrow elision, DCE, borrow inference, reuse, switch normalisation, and closure
+    /// devirtualisation with closure SRA, with record SRA, drop specialisation and reachability
+    /// pruning off.
     pub rules: LirRules,
 }
 
@@ -512,13 +515,12 @@ pub fn run_mid_with(m: &mut Module, options: Options) -> Stats {
 /// is not known to be pure, when its destination is a reference, when it has a defect landing or a
 /// suspension edge, or when liveness answers `Unknown`. [`switch`] leaves cases with different
 /// bodies, landings or suspension edges unmerged. [`drop_spec`] leaves a `drop` generic when the
-/// value's payload may hold a reference or the type has a finalizer. [`reuse`] leaves a `drop` and
-/// its `Make` alone unless the value is read only by that drop, both are references of the same
-/// type, and the constructor has no error, host handle or finalizer; a reference field is released
-/// before it is overwritten (see [`reuse`]).
+/// value's payload may hold a reference or the type has a finalizer. [`reuse`] leaves a `drop`
+/// alone in a function that suspends, and for a value whose constructor is not known or whose type
+/// is an error, a host value, or one a backend may hold by value.
 ///
 /// This is [`run_heap_with`] with [`Options::default`] (the `rc` cleanup with the local-base
-/// borrow elision, DCE and switch normalisation on; drop specialisation and reuse are opt-in).
+/// borrow elision, DCE, switch normalisation and reuse on; drop specialisation is opt-in).
 pub fn run_heap(m: &mut Module, optimize: bool) -> Stats {
     if !optimize {
         assert_eq!(
@@ -557,6 +559,12 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
         stats.merge(switch::run(m));
         check(m);
     }
+    // The first half of reuse moves the references of views down to where they are needed, which is
+    // next to the `drop` of their base ([`defer`]).
+    if options.rules.reuse {
+        stats.rc_deferred += defer::run(m);
+        check(m);
+    }
     // Drop specialisation runs last: the `rc` cleanup and DCE have cut statements and renumbered
     // the ones that remain, so this is the final set of `Drop`s and the statement IDs the backends
     // see (C3/PR-027, [`drop_spec`]).
@@ -564,10 +572,9 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
         stats.merge(drop_spec::run(m));
         check(m);
     }
-    // Reuse runs after drop specialisation (C4/PR-042, [`reuse`]): it removes a `drop` and must
-    // not leave the classification of a drop that no longer exists, and the counter of the pass
-    // that saw the pair first is already written. Nothing after it renumbers statements, so the
-    // map it writes is the final statement numbering.
+    // Reuse runs after drop specialisation ([`reuse`]), whose classification it replaces for the
+    // `drop`s it takes apart. Nothing after it renumbers statements, so the maps it writes are the
+    // final statement numbering.
     if options.rules.reuse {
         stats.merge(reuse::run(m));
         check(m);
@@ -742,7 +749,8 @@ mod tests {
             drop_specialized: 2,
             drop_deopts: 1,
             reuse: 1,
-            reuse_deopts: 2,
+            unpacked: 2,
+            rc_deferred: 1,
             switch_cases_merged: 1,
             switch_direct: 1,
         });
@@ -768,7 +776,8 @@ mod tests {
             drop_specialized: 3,
             drop_deopts: 2,
             reuse: 4,
-            reuse_deopts: 1,
+            unpacked: 1,
+            rc_deferred: 2,
             switch_cases_merged: 1,
             switch_direct: 2,
         });
@@ -794,7 +803,8 @@ mod tests {
         assert_eq!(total.dce, 8);
         assert_eq!(total.dce_deopts, 3);
         assert_eq!(total.reuse, 5);
-        assert_eq!(total.reuse_deopts, 3);
+        assert_eq!(total.unpacked, 3);
+        assert_eq!(total.rc_deferred, 3);
         assert_eq!(total.switch_cases_merged, 2);
         assert_eq!(total.switch_direct, 3);
     }
@@ -825,7 +835,8 @@ mod tests {
         assert!(default.array_loops && default.sra && default.rc_cleanup);
         assert!(default.rc_borrow && default.dce && default.borrow && default.switch);
         assert!(default.devirt && default.sra_closures);
-        assert!(!default.sra_records && !default.drop_spec && !default.reuse);
+        assert!(default.reuse);
+        assert!(!default.sra_records && !default.drop_spec);
         let none = LirRules::none();
         assert!(
             !none.array_loops
