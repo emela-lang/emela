@@ -3892,14 +3892,30 @@ static void em_loop_reset(void) {
 
 /* ---- The run ---- */
 
+/* Drops a job of a run that is over. Its continuation will not be resumed, so what the wait keeps
+ * for it is released here: the wait of an implementation and its operation call refer to each
+ * other. */
+static void em_job_abandon(em_job job) {
+  em_wait *w = job.w;
+  if (w != NULL) {
+    em_ref chain = w->chain;
+    em_perform *impl = w->impl;
+    w->chain = NULL;
+    w->impl = NULL;
+    em_drop(chain);
+    em_perform_unref(impl);
+  }
+  em_job_drop(job);
+}
+
 static void em_root_finish(em_root *r, em_input in) {
   if (r->over) {
     em_input_drop(in);
     return;
   }
   r->over = true;
-  while (r->queue.len > 0) em_job_drop(em_queue_pop(&r->queue));
-  while (r->later.len > 0) em_job_drop(em_queue_pop(&r->later));
+  while (r->queue.len > 0) em_job_abandon(em_queue_pop(&r->queue));
+  while (r->later.len > 0) em_job_abandon(em_queue_pop(&r->later));
   /* The continuations still waiting will not be resumed: what they wait for is stopped. */
   while (r->first_wait != NULL) {
     em_wait *w = r->first_wait;

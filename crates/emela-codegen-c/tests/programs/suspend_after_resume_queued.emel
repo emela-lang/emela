@@ -1,0 +1,59 @@
+# The run ends (an operation fails after it resumed, spec 14.5) while the job that resumes another
+# operation's implementation is still queued: the implementation waited for the Deferred before it
+# resumed, and the Deferred was completed just before the run ended. Nothing may stay allocated.
+import Std.Task.{Task}
+import Std.Deferred.{Deferred}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Nope
+
+effect Tick {
+  suspend fn tick() -> ()
+}
+
+handler Ticks: Tick {
+  suspend fn tick(resume) { resume(()) }
+}
+
+fn spin(n: Int) -> () uses { Tick } {
+  if n == 0 { () } else {
+    (use Tick).tick()
+    spin(n - 1)
+  }
+}
+
+effect Slow {
+  suspend fn slow() -> Int
+}
+
+handler Awaits(d: use Deferred[Int]): Slow {
+  init(d: use Deferred[Int]) { Self(d:) }
+  suspend fn slow(resume) { resume(self.d.await()) }
+}
+
+effect Late {
+  suspend fn late() -> Int fails Nope
+}
+
+handler FailsLate: Late {
+  suspend fn late(resume) {
+    resume(1)
+    fail Nope
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Ticks, d = Deferred[Int](), FailsLate {
+    with tasks = Task.Group() {
+      tasks.start(|| with Awaits(d) { (use Slow).slow() })
+      spin(3000)
+      print("child is waiting")
+      _ = d.complete(7)
+      r = (use Late).late() escape { Nope -> -1 }
+      print("got #{r}")
+    }
+  }
+}

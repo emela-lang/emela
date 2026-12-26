@@ -1,0 +1,5 @@
+exit: 101
+--- stdout
+child is waiting
+--- stderr
+defect: operation `late` of handler `FailsLate` failed after resume: Nope
