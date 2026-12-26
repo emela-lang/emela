@@ -70,7 +70,7 @@ pub const FEATURES: &[Feature] = &[
     },
     Feature {
         name: emela_syntax::ENSURE,
-        since: "0.29.3",
+        since: "0.30.0",
         stage: Stage::Experimental,
         summary: "The ensure statement and the reserved words `ensure` and `instead`",
     },
