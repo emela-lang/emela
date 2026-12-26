@@ -9,15 +9,24 @@ exit: 0
 "1.5 is a Float"
 "s 1"
 "1 s"
+"s 1"
+True
 False
 True
 "an Int 1"
 "a Float 1"
 "s 0"
 1000000
+100001
 1000004
+200000
 "ready"
 True
+True
+True
+True
+"1 s -> s 1"
+"caught 42"
 "after f"
 "ok 101"
 "failed"

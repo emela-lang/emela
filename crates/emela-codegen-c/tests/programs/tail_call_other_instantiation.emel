@@ -54,12 +54,17 @@ fn swap[A: Show, B: Show](n: Int, a: A, b: B) -> String fails {} uses {} {
   if n == 0 { "#{a} #{b}" } else { swap(n - 1, b, a) }
 }
 
+fn rotate[A: Show, B: Show, C: Show](n: Int, a: A, b: B, c: C) -> Bool fails {} uses {} {
+  n == 0 && "#{a} #{b} #{c}" == "True 1 s" || n > 0 && rotate(n - 1, b, c, a)
+}
+
 fn found[A: Describe](n: Int, x: A) -> Bool fails {} uses {} {
   Describe.describe(x) == "a String" || n > 0 && found(n - 1, "s")
 }
 
 trait Countdown {
   fn countdown(self, n: Int) -> Int
+  fn count_async(self, n: Int) -> Int uses { Async }
 }
 
 type Steps(done: Int)
@@ -68,11 +73,33 @@ impl Steps: Countdown {
   fn countdown(self, n) {
     if n == 0 { self.done } else { Countdown.countdown(Steps(self.done + 1), n - 1) }
   }
+
+  fn count_async(self, n) {
+    if n == 0 { self.done } else { Countdown.count_async(Steps(self.done + 1), n - 1) }
+  }
 }
 
 # It can suspend, and the function passed on is another one than the one given.
 fn total(n: Int, sum: Int, f: fn() -> Int) -> Int uses { Async } {
   if n == 0 { sum } else { total(n - 1, sum + f(), || 1) }
+}
+
+fn three() -> Int uses { Async } { 3 }
+
+# The copies for immediate and suspending arguments were already distinct before
+# monomorphization. There is also a call that stays in its own copy.
+fn alternate[R](n: Int, sum: Int, f: fn() -> Int fails {} uses { R }) -> Int
+  fails {}
+  uses { R, Async } {
+  if n == 0 {
+    sum
+  } else if n == 1 {
+    alternate(0, sum + f(), f)
+  } else if n % 2 == 0 {
+    alternate(n - 1, sum + f(), three)
+  } else {
+    alternate(n - 1, sum + f(), || 1)
+  }
 }
 
 const TRACE: Bool = False
@@ -108,6 +135,18 @@ impl Steps: Wait {
 
 const STRICT: Bool = True
 
+# Each call changes the types. The task that sets ready must still get a turn.
+fn waiting[A, B](n: Int, a: A, b: B) -> Bool fails {} uses { Async, State[Bool] } {
+  ready <- State[Bool]
+  ready.get() || n > 0 && waiting(n - 1, b, a)
+}
+
+# The type changes only once. Calls within the second copy must still let the other task run.
+fn again[A](n: Int, _x: A) -> Bool fails {} uses { Async, State[Bool] } {
+  ready <- State[Bool]
+  ready.get() || n > 0 && again(n - 1, "again")
+}
+
 # Its calls are not in tail position, though the optimiser drops the `&&`.
 fn is_ready(steps: Int, step: fn(Int) -> Int) -> Bool uses { Async, State[Bool], Bonus } {
   ready <- State[Bool]
@@ -131,6 +170,25 @@ fn wait_for_a_task[A](wait: fn() -> A fails {} uses { Async, State[Bool] }) -> A
 error Boom(n: Int)
 
 fn boom() -> Int fails Boom { fail Boom(7) }
+
+# A closure keeps the previous iteration's values, also when a branch stays in the same copy.
+fn carry[A: Show, B: Show](
+  n: Int,
+  a: A,
+  b: B,
+  prev: fn() -> String fails {} uses {},
+  stop: Bool,
+) -> String
+  fails Boom
+  uses {} {
+  if n == 0 {
+    if stop { fail Boom(42) } else { "#{prev()} -> #{a} #{b}" }
+  } else if n % 3 == 0 {
+    carry(n - 1, a, b, || "#{a} #{b}", stop)
+  } else {
+    carry(n - 1, b, a, || "#{a} #{b}", stop)
+  }
+}
 
 # The function passed on fails, also when the first one cannot.
 fn failing[E](n: Int, f: fn() -> Int fails E) -> Int fails E | Boom uses {} {
@@ -243,18 +301,37 @@ fn main() -> () uses { Async } {
     dbg(number(n + 2, "s"))
     dbg(swap(n, n, "s"))
     dbg(swap(n + 1, n, "s"))
+    dbg(swap(input.count(100001), n, "s"))
+    dbg(rotate(input.count(100001), n, "s", True))
     dbg(found(0, n))
     dbg(found(n, n))
     dbg(Describe.twice(n, 0))
     dbg(Describe.twice(1.5, 0))
     dbg(Describe.twice("s", 0))
     dbg(Countdown.countdown(Steps(0), input.count(1000000)))
+    dbg(Countdown.count_async(Steps(0), input.count(100001)))
     dbg(total(input.count(1000000), 0, || 5))
+    dbg(alternate(input.count(100000), 0, || 1))
     limit = input.count(100000)
     dbg(wait_for_a_task(|| Wait.wait(Steps(limit), 0)))
-    dbg(wait_for_a_task(|| {
-      with Ten { is_ready(limit, plus_ten) }
-    }))
+    dbg(wait_for_a_task(|| waiting(limit, n, "s")))
+    dbg(wait_for_a_task(|| waiting(limit, n, n)))
+    dbg(wait_for_a_task(|| again(limit, n)))
+    dbg(
+      wait_for_a_task(|| {
+        with Ten { is_ready(limit, plus_ten) }
+      }),
+    )
+    dbg(
+      carry(limit, n, "s", || "", False) escape {
+        Boom(x) -> "caught #{x}"
+      },
+    )
+    dbg(
+      carry(limit + 1, n, "s", || "", True) escape {
+        Boom(x) -> "caught #{x}"
+      },
+    )
     dbg(show(|| failing(n - 1, || n)))
     dbg(show(|| failing(n, || n)))
     dbg(show(|| failing(n + 1, || n)))

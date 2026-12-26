@@ -90,7 +90,7 @@ use crate::ir::*;
 /// Monomorphizes the module from its exported functions, a generic one instantiated at `Any`
 /// ([`monomorphize_traced`]). Panics if the copies have no end ([`Monomorphized::endless`]).
 pub fn monomorphize(m: &Module) -> Module {
-    let mono = monomorphize_traced(m, &exported(m), &FxHashSet::default());
+    let mono = monomorphize_traced(m, &exported(m));
     assert_eq!(mono.endless, [], "copies without end");
     mono.module
 }
@@ -125,7 +125,7 @@ pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId
             Some(mono.target(f, &args).f)
         })
         .collect();
-    mono.run(&FxHashSet::default());
+    mono.run();
     assert_eq!(mono.growth.endless, [], "copies without end");
     (mono.out, out_roots)
 }
@@ -158,13 +158,11 @@ pub struct Monomorphized {
 /// `Type::Any` for each type parameter, and for each set type parameter a set that fails and needs
 /// the evidence table but does not suspend, the flags polymorphic lowering gives such a function.
 /// The copy keeps the original name, whether it is exported and its host names.
-///
-/// `left` has the functions that [`crate::tail::loopify`] left for their copies to become loops.
-pub fn monomorphize_traced(m: &Module, roots: &[FnId], left: &FxHashSet<FnId>) -> Monomorphized {
+pub fn monomorphize_traced(m: &Module, roots: &[FnId]) -> Monomorphized {
     let caps = capability::cap_params(m);
     let mut mono = Mono::new(m, caps.as_ref());
     let out_roots = roots.iter().map(|&f| mono.root(f)).collect();
-    mono.run(left);
+    mono.run();
     Monomorphized {
         module: mono.out,
         roots: out_roots,
@@ -328,7 +326,7 @@ impl<'a> Mono<'a> {
 
     /// Defines copies and derived impl functions until none is left, and loopifies them
     /// ([`crate::tail::loopify_copies`]); or until they are found to have no end.
-    fn run(&mut self, left: &FxHashSet<FnId>) {
+    fn run(&mut self) {
         self.map_enum_fields();
         while self.growth.endless.is_empty() {
             if let Some(spec) = self.worklist.pop_front() {
@@ -338,7 +336,7 @@ impl<'a> Mono<'a> {
             } else if let Some(d) = self.debug_work.pop() {
                 self.define_debug(d);
             } else {
-                crate::tail::loopify_copies(&mut self.out, &self.origins, left);
+                crate::tail::loopify_copies(self.m, &mut self.out, &mut self.origins);
                 break;
             }
         }

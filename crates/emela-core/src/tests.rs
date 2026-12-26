@@ -314,7 +314,7 @@ fn loopify_leaves_calls_for_another_instantiation() {
         let (mut m, go) = generic_go(args);
         let before = m.functions[go].body.clone();
         assert!(!tail::loopify_function(&mut m, go), "{name}");
-        assert_eq!(tail::loopify(&mut m), [go].into_iter().collect(), "{name}");
+        tail::loopify(&mut m);
         assert_eq!(m.functions[go].body, before, "{name}");
     }
 }

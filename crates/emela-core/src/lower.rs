@@ -280,9 +280,18 @@ pub fn lower_with(
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
+    // A tail call into another suspending copy is still a call of the same definition. There
+    // need not be a copy for specialization zero, so use any one of them as the representative.
+    let mut representatives = FxHashMap::default();
+    for (&(def, _), &id) in &cx.fns {
+        let first = *representatives.entry(def).or_insert(id);
+        if id != first {
+            cx.module.suspend_copies.insert(id, first);
+        }
+    }
     // Target-neutral, so done here: every backend gets self tail calls as loops
     // (`[target.tail-call]`). Monomorphization does it once more, for its copies.
-    let left = crate::tail::loopify(&mut cx.module);
+    crate::tail::loopify(&mut cx.module);
     // The Core IR optimisations also run for every target, before the IR is verified and
     // monomorphized. They preserve evaluation order, effects, failures, `with` releases and drop
     // points.
@@ -309,7 +318,7 @@ pub fn lower_with(
         Roots::Tests => tests.clone(),
         _ => crate::mono::exported(&cx.module),
     };
-    let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots, &left);
+    let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots);
     if !mono.endless.is_empty() {
         cx.report_endless(&mono.endless);
         return Err(cx.errors);
