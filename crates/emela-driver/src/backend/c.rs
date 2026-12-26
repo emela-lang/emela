@@ -41,7 +41,7 @@ pub const CC_ARGS_ENV: &str = "EMELA_CC_ARGS";
 /// runtime reads static objects through the type of a heap object. `-pthread`: completions may
 /// come from other threads (spec 12.6). `-I.`: host C files include `"emela.h"` from the output
 /// directory.
-const CC_FLAGS: [&str; 6] = [
+pub const CC_FLAGS: [&str; 6] = [
     "-std=c11",
     "-O2",
     "-ffp-contract=off",
@@ -71,6 +71,10 @@ pub struct CoreC {
     profiling: bool,
     /// The profiler to start instead of the one of the operating system (tests).
     profiler_command: Option<PathBuf>,
+    /// Precompiled `emela_runtime.o` to link instead of compiling `emela_runtime.c` (tests).
+    /// `None` by default, so a normal build compiles the runtime together with the emitted C in
+    /// one invocation (`[target.native.cc]`). Ignored for profiling builds.
+    runtime_object: Option<PathBuf>,
     /// The symbols of the functions, in a profiling build: set by `emit`.
     symbols: Vec<Symbol>,
     /// The output directory and the executable, set by `finish`.
@@ -86,6 +90,7 @@ impl Default for CoreC {
             lir_options: emela_lir::opt::Options::default(),
             profiling: false,
             profiler_command: None,
+            runtime_object: None,
             symbols: Vec::new(),
             built: None,
         }
@@ -128,6 +133,15 @@ impl CoreC {
         self
     }
 
+    /// Links the precompiled runtime object at `path` instead of compiling `emela_runtime.c`
+    /// (tests). Without this (the default), every build compiles the runtime together with the
+    /// emitted C in one invocation (`[target.native.cc]`). Ignored for profiling builds, which
+    /// pass extra flags to the compiler.
+    pub fn with_runtime_object(mut self, path: impl Into<PathBuf>) -> Self {
+        self.runtime_object = Some(path.into());
+        self
+    }
+
     fn compile(
         &self,
         module: &emela_core::Module,
@@ -158,8 +172,17 @@ impl CoreC {
         } else {
             &[]
         };
+        let mut sources = self.sources.clone();
+        if !self.profiling
+            && let Some(object) = &self.runtime_object
+            && let Some(slot) = sources
+                .iter_mut()
+                .find(|p| p.as_path() == Path::new(RUNTIME_C_FILE))
+        {
+            *slot = object.clone();
+        }
         let executable =
-            build_executable(&cc, extra, &flags, out_dir, &self.sources).map_err(|d| vec![d])?;
+            build_executable(&cc, extra, &flags, out_dir, &sources).map_err(|d| vec![d])?;
         self.built = Some((out_dir.to_path_buf(), executable.clone()));
         Ok(executable)
     }
@@ -399,4 +422,44 @@ pub(crate) fn cc_unavailable_help(cc: &Path) -> String {
     } else {
         cc_missing_help()
     }
+}
+
+/// Compiles the embedded C runtime into a relocatable object at `object` inside `stage_dir`,
+/// using the same fixed flags ([`CC_FLAGS`]) and trailing `args` as [`build_executable`] (tests).
+/// `stage_dir` must exist; the runtime sources are written there for the compilation.
+pub fn compile_runtime_object(
+    cc: &Path,
+    args: &[String],
+    stage_dir: &Path,
+    object: &Path,
+) -> Result<(), Diagnostic> {
+    std::fs::write(stage_dir.join(RUNTIME_C_FILE), RUNTIME_C)
+        .and_then(|()| std::fs::write(stage_dir.join(RUNTIME_H_FILE), RUNTIME_H))
+        .and_then(|()| std::fs::write(stage_dir.join(EMELA_H_FILE), EMELA_H))
+        .map_err(|err| Diagnostic::error(format!("cannot write runtime sources: {err}")))?;
+    let output = Command::new(cc)
+        .args(CC_FLAGS)
+        .arg("-c")
+        .arg(RUNTIME_C_FILE)
+        .arg("-o")
+        .arg(object)
+        .args(args)
+        .current_dir(stage_dir)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| cc_spawn_error(cc, &err))?;
+    if !output.status.success() {
+        let messages = String::from_utf8_lossy(&output.stderr);
+        let mut d = Diagnostic::error(format!(
+            "`{}` failed to compile the output of target `native`",
+            cc.display(),
+        ))
+        .with_code(code::CC_FAILED);
+        let messages = messages.trim();
+        if !messages.is_empty() {
+            d = d.with_note(truncate(messages, 4000));
+        }
+        return Err(d);
+    }
+    Ok(())
 }

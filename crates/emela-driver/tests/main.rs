@@ -3,6 +3,7 @@
 //! once per file. A file added here is declared below, and one added in a directory in that
 //! directory's `mod.rs`; `every_file_is_a_module` fails when one is missing.
 
+mod c_common;
 mod wasm_common;
 
 mod check;

@@ -13,6 +13,8 @@
 //! of its own: the test runner spreads them over the CPUs and over the CI shards, which one test
 //! that loops over all of them cannot be.
 
+mod c_common;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -87,7 +89,7 @@ fn c_backend() -> Option<CoreC> {
     }
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    Some(CoreC::with_cc(cc, &flags))
+    Some(c_common::with_cached_runtime(&cc, &flags))
 }
 
 fn out_dir(name: &str) -> PathBuf {
