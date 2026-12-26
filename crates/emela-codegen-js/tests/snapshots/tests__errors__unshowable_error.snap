@@ -1433,9 +1433,7 @@ function $eq(a, b) {
   return true;
 }
 
-// Strings are ordered lexicographically by code point (`[target.string]`). Emela strings are
-// well-formed UTF-16, so shifting 0xD800..0xDFFF above 0xE000..0xFFFF at the first differing code
-// unit restores code point order without decoding surrogate pairs.
+// Strings are ordered lexicographically by code point. Returns a negative number, 0, or a positive number.
 function $scmp(a, b) {
   if (a === b) return 0;
   const n = a.length < b.length ? a.length : b.length;
@@ -1443,6 +1441,7 @@ function $scmp(a, b) {
     let x = a.charCodeAt(i);
     let y = b.charCodeAt(i);
     if (x !== y) {
+      // Well-formed UTF-16: shift surrogates above U+E000..U+FFFF to match code point order.
       if (x >= 0xd800) x = x < 0xe000 ? x + 0x2000 : x - 0x0800;
       if (y >= 0xd800) y = y < 0xe000 ? y + 0x2000 : y - 0x0800;
       return x - y;
