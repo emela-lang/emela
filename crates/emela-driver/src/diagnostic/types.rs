@@ -959,13 +959,12 @@ impl Diagnostic {
                     format!("{kind} `{name}` takes no arguments"),
                 )
             }
-            // From 0.30 this is E4108 (`[diag.list]`).
-            TypeDiagnosticKind::ItemWithoutParens { name } => {
+            TypeDiagnosticKind::ItemWithoutParens { name, kind } => {
                 help = Some(format!("write `{name}()`"));
                 (
-                    Severity::Warning,
-                    Some(code::DEPRECATED_ITEM_WITHOUT_PARENS),
-                    format!("opening `{name}` without parentheses is deprecated"),
+                    Severity::Error,
+                    Some(code::ITEM_WITHOUT_PARENS),
+                    format!("{kind} `{name}` is opened without parentheses"),
                 )
             }
             TypeDiagnosticKind::ReleaseFails { handler, errors } => {

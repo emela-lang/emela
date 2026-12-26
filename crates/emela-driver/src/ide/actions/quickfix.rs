@@ -61,9 +61,7 @@ pub(super) fn quickfixes(
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
             }
-            Some(code::DEPRECATED_ITEM_WITHOUT_PARENS | code::ITEM_WITHOUT_PARENS) => {
-                item_parens(tree.syntax(), span.range)
-            }
+            Some(code::ITEM_WITHOUT_PARENS) => item_parens(tree.syntax(), span.range),
             Some(code::UNUSED_TYPE_PARAM) => {
                 unused_type_param(program, module, span.range, tree.syntax())
             }
@@ -334,7 +332,7 @@ fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) 
 }
 
 /// An item of `with` or `layer`, or the right of `by`, without the parentheses it has to have
-/// (W4101, E4108, `[lsp.code-action]`): `()` goes after the name and its type arguments.
+/// (E4108, `[lsp.code-action]`): `()` goes after the name and its type arguments.
 fn item_parens(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
     // An item without type arguments is the PATH itself; with them, a SUPPLY around it.
     let path = root

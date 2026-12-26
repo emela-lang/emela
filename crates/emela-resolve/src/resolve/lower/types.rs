@@ -279,8 +279,8 @@ impl Lower<'_, '_> {
             }
         };
         // A built-in handler with the name of its effect is named where a handler is expected
-        // (`[module.resolution]`). From 0.30 only where parentheses follow; until then the name
-        // means the handler without them too, and the type checker reports W4101.
+        // (`[module.resolution]`). Without the parentheses that have to follow the name, the type
+        // checker reports E4108.
         let def = match expected {
             Expected::WithItem | Expected::HandlerOrLayer | Expected::HandlerOrEffect => {
                 self.r.twin_handler(def).unwrap_or(def)

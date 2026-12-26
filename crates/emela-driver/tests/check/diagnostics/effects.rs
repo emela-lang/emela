@@ -1269,7 +1269,7 @@ handler NoInit(n: Int): Counts {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// W4101 and E4104 (`[effect.with]`, `[effect.layer]`, `[effect.label]`): the parentheses of an
+/// E4108 and E4104 (`[effect.with]`, `[effect.layer]`, `[effect.label]`): the parentheses of an
 /// item of a `with` or a layer and of the right of `by`. Only E4104 is reported where arguments
 /// are missing.
 #[test]

@@ -171,9 +171,14 @@ fn what_runs_something_has_parentheses() {
         for &place in places {
             let src = program(item, place);
             let at = item.split('[').next().unwrap();
+            let kind = match name {
+                "App" | "AppParens" => "layer",
+                name if name.contains('.') => "handler member",
+                _ => "handler",
+            };
             assert_eq!(
                 diagnostics(BUILTIN, &src),
-                format!("`{at}` ItemWithoutParens {{ name: \"{name}\" }}\n"),
+                format!("`{at}` ItemWithoutParens {{ name: \"{name}\", kind: \"{kind}\" }}\n"),
                 "{src}"
             );
         }
@@ -198,7 +203,7 @@ fn what_only_provides_effects_has_none() {
     }
 }
 
-/// Until 0.30, an item without the parentheses it has to have is opened as with them: the types,
+/// An item without the parentheses it has to have is checked as with them: the types,
 /// E and R are the same.
 #[test]
 fn an_item_without_parentheses_is_opened_as_with_them() {
@@ -258,8 +263,8 @@ fn f() {
 }
 
 /// `[module.resolution]`: the name of a built-in handler that is also the name of its effect is
-/// the handler where parentheses follow. Until 0.30 it is the handler in the same places without
-/// them. Everywhere else it is the effect.
+/// the handler where parentheses follow, and the effect everywhere else. In a place that opens a
+/// handler, the name without parentheses is reported as that of the handler.
 #[test]
 fn the_name_of_a_built_in_handler_and_its_effect() {
     insta::assert_snapshot!(render_effects(
@@ -285,7 +290,7 @@ fn opened_by_name() {
   with Deferred[Int]() { by_effect() }
 }
 
-fn deprecated() {
+fn without_parentheses() {
   with d = Deferred {
     d.complete(1)
     wait(d)
