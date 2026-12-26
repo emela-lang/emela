@@ -853,16 +853,16 @@ effect Host {
 }
 
 handler CHost: Host {
-  suspend fn double(n, ms, resume) { resume(host_double(n, ms)) }
-  suspend fn greet(name, resume) { resume(host_greet(name)) }
-  suspend fn threaded(n, resume) { resume(host_threaded(n)) }
-  suspend fn twice(resume) { resume(host_twice()) }
-  suspend fn twice_later(resume) { resume(host_twice_later()) }
-  suspend fn broken(resume) { resume(host_broken()) }
-  suspend fn forgotten(resume) { resume(host_forgotten()) }
-  suspend fn keep(resume) { resume(host_keep()) }
-  suspend fn again_later(resume) { resume(host_again_later()) }
-  suspend fn again_threaded(resume) { resume(host_again_threaded()) }
+  fn double(n, ms) { host_double(n, ms) }
+  fn greet(name) { host_greet(name) }
+  fn threaded(n) { host_threaded(n) }
+  fn twice() { host_twice() }
+  fn twice_later() { host_twice_later() }
+  fn broken() { host_broken() }
+  fn forgotten() { host_forgotten() }
+  fn keep() { host_keep() }
+  fn again_later() { host_again_later() }
+  fn again_threaded() { host_again_threaded() }
 }
 
 fn main() {
@@ -1056,7 +1056,7 @@ fn suspend_externals_misbehaving() {
                 "host_defect".to_owned(),
                 TestOutcome::Defect("disk on fire".to_owned())
             ),
-            ("abandoned".to_owned(), TestOutcome::Interrupted),
+            ("abandoned".to_owned(), TestOutcome::Defect("the host will not complete `host_forgotten`\nnote: a task waits for `host_forgotten`".to_owned())),
             // The kept task was freed before the second completion (spec 12.6: exactly once).
             (
                 "completed_again_from_a_callback".to_owned(),
@@ -1429,13 +1429,13 @@ effect Host {
 }
 
 handler CHost: Host {
-  suspend fn reverse_now(b, resume) { resume(host_reverse_now(b)) }
-  suspend fn reverse_threaded(b, resume) { resume(host_reverse_threaded(b)) }
-  suspend fn hold(b, s, resume) { resume(host_hold(b, s)) }
-  suspend fn held(resume) { resume(host_held()) }
-  suspend fn null_now(resume) { resume(host_null_now()) }
-  suspend fn huge_later(resume) { resume(host_huge_later()) }
-  suspend fn bytes_for_string(resume) { resume(host_bytes_for_string()) }
+  fn reverse_now(b) { host_reverse_now(b) }
+  fn reverse_threaded(b) { host_reverse_threaded(b) }
+  fn hold(b, s) { host_hold(b, s) }
+  fn held() { host_held() }
+  fn null_now() { host_null_now() }
+  fn huge_later() { host_huge_later() }
+  fn bytes_for_string() { host_bytes_for_string() }
 }
 
 fn main() {

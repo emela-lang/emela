@@ -271,6 +271,14 @@ pub(super) fn fn_head_and_body(p: &mut Parser<'_>, patterns: bool) -> bool {
         } else {
             param_list(p);
         }
+    } else if patterns && p.at_contextual_kw("by") {
+        // `fn name by e` (`[effect.handler]`, `[trait.impl]`) is not implemented. It is read as a
+        // whole, so that validation reports only that.
+        let by = p.start();
+        p.bump();
+        expr(p);
+        by.complete(p, ERROR);
+        return false;
     } else {
         p.expect(L_PAREN);
     }
@@ -861,7 +869,7 @@ fn impl_decl(p: &mut Parser<'_>, m: Marker) {
     } else {
         p.expect(TYPE_NAME);
     }
-    if p.at_contextual_kw("for") {
+    if p.at(FOR_KW) {
         // The old `impl Show for User` (E1402, reported by validation): the first name is the
         // trait and the type follows `for`.
         head.abandon(p);

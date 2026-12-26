@@ -14,7 +14,7 @@ fn count() -> Int uses { State[Int],Log } {
   st.get()
 }
 
-pub effect TaskGroup[E, R] {
+pub effect Tasks[E, R] {
   fn start[ A ](f: fn() -> A fails E uses { R }) -> Task[A]
-  fn deferred[A,B]() -> Deferred[A]
+  fn deferred[A,B]() -> Queue[A]
 }

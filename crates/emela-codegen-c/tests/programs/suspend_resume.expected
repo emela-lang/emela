@@ -1,16 +1,8 @@
-exit: 101
+exit: 0
 --- stdout
 other fiber
-impl before resume 1500
-caller got 3000
-impl after resume 1500
-joined 3001
-parked x
-parked y
-woke all
-y woke with hello
-x woke with hello
-parked left 2
+impl returns 30
+caller got 30
+joined 31
 failed early -1
 --- stderr
-defect: resume called twice in operation `twice` of handler `TwiceResumer`

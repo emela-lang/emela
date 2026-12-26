@@ -3,59 +3,135 @@ source: crates/emela-lir/tests/from_core.rs
 expression: "parts(&m, &[\"main\"])"
 ---
 export suspend fn main() -> i32 (Int) {
-  t%0: ref (any) = fiber deferred()
-  deferred%1: ref (Std.Deferred.Deferred[()]) = coerce t%0
-  f%3: ref (fn(()) -> Bool) = closure() [deferred%1] {
-    t%2: i32 (Bool) = fiber complete(deferred%1, ())
-    return t%2
-  }
-  f%5: ref (fn(fn(()) -> ()) -> () suspends) = suspend closure(resume%4: ref (fn(()) -> ())) [deferred%1] {
-    fiber deferred_await(deferred%1)!
-    call_indirect resume%4()
-    return
-  }
-  f%7: ref (fn() -> Option[()]) = closure() [deferred%1] {
-    t%6: ref (Option[()]) = fiber poll(deferred%1)
-    return t%6
-  }
-  f%8: ref (fn() -> Std.Deferred.Deferred[()]) = closure() [deferred%1] {
-    return deferred%1
-  }
-  h%9: ref (handler Std.Deferred.Deferred[()]) = handler Deferred: Std.Deferred.Deferred[()] { complete: f%3, await: f%5, poll: f%7, $cell: f%8 }
-  ev%10: ref (evidence) = ev_extend([])
-  f%34: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%11: ref (fiber_scope)) [ev%10, h%9] {
-    f%16: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%12: ref (fn(evidence) -> any suspends)) [ev%10, s%11] {
-      f%14: ref (fn() -> any suspends) = suspend closure() [g%12, ev%10] {
-        t%13: ref (any) = call_indirect g%12(ev%10)!
-        return t%13
+  f%53: ref (fn() -> Int suspends ev) = suspend closure(ev%0: ref (evidence)) [] {
+    with%1: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
+    t%52: i32 (Int) = protect {
+      t%2: ref (Rootstock.Scheduler.Owner) = call Rootstock.Scheduler.owner("d", false)
+      queue%3: ref (Rootstock.Runtime.Queue[()]) = call Rootstock.Runtime.queue[()](t%2, 1)
+      f%6: ref (fn(()) -> () fails suspends) = suspend closure() [queue%3] {
+        t%4: i32 (Bool) = call Rootstock.Runtime.offer[()](queue%3)!
+        if t%4 {} else {
+          t%5: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+          fail t%5
+        }
+        return
       }
-      t%15: ref (any) = fiber fork(s%11, f%14)
-      return t%15
+      f%9: ref (fn() -> () fails suspends) = suspend closure() [queue%3] {
+        t%7: ref (Option[()]) = call Rootstock.Runtime.take[()](queue%3)!
+        block 'match%0 {
+          block 'next%1 {
+            switch tag(t%7) {
+              case Option.Some {
+                break 'match%0
+              }
+              default {
+                break 'next%1
+              }
+            }
+            unreachable
+          }
+          t%8: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+          fail t%8
+        }
+        return
+      }
+      f%11: ref (fn(()) -> Bool) = closure() [queue%3] {
+        t%10: i32 (Bool) = call Rootstock.Runtime.try_offer[()](queue%3)
+        return t%10
+      }
+      f%13: ref (fn() -> Option[()]) = closure() [queue%3] {
+        t%12: ref (Option[()]) = call Rootstock.Runtime.try_take[()](queue%3)
+        return t%12
+      }
+      f%15: ref (fn() -> Int) = closure() [queue%3] {
+        t%14: i32 (Int) = call Rootstock.Runtime.size[()](queue%3)
+        return t%14
+      }
+      f%16: ref (fn() -> ()) = closure() [queue%3] {
+        call Rootstock.Runtime.close[()](queue%3)
+        return
+      }
+      f%18: ref (fn() -> Bool) = closure() [queue%3] {
+        t%17: i32 (Bool) = call Rootstock.Runtime.is_closed[()](queue%3)
+        return t%17
+      }
+      f%19: ref (fn() -> Rootstock.Runtime.Queue[()]) = closure() [queue%3] {
+        return queue%3
+      }
+      h%20: ref (handler Std.Queue.Queue[()]) = handler Queue: Std.Queue.Queue[()] { offer: f%6, take: f%9, try_offer: f%11, try_take: f%13, size: f%15, close: f%16, is_closed: f%18, $cell: f%19 }
+      ev%21: ref (evidence) = ev_extend([])
+      with%22: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
+      t%51: i32 (Int) = protect {
+        t%23: ref (Option[Rootstock.Scheduler.Name]) = make Option.None
+        f%46: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%24: ref (Rootstock.Scheduler.Scope), ev%25: ref (evidence)) [ev%21, h%20] {
+          f%31: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%26: ref (fn(evidence) -> any suspends)) [ev%21, s%24] {
+            f%29: ref (fn() -> any suspends ev) = suspend closure(ev%27: ref (evidence)) [g%26, ev%21] {
+              t%28: ref (any) = call_indirect g%26(ev%21)!
+              return t%28
+            }
+            t%30: ref (Std.Task.Task[any]) = call Rootstock.Scheduler.fork[any, {}](s%24, f%29)
+            return t%30
+          }
+          h%32: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%31 }
+          f%35: ref (fn() -> List[Int] ev) = closure(ev%33: ref (evidence)) [] {
+            t%34: ref (List[Int]) = list[1]
+            return t%34
+          }
+          f%38: ref (fn(evidence) -> List[Int]) = closure(ev%36: ref (evidence)) [f%35] {
+            t%37: ref (List[Int]) = call_indirect f%35(ev%36)
+            return t%37
+          }
+          a%39: ref (Std.Task.Task[List[Int]]) = call_op h%32.Std.Task.Tasks[_, _]#start(f%38)
+          _%40: i32 (Bool) = call_op h%20.Std.Queue.Queue[()]#try_offer()
+          f%42: ref (fn() -> Int ev) = closure(ev%41: ref (evidence)) [] {
+            return 3
+          }
+          e%43: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.attempt[Int, {}, {}](f%42)
+          t%44: ref (List[Int]) = call Rootstock.Scheduler.join[List[Int]](a%39)!
+          t%45: i32 (Int) = call List.length[Int](t%44)
+          return t%45
+        }
+        t%47: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%23, f%46)!
+        t%50: i32 (Int) = block 'match%2 {
+          switch tag(t%47) {
+            case Std.Exit.Exit.Success {
+              x%48: i32 (Int) = field t%47 Std.Exit.Exit.Success#0
+              break 'match%2(x%48)
+            }
+            case Std.Exit.Exit.Failure {
+              x%49: ref (Std.Cause.Cause[{}]) = field t%47 Std.Exit.Exit.Failure#0
+              fiber cause_raise(x%49)
+              unreachable
+            }
+          }
+          unreachable
+        }
+        yield t%50
+      } cleanup {
+        runtime release("with")
+        call Rootstock.Scheduler.with_end(with%22)
+      }
+      yield t%51
+    } cleanup {
+      runtime release("with")
+      call Rootstock.Scheduler.with_end(with%1)
     }
-    h%17: ref (handler Std.Task.TaskGroup[_, _]) = handler Group: Std.Task.TaskGroup[_, _] { start: f%16 }
-    f%20: ref (fn() -> List[Int] ev) = closure(ev%18: ref (evidence)) [] {
-      t%19: ref (List[Int]) = list[1]
-      return t%19
-    }
-    f%24: ref (fn(evidence) -> List[Int]) = closure(ev%21: ref (evidence)) [h%17, f%20] {
-      t%22: ref (evidence) = ev_extend(ev%21, [Std.Task.TaskGroup[_, _]: h%17])
-      t%23: ref (List[Int]) = call_indirect f%20(t%22)
-      return t%23
-    }
-    a%25: ref (Std.Task.Task[List[Int]]) = call_op h%17.Std.Task.TaskGroup[_, _]#start(f%24)
-    _%26: i32 (Bool) = call_op h%9.Std.Deferred.Deferred[()]#complete()
-    f%28: ref (fn() -> Int ev) = closure(ev%27: ref (evidence)) [] {
-      return 3
-    }
-    f%30: ref (fn() -> Int) = closure() [f%28, ev%10] {
-      t%29: i32 (Int) = call_indirect f%28(ev%10)
-      return t%29
-    }
-    e%31: ref (Std.Exit.Exit[Int, ()]) = fiber attempt(f%30)
-    t%32: ref (List[Int]) = fiber join(a%25)!
-    t%33: i32 (Int) = call List.length[Int](t%32)
-    return t%33
+    return t%52
   }
-  t%35: i32 (Int) = fiber scope(f%34)!
-  return t%35
+  t%54: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%53)
+  t%57: i32 (Int) = block 'match%3 {
+    switch tag(t%54) {
+      case Std.Exit.Exit.Success {
+        x%55: i32 (Int) = field t%54 Std.Exit.Exit.Success#0
+        break 'match%3(x%55)
+      }
+      case Std.Exit.Exit.Failure {
+        x%56: ref (Std.Cause.Cause[{}]) = field t%54 Std.Exit.Exit.Failure#0
+        fiber cause_raise(x%56)
+        unreachable
+      }
+    }
+    unreachable
+  }
+  return t%57
 }

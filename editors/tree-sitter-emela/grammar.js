@@ -28,7 +28,7 @@ const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self',
+  'self', 'for', 'break',
 ];
 
 module.exports = grammar({
@@ -678,6 +678,8 @@ module.exports = grammar({
       $.if_expression,
       $.with_expression,
       $.loop_expression,
+      $.for_expression,
+      $.break_expression,
     ),
 
     self: _ => 'self',
@@ -724,6 +726,17 @@ module.exports = grammar({
       optional($.uses_clause),
       field('body', $.block),
     ),
+
+    // `for x <- items(url) { ... }` ([fn.for]).
+    for_expression: $ => seq(
+      'for',
+      field('pattern', $._pattern),
+      '<-',
+      field('value', $._expression),
+      field('body', $.block),
+    ),
+
+    break_expression: _ => 'break',
 
     loop_parameters: $ => seq('(', commaSep($.named_argument), ')'),
 

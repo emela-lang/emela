@@ -37,15 +37,14 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
 /// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
 const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "break", "continue", "for", "null", "nil", "typeof", "ensure", "instead",
+    "finally", "continue", "null", "nil", "typeof", "ensure", "instead",
 ];
 
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
 /// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
-/// all lower case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
-/// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
-/// W1001 does not. Nor are `ensure` and `instead` names in an ensure statement, which E1109
-/// reports; with the feature `ensure`, they are reserved words everywhere.
+/// all lower case, so only a `LOWER_NAME` token can be one. `ensure` and `instead` are not names in
+/// an ensure statement, which E1109 reports; with the feature `ensure`, they are reserved words
+/// everywhere.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
@@ -53,8 +52,7 @@ fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
     for token in names {
         let word = token.text();
-        let parent = token.parent().map(|p| p.kind());
-        if (word == "for" && parent == Some(IMPL_DECL)) || parent == Some(ENSURE_STMT) {
+        if token.parent().is_some_and(|p| p.kind() == ENSURE_STMT) {
             continue;
         }
         out.push(Diagnostic {
@@ -556,7 +554,12 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         // A parameter of an operation of a handler is a pattern with an optional type, which the
         // type checker checks against the effect (`[effect.handler]`).
         Some(HANDLER_DECL) => {
-            if !has_body {
+            if let Some(by) = delegation(node) {
+                // `suspend fn name by e` is E4017 of the type checker.
+                if !has_token(node, SUSPEND_KW) {
+                    unsupported_by(&by, out);
+                }
+            } else if !has_body {
                 missing_body(node, out);
             }
         }
@@ -572,7 +575,9 @@ fn fn_decl(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
                     "impl methods take their signature from the trait",
                 );
             }
-            if !has_body {
+            if let Some(by) = delegation(node) {
+                unsupported_by(&by, out);
+            } else if !has_body {
                 missing_body(node, out);
             }
         }
@@ -838,6 +843,25 @@ fn annot_string(arg: &SyntaxNode) -> Option<bool> {
     }
     let string = child_kind(arg, STRING)?;
     Some(child_kind(&string, INTERP).is_none())
+}
+
+/// The `by e` of `fn name by e`, which the parser reads into an ERROR.
+pub(crate) fn delegation(node: &SyntaxNode) -> Option<SyntaxNode> {
+    child_kind(node, ERROR).filter(|e| {
+        e.descendants_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| !t.kind().is_trivia())
+            .is_some_and(|t| t.text() == "by")
+    })
+}
+
+fn unsupported_by(by: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    error(
+        out,
+        by.text_range(),
+        DiagnosticCode::ExpectedToken,
+        "expected `(`: `by` after the name of a function is not supported yet",
+    );
 }
 
 fn missing_body(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {

@@ -54,7 +54,7 @@ Exit codes: `check` exits 1 when there is an error, 0 when there are only warnin
 | `Method.Get`, `Shape::Circle` | Import variants by name (`import Std.Http.Request.{Get, Post}`) and write `Get` |
 | `import Std.State` then `State[...]` | `import Std.State.{State}`. `import M` brings only the module name; types, effects, handlers and variants come in through `{...}` |
 | `a(); b()` | One statement per line. `;` does not separate statements |
-| `let x = ...`, `x = x + 1` in a loop | `x = ...` binds once, inside a block. Rebinding the name shadows it. There is no `for`/`while`: use `List.map`/`List.fold`, recursion (self tail calls don't grow the stack), or `loop name(arg: init) { ... }` |
+| `let x = ...`, `x = x + 1` in a loop | `x = ...` binds once, inside a block. Rebinding the name shadows it. There is no `while`: use `List.map`/`List.fold`, `for x <- Seq.from_list(xs) { ... }` (`import Std.Seq`; `break` ends it), recursion (self tail calls don't grow the stack), or `loop name(arg: init) { ... }` |
 | `PATH = "a.txt"` at the top level | `const PATH: String = "a.txt"` (the type is required) |
 | `Option.unwrap_or(o, d)`, `.unwrap()` | `Option.or(o, d)`, `Option.map`, `Option.and_then`, `Option.or_fail(o, SomeError)`, or `match` |
 | `Config.LIMIT`, `Int.MIN` | `import Config.{LIMIT}`, then `LIMIT`. A constant can't be written qualified by its module yet (E1101, #1099) |

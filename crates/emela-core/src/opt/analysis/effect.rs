@@ -75,8 +75,8 @@ use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Lit, Module, OpTy, Pat, Type, TypeId,
-    has_builtin_show,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, Type,
+    TypeId, has_builtin_show,
 };
 
 use super::callgraph::direct_targets;
@@ -631,8 +631,9 @@ impl<'a, 't> Walker<'a, 't> {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
                     let invoked = match op {
-                        FiberOp::Scope { .. } | FiberOp::Attempt { .. } => args.first(),
-                        FiberOp::Fork => args.get(1),
+                        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
+                            args.first()
+                        }
                         _ => None,
                     };
                     if let Some(f) = invoked {
@@ -783,8 +784,7 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 
 /// Whether a concurrency operation may raise a defect in the current fiber.
 ///
-/// The same classification as the LIR: a child's defect, an interrupted child, a raised cause, a
-/// scope's body, or a use after the scope ended (spec 11.4, 11.8).
+/// A raised cause, or what a function value that it calls raises.
 fn fiber_may_defect(op: FiberOp) -> bool {
     !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
 }
@@ -793,6 +793,6 @@ fn fiber_may_defect(op: FiberOp) -> bool {
 fn fiber_waits(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait | FiberOp::Attempt { .. }
+        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

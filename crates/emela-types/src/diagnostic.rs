@@ -372,6 +372,8 @@ pub enum DiagnosticKind {
         handler: SmolStr,
         errors: Vec<SmolStr>,
     },
+    /// Yield in the R of the release of `handler` (E4016, `[effect.handler]`).
+    ReleaseYields { handler: SmolStr },
     /// Two items (handlers or handler members) in a layer provide the same effect (E4102,
     /// `[effect.layer]`). `first` is the one listed first. If the same handler or handler member
     /// is listed twice, `first` and `second` are the same, and `is_member` distinguishes them.
@@ -388,7 +390,7 @@ pub enum DiagnosticKind {
     /// cycle, repeating the first one at the end.
     LayerCycle { cycle: Vec<SmolStr> },
     /// The base of a label cannot be used (E4201, issue #255): another label, or a built-in
-    /// effect (Async, TaskGroup).
+    /// effect (Async, Tasks).
     LabelBase {
         label: SmolStr,
         base: SmolStr,
@@ -425,9 +427,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         is_member: bool,
     },
-    /// A handler or a handler member written for a built-in effect such as TaskGroup (E4003,
+    /// A handler or a handler member written for a built-in effect such as Tasks (E4003,
     /// `[task.group]`, `[effect.decl]`). `provider` names the handler that provides it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     IntrinsicHandler {
         handler: SmolStr,
         effect: SmolStr,
@@ -457,13 +459,6 @@ pub enum DiagnosticKind {
     BorrowedOnPure { function: SmolStr, form: PureForm },
     /// An effect declared in source without operations (E4010, `[effect.decl]`). At the name.
     EffectWithoutOps { effect: SmolStr },
-    /// A handler operation's `suspend` differs from the effect's declaration (E4004, spec 8.1,
-    /// 8.4). `suspend` is whether the effect declares it as `suspend fn`.
-    SuspendMismatch {
-        op: SmolStr,
-        effect: SmolStr,
-        suspend: bool,
-    },
     /// The body of an implementation of a non-suspend operation contains a call that may suspend
     /// (E4303, spec 8.1). `op` names the implementation; `call` says why the call may suspend.
     /// Reported once per call.
@@ -476,15 +471,12 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
-    /// In the implementation of a suspend fn, a call that may suspend can be evaluated after
-    /// resume may have been called (E4305, `[effect.handler]`). `resume` is where it may have
-    /// been called: a direct call of it, or another use (`passed`) that lets a callback or another
-    /// fiber call it (`[effect.async]`). Reported once per call.
-    SuspendAfterResume {
-        call: SuspendingCall,
-        resume: Span,
-        passed: bool,
-    },
+    /// The right side of a `for` is not a function that takes a capability of `Yield` (E3001,
+    /// `[fn.loop]`).
+    ForSource { found: Ty },
+    /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
+    /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
+    SuspendImpl { op: SmolStr, takes_resume: bool },
     /// An effect set required to be `Immediate` contains an effect that may suspend, or a set not
     /// known to be Immediate (E4302, spec 9.5). `effects` lists the effects that may suspend
     /// (those with a suspend fn, or Async); `sets` names set type parameters without an
@@ -548,6 +540,12 @@ pub enum DiagnosticKind {
     /// another effect than the operation's own (E4406, `[effect.handler]`). `ty` is what is
     /// written there (`use Conn`).
     CapabilityInOpResult { op: SmolStr, ty: SmolStr },
+    /// The operation `op` that waits for a capability-bound value (`join` of Tasks), called through
+    /// a capability rather than on the value (E4409, `[task.group]`).
+    /// `ty` is the type of the value.
+    BoundOpThroughCapability { op: SmolStr, ty: SmolStr },
+    /// An operation of the bundled std by its old name (E2115, `[task.queue]`).
+    RenamedOperation { old: SmolStr, new: SmolStr },
     /// A value of a capability-bound type is constructed outside a handler of its effect (E4407,
     /// `[type.rules]`).
     BoundTypeOutsideHandler { ty: SmolStr, effect: SmolStr },
@@ -634,9 +632,13 @@ pub enum SuspendingCall {
     Op { effect: SmolStr, op: SmolStr },
     /// A call of an `@external suspend fn`.
     External { callee: SmolStr },
+    /// A `for`, which waits in `next` of its generator (`[fn.loop]`).
+    For,
     /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
     /// (`[effect.decl]`).
     Member { effect: SmolStr, member: SmolStr },
+    /// A `with` that opens `handler`, whose release (or otherwise init) may suspend.
+    Handler { handler: SmolStr, release: bool },
     /// A call of a function or function value whose R is not Immediate. `callee` is the name of
     /// the function or local variable called; `effects` lists the effects in R that may suspend
     /// (those with a suspend fn, or Async).
@@ -796,7 +798,7 @@ pub enum LeakFrom {
     /// The `with` that made it.
     With,
     /// A function that provides its effect, or the capability, to the function passed to it
-    /// (`Task.Group`).
+    /// (`Tasks`).
     Call(SmolStr),
     /// An operation, the init or the release of the handler whose `self` it is.
     Handler(SmolStr),

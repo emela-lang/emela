@@ -430,7 +430,11 @@ name = "emela-codegen-js"
 version = "0.29.3"
 dependencies = [
  "emela-core",
+ "emela-resolve",
+ "emela-syntax",
+ "emela-types",
  "insta",
+ "la-arena",
 ]
 
 [[package]]

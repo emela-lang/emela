@@ -555,7 +555,6 @@ pub fn core_ty(core: &emela_core::Module, ty: TypeId) -> String {
         Type::Handler(e) => format!("handler {}", core.effects[*e].name),
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", core_ty(core, *t)),
-        Type::FiberScope => "fiber_scope".into(),
         Type::Any => "any".into(),
         Type::Set(set) => {
             let mut parts: Vec<String> = [

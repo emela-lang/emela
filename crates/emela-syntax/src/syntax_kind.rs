@@ -101,6 +101,10 @@ pub enum SyntaxKind {
     ASSERT_KW,
     /// `loop`
     LOOP_KW,
+    /// `for`
+    FOR_KW,
+    /// `break`
+    BREAK_KW,
     /// `ensure`, with the experimental feature `ensure` (`[kw.reserved]`). Without it, a
     /// LOWER_NAME.
     ENSURE_KW,
@@ -115,7 +119,7 @@ pub enum SyntaxKind {
     /// Words reserved for the future (spec 3.3). They have no syntax, so they share one kind.
     ///
     /// `var` `return` `while` `let` `mut` `in` `do` `try` `catch` `throw`
-    /// `async` `yield` `defer` `macro` `mod`
+    /// `async` `defer` `macro` `mod`
     ///
     /// The words of spec 3.3 that are reserved from 0.30 are `LOWER_NAME` until then (W1001).
     RESERVED_KW,
@@ -434,6 +438,11 @@ pub enum SyntaxKind {
     /// name, LOOP_PARAM_LIST, the signature as in FN_DECL (RET_TYPE, FAILS_CLAUSE, USES_CLAUSE),
     /// and the body.
     LOOP_EXPR,
+    /// `for x <- items(url) { ... }` (`[fn.for]`). Children: the pattern,
+    /// the expression whose yields are walked, and the body.
+    FOR_EXPR,
+    /// `break` (`[fn.for]`).
+    BREAK_EXPR,
     /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
     LOOP_PARAM_LIST,
     /// `acc: []` `to:`. An element that does not start with a name and `:` (`0`, `i`) is still
@@ -509,6 +518,8 @@ impl SyntaxKind {
             WITH_KW => "`with`",
             ASSERT_KW => "`assert`",
             LOOP_KW => "`loop`",
+            FOR_KW => "`for`",
+            BREAK_KW => "`break`",
             ENSURE_KW => "`ensure`",
             INSTEAD_KW => "`instead`",
             SELF_KW => "`self`",
@@ -601,7 +612,7 @@ mod tests {
     fn 記号と予約語は書いたとおりの綴りで呼ぶ() {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
-            "if else match where fail escape use with assert loop ensure instead self Self as _ ",
+            "if else match where fail escape use with assert loop for break ensure instead self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
         );

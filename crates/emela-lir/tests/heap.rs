@@ -372,8 +372,8 @@ fn main() {
     insta::assert_snapshot!(parts(&m, &["main", "report", "Prefixed"]));
 }
 
-/// Suspending functions become state machines: a fairness yield before each suspending call, and
-/// a suspension edge on each value that may suspend, saving what is needed after it (in a loop,
+/// Suspending functions become state machines: a suspension point before each call of a
+/// `suspend fn` operation, and a suspension edge on each value that may suspend, saving what is needed after it (in a loop,
 /// across a release that may suspend, and in a lifted closure, which owns its environment).
 #[test]
 fn suspending_functions_become_state_machines() {
@@ -384,13 +384,13 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 handler Napper: Clock {
   init { Self }
   release { (use Clock).sleep(0) }
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> Int uses { Clock, Io } {
@@ -444,12 +444,13 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn nap(ms: Int, label: String) -> String uses { Clock } {
   n = (use Clock).sleep(ms)
-  \"#{label} #{ms} #{n}\"
+  m = (use Clock).sleep(ms)
+  \"#{label} #{ms} #{n} #{m}\"
 }
 
 fn main() {
@@ -507,9 +508,9 @@ fn the_verifier_checks_suspension_edges() {
         tampered(|f, s| *edge(f, s) = None),
         [ErrorKind::SuspendEdge]
     );
-    // The state of the fairness yield before the call.
+    // The state of the second call.
     assert_eq!(
-        tampered(|f, s| edge(f, s).as_mut().unwrap().state = 0),
+        tampered(|f, s| edge(f, s).as_mut().unwrap().state = 1),
         [ErrorKind::SuspendEdge]
     );
     // `ms` (an `i32`) is needed after the call.
@@ -544,12 +545,12 @@ fn the_verifier_checks_suspension_edges() {
             matches!(
                 s,
                 Stmt::Let {
-                    value: Value::Call { suspends: true, .. },
+                    value: Value::Call { .. },
                     ..
                 }
             )
         })
-        .expect("the call of nap");
+        .expect("a call");
     if let Stmt::Let { on_suspend, .. } = stmt {
         *on_suspend = Some(emela_lir::Suspend {
             state: 0,

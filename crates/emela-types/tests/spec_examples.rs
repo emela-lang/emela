@@ -1225,9 +1225,9 @@ fn callers() {  # 補
     ));
 }
 
-/// 8.1 suspend fn operations, 8.4 suspend fn implementations (resume as the last parameter), 8.7
-/// Async. SystemClock captures resume in a closure, so it depends on Async, and Async remains in the R
-/// of `with SystemClock`. InstantClock, which resumes immediately, does not require Async.
+/// 8.1 suspend fn operations, 8.4 their implementations, 8.7
+/// Async. SystemClock calls an `@external suspend fn`, so it depends on Async, and Async remains in the R
+/// of `with SystemClock`. InstantClock, which does not wait, does not require Async.
 #[test]
 fn spec_8_4_suspend_and_async() {
     insta::assert_snapshot!(render_bodies(
@@ -1240,20 +1240,18 @@ effect Clock {
 }
 
 @external(js, "setTimeout")  # 補
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "Date.now")  # 補
 fn date_now() -> Instant
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
+  fn sleep(ms) { set_timeout(ms) }
   fn now() { date_now() }
 }
 
 handler InstantClock: Clock {  # 補
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
   fn now() { Instant(ms: 0) }
 }
 

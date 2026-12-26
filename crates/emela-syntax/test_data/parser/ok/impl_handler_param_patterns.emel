@@ -9,8 +9,8 @@ handler Store: Kv {
   fn insert((key, value), m) { m }
   fn on_event(_) { () }
   fn set(next: Int) { () }
-  suspend fn get(_, resume) { resume(1) }
-  suspend fn ask((a, _), _: fn(Int) -> ()) { () }
+  fn get(_) { 1 }
+  fn ask((a, _), _: fn(Int) -> ()) { () }
   handler Open(path: String): File {
     fn read(_, n: Int) { n }
   }

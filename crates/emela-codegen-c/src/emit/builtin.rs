@@ -434,9 +434,6 @@ impl Emitter<'_> {
                 };
                 cx.w.assign(&var(d), &call("em_alloc", [desc, "1"]));
                 cx.w.assign(&format!("{}->slots[0]", var(d)), &w);
-                if content == Repr::Ref {
-                    cx.w.stmt(&call("em_dup", &a[..1]));
-                }
                 return;
             }
             Builtin::CellGet => {
@@ -453,7 +450,6 @@ impl Emitter<'_> {
                 let Some(v) = args.get(1) else { return };
                 match Self::operand_repr(f, v) {
                     Repr::Ref => {
-                        cx.w.stmt(&call("em_dup", &a[1..2]));
                         cx.w.block(|w| {
                             w.decl("em_ref", "old", Some(&format!("{}->slots[0].p", a[0])));
                             w.assign(&format!("{}->slots[0].p", a[0]), &a[1]);

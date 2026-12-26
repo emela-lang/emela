@@ -219,15 +219,7 @@ fn a_finalizer_or_an_untracked_type_stays_generic() {
         )
     };
 
-    for ty in [
-        handler,
-        TypeId::EVIDENCE,
-        cell,
-        TypeId::FIBER_SCOPE,
-        TypeId::ANY,
-        list,
-        function,
-    ] {
+    for ty in [handler, TypeId::EVIDENCE, cell, TypeId::ANY, list, function] {
         assert_eq!(
             drop_spec::classify(&core, ty),
             DropKind::Generic,

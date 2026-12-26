@@ -307,12 +307,9 @@ fn may_hold_finalizer(m: &Module, ty: TypeId) -> bool {
                 open.extend(args);
                 open.extend(def.variants.iter().flat_map(|variant| &variant.tys));
             }
-            Type::Fn(_)
-            | Type::Handler(_)
-            | Type::Evidence
-            | Type::Cell(_)
-            | Type::FiberScope
-            | Type::Any => return true,
+            Type::Fn(_) | Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any => {
+                return true;
+            }
         }
     }
     false

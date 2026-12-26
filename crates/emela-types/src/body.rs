@@ -118,6 +118,28 @@ pub(crate) struct BodyTypes {
     pub(crate) layer_members: Vec<(DefId, Vec<Option<crate::decl::layer::LayerMemberOpened>>)>,
     /// Layers → per member, the capability-set arguments passed to a nested layer.
     pub(crate) layer_cap_args: Vec<(DefId, Vec<Vec<Row>>)>,
+    pub(crate) waiting_parts: Vec<WaitingPart>,
+    pub(crate) non_suspending_bodies: Vec<NonSuspendingBody>,
+}
+
+/// An init or a release whose R is not Immediate, for [`crate::check::waiting_handlers`].
+pub(crate) struct WaitingPart {
+    pub(crate) handler: DefId,
+    /// Otherwise init.
+    pub(crate) release: bool,
+    /// Whether its body contains a call that may suspend.
+    pub(crate) waits: bool,
+    /// The `with` expressions in its body, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+}
+
+/// A body that must not suspend (E4303) and whose R is not Immediate, for
+/// [`crate::check::waiting_handlers`].
+pub(crate) struct NonSuspendingBody {
+    /// The `with` expressions in it, outside anonymous functions.
+    pub(crate) withs: Vec<ExprId>,
+    /// E4303 for the body, without the call.
+    pub(crate) kind: DiagnosticKind,
 }
 
 /// A handler operation body ([`BodyInfer::infer_handler`]), used when computing E and R.
@@ -128,13 +150,8 @@ struct HandlerBody {
     body: ExprId,
     /// The E of the effect operation's declaration.
     fails: Row,
-    /// A suspend fn implementation that uses `resume` other than by calling it directly (spec
-    /// 8.7). Async is added to the dependencies.
-    resume_later: bool,
     /// Whether it implements a suspend fn. fn operation bodies cannot suspend (E4303).
     suspend: bool,
-    /// The `resume` parameter of a suspend fn implementation, for E4305.
-    resume: Option<LocalId>,
 }
 
 /// A handler's init or release body, used when computing E and R.
@@ -221,13 +238,11 @@ pub(crate) struct BodyInfer<'a> {
     pending_handlers: Vec<(DefId, RowVar, RowVar)>,
     handler_bodies: Vec<HandlerBody>,
     handler_parts: Vec<HandlerPart>,
+    waiting_parts: Vec<WaitingPart>,
+    non_suspending_bodies: Vec<NonSuspendingBody>,
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
-    /// The value that the pattern of each local variable takes apart (`x = value`,
-    /// `(x, y) = value`, an arm of `match value`): a capability in a field of a handler stays one
-    /// through such a binding (`p = self.pool`, [`Self::is_field_capability`]).
-    bound_values: FxHashMap<LocalId, ExprId>,
     /// References from other definitions in the group to `pending` definitions with written type
     /// parameters. Checked against the definitions' final types once the group is inferred
     /// ([`Self::finish`]).
@@ -352,6 +367,8 @@ pub(crate) struct BodyInfer<'a> {
     /// (`Group[E, R]`), with the `with` and the index of the item. Such a set may have the
     /// capabilities of the items before it in the same `with` (`[task.group]`).
     item_set_vars: rustc_hash::FxHashMap<crate::ty::RowVar, (ExprId, u32)>,
+    /// Those of them that have the name of the effect their own item provides, reported as E4405.
+    leaked_items: rustc_hash::FxHashSet<crate::ty::RowVar>,
     /// Layers of this group → per member, the type arguments it gives a handler with type
     /// parameters.
     layer_insts: Vec<(DefId, Vec<items::ItemInst>)>,
@@ -468,8 +485,9 @@ impl<'a> BodyInfer<'a> {
             pending_handlers: Vec::new(),
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
+            waiting_parts: Vec::new(),
+            non_suspending_bodies: Vec::new(),
             in_init: None,
-            bound_values: FxHashMap::default(),
             deferred: Vec::new(),
             instance_sets: Vec::new(),
             locals: SparseMap::new(),
@@ -518,6 +536,7 @@ impl<'a> BodyInfer<'a> {
             layer_args: Vec::new(),
             item_insts: SparseMap::new(),
             item_set_vars: Default::default(),
+            leaked_items: Default::default(),
             layer_insts: Vec::new(),
             layer_members: Vec::new(),
             layer_cap_args: Vec::new(),
@@ -937,7 +956,6 @@ impl<'a> BodyInfer<'a> {
         self.check_immediates();
         self.check_pures();
         self.check_fn_op_bodies();
-        self.check_suspend_after_resume();
         self.check_handler_cycles();
         self.find_bound_item_redirects();
         self.check_coverage();
@@ -1085,6 +1103,8 @@ impl<'a> BodyInfer<'a> {
             layer_ty_args,
             layer_members,
             layer_cap_args,
+            waiting_parts: self.waiting_parts,
+            non_suspending_bodies: self.non_suspending_bodies,
         }
     }
 
@@ -1232,7 +1252,7 @@ impl<'a> BodyInfer<'a> {
                 });
                 Ty::Error
             }
-            // A built-in effect's type arguments may be omitted (`use TaskGroup`, `[task.group]`); they are
+            // A built-in effect's type arguments may be omitted (`use Tasks`, `[task.group]`); they are
             // inferred.
             ExprKind::Use {
                 effect: Res::Def(effect),
@@ -1341,7 +1361,6 @@ impl<'a> BodyInfer<'a> {
                         }
                         None => self.infer_expr(*value),
                     };
-                    self.bind_value(*pat, *value);
                     self.bind_pat(*pat, &bound_ty);
                     self.coverage.push(CoverageSite::Binding {
                         pat: *pat,
@@ -1632,7 +1651,6 @@ impl<'a> BodyInfer<'a> {
         let mut result = Ty::Never;
 
         for arm in arms {
-            self.bind_value(arm.pat, scrutinee);
             self.bind_pat(arm.pat, &scrutinee_ty);
 
             if let Some(guard) = arm.guard {

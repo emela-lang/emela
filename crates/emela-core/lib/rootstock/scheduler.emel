@@ -1,0 +1,1992 @@
+# The scheduler (`[task]`, `[dyn.suspend]`), on what `Rootstock.Kernel` gives of the target: code that
+# can stop and go on, and the operations of the host. The target calls `start` for a launch, `in_place`
+# for a call that must not wait, `hold`, `released` and `release_failed` around the releases, and
+# `stalled` when the host will complete nothing more.
+#
+# A fiber runs until it waits; nothing makes it yield before (`[task.basic]`). The fibers that can
+# run do so in the order in which they became able to: a woken one when it is woken, a started one
+# when its starter next waits or ends (`Root.started`).
+#
+# A launch ends with a defect when nothing can run and nothing can wake what waits. A with finds it
+# for the code inside it (local exhaustion): its body, the tasks of the groups and backgrounds it made,
+# and the bodies of the generators it made. When all of it waits, and for what this with or one inside
+# it made, the with closes that code and ends with the defect, whatever runs outside. A capability only
+# reaches the code inside the with that made it, so code that waits for what a with made is inside that
+# with, and inside every with around it: each `With` counts its fibers, those of the withs inside it
+# included, and those among them that wait for what it or a with inside it made. The two are compared
+# where either changes (`count` and `block`), and an equal with is exhausted once the running fiber has
+# stopped (`settle`).
+#
+# The rest is found when the host reports that it will deliver no more completions (`stalled`). Each
+# fiber that waits for an operation of the host gets a defect there.
+
+import Rootstock.Kernel
+import Rootstock.Kernel.{Value, Cell, Code, HostCall, cell, read, write}
+import Rootstock.Line.{Line, line, push, shift}
+import Std.Cause
+import Std.Cause.{Cause, Die, Fail}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Map
+import Std.Map.{Map}
+
+# ---- The state of a launch ----
+
+## The state of a launch: of `main`, a test, or a call of an exported fn.
+pub type Launch(
+  ## Counts the fibers, waits, withs and scopes.
+  ids: Cell[Int],
+  ## Counts the exhaustions in the order they were found.
+  exhaustions: Cell[Int],
+  ## The fiber that runs, or the one that stands for code that no fiber runs.
+  current: Cell[Fiber],
+  ## Its queue, and before it those of the calls in place that have not returned, the innermost first.
+  roots: Cell[List[Root]],
+)
+
+## A queue of fibers: that of the launch, or that of a call in place (`in_place`).
+type Root(
+  ## A call in place: it never waits for the host.
+  place: Bool,
+  queue: Line[Job],
+  ## What the running fiber started: it can run when that fiber stops.
+  started: Line[Job],
+  ## The withs that may be exhausted, the last one first.
+  suspects: Cell[List[With]],
+  ## The fibers that have not ended.
+  fibers: Cell[Map[Int, Fiber]],
+  ## The waits for a time (`sleep_until`), by the time and the order they started.
+  sleepers: Cell[Map[(Int64, Int), Wait]],
+  running: Cell[Bool],
+  ## The host has a turn before the queue goes on.
+  paused: Cell[Bool],
+  ## Jobs only wait here, until another root takes them over (`move`).
+  halted: Cell[Bool],
+  over: Cell[Bool],
+  ## The exhaustion of a call in place that waits for what no with made.
+  exhaustion: Exhaustion,
+  main: Cell[Option[Fiber]],
+)
+
+enum Job {
+  Begin(Fiber)
+  ## Lets the fiber go on. With True, it was given what it waited for, so an interruption that arrived
+  ## meanwhile takes effect where it next waits.
+  Continue(Fiber, Bool)
+  ## Raises the outermost interruption of the fiber where it waits.
+  Unwind(Fiber)
+  ## The wait, in the code of the owner, counts from now on, and the owner is told.
+  Stopped(Wait, Owner)
+}
+
+type Fiber(
+  id: Int,
+  root: Cell[Root],
+  parent: Parent,
+  ## The innermost with it is in: the last one whose body runs on it, or the one that made its parent.
+  inner: Cell[Option[With]],
+  ## Of a call in place: the fiber that called.
+  outer: Option[Fiber],
+  ## The fiber of the call in place that this one makes.
+  place: Cell[Option[Fiber]],
+  code: Cell[Option[Code]],
+  ## Raised where it waits, when it goes on.
+  raise: Cell[Option[Cause[{}]]],
+  wait: Cell[Option[Wait]],
+  ## The interruptions that have not been delivered.
+  pending: Cell[List[Target]],
+  ## An interruption of the whole fiber has been delivered.
+  unwinding: Cell[Bool],
+  ## The scopes and withs whose body unwinds by an interruption that was delivered.
+  unwinds: Cell[List[Target]],
+  ## Above 0 in a release and while a scope waits for its tasks: interruptions wait until then.
+  holds: Cell[Int],
+  ## How many scopes and withs have a body that runs on it.
+  scopes: Cell[Int],
+  ## The background whose release waits for its tasks here.
+  waiting: Cell[Option[Scope]],
+  end: Cell[Option[End]],
+  watchers: Cell[List[Wait]],
+)
+
+enum Parent {
+  ## The main code of a root. The function is called when it ended.
+  Main(fn() -> ())
+  ## A task.
+  Group(Scope)
+  ## The code of an owner.
+  Body(Owner)
+}
+
+enum End {
+  Returned
+  ## Also by an interruption.
+  Raised(Cause[{}])
+}
+
+## What an interruption unwinds: the whole fiber (`whole`), or the body of a scope or a with.
+type Target(id: Int, depth: Int, closing: Option[Exhaustion])
+
+fn whole() -> Target {
+  Target(id: -1, depth: -1, closing: None)
+}
+
+fn has(targets: List[Target], target: Target) -> Bool {
+  targets.any(|t| t.id == target.id)
+}
+
+fn without(targets: List[Target], id: Int) -> List[Target] {
+  targets.filter(|t| t.id != id)
+}
+
+## A stop of a fiber, until `wake` or an interruption.
+type Wait(
+  id: Int,
+  fiber: Fiber,
+  live: Cell[Bool],
+  ## A release waits for the code it closes: it is not cut short, since that code is.
+  closing: Bool,
+  what: What,
+  ## Whether it counts in the withs around what it waits for, `inside` first.
+  counts: Cell[Bool],
+  inside: Option[With],
+  owner: Option[Owner],
+  ## Called when it is given up because of an interruption.
+  leave: fn() -> () fails {} uses {},
+  ## The waiter that it is the wait of, until it ends.
+  waiter: Option[Waiter],
+)
+
+enum What {
+  ## A call of an `@external suspend fn`.
+  Host(name: String, call: HostCall)
+  ## An operation, and what the notes call the object it is of.
+  Operation(op: String, name: Option[Name])
+  Time(Int64)
+}
+
+## The name of a scope or an owner in the notes. `std`: it is the public fn of std that made it, and
+## the notes show it instead of the operation.
+pub type Name(text: String, std: Bool)
+
+## One wait of a task: `wait` stops the task with it, and `wake` continues that task.
+pub type Waiter(fiber: Fiber, wait: Cell[Option[Wait]])
+
+const HOST_SWITCHES = 1000
+const NOTES = 10
+
+fn new_root(place: Bool) -> Root {
+  Root(
+    place:,
+    queue: line(),
+    started: line(),
+    suspects: cell([]),
+    fibers: cell(Map.empty()),
+    sleepers: cell(Map.empty()),
+    running: cell(False),
+    paused: cell(False),
+    halted: cell(False),
+    over: cell(False),
+    exhaustion: new_exhaustion(),
+    main: cell(None),
+  )
+}
+
+fn new_fiber(id: Int, root: Root, parent: Parent, outer: Option[Fiber]) -> Fiber {
+  (inner, scopes) = (parent, outer) match {
+    (Group(scope), _)      -> (scope.inside, 0)
+    (Body(owner), _)       -> (owner.inside, 0)
+    (Main(_), Some(outer)) -> (read(outer.inner), read(outer.scopes))
+    (Main(_), None)        -> (None, 0)
+  }
+  Fiber(
+    id:,
+    root: cell(root),
+    parent:,
+    inner: cell(inner),
+    outer:,
+    place: cell(None),
+    code: cell(None),
+    raise: cell(None),
+    wait: cell(None),
+    pending: cell([]),
+    unwinding: cell(False),
+    unwinds: cell([]),
+    holds: cell(0),
+    scopes: cell(scopes),
+    waiting: cell(None),
+    end: cell(None),
+    watchers: cell([]),
+  )
+}
+
+## The state of code that no launch runs (a program that does not suspend, a callback of the host).
+## Its fiber stands for that code. What a call in place leaves goes to its root, which runs nothing.
+fn new_launch() -> Launch {
+  root = new_root(False)
+  write(root.halted, True)
+  Launch(
+    ids: cell(1),
+    exhaustions: cell(0),
+    current: cell(new_fiber(0, root, Main(|| ()), None)),
+    roots: cell([]),
+  )
+}
+
+fn launch() -> Launch {
+  Kernel.launch(new_launch)
+}
+
+fn current() -> Fiber {
+  read(launch().current)
+}
+
+fn next_id() -> Int {
+  ids = launch().ids
+  id = read(ids)
+  write(ids, id + 1)
+  id
+}
+
+fn is_outside(fiber: Fiber) -> Bool {
+  fiber.id == 0
+}
+
+## Calls `f` with `l` as the launch that is running.
+fn within(l: Launch, f: fn() -> () fails {} uses {}) -> () {
+  outer = launch()
+  Kernel.enter(l)
+  f()
+  Kernel.enter(outer)
+}
+
+## A fiber that will run `run`, whose errors, defects and interruptions are its end.
+fn fiber(
+  root: Root,
+  parent: Parent,
+  outer: Option[Fiber],
+  run: fn() -> End uses { Async },
+) -> Fiber {
+  made = new_fiber(next_id(), root, parent, outer)
+  end = made.end
+  write(made.code, Some(Kernel.code(|| write(end, Some(run())))))
+  write(root.fibers, read(root.fibers).insert(made.id, made))
+  made
+}
+
+fn ended[A, E](exit: Exit[A, E], value: Cell[Option[Value]]) -> End {
+  exit match {
+    Success(v) -> {
+      write(value, Some(Kernel.recast(v)))
+      Returned
+    }
+    Failure(cause) -> Raised(Kernel.recast(cause))
+  }
+}
+
+# ---- Running ----
+
+## Starts a launch whose main code is `run`, which nothing leaves, and runs what can run. `done` is
+## called when `run` ended. Returns the launch, for `stalled`.
+pub fn start(run: fn() -> () fails {} uses { Async }, done: fn() -> () fails {} uses {}) -> Launch {
+  l = new_launch()
+  root = new_root(False)
+  write(l.roots, [root])
+  within(l, || {
+    main = fiber(
+      root,
+      Main(|| {
+        end_root(root)
+        done()
+      }),
+      None,
+      || {
+        run()
+        Returned
+      },
+    )
+    write(root.main, Some(main))
+    schedule(root, Begin(main))
+  })
+  l
+}
+
+## Ends the root: nothing in it goes on, and the host stops what it still waits for.
+fn end_root(root: Root) -> () {
+  fibers = read(root.fibers)
+  write(root.over, True)
+  write(root.main, None)
+  write(root.fibers, Map.empty())
+  write(root.sleepers, Map.empty())
+  write(root.suspects, [])
+  clear(root.queue)
+  clear(root.started)
+  fibers.each(|_, fiber| {
+    read(fiber.wait) match {
+      Some(wait) -> {
+        write(wait.live, False)
+        cancel(wait)
+        release_waiter(wait)
+      }
+      None -> ()
+    }
+    abandon_fiber(fiber)
+  })
+}
+
+## `fiber` will not go on. A target may count references, so nothing of it may refer to itself.
+fn abandon_fiber(fiber: Fiber) -> () {
+  write(fiber.wait, None)
+  write(fiber.code, None)
+  write(fiber.inner, None)
+  write(fiber.place, None)
+  write(fiber.waiting, None)
+  write(fiber.watchers, [])
+  fiber.parent match {
+    Main(_) -> ()
+    Group(scope) -> {
+      write(scope.tasks, Map.empty())
+      write(scope.closer, None)
+    }
+    Body(owner) -> {
+      write(owner.closer, None)
+      code_ended(owner)
+    }
+  }
+}
+
+## Ends every queue of the launch: nothing in it goes on.
+pub fn abandon(l: Launch) -> () {
+  within(l, || read(l.roots).each(end_root))
+}
+
+fn clear[A](line: Line[A]) -> () {
+  write(line.front, [])
+  write(line.back, [])
+  write(line.size, 0)
+}
+
+fn cancel(wait: Wait) -> () {
+  wait.what match {
+    Host(call:, ..) -> Kernel.cancel(call)
+    _               -> ()
+  }
+}
+
+fn schedule(root: Root, job: Job) -> () {
+  push(root.queue, job)
+  if read(root.running) || read(root.paused) || read(root.halted) { () } else { drain(root) }
+}
+
+## Runs the jobs in the order they were queued, until none is left or the host has a turn.
+fn drain(root: Root) -> () {
+  write(root.running, True)
+  run_jobs(root, 0)
+  write(root.running, False)
+}
+
+fn run_jobs(root: Root, switches: Int) -> () {
+  if read(root.over) || read(root.halted) {
+    ()
+  } else {
+    if read(root.queue.size) == 0 {
+      if waits_for_host(root) {
+        ()
+      } else {
+        if advance_time(root) { run_jobs(root, switches) } else { () }
+      }
+    } else {
+      if switches >= HOST_SWITCHES && !root.place {
+        pause(root)
+      } else {
+        shift(root.queue) match {
+          Some(job) -> run_job(job)
+          None      -> ()
+        }
+        settle(root)
+        run_jobs(root, switches + 1)
+      }
+    }
+  }
+}
+
+## Lets the host deliver its completions before the queue goes on.
+fn pause(root: Root) -> () {
+  l = launch()
+  write(root.paused, True)
+  Kernel.later(|| {
+    within(l, || {
+      write(root.paused, False)
+      if read(root.running) || read(root.over) { () } else { drain(root) }
+    })
+  })
+}
+
+fn waits_for_host(root: Root) -> Bool {
+  (
+    read(root.sleepers).is_empty()
+      || {
+        read(root.fibers).values().any(|fiber| {
+          read(fiber.wait) match {
+            Some(wait) -> is_host(wait)
+            None       -> False
+          }
+        })
+      }
+  )
+}
+
+fn is_host(wait: Wait) -> Bool {
+  wait.what match {
+    Host(..) -> True
+    _        -> False
+  }
+}
+
+fn run_job(job: Job) -> () {
+  job match {
+    Begin(fiber) -> begin_fiber(fiber)
+    Continue(fiber, served) -> {
+      if !served && interrupting(fiber) {
+        write(fiber.raise, Some(deliver(fiber)))
+      } else {
+        ()
+      }
+      advance(fiber)
+    }
+    Unwind(fiber) -> {
+      write(fiber.raise, Some(deliver(fiber)))
+      advance(fiber)
+    }
+    Stopped(wait, owner) -> {
+      if read(wait.live) {
+        write(wait.counts, True)
+        block(wait, 1)
+      } else {
+        ()
+      }
+      tell_changed(owner)
+    }
+  }
+}
+
+fn job_fiber(job: Job) -> Fiber {
+  job match {
+    Begin(fiber)       -> fiber
+    Continue(fiber, _) -> fiber
+    Unwind(fiber)      -> fiber
+    Stopped(wait, _)   -> wait.fiber
+  }
+}
+
+fn begin_fiber(fiber: Fiber) -> () {
+  if read(fiber.pending).is_empty() {
+    advance(fiber)
+  } else {
+    finish(fiber, Raised(Kernel.interruption()))
+  }
+}
+
+## Runs the code of `fiber` until it waits or ends.
+fn advance(fiber: Fiber) -> () {
+  if read(read(fiber.root).over) {
+    ()
+  } else {
+    running = launch().current
+    outer = read(running)
+    write(running, fiber)
+    read(fiber.code) match {
+      Some(code) -> Kernel.run_code(code)
+      None       -> ()
+    }
+    read(fiber.end) match {
+      Some(end) -> finish(fiber, end)
+      None      -> ()
+    }
+    write(running, outer)
+  }
+}
+
+fn finish(fiber: Fiber, end: End) -> () {
+  root = read(fiber.root)
+  write(fiber.end, Some(end))
+  write(fiber.code, None)
+  write(root.fibers, read(root.fibers).remove(fiber.id))
+  fiber.parent match {
+    Main(done) -> done()
+    Group(scope) -> {
+      count(root, scope.inside, -1)
+      task_ended(scope, fiber, end)
+    }
+    Body(owner) -> {
+      count(root, owner.inside, -1)
+      read(owner.closer) match {
+        Some(wait) -> wake(wait, False)
+        None       -> ()
+      }
+      if read(owner.running) { () } else { tell_changed(owner) }
+      code_ended(owner)
+    }
+  }
+  watchers = read(fiber.watchers)
+  write(fiber.watchers, [])
+  watchers.reverse().each(|wait| wake(wait, False))
+}
+
+fn has_ended(fiber: Fiber) -> Bool {
+  read(fiber.end).is_some()
+}
+
+## The running fiber waits or ended: what it started can run, and a with is exhausted if all the code
+## inside it waits inside it, the innermost first.
+fn settle(root: Root) -> () {
+  start_all(root)
+  settle_withs(root)
+}
+
+fn start_all(root: Root) -> () {
+  shift(root.started) match {
+    Some(job) -> {
+      push(root.queue, job)
+      start_all(root)
+    }
+    None -> ()
+  }
+}
+
+fn settle_withs(root: Root) -> () {
+  read(root.suspects) match {
+    [] -> ()
+    suspects -> {
+      write(root.suspects, [])
+      suspects.reverse().each(|w| {
+        if read(root.over) || read(w.exhaustion.ended) || read(w.blocked) != read(w.total) {
+          ()
+        } else {
+          exhaust_with(root, w)
+        }
+      })
+      settle_withs(root)
+    }
+  }
+}
+
+## Moves the fibers of `from` that `chosen` picks to `to`, with their waits and jobs.
+fn move(from: Root, to: Root, chosen: fn(Fiber) -> Bool) -> () {
+  moved = read(from.fibers).values().filter(chosen)
+  moved.each(|fiber| {
+    write(from.fibers, read(from.fibers).remove(fiber.id))
+    write(to.fibers, read(to.fibers).insert(fiber.id, fiber))
+    write(fiber.root, to)
+    read(fiber.wait) match {
+      Some(wait) -> wait.what match {
+        Time(at) -> {
+          write(from.sleepers, read(from.sleepers).remove((at, wait.id)))
+          write(to.sleepers, read(to.sleepers).insert((at, wait.id), wait))
+        }
+        _ -> ()
+      }
+      None -> ()
+    }
+  })
+  if moved.is_empty() {
+    ()
+  } else {
+    moved_job = |job| moved.any(|fiber| fiber.id == job_fiber(job).id)
+    move_jobs(from.queue, to.queue, moved_job)
+    move_jobs(from.started, to.queue, moved_job)
+  }
+}
+
+fn move_jobs(from: Line[Job], to: Line[Job], chosen: fn(Job) -> Bool) -> () {
+  jobs = read(from.front).append(read(from.back).reverse())
+  clear(from)
+  jobs.each(|job| if chosen(job) { push(to, job) } else { push(from, job) })
+}
+
+# ---- Waiting ----
+
+fn new_wait(
+  fiber: Fiber,
+  what: What,
+  inside: Option[With],
+  owner: Option[Owner],
+  closing: Bool,
+  leave: fn() -> () fails {} uses {},
+  waiter: Option[Waiter],
+) -> Wait {
+  counts = what match {
+    Operation(..) -> True
+    _             -> False
+  }
+  Wait(
+    id: next_id(),
+    fiber:,
+    live: cell(True),
+    closing:,
+    what:,
+    counts: cell(counts),
+    inside:,
+    owner:,
+    leave:,
+    waiter:,
+  )
+}
+
+## Stops the running fiber with `wait`, and raises what it is to raise when it goes on. This is the
+## only place where a fiber stops: the wait counts from here until `take`.
+fn park(wait: Wait) -> () uses { Async } {
+  fiber = wait.fiber
+  write(fiber.wait, Some(wait))
+  if read(wait.counts) { block(wait, 1) } else { () }
+  Kernel.stop()
+  read(fiber.raise) match {
+    Some(cause) -> {
+      write(fiber.raise, None)
+      Kernel.raise(cause)
+    }
+    None -> ()
+  }
+}
+
+## Ends the wait. False if it ended before.
+fn take(wait: Wait) -> Bool {
+  if read(wait.live) {
+    write(wait.live, False)
+    if read(wait.counts) { block(wait, -1) } else { () }
+    write(wait.fiber.wait, None)
+    release_waiter(wait)
+    True
+  } else {
+    False
+  }
+}
+
+fn release_waiter(wait: Wait) -> () {
+  wait.waiter match {
+    Some(waiter) -> write(waiter.wait, None)
+    None         -> ()
+  }
+}
+
+fn wake(wait: Wait, served: Bool) -> () {
+  if take(wait) { schedule(read(wait.fiber.root), Continue(wait.fiber, served)) } else { () }
+}
+
+## Gives the wait up: it will not be continued, and what it waits for is stopped.
+fn drop(wait: Wait) -> () {
+  if take(wait) {
+    cancel(wait)
+    leave = wait.leave
+    leave()
+  } else {
+    ()
+  }
+}
+
+## An interruption that has arrived takes effect here.
+pub fn checkpoint() -> () uses { Async } {
+  fiber = current()
+  if interrupting(fiber) { Kernel.raise(deliver(fiber)) } else { () }
+}
+
+## Whether `checkpoint` would raise.
+pub fn is_interrupting() -> Bool {
+  fiber = current()
+  !is_outside(fiber) && interrupting(fiber)
+}
+
+## A waiter for one call of `wait_for` of the running task.
+pub fn waiter() -> Waiter {
+  Waiter(fiber: current(), wait: cell(None))
+}
+
+## Stops the running task until `serve(waiter)`. While it is stopped, it counts as a task that waits
+## for what the with of `owner` made, and the notes of an exhaustion call the wait `op`. If the task
+## is interrupted meanwhile, `leave` is called once, and `wait_for` unwinds instead of returning.
+##
+## Outside of this module, only `Runtime.now_or_wait` calls it.
+pub fn wait_for(waiter: Waiter, owner: Owner, op: String, leave: fn() -> () fails {} uses {}) -> ()
+  uses { Async } {
+  checkpoint()
+  fiber = current()
+  wait = new_wait(
+    fiber,
+    Operation(op:, name: Some(owner.name)),
+    owner.inside,
+    Some(owner),
+    False,
+    leave,
+    Some(waiter),
+  )
+  write(waiter.wait, Some(wait))
+  root = read(fiber.root)
+  if runs_in(fiber, owner) {
+    if read(owner.running) {
+      ()
+    } else {
+      # It counts once the calls that wait have had its value.
+      write(wait.counts, False)
+      push(root.queue, Stopped(wait, owner))
+    }
+  } else {
+    adopt(owner, root)
+  }
+  park(wait)
+}
+
+## Lets the task that waits with `waiter` run again, after those that can run already. It was given
+## what it waited for, so an interruption that arrives from now on takes effect where it next waits.
+pub fn serve(waiter: Waiter) -> () {
+  read(waiter.wait) match {
+    Some(wait) -> wake(wait, True)
+    None       -> ()
+  }
+}
+
+## Waits until the host has completed `call`, of the `@external suspend fn` `name`. If it ended with
+## an exception, the caller raises it, also when an interruption arrived meanwhile.
+pub fn host_wait(call: HostCall, name: String) -> () uses { Async } {
+  checkpoint()
+  wait = new_wait(current(), Host(name:, call:), None, None, False, || (), None)
+  l = launch()
+  Kernel.when_done(call, |failed| within(l, || wake(wait, failed)))
+  park(wait)
+}
+
+## Waits until `at` (milliseconds) is the earliest time waited for and nothing else can run
+## (`[effect.state]`).
+pub fn sleep_until(at: Int64) -> () uses { Async } {
+  checkpoint()
+  fiber = current()
+  id = cell(0)
+  wait = new_wait(
+    fiber,
+    Time(at),
+    None,
+    None,
+    False,
+    || {
+      root = read(fiber.root)
+      write(root.sleepers, read(root.sleepers).remove((at, read(id))))
+    },
+    None,
+  )
+  write(id, wait.id)
+  root = read(fiber.root)
+  write(root.sleepers, read(root.sleepers).insert((at, wait.id), wait))
+  park(wait)
+}
+
+## Wakes the earliest sleeper, the one that called first among equal times.
+fn advance_time(root: Root) -> Bool {
+  read(root.sleepers).to_list() match {
+    [(key, wait), ..] -> {
+      write(root.sleepers, read(root.sleepers).remove(key))
+      wake(wait, False)
+      True
+    }
+    [] -> False
+  }
+}
+
+# ---- Interruption (`[task.interrupt]`) ----
+
+## Asks `fiber` to unwind `target`. It takes effect at its next suspension point, and not in a release.
+fn interrupt(fiber: Fiber, target: Target) -> () {
+  read(fiber.place) match {
+    # It runs a call in place, which waits for it.
+    Some(place) where target.id >= 0 -> interrupt(place, target)
+    _ -> if has_ended(fiber) || read(fiber.unwinding) || is_asked(fiber, target) {
+      ()
+    } else {
+      write(fiber.pending, read(fiber.pending).append([target]))
+      # The release of a background that waits for its tasks passes the interruption on to them.
+      read(fiber.waiting) match {
+        Some(scope) -> interrupted_outside(scope)
+        None        -> ()
+      }
+      # The body of a scope that is stopped at a `yield` unwinds when the generator continues.
+      if read(fiber.holds) > 0 || target.id >= 0 && is_stopped(fiber) {
+        ()
+      } else {
+        unwind_wait(fiber)
+      }
+    }
+  }
+}
+
+fn is_asked(fiber: Fiber, target: Target) -> Bool {
+  has(read(fiber.pending), target) || target.id >= 0 && has(read(fiber.unwinds), target)
+}
+
+fn unwind_wait(fiber: Fiber) -> () {
+  read(fiber.wait) match {
+    Some(wait) -> {
+      drop(wait)
+      schedule(read(fiber.root), Unwind(fiber))
+    }
+    None -> ()
+  }
+}
+
+## Whether an interruption is to be delivered at the next suspension point: one is pending, or one
+## delivered earlier still unwinds (code that caught a failure on the way is unwound again).
+fn interrupting(fiber: Fiber) -> Bool {
+  read(fiber.holds) == 0 && (is_unwinding(fiber) || !read(fiber.pending).is_empty())
+}
+
+fn is_unwinding(fiber: Fiber) -> Bool {
+  read(fiber.unwinding) || !read(fiber.unwinds).is_empty()
+}
+
+## Takes the outermost interruption, and returns the cause that unwinds it.
+fn deliver(fiber: Fiber) -> Cause[{}] {
+  pending = read(fiber.pending)
+  target = if read(fiber.unwinding) || has(pending, whole()) {
+    write(fiber.unwinding, True)
+    write(fiber.pending, [])
+    write(fiber.unwinds, [])
+    whole()
+  } else {
+    pending.append(read(fiber.unwinds)) match {
+      [] -> whole()
+      [first, ..rest] -> {
+        target = rest.fold(from: first, f: |a, b| if b.depth < a.depth { b } else { a })
+        write(fiber.pending, without(pending, target.id))
+        write(fiber.unwinds, without(read(fiber.unwinds), target.id).append([target]))
+        target
+      }
+    }
+  }
+  cause = Kernel.interruption()
+  write(marks(cause).target, target)
+  cause
+}
+
+## Unwinds the root as interrupted (`[dyn.suspend]`): every fiber is interrupted, and what waits is
+## cut short, also in a release. A release may wait again; calling this again cuts that short too.
+fn interrupt_root(root: Root) -> () {
+  if read(root.over) {
+    ()
+  } else {
+    read(root.fibers).each(|_, fiber| {
+      if read(fiber.unwinding) || has(read(fiber.pending), whole()) {
+        ()
+      } else {
+        write(fiber.pending, read(fiber.pending).append([whole()]))
+      }
+    })
+    cut(root, |_| True)
+    if read(root.running) { () } else { drain(root) }
+  }
+}
+
+fn cut(root: Root, chosen: fn(Wait) -> Bool) -> () {
+  waits(root).filter(|wait| !wait.closing && chosen(wait)).each(|wait| {
+    if read(wait.live) {
+      drop(wait)
+      push(root.queue, Unwind(wait.fiber))
+    } else {
+      ()
+    }
+  })
+}
+
+## The waits of the fibers of `root`, in the order they started.
+fn waits(root: Root) -> List[Wait] {
+  read(root.fibers).values().filter_map(|fiber| read(fiber.wait)).sort_by(|a, b| {
+    a.id.compare(b.id)
+  })
+}
+
+## The reader of standard output has closed it: every fiber of `l` but the running one is interrupted.
+pub fn interrupt_launch(l: Launch) -> () {
+  within(l, || {
+    running = read(l.current).id
+    read(l.roots).each(|root| {
+      read(root.fibers).each(|_, fiber| {
+        if fiber.id == running { () } else { interrupt(fiber, whole()) }
+      })
+    })
+  })
+}
+
+# ---- Exhaustion ----
+
+## A with, or a call in place, that ends with a defect because the code inside it cannot go on.
+type Exhaustion(
+  defect: Cell[Option[Cause[{}]]],
+  ## Its number in the order they were found.
+  at: Cell[Int],
+  carrier: Cell[Carrier],
+  ended: Cell[Bool],
+)
+
+## A defect and an exhaustion of the code it unwinds are one result: the first is that result, and the
+## other a note on it that names the release it happened in (`[dyn.inside]`).
+enum Carrier {
+  ## The exhaustion is no note yet.
+  Nobody
+  Defect
+  Exhausted(Exhaustion)
+}
+
+## A with that makes a Queue, a Semaphore, a Generator, a group or a background, from before its first
+## item until its items are released.
+pub type With(
+  id: Int,
+  ## The fiber that runs its body, and the with around it there.
+  fiber: Fiber,
+  parent: Option[With],
+  depth: Int,
+  ## The fibers inside it, and how many of them wait for what was made inside it.
+  total: Cell[Int],
+  blocked: Cell[Int],
+  exhaustion: Exhaustion,
+)
+
+## What the scheduler notes about a defect or an interruption.
+type Marks(
+  ## The numbers of the exhaustions among the notes of the defect.
+  carries: Cell[List[Int]],
+  ## The number of the last exhaustion found before the defect.
+  after: Cell[Int],
+  ## The handler whose release raised it.
+  release: Cell[Option[String]],
+  ## The host will complete nothing more, so releases do not wait.
+  global: Cell[Bool],
+  ## The exhaustion it is the defect of.
+  of: Cell[Option[Exhaustion]],
+  ## What the interruption unwinds.
+  target: Cell[Target],
+)
+
+fn new_marks() -> Marks {
+  Marks(
+    carries: cell([]),
+    after: cell(0),
+    release: cell(None),
+    global: cell(False),
+    of: cell(None),
+    target: cell(whole()),
+  )
+}
+
+fn marks(cause: Cause[{}]) -> Marks {
+  Kernel.marks(cause, new_marks)
+}
+
+fn new_exhaustion() -> Exhaustion {
+  Exhaustion(defect: cell(None), at: cell(0), carrier: cell(Nobody), ended: cell(False))
+}
+
+## `x` is exhausted with `defect`.
+fn exhaust(x: Exhaustion, defect: Cause[{}]) -> () {
+  counter = launch().exhaustions
+  write(counter, read(counter) + 1)
+  write(x.defect, Some(defect))
+  write(x.at, read(counter))
+  write(x.carrier, Nobody)
+}
+
+fn is_exhausted(x: Exhaustion) -> Bool {
+  read(x.defect).is_some()
+}
+
+pub fn with_begin() -> With {
+  fiber = current()
+  depth = read(fiber.scopes)
+  w = With(
+    id: next_id(),
+    fiber:,
+    parent: read(fiber.inner),
+    depth:,
+    total: cell(1),
+    blocked: cell(0),
+    exhaustion: new_exhaustion(),
+  )
+  write(fiber.scopes, depth + 1)
+  write(fiber.inner, Some(w))
+  w
+}
+
+## The items were released. The target calls it as a release of its own, `WITH_END`.
+pub fn with_end(w: With) -> () {
+  fiber = w.fiber
+  write(w.exhaustion.ended, True)
+  write(fiber.scopes, read(fiber.scopes) - 1)
+  write(fiber.inner, w.parent)
+  body_ended(fiber, w.id)
+  read(w.exhaustion.defect) match {
+    Some(defect) -> {
+      write(marks(defect).of, Some(w.exhaustion))
+      Kernel.raise(defect)
+    }
+    None -> ()
+  }
+}
+
+const WITH_END = "with"
+
+fn body_ended(fiber: Fiber, id: Int) -> () {
+  write(fiber.pending, without(read(fiber.pending), id))
+  write(fiber.unwinds, without(read(fiber.unwinds), id))
+}
+
+## Counts `wait` in the withs that what it waits for is inside of (`by` 1), or no longer (`by` -1).
+fn block(wait: Wait, by: Int) -> () {
+  block_in(read(wait.fiber.root), wait.inside, by)
+}
+
+fn block_in(root: Root, w: Option[With], by: Int) -> () {
+  w match {
+    Some(w) -> {
+      write(w.blocked, read(w.blocked) + by)
+      suspect(root, w)
+      block_in(root, w.parent, by)
+    }
+    None -> ()
+  }
+}
+
+## Counts a fiber that begins inside the with (`by` 1), or that ended (`by` -1).
+fn count(root: Root, w: Option[With], by: Int) -> () {
+  w match {
+    Some(w) -> {
+      write(w.total, read(w.total) + by)
+      suspect(root, w)
+      count(root, w.parent, by)
+    }
+    None -> ()
+  }
+}
+
+fn suspect(root: Root, w: With) -> () {
+  if read(w.blocked) == read(w.total) {
+    write(root.suspects, [w, ..read(root.suspects)])
+  } else {
+    ()
+  }
+}
+
+fn is_inside(w: Option[With], id: Int) -> Bool {
+  w match {
+    Some(w) -> w.id == id || is_inside(w.parent, id)
+    None    -> False
+  }
+}
+
+## The waits that the notes list, of the fibers of `root` inside `w` (all of them for None). A release
+## that waits for the tasks or the body it closes is left out, since those are listed. So is the `next`
+## that a generator is running for, since what holds it is in the body.
+fn listed(root: Root, w: Option[With]) -> List[Wait] {
+  waits(root).filter(|wait| {
+    !wait.closing
+      && !runs_code_for(wait)
+      && {
+        w match {
+          Some(w) -> is_inside(read(wait.fiber.inner), w.id)
+          None    -> True
+        }
+      }
+  })
+}
+
+fn runs_code_for(wait: Wait) -> Bool {
+  wait.owner match {
+    Some(owner) -> read(owner.fiber) match {
+      Some(body) -> caller_of(body) match {
+        Some(caller) -> caller.id == wait.fiber.id
+        None         -> False
+      }
+      None -> False
+    }
+    None -> False
+  }
+}
+
+## Closes the code inside the exhausted `w`: its body is interrupted, and the releases of its items
+## close the rest. If the body waits in a release, which is not interrupted, its tasks are, since their
+## releases may answer it. When all the code waits again, the releases that wait are cut short.
+fn exhaust_with(root: Root, w: With) -> () {
+  before = waits(root)
+  moved = || waits(root).length() != before.length()
+  inside = before.filter(|wait| is_inside(read(wait.fiber.inner), w.id))
+  if is_exhausted(w.exhaustion) {
+    ()
+  } else {
+    exhaust(w.exhaustion, exhausted("deadlock", listed(root, Some(w)), Some(w.fiber)))
+    interrupt(w.fiber, Target(id: w.id, depth: w.depth, closing: Some(w.exhaustion)))
+    if moved() {
+      ()
+    } else {
+      inside.map(|wait| wait.fiber).filter(is_task).sort_by(|a, b| a.id.compare(b.id)).each(
+        |task| interrupt(task, whole()),
+      )
+    }
+  }
+  if moved() {
+    ()
+  } else {
+    held = inside.filter(|wait| !wait.closing && read(wait.fiber.holds) > 0)
+    cut(root, |wait| {
+      if held.is_empty() {
+        is_inside(read(wait.fiber.inner), w.id)
+      } else {
+        held.any(|h| h.id == wait.id)
+      }
+    })
+  }
+}
+
+fn is_task(fiber: Fiber) -> Bool {
+  fiber.parent match {
+    Group(_) -> True
+    _        -> False
+  }
+}
+
+## The host will deliver no more completions while something still waits (`[dyn.suspend]`). The time
+## moves first. Without a sleeper the launch is exhausted: each fiber that waits for an operation of
+## the host gets the defect there, and when none does, no code is left that anything can continue.
+pub fn stalled(l: Launch) -> () {
+  within(l, || {
+    read(l.roots).last() match {
+      Some(root) where !read(root.over) -> {
+        if advance_time(root) { () } else { host_done(root) }
+        # The host reports again only after more work went through it.
+        if read(root.over) { () } else { Kernel.later(|| ()) }
+      }
+      _ -> ()
+    }
+  })
+}
+
+fn host_done(root: Root) -> () {
+  waits = listed(root, None)
+  main = read(root.main)
+  # Made before any of them continues, so each lists all of them.
+  hosts = waits.filter_map(|wait| {
+    wait.what match {
+      Host(name:, ..) -> {
+        defect = exhausted("the host will not complete `#{name}`", waits, main)
+        write(marks(defect).global, True)
+        Some((wait, defect))
+      }
+      _ -> None
+    }
+  })
+  write(root.running, True)
+  hosts.each(|(wait, defect)| {
+    # The host is told that nothing waits any more (`[ext.call]`).
+    cancel(wait)
+    write(wait.fiber.raise, Some(defect))
+    wake(wait, True)
+  })
+  if hosts.is_empty() { interrupt_root(root) } else { () }
+  write(root.running, False)
+  drain(root)
+}
+
+## The defect `message` with a note for each of the waits, in the order they started. `body` is the
+## fiber that runs the body of the with, or main.
+fn exhausted(message: String, waits: List[Wait], body: Option[Fiber]) -> Cause[{}] {
+  notes = waits.take(NOTES).map(|wait| note_of(wait, body))
+  more = waits.length() - NOTES
+  rest = if more > 0 { ["note: and #{more} more tasks wait"] } else { [] }
+  defect([message, ..notes].append(rest).join("\n"))
+}
+
+fn note_of(wait: Wait, body: Option[Fiber]) -> String {
+  wait.what match {
+    Host(name:, ..) -> "note: a task waits for `#{name}`"
+    Time(_)         -> "note: a task waits for a time"
+    Operation(op:, name:) -> {
+      who = if runs_for(wait.fiber, body) { "the body" } else { "a task" }
+      what = name match {
+        # The generator that code stopped at a `yield` belongs to is not named.
+        _ where op == "yield"     -> "`yield`"
+        Some(name) where name.std -> "`#{name.text}`"
+        Some(name)                -> "`#{op}` of `#{name.text}`"
+        None                      -> "`#{op}`"
+      }
+      "note: #{who} waits in #{what}"
+    }
+  }
+}
+
+fn defect(message: String) -> Cause[{}] {
+  exit: Exit[(), {}] = Exit.attempt(|| panic(message))
+  exit match {
+    Failure(cause) -> cause
+    Success(_)     -> defect(message)
+  }
+}
+
+## Whether `fiber` runs for `body`: it is `body`, it runs a call in place of it, or it runs the body of a
+## generator for a `next` that `body` waits in.
+fn runs_for(fiber: Fiber, body: Option[Fiber]) -> Bool {
+  body match {
+    Some(b) where b.id == fiber.id -> True
+    _ -> {
+      next = fiber.parent match {
+        Main(_) -> fiber.outer
+        _       -> caller_of(fiber)
+      }
+      next match {
+        Some(next) -> runs_for(next, body)
+        None       -> False
+      }
+    }
+  }
+}
+
+# ---- Defects and releases (`[dyn.inside]`) ----
+
+fn is_defect(cause: Cause[{}]) -> Bool {
+  !Kernel.is_interruption(cause) && Cause.kind(cause) == Die
+}
+
+## The exhaustions around the running code that are no notes yet, the first one first.
+fn open() -> List[Exhaustion] {
+  fiber = current()
+  around = read(fiber.root).exhaustion
+  [around, ..exhaustions(read(fiber.inner), [])].filter(|x| {
+    is_exhausted(x) && is_no_note(x)
+  }).sort_by(|a, b| read(a.at).compare(read(b.at)))
+}
+
+fn is_no_note(x: Exhaustion) -> Bool {
+  read(x.carrier) match {
+    Nobody -> True
+    _      -> False
+  }
+}
+
+fn exhaustions(w: Option[With], onto: List[Exhaustion]) -> List[Exhaustion] {
+  w match {
+    Some(w) -> exhaustions(w.parent, [w.exhaustion, ..onto])
+    None    -> onto
+  }
+}
+
+## Notes on `defect` that the release of handler `name` failed with `failure`.
+fn note_release(defect: Cause[{}], name: String, failure: Cause[{}]) -> () {
+  text = Cause.to_string(failure)
+  prefix = "defect: "
+  message = if text.starts_with(prefix) {
+    text.split(prefix) match {
+      [_, ..rest] -> rest.join(prefix)
+      []          -> text
+    }
+  } else {
+    text
+  }
+  Kernel.add_note(defect, "note: the release of handler #{name} also failed: #{message}")
+  carry(defect, read(marks(failure).carries))
+}
+
+fn carry(defect: Cause[{}], numbers: List[Int]) -> () {
+  carries = marks(defect).carries
+  write(carries, read(carries).append(numbers))
+}
+
+## The release of handler `name` begins. The current fiber is not interrupted until it ended.
+pub fn hold() -> () {
+  holds = current().holds
+  write(holds, read(holds) + 1)
+}
+
+## The release of handler `name` that began with `hold` ended. `thrown` is the defect or the
+## interruption that the code inside ended with, or None for a value or an error.
+pub fn released(thrown: Option[Cause[{}]], name: String) -> () {
+  note_open(thrown, name)
+  holds = current().holds
+  write(holds, read(holds) - 1)
+}
+
+## An exhaustion found while the release waited is a note on the defect that came before. Returns the
+## defect of the exhaustion that `thrown`, an interruption, unwinds to, if it does.
+fn note_open(thrown: Option[Cause[{}]], name: String) -> Option[Cause[{}]] {
+  thrown match {
+    None -> None
+    Some(thrown) -> {
+      found = open()
+      if Kernel.is_interruption(thrown) {
+        target = read(marks(thrown).target)
+        aimed = target.closing match {
+          Some(x) -> is_exhausted(x)
+          None    -> target.id < 0
+        }
+        found match {
+          [first, ..later] where aimed -> {
+            read(first.defect) match {
+              Some(defect) -> later.each(|x| note_exhaustion(defect, name, x, Exhausted(first)))
+              None         -> ()
+            }
+            read(first.defect)
+          }
+          _ -> None
+        }
+      } else {
+        after = read(marks(thrown).after)
+        found.filter(|x| read(x.at) > after).each(|x| note_exhaustion(thrown, name, x, Defect))
+        None
+      }
+    }
+  }
+}
+
+fn note_exhaustion(on: Cause[{}], name: String, x: Exhaustion, carrier: Carrier) -> () {
+  read(x.defect) match {
+    Some(defect) -> note_release(on, name, defect)
+    None         -> ()
+  }
+  write(x.carrier, carrier)
+  carry(on, [read(x.at)])
+}
+
+## What a with ends with when the release of handler `name` raised `failure`. `thrown` is as in
+## `released`. The first defect stays the result and the later one becomes a note on it, also when the
+## first is that of an exhaustion, which the interruption `thrown` unwinds to.
+pub fn release_failed(thrown: Option[Cause[{}]], failure: Cause[{}], name: String) -> Cause[{}] {
+  if name == WITH_END {
+    of = marks(failure).of
+    read(of) match {
+      Some(x) -> {
+        write(of, None)
+        end_exhausted(x, failure, thrown)
+      }
+      None -> failure
+    }
+  } else {
+    exhausted = note_open(thrown, name)
+    failed = !Kernel.is_interruption(failure)
+    thrown match {
+      Some(first) where !Kernel.is_interruption(first) -> {
+        if failed { note_release(first, name, failure) } else { () }
+        first
+      }
+      _ -> (exhausted, thrown) match {
+        _ where !failed -> failure
+        (Some(defect), Some(thrown)) -> {
+          note_release(defect, name, failure)
+          thrown
+        }
+        _ -> {
+          # For an exhaustion that came before it (`end_exhausted`).
+          notes = marks(failure)
+          write(notes.release, Some(read(notes.release).or(name)))
+          open().last() match {
+            Some(x) -> write(notes.after, read(x.at))
+            None    -> ()
+          }
+          failure
+        }
+      }
+    }
+  }
+}
+
+## What the code that `x` closed ends with, where the code inside ended with `thrown`.
+fn end_exhausted(x: Exhaustion, defect: Cause[{}], thrown: Option[Cause[{}]]) -> Cause[{}] {
+  thrown match {
+    None -> defect
+    Some(thrown) -> {
+      if Kernel.is_interruption(thrown) {
+        read(x.carrier) match {
+          # A note on the defect of an exhaustion of the code around, which the interruption goes on to.
+          Exhausted(first) where !read(first.ended) -> thrown
+          _                                         -> defect
+        }
+      } else {
+        notes = marks(thrown)
+        at = read(x.at)
+        if read(notes.carries).any(|n| n == at) {
+          thrown
+        } else {
+          note_release(defect, read(notes.release).or("Tasks"), thrown)
+          defect
+        }
+      }
+    }
+  }
+}
+
+## `Exit.attempt(run)` (`[task.cause]`). An interruption is not caught. While the fiber unwinds by one, a
+## defect (a release that failed on the way) is not caught either: it stays the result of the fiber.
+pub fn attempt[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R } {
+  exit = attempt_kept(run)
+  exit match {
+    Failure(cause) -> {
+      cause = Kernel.recast(cause)
+      # The program goes on, so raising it again later is an ordinary defect.
+      if is_defect(cause) { write(marks(cause).global, False) } else { () }
+    }
+    Success(_) -> ()
+  }
+  exit
+}
+
+## `attempt` for a result that is raised again where the program goes on.
+pub fn attempt_kept[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R } {
+  exit = Kernel.capture(run)
+  exit match {
+    Failure(cause) -> {
+      fiber = current()
+      unwinding = !is_outside(fiber) && is_unwinding(fiber)
+      if Kernel.is_interruption(cause) || unwinding && Cause.kind(cause) == Die {
+        Kernel.raise(cause)
+      } else {
+        ()
+      }
+    }
+    Success(_) -> ()
+  }
+  exit
+}
+
+# ---- Tasks (`[task.group]`, `[task.background]`) ----
+
+## What the tasks of a group or a background belong to. Its body (the rest of the with) runs on `fiber`.
+pub type Scope(
+  id: Int,
+  fiber: Fiber,
+  depth: Int,
+  ## Its tasks are not interrupted when the body ends or a task fails.
+  background: Bool,
+  ## The with that made it.
+  inside: Option[With],
+  name: Option[Name],
+  ## The tasks that have not ended.
+  tasks: Cell[Map[Int, Fiber]],
+  ## No more starts (a group only): the body ended or something failed.
+  closed: Cell[Bool],
+  ## A background whose with was interrupted from outside after its body ended. While the body runs,
+  ## `is_interrupted_outside` looks at the fiber instead.
+  outside: Cell[Bool],
+  body_done: Cell[Bool],
+  ## The first failure of the body or a task: the result of a group.
+  first: Cell[Option[Cause[{}]]],
+  ## The wait of the release until the last task ends.
+  closer: Cell[Option[Wait]],
+)
+
+## A task. It is the value of a `Std.Task.Task`.
+pub type Child[A](fiber: Fiber, scope: Scope, value: Cell[Option[Value]])
+
+## A failure of the body or a task. In a group, the first one interrupts the other tasks and the body,
+## and later ones are notes on it. In a background it stops nothing.
+fn failed(scope: Scope, cause: Cause[{}]) -> () {
+  read(scope.first) match {
+    Some(first) -> {
+      Kernel.add_note(first, "note: another task also failed: #{Cause.to_string(cause)}")
+    }
+    None -> {
+      write(scope.first, Some(cause))
+      if scope.background {
+        ()
+      } else {
+        write(scope.closed, True)
+        interrupt_tasks(scope)
+        if read(scope.body_done) {
+          ()
+        } else {
+          interrupt(scope.fiber, Target(id: scope.id, depth: scope.depth, closing: None))
+        }
+      }
+    }
+  }
+}
+
+fn interrupt_tasks(scope: Scope) -> () {
+  read(scope.tasks).each(|_, task| interrupt(task, whole()))
+}
+
+fn task_ended(scope: Scope, task: Fiber, end: End) -> () {
+  write(scope.tasks, read(scope.tasks).remove(task.id))
+  end match {
+    Raised(cause) where !Kernel.is_interruption(cause) -> failed(scope, cause)
+    _                                                  -> ()
+  }
+  read(scope.closer) match {
+    Some(wait) where read(scope.tasks).is_empty() -> wake(wait, False)
+    _                                             -> ()
+  }
+}
+
+## An interruption reached the release of a background: it goes on to the tasks.
+fn interrupted_outside(scope: Scope) -> () {
+  write(scope.outside, True)
+  interrupt_tasks(scope)
+}
+
+## Whether the with of a background was interrupted from outside. While the body runs, an interruption
+## of the whole fiber or of the body of a scope around it reaches the with from outside; one of an
+## inner scope does not.
+fn is_interrupted_outside(scope: Scope) -> Bool {
+  fiber = scope.fiber
+  (
+    read(scope.outside)
+      || !read(scope.body_done)
+        && {
+          (
+            read(fiber.unwinding)
+              || {
+                read(fiber.pending).append(read(fiber.unwinds)).any(
+                  |target| target.depth < scope.depth,
+                )
+              }
+          )
+        }
+  )
+}
+
+## Runs `body` with a scope that its tasks belong to. When the body ends, a group interrupts the tasks
+## that are left; a background waits for them without interrupting, unless the body unwinds by an
+## interruption. Once all of them ended the scope returns: a group the first failure if any, and else how
+## the body ended; a background how the body ended, unless a task failed (a defect of `on_failure`),
+## which is a defect of its release. The with raises the failure.
+pub fn scope[A, E](
+  background: Bool,
+  name: Option[Name],
+  body: fn(Scope) -> A fails E uses { Async },
+) -> Exit[A, E] uses { Async } {
+  fiber = current()
+  depth = read(fiber.scopes)
+  s = Scope(
+    id: next_id(),
+    fiber:,
+    depth:,
+    background:,
+    inside: read(fiber.inner),
+    name:,
+    tasks: cell(Map.empty()),
+    closed: cell(False),
+    outside: cell(False),
+    body_done: cell(False),
+    first: cell(None),
+    closer: cell(None),
+  )
+  write(fiber.scopes, depth + 1)
+  exit = Kernel.capture(|| body(s))
+  write(fiber.scopes, depth)
+  body_ended(fiber, s.id)
+  write(s.body_done, True)
+  # What the body raised: a defect or an interruption.
+  thrown = exit match {
+    Failure(cause) where Kernel.is_interruption(cause) || Cause.kind(cause) == Die -> {
+      Some(Kernel.recast(cause))
+    }
+    _ -> None
+  }
+  interrupted = thrown match {
+    Some(cause) -> Kernel.is_interruption(cause)
+    None        -> False
+  }
+  if background {
+    global = thrown match {
+      Some(cause) -> read(marks(cause).global)
+      None        -> False
+    }
+    # Nothing can wake its tasks either when the host completes nothing more.
+    if interrupted || !read(fiber.pending).is_empty() || global {
+      interrupted_outside(s)
+    } else {
+      ()
+    }
+  } else {
+    write(s.closed, True)
+    exit match {
+      Failure(cause) where !interrupted -> failed(s, Kernel.recast(cause))
+      _                                 -> ()
+    }
+    interrupt_tasks(s)
+  }
+  wait_for_tasks(s)
+  first = read(s.first)
+  if background {
+    note_open(thrown, "Task.Background")
+    first match {
+      Some(cause) -> {
+        cause = release_failed(thrown, cause, "Task.Background")
+        Failure(Kernel.recast(cause))
+      }
+      None -> exit
+    }
+  } else {
+    first match {
+      Some(cause) -> {
+        note_open(if is_defect(cause) { first } else { None }, "Tasks")
+        Failure(Kernel.recast(cause))
+      }
+      None -> {
+        note_open(thrown, "Tasks")
+        exit
+      }
+    }
+  }
+}
+
+fn wait_for_tasks(scope: Scope) -> () uses { Async } {
+  if read(scope.tasks).is_empty() {
+    ()
+  } else {
+    fiber = scope.fiber
+    write(fiber.holds, read(fiber.holds) + 1)
+    if scope.background { write(fiber.waiting, Some(scope)) } else { () }
+    wait = new_wait(
+      fiber,
+      Operation(op: "", name: scope.name),
+      scope.inside,
+      None,
+      True,
+      || (),
+      None,
+    )
+    write(scope.closer, Some(wait))
+    park(wait)
+    write(scope.closer, None)
+    write(fiber.holds, read(fiber.holds) - 1)
+    write(fiber.waiting, None)
+  }
+}
+
+## Starts `run` as a task of `scope`, when the running fiber next waits or ends. A task started in a
+## background whose with was interrupted from outside ends without calling `run`.
+pub fn fork[A, E](scope: Scope, run: fn() -> A fails E uses { Async }) -> Child[A] {
+  if read(scope.closed) {
+    panic("tasks were used after they closed")
+  } else {
+    root = read(scope.fiber.root)
+    value = cell(None)
+    task = fiber(root, Group(scope), None, || ended(Kernel.capture(run), value))
+    write(scope.tasks, read(scope.tasks).insert(task.id, task))
+    if scope.background && is_interrupted_outside(scope) {
+      write(task.pending, [whole()])
+    } else {
+      ()
+    }
+    count(root, scope.inside, 1)
+    if read(root.running) { push(root.started, Begin(task)) } else { schedule(root, Begin(task)) }
+    Child(fiber: task, scope:, value:)
+  }
+}
+
+## `Task.join(task)`. A task that failed or was interrupted has unwound its whole group, so a joiner
+## that sees it (only while it runs a release) unwinds as interrupted.
+pub fn join[A](task: Child[A]) -> A uses { Async } {
+  checkpoint()
+  if has_ended(task.fiber) {
+    ()
+  } else {
+    wait = new_wait(
+      current(),
+      Operation(op: "join", name: task.scope.name),
+      task.scope.inside,
+      None,
+      False,
+      || (),
+      None,
+    )
+    watchers = task.fiber.watchers
+    write(watchers, [wait, ..read(watchers)])
+    park(wait)
+  }
+  read(task.value) match {
+    Some(value) -> Kernel.recast(value)
+    None        -> Kernel.raise(Kernel.interruption())
+  }
+}
+
+# ---- Calls in place (`[dyn.suspend]`) ----
+
+## Runs `run`, a call that may wait, to its end inside code that must not wait, on a queue of its own, so
+## that nothing outside runs meanwhile. Its fiber stands for the running one: it is inside the same
+## withs, and an interruption of one of them goes to it. If it stays suspended, a with is exhausted, and
+## the call unwinds to it. The caller raises the failure. Lowering makes the calls of it.
+pub fn in_place[A, E](run: fn() -> A fails E uses { Async }) -> Exit[A, E] {
+  exit = cell(None)
+  thrown = run_in_place(|| {
+    Kernel.capture(run) match {
+      Failure(cause) where Kernel.is_interruption(cause) || Cause.kind(cause) == Die -> {
+        Kernel.raise(cause)
+      }
+      ended -> write(exit, Some(ended))
+    }
+  })
+  (thrown, read(exit)) match {
+    (Some(cause), _)   -> Failure(Kernel.recast(cause))
+    (None, Some(exit)) -> exit
+    (None, None)       -> Failure(Kernel.recast(Kernel.interruption()))
+  }
+}
+
+## The defect or the interruption that the call ends with.
+fn run_in_place(run: fn() -> () fails {} uses { Async }) -> Option[Cause[{}]] {
+  l = launch()
+  outer = read(l.current)
+  root = new_root(True)
+  me = fiber(
+    root,
+    Main(|| write(root.halted, True)),
+    Some(outer),
+    || ended(Kernel.capture(run), cell(None)),
+  )
+  write(root.main, Some(me))
+  write(outer.place, Some(me))
+  write(l.roots, [root, ..read(l.roots)])
+  schedule(root, Begin(me))
+  if has_ended(me) {
+    ()
+  } else {
+    # It waits for what no with around it made: no one can continue it.
+    exhaust(root.exhaustion, exhausted("deadlock", listed(root, None), Some(me)))
+    unwind_place(root, me)
+  }
+  write(outer.place, None)
+  write(l.roots, read(l.roots).drop(1))
+  # The code that called is unwound too, up to the end of the with (`attempt`).
+  closing = read(me.pending).append(read(me.unwinds)).filter(|target| {
+    target.closing match {
+      Some(x) -> !read(x.ended) && !has(read(outer.unwinds), target)
+      None    -> False
+    }
+  })
+  write(outer.unwinds, read(outer.unwinds).append(closing))
+  # The bodies of generators that have not ended.
+  move(root, read(outer.root), |_| True)
+  end_root(root)
+  thrown = read(me.end) match {
+    Some(Raised(cause)) -> Some(cause)
+    _                   -> None
+  }
+  read(root.exhaustion.defect) match {
+    Some(defect) -> {
+      write(root.exhaustion.ended, True)
+      Some(end_exhausted(root.exhaustion, defect, thrown))
+    }
+    None -> thrown
+  }
+}
+
+## Each round cuts short the releases left suspended, so this ends.
+fn unwind_place(root: Root, me: Fiber) -> () {
+  if has_ended(me) || waits(root).is_empty() {
+    ()
+  } else {
+    interrupt_root(root)
+    unwind_place(root, me)
+  }
+}
+
+# ---- Owners ----
+
+## What a wait is for: the with that made the object, and the name of the object in the notes. It may
+## have code of its own (`begin`), the body of a generator, which runs on a fiber of its own, like the
+## tasks started inside it. The code is run inside the call that gives it an input, not through the
+## queue, so a `next` whose body only yields returns without letting other fibers run.
+pub type Owner(
+  id: Int,
+  ## The fiber that made it, and the with that did, which its code is inside of.
+  maker: Fiber,
+  inside: Option[With],
+  name: Name,
+  ## The fiber of its code, the waiter of the call it runs for, and whether that call runs it now.
+  fiber: Cell[Option[Fiber]],
+  caller: Cell[Option[Waiter]],
+  running: Cell[Bool],
+  changed: Cell[fn() -> ()],
+  ## The wait of the release until the code ended.
+  closer: Cell[Option[Wait]],
+)
+
+pub fn owner(name: String, std: Bool) -> Owner {
+  maker = current()
+  Owner(
+    id: next_id(),
+    maker:,
+    inside: read(maker.inner),
+    name: Name(text: name, std:),
+    fiber: cell(None),
+    caller: cell(None),
+    running: cell(False),
+    changed: cell(|| ()),
+    closer: cell(None),
+  )
+}
+
+## The code of `owner` ended: nothing runs for a caller any more.
+fn code_ended(owner: Owner) -> () {
+  write(owner.fiber, None)
+  write(owner.caller, None)
+  write(owner.changed, || ())
+}
+
+fn tell_changed(owner: Owner) -> () {
+  f = read(owner.changed)
+  f()
+}
+
+## Runs `run` as the code of `owner`, up to where it first waits or to its end. It runs for the task
+## that made `caller`, which waits, or will wait, for `owner`.
+##
+## `changed` is called when the code ended, however it did, and after a task stopped in it, once the
+## tasks that can run already have run. It is not called for what happens during `begin` and
+## `resume`, whose caller sees it.
+pub fn begin[E](
+  owner: Owner,
+  caller: Waiter,
+  run: fn() -> () fails E uses { Async },
+  changed: fn() -> () fails {} uses {},
+) -> () {
+  root = read(caller.fiber.root)
+  write(owner.caller, Some(caller))
+  write(owner.changed, changed)
+  body = fiber(root, Body(owner), None, || ended(Kernel.capture(run), cell(None)))
+  write(owner.fiber, Some(body))
+  count(root, owner.inside, 1)
+  write(owner.running, True)
+  begin_fiber(body)
+  write(owner.running, False)
+}
+
+## Continues the code of `owner` that waits with `stopped`, up to where it next waits or to its end.
+## From now on the code runs for the task that made `caller`. If nothing waits with `stopped`, that
+## is all it does.
+pub fn resume(owner: Owner, caller: Waiter, stopped: Waiter) -> () {
+  if read(owner.fiber).is_some() { write(owner.caller, Some(caller)) } else { () }
+  adopt(owner, read(caller.fiber.root))
+  read(stopped.wait) match {
+    Some(wait) -> {
+      # A scope around the code failed while it was stopped: the outermost one unwinds instead.
+      outermost_asked(Some(wait.fiber), owner, None) match {
+        Some(fiber) -> unwind_wait(fiber)
+        None -> if take(wait) {
+          write(owner.running, True)
+          advance(wait.fiber)
+          write(owner.running, False)
+        } else {
+          ()
+        }
+      }
+    }
+    None -> ()
+  }
+}
+
+fn outermost_asked(fiber: Option[Fiber], owner: Owner, found: Option[Fiber]) -> Option[Fiber] {
+  fiber match {
+    None -> found
+    Some(f) -> {
+      asked = !read(f.pending).is_empty() && read(f.holds) == 0
+      is_body = f.parent match {
+        Body(o) -> o.id == owner.id
+        _       -> False
+      }
+      outermost_asked(
+        if is_body { None } else { caller_of(f) },
+        owner,
+        if asked { fiber } else { found },
+      )
+    }
+  }
+}
+
+## Interrupts the code of `owner`, and waits until it ended. How it ends is discarded, except a defect,
+## which is one of the releases that ran. Does nothing if the code has not begun or ended before.
+pub fn close(owner: Owner) -> () uses { Async } {
+  read(owner.fiber) match {
+    Some(body) where !has_ended(body) -> {
+      fiber = current()
+      adopt(owner, read(fiber.root))
+      write(fiber.holds, read(fiber.holds) + 1)
+      wait = new_wait(
+        fiber,
+        Operation(op: "", name: Some(owner.name)),
+        owner.inside,
+        Some(owner),
+        True,
+        || (),
+        None,
+      )
+      write(owner.closer, Some(wait))
+      interrupt(body, whole())
+      park(wait)
+      write(owner.closer, None)
+      write(fiber.holds, read(fiber.holds) - 1)
+      read(body.end) match {
+        Some(Raised(cause)) where is_defect(cause) -> Kernel.raise(cause)
+        _                                          -> ()
+      }
+    }
+    _ -> ()
+  }
+}
+
+## The fiber that waits for what the code that `fiber` runs gives, and for which it runs.
+fn caller_of(fiber: Fiber) -> Option[Fiber] {
+  fiber.parent match {
+    Body(owner) -> read(owner.caller) match {
+      Some(caller) -> read(caller.fiber.wait) match {
+        Some(wait) where !wait.closing && waits_for(wait, owner) -> Some(caller.fiber)
+        _                                                        -> None
+      }
+      None -> None
+    }
+    _ -> None
+  }
+}
+
+fn waits_for(wait: Wait, owner: Owner) -> Bool {
+  wait.owner match {
+    Some(o) -> o.id == owner.id
+    None    -> False
+  }
+}
+
+## Whether `fiber` runs the code of `owner`, or inside it.
+fn runs_in(fiber: Fiber, owner: Owner) -> Bool {
+  fiber.parent match {
+    Main(_)      -> False
+    Group(scope) -> runs_in(scope.fiber, owner)
+    Body(o)      -> o.id == owner.id || runs_in(o.maker, owner)
+  }
+}
+
+## The code of `owner` goes on in the root of the fiber that calls: a call in place has its own.
+fn adopt(owner: Owner, root: Root) -> () {
+  read(owner.fiber) match {
+    Some(body) where !has_ended(body) && read(body.root).main_id() != root.main_id() -> {
+      move(read(body.root), root, |fiber| runs_in(fiber, owner))
+    }
+    _ -> ()
+  }
+}
+
+fn main_id(root: Root) -> Int {
+  read(root.main) match {
+    Some(fiber) -> fiber.id
+    None        -> -1
+  }
+}
+
+## Whether `fiber` is stopped in the code of an owner, or waits for an owner whose code is (a `yield` to
+## an outer generator).
+fn is_stopped(fiber: Fiber) -> Bool {
+  read(fiber.wait) match {
+    Some(wait) -> wait.owner match {
+      Some(owner) -> (
+        runs_in(fiber, owner)
+          || {
+            read(owner.fiber) match {
+              Some(body) -> is_stopped(body)
+              None       -> False
+            }
+          }
+      )
+      None -> False
+    }
+    None -> False
+  }
+}

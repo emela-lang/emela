@@ -26,7 +26,7 @@ effect Probe {
 
 handler Fixed: Counter + Slow {
   fn next() { 1 }
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 handler Holder(c: use Counter): Probe {
@@ -36,7 +36,7 @@ handler Holder(c: use Counter): Probe {
 
 handler Waiter(s: use Slow): Slow {
   init(s: use Slow) { Self(s:) }
-  suspend fn wait(resume) { resume(self.s.wait()) }
+  fn wait() { self.s.wait() }
 }
 
 fn on_click[R: Immediate](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
@@ -226,8 +226,7 @@ fn layered(c: use Counter) { with App(c:) { 0 } }
 
 /// The body of an fn operation must not suspend (E4303). A capability of a field is in the R of
 /// a with that opens a handler with it, and in the R of a fn it is passed to, so both count as
-/// its effect, also after resume (E4305); so does a second field after one whose effect is
-/// Immediate. With only Immediate
+/// its effect; so does a second field after one whose effect is Immediate. With only Immediate
 /// effects in R, the body may call an operation that is a suspend fn (`OnlyImmediate`).
 #[test]
 fn operation_bodies_that_suspend() {
@@ -249,14 +248,6 @@ handler Opens(s: use Slow): Probe {
 handler Passes(s: use Slow): Probe {
   init(s: use Slow) { Self(s:) }
   fn get() { waits(self.s) + waits_inside(self.s) }
-}
-
-handler AfterResume(s: use Slow): Slow {
-  init(s: use Slow) { Self(s:) }
-  suspend fn wait(resume) {
-    resume(1)
-    _ = waits(self.s)
-  }
 }
 
 handler Second(c: use Counter, s: use Slow): Probe {
@@ -370,7 +361,7 @@ fn members_opened_by_items() {
         "{SOURCES}{}",
         r#"
 handler Steady: Slow {
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 fn named(s: use Slow) { with x = Sources.Open(s, 1) { 0 } }
@@ -525,7 +516,7 @@ handler OnlyArgument(s: use Slow): Probe {
 }
 
 handler Steady: Slow {
-  suspend fn wait(resume) { resume(1) }
+  fn wait() { 1 }
 }
 
 fn click() -> Int uses { Quick } {
@@ -748,8 +739,8 @@ fn made(c: use Counter) {
 /// A capability inside the value of a field (a tuple, a field of a type) is held in the field
 /// too, with its own effects: a call of a suspend fn of it is E4303 in an fn operation, though not
 /// one of a capability next to it whose effect is Immediate (`Beside`). In release, such a call
-/// makes Async a requirement (`[effect.use]`), also through a pattern (`closing_tuple`,
-/// `closing_match`).
+/// adds nothing beside the capability, and makes a with of the handler one that may suspend, also
+/// through a pattern (E4303 for each with in `Opens`, `[effect.decl]`).
 #[test]
 fn capabilities_inside_the_value_of_a_field() {
     insta::assert_snapshot!(run(r#"
@@ -803,5 +794,16 @@ fn closing_box(b: Box) { with ClosingBox(b:) { 0 } }
 fn closing_tuple(c: use Counter, s: use Slow) { with ClosingTuple(p: (c, s)) { 0 } }
 
 fn closing_match(b: Box) { with ClosingMatch(b:) { 0 } }
+
+# Leaving each with waits in the release, so the operation may suspend (`[effect.decl]`).
+handler Opens(b: Box, c: use Counter, s: use Slow): Probe {
+  init(b: Box, c: use Counter, s: use Slow) { Self(b:, c:, s:) }
+  fn get() {
+    x = with ClosingBox(b: self.b) { 0 }
+    y = with ClosingTuple(p: (self.c, self.s)) { 0 }
+    z = with ClosingMatch(b: self.b) { 0 }
+    x + y + z
+  }
+}
 "#));
 }

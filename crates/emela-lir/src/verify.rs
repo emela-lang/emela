@@ -116,8 +116,8 @@ pub enum ErrorKind {
     /// A suspension edge where it does not belong (Heap IR from `Stage::StateMachines`): a value
     /// of a suspending function that may suspend without one, one on a value that cannot suspend
     /// or in a function that does not suspend, two edges with the same state, a saved set that
-    /// misses a variable needed after the value, or a fairness yield outside a suspending
-    /// function.
+    /// misses a variable needed after the value, or a [`RuntimeOp::Point`] outside a
+    /// suspending function.
     SuspendEdge,
     /// References that do not balance (Heap IR at `Stage::RefCounted`): a reference consumed or
     /// dropped that is not owned, a borrowed use without a reference, references left at the end
@@ -1221,29 +1221,10 @@ impl Checker<'_> {
                 }
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
-                    FiberOp::Fork
-                    | FiberOp::Deferred
-                    | FiberOp::Poll
-                    | FiberOp::CauseToString
-                    | FiberOp::Semaphore
-                    | FiberOp::Queue
-                    | FiberOp::Take
-                    | FiberOp::QueuePoll => Expect::Exactly(Repr::Ref),
-                    FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
+                    FiberOp::CauseToString => Expect::Exactly(Repr::Ref),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::Complete
-                    | FiberOp::TryAcquire
-                    | FiberOp::Offer
-                    | FiberOp::TryOffer
-                    | FiberOp::Available
-                    | FiberOp::Size => Expect::Exactly(Repr::I32),
-                    FiberOp::CauseRaise { .. }
-                    | FiberOp::Acquire
-                    | FiberOp::Release
-                    | FiberOp::Close => Expect::Exactly(Repr::Void),
-                    FiberOp::Scope { .. } | FiberOp::Join | FiberOp::DeferredAwait => {
-                        Expect::Unknown
-                    }
+                    FiberOp::CauseRaise { .. } => Expect::Exactly(Repr::Void),
+                    FiberOp::Kernel(_) => Expect::Unknown,
                 }
             }
             Value::IsError { error, enum_id } | Value::AsError { error, enum_id } => {
@@ -1278,36 +1259,47 @@ impl Checker<'_> {
                     _ => Expect::Exactly(r),
                 }
             }
-            Value::Runtime { op, args } => match op.sig() {
-                Some((params, ret)) => {
-                    let expected: Vec<Option<Repr>> = params.iter().map(|&r| Some(r)).collect();
-                    self.args(args, &expected, &format!("runtime {}", op.name()));
-                    Expect::Exactly(ret)
-                }
-                // `concat` takes any number of strings; the lowering never makes one of fewer
-                // than two parts (two would be a plain `String.append`).
-                None => {
-                    if args.len() < 2 {
-                        self.error(
-                            ErrorKind::Arity,
-                            format!(
-                                "runtime {}: expected at least 2 arguments, found {}",
-                                op.name(),
-                                args.len()
-                            ),
-                        );
+            Value::Runtime { op, args } => {
+                match op {
+                    RuntimeOp::Release => {
+                        self.stage_at_most(Stage::ClosuresConverted, "the start of a release");
                     }
-                    for (i, a) in args.iter().enumerate() {
-                        let r = self.operand(a);
-                        self.expect(
-                            r,
-                            Repr::Ref,
-                            &format!("runtime {}: argument {i}", op.name()),
-                        );
+                    RuntimeOp::Released | RuntimeOp::ReleaseFailed | RuntimeOp::ReleaseRaised => {
+                        self.stage_at_least(Stage::DefectsExplicit, "the end of a release");
                     }
-                    Expect::Exactly(Repr::Ref)
+                    _ => {}
                 }
-            },
+                match op.sig() {
+                    Some((params, ret)) => {
+                        let expected: Vec<Option<Repr>> = params.iter().map(|&r| Some(r)).collect();
+                        self.args(args, &expected, &format!("runtime {}", op.name()));
+                        Expect::Exactly(ret)
+                    }
+                    // `concat` takes any number of strings; the lowering never makes one of fewer
+                    // than two parts (two would be a plain `String.append`).
+                    None => {
+                        if args.len() < 2 {
+                            self.error(
+                                ErrorKind::Arity,
+                                format!(
+                                    "runtime {}: expected at least 2 arguments, found {}",
+                                    op.name(),
+                                    args.len()
+                                ),
+                            );
+                        }
+                        for (i, a) in args.iter().enumerate() {
+                            let r = self.operand(a);
+                            self.expect(
+                                r,
+                                Repr::Ref,
+                                &format!("runtime {}: argument {i}", op.name()),
+                            );
+                        }
+                        Expect::Exactly(Repr::Ref)
+                    }
+                }
+            }
         }
     }
 
@@ -1342,23 +1334,23 @@ impl Checker<'_> {
     fn on_suspend(&mut self, value: &Value, edge: Option<&crate::ir::Suspend>) {
         let may = crate::heap::suspend::may_suspend(value);
         if let Value::Runtime {
-            op: RuntimeOp::Yield | RuntimeOp::YieldPerform,
+            op: RuntimeOp::Point,
             ..
         } = value
             && !self.f.suspends
         {
             self.error(
                 ErrorKind::SuspendEdge,
-                "a fairness yield in a function that does not suspend".into(),
+                "a suspension point in a function that does not suspend".into(),
             );
         }
         if self.stage < Stage::StateMachines {
             if let Value::Runtime {
-                op: RuntimeOp::Yield | RuntimeOp::YieldPerform,
+                op: RuntimeOp::Point,
                 ..
             } = value
             {
-                self.stage_at_least(Stage::StateMachines, "a fairness yield");
+                self.stage_at_least(Stage::StateMachines, "a suspension point");
             }
             if edge.is_some() {
                 self.error(

@@ -1346,7 +1346,7 @@ fn main() {
         "task_queue",
         include_str!("../../emela-codegen-c/tests/programs/task_queue.emel"),
     ),
-    // `[task.deferred]`, `[task.queue]`, `[task.semaphore]`: the built-in handlers as items of a
+    // `[task.queue]`, `[task.semaphore]`: the built-in handlers as items of a
     // with, Permits and TryPermits, their defects, and dbg of the capabilities.
     (
         "builtin_handlers",
@@ -1358,9 +1358,10 @@ fn main() {
         "task_background",
         include_str!("../../emela-codegen-c/tests/programs/task_background.emel"),
     ),
-    // `[task.background]`: a background does not close. Tasks start siblings after the body has
-    // ended and after a task failed, `on_failure` starts a task, and a task started after the with
-    // was interrupted from outside is interrupted before it starts running.
+    // `[task.background]`: a background does not close. Tasks open backgrounds of their own after
+    // the body has ended, the body starts tasks after a task failed, `on_failure` starts a task, and a
+    // task started after the with was interrupted from outside is interrupted before it starts
+    // running.
     (
         "task_background_open",
         include_str!("../../emela-codegen-c/tests/programs/task_background_open.emel"),
@@ -1741,12 +1742,6 @@ fn main() {
         "suspend_record_argument",
         include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
     ),
-    // A record and a tuple as results of a call through a function value that may suspend, where
-    // no function with that result does.
-    (
-        "suspend_value_record_result",
-        include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
-    ),
     // The capabilities in the fields of handlers are in R (`[type.rules]`).
     (
         "handler_field_capability",
@@ -1763,6 +1758,12 @@ fn main() {
     (
         "held_captures",
         include_str!("../../emela-codegen-c/tests/programs/held_captures.emel"),
+    ),
+    // A record and a tuple as results of a call through a function value that may suspend, where
+    // no function with that result does.
+    (
+        "suspend_value_record_result",
+        include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
     ),
 ];
 

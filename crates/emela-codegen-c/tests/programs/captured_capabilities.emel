@@ -95,7 +95,7 @@ fn opened() -> Int uses { Desk, Shelf } {
   }
 }
 
-fn main() -> () {
+fn main() -> () uses { Io } {
   with Base, Shelves {
     dbg((both(), layered(), item(), held(), opened()))
     ()

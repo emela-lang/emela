@@ -405,7 +405,7 @@ fn count(path: String) -> Int {
 /// `suspend`, and handler names show their dependencies.
 #[test]
 fn hover_shows_suspend_and_async() {
-    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nfn set_timeout(ms: Int, f: fn() -> ()) -> ()\n\nhandler JsClock: Clock {\n  suspend fn sleep(ms, resume) {\n    set_timeout(ms, || resume(()))\n  }\n}\n\nfn main() {\n  with JsClock { (use Clock).sleep(1) }\n}\n";
+    let src = "effect Clock {\n  suspend fn sleep(ms: Int) -> ()\n}\n\n@external(js, \"setTimeout\")\nsuspend fn set_timeout(ms: Int) -> ()\n\nhandler JsClock: Clock {\n  fn sleep(ms) {\n    set_timeout(ms)\n  }\n}\n\nfn main() {\n  with JsClock { (use Clock).sleep(1) }\n}\n";
     let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
@@ -419,11 +419,6 @@ fn hover_shows_suspend_and_async() {
     assert_eq!(
         text(client.hover("/app/src/main.emel", 7, 10)),
         "```emela\nhandler JsClock: Clock\nuses { Async }\n```"
-    );
-    // `resume` takes the operation's return type and returns `()`.
-    assert_eq!(
-        text(client.hover("/app/src/main.emel", 8, 24)),
-        "```emela\nresume: fn(()) -> ()\n```"
     );
     assert_eq!(
         text(client.hover("/app/src/main.emel", 14, 31)),

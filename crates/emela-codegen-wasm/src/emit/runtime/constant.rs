@@ -11,10 +11,8 @@
 //! or 3 (the defect). References keep their own count: the cell owns one and each use gets a
 //! duplicate.
 //!
-//! The self-reference message has 1 in its `aux` word (bit 0; the bits above it are the location
-//! of a failed assert, see `defect`). The marker travels with the defect
-//! (`defect_take`, a release note and `defect_resume` all keep the string), unlike a global flag:
-//! nested cleanups can take and restore several defects.
+//! A self-reference's defect has 1 in its `aux` word (bit 0, see `defect`). The marker travels with the
+//! defect, unlike a global flag: nested cleanups can take and restore several defects.
 
 use super::*;
 
@@ -52,22 +50,27 @@ fn const_enter(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_const(3);
     ins.i32_eq();
     ins.if_(BlockType::Result(ValType::I32));
-    // Remembered defect: raise it; the cell keeps its own reference.
+    // Remembered defect: raise a copy, which may get notes.
     ins.local_get(0);
     ins.i32_load(mem(CONST_DEFECT, 4));
-    let raise = rt(b, "raise");
-    ins.call(raise);
+    let copy = rt(b, "defect_copy");
+    ins.call(copy);
+    let throw = rt(b, "throw");
+    ins.call(throw);
     ins.i32_const(1);
     ins.else_();
     ins.local_get(STATE);
     ins.i32_const(1);
     ins.i32_eq();
     ins.if_(BlockType::Result(ValType::I32));
-    // Self-reference: the message's `aux` marker keeps every const from wrapping or remembering
+    // Self-reference: the `aux` marker keeps every const from wrapping or remembering
     // it, even when a release adds a note during the unwind.
     ins.local_get(0);
     ins.i32_load(mem(CONST_SELF, 4));
-    ins.call(raise);
+    ins.i32_const(1);
+    let new = rt(b, "defect_new");
+    ins.call(new);
+    ins.call(throw);
     ins.i32_const(1);
     ins.else_();
     // Not evaluated yet: mark it and evaluate.
@@ -81,7 +84,7 @@ fn const_enter(b: &mut Builder, ins: &mut InstructionSink) {
 
 /// `(cell) -> ()`: after the body, remember its value or wrap and remember the pending defect.
 fn const_leave(b: &mut Builder, ins: &mut InstructionSink) {
-    const NEW: u32 = 1;
+    const OLD: u32 = 1;
     ins.global_get(G_DEFECT);
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
@@ -91,41 +94,41 @@ fn const_leave(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_store(mem(CONST_STATE, 4));
     ins.return_();
     ins.end();
-    // A self-reference is not remembered: it would be raised again on every reference anyway.
-    // The marker is the defect string's `aux` word (see the module comment).
+    // Neither an interruption nor a self-reference is remembered; the latter would be raised again on
+    // every reference anyway.
     ins.global_get(G_DEFECT);
     ins.i32_load(mem(4, 4));
     ins.i32_const(1);
     ins.i32_and();
+    ins.global_get(G_DEFECT);
+    let is_interrupted = rt(b, "is_interrupted");
+    ins.call(is_interrupted);
+    ins.i32_or();
     ins.if_(BlockType::Empty);
     ins.local_get(0);
     ins.i32_const(0);
     ins.i32_store(mem(CONST_STATE, 4));
     ins.return_();
     ins.end();
-    // `while evaluating const NAME: <defect>`, which becomes the remembered defect.
+    // `while evaluating const NAME: <defect>`, which the defect says from now on.
+    ins.global_get(G_DEFECT);
+    ins.i32_load(mem(DEFECT_MESSAGE, 4));
+    ins.local_set(OLD);
+    ins.global_get(G_DEFECT);
     ins.local_get(0);
     ins.i32_load(mem(CONST_PREFIX, 4));
-    ins.global_get(G_DEFECT);
+    ins.local_get(OLD);
     let append = rt(b, "str_append");
     ins.call(append);
-    ins.local_set(NEW);
-    // The remembered defect keeps the location of a failed assert (`aux`).
-    ins.local_get(NEW);
-    ins.global_get(G_DEFECT);
-    ins.i32_load(mem(4, 4));
-    ins.i32_store(mem(4, 4));
-    ins.global_get(G_DEFECT);
+    ins.i32_store(mem(DEFECT_MESSAGE, 4));
+    ins.local_get(OLD);
     let drop = rt(b, "drop");
     ins.call(drop);
-    ins.local_get(NEW);
-    ins.global_set(G_DEFECT);
-    // The cell keeps its own reference.
-    ins.local_get(NEW);
-    let dup = rt(b, "dup");
-    ins.call(dup);
+    // The remembered defect is not the raised one, which may get notes.
     ins.local_get(0);
-    ins.local_get(NEW);
+    ins.global_get(G_DEFECT);
+    let copy = rt(b, "defect_copy");
+    ins.call(copy);
     ins.i32_store(mem(CONST_DEFECT, 4));
     ins.local_get(0);
     ins.i32_const(3);

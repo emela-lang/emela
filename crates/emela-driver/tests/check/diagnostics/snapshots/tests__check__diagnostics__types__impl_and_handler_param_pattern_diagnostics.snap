@@ -57,21 +57,12 @@ error[E3108]: refutable pattern in binding: pattern `(_, _)` not covered
    = help: use `match` to handle the other cases
 
 error[E3001]: type mismatch: expected `String`, found `Int`
-    ╭─[ main.emel:32:23 ]
+    ╭─[ main.emel:32:15 ]
     │
- 32 │   suspend fn get(key: Int, resume: fn(String) -> ()) { () }
-    │                       ─┬─  
-    │                        ╰─── 
+ 32 │   fn get(key: Int) { 0 }
+    │               ─┬─  
+    │                ╰─── 
 ────╯
-
-error[E3001]: type mismatch: expected `fn(Int) -> ()`, found `fn(String) -> ()`
-    ╭─[ main.emel:32:36 ]
-    │
- 32 │   suspend fn get(key: Int, resume: fn(String) -> ()) { () }
-    │                                    ────────┬───────  
-    │                                            ╰───────── 
-────╯
-   = note: the mismatch is between `Int` and `String`
 
 error[E3101]: wrong number of parameters: operation `put` takes 1, found 2
     ╭─[ main.emel:36:6 ]
@@ -81,12 +72,12 @@ error[E3101]: wrong number of parameters: operation `put` takes 1, found 2
     │       ╰─── 
 ────╯
 
-error[E3101]: wrong number of parameters: operation `get` takes 2, found 1
-    ╭─[ main.emel:37:14 ]
+error[E3101]: wrong number of parameters: operation `get` takes 1, found 0
+    ╭─[ main.emel:37:6 ]
     │
- 37 │   suspend fn get(_) { () }
-    │              ─┬─  
-    │               ╰─── 
+ 37 │   fn get() { 0 }
+    │      ─┬─  
+    │       ╰─── 
 ────╯
 
-10 errors
+9 errors

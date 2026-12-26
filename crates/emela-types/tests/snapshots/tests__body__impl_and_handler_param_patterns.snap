@@ -1,7 +1,8 @@
 ---
 source: crates/emela-types/tests/body.rs
-expression: "run(r#\"\ntype User(id: Int, name: String)\n\ntrait Merge {\n  fn merge(self, pair: (Int, Bool), user: User, extra: Option[Int]) -> Int\n}\n\nimpl User: Merge {\n  fn merge(self, (n, _), User(id:, ..), _) { n + id }\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (n, True), u, Some(x)) { n + x }\n}\n\neffect Kv {\n  fn insert(entry: (String, Int), m: Int) -> Int\n  suspend fn get(key: String) -> Int\n}\n\nhandler Store: Kv {\n  fn insert((_, value), _) { value }\n  suspend fn get(_, _) { () }\n}\n\nhandler Partial: Kv {\n  fn insert((_, 0), m) { m }\n  suspend fn get(_, resume) { resume(1) }\n}\n\"#)"
+expression: "run(r#\"\ntype User(id: Int, name: String)\n\ntrait Merge {\n  fn merge(self, pair: (Int, Bool), user: User, extra: Option[Int]) -> Int\n}\n\nimpl User: Merge {\n  fn merge(self, (n, _), User(id:, ..), _) { n + id }\n}\n\ntype Box(n: Int)\n\nimpl Box: Merge {\n  fn merge(self, (n, True), u, Some(x)) { n + x }\n}\n\neffect Kv {\n  fn insert(entry: (String, Int), m: Int) -> Int\n  suspend fn get(key: String) -> Int\n}\n\nhandler Store: Kv {\n  fn insert((_, value), _) { value }\n  suspend fn get(_, _) { () }\n}\n\nhandler Partial: Kv {\n  fn insert((_, 0), m) { m }\n  fn get(_) { 1 }\n}\n\"#)"
 ---
 `(n, True)` refutable pattern in binding: (_, False) not covered
 `Some(x)` refutable pattern in binding: None not covered
+`get` SuspendImpl { op: "get", takes_resume: true }
 `(_, 0)` refutable pattern in binding: (_, _) not covered

@@ -1,0 +1,30 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"effect Wait {\n  suspend fn wait(ms: Int) -> Int\n  fn now(zone: Int) -> Int\n}\n\nhandler Outer(inner: use Wait): Wait {\n  init(inner: use Wait) { Self(inner:) }\n  suspend fn wait by self.inner.wait\n  fn now by |zone| self.inner.now(zone)\n}\n\ntype Id(value: Int)\n\nimpl Id: Show {\n  fn show by |id| id.value.show()\n}\n\nfn main() { () }\n\"#)"
+---
+error[E1101]: expected `(`: `by` after the name of a function is not supported yet
+   ╭─[ src/main.emel:9:10 ]
+   │
+ 9 │   fn now by |zone| self.inner.now(zone)
+   │          ───────────────┬──────────────  
+   │                         ╰──────────────── 
+───╯
+
+error[E1101]: expected `(`: `by` after the name of a function is not supported yet
+    ╭─[ src/main.emel:15:11 ]
+    │
+ 15 │   fn show by |id| id.value.show()
+    │           ───────────┬───────────  
+    │                      ╰───────────── 
+────╯
+
+error[E4017]: the implementation of `wait` cannot be written `suspend fn`
+   ╭─[ src/main.emel:8:14 ]
+   │
+ 8 │   suspend fn wait by self.inner.wait
+   │              ──┬─  
+   │                ╰─── 
+───╯
+   = help: write `fn wait`
+
+3 errors

@@ -39,7 +39,7 @@
 //!        lambda, operator, string literal, …) is not copied; an unused binding whose value is
 //!        not trivial (a division or remainder that may raise a defect, `fail`, `assert`, a call
 //!        that may have an effect or fail, …) stays. A variable whose top-level type is
-//!        `Handler`, `Evidence`, `Cell`, `FiberScope` or `Any` is not copied, because copying it
+//!        `Handler`, `Evidence`, `Cell` or `Any` is not copied, because copying it
 //!        would move its last drop and so when its finalizer runs; that site is counted in
 //!        `RuleStats::deopt`. A variable bound outside the `let`'s lambda is not copied either,
 //!        because its reads would become reads of a free variable; that site is counted in
@@ -306,13 +306,13 @@ fn is_refused_copy(m: &Module, value: &Expr, owners: &Owners, depth: u32) -> boo
 /// not move.
 ///
 /// `Handler` owns the handler value, `Evidence` the table it points at, `Cell` its contents,
-/// `FiberScope` the scope it opens, and `Any` is not tracked by a type at all. Dropping one of
+/// `Any` is not tracked by a type at all. Dropping one of
 /// them runs that finalizer, so the last drop of such a value is a point the pass keeps where it
 /// is (plan §3.1). The check reads the top-level type only; an aggregate's elements are not
 /// inspected (see the module docs).
 pub(in crate::opt) fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any
+        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }

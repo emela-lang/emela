@@ -49,6 +49,9 @@ pub const CONST_CYCLE: &str = "E2113";
 /// A variant written unqualified or qualified by its module, whose name is a variant of two or
 /// more enums of that module (`[module.resolution]`).
 pub const AMBIGUOUS_VARIANT: &str = "E2114";
+/// A name of the bundled std by its old name, or Deferred, which Queue replaces (`[task.group]`,
+/// `[task.queue]`).
+pub const RENAMED_IN_STD: &str = "E2115";
 pub const SHADOWED_BY_TYPE_PARAM: &str = "W2101";
 pub const SHADOWS_PRELUDE: &str = "W2102";
 
@@ -116,6 +119,8 @@ pub const AMBIGUOUS_METHOD: &str = "E3110";
 pub const LOOP_CALL_NOT_TAIL: &str = "E3111";
 /// The name of a loop expression written as a value (`[fn.loop]`).
 pub const LOOP_AS_VALUE: &str = "E3112";
+/// `break` outside a `for` (`[fn.for]`).
+pub const BREAK_OUTSIDE_FOR: &str = "E3113";
 pub const UNREACHABLE_MATCH_ARM: &str = "W3101";
 
 // E32xx: error types (E)
@@ -157,7 +162,6 @@ pub const DUPLICATE_HANDLER_OP: &str = "E4002";
 /// A handler for something a handler cannot implement: a host effect, External, a built-in
 /// effect, or a label (`[effect.host]`, spec 8.9).
 pub const UNIMPLEMENTABLE_BY_HANDLER: &str = "E4003";
-pub const SUSPEND_MISMATCH: &str = "E4004";
 pub const HANDLER_CTOR_OUTSIDE_INIT: &str = "E4005";
 pub const MISSING_INIT: &str = "E4006";
 pub const RELEASE_FAILS: &str = "E4007";
@@ -175,6 +179,11 @@ pub const HANDLER_NAME_AS_VALUE: &str = "E4014";
 /// `[effect.handler]`: a constructor pattern that names a handler. For an inner handler or a
 /// handler without a constructor; for the others from 0.30.
 pub const HANDLER_NAME_PATTERN: &str = "E4015";
+/// Yield in the R of a release (`[effect.handler]`).
+pub const RELEASE_YIELDS: &str = "E4016";
+/// `[effect.handler]`: an implementation of an operation written `suspend fn`, with or without the
+/// parameter `resume`.
+pub const SUSPEND_IMPL: &str = "E4017";
 /// `[effect.handler]`: until 0.30, what E4014 reports from 0.30.
 pub const DEPRECATED_HANDLER_NAME_AS_VALUE: &str = "W4001";
 /// `[effect.handler]`: until 0.30, what E4015 reports from 0.30.
@@ -207,7 +216,6 @@ pub const UNDECLARED_EFFECTS: &str = "E4301";
 pub const NOT_IMMEDIATE: &str = "E4302";
 pub const SUSPENDING_FN_OP: &str = "E4303";
 pub const SET_CONSTRAINT_ON_NON_EFFECT: &str = "E4304";
-pub const SUSPEND_AFTER_RESUME: &str = "E4305";
 
 // E44xx: capabilities
 pub const UNKNOWN_OPERATION: &str = "E4401";
@@ -218,6 +226,8 @@ pub const CAPABILITY_LEAK: &str = "E4405";
 pub const CAPABILITY_IN_OP_RESULT: &str = "E4406";
 pub const BOUND_TYPE_OUTSIDE_HANDLER: &str = "E4407";
 pub const CAPABILITY_ON_SET: &str = "E4408";
+/// The operation `join` of Tasks called through a capability (`[task.group]`).
+pub const JOIN_THROUGH_CAPABILITY: &str = "E4409";
 /// `[effect.use]`: `use E` written as an expression is deprecated.
 pub const DEPRECATED_USE: &str = "W4401";
 

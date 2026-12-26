@@ -28,10 +28,11 @@
 //!   (`runtime defect_take()`) and put back afterwards (`runtime defect_resume(d)`), so that the
 //!   calls in the cleanup can raise and detect their own defects; a defect raised by the cleanup
 //!   becomes a note of the first one (spec 14.4) and the unwinding goes on. A defect raised by the
-//!   cleanup on another way out replaces that way out. The cleanup is copied once per way out
+//!   cleanup on another way out replaces that way out. The runtime is told when a release ended or
+//!   raised one, and of which handler (`released`, `release_failed`, `release_raised`). The cleanup is copied once per way out
 //!   rather than gathering the ways out into one place with a variable telling which: copying is
 //!   simpler and gives a plainer shape after reference counting, and cleanups are small (a call
-//!   of the release and `retire`).
+//!   of the release).
 
 use emela_core::{Builtin, FiberOp, TypeId};
 use rustc_hash::FxHashMap;
@@ -88,10 +89,10 @@ pub(crate) fn may_defect(m: &Module, v: &Value) -> bool {
     }
 }
 
-/// Whether the runtime operation may raise a defect: a fairness yield delivers a pending
-/// interruption as one (spec 11.4).
+/// Whether the runtime operation may raise a defect: a suspension point delivers a pending
+/// interruption as one (`[task.interrupt]`).
 fn runtime_may_defect(op: RuntimeOp) -> bool {
-    matches!(op, RuntimeOp::Yield | RuntimeOp::YieldPerform)
+    matches!(op, RuntimeOp::Point)
 }
 
 /// Whether this call of the builtin may raise a defect: [`builtin_may_defect`], except that a
@@ -249,40 +250,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
 
 /// Whether the concurrency operation may raise a defect in the current fiber.
 pub fn fiber_may_defect(op: FiberOp) -> bool {
-    match op {
-        // A task's defect, a raised cause, a scope's body, or an interruption delivered while
-        // waiting.
-        FiberOp::Scope { .. }
-        | FiberOp::Join
-        | FiberOp::DeferredAwait
-        | FiberOp::CauseRaise { .. }
-        // A group used after it closed (`[task.group]`).
-        | FiberOp::Fork
-        // A Semaphore or Queue made with a bad size, permits asked for with a bad number, or a
-        // wait that is interrupted (`[task.semaphore]`, `[task.queue]`).
-        | FiberOp::Semaphore
-        | FiberOp::Queue
-        | FiberOp::Acquire
-        | FiberOp::TryAcquire
-        | FiberOp::Offer
-        | FiberOp::Take
-        // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
-        // defect while the fiber unwinds by one (spec 11.5).
-        | FiberOp::Attempt { .. } => true,
-        // A Deferred, Semaphore and Queue live as long as the with that made them, and the types
-        // keep them from leaving it, so using one cannot fail (`[task.deferred]`).
-        FiberOp::Deferred
-        | FiberOp::Complete
-        | FiberOp::Poll
-        | FiberOp::Available
-        | FiberOp::TryOffer
-        | FiberOp::QueuePoll
-        | FiberOp::Size
-        | FiberOp::Close
-        | FiberOp::CauseKind { .. }
-        | FiberOp::CauseToString
-        | FiberOp::Release => false,
-    }
+    // What `Capture` runs ends there, and so does what runs in other code.
+    matches!(op, FiberOp::CauseRaise { .. })
 }
 
 /// Whether an integer division or remainder needs a test for a zero divisor.
@@ -416,6 +385,18 @@ enum Encl {
     Protect(SeqId),
     /// A cleanup running on the way out with a defect, which was taken into this variable.
     Stash(VarId),
+    /// The release of a handler, running on the way out with the defect of the variable, if any. A
+    /// defect that leaves it is one of the release.
+    Release(Option<VarId>, ReleaseOf),
+}
+
+/// What the cleanup of a release says about it ([`RuntimeOp::Release`]).
+#[derive(Clone, Copy)]
+struct ReleaseOf {
+    /// The statement of the source function that names the handler.
+    name: StmtId,
+    /// Whether [`RuntimeOp::Hold`] follows.
+    hold: bool,
 }
 
 /// Rebuilds one function.
@@ -494,6 +475,7 @@ impl<'a> Explicit<'a> {
             match self.stack[i] {
                 Encl::Protect(cleanup) => {
                     let saved = self.stack.split_off(i);
+                    let release = self.release_of(cleanup);
                     if unwind {
                         let d = self.out.vars.alloc(VarData {
                             hint: "defect".into(),
@@ -508,14 +490,26 @@ impl<'a> Explicit<'a> {
                             },
                         );
                         stmts.push(take);
-                        self.stack.push(Encl::Stash(d));
+                        self.stack.push(match release {
+                            Some(r) => Encl::Release(Some(d), r),
+                            None => Encl::Stash(d),
+                        });
                         let block = self.cleanup(cleanup);
                         stmts.push(block);
                         self.stack.pop();
+                        if let Some(r) = release.filter(|r| r.hold) {
+                            let name = self.handler_name(r);
+                            self.runtime(stmts, RuntimeOp::Released, vec![d.into(), name]);
+                        }
                         self.runtime(stmts, RuntimeOp::DefectResume, vec![d.into()]);
                     } else {
+                        self.stack.extend(release.map(|r| Encl::Release(None, r)));
                         let block = self.cleanup(cleanup);
                         stmts.push(block);
+                        self.stack.truncate(i);
+                        if release.is_some_and(|r| r.hold) {
+                            self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
+                        }
                     }
                     self.stack.extend(saved);
                 }
@@ -523,7 +517,46 @@ impl<'a> Explicit<'a> {
                     debug_assert!(unwind, "only unwinding leaves a cleanup");
                     self.runtime(stmts, RuntimeOp::DefectResume, vec![d.into()]);
                 }
+                Encl::Release(d, r) => {
+                    debug_assert!(unwind, "only unwinding leaves a release");
+                    let name = self.handler_name(r);
+                    match d {
+                        Some(d) => {
+                            self.runtime(stmts, RuntimeOp::ReleaseFailed, vec![d.into(), name]);
+                        }
+                        None => self.runtime(stmts, RuntimeOp::ReleaseRaised, vec![name]),
+                    }
+                    if r.hold {
+                        self.runtime(stmts, RuntimeOp::Unhold, Vec::new());
+                    }
+                }
             }
+        }
+    }
+
+    /// The release that the cleanup of the source function is, if it is one.
+    fn release_of(&self, cleanup: SeqId) -> Option<ReleaseOf> {
+        let op = |s: Option<&StmtId>| match &self.src.stmts[*s?] {
+            Stmt::Let {
+                value: Value::Runtime { op, .. },
+                ..
+            } => Some(*op),
+            _ => None,
+        };
+        let stmts = &self.src.seqs[cleanup].stmts;
+        (op(stmts.first()) == Some(RuntimeOp::Release)).then(|| ReleaseOf {
+            name: stmts[0],
+            hold: op(stmts.get(1)) == Some(RuntimeOp::Hold),
+        })
+    }
+
+    fn handler_name(&mut self, r: ReleaseOf) -> Operand {
+        match &self.src.stmts[r.name] {
+            Stmt::Let {
+                value: Value::Runtime { args, .. },
+                ..
+            } => self.c.operand(&mut self.out, &args[0]),
+            _ => unreachable!("the statement that names a release"),
         }
     }
 
@@ -596,6 +629,14 @@ impl<'a> Explicit<'a> {
     fn stmt(&mut self, id: StmtId, stmts: &mut Vec<StmtId>) {
         let src = self.src;
         let stmt = match &src.stmts[id] {
+            Stmt::Let {
+                value:
+                    Value::Runtime {
+                        op: RuntimeOp::Release,
+                        ..
+                    },
+                ..
+            } => return,
             Stmt::Let { dst, value, .. } => {
                 if let Value::Prim { op, ty, args } = value
                     && needs_zero_test(*op, *ty, args)

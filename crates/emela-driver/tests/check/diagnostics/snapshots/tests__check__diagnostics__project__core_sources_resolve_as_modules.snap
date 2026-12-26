@@ -5,7 +5,7 @@ expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 error[E2002]: module name `String` is reserved
    ─[ src/string.emel ]
 
-error[E2201]: `@intrinsic` can only be used in the bundled core library
+error[E2201]: `@intrinsic` can only be used in the bundled sources
    ╭─[ src/main.emel:5:1 ]
    │
  5 │ @intrinsic

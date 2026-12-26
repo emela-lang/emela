@@ -57,7 +57,7 @@ layer App(t: Ticket) {
 
 fn call[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
 
-fn main() -> () {
+fn main() -> () uses { Io } {
   with o = Outside {
     t = o.issue()
     _ = dbg(with x = Named(t:) { x.label() })
@@ -71,4 +71,4 @@ fn main() -> () {
   }
 }
 
-handler Slows: Slow { suspend fn wait(resume) { resume(7) } }
+handler Slows: Slow { fn wait() { 7 } }

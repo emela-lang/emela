@@ -1,0 +1,166 @@
+# Code stopped at a `yield` waits for a `next` of the generator whose capability it used
+# (`[dyn.suspend]`).
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Done, Generator, Yield, Yielded}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Seq
+import Std.Task.{Tasks}
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+fn show(name: String, f: fn() -> Int uses { Io }) -> () uses { Io } {
+  say("-- #{name}")
+  Exit.attempt(f) match {
+    Success(n) -> say("#{n}")
+    Failure(c) -> say(Cause.to_string(c))
+  }
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> -1 } }
+
+effect Mark {
+  fn mark() -> ()
+}
+
+effect Put {
+  suspend fn put(n: Int) -> ()
+}
+
+handler ToOut(out: use Yield[Int, ()]): Put {
+  init(out: use Yield[Int, ()]) { Self(out:) }
+  fn put(n) { self.out.yield(n) }
+}
+
+## Reaches a `yield` in its release through another effect.
+handler PutsAtEnd(p: use Put, n: Int): Mark {
+  init(p: use Put, n: Int) { Self(p:, n:) }
+  fn mark() { () }
+  release {
+    say("release puts #{self.n}")
+    self.p.put(self.n)
+    say("put #{self.n}")
+  }
+}
+
+## The code of the inner generator yields to the outer one.
+fn through() -> Int uses { Io } {
+  with outer = Generator(|out, _: ()| {
+    with inner = Generator(|own, _: ()| {
+      own.yield(1)
+      out.yield(10)
+      own.yield(2)
+      out.yield(20)
+    }) {
+      out.yield(100)
+      loop go(sum: 0) {
+        inner.next(()) match {
+          Yielded(n) -> go(sum + n)
+          Done(_)    -> sum
+        }
+      }
+    }
+  }) {
+    loop go(sum: 0) {
+      outer.next(()) match {
+        Yielded(n) -> {
+          say("outer #{n}")
+          go(sum + n)
+        }
+        Done(n) -> sum + n
+      }
+    }
+  }
+}
+
+## Stopped at a `yield` of the outer one: the with that made the outer one is exhausted, not those of the
+## inner one, since only its body could call `next`.
+fn outer_exhausted() -> Int uses { Io } {
+  with (
+    q = Queue[Int](1),
+    outer = Generator(|out, _: ()| {
+      e = Exit.attempt(|| {
+        with d = Queue[Int](1), inner = Generator(|_: use Yield[Int, ()], _: ()| out.yield(1)) {
+          inner.next(())
+          take(d)
+        }
+      })
+      e match {
+        Success(_) -> say("not reached")
+        Failure(c) -> say("not reached either: #{Cause.to_string(c)}")
+      }
+    }),
+  ) {
+    _ = outer.next(())
+    take(q)
+  }
+}
+
+## The same while the inner one is exhausted itself: its with is, and the outer one goes on.
+fn inner_exhausted() -> Int uses { Io } {
+  with outer = Generator(|out, _: ()| {
+    e = Exit.attempt(|| {
+      with d = Queue[Int](1), inner = Generator(|own, _: ()| own.yield(1)) {
+        inner.next(())
+        take(d)
+      }
+    })
+    e match {
+      Success(_) -> say("not reached")
+      Failure(c) -> say("inside: #{Cause.to_string(c)}")
+    }
+    out.yield(1)
+  }) {
+    outer.next(()) match {
+      Yielded(n) -> n
+      Done(_)    -> 0
+    }
+  }
+}
+
+## The body runs to its end: the release gives its value to `next`.
+fn release_while_running() -> Int uses { Io } {
+  Seq.to_list(|out| {
+    with p = ToOut(out) {
+      with PutsAtEnd(p, 3) { out.yield(1) }
+    }
+  }).fold(0, |a, b| a * 10 + b)
+}
+
+## While the generator is being closed, no `next` comes.
+fn release_while_closing() -> Int uses { Io } {
+  for x <- |out| {
+    with p = ToOut(out) {
+      with PutsAtEnd(p, 3) { out.yield(1) }
+    }
+  } {
+    say("got #{x}")
+    break
+  }
+  1
+}
+
+## The same to a generator around the one that is closed: its `next` comes.
+fn release_to_outer() -> Int uses { Io } {
+  Seq.to_list(|out| {
+    with p = ToOut(out) {
+      for x <- |own| with PutsAtEnd(p, 3) { own.yield(1) } {
+        say("got #{x}")
+        break
+      }
+    }
+  }).fold(0, |a, b| a * 10 + b)
+}
+
+fn main() {
+  show("through", || through())
+  show("outer exhausted", || outer_exhausted())
+  show("inner exhausted", || inner_exhausted())
+  show("release while running", || release_while_running())
+  show("release while closing", || release_while_closing())
+  show("release to the outer one", || release_to_outer())
+}

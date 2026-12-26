@@ -16,7 +16,7 @@ effect Clock { suspend fn sleep(ms: Int) -> ()
      fn now() -> Instant }
 handler   FixedClock  :   Clock{
 init{Self()}
-  suspend fn sleep(ms,resume){resume(())}
+  fn sleep(ms){()}
 fn now(){Instant(0)}
 }
 layer AppTest{FixedClock,ConsoleLogger}

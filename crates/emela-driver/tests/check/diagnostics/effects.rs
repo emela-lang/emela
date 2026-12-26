@@ -183,17 +183,15 @@ fn suspend_diagnostics() {
   fn now() -> Int
 }
 
-@external(js, "setTimeout")
-fn set_timeout(ms: Int, f: fn() -> ()) -> ()
+@external(js, "./ffi.mjs", "sleep")
+suspend fn set_timeout(ms: Int) -> ()
 
 @external(js, "./ffi.mjs", "fetchText")
 suspend fn fetch_text(url: String) -> String
 
 handler SystemClock: Clock {
-  suspend fn sleep(ms, resume) {
-    set_timeout(ms, || resume(()))
-  }
-  suspend fn now(resume) { resume(0) }
+  fn sleep(ms) { set_timeout(ms) }
+  fn now() { 0 }
 }
 
 handler Runtime: Async {
@@ -777,7 +775,7 @@ effect Files {
 }
 
 handler Ticks: Clock {
-  suspend fn sleep(ms, resume) { resume(()) }
+  fn sleep(ms) { () }
 }
 
 layer App {
@@ -1333,7 +1331,7 @@ fn main() {
   with AppBase { () }
   with Disk, Files.Scratch { () }
   with Cell[Int] { () }
-  with tasks = Task.Group { () }
+  with tasks = Task.Tasks { () }
   with Cache by FakeKv { cached() }
   with FakeKv(1) { () }
   with AppBase(1) { () }
@@ -1436,51 +1434,10 @@ layer Missing {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
-/// A call that may suspend after resume in a suspend fn implementation (E4305,
-/// `[effect.handler]`): at the call, with a label at the resume it follows, which is a direct call
-/// or another use of resume (`[effect.async]`).
-#[test]
-fn suspend_after_resume() {
-    let main = "\
-effect Logger {
-  suspend fn info(msg: String) -> ()
-}
-
-effect Net {
-  suspend fn send(msg: String) -> ()
-}
-
-@external(js, \"setTimeout\")
-pure fn set_timeout(f: fn() -> () uses {}, ms: Int) -> ()
-
-handler RemoteLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    resume(())
-    net.send(msg)
-  }
-}
-
-handler LaterLog: Logger {
-  suspend fn info(msg, resume) {
-    net <- Net
-    set_timeout(|| resume(()), 0)
-    net.send(msg)
-  }
-}
-";
-    let analysis = check_files(
-        &[("app/Pome.toml", ""), ("app/src/main.emel", main)],
-        "app",
-        &mut Typecheck::default(),
-    );
-    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
-}
-
 /// The diagnostics of tasks (`[task]`, `[diag.list]`): importing `Std.Fiber` is E2004 with a help
 /// that names `Std.Task`; an effect that a task uses and that a with inside the body of its group
 /// provides is E4301 at the call of start, with the note and the help to provide it outside the
-/// group; a handler for TaskGroup or Spawn is E4003 naming the built-in handler that provides it.
+/// group; a handler for Tasks or Spawn is E4003 naming the built-in handler that provides it.
 #[test]
 fn task_diagnostics() {
     let mut frontend = Typecheck::default();
@@ -1498,7 +1455,7 @@ fn task_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Task.{Task, TaskGroup, Spawn}
+            r#"import Std.Task.{Task, Tasks, Spawn}
 
 type User(name: String)
 
@@ -1510,7 +1467,7 @@ handler PostgresUsers: Users {
   fn find(id) { User(name: "alice") }
 }
 
-handler MyGroup: TaskGroup[{}, {}] {
+handler MyGroup: Tasks[{}, {}] {
   fn start(f) { todo() }
 }
 
@@ -1519,7 +1476,7 @@ handler MySpawn: Spawn[{}, {}] {
 }
 
 fn main() {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1528,7 +1485,7 @@ fn main() {
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1711,7 +1668,7 @@ pub fn ping() -> fn() -> () uses { External, Io } { || host_log("ping") }
                 "app/src/main.emel",
                 r#"import Log
 import Std.State.{State}
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 fn host_log(s: String) -> ()
@@ -1758,7 +1715,7 @@ effect Spawn {
 ## The task runs in the group of `main`, outside the handlers of Main.
 handler Spawner: Spawn {
   fn spawn() {
-    tasks <- TaskGroup
+    tasks <- Tasks
     _ = tasks.start(|| host_log("task"))
   }
 }
@@ -1782,7 +1739,7 @@ fn from_factory() -> () uses {} {
 }
 
 fn main() -> () uses { Async } {
-  with Task.Group() {
+  with Tasks() {
     with Spawner {
       s <- Spawn
       s.spawn()
@@ -1816,7 +1773,7 @@ fn external_effect_allowed() {
             ("app/Pome.toml", ""),
             (
                 "app/src/log.emel",
-                r##"import Std.Task.{Task}
+                r##"import Std.Task.{Task, Tasks}
 
 @external(js, "./h.mjs", "hostLog")
 pub fn host_log(s: String) -> ()
@@ -1895,11 +1852,11 @@ pub effect Spawn {
 }
 
 pub handler Spawner: Spawn {
-  suspend fn spawn(resume) {
-    with tasks = Task.Group() {
+  fn spawn() {
+    with tasks = Tasks() {
       _ = tasks.start(|| host_log("task"))
     }
-    resume(())
+    ()
   }
 }
 "##,
@@ -1961,8 +1918,8 @@ fn handler_member_effect_diagnostics() {
     let analysis = check_files(
         &[(
             "home/main.emel",
-            r#"import Std.Deferred.{Deferred}
-import Std.Task.{TaskGroup}
+            r#"import Std.Queue.{Queue}
+import Std.Task.{Tasks}
 
 effect Query {
   fn query(sql: String) -> Int
@@ -1979,8 +1936,8 @@ effect Bad {
   handler OpenAsync(): Async
   handler OpenHost(): ProcessHost
   handler OpenExt(): External
-  handler OpenDef(): Deferred[Int]
-  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenDef(): Queue[Int]
+  handler OpenGroup(): Tasks[{}, {}]
   handler OpenMix(): Query + Audit
   handler OpenDup(): Query + Query
   handler OpenClash(): Query + Reader
@@ -2031,6 +1988,169 @@ fn no_with() {
 "#,
         )],
         "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// Leaving a group or a background waits for its tasks, so opening one in the body of an fn operation
+/// is a call that may suspend, reported as the release (E4303, `[effect.decl]`). It is accepted where
+/// the R of the body is Immediate, as for any other such call.
+#[test]
+fn fn_operation_opens_a_group() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+import Std.Task.{Tasks}
+
+effect Work {
+  fn run() -> Int
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> 0 } }
+
+handler Grouped(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with tasks = Tasks() {
+      tasks.start(|| take(self.q))
+      1
+    }
+  }
+}
+
+handler Backed(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| {
+        _ = take(self.q)
+      })
+      1
+    }
+  }
+}
+
+handler Alone: Work {
+  fn run() { with tasks = Tasks() { tasks.start(|| 1).join() } }
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A `with` in the body of an operation declared with fn opens a handler that waits for a task or a
+/// Queue it was given, in its release or its init: E4303 at the item, also when another handler or a
+/// layer is in between. One whose task ends inside the operation is accepted.
+#[test]
+fn fn_operation_opens_a_handler_that_waits() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler Outer(task: Task[Int], q: use Queue[Int]): Total {
+  init(task: Task[Int], q: use Queue[Int]) { Self(task:, q:) }
+  fn total() {
+    a = with AtRelease(task: self.task) { 1 }
+    b = with Drains(q: self.q) { 1 }
+    c = with AtInit(self.q) { 1 }
+    d = with Nested(q: self.q) { 1 }
+    e = with Layered(self.q) { 1 }
+    a + b + c + d + e
+  }
+}
+
+handler InPlace: Total {
+  fn total() {
+    with tasks = Tasks() {
+      with AtRelease(task: tasks.start(|| 1)) { 1 }
+    }
+  }
+}
+
+handler AtRelease(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { _ = self.task.join() }
+  fn total() { 1 }
+}
+
+handler Drains(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { _ = self.q.take() escape { QueueClosed -> 0 } }
+  fn total() { 1 }
+}
+
+handler AtInit(n: Int): Total {
+  init(q: use Queue[Int]) { Self(n: q.take() escape { QueueClosed -> 0 }) }
+  fn total() { self.n }
+}
+
+handler Nested(q: use Queue[Int]): Total {
+  init(q: use Queue[Int]) { Self(q:) }
+  release { with Drains(q: self.q) { () } }
+  fn total() { 1 }
+}
+
+layer Layered(q: use Queue[Int]) { Drains(q:) }
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// The old names of `Tasks`, `poll` and `Std.Deferred` (E2115), and join through a capability
+/// (E4409), as the user sees them.
+#[test]
+fn old_names_of_std() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[
+            ("app/Pome.toml", ""),
+            (
+                "app/src/main.emel",
+                r#"import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
+import Std.Task
+import Std.Task.{TaskGroup}
+
+fn through(tasks: use TaskGroup[{}, {}]) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn main() {
+  with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group() {
+    d.complete(1)
+    q.try_offer(through(tasks))
+    q.poll()
+    ()
+  }
+}
+"#,
+            ),
+        ],
+        "app",
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
@@ -2142,10 +2262,7 @@ effect IntSink {
 handler IntQueueSink(queue: use Queue[Int]): IntSink {
   init(queue: use Queue[Int]) { Self(queue:) }
 
-  suspend fn put_int(message, resume) {
-    self.queue.offer(message)
-    resume(())
-  }
+  fn put_int(message) { self.queue.offer(message) }
 }
 
 effect Run {

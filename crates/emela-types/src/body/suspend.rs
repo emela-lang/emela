@@ -4,11 +4,6 @@
 //! its R (an effect with a suspend fn, or Async); whether an operation suspends is read from its
 //! declaration (`OpItem::sig.is_suspend` in the HIR).
 //!
-//! - If the body of a suspend fn implementation uses `resume` in any way other than calling it
-//!   directly (`resume(v)`), resume is assumed to be callable later (spec 8.7). This is decided
-//!   syntactically. References inside a lambda do not count as direct calls even if they look
-//!   like one, since the closure captured `resume`. Async is added to that operation body's R
-//!   (making it a handler dependency).
 //! - When a definition with a type parameter bounded by `R: Immediate` is referenced, the
 //!   instantiating set is recorded and checked for Immediate after sets are solved: each effect
 //!   must have no suspend fn and not be Async, and each set type parameter must have an
@@ -25,14 +20,11 @@
 //!   `@external suspend fn`, and by the callee type's R (not Immediate) for functions and
 //!   function values.
 
-use emela_resolve::hir::{
-    BinaryOp, DefId, ExprId, ExprKind, Item, LocalId, Program, Res, Span, Stmt, StrPart, WithItem,
-};
+use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, LocalKind, Res, Span, WithItem};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, ImmediateObligation};
-use crate::decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
-use crate::decl::signature::Signatures;
+use super::{BodyInfer, ImmediateObligation, NonSuspendingBody, WaitingPart};
+use crate::decl::lower::{is_immediate_effect, is_immediate_param};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, PureSource, SuspendingCall};
 use crate::ty::{CapElem, IMMEDIATE, PURE, Row, RowElem, Tag, Ty, TyParam, cap_param_name};
 
@@ -234,7 +226,7 @@ impl BodyInfer<'_> {
                     }
                     // So does a capability in a field of the handler.
                     e if self.field_set(fields, e).is_some() => {
-                        for effect in self.deciding_effects(fields, e) {
+                        for effect in self.deciding_effects(fields.map(SetsOf::Fields), e) {
                             let name = &program.defs[effect.def].name;
                             if !is_immediate_effect(program, effect.def) && !effects.contains(name)
                             {
@@ -271,6 +263,25 @@ impl BodyInfer<'_> {
     }
 }
 
+/// The capability sets that `Bound(i)` names in a part of a handler.
+#[derive(Clone, Copy)]
+pub(super) enum SetsOf {
+    /// Those of its fields: an operation body, the release.
+    Fields(DefId),
+    /// Those of the parameters of its init.
+    Init(DefId),
+}
+
+impl SetsOf {
+    fn part(handler: DefId, release: bool) -> Self {
+        if release {
+            SetsOf::Fields(handler)
+        } else {
+            SetsOf::Init(handler)
+        }
+    }
+}
+
 impl<'a> BodyInfer<'a> {
     /// The set of a field that `elem` is in an operation body or the release of the handler
     /// `fields` ([`Self::field_sets`]).
@@ -287,19 +298,29 @@ impl<'a> BodyInfer<'a> {
         params.get(*i as usize).filter(|_| *i as usize >= visible)
     }
 
+    /// The effects of the capability set that `elem` is in a part of a handler: of a field in an
+    /// operation body or the release, of a parameter in the init.
+    pub(super) fn part_set(&self, sets: Option<SetsOf>, elem: &RowElem) -> Option<&'a [Tag]> {
+        match (sets?, elem) {
+            (SetsOf::Fields(handler), _) => self.field_set(Some(handler), elem)?.caps.as_deref(),
+            (SetsOf::Init(handler), RowElem::Bound(i)) => {
+                let params = self.sigs.init_params(handler)?;
+                params.cap_effects.get(*i as usize).map(Vec::as_slice)
+            }
+            _ => None,
+        }
+    }
+
     /// The effects that decide whether a call with `elem` in its R may suspend: an effect, or
     /// the effect of a capability (`[effect.use]`). Those of the declared type for a capability
-    /// in a field of the handler `fields`.
-    pub(super) fn deciding_effects<'e>(&self, fields: Option<DefId>, elem: &'e RowElem) -> &'e [Tag]
+    /// in a field, or in a parameter of an init, of the handler `sets` names.
+    pub(super) fn deciding_effects<'e>(&self, sets: Option<SetsOf>, elem: &'e RowElem) -> &'e [Tag]
     where
         'a: 'e,
     {
         match elem.effect_tag() {
             Some(tag) => std::slice::from_ref(tag),
-            None => self
-                .field_set(fields, elem)
-                .and_then(|p| p.caps.as_deref())
-                .unwrap_or_default(),
+            None => self.part_set(sets, elem).unwrap_or_default(),
         }
     }
 
@@ -314,15 +335,26 @@ impl<'a> BodyInfer<'a> {
     ///
     /// The init and the release of an inner handler that implements a handler member without
     /// `suspend` are checked the same way (`[effect.decl]`).
+    ///
+    /// A `with` that opens a handler whose init or release may suspend is a call that may suspend
+    /// too. Whether one does is known only once every handler is inferred, so the bodies are kept
+    /// for it ([`crate::check::waiting_handlers`]).
     pub(super) fn check_fn_op_bodies(&mut self) {
         let program = self.program;
-        // The last is the handler whose fields `Bound(i)` names: not in an init.
-        type Body = (DefId, Option<usize>, ExprId, Option<DefId>);
+        self.find_waiting_parts();
+        type Body = (DefId, Option<usize>, ExprId, Option<SetsOf>);
         let mut bodies: Vec<Body> = self
             .handler_bodies
             .iter()
             .filter(|b| !b.suspend)
-            .map(|b| (b.handler, Some(b.index), b.body, Some(b.handler)))
+            .map(|b| {
+                (
+                    b.handler,
+                    Some(b.index),
+                    b.body,
+                    Some(SetsOf::Fields(b.handler)),
+                )
+            })
             .collect();
         bodies.extend(
             self.handler_parts
@@ -339,28 +371,23 @@ impl<'a> BodyInfer<'a> {
                         )
                     )
                 })
-                .map(|p| (p.handler, None, p.body, p.release.then_some(p.handler))),
+                .map(|p| {
+                    (
+                        p.handler,
+                        None,
+                        p.body,
+                        Some(SetsOf::part(p.handler, p.release)),
+                    )
+                }),
         );
-        for (handler, index, body, fields) in bodies {
+        for (handler, index, body, sets) in bodies {
             let Some(Item::Handler(h)) = program.item(handler) else {
                 continue;
             };
             // If the body's R is Immediate, the body does not suspend even if it contains calls
-            // that may (inside a `with` of a handler that resumes immediately), so pass without
+            // that may (inside a `with` of a handler that does not wait), so pass without
             // looking at the calls.
-            let row = self
-                .expr_effects
-                .get(body)
-                .cloned()
-                .map(|r| self.ctx.resolve_row(&r));
-            let immediate = row.is_some_and(|r| {
-                r.elems().iter().all(|e| {
-                    self.deciding_effects(fields, e)
-                        .iter()
-                        .all(|effect| is_immediate_effect(program, effect.def))
-                })
-            });
-            if immediate {
+            if self.immediate_body(body, sets) {
                 continue;
             }
             let report = |call: SuspendingCall| match index {
@@ -383,40 +410,101 @@ impl<'a> BodyInfer<'a> {
                     }
                 }
             };
-            let mut stack = vec![body];
-            while let Some(expr) = stack.pop() {
-                let callee = match &program.exprs[expr].kind {
-                    ExprKind::Call { callee, .. } => Some(*callee),
-                    // `x |> f` is `f(x)`. If the right side is a call, count that call expression.
-                    ExprKind::Binary {
-                        op: BinaryOp::Pipe,
-                        rhs,
-                        ..
-                    } if !matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) => Some(*rhs),
-                    _ => None,
-                };
-                if let Some(call) = callee.and_then(|c| self.suspending_call(c, fields)) {
-                    self.diags.push(Diagnostic {
-                        span: Some(program.exprs[expr].span),
-                        kind: report(call),
-                    });
-                }
-                // Opening a suspend handler member as an item of `with` may suspend, there and
-                // where the `with` ends (`[effect.decl]`).
-                if let ExprKind::With { handlers, .. } = &program.exprs[expr].kind {
-                    for (i, item) in handlers.iter().enumerate() {
-                        if let Some(call) = self.suspending_member_item(expr, handlers, i) {
-                            self.diags.push(Diagnostic {
-                                span: Some(item.span),
-                                kind: report(call),
-                            });
-                        }
-                    }
-                }
-                // Push in reverse so reports come in source order.
-                stack.extend(self.sub_exprs(expr).into_iter().rev());
+            let (calls, withs) = self.suspending_calls(body, sets);
+            for (span, call) in calls {
+                self.diags.push(Diagnostic {
+                    span: Some(span),
+                    kind: report(call),
+                });
+            }
+            if !withs.is_empty() {
+                // The call is filled in per item.
+                let kind = report(SuspendingCall::Handler {
+                    handler: SmolStr::default(),
+                    release: false,
+                });
+                self.non_suspending_bodies
+                    .push(NonSuspendingBody { withs, kind });
             }
         }
+    }
+
+    /// Records which inits and releases of the group's handlers may suspend.
+    fn find_waiting_parts(&mut self) {
+        let parts: Vec<_> = self
+            .handler_parts
+            .iter()
+            .map(|p| (p.handler, p.body, p.release))
+            .collect();
+        for (handler, body, release) in parts {
+            let sets = Some(SetsOf::part(handler, release));
+            if self.immediate_body(body, sets) {
+                continue;
+            }
+            let (calls, withs) = self.suspending_calls(body, sets);
+            self.waiting_parts.push(WaitingPart {
+                handler,
+                release,
+                waits: !calls.is_empty(),
+                withs,
+            });
+        }
+    }
+
+    /// Whether the R of `body` is Immediate.
+    fn immediate_body(&mut self, body: ExprId, sets: Option<SetsOf>) -> bool {
+        let row = self
+            .expr_effects
+            .get(body)
+            .cloned()
+            .map(|r| self.ctx.resolve_row(&r));
+        row.is_some_and(|r| {
+            r.elems().iter().all(|e| {
+                self.deciding_effects(sets, e)
+                    .iter()
+                    .all(|effect| is_immediate_effect(self.program, effect.def))
+            })
+        })
+    }
+
+    /// The calls in `body` that may suspend, in source order, and the `with` expressions in it.
+    fn suspending_calls(
+        &mut self,
+        body: ExprId,
+        sets: Option<SetsOf>,
+    ) -> (Vec<(Span, SuspendingCall)>, Vec<ExprId>) {
+        let program = self.program;
+        let mut calls = Vec::new();
+        let mut withs = Vec::new();
+        let mut stack = vec![body];
+        while let Some(expr) = stack.pop() {
+            let callee = match &program.exprs[expr].kind {
+                ExprKind::Call { callee, .. } => Some(*callee),
+                // `x |> f` is `f(x)`. If the right side is a call, count that call expression.
+                ExprKind::Binary {
+                    op: BinaryOp::Pipe,
+                    rhs,
+                    ..
+                } if !matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) => Some(*rhs),
+                _ => None,
+            };
+            if let Some(call) = callee.and_then(|c| self.suspending_call(c, sets)) {
+                calls.push((program.exprs[expr].span, call));
+            }
+            // Opening a suspend handler member as an item of `with` may suspend, there and
+            // where the `with` ends (`[effect.decl]`).
+            if let ExprKind::With { handlers, .. } = &program.exprs[expr].kind {
+                withs.push(expr);
+                for (i, item) in handlers.iter().enumerate() {
+                    if let Some(call) = self.suspending_member_item(expr, handlers, i) {
+                        calls.push((item.span, call));
+                    }
+                }
+            }
+            // Push in reverse so reports come in source order.
+            stack.extend(self.sub_exprs(expr).into_iter().rev());
+        }
+        (calls, withs)
     }
 
     /// Why a call of `callee` may suspend, if it may (spec 8.1).
@@ -427,8 +515,8 @@ impl<'a> BodyInfer<'a> {
     ///   Immediate. Not suspending is never inferred from the function's body, since signatures
     ///   carry no suspension marker.
     ///
-    /// `fields` is the handler whose operation body or release has the call.
-    fn suspending_call(&mut self, callee: ExprId, fields: Option<DefId>) -> Option<SuspendingCall> {
+    /// `sets` tells which part of a handler has the call.
+    fn suspending_call(&mut self, callee: ExprId, sets: Option<SetsOf>) -> Option<SuspendingCall> {
         let program = self.program;
         if let Some(&member) = self.member_opens.get(callee) {
             return self.suspending_member(member);
@@ -450,6 +538,13 @@ impl<'a> BodyInfer<'a> {
                 op: data.name.clone(),
             });
         }
+        // The local fn that a `for` is lowered to. `for` is no name that a program can give one.
+        if let ExprKind::Path(Res::Local(l)) = program.exprs[callee].kind
+            && program.locals[l].kind == LocalKind::Loop
+            && program.locals[l].name == "for"
+        {
+            return Some(SuspendingCall::For);
+        }
         let named = self.callee_def(callee);
         if let Some(def) = named
             && let Some(Item::Fn(f)) = program.item(def)
@@ -469,7 +564,7 @@ impl<'a> BodyInfer<'a> {
         let deciding = row
             .elems()
             .iter()
-            .flat_map(|e| self.deciding_effects(fields, e));
+            .flat_map(|e| self.deciding_effects(sets, e));
         for effect in deciding {
             let name = &program.defs[effect.def].name;
             if !is_immediate_effect(program, effect.def) && !effects.contains(name) {
@@ -535,368 +630,4 @@ impl BodyInfer<'_> {
             }
         })
     }
-
-    /// Whether the body `body` of a suspend fn implementation uses `resume` (the local `resume`)
-    /// in any way other than calling it directly (spec 8.7). Calling directly means writing
-    /// `resume(v)` or `v |> resume` outside any lambda. The arguments of a handler a later item of
-    /// a `with` overrides are not evaluated (`[effect.with]`), so `resume` in them does not count.
-    pub(super) fn resume_escapes(&self, body: ExprId, resume: LocalId) -> bool {
-        Walker {
-            program: self.program,
-            sigs: self.sigs,
-            ty_table: self.ty_table,
-            insts: self.items_insts(),
-            resume,
-            escapes: false,
-        }
-        .run(body)
-    }
-
-    /// The first mention of `resume` in `expr`, including inside lambdas and local fns: a use of it
-    /// that is not a direct call where the implementation runs (`[effect.async]`).
-    fn mention_of(&self, expr: ExprId, resume: LocalId) -> Resumed {
-        let program = self.program;
-        if is_local(program, expr, resume) {
-            return Some((program.exprs[expr].span, true));
-        }
-        let mut subs = self.sub_exprs(expr);
-        match &program.exprs[expr].kind {
-            ExprKind::Lambda { body, .. } => subs.push(*body),
-            ExprKind::Block(block) => {
-                for stmt in &block.stmts {
-                    if let Stmt::LocalFn(f) = stmt {
-                        subs.push(f.body);
-                    }
-                }
-            }
-            _ => {}
-        }
-        subs.into_iter()
-            .filter_map(|sub| self.mention_of(sub, resume))
-            .min_by_key(|(span, _)| span.range.start())
-    }
-}
-
-struct Walker<'a> {
-    program: &'a Program,
-    sigs: &'a Signatures,
-    ty_table: &'a TyTable,
-    insts: super::items::ItemsInsts<'a>,
-    resume: LocalId,
-    escapes: bool,
-}
-
-impl Walker<'_> {
-    fn run(mut self, body: ExprId) -> bool {
-        self.expr(body, false);
-        self.escapes
-    }
-
-    fn is_resume(&self, expr: ExprId) -> bool {
-        matches!(self.program.exprs[expr].kind, ExprKind::Path(Res::Local(l)) if l == self.resume)
-    }
-
-    /// An expression in callee position. For resume, a direct call outside any lambda.
-    fn callee(&mut self, callee: ExprId, in_lambda: bool) {
-        if self.is_resume(callee) {
-            if in_lambda {
-                self.escapes = true;
-            }
-        } else {
-            self.expr(callee, in_lambda);
-        }
-    }
-
-    fn expr(&mut self, expr: ExprId, in_lambda: bool) {
-        let program = self.program;
-        match &program.exprs[expr].kind {
-            ExprKind::Path(Res::Local(l)) => {
-                if *l == self.resume {
-                    self.escapes = true;
-                }
-            }
-            ExprKind::Missing
-            | ExprKind::Lit(_)
-            | ExprKind::Path(_)
-            | ExprKind::Unit
-            | ExprKind::Use { .. } => {}
-            ExprKind::Interpolated(parts) => {
-                for part in parts {
-                    if let StrPart::Interp(e) = part {
-                        self.expr(*e, in_lambda);
-                    }
-                }
-            }
-            ExprKind::Field { base, .. } => self.expr(*base, in_lambda),
-            ExprKind::Call { callee, args } => {
-                self.callee(*callee, in_lambda);
-                for arg in args {
-                    self.expr(arg.value, in_lambda);
-                }
-            }
-            ExprKind::Unary { operand, .. } => self.expr(*operand, in_lambda),
-            ExprKind::Binary {
-                op: BinaryOp::Pipe,
-                lhs,
-                rhs,
-            } => {
-                self.expr(*lhs, in_lambda);
-                match &program.exprs[*rhs].kind {
-                    ExprKind::Call { callee, args } => {
-                        self.callee(*callee, in_lambda);
-                        for arg in args {
-                            self.expr(arg.value, in_lambda);
-                        }
-                    }
-                    _ => self.callee(*rhs, in_lambda),
-                }
-            }
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.expr(*lhs, in_lambda);
-                self.expr(*rhs, in_lambda);
-            }
-            ExprKind::Tuple(elems) => {
-                for &e in elems {
-                    self.expr(e, in_lambda);
-                }
-            }
-            ExprKind::List { elems, rest } => {
-                for &e in elems.iter().chain(rest) {
-                    self.expr(e, in_lambda);
-                }
-            }
-            ExprKind::Block(block) => {
-                for stmt in &block.stmts {
-                    match stmt {
-                        Stmt::Let { value, .. } => self.expr(*value, in_lambda),
-                        // The body of a local fn runs where it is called, as a lambda's does.
-                        Stmt::LocalFn(f) => self.expr(f.body, true),
-                        Stmt::Expr(e) => self.expr(*e, in_lambda),
-                    }
-                }
-                if let Some(tail) = block.tail {
-                    self.expr(tail, in_lambda);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                self.expr(*cond, in_lambda);
-                self.expr(*then_branch, in_lambda);
-                if let Some(e) = else_branch {
-                    self.expr(*e, in_lambda);
-                }
-            }
-            ExprKind::Match {
-                scrutinee: inner,
-                arms,
-            }
-            | ExprKind::Escape { expr: inner, arms } => {
-                self.expr(*inner, in_lambda);
-                for arm in arms {
-                    if let Some(guard) = arm.guard {
-                        self.expr(guard, in_lambda);
-                    }
-                    self.expr(arm.body, in_lambda);
-                }
-            }
-            ExprKind::Fail(e)
-            | ExprKind::Assert(e)
-            | ExprKind::Divert(e)
-            | ExprKind::Rejoin { expr: e, .. } => self.expr(*e, in_lambda),
-            ExprKind::Update { ctor, fields, base } => {
-                self.expr(*ctor, in_lambda);
-                for field in fields {
-                    self.expr(field.value, in_lambda);
-                }
-                self.expr(*base, in_lambda);
-            }
-            ExprKind::With { handlers, body } => {
-                let insts = self.insts.of(expr, handlers);
-                let args = crate::decl::layer::evaluated_args(
-                    program,
-                    self.sigs,
-                    self.ty_table,
-                    handlers,
-                    &insts,
-                );
-                for arg in args {
-                    self.expr(arg, in_lambda);
-                }
-                self.expr(*body, in_lambda);
-            }
-            ExprKind::Lambda { body, .. } => self.expr(*body, true),
-        }
-    }
-}
-
-/// Where resume may have been called on some path so far: the span of the direct call or of the
-/// other use, and whether it was another use (`passed`).
-type Resumed = Option<(Span, bool)>;
-
-impl BodyInfer<'_> {
-    /// Checks that no call that may suspend can be evaluated after resume may have been called
-    /// in a suspend fn implementation (E4305, `[effect.handler]`). Call after sets are solved.
-    ///
-    /// The check follows the order of evaluation (`[dyn.order]`) and joins the paths of the
-    /// branches of an if, a match and an escape: what follows a branch that may resume is after
-    /// resume. resume may be called at a direct call of it (`resume(v)`, `v |> resume`), and at
-    /// any other mention of it, including inside a lambda or a local fn, which lets a callback or
-    /// another fiber call it while the implementation is still running (`[effect.async]`). A
-    /// call inside a lambda runs where the lambda is called, so it is checked as a call of a
-    /// function value there.
-    pub(super) fn check_suspend_after_resume(&mut self) {
-        let bodies: Vec<(DefId, ExprId, LocalId)> = self
-            .handler_bodies
-            .iter()
-            .filter_map(|b| Some((b.handler, b.body, b.resume?)))
-            .collect();
-        for (handler, body, resume) in bodies {
-            self.current = Some(handler);
-            self.after_resume(body, resume, None);
-        }
-    }
-
-    /// Walks `expr` given where resume may have been called before it, reports the calls that may
-    /// suspend after it, and returns where resume may have been called after `expr`.
-    fn after_resume(&mut self, expr: ExprId, resume: LocalId, mut state: Resumed) -> Resumed {
-        let program = self.program;
-        let span = program.exprs[expr].span;
-        match &program.exprs[expr].kind {
-            ExprKind::Path(Res::Local(l)) if *l == resume => state.or(Some((span, true))),
-            ExprKind::Lambda { body, .. } => state.or(self.mention_of(*body, resume)),
-            ExprKind::Call { callee, args } => {
-                let direct = is_local(program, *callee, resume);
-                if !direct {
-                    state = self.after_resume(*callee, resume, state);
-                }
-                for arg in args {
-                    state = self.after_resume(arg.value, resume, state);
-                }
-                if direct {
-                    return state.or(Some((span, false)));
-                }
-                self.report_after_resume(*callee, span, state);
-                state
-            }
-            ExprKind::Binary {
-                op: BinaryOp::Pipe,
-                lhs,
-                rhs,
-            } => {
-                state = self.after_resume(*lhs, resume, state);
-                if matches!(program.exprs[*rhs].kind, ExprKind::Call { .. }) {
-                    return self.after_resume(*rhs, resume, state);
-                }
-                if is_local(program, *rhs, resume) {
-                    return state.or(Some((span, false)));
-                }
-                state = self.after_resume(*rhs, resume, state);
-                self.report_after_resume(*rhs, span, state);
-                state
-            }
-            ExprKind::Block(block) => {
-                for stmt in &block.stmts {
-                    state = match stmt {
-                        Stmt::Let { value, .. } | Stmt::Expr(value) => {
-                            self.after_resume(*value, resume, state)
-                        }
-                        Stmt::LocalFn(f) => state.or(self.mention_of(f.body, resume)),
-                    };
-                }
-                match block.tail {
-                    Some(tail) => self.after_resume(tail, resume, state),
-                    None => state,
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_branch,
-                else_branch,
-            } => {
-                state = self.after_resume(*cond, resume, state);
-                let then = self.after_resume(*then_branch, resume, state);
-                let other = match else_branch {
-                    Some(e) => self.after_resume(*e, resume, state),
-                    None => state,
-                };
-                then.or(other)
-            }
-            ExprKind::Match {
-                scrutinee: inner,
-                arms,
-            }
-            | ExprKind::Escape { expr: inner, arms } => {
-                // A guard is evaluated after the guards of the arms before it.
-                let mut guards = self.after_resume(*inner, resume, state);
-                let mut out = guards;
-                for arm in arms {
-                    if let Some(guard) = arm.guard {
-                        guards = self.after_resume(guard, resume, guards);
-                    }
-                    out = out.or(self.after_resume(arm.body, resume, guards));
-                }
-                out.or(guards)
-            }
-            ExprKind::With { handlers, body } => {
-                for arg in crate::decl::layer::evaluated_args(
-                    program,
-                    self.sigs,
-                    self.ty_table,
-                    handlers,
-                    &self.item_insts(expr, handlers),
-                ) {
-                    state = self.after_resume(arg, resume, state);
-                }
-                // Opening a suspend handler member may suspend where the item opens it and where
-                // the with releases it (`[effect.decl]`).
-                let opened = state;
-                let after = self.after_resume(*body, resume, state);
-                for (i, item) in handlers.iter().enumerate() {
-                    if let Some(call) = self.suspending_member_item(expr, handlers, i)
-                        && let Some((at, passed)) = opened.or(after)
-                    {
-                        self.diags.push(Diagnostic {
-                            span: Some(item.span),
-                            kind: DiagnosticKind::SuspendAfterResume {
-                                call,
-                                resume: at,
-                                passed,
-                            },
-                        });
-                    }
-                }
-                after
-            }
-            _ => {
-                for sub in self.sub_exprs(expr) {
-                    state = self.after_resume(sub, resume, state);
-                }
-                state
-            }
-        }
-    }
-
-    /// Reports the call `call` of `callee` if it may suspend and resume may have been called.
-    fn report_after_resume(&mut self, callee: ExprId, call: Span, state: Resumed) {
-        let Some((resume, passed)) = state else {
-            return;
-        };
-        if let Some(why) = self.suspending_call(callee, self.current) {
-            self.diags.push(Diagnostic {
-                span: Some(call),
-                kind: DiagnosticKind::SuspendAfterResume {
-                    call: why,
-                    resume,
-                    passed,
-                },
-            });
-        }
-    }
-}
-
-fn is_local(program: &Program, expr: ExprId, local: LocalId) -> bool {
-    matches!(program.exprs[expr].kind, ExprKind::Path(Res::Local(l)) if l == local)
 }

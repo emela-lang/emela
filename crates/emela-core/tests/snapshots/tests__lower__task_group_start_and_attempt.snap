@@ -2,14 +2,18 @@
 source: crates/emela-core/tests/lower.rs
 expression: "mine.join(\"\\n\\n\")"
 ---
-effect Std.Deferred.Deferred[Int] = Std.Deferred.Deferred[Int] {
-  fn complete(Int) -> Bool
-  suspend fn await() -> Int
-  fn poll() -> Option[Int]
-  fn $cell() -> Std.Deferred.Deferred[Int]
+effect Std.Queue.Queue[Int] = Std.Queue.Queue[Int] {
+  suspend fn offer(Int) -> () fails
+  suspend fn take() -> Int fails
+  fn try_offer(Int) -> Bool
+  fn try_take() -> Option[Int]
+  fn size() -> Int
+  fn close() -> ()
+  fn is_closed() -> Bool
+  fn $cell() -> Rootstock.Runtime.Queue[Int]
 }
 
-effect Std.Task.TaskGroup[_, _] = Std.Task.TaskGroup[(), ()] {
+effect Std.Task.Tasks[_, _] = Std.Task.Tasks[(), ()] {
   fn start[A, B](fn(evidence) -> A fails suspends) -> Std.Task.Task[A]
 }
 
@@ -18,71 +22,110 @@ effect Log {
 }
 
 export suspend fn main(ev%0: evidence) -> Int {
-  with {
-    let h%1: handler Std.Deferred.Deferred[Int] = {
-      let deferred%2: Std.Deferred.Deferred[Int] = fiber#deferred()
-      handler Deferred: Std.Deferred.Deferred[Int] {
-        complete: fn(x%3: Int) -> Bool {
-          fiber#complete(deferred%2, x%3)
+  match Rootstock.Scheduler.in_place[Int, {}](suspend fn(ev%1: evidence) -> Int {
+    with {
+      let with%2: Rootstock.Scheduler.With = Rootstock.Scheduler.with_begin() cleanup with {
+        Rootstock.Scheduler.with_end(with%2)
+      }
+      let arg%3: Int = 1
+      let h%4: handler Std.Queue.Queue[Int] = {
+        let queue%5: Rootstock.Runtime.Queue[Int] = Rootstock.Runtime.queue[Int](Rootstock.Scheduler.owner("d", false), arg%3)
+        handler Queue: Std.Queue.Queue[Int] {
+          offer: suspend fn(x%6: Int) -> () fails {
+            if Rootstock.Runtime.offer[Int](queue%5, x%6)! {
+              ()
+            } else {
+              fail Std.Queue.QueueClosed.QueueClosed
+            }
+          }
+          take: suspend fn() -> Int fails {
+            match Rootstock.Runtime.take[Int](queue%5)! {
+              Option.Some(x%7) -> x%7
+              _ -> fail Std.Queue.QueueClosed.QueueClosed
+            }
+          }
+          try_offer: fn(x%8: Int) -> Bool {
+            Rootstock.Runtime.try_offer[Int](queue%5, x%8)
+          }
+          try_take: fn() -> Option[Int] {
+            Rootstock.Runtime.try_take[Int](queue%5)
+          }
+          size: fn() -> Int {
+            Rootstock.Runtime.size[Int](queue%5)
+          }
+          close: fn() -> () {
+            Rootstock.Runtime.close[Int](queue%5)
+          }
+          is_closed: fn() -> Bool {
+            Rootstock.Runtime.is_closed[Int](queue%5)
+          }
+          $cell: fn() -> Rootstock.Runtime.Queue[Int] {
+            queue%5
+          }
         }
-        await: suspend fn(resume%4: fn(Int) -> ()) -> () {
-          (resume%4)(fiber#deferred_await(deferred%2)!)
+      }
+      let ev%9: evidence = provide(ev%0;)
+    } {
+      with {
+        let with%10: Rootstock.Scheduler.With = Rootstock.Scheduler.with_begin() cleanup with {
+          Rootstock.Scheduler.with_end(with%10)
         }
-        poll: fn() -> Option[Int] {
-          fiber#poll(deferred%2)
-        }
-        $cell: fn() -> Std.Deferred.Deferred[Int] {
-          deferred%2
+      } {
+        match Rootstock.Scheduler.scope[Int, {}](false, Option.None[Rootstock.Scheduler.Name], suspend fn(s%11: Rootstock.Scheduler.Scope, ev%12: evidence) -> Int {
+          with {
+            let h%13: handler Std.Task.Tasks[_, _] = handler Tasks: Std.Task.Tasks[_, _] {
+              start: fn(g%14: fn(evidence) -> any suspends) -> any {
+                Rootstock.Scheduler.fork[any, {}](s%11, suspend fn(ev%15: evidence) -> any {
+                  (g%14)(ev%9)!
+                })
+              }
+            }
+            let ev%16: evidence = provide(ev%9;)
+          } {
+            let a%17: Std.Task.Task[()] = {
+              let tasks%18: handler Std.Task.Tasks[_, _] = h%13
+              let f%19: fn() -> () ev = fn(ev%20: evidence) -> () {
+                (use[Log](ev%20)).Log#info("a")
+              }
+              tasks%18.Std.Task.Tasks[_, _]#start[(), ()](fn(ev%21: evidence) -> () {
+                (f%19)(ev%21)
+              })
+            }
+            let b%22: Std.Task.Task[Int] = {
+              let tasks%23: handler Std.Task.Tasks[_, _] = h%13
+              let f%24: fn() -> Int ev = fn(ev%25: evidence) -> Int {
+                2
+              }
+              tasks%23.Std.Task.Tasks[_, _]#start[Int, ()](fn(ev%26: evidence) -> Int {
+                (f%24)(ev%26)
+              })
+            }
+            let _%27: Bool = h%4.Std.Queue.Queue[Int]#try_offer(1)
+            let _%28: () = Rootstock.Scheduler.join[()](a%17)!
+            let e%29: Std.Exit.Exit[(), {}] = Rootstock.Scheduler.attempt[(), {}, {ev}](fn(ev%30: evidence) -> () {
+              (use[Log](ev%30)).Log#info("e")
+            }, ev%16)
+            {
+              (Rootstock.Scheduler.join[Int](b%22)! +[Int] {
+                let h%31: handler Std.Queue.Queue[Int] = h%4
+                let cell%32: Rootstock.Runtime.Queue[Int] = h%31.Std.Queue.Queue[Int]#$cell()
+                match Rootstock.Runtime.take[Int](cell%32)! {
+                  Option.Some(x%33) -> x%33
+                  _ -> fail Std.Queue.QueueClosed.QueueClosed
+                }
+              })
+            } escape {
+              Std.Queue.QueueClosed.QueueClosed -> @panic("closed")
+            }
+          }
+        })! {
+          Std.Exit.Exit.Success(value%34) -> value%34
+          Std.Exit.Exit.Failure(cause%35) -> fiber#cause_raise(cause%35)
         }
       }
     }
-    let ev%5: evidence = provide(ev%0;)
-  } {
-    fiber#scope(suspend fn(s%6: fiber_scope) -> Int {
-      with {
-        let h%7: handler Std.Task.TaskGroup[_, _] = handler Group: Std.Task.TaskGroup[_, _] {
-          start: fn(g%8: fn(evidence) -> any suspends) -> any {
-            fiber#fork(s%6, suspend fn() -> any {
-              (g%8)(ev%5)!
-            })
-          }
-        }
-        let ev%9: evidence = provide(ev%5;)
-      } {
-        let a%10: Std.Task.Task[()] = {
-          let tasks%11: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%12: fn() -> () ev = fn(ev%13: evidence) -> () {
-            (use[Log](ev%13)).Log#info("a")
-          }
-          tasks%11.Std.Task.TaskGroup[_, _]#start[(), ()](fn(ev%14: evidence) -> () {
-            (f%12)(provide(ev%14; Std.Task.TaskGroup[_, _] = tasks%11))
-          })
-        }
-        let b%15: Std.Task.Task[Int] = {
-          let tasks%16: handler Std.Task.TaskGroup[_, _] = h%7
-          let f%17: fn() -> Int ev = fn(ev%18: evidence) -> Int {
-            2
-          }
-          tasks%16.Std.Task.TaskGroup[_, _]#start[Int, ()](fn(ev%19: evidence) -> Int {
-            (f%17)(provide(ev%19; Std.Task.TaskGroup[_, _] = tasks%16))
-          })
-        }
-        let _%20: Bool = h%1.Std.Deferred.Deferred[Int]#complete(1)
-        let _%21: () = fiber#join(a%10)!
-        let e%22: Std.Exit.Exit[(), {}] = {
-          let f%23: fn() -> () ev = fn(ev%24: evidence) -> () {
-            (use[Log](ev%24)).Log#info("e")
-          }
-          fiber#attempt[Std.Exit.Exit](fn() -> () {
-            (f%23)(ev%9)
-          })
-        }
-        (fiber#join(b%15)! +[Int] {
-          let h%25: handler Std.Deferred.Deferred[Int] = h%1
-          let cell%26: Std.Deferred.Deferred[Int] = h%25.Std.Deferred.Deferred[Int]#$cell()
-          fiber#deferred_await(cell%26)!
-        })
-      }
-    })!
+  }) {
+    Std.Exit.Exit.Success(value%36) -> value%36
+    Std.Exit.Exit.Failure(cause%37) -> fiber#cause_raise(cause%37)
   }
 }

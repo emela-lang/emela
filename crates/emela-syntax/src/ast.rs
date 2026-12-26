@@ -84,6 +84,10 @@ impl FnDecl {
     pub fn is_suspend(&self) -> bool {
         token(&self.0, SUSPEND_KW).is_some()
     }
+    /// Whether it is `fn name by e`, which is not implemented.
+    pub fn is_delegated(&self) -> bool {
+        crate::validation::delegation(&self.0).is_some()
+    }
     pub fn name(&self) -> Option<SyntaxToken> {
         token(&self.0, LOWER_NAME)
     }
@@ -396,7 +400,7 @@ impl Expr {
             PATH_EXPR | UNDERSCORE_EXPR | UNIT_EXPR | PAREN_EXPR | TUPLE_EXPR | LIST_EXPR
             | REST_EXPR | FIELD_EXPR | PREFIX_EXPR | DIVERT_EXPR | REJOIN_EXPR | USE_EXPR
             | FAIL_EXPR | ASSERT_EXPR | MATCH_EXPR | WITH_EXPR | ESCAPE_EXPR | LAMBDA_EXPR
-            | LOOP_EXPR => Expr::Other(node),
+            | LOOP_EXPR | FOR_EXPR | BREAK_EXPR => Expr::Other(node),
             _ => return None,
         })
     }

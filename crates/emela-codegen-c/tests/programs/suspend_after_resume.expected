@@ -1,5 +1,0 @@
-exit: 101
---- stdout
-after resume
---- stderr
-defect: operation `late` of handler `FailsLate` failed after resume: Nope

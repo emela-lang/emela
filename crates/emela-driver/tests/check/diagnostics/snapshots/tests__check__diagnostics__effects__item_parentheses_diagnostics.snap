@@ -38,14 +38,14 @@ error[E4108]: handler `Cell` is opened without parentheses
 ────╯
    = help: write `Cell()`
 
-error[E4108]: handler `Group` is opened without parentheses
+error[E4108]: handler `Tasks` is opened without parentheses
     ╭─[ main.emel:57:16 ]
     │
- 57 │   with tasks = Task.Group { () }
+ 57 │   with tasks = Task.Tasks { () }
     │                ─────┬────  
     │                     ╰────── 
 ────╯
-   = help: write `Group()`
+   = help: write `Tasks()`
 
 error[E4108]: handler `FakeKv` is opened without parentheses
     ╭─[ main.emel:58:17 ]

@@ -35,6 +35,19 @@ const SOURCES: &[(&str, &str)] = &[
     ("Float", include_str!("../lib/core/float.emel")),
     ("Bool", include_str!("../lib/core/bool.emel")),
     ("Rootstock.Repr", include_str!("../lib/rootstock/repr.emel")),
+    (
+        "Rootstock.Kernel",
+        include_str!("../lib/rootstock/kernel.emel"),
+    ),
+    ("Rootstock.Line", include_str!("../lib/rootstock/line.emel")),
+    (
+        "Rootstock.Scheduler",
+        include_str!("../lib/rootstock/scheduler.emel"),
+    ),
+    (
+        "Rootstock.Runtime",
+        include_str!("../lib/rootstock/runtime.emel"),
+    ),
     ("Std.Array", include_str!("../lib/std/array.emel")),
     ("Std.Bytes", include_str!("../lib/std/bytes.emel")),
     ("Std.Duration", include_str!("../lib/std/duration.emel")),
@@ -75,9 +88,10 @@ const SOURCES: &[(&str, &str)] = &[
     ("Std.Tcp", include_str!("../lib/std/tcp.emel")),
     ("Std.Platform", include_str!("../lib/std/platform.emel")),
     ("Std.Cause", include_str!("../lib/std/cause.emel")),
-    ("Std.Deferred", include_str!("../lib/std/deferred.emel")),
     ("Std.Semaphore", include_str!("../lib/std/semaphore.emel")),
     ("Std.Queue", include_str!("../lib/std/queue.emel")),
+    ("Std.Generator", include_str!("../lib/std/generator.emel")),
+    ("Std.Seq", include_str!("../lib/std/seq.emel")),
     ("Std.Exit", include_str!("../lib/std/exit.emel")),
     ("Std.Task", include_str!("../lib/std/task.emel")),
 ];
@@ -198,10 +212,10 @@ mod tests {
                 .collect();
             assert!(errors.is_empty(), "syntax errors in {module}: {errors:#?}");
             // The bundled sources are written in the current forms: no deprecated form (W1401).
+            let warnings = parse.warnings();
             assert!(
-                parse.warnings().is_empty(),
-                "syntax warnings in {module}: {:#?}",
-                parse.warnings()
+                warnings.is_empty(),
+                "syntax warnings in {module}: {warnings:#?}"
             );
             let errors = parse
                 .syntax()
@@ -212,14 +226,33 @@ mod tests {
         }
     }
 
-    /// Task intrinsics (spec chapter 11). Lowering maps them to `Expr::Fiber` in the Core IR
+    /// Task intrinsics (spec chapter 11) and those of `Rootstock.Kernel`. Lowering maps them itself
     /// (`FiberFn` in `lower/fiber.rs`), so they have no row in the builtin table.
     const FIBER_INTRINSICS: &[(&str, &str)] = &[
         ("Std.Task", "join"),
+        ("Std.Clock", "sleep_until"),
         ("Std.Exit", "attempt"),
         ("Std.Cause", "kind"),
         ("Std.Cause", "to_string"),
         ("Std.Cause", "raise"),
+        ("Rootstock.Kernel", "cell"),
+        ("Rootstock.Kernel", "read"),
+        ("Rootstock.Kernel", "write"),
+        ("Rootstock.Kernel", "code"),
+        ("Rootstock.Kernel", "run_code"),
+        ("Rootstock.Kernel", "stop"),
+        ("Rootstock.Kernel", "launch"),
+        ("Rootstock.Kernel", "enter"),
+        ("Rootstock.Kernel", "capture"),
+        ("Rootstock.Kernel", "raise"),
+        ("Rootstock.Kernel", "interruption"),
+        ("Rootstock.Kernel", "is_interruption"),
+        ("Rootstock.Kernel", "recast"),
+        ("Rootstock.Kernel", "add_note"),
+        ("Rootstock.Kernel", "marks"),
+        ("Rootstock.Kernel", "when_done"),
+        ("Rootstock.Kernel", "cancel"),
+        ("Rootstock.Kernel", "later"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number

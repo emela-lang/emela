@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: rendered(IMPLEMENTATIONS)
+---
+error[E4017]: the implementation of `wait` cannot take `resume`
+   ╭─[ src/main.emel:6:14 ]
+   │
+ 6 │   suspend fn wait(ms, resume) { resume(ms) }
+   │              ──┬─  
+   │                ╰─── 
+───╯
+   = help: write `fn wait` without `resume`, and make what is passed to `resume` the value of the body
+
+error[E4017]: the implementation of `wait` cannot be written `suspend fn`
+    ╭─[ src/main.emel:10:14 ]
+    │
+ 10 │   suspend fn wait(ms) { ms }
+    │              ──┬─  
+    │                ╰─── 
+────╯
+   = help: write `fn wait`
+
+2 errors

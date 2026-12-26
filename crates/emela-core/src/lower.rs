@@ -43,17 +43,19 @@ mod call;
 mod derive_std;
 mod expr;
 mod fiber;
+mod generator;
 mod handler;
 mod host;
 mod local_fn;
 mod member;
 mod operators;
+mod place;
 mod suspend;
 mod traits;
 mod types;
 mod with;
 
-use fiber::{AttemptCall, OnFailure, StartCall, TaskItem};
+use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
 use suspend::Specialization;
 
@@ -189,6 +191,8 @@ pub fn lower_with(
         module: Module::new(),
         fns: FxHashMap::default(),
         worklist: Vec::new(),
+        placed: 0,
+        immediate_withs: FxHashMap::default(),
         layer_args: FxHashMap::default(),
         layer_arg_work: Vec::new(),
         current_def: None,
@@ -223,6 +227,7 @@ pub fn lower_with(
         cx.module.http_service = emela_types::is_http_service(hir);
     }
     cx.declare_enums();
+    cx.scheduler_types();
     cx.define_ctors();
     for (_, items) in hir.modules.iter() {
         for &def in &items.items {
@@ -256,7 +261,7 @@ pub fn lower_with(
             cx.define_fn(def, spec);
         } else if let Some((layer, arg)) = cx.layer_arg_work.pop() {
             cx.define_layer_arg(layer, arg);
-        } else {
+        } else if !cx.place_calls() && !cx.add_scheduler() {
             break;
         }
     }
@@ -303,10 +308,18 @@ pub fn lower_with(
             lines.join("\n")
         );
     }
-    let mono_roots = match roots {
+    let mut mono_roots = match roots {
         Roots::Tests => tests.clone(),
         _ => crate::mono::exported(&cx.module),
     };
+    // The target calls them too. They come after the roots of the program.
+    let program_roots = mono_roots.len();
+    mono_roots.extend(
+        cx.module
+            .scheduler
+            .iter()
+            .flat_map(crate::ir::Scheduler::functions),
+    );
     let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots);
     // Until derive generates impls, the type checker counts a `derive` as an impl
     // (`emela_types::Traits::satisfies`), so a call can reach a type without one.
@@ -317,6 +330,10 @@ pub fn lower_with(
         });
     }
     // Every root of a normal build (main and the exported fns) is an entry (spec 12.1).
+    let scheduler = mono.roots.split_off(program_roots);
+    if let Ok(functions) = scheduler.try_into() {
+        mono.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    }
     let entries: Vec<FnId> = mono.roots.clone();
     cx.check_target(&mono, &entries, target);
     if !cx.errors.is_empty() {
@@ -377,6 +394,11 @@ struct Lowerer<'a> {
     fns: FxHashMap<(DefId, Specialization), FnId>,
     /// Fns (and which suspending copy) that have an ID but whose bodies are not lowered yet.
     worklist: Vec<(DefId, Specialization)>,
+    /// How many functions of the module [`Lowerer::place_calls`] has seen.
+    placed: usize,
+    /// The withs whose R is Immediate: each is lowered to `let x = with ...; x`, and this has that
+    /// variable and whether the with may fail. [`Lowerer::place_calls`] removes the binding.
+    immediate_withs: FxHashMap<Local, bool>,
     /// The arguments of init written in layers → IR functions computing them
     /// ([`Lowerer::layer_arg`]). Only that function adds to it.
     layer_args: FxHashMap<ExprId, FnId>,
@@ -528,7 +550,7 @@ enum Target {
     /// `tasks.start(f)` (`[task.group]`, `[task.background]`).
     Start(Box<StartCall>),
     /// `Exit.attempt(f)`（11.5）．
-    Attempt(Box<AttemptCall>),
+    Runtime(Box<RuntimeCall>),
 }
 
 /// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
@@ -703,7 +725,7 @@ impl Target {
             Target::StateRun(run) => run.apply(args),
             Target::Fiber(op) => Expr::Fiber { op, args },
             Target::Start(start) => start.apply(args),
-            Target::Attempt(attempt) => attempt.apply(args),
+            Target::Runtime(call) => call.apply(args),
         }
     }
 }
@@ -986,6 +1008,11 @@ impl<'a> Lowerer<'a> {
             .effect_ops(def)
             .to_vec()
             .into_iter()
+            // `join` of Tasks is a runtime operation on the task (`Scheduler.join`), so the handler
+            // value does not carry it. It is declared after `start`, so no index changes.
+            .filter(|&op| !self.is_join_op(op))
+            .collect::<Vec<_>>()
+            .into_iter()
             .map(|op| self.op_def(owner, op, &op_args))
             .collect();
         // Handler members follow the operations (`lower/member.rs`).
@@ -1220,18 +1247,13 @@ impl<'a> Lowerer<'a> {
         // The init and the release of an inner handler of a handler member without `suspend` do
         // not suspend (E4303, `[effect.decl]`).
         let plain = member::implements_plain_member(self.hir, h);
-        let suspends = |cx: &Self, body: ExprId| {
-            !plain
-                && cx
-                    .types
-                    .effects
-                    .get(body)
-                    .is_some_and(|r| r.effect_tags().any(|t| !cx.is_immediate_effect(t.def)))
+        let suspends = |cx: &Self, body: ExprId, release: bool| {
+            !plain && cx.handler_part_suspends(def, body, release)
         };
         let origin = self.origin(def);
         let init = self.module.declare(&format!("{name}$init"), false);
         self.module.functions[init].origin = Some(Arc::clone(&origin));
-        self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b));
+        self.module.functions[init].suspends = h.init.is_some_and(|b| suspends(self, b, false));
         self.module.functions[init].fails = self
             .types
             .handler_fails
@@ -1240,7 +1262,7 @@ impl<'a> Lowerer<'a> {
         let release = h.release.map(|(_, body)| {
             let f = self.module.declare(&format!("{name}$release"), false);
             self.module.functions[f].origin = Some(origin);
-            self.module.functions[f].suspends = suspends(self, body);
+            self.module.functions[f].suspends = suspends(self, body, true);
             f
         });
         self.handler_parts.insert(def, (init, release));
