@@ -804,7 +804,8 @@ fn collect_calls(m: &Module, e: &Expr, out: &mut Vec<usize>) {
 }
 
 /// Which functions are in a cycle of `graph`: a component of more than one function, or a self
-/// call. A self tail call is a `Loop` by then, so it does not count as a self call.
+/// call. A self tail call for the same instantiation is a `Loop` by then ([`crate::tail`]), so it
+/// does not count as a self call.
 fn cyclic_functions(graph: &[Vec<usize>]) -> Vec<bool> {
     let n = graph.len();
     let mut order = Vec::with_capacity(n);

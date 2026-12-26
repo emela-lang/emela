@@ -162,8 +162,8 @@ pub fn hex(s: String) -> Bytes {
   }
 }
 
-# Eq and Ord walk the bytes through `compare_from`, a self tail call; a call through a trait
-# function would not be one.
+# Eq and Ord walk the bytes through `compare_from`, which takes the index and calls itself in tail
+# position.
 
 ## Base64 in the standard alphabet (`A`-`Z`, `a`-`z`, `0`-`9`, `+`, `/`) of RFC 4648 section 4,
 ## padded with `=` to a multiple of 4 characters.

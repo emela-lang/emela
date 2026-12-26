@@ -1436,6 +1436,12 @@ fn main() {
 }
 "#,
     ),
+    // `[type.inference]`, `[trait.decl]`, `[target.tail-call]`: a fn that calls itself in tail
+    // position with other type arguments, with another set of errors, and through a trait.
+    (
+        "tail_call_other_instantiation",
+        include_str!("../../emela-codegen-c/tests/programs/tail_call_other_instantiation.emel"),
+    ),
     // `[fn.loop]`: loop expressions, their initial values evaluated left to right outside the
     // loop, calls with positional and named arguments, a pipe into the name, a deep loop, errors
     // of the body, a handler provided by the `with` around it, and a nested loop.

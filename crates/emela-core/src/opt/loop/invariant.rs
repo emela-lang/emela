@@ -53,8 +53,9 @@
 //! ```
 //!
 //! [`invariant_vars`] runs after the fusion laws in each sweep: the loops lowering built
-//! (loopification runs in lowering) and the loops the fusion laws have just built are both there,
-//! and δ, which runs next, copies the slimmer loop. See [`crate::opt`].
+//! (loopification runs in lowering, and again only at the end of monomorphization) and the loops
+//! the fusion laws have just built are both there, and δ, which runs next, copies the slimmer
+//! loop. See [`crate::opt`].
 
 use rustc_hash::FxHashMap;
 

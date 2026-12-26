@@ -11,7 +11,22 @@
 //!
 //! Fallible self tail calls (`fails: true`) are loopified too. A failure of a tail-position call
 //! propagates straight to the caller, so failing on the next iteration gives the same result.
+//!
+//! A generic function can call itself with type arguments other than its own type parameters
+//! (`[type.inference]`), as can a default implementation of a trait function, for another type
+//! (`[trait.decl]`). Such a call is not a next iteration: the loop variables would get values of
+//! other types, and the body, which monomorphization copies for one instantiation, would treat them
+//! by the types of the first. A function with one is left as it is. Monomorphization makes a
+//! function of each instantiation and loopifies those ([`loopify_copies`]). For instantiations that
+//! differ only in sets (the E and R of function values) it makes one function. If several different
+//! copies keep calling each other in tail position, they share a loop ([`copies`]).
+//!
+//! A call through a trait or one exposed by optimisation can turn out to be a self tail call
+//! too. The loops made after monomorphization preserve suspension points ([`copies`]).
 
+mod copies;
+
+pub(crate) use copies::loopify_copies;
 use rustc_hash::FxHashMap;
 
 use crate::ir::*;
@@ -23,18 +38,20 @@ pub fn loopify(module: &mut Module) {
     }
 }
 
-/// Does nothing if there is no self tail call. Returns whether the function was rewritten.
+/// Does nothing if there is no self tail call, or if one is for another instantiation of the
+/// function. Returns whether the function was rewritten.
 pub fn loopify_function(module: &mut Module, f: FnId) -> bool {
     // A const's zero-argument entry point must pass through the runtime cell on every reference.
     // Loopifying a self-tail-call in its initializer bypasses that guard and can hang forever.
     if module.functions[f].constant {
         return false;
     }
-    let arity = module.functions[f].params.len();
-    if !has_tail_self_call(&module.functions[f].body, f, arity) {
+    let calls = self_tail_calls(module, f);
+    if calls.is_empty() || !calls.iter().all(|args| is_same_instantiation(module, args)) {
         return false;
     }
     let params = module.functions[f].params.clone();
+    let arity = params.len();
     let vars: Vec<Local> = params
         .iter()
         .map(|&p| {
@@ -47,7 +64,9 @@ pub fn loopify_function(module: &mut Module, f: FnId) -> bool {
     let func = &mut module.functions[f];
     let mut body = std::mem::replace(&mut func.body, Expr::Lit(Lit::Unit));
     rename(&mut body, &subst);
-    rewrite_tail(&mut body, f, arity);
+    rewrite_tail(&mut body, &|callee, args| {
+        (callee == f && args.len() == arity).then(|| Expr::Recur(std::mem::take(args)))
+    });
     func.body = Expr::Loop {
         vars,
         inits: params.into_iter().map(Expr::Var).collect(),
@@ -56,76 +75,120 @@ pub fn loopify_function(module: &mut Module, f: FnId) -> bool {
     true
 }
 
-fn is_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
-    matches!(e, Expr::Call { callee: Callee::Direct { f: g, .. }, args, .. } if *g == f && args.len() == arity)
+/// Whether a call of a function in its own body passes the type parameters on as they are, so that
+/// it is for the instantiation the body is in. A set type parameter is passed on as the set of
+/// nothing but its elements.
+fn is_same_instantiation(module: &Module, ty_args: &[TypeId]) -> bool {
+    ty_args
+        .iter()
+        .enumerate()
+        .all(|(i, &arg)| match module.ty(arg) {
+            Type::Param(p) => *p == i,
+            Type::Set(set) => {
+                !(set.fails || set.suspends || set.ev)
+                    && matches!(set.params[..], [p] if *module.ty(p) == Type::Param(i))
+            }
+            _ => false,
+        })
 }
 
-fn has_tail_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
-    if is_self_call(e, f, arity) {
-        return true;
-    }
-    match e {
-        Expr::Let { body, .. } => has_tail_self_call(body, f, arity),
-        Expr::If { then, else_, .. } => {
-            has_tail_self_call(then, f, arity) || has_tail_self_call(else_, f, arity)
+/// The type arguments of each self tail call. If any goes to another suspending copy, leave
+/// them all for the shared loop. A loop here would hide the other calls in its body.
+pub(crate) fn self_tail_calls(module: &Module, f: FnId) -> Vec<&[TypeId]> {
+    let func = &module.functions[f];
+    let mut calls = Vec::new();
+    let mut other_copy = false;
+    tail_calls(&func.body, &mut |callee, ty_args, arity| {
+        if callee == f && arity == func.params.len() {
+            calls.push(ty_args);
+        } else if callee != f && module.same_definition(f, callee) {
+            other_copy = true;
         }
-        Expr::Match { arms, .. } => arms.iter().any(|a| has_tail_self_call(&a.body, f, arity)),
-        // The right side of a short-circuit operator is in tail position too.
+    });
+    if other_copy { Vec::new() } else { calls }
+}
+
+/// Visits direct calls in tail position, including the right side of a short-circuit operator.
+fn tail_calls<'a>(e: &'a Expr, visit: &mut impl FnMut(FnId, &'a [TypeId], usize)) {
+    match e {
+        Expr::Call {
+            callee: Callee::Direct { f, ty_args },
+            args,
+            ..
+        } => visit(*f, ty_args, args.len()),
+        Expr::Let { body, .. } => tail_calls(body, visit),
+        Expr::If { then, else_, .. } => {
+            tail_calls(then, visit);
+            tail_calls(else_, visit);
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                tail_calls(&arm.body, visit);
+            }
+        }
         Expr::Binary {
             op: BinOp::And | BinOp::Or,
             rhs,
             ..
-        } => has_tail_self_call(rhs, f, arity),
+        } => tail_calls(rhs, visit),
         // An escape's target is not in tail position (its arms may run afterwards, spec 6.8), and
         // its arms are not visited either.
-        _ => false,
+        _ => {}
     }
 }
 
-fn rewrite_tail(e: &mut Expr, f: FnId, arity: usize) {
-    if is_self_call(e, f, arity) {
-        let Expr::Call { args, .. } = std::mem::replace(e, Expr::Lit(Lit::Unit)) else {
-            unreachable!()
-        };
-        *e = Expr::Recur(args);
-        return;
-    }
-    // `&&` / `||` with a self tail call on the right are desugared to `if` before visiting:
-    // `a && b` is `if a then b else false`, `a || b` is `if a then true else b`.
-    if let Expr::Binary {
-        op: op @ (BinOp::And | BinOp::Or),
-        rhs,
-        ..
-    } = e
-        && has_tail_self_call(rhs, f, arity)
-    {
-        let op = *op;
-        let Expr::Binary { lhs, rhs, .. } = std::mem::replace(e, Expr::Lit(Lit::Unit)) else {
-            unreachable!()
-        };
-        let (then, else_) = if op == BinOp::And {
-            (rhs, Box::new(Expr::Lit(Lit::Bool(false))))
-        } else {
-            (Box::new(Expr::Lit(Lit::Bool(true))), rhs)
-        };
-        *e = Expr::If {
-            cond: lhs,
-            then,
-            else_,
-        };
-    }
+/// Replaces the selected tail calls. A short-circuit operator must become an if when its
+/// right-hand side continues the loop. Returns whether a call was replaced.
+fn rewrite_tail(e: &mut Expr, replace: &impl Fn(FnId, &mut Vec<Expr>) -> Option<Expr>) -> bool {
     match e {
-        Expr::Let { body, .. } => rewrite_tail(body, f, arity),
+        Expr::Call {
+            callee: Callee::Direct { f, .. },
+            args,
+            ..
+        } => {
+            let Some(new) = replace(*f, args) else {
+                return false;
+            };
+            *e = new;
+            true
+        }
+        Expr::Let { body, .. } => rewrite_tail(body, replace),
         Expr::If { then, else_, .. } => {
-            rewrite_tail(then, f, arity);
-            rewrite_tail(else_, f, arity);
+            // Visit both branches even when the first one changed.
+            rewrite_tail(then, replace) | rewrite_tail(else_, replace)
         }
         Expr::Match { arms, .. } => {
+            let mut changed = false;
             for arm in arms {
-                rewrite_tail(&mut arm.body, f, arity);
+                changed |= rewrite_tail(&mut arm.body, replace);
             }
+            changed
         }
-        _ => {}
+        Expr::Binary {
+            op: op @ (BinOp::And | BinOp::Or),
+            rhs,
+            ..
+        } => {
+            if !rewrite_tail(rhs, replace) {
+                return false;
+            }
+            let op = *op;
+            let Expr::Binary { lhs, rhs, .. } = std::mem::replace(e, Expr::Lit(Lit::Unit)) else {
+                unreachable!()
+            };
+            let (then, else_) = if op == BinOp::And {
+                (rhs, Box::new(Expr::Lit(Lit::Bool(false))))
+            } else {
+                (Box::new(Expr::Lit(Lit::Bool(true))), rhs)
+            };
+            *e = Expr::If {
+                cond: lhs,
+                then,
+                else_,
+            };
+            true
+        }
+        _ => false,
     }
 }
 

@@ -48,6 +48,9 @@ pub struct Module {
     /// its first type argument; [`crate::mono`] replaces it with a direct call of the impl
     /// function for that type (no dictionary passing). Empty after monomorphization.
     pub dispatch: FxHashMap<FnId, Dispatch>,
+    /// Functions lowered from the same definition for different suspending arguments share a
+    /// representative. Only the other copies have an entry. Empty after monomorphization.
+    pub suspend_copies: FxHashMap<FnId, FnId>,
     /// The Prelude's trait functions, if lowered. [`crate::mono`] calls them where `==`,
     /// interpolation and `Builtin::ShowNested` cannot use the structure (spec 10.6).
     pub traits: PreludeTraits,
@@ -149,6 +152,11 @@ pub struct BundledFile {
 impl Module {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn same_definition(&self, a: FnId, b: FnId) -> bool {
+        let representative = |f| self.suspend_copies.get(&f).copied().unwrap_or(f);
+        a == b || !self.suspend_copies.is_empty() && representative(a) == representative(b)
     }
 
     /// The structure of the type.
@@ -1004,6 +1012,48 @@ impl TypeTable {
             _ => return ty,
         };
         self.intern(new)
+    }
+
+    /// The type that `a` and `b` become with the sets in them joined, or `None` if they differ in
+    /// more than what [`TypeTable::erase_sets`] leaves out. For types without type parameters.
+    pub fn join_sets(&mut self, a: TypeId, b: TypeId) -> Option<TypeId> {
+        if a == b {
+            return Some(a);
+        }
+        let new = match (self[a].clone(), self[b].clone()) {
+            (Type::Set(mut set), Type::Set(other)) => {
+                set.merge(&other);
+                Type::Set(set)
+            }
+            (Type::Tuple(a), Type::Tuple(b)) => Type::Tuple(self.join_all_sets(&a, &b)?),
+            (Type::List(a), Type::List(b)) => Type::List(self.join_sets(a, b)?),
+            (Type::Array(a), Type::Array(b)) => Type::Array(self.join_sets(a, b)?),
+            (Type::Enum(id, a), Type::Enum(other, b)) if id == other => {
+                Type::Enum(id, self.join_all_sets(&a, &b)?)
+            }
+            (Type::Cell(a), Type::Cell(b)) => Type::Cell(self.join_sets(a, b)?),
+            (Type::Fn(a), Type::Fn(b))
+                if (a.fails, a.suspends, a.ev) == (b.fails, b.suspends, b.ev) =>
+            {
+                Type::Fn(FnType {
+                    params: self.join_all_sets(&a.params, &b.params)?,
+                    ret: self.join_sets(a.ret, b.ret)?,
+                    uses: a.uses || b.uses,
+                    ..a
+                })
+            }
+            _ => return None,
+        };
+        Some(self.intern(new))
+    }
+
+    fn join_all_sets(&mut self, a: &[TypeId], b: &[TypeId]) -> Option<Vec<TypeId>> {
+        if a.len() != b.len() {
+            return None;
+        }
+        (a.iter().zip(b))
+            .map(|(&a, &b)| self.join_sets(a, b))
+            .collect()
     }
 }
 

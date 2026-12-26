@@ -3,7 +3,7 @@
 use crate::support;
 
 use emela_core::{Module, Roots, Type, dump, monomorphize, monomorphize_from, verify_monomorphic};
-use support::{lower_files, try_lower_off};
+use support::{lower_files, try_lower_mono_off, try_lower_off};
 
 /// Monomorphizes from the exported functions and checks the result with the verifier.
 fn mono(m: &Module) -> Module {
@@ -420,6 +420,468 @@ fn main() {
 ",
     )]));
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn naps(", "fn List.map"]));
+}
+
+/// A tail call of a function to itself for other type arguments, also in a default implementation
+/// for another type, calls the copy for them. A call that stays in its copy is a loop
+/// (`[target.tail-call]`), also one that goes through a trait function. So is one that passes a
+/// function on that fails or uses more than the one given: there is one copy for both.
+#[test]
+fn self_tail_calls_for_another_instantiation() {
+    let m = try_lower_mono_off(&[(
+        "main.emel",
+        "\
+trait Describe {
+  fn describe(self, n: Int) -> String {
+    Describe.describe(\"a value\", n + 1)
+  }
+}
+
+impl String: Describe {
+  fn describe(self, n) {
+    if n == 0 { self } else { Describe.describe(self, n - 1) }
+  }
+}
+
+impl Int: Describe {
+}
+
+error Boom(n: Int)
+
+fn last[A: Describe](n: Int, x: A) -> String fails {} uses {} {
+  if n == 0 { Describe.describe(x, 0) } else { last(n - 1, \"s\") }
+}
+
+fn run[E](n: Int, f: fn() -> Int fails E) -> Int fails E | Boom uses {} {
+  if n == 0 {
+    x = f()
+    x + 1
+  } else {
+    run(n - 1, || {
+      k = f()
+      fail Boom(k)
+    })
+  }
+}
+
+fn main() {
+  dbg(last(3, 5))
+  dbg(run(2, || 1) escape {
+    Boom(n) -> n
+  })
+  ()
+}
+",
+    )])
+    .unwrap();
+    insta::assert_snapshot!(parts(&m, &["Describe.describe", "fn last[", "fn run["]));
+}
+
+/// Asserts that the program needs copies without end and that this is reported at the source text
+/// `at`.
+fn assert_endless(source: &str, at: &str, what: &str) {
+    let errors = try_lower_mono_off(&[("main.emel", source)]).map(|m| dump(&m));
+    let expected = format!("`{at}` {what} with ever larger type arguments");
+    assert_eq!(errors, Err(vec![expected]), "{source}");
+}
+
+/// A function that calls itself with larger and larger type arguments needs copies without end.
+#[test]
+fn recursion_without_end_is_reported() {
+    // By a list, by a tuple of ten, and in eight ways at once.
+    let calls = |xs: &[&str]| {
+        let calls: Vec<String> = xs.iter().map(|x| format!("grow(n - 1, {x})")).collect();
+        format!(
+            "\
+fn grow[A](n: Int, x: A) -> Int uses {{}} {{
+  if n == 0 {{ 1 }} else {{ 0 + {} }}
+}}
+fn main() {{ dbg(grow(2, 1)) }}
+",
+            calls.join(" + ")
+        )
+    };
+    let ways = [
+        "[x]",
+        "Some(x)",
+        "(x, x)",
+        "|| x",
+        "(1, x)",
+        "(x, 1)",
+        "[[x]]",
+        "Some([x])",
+    ];
+    for xs in [&["[x]"][..], &["(x, x, x, x, x, x, x, x, x, x)"], &ways] {
+        assert_endless(&calls(xs), "grow", "recursion of `grow`");
+    }
+    // Just two calls would expand to more than a billion occurrences of Int in the name.
+    let source = format!(
+        "fn eight[A](x: A) -> (A, A, A, A, A, A, A, A) {{ (x, x, x, x, x, x, x, x) }}\n{}",
+        calls(&["eight(eight(eight(eight(eight(x)))))"])
+    );
+    assert_endless(&source, "grow", "recursion of `grow`");
+    // Moving an existing type is cheap, but this pair keeps getting larger as it moves.
+    assert_endless(
+        "\
+fn grow[A, B](n: Int, a: A, b: B) -> Int uses {} {
+  if n == 0 { 0 } else { grow(n - 1, (b, b), a) }
+}
+fn main() { dbg(grow(2, 1, 1)) }
+",
+        "grow",
+        "recursion of `grow`",
+    );
+    // In tail position, where each argument is made from the one before it or from the other one.
+    assert_endless(
+        "\
+fn grow[A, B](n: Int, a: A, b: B) -> Int uses {} {
+  if n == 0 { 0 } else { grow(n - 1, b, [a]) }
+}
+fn main() { dbg(grow(2, 1, \"s\")) }
+",
+        "grow",
+        "recursion of `grow`",
+    );
+    // Through another function: it is reported at the one that makes the type arguments larger, not
+    // at one that only passes more of them.
+    assert_endless(
+        "\
+fn ping[A](n: Int, x: A) -> Int uses {} { if n == 0 { 0 } else { pong(n - 1, x, 1, \"s\") } }
+fn pong[A, B, C](n: Int, x: A, _y: B, _z: C) -> Int uses {} { ping(n, Some(x)) }
+fn main() { dbg(ping(2, 1)) }
+",
+        "pong",
+        "recursion of `pong`",
+    );
+    // Through a local fn and through the init of a handler, which have no definition of their own.
+    assert_endless(
+        "\
+fn grow[A](n: Int, x: A) -> Int uses {} {
+  fn again(m: Int) -> Int { 1 + grow(m, [x]) }
+  if n == 0 { 0 } else { again(n - 1) }
+}
+fn main() { dbg(grow(2, 1)) }
+",
+        "grow",
+        "recursion of `grow`",
+    );
+    assert_endless(
+        "\
+effect Depth {
+  fn depth() -> Int
+}
+handler Deep[T](depth: Int): Depth {
+  init(x: T, n: Int) {
+    depth = if n == 0 { 0 } else { with Deep([x], n - 1) { (use Depth).depth() + 1 } }
+    Self(depth:)
+  }
+  fn depth() { self.depth }
+}
+fn main() { with Deep(1, 2) { dbg((use Depth).depth()) } }
+",
+        "Deep",
+        "recursion of `Deep`",
+    );
+    // Through a trait function.
+    assert_endless(
+        "\
+trait Deep {
+  fn deep(self, n: Int) -> Int
+}
+impl List[A]: Deep {
+  fn deep(self, n) { if n == 0 { 0 } else { 1 + Deep.deep([self], n - 1) } }
+}
+fn main() { dbg(Deep.deep([1], 2)) }
+",
+        "deep",
+        "recursion of `List: Deep.deep`",
+    );
+}
+
+/// Inspecting the parts of a type and making their debug functions must not use the compiler's
+/// stack for each field along the way, even through several list types per copy.
+#[test]
+fn nested_lists_do_not_hide_endless_instantiation() {
+    let source = "\
+type Mark()
+impl Mark: Show {
+  fn show(self) { \"mark\" }
+}
+enum Ring[A] {
+  End
+  More(Mark, A, List[List[List[List[List[List[List[List[List[Ring[List[A]]]]]]]]]]])
+}
+fn main() {
+  x: Ring[Int] = More(Mark(), 1, [])
+  dbg(x)
+  ()
+}
+";
+    let what = "the debug representation of `Ring`, which contains itself";
+    assert_endless(source, "Ring", what);
+    let plain = source.replace("Mark, ", "").replace("Mark(), ", "");
+    assert_endless(&plain, "Ring", what);
+}
+
+/// A type that contains itself with larger and larger type arguments needs copies without end of
+/// what shows, compares or encodes it.
+#[test]
+fn types_without_end_are_reported() {
+    let nest = "enum Nest[A] {\n  End\n  More(A, Nest[(A, A)])\n}\n";
+    let what = |f: &str| format!("`{f}` for `Nest`, which contains itself");
+    let main = |body: &str| format!("fn main() {{ dbg({body}) }}\n");
+    for (derive, body, f) in [
+        ("  derive Show\n", "\"#{More(1, End)}\"", "Show.show"),
+        ("  derive Eq\n", "More(1, End) == End", "Eq.eq"),
+        ("  derive Eq, Ord\n", "More(1, End) < End", "Ord.compare"),
+    ] {
+        assert_endless(&format!("{nest}{derive}{}", main(body)), "Nest", &what(f));
+    }
+    // `dbg` needs no Show. It shows the value by its structure, or by a function for each type in
+    // it if one has a Show of its own.
+    let debug = "the debug representation of `Nest`, which contains itself";
+    assert_endless(&format!("{nest}{}", main("More(1, End)")), "Nest", debug);
+    let point = "type Point(x: Int)\nimpl Point: Show {\n  fn show(self) { \"P\" }\n}\n";
+    let source = format!("{nest}{point}{}", main("More(Point(1), End)"));
+    assert_endless(&source, "Nest", debug);
+    let show = "\
+impl Nest[A: Show]: Show {
+  fn show(self) {
+    self match {
+      End -> \".\"
+      More(a, rest) -> \"#{a} #{[rest]}\"
+    }
+  }
+}
+";
+    let source = format!("{nest}{show}{}", main("\"#{More(1, End)}\""));
+    assert_endless(&source, "show", "recursion of `Nest: Show.show`");
+    // With a type in between that only holds what it is given.
+    let holder = "enum Holder[A] {\n  Holder(A)\n}\n  derive Eq\n";
+    let nest = "enum Nest[A] {\n  End\n  More(A, Holder[Nest[(A, A)]])\n}\n  derive Eq\n";
+    let source = format!("{holder}{nest}{}", main("More(1, Holder(End)) == End"));
+    assert_endless(&source, "Nest", &what("Eq.eq"));
+    let source = "\
+import Std.Dynamic.{Encode}
+import Std.Json
+enum Nest[A] {
+  End
+  More(A, Option[Nest[List[A]]])
+}
+  derive Encode
+fn main() { dbg(Json.encode(More(1, None))) }
+";
+    assert_endless(source, "Nest", &what("Std.Dynamic.Encode.to_dynamic"));
+    // With a bundled type that adds more to the type arguments than the one of the program: `Map`
+    // compares a list of pairs.
+    let source = "\
+import Std.Map.{Map}
+enum Nest[A] {
+  End
+  More(A, Map[(Int, Int, Int), Nest[List[A]]])
+}
+  derive Eq
+fn main() { dbg(More(1, Map.from_list([])) == End) }
+";
+    assert_endless(source, "Nest", &what("Eq.eq"));
+}
+
+/// Each type is gone into once, however many ways there are to it. Here there are far more than a
+/// build could follow: through types that contain each other, and through a `Show` that needs two
+/// traits of the type inside.
+#[test]
+fn types_are_gone_into_once() {
+    let types: String = (0..24)
+        .map(|i| {
+            let variants: String = (0..24)
+                .map(|j| format!("  To{i}x{j}(Option[Node{j}], List[Node{j}])\n"))
+                .collect();
+            format!("enum Node{i} {{\n  End{i}\n{variants}}}\n  derive Eq, Ord, Show\n\n")
+        })
+        .collect();
+    let source = format!(
+        "{types}fn main() {{\n  dbg(End0 == End0 && End0 < End0)\n  dbg(\"#{{End0}}\")\n  dbg(End0)\n}}\n"
+    );
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+    let wrap = "\
+type Wrap[A](x: A)
+impl Wrap[A: Show + Eq]: Show {
+  fn show(self) { \"W(#{self.x})\" }
+}
+impl Wrap[A: Show + Eq]: Eq {
+  fn eq(self, other) { self.x == other.x }
+}
+";
+    let x = (0..60).fold("1".to_owned(), |x, _| format!("Wrap({x})"));
+    let source = format!("{wrap}fn main() {{\n  dbg({x})\n  ()\n}}\n");
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+}
+
+/// Recursion through other instantiations that has an end is not reported: one that takes a type
+/// apart, however deep, also while another argument grows, and one whose type arguments stay the
+/// same after a while.
+#[test]
+fn copies_with_an_end_are_made() {
+    // So deep that all these type arguments together would pass the limit.
+    let deep = (0..110).fold("Zero()".to_owned(), |n, _| format!("Succ({n})"));
+    let source = format!(
+        "\
+type Zero()
+type Succ[N](n: N)
+
+trait Build {{
+  fn build[A: Show](self, acc: A) -> Int
+}}
+
+impl Zero: Build {{
+  fn build(self, acc) {{ String.length(\"#{{acc}}\") }}
+}}
+
+impl Succ[N: Build]: Build {{
+  fn build(self, acc) {{ Build.build(self.n, [acc]) }}
+}}
+
+enum Ends[A, B] {{
+  End
+  More(A, Ends[B, List[Int]])
+}}
+  derive Show
+
+fn go[A: Show, B: Show](n: Int, a: A, b: B) -> String uses {{}} {{
+  if n == 0 {{ \"#{{a}} #{{b}}\" }} else {{ \"-\" |> String.append(go(n - 1, b, [1])) }}
+}}
+
+fn main() {{
+  dbg(Build.build({deep}, 7))
+  dbg(go(5, 1, \"s\"))
+  dbg(\"#{{More(1, More(\"s\", End))}}\")
+}}
+"
+    );
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+    // Each part is wrapped once before it is taken apart. The types are large, but grow by little.
+    let view = (0..110).fold("Text()".to_owned(), |rest, _| {
+        format!("Column(Text(), {rest})")
+    });
+    let source = format!(
+        "\
+trait View {{
+  fn paint(self) -> Int
+  fn draw(self) -> Int {{ render(Framed(self)) }}
+}}
+
+fn render[V: View](view: V) -> Int uses {{}} {{ View.draw(view) }}
+
+type Framed[V](view: V)
+type Text()
+type Column[A, B](top: A, rest: B)
+
+impl Framed[V: View]: View {{
+  fn paint(self) {{ View.paint(self.view) }}
+  fn draw(self) {{ View.paint(self) }}
+}}
+
+impl Text: View {{
+  fn paint(self) {{ 1 }}
+}}
+
+impl Column[A: View, B: View]: View {{
+  fn paint(self) {{ render(self.top) + render(self.rest) }}
+}}
+
+fn main() {{ dbg(render({view})) }}
+"
+    );
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+    // The next type is far larger, but was not made from the one before it.
+    let source = "\
+trait Stage {
+  fn next(self) -> Int
+}
+
+fn advance[S: Stage](stage: S) -> Int uses {} { Stage.next(stage) }
+
+fn eight[A](x: A) -> (A, A, A, A, A, A, A, A) { (x, x, x, x, x, x, x, x) }
+
+type First[A](x: A)
+type Second[A](x: A)
+
+impl First[A]: Stage {
+  fn next(self) { advance(Second(eight(eight(eight(eight((1, 2))))))) }
+}
+
+impl Second[A]: Stage {
+  fn next(self) { 0 }
+}
+
+fn main() { dbg(advance(First(1))) }
+";
+    try_lower_mono_off(&[("main.emel", source)]).unwrap();
+}
+
+/// The type arguments of a call can be much larger than those of its caller without the call
+/// being repeated at larger and larger types.
+#[test]
+fn a_large_change_of_type_can_have_an_end() {
+    // Only two copies of stop: the large argument is the same on every subsequent call.
+    let source = "\
+fn eight[A](x: A) -> (A, A, A, A, A, A, A, A) { (x, x, x, x, x, x, x, x) }
+fn stop[A](n: Int, x: A) -> Int uses {} {
+  if n == 0 { 0 } else { 1 + stop(n - 1, eight(eight(eight(eight((1, 2)))))) }
+}
+fn main() { dbg(stop(2, 1)) }
+";
+    try_lower_mono_off(&[("main.emel", source)]).unwrap();
+
+    // Once the fixed type is in the second position, moving it to the first one does not
+    // make a type any larger. Wrapping it on the way adds only one List.
+    let two = source
+        .replace("stop[A](n: Int, x: A)", "stop[A, B](n: Int, a: A, b: B)")
+        .replace("stop(n - 1, eight", "stop(n - 1, b, eight")
+        .replace("stop(2, 1)", "stop(5, 1, 1)");
+    try_lower_mono_off(&[("main.emel", &two)]).unwrap();
+    let wrapped = two.replace("stop(n - 1, b,", "stop(n - 1, [b],");
+    try_lower_mono_off(&[("main.emel", &wrapped)]).unwrap();
+    let paired = two.replace("stop(n - 1, b,", "stop(n - 1, (b, b),");
+    try_lower_mono_off(&[("main.emel", &paired)]).unwrap();
+
+    // The same for a recursive field. Ring has only two instantiations, even for its display.
+    let fixed = (0..4).fold("(Int, Int)".to_owned(), |t, _| {
+        format!("({})", vec![t; 8].join(", "))
+    });
+    let source = format!(
+        "enum Ring[A] {{\n  End\n  More(A, List[Ring[{fixed}]])\n}}\n\
+         fn main() {{\n  x: Ring[Int] = End\n  dbg(x)\n  ()\n}}\n"
+    );
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+
+    // Each implementation asks for one more copy of next, but no implementation recurs.
+    let mut source = String::from(
+        "\
+trait Go {
+  fn go(self) -> Int
+}
+fn next[A: Go](x: A) -> Int uses {} { 1 + Go.go(x) }
+",
+    );
+    for i in 0..13 {
+        source.push_str(&format!("type Stage{i}[A](x: A)\n"));
+        let body = if i == 12 {
+            "0".to_string()
+        } else {
+            format!("next(Stage{}((self, self)))", i + 1)
+        };
+        source.push_str(&format!(
+            "impl Stage{i}[A]: Go {{ fn go(self) {{ {body} }} }}\n"
+        ));
+    }
+    source.push_str("fn main() { dbg(next(Stage0(1))) }\n");
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+
+    // The two helpers also call each other along the way, through a different impl each time.
+    let mut forwarded = source.replace("1 + Go.go(x)", "1 + forward(x)");
+    forwarded.push_str("fn forward[A: Go](x: A) -> Int uses {} { Go.go(x) }\n");
+    try_lower_mono_off(&[("main.emel", &forwarded)]).unwrap();
 }
 
 /// Tasks: TaskGroup's generic operation keeps its own type parameter, and start and attempt get

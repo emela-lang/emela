@@ -1,7 +1,8 @@
 //! The Core IR and lowering from the typed tree.
 //!
-//! Derive expansion, self tail call loopification (spec 6.8, applied once at the end of `lower`)
-//! and layer wiring (spec 8.5) are done here, so backends only see desugared IR.
+//! Derive expansion, self tail call loopification (`[fn.loop]`, applied at the end of `lower` and
+//! of monomorphization) and layer wiring (`[effect.layer]`) are done here, so backends only see
+//! desugared IR.
 
 pub mod build;
 pub mod intrinsics;
@@ -21,5 +22,5 @@ pub use ir::dump::dump;
 pub use ir::typing::Typer;
 pub use ir::*;
 pub use lower::{LowerError, LowerInput, Lowered, Roots, lower, lower_with};
-pub use mono::{Monomorphized, monomorphize, monomorphize_from, monomorphize_traced};
+pub use mono::{Generic, Monomorphized, monomorphize, monomorphize_from, monomorphize_traced};
 pub use sources::{PRELUDE, STD, bundled_files, core_source, core_sources, lib_dir};
