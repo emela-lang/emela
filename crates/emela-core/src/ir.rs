@@ -736,7 +736,7 @@ pub enum Type {
     Handler(EffectId),
     /// An evidence table (`Expr::Provide`, spec 16.5).
     Evidence,
-    /// A mutable cell holding a value of the type (the state of `State.run`, `Builtin::CellNew`).
+    /// A mutable cell holding a value of the type (the state of a State, `Builtin::CellNew`).
     Cell(TypeId),
     /// A value whose type differs per use and is not tracked: inside the handler of a group, the
     /// task function that start receives (the `A` of `start[A]`, `[task.group]`) and what it

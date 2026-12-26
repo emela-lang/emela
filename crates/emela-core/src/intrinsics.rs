@@ -226,7 +226,7 @@ pub enum Builtin {
     Inspect,
 
     // Internal builtins used only by lowering. Not in `ALL`, so sources cannot call them.
-    /// Makes a cell holding one value (the state of `State.run`, spec 8.8).
+    /// Makes a cell holding one value (the state of a State, `[effect.state]`).
     CellNew,
     CellGet,
     /// Replaces the cell's contents. The value is `()`.
@@ -268,15 +268,6 @@ pub enum Builtin {
     /// argument is evaluated once, in `b`, `index`, `d` order, and `d` is evaluated even when
     /// `index` is in range.
     BytesGetOr,
-}
-
-/// `@intrinsic` declarations (module name, function name) that lowering maps as runtime handlers.
-/// They are not in the builtin table: `State.run` calls its body and extends the evidence table,
-/// so it is not a single function's implementation.
-pub const RUNTIME_HANDLERS: &[(&str, &str)] = &[("Std.State", "run")];
-
-pub fn is_runtime_handler(module: &str, name: &str) -> bool {
-    RUNTIME_HANDLERS.contains(&(module, name))
 }
 
 /// A simple representation of builtin types, converted to the type checker's `Ty` by `Sig::to_ty`.

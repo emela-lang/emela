@@ -168,11 +168,16 @@ pub handler SystemHttp: Http {
 ## sent requests in order.
 pub type TestServer(respond: fn(Request, Int) -> Option[Response], sent: List[Request])
 
-## The test handler. The server is `State[TestServer]`, so use it inside `State.run`:
+## The test handler. The server is `State[TestServer]`, so list it with an item
+## `State(...)`:
 ##
 ## ```emela
 ## server = TestServer(respond: |req, n| Some(Response.new(200, "ok")), sent: [])
-## (res, after) = State.run(server, || with TestHttp { Http.get("https://example.com") })
+## with State(server), TestHttp {
+##   res = Http.get("https://example.com")
+##   after <- State[TestServer]
+##   assert List.length(after.get().sent) == 1
+## }
 ## ```
 ##
 ## `send` adds the request to `sent` and returns at once. It never fails with InvalidUrl or

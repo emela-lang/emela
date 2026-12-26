@@ -448,18 +448,18 @@ v1/bob
 close store v1
 ```
 
-Mutable state is the `State` effect: `State.run(initial, body)` returns the
-body's value and the final state, so a test can read what `TestConsole`
-recorded.
+Mutable state is the `State` effect. An item `State(initial)` of a with opens
+a new state: named (`with count = State(0)`), `count` is its capability;
+without a name, it provides `State[S]` to the code and handlers inside, so a
+test can read what `TestConsole` recorded.
 
 ```emela
-(_, lines) = State.run([], || {
-  with TestConsole {
-    greet("a")
-    greet("b")
-  }
-})
-# lines == ["hello, a", "hello, b"]
+with State([]), TestConsole {
+  greet("a")
+  greet("b")
+  lines <- State[List[String]]
+  assert lines.get() == ["hello, a", "hello, b"]
+}
 ```
 
 Tasks run concurrently on one thread and switch only where a call may
@@ -571,9 +571,11 @@ fn first_result(query: String) {
 @test
 fn a_404_is_not_a_failure() {
   server = TestServer(respond: |_, _| Some(Response.new(404, "")), sent: [])
-  (text, after) = State.run(server, || with TestHttp { first_result("x") })
-  assert text == "status 404"
-  assert List.length(after.sent) == 1
+  with State(server), TestHttp {
+    assert first_result("x") == "status 404"
+    after <- State[TestServer]
+    assert List.length(after.get().sent) == 1
+  }
 }
 ```
 

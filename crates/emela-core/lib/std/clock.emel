@@ -49,15 +49,17 @@ pub handler SystemClock: Clock {
   fn now() { Instant.from_unix_milliseconds(now_milliseconds()) }
 }
 
-## The test handler. The current time is `State[Instant]`, so use it inside `State.run` with the
-## starting time:
+## The test handler. The current time is `State[Instant]`, so list it with an item `State(...)`
+## that has the starting time:
 ##
 ## ```emela
 ## start = Instant.from_unix_milliseconds(Int64.from_int(0))
-## (_, end) = State.run(start, || with TestClock {
+## with State(start), TestClock {
 ##   clock <- Clock
 ##   clock.sleep(1000)
-## })
+##   time <- State[Instant]
+##   assert Instant.to_unix_milliseconds(time.get()) == 1000
+## }
 ## ```
 ##
 ## The time is virtual (`[effect.state]`). `sleep` really waits: when no task can go on and the

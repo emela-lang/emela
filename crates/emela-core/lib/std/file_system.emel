@@ -280,15 +280,15 @@ pub handler SystemFileSystem: FileSystem {
 pub type TestFiles(files: List[(String, String)], directories: List[String])
   derive Eq, Show
 
-## The test handler. It keeps the files in `State[TestFiles]` and returns at once, so use it
-## inside `State.run`:
+## The test handler. It keeps the files in `State[TestFiles]` and returns at once, so list it
+## with an item `State(...)`:
 ##
 ## ```emela
 ## start = TestFiles(files: [("notes.txt", "hi")], directories: [])
-## (text, _) = State.run(start, || with TestFileSystem {
+## with State(start), TestFileSystem {
 ##   fs <- FileSystem
-##   fs.read_text("notes.txt")
-## })
+##   assert fs.read_text("notes.txt") == "hi"
+## }
 ## ```
 ##
 ## The errors follow the rules of SystemFileSystem. It never fails with FileAccessDenied,

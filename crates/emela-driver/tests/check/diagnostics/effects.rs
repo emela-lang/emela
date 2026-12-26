@@ -2380,3 +2380,51 @@ fn main() -> () fails QueueClosed {
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
+
+/// The built-in handler State (`[effect.state]`): an item without its argument (E4104), one whose
+/// type arguments nothing determines, in a with and in a layer (E4107), and a capability that
+/// leaves its with in a closure (E4405).
+#[test]
+fn state_handler_diagnostics() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.State.{State}
+
+layer Lines {
+  State([])
+}
+
+fn no_argument() {
+  with State {
+    st <- State[Int]
+    st.set(1)
+  }
+}
+
+fn not_determined() {
+  with s = State([]) { () }
+}
+
+fn from_layer() {
+  with Lines() { () }
+}
+
+fn leaves() {
+  with x = State(0) { || x.get() }
+}
+
+fn main() {
+  no_argument()
+  not_determined()
+  from_layer()
+  _ = leaves()
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}

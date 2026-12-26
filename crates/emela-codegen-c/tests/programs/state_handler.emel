@@ -1,0 +1,179 @@
+# The built-in handler State (`[effect.state]`): an item of a with or a layer, and the right of
+# `by`. Each item opens a state of its own.
+
+import Std.Console.{Console, TestConsole}
+import Std.Queue.{Queue, QueueClosed}
+import Std.State.{State}
+import Std.Task.{Tasks}
+
+error Full(at: Int)
+
+effect Hits of State[Int]
+
+layer Counters {
+  State(initial: 7)
+}
+
+layer Lines {
+  State[List[String]]([])
+  TestConsole
+}
+
+# A handler written in Emela for the same effect.
+handler Fixed: State[Int] {
+  fn get() { 42 }
+  fn set(value) {
+    dbg(("dropped", value))
+    ()
+  }
+  fn update(f) { () }
+}
+
+fn bump(c: use State[Int]) {
+  c.update(|n| n + 1)
+}
+
+fn count() -> Int uses { State[Int] } {
+  st <- State[Int]
+  st.update(|n| n + 1)
+  st.get()
+}
+
+fn record() -> () uses { Hits } {
+  hits <- Hits
+  hits.update(|n| n + 10)
+}
+
+# Two states of the same type, told apart by their names.
+fn counts() -> (Int, Int) {
+  with hits = State(0), misses = State(0) {
+    bump(hits)
+    bump(hits)
+    bump(misses)
+    (hits.get(), misses.get())
+  }
+}
+
+# The type of the state is a type parameter.
+fn last[A](items: List[A], or: A) -> A {
+  with st = State(or) {
+    items.each(|a| st.set(a))
+    st.get()
+  }
+}
+
+# The state of the inner item stays apart from that of the function that is called.
+fn exchange[S](initial: S, f: fn(S) -> S) -> (S, Int) uses { State[Int] } {
+  with State(initial) {
+    st <- State[S]
+    st.set(f(st.get()))
+    (st.get(), count())
+  }
+}
+
+# A failure ends the with, and only the error goes on.
+fn fill(limit: Int) -> Int fails Full {
+  with n = State(0) {
+    [1, 2, 3].each(|k| {
+      n.set(k)
+      if k >= limit { fail Full(at: k) } else { () }
+    })
+    n.get()
+  }
+}
+
+# To keep the state at the failure, the body turns the error into a value.
+fn filled(limit: Int) -> (Bool, Int) {
+  with n = State(0) {
+    ok = {
+      [1, 2, 3].each(|k| {
+        n.set(k)
+        if k >= limit { fail Full(at: k) } else { () }
+      })
+      True
+    } escape {
+      Full(at: _) -> False
+    }
+    (ok, n.get())
+  }
+}
+
+# The state carries over while the body waits, and tasks share it.
+fn shared() -> Int {
+  with n = State(1), ready = Queue(capacity: 1), tasks = Tasks() {
+    a = tasks.start(|| {
+      n.update(|k| k + 1)
+      add = ready.take() escape { QueueClosed -> 0 }
+      n.update(|k| k * 10 + add)
+    })
+    b = tasks.start(|| {
+      n.update(|k| k + 2)
+      ready.offer(5) escape { QueueClosed -> () }
+    })
+    a.join()
+    b.join()
+    n.get()
+  }
+}
+
+fn main() {
+  dbg(counts())
+  dbg(last(["a", "b"], "none"))
+  dbg(last([], 1.5))
+  dbg(fill(5) escape { Full(at:) -> -at })
+  dbg(fill(2) escape { Full(at:) -> -at })
+  dbg(filled(2))
+  dbg(shared())
+  with State(100) {
+    dbg(exchange("a", |s| "#{s}!"))
+    dbg(count())
+  }
+  with State(0), State("") {
+    s <- State[String]
+    s.set("both")
+    dbg((count(), s.get()))
+  }
+  with State(1) {
+    with State(2) { dbg(count()) }
+    dbg(count())
+  }
+  with Counters() { dbg(count()) }
+  with Counters(), State[Int](20) { dbg(count()) }
+  with Lines() {
+    console <- Console
+    console.print_line("x")
+    console.print_line("y")
+    lines <- State[List[String]]
+    dbg(lines.get())
+  }
+  with Hits by State(5) {
+    record()
+    hits <- Hits
+    dbg(hits.get())
+  }
+  # Without parentheses, the right of `by` is the effect: the label shares the outer state.
+  with State(30), Hits by State[Int] {
+    record()
+    dbg(count())
+  }
+  with h = Hits by State(6) {
+    bump_label(h)
+    dbg(h.get())
+  }
+  with f = State(|n: Int| n + 1) {
+    f.update(|g| |n| g(n) * 10)
+    g = f.get()
+    dbg(g(1))
+  }
+  with st = State(dbg(3)), fixed = Fixed {
+    dbg(st)
+    dbg((1, [st]))
+    fixed.set(1)
+    dbg(fixed.get())
+  }
+  ()
+}
+
+fn bump_label(h: use Hits) {
+  h.update(|n| n + 1)
+}

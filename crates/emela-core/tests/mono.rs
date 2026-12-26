@@ -184,7 +184,8 @@ fn main() {
 }
 
 /// A generic function with State[S] in its R: the evidence table key `State[$modify.0]` becomes
-/// the caller's `State[Int]` and `State[String]`, and State.run's handler is built per state type.
+/// the caller's `State[Int]` and `State[String]`, and `State.run`, a function written with the handler State, is copied per
+/// state type.
 #[test]
 fn state_run_and_effects_with_type_arguments() {
     let m = mono(&lower_files(&[(
@@ -217,7 +218,14 @@ fn main() {
     )]));
     insta::assert_snapshot!(parts(
         &m,
-        &["fn main(", "fn modify[", "fn twice[", "fn both(", "effect "]
+        &[
+            "fn main(",
+            "fn modify[",
+            "fn twice[",
+            "fn both(",
+            "fn Std.State.run[",
+            "effect "
+        ]
     ));
 }
 

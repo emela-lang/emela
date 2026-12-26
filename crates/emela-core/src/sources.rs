@@ -272,12 +272,9 @@ mod tests {
                     continue;
                 }
                 assert!(f.body().is_none(), "@intrinsic {module}.{name} has a body");
-                // Runtime handlers (`State.run`) are mapped by lowering on the spot, and fiber
-                // intrinsics (spec chapter 11) are mapped to `Expr::Fiber`, so neither has a row
-                // in the table.
-                if crate::intrinsics::is_runtime_handler(module, &name)
-                    || FIBER_INTRINSICS.contains(&(*module, name.as_str()))
-                {
+                // Fiber intrinsics (spec chapter 11) are mapped to `Expr::Fiber`, so they have no
+                // row in the table.
+                if FIBER_INTRINSICS.contains(&(*module, name.as_str())) {
                     continue;
                 }
                 let op = Builtin::lookup_intrinsic(module, &name)

@@ -725,7 +725,7 @@ export function $inspect(value, show) {
   return show(value);
 }
 
-// The cell that holds the state of `State.run` (spec 8.8). Only the lowering creates and reads it.
+// The cell that holds the state of a State (`[effect.state]`). Only the lowering creates and reads it.
 export function $cellNew(value) {
   return { value };
 }

@@ -159,16 +159,16 @@ pub handler SystemStdin: Stdin {
 pub type StdinLines(lines: List[String])
   derive Eq, Show
 
-## The test handler. It keeps the lines in `State[StdinLines]` and returns at once, so use it
-## inside `State.run`:
+## The test handler. It keeps the lines in `State[StdinLines]` and returns at once, so list it
+## with an item `State(...)`:
 ##
 ## ```emela
-## (line, rest) = State.run(StdinLines(lines: ["a", "b"]), || {
-##   with TestStdin {
-##     stdin <- Stdin
-##     stdin.read_line()
-##   }
-## })
+## with State(StdinLines(lines: ["a", "b"])), TestStdin {
+##   stdin <- Stdin
+##   assert stdin.read_line() == Some("a")
+##   rest <- State[StdinLines]
+##   assert rest.get() == StdinLines(lines: ["b"])
+## }
 ## ```
 ##
 ## `read_line` removes the first line and returns it, or `None` when no line is left. `read_text`
@@ -246,15 +246,16 @@ pub type StdoutText(text: String)
 ## The state of TestStderr: everything written so far.
 pub type StderrText(text: String)
 
-## The test handler of Stdout. It appends what is written to `text` of `State[StdoutText]`, so use
-## it inside `State.run`:
+## The test handler of Stdout. It appends what is written to `text` of `State[StdoutText]`, so list
+## it with an item `State(...)`:
 ##
 ## ```emela
-## (_, out) = State.run(StdoutText(text: ""), || with TestStdout {
+## with State(StdoutText(text: "")), TestStdout {
 ##   stdout <- Stdout
 ##   stdout.print("a")
-## })
-## assert out.text == "a"
+##   out <- State[StdoutText]
+##   assert out.get().text == "a"
+## }
 ## ```
 ##
 ## `print_line` appends `\n` after the text.

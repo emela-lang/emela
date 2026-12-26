@@ -20,7 +20,11 @@ fn start() -> TestFiles {
 
 ## Runs `body` with TestFileSystem over `start()`.
 fn on_files[A](body: fn() -> A uses { FileSystem }) -> (A, TestFiles) {
-  State.run(start(), || with TestFileSystem { body() })
+  with State(start()), TestFileSystem {
+    value = body()
+    after <- State[TestFiles]
+    (value, after.get())
+  }
 }
 
 ## The name of the error that `body` failed with, or "ok".
@@ -193,11 +197,9 @@ fn remove_errors() {
 
 @test
 fn absolute_paths_have_the_root() {
-  (r, _) = State.run(TestFiles(files: [("/tmp/a.txt", "a")], directories: []), || {
-    with TestFileSystem {
-      fs = use FileSystem
-      (fs.is_directory("/"), fs.list_directory("/"), fs.list_directory("/tmp"))
-    }
-  })
-  assert r == (True, ["tmp"], ["a.txt"])
+  with State(TestFiles(files: [("/tmp/a.txt", "a")], directories: [])), TestFileSystem {
+    fs <- FileSystem
+    r = (fs.is_directory("/"), fs.list_directory("/"), fs.list_directory("/tmp"))
+    assert r == (True, ["tmp"], ["a.txt"])
+  }
 }

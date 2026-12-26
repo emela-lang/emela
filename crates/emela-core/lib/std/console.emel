@@ -32,11 +32,14 @@ pub handler SystemConsole: Console {
 }
 
 ## The test handler (`[effect.state]`). It keeps the printed lines in `State[List[String]]`, so
-## use it inside `State.run`:
+## list it with an item `State(...)`:
 ##
 ## ```emela
-## (_, lines) = State.run([], || with TestConsole { greet(1) })
-## assert lines == ["Hello, alice!"]
+## with State([]), TestConsole {
+##   greet(1)
+##   lines <- State[List[String]]
+##   assert lines.get() == ["Hello, alice!"]
+## }
 ## ```
 ##
 ## `print_line` appends the line in the printed order. `print_error_line` drops the line.

@@ -104,7 +104,7 @@ enum V {
     Handler(Rc<[V]>),
     /// An evidence table: effects and their handlers, later bindings first.
     Ev(Rc<Vec<(EffectId, V)>>),
-    /// A mutable cell (the state of `State.run`).
+    /// A mutable cell (the state of a State).
     Cell(Rc<std::cell::RefCell<V>>),
 }
 
