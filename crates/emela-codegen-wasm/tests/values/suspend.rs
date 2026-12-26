@@ -14,10 +14,10 @@
 //! Two results stay boxed, and the tests assert the boxed form byte for byte:
 //!
 //! - a result of more than one leaf of a suspending function, or of a suspending operation.
-//!   The runtime's resume channel carries one `i64` word selected by representation
-//!   (`out_mode`/`out_word`); a one-leaf function result is that word.
-//! - a record passed to a fiber operation. Its thunk (`runtime::fiber::thunk`) is chosen by
-//!   representation and carries one result word, so the type of the function value and its result
+//!   The runtime resumes a frame with one `i64` word and gets one back; a one-leaf function
+//!   result is that word.
+//! - a record passed to a fiber operation. The runtime calls it (`runtime::kernel`) and carries
+//!   one result word, so the type of the function value and its result
 //!   stay boxed.
 //!
 //! The option is on by default since E1 step 6; every test here also builds the boxed form
@@ -527,24 +527,27 @@ fn a_dropped_continuation_releases_a_saved_record() {
     let Some(_) = wasmtime() else { return };
     let a = run_bytes(&out_dir("suspend-dropped-off"), &off);
     let b = run_bytes(&out_dir("suspend-dropped-on"), &on);
-    assert_eq!(a.code, 130, "{}", a.stderr);
-    assert_eq!(b.code, 130, "{}", b.stderr);
+    assert_eq!(a.code, 101, "{}", a.stderr);
+    assert_eq!(b.code, 101, "{}", b.stderr);
     assert_eq!(
         (&a.stdout, &a.stderr),
         (&b.stdout, &b.stderr),
         "the by-value form changed the unwinding"
     );
-    assert_eq!(b.stderr, "\"waiting\"\n\"release res\"\ninterrupted\n");
+    assert_eq!(
+        b.stderr,
+        "\"waiting\"\n\"release res\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+    );
 }
 
 /// The ABI of a suspending effect operation. The implementation is a closure of the operation's
 /// function type, so a record parameter flattens there too; a result of more than one leaf stays boxed because
 /// it comes back to a suspended caller as one word.
 const SUSPENDING_OPERATION: &str = r#"
-type Point(x: Int, y: Int)
+type Point(x: Float, y: Float)
 
 effect Ask {
-  suspend fn ask(p: Point) -> Int
+  suspend fn ask(p: Point) -> Float
 }
 
 handler Asker: Ask {
@@ -555,7 +558,7 @@ handler Asker: Ask {
 
 fn main() -> () uses { Async } {
   with Asker {
-    dbg((use Ask).ask(Point(x: 1, y: 3)))
+    dbg((use Ask).ask(Point(x: 1.0, y: 3.0)))
     ()
   }
 }
@@ -567,8 +570,8 @@ fn a_suspending_operation_flattens_its_parameters() {
     assert_ne!(off, on, "the option must flatten the operation's parameter");
 
     // The implementation closure is called with the handler and the two leaves, and returns the
-    // value.
-    let expected = ([ValType::I32, ValType::I32, ValType::I32], [ValType::I32]);
+    // value. The scheduler has no operation with this signature.
+    let expected = ([ValType::I32, ValType::F64, ValType::F64], [ValType::F64]);
     let off_module = module(&off);
     let on_module = module(&on);
     assert!(
@@ -586,7 +589,7 @@ fn a_suspending_operation_flattens_its_parameters() {
         "the operation is called with the handler and the leaves: {:?}",
         on_module.indirect
     );
-    same_output("suspend-operation", &off, &on, "", "4\n");
+    same_output("suspend-operation", &off, &on, "", "4.0\n");
 }
 
 /// A suspending operation whose implementation itself suspends: the record parameter flattens into

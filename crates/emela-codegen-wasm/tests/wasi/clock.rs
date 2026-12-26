@@ -252,9 +252,9 @@ fn main() {
 }
 
 #[test]
-fn an_interrupted_sleeper_reports_interrupted() {
-    // The handler sleeps, then waits for a Queue(capacity: 1) that nothing completes, so the run
-    // stalls and unwinds as interrupted (spec 14.5), which is exit code 130 on every target.
+fn a_wait_after_a_sleep_is_exhausted() {
+    // The handler sleeps, then waits for a Queue(capacity: 1) that nothing completes, so the
+    // with of the queue is exhausted (`[task.exhaustion]`).
     let Some(_) = wasmtime() else { return };
     let Some(run) = run(
         "clock-interrupted",
@@ -292,6 +292,9 @@ fn main() {
     ) else {
         return;
     };
-    assert_eq!(run.code, 130, "{}", run.stderr);
-    assert_eq!(run.stderr, "\"waiting\"\ninterrupted\n");
+    assert_eq!(run.code, 101, "{}", run.stderr);
+    assert_eq!(
+        run.stderr,
+        "\"waiting\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+    );
 }

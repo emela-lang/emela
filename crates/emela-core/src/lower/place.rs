@@ -39,9 +39,13 @@ impl Lowerer<'_> {
             _ => suspends,
         };
         crate::tail::for_each_child_mut(e, &mut |c| self.place(c, inner));
-        if suspends || !matches!(e, Expr::Call { suspends: true, .. }) {
-            return;
+        if !suspends && matches!(e, Expr::Call { suspends: true, .. }) {
+            self.place_call(e);
         }
+    }
+
+    /// Not part of `place`, whose frame would hold all of this for each level of a deep body.
+    fn place_call(&mut self, e: &mut Expr) {
         let mut lets = Vec::new();
         let Expr::Call {
             callee,

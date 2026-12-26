@@ -1472,8 +1472,7 @@ fn agent_failures_show_where_the_assert_is() {
 }
 
 /// Each test is a run of its own: after a test that stalls and unwinds, the next test's
-/// `Exit.attempt` catches a defect again (`[task.cause]`). The same on every target, except that a
-/// stalled test ends as interrupted on WASM, which has no exhaustion yet.
+/// `Exit.attempt` catches a defect again (`[task.cause]`). The same on every target.
 #[test]
 fn an_attempt_after_a_stalled_test_catches_a_defect() {
     let fs = MemoryFiles::new([
@@ -1519,18 +1518,13 @@ fn catches() -> () uses { Async } {
             "{target}: {:?}",
             analysis.diagnostics
         );
-        let stalled = match target {
-            Target::Wasm => "interrupted",
-            _ => "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`",
-        };
         assert_eq!(
             out,
-            format!(
-                "FAIL stalls\n\
-                 {stalled}\n\
-                 \n\
-                 test result: FAILED. 1 passed; 1 failed; 0 filtered out\n"
-            ),
+            "FAIL stalls\n\
+             defect: deadlock\n\
+             note: the body waits in `take` of `Queue[Int]`\n\
+             \n\
+             test result: FAILED. 1 passed; 1 failed; 0 filtered out\n",
             "{target}"
         );
     }

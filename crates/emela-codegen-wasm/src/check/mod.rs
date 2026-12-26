@@ -9,9 +9,8 @@
 
 mod external;
 
-use emela_core::FiberOp;
+use emela_lir::Module;
 use emela_lir::analysis::reach::Reachability;
-use emela_lir::{Function, Module, Stmt, Value};
 
 use crate::{WasmError, WasmErrorKind};
 
@@ -28,12 +27,6 @@ pub(crate) fn unsupported(m: &Module, reach: &Reachability) -> Vec<WasmError> {
                 external(f, &mut found);
             }
             continue;
-        }
-        if runs_generator(f) {
-            found.report(
-                WasmErrorKind::Unsupported,
-                "`Std.Generator` is not supported on target `wasm` yet".to_owned(),
-            );
         }
     }
     for &callee in reach.externals() {
@@ -53,23 +46,6 @@ pub(crate) fn unsupported(m: &Module, reach: &Reachability) -> Vec<WasmError> {
         }
     }
     found.finish()
-}
-
-/// Whether `f` runs the code of a generator (`[api.std.generator]`). The capability of every
-/// generator can, so this finds every program that uses them.
-fn runs_generator(f: &Function) -> bool {
-    f.stmts.iter().any(|(_, s)| {
-        matches!(
-            s,
-            Stmt::Let {
-                value: Value::Fiber {
-                    op: FiberOp::Begin,
-                    ..
-                },
-                ..
-            }
-        )
-    })
 }
 
 #[derive(Default)]

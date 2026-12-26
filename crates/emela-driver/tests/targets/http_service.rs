@@ -755,9 +755,9 @@ pub fn app(request: Request) -> Response {
 }
 "##;
 
-/// A launch that stalls does not answer the request with the response of the app. On JS it ends
-/// with the defect of the exhaustion, which is written to standard error and answered with 500; on
-/// WASM, which has no exhaustion yet, the launch ends interrupted and `handle` returns `error-code.internal-error`, which `wasmtime serve` answers with 500
+/// A launch that stalls does not answer the request with the response of the app. It ends with
+/// the defect of the exhaustion, which is written to standard error and answered with 500: on WASM
+/// `handle` returns `error-code.internal-error`, which `wasmtime serve` answers so
 /// (`[lib.http-service]`). The next request is served as usual.
 #[test]
 fn a_stalled_launch_is_answered_with_500() {

@@ -217,7 +217,7 @@ pub fn lower_with(
         fn_name: String::new(),
         derive_std: derive_std::Lookups::default(),
         core_fns: FxHashMap::default(),
-        scheduled: matches!(input.language, Some("js" | "c")),
+        scheduled: true,
     };
     if roots == Roots::Exported {
         cx.collect_host_exports(input.language);

@@ -129,7 +129,7 @@ enum Rootstock.Scheduler.Scope {
   Scope(id: Int, fiber: Rootstock.Scheduler.Fiber, depth: Int, background: Bool, inside: Option[Rootstock.Scheduler.With], name: Option[Rootstock.Scheduler.Name], tasks: cell Std.Map.Map[Int, Rootstock.Scheduler.Fiber], closed: cell Bool, outside: cell Bool, body_done: cell Bool, first: cell Option[Std.Cause.Cause[{}]], closer: cell Option[Rootstock.Scheduler.Wait])
 }
 
-enum Rootstock.Scheduler.Child[A] {
+external enum Std.Task.Task[A] {
   Child(fiber: Rootstock.Scheduler.Fiber, scope: Rootstock.Scheduler.Scope, value: cell Option[Rootstock.Kernel.Value])
 }
 
@@ -142,19 +142,19 @@ enum Rootstock.Runtime.Waits[A, B] {
 }
 
 enum Rootstock.Runtime.Waiting[A, B] {
-  Waiting(id: Int, waiter: Rootstock.Kernel.Waiter, value: A, answer: cell B)
+  Waiting(id: Int, waiter: Rootstock.Scheduler.Waiter, value: A, answer: cell B)
 }
 
 enum Rootstock.Runtime.Queue[A] {
-  Queue(owner: Rootstock.Kernel.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Line.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
+  Queue(owner: Rootstock.Scheduler.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Line.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
 }
 
 enum Rootstock.Runtime.Semaphore {
-  Semaphore(owner: Rootstock.Kernel.Owner, permits: Int, free: cell Int, waits: Rootstock.Runtime.Waits[Int, ()])
+  Semaphore(owner: Rootstock.Scheduler.Owner, permits: Int, free: cell Int, waits: Rootstock.Runtime.Waits[Int, ()])
 }
 
 enum Rootstock.Runtime.Yields[A, B] {
-  Yields(owner: Rootstock.Kernel.Owner, calls: Rootstock.Runtime.Waits[B, Option[A]], stops: Rootstock.Runtime.Waits[A, Option[B]], returned: cell Int)
+  Yields(owner: Rootstock.Scheduler.Owner, calls: Rootstock.Runtime.Waits[B, Option[A]], stops: Rootstock.Runtime.Waits[A, Option[B]], returned: cell Int)
 }
 
 enum Rootstock.Runtime.Generator[A, B, C, D] {

@@ -13,7 +13,7 @@ pure fn print(s: String) -> ()
 
 error Boom derive Show
 
-fn failing(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
+fn failing(n: Int) -> () fails Boom uses { Yield[Int, ()], Io } {
   with tasks = Tasks {
     a = tasks.start(|| n)
     yield a.join()
@@ -23,13 +23,13 @@ fn failing(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
   }
 }
 
-fn show(n: Int) -> () fails Boom uses {} {
+fn show(n: Int) -> () fails Boom uses { Io } {
   for x <- failing(n) { print("x #{x}") }
 }
 
 ## The offer wakes the second task, which runs when the running one waits: nothing does until the body
 ## ends.
-fn later(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
+fn later(n: Int) -> () fails Boom uses { Yield[Int, ()], Io } {
   with q = Queue(capacity: 1), tasks = Tasks {
     a = tasks.start(|| n)
     tasks.start(|| {
@@ -44,18 +44,18 @@ fn later(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
   }
 }
 
-fn show_later(n: Int) -> () fails Boom uses {} {
+fn show_later(n: Int) -> () fails Boom uses { Io } {
   for x <- later(n) { print("later #{x}") }
 }
 
-fn left() -> () uses {} {
+fn left() -> () uses { Io } {
   for x <- waiting() {
     print("left #{x}")
     break
   }
 }
 
-fn waiting() -> () uses { Yield[Int, ()] } {
+fn waiting() -> () uses { Yield[Int, ()], Io } {
   with q = Queue(capacity: 1), tasks = Tasks {
     tasks.start(|| {
       q.take() escape { QueueClosed -> 0 }
@@ -76,7 +76,7 @@ handler Joins(task: Task[Int]): Wait {
   fn wait(n) { self.task.join() + n }
 }
 
-fn joined() -> Int uses {} {
+fn joined() -> Int uses { Io } {
   with tasks = Tasks {
     t = tasks.start(|| 41)
     with Joins(task: t) {

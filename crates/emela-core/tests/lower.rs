@@ -875,15 +875,16 @@ fn main() -> Int uses { Async } {
   }
 }
 ";
-    let text = dump(&lower_files(&[("main.emel", src)]));
-    assert_eq!(text.matches("fiber#owner(").count(), 2, "{text}");
-    assert_eq!(text.matches("fiber#owner_std").count(), 0, "{text}");
-    assert_eq!(text.matches("fiber#with_begin").count(), 1, "{text}");
-    assert_eq!(text.matches("fiber#with_end").count(), 1, "{text}");
-    assert!(
-        text.contains("\"d\"") && text.contains("\"Queue[Int]\""),
-        "{text}"
-    );
+    let m = lower_files(&[("main.emel", src)]);
+    let count = |m: &Module, call: &str| {
+        let text = dump(m);
+        let calls = text.lines().filter(|l| !l.contains("fn Rootstock"));
+        calls.filter(|l| l.contains(call)).count()
+    };
+    assert_eq!(count(&m, "Scheduler.owner(\"d\", false)"), 1);
+    assert_eq!(count(&m, "Scheduler.owner(\"Queue[Int]\", false)"), 1);
+    assert_eq!(count(&m, "Scheduler.with_begin()"), 1);
+    assert_eq!(count(&m, "Scheduler.with_end("), 1);
 
     // What a public function of std makes is named after the function, its group included.
     let std = lower_files(&[(
@@ -894,13 +895,9 @@ import Std.Task.{Task}
 fn main() -> Int uses { Async } { Task.race([|| 1]) }
 ",
     )]);
-    let text = dump(&std);
-    // The group of the function has a label, and its queue an owner.
-    assert_eq!(text.matches("fiber#label_std").count(), 1, "{text}");
-    assert_eq!(text.matches("fiber#owner_std").count(), 1, "{text}");
-    assert_eq!(text.matches("fiber#label(").count(), 0, "{text}");
-    assert_eq!(text.matches("fiber#owner(").count(), 0, "{text}");
-    assert_eq!(text.matches("\"Task.race\"").count(), 2, "{text}");
+    // The group of the function has its name, and so has its queue.
+    assert_eq!(count(&std, "\"Task.race\", true)"), 2);
+    assert_eq!(count(&std, "Scheduler.owner(\"Task.race\", true)"), 1);
 }
 
 /// Concurrency (spec chapter 11). An item `Tasks` runs the rest of the with in a run-time

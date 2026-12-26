@@ -97,16 +97,13 @@ fn compare(name: &str, src: &str) -> Option<Outcome> {
     Some(js)
 }
 
-/// Runs `src`, which stalls, on all three targets. JS and native end with the defect of the
-/// exhaustion; WASM has no exhaustion yet and ends as `wasm`. What the program wrote before,
-/// `written`, is the same.
-fn stalls(name: &str, src: &str, written: &str, defect: &str, wasm: (i32, &str)) {
-    let Some(outcomes) = outcomes(name, src) else {
-        return;
-    };
-    let exhausted = (101, String::new(), format!("{written}{defect}"));
-    let unwound = (wasm.0, String::new(), format!("{written}{}", wasm.1));
-    assert_eq!(outcomes, [exhausted.clone(), exhausted, unwound], "{name}");
+/// Runs `src`, which stalls, on all three targets. They write `written`, and end with the defect of
+/// the exhaustion.
+fn stalls(name: &str, src: &str, written: &str, defect: &str) {
+    if let Some(outcome) = compare(name, src) {
+        let exhausted = (101, String::new(), format!("{written}{defect}"));
+        assert_eq!(outcome, exhausted, "{name}");
+    }
 }
 
 /// Runs `src` on JS, native and WASM, or gives `None` when a tool is missing.
@@ -133,8 +130,7 @@ fn outcomes(name: &str, src: &str) -> Option<[Outcome; 3]> {
     }))
 }
 
-/// A release that fails while the defect of an exhaustion unwinds is a note of that defect. On WASM
-/// the defect of the release replaces the interruption.
+/// A release that fails while the defect of an exhaustion unwinds is a note of that defect.
 const RELEASE_DEFECT: &str = r#"
 import Std.Queue.{Queue, QueueClosed}
 effect Wait {
@@ -283,7 +279,6 @@ fn a_release_defect_while_a_defect_unwinds_is_a_note() {
         RELEASE_DEFECT,
         "\"release res\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\nnote: the release of handler Res also failed: division by zero\n",
-        (101, "defect: division by zero\n"),
     );
 }
 
@@ -294,7 +289,6 @@ fn a_release_that_suspends_runs() {
         RELEASE_SUSPENDS,
         "\"release res\"\n\"tick 1\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
-        (130, "interrupted\n"),
     );
 }
 
@@ -305,7 +299,6 @@ fn releases_run_from_the_inside() {
         NESTED_RELEASES,
         "\"impl body\"\n\"release inner\"\n\"release outer\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
-        (130, "interrupted\n"),
     );
 }
 
@@ -535,7 +528,6 @@ fn a_sync_suspension_after_a_park_unwinds_from_the_inside() {
         SYNC_AFTER_PARK,
         "\"woke\"\n\"waiting\"\n\"release inner\"\n\"release main\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `d`\n",
-        (130, "interrupted\n"),
     );
 }
 
@@ -606,7 +598,6 @@ fn a_cascade_after_a_resume_keeps_the_outer_operation() {
         CASCADE_AFTER_RESUME,
         "\"go woke\"\n\"ping waits\"\n\"release main\"\n",
         "defect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n",
-        (130, "interrupted\n"),
     );
 }
 

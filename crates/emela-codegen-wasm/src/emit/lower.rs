@@ -156,20 +156,18 @@ impl Builder<'_> {
                     // State machines have their own emitter (see `suspend`).
                     self.internal(format!("suspension edge left in {}", cx.f.name));
                 }
-                // Suspending code called where nothing may suspend runs in place (spec 8.7);
-                // what comes back suspended is unwound as interrupted (spec 14.5).
-                let sync = !cx.f.suspends && emela_lir::may_suspend(&value);
-                if sync {
-                    ins.call(self.rt("sync_enter"));
-                }
+                // Lowering gave the calls that may wait inside code that does not suspend to the
+                // scheduler (`in_place`, `[dyn.suspend]`).
+                debug_assert!(
+                    cx.f.suspends || !emela_lir::may_suspend(&value),
+                    "{} calls code that may suspend",
+                    cx.f.name
+                );
                 match cx.f.reuse.get(&id).copied() {
                     // Perceus reuse (C4/PR-042): write the new fields into the old block instead
                     // of allocating a new one.
                     Some(old) => self.reuse_make(cx, ins, dst, old, &value),
                     None => self.value(cx, ins, dst, &value),
-                }
-                if sync {
-                    ins.call(self.rt("sync_leave"));
                 }
                 if let Some(landing) = on_defect {
                     ins.global_get(G_DEFECT);
@@ -1035,8 +1033,8 @@ impl Builder<'_> {
         self.assign_result(cx, ins, dst, ret, ret_leaves);
     }
 
-    /// the run-time scope of a group, `fork`, `join`, and the
-    /// operations of `Std.Cause` (spec chapter 11), with the runtime of `runtime::fiber`.
+    /// An operation on a cause or of `Rootstock.Kernel`, a call of the runtime (`runtime/kernel.rs`,
+    /// `runtime/launch.rs`).
     pub(super) fn fiber(
         &mut self,
         cx: &mut FnCtx,
@@ -1045,186 +1043,70 @@ impl Builder<'_> {
         op: FiberOp,
         args: &[Operand],
     ) {
-        match op {
-            // Only an exhaustion needs them, which this target does not find yet
-            // (`emela_core::remove_with_ends`). The operands are variables or constants.
-            FiberOp::Label | FiberOp::WithEnd => {}
-            FiberOp::Owner { .. } => {
-                ins.i32_const(0);
-                self.assign(cx, ins, dst, Repr::Ref);
-            }
-            // The operations of `Rootstock.Kernel` (`runtime::fiber::kernel`).
-            FiberOp::Waiter => {
-                ins.i32_const(runtime::fiber::WK_KERNEL);
-                ins.i32_const(repr_code(Repr::Void));
-                let f = self.rt("fb_wait_new");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::Ref);
-            }
-            FiberOp::Checkpoint => {
-                let f = self.rt("fb_interrupt_here");
-                ins.call(f);
-                ins.drop();
-            }
-            FiberOp::Wait => {
-                self.operand(cx, ins, &args[0]);
-                self.operand(cx, ins, &args[3]);
-                let f = self.rt("fb_kernel_wait");
-                ins.call(f);
-            }
-            FiberOp::Wake => {
-                self.operand(cx, ins, &args[0]);
-                let f = self.rt("fb_kernel_wake");
-                ins.call(f);
-            }
-            FiberOp::Kernel(op) => unreachable!("this target has its own scheduler: {op:?}"),
-            // Rejected before emission (`check.rs`).
-            FiberOp::Begin | FiberOp::Resume | FiberOp::Close => {
-                unreachable!("generators are not supported")
-            }
-            // A group in a function that does not suspend needs a run of its own, which this runtime does not have yet. Joining a task
-            // in place would unwind the program as interrupted instead.
-            FiberOp::Scope { .. } if !cx.f.suspends => {
-                let message = format!(
-                    "the function `{}` opens a `Tasks` or `Background` where nothing suspends, which target `wasm` does not support yet",
-                    cx.f.name
-                );
-                self.errors
-                    .push(WasmError::new(WasmErrorKind::Unsupported, message));
-            }
-            FiberOp::Scope { background, .. } => {
-                let ret = self.operand_fn_ret(cx, &args[0]);
-                let repr = self.repr(ret);
-                let table = self.thunk1(repr);
-                for a in args {
-                    self.operand(cx, ins, a);
-                }
-                ins.i32_const(table as i32);
-                ins.i32_const(repr_code(repr));
-                ins.i32_const(i32::from(background));
-                let f = self.rt("fb_scope");
-                ins.call(f);
-                self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Fork => {
-                let ret = self.operand_fn_ret(cx, &args[1]);
-                let repr = self.repr(ret);
-                let table = self.thunk0(repr);
-                for a in args {
-                    self.operand(cx, ins, a);
-                }
-                ins.i32_const(table as i32);
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_fork");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::Ref);
-            }
-            FiberOp::WithBegin => {
-                ins.i32_const(0);
-                self.assign(cx, ins, dst, Repr::Ref);
-            }
-            FiberOp::Join => {
-                let repr = self.dst_repr(cx, dst);
-                self.operand(cx, ins, &args[0]);
-                ins.i32_const(repr_code(repr));
-                let f = self.rt("fb_join");
-                ins.call(f);
-                self.assign_i64(cx, ins, dst, repr);
-            }
-            FiberOp::Attempt { suspends, .. } => {
-                let Some(Operand::Var(f)) = args.first() else {
-                    self.internal(format!("attempt without a function in {}", cx.f.name));
-                    return;
-                };
-                let ret = match self.core().ty(cx.f.vars[*f].ty) {
-                    Type::Fn(fty) => self.repr(fty.ret),
-                    _ => {
-                        self.internal(format!(
-                            "attempt of a value that is not a function in {}",
-                            cx.f.name
-                        ));
-                        return;
-                    }
-                };
-                let word = cx.scratch(Repr::I64, 0);
-                let exit = cx.scratch(Repr::Ref, 0);
-                let ty = self.call_ty(&[Repr::Ref], ret);
-                ins.local_get(cx.local(*f));
-                ins.local_get(cx.local(*f));
-                ins.i32_load(mem(HDR, 4));
-                ins.call_indirect(0, ty);
-                match ret {
-                    Repr::I32 | Repr::Ref => {
-                        ins.i64_extend_i32_u();
-                    }
-                    Repr::I64 => {}
-                    Repr::F64 => {
-                        ins.i64_reinterpret_f64();
-                    }
-                    Repr::Void => {
-                        ins.i64_const(0);
-                    }
-                }
-                ins.local_set(word);
-                let success = runtime::fiber::attempt::success_desc(self, ret);
-                if suspends {
-                    let frame = runtime::fiber::attempt::frame_desc(self);
-                    let table = self.sus.as_ref().map_or(0, |p| p.attempt_table);
-                    ins.global_get(G_SUSPENDING);
-                    ins.if_(BlockType::Result(ValType::I32));
-                    ins.i32_const(frame as i32);
-                    ins.i32_const(table as i32);
-                    ins.i32_const(success as i32);
-                    ins.i32_const(0);
-                    let new = self.rt("frame_new");
-                    ins.call(new);
-                    let push = self.rt("frame_push");
-                    ins.call(push);
-                    ins.i32_const(0);
-                    ins.else_();
-                }
-                let caught = self.rt("attempt_caught");
-                ins.call(caught);
-                ins.local_tee(exit);
-                ins.if_(BlockType::Result(ValType::I32));
-                ins.local_get(exit);
-                ins.else_();
-                ins.global_get(G_DEFECT);
-                ins.if_(BlockType::Result(ValType::I32));
-                ins.i32_const(0);
-                ins.else_();
-                ins.i32_const(success as i32);
-                ins.local_get(word);
-                let make = self.rt("exit_success");
-                ins.call(make);
-                ins.end();
-                ins.end();
-                if suspends {
-                    ins.end();
-                }
-                self.assign(cx, ins, dst, Repr::Ref);
-            }
+        let (name, ret) = match op {
             FiberOp::CauseKind { kind } => {
                 if enum_repr(self.core(), kind) != Repr::I32 {
                     self.internal("`CauseKind` is not an enum of plain variants");
                     return;
                 }
                 self.operand(cx, ins, &args[0]);
-                ins.i32_load(mem(4, 4));
+                ins.i32_load(mem(AUX, 4));
                 self.assign(cx, ins, dst, Repr::I32);
+                return;
             }
-            FiberOp::CauseToString => {
-                self.operand(cx, ins, &args[0]);
-                let f = self.rt("cause_to_string");
-                ins.call(f);
-                self.assign(cx, ins, dst, Repr::Ref);
+            FiberOp::Kernel(KernelOp::Capture { .. }) => {
+                self.capture(cx, ins, dst, &args[0]);
+                return;
             }
-            FiberOp::CauseRaise { .. } => {
-                self.operand(cx, ins, &args[0]);
-                let f = self.rt("cause_raise");
-                ins.call(f);
-            }
+            FiberOp::CauseToString => ("cause_to_string", Repr::Ref),
+            FiberOp::CauseRaise { .. } => ("cause_raise", Repr::Void),
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Code => ("kernel_code", Repr::Ref),
+                KernelOp::RunCode => ("kernel_run_code", Repr::Void),
+                KernelOp::Stop => ("kernel_stop", Repr::Void),
+                KernelOp::Launch => ("kernel_launch", Repr::Ref),
+                KernelOp::Enter => ("kernel_enter", Repr::Void),
+                KernelOp::Interruption { .. } => ("kernel_interruption", Repr::Ref),
+                KernelOp::IsInterruption => ("kernel_is_interruption", Repr::I32),
+                KernelOp::AddNote => ("kernel_add_note", Repr::Void),
+                KernelOp::Marks => ("kernel_marks", Repr::Ref),
+                KernelOp::WhenDone => ("kernel_when_done", Repr::Void),
+                KernelOp::Cancel => ("kernel_cancel", Repr::Void),
+                KernelOp::Later => ("kernel_later", Repr::Void),
+                KernelOp::Capture { .. } => unreachable!("emitted above"),
+                KernelOp::Recast { .. } => unreachable!("not in the Flow IR"),
+            },
+            _ => unreachable!("the scheduler of this target has no operation {op:?}"),
+        };
+        for a in args {
+            self.operand(cx, ins, a);
         }
+        let f = self.rt(name);
+        ins.call(f);
+        self.assign(cx, ins, dst, ret);
+    }
+
+    /// `Kernel.capture(f)`: calls `f`, and the runtime makes the `Exit`.
+    fn capture(
+        &mut self,
+        cx: &mut FnCtx,
+        ins: &mut InstructionSink,
+        dst: Option<VarId>,
+        f: &Operand,
+    ) {
+        let ret = self.operand_fn_ret(cx, f);
+        let ret = self.repr(ret);
+        let success = runtime::kernel::success_desc(self, ret);
+        let ty = self.call_ty(&[Repr::Ref], ret);
+        ins.i32_const(success as i32);
+        self.operand(cx, ins, f);
+        self.operand(cx, ins, f);
+        ins.i32_load(mem(HDR, 4));
+        ins.call_indirect(0, ty);
+        to_word(ins, ret);
+        let f = self.rt("kernel_capture");
+        ins.call(f);
+        self.assign(cx, ins, dst, Repr::Ref);
     }
 
     pub(super) fn operand_fn_ret(&self, cx: &FnCtx<'_>, op: &Operand) -> TypeId {
@@ -1236,55 +1118,20 @@ impl Builder<'_> {
             Operand::Const(_) => TypeId::UNIT,
         }
     }
+}
 
-    /// The representation of a `join` result. Without a destination the value
-    /// is unused; it is read as a reference and released.
-    pub(super) fn dst_repr(&self, cx: &FnCtx<'_>, dst: Option<VarId>) -> Repr {
-        match dst {
-            Some(d) => self.repr(cx.f.vars[d].ty),
-            None => Repr::Ref,
+/// Turns the value of `repr` on the stack into the word that a slot holds.
+pub(super) fn to_word(ins: &mut InstructionSink, repr: Repr) {
+    match repr {
+        Repr::I32 | Repr::Ref => {
+            ins.i64_extend_i32_u();
         }
-    }
-
-    /// The table index of the closure thunk for `repr` (`fn() -> A`).
-    pub(super) fn thunk0(&self, repr: Repr) -> u32 {
-        let plan = self
-            .fiber_plan
-            .as_ref()
-            .expect("the fiber runtime for a forked fiber");
-        plan.call_table + repr_code(repr) as u32
-    }
-
-    /// The table index of the closure thunk for `repr` (`fn(Scope) -> A`).
-    pub(super) fn thunk1(&self, repr: Repr) -> u32 {
-        let plan = self
-            .fiber_plan
-            .as_ref()
-            .expect("the fiber runtime for a scope");
-        plan.call1_table + repr_code(repr) as u32
-    }
-
-    /// Stores the `i64` word a fiber operation returned, as `repr`.
-    pub(super) fn assign_i64(
-        &mut self,
-        cx: &mut FnCtx,
-        ins: &mut InstructionSink,
-        dst: Option<VarId>,
-        repr: Repr,
-    ) {
-        match repr {
-            Repr::I32 | Repr::Ref => {
-                ins.i32_wrap_i64();
-            }
-            Repr::I64 => {}
-            Repr::F64 => {
-                ins.f64_reinterpret_i64();
-            }
-            Repr::Void => {
-                ins.drop();
-                return;
-            }
+        Repr::I64 => {}
+        Repr::F64 => {
+            ins.i64_reinterpret_f64();
         }
-        self.assign(cx, ins, dst, repr);
+        Repr::Void => {
+            ins.i64_const(0);
+        }
     }
 }

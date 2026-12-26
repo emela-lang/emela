@@ -24,38 +24,17 @@ impl<'m> Builder<'m> {
             RuntimeOp::Defect => "raise",
             RuntimeOp::DefectAt => "raise_at",
             RuntimeOp::DefectTake => "defect_take",
-            RuntimeOp::DefectResume => "defect_resume",
+            RuntimeOp::DefectResume => "throw",
+            RuntimeOp::Point => "point",
+            RuntimeOp::Hold => "hold",
+            RuntimeOp::Unhold => "unhold",
+            RuntimeOp::Released => "released",
             RuntimeOp::ReleaseFailed => "release_failed",
             RuntimeOp::ReleaseRaised => {
-                self.assign(cx, ins, dst, Repr::Void);
-                return;
+                ins.i32_const(0);
+                "release_failed"
             }
             RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
-            // Without fibers nobody can interrupt the program.
-            RuntimeOp::Point => {
-                if self.fiber_plan.is_some() && self.uses_fibers() {
-                    let f = self.rt("fb_interrupt_here");
-                    ins.call(f);
-                    ins.drop();
-                }
-                self.assign(cx, ins, dst, Repr::Void);
-                return;
-            }
-            // `hold` / `unhold`: a release that may suspend is not interrupted until it ends
-            // (spec 11.4).
-            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Released => {
-                if self.fiber_plan.is_some() {
-                    let name = if matches!(op, RuntimeOp::Hold) {
-                        "fb_hold"
-                    } else {
-                        "fb_unhold"
-                    };
-                    let f = self.rt(name);
-                    ins.call(f);
-                }
-                self.assign(cx, ins, dst, Repr::Void);
-                return;
-            }
         };
         for a in args {
             self.operand(cx, ins, a);

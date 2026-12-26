@@ -10,41 +10,56 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
     runtime hold()
     call Later$release(self%1, ev%0)!
   }
-  with%3: ref (any) = fiber with_begin()
-  t%26: i32 (Int) = protect {
-    f%24: ref (fn(fiber_scope) -> Int suspends) = suspend closure(s%4: ref (fiber_scope)) [ev%0] {
-      f%9: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%5: ref (fn(evidence) -> any suspends)) [ev%0, s%4] {
-        f%7: ref (fn() -> any suspends) = suspend closure() [g%5, ev%0] {
-          t%6: ref (any) = call_indirect g%5(ev%0)!
-          return t%6
+  with%3: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
+  t%32: i32 (Int) = protect {
+    t%4: ref (Option[Rootstock.Scheduler.Name]) = make Option.None
+    f%27: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%5: ref (Rootstock.Scheduler.Scope), ev%6: ref (evidence)) [ev%0] {
+      f%12: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%7: ref (fn(evidence) -> any suspends)) [ev%0, s%5] {
+        f%10: ref (fn() -> any suspends ev) = suspend closure(ev%8: ref (evidence)) [g%7, ev%0] {
+          t%9: ref (any) = call_indirect g%7(ev%0)!
+          return t%9
         }
-        t%8: ref (any) = fiber fork(s%4, f%7)
-        return t%8
+        t%11: ref (Std.Task.Task[any]) = call Rootstock.Scheduler.fork[any, {}](s%5, f%10)
+        return t%11
       }
-      h%10: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%9 }
-      f%12: ref (fn() -> Int ev) = closure(ev%11: ref (evidence)) [] {
+      h%13: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%12 }
+      f%15: ref (fn() -> Int ev) = closure(ev%14: ref (evidence)) [] {
         return 1
       }
-      f%13: ref (fn() -> Int suspends ev) = coerce f%12
-      f%17: ref (fn(evidence) -> Int suspends) = suspend closure(ev%14: ref (evidence)) [h%10, f%13] {
-        t%15: ref (evidence) = ev_extend(ev%14, [Std.Task.Tasks[_, _]: h%10])
-        t%16: i32 (Int) = call_indirect f%13(t%15)!
-        return t%16
+      f%16: ref (fn() -> Int suspends ev) = coerce f%15
+      f%20: ref (fn(evidence) -> Int suspends) = suspend closure(ev%17: ref (evidence)) [h%13, f%16] {
+        t%18: ref (evidence) = ev_extend(ev%17, [Std.Task.Tasks[_, _]: h%13])
+        t%19: i32 (Int) = call_indirect f%16(t%18)!
+        return t%19
       }
-      f%21: ref (fn(evidence) -> any suspends) = suspend closure(x%18: ref (evidence)) [f%17] {
-        r%19: i32 (Int) = call_indirect f%17(x%18)!
-        a%20: ref (any) = coerce r%19
-        return a%20
+      f%24: ref (fn(evidence) -> any suspends) = suspend closure(x%21: ref (evidence)) [f%20] {
+        r%22: i32 (Int) = call_indirect f%20(x%21)!
+        a%23: ref (any) = coerce r%22
+        return a%23
       }
-      a%22: ref (Std.Task.Task[Int]) = call_op h%10.Std.Task.Tasks[_, _]#start(f%21)
-      t%23: i32 (Int) = fiber join(a%22)!
-      return t%23
+      a%25: ref (Std.Task.Task[Int]) = call_op h%13.Std.Task.Tasks[_, _]#start(f%24)
+      t%26: i32 (Int) = call Rootstock.Scheduler.join[Int](a%25)!
+      return t%26
     }
-    t%25: i32 (Int) = fiber scope(f%24)!
-    yield t%25
+    t%28: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%4, f%27)!
+    t%31: i32 (Int) = block 'match%0 {
+      switch tag(t%28) {
+        case Std.Exit.Exit.Success {
+          x%29: i32 (Int) = field t%28 Std.Exit.Exit.Success#0
+          break 'match%0(x%29)
+        }
+        case Std.Exit.Exit.Failure {
+          x%30: ref (Std.Cause.Cause[{}]) = field t%28 Std.Exit.Exit.Failure#0
+          fiber cause_raise(x%30)
+          unreachable
+        }
+      }
+      unreachable
+    }
+    yield t%31
   } cleanup {
     runtime release("with")
-    fiber with_end(with%3)
+    call Rootstock.Scheduler.with_end(with%3)
   }
-  return t%26
+  return t%32
 }

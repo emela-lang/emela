@@ -545,12 +545,12 @@ fn the_verifier_checks_suspension_edges() {
             matches!(
                 s,
                 Stmt::Let {
-                    value: Value::Call { suspends: true, .. },
+                    value: Value::Call { .. },
                     ..
                 }
             )
         })
-        .expect("the call of nap");
+        .expect("a call");
     if let Stmt::Let { on_suspend, .. } = stmt {
         *on_suspend = Some(emela_lir::Suspend {
             state: 0,

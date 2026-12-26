@@ -24,7 +24,7 @@
 //! through the runtime's `out_word` resume channel, and the emitter keeps a result of more than
 //! one leaf boxed (see `emit::values`).
 //!
-//! The frames and the scheduler live in `runtime::fiber::sched`; this module only reads the Heap IR.
+//! The frames are kept by `runtime::kernel`; this module only reads the Heap IR.
 
 use super::*;
 
@@ -42,24 +42,38 @@ pub(crate) struct MachinePlan {
     pub(crate) table: u32,
 }
 
-/// The suspend runtime's statics and the extra definitions of the state machines.
+/// The cells of the suspend runtime (`runtime/kernel.rs`, `runtime/launch.rs`) and the extra
+/// definitions of the state machines.
+#[derive(Default)]
 pub(crate) struct Plan {
+    /// The word that a stopped function goes on with.
+    pub(crate) in_word: u32,
+    /// The frames pushed since the code stopped: the innermost and the outermost.
     pub(crate) chain_head: u32,
     pub(crate) chain_tail: u32,
-    pub(crate) in_mode: u32,
-    pub(crate) in_word: u32,
-    pub(crate) out_mode: u32,
-    pub(crate) out_word: u32,
-    pub(crate) sync_depth: u32,
-    /// The static `interrupted` value (compared by pointer, like the C runtime).
-    pub(crate) interrupted: u32,
-    /// The descriptor of an interruption (a static one, or one of a scope's body).
-    pub(crate) interrupted_desc: u32,
-    /// Whether the run unwinds as interrupted (`runtime::fiber::attempt`). Allocated only when the
-    /// program uses `Exit.attempt` or `Std.Cause`, so other programs keep their bytes.
-    pub(crate) unwinding: u32,
-    /// The table index of `attempt_resume`, when some attempt's function may suspend.
-    pub(crate) attempt_table: u32,
+    /// The state of the running launch (`Scheduler.Launch`), or 0.
+    pub(crate) state: u32,
+    /// The functions given to `Kernel.later`.
+    pub(crate) laters: u32,
+    /// The calls that the host has not completed, and the waitable set that they are in.
+    pub(crate) calls: u32,
+    pub(crate) wait_set: u32,
+    /// Whether the launch has ended.
+    pub(crate) over: u32,
+    /// What the launch runs (`launch::run`).
+    pub(crate) entry: u32,
+    pub(crate) entry_counted: u32,
+    /// What it ended with.
+    pub(crate) defect: u32,
+    pub(crate) failure: u32,
+    /// The lines noted about errors (`kernel::notes_add`).
+    pub(crate) notes: u32,
+    /// The table indices of the resume functions of the frames of the runtime.
+    pub(crate) capture_table: u32,
+    pub(crate) main_table: u32,
+    /// The function values that a launch is started with.
+    pub(crate) main_run: u32,
+    pub(crate) main_done: u32,
     machines: Vec<MachinePlan>,
 }
 
@@ -90,14 +104,20 @@ pub(crate) fn is_machine(f: &Function) -> bool {
         })
 }
 
-/// Whether the program needs the suspend runtime at all: any suspending function, or any value
-/// that may suspend (a `suspend fn` operation, a suspending call).
+/// Whether the program needs the suspend runtime at all: a suspending function, or an operation on a
+/// cause or of the scheduler.
 pub(crate) fn used(b: &Builder<'_>) -> bool {
     b.m.functions.iter().any(|(_, f)| {
         f.suspends
-            || f.stmts
-                .iter()
-                .any(|(_, s)| matches!(s, Stmt::Let { value, .. } if emela_lir::may_suspend(value)))
+            || f.stmts.iter().any(|(_, s)| {
+                matches!(
+                    s,
+                    Stmt::Let {
+                        value: Value::Fiber { .. },
+                        ..
+                    }
+                )
+            })
     })
 }
 
@@ -123,79 +143,65 @@ pub(crate) fn reserve(b: &mut Builder<'_>) {
         let ty = b.ty(machine_params, results);
         let body = b.imports.len() as u32 + b.defs.len() as u32;
         b.defs.push(ty);
-        let ty = b.ty(vec![ValType::I32], Vec::new());
+        let ty = b.ty(vec![ValType::I32], vec![ValType::I64]);
         let trampoline = b.imports.len() as u32 + b.defs.len() as u32;
         b.defs.push(ty);
         let table = b.table_funcs.len() as u32;
         b.table_funcs.push(trampoline);
         machines.push(MachinePlan { id, body, table });
     }
-    if let Some(plan) = &mut b.sus {
-        plan.machines = machines;
-    } else {
-        // `prepare` runs after this; remember the machines for it.
-        b.sus = Some(Plan {
-            chain_head: 0,
-            chain_tail: 0,
-            in_mode: 0,
-            in_word: 0,
-            out_mode: 0,
-            out_word: 0,
-            sync_depth: 0,
-            interrupted: 0,
-            interrupted_desc: 0,
-            unwinding: 0,
-            attempt_table: 0,
-            machines,
-        });
-    }
+    // `prepare` runs after this.
+    b.sus = Some(Plan {
+        machines,
+        ..Plan::default()
+    });
 }
 
-/// Allocates the runtime's statics and descriptors. Runs after `runtime::register` (their indices are known) and before any body.
+/// Allocates the runtime's statics. Runs after `runtime::register` (the function indices are known) and
+/// before any body.
 pub(crate) fn prepare(b: &mut Builder<'_>) {
-    let cells = [
-        b.alloc_static(4), // chain head
-        b.alloc_static(4), // chain tail
-        b.alloc_static(4), // input mode
-        b.alloc_static(8), // input word
-        b.alloc_static(4), // output mode
-        b.alloc_static(8), // output word
-        b.alloc_static(4), // sync depth
-    ];
-    let interrupted_desc = b.desc(DescKey {
-        kind: 0,
-        tag: 0,
-        enum_id: -1,
-        name: "interrupted".to_owned(),
-        show: None,
-        refs: vec![true],
-        stride: 0,
-    });
-    let interrupted = b.nullary(interrupted_desc);
-    let unwinding = if b.uses_attempt() {
-        b.alloc_static(4)
-    } else {
-        0
+    let in_word = b.alloc_static(8);
+    let mut cell = || b.alloc_static(4);
+    let plan = Plan {
+        in_word,
+        chain_head: cell(),
+        chain_tail: cell(),
+        state: cell(),
+        laters: cell(),
+        calls: cell(),
+        wait_set: cell(),
+        over: cell(),
+        entry: cell(),
+        entry_counted: cell(),
+        defect: cell(),
+        failure: cell(),
+        notes: cell(),
+        ..Plan::default()
     };
-    let attempt_table = if b.attempt_suspends() {
-        let index = b.rt("attempt_resume");
+    let mut table = |name| {
+        let index = b.rt(name);
         b.table_funcs.push(index);
         b.table_funcs.len() as u32 - 1
-    } else {
-        0
     };
-    let Some(plan) = &mut b.sus else { return };
-    plan.unwinding = unwinding;
-    plan.attempt_table = attempt_table;
-    plan.chain_head = cells[0];
-    plan.chain_tail = cells[1];
-    plan.in_mode = cells[2];
-    plan.in_word = cells[3];
-    plan.out_mode = cells[4];
-    plan.out_word = cells[5];
-    plan.sync_depth = cells[6];
-    plan.interrupted = interrupted;
-    plan.interrupted_desc = interrupted_desc;
+    let (capture_table, main_table) = (table("capture_resume"), table("main_resume"));
+    let (main_run, main_done) = (table("main_run"), table("main_done"));
+    let desc = b.runtime_desc("main", &[false]);
+    let mut closure = |table| {
+        let o = b.alloc_static(HDR + 8);
+        b.write_u32(o + 8, desc);
+        b.write_u32(o + HDR, table);
+        o
+    };
+    let (main_run, main_done) = (closure(main_run), closure(main_done));
+    let machines = b.sus.take().map(|p| p.machines).unwrap_or_default();
+    b.sus = Some(Plan {
+        capture_table,
+        main_table,
+        main_run,
+        main_done,
+        machines,
+        ..plan
+    });
 }
 
 /// The most states one function's dispatch may have. A state is a nested block in the emitted
@@ -403,8 +409,7 @@ fn emit_machine(b: &mut Builder<'_>, mp: MachinePlan) -> (WasmFunction, WasmFunc
         ins.unreachable();
         ins.end();
     }
-    // The trampoline: enter with the frame and leave the result (or the pending failure or
-    // defect) where the driver picks it up.
+    // The trampoline: enters with the frame, and returns the result as a word.
     let trampoline = emit_trampoline(b, &f, mp);
     (func, trampoline)
 }
@@ -539,27 +544,16 @@ fn append_chunk(func: &mut WasmFunction, chunk: &Chunk, n: u32, k: u32) {
 fn emit_trampoline(b: &mut Builder<'_>, f: &Function, mp: MachinePlan) -> WasmFunction {
     let (params, _) = b.signature(f);
     // A flattened result is the same single word a scalar result is: `excluded` keeps a result of
-    // more than one leaf boxed, because the runtime's resume channel carries one word. The
-    // trampoline, whose table signature is `(frame) -> ()`, reads the body's result and writes it
-    // into `out_word` for the next frame, as it does for a scalar representation.
-    let leaves = b.leaves(f.ret).map(|l| l.to_vec());
-    let ret = b.repr(f.ret);
-    debug_assert!(
-        leaves.as_ref().is_none_or(|l| l.len() <= 1),
-        "a suspending result crosses the one-word resume channel"
-    );
-    let (out_mode, out_word) = match &b.sus {
-        Some(plan) => (plan.out_mode, plan.out_word),
-        None => (0, 0),
+    // more than one leaf boxed, because a resume function returns one word. A pending failure or
+    // defect stays pending for the next frame, and what is returned then is not read.
+    let ret = match b.leaves(f.ret) {
+        Some(leaves) => {
+            debug_assert!(leaves.len() <= 1, "a suspending result is one word");
+            leaves.first().copied().unwrap_or(Repr::Void)
+        }
+        None => b.repr(f.ret),
     };
-    let mut locals = Vec::<(u32, ValType)>::new();
-    match &leaves {
-        Some(leaves) if !leaves.is_empty() => locals.push((1, val(leaves[0]))),
-        Some(_) => {}
-        None if ret != Repr::Void => locals.push((1, val(ret))),
-        None => {}
-    }
-    let mut func = WasmFunction::new(locals);
+    let mut func = WasmFunction::new(Vec::<(u32, ValType)>::new());
     {
         let mut ins = func.instructions();
         // The zero arguments only fill the signature: the resume point restores every parameter
@@ -580,86 +574,7 @@ fn emit_trampoline(b: &mut Builder<'_>, f: &Function, mp: MachinePlan) -> WasmFu
         }
         ins.local_get(0);
         ins.call(mp.body);
-        let result = match &leaves {
-            Some(leaves) if !leaves.is_empty() => Some(leaves[0]),
-            Some(_) => None,
-            None if ret != Repr::Void => Some(ret),
-            None => None,
-        };
-        if let Some(result) = result {
-            ins.local_set(1);
-            ins.i32_const(out_word as i32);
-            ins.local_get(1);
-            match result {
-                Repr::I32 | Repr::Ref => {
-                    ins.i32_store(mem(0, 4));
-                }
-                Repr::I64 => {
-                    ins.i64_store(mem(0, 8));
-                }
-                Repr::F64 => {
-                    ins.f64_store(mem(0, 8));
-                }
-                Repr::Void => {}
-            }
-        }
-        // A suspension leaves the captured frames to the driver; otherwise the result (or the
-        // pending failure or defect) is the input of the next frame.
-        ins.global_get(G_SUSPENDING);
-        ins.if_(BlockType::Empty);
-        ins.i32_const(out_mode as i32);
-        ins.i32_const(3);
-        ins.i32_store(mem(0, 4));
-        ins.return_();
-        ins.end();
-        // The run already ended: its result lives in `run_word` now, so a strand that finishes
-        // afterwards must not take it out of the pending-defect globals.
-        if let Some(run_over) = b.run_over_cell() {
-            ins.i32_const(run_over as i32);
-            ins.i32_load(mem(0, 4));
-            ins.if_(BlockType::Empty);
-            for global in [G_DEFECT, G_FAILURE] {
-                ins.global_get(global);
-                ins.if_(BlockType::Empty);
-                ins.global_get(global);
-                ins.call(b.rt("drop"));
-                ins.i32_const(0);
-                ins.global_set(global);
-                ins.end();
-            }
-            ins.i32_const(out_mode as i32);
-            ins.i32_const(0);
-            ins.i32_store(mem(0, 4));
-            ins.return_();
-            ins.end();
-        }
-        ins.global_get(G_DEFECT);
-        ins.if_(BlockType::Empty);
-        ins.i32_const(out_mode as i32);
-        ins.i32_const(2);
-        ins.i32_store(mem(0, 4));
-        ins.i32_const(out_word as i32);
-        ins.global_get(G_DEFECT);
-        ins.i32_store(mem(0, 4));
-        ins.i32_const(0);
-        ins.global_set(G_DEFECT);
-        ins.return_();
-        ins.end();
-        ins.global_get(G_FAILURE);
-        ins.if_(BlockType::Empty);
-        ins.i32_const(out_mode as i32);
-        ins.i32_const(1);
-        ins.i32_store(mem(0, 4));
-        ins.i32_const(out_word as i32);
-        ins.global_get(G_FAILURE);
-        ins.i32_store(mem(0, 4));
-        ins.i32_const(0);
-        ins.global_set(G_FAILURE);
-        ins.return_();
-        ins.end();
-        ins.i32_const(out_mode as i32);
-        ins.i32_const(0);
-        ins.i32_store(mem(0, 4));
+        lower::to_word(&mut ins, ret);
         ins.end();
     }
     func
@@ -836,18 +751,9 @@ fn compile_stmt(mcx: &mut Mcx<'_, '_>, buf: &mut Chunk, id: StmtId) {
                 } => Some((*error, *body)),
                 _ => None,
             };
-            let sync = !mcx.f.suspends && emela_lir::may_suspend(&value);
             {
                 let mut ins = InstructionSink::new(&mut buf.bytes);
-                if sync {
-                    let f = mcx.b.rt("sync_enter");
-                    ins.call(f);
-                }
                 mcx.b.value(&mut mcx.cx, &mut ins, dst, &value);
-                if sync {
-                    let f = mcx.b.rt("sync_leave");
-                    ins.call(f);
-                }
             }
             if let Some(edge) = on_suspend {
                 let repr = value_repr(mcx.b, &mcx.cx, &value);
@@ -1152,32 +1058,19 @@ fn compile_edge(
     // defect that the landings below see.
     {
         let Some(plan) = &mcx.b.sus else { return };
-        let (in_mode, in_word) = (plan.in_mode, plan.in_word);
+        let in_word = plan.in_word;
         let mut ins = InstructionSink::new(&mut buf.bytes);
         ins.local_get(mcx.pending);
         ins.if_(BlockType::Empty);
-        ins.i32_const(in_mode as i32);
-        ins.i32_load8_u(mem(0, 1));
-        ins.i32_const(2);
-        ins.i32_eq();
+        ins.global_get(G_DEFECT);
+        ins.global_get(G_FAILURE);
+        ins.i32_or();
+        ins.i32_eqz();
         ins.if_(BlockType::Empty);
-        ins.i32_const(in_word as i32);
-        ins.i32_load(mem(0, 4));
-        ins.global_set(G_DEFECT);
-        ins.else_();
-        ins.i32_const(in_mode as i32);
-        ins.i32_load8_u(mem(0, 1));
-        ins.i32_const(1);
-        ins.i32_eq();
-        ins.if_(BlockType::Empty);
-        ins.i32_const(in_word as i32);
-        ins.i32_load(mem(0, 4));
-        ins.global_set(G_FAILURE);
-        ins.else_();
         match dst {
             Some(d) => match leaves {
                 // A one-leaf result is the same single word a scalar result is; the trampoline
-                // wrote it through `out_word`. `excluded` keeps a multi-leaf result boxed.
+                // returned it as a word. `excluded` keeps a multi-leaf result boxed.
                 Some([leaf]) if mcx.cx.aggregate(d) == Some(1) => {
                     ins.i32_const(in_word as i32);
                     match leaf {
@@ -1230,7 +1123,6 @@ fn compile_edge(
             }
             None => {}
         }
-        ins.end();
         ins.end();
         ins.i32_const(0);
         ins.local_set(mcx.pending);

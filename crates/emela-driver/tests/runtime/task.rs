@@ -1,7 +1,8 @@
 //! Concurrency (spec chapter 11) through the `emela run` and `emela test` paths. Runs source
 //! through lowering, codegen-js and node, checking the behavior of the chapter 11 examples
 //! (spec 11.2, 11.3, 11.5, 11.7, 11.8). When cc starts, every program also runs on the native target
-//! (the runtime with its leak check) and must give the same result (spec chapter 16).
+//! (the runtime with its leak check), and when wasmtime starts on the WASM target, and must give the same
+//! result (spec chapter 16).
 //!
 //! Time advances with SystemClock's real timers. Wait times differ widely, and only the order of
 //! events is checked.
@@ -9,9 +10,11 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::wasm_common::have_wasmtime;
+
 use emela_driver::{
-    CoreC, CoreJs, Input, Lower, LowerTests, MemoryFiles, Output, RunOptions, RunOutput, Target,
-    TestOptions, TestOutcome, cc_command, run, test,
+    CoreC, CoreJs, CoreWasm, Input, Lower, LowerTests, MemoryFiles, Output, RunOptions, RunOutput,
+    Target, TestOptions, TestOutcome, cc_command, run, test,
 };
 
 /// A per-test output directory. Leftovers from earlier runs are removed.
@@ -38,7 +41,15 @@ fn c_backend() -> Option<CoreC> {
     Some(CoreC::with_cc(cc, &flags))
 }
 
-/// Runs main with `emela run` on JS, and on C when cc starts (the results must agree). Returns
+/// The program that runs the output of `target`.
+fn host_program(target: Target) -> PathBuf {
+    match target {
+        Target::Wasm => emela_driver::wasmtime_program(),
+        Target::Js | Target::Native => emela_driver::js_host_program(),
+    }
+}
+
+/// Runs main with `emela run` on JS, on C when cc starts and on WASM when wasmtime starts (the results must agree). Returns
 /// (exit code, stdout, stderr).
 fn run_main(name: &str, main: &str) -> (i32, String, String) {
     let js = run_main_on(name, main, Target::Js);
@@ -50,6 +61,10 @@ fn run_main(name: &str, main: &str) -> (i32, String, String) {
         }
         assert_eq!(js, c, "JS and C differ");
     }
+    if have_wasmtime() {
+        let wasm = run_main_on(name, main, Target::Wasm);
+        assert_eq!(js, wasm, "JS and WASM differ");
+    }
     js
 }
 
@@ -59,7 +74,7 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir(&format!("{name}-{target}")),
-        js_host: emela_driver::js_host_program(),
+        js_host: host_program(target),
         args: Vec::new(),
         output: Output::Capture,
     };
@@ -74,7 +89,17 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
             &options,
             |_, _| {},
         ),
-        Target::Wasm => unreachable!("the task tests run js and c"),
+        Target::Wasm => {
+            let mut backend = CoreWasm::default();
+            run(
+                &fs,
+                &input,
+                &mut frontend,
+                &mut backend,
+                &options,
+                |_, _| {},
+            )
+        }
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     // The programs may still write `use E` as an expression (W4401, deprecated).
@@ -98,8 +123,8 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
     )
 }
 
-/// Runs with `emela test` on JS, and on C when cc starts (the results must agree). Returns
-/// (name, outcome) per test.
+/// Runs with `emela test` on JS, on C when cc starts and on WASM when wasmtime starts (the results
+/// must agree). Returns (name, outcome) per test.
 fn run_tests(name: &str, main: &str) -> Vec<(String, TestOutcome)> {
     let js = run_tests_on(name, main, Target::Js);
     if c_backend().is_some() {
@@ -110,6 +135,10 @@ fn run_tests(name: &str, main: &str) -> Vec<(String, TestOutcome)> {
         }
         assert_eq!(js, c, "JS and C differ");
     }
+    if have_wasmtime() {
+        let wasm = run_tests_on(name, main, Target::Wasm);
+        assert_eq!(js, wasm, "JS and WASM differ");
+    }
     js
 }
 
@@ -119,7 +148,7 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = TestOptions {
         out_dir: out_dir(&format!("{name}-{target}")),
-        js_host: emela_driver::js_host_program(),
+        js_host: host_program(target),
         filter: None,
         output: Output::Capture,
         reporter: emela_driver::Reporter::Plain,
@@ -146,7 +175,15 @@ fn run_tests_on(name: &str, main: &str, target: Target) -> Vec<(String, TestOutc
             |_| {},
             &mut out,
         ),
-        Target::Wasm => unreachable!("the task tests run js and c"),
+        Target::Wasm => test(
+            &fs,
+            &input,
+            &mut frontend,
+            &mut CoreWasm::default(),
+            &options,
+            |_| {},
+            &mut out,
+        ),
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     // The programs still write `use E` as an expression (W4401, deprecated).

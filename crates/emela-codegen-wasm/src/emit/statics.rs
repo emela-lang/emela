@@ -149,6 +149,19 @@ impl Builder<'_> {
         o
     }
 
+    /// The descriptor of an object that the runtime makes. `refs`: which slots hold a reference.
+    pub(crate) fn runtime_desc(&mut self, name: &str, refs: &[bool]) -> u32 {
+        self.desc(DescKey {
+            kind: 0,
+            tag: 0,
+            enum_id: -1,
+            name: name.to_owned(),
+            show: None,
+            refs: refs.to_vec(),
+            stride: 0,
+        })
+    }
+
     /// If `ty` is Prelude's `Option[A]`, the descriptor of `Some` (its field as a word), the
     /// static `None` object, and the representation of the `Some` field. The runtime's
     /// `Int.parse` and friends build the option with these.

@@ -1,6 +1,5 @@
-//! `show_failure` outside a fiber program (spec 10.6, 14.3). A program that suspends without
-//! using fibers has no notes cell (`fiber::prepare` leaves it 0 when the fiber runtime is not
-//! used); the display must not read address 0 (the scratch area) as a notes list.
+//! `show_failure` in a program that suspends without tasks (spec 10.6, 14.3): the display must not
+//! read the scratch area as a list of notes.
 
 use crate::common;
 

@@ -19,7 +19,7 @@ handler Steps(n: Int): Res {
   fn name() { "steps #{self.n}" }
 }
 
-fn joins(n: Int) -> () uses { Yield[Int, ()] } {
+fn joins(n: Int) -> () uses { Yield[Int, ()], Io } {
   with tasks = Tasks {
     a = tasks.start(|| n)
     yield a.join()
@@ -29,7 +29,7 @@ fn joins(n: Int) -> () uses { Yield[Int, ()] } {
 }
 
 ## The release of the inner one runs inside that of the outer one.
-fn steps(n: Int) -> () uses {} {
+fn steps(n: Int) -> () uses { Io } {
   if n == 0 {
     ()
   } else {
@@ -39,7 +39,7 @@ fn steps(n: Int) -> () uses {} {
   }
 }
 
-fn failing(n: Int) -> () fails Boom uses {} {
+fn failing(n: Int) -> () fails Boom uses { Io } {
   with r = Steps(n) {
     for x <- joins(n) {
       print("#{r.name()}, body: #{x}")

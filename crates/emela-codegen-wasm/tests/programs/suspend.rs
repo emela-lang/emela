@@ -1,9 +1,8 @@
 //! Suspending programs: in-place resumes, the values `resume` carries, a dropped continuation
 //! and a second resume (spec 8.4, 8.7, 14.5). Skipped without `wasmtime`.
 //!
-//! Fibers are not implemented yet; the only host that resumes a continuation later is
-//! `Std.Clock.sleep` (see `tests/wasi/clock.rs`). A continuation that nothing can resume is unwound as
-//! interrupted, which runs its `with` releases.
+//! The only host that resumes a continuation later is `Std.Clock.sleep` (see `tests/wasi/clock.rs`). A
+//! continuation that nothing can resume is unwound by an exhaustion, which runs its `with` releases.
 
 use crate::common;
 
@@ -97,9 +96,9 @@ fn main() -> () uses { Async } {
 }
 
 #[test]
-fn a_dropped_continuation_in_a_non_suspending_function_is_interrupted() {
-    // Nothing can resume it (spec 8.7): the continuation unwinds at once as interrupted and the
-    // handler releases run (spec 14.5).
+fn a_dropped_continuation_in_a_non_suspending_function_is_exhausted() {
+    // Nothing can resume it (spec 8.7): the with of the queue is exhausted at once, and the handler
+    // releases run (spec 14.5).
     let Some(run) = run_code(
         "suspend-dropped",
         r#"
@@ -147,21 +146,21 @@ fn main() {
   }
 }
 "#,
-        130,
+        101,
     ) else {
         return;
     };
     assert_eq!(
         run.stderr,
         "\"after wait 7\"\n\"now 7\"\n\"release res\"\n\"waiting\"\n\"release res\"\n\
-         interrupted\n"
+         defect: deadlock\nnote: the body waits in `take` of `d`\n"
     );
 }
 
 #[test]
-fn a_dropped_continuation_in_a_suspending_main_stalls() {
-    // The main continuation suspends and the run stalls: every waiting continuation is unwound
-    // as interrupted, from the inside (its releases run).
+fn a_dropped_continuation_in_a_suspending_main_is_exhausted() {
+    // The main continuation suspends and nothing can go on: the defect of the with that made the queue
+    // unwinds it, from the inside (its releases run).
     let Some(run) = run_code(
         "suspend-stall",
         r#"
@@ -199,11 +198,14 @@ fn main() -> () uses { Async } {
   ()
 }
 "#,
-        130,
+        101,
     ) else {
         return;
     };
-    assert_eq!(run.stderr, "\"waiting\"\n\"release res\"\ninterrupted\n");
+    assert_eq!(
+        run.stderr,
+        "\"waiting\"\n\"release res\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+    );
 }
 
 #[test]
@@ -247,7 +249,7 @@ fn main() {
 #[test]
 fn a_waiting_operation_inside_a_waiting_implementation_is_unwound() {
     // Each implementation waits on the next operation and the innermost wait never ends. Every
-    // implementation's continuation is unwound as interrupted, from the inside (spec 14.2, 14.5).
+    // implementation's continuation is unwound, from the inside (spec 14.2, 14.5).
     let Some(run) = run_code(
         "suspend-nested-waits",
         r#"
@@ -311,20 +313,20 @@ fn main() -> () uses { Async } {
   }
 }
 "#,
-        130,
+        101,
     ) else {
         return;
     };
     assert_eq!(
         run.stderr,
-        "\"inner waits\"\n\"release middle\"\n\"release outer\"\ninterrupted\n"
+        "\"inner waits\"\n\"release middle\"\n\"release outer\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
     );
 }
 
 #[test]
-fn a_defect_in_an_unwound_implementation_replaces_the_interruption() {
+fn a_defect_in_an_unwound_implementation_is_noted() {
     // The implementation's continuation is unwound before the caller's, and its release's defect
-    // stays the result when the caller is unwound as interrupted afterwards (spec 14.4).
+    // is a note of the exhaustion that unwinds them (spec 14.4).
     let Some(run) = run_code(
         "suspend-impl-release-defect",
         r#"
@@ -379,14 +381,16 @@ fn main() -> () uses { Async } {
     };
     assert_eq!(
         run.stderr,
-        "\"waits\"\n\"release boom\"\ndefect: release boom\n"
+        "\"waits\"\n\"release boom\"\ndefect: deadlock\n\
+         note: the body waits in `take` of `Queue[Int]`\n\
+         note: the release of handler Boom also failed: release boom\n"
     );
 }
 
 #[test]
-fn an_interrupted_test_is_reported() {
-    // A test whose continuation is unwound as interrupted: the runner's protocol reports the
-    // `interrupted` outcome (spec 13.4, 14.5).
+fn a_test_that_nothing_can_continue_is_reported() {
+    // A test that waits for what nothing gives: the runner's protocol reports the defect (spec 13.4,
+    // 14.5), and the next test runs.
     let Some(_) = wasmtime() else { return };
     let src = r#"
 import Std.Queue.{Queue, QueueClosed}
@@ -400,7 +404,7 @@ handler Ignores: Wait {
 }
 
 @test
-fn interrupted_one() -> () uses { Async, Io } {
+fn waiting_one() -> () uses { Async, Io } {
   with Queue[Int](capacity: 1), Ignores {
     dbg((use Wait).wait())
     ()
@@ -412,15 +416,16 @@ fn passes_after() {
   assert 1 + 1 == 2
 }
 "#;
-    let bytes = to_wasm_tests(src, &["interrupted_one", "passes_after"])
+    let bytes = to_wasm_tests(src, &["waiting_one", "passes_after"])
         .unwrap_or_else(|e| panic!("WASM compilation failed: {e:#?}"));
     wasmparser::validate(&bytes).unwrap_or_else(|e| panic!("the module is not valid: {e}"));
     let run = run_bytes(&out_dir("suspend-test-protocol"), &bytes);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains(
-            "\x1eemela-test {\"event\":\"result\",\"name\":\"interrupted_one\",\
-             \"outcome\":\"interrupted\"}"
+            "\x1eemela-test {\"event\":\"result\",\"name\":\"waiting_one\",\
+             \"outcome\":\"defect\",\"message\":\"deadlock\\nnote: the body waits in \
+             `take` of `Queue[Int]`\"}"
         ),
         "{}",
         run.stdout

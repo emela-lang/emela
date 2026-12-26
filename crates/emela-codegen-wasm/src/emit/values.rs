@@ -28,7 +28,7 @@
 //!   through the runtime's one-word resume channel;
 //! - an element of `Cell` (its content is one word and is excluded with the type it contains);
 //! - an argument of a builtin or a runtime operation (except `Array.set`, whose value is boxed),
-//!   and a function value passed to a fiber operation (its thunk passes the result as one word,
+//!   and a function value passed to a fiber operation (the runtime passes its result as one word,
 //!   selected by representation).
 //!
 //! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
@@ -53,7 +53,7 @@
 //! An effect operation uses the layouts of its parameters: its implementation is a closure of the
 //! same function type. A suspending operation's result of more than one leaf stays
 //! boxed, because it comes back to a suspended caller through the one-word resume channel. A function value passed to a
-//! fiber operation stays boxed with its parameters and result, because a fiber thunk calls it and
+//! fiber operation stays boxed with its parameters and result, because the runtime calls it and
 //! carries one word (E1 step 4's documented limits).
 //! No proposal is needed: `[target.unspecified]` leaves the memory representation of values to
 //! the implementation, and this changes only how many objects are allocated.
@@ -282,7 +282,7 @@ fn build_layout(
 }
 
 /// Adds `ty` and every type argument reachable from it to `out`. Used where a value is stored in a
-/// position that cannot box it (a cell's content, a boxed function signature, a fiber thunk, a
+/// position that cannot box it (a cell's content, a boxed function signature, a call by the runtime, a
 /// one-word resume channel), so that nothing nested inside it can be held by value either.
 fn mark_subtree(core: &emela_core::Module, ty: TypeId, out: &mut FxHashSet<TypeId>) {
     let mut seen = FxHashSet::default();
@@ -334,7 +334,7 @@ fn mark_subtree_in(
 /// The signature is flattened only when no other calling convention can see it: the function is
 /// not exported, external, a const, a root the entry thunk calls, or an error's `show` function
 /// (the descriptor calls it through the table). Otherwise its parameters and result keep the
-/// boxed form, so the entry, the external hosts, the fiber thunks and the table need no change.
+/// boxed form, so the entry, the external hosts, the runtime and the table need no change.
 ///
 /// A suspending function follows the same rule. Its wrapper, its state-machine body, its
 /// trampoline and every call of its type use one signature derived from the layouts, so a direct
@@ -499,8 +499,7 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                         mark(a);
                     }
                 }
-                // A fiber operation's thunk passes the result as one word selected by
-                // representation, and `Attempt` calls the closure with one result. Exclude the
+                // The runtime calls the function value with one word as its result. Exclude the
                 // whole function value, including its parameters and result.
                 Value::Fiber { args, .. } | Value::Runtime { args, .. } => {
                     for a in args {
@@ -921,6 +920,7 @@ mod tests {
         let out = crate::emit::emit(
             &m,
             &crate::emit::Run::Main(Some(main)),
+            &[],
             crate::WasmOptions {
                 values: true,
                 ..crate::WasmOptions::default()
@@ -931,6 +931,7 @@ mod tests {
         let boxed = crate::emit::emit(
             &m,
             &crate::emit::Run::Main(Some(main)),
+            &[],
             crate::WasmOptions::boxed(),
         )
         .unwrap_or_else(|e| panic!("{e:?}"));

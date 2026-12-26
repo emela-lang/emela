@@ -1,11 +1,10 @@
 //! Generators on JS (`[api.std.generator]`): the programs of `generators/`, run with
-//! `emela run`. The tests of codegen-c (`tests/run.rs`) hold the native target to the same snapshots.
+//! `emela run`. The tests of codegen-c (`tests/run.rs`) hold the native target to the same snapshots,
+//! and `wasm_corpus.rs` the WASM target.
 
 use std::path::Path;
 
-use emela_driver::{
-    CoreJs, CoreWasm, Input, Lower, MemoryFiles, Output, RunOptions, Target, build, render, run,
-};
+use emela_driver::{CoreJs, Input, Lower, MemoryFiles, Output, RunOptions, render, run};
 
 fn out_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("emela-driver-gen-{}-{name}", std::process::id()));
@@ -148,25 +147,4 @@ fn discarded_input() {
 #[test]
 fn types() {
     insta::assert_snapshot!(run_js("types", include_str!("generators/types.emel")));
-}
-
-/// The WASM target reports a program that reaches a generator, instead of compiling it wrong.
-#[test]
-fn unsupported_on_wasm() {
-    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
-    let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
-    let input = Input::resolve(&fs, Path::new("app")).unwrap();
-    let mut frontend = Lower::default().with_target(Target::Wasm);
-    let dir = out_dir("wasm");
-    let (analysis, _) = build(&fs, &input, &mut frontend, &mut CoreWasm::default(), &dir);
-    let _ = std::fs::remove_dir_all(&dir);
-    let messages: Vec<&str> = analysis
-        .diagnostics
-        .iter()
-        .map(|d| d.message.as_str())
-        .collect();
-    assert_eq!(
-        messages,
-        ["`Std.Generator` is not supported on target `wasm` yet"]
-    );
 }
