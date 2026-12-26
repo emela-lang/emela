@@ -412,3 +412,16 @@ fn main() {
     );
     insta::assert_snapshot!(parts(&m, &["same", "main", "eq$", "show$"]));
 }
+
+/// `Kernel.marks` gives what its second argument, `make`, returns: its first is the cause.
+#[test]
+fn marks_have_the_type_that_make_returns() {
+    let m = program(
+        "import Std.Task.{Tasks}\n\nfn main() {\n  with tasks = Tasks() { tasks.start(|| ()).join() }\n}\n",
+    );
+    let marks = parts(&m, &["Rootstock.Scheduler.marks"]);
+    assert!(
+        marks.contains(": ref (Rootstock.Scheduler.Marks) = fiber marks("),
+        "{marks}"
+    );
+}
