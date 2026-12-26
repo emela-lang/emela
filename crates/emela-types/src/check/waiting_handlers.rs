@@ -15,7 +15,8 @@ use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, SuspendingCall};
 
 /// Called once every body is inferred, since a handler may be opened before the group of
-/// definitions that has it.
+/// definitions that has it. Returns the parts that may suspend, by the handler and whether it is
+/// the release ([`crate::ProgramTypes::waiting_parts`]).
 pub(crate) fn check(
     program: &Program,
     sigs: &Signatures,
@@ -23,8 +24,7 @@ pub(crate) fn check(
     parts: &[WaitingPart],
     bodies: Vec<NonSuspendingBody>,
     diags: &mut Vec<Diagnostic>,
-) {
-    // The parts that may suspend, by the handler and whether it is the release.
+) -> FxHashSet<(DefId, bool)> {
     let mut waiting: FxHashSet<(DefId, bool)> = parts
         .iter()
         .filter(|p| p.waits)
@@ -82,6 +82,7 @@ pub(crate) fn check(
             }
         }
     }
+    waiting
 }
 
 /// The items of `with` that open a handler with a part in `waiting`, one part per item: the item,

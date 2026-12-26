@@ -71,7 +71,7 @@ impl Lowerer<'_> {
     /// joined (`[task.group]`).
     pub(super) fn held_set(&self, i: u32) -> Option<&[Tag]> {
         if let Some((handler, ..)) = self.self_cap {
-            return self.field_set(handler, i);
+            return self.types.ty_table.decl_caps(handler)?.hidden_effects(i);
         }
         let def = self.current_def?;
         let params = match self.hir.item(def)? {
@@ -82,38 +82,9 @@ impl Lowerer<'_> {
         params.cap_effects.get(i as usize).map(Vec::as_slice)
     }
 
-    /// The effects of the set of capabilities `Bound(i)` in a field of `handler`.
-    fn field_set(&self, handler: DefId, i: u32) -> Option<&[Tag]> {
-        self.types.ty_table.decl_caps(handler)?.hidden_effects(i)
-    }
-
     /// Whether a capability of one of the effects `tags` may suspend.
     pub(super) fn tags_suspend(&self, tags: &[Tag]) -> bool {
         tags.iter().any(|t| !self.is_immediate_effect(t.def))
-    }
-
-    /// Whether the body of the init or the release of `handler` may suspend, by its R. They
-    /// may wait for a task or a Queue in a field or a parameter, which a capability set stands for
-    /// (`[effect.handler]`).
-    pub(super) fn handler_part_suspends(
-        &self,
-        handler: DefId,
-        body: ExprId,
-        release: bool,
-    ) -> bool {
-        self.types.effects.get(body).is_some_and(|r| {
-            r.elems().iter().any(|e| match e {
-                RowElem::Bound(i) if release => self
-                    .field_set(handler, *i)
-                    .is_some_and(|tags| self.tags_suspend(tags)),
-                RowElem::Bound(i) => (self.types.sigs.init_params(handler))
-                    .and_then(|p| p.cap_effects.get(*i as usize))
-                    .is_some_and(|tags| self.tags_suspend(tags)),
-                e => e
-                    .effect_tag()
-                    .is_some_and(|t| !self.is_immediate_effect(t.def)),
-            })
-        })
     }
 
     /// Whether calling a value of function type `ty` inside the function being lowered may suspend.

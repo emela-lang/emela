@@ -113,6 +113,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         members: ArenaMap::default(),
         methods: ArenaMap::default(),
         handler_uses: ArenaMap::default(),
+        waiting_parts: Default::default(),
         handler_fails: ArenaMap::default(),
         with_handlers: ArenaMap::default(),
         layers: ArenaMap::default(),
@@ -232,7 +233,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
         non_suspending_bodies.extend(body.non_suspending_bodies);
     }
 
-    waiting_handlers::check(
+    types.waiting_parts = waiting_handlers::check(
         program,
         &sigs,
         &types.with_handlers,

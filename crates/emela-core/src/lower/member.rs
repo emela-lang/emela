@@ -20,7 +20,7 @@
 //!   provides is registered instead in a cell of that `with`, which runs it when the `with` ends,
 //!   before the release of its handlers.
 
-use emela_resolve::hir::{DefId, ExprId, HandlerItem, Item, Res};
+use emela_resolve::hir::{DefId, ExprId, Item, Res};
 use emela_types::{Tag, Ty};
 
 use super::{Lowerer, direct, direct_marked, generic_call, is_stateful};
@@ -483,12 +483,6 @@ impl Lowerer<'_> {
 /// Whether `member` is a `suspend handler`.
 pub(super) fn member_suspends(hir: &emela_resolve::hir::Program, member: DefId) -> bool {
     matches!(hir.item(member), Some(Item::Member(m)) if m.sig.is_suspend)
-}
-
-/// Whether an inner handler implements a handler member without `suspend`: then its init and
-/// release do not suspend (E4303).
-pub(super) fn implements_plain_member(hir: &emela_resolve::hir::Program, h: &HandlerItem) -> bool {
-    matches!(h.member, Some(Res::Def(m)) if !member_suspends(hir, m))
 }
 
 /// The element `index` of the tuple of `n` elements in `var`.

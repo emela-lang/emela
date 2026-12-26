@@ -93,6 +93,10 @@ pub struct ProgramTypes {
     /// A handler's dependencies, requires(H) (`[type.rules]`): what it needs provided to run, which
     /// lowering passes it. Only for inferred handlers.
     pub handler_uses: ArenaMap<DefId, Row>,
+    /// The handlers whose init (`false`) or release (`true`) may suspend (`[effect.decl]`).
+    /// Lowering marks these and no others as suspending, since E4303 lets the body of an fn
+    /// operation open every other handler.
+    pub waiting_parts: rustc_hash::FxHashSet<(DefId, bool)>,
     /// The E of a handler's init, which goes into the E of `with` (spec 9.4). Only for inferred
     /// handlers.
     pub handler_fails: ArenaMap<DefId, Row>,

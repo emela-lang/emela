@@ -1306,6 +1306,125 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
+/// An init or a release suspends only if its R is not Immediate and it contains a call that may
+/// suspend, or a `with` that opens a handler with such a part (`[effect.decl]`): `clock.now()` does
+/// not. So an fn operation that opens a handler whose parts do not is not a generator either.
+#[test]
+fn init_and_release_suspend_only_when_they_wait() {
+    let m = lower_files(&[(
+        "main.emel",
+        "\
+effect Clock {
+  suspend fn sleep(ms: Int) -> ()
+  fn now() -> Int
+}
+
+effect Get {
+  fn get() -> Int
+}
+
+effect Run {
+  fn run() -> Int
+}
+
+handler PureClock: Clock {
+  fn sleep(ms) { () }
+  fn now() { 0 }
+}
+
+handler Reads(x: Int): Get {
+  init {
+    clock <- Clock
+    Self(x: clock.now())
+  }
+  release {
+    clock <- Clock
+    _ = clock.now()
+    ()
+  }
+  fn get() { self.x }
+}
+
+handler Holds(clock: use Clock): Get {
+  init(clock: use Clock) {
+    _ = clock.now()
+    Self(clock:)
+  }
+  release {
+    _ = self.clock.now()
+    ()
+  }
+  fn get() { 0 }
+}
+
+handler Sleeps(x: Int): Get {
+  init {
+    clock <- Clock
+    clock.sleep(1)
+    Self(x: 0)
+  }
+  release {
+    clock <- Clock
+    clock.sleep(1)
+  }
+  fn get() { self.x }
+}
+
+handler OpensSleeps(x: Int): Get {
+  init {
+    x = with Sleeps() {
+      g <- Get
+      g.get()
+    }
+    Self(x:)
+  }
+  fn get() { self.x }
+}
+
+handler OpensReads(clock: use Clock): Run {
+  init(clock: use Clock) { Self(clock:) }
+  fn run() {
+    a = with Reads() {
+      g <- Get
+      g.get()
+    }
+    a + with g = Holds(clock: self.clock) { g.get() }
+  }
+}
+
+fn main() {
+  with clock = PureClock {
+    with PureClock, OpensReads(clock:), Sleeps(), OpensSleeps() {
+      r <- Run
+      dbg(r.run())
+      ()
+    }
+  }
+}
+",
+    )]);
+    let mut parts: Vec<(&str, bool)> = m
+        .functions
+        .iter()
+        .filter(|(_, f)| f.name.ends_with("$init") || f.name.ends_with("$release"))
+        .map(|(_, f)| (f.name.as_str(), f.suspends))
+        .collect();
+    parts.sort_unstable();
+    assert_eq!(
+        parts,
+        [
+            ("Holds$init", false),
+            ("Holds$release", false),
+            ("OpensReads$init", false),
+            ("OpensSleeps$init", true),
+            ("Reads$init", false),
+            ("Reads$release", false),
+            ("Sleeps$init", true),
+            ("Sleeps$release", true),
+        ]
+    );
+}
+
 /// A method call is lowered as the call of the function it finds (`[type.rules]`): `x.f(a)` as
 /// `M.f(x, a)` and `x.g()` of a trait as `Trait.g(x)`, with the receiver evaluated first.
 #[test]

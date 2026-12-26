@@ -1,0 +1,157 @@
+# An init or a release that calls no operation that may suspend does not suspend, also when its R is
+# not Immediate (`[effect.decl]`). So the body of an fn operation can open its handler.
+
+effect Store {
+  suspend fn load() -> Int
+  fn cached() -> Int
+}
+
+handler Fixed: Store {
+  fn load() { 1 }
+  fn cached() {
+    dbg("cached")
+    2
+  }
+}
+
+effect Inner {
+  fn get() -> Int
+}
+
+effect Outer {
+  fn by_name() -> Int
+  fn by_capability() -> Int
+  fn by_layer() -> Int
+  fn nested() -> Int
+  fn by_member() -> Int
+  suspend fn waiting() -> Int
+}
+
+handler Named(x: Int): Inner {
+  init {
+    store <- Store
+    Self(x: store.cached())
+  }
+  release {
+    store <- Store
+    dbg("release Named #{store.cached()}")
+    ()
+  }
+  fn get() { self.x + 10 }
+}
+
+handler Held(store: use Store, x: Int): Inner {
+  init(store: use Store) { Self(store:, x: store.cached()) }
+  release {
+    dbg("release Held #{self.store.cached()}")
+    ()
+  }
+  fn get() { self.x + 20 }
+}
+
+layer Names { Named() }
+
+# Its init opens a handler whose init and release do not wait either.
+handler Nested(x: Int): Inner {
+  init {
+    x = with Named() {
+      inner <- Inner
+      inner.get()
+    }
+    Self(x:)
+  }
+  fn get() { self.x + 100 }
+}
+
+effect Inners {
+  handler Open(n: Int): Inner
+}
+
+# The member has no `suspend`, so its init and release must not wait.
+handler Opens: Inners {
+  handler Open(n: Int): Inner {
+    init(n: Int) {
+      store <- Store
+      Self(n: n + store.cached())
+    }
+    release {
+      store <- Store
+      dbg("release Open #{store.cached()}")
+      ()
+    }
+    fn get() { self.n }
+  }
+}
+
+# Its init waits, so only a suspend fn operation can open it.
+handler Waits(x: Int): Inner {
+  init {
+    store <- Store
+    Self(x: store.load())
+  }
+  release {
+    store <- Store
+    dbg("release Waits #{store.load()}")
+    ()
+  }
+  fn get() { self.x }
+}
+
+handler OuterImpl(store: use Store): Outer {
+  init(store: use Store) { Self(store:) }
+
+  fn by_name() {
+    with Named() {
+      inner <- Inner
+      inner.get()
+    }
+  }
+
+  fn by_capability() {
+    with inner = Held(store: self.store) {
+      inner.get()
+    }
+  }
+
+  fn by_layer() {
+    with Names() {
+      inner <- Inner
+      inner.get()
+    }
+  }
+
+  fn nested() {
+    with Nested() {
+      inner <- Inner
+      inner.get()
+    }
+  }
+
+  fn by_member() {
+    with inner = Inners.Open(1) {
+      inner.get()
+    }
+  }
+
+  fn waiting() {
+    with Waits() {
+      inner <- Inner
+      inner.get()
+    }
+  }
+}
+
+fn main() {
+  with store = Fixed {
+    with Fixed, Opens, OuterImpl(store:) {
+      outer <- Outer
+      dbg(outer.by_name() + 1)
+      dbg(outer.by_capability() + 1)
+      dbg(outer.by_layer() + 1)
+      dbg(outer.nested() + 1)
+      dbg(outer.by_member() + 1)
+      dbg(outer.waiting() + 1)
+      ()
+    }
+  }
+}
