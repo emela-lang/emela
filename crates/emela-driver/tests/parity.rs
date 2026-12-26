@@ -6,8 +6,13 @@
 //! difference (exit code 99). Examples the native target cannot build yet are listed in
 //! [`NOT_ON_C`] with the diagnostic that stops them.
 //!
-//! Needs node and a C compiler (`EMELA_CC` or `cc`); without cc the tests are skipped with a
-//! message.
+//! Each program of `emela-codegen-c`'s tests also has a JS-only test
+//! (`codegen_programs_match_expected_on_js`) that checks JS against the recorded `NAME.expected`
+//! without starting a C compiler. CI's run on Bun uses it instead of rebuilding C, which the run
+//! on Node already checked, and it also runs in environments without cc.
+//!
+//! Needs a JS host (`EMELA_JS_HOST` or `node`) and, for the C comparisons, a C compiler
+//! (`EMELA_CC` or `cc`); without cc the C comparisons are skipped with a message.
 //!
 //! The harness is libtest-mimic (`harness = false`), so each example and each program is a test
 //! of its own: the test runner spreads them over the CPUs and over the CI shards, which one test
@@ -48,10 +53,19 @@ fn main() -> ExitCode {
         ));
     }
     for (name, path) in codegen_programs() {
+        let js_name = name.clone();
+        let js_path = path.clone();
         trials.push(Trial::test(
             format!("codegen_programs_run_the_same_on_js_and_c::{name}"),
             move || {
                 codegen_program_runs_the_same_on_js_and_c(&name, &path);
+                Ok(())
+            },
+        ));
+        trials.push(Trial::test(
+            format!("codegen_programs_match_expected_on_js::{js_name}"),
+            move || {
+                codegen_program_matches_expected_on_js(&js_name, &js_path);
                 Ok(())
             },
         ));
@@ -123,11 +137,11 @@ fn in_clean_cwd<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Runs the program at `path` on `target`: its exit code, stdout and stderr, or the diagnostics
-/// that stopped it.
+/// that stopped it. `c` is required for [`Target::Native`] and ignored for [`Target::Js`].
 fn run_on(
     path: &Path,
     target: Target,
-    c: &mut CoreC,
+    c: Option<&mut CoreC>,
     name: &str,
 ) -> Result<Outcome, Box<Analysis>> {
     let mut input = Input::resolve(&OsFs, path).unwrap();
@@ -157,7 +171,14 @@ fn run_on(
             &options,
             |_, _| {},
         ),
-        Target::Native => run(&OsFs, &input, &mut frontend, c, &options, |_, _| {}),
+        Target::Native => run(
+            &OsFs,
+            &input,
+            &mut frontend,
+            c.expect("native target needs a C backend"),
+            &options,
+            |_, _| {},
+        ),
         Target::Wasm => unreachable!("parity compares js and c"),
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
@@ -254,15 +275,15 @@ fn examples_run_the_same_on_js_and_c() {
     // same ones.
     let on_c = in_clean_cwd(|| {
         map_in_parallel(&examples, &c, |(name, dir), c| {
-            run_on(dir, Target::Native, c, name)
+            run_on(dir, Target::Native, Some(c), name)
         })
     });
     // The examples that do not build on C are not run on JS either: some of them write files in
     // the current directory.
     let on_js = in_clean_cwd(|| {
-        map_in_parallel(&examples, &c, |(name, dir), c| {
+        map_in_parallel(&examples, &c, |(name, dir), _| {
             (!NOT_ON_C.iter().any(|(n, _)| n == name)).then(|| {
-                run_on(dir, Target::Js, c, name)
+                run_on(dir, Target::Js, None, name)
                     .unwrap_or_else(|a| panic!("{name} does not run on JS: {:?}", messages(&a)))
             })
         })
@@ -316,15 +337,44 @@ fn codegen_program_runs_the_same_on_js_and_c(name: &str, path: &Path) {
     // `program-` keeps the output directories apart from those of an example of the same name
     // (`errors`), which another test builds at the same time.
     let dir_name = format!("program-{name}");
-    let js = run_on(path, Target::Js, &mut c, &dir_name)
+    let js = run_on(path, Target::Js, None, &dir_name)
         .unwrap_or_else(|a| panic!("{name} does not run on JS: {:?}", messages(&a)));
-    match run_on(path, Target::Native, &mut c, &dir_name) {
+    match run_on(path, Target::Native, Some(&mut c), &dir_name) {
         Ok(on_c) if on_c == js => {}
         Ok(on_c) => report(&[format!("{name}: JS gives {js:?}\nC gives {on_c:?}")]),
         Err(analysis) => report(&[format!(
             "{name} does not build on C: {:?}",
             messages(&analysis)
         )]),
+    }
+}
+
+/// `exit: N`, `--- stdout`, `--- stderr`: the format `emela-codegen-c`'s tests record.
+fn parse_expected(text: &str) -> Outcome {
+    let (head, rest) = text.split_once("\n--- stdout\n").expect("an exit line");
+    let (stdout, stderr) = rest.split_once("--- stderr\n").expect("a stderr section");
+    (
+        head.trim_start_matches("exit: ")
+            .parse()
+            .expect("an exit code"),
+        stdout.to_owned(),
+        stderr.to_owned(),
+    )
+}
+
+/// The program of emela-codegen-c's tests at `path` gives its recorded `.expected` result on JS.
+/// Needs no C compiler: CI's run on Bun uses this instead of rebuilding C, and it also runs in
+/// environments without cc.
+fn codegen_program_matches_expected_on_js(name: &str, path: &Path) {
+    let dir_name = format!("program-expected-{name}");
+    let expected = parse_expected(
+        &std::fs::read_to_string(path.with_extension("expected"))
+            .unwrap_or_else(|_| panic!("{name}.expected is missing")),
+    );
+    let js = run_on(path, Target::Js, None, &dir_name)
+        .unwrap_or_else(|a| panic!("{name} does not run on JS: {:?}", messages(&a)));
+    if js != expected {
+        report(&[format!("{name}: expected {expected:?}\nJS gives {js:?}")]);
     }
 }
 
