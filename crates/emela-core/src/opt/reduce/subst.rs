@@ -319,11 +319,22 @@ pub fn subst(_m: &mut Module, e: &mut Expr, var: Local, value: &Expr) -> Subst {
     }
 }
 
-fn replace(e: &mut Expr, var: Local, value: &Expr, replaced: &mut u32) {
+/// The replacement of [`subst`], for a `value` that the caller knows it may copy.
+///
+/// `()` stands for an evidence table where the callee uses none (`crate::ir::verify`), but it is no
+/// table to extend: a `provide` whose base becomes `()` extends the empty table instead.
+pub(in crate::opt) fn replace(e: &mut Expr, var: Local, value: &Expr, replaced: &mut u32) {
     if matches!(e, Expr::Var(v) if *v == var) {
         *e = value.clone();
         *replaced += 1;
         return;
+    }
+    if let Expr::Provide { base, .. } = e
+        && matches!(value, Expr::Lit(Lit::Unit))
+        && matches!(base.as_deref(), Some(Expr::Var(v)) if *v == var)
+    {
+        *base = None;
+        *replaced += 1;
     }
     crate::tail::for_each_child_mut(e, &mut |child| replace(child, var, value, replaced));
 }
@@ -447,6 +458,21 @@ mod tests {
         assert_eq!(*var, x);
         assert!(matches!(**value, Expr::Lit(Lit::Int(0))));
         assert!(matches!(**body, Expr::Lit(Lit::Int(1))));
+    }
+
+    /// `()` passed for an evidence table is no table to extend: `provide(ev; h)` becomes
+    /// `provide(; h)`, which has no base.
+    #[test]
+    fn a_unit_table_is_no_base_of_a_provide() {
+        let mut m = Module::new();
+        let ev = m.local("ev", TypeId::EVIDENCE);
+        let mut e = Expr::Provide {
+            base: Some(Box::new(Expr::Var(ev))),
+            bindings: Vec::new(),
+        };
+        let done = subst(&mut m, &mut e, ev, &Expr::Lit(Lit::Unit));
+        assert_eq!(done.replaced, 1);
+        assert!(matches!(e, Expr::Provide { base: None, .. }), "{e:?}");
     }
 
     /// A call is not trivial, whatever the callee is: the expression stays as it was.

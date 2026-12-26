@@ -618,11 +618,7 @@ pub(super) fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Optio
 /// Replaces every `Var(var)` in `e` by `value`: a variable, a literal or the empty evidence table,
 /// which evaluate to themselves.
 pub(super) fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
-    if matches!(e, Expr::Var(l) if *l == var) {
-        *e = value.clone();
-        return;
-    }
-    crate::tail::for_each_child_mut(e, &mut |c| replace_var(c, var, value));
+    crate::opt::reduce::subst::replace(e, var, value, &mut 0);
 }
 
 /// Replaces every `Var(params[i])` in `e` by `Var(args[i])`. Locals are unique in a function, so
