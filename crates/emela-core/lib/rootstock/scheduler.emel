@@ -22,12 +22,10 @@
 
 import Rootstock.Kernel
 import Rootstock.Kernel.{Value, Cell, Code, HostCall, cell, read, write}
-import Rootstock.Line.{Line, line, push, shift}
+import Rootstock.Line.{Line, append, drop_first, line, push, values}
 import Std.Cause
 import Std.Cause.{Cause, Die, Fail}
 import Std.Exit.{Exit, Failure, Success}
-import Std.Map
-import Std.Map.{Map}
 
 # ---- The state of a launch ----
 
@@ -53,9 +51,15 @@ type Root(
   ## The withs that may be exhausted, the last one first.
   suspects: Cell[List[With]],
   ## The fibers that have not ended.
-  fibers: Cell[Map[Int, Fiber]],
-  ## The waits for a time (`sleep_until`), by the time and the order they started.
-  sleepers: Cell[Map[(Int64, Int), Wait]],
+  fibers: Roll,
+  ## The waits for a time (`sleep_until`).
+  sleepers: Cell[Sleepers],
+  ## How many of the sleepers have not been woken or given up.
+  sleeping: Cell[Int],
+  ## How many of `sleepers` were given up.
+  gone_sleepers: Cell[Int],
+  ## How many of the fibers wait for an operation of the host.
+  hosts: Cell[Int],
   running: Cell[Bool],
   ## The host has a turn before the queue goes on.
   paused: Cell[Bool],
@@ -66,6 +70,28 @@ type Root(
   exhaustion: Exhaustion,
   main: Cell[Option[Fiber]],
 )
+
+## Fibers that have not ended, in batches of `BATCH`. A batch lets go of its fibers when all of them have
+## ended, so taking one out only counts, and adding and taking out cost constant time on average. Until
+## then it holds on to the ones that ended.
+type Roll(
+  ## The last one added first. Only that one may have room.
+  batches: Cell[List[Batch]],
+  length: Cell[Int],
+  ## How many full batches are empty again.
+  gone: Cell[Int],
+  ## How many fibers have not ended.
+  alive: Cell[Int],
+)
+
+type Batch(fibers: Cell[List[Fiber]], size: Cell[Int], alive: Cell[Int])
+
+## Waits for a time, the earliest one first, and the one that started first among equal times (a pairing
+## heap). One that was given up stays until it is the first, or until most of them were given up.
+enum Sleepers {
+  NoSleeper
+  Sleeper(at: Int64, wait: Wait, later: List[Sleepers])
+}
 
 enum Job {
   Begin(Fiber)
@@ -81,6 +107,8 @@ enum Job {
 type Fiber(
   id: Int,
   root: Cell[Root],
+  ## Where the roll of the root has it.
+  batch: Cell[Batch],
   parent: Parent,
   ## The innermost with it is in: the last one whose body runs on it, or the one that made its parent.
   inner: Cell[Option[With]],
@@ -104,21 +132,23 @@ type Fiber(
   scopes: Cell[Int],
   ## The background whose release waits for its tasks here.
   waiting: Cell[Option[Scope]],
-  end: Cell[Option[End]],
+  end: Cell[End],
   watchers: Cell[List[Wait]],
 )
 
 enum Parent {
   ## The main code of a root. The function is called when it ended.
   Main(fn() -> ())
-  ## A task.
-  Group(Scope)
+  ## A task, and where the roll of the scope has it.
+  Group(Scope, Batch)
   ## The code of an owner.
   Body(Owner)
 }
 
 enum End {
-  Returned
+  ## It has not ended.
+  Running
+  Returned(Value)
   ## Also by an interruption.
   Raised(Cause[{}])
 }
@@ -135,7 +165,7 @@ fn has(targets: List[Target], target: Target) -> Bool {
 }
 
 fn without(targets: List[Target], id: Int) -> List[Target] {
-  targets.filter(|t| t.id != id)
+  if targets.is_empty() { targets } else { targets.filter(|t| t.id != id) }
 }
 
 ## A stop of a fiber, until `wake` or an interruption.
@@ -143,25 +173,25 @@ type Wait(
   id: Int,
   fiber: Fiber,
   live: Cell[Bool],
-  ## A release waits for the code it closes: it is not cut short, since that code is.
-  closing: Bool,
   what: What,
-  ## Whether it counts in the withs around what it waits for, `inside` first.
+  ## Whether it counts in the withs around what it waits for (`inside`).
   counts: Cell[Bool],
-  inside: Option[With],
-  owner: Option[Owner],
   ## Called when it is given up because of an interruption.
   leave: fn() -> () fails {} uses {},
-  ## The waiter that it is the wait of, until it ends.
-  waiter: Option[Waiter],
 )
 
 enum What {
   ## A call of an `@external suspend fn`.
   Host(name: String, call: HostCall)
-  ## An operation, and what the notes call the object it is of.
-  Operation(op: String, name: Option[Name])
   Time(Int64)
+  ## An operation of what `owner` is for. `waiter` has this wait until it ends.
+  Owned(op: String, owner: Owner, waiter: Waiter)
+  ## The release of what `owner` is for, until its code ended.
+  Closing(Owner)
+  ## A task of the scope (`join`).
+  Joining(Scope)
+  ## All tasks of the scope, in its release.
+  Ending(Scope)
 }
 
 ## The name of a scope or an owner in the notes. `std`: it is the public fn of std that made it, and
@@ -180,8 +210,11 @@ fn new_root(place: Bool) -> Root {
     queue: line(),
     started: line(),
     suspects: cell([]),
-    fibers: cell(Map.empty()),
-    sleepers: cell(Map.empty()),
+    fibers: roll(),
+    sleepers: cell(NoSleeper),
+    sleeping: cell(0),
+    gone_sleepers: cell(0),
+    hosts: cell(0),
     running: cell(False),
     paused: cell(False),
     halted: cell(False),
@@ -191,16 +224,107 @@ fn new_root(place: Bool) -> Root {
   )
 }
 
-fn new_fiber(id: Int, root: Root, parent: Parent, outer: Option[Fiber]) -> Fiber {
-  (inner, scopes) = (parent, outer) match {
-    (Group(scope), _)      -> (scope.inside, 0)
-    (Body(owner), _)       -> (owner.inside, 0)
-    (Main(_), Some(outer)) -> (read(outer.inner), read(outer.scopes))
-    (Main(_), None)        -> (None, 0)
+fn roll() -> Roll {
+  Roll(batches: cell([]), length: cell(0), gone: cell(0), alive: cell(0))
+}
+
+const BATCH = 8
+
+const FEW_GONE = 16
+
+fn new_batch() -> Batch {
+  Batch(fibers: cell([]), size: cell(0), alive: cell(0))
+}
+
+## The batch that the next fiber of the roll goes into.
+fn open_batch(roll: Roll) -> Batch {
+  read(roll.batches) match {
+    [batch, ..] where read(batch.size) < BATCH -> batch
+    batches -> {
+      batch = new_batch()
+      write(roll.batches, [batch, ..batches])
+      write(roll.length, read(roll.length) + 1)
+      batch
+    }
+  }
+}
+
+## Puts the fiber into `batch`, the open one of the roll.
+fn enroll(roll: Roll, batch: Batch, fiber: Fiber) -> () {
+  write(roll.alive, read(roll.alive) + 1)
+  write(batch.alive, read(batch.alive) + 1)
+  write(batch.size, read(batch.size) + 1)
+  write(batch.fibers, [fiber, ..read(batch.fibers)])
+}
+
+## A fiber of the batch ended.
+fn leave_roll(roll: Roll, batch: Batch) -> () {
+  write(roll.alive, read(roll.alive) - 1)
+  alive = read(batch.alive) - 1
+  write(batch.alive, alive)
+  if alive == 0 {
+    write(batch.fibers, [])
+    if read(batch.size) == BATCH { batch_gone(roll) } else { write(batch.size, 0) }
+  } else {
+    ()
+  }
+}
+
+fn batch_gone(roll: Roll) -> () {
+  gone = read(roll.gone) + 1
+  left = read(roll.length) - gone
+  if gone > left + FEW_GONE {
+    batches = read(roll.batches)
+    write(roll.batches, [])
+    write(roll.batches, batches.filter(|batch| read(batch.alive) > 0 || read(batch.size) < BATCH))
+    write(roll.length, left)
+    write(roll.gone, 0)
+  } else {
+    write(roll.gone, gone)
+  }
+}
+
+fn clear_roll(roll: Roll) -> () {
+  # The other batches are empty.
+  if read(roll.alive) > 0 { read(roll.batches).each(|batch| write(batch.fibers, [])) } else { () }
+  write(roll.batches, [])
+  write(roll.length, 0)
+  write(roll.gone, 0)
+  write(roll.alive, 0)
+}
+
+## The fibers of the roll that have not ended, in no order.
+fn alive_in(roll: Roll) -> List[Fiber] {
+  batches = if read(roll.alive) == 0 { [] } else { read(roll.batches) }
+  batches.fold(from: [], f: |all, batch| {
+    read(batch.fibers).fold(from: all, f: |all, fiber| {
+      if has_ended(fiber) { all } else { [fiber, ..all] }
+    })
+  })
+}
+
+## The fibers of the roll that have not ended, in the order they were made.
+fn members(roll: Roll) -> List[Fiber] {
+  alive_in(roll).sort_by(|a, b| a.id.compare(b.id))
+}
+
+fn new_fiber(id: Int, root: Root, batch: Batch, parent: Parent, outer: Option[Fiber]) -> Fiber {
+  inner = parent match {
+    Group(scope, _) -> scope.inside
+    Body(owner)     -> owner.inside
+    Main(_) -> outer match {
+      Some(outer) -> read(outer.inner)
+      None        -> None
+    }
+  }
+  scopes = outer match {
+    Some(outer) -> read(outer.scopes)
+    None        -> 0
   }
   Fiber(
     id:,
     root: cell(root),
+    batch: cell(batch),
     parent:,
     inner: cell(inner),
     outer:,
@@ -214,7 +338,7 @@ fn new_fiber(id: Int, root: Root, parent: Parent, outer: Option[Fiber]) -> Fiber
     holds: cell(0),
     scopes: cell(scopes),
     waiting: cell(None),
-    end: cell(None),
+    end: cell(Running),
     watchers: cell([]),
   )
 }
@@ -227,7 +351,7 @@ fn new_launch() -> Launch {
   Launch(
     ids: cell(1),
     exhaustions: cell(0),
-    current: cell(new_fiber(0, root, Main(|| ()), None)),
+    current: cell(new_fiber(0, root, new_batch(), Main(|| ()), None)),
     roots: cell([]),
   )
 }
@@ -260,27 +384,24 @@ fn within(l: Launch, f: fn() -> () fails {} uses {}) -> () {
 }
 
 ## A fiber that will run `run`, whose errors, defects and interruptions are its end.
-fn fiber(
-  root: Root,
-  parent: Parent,
-  outer: Option[Fiber],
-  run: fn() -> End uses { Async },
-) -> Fiber {
-  made = new_fiber(next_id(), root, parent, outer)
-  end = made.end
-  write(made.code, Some(Kernel.code(|| write(end, Some(run())))))
-  write(root.fibers, read(root.fibers).insert(made.id, made))
+fn fiber(root: Root, parent: Parent, outer: Option[Fiber], code: Code) -> Fiber {
+  batch = open_batch(root.fibers)
+  made = new_fiber(next_id(), root, batch, parent, outer)
+  write(made.code, Some(code))
+  enroll(root.fibers, batch, made)
   made
 }
 
-fn ended[A, E](exit: Exit[A, E], value: Cell[Option[Value]]) -> End {
-  exit match {
-    Success(v) -> {
-      write(value, Some(Kernel.recast(v)))
-      Returned
+## Code that runs `run` as what a fiber is for. It does not refer to that fiber, which holds it: a target
+## may count references.
+fn code_of[A, E](run: fn() -> A fails E uses { Async }) -> Code {
+  Kernel.code(|| {
+    end = Kernel.capture(run) match {
+      Success(value) -> Returned(Kernel.recast(value))
+      Failure(cause) -> Raised(Kernel.recast(cause))
     }
-    Failure(cause) -> Raised(Kernel.recast(cause))
-  }
+    write(current().end, end)
+  })
 }
 
 # ---- Running ----
@@ -299,10 +420,7 @@ pub fn start(run: fn() -> () fails {} uses { Async }, done: fn() -> () fails {} 
         done()
       }),
       None,
-      || {
-        run()
-        Returned
-      },
+      code_of(run),
     )
     write(root.main, Some(main))
     schedule(root, Begin(main))
@@ -312,15 +430,17 @@ pub fn start(run: fn() -> () fails {} uses { Async }, done: fn() -> () fails {} 
 
 ## Ends the root: nothing in it goes on, and the host stops what it still waits for.
 fn end_root(root: Root) -> () {
-  fibers = read(root.fibers)
+  fibers = members(root.fibers)
   write(root.over, True)
   write(root.main, None)
-  write(root.fibers, Map.empty())
-  write(root.sleepers, Map.empty())
+  clear_roll(root.fibers)
+  write(root.sleepers, NoSleeper)
+  write(root.sleeping, 0)
+  write(root.gone_sleepers, 0)
   write(root.suspects, [])
   clear(root.queue)
   clear(root.started)
-  fibers.each(|_, fiber| {
+  fibers.each(|fiber| {
     read(fiber.wait) match {
       Some(wait) -> {
         write(wait.live, False)
@@ -343,8 +463,8 @@ fn abandon_fiber(fiber: Fiber) -> () {
   write(fiber.watchers, [])
   fiber.parent match {
     Main(_) -> ()
-    Group(scope) -> {
-      write(scope.tasks, Map.empty())
+    Group(scope, _) -> {
+      clear_roll(scope.tasks)
       write(scope.closer, None)
     }
     Body(owner) -> {
@@ -398,9 +518,12 @@ fn run_jobs(root: Root, switches: Int) -> () {
       if switches >= HOST_SWITCHES && !root.place {
         pause(root)
       } else {
-        shift(root.queue) match {
-          Some(job) -> run_job(job)
-          None      -> ()
+        read(root.queue.front) match {
+          [job, ..rest] -> {
+            drop_first(root.queue, rest)
+            run_job(job)
+          }
+          [] -> ()
         }
         settle(root)
         run_jobs(root, switches + 1)
@@ -422,17 +545,7 @@ fn pause(root: Root) -> () {
 }
 
 fn waits_for_host(root: Root) -> Bool {
-  (
-    read(root.sleepers).is_empty()
-      || {
-        read(root.fibers).values().any(|fiber| {
-          read(fiber.wait) match {
-            Some(wait) -> is_host(wait)
-            None       -> False
-          }
-        })
-      }
-  )
+  read(root.sleeping) == 0 || read(root.hosts) > 0
 }
 
 fn is_host(wait: Wait) -> Bool {
@@ -499,8 +612,8 @@ fn advance(fiber: Fiber) -> () {
       None       -> ()
     }
     read(fiber.end) match {
-      Some(end) -> finish(fiber, end)
-      None      -> ()
+      Running -> ()
+      end     -> finish(fiber, end)
     }
     write(running, outer)
   }
@@ -508,14 +621,15 @@ fn advance(fiber: Fiber) -> () {
 
 fn finish(fiber: Fiber, end: End) -> () {
   root = read(fiber.root)
-  write(fiber.end, Some(end))
+  write(fiber.end, end)
   write(fiber.code, None)
-  write(root.fibers, read(root.fibers).remove(fiber.id))
+  leave_roll(root.fibers, read(fiber.batch))
   fiber.parent match {
     Main(done) -> done()
-    Group(scope) -> {
+    Group(scope, batch) -> {
+      leave_roll(scope.tasks, batch)
       count(root, scope.inside, -1)
-      task_ended(scope, fiber, end)
+      task_ended(scope, end)
     }
     Body(owner) -> {
       count(root, owner.inside, -1)
@@ -533,7 +647,10 @@ fn finish(fiber: Fiber, end: End) -> () {
 }
 
 fn has_ended(fiber: Fiber) -> Bool {
-  read(fiber.end).is_some()
+  read(fiber.end) match {
+    Running -> False
+    _       -> True
+  }
 }
 
 ## The running fiber waits or ended: what it started can run, and a with is exhausted if all the code
@@ -544,13 +661,7 @@ fn settle(root: Root) -> () {
 }
 
 fn start_all(root: Root) -> () {
-  shift(root.started) match {
-    Some(job) -> {
-      push(root.queue, job)
-      start_all(root)
-    }
-    None -> ()
-  }
+  if read(root.started.size) == 0 { () } else { append(root.queue, root.started) }
 }
 
 fn settle_withs(root: Root) -> () {
@@ -570,74 +681,152 @@ fn settle_withs(root: Root) -> () {
   }
 }
 
+fn enroll_again(fibers: Roll, fiber: Fiber) -> () {
+  batch = open_batch(fibers)
+  write(fiber.batch, batch)
+  enroll(fibers, batch, fiber)
+}
+
 ## Moves the fibers of `from` that `chosen` picks to `to`, with their waits and jobs.
 fn move(from: Root, to: Root, chosen: fn(Fiber) -> Bool) -> () {
-  moved = read(from.fibers).values().filter(chosen)
-  moved.each(|fiber| {
-    write(from.fibers, read(from.fibers).remove(fiber.id))
-    write(to.fibers, read(to.fibers).insert(fiber.id, fiber))
-    write(fiber.root, to)
-    read(fiber.wait) match {
-      Some(wait) -> wait.what match {
-        Time(at) -> {
-          write(from.sleepers, read(from.sleepers).remove((at, wait.id)))
-          write(to.sleepers, read(to.sleepers).insert((at, wait.id), wait))
-        }
-        _ -> ()
-      }
-      None -> ()
-    }
-  })
-  if moved.is_empty() {
+  if read(from.fibers.alive) == 0 {
     ()
   } else {
-    moved_job = |job| moved.any(|fiber| fiber.id == job_fiber(job).id)
-    move_jobs(from.queue, to.queue, moved_job)
-    move_jobs(from.started, to.queue, moved_job)
+    (moved, left) = members(from.fibers).partition(chosen)
+    if moved.is_empty() {
+      ()
+    } else {
+      clear_roll(from.fibers)
+      left.each(|fiber| enroll_again(from.fibers, fiber))
+      moved.each(|fiber| {
+        enroll_again(to.fibers, fiber)
+        write(fiber.root, to)
+        read(fiber.wait) match {
+          Some(wait) -> wait.what match {
+            Time(at) -> {
+              write(from.sleeping, read(from.sleeping) - 1)
+              add_sleeper(to, at, wait)
+            }
+            Host(..) -> {
+              write(from.hosts, read(from.hosts) - 1)
+              write(to.hosts, read(to.hosts) + 1)
+            }
+            _ -> ()
+          }
+          None -> ()
+        }
+      })
+      is_moved = |fiber: Fiber| moved.any(|m| m.id == fiber.id)
+      write(from.gone_sleepers, 0)
+      keep_sleepers(from, |wait| read(wait.live) && !is_moved(wait.fiber))
+      moved_job = |job| is_moved(job_fiber(job))
+      move_jobs(from.queue, to.queue, moved_job)
+      move_jobs(from.started, to.queue, moved_job)
+    }
   }
 }
 
 fn move_jobs(from: Line[Job], to: Line[Job], chosen: fn(Job) -> Bool) -> () {
-  jobs = read(from.front).append(read(from.back).reverse())
+  jobs = values(from)
   clear(from)
   jobs.each(|job| if chosen(job) { push(to, job) } else { push(from, job) })
 }
 
+# ---- Sleepers ----
+
+fn add_sleeper(root: Root, at: Int64, wait: Wait) -> () {
+  write(root.sleepers, meld(read(root.sleepers), Sleeper(at:, wait:, later: [])))
+  write(root.sleeping, read(root.sleeping) + 1)
+}
+
+fn meld(a: Sleepers, b: Sleepers) -> Sleepers {
+  (a, b) match {
+    (NoSleeper, _) -> b
+    (_, NoSleeper) -> a
+    (
+      Sleeper(at: at_a, wait: wait_a, later: later_a),
+      Sleeper(at: at_b, wait: wait_b, later: later_b),
+    ) -> {
+      if at_a < at_b || at_a == at_b && wait_a.id < wait_b.id {
+        Sleeper(at: at_a, wait: wait_a, later: [b, ..later_a])
+      } else {
+        Sleeper(at: at_b, wait: wait_b, later: [a, ..later_b])
+      }
+    }
+  }
+}
+
+fn meld_pairs(all: List[Sleepers], melded: List[Sleepers]) -> Sleepers {
+  all match {
+    [a, b, ..rest] -> meld_pairs(rest, [meld(a, b), ..melded])
+    [a]            -> melded.fold(from: a, f: meld)
+    []             -> melded.fold(from: NoSleeper, f: meld)
+  }
+}
+
+## Leaves out the sleepers that `kept` does not pick.
+fn keep_sleepers(root: Root, kept: fn(Wait) -> Bool) -> () {
+  write(root.sleepers, sleepers_of([read(root.sleepers)], kept, NoSleeper))
+}
+
+fn sleepers_of(todo: List[Sleepers], kept: fn(Wait) -> Bool, onto: Sleepers) -> Sleepers {
+  todo match {
+    []                  -> onto
+    [NoSleeper, ..rest] -> sleepers_of(rest, kept, onto)
+    [Sleeper(at:, wait:, later:), ..rest] -> sleepers_of(
+      later.fold(from: rest, f: |all, sleeper| [sleeper, ..all]),
+      kept,
+      if kept(wait) { meld(onto, Sleeper(at:, wait:, later: [])) } else { onto },
+    )
+  }
+}
+
 # ---- Waiting ----
 
-fn new_wait(
-  fiber: Fiber,
-  what: What,
-  inside: Option[With],
-  owner: Option[Owner],
-  closing: Bool,
-  leave: fn() -> () fails {} uses {},
-  waiter: Option[Waiter],
-) -> Wait {
-  counts = what match {
-    Operation(..) -> True
-    _             -> False
+fn new_wait(fiber: Fiber, what: What, leave: fn() -> () fails {} uses {}) -> Wait {
+  Wait(id: next_id(), fiber:, live: cell(True), what:, counts: cell(True), leave:)
+}
+
+## A release waits for the code it closes: it is not cut short, since that code is.
+fn is_closing(wait: Wait) -> Bool {
+  wait.what match {
+    Closing(_) -> True
+    Ending(_)  -> True
+    _          -> False
   }
-  Wait(
-    id: next_id(),
-    fiber:,
-    live: cell(True),
-    closing:,
-    what:,
-    counts: cell(counts),
-    inside:,
-    owner:,
-    leave:,
-    waiter:,
-  )
+}
+
+## The innermost with around what it waits for.
+fn inside(wait: Wait) -> Option[With] {
+  wait.what match {
+    Host(..)          -> None
+    Time(_)           -> None
+    Owned(owner:, ..) -> owner.inside
+    Closing(owner)    -> owner.inside
+    Joining(scope)    -> scope.inside
+    Ending(scope)     -> scope.inside
+  }
+}
+
+fn owner_of(wait: Wait) -> Option[Owner] {
+  wait.what match {
+    Owned(owner:, ..) -> Some(owner)
+    Closing(owner)    -> Some(owner)
+    _                 -> None
+  }
 }
 
 ## Stops the running fiber with `wait`, and raises what it is to raise when it goes on. This is the
 ## only place where a fiber stops: the wait counts from here until `take`.
 fn park(wait: Wait) -> () uses { Async } {
+  park_as(wait, Some(wait))
+}
+
+fn park_as(wait: Wait, stopped: Option[Wait]) -> () uses { Async } {
   fiber = wait.fiber
-  write(fiber.wait, Some(wait))
+  write(fiber.wait, stopped)
   if read(wait.counts) { block(wait, 1) } else { () }
+  count_host(wait, 1)
   Kernel.stop()
   read(fiber.raise) match {
     Some(cause) -> {
@@ -653,6 +842,7 @@ fn take(wait: Wait) -> Bool {
   if read(wait.live) {
     write(wait.live, False)
     if read(wait.counts) { block(wait, -1) } else { () }
+    count_host(wait, -1)
     write(wait.fiber.wait, None)
     release_waiter(wait)
     True
@@ -661,10 +851,19 @@ fn take(wait: Wait) -> Bool {
   }
 }
 
+fn count_host(wait: Wait, by: Int) -> () {
+  if is_host(wait) {
+    hosts = read(wait.fiber.root).hosts
+    write(hosts, read(hosts) + by)
+  } else {
+    ()
+  }
+}
+
 fn release_waiter(wait: Wait) -> () {
-  wait.waiter match {
-    Some(waiter) -> write(waiter.wait, None)
-    None         -> ()
+  wait.what match {
+    Owned(waiter:, ..) -> write(waiter.wait, None)
+    _                  -> ()
   }
 }
 
@@ -704,21 +903,14 @@ pub fn waiter() -> Waiter {
 ## for what the with of `owner` made, and the notes of an exhaustion call the wait `op`. If the task
 ## is interrupted meanwhile, `leave` is called once, and `wait_for` unwinds instead of returning.
 ##
-## Outside of this module, only `Runtime.now_or_wait` calls it.
+## Outside of this module, only `Runtime.wait` calls it.
 pub fn wait_for(waiter: Waiter, owner: Owner, op: String, leave: fn() -> () fails {} uses {}) -> ()
   uses { Async } {
   checkpoint()
   fiber = current()
-  wait = new_wait(
-    fiber,
-    Operation(op:, name: Some(owner.name)),
-    owner.inside,
-    Some(owner),
-    False,
-    leave,
-    Some(waiter),
-  )
-  write(waiter.wait, Some(wait))
+  wait = new_wait(fiber, Owned(op:, owner:, waiter:), leave)
+  stopped = Some(wait)
+  write(waiter.wait, stopped)
   root = read(fiber.root)
   if runs_in(fiber, owner) {
     if read(owner.running) {
@@ -731,7 +923,7 @@ pub fn wait_for(waiter: Waiter, owner: Owner, op: String, leave: fn() -> () fail
   } else {
     adopt(owner, root)
   }
-  park(wait)
+  park_as(wait, stopped)
 }
 
 ## Lets the task that waits with `waiter` run again, after those that can run already. It was given
@@ -747,7 +939,7 @@ pub fn serve(waiter: Waiter) -> () {
 ## an exception, the caller raises it, also when an interruption arrived meanwhile.
 pub fn host_wait(call: HostCall, name: String) -> () uses { Async } {
   checkpoint()
-  wait = new_wait(current(), Host(name:, call:), None, None, False, || (), None)
+  wait = new_wait(current(), Host(name:, call:), || ())
   l = launch()
   Kernel.when_done(call, |failed| within(l, || wake(wait, failed)))
   park(wait)
@@ -758,34 +950,39 @@ pub fn host_wait(call: HostCall, name: String) -> () uses { Async } {
 pub fn sleep_until(at: Int64) -> () uses { Async } {
   checkpoint()
   fiber = current()
-  id = cell(0)
-  wait = new_wait(
-    fiber,
-    Time(at),
-    None,
-    None,
-    False,
-    || {
-      root = read(fiber.root)
-      write(root.sleepers, read(root.sleepers).remove((at, read(id))))
-    },
-    None,
-  )
-  write(id, wait.id)
-  root = read(fiber.root)
-  write(root.sleepers, read(root.sleepers).insert((at, wait.id), wait))
+  wait = new_wait(fiber, Time(at), || give_up_sleeper(read(fiber.root)))
+  add_sleeper(read(fiber.root), at, wait)
   park(wait)
+}
+
+## A sleeper was given up.
+fn give_up_sleeper(root: Root) -> () {
+  sleeping = read(root.sleeping) - 1
+  write(root.sleeping, sleeping)
+  dead = read(root.gone_sleepers) + 1
+  if sleeping == 0 || dead > sleeping + FEW_GONE {
+    write(root.gone_sleepers, 0)
+    keep_sleepers(root, |wait| read(wait.live))
+  } else {
+    write(root.gone_sleepers, dead)
+  }
 }
 
 ## Wakes the earliest sleeper, the one that called first among equal times.
 fn advance_time(root: Root) -> Bool {
-  read(root.sleepers).to_list() match {
-    [(key, wait), ..] -> {
-      write(root.sleepers, read(root.sleepers).remove(key))
-      wake(wait, False)
-      True
+  read(root.sleepers) match {
+    Sleeper(wait:, later:, ..) -> {
+      write(root.sleepers, meld_pairs(later, []))
+      if read(wait.live) {
+        write(root.sleeping, read(root.sleeping) - 1)
+        wake(wait, False)
+        True
+      } else {
+        write(root.gone_sleepers, read(root.gone_sleepers) - 1)
+        advance_time(root)
+      }
     }
-    [] -> False
+    NoSleeper -> False
   }
 }
 
@@ -869,7 +1066,7 @@ fn interrupt_root(root: Root) -> () {
   if read(root.over) {
     ()
   } else {
-    read(root.fibers).each(|_, fiber| {
+    members(root.fibers).each(|fiber| {
       if read(fiber.unwinding) || has(read(fiber.pending), whole()) {
         ()
       } else {
@@ -882,7 +1079,7 @@ fn interrupt_root(root: Root) -> () {
 }
 
 fn cut(root: Root, chosen: fn(Wait) -> Bool) -> () {
-  waits(root).filter(|wait| !wait.closing && chosen(wait)).each(|wait| {
+  waits(root).filter(|wait| !is_closing(wait) && chosen(wait)).each(|wait| {
     if read(wait.live) {
       drop(wait)
       push(root.queue, Unwind(wait.fiber))
@@ -894,7 +1091,7 @@ fn cut(root: Root, chosen: fn(Wait) -> Bool) -> () {
 
 ## The waits of the fibers of `root`, in the order they started.
 fn waits(root: Root) -> List[Wait] {
-  read(root.fibers).values().filter_map(|fiber| read(fiber.wait)).sort_by(|a, b| {
+  alive_in(root.fibers).filter_map(|fiber| read(fiber.wait)).sort_by(|a, b| {
     a.id.compare(b.id)
   })
 }
@@ -904,7 +1101,7 @@ pub fn interrupt_launch(l: Launch) -> () {
   within(l, || {
     running = read(l.current).id
     read(l.roots).each(|root| {
-      read(root.fibers).each(|_, fiber| {
+      members(root.fibers).each(|fiber| {
         if fiber.id == running { () } else { interrupt(fiber, whole()) }
       })
     })
@@ -1035,7 +1232,7 @@ fn body_ended(fiber: Fiber, id: Int) -> () {
 
 ## Counts `wait` in the withs that what it waits for is inside of (`by` 1), or no longer (`by` -1).
 fn block(wait: Wait, by: Int) -> () {
-  block_in(read(wait.fiber.root), wait.inside, by)
+  block_in(read(wait.fiber.root), inside(wait), by)
 }
 
 fn block_in(root: Root, w: Option[With], by: Int) -> () {
@@ -1081,7 +1278,7 @@ fn is_inside(w: Option[With], id: Int) -> Bool {
 ## that a generator is running for, since what holds it is in the body.
 fn listed(root: Root, w: Option[With]) -> List[Wait] {
   waits(root).filter(|wait| {
-    !wait.closing
+    !is_closing(wait)
       && !runs_code_for(wait)
       && {
         w match {
@@ -1093,7 +1290,7 @@ fn listed(root: Root, w: Option[With]) -> List[Wait] {
 }
 
 fn runs_code_for(wait: Wait) -> Bool {
-  wait.owner match {
+  owner_of(wait) match {
     Some(owner) -> read(owner.fiber) match {
       Some(body) -> caller_of(body) match {
         Some(caller) -> caller.id == wait.fiber.id
@@ -1128,7 +1325,7 @@ fn exhaust_with(root: Root, w: With) -> () {
   if moved() {
     ()
   } else {
-    held = inside.filter(|wait| !wait.closing && read(wait.fiber.holds) > 0)
+    held = inside.filter(|wait| !is_closing(wait) && read(wait.fiber.holds) > 0)
     cut(root, |wait| {
       if held.is_empty() {
         is_inside(read(wait.fiber.inner), w.id)
@@ -1141,8 +1338,8 @@ fn exhaust_with(root: Root, w: With) -> () {
 
 fn is_task(fiber: Fiber) -> Bool {
   fiber.parent match {
-    Group(_) -> True
-    _        -> False
+    Group(..) -> True
+    _         -> False
   }
 }
 
@@ -1199,20 +1396,26 @@ fn exhausted(message: String, waits: List[Wait], body: Option[Fiber]) -> Cause[{
 
 fn note_of(wait: Wait, body: Option[Fiber]) -> String {
   wait.what match {
-    Host(name:, ..) -> "note: a task waits for `#{name}`"
-    Time(_)         -> "note: a task waits for a time"
-    Operation(op:, name:) -> {
-      who = if runs_for(wait.fiber, body) { "the body" } else { "a task" }
-      what = name match {
-        # The generator that code stopped at a `yield` belongs to is not named.
-        _ where op == "yield"     -> "`yield`"
-        Some(name) where name.std -> "`#{name.text}`"
-        Some(name)                -> "`#{op}` of `#{name.text}`"
-        None                      -> "`#{op}`"
-      }
-      "note: #{who} waits in #{what}"
-    }
+    Host(name:, ..)        -> "note: a task waits for `#{name}`"
+    Time(_)                -> "note: a task waits for a time"
+    Owned(op:, owner:, ..) -> note_of_operation(wait, body, op, Some(owner.name))
+    Closing(owner)         -> note_of_operation(wait, body, "", Some(owner.name))
+    Joining(scope)         -> note_of_operation(wait, body, "join", scope.name)
+    Ending(scope)          -> note_of_operation(wait, body, "", scope.name)
   }
+}
+
+## `name`: what the notes call the object that `op` is of.
+fn note_of_operation(wait: Wait, body: Option[Fiber], op: String, name: Option[Name]) -> String {
+  who = if runs_for(wait.fiber, body) { "the body" } else { "a task" }
+  what = name match {
+    # The generator that code stopped at a `yield` belongs to is not named.
+    _ where op == "yield"     -> "`yield`"
+    Some(name) where name.std -> "`#{name.text}`"
+    Some(name)                -> "`#{op}` of `#{name.text}`"
+    None                      -> "`#{op}`"
+  }
+  "note: #{who} waits in #{what}"
 }
 
 fn defect(message: String) -> Cause[{}] {
@@ -1459,7 +1662,7 @@ pub type Scope(
   inside: Option[With],
   name: Option[Name],
   ## The tasks that have not ended.
-  tasks: Cell[Map[Int, Fiber]],
+  tasks: Roll,
   ## No more starts (a group only): the body ended or something failed.
   closed: Cell[Bool],
   ## A background whose with was interrupted from outside after its body ended. While the body runs,
@@ -1473,7 +1676,7 @@ pub type Scope(
 )
 
 ## A task. It is the value of a `Std.Task.Task`.
-pub type Child[A](fiber: Fiber, scope: Scope, value: Cell[Option[Value]])
+pub type Child[A](fiber: Fiber, scope: Scope)
 
 ## A failure of the body or a task. In a group, the first one interrupts the other tasks and the body,
 ## and later ones are notes on it. In a background it stops nothing.
@@ -1500,17 +1703,20 @@ fn failed(scope: Scope, cause: Cause[{}]) -> () {
 }
 
 fn interrupt_tasks(scope: Scope) -> () {
-  read(scope.tasks).each(|_, task| interrupt(task, whole()))
+  if read(scope.tasks.alive) == 0 {
+    ()
+  } else {
+    members(scope.tasks).each(|task| interrupt(task, whole()))
+  }
 }
 
-fn task_ended(scope: Scope, task: Fiber, end: End) -> () {
-  write(scope.tasks, read(scope.tasks).remove(task.id))
+fn task_ended(scope: Scope, end: End) -> () {
   end match {
     Raised(cause) where !Kernel.is_interruption(cause) -> failed(scope, cause)
     _                                                  -> ()
   }
   read(scope.closer) match {
-    Some(wait) where read(scope.tasks).is_empty() -> wake(wait, False)
+    Some(wait) where read(scope.tasks.alive) == 0 -> wake(wait, False)
     _                                             -> ()
   }
 }
@@ -1561,7 +1767,7 @@ pub fn scope[A, E](
     background:,
     inside: read(fiber.inner),
     name:,
-    tasks: cell(Map.empty()),
+    tasks: roll(),
     closed: cell(False),
     outside: cell(False),
     body_done: cell(False),
@@ -1629,21 +1835,13 @@ pub fn scope[A, E](
 }
 
 fn wait_for_tasks(scope: Scope) -> () uses { Async } {
-  if read(scope.tasks).is_empty() {
+  if read(scope.tasks.alive) == 0 {
     ()
   } else {
     fiber = scope.fiber
     write(fiber.holds, read(fiber.holds) + 1)
     if scope.background { write(fiber.waiting, Some(scope)) } else { () }
-    wait = new_wait(
-      fiber,
-      Operation(op: "", name: scope.name),
-      scope.inside,
-      None,
-      True,
-      || (),
-      None,
-    )
+    wait = new_wait(fiber, Ending(scope), || ())
     write(scope.closer, Some(wait))
     park(wait)
     write(scope.closer, None)
@@ -1659,9 +1857,9 @@ pub fn fork[A, E](scope: Scope, run: fn() -> A fails E uses { Async }) -> Child[
     panic("tasks were used after they closed")
   } else {
     root = read(scope.fiber.root)
-    value = cell(None)
-    task = fiber(root, Group(scope), None, || ended(Kernel.capture(run), value))
-    write(scope.tasks, read(scope.tasks).insert(task.id, task))
+    batch = open_batch(scope.tasks)
+    task = fiber(root, Group(scope, batch), None, code_of(run))
+    enroll(scope.tasks, batch, task)
     if scope.background && is_interrupted_outside(scope) {
       write(task.pending, [whole()])
     } else {
@@ -1669,7 +1867,7 @@ pub fn fork[A, E](scope: Scope, run: fn() -> A fails E uses { Async }) -> Child[
     }
     count(root, scope.inside, 1)
     if read(root.running) { push(root.started, Begin(task)) } else { schedule(root, Begin(task)) }
-    Child(fiber: task, scope:, value:)
+    Child(fiber: task, scope:)
   }
 }
 
@@ -1680,22 +1878,14 @@ pub fn join[A](task: Child[A]) -> A uses { Async } {
   if has_ended(task.fiber) {
     ()
   } else {
-    wait = new_wait(
-      current(),
-      Operation(op: "join", name: task.scope.name),
-      task.scope.inside,
-      None,
-      False,
-      || (),
-      None,
-    )
+    wait = new_wait(current(), Joining(task.scope), || ())
     watchers = task.fiber.watchers
     write(watchers, [wait, ..read(watchers)])
     park(wait)
   }
-  read(task.value) match {
-    Some(value) -> Kernel.recast(value)
-    None        -> Kernel.raise(Kernel.interruption())
+  read(task.fiber.end) match {
+    Returned(value) -> Kernel.recast(value)
+    _               -> Kernel.raise(Kernel.interruption())
   }
 }
 
@@ -1706,33 +1896,19 @@ pub fn join[A](task: Child[A]) -> A uses { Async } {
 ## withs, and an interruption of one of them goes to it. If it stays suspended, a with is exhausted, and
 ## the call unwinds to it. The caller raises the failure. Lowering makes the calls of it.
 pub fn in_place[A, E](run: fn() -> A fails E uses { Async }) -> Exit[A, E] {
-  exit = cell(None)
-  thrown = run_in_place(|| {
-    Kernel.capture(run) match {
-      Failure(cause) where Kernel.is_interruption(cause) || Cause.kind(cause) == Die -> {
-        Kernel.raise(cause)
-      }
-      ended -> write(exit, Some(ended))
-    }
-  })
-  (thrown, read(exit)) match {
-    (Some(cause), _)   -> Failure(Kernel.recast(cause))
-    (None, Some(exit)) -> exit
-    (None, None)       -> Failure(Kernel.recast(Kernel.interruption()))
+  end = run_in_place(code_of(run))
+  end match {
+    Returned(value) -> Success(Kernel.recast(value))
+    Raised(cause)   -> Failure(Kernel.recast(cause))
+    Running         -> Failure(Kernel.recast(Kernel.interruption()))
   }
 }
 
-## The defect or the interruption that the call ends with.
-fn run_in_place(run: fn() -> () fails {} uses { Async }) -> Option[Cause[{}]] {
+fn run_in_place(code: Code) -> End {
   l = launch()
   outer = read(l.current)
   root = new_root(True)
-  me = fiber(
-    root,
-    Main(|| write(root.halted, True)),
-    Some(outer),
-    || ended(Kernel.capture(run), cell(None)),
-  )
+  me = fiber(root, Main(|| write(root.halted, True)), Some(outer), code)
   write(root.main, Some(me))
   write(outer.place, Some(me))
   write(l.roots, [root, ..read(l.roots)])
@@ -1747,26 +1923,32 @@ fn run_in_place(run: fn() -> () fails {} uses { Async }) -> Option[Cause[{}]] {
   write(outer.place, None)
   write(l.roots, read(l.roots).drop(1))
   # The code that called is unwound too, up to the end of the with (`attempt`).
-  closing = read(me.pending).append(read(me.unwinds)).filter(|target| {
-    target.closing match {
-      Some(x) -> !read(x.ended) && !has(read(outer.unwinds), target)
-      None    -> False
-    }
-  })
-  write(outer.unwinds, read(outer.unwinds).append(closing))
+  if read(me.pending).is_empty() && read(me.unwinds).is_empty() {
+    ()
+  } else {
+    closing = read(me.pending).append(read(me.unwinds)).filter(|target| {
+      target.closing match {
+        Some(x) -> !read(x.ended) && !has(read(outer.unwinds), target)
+        None    -> False
+      }
+    })
+    write(outer.unwinds, read(outer.unwinds).append(closing))
+  }
   # The bodies of generators that have not ended.
   move(root, read(outer.root), |_| True)
   end_root(root)
-  thrown = read(me.end) match {
-    Some(Raised(cause)) -> Some(cause)
-    _                   -> None
-  }
+  end = read(me.end)
   read(root.exhaustion.defect) match {
     Some(defect) -> {
       write(root.exhaustion.ended, True)
-      Some(end_exhausted(root.exhaustion, defect, thrown))
+      # A failure is not raised by an interruption or a release: it says nothing about the exhaustion.
+      thrown = end match {
+        Raised(cause) where Kernel.is_interruption(cause) || is_defect(cause) -> Some(cause)
+        _                                                                     -> None
+      }
+      Raised(end_exhausted(root.exhaustion, defect, thrown))
     }
-    None -> thrown
+    None -> end
   }
 }
 
@@ -1843,7 +2025,7 @@ pub fn begin[E](
   root = read(caller.fiber.root)
   write(owner.caller, Some(caller))
   write(owner.changed, changed)
-  body = fiber(root, Body(owner), None, || ended(Kernel.capture(run), cell(None)))
+  body = fiber(root, Body(owner), None, code_of(run))
   write(owner.fiber, Some(body))
   count(root, owner.inside, 1)
   write(owner.running, True)
@@ -1860,7 +2042,7 @@ pub fn resume(owner: Owner, caller: Waiter, stopped: Waiter) -> () {
   read(stopped.wait) match {
     Some(wait) -> {
       # A scope around the code failed while it was stopped: the outermost one unwinds instead.
-      outermost_asked(Some(wait.fiber), owner, None) match {
+      outermost_asked(wait.fiber, owner, None) match {
         Some(fiber) -> unwind_wait(fiber)
         None -> if take(wait) {
           write(owner.running, True)
@@ -1875,20 +2057,20 @@ pub fn resume(owner: Owner, caller: Waiter, stopped: Waiter) -> () {
   }
 }
 
-fn outermost_asked(fiber: Option[Fiber], owner: Owner, found: Option[Fiber]) -> Option[Fiber] {
-  fiber match {
-    None -> found
-    Some(f) -> {
-      asked = !read(f.pending).is_empty() && read(f.holds) == 0
-      is_body = f.parent match {
-        Body(o) -> o.id == owner.id
-        _       -> False
-      }
-      outermost_asked(
-        if is_body { None } else { caller_of(f) },
-        owner,
-        if asked { fiber } else { found },
-      )
+## The last of `fiber` and the fibers it runs for, up to the code of `owner`, that an interruption waits for.
+fn outermost_asked(fiber: Fiber, owner: Owner, found: Option[Fiber]) -> Option[Fiber] {
+  asked = !read(fiber.pending).is_empty() && read(fiber.holds) == 0
+  found = if asked { Some(fiber) } else { found }
+  is_body = fiber.parent match {
+    Body(o) -> o.id == owner.id
+    _       -> False
+  }
+  if is_body {
+    found
+  } else {
+    caller_of(fiber) match {
+      Some(caller) -> outermost_asked(caller, owner, found)
+      None         -> found
     }
   }
 }
@@ -1901,23 +2083,15 @@ pub fn close(owner: Owner) -> () uses { Async } {
       fiber = current()
       adopt(owner, read(fiber.root))
       write(fiber.holds, read(fiber.holds) + 1)
-      wait = new_wait(
-        fiber,
-        Operation(op: "", name: Some(owner.name)),
-        owner.inside,
-        Some(owner),
-        True,
-        || (),
-        None,
-      )
+      wait = new_wait(fiber, Closing(owner), || ())
       write(owner.closer, Some(wait))
       interrupt(body, whole())
       park(wait)
       write(owner.closer, None)
       write(fiber.holds, read(fiber.holds) - 1)
       read(body.end) match {
-        Some(Raised(cause)) where is_defect(cause) -> Kernel.raise(cause)
-        _                                          -> ()
+        Raised(cause) where is_defect(cause) -> Kernel.raise(cause)
+        _                                    -> ()
       }
     }
     _ -> ()
@@ -1929,8 +2103,8 @@ fn caller_of(fiber: Fiber) -> Option[Fiber] {
   fiber.parent match {
     Body(owner) -> read(owner.caller) match {
       Some(caller) -> read(caller.fiber.wait) match {
-        Some(wait) where !wait.closing && waits_for(wait, owner) -> Some(caller.fiber)
-        _                                                        -> None
+        Some(wait) where !is_closing(wait) && waits_for(wait, owner) -> Some(caller.fiber)
+        _                                                            -> None
       }
       None -> None
     }
@@ -1939,7 +2113,7 @@ fn caller_of(fiber: Fiber) -> Option[Fiber] {
 }
 
 fn waits_for(wait: Wait, owner: Owner) -> Bool {
-  wait.owner match {
+  owner_of(wait) match {
     Some(o) -> o.id == owner.id
     None    -> False
   }
@@ -1948,9 +2122,9 @@ fn waits_for(wait: Wait, owner: Owner) -> Bool {
 ## Whether `fiber` runs the code of `owner`, or inside it.
 fn runs_in(fiber: Fiber, owner: Owner) -> Bool {
   fiber.parent match {
-    Main(_)      -> False
-    Group(scope) -> runs_in(scope.fiber, owner)
-    Body(o)      -> o.id == owner.id || runs_in(o.maker, owner)
+    Main(_)         -> False
+    Group(scope, _) -> runs_in(scope.fiber, owner)
+    Body(o)         -> o.id == owner.id || runs_in(o.maker, owner)
   }
 }
 
@@ -1975,7 +2149,7 @@ fn main_id(root: Root) -> Int {
 ## an outer generator).
 fn is_stopped(fiber: Fiber) -> Bool {
   read(fiber.wait) match {
-    Some(wait) -> wait.owner match {
+    Some(wait) -> owner_of(wait) match {
       Some(owner) -> (
         runs_in(fiber, owner)
           || {

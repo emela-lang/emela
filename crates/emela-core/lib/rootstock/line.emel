@@ -23,15 +23,44 @@ pub fn shift[A](line: Line[A]) -> Option[A] {
   read(line.front) match {
     [] -> None
     [first, ..rest] -> {
-      write(line.size, read(line.size) - 1)
-      rest match {
-        [] -> {
-          write(line.front, read(line.back).reverse())
-          write(line.back, [])
-        }
-        _ -> write(line.front, rest)
-      }
+      drop_first(line, rest)
       Some(first)
     }
   }
+}
+
+## Takes the first value out, where `rest` is what follows it in `front`.
+pub fn drop_first[A](line: Line[A], rest: List[A]) -> () {
+  write(line.size, read(line.size) - 1)
+  set_front(line, rest)
+}
+
+## Makes `rest` the front, which was that without its first values.
+pub fn set_front[A](line: Line[A], rest: List[A]) -> () {
+  rest match {
+    [] -> {
+      write(line.front, read(line.back).reverse())
+      write(line.back, [])
+    }
+    _ -> write(line.front, rest)
+  }
+}
+
+## Moves the values of `from` to the end of `to`, in constant time if `to` is empty.
+pub fn append[A](to: Line[A], from: Line[A]) -> () {
+  if read(to.size) == 0 {
+    write(to.front, read(from.front))
+    write(to.back, read(from.back))
+  } else {
+    write(to.back, read(from.back).append(read(from.front).reverse()).append(read(to.back)))
+  }
+  write(to.size, read(to.size) + read(from.size))
+  write(from.front, [])
+  write(from.back, [])
+  write(from.size, 0)
+}
+
+## The values in order.
+pub fn values[A](line: Line[A]) -> List[A] {
+  read(line.front).append(read(line.back).reverse())
 }
