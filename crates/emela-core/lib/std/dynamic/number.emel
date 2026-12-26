@@ -1,6 +1,7 @@
 # Numbers of `Dynamic` (`[api.std.dynamic.number]`): a sign, decimal digits and an exponent, of any
 # size and precision, so that a number read from text keeps every digit.
 
+import Rootstock.Repr
 import Std.Bytes.{Bytes}
 
 ## A decimal number of any size and precision: a sign, digits and an exponent. Two numbers that
@@ -225,7 +226,8 @@ fn append_zeros(s: String, count: Int) -> String {
 # an Int is faster than decoding a slice.
 fn digits(b: Bytes, from: Int, to: Int) -> String {
   if to - from > 9 {
-    Bytes.decode_utf8(Bytes.slice(b, from, to)).or("")
+    # Digits and the point are ASCII, so the slice needs no check.
+    Repr.decode_valid_utf8(Bytes.slice(b, from, to))
   } else {
     first = skip_zeros(b, from, to - 1)
     value = int_value(b, first, to, 0).to_string()
