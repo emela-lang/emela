@@ -424,7 +424,7 @@ fn joins() {
 
 @test
 fn child_error() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     h = tasks.start(|| boom())
     h.join()
   }
@@ -432,7 +432,7 @@ fn child_error() {
 
 @test
 fn child_defect() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     h = tasks.start(|| explode())
     h.join()
   }
@@ -440,7 +440,7 @@ fn child_defect() {
 
 @test
 fn waits_forever() {
-  with d = Deferred[Int], tasks = Task.Group {
+  with d = Deferred[Int](), tasks = Task.Group() {
     tasks.start(|| d.await() + 1).join()
   }
 }

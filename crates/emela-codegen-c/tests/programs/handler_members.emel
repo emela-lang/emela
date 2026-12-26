@@ -73,7 +73,7 @@ fn open_in(fs: use Files, path: String) -> Int {
 
 fn main() {
   # The provider in the same `with` is initialized before the item that opens its member.
-  with a = Files.Open("a"), MemFiles, b = Files.Open("bb") {
+  with a = Files.Open("a"), MemFiles(), b = Files.Open("bb") {
     _ = dbg(copy(a, b))
     _ = dbg(open_in(use Files, "ccc"))
     with TracedFiles, Quiet {
@@ -95,7 +95,7 @@ fn main() {
   }
   # An init opens a handler member through a capability it takes, and keeps it: the item
   # requires that capability (#949). The member opened is released after the handler.
-  with fs = MemFiles {
+  with fs = MemFiles() {
     with w = Wrapped(fs:) {
       _ = dbg(count(w))
     }

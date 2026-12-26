@@ -911,9 +911,9 @@ impl Diagnostic {
                     format!("constants refer to each other: {}", path.join(" -> ")),
                 )
             }
-            TypeDiagnosticKind::HandlerCtorOutsideInit { handler } => {
+            TypeDiagnosticKind::HandlerCtorOutsideInit { handler, item } => {
                 help = Some(format!(
-                    "use `with {handler} {{ ... }}`; `init` and `release` run there"
+                    "use `with {item} {{ ... }}`; `init` and `release` run there"
                 ));
                 (
                     Severity::Error,
@@ -947,12 +947,25 @@ impl Diagnostic {
                     format!("layer `{layer}` needs arguments"),
                 )
             }
-            TypeDiagnosticKind::UnexpectedInitArgs { name, kind } => {
-                help = Some(format!("write `{name}` without parentheses"));
+            TypeDiagnosticKind::UnexpectedInitArgs { name, kind, parens } => {
+                help = Some(if *parens {
+                    format!("write `{name}()`")
+                } else {
+                    format!("write `{name}` without parentheses")
+                });
                 (
                     Severity::Error,
                     Some(code::INIT_ARGS_MISMATCH),
                     format!("{kind} `{name}` takes no arguments"),
+                )
+            }
+            // From 0.30 this is E4108 (`[diag.list]`).
+            TypeDiagnosticKind::ItemWithoutParens { name } => {
+                help = Some(format!("write `{name}()`"));
+                (
+                    Severity::Warning,
+                    Some(code::DEPRECATED_ITEM_WITHOUT_PARENS),
+                    format!("opening `{name}` without parentheses is deprecated"),
                 )
             }
             TypeDiagnosticKind::ReleaseFails { handler, errors } => {
@@ -973,6 +986,7 @@ impl Diagnostic {
                 effect,
                 first,
                 second,
+                items,
                 is_member,
             } => {
                 let message = if first == second {
@@ -988,6 +1002,7 @@ impl Diagnostic {
                     )
                 };
                 if first != second {
+                    let (layer, second) = &**items;
                     help = Some(format!(
                         "keep one of them, or override it with `with {layer}, {second} {{ ... }}`"
                     ));
@@ -1156,18 +1171,19 @@ impl Diagnostic {
             ),
             TypeDiagnosticKind::HandlerOfLabel {
                 handler,
+                item,
                 label,
                 base,
                 owner,
             } => {
-                help = Some(match owner {
-                    Some(effect) => format!(
-                        "write `{base}` instead, and plug it in with `with {label} by {effect}.{handler}(...)`"
-                    ),
-                    None => format!(
-                        "implement `{base}` instead, and plug it in with `with {label} by {handler}`"
-                    ),
-                });
+                let verb = if owner.is_some() {
+                    "write"
+                } else {
+                    "implement"
+                };
+                help = Some(format!(
+                    "{verb} `{base}` instead, and plug it in with `with {label} by {item}`"
+                ));
                 let subject = if owner.is_some() {
                     "handler member"
                 } else {
@@ -1676,7 +1692,7 @@ impl Diagnostic {
 fn layer_arg_help(arg: &emela_types::LayerArg) -> String {
     format!(
         "the arguments in a layer must be pure; take the value as a parameter of `{}`, or list `{}` after the layer: `with {}, {}(...) {{ ... }}`",
-        arg.layer, arg.handler, arg.layer, arg.handler
+        arg.layer, arg.handler, arg.layer_item, arg.handler
     )
 }
 
@@ -1809,7 +1825,7 @@ layer ImpureArg {
 fn f() {
   u = "a"
   with AppLive { () }
-  with AppBase() { () }
+  with AppBase(u) { () }
   with AppLive(db_url: u, kv: u, ..u) { () }
 }
 "#;
@@ -1850,7 +1866,7 @@ fn f() {
             "missing E4102 DupMemberTwice:\n{rendered}"
         );
         assert!(
-            rendered.contains("take the value as a parameter of `ImpureArg`, or list `Files.Open` after the layer: `with ImpureArg, Files.Open(...) { ... }`"),
+            rendered.contains("take the value as a parameter of `ImpureArg`, or list `Files.Open` after the layer: `with ImpureArg(), Files.Open(...) { ... }`"),
             "missing updated E3201 help:\n{rendered}"
         );
     }

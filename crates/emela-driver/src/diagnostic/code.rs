@@ -190,6 +190,11 @@ pub const INIT_ARGS_MISMATCH: &str = "E4104";
 pub const MEMBER_ITEM_FORM: &str = "E4105";
 pub const MEMBER_OUTSIDE_INIT: &str = "E4106";
 pub const HANDLER_ARGS_UNKNOWN: &str = "E4107";
+/// `[effect.with]`: an item of a with or a layer, or the right of `by`, without the parentheses
+/// it has to have. From 0.30.
+pub const ITEM_WITHOUT_PARENS: &str = "E4108";
+/// `[effect.with]`: until 0.30, what E4108 reports from 0.30.
+pub const DEPRECATED_ITEM_WITHOUT_PARENS: &str = "W4101";
 
 // E42xx: effect labels
 pub const LABEL_BASE: &str = "E4201";

@@ -87,14 +87,14 @@ layer Impure {
 }
 
 fn main() {
-  with Pure { (use Kv).get("a") }
+  with Pure() { (use Kv).get("a") }
 }
 "#
     ));
 }
 
 /// `[effect.handler]`: a handler whose init takes parameters needs arguments (E4104), and
-/// anything else takes none (E4104, `with H()` included). The arguments are checked as those of
+/// anything else takes none (E4104, `with H()` included for a handler without init). The arguments are checked as those of
 /// a call (E3101, E3103, E3104, E3001), also for a handler a later item overrides. The
 /// parameters of init need types (E3006).
 #[test]
@@ -243,7 +243,7 @@ layer Missing {
 }
 
 fn main() {
-  with Missing { (use Kv).get("a") }
+  with Missing() { (use Kv).get("a") }
 }
 "#
     ));

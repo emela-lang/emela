@@ -271,7 +271,7 @@ fn work(k: Int) -> Int fails Empty uses { Pool } {
 }
 
 fn main() {
-  with Counted {
+  with Counted() {
     dbg(work(1)) escape { Empty -> 0 }
   }
 }
@@ -301,7 +301,7 @@ fn pick(xs: List[Int]) -> Int uses { Pool } {
 }
 
 fn main() -> Int {
-  with Strict {
+  with Strict() {
     pick([1])
   }
 }
@@ -363,7 +363,7 @@ fn report(x: Int) -> Int uses { Log } {
 }
 
 fn main() {
-  with Prefixed {
+  with Prefixed() {
     dbg(report(1))
   }
 }
@@ -394,7 +394,7 @@ handler Napper: Clock {
 }
 
 fn nap(ms: Int, label: String) -> Int uses { Clock } {
-  with Napper { dbg(label) }
+  with Napper() { dbg(label) }
   (use Clock).sleep(ms) + 1
 }
 

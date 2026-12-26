@@ -32,7 +32,7 @@ handler Total(n: Int): ReadFile {
 }
 
 fn main() {
-  with Total {
+  with Total() {
     file <- ReadFile
     _ = dbg(file.read())
   }

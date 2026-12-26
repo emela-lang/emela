@@ -117,7 +117,7 @@ fn deferred_item() {
 import Std.Deferred.{Deferred}
 
 fn filled() -> Int uses { Async } {
-  with d = Deferred {
+  with d = Deferred() {
     first = d.complete(1)
     second = d.complete(2)
     polled = d.poll()
@@ -126,13 +126,13 @@ fn filled() -> Int uses { Async } {
 }
 
 fn written() -> Bool {
-  with d = Deferred[String] { d.complete("a") }
+  with d = Deferred[String]() { d.complete("a") }
 }
 
 fn passed(d: use Deferred[Int]) -> Option[Int] { d.poll() }
 
 fn through() -> Option[Int] {
-  with d = Deferred { passed(d) }
+  with d = Deferred() { passed(d) }
 }
 "#
     ));
@@ -146,7 +146,7 @@ fn deferred_needs_its_type() {
 import Std.Deferred.{Deferred}
 
 fn unknown() -> () {
-  with d = Deferred { () }
+  with d = Deferred() { () }
 }
 "#
     ));
@@ -255,7 +255,7 @@ fn provided() -> Int {
 }
 
 fn layered() -> Int {
-  with Fresh {
+  with Fresh() {
     q <- Queue[String]
     q.size()
   }

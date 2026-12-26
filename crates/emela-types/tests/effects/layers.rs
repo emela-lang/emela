@@ -79,13 +79,13 @@ layer Base {
 }
 
 layer AppLive {
-  DbUsers
-  Base
+  DbUsers()
+  Base()
   EnvConfig
 }
 
 layer Partial {
-  DbUsers
+  DbUsers()
   ConsoleLogger
 }
 
@@ -95,15 +95,15 @@ layer Dup {
 }
 
 layer DupNested {
-  Dup
-  Base
+  Dup()
+  Base()
 }
 
 layer Twice { ConsoleLogger, ConsoleLogger }
 
-layer LoopA { LoopB }
+layer LoopA { LoopB() }
 
-layer LoopB { LoopA }
+layer LoopB { LoopA() }
 
 layer PingPong {
   HPing
@@ -111,15 +111,15 @@ layer PingPong {
 }
 
 fn main() {
-  with AppLive { (use Users).find(1) }
+  with AppLive() { (use Users).find(1) }
 }
 
 fn partial() {
-  with Partial { (use Users).find(1) }
+  with Partial() { (use Users).find(1) }
 }
 
 fn test_override() {
-  with AppLive, FixedClock { (use Clock).now() }
+  with AppLive(), FixedClock { (use Clock).now() }
 }
 
 fn later_wins() {
@@ -127,11 +127,11 @@ fn later_wins() {
 }
 
 fn ping_pong() {
-  with PingPong { (use Ping).ping() }
+  with PingPong() { (use Ping).ping() }
 }
 
 fn loops() {
-  with LoopA { () }
+  with LoopA() { () }
 }
 "#
     ));
@@ -343,12 +343,12 @@ fn show(side: use Side) -> String { side.name() }
 fn now() -> Int uses { Clock } { (use Clock).now() }
 
 fn left_to_caller() {
-  with replica = ReplicaDb { "#{replica.name()} #{write_side()}" }
+  with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" }
 }
 
 fn outer() {
   with PrimaryDb {
-    with replica = ReplicaDb { "#{replica.name()} #{write_side()}" }
+    with replica = ReplicaDb() { "#{replica.name()} #{write_side()}" }
   }
 }
 
@@ -357,19 +357,19 @@ fn several() {
 }
 
 fn label() {
-  with side = Side by ReplicaDb { "#{show(side)} #{write_side()}" }
+  with side = Side by ReplicaDb() { "#{show(side)} #{write_side()}" }
 }
 
 fn no_default() {
-  with replica = ReplicaDb { names() }
+  with replica = ReplicaDb() { names() }
 }
 
 fn requirement() {
-  with replica = ReplicaDb, NeedsDb { now() }
+  with replica = ReplicaDb(), NeedsDb { now() }
 }
 
 fn never_overridden() {
-  with PrimaryDb, a = ReplicaDb, b = PrimaryDb {
+  with PrimaryDb, a = ReplicaDb(), b = PrimaryDb {
     "#{a.name()} #{b.name()} #{write_side()}"
   }
 }
@@ -502,7 +502,7 @@ fn full_override() -> String {
 }
 
 fn use_empty_parens() -> String {
-  with EmptyParens { (use Db).url() }
+  with EmptyParens() { (use Db).url() }
 }
 
 fn use_nested() -> String {
@@ -603,7 +603,7 @@ layer UnmetFiles(conf: String) {
 }
 
 layer ZeroParamMember {
-  Files.Scratch
+  Files.Scratch()
 }
 
 layer SusLayer {
@@ -623,7 +623,7 @@ fn use_unmet() -> String fails OpenErr uses { Files } {
 }
 
 fn use_zero_param() -> String uses { Files } {
-  with ZeroParamMember { (use ScratchFile).name() }
+  with ZeroParamMember() { (use ScratchFile).name() }
 }
 
 fn override_member_no_error() -> String {
@@ -636,13 +636,13 @@ fn missing_open_err() -> String uses { Files } {
 
 handler BadSync: SyncOp {
   fn run() {
-    with SusLayer { () }
+    with SusLayer() { () }
   }
 }
 
 handler OkSyncOverride: SyncOp {
   fn run() {
-    with SusLayer, FixedRead { () }
+    with SusLayer(), FixedRead { () }
   }
 }
 "##,
@@ -757,7 +757,7 @@ layer NeedsBoth(c: use Files + ReadFile) {
 
 fn bad_calls(fs: use Files) {
   with NeedsParams { () }
-  with NoParams() { () }
+  with NoParams(1) { () }
   with NeedsBoth(c: fs) { () }
   with NeedsBoth { () }
 }
@@ -778,15 +778,15 @@ fn bad_calls(fs: use Files) {
         "missing E4104 MissingLayerArgs:\n{out}"
     );
     assert!(
-        out.contains("UnexpectedInitArgs { name: \"NoParams\", kind: \"layer\" }"),
+        out.contains("UnexpectedInitArgs { name: \"NoParams\", kind: \"layer\", parens: true }"),
         "missing E4104 UnexpectedInitArgs:\n{out}"
     );
     assert!(
-        out.contains("DuplicateLayerEffect { layer: \"DupWithMember\", effect: \"ReadFile\", first: \"FixedRead\", second: \"Files.Open\", is_member: true }"),
+        out.contains("DuplicateLayerEffect { layer: \"DupWithMember\", effect: \"ReadFile\", first: \"FixedRead\", second: \"Files.Open\", items: (\"DupWithMember()\", \"Files.Open(...)\"), is_member: true }"),
         "missing E4102 DupWithMember:\n{out}"
     );
     assert!(
-        out.contains("DuplicateLayerEffect { layer: \"DupMemberTwice\", effect: \"ReadFile\", first: \"Files.Open\", second: \"Files.Open\", is_member: true }"),
+        out.contains("DuplicateLayerEffect { layer: \"DupMemberTwice\", effect: \"ReadFile\", first: \"Files.Open\", second: \"Files.Open\", items: (\"DupMemberTwice()\", \"Files.Open(...)\"), is_member: true }"),
         "missing E4102 DupMemberTwice:\n{out}"
     );
     assert!(

@@ -32,8 +32,8 @@ fn fail_late() -> String fails Empty uses { Tick } {
 ## `[task.cause]`).
 fn main() -> () uses { Async } {
   with Ticks {
-    with tasks = Task.Group {
-      with stop = Task.Group {
+    with tasks = Task.Group() {
+      with stop = Task.Group() {
         stop.start(|| print(fail_late() escape { _ -> "caught" }))
         spin(1000)
       }

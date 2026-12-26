@@ -37,7 +37,7 @@ fn main() {
   z = y
   unused = Point(x: z, y: 2)
   dbg("z #{z}")
-  with Session {
+  with Session() {
     n = z + 1
     (use Log).log("inside #{n}")
     dbg(visit(n, 2))

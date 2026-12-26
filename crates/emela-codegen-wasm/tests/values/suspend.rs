@@ -541,7 +541,7 @@ fn waits(p: Point) -> Int uses { Wait } {
 }
 
 fn main() -> () uses { Async } {
-  with Res {
+  with Res() {
     with Ignores {
       dbg("never #{waits(Point(x: 3, y: 4))}")
     }
@@ -753,7 +753,7 @@ type Point(x: Int, y: Int)
 type Meter(v: Float)
 
 fn main() -> () uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     tasks.start(|| Point(x: 1, y: 2))
     tasks.start(|| Meter(v: 1.5))
     dbg(tasks.start(|| 3).join())

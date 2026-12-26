@@ -33,12 +33,12 @@ fn spin(n: Int) -> () uses { Tick } {
 
 fn main() -> () fails Boom uses { Async } {
   with Ticks {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       tasks.start(|| {
         spin(1000)
         fail Boom
       })
-      tasks.start(|| with Res { spin(100000) })
+      tasks.start(|| with Res() { spin(100000) })
       print("body")
       spin(100000)
     }

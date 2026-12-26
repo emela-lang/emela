@@ -2,7 +2,7 @@
 # layers of `[lib.layers]`), and the entry adapter `serve` of HTTP services (`[lib.http-service]`).
 #
 # Use it as `Http.get(url)` and provide it with `with SystemHttp { ... }`, or with
-# `with Platform { ... }` from `Std.Platform`. Requests and responses are values in
+# `with Platform() { ... }` from `Std.Platform`. Requests and responses are values in
 # `Std.Http.Request` and `Std.Http.Response`, so building a request is an ordinary function that
 # tests can call without a handler.
 
@@ -205,7 +205,7 @@ pub type Outgoing
 ## or a path or query with a malformed `%` with 400, without calling `app`. When `app` fails, has
 ## a defect or returns a response the host cannot send, the cause is written to standard error as
 ## one line and the response is 500; the cause is never in the response. An HTTP service runs in
-## a process, so `app` is given ProcessHost (`[effect.host]`) and can write `with Process { ... }`.
+## a process, so `app` is given ProcessHost (`[effect.host]`) and can write `with Process() { ... }`.
 ##
 ## `app` is called inside a `Task.Background` that provides Spawn by name. The response goes to
 ## the host as soon as `app` returns, and the launch ends when the release of that background has

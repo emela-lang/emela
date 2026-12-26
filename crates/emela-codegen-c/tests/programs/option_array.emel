@@ -75,7 +75,7 @@ fn or_failing(a: Array[Int], i: Int) -> Int fails Missing {
 
 # `d` suspends.
 fn or_suspending(a: Array[Int], i: Int) -> Int {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     Array.get(a, i) |> Option.or(tasks.start(|| 7).join())
   }
 }

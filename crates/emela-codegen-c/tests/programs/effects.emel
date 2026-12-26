@@ -50,9 +50,9 @@ fn count(n: Int) -> Int {
 }
 
 fn main() {
-  with PrintLog, Prefixed {
+  with PrintLog, Prefixed() {
     print("#{lookup(["a", "b"])}")
-    with Counter {
+    with Counter() {
       print("#{lookup(["c"])}")
     }
     print((use Store).get("d"))

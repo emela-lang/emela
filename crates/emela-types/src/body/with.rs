@@ -7,7 +7,7 @@ use emela_resolve::hir::{
 use smol_str::SmolStr;
 
 use super::{BodyInfer, cap_effects_name, items, through_label};
-use crate::decl::layer::{LayerMemberOpened, MemberProvider, OpenedMember};
+use crate::decl::layer::{LayerMemberOpened, MemberProvider, OpenedMember, handler_has_parens};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
 use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, substitute, substitute_bound};
@@ -111,6 +111,15 @@ impl BodyInfer<'_> {
                                             .collect(),
                                     },
                                 });
+                            } else if item.supplier_cap().is_none() {
+                                let effect = item
+                                    .supplier_label()
+                                    .map(|l| program.defs[l].name.clone())
+                                    .unwrap_or_else(|| self.member_effect_name(member));
+                                self.item_without_parens(
+                                    item.supplier_span(),
+                                    format!("{effect}.{}", program.defs[member].name),
+                                );
                             }
                             Vec::new()
                         }
@@ -422,6 +431,12 @@ impl BodyInfer<'_> {
                             params: labels.unwrap_or_default().into_iter().flatten().collect(),
                         },
                     });
+                } else if m.cap.is_none() {
+                    let effect = self.member_effect_name(member);
+                    self.item_without_parens(
+                        m.span,
+                        format!("{effect}.{}", program.defs[member].name),
+                    );
                 }
                 Vec::new()
             }
@@ -460,8 +475,10 @@ impl BodyInfer<'_> {
     /// arguments of a call (`[effect.handler]`, `[effect.layer]`, spec 6.2), and returns them
     /// reordered by parameter, with the capability sets the item gives the parameters (`Bound(i)`
     /// of [`crate::decl::signature::InitParams`]). A handler whose init takes parameters or a
-    /// layer with parameters needs them (E4104); anything else takes none (E4104). `span` is
-    /// where `target` is written.
+    /// layer with parameters needs them (E4104); anything else takes none (E4104). A handler that
+    /// something is made or run for ([`handler_has_parens`]) and a layer have parentheses also
+    /// without arguments (W4101); nothing else has them (E4104, `[effect.with]`). `span` is where
+    /// `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
     /// `ty_args`, the type arguments of the item (`[effect.with]`).
@@ -497,9 +514,23 @@ impl BodyInfer<'_> {
             }),
             Target::Layer(l) => sigs.layer_params(*l).cloned(),
         });
+        let has_parens = match target_kind {
+            Some(Target::Handler(h)) => handler_has_parens(program, h),
+            Some(Target::Layer(_)) => true,
+            None => false,
+        };
         let params = target_kind.as_ref().zip(instantiated.as_ref());
         match (params, args) {
-            (None, None) => (Vec::new(), Vec::new()),
+            (None, None) => {
+                if let Some(Target::Handler(def) | Target::Layer(def)) = target_kind
+                    && has_parens
+                {
+                    self.item_without_parens(span, &program.defs[def].name);
+                }
+                (Vec::new(), Vec::new())
+            }
+            // `H()` for an init without parameters, `AppBase()`.
+            (None, Some(args)) if has_parens && args.args.is_empty() => (Vec::new(), Vec::new()),
             (Some((Target::Handler(h), params)), None) => {
                 self.diags.push(Diagnostic {
                     span: Some(span),
@@ -537,6 +568,7 @@ impl BodyInfer<'_> {
                         kind: DiagnosticKind::UnexpectedInitArgs {
                             name: program.defs[def].name.clone(),
                             kind,
+                            parens: has_parens,
                         },
                     });
                 }
@@ -570,6 +602,18 @@ impl BodyInfer<'_> {
         }
     }
 
+    /// W4101 at `span`: `name` is opened without the parentheses it has to have
+    /// (`[effect.with]`). Not for a handler member of a capability (`c.M`), whose parentheses the
+    /// syntax requires (E1101).
+    fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>) {
+        self.diags.push(Diagnostic {
+            span: Some(span),
+            kind: DiagnosticKind::ItemWithoutParens {
+                name: SmolStr::new(name),
+            },
+        });
+    }
+
     /// A handler value's constructor can only be used inside that handler's init (E4005, spec
     /// 8.4), since constructing it elsewhere would skip init and release.
     pub(super) fn check_handler_ctor(&mut self, def: DefId, span: Span) {
@@ -584,6 +628,12 @@ impl BodyInfer<'_> {
             span: Some(span),
             kind: DiagnosticKind::HandlerCtorOutsideInit {
                 handler: program.defs[ctor.owner].name.clone(),
+                // `[diag.list]` shows the parentheses with arguments, whether or not init takes any.
+                item: if handler_has_parens(program, ctor.owner) {
+                    SmolStr::new(format!("{}(...)", program.defs[ctor.owner].name))
+                } else {
+                    program.defs[ctor.owner].name.clone()
+                },
             },
         });
     }

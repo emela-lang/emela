@@ -17,7 +17,7 @@ fn line() -> String uses { Stdin } {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     c <- Console
     # Interrupted while waiting: what arrives later is not lost.
     stdin <- Stdin

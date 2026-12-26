@@ -54,11 +54,11 @@ error[E4301]: effect `PageHost` is not provided in `main`
    = note: `main` provides `Async` and `ProcessHost`, not `PageHost`
 
 error[E4301]: effect `FileSystem` is not provided in `main`
-    ╭─[ main.emel:30:20 ]
+    ╭─[ main.emel:30:22 ]
     │
- 30 │   with Platform { (use FileSystem).exists("x") }
-    │                    ───────┬──────  
-    │                           ╰──────── 
+ 30 │   with Platform() { (use FileSystem).exists("x") }
+    │                      ───────┬──────  
+    │                             ╰──────── 
 ────╯
    = help: `Platform` has only the handlers every host has; use `Process` for the ones that need a process
 
