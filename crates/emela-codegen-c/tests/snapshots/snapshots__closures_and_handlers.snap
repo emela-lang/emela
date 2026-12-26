@@ -23,9 +23,9 @@ static int32_t e7_Fixed_closure0(em_ref v0);
 
 static struct { em_hdr hdr; int64_t len; char bytes[6]; } em_s0 = {EM_STATIC_HDR(&em_desc_string), 5, "Fixed"};
 static const uint8_t em_r0[] = {0, 0};
-static const em_desc em_d0 = {EM_KIND_FIELDS, 2, 0, -1, "main", NULL, em_r0};
+static const em_desc em_d0 = {EM_KIND_FIELDS, 2, 0, -1, "main", NULL, em_r0, EM_REFS(0x0)};
 static const uint8_t em_r1[] = {0, 1};
-static const em_desc em_d1 = {EM_KIND_FIELDS, 2, 0, -1, "Fixed", NULL, em_r1};
+static const em_desc em_d1 = {EM_KIND_FIELDS, 2, 0, -1, "Fixed", NULL, em_r1, EM_REFS(0x2)};
 static const uint8_t em_r2[] = {0};
 static const em_desc em_d2 = {EM_KIND_FIELDS, 1, 0, -1, "Fixed", NULL, em_r2, 8};
 static struct { em_hdr hdr; int64_t len; char bytes[4]; } em_s1 = {EM_STATIC_HDR(&em_desc_string), 3, "bye"};

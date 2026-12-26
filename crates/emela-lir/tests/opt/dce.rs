@@ -32,6 +32,7 @@ fn only_dce(dce: bool) -> Options {
             reuse: false,
             switch: false,
             prune: false,
+            tail_suspend: false,
         },
     }
 }

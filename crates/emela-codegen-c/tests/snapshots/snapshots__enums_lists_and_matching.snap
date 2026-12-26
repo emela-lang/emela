@@ -13,8 +13,8 @@ static void e1_print(em_ref v0);
 static int32_t e2_count(em_ref v0);
 
 static const uint8_t em_r0[] = {0};
-static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, -1, "Circle", NULL, em_r0};
-static const em_desc em_d1 = {EM_KIND_FIELDS, 0, 1, -1, "Empty", NULL, NULL};
+static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, -1, "Circle", NULL, em_r0, EM_REFS(0x0)};
+static const em_desc em_d1 = {EM_KIND_FIELDS, 0, 1, -1, "Empty", NULL, NULL, EM_REFS(0x0)};
 static em_hdr em_n0 = EM_STATIC_HDR(&em_d1);
 
 /* main */
@@ -70,10 +70,14 @@ static int32_t e2_count(em_ref v0) {
         goto s7_end;
       } else {
         v3 = v1->slots[0].p;
-        em_dup(v3);
         v4 = v1->slots[1].p;
-        em_dup(v4);
-        em_drop(v1);
+        if (v1->hdr.u.h.rc == 1) {
+          em_free_moved(v1, 0x3);
+        } else {
+          em_dup(v3);
+          em_dup(v4);
+          em_drop(v1);
+        }
         switch (em_tag(v3)) {
         case 0: {
           em_drop(v3);

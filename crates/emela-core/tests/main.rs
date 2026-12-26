@@ -6,6 +6,7 @@
 mod support;
 
 mod analysis;
+mod cell_fields;
 mod dump;
 mod fusion;
 mod lower;

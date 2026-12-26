@@ -401,7 +401,8 @@ fn main() {
     let target = lifted(&m, "run");
     assert!(m.functions[function(&m, "run")].suspends);
     let stats = run(&mut m);
-    assert_eq!(stats.sra_closures, 0);
+    // The runtime is compiled with the program, and closures of its own may be replaced, so the
+    // number of all of them says nothing about `run`.
     assert!(stats.sra_closure_deopts > 0);
     assert!(specialised(&m, target).is_none());
     let body = text(&m, function(&m, "run"));

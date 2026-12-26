@@ -17,7 +17,7 @@ static struct { em_hdr hdr; int64_t len; char bytes[2]; } em_s0 = {EM_STATIC_HDR
 static struct { em_hdr hdr; int64_t len; char bytes[5]; } em_s1 = {EM_STATIC_HDR(&em_desc_string), 4, "none"};
 static struct { em_hdr hdr; int64_t len; char bytes[1]; } em_s2 = {EM_STATIC_HDR(&em_desc_string), 0, ""};
 static const uint8_t em_r0[] = {1};
-static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, 0, "Missing", e3_name_Missing, em_r0};
+static const em_desc em_d0 = {EM_KIND_FIELDS, 1, 0, 0, "Missing", e3_name_Missing, em_r0, EM_REFS(0x1)};
 static struct { em_hdr hdr; int64_t len; char bytes[8]; } em_s3 = {EM_STATIC_HDR(&em_desc_string), 7, "Missing"};
 
 /* main */

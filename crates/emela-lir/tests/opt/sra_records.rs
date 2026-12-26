@@ -67,6 +67,7 @@ fn sra(records: bool) -> Options {
             reuse: false,
             switch: false,
             prune: false,
+            tail_suspend: false,
         },
     }
 }
