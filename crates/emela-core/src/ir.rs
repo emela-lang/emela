@@ -1598,8 +1598,8 @@ pub enum KernelOp {
     Interruption { cause: EnumId },
     /// `[cause]`. Whether it is an interruption.
     IsInterruption,
-    /// `[cause]`. The same cause, with another E.
-    Recast { cause: EnumId },
+    /// `[value]`. The same value as the type `ty`.
+    Recast { ty: TypeId },
     /// `[cause, note]`. Adds the line to what the cause shows.
     AddNote,
     /// `[cause, make]`. A value that stays with the cause, made with `make` the first time.
@@ -1649,10 +1649,10 @@ pub struct Scheduler {
     pub start: FnId,
     /// `stalled(launch)`: the host will complete nothing more.
     pub stalled: FnId,
+    /// `abandon(launch)`: nothing in it goes on.
+    pub abandon: FnId,
     /// `interrupt_launch(launch)`: the reader of standard output has closed it.
     pub interrupt_launch: FnId,
-    /// `in_place(run) -> Option[Cause]`: a call that may wait, in a function that does not suspend.
-    pub in_place: FnId,
     /// `is_interrupting() -> Bool` and `checkpoint()`: a suspension point.
     pub is_interrupting: FnId,
     pub checkpoint: FnId,
@@ -1670,8 +1670,8 @@ impl Scheduler {
     pub const NAMES: [&'static str; 10] = [
         "start",
         "stalled",
+        "abandon",
         "interrupt_launch",
-        "in_place",
         "is_interrupting",
         "checkpoint",
         "host_wait",
@@ -1684,8 +1684,8 @@ impl Scheduler {
         let [
             start,
             stalled,
+            abandon,
             interrupt_launch,
-            in_place,
             is_interrupting,
             checkpoint,
             host_wait,
@@ -1696,8 +1696,8 @@ impl Scheduler {
         Scheduler {
             start,
             stalled,
+            abandon,
             interrupt_launch,
-            in_place,
             is_interrupting,
             checkpoint,
             host_wait,
@@ -1707,12 +1707,17 @@ impl Scheduler {
         }
     }
 
+    /// The scheduler with each function replaced by its copy.
+    pub fn map(&self, f: impl FnMut(FnId) -> FnId) -> Self {
+        Scheduler::new(self.functions().map(f))
+    }
+
     pub fn functions(&self) -> [FnId; 10] {
         [
             self.start,
             self.stalled,
+            self.abandon,
             self.interrupt_launch,
-            self.in_place,
             self.is_interrupting,
             self.checkpoint,
             self.host_wait,

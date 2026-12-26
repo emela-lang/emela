@@ -539,6 +539,9 @@ impl<'s> Lower<'s> {
             first.get_or_insert(v.ty);
             ops.push(v.op.unwrap_or(Operand::Const(Const::Unit)));
         }
+        if let FiberOp::Kernel(KernelOp::Recast { ty }) = op {
+            return self.recast(ops.remove(0), first.unwrap_or(ty), ty);
+        }
         let ty = self.fiber_result(op, first);
         // The `fails` of a scope and of `Cause.raise` over-approximates a set type argument that
         // monomorphisation made empty. When their failure would leave a body that cannot fail,
@@ -565,6 +568,27 @@ impl<'s> Lower<'s> {
                 on_fail,
             },
         )
+    }
+
+    /// The value `op` of the type `from` as one of the type `to`: boxed or unboxed if one of them is
+    /// held as a reference and the other is not.
+    fn recast(&mut self, op: Operand, from: TypeId, to: TypeId) -> R {
+        let v = match (self.repr(from), self.repr(to)) {
+            (_, Repr::Void) => return self.val(None, to),
+            // Nothing reads the value: any reference does.
+            (Repr::Void, _) => Val {
+                op: Some(Operand::Const(Const::String(String::new()))),
+                ty: TypeId::STRING,
+            },
+            _ => Val {
+                op: Some(op),
+                ty: from,
+            },
+        };
+        let value = self.must_var(&v, "a value");
+        let any = self.assign("a", TypeId::ANY, Value::Coerce(value));
+        let value = self.assign(TMP, to, Value::Coerce(any));
+        self.val(Some(Operand::Var(value)), to)
     }
 
     /// The type of a concurrency operation (`Typer::fiber_result`). `first` is the type of its
@@ -621,7 +645,8 @@ impl<'s> Lower<'s> {
                     let a = fn_ret(self, first);
                     exit_type(self, exit, a)
                 }
-                KernelOp::Interruption { cause } | KernelOp::Recast { cause } => {
+                KernelOp::Recast { ty } => ty,
+                KernelOp::Interruption { cause } => {
                     self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
                 }
                 KernelOp::IsInterruption => TypeId::BOOL,

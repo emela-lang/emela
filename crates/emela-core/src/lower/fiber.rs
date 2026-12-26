@@ -346,13 +346,13 @@ impl Lowerer<'_> {
                 Some(Ok(Target::Builtin { op, ty_args }))
             }
             FiberFn::Raise => simple(FiberOp::CauseRaise { fails: false }),
-            FiberFn::Interruption | FiberFn::Recast => {
+            FiberFn::Interruption => {
                 let cause = self.ret_enum(&fn_ty)?;
-                simple(FiberOp::Kernel(if which == FiberFn::Recast {
-                    KernelOp::Recast { cause }
-                } else {
-                    KernelOp::Interruption { cause }
-                }))
+                simple(FiberOp::Kernel(KernelOp::Interruption { cause }))
+            }
+            FiberFn::Recast => {
+                let ty = self.ty(&fn_ty.ret);
+                simple(FiberOp::Kernel(KernelOp::Recast { ty }))
             }
             FiberFn::Kernel(op) if fn_ty.params.iter().all(|t| !matches!(t, Ty::Fn(_))) => {
                 simple(op)
@@ -457,7 +457,7 @@ impl Lowerer<'_> {
     }
 
     /// The set argument for an E that is empty or not.
-    fn errors_arg(&mut self, fails: bool) -> TypeId {
+    pub(super) fn errors_arg(&mut self, fails: bool) -> TypeId {
         self.module.intern(Type::Set(SetSummary {
             fails,
             ..SetSummary::default()

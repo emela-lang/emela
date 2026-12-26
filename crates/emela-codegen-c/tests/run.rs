@@ -15,7 +15,7 @@ mod grapheme_break_test;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use common::{PRELUDE, cc, run, to_c};
+use common::{PRELUDE, cc, run, run_c, to_c};
 use emela_codegen_c::CErrorKind;
 use libtest_mimic::{Arguments, Trial};
 
@@ -169,7 +169,8 @@ fn official_grapheme_break_test() {
         ));
     }
     src.push_str("}\n");
-    let got = run("grapheme_break_test", &format!("{PRELUDE}{src}")).expect("cc is available");
+    let out = to_c(&format!("{PRELUDE}{src}")).expect("the program compiles");
+    let got = run_c("grapheme_break_test", &out);
     let failed: Vec<String> = got
         .stdout
         .lines()

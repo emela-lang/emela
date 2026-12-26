@@ -109,7 +109,9 @@ pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId
             Some(mono.target(f, &args).f)
         })
         .collect();
+    let scheduler = (m.scheduler.as_ref()).map(|s| s.map(|f| mono.target(f, &[]).f));
     mono.run();
+    mono.out.scheduler = scheduler;
     (mono.out, out_roots)
 }
 
@@ -1251,7 +1253,12 @@ impl<'a> Mono<'a> {
                 }
             }
             Expr::Fiber { op, args } => Expr::Fiber {
-                op: *op,
+                op: match *op {
+                    FiberOp::Kernel(KernelOp::Recast { ty }) => {
+                        FiberOp::Kernel(KernelOp::Recast { ty: self.ty(ty) })
+                    }
+                    op => op,
+                },
                 args: self.exprs(args),
             },
         }

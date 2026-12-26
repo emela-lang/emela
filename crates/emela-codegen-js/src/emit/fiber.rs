@@ -47,10 +47,7 @@ impl Emitter<'_> {
             FiberOp::CauseRaise { .. } => "$causeRaise",
             FiberOp::Kernel(op) => match op {
                 KernelOp::Stop => {
-                    assert!(
-                        self.generator,
-                        "invalid IR: a stop in a function that does not suspend"
-                    );
+                    self.in_generator();
                     return "(yield)".to_owned();
                 }
                 KernelOp::Capture { suspends, .. } => {
@@ -58,9 +55,7 @@ impl Emitter<'_> {
                     if !suspends {
                         return call;
                     }
-                    if !self.generator {
-                        return self.in_place(&call);
-                    }
+                    self.in_generator();
                     return format!("(yield* {}({call}))", self.rt("$maybe"));
                 }
                 KernelOp::Recast { .. } => return vs,
@@ -84,10 +79,12 @@ impl Emitter<'_> {
         format!("{}({vs})", self.rt(f))
     }
 
-    /// The value of `call`, which may give a generator, in a function that does not suspend. The
-    /// scheduler runs it to its end in place, so nothing outside runs meanwhile (`[dyn.suspend]`).
-    pub(super) fn in_place(&mut self, call: &str) -> String {
-        format!("{}({call})", self.rt("$sync"))
+    /// Lowering runs the calls that may wait in place where a function does not suspend.
+    pub(super) fn in_generator(&self) {
+        assert!(
+            self.generator,
+            "invalid IR: a call that may wait in a function that does not suspend"
+        );
     }
 
     /// The name of a function of the scheduler.

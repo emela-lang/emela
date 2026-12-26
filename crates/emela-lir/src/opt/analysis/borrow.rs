@@ -15,7 +15,7 @@
 //!           and `Array.get_or`, the array of `Array.size`, the string of `String.length`,
 //!           `String.byte_size`, `String.code_points` and `String.chars`, both strings of
 //!           `String.contains`, `String.starts_with` and `String.ends_with`, and the runtime
-//!           operations that only read (`concat`, `show_string`, `debug_print`, `retire`). A
+//!           operations that only read (`concat`, `show_string`, `debug_print`, `released`). A
 //!           position of a direct call is a read when the callee's parameter may be borrowed; the
 //!           transfer crosses direct calls that way. Every other use may keep a reference, so a
 //!           parameter with it is not borrowable: every other builtin argument (a builtin may
@@ -361,14 +361,17 @@ impl Walk<'_> {
                 match op {
                     // It consumes the pending defect it is given, and a defect message is kept as
                     // the pending defect.
-                    RuntimeOp::DefectResume | RuntimeOp::Defect | RuntimeOp::DefectAt => {
-                        self.keep(args)
-                    }
+                    RuntimeOp::DefectResume
+                    | RuntimeOp::ReleaseFailed
+                    | RuntimeOp::Defect
+                    | RuntimeOp::DefectAt => self.keep(args),
                     // These read their arguments and keep no reference.
                     RuntimeOp::ShowString
                     | RuntimeOp::Concat
                     | RuntimeOp::DebugPrint
-                    | RuntimeOp::Retire
+                    | RuntimeOp::Release
+                    | RuntimeOp::Released
+                    | RuntimeOp::ReleaseRaised
                     | RuntimeOp::DefectTake
                     | RuntimeOp::Hold
                     | RuntimeOp::Unhold

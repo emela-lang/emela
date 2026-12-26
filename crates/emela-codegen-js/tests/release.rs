@@ -539,7 +539,7 @@ fn dropped_continuations_release_from_the_inside() {
 #[test]
 fn immediate_contexts_release_when_dropped() {
     // A wait that does not end inside a non-suspending main (R is Immediate) is also unwound on
-    // the spot, running releases. The `with` (B) inside the generator driven by `$sync` leaves via
+    // the spot, running releases. The `with` (B) inside the generator run in place leaves via
     // `gen.return()`, and the `with` (A) in main leaves via the `$Interrupted` exception
     // (spec 14.5).
     let mut m = scheduled::module();
@@ -561,10 +561,8 @@ fn immediate_contexts_release_when_dropped() {
     );
     m.define(inner, vec![], TypeId::UNIT, inner_body);
     let a = m.local("a", Type::Handler(k.res));
-    let body = with(
-        vec![k.managed(&mut m, a, "A")],
-        call_suspends(inner, vec![]),
-    );
+    let waits = scheduled::in_place(&mut m, TypeId::UNIT, call_suspends(inner, vec![]));
+    let body = with(vec![k.managed(&mut m, a, "A")], waits);
     main_fn(&mut m, false, TypeId::UNIT, body);
     assert_eq!(
         run("sync_dropped", m),

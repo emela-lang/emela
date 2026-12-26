@@ -1,4 +1,4 @@
-//! Defects and retirement.
+//! Defects.
 //!
 //! A defect is a String. Its `aux` word holds what travels with it through `defect_take`, a note
 //! and `defect_resume`: bit 0 marks a const's self-reference defect (spec 5.6), and the bits above
@@ -12,7 +12,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ("raise_at", &[ValType::I32, ValType::I32], &[]),
     ("defect_take", &[], &[ValType::I32]),
     ("defect_resume", &[ValType::I32], &[]),
-    ("retire", &[ValType::I32, ValType::I32], &[]),
+    ("release_failed", &[ValType::I32, ValType::I32], &[]),
 ];
 
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
@@ -31,7 +31,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "raise_at" => raise_at(b, ins),
         "defect_take" => defect_take(b, ins),
         "defect_resume" => defect_resume(b, ins),
-        "retire" => retire(b, ins),
+        "release_failed" => release_failed(b, ins),
         _ => return false,
     }
     true
@@ -210,7 +210,9 @@ fn defect_resume(b: &mut Builder, ins: &mut InstructionSink) {
     ins.call(drop);
 }
 
-fn retire(b: &mut Builder, ins: &mut InstructionSink) {
+/// `(thrown, name) -> ()`: the release of handler `name` raised the pending defect while `thrown`
+/// unwound.
+fn release_failed(b: &mut Builder, ins: &mut InstructionSink) {
     let dup = rt(b, "dup");
     let drop = rt(b, "drop");
     // Remember the name for the note of a release that fails while another defect unwinds.
@@ -220,4 +222,6 @@ fn retire(b: &mut Builder, ins: &mut InstructionSink) {
     ins.call(drop);
     ins.local_get(1);
     ins.global_set(G_LAST_RETIRED);
+    ins.local_get(0);
+    ins.call(rt(b, "defect_resume"));
 }

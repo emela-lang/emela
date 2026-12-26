@@ -35,6 +35,9 @@ external enum Rootstock.Kernel.Waiter {
 external enum Rootstock.Kernel.Code {
 }
 
+external enum Rootstock.Kernel.Value {
+}
+
 external enum Rootstock.Kernel.HostCall {
 }
 
@@ -77,7 +80,7 @@ enum Rootstock.Scheduler.Target {
 }
 
 enum Rootstock.Scheduler.Wait {
-  Wait(id: Int, fiber: Rootstock.Scheduler.Fiber, live: cell Bool, closing: Bool, what: Rootstock.Scheduler.What, counts: cell Bool, inside: Option[Rootstock.Scheduler.With], owner: Option[Rootstock.Scheduler.Owner], leave: fn() -> () ev)
+  Wait(id: Int, fiber: Rootstock.Scheduler.Fiber, live: cell Bool, closing: Bool, what: Rootstock.Scheduler.What, counts: cell Bool, inside: Option[Rootstock.Scheduler.With], owner: Option[Rootstock.Scheduler.Owner], leave: fn() -> () ev, waiter: Option[Rootstock.Scheduler.Waiter])
 }
 
 enum Rootstock.Scheduler.What {
@@ -117,7 +120,7 @@ enum Rootstock.Scheduler.Scope {
 }
 
 enum Rootstock.Scheduler.Child[A] {
-  Child(fiber: Rootstock.Scheduler.Fiber, scope: Rootstock.Scheduler.Scope, value: cell Option[A])
+  Child(fiber: Rootstock.Scheduler.Fiber, scope: Rootstock.Scheduler.Scope, value: cell Option[Rootstock.Kernel.Value])
 }
 
 enum Rootstock.Scheduler.Owner {

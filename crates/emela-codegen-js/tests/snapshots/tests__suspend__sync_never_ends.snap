@@ -7,11 +7,22 @@ import { … } from "./emela_runtime.mjs";
 
 function main() {
   const h$12 = NeverClock();
-  return $sync(h$12.sleep(1));
+  const $t0 = Rootstock_Scheduler_in_place$Int((function* (ev$14) {
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(h$12.sleep(1))));
+  }));
+  if ($t0.$tag === 0) {
+    const value$15 = $t0.$0;
+    return value$15;
+  }
+  if ($t0.$tag === 1) {
+    const cause$16 = $t0.$0;
+    return $causeRaise(cause$16);
+  }
+  $unreachable();
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$156) {
+  return { sleep: (function* (ms$116) {
     return (yield* never());
   }) };
 }
@@ -28,23 +39,23 @@ function* never() {
   return $v;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$471, other$472) {
-  const a0$713 = self$471[0];
-  const a1$714 = self$471[1];
-  const b0$715 = other$472[0];
-  const b1$716 = other$472[1];
-  const $t105 = Int64__Ord_compare(a0$713, b0$715);
-  if ($t105.$tag === 1) {
-    return Int__Ord_compare(a1$714, b1$716);
+function _A__B___Ord_compare$Int64_Int(self$423, other$424) {
+  const a0$640 = self$423[0];
+  const a1$641 = self$423[1];
+  const b0$642 = other$424[0];
+  const b1$643 = other$424[1];
+  const $t86 = Int64__Ord_compare(a0$640, b0$642);
+  if ($t86.$tag === 1) {
+    return Int__Ord_compare(a1$641, b1$643);
   }
-  const order$719 = $t105;
-  return order$719;
+  const order$646 = $t86;
+  return order$646;
 }
 
-function Int64__Ord_compare(self$717, other$718) {
-  return ((self$717 === other$718) ? Prelude_Ordering$Equal : ((self$717 < other$718) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$644, other$645) {
+  return ((self$644 === other$645) ? Prelude_Ordering$Equal : ((self$644 < other$645) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, interrupt_launch: Rootstock_Scheduler_interrupt_launch, in_place: Rootstock_Scheduler_in_place, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main };

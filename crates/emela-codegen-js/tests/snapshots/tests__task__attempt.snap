@@ -139,23 +139,23 @@ function log(x$13) {
   }
 }
 
-function _A__B___Ord_compare$Int64_Int(self$501, other$502) {
-  const a0$743 = self$501[0];
-  const a1$744 = self$501[1];
-  const b0$745 = other$502[0];
-  const b1$746 = other$502[1];
-  const $t123 = Int64__Ord_compare(a0$743, b0$745);
-  if ($t123.$tag === 1) {
-    return Int__Ord_compare(a1$744, b1$746);
+function _A__B___Ord_compare$Int64_Int(self$399, other$400) {
+  const a0$565 = self$399[0];
+  const a1$566 = self$399[1];
+  const b0$567 = other$400[0];
+  const b1$568 = other$400[1];
+  const $t90 = Int64__Ord_compare(a0$565, b0$567);
+  if ($t90.$tag === 1) {
+    return Int__Ord_compare(a1$566, b1$568);
   }
-  const order$749 = $t123;
-  return order$749;
+  const order$571 = $t90;
+  return order$571;
 }
 
-function Int64__Ord_compare(self$747, other$748) {
-  return ((self$747 === other$748) ? Prelude_Ordering$Equal : ((self$747 < other$748) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$569, other$570) {
+  return ((self$569 === other$570) ? Prelude_Ordering$Equal : ((self$569 < other$570) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, interrupt_launch: Rootstock_Scheduler_interrupt_launch, in_place: Rootstock_Scheduler_in_place, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main };

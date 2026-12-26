@@ -14,7 +14,18 @@ function main() {
   const a$12 = { name: (() => ("A")) };
   let $t0;
   try {
-    return $sync(inner());
+    const $t1 = Rootstock_Scheduler_in_place$((function* (ev$16) {
+      return (yield* inner());
+    }));
+    if ($t1.$tag === 0) {
+      const value$17 = $t1.$0;
+      return value$17;
+    }
+    if ($t1.$tag === 1) {
+      const cause$18 = $t1.$0;
+      return $causeRaise(cause$18);
+    }
+    $unreachable();
   } catch ($e) {
     $t0 = $e;
     throw $e;
@@ -38,35 +49,35 @@ function log(x$14) {
 }
 
 function* inner() {
-  const c$158 = NeverClock();
-  const _$160 = log("init B");
-  const b$159 = { name: (() => ("B")) };
-  let $t11;
+  const c$127 = NeverClock();
+  const _$129 = log("init B");
+  const b$128 = { name: (() => ("B")) };
+  let $t9;
   try {
-    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$158.sleep(1))));
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$127.sleep(1))));
   } catch ($e) {
-    $t11 = $e;
+    $t9 = $e;
     throw $e;
   } finally {
     try {
       log("release B");
     } catch ($e) {
-      throw $releaseDefect($t11, $e, "B");
+      throw $releaseDefect($t9, $e, "B");
     } finally {
     }
   }
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$439) {
-    return (yield* never(ms$439));
+  return { sleep: (function* (ms$379) {
+    return (yield* never(ms$379));
   }) };
 }
 
-function* never(x$440) {
+function* never(x$380) {
   const $c = $hostCall();
   try {
-    $c.promise = hostNever(x$440, $c.signal);
+    $c.promise = hostNever(x$380, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -75,23 +86,23 @@ function* never(x$440) {
   return undefined;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$477, other$478) {
-  const a0$719 = self$477[0];
-  const a1$720 = self$477[1];
-  const b0$721 = other$478[0];
-  const b1$722 = other$478[1];
-  const $t107 = Int64__Ord_compare(a0$719, b0$721);
-  if ($t107.$tag === 1) {
-    return Int__Ord_compare(a1$720, b1$722);
+function _A__B___Ord_compare$Int64_Int(self$429, other$430) {
+  const a0$646 = self$429[0];
+  const a1$647 = self$429[1];
+  const b0$648 = other$430[0];
+  const b1$649 = other$430[1];
+  const $t88 = Int64__Ord_compare(a0$646, b0$648);
+  if ($t88.$tag === 1) {
+    return Int__Ord_compare(a1$647, b1$649);
   }
-  const order$725 = $t107;
-  return order$725;
+  const order$652 = $t88;
+  return order$652;
 }
 
-function Int64__Ord_compare(self$723, other$724) {
-  return ((self$723 === other$724) ? Prelude_Ordering$Equal : ((self$723 < other$724) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$650, other$651) {
+  return ((self$650 === other$651) ? Prelude_Ordering$Equal : ((self$650 < other$651) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, interrupt_launch: Rootstock_Scheduler_interrupt_launch, in_place: Rootstock_Scheduler_in_place, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main };

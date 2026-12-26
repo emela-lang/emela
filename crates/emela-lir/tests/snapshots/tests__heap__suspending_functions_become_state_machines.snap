@@ -7,50 +7,40 @@ suspend fn nap(ms%0: i32 (Int), label%1: ref (String), ev%2: ref (evidence)) -> 
   self%3: i32 (Napper) = call Napper$init(ev%2)
   dup ev%2
   h%4: ref (handler Clock) = call Napper(self%3, ev%2)
-  _%8: ref (String) = block 'protect%0 {
+  drop h%4
+  _%7: ref (String) = block 'protect%0 {
     s%5: ref (String) = runtime show_string(label%1)
     runtime debug_print(s%5)
     drop s%5
     block 'cleanup%1 {
       runtime hold()
-      block 'protect%2 {
-        dup ev%2
-        t%7: i32 (Int) = call Napper$release(self%3, ev%2)! on_suspend #0 [ms%0, label%1, ev%2, h%4] on_defect {
-          drop label%1
-          drop ev%2
-          defect%6: ref (any) = runtime defect_take()
-          block 'cleanup%3 {
-            runtime retire(h%4, "Napper")
-            drop h%4
-            runtime unhold()
-          }
-          runtime defect_resume(defect%6)
-          unwind
-        }
-        block 'cleanup%4 {
-          runtime retire(h%4, "Napper")
-          drop h%4
-          runtime unhold()
-        }
+      dup ev%2
+      t%6: i32 (Int) = call Napper$release(self%3, ev%2)! on_suspend #0 [ms%0, label%1, ev%2] on_defect {
+        drop label%1
+        drop ev%2
+        runtime release_raised("Napper")
+        runtime unhold()
+        unwind
       }
     }
+    runtime unhold()
     yield label%1
   }
-  drop _%8
-  t%9: ref (handler Clock) = ev_lookup(ev%2, Clock)
-  dup t%9
+  drop _%7
+  t%8: ref (handler Clock) = ev_lookup(ev%2, Clock)
+  dup t%8
   drop ev%2
   runtime point() on_defect {
-    drop t%9
+    drop t%8
     unwind
   }
-  t%10: i32 (Int) = call_op t%9.Clock#sleep(ms%0)! on_suspend #1 [t%9] on_defect {
-    drop t%9
+  t%9: i32 (Int) = call_op t%8.Clock#sleep(ms%0)! on_suspend #1 [t%8] on_defect {
+    drop t%8
     unwind
   }
-  drop t%9
-  t%11: i32 (Int) = t%10 +[i32] 1
-  return t%11
+  drop t%8
+  t%10: i32 (Int) = t%9 +[i32] 1
+  return t%10
 }
 
 suspend fn count(i%0: i32 (Int), acc%1: i32 (Int), ev%2: ref (evidence)) -> i32 (Int) defects {

@@ -246,13 +246,16 @@ impl Emitter<'_> {
                         ],
                     ),
                     RuntimeOp::DebugPrint => call("em_debug_print", &a[..1]),
-                    RuntimeOp::Retire => call("em_retire", &a[..2]),
                     RuntimeOp::Defect => call("em_raise", &a[..1]),
                     RuntimeOp::DefectAt => call("em_raise_at", &a[..2]),
                     RuntimeOp::DefectTake => call("em_defect_take", [""; 0]),
                     RuntimeOp::DefectResume => call("em_defect_resume", &a[..1]),
                     RuntimeOp::Hold => call("em_hold", [""; 0]),
                     RuntimeOp::Unhold => call("em_unhold", [""; 0]),
+                    RuntimeOp::Released => call("em_released", &a[..2]),
+                    RuntimeOp::ReleaseFailed => call("em_release_failed", &a[..2]),
+                    RuntimeOp::ReleaseRaised => call("em_release_raised", &a[..1]),
+                    RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
                     RuntimeOp::Point => call("em_point", [""; 0]),
                 };
                 Self::assign(cx, dst, &e);

@@ -134,9 +134,14 @@ pub fn interruption() -> Cause[{}]
 @intrinsic
 pub fn is_interruption[E](cause: Cause[E]) -> Bool
 
-## The same cause.
+## A value of any type.
+@external
+pub type Value
+
+## The same value, as another type that it has: a cause with another E, or the type that a `Value`
+## had.
 @intrinsic
-pub fn recast[E, F](cause: Cause[E]) -> Cause[F]
+pub fn recast[A, B](value: A) -> B
 
 ## Adds the line `note` to what `cause` shows.
 @intrinsic

@@ -31,12 +31,12 @@
  * of records or tuples held by value takes `value_size` bytes of the slots instead of one. Records
  * and tuples themselves are held by value by the program, and boxed (a heap object whose slots are
  * the bytes of the value) only where a reference is needed.
- * Closures are `{function pointer, captures...}`. Handlers are `{retired flag, operations...}`.
+ * Closures are `{function pointer, captures...}`. Handlers are `{0, operations...}`.
  *
  * Single-threaded (only the completions of `emela.h` may come from other threads, through a locked
  * inbox): no atomics. Defects and failures are passed back through the pending slots
  * `em_defect` and `em_failure`, which callers test after each call that may set them. They hold a
- * value only while a call returns (never at a suspension point), so one pair serves every fiber.
+ * value only while a call returns (never at a suspension point), so one pair serves all code.
  * An interruption is pending as a defect of its own kind (spec 11.4). */
 #ifndef EMELA_RUNTIME_H
 #define EMELA_RUNTIME_H
@@ -74,7 +74,7 @@ enum {
    * because the Heap IR dups and drops it as a reference: a raw host pointer would get its first
    * bytes written as a count. */
   EM_KIND_HOST = 3,
-  /* An object of the runtime (a fiber, a scope, a `Waiter`): `fin` releases what it
+  /* An object of the runtime (a `HostCall`): `fin` releases what it
    * holds before it is freed. */
   EM_KIND_RUNTIME = 4,
   /* An Array (`[api.std.array]`): slot 0 the length n, then the n elements. `refs[0]` is 1 if
@@ -198,9 +198,6 @@ void em_raise_at(em_ref msg, em_ref at);
 /* RuntimeOp::DefectTake and DefectResume. */
 em_ref em_defect_take(void);
 void em_defect_resume(em_ref d);
-/* RuntimeOp::Retire: remembers the name of the handler released last, for the note of a
- * release that fails while another defect unwinds (14.4). */
-void em_retire(em_ref handler, em_ref name);
 
 _Noreturn void em_unreachable(void);
 
@@ -541,56 +538,61 @@ void em_frame_push(em_ref frame);
  * continuation points to a frame. A frame dropped without being resumed goes through `em_drop`. */
 void em_frame_free(em_ref frame);
 
-/* A suspending call in a non-suspending function (spec 8.7). If it comes back suspended, the
- * continuation will never be resumed: the with that made what it waits for is exhausted, and it is unwound at
- * once as interrupted up to the end of that with (spec 14.5). `em_sync_leave` tells whether the call
- * then ended with a value, which is in `em_sync_value`. */
-void em_sync_enter(void);
-bool em_sync_leave(void);
-extern em_word em_sync_value;
-
-/* RuntimeOp::YieldPerform: a call of a `suspend fn` operation follows, where a pending interruption
+/* RuntimeOp::Point: a call of a `suspend fn` operation follows, where a pending interruption
  * takes effect (`[task.interrupt]`). */
 void em_point(void);
-/* RuntimeOp::Hold and Unhold: a release that may suspend is not interrupted (spec 11.4). */
+/* RuntimeOp::Hold, Unhold and Released: a release that may suspend is not interrupted (spec 11.4).
+ * `defect` is what the code inside ended with. */
 void em_hold(void);
 void em_unhold(void);
+void em_released(em_ref defect, em_ref name);
+/* RuntimeOp::ReleaseFailed and ReleaseRaised: the pending defect is that of the release of the handler
+ * `name`. Leaves what the with ends with pending. Consumes `defect`. */
+void em_release_failed(em_ref defect, em_ref name);
+void em_release_raised(em_ref name);
 
-/* ---- Fibers (spec chapter 11) ----
+/* ---- The scheduler (`Rootstock.Scheduler`, spec chapter 11) ----
  *
- * Arguments are borrowed. `repr` is the representation of the value type `A`. */
+ * The functions of the scheduler that the runtime calls (`Scheduler` of emela-core). They consume
+ * their arguments. */
+typedef struct em_scheduler {
+  em_ref (*start)(em_ref run, em_ref done);
+  void (*stalled)(em_ref launch);
+  void (*abandon)(em_ref launch);
+  void (*interrupt_launch)(em_ref launch);
+  int32_t (*is_interrupting)(void);
+  void (*checkpoint)(void);
+  void (*host_wait)(em_ref call, em_ref name);
+  void (*hold)(void);
+  void (*released)(em_ref thrown, em_ref name);
+  em_ref (*release_failed)(em_ref thrown, em_ref failure, em_ref name);
+} em_scheduler;
+/* The generated program defines it: NULL if it neither suspends nor starts tasks. */
+extern const em_scheduler *const em_sched;
 
-em_word em_fiber_scope(em_ref body, int32_t repr, bool background);
-em_ref em_fiber_fork(em_ref scope, em_ref f);
-/* Names the run-time scope that the public function `name` of std makes, which the notes of an
- * exhaustion show instead of the operation. */
-void em_fiber_label(em_ref scope, em_ref name);
-/* The begin of a with that makes a Semaphore, a Queue, a group or a background, before its first item, and
- * its end, after its items were released: the defect of the with if it was exhausted. */
-em_ref em_fiber_with_begin(void);
-void em_fiber_with_end(em_ref with);
-/* `em_fiber_scope` in a function that does not suspend: the group runs to its end in place. */
-em_word em_fiber_scope_sync(em_ref body, int32_t repr, bool background);
-em_word em_fiber_join(em_ref fiber, int32_t repr);
-em_ref em_fiber_attempt(em_ref f, int32_t repr, bool keep);
-/* `Rootstock.Kernel` (`FiberOp::Owner` and the operations after it). */
-em_ref em_fiber_owner(em_ref name, bool std);
-em_ref em_fiber_waiter(void);
-void em_fiber_wait(em_ref waiter, em_ref owner, em_ref op, em_ref leave);
-void em_fiber_wake(em_ref waiter);
-/* The code of an `Owner` (`FiberOp::Begin`, `Resume`, `Close`). `run` and `changed` take no arguments
- * and return `()`. `em_fiber_close_code` suspends. */
-void em_fiber_begin_code(em_ref owner, em_ref caller, em_ref run, em_ref changed);
-void em_fiber_resume_code(em_ref owner, em_ref caller, em_ref stopped);
-void em_fiber_close_code(em_ref owner);
+/* What the scheduler needs (`Rootstock.Kernel`, `KernelOp`). Arguments are borrowed. The functions
+ * among them take no arguments, or a Bool. `repr` is the representation of the value of `f`. */
+em_ref em_kernel_code(em_ref run);
+void em_kernel_run_code(em_ref code);
+void em_kernel_stop(void);
+em_ref em_kernel_launch(em_ref make);
+void em_kernel_enter(em_ref state);
+em_ref em_kernel_capture(em_ref f, int32_t repr);
+em_ref em_kernel_interruption(void);
+int32_t em_kernel_is_interruption(em_ref c);
+void em_kernel_add_note(em_ref c, em_ref note);
+em_ref em_kernel_marks(em_ref c, em_ref make);
+void em_kernel_when_done(em_ref call, em_ref done);
+void em_kernel_cancel(em_ref call);
+void em_kernel_later(em_ref f);
 int32_t em_cause_kind(em_ref c);
 em_ref em_cause_to_string(em_ref c);
 void em_cause_raise(em_ref c);
 
 /* Runs `entry` (main or a test function, returning a value of representation `repr`) as the
- * root fiber of a run until the run ends (spec 14.5). Afterwards a failure or defect that ended
+ * main code of a launch until it ends (spec 14.5). `suspends`: whether it may wait. Afterwards a failure or defect that ended
  * it is pending (an interruption is a defect of its own kind). */
-void em_run(em_word (*entry)(void), int32_t repr);
+void em_run(em_word (*entry)(void), int32_t repr, bool suspends);
 
 /* ---- The program ---- */
 

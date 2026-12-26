@@ -40,14 +40,14 @@ function* main() {
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$179) {
-    return (yield* wait(ms$179));
+  return { sleep: (function* (ms$135) {
+    return (yield* wait(ms$135));
   }) };
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$181) {
-    return (yield* never(ms$181));
+  return { sleep: (function* (ms$137) {
+    return (yield* never(ms$137));
   }) };
 }
 
@@ -60,10 +60,10 @@ function log(x$25) {
   }
 }
 
-function* wait(x$180) {
+function* wait(x$136) {
   const $c = $hostCall();
   try {
-    $c.promise = hostWait(x$180, $c.signal);
+    $c.promise = hostWait(x$136, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -72,10 +72,10 @@ function* wait(x$180) {
   return undefined;
 }
 
-function* never(x$182) {
+function* never(x$138) {
   const $c = $hostCall();
   try {
-    $c.promise = hostNever(x$182, $c.signal);
+    $c.promise = hostNever(x$138, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -84,23 +84,23 @@ function* never(x$182) {
   return undefined;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$587, other$588) {
-  const a0$827 = self$587[0];
-  const a1$828 = self$587[1];
-  const b0$829 = other$588[0];
-  const b1$830 = other$588[1];
-  const $t117 = Int64__Ord_compare(a0$827, b0$829);
-  if ($t117.$tag === 1) {
-    return Int__Ord_compare(a1$828, b1$830);
+function _A__B___Ord_compare$Int64_Int(self$488, other$489) {
+  const a0$654 = self$488[0];
+  const a1$655 = self$488[1];
+  const b0$656 = other$489[0];
+  const b1$657 = other$489[1];
+  const $t87 = Int64__Ord_compare(a0$654, b0$656);
+  if ($t87.$tag === 1) {
+    return Int__Ord_compare(a1$655, b1$657);
   }
-  const order$833 = $t117;
-  return order$833;
+  const order$660 = $t87;
+  return order$660;
 }
 
-function Int64__Ord_compare(self$831, other$832) {
-  return ((self$831 === other$832) ? Prelude_Ordering$Equal : ((self$831 < other$832) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$658, other$659) {
+  return ((self$658 === other$659) ? Prelude_Ordering$Equal : ((self$658 < other$659) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, interrupt_launch: Rootstock_Scheduler_interrupt_launch, in_place: Rootstock_Scheduler_in_place, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main, $start };

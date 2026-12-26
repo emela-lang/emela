@@ -103,6 +103,18 @@ pub fn try_lower(files: &[(&str, &str)], roots: Roots) -> Result<Module, Vec<Str
     )
 }
 
+/// [`try_lower`] for the target of `language`, with the Core IR optimisations on or off.
+pub fn try_lower_for(
+    files: &[(&str, &str)],
+    roots: Roots,
+    language: &str,
+    optimize: bool,
+) -> Result<Module, Vec<String>> {
+    let (core, bundled) = (emela_core::core_sources(), emela_core::bundled_files());
+    try_lower_rooted_lowered_lang(files, roots, core, bundled, optimize, Some(language))
+        .map(|l| l.module)
+}
+
 /// [`try_lower`] with the Core IR optimisations off: the shape of lowering, for its snapshots.
 pub fn try_lower_off(files: &[(&str, &str)], roots: Roots) -> Result<Module, Vec<String>> {
     try_lower_with_off(

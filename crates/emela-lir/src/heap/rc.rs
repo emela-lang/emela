@@ -329,7 +329,7 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
         Value::Handler { ops, .. } => ops.iter().for_each(|&x| one(x, Mode::Consume, use_)),
         Value::Runtime { op, args } => {
             let mode = match op {
-                RuntimeOp::DefectResume => Mode::Consume,
+                RuntimeOp::DefectResume | RuntimeOp::ReleaseFailed => Mode::Consume,
                 _ => Mode::Borrow,
             };
             each(args, mode, use_);

@@ -48,6 +48,7 @@ mod host;
 mod local_fn;
 mod member;
 mod operators;
+mod place;
 mod suspend;
 mod traits;
 mod types;
@@ -189,6 +190,7 @@ pub fn lower_with(
         module: Module::new(),
         fns: FxHashMap::default(),
         worklist: Vec::new(),
+        placed: 0,
         layer_args: FxHashMap::default(),
         layer_arg_work: Vec::new(),
         current_def: None,
@@ -215,7 +217,7 @@ pub fn lower_with(
         fn_name: String::new(),
         derive_std: derive_std::Lookups::default(),
         core_fns: FxHashMap::default(),
-        scheduled: input.language == Some("js"),
+        scheduled: matches!(input.language, Some("js" | "c")),
     };
     if roots == Roots::Exported {
         cx.collect_host_exports(input.language);
@@ -256,7 +258,7 @@ pub fn lower_with(
             cx.define_fn(def, spec);
         } else if let Some((layer, arg)) = cx.layer_arg_work.pop() {
             cx.define_layer_arg(layer, arg);
-        } else if !cx.add_scheduler() {
+        } else if !cx.place_calls() && !cx.add_scheduler() {
             break;
         }
     }
@@ -388,6 +390,8 @@ struct Lowerer<'a> {
     fns: FxHashMap<(DefId, Specialization), FnId>,
     /// Fns (and which suspending copy) that have an ID but whose bodies are not lowered yet.
     worklist: Vec<(DefId, Specialization)>,
+    /// How many functions of the module [`Lowerer::place_calls`] has seen.
+    placed: usize,
     /// The arguments of init written in layers → IR functions computing them
     /// ([`Lowerer::layer_arg`]). Only that function adds to it.
     layer_args: FxHashMap<ExprId, FnId>,

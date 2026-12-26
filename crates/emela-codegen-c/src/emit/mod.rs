@@ -21,7 +21,7 @@
 //!
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
-use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, Type, TypeId};
+use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
     RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Value, VarId, enum_repr,
@@ -85,7 +85,14 @@ impl Run {
     }
 }
 
-pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec<CError>> {
+/// `scheduler` is the functions of `Rootstock.Scheduler` that the runtime calls, in the order of
+/// `Scheduler::NAMES`; empty in a program without one.
+pub(crate) fn emit(
+    m: &Module,
+    entry: &Run,
+    scheduler: &[FnId],
+    values: bool,
+) -> Result<COutput, Vec<CError>> {
     assert_eq!(
         m.stage,
         Stage::RefCounted,
@@ -145,6 +152,7 @@ pub(crate) fn emit(m: &Module, entry: &Run, values: bool) -> Result<COutput, Vec
         }
         bodies.blank();
     }
+    e.scheduler(&mut bodies, scheduler);
     match entry {
         Run::Main(main, exports) => {
             e.c_exports(&mut bodies, exports);
@@ -1008,39 +1016,15 @@ impl<'m> Emitter<'m> {
                 on_defect,
                 on_suspend,
             } => {
-                // Suspending code called where nothing may suspend runs in place (spec 8.7).
-                let sync = !f.suspends && emela_lir::may_suspend(value);
-                if sync {
-                    cx.w.stmt("em_sync_enter()");
+                // Lowering runs the calls that may wait in place where a function does not suspend.
+                if !f.suspends && emela_lir::may_suspend(value) {
+                    self.internal(format!("a call that may wait in {}", f.name));
                 }
                 match f.reuse.get(&id).copied() {
                     // Perceus reuse (C4/PR-042): write the new fields into the old block instead
                     // of allocating a new one.
                     Some(old) => self.reuse_make(cx, *dst, old, value),
                     None => self.value(cx, *dst, value),
-                }
-                if sync {
-                    // It came back suspended, and still ended with a value.
-                    match *dst {
-                        Some(d) if f.vars[d].repr != Repr::Void => {
-                            cx.w.if_begin("em_sync_leave()");
-                            match self.ct(f.vars[d].ty) {
-                                CTy::Scalar(r) => {
-                                    cx.w.assign(&var(d), &format!("em_sync_value.{}", acc(r)));
-                                }
-                                CTy::Agg(_) => {
-                                    let v = format!("&{}", var(d));
-                                    cx.w.stmt(&call(
-                                        "em_unbox_value",
-                                        [v.as_str(), "em_sync_value.p"],
-                                    ));
-                                    cx.w.stmt("em_drop(em_sync_value.p)");
-                                }
-                            }
-                            cx.w.end();
-                        }
-                        _ => cx.w.stmt("em_sync_leave()"),
-                    }
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1446,8 +1430,8 @@ impl<'m> Emitter<'m> {
         format!("&em_d{n}")
     }
 
-    /// A concurrency operation: a call of the runtime (spec chapter 11). The runtime moves values
-    /// of any type, so it is told their representation.
+    /// An operation on a cause or of `Rootstock.Kernel`: a call of the runtime. The runtime moves
+    /// values of any type, so it is told their representation.
     fn fiber(&mut self, cx: &mut Cx<'_>, dst: Option<VarId>, op: FiberOp, args: &[Operand]) {
         let f = cx.f;
         let a: Vec<String> = args.iter().map(|o| self.operand(o)).collect();
@@ -1455,59 +1439,33 @@ impl<'m> Emitter<'m> {
             Some(Operand::Var(v)) => Some(f.vars[*v].ty),
             _ => None,
         };
-        let dst_repr = dst.map_or(Repr::Void, |d| f.vars[d].repr);
-        // `name(a0, REPR)`: an operation told the representation of the value it moves.
-        let op_call = |name: &str, repr: Repr| call(name, [a[0].as_str(), repr_code(repr)]);
-        // The word an operation returns, unpacked into the destination.
-        let word = |cx: &mut Cx<'_>, expr: String| match dst {
-            Some(d) => {
-                cx.w.assign(&var(d), &format!("{expr}.{}", acc(f.vars[d].repr)))
-            }
-            None => cx.w.stmt(&format!("(void){expr}")),
+        let (name, n) = match op {
+            FiberOp::CauseKind { .. } => ("em_cause_kind", 1),
+            FiberOp::CauseToString => ("em_cause_to_string", 1),
+            FiberOp::CauseRaise { .. } => ("em_cause_raise", 1),
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Capture { .. } => {
+                    let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
+                    let args = [a[0].as_str(), repr_code(repr)];
+                    return Self::assign(cx, dst, &call("em_kernel_capture", args));
+                }
+                KernelOp::Code => ("em_kernel_code", 1),
+                KernelOp::RunCode => ("em_kernel_run_code", 1),
+                KernelOp::Stop => ("em_kernel_stop", 0),
+                KernelOp::Launch => ("em_kernel_launch", 1),
+                KernelOp::Enter => ("em_kernel_enter", 1),
+                KernelOp::Interruption { .. } => ("em_kernel_interruption", 0),
+                KernelOp::IsInterruption => ("em_kernel_is_interruption", 1),
+                KernelOp::Recast { .. } => unreachable!("not in the Flow IR"),
+                KernelOp::AddNote => ("em_kernel_add_note", 2),
+                KernelOp::Marks => ("em_kernel_marks", 2),
+                KernelOp::WhenDone => ("em_kernel_when_done", 2),
+                KernelOp::Cancel => ("em_kernel_cancel", 1),
+                KernelOp::Later => ("em_kernel_later", 1),
+            },
+            _ => unreachable!("the scheduler of this target has no operation {op:?}"),
         };
-        match op {
-            FiberOp::Scope { background, .. } => {
-                let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
-                let flag = if background { "true" } else { "false" };
-                // In a function that does not suspend, the group is a run of its own.
-                let name = if f.suspends {
-                    "em_fiber_scope"
-                } else {
-                    "em_fiber_scope_sync"
-                };
-                word(cx, call(name, [a[0].as_str(), repr_code(repr), flag]));
-            }
-            FiberOp::Label => cx.w.stmt(&call("em_fiber_label", &a[..2])),
-            FiberOp::WithEnd => cx.w.stmt(&call("em_fiber_with_end", &a[..1])),
-            FiberOp::Fork => Self::assign(cx, dst, &call("em_fiber_fork", &a[..2])),
-            FiberOp::WithBegin => Self::assign(cx, dst, &call("em_fiber_with_begin", &a[..0])),
-            FiberOp::Join => word(cx, op_call("em_fiber_join", dst_repr)),
-            FiberOp::Attempt { keep, .. } => {
-                let repr = arg_ty(0).map_or(Repr::Void, |t| self.inner_repr(t));
-                let keep = if keep { "true" } else { "false" };
-                let args = [a[0].as_str(), repr_code(repr), keep];
-                Self::assign(cx, dst, &call("em_fiber_attempt", args));
-            }
-            FiberOp::CauseKind { .. } => {
-                Self::assign(cx, dst, &call("em_cause_kind", &a[..1]));
-            }
-            FiberOp::CauseToString => {
-                Self::assign(cx, dst, &call("em_cause_to_string", &a[..1]));
-            }
-            FiberOp::CauseRaise { .. } => cx.w.stmt(&call("em_cause_raise", &a[..1])),
-            FiberOp::Owner { std } => {
-                let std = if std { "true" } else { "false" };
-                Self::assign(cx, dst, &call("em_fiber_owner", [a[0].as_str(), std]));
-            }
-            FiberOp::Waiter => Self::assign(cx, dst, &call("em_fiber_waiter", &a[..0])),
-            FiberOp::Checkpoint => cx.w.stmt(&call("em_point", &a[..0])),
-            FiberOp::Wait => cx.w.stmt(&call("em_fiber_wait", &a[..4])),
-            FiberOp::Wake => cx.w.stmt(&call("em_fiber_wake", &a[..1])),
-            FiberOp::Begin => cx.w.stmt(&call("em_fiber_begin_code", &a[..4])),
-            FiberOp::Resume => cx.w.stmt(&call("em_fiber_resume_code", &a[..3])),
-            FiberOp::Close => cx.w.stmt(&call("em_fiber_close_code", &a[..1])),
-            FiberOp::Kernel(op) => unreachable!("this target has its own scheduler: {op:?}"),
-        }
+        Self::assign(cx, dst, &call(name, &a[..n]));
     }
 
     fn nullary(&mut self, desc: usize) -> String {

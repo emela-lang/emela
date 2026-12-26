@@ -987,7 +987,7 @@ fn starting_on_a_closed_group_is_a_defect() {
 
 #[test]
 fn an_exhausted_call_in_a_child_fails_the_child() {
-    // A wait inside a non-suspending function (`$sync`) that nothing can end is a defect of the
+    // A wait inside a non-suspending function that nothing can end is a defect of the
     // child, which closes the scope as any other defect does.
     let mut m = scheduled::module();
     let k = Kit::new(&mut m);
@@ -999,10 +999,8 @@ fn an_exhausted_call_in_a_child_fails_the_child() {
     );
     let inner = m.declare("inner", false);
     let n2 = k.clock_local(&mut m, "n");
-    let inner_body = with(
-        vec![WithBind::new(n2, call(k.never_clock, vec![]))],
-        k.sleep(n2, 1),
-    );
+    let waits = scheduled::in_place(&mut m, TypeId::UNIT, k.sleep(n2, 1));
+    let inner_body = with(vec![WithBind::new(n2, call(k.never_clock, vec![]))], waits);
     m.define(inner, vec![], TypeId::UNIT, inner_body);
     let child = k.fork_as(s, false, call(inner, vec![]));
     let body = let_(

@@ -747,10 +747,10 @@ pub enum RuntimeOp {
     Concat,
     /// `(String) -> ()`: writes the line to stderr (`dbg`).
     DebugPrint,
-    /// `(handler, String) -> ()`: marks the handler value released, so that each of its operations
-    /// is the defect `handler <name> was used after release` from then on (spec 8.6). The string
-    /// is the handler's name.
-    Retire,
+    /// `(String) -> ()`: the cleanup it begins is the release of the handler with that name. Only
+    /// before the defect paths are explicit, which turns the ends of the release into
+    /// [`RuntimeOp::Released`], [`RuntimeOp::ReleaseFailed`] and [`RuntimeOp::ReleaseRaised`].
+    Release,
     /// `(String) -> ()`: makes the message the pending defect. If a defect is already pending (a
     /// release failing while unwinding, spec 14.4), the message becomes a note of it instead.
     /// Heap IR; a [`Term::Unwind`] (through the cleanups) follows.
@@ -769,8 +769,19 @@ pub enum RuntimeOp {
     /// `() -> ()`: marks the start of a release that may suspend: the current fiber is not
     /// interrupted until [`RuntimeOp::Unhold`] (spec 11.4).
     Hold,
-    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`].
+    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`], unless it is
+    /// [`RuntimeOp::Released`].
     Unhold,
+    /// `(ref, String) -> ()`: the end of a release started with [`RuntimeOp::Hold`] that ran with the
+    /// defect `ref` taken out (`[dyn.inside]`). The string is the handler's name. Heap IR.
+    Released,
+    /// `(ref, String) -> ()`: the pending defect is that of the release of the handler with that
+    /// name, which ran with the defect `ref` taken out. Leaves the one the with ends with pending
+    /// (spec 14.4). Consumes the first argument. Heap IR.
+    ReleaseFailed,
+    /// `(String) -> ()`: [`RuntimeOp::ReleaseFailed`] for a release that ran after a value or an
+    /// error. Heap IR.
+    ReleaseRaised,
     /// `() -> ()`: a call of a `suspend fn` operation follows, where a pending interruption takes
     /// effect (`[task.interrupt]`): it is delivered as a defect. The task does not stop here. Heap
     /// IR, in suspending functions only.
@@ -783,13 +794,16 @@ impl RuntimeOp {
             RuntimeOp::ShowString => "show_string",
             RuntimeOp::Concat => "concat",
             RuntimeOp::DebugPrint => "debug_print",
-            RuntimeOp::Retire => "retire",
+            RuntimeOp::Release => "release",
             RuntimeOp::Defect => "defect",
             RuntimeOp::DefectAt => "defect_at",
             RuntimeOp::DefectTake => "defect_take",
             RuntimeOp::DefectResume => "defect_resume",
             RuntimeOp::Hold => "hold",
             RuntimeOp::Unhold => "unhold",
+            RuntimeOp::Released => "released",
+            RuntimeOp::ReleaseFailed => "release_failed",
+            RuntimeOp::ReleaseRaised => "release_raised",
             RuntimeOp::Point => "point",
         }
     }
@@ -801,8 +815,13 @@ impl RuntimeOp {
             RuntimeOp::ShowString => (&[Repr::Ref], Repr::Ref),
             RuntimeOp::Concat => return None,
             RuntimeOp::DebugPrint => (&[Repr::Ref], Repr::Void),
-            RuntimeOp::Retire | RuntimeOp::DefectAt => (&[Repr::Ref, Repr::Ref], Repr::Void),
-            RuntimeOp::Defect | RuntimeOp::DefectResume => (&[Repr::Ref], Repr::Void),
+            RuntimeOp::DefectAt | RuntimeOp::Released | RuntimeOp::ReleaseFailed => {
+                (&[Repr::Ref, Repr::Ref], Repr::Void)
+            }
+            RuntimeOp::Defect
+            | RuntimeOp::DefectResume
+            | RuntimeOp::Release
+            | RuntimeOp::ReleaseRaised => (&[Repr::Ref], Repr::Void),
             RuntimeOp::DefectTake => (&[], Repr::Ref),
             RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Point => (&[], Repr::Void),
         })

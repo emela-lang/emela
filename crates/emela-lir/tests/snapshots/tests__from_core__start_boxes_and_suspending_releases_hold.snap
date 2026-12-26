@@ -6,13 +6,9 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
   self%1: i32 (Later) = call Later$init(ev%0)
   h%2: ref (handler Wait) = call Later(self%1, ev%0)
   protect {} cleanup {
+    runtime release("Later")
     runtime hold()
-    protect {
-      call Later$release(self%1, ev%0)!
-    } cleanup {
-      runtime retire(h%2, "Later")
-      runtime unhold()
-    }
+    call Later$release(self%1, ev%0)!
   }
   with%3: ref (any) = fiber with_begin()
   t%26: i32 (Int) = protect {
@@ -47,9 +43,8 @@ export suspend fn main(ev%0: ref (evidence)) -> i32 (Int) {
     t%25: i32 (Int) = fiber scope(f%24)!
     yield t%25
   } cleanup {
-    protect {
-      fiber with_end(with%3)
-    } cleanup {}
+    runtime release("with")
+    fiber with_end(with%3)
   }
   return t%26
 }

@@ -129,8 +129,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::{
-    Arm, Assert, AssertCond, Callee, Expr, FnId, Lit, Local, Module, Pat, Release, StrPart, TypeId,
-    WithBind,
+    Arm, Assert, AssertCond, Callee, Expr, FiberOp, FnId, KernelOp, Lit, Local, Module, Pat,
+    Release, StrPart, TypeId, WithBind,
 };
 use crate::opt::{CoreFns, RuleStats};
 
@@ -646,7 +646,12 @@ fn copy_expr(
             body: Box::new(copy_expr(m, body, args, map, candidates, budget)?),
         },
         Expr::Fiber { op, args: fs } => Expr::Fiber {
-            op: *op,
+            op: match *op {
+                FiberOp::Kernel(KernelOp::Recast { ty }) => FiberOp::Kernel(KernelOp::Recast {
+                    ty: copy_ty(m, ty, args),
+                }),
+                op => op,
+            },
             args: copy_exprs(m, fs, args, map, candidates, budget)?,
         },
     };

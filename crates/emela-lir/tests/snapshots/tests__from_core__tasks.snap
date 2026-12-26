@@ -98,15 +98,13 @@ export suspend fn main() -> i32 (Int) {
       t%47: i32 (Int) = fiber scope(f%46)!
       yield t%47
     } cleanup {
-      protect {
-        fiber with_end(with%21)
-      } cleanup {}
+      runtime release("with")
+      fiber with_end(with%21)
     }
     yield t%48
   } cleanup {
-    protect {
-      fiber with_end(with%0)
-    } cleanup {}
+    runtime release("with")
+    fiber with_end(with%0)
   }
   return t%49
 }

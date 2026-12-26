@@ -400,7 +400,8 @@ impl<'a> Typer<'a> {
                     let a = self.fn_ret(first);
                     self.exit_type(exit, a)
                 }
-                KernelOp::Interruption { cause } | KernelOp::Recast { cause } => {
+                KernelOp::Recast { ty } => ty,
+                KernelOp::Interruption { cause } => {
                     self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
                 }
                 KernelOp::IsInterruption => TypeId::BOOL,

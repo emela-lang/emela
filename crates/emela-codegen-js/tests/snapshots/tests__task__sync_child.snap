@@ -30,20 +30,31 @@ function* main() {
 }
 
 function JsClock() {
-  return { sleep: (function* (ms$171) {
-    return (yield* wait(ms$171));
+  return { sleep: (function* (ms$127) {
+    return (yield* wait(ms$127));
   }) };
 }
 
 function NeverClock() {
-  return { sleep: (function* (ms$173) {
-    return (yield* never(ms$173));
+  return { sleep: (function* (ms$129) {
+    return (yield* never(ms$129));
   }) };
 }
 
 function inner() {
-  const n$232 = NeverClock();
-  return $sync(n$232.sleep(1));
+  const n$188 = NeverClock();
+  const $t11 = Rootstock_Scheduler_in_place$((function* (ev$190) {
+    return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$188.sleep(1))));
+  }));
+  if ($t11.$tag === 0) {
+    const value$191 = $t11.$0;
+    return value$191;
+  }
+  if ($t11.$tag === 1) {
+    const cause$192 = $t11.$0;
+    return $causeRaise(cause$192);
+  }
+  $unreachable();
 }
 
 function log(x$25) {
@@ -55,10 +66,10 @@ function log(x$25) {
   }
 }
 
-function* wait(x$172) {
+function* wait(x$128) {
   const $c = $hostCall();
   try {
-    $c.promise = hostWait(x$172, $c.signal);
+    $c.promise = hostWait(x$128, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -67,10 +78,10 @@ function* wait(x$172) {
   return undefined;
 }
 
-function* never(x$174) {
+function* never(x$130) {
   const $c = $hostCall();
   try {
-    $c.promise = hostNever(x$174, $c.signal);
+    $c.promise = hostNever(x$130, $c.signal);
   } catch ($e) {
     throw $foreign($e);
   }
@@ -79,23 +90,23 @@ function* never(x$174) {
   return undefined;
 }
 
-function _A__B___Ord_compare$Int64_Int(self$573, other$574) {
-  const a0$813 = self$573[0];
-  const a1$814 = self$573[1];
-  const b0$815 = other$574[0];
-  const b1$816 = other$574[1];
-  const $t115 = Int64__Ord_compare(a0$813, b0$815);
-  if ($t115.$tag === 1) {
-    return Int__Ord_compare(a1$814, b1$816);
+function _A__B___Ord_compare$Int64_Int(self$486, other$487) {
+  const a0$692 = self$486[0];
+  const a1$693 = self$486[1];
+  const b0$694 = other$487[0];
+  const b1$695 = other$487[1];
+  const $t93 = Int64__Ord_compare(a0$692, b0$694);
+  if ($t93.$tag === 1) {
+    return Int__Ord_compare(a1$693, b1$695);
   }
-  const order$819 = $t115;
-  return order$819;
+  const order$698 = $t93;
+  return order$698;
 }
 
-function Int64__Ord_compare(self$817, other$818) {
-  return ((self$817 === other$818) ? Prelude_Ordering$Equal : ((self$817 < other$818) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
+function Int64__Ord_compare(self$696, other$697) {
+  return ((self$696 === other$697) ? Prelude_Ordering$Equal : ((self$696 < other$697) ? Prelude_Ordering$Less : Prelude_Ordering$Greater));
 }
 
-$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, interrupt_launch: Rootstock_Scheduler_interrupt_launch, in_place: Rootstock_Scheduler_in_place, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
+$scheduler({ start: Rootstock_Scheduler_start, stalled: Rootstock_Scheduler_stalled, abandon: Rootstock_Scheduler_abandon, interrupt_launch: Rootstock_Scheduler_interrupt_launch, is_interrupting: Rootstock_Scheduler_is_interrupting, checkpoint: Rootstock_Scheduler_checkpoint, host_wait: Rootstock_Scheduler_host_wait, hold: Rootstock_Scheduler_hold, released: Rootstock_Scheduler_released, release_failed: Rootstock_Scheduler_release_failed });
 
 export { main, $start };

@@ -301,9 +301,11 @@ impl<'s> Lower<'s> {
     fn function(sh: &'s mut Shared, id: emela_core::FnId, body: &Expr) -> Function {
         let cf = &sh.core.functions[id];
         let (name, params, external) = (cf.name.clone(), cf.params.clone(), cf.external.clone());
+        let called = (sh.core.scheduler.as_ref()).is_some_and(|s| s.functions().contains(&id));
         let mut l = Lower::new(sh, &name);
         let cf = &l.sh.core.functions[id];
-        l.f.exported = cf.exported;
+        // The runtime calls the functions of the scheduler, as the host an exported one.
+        l.f.exported = cf.exported || called;
         l.f.ret = cf.ret;
         l.f.fails = cf.fails;
         l.fails = cf.fails;

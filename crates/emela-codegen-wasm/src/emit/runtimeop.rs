@@ -21,11 +21,16 @@ impl<'m> Builder<'m> {
             RuntimeOp::ShowString => "show_string",
             RuntimeOp::Concat => unreachable!("concat is emitted above"),
             RuntimeOp::DebugPrint => "debug_print",
-            RuntimeOp::Retire => "retire",
             RuntimeOp::Defect => "raise",
             RuntimeOp::DefectAt => "raise_at",
             RuntimeOp::DefectTake => "defect_take",
             RuntimeOp::DefectResume => "defect_resume",
+            RuntimeOp::ReleaseFailed => "release_failed",
+            RuntimeOp::ReleaseRaised => {
+                self.assign(cx, ins, dst, Repr::Void);
+                return;
+            }
+            RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
             // Without fibers nobody can interrupt the program.
             RuntimeOp::Point => {
                 if self.fiber_plan.is_some() && self.uses_fibers() {
@@ -38,7 +43,7 @@ impl<'m> Builder<'m> {
             }
             // `hold` / `unhold`: a release that may suspend is not interrupted until it ends
             // (spec 11.4).
-            RuntimeOp::Hold | RuntimeOp::Unhold => {
+            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Released => {
                 if self.fiber_plan.is_some() {
                     let name = if matches!(op, RuntimeOp::Hold) {
                         "fb_hold"

@@ -60,6 +60,13 @@ pub fn to_c(src: &str) -> Result<COutput, Vec<CError>> {
     compile(&m, &Entry::Main)
 }
 
+/// Lowers `src` as `emela build` does for this target and compiles it to C. What waits needs this.
+pub fn to_c_built(src: &str) -> Result<COutput, Vec<CError>> {
+    let m = support::try_lower_for(&[("main.emel", src)], Roots::Exported, "c", true)
+        .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
+    compile(&m, &Entry::Main)
+}
+
 /// Lowers `src` with the Core IR passes off, runs the fusion laws in `laws`, and compiles to C.
 ///
 /// This is how a test applies one law without turning the whole pipeline on: lowering runs with
@@ -308,12 +315,17 @@ pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
 /// them (the outputs must agree). `None` without a C compiler.
 pub fn run(name: &str, src: &str) -> Option<Run> {
     cc()?;
-    let out = to_c(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
-    let plain = build_and_run(&out_dir(name), &out, &["-O1"]);
+    let out = to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
+    Some(run_c(name, &out))
+}
+
+/// [`run`] of a compiled program.
+pub fn run_c(name: &str, out: &COutput) -> Run {
+    let plain = build_and_run(&out_dir(name), out, &["-O1"]);
     if let Some(flag) = sanitizers() {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),
-            &out,
+            out,
             &["-O0", flag, "-fno-sanitize-recover=all"],
         );
         assert_eq!(
@@ -322,5 +334,5 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
             "the sanitized build of {name} behaves differently"
         );
     }
-    Some(plain)
+    plain
 }

@@ -495,6 +495,8 @@ fn immediate_contexts_run_suspending_calls_in_place() {
         ),
     );
     let h = m.local("h", Type::Handler(clock_effect));
+    let twice = scheduled::in_place(&mut m, TypeId::INT, call_suspends(twice, vec![var(h)]));
+    let once = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 21));
     let main = m.declare("main", true);
     m.define(
         main,
@@ -502,11 +504,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
         TypeId::INT,
         Expr::With {
             binds: vec![WithBind::new(h, call(instant, vec![]))],
-            body: Box::new(int_op(
-                BinOp::Add,
-                call_suspends(twice, vec![var(h)]),
-                sleep(h, clock_effect, 21),
-            )),
+            body: Box::new(int_op(BinOp::Add, twice, once)),
         },
     );
     assert_eq!(run("sync_in_place", m), "42\n");
@@ -518,6 +516,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
         call_suspends(never, vec![])
     });
     let h = m.local("h", Type::Handler(clock_effect));
+    let waits = scheduled::in_place(&mut m, TypeId::INT, sleep(h, clock_effect, 1));
     let main = m.declare("main", true);
     m.define(
         main,
@@ -525,7 +524,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
         TypeId::INT,
         Expr::With {
             binds: vec![WithBind::new(h, call(never, vec![]))],
-            body: Box::new(sleep(h, clock_effect, 1)),
+            body: Box::new(waits),
         },
     );
     assert_eq!(

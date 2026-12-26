@@ -8,9 +8,9 @@
 //! ([`RUNTIME_C`], [`RUNTIME_H`]) is embedded and written next to the output; the caller compiles
 //! both with the C compiler (`[target.native.cc]`; the command line is emela-driver's).
 //!
-//! Suspending functions are emitted from the Heap IR's state machines, and the runtime schedules
-//! fibers the way the JS runtime does (spec chapter 11, 14.5). `suspend fn` external functions
-//! complete a task later, through the runtime's event loop ([`EMELA_H`], spec 12.6). There are
+//! Suspending functions are emitted from the Heap IR's state machines. The scheduler is written in
+//! Emela (`Rootstock.Scheduler`); the runtime runs, stops and continues code for it
+//! (`Rootstock.Kernel`) and calls it (`em_sched`). `suspend fn` external functions complete a task later, through the runtime's event loop ([`EMELA_H`], spec 12.6). There are
 //! no callbacks to host functions; reaching one is a [`CError`].
 
 mod check;
@@ -227,9 +227,7 @@ fn compile_with_values_and_lir(
         match copy {
             // The Flow IR functions are the Core functions in the same order, so a root keeps the
             // index of its copy.
-            Some(copy) => copied.push(emela_lir::FnId::from_raw(la_arena::RawIdx::from(
-                u32::from(copy.into_raw()),
-            ))),
+            Some(copy) => copied.push(lir_id(copy)),
             None => {
                 return Err(vec![CError::new(
                     CErrorKind::Internal,
@@ -260,6 +258,10 @@ fn compile_with_values_and_lir(
     if let Err(errors) = emela_core::verify_monomorphic(&mono) {
         return Err(internal("monomorphisation", errors));
     }
+    let mut scheduler: Vec<emela_lir::FnId> = (mono.scheduler.iter())
+        .flat_map(emela_core::Scheduler::functions)
+        .map(lir_id)
+        .collect();
     let mut lir = emela_lir::from_core(mono).map_err(|errors| internal("from_core", errors))?;
     let errors = check::unsupported(&lir);
     if !errors.is_empty() {
@@ -274,17 +276,25 @@ fn compile_with_values_and_lir(
     // Reachability pruning (off by default): remove the functions no reachable code can name and
     // replace the entry roots with their new indices.
     if lir_options.rules.prune {
-        let roots = entry.roots();
+        let mut roots = entry.roots();
+        let own = roots.len();
+        roots.extend(&scheduler);
         let reach = emela_lir::analysis::reach::Reachability::walk(&lir, &roots);
         let pruned = emela_lir::analysis::reach::prune_functions(&mut lir, &roots, &reach);
-        entry.set_roots(&pruned.roots);
+        entry.set_roots(&pruned.roots[..own]);
+        scheduler = pruned.roots[own..].to_vec();
         if cfg!(debug_assertions)
             && let Err(errors) = emela_lir::verify(&lir)
         {
             return Err(internal("the Heap IR verifier", errors));
         }
     }
-    emit::emit(&lir, &entry, values)
+    emit::emit(&lir, &entry, &scheduler, values)
+}
+
+/// The Flow IR function of a Core function.
+fn lir_id(id: FnId) -> emela_lir::FnId {
+    emela_lir::FnId::from_raw(la_arena::RawIdx::from(u32::from(id.into_raw())))
 }
 
 fn internal<E: std::fmt::Display>(stage: &str, errors: Vec<E>) -> Vec<CError> {

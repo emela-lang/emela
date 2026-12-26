@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Notes come in the order they happened, one per line. A release that raises a defect names the
-//! handler retired last (`retire` stores it in `G_LAST_RETIRED`).
+//! handler retired last (`release_failed` stores it in `G_LAST_RETIRED`).
 
 use super::*;
 

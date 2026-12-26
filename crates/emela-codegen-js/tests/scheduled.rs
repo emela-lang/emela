@@ -27,6 +27,62 @@ pub fn function(m: &Module, name: &str, suspends: bool) -> FnId {
     found.unwrap_or_else(|| panic!("no function {name}")).0
 }
 
+/// `call`, of the type `ret`, run to its end in place, as lowering writes a call that may wait in a
+/// function that does not suspend.
+pub fn in_place(m: &mut Module, ret: TypeId, call: Expr) -> Expr {
+    let f = function(m, "in_place", false);
+    let errors = m.intern(Type::Set(SetSummary::default()));
+    let ev = m.local("ev", TypeId::EVIDENCE);
+    let ty = m.intern(Type::Fn(FnType {
+        params: Vec::new(),
+        ret,
+        fails: false,
+        suspends: true,
+        ev: true,
+        uses: false,
+        sets: None,
+    }));
+    let run = Expr::Lambda {
+        params: vec![ev],
+        ty,
+        body: Box::new(call),
+        suspends: true,
+    };
+    let exit = Expr::Call {
+        callee: Callee::Direct {
+            f,
+            ty_args: vec![ret, errors],
+        },
+        args: vec![run],
+        fails: false,
+        suspends: false,
+    };
+    let enum_id = enum_id(m, "Std.Exit.Exit");
+    let cause = enum_id_type(m, "Std.Cause.Cause", errors);
+    let (value, cause) = (m.local("value", ret), m.local("cause", cause));
+    let arm = |variant, x, body| Arm {
+        pat: Pat::Ctor {
+            ctor: CtorRef { enum_id, variant },
+            fields: vec![Pat::Bind(x)],
+        },
+        guard: None,
+        body,
+    };
+    let raise = Expr::Fiber {
+        op: FiberOp::CauseRaise { fails: false },
+        args: vec![Expr::Var(cause)],
+    };
+    Expr::Match {
+        scrutinee: Box::new(exit),
+        arms: vec![arm(0, value, Expr::Var(value)), arm(1, cause, raise)],
+    }
+}
+
+fn enum_id_type(m: &mut Module, name: &str, arg: TypeId) -> TypeId {
+    let id = enum_id(m, name);
+    m.intern(Type::Enum(id, vec![arg]))
+}
+
 /// The type of the bundled sources with the IR name `name`.
 pub fn enum_id(m: &Module, name: &str) -> EnumId {
     let found = m.enums.iter().find(|(_, e)| e.name == name);

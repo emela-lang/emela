@@ -14,10 +14,8 @@
 //! }
 //! ```
 //!
-//! Suspending calls can also appear in a non-suspending function (R is Immediate) inside a `with`
-//! of a handler that does not wait (the InstantClock of spec 8.7). There the generator is run to
-//! completion on the spot with `$sync`. If it stays suspended, a with is exhausted, and `$sync` throws
-//! the interruption that unwinds to the end of it.
+//! A suspending call in a non-suspending function (R is Immediate, inside a `with` of a handler that
+//! does not wait) does not get here: lowering gives it to the scheduler (`in_place`).
 //!
 //! A call of a suspend fn operation in a generator is a suspension point, where a pending
 //! interruption takes effect (`[task.interrupt]`): `is_interrupting() && (yield* checkpoint())` of the
@@ -55,9 +53,7 @@ impl Emitter<'_> {
                 if !suspends {
                     return call;
                 }
-                if !self.generator {
-                    return self.in_place(&call);
-                }
+                self.in_generator();
                 format!("(yield* {call})")
             }
             // Function values and implementations of operations may turn out not to suspend;
@@ -80,9 +76,7 @@ impl Emitter<'_> {
                 if !suspends {
                     return call;
                 }
-                if !self.generator {
-                    return self.in_place(&call);
-                }
+                self.in_generator();
                 let maybe = self.rt("$maybe");
                 let call = format!("(yield* {maybe}({call}))");
                 if point {

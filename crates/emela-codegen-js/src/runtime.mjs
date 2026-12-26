@@ -297,18 +297,6 @@ export class $Interrupted extends Error {
   }
 }
 
-// Runs a suspending call inside a non-suspending function to completion in place (`in_place` of the scheduler). Returns
-// `result` as is when it is not a generator.
-export function $sync(result) {
-  if (!$isGenerator(result)) return result;
-  let value;
-  const thrown = $s.in_place(function* () {
-    value = yield* result;
-  });
-  if (thrown !== $None) throw thrown.$0.value;
-  return value;
-}
-
 // ---- Causes (spec chapter 11) ----
 
 // `Kernel.capture(f)`: how `f` ended as an `Exit`, also by an interruption. Returns a generator when `f` returned one.
