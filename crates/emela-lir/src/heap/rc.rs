@@ -28,10 +28,10 @@
 //!   operations (their parameters are owned; the environment argument of a lifted function is the
 //!   exception, below), the fields of `make`, the elements of `tuple` and `list`, the captures of
 //!   `make_closure`, the table and handlers of `ev_extend`, the operations of `handler`, the
-//!   argument of `runtime defect_resume`, the initial values of loops, the values of `yield`,
-//!   `break`, `return`, `fail` and `recur`, and the variables a suspension edge saves (moved into
-//!   the frame). A call consumes its arguments however it comes back (value, failure, defect or
-//!   suspended).
+//!   argument of `runtime defect_resume`, the defect of `runtime release_failed` (and not the name
+//!   of the handler), the initial values of loops, the values of `yield`, `break`, `return`, `fail`
+//!   and `recur`, and the variables a suspension edge saves (moved into the frame). A call consumes
+//!   its arguments however it comes back (value, failure, defect or suspended).
 //! - Borrowed (the owner keeps it): the callee of `call_indirect` and the environment argument of
 //!   a direct call of a lifted function (the closure record the call dispatches through, or would
 //!   dispatch through), an argument passed at a parameter position the callee's `borrowed`
@@ -328,11 +328,18 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
                 .for_each(|&(_, x)| one(x, Mode::Consume, use_));
         }
         Value::Handler { ops, .. } => ops.iter().for_each(|&x| one(x, Mode::Consume, use_)),
+        // The defect taken out, and not the name of the handler.
+        Value::Runtime {
+            op: RuntimeOp::ReleaseFailed,
+            args,
+        } => {
+            let (defect, name) = args.split_at(1);
+            each(defect, Mode::Consume, use_);
+            each(name, Mode::Borrow, use_);
+        }
         Value::Runtime { op, args } => {
             let mode = match op {
-                RuntimeOp::DefectResume | RuntimeOp::ReleaseFailed | RuntimeOp::ArrayOwn => {
-                    Mode::Consume
-                }
+                RuntimeOp::DefectResume | RuntimeOp::ArrayOwn => Mode::Consume,
                 _ => Mode::Borrow,
             };
             each(args, mode, use_);
@@ -875,5 +882,30 @@ impl<'a> Counter<'a> {
             .filter(|v| after.contains(v) && Some(**v) != dst)
             .copied()
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::FnBuilder;
+    use emela_core::TypeId;
+
+    /// `runtime release_failed` takes the defect, and only reads the name of the handler. The
+    /// lowering gives it a literal, which is not counted, so no program shows the difference.
+    #[test]
+    fn release_failed_borrows_the_name() {
+        let m = Module::new(emela_core::Module::new());
+        let mut b = FnBuilder::new(&m.core, "f");
+        let defect = b.param("defect", TypeId::STRING);
+        let name = b.param("name", TypeId::STRING);
+        let f = b.finish();
+        let value = Value::Runtime {
+            op: RuntimeOp::ReleaseFailed,
+            args: vec![Operand::Var(defect), Operand::Var(name)],
+        };
+        let mut uses = Vec::new();
+        value_uses(&m, &f, &value, &mut |v, mode| uses.push((v, mode)));
+        assert_eq!(uses, [(defect, Mode::Consume), (name, Mode::Borrow)]);
     }
 }

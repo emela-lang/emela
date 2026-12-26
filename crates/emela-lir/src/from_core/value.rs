@@ -533,16 +533,18 @@ impl<'s> Lower<'s> {
 
     pub(super) fn fiber(&mut self, op: FiberOp, args: &[Expr]) -> R {
         let mut ops = Vec::with_capacity(args.len());
-        let mut first = None;
+        let mut tys = Vec::with_capacity(args.len());
         for a in args {
             let v = self.expr(a)?;
-            first.get_or_insert(v.ty);
+            tys.push(v.ty);
             ops.push(v.op.unwrap_or(Operand::Const(Const::Unit)));
         }
         if let FiberOp::Kernel(KernelOp::Recast { ty }) = op {
-            return self.recast(ops.remove(0), first.unwrap_or(ty), ty);
+            return self.recast(ops.remove(0), tys.first().copied().unwrap_or(ty), ty);
         }
-        let ty = self.fiber_result(op, first);
+        // `Marks` gives what its second argument, `make`, returns.
+        let decides = usize::from(matches!(op, FiberOp::Kernel(KernelOp::Marks)));
+        let ty = self.fiber_result(op, tys.get(decides).copied());
         // The `fails` of `Cause.raise` over-approximates a set type argument that
         // monomorphisation made empty. When their failure would leave a body that cannot fail,
         // the types say it cannot fail (the raised cause is then a `Cause[{}]`).
@@ -584,10 +586,10 @@ impl<'s> Lower<'s> {
         self.val(Some(Operand::Var(value)), to)
     }
 
-    /// The type of a concurrency operation (`Typer::fiber_result`). `first` is the type of its
-    /// first argument.
-    fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
-        let first = first.unwrap_or(TypeId::ANY);
+    /// The type of a concurrency operation (`Typer::fiber_result`). `decides` is the type of the
+    /// argument that decides it: the second one of `Marks`, and the first one of every other.
+    fn fiber_result(&mut self, op: FiberOp, decides: Option<TypeId>) -> TypeId {
+        let decides = decides.unwrap_or(TypeId::ANY);
         let fn_ret = |l: &Self, t: TypeId| match l.ty(t) {
             Type::Fn(f) => f.ret,
             Type::Never => TypeId::NEVER,
@@ -609,10 +611,9 @@ impl<'s> Lower<'s> {
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
             FiberOp::Kernel(op) => match op {
                 KernelOp::Code => TypeId::ANY,
-                // For `Marks`, `first` is its second argument, `make`.
-                KernelOp::Launch | KernelOp::Marks => fn_ret(self, first),
+                KernelOp::Launch | KernelOp::Marks => fn_ret(self, decides),
                 KernelOp::Capture { exit, .. } => {
-                    let a = fn_ret(self, first);
+                    let a = fn_ret(self, decides);
                     exit_type(self, exit, a)
                 }
                 KernelOp::Recast { ty } => ty,
