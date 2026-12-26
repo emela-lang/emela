@@ -827,12 +827,13 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
-/// State.run (spec 8.8) and effects with type arguments (spec 8.1). State.run creates a cell and a
-/// handler value that reads and writes it, adds it to the table under the key `State[S]`, and calls
-/// body. A generic fn body looks it up by its own type parameter's key (`State[$modify.0]`), and
-/// the caller adds the handler for the instantiated key (`State[Int]`) under that key.
+/// The built-in handler State (`[effect.state]`) and effects with type arguments (`[effect.decl]`).
+/// An item creates a cell and a handler value that reads and writes it, and provides it under the
+/// key `State[S]`. A generic fn body looks it up by its own type parameter's key
+/// (`State[$modify.0]`), and the caller adds the handler for the instantiated key (`State[Int]`)
+/// under that key.
 #[test]
-fn state_run_and_effect_type_args() {
+fn state_handler_and_effect_type_args() {
     let m = lower_files(&[(
         "main.emel",
         "\
@@ -842,12 +843,10 @@ import Std.State.{State}\n\nfn modify[S](f: fn(S) -> S fails {} uses {}) -> S us
 }
 
 fn main() {
-  dbg(State.run(\"\", || {
-    State.run(1, || {
-      (use State[String]).set(\"x\")
-      modify(|n| n + 1)
-    })
-  }))
+  with State(\"\"), n = State(1), State(2) {
+    (use State[String]).set(\"x\")
+    n.set(modify(|n| n + 1))
+  }
 }
 ",
     )]);
@@ -858,46 +857,6 @@ fn main() {
             f.starts_with("effect ") || ["fn main(", "fn modify("].iter().any(|k| f.contains(k))
         })
         .collect();
-    insta::assert_snapshot!(mine.join("\n\n"));
-}
-
-/// The body of `State.run` (`[effect.state]`) is called through a local of the type of the
-/// parameter when an expression chooses it, so that the call fails and suspends as that type says
-/// and not as the first branch does. A function, a lambda and a local are called as they are.
-#[test]
-fn state_run_binds_a_chosen_body() {
-    let m = lower_files(&[(
-        "main.emel",
-        "\
-import Std.State.{State}
-
-error Missing
-
-fn zero() -> Int uses { State[Int] } { 0 }
-fn failing() -> Int fails Missing uses { State[Int] } { fail Missing }
-
-fn chosen(x: Int) -> (Int, Int) fails Missing {
-  State.run(1, if x > 0 { zero } else { failing })
-}
-
-fn direct(body: fn() -> Int fails Missing uses { State[Int] }) -> (Int, Int) fails Missing {
-  State.run(2, failing)
-  State.run(3, || failing())
-  State.run(4, body)
-}
-
-fn main() -> (Int, Int) fails Missing {
-  chosen(0)
-  direct(failing)
-}
-",
-    )]);
-    let out = dump(&m);
-    let mine: Vec<&str> = out
-        .split("\n\n")
-        .filter(|f| ["fn chosen(", "fn direct("].iter().any(|k| f.contains(k)))
-        .collect();
-    assert_eq!(mine.len(), 2, "{out}");
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 

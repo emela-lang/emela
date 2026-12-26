@@ -132,8 +132,8 @@ fn main() {
   dbg(String.from_code_point(65))
 }
 "#,
-        16342,
-        0x7359_2b40_4fb1_fe39,
+        16527,
+        0x36f0_542c_abc3_db98,
     ),
     (
         "numeric",

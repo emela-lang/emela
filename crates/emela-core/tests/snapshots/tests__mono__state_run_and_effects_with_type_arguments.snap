@@ -1,6 +1,6 @@
 ---
 source: crates/emela-core/tests/mono.rs
-expression: "parts(&m, &[\"fn main(\", \"fn modify[\", \"fn twice[\", \"fn both(\", \"effect \"])"
+expression: "parts(&m,\n&[\"fn main(\", \"fn modify[\", \"fn twice[\", \"fn both(\", \"fn Std.State.run[\",\n\"effect \"])"
 ---
 effect Std.State.State[Int] = Std.State.State[Int] {
   fn get() -> Int
@@ -15,62 +15,67 @@ effect Std.State.State[String] = Std.State.State[String] {
 }
 
 export fn main() -> (Int, Int) {
-  let _%0: ((String, String), Int) = @dbg[((String, String), Int)]({
-    let cell%1: cell Int = @$Cell.new[Int](10)
-    let state%2: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
-      get: fn() -> Int {
-        @$Cell.get[Int](cell%1)
-      }
-      set: fn(value%3: Int) -> () {
-        @$Cell.set[Int](cell%1, value%3)
-      }
-      update: fn(f%4: fn(Int) -> Int ev) -> () {
-        @$Cell.set[Int](cell%1, (f%4)(@$Cell.get[Int](cell%1), provide(;)))
-      }
-    }
-    let result%5: (String, String) = (fn(ev%6: evidence) -> (String, String) {
-      let cell%7: cell String = @$Cell.new[String]("")
-      let state%8: handler Std.State.State[String] = handler State: Std.State.State[String] {
-        get: fn() -> String {
-          @$Cell.get[String](cell%7)
-        }
-        set: fn(value%9: String) -> () {
-          @$Cell.set[String](cell%7, value%9)
-        }
-        update: fn(f%10: fn(String) -> String ev) -> () {
-          @$Cell.set[String](cell%7, (f%10)(@$Cell.get[String](cell%7), provide(;)))
-        }
-      }
-      let result%11: String = (fn(ev%12: evidence) -> String {
-        both(ev%12)
-      })(provide(ev%6; Std.State.State[String] = state%8))
-      (result%11, @$Cell.get[String](cell%7))
-    })(provide(; Std.State.State[Int] = state%2))
-    (result%5, @$Cell.get[Int](cell%1))
-  })
-  let g%13: fn(fn(Int) -> Int ev) -> Int ev = fn(x%14: fn(Int) -> Int ev, ev%15: evidence) -> Int {
-    modify[Int](x%14, ev%15)
+  let _%0: ((String, String), Int) = @dbg[((String, String), Int)](Std.State.run[Int, (String, String), {}, {}](10, fn(ev%1: evidence) -> (String, String) {
+    Std.State.run[String, String, {}, {ev}]("", fn(ev%2: evidence) -> String {
+      both(ev%2)
+    }, ev%1)
+  }))
+  let g%3: fn(fn(Int) -> Int ev) -> Int ev = fn(x%4: fn(Int) -> Int ev, ev%5: evidence) -> Int {
+    modify[Int](x%4, ev%5)
   }
-  @dbg[(Int, Int)]({
-    let cell%16: cell Int = @$Cell.new[Int](1)
-    let state%17: handler Std.State.State[Int] = handler State: Std.State.State[Int] {
-      get: fn() -> Int {
-        @$Cell.get[Int](cell%16)
-      }
-      set: fn(value%18: Int) -> () {
-        @$Cell.set[Int](cell%16, value%18)
-      }
-      update: fn(f%19: fn(Int) -> Int ev) -> () {
-        @$Cell.set[Int](cell%16, (f%19)(@$Cell.get[Int](cell%16), provide(;)))
+  @dbg[(Int, Int)](Std.State.run[Int, Int, {}, {}](1, fn(ev%6: evidence) -> Int {
+    (g%3)(fn(x%7: Int, ev%8: evidence) -> Int {
+      (x%7 *[Int] 2)
+    }, ev%6)
+  }))
+}
+
+fn Std.State.run[Int, (String, String), {}, {}](initial%0: Int, body%1: fn() -> (String, String) ev) -> ((String, String), Int) {
+  with {
+    let arg%2: Int = initial%0
+    let h%3: handler Std.State.State[Int] = {
+      let cell%4: cell Int = @$Cell.new[Int](arg%2)
+      handler State: Std.State.State[Int] {
+        get: fn() -> Int {
+          @$Cell.get[Int](cell%4)
+        }
+        set: fn(x%5: Int) -> () {
+          @$Cell.set[Int](cell%4, x%5)
+        }
+        update: fn(x%6: fn(Int) -> Int ev) -> () {
+          @$Cell.set[Int](cell%4, (x%6)(@$Cell.get[Int](cell%4), provide(;)))
+        }
       }
     }
-    let result%20: Int = (fn(ev%21: evidence) -> Int {
-      (g%13)(fn(x%22: Int, ev%23: evidence) -> Int {
-        (x%22 *[Int] 2)
-      }, ev%21)
-    })(provide(; Std.State.State[Int] = state%17))
-    (result%20, @$Cell.get[Int](cell%16))
-  })
+    let ev%7: evidence = provide(; Std.State.State[Int] = h%3)
+  } {
+    let value%8: (String, String) = (body%1)(ev%7)
+    (value%8, h%3.Std.State.State[Int]#get())
+  }
+}
+
+fn Std.State.run[String, String, {}, {ev}](initial%0: String, body%1: fn() -> String ev, ev%2: evidence) -> (String, String) {
+  with {
+    let arg%3: String = initial%0
+    let h%4: handler Std.State.State[String] = {
+      let cell%5: cell String = @$Cell.new[String](arg%3)
+      handler State: Std.State.State[String] {
+        get: fn() -> String {
+          @$Cell.get[String](cell%5)
+        }
+        set: fn(x%6: String) -> () {
+          @$Cell.set[String](cell%5, x%6)
+        }
+        update: fn(x%7: fn(String) -> String ev) -> () {
+          @$Cell.set[String](cell%5, (x%7)(@$Cell.get[String](cell%5), provide(;)))
+        }
+      }
+    }
+    let ev%8: evidence = provide(ev%2; Std.State.State[String] = h%4)
+  } {
+    let value%9: String = (body%1)(ev%8)
+    (value%9, h%4.Std.State.State[String]#get())
+  }
 }
 
 fn both(ev%0: evidence) -> String {
@@ -86,6 +91,30 @@ fn both(ev%0: evidence) -> String {
 fn modify[Int](f%0: fn(Int) -> Int ev, ev%1: evidence) -> Int {
   let _%2: () = (use[Std.State.State[Int]](ev%1)).Std.State.State[Int]#update(f%0)
   (use[Std.State.State[Int]](ev%1)).Std.State.State[Int]#get()
+}
+
+fn Std.State.run[Int, Int, {}, {}](initial%0: Int, body%1: fn() -> Int ev) -> (Int, Int) {
+  with {
+    let arg%2: Int = initial%0
+    let h%3: handler Std.State.State[Int] = {
+      let cell%4: cell Int = @$Cell.new[Int](arg%2)
+      handler State: Std.State.State[Int] {
+        get: fn() -> Int {
+          @$Cell.get[Int](cell%4)
+        }
+        set: fn(x%5: Int) -> () {
+          @$Cell.set[Int](cell%4, x%5)
+        }
+        update: fn(x%6: fn(Int) -> Int ev) -> () {
+          @$Cell.set[Int](cell%4, (x%6)(@$Cell.get[Int](cell%4), provide(;)))
+        }
+      }
+    }
+    let ev%7: evidence = provide(; Std.State.State[Int] = h%3)
+  } {
+    let value%8: Int = (body%1)(ev%7)
+    (value%8, h%3.Std.State.State[Int]#get())
+  }
 }
 
 fn twice[String](f%0: fn(String) -> String ev, ev%1: evidence) -> String {

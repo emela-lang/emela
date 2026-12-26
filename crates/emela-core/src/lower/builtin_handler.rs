@@ -59,8 +59,12 @@ enum Builtin {
 
 impl Lowerer<'_> {
     /// How `dbg` shows a capability of `effect` (`EffectDef::display`): the built-in effects of
-    /// the built-in handlers of the bundled std.
+    /// the built-in handlers of the bundled std, and State (`lower/state.rs`).
     pub(super) fn capability_display(&self, effect: DefId) -> Option<&'static str> {
+        // An ordinary effect, but shown as those are (`[trait.builtin]`).
+        if self.is_state(effect) {
+            return Some("<state>");
+        }
         if !self.is_intrinsic_effect(effect) {
             return None;
         }
@@ -129,6 +133,9 @@ impl Lowerer<'_> {
         args: Vec<Expr>,
         shown: &str,
     ) -> Option<Expr> {
+        if self.is_state(handler) {
+            return self.state_handler(effect, args);
+        }
         let name = self.hir.defs[handler].name.to_string();
         let which = self.builtin_of(effect)?;
         let cell_ty = self.cell_ty(effect)?;
@@ -406,7 +413,13 @@ impl Lowerer<'_> {
 
     /// The lambda implementing an operation whose value is `value`. It suspends exactly when the
     /// value does.
-    fn op_lambda(&mut self, fails: bool, params: Vec<Local>, ret: TypeId, value: Expr) -> Expr {
+    pub(super) fn op_lambda(
+        &mut self,
+        fails: bool,
+        params: Vec<Local>,
+        ret: TypeId,
+        value: Expr,
+    ) -> Expr {
         let suspends = super::suspend::has_suspending_call(&value);
         let ty = self.module.func(FnType {
             params: params.iter().map(|&l| self.module.locals[l].ty).collect(),

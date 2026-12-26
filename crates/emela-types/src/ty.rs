@@ -503,6 +503,15 @@ impl Ty {
         }
     }
 
+    /// The type with [`Ty::Error`] in place of each type variable: for a type whose variables an
+    /// error was reported for, before it leaves the group of definitions they belong to.
+    pub(crate) fn vars_to_error(&self) -> Ty {
+        match self {
+            Ty::Var(_) => Ty::Error,
+            ty => ty.map_children(Ty::vars_to_error),
+        }
+    }
+
     /// Replaces the immediate child types with `f`, including types inside a function type's
     /// error set and type arguments of effect-set tags.
     pub fn map_children(&self, mut f: impl FnMut(&Ty) -> Ty) -> Ty {

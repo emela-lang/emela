@@ -77,7 +77,7 @@ fn main() {
 
 ## State
 
-`State[S]` is the effect for a mutable value; `State.run(initial, || body)` provides it and returns `(result, final_state)`.
+`State[S]` is the effect for a mutable value. The item `State(initial)` of a `with` opens a new one, and the body reads it with `get`. Without a name it provides `State[S]`; with a name (`with hits = State(0), misses = State(0)`) the name is its capability, passed to functions as `c: use State[Int]`. `State.run` is deprecated.
 
 ```emela
 import Std.State.{State}
@@ -90,28 +90,25 @@ fn bump() -> Int uses { State[Int] } {
 
 @test
 fn bumps_twice() {
-  (last, final) = State.run(0, || {
+  with State(0) {
     bump()
-    bump()
-  })
-  assert last == 2
-  assert final == 2
+    assert bump() == 2
+    state <- State[Int]
+    assert state.get() == 2
+  }
 }
 ```
 
-Handlers that keep data (`MemoryStore` above, `TestConsole`, `TestFileSystem`) require a `State`, so tests wrap the `with` in `State.run`:
+Handlers that keep data (`MemoryStore` above, `TestConsole`, `TestFileSystem`) require a `State`, so tests list an item `State(...)` in the same `with`:
 
 ```emela
 @test
 fn put_then_get() {
-  (got, _) = State.run(Map.empty(), || {
-    with MemoryStore {
-      store <- Store
-      store.put("a", "1")
-      store.get("a")
-    }
-  })
-  assert got == Some("1")
+  with State(Map.empty()), MemoryStore {
+    store <- Store
+    store.put("a", "1")
+    assert store.get("a") == Some("1")
+  }
 }
 ```
 

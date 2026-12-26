@@ -81,10 +81,13 @@ impl<'a> Lowerer<'a> {
         let outer = self.ev;
         let mut locals: Vec<Local> = Vec::with_capacity(hs.len());
         let mut binds = Vec::new();
-        // What the built-in handlers of this with make belongs to it (`Scheduler.with_begin`).
+        // What the built-in handlers of this with make belongs to it (`Scheduler.with_begin`),
+        // except a state, which no task waits for (`lower/state.rs`).
         if hs
             .iter()
-            .any(|(s, _)| matches!(s, Supplier::Handler(h) if self.is_builtin_handler(*h)))
+            .any(|(s, _)| {
+                matches!(s, Supplier::Handler(h) if self.is_builtin_handler(*h) && !self.is_state(*h))
+            })
         {
             let begin = self.scheduler_call("with_begin", Vec::new(), Vec::new());
             let ty = self.scheduler_ty("With");

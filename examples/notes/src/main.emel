@@ -39,20 +39,17 @@ fn main() {
 
 @test
 fn notes_are_appended() {
-  (n, TestFiles(files:, ..)) = State.run(TestFiles(files: [], directories: []), || {
-    with TestFileSystem {
-      note("monday", "a")
-      note("monday", "b")
-    }
-  })
-  assert n == 2
-  assert files == [("notes/monday.txt", "a\nb\n")]
+  with State(TestFiles(files: [], directories: [])), TestFileSystem {
+    note("monday", "a")
+    assert note("monday", "b") == 2
+    after <- State[TestFiles]
+    assert after.get().files == [("notes/monday.txt", "a\nb\n")]
+  }
 }
 
 @test
 fn missing_notes_are_reported() {
-  (text, _) = State.run(TestFiles(files: [], directories: []), || {
-    with TestFileSystem { show("sunday") }
-  })
-  assert text == "no notes in notes/sunday.txt"
+  with State(TestFiles(files: [], directories: [])), TestFileSystem {
+    assert show("sunday") == "no notes in notes/sunday.txt"
+  }
 }

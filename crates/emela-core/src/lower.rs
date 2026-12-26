@@ -50,6 +50,7 @@ mod local_fn;
 mod member;
 mod operators;
 mod place;
+mod state;
 mod suspend;
 mod traits;
 mod types;
@@ -543,125 +544,12 @@ enum Target {
         ty_args: Vec<TypeId>,
         call: Call,
     },
-    /// `State.run(initial, body)` (spec 8.8). A builtin handler provided by the runtime.
-    StateRun(Box<StateRun>),
     /// A concurrency operation that passes its arguments through (spec chapter 11, `fiber.rs`).
     Fiber(FiberOp),
     /// `tasks.start(f)` (`[task.group]`, `[task.background]`).
     Start(Box<StartCall>),
     /// `Exit.attempt(f)`（11.5）．
     Runtime(Box<RuntimeCall>),
-}
-
-/// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
-///
-/// Creates a cell holding the initial value (`$cellNew`), adds a handler value that reads and
-/// writes it to the evidence table under the key `State[S]`, calls body, and returns the pair of
-/// body's value and the final state. If body fails, the failure propagates as the call's failure
-/// and the state is discarded. If body suspends, so does the call; the state stays in the cell, so
-/// it carries over when body resumes.
-struct StateRun {
-    /// The IR effect of `State[S]`.
-    effect: EffectId,
-    /// Indices of the operations get, set and update in `EffectDef::ops`.
-    ops: [usize; 3],
-    /// The base evidence table for calling body (the current table).
-    base: Option<Expr>,
-    /// The mark of the body call.
-    call: Call,
-    /// The state type S.
-    state: TypeId,
-    /// The types of the operation implementations get, set and update.
-    op_tys: [TypeId; 3],
-    cell: Local,
-    handler: Local,
-    value: Local,
-    f: Local,
-    /// The body, bound at the type of the parameter if it is not a function, a lambda or a local.
-    /// Whether a call through a function value fails or suspends follows the type of the callee
-    /// after lowering (`mono`, `emela-lir`), and the type of an `if` or a `match` is that of one
-    /// branch (`ir::typing`), which may neither fail nor suspend while another one does. A call
-    /// is bound too, because inlining (`opt::reduce::delta`) can put an `if` in its place.
-    body: Local,
-    result: Local,
-}
-
-impl StateRun {
-    /// Builds the `State.run` expression from positional arguments (initial value, body).
-    fn apply(self, args: Vec<Expr>) -> Expr {
-        let [initial, body]: [Expr; 2] = args.try_into().expect("State.run takes two arguments");
-        let cell = || Expr::Var(self.cell);
-        let get = || Expr::Builtin {
-            op: Builtin::CellGet,
-            ty_args: vec![self.state],
-            args: vec![cell()],
-        };
-        let set = |value: Expr| Expr::Builtin {
-            op: Builtin::CellSet,
-            ty_args: vec![self.state],
-            args: vec![cell(), value],
-        };
-        let lambda = |params: Vec<Local>, ty: TypeId, body: Expr| Expr::Lambda {
-            params,
-            ty,
-            body: Box::new(body),
-            suspends: false,
-        };
-        // The function passed to update is pure (spec 8.8), so read, call and write happen in one
-        // step. Being a function value it takes the evidence table, which is empty for it.
-        let update = set(Expr::Call {
-            callee: Callee::Indirect(Box::new(Expr::Var(self.f))),
-            args: vec![get(), Expr::Lit(Lit::Unit)],
-            fails: false,
-            suspends: false,
-        });
-        let mut ops = vec![None, None, None];
-        let [get_ty, set_ty, update_ty] = self.op_tys;
-        ops[self.ops[0]] = Some(lambda(Vec::new(), get_ty, get()));
-        ops[self.ops[1]] = Some(lambda(vec![self.value], set_ty, set(Expr::Var(self.value))));
-        ops[self.ops[2]] = Some(lambda(vec![self.f], update_ty, update));
-        let handler = Expr::Handler {
-            name: "State".to_owned(),
-            effect: self.effect,
-            ops: ops
-                .into_iter()
-                .map(|o| o.expect("three operations"))
-                .collect(),
-        };
-        let mut lets = vec![(
-            self.cell,
-            Expr::Builtin {
-                op: Builtin::CellNew,
-                ty_args: vec![self.state],
-                args: vec![initial],
-            },
-        )];
-        let callee = match body {
-            Expr::Var(_) | Expr::Fn { .. } | Expr::Lambda { .. } => body,
-            chosen => {
-                lets.push((self.body, chosen));
-                Expr::Var(self.body)
-            }
-        };
-        let run = Expr::Call {
-            callee: Callee::Indirect(Box::new(callee)),
-            args: vec![Expr::Provide {
-                base: self.base.map(Box::new),
-                bindings: vec![(self.effect, Expr::Var(self.handler))],
-            }],
-            fails: self.call.fails,
-            suspends: self.call.suspends,
-        };
-        lets.extend([(self.handler, handler), (self.result, run)]);
-        let tuple = Expr::Tuple(vec![Expr::Var(self.result), get()]);
-        lets.into_iter()
-            .rev()
-            .fold(tuple, |body, (var, value)| Expr::Let {
-                var,
-                value: Box::new(value),
-                body: Box::new(body),
-            })
-    }
 }
 
 /// The mark of a call.
@@ -722,7 +610,6 @@ impl Target {
                 fails: call.fails,
                 suspends: call.suspends,
             },
-            Target::StateRun(run) => run.apply(args),
             Target::Fiber(op) => Expr::Fiber { op, args },
             Target::Start(start) => start.apply(args),
             Target::Runtime(call) => call.apply(args),

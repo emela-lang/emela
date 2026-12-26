@@ -7,13 +7,11 @@ import Std.Duration
 @test
 fn state_keeps_the_last_set() {
   Property.check(Gen.int_between(-1000, 1000), |n| {
-    (value, last) = State.run(0, || {
-      st <- State[Int]
+    with st = State(0) {
+      assert st.get() == 0
       st.set(n)
-      st.get()
-    })
-    assert value == n
-    assert last == n
+      assert st.get() == n
+    }
   })
 }
 

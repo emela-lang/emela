@@ -1577,6 +1577,11 @@ fn main() {
 }
 "#,
     ),
+    // `[effect.state]`: the built-in handler State in a with, in a layer and on the right of `by`.
+    (
+        "state_handler",
+        include_str!("../../emela-codegen-c/tests/programs/state_handler.emel"),
+    ),
     // `[effect.handler]`, `[effect.with]`, `[effect.layer]`, `[effect.label]`: handlers with type
     // parameters, copied for the type arguments of each item.
     (

@@ -30,7 +30,7 @@
 //!
 //! - `may_use_effect`: an effect operation through the evidence table (`use`, `provide`, `with`, a
 //!   handler value, an operation call), a write to stderr (`dbg`, `DebugPrint`) or a cell operation
-//!   (`State.run`).
+//!   (`State`).
 //! - `may_fail`: `fail`, a call whose `fails` flag is set, and a call of a function whose body may
 //!   fail. An `escape` whose arms contain a catch-all (`_` or a binding, without a guard) removes
 //!   the failures of its body.
@@ -740,7 +740,7 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
         // Writes to stderr (`dbg` and the print `dbg` becomes for a value shown through Show).
         Builtin::Dbg
             | Builtin::DebugPrint
-            // The cell of `State.run`: mutable state behind the handler.
+            // The cell of a State: mutable state behind the handler.
             | Builtin::CellNew
             | Builtin::CellGet
             | Builtin::CellSet
