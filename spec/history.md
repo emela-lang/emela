@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-26 (emela compiler, the stages of the compiler for build tools)
+
+- `[cmd]`, `[cmd.compiler]`, `[cmd.test.events]`, `[diag]`: Adds the command `emela compiler` for build tools. `check` only checks, and `emit` stops after it has written the output. Both write their result as one JSON object to standard output, and neither starts a C compiler, a JS host or wasmtime. ```sh emela compiler check emela compiler emit --target native --out-dir out emela compiler emit --tests --filter parse ``` Adopted in the proposal `compiler-command` (emela-lang/spec#41).
+
 ## 2026-12-26 (Generators, for, and handlers without resume)
 
 - `[diag.list]`, `[glossary.context]`, `[glossary.terms]`, `[grammar.lex]`, `[grammar.decl]`, `[grammar.expr]`, `[intro.premises]`, `[kw]`, `[kw.reserved]`, `[kw.future]`, `[kw.non-keyword]`, `[kw.annotation]`, `[module.resolution]`, `[fn.loop]`, `[error.defect]`, `[effect.decl]`, `[effect.use]`, `[effect.handler]`, `[effect.async]`, `[effect.host]`, `[type.rules]`, `[trait.builtin]`, `[task]`, `[task.group]`, `[ext.call]`, `[ext.c-host]`, `[dyn.suspend]`, `[dyn.memory]`, `[lib.layers]`, `[open.list]`, `[target.unspecified]`, `[target.js.abort]`, `[fmt.block]`, `[lsp.completion]`, `[lsp.code-action]`, `[cmd.test.outcome]`, `[api.std.generator]`, `[api.std.seq]`: A generator is a computation that produces values one at a time: it stops where it yields a value and is continued by `next`. It yields through a capability that it is given (`out.yield(x)`). A program uses generators through `for` and the functions of `Std.Seq`, or steps them with `next`. The implementation of a suspend fn operation returns its result as a value, and no longer receives `resume`. ```emel Adopted in the proposal `generator` (emela-lang/spec#60).

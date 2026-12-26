@@ -25,6 +25,7 @@ error[E2003]: duplicate module `Http.Client`
 ```
 
 - Diagnostics are written to standard error, separated by blank lines. A location is shown in a `╭─[ path:line:column ]` frame, and when the location is a whole file, in the single line `─[ path ]`.
+- Lines and columns are counted from 1. A column is counted in Unicode scalar values (code points), not in bytes or in UTF-16 code units. The same holds for every location that a command shows or returns, unless its section says otherwise.
 - A note is printed as `= note: ...`, and help as `= help: ...`.
 - The last line is `N errors`, or `N errors, M warnings` when there are also warnings (singular for a count of 1).
 - Color is used only when standard error is a terminal and the environment variable `NO_COLOR` is empty or unset.
