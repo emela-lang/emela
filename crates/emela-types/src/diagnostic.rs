@@ -356,9 +356,10 @@ pub enum DiagnosticKind {
         parens: bool,
     },
     /// An item of a `with` or a layer, or the right of `by`, written without the parentheses it
-    /// has to have (`[effect.with]`): W4101 until 0.30, and E4108 from 0.30. It is opened as with
-    /// `()`. `name` is what it opens (`FakeKv`, `AppBase`, `Files.Scratch`).
-    ItemWithoutParens { name: SmolStr },
+    /// has to have (E4108, `[effect.with]`). Checking goes on as if it had `()`. `name` is what it
+    /// opens (`FakeKv`, `AppBase`, `Files.Scratch`), and `kind` names what that is (`handler`,
+    /// `layer`, `handler member`).
+    ItemWithoutParens { name: SmolStr, kind: &'static str },
     /// E4007, spec 8.4. `errors` lists the errors the release can raise.
     ReleaseFails {
         handler: SmolStr,
@@ -719,7 +720,6 @@ impl DiagnosticKind {
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
-                | DiagnosticKind::ItemWithoutParens { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }
