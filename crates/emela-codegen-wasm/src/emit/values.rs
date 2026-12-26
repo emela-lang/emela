@@ -25,12 +25,15 @@
 //! - a parameter or result of a function whose wasm signature is reached through another calling
 //!   convention (an exported, external or const function, the entry, an error `show` function), or
 //!   the result of a suspending effect operation;
-//! - the result of a suspending function when it has more than one leaf: the trampoline reports it
-//!   through the runtime's one-word resume channel;
+//! - the result of a suspending function, or of a call that may suspend, when it has more than one
+//!   leaf: it is reported through the runtime's one-word resume channel;
 //! - an element of `Cell` (its content is one word and is excluded with the type it contains);
-//! - an argument of a builtin or a runtime operation (except `Array.set`, whose value is boxed),
-//!   and a function value passed to a fiber operation (its thunk passes the result as one word,
-//!   selected by representation).
+//! - an argument of a builtin or a runtime operation (except `Array.set` and `Array.fill`, whose
+//!   value is boxed), and a function value passed to a fiber operation (its thunk passes the result
+//!   as one word, selected by representation);
+//! - the result of a function value passed to an effect operation with type parameters of its own
+//!   (`start[A]` of `TaskGroup`): the operation's one implementation takes every `A` as a
+//!   reference.
 //!
 //! A type that is excluded, or that contains an excluded field, has no layout, and the emitter
 //! keeps its boxed representation everywhere. The exclusion is a whole-module property: a type is
@@ -55,7 +58,9 @@
 //! same function type. A suspending operation's *result* stays boxed, because it is delivered
 //! through the one-word resume channel (`perform_new`/`perform_end`). A function value passed to a
 //! fiber operation stays boxed with its parameters and result, because a fiber thunk calls it and
-//! carries one word (E1 step 4's documented limits).
+//! carries one word (E1 step 4's documented limits). So does the result of one passed to an
+//! operation with type parameters of its own, whose implementation calls it as a function that
+//! returns `Any`.
 //! No proposal is needed: `[target.unspecified]` leaves the memory representation of values to
 //! the implementation, and this changes only how many objects are allocated.
 //!
@@ -367,8 +372,9 @@ fn flat_function(m: &Module, id: FnId, f: &Function, roots: &FxHashSet<FnId>) ->
 
 /// The number of scalar leaves of `ty`'s layout, ignoring how the module uses it.
 ///
-/// Eligibility is a whole-module property, but the rule for a suspending function's result needs
-/// the shape of the type before the exclusion set is final. A type with no layout is `None`.
+/// Eligibility is a whole-module property, but the rules for the result of a suspending function
+/// and of a call that may suspend need the shape of the type before the exclusion set is final. A
+/// type with no layout is `None`.
 fn candidate_leaves(core: &emela_core::Module, ty: TypeId) -> Option<usize> {
     let mut probe = Values {
         core,
@@ -434,9 +440,24 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
             out.insert(f.ret);
         }
         for (_, stmt) in f.stmts.iter() {
-            let Stmt::Let { dst, value, .. } = stmt else {
+            let Stmt::Let {
+                dst,
+                value,
+                on_suspend,
+                ..
+            } = stmt
+            else {
                 continue;
             };
+            // The value of a call that may suspend comes back through the same one-word channel.
+            // The rules above cover the suspending functions and operations of the module. A call
+            // through a function value is marked by the type of that value, and the module may
+            // have no suspending function with its result.
+            if let (Some(d), Some(_)) = (dst, on_suspend)
+                && candidate_leaves(core, f.vars[*d].ty).is_some_and(|leaves| leaves > 1)
+            {
+                out.insert(f.vars[*d].ty);
+            }
             // A variable saved across a suspension is copied into consecutive frame slots, one per
             // scalar leaf (see `emit::suspend`), so its type may be held by value too.
             // A call returns its leaves when the callee's signature follows the layouts, so its
@@ -493,6 +514,11 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                         mark(a);
                     }
                 }
+                // The emitter boxes the value of `Array.fill`, so its type may stay by value.
+                Value::Builtin {
+                    op: Builtin::ArrayFill,
+                    ..
+                } => {}
                 // The `map_range` loop calls the closure with the signature of its layout and boxes
                 // the leaves it returns, so the element type may stay by value.
                 Value::Builtin {
@@ -511,6 +537,25 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
                     for a in args {
                         if let Operand::Var(v) = a {
                             mark_subtree(core, f.vars[*v].ty, &mut out);
+                        }
+                    }
+                }
+                // An operation with type parameters of its own (`start[A]` of TaskGroup) has one
+                // implementation, which calls the function it is given as one that returns `Any`:
+                // the signature of a boxed result, whatever `A` is. What the result contains may
+                // stay by value.
+                Value::Call {
+                    callee: Callee::Op { effect, op, .. },
+                    args,
+                    ..
+                } if core.effects[*effect].ops[*op].type_params > 0 => {
+                    for a in args {
+                        if let Operand::Var(v) = a {
+                            let ty = f.vars[*v].ty;
+                            out.insert(ty);
+                            if let Type::Fn(ft) = core.ty(ty) {
+                                out.insert(ft.ret);
+                            }
                         }
                     }
                 }
@@ -615,7 +660,7 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emela_core::{EnumDef, VariantDef};
+    use emela_core::{EffectDef, EnumDef, OpDef, VariantDef};
     use emela_lir::{Const, FnBuilder, Term, Value};
 
     /// The layouts of a module with one function, whose body `build` writes. The module is
@@ -772,6 +817,55 @@ mod tests {
             );
         });
         assert_eq!(values.index(rec), None);
+    }
+
+    /// Whether `Point` is held by value in a module that passes a function returning it, or a list
+    /// of it, to an operation with `type_params` type parameters of its own.
+    fn by_value_as_a_result_for_an_operation(type_params: usize, list: bool) -> bool {
+        let mut core = emela_core::Module::new();
+        let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
+        let result = if list { core.list(rec) } else { rec };
+        let task = core.fn_type(Vec::new(), result);
+        let a = core.type_param(0);
+        let param = if type_params == 0 {
+            task
+        } else {
+            core.fn_type(Vec::new(), a)
+        };
+        let start = OpDef {
+            type_params,
+            ..OpDef::new("start", vec![param], TypeId::UNIT)
+        };
+        let effect = core.add_effect(EffectDef::new("Group", vec![start]));
+        let group = core.handler(effect);
+        let values = values_of(core, |b| {
+            b.assign("p", rec, Value::Const(Const::Unit));
+            let handler = b.assign("h", group, Value::Const(Const::Unit));
+            let f = b.assign("f", task, Value::Const(Const::Unit));
+            b.let_(
+                None,
+                Value::Call {
+                    callee: Callee::Op {
+                        handler,
+                        effect,
+                        op: 0,
+                    },
+                    args: vec![Operand::Var(f)],
+                    suspends: false,
+                    on_fail: None,
+                },
+            );
+        });
+        values.index(rec).is_some()
+    }
+
+    #[test]
+    fn a_result_for_an_operation_with_type_parameters_keeps_the_box() {
+        // Its one implementation takes the result as a reference, whatever the type is.
+        assert!(by_value_as_a_result_for_an_operation(0, false));
+        assert!(!by_value_as_a_result_for_an_operation(1, false));
+        // A list is one already, whatever it holds.
+        assert!(by_value_as_a_result_for_an_operation(1, true));
     }
 
     #[test]

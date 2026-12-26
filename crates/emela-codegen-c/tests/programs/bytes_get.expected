@@ -1,0 +1,42 @@
+exit: 0
+--- stdout
+--- stderr
+[-1, -1, 0, 127, 128, 255, -1, -1]
+[-1, 194, 198, -1]
+[False, True, True, False]
+[0, 97, 99, 0]
+[-1, 0]
+[97, 97, 98, 98]
+98
+-7
+510
+[-1, 97, 98, 99, -1]
+[49, 50]
+(97, [98, 99])
+(0, [])
+[1, 98, 0]
+["a", "98", "none"]
+[294, -14]
+[1098, 5]
+(-3, -3)
+"no failure"
+(5, 5)
+[[Equal, Less, Less, Less, Less, Less, Less, Less], [Greater, Equal, Less, Less, Less, Less, Less, Less], [Greater, Greater, Equal, Less, Less, Less, Less, Less], [Greater, Greater, Greater, Equal, Less, Less, Less, Less], [Greater, Greater, Greater, Greater, Equal, Less, Less, Less], [Greater, Greater, Greater, Greater, Greater, Equal, Less, Less], [Greater, Greater, Greater, Greater, Greater, Greater, Equal, Less], [Greater, Greater, Greater, Greater, Greater, Greater, Greater, Equal]]
+"bytes"
+"index 1"
+"default 40"
+"after 1"
+99
+"bytes"
+"index 3"
+"default 40"
+"after 1"
+41
+"bytes"
+"index 2"
+"some 99"
+99
+"bytes"
+"index -5"
+"none -1"
+-1

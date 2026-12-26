@@ -13,6 +13,15 @@ impl Emitter<'_> {
         out.blank();
     }
 
+    /// The prototype of a thunk of `id`, in a profiling build only: the C compiler may inline the
+    /// function into its only caller, the thunk, so the thunk needs the symbol too. Nothing else
+    /// needs a prototype for it.
+    fn thunk_proto(&mut self, out: &mut Writer, id: FnId, role: &str, sig: &str) {
+        if self.symbols.is_some() {
+            self.labelled_proto(out, id, role, true, sig);
+        }
+    }
+
     /// The function the run calls for the entry `id` (main or a test function, which take no
     /// arguments): it calls it and returns its value as a word. `em_run` runs it as the root
     /// fiber (spec 14.5) and drops the value. A value held by value is boxed: `em_run` knows a
@@ -34,7 +43,9 @@ impl Emitter<'_> {
         };
         let thunk = format!("{name}_entry");
         let no_args: [&str; 0] = [];
-        out.static_func(&signature("em_word", &thunk, no_args), |w| {
+        let sig = signature("em_word", &thunk, no_args);
+        self.thunk_proto(out, id, "entry", &sig);
+        out.static_func(&sig, |w| {
             w.decl("em_word", "w", None);
             w.assign("w.l", "0");
             let entry = call(&name, no_args);
@@ -106,7 +117,9 @@ impl Emitter<'_> {
             let ret = CTy::Scalar(self.repr(f.ret));
             let ret_c = cty(ret.repr());
             let no_args: [&str; 0] = [];
-            out.static_func(&signature("em_word", &thunk, no_args), |w| {
+            let sig = signature("em_word", &thunk, no_args);
+            self.thunk_proto(out, *id, "xthunk", &sig);
+            out.static_func(&sig, |w| {
                 w.decl("em_word", "w", None);
                 w.assign("w.l", "0");
                 let mut args = Vec::new();
@@ -255,9 +268,13 @@ impl Emitter<'_> {
             .iter()
             .map(|(_, id)| self.entry_thunk(out, *id))
             .collect();
+        let profiling = self.symbols.is_some();
         // The arguments that the test runner passes are not the program's: `Args` returns `[]`
         // under `emela test` (`[cmd.test.output]`).
         Self::main_func(out, "(void)argc; (void)argv; em_start(0, NULL)", |w| {
+            if profiling {
+                w.stmt("em_test_start()");
+            }
             for ((name, _), (thunk, ret)) in tests.iter().zip(thunks) {
                 w.stmt(&call("em_run", [thunk.as_str(), repr_code_of(ret)]));
                 w.stmt(&call(

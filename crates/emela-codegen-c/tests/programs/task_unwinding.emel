@@ -55,7 +55,7 @@ effect Slow {
 ## unwound too (spec 12.2, the JS runtime's `onDrop`).
 handler Slowly: Slow {
   suspend fn slow(n, resume) {
-    with SlowRes {
+    with SlowRes() {
       spin(n)
       print("impl resumes #{n}")
       resume(n)
@@ -83,9 +83,9 @@ fn deep(n: Int) -> Int uses { Tick } {
 fn main() -> () uses { Async } {
   with Ticks {
     # Ending the with of a group interrupts its tasks; the release waits for their releases.
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       tasks.start(|| {
-        with SlowRes {
+        with SlowRes() {
           spin(100000)
         }
       })
@@ -94,10 +94,10 @@ fn main() -> () uses { Async } {
     }
     print("interrupted")
     bad = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| {
           Exit.attempt(|| {
-            with BadRes {
+            with BadRes() {
               spin(100000)
             }
           }) match {
@@ -111,8 +111,8 @@ fn main() -> () uses { Async } {
     })
     print("bad #{show(bad)}")
     with Slowly {
-      with tasks = Task.Group {
-        with stop = Task.Group {
+      with tasks = Task.Group() {
+        with stop = Task.Group() {
           stop.start(|| (use Slow).slow(100000))
           spin(1500)
         }

@@ -124,6 +124,42 @@ fn main() {
     );
 }
 
+/// `main` has no evidence table and passes `()`. The `with` in the lambda extends the empty table, not
+/// `()`, which is none (`emela_core::verify`).
+#[test]
+fn a_with_in_the_lambda_extends_the_empty_table() {
+    let files = [(
+        "main.emel",
+        "\
+effect Add {
+  fn add(n: Int) -> Int
+}
+
+handler AddOne: Add {
+  fn add(n) { n + 1 }
+}
+
+fn inc(n: Int) -> Int uses { Add } {
+  a <- Add
+  a.add(n)
+}
+
+fn main() {
+  f = |x| with AddOne { inc(x) }
+  dbg(f(1))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_rules(&files, beta_only());
+    assert!(stats.beta > 0, "{stats:?}");
+    let ir = dump(&m);
+    let main = body_of(&ir, "main");
+    assert!(
+        main.contains("provide(;") && !main.contains("provide(()"),
+        "the table has no base:\n{main}"
+    );
+}
+
 /// Two uses of the local: expanding one call would leave the lambda behind and grow the code, so
 /// the whole `let` is left alone.
 #[test]

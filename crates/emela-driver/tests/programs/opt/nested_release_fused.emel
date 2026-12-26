@@ -40,8 +40,8 @@ fn sum_range(n: Int) -> Int uses { Log } {
 }
 
 fn main() {
-  with Outer {
-    with Inner {
+  with Outer() {
+    with Inner() {
       dbg(sum_range(4))
       (use Log).log("tail")
     }

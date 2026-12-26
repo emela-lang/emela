@@ -255,6 +255,12 @@ impl Emitter<'_> {
                     RuntimeOp::Unhold => call("em_unhold", [""; 0]),
                     RuntimeOp::Yield => call("em_yield", ["false"]),
                     RuntimeOp::YieldPerform => call("em_yield", ["true"]),
+                    RuntimeOp::ArrayOwn => call("em_array_own", &a[..1]),
+                    RuntimeOp::ArrayNew => {
+                        let desc = self.array_of(dst.map(|d| f.vars[d].ty));
+                        let count = call("em_range_size", &a[..2]);
+                        call("em_array_new", [count, desc])
+                    }
                 };
                 Self::assign(cx, dst, &e);
             }

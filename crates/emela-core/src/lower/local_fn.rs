@@ -21,12 +21,14 @@
 //! definition is still the current one, so type variables generalized there become the same
 //! `Type::Param`s. Each copy of the enclosing function (suspending copies) lifts its own.
 
+use std::sync::Arc;
+
 use emela_resolve::hir::{DefKind, ExprId, ExprKind, Item, LocalFn, LocalId, Res};
 use emela_types::Ty;
 use rustc_hash::FxHashSet;
 
 use super::{Call, Lowerer, Target};
-use crate::ir::{Callee, Expr, FnId, Local, SetSummary, Type, TypeId};
+use crate::ir::{Callee, Expr, FnId, Local, Origin, SetSummary, Type, TypeId};
 
 /// A local fn lifted to a function of the module ([`Lowerer::local_fns`]).
 #[derive(Debug, Clone)]
@@ -72,6 +74,14 @@ impl Lowerer<'_> {
         };
         let name = self.lifted_name(&self.hir.locals[f.local].name);
         let id = self.module.declare(&name, false);
+        let location = self.source_line(f.span);
+        let origin = self.fn_origin.as_ref().map(|outer| {
+            Arc::new(Origin {
+                path: format!("{}.{}", outer.path, self.hir.locals[f.local].name),
+                location,
+            })
+        });
+        self.module.functions[id].origin = origin.clone();
         self.module.functions[id].suspends = call.suspends;
         self.local_fns.insert(
             f.local,
@@ -100,6 +110,7 @@ impl Lowerer<'_> {
         params.extend(f.sig.params.iter().map(|p| self.local(p.local)));
         let outer_ev = self.ev;
         let outer_name = std::mem::replace(&mut self.fn_name, name);
+        let outer_origin = std::mem::replace(&mut self.fn_origin, origin);
         let body = if takes_ev {
             let p = self.ev_local();
             params.push(p);
@@ -111,6 +122,7 @@ impl Lowerer<'_> {
             self.expr(f.body)
         };
         self.fn_name = outer_name;
+        self.fn_origin = outer_origin;
         self.ev = outer_ev;
         self.bound = outer_bound;
         for (l, outer) in outer_locals {

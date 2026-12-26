@@ -102,7 +102,7 @@ fn main() {
   with c = Memory[Int](initial: 2, show: Int.to_string) {
     c.write(c.read() + 1)
   }
-  with Both { print("both #{ints()} #{names()}") }
+  with Both() { print("both #{ints()} #{names()}") }
   (found, saved) = State.run([], || with InMemoryRepo { repo_test() })
   print("found #{found}, saved #{List.length(saved)}")
   (n, _) = State.run(5, || with Hits by Pass { hits() })

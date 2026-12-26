@@ -481,12 +481,13 @@ impl<'a> Resolver<'a> {
             .find(|&d| self.program.defs[d].name == name)
     }
 
-    /// The names of the variants of the enum `owner`, for a suggestion.
-    pub(crate) fn variant_names(&self, owner: DefId) -> Vec<SmolStr> {
+    /// The names of the variants of the enum `owner` that `from` sees, for a suggestion.
+    pub(crate) fn variant_names(&self, owner: DefId, from: ModuleId) -> Vec<SmolStr> {
         self.variants
             .get(&owner)
             .into_iter()
             .flatten()
+            .filter(|&&d| !self.program.hides_experimental(from, d))
             .map(|&d| self.program.defs[d].name.clone())
             .collect()
     }
@@ -828,7 +829,10 @@ impl<'a> Resolver<'a> {
             }
         }
         if found.is_empty() {
-            let suggestion = best_match(&name, self.exported_names(target));
+            let names = NAMESPACES
+                .iter()
+                .flat_map(|&ns| self.declared_names(target, ns, module));
+            let suggestion = best_match(&name, names);
             self.error(
                 module,
                 range,
@@ -871,17 +875,17 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    fn exported_names(&self, module: ModuleId) -> Vec<&SmolStr> {
-        let scope = &self.scopes[module];
-        NAMESPACES
+    /// The names in `ns` that `target` declares itself and `from` sees, for a suggestion.
+    fn declared_names(
+        &self,
+        target: ModuleId,
+        ns: Ns,
+        from: ModuleId,
+    ) -> impl Iterator<Item = &SmolStr> {
+        self.scopes[target].names[ns as usize]
             .iter()
-            .flat_map(|&ns| {
-                scope.names[ns as usize]
-                    .iter()
-                    .filter(|(_, e)| !e.imported)
-                    .map(|(n, _)| n)
-            })
-            .collect()
+            .filter(move |(_, e)| !e.imported && !self.program.hides_experimental(from, e.target))
+            .map(|(n, _)| n)
     }
 
     /// Declares the External of every module (`[effect.external]`). It is not put in the scope of
@@ -987,11 +991,16 @@ impl<'a> Resolver<'a> {
         traits
     }
 
-    /// "Did you mean" candidates: names in the module's namespaces and the Prelude.
+    /// "Did you mean" candidates: names in the module's namespaces, and those of the Prelude that
+    /// the module sees.
     pub(crate) fn candidates(&self, module: ModuleId, ns: Ns) -> Vec<SmolStr> {
+        let prelude = self.prelude[ns as usize]
+            .iter()
+            .filter(|&(_, &def)| !self.program.hides_experimental(module, def))
+            .map(|(name, _)| name);
         self.scopes[module]
             .names(ns)
-            .chain(self.prelude[ns as usize].keys())
+            .chain(prelude)
             .cloned()
             .collect()
     }
@@ -1166,9 +1175,7 @@ impl<'a> Resolver<'a> {
                         if self.variant_of_hidden_enum(module, &left, &owner, ns, name, range) {
                             return None;
                         }
-                        let candidates: Vec<SmolStr> =
-                            self.scopes[target].names(ns).cloned().collect();
-                        let suggestion = best_match(name, &candidates);
+                        let suggestion = best_match(name, self.declared_names(target, ns, module));
                         self.error(
                             module,
                             range,

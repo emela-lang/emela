@@ -64,12 +64,12 @@ fn main() {
   # Debug falls back to the Log provided by PrintLog.
   with PrintLog, Audit by AuditLog { c() }
   # Debug plugged explicitly; Audit merged back into Log.
-  with PrintLog, Audit by Log, Debug by Tagged { c() }
+  with PrintLog, Audit by Log, Debug by Tagged() { c() }
   with PrintLog, AuditA by AuditLog, AuditB by Log { f() }
   with PrintLog, Audit by AuditLog { direct() }
   # The innermost Log is the fallback of Debug.
   with PrintLog, Audit by AuditLog {
-    with Tagged { c() }
+    with Tagged() { c() }
   }
   # Each State.run provides a State[Int]; plugging it into a label keeps the two apart.
   (_, misses) = State.run(0, || {

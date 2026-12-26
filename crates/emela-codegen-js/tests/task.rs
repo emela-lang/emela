@@ -410,7 +410,7 @@ impl Kit {
         fail(ctor(self.oops, vec![]))
     }
 
-    /// `with s = Task.Group { body }`: the run-time scope of a group.
+    /// `with s = Task.Group() { body }`: the run-time scope of a group.
     fn scope(&self, s: Local, fails: bool, body: Expr) -> Expr {
         let ty = self.scope_body_ty[usize::from(fails)];
         fiber(

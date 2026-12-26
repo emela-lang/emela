@@ -1,0 +1,112 @@
+# The other half of `split_vars_fused`: the same folds, with the value in a list of one.
+import Std.Array.{Array}
+
+type Pt(x: Float, y: Float)
+
+enum Reading { Count(n: Int, on: Bool), Level(at: Float) }
+
+error Full(at: Int)
+
+fn number(text: String) -> Float {
+  Float.parse(text) escape {
+    ParseError(_) -> 0.0
+  }
+}
+fn one[A](xs: List[A], other: A) -> A {
+  xs match {
+    [x, ..] -> x
+    []      -> other
+  }
+}
+fn lowest(xs: Array[Float]) -> Option[(Int, Float)] {
+  held = Array.fold(List.range(0, Array.size(xs)) |> Array.from_list, [None], |held, i| {
+    best = one(held, None)
+    x = Array.get(xs, i) |> Option.or(0.0)
+    [
+      best match {
+        None -> Some((i, x))
+        Some(pair) -> {
+          (at, low) = pair
+          if x < low { Some((i, x)) } else { Some((at, low)) }
+        }
+      },
+    ]
+  })
+  one(held, None)
+}
+fn guarded(ps: Array[Pt]) -> Option[(Pt, Float)] {
+  held = Array.fold(ps, [None], |held, p| {
+    best = one(held, None)
+    d = p.x * p.x + p.y * p.y
+    [
+      best match {
+        Some((_, low)) where low <= d -> best
+        _                             -> Some((p, d))
+      },
+    ]
+  })
+  one(held, None)
+}
+fn restarts(xs: Array[Int]) -> Option[Int] {
+  held = Array.fold(xs, [Some(10)], |held, x| {
+    acc = one(held, None)
+    [
+      acc match {
+        Some(n) where n > 12 -> None
+        Some(n)              -> Some(dbg(n + x))
+        other                -> if x > 1 { Some(x) } else { other }
+      },
+    ]
+  })
+  one(held, None)
+}
+fn reading(xs: Array[Int]) -> Reading {
+  held = Array.fold(xs, [Count(n: 0, on: False)], |held, x| {
+    acc = one(held, Level(at: 0.0))
+    [
+      acc match {
+        Count(n, on) -> if n > 3 {
+          Level(at: Float.from_int(n) * -0.5)
+        } else {
+          Count(n: n + x, on: !on)
+        }
+        Level(at) -> if at < -4.0 { Count(n: x, on: True) } else { Level(at: at - 1.0) }
+      },
+    ]
+  })
+  one(held, Level(at: 0.0))
+}
+fn until_full(xs: Array[Int]) -> Option[Int] fails Full {
+  held = Array.fold(xs, [None], |held, x| {
+    acc = one(held, None)
+    [
+      acc match {
+        None    -> Some(x)
+        Some(n) -> if n > 5 { fail Full(at: n) } else { Some(n + x) }
+      },
+    ]
+  })
+  one(held, None)
+}
+fn main() {
+  xs = Array.from_list([number("2.5"), number("NaN"), number("-0.0"), number("0.0"), number("7.0")])
+  dbg(lowest(xs))
+  dbg(lowest(Array.from_list([number("NaN"), number("1.0")])))
+  dbg(lowest(Array.from_list([])))
+  dbg(
+    guarded(
+      Array.from_list(
+        [Pt(x: number("2.0"), y: 1.0), Pt(x: 1.0, y: number("-0.0")), Pt(x: 0.0, y: 1.0)],
+      ),
+    ),
+  )
+  dbg(guarded(Array.from_list([])))
+  ns = Array.from_list([dbg(1), 2, 0, 3, 1, 4])
+  dbg(restarts(ns))
+  dbg(restarts(Array.from_list([])))
+  dbg(reading(ns))
+  dbg(reading(Array.append(ns, ns)))
+  dbg(until_full(Array.from_list([dbg(1), 2])) escape { Full(at: n) -> Some(-n) })
+  dbg(until_full(ns) escape { Full(at: n) -> Some(-n) })
+  ()
+}

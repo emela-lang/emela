@@ -18,8 +18,8 @@
 //!                operation, a call that may fail or suspend, an external function, `dbg`,
 //!                `inspect`, `panic`, `todo`, an assertion, a builtin it does not implement, a
 //!                division by zero, an index out of bounds, a match no arm takes). The evaluation
-//!                of one module takes at most FUEL steps in all, where a copy of an array
-//!                counts by its length.
+//!                of one module takes at most FUEL steps in all, where a copy of an array and
+//!                an `Array.fill` count by their length.
 //! Postconditions: the replaced expression is a literal, a tuple, a constructor or a list
 //!                 literal of at most MAX_NODES nodes, of the replaced expression's type. A binding
 //!                 is removed only when its value was evaluated so and it has no read left.
@@ -70,6 +70,9 @@ pub const MAX_NODES: usize = 4096;
 /// The longest array the interpreter makes from a range. The length of a range is a number, not
 /// something the program wrote out, so the work it asks for is bounded here.
 const MAX_RANGE: i32 = MAX_NODES as i32;
+/// The steps that each element of an `Array.fill` takes. Nothing is computed for it, so they are
+/// for its memory: all of FUEL makes arrays of a few hundred megabytes.
+const FILLED: u64 = 12;
 /// The most results remembered in the evaluation of one expression.
 const MAX_MEMO: usize = 4_000_000;
 /// The deepest nesting of evaluations, which bounds the interpreter's stack. A debug build's
@@ -691,6 +694,13 @@ impl<'a> Interp<'a> {
             }
             (ArrayFromList, [l]) => Ok(V::Arr(Rc::new(list_vec(l)?))),
             (ArrayToList, [V::Arr(a)]) => Ok(vec_list(a)),
+            // One that is too long for the fuel takes none, as nothing was done for it.
+            (ArrayFill, [v, V::Int(n)]) => {
+                let n = u32::try_from(*n).unwrap_or(0);
+                let steps = u64::from(n) * FILLED;
+                self.fuel = self.fuel.checked_sub(steps).ok_or(Stop::Bail)?;
+                Ok(V::Arr(Rc::new(vec![v.clone(); n as usize])))
+            }
             (ArraySize, [V::Arr(a)]) => Ok(V::Int(i32::try_from(a.len()).map_err(|_| Stop::Bail)?)),
             (ArrayGet, [V::Arr(a), V::Int(i)]) => {
                 match usize::try_from(*i).ok().and_then(|i| a.get(i)) {

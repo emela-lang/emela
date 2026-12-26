@@ -90,6 +90,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::MapMap => laws.map_map = true,
         LawId::FoldMap => laws.fold_map = true,
         LawId::FilterMap => laws.filter_map = true,
@@ -105,6 +107,7 @@ fn only(id: LawId) -> Laws {
         LawId::RangeMap => laws.range_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }

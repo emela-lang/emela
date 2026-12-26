@@ -1435,15 +1435,19 @@ function $eq(a, b) {
 
 // Strings are ordered lexicographically by code point. Returns a negative number, 0, or a positive number.
 function $scmp(a, b) {
-  const xs = a[Symbol.iterator]();
-  const ys = b[Symbol.iterator]();
-  for (;;) {
-    const x = xs.next();
-    const y = ys.next();
-    if (x.done || y.done) return (x.done ? 0 : 1) - (y.done ? 0 : 1);
-    const d = x.value.codePointAt(0) - y.value.codePointAt(0);
-    if (d !== 0) return d;
+  if (a === b) return 0;
+  const n = a.length < b.length ? a.length : b.length;
+  for (let i = 0; i < n; i++) {
+    let x = a.charCodeAt(i);
+    let y = b.charCodeAt(i);
+    if (x !== y) {
+      // Well-formed UTF-16: shift surrogates above U+E000..U+FFFF to match code point order.
+      if (x >= 0xd800) x = x < 0xe000 ? x + 0x2000 : x - 0x0800;
+      if (y >= 0xd800) y = y < 0xe000 ? y + 0x2000 : y - 0x0800;
+      return x - y;
+    }
   }
+  return a.length - b.length;
 }
 
 // The Prelude's `todo()`.
@@ -1776,6 +1780,12 @@ function $bytesGet(b, i) {
   return i >= 0 && i < b.length ? { $tag: 0, $0: b[i] } : $None;
 }
 
+// The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`: `d` has already been
+// evaluated. One comparison tests both ends: `>>> 0` makes a negative `i` larger than any size.
+function $bytesGetOr(b, i, d) {
+  return (i >>> 0) < b.length ? b[i] : d;
+}
+
 // Both ends are clamped to 0 to the size; empty if `from` is not less than `to`.
 function $bytesSlice(b, from, to) {
   const f = Math.min(Math.max(from, 0), b.length);
@@ -1848,6 +1858,14 @@ function $hostUint64(v, message) {
 function $arrayFromList(xs) {
   const out = [];
   for (let p = xs; p !== null; p = p.t) out.push(p.h);
+  return out;
+}
+
+// By `push`, as V8 looks for a hole at each read of an array that `new Array(n)` made, even a full
+// one.
+function $arrayFill(value, count) {
+  const out = [];
+  for (let i = 0; i < count; i++) out.push(value);
   return out;
 }
 

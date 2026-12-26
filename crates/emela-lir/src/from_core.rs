@@ -115,7 +115,8 @@ pub fn from_core(mut core: emela_core::Module) -> Result<Module, Vec<FromCoreErr
     }
     let ids: Vec<emela_core::FnId> = sh.core.functions.iter().map(|(id, _)| id).collect();
     for (i, id) in ids.into_iter().enumerate() {
-        let f = Lower::function(&mut sh, id, &bodies[i]);
+        let mut f = Lower::function(&mut sh, id, &bodies[i]);
+        f.origin = sh.core.functions[id].origin.clone();
         let target = sh.fn_map[i];
         sh.functions[target] = f;
     }

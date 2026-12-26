@@ -320,6 +320,7 @@ fn builtin_schemes() {
     assert_eq!(Builtin::Int64FromInt.info().path(), "Int64.from_int");
     assert_eq!(show(Builtin::BytesSize), "fn(Bytes) -> Int");
     assert_eq!(show(Builtin::ArrayFromList), "∀ A. fn(List[A]) -> Array[A]");
+    assert_eq!(show(Builtin::ArrayFill), "∀ A. fn(A, Int) -> Array[A]");
     assert_eq!(
         show(Builtin::ArraySet),
         "∀ A. fn(Array[A], Int, A) -> Array[A]"

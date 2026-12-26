@@ -1080,6 +1080,11 @@ impl BodyInfer<'_> {
         let handler = crate::decl::layer::layer_member_as_written(program, layer, member);
         LayerArg {
             layer: program.defs[layer].name.clone(),
+            layer_item: crate::decl::layer::item_as_opened(
+                program,
+                layer,
+                &program.defs[layer].name,
+            ),
             handler: if handler.is_empty() {
                 SmolStr::new("?")
             } else {

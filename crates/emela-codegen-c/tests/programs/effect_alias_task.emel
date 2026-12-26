@@ -18,7 +18,7 @@ handler Shout: Greeter {
 
 fn main() -> () uses { Async } {
   with Shout {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       with Plain {
         g <- Greeter
         h = || g.greet("alias")
@@ -32,9 +32,9 @@ fn main() -> () uses { Async } {
     }
     # A task of an outer group, given a closure made in a `with` inside an inner group.
     # A bound group provides nothing by name, so `outer` starts into the outer group even inside it.
-    with Task.Group {
+    with Task.Group() {
       outer <- TaskGroup
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         with Plain {
           g <- Greeter
           h = || g.greet("outer child")

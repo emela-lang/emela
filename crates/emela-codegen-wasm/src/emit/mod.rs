@@ -490,11 +490,13 @@ impl<'m> Builder<'m> {
             matches!(
                 op,
                 Builtin::ArrayFromList
+                    | Builtin::ArrayFill
                     | Builtin::ArrayToList
                     | Builtin::ArraySize
                     | Builtin::ArrayGet
                     | Builtin::ArrayGetOr
                     | Builtin::ArrayLoadUnchecked
+                    | Builtin::ArrayStoreUnchecked
                     | Builtin::ArraySet
                     | Builtin::ArraySlice
                     | Builtin::ArrayConcat

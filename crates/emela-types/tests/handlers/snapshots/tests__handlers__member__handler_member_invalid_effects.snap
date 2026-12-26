@@ -5,7 +5,7 @@ expression: "render_bodies(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Sema
 use_bad: fn() -> () uses { Bad }
   a: {unknown}
   x: use Log
-`Audit` HandlerOfLabel { handler: "OpenAudit", label: "Audit", base: "Log", owner: Some("Bad") }
+`Audit` HandlerOfLabel { handler: "OpenAudit", item: "Bad.OpenAudit(...)", label: "Audit", base: "Log", owner: Some("Bad") }
 `Async` HostEffectHandler { handler: "OpenAsync", effect: "Async", is_member: true }
 `ProcessHost` HostEffectHandler { handler: "OpenHost", effect: "ProcessHost", is_member: true }
 `External` HostEffectHandler { handler: "OpenExt", effect: "External", is_member: true }
@@ -18,5 +18,5 @@ use_bad: fn() -> () uses { Bad }
 `State[String]` SharedOperationName { handler: "OpenStates", op: "get", first: "State", second: "State", is_member: true }
 `State[String]` SharedOperationName { handler: "OpenStates", op: "set", first: "State", second: "State", is_member: true }
 `State[String]` SharedOperationName { handler: "OpenStates", op: "update", first: "State", second: "State", is_member: true }
-`Audit` HandlerOfLabel { handler: "OpenMix", label: "Audit", base: "Log", owner: Some("Bad") }
-`Audit` HandlerOfLabel { handler: "OpenAudit", label: "Audit", base: "Log", owner: Some("OnlyAudit") }
+`Audit` HandlerOfLabel { handler: "OpenMix", item: "Bad.OpenMix(...)", label: "Audit", base: "Log", owner: Some("Bad") }
+`Audit` HandlerOfLabel { handler: "OpenAudit", item: "OnlyAudit.OpenAudit(...)", label: "Audit", base: "Log", owner: Some("OnlyAudit") }

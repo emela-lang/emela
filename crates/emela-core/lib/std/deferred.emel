@@ -3,7 +3,7 @@
 #
 # `with d = Deferred` makes an empty box, and `d` is its capability:
 #
-#   with ready = Deferred, tasks = Task.Group {
+#   with ready = Deferred(), tasks = Task.Group() {
 #     tasks.start(|| serve(ready))
 #     port = ready.await()
 #   }

@@ -18,6 +18,7 @@ mod ide;
 mod js_host;
 mod output;
 mod pipeline;
+mod profile;
 mod project;
 mod run;
 mod source;
@@ -71,6 +72,7 @@ pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
     Runner, build, bundled_path, check, run,
 };
+pub use profile::{PROFILE_FILE, Profiler, SYMBOLS_FILE};
 pub use project::pome::project_dependencies;
 pub use project::{
     DOC_OUT_DIR, Dependencies, DependencyPome, DependencyRef, ENTRY_FILE, Input, JS_OUT_DIR,

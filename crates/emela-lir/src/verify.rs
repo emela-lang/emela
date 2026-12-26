@@ -871,6 +871,10 @@ impl Checker<'_> {
                 let defined = match op {
                     crate::PrimOp::Not => *ty == crate::PrimTy::I32,
                     _ if op.is_comparison() => true,
+                    // The exact result of a division is not what `Pos` promises.
+                    crate::PrimOp::Div | crate::PrimOp::Rem | crate::PrimOp::Neg => {
+                        !matches!(ty, crate::PrimTy::String | crate::PrimTy::Pos)
+                    }
                     _ => *ty != crate::PrimTy::String,
                 };
                 if !defined {

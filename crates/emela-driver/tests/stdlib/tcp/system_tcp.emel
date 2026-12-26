@@ -60,7 +60,7 @@ fn read_all(conn: Connection) -> String fails ConnectionClosed | TcpFailure uses
 
 @test
 fn writes_and_reads() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     send(conn, "ping")
@@ -71,7 +71,7 @@ fn writes_and_reads() {
 
 @test
 fn read_returns_at_most_max_bytes() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("localhost", ECHO)
     send(conn, "abcdef")
@@ -84,7 +84,7 @@ fn read_returns_at_most_max_bytes() {
 
 @test
 fn read_returns_none_at_the_end_of_the_stream() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", HELLO)
     assert read_all(conn) == "hello"
@@ -94,7 +94,7 @@ fn read_returns_none_at_the_end_of_the_stream() {
 
 @test
 fn read_exact_reads_across_pieces() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", SPLIT)
     assert text(Tcp.read_exact(conn, 0)) == ""
@@ -111,7 +111,7 @@ fn read_exact_reads_across_pieces() {
 
 @test
 fn read_and_write_on_a_closed_connection_fail() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     tcp.close(conn)
@@ -135,7 +135,7 @@ fn read_and_write_on_a_closed_connection_fail() {
 
 @test
 fn connect_fails_by_kind() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     refused = {
       tcp.connect("127.0.0.1", REFUSED)
@@ -170,11 +170,11 @@ fn connect_fails_by_kind() {
 
 @test
 fn the_release_closes_open_connections() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     tcp.connect("127.0.0.1", WATCH)
   }
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", WATCH)
     assert text(Tcp.read_exact(conn, 6)) == "closed"
@@ -183,7 +183,7 @@ fn the_release_closes_open_connections() {
 
 @test
 fn process_provides_tcp() {
-  with Process {
+  with Process() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     send(conn, "p")
@@ -193,7 +193,7 @@ fn process_provides_tcp() {
 
 @test
 fn a_read_and_a_write_run_at_once() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     (got, _) = Task.both(|| text(Tcp.read_exact(conn, 3)), || send(conn, "abc"))
@@ -203,7 +203,7 @@ fn a_read_and_a_write_run_at_once() {
 
 @test
 fn an_interrupted_read_leaves_the_connection_open() {
-  with SystemTcp, SystemClock {
+  with SystemTcp(), SystemClock {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     assert Task.timeout(50, || tcp.read(conn, 10)) == None
@@ -233,7 +233,7 @@ fn tls_outcome(server_name: String, verify: Verify) -> String
 
 @test
 fn upgrade_tls_verifies_as_asked() {
-  with SystemTcp {
+  with SystemTcp() {
     assert tls_outcome("localhost", VERIFY_FULL) == "TlsFailure"
     assert tls_outcome("localhost", Full(roots: Pem(text: CERT))) == "secret"
     assert tls_outcome("127.0.0.1", Full(roots: Pem(text: CERT))) == "secret"
@@ -247,7 +247,7 @@ fn upgrade_tls_verifies_as_asked() {
 
 @test
 fn a_failed_upgrade_closes_the_connection() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", TLS)
     failed = {
@@ -269,7 +269,7 @@ fn a_failed_upgrade_closes_the_connection() {
 
 @test
 fn upgrade_tls_refuses_bytes_that_arrived_before_it() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", EARLY)
     send(conn, "?")
@@ -289,7 +289,7 @@ fn upgrade_tls_refuses_bytes_that_arrived_before_it() {
 
 @test
 fn defect_read_max() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     tcp.read(conn, 0)
@@ -298,7 +298,7 @@ fn defect_read_max() {
 
 @test
 fn defect_read_exact_negative() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     Tcp.read_exact(conn, -1)
@@ -307,11 +307,11 @@ fn defect_read_exact_negative() {
 
 @test
 fn defect_outside_the_with() {
-  conn = with SystemTcp {
+  conn = with SystemTcp() {
     tcp <- Tcp
     tcp.connect("127.0.0.1", ECHO)
   }
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     tcp.close(conn)
   }
@@ -319,10 +319,10 @@ fn defect_outside_the_with() {
 
 @test
 fn defect_another_handler() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
-    with SystemTcp {
+    with SystemTcp() {
       inner <- Tcp
       inner.read(conn, 1)
     }
@@ -331,7 +331,7 @@ fn defect_another_handler() {
 
 @test
 fn defect_two_reads() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     Task.both(|| tcp.read(conn, 1), || tcp.read(conn, 1))
@@ -340,7 +340,7 @@ fn defect_two_reads() {
 
 @test
 fn defect_upgrade_twice() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", TLS)
     tcp.upgrade_tls(conn, "localhost", NoVerification)
@@ -350,7 +350,7 @@ fn defect_upgrade_twice() {
 
 @test
 fn defect_upgrade_while_reading() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     conn = tcp.connect("127.0.0.1", ECHO)
     Task.both(|| tcp.read(conn, 1), || tcp.upgrade_tls(conn, "localhost", NoVerification))

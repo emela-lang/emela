@@ -315,6 +315,7 @@ mod tests {
     fn raw_function(m: &mut Module, name: &str, body: Expr) -> FnId {
         m.functions.alloc(crate::ir::Function {
             name: name.to_owned(),
+            origin: None,
             exported: false,
             host_exports: Vec::new(),
             params: Vec::new(),

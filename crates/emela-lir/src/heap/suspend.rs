@@ -78,7 +78,7 @@ pub fn may_suspend(v: &Value) -> bool {
 }
 
 /// The sequences directly inside the statement, in order.
-fn children(stmt: &Stmt) -> Vec<SeqId> {
+pub(crate) fn children(stmt: &Stmt) -> Vec<SeqId> {
     match stmt {
         Stmt::Let {
             value, on_defect, ..

@@ -5,7 +5,7 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.2**. Each release is listed in
+The current release is **0.29.3**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
@@ -216,6 +216,11 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela pome`   | Manages dependencies: `add`, `remove`, `install`, `update`, `list`, `verify`                  |
 | `emela lsp`    | Starts the language server over stdio                                                         |
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
+
+`emela build`, `run` and `test` take `--profile` on the native target: the
+program runs under the sampling profiler of the system (`sample` on macOS,
+`perf` on Linux), and a summary shows which Emela functions the time goes to
+([`[cmd.profile]`](spec/tooling/commands.md)).
 
 The language server reports diagnostics with quick fixes and offers hover
 (types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
@@ -463,7 +468,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Task.Group {
+    failed = with tasks = Task.Group() {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"
@@ -553,7 +558,7 @@ fn a_404_is_not_a_failure() {
 }
 ```
 
-With `with Platform { ... }`, the same code sends real requests through
+With `with Platform() { ... }`, the same code sends real requests through
 `fetch`. For a deadline, wrap the call in `Task.timeout`; interrupting a task
 that waits on `send` aborts the request.
 
@@ -566,7 +571,7 @@ each request, and it is still an ordinary fn that tests call directly. From
 ```emela
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails NotANumber {
-  with Platform {
+  with Platform() {
     console <- Console
     console.print_line("#{request.method} #{Request.path(request)}")
     route(request)
@@ -600,7 +605,7 @@ fn count(word: String, n: Int) {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     args <- Args
     stderr <- Stderr
     stdout <- Stdout

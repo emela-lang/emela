@@ -164,6 +164,7 @@ fn run_on(
             code,
             stdout,
             stderr,
+            ..
         }) if !analysis.has_errors() => Ok((
             code,
             String::from_utf8_lossy(&stdout).into_owned(),
@@ -423,7 +424,7 @@ fn joins() {
 
 @test
 fn child_error() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     h = tasks.start(|| boom())
     h.join()
   }
@@ -431,7 +432,7 @@ fn child_error() {
 
 @test
 fn child_defect() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     h = tasks.start(|| explode())
     h.join()
   }
@@ -439,7 +440,7 @@ fn child_defect() {
 
 @test
 fn waits_forever() {
-  with d = Deferred[Int], tasks = Task.Group {
+  with d = Deferred[Int](), tasks = Task.Group() {
     tasks.start(|| d.await() + 1).join()
   }
 }

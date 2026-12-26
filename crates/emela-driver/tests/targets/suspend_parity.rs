@@ -150,7 +150,7 @@ handler Res: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Res {
+  with Res() {
     with Ignores {
       dbg("body #{(use Wait).wait()}")
     }
@@ -193,7 +193,7 @@ handler Res: Name {
 
 fn main() -> () uses { Async } {
   with Ticks {
-    with Res {
+    with Res() {
       with Ignores {
         dbg("body #{(use Wait).wait()}")
       }
@@ -221,7 +221,7 @@ effect Go {
 
 handler Slow: Go {
   suspend fn go(resume) {
-    with InnerRes {
+    with InnerRes() {
       dbg("impl body")
       (use Wait).wait()
       dbg("impl after wait")
@@ -247,7 +247,7 @@ handler InnerRes: Name {
 }
 
 fn caller() -> Int uses { Go } {
-  with OuterRes {
+  with OuterRes() {
     v = (use Go).go()
     dbg("caller got #{v}")
     v
@@ -496,7 +496,7 @@ handler InnerRes: Tag {
 }
 
 fn inner() -> Int {
-  with InnerRes {
+  with InnerRes() {
     with Ignores {
       (use Wait).wait()
     }
@@ -516,7 +516,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with MainRes {
+      with MainRes() {
         with Going {
           dbg("go #{(use Outer).go()}")
         }
@@ -591,7 +591,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with MainRes {
+      with MainRes() {
         with Dropping, Retrying {
           dbg("go #{(use Retry).go()}")
         }
@@ -659,7 +659,7 @@ handler Retrying: Retry {
 fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       with TestClock {
         with Ticks, Retrying {
           dbg("go #{(use Retry).go()}")
@@ -707,8 +707,8 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      v = with d = Deferred {
-        with tasks = Task.Group {
+      v = with d = Deferred() {
+        with tasks = Task.Group() {
           h = tasks.start(|| {
             n = d.await()
             dbg("child got #{n}")
@@ -780,8 +780,8 @@ fn main() -> () uses { Async } {
   State.run(start, || {
     with TestClock {
       with CallingOuter, SlowInner {
-        with tasks = Task.Group {
-          with stop = Task.Group {
+        with tasks = Task.Group() {
+          with stop = Task.Group() {
             stop.start(|| (use Outer).outer())
             (use Clock).sleep(20)
             (use Clock).sleep(30)

@@ -1,0 +1,15 @@
+exit: 0
+--- stdout
+--- stderr
+0.0
+7
+("zero", 0.0, Infinity, 0.0, Infinity)
+("minus zero", 0.0, -Infinity, 0.0, -Infinity)
+("NaN", NaN, NaN, NaN, NaN)
+("infinity", Infinity, 0.0, Infinity, 0.0)
+("minus infinity", -Infinity, 0.0, -Infinity, 0.0)
+("least", 5e-324, Infinity, 0.0, Infinity)
+(-2.5, 0.57421875)
+[10.25, 8.75, 7.25, 5.75, 4.25, 2.75, 1.25]
+1.641632929444313
+(0.0, 1e+300, 0.5)

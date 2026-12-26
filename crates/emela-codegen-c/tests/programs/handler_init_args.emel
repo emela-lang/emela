@@ -70,11 +70,11 @@ fn main() {
   with Counter(start: number("one", 3)), Tagged(times: 2, tag: note("two")) {
     (use Log).log("next #{(use Count).next()}")
   }
-  with AppLive {
+  with AppLive() {
     (use Log).log("next #{(use Count).next()}")
   }
   # A handler listed after the layer overrides it, with its own arguments.
-  with AppLive, Tagged(tag: note("local"), times: 3) {
+  with AppLive(), Tagged(tag: note("local"), times: 3) {
     (use Log).log("next #{(use Count).next()}")
   }
   # The arguments of an overridden handler are not evaluated (`[effect.with]`).

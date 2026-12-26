@@ -1,6 +1,6 @@
 # 16. Targets `[target]`
 
-The same program MUST give the same observable results on every target. To make this possible, the meaning of numbers and strings is defined independently of the targets.
+The same program MUST give the same observable results on every target. For the native target, this does not hold for an executable built with some flags of `EMELA_CC_ARGS` (`[target.native.cc]`). To make this possible, the meaning of numbers and strings is defined independently of the targets.
 
 There are three targets: JS, WASM and native. JS and WASM are Tier 1, and native is Tier 2. A Tier 2 target has the same meaning as Tier 1, meets every rule in this chapter, and passes the same test suite. However, new features MAY arrive later than on Tier 1.
 
