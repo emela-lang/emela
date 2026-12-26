@@ -18,7 +18,7 @@ function* main() {
       const h$23 = { name: (() => ("A")) };
       let $t0;
       try {
-        const _$26 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(10))));
+        const _$26 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(300))));
         const _$27 = log("task ends");
         return undefined;
       } catch ($e) {

@@ -246,6 +246,18 @@ fn fetch(n: Int, ms: Int) -> Int uses { Clock, Console } {
   n * 10
 }
 
+## `first` ends before `last` with the same `turn`.
+fn first(turn: use Queue[()], n: Int) -> Int uses { Clock, Console } {
+  r = fetch(n, 1)
+  turn.try_offer(())
+  r
+}
+
+fn last(turn: use Queue[()], n: Int) -> Int uses { Clock, Console } {
+  turn.take() escape { QueueClosed -> () }
+  fetch(n, 1)
+}
+
 fn boom() -> Int fails Boom { fail Boom }
 
 fn kind_name(k: CauseKind) -> String {
@@ -276,9 +288,9 @@ fn children_run_concurrently_and_are_joined() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    total = with s = Tasks() {
-      a = s.start(|| fetch(1, 60))
-      b = s.start(|| fetch(2, 10))
+    total = with turn = Queue(capacity: 1), s = Tasks() {
+      a = s.start(|| last(turn, 1))
+      b = s.start(|| first(turn, 2))
       a.join() + b.join()
     }
     say("total #{total}")
@@ -303,16 +315,29 @@ fn combinators() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    xs = Task.all([|| fetch(1, 60), || fetch(2, 10)])
+    xs = with turn = Queue(capacity: 1) {
+      Task.all([|| last(turn, 1), || first(turn, 2)])
+    }
     say("all #{xs}")
-    w = Task.race([|| fetch(3, 200), || fetch(4, 10)])
+    w = Task.race([|| fetch(3, 60000), || fetch(4, 10)])
     say("race #{w}")
     (p, q) = Task.both(|| fetch(5, 10), || "x")
     say("both #{p} #{q}")
-    ys = Task.map([1, 2, 3], |i| fetch(i, 100 - i * 40))
+    # Each waits for the one after it.
+    ys = with two = Queue(capacity: 1), three = Queue(capacity: 1) {
+      Task.map([1, 2, 3], |i| i match {
+        1 -> last(two, 1)
+        2 -> {
+          r = last(three, 2)
+          two.try_offer(())
+          r
+        }
+        _ -> first(three, 3)
+      })
+    }
     say("map #{ys}")
-    t = Task.timeout(200, || fetch(6, 10))
-    u = Task.timeout(10, || fetch(7, 1000))
+    t = Task.timeout(60000, || fetch(6, 10))
+    u = Task.timeout(10, || fetch(7, 60000))
     say("timeout #{t} #{u}")
     r = Task.race([|| boom(), || fetch(8, 1000)]) escape { Boom -> -1 }
     say("race failed #{r}")
@@ -490,11 +515,11 @@ fn main() {
       })
       say("joined #{a.join()}")
     }
-    r = with outer = Tasks() {
-      late = outer.start(|| fetch(9, 50))
+    r = with turn = Queue(capacity: 1), outer = Tasks() {
+      late = outer.start(|| last(turn, 9))
       inner = with tasks = Tasks() {
         tasks.start(|| {
-          outer.start(|| fetch(3, 5))
+          outer.start(|| first(turn, 3))
           with own = Tasks() { own.start(|| boom()).join() }
         })
         (use Clock).sleep(1000)
@@ -704,7 +729,7 @@ fn joins() {
 @test
 fn races() {
   with SystemConsole, SystemClock {
-    assert Task.race([|| fetch(1, 200), || fetch(2, 10)]) == 20
+    assert Task.race([|| fetch(1, 60000), || fetch(2, 10)]) == 20
   }
 }
 

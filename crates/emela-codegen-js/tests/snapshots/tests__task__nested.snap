@@ -18,7 +18,7 @@ function* main() {
       const h$23 = { name: (() => ("O")) };
       let $t0;
       try {
-        const _$26 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(30))));
+        const _$26 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(300))));
         const _$27 = log("outer child done");
         return undefined;
       } catch ($e) {
@@ -44,7 +44,7 @@ function* main() {
         const h$40 = { name: (() => ("I")) };
         let $t2;
         try {
-          return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(100))));
+          return (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$13.sleep(1))));
         } catch ($e) {
           $t2 = $e;
           throw $e;

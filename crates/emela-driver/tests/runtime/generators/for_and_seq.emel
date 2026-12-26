@@ -122,10 +122,10 @@ fn main() {
     c <- Clock
     for x <- ticks { dbg(x) }
     for x <- grouped { dbg(x) }
-    r = Task.timeout(30, || {
+    r = Task.timeout(5, || {
       for x <- |o| lines(o, 3) {
         dbg(x)
-        c.sleep(20)
+        if x == 1 { c.sleep(60000) }
       }
     })
     dbg(r)
