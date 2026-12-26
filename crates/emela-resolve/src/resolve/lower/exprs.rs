@@ -624,6 +624,7 @@ impl Lower<'_, '_> {
             local,
             sig,
             body,
+            breaks: false,
             span: self.span(node.text_range()),
         }))
     }

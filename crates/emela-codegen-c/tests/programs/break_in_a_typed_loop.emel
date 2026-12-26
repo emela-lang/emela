@@ -1,0 +1,79 @@
+# A `break` in a loop expression that declares its return type or its errors ends the `for` around the
+# loop (`[fn.loop]`): it is not an error that the signature has to declare.
+import Std.Seq
+
+error Bad(n: Int)
+
+effect Res {
+  fn name() -> String
+}
+
+handler Open(n: Int): Res {
+  init(n: Int) { Self(n:) }
+  release { say("close #{self.n}") }
+  fn name() { "open #{self.n}" }
+}
+
+fn say(text: String) {
+  dbg(text)
+  ()
+}
+
+fn typed() {
+  for x <- Seq.from_list([1, 2, 3]) {
+    n = loop go(i: 0) -> Int {
+      if x == 3 { break }
+      if i == x { i * 10 } else { go(i + 1) }
+    }
+    dbg(n)
+  }
+}
+
+fn declared(limit: Int) -> () fails Bad {
+  for x <- Seq.from_list([1, 2, 3]) {
+    loop go(i: 0) -> () fails Bad {
+      if x == 2 { break }
+      if i > limit { fail Bad(n: i) }
+      if i < 2 { go(i + 1) } else { say("done #{x}") }
+    }
+  }
+}
+
+## The `break` of the inner loop passes the outer one, and the release on the way runs.
+fn nested() {
+  for x <- Seq.from_list([1, 2, 3]) {
+    with r = Open(x) {
+      dbg(r.name())
+      loop outer(i: 0) -> () {
+        loop inner(j: 0) -> () {
+          if x + i + j == 4 { break }
+          if j < 1 { inner(j + 1) }
+        }
+        if i < 1 { outer(i + 1) }
+      }
+    }
+  }
+}
+
+## A `break` in a `for` inside the loop ends only that `for`.
+fn inside() {
+  for x <- Seq.from_list([1, 2]) {
+    loop go(i: 0) -> () {
+      for y <- Seq.from_list([10, 20]) {
+        if y == 20 { break }
+        dbg(x + y + i)
+      }
+      if i < 1 { go(i + 1) }
+    }
+  }
+}
+
+fn main() {
+  typed()
+  declared(5) escape { Bad(n:) -> say("bad #{n}") }
+  declared(0) escape { Bad(n:) -> say("bad #{n}") }
+  nested()
+  inside()
+  dbg("end")
+  ()
+}

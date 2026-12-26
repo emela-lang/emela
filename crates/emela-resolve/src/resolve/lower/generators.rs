@@ -290,6 +290,7 @@ impl Lower<'_, '_> {
                 is_suspend: false,
             },
             body: step_body,
+            breaks,
             span: self.span(range),
         };
         let walk = self.alloc_expr(

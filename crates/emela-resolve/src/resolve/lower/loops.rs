@@ -87,10 +87,10 @@ impl Lower<'_, '_> {
         self.bind_all(binder);
         let sig = self.signature(node, Vec::new(), params, false);
         let region = self.enter_region();
-        let body = match lp.body() {
-            Some(b) => self.block(&b),
-            None => self.alloc_expr(ExprKind::Missing, range),
-        };
+        let (body, breaks) = self.with_breaks(|cx| match lp.body() {
+            Some(b) => cx.block(&b),
+            None => cx.alloc_expr(ExprKind::Missing, range),
+        });
         self.region = region;
         self.pop_scope();
         self.pop_scope();
@@ -104,6 +104,7 @@ impl Lower<'_, '_> {
             local,
             sig,
             body,
+            breaks,
             span: self.span(range),
         };
         let block = Block {

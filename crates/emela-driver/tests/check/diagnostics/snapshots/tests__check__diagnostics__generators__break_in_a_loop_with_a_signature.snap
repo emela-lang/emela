@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\n\nerror Bad\nerror Worse\n\nfn may(x: Int) -> Int fails Bad { if x > 5 { fail Bad } else { x } }\n\nfn run() -> () fails Worse {\n  for x <- Seq.from_list([1, 2]) {\n    loop typed(i: 0) -> Int { if i == x { break } else { typed(i + may(i)) } }\n    loop declared(i: 0) -> () fails Worse {\n      if i == x { break }\n      if i > 5 { fail Worse }\n      declared(i + may(i))\n    }\n  }\n}\n\nfn main() { run() escape { Worse -> () } }\n\"#)"
+---
+error[E3201]: unhandled error `Bad`
+    ╭─[ src/main.emel:10:68 ]
+    │
+ 10 │     loop typed(i: 0) -> Int { if i == x { break } else { typed(i + may(i)) } }
+    │                                                                    ───┬──  
+    │                                                                       ╰──── 
+────╯
+   = help: handle it with `escape`, or declare it with `fails`
+
+error[E3201]: error `Bad` is not declared in `fails`
+    ╭─[ src/main.emel:14:20 ]
+    │
+ 14 │       declared(i + may(i))
+    │                    ───┬──  
+    │                       ╰──── 
+────╯
+   = help: add it to `fails` or handle it with `escape`
+
+2 errors
