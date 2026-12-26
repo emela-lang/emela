@@ -149,6 +149,7 @@ pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses {
 ```
 
 - The first to finish decides the result of `race`, and nothing that ends after it changes that: its value or its cause goes into the queue as an Exit (11.6), so a task that fails later, before the others are interrupted, does not fail the group. `timeout` is written in the same way: `None` is the result when the time runs out before f ends, even if f fails before it is interrupted. A defect in the release of an interrupted task is still the result, as in any group (11.2).
+- `timeout` measures the time in a task of its own, which does not run while another task runs without waiting (`[task.basic]`). The time therefore does not run out during a computation that does not wait. If f ends with such a computation, `timeout` can return its result after more than ms milliseconds, and if the computation never ends, `timeout` does not return.
 - Everyday code needs only the combinators. A group and start appear only in more involved forms, such as joining partway or using a Queue.
 
 ```emel
