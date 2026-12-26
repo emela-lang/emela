@@ -11,7 +11,7 @@ pub fn from_list[A](xs: List[A]) -> fn(use Yield[A, ()]) -> () {
 ## Applies `f` to each element.
 pub fn map[A, B, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  f: fn(A) -> B fails E uses { R },
+  f: fn(A) -> B fails {} uses {},
 ) -> fn(use Yield[B, ()]) -> () fails E uses { R } {
   |out| for x <- seq { out.yield(f(x)) }
 }
@@ -19,7 +19,7 @@ pub fn map[A, B, E, R](
 ## The elements for which `keep` is True.
 pub fn filter[A, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
-  keep: fn(A) -> Bool fails E uses { R },
+  keep: fn(A) -> Bool fails {} uses {},
 ) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
   |out| for x <- seq {
     if keep(x) { out.yield(x) }
@@ -50,7 +50,7 @@ pub fn take[A, E, R](
 pub fn scan[A, S, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
   init: S,
-  f: fn(S, A) -> S fails E uses { R },
+  f: fn(S, A) -> S fails {} uses {},
 ) -> fn(use Yield[(S, A), ()]) -> () fails E uses { R } {
   |out| with g = Generator(|o, _: ()| seq(o)) {
     loop step(acc: init) {
