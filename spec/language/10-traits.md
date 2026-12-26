@@ -161,12 +161,13 @@ trait Encode {
 | Ord | `<` `<=` `>` `>=` | Allowed |
 | Show | String interpolation | Allowed |
 | Immediate | The effects do not suspend (9.5) | Not allowed (determined automatically) |
+| Pure | The set has no effect, only host kinds (9.5) | Not allowed (determined automatically) |
 | Capability | The type is a capability type `use E` (8.2) | Not allowed (determined automatically) |
 
 - Capability has no functions. It is satisfied only by `use E`, where E is an effect or a label, with its type arguments. A type that contains a capability type (`List[use Db]`, `(use Db, Int)`) and a function type do not satisfy it.
 - Capability is satisfied by capability types, not by capability-bound types (9.4). `[C: Capability]` is decided at each call with the set of the capability passed.
 - Capability can be put only on an ordinary type parameter. Putting it on an error set or effect set type parameter is a compile error (E4408).
-- An impl of Capability or Immediate is a compile error (E3312).
+- An impl of Capability, Immediate or Pure is a compile error (E3312).
 
 The compiler owns the declarations of Eq, Ord and Show. Written in source form, they are as follows. `==` and `!=` call `eq`, `<`, `<=`, `>` and `>=` call `compare`, and interpolation calls `show`.
 

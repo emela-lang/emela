@@ -63,7 +63,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | system handler (`System*`) | 本物のハンドラ |
 | test handler (`Test*`) | テスト用のハンドラ |
 | effect set | 効果の集合 |
-| host effect (an effect whose only handler is the host: `Async`) | host effect |
+| host effect (an effect whose only handler is the host: `Async`, `Io`) | host effect |
 | host kind (a requirement that the host of a launch is of a kind: `ProcessHost`, `PageHost`). Not a kind (種) of a type parameter, and not a host type (`[ext.host-type]`): a host type is the type of a value of the host, and a host kind is an element of R | host の種類 |
 | error set | エラーの集合 |
 | divert (postfix `!`), rejoin (postfix `?`) | 流出、還流 |
@@ -98,6 +98,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | queue | 待ち行列 |
 | bundled core, bundled std | 同梱の core、同梱の std |
 | external function | 外部関数 |
+| pure fn (an external function declared with `pure`, `[ext.decl]`). Not the same as a pure function, whose E and R are empty (`[type.judgment]`): the compiler checks that, and trusts a pure fn. Nor the same as the constraint Pure on effect sets (`[type.effect-bound]`) | pure fn |
 | host | ホスト |
 | boundary type | 境界を越えられる型 |
 | entry adapter | 入口アダプタ |
@@ -171,4 +172,4 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | design flaw | 設計の不具合 |
 | last resort | 逃げ道 |
 
-Used as they are: defect, escape, fail, fails, use, uses, with, handler, layer, effect, Immediate, Async, task, fiber, Deferred, Prelude, Pome, trait, Tier.
+Used as they are: defect, escape, fail, fails, use, uses, with, handler, layer, effect, Immediate, Pure, Async, Io, task, fiber, Deferred, Prelude, Pome, trait, Tier.

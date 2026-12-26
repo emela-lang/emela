@@ -1,6 +1,6 @@
 # 12. External functions `[ext]`
 
-A host function is declared as a fn with `@external` and no body. One with side effects adds the External of its module to R, which only the handlers of that module remove (`[effect.external]`). This way, every side effect goes through a named effect.
+A host function is declared as a fn with `@external` and no body. One with side effects adds two effects to R: the External of its module, which only the handlers of that module remove (`[effect.external]`), and the host effect `Io`, which only the entry provides (`[effect.host-access]`). This way, every side effect goes through a named effect, and a function that reaches the host says so in its type.
 
 `@external` is a last resort. The way out to the host is the job of the effects in the platform layer of std (15.2). Libraries and applications are written on top of them in pure Emela, so that they run with the same meaning on both JS and WASM. The `@external` functions of a Pome used as a dependency can be used only when the Pome being built allows them in `[external]`, and the dependency shows them to the outside as effects ("Pomes that touch the host" in 4.7). Host features that most programs use are added to std as platform effects or as value types (Socket, Bytes, and so on). A feature that only a particular host has (Cloudflare Workers, for example) goes in a target-specific Pome.
 
@@ -13,7 +13,7 @@ fn console_log(msg: String) -> ()
 @external(js, "Math.sin")
 @external(wasm, "env", "sin")
 @external(c, "sin")
-fn sin(x: Float) -> Float uses {}
+pure fn sin(x: Float) -> Float
 
 @external(js, "./http_ffi.mjs", "fetchText")
 @external(wasm, "wasi:http/client", "fetch")
@@ -21,8 +21,10 @@ suspend fn fetch_text(url: String) -> String
 ```
 
 - The parameter types and the return type are always written. The compiler cannot see inside the function, so it does not infer them.
+- `pure` before `fn` declares that the external function has no host side effects: it reads and changes nothing outside the program, and its result depends only on its arguments (`[ext.call]`). Such a function is called a pure fn. `pure` is written only on an external function that is not a `suspend fn`. Written on an fn with a body, on an fn without `@external`, or together with `suspend`, it is a compile error (E5005). A pure fn has no uses clause (E5002). The R of a callback passed to a pure fn is Pure: it has only host kinds (`[ext.boundary]`).
+- Until the minor version after the one that adds `Io` (`[effect.host-access]`), `uses {}` written on an external function that is not a `suspend fn` declares a pure fn, and is reported with the warning W5001. From that version, it is a compile error (E5002). The formatter rewrites it as `pure fn` (`[fmt.signature]`).
 - A type parameter of an `@external` fn follows the rule of `[fn.decl]` for type parameters that do not appear in the type (W3002). Type parameters do not exist at run time, so one that does not appear in the type distinguishes nothing on the host side either.
-- An `@external` fn MAY be pub. Where another module refers to it, it has the External of the module that declares it, not of the referring module (`[effect.external]`), so one that adds External is called only inside the handlers of its module. Other modules reach the host through those handlers, or through an effect and a handler that the module declares for them. An external function declared with `uses {}` that is not a `suspend fn` can be called directly by other modules when it is pub.
+- An `@external` fn MAY be pub. Where another module refers to it, it has the External of the module that declares it, not of the referring module (`[effect.external]`), so one that adds External is called only inside the handlers of its module. Other modules reach the host through those handlers, or through an effect and a handler that the module declares for them. A pure fn can be called directly by other modules when it is pub.
 - One `@external` is written per language. A fn MAY have annotations for several languages. Two annotations for the same language on the same fn is a compile error (E1302).
 - The arguments of `@external` on a fn have the form `(language, "name")` or `(language, "file", "name")` only (E1301). The language names the language of the code that is linked with: `js`, `wasm` or `c` (E1303). The strings cannot contain interpolation.
 - Each build target uses one language. An annotation takes effect when its language is the language of the build target.
@@ -49,21 +51,21 @@ suspend fn fetch_text(url: String) -> String
 
 | Declaration | Meaning | What a call adds to R |
 |---|---|---|
-| `uses {}` written explicitly | Declares that the function is pure | Nothing |
-| `uses` omitted | Has host side effects | The External of its module (`[effect.external]`) |
-| host kinds in `uses` (`uses { ProcessHost }`) | Has host side effects, and works only on that kind of host (`[effect.host-kind]`) | The External of its module, and those host kinds |
-| `suspend fn` | Needs to wait for completion | Async, the External of its module (even with `uses {}`), and the host kinds in its uses |
+| `pure fn` | Has no host side effects (`[ext.decl]`) | Nothing |
+| `fn` with `uses` omitted | Has host side effects | `Io` (`[effect.host-access]`) and the External of its module (`[effect.external]`) |
+| `fn` with host kinds in `uses` (`uses { ProcessHost }`) | Has host side effects, and works only on that kind of host (`[effect.host-kind]`) | `Io`, the External of its module, and those host kinds |
+| `suspend fn` | Needs to wait for completion | Async, `Io`, the External of its module (even with `uses {}`), and the host kinds in its uses |
 
-- The compiler cannot verify that a `uses {}` declaration is correct. The person who declares it is responsible for it.
-- Every external function, except one declared with `uses {}` that is not a `suspend fn`, has in its type the External of the module that declares it (`[effect.external]`). External is not written in its uses clause.
-- An external function can be called and referred to anywhere. What it requires is in R: External, which only the bodies of the handlers of the module remove, and the host effect Async and the host kinds, which only the entry provides. A function value that refers to it can be carried wherever its type allows, and called only where its R is provided, so only inside the handlers of the module when it adds External (`[effect.external]`).
-- An external function declared with `uses {}` that is not a `suspend fn` adds nothing, and can be called anywhere.
-- An external function declared as `suspend fn` adds External and Async even when `uses {}` is written.
+- The compiler cannot verify that a pure fn has no host side effects. The person who declares it is responsible for it.
+- Every external function, except a pure fn, has in its type `Io` and the External of the module that declares it (`[effect.external]`). Neither is written in its uses clause.
+- An external function can be called and referred to anywhere. What it requires is in R: External, which only the bodies of the handlers of the module remove, and the host effects Async and `Io` and the host kinds, which only the entry provides. A function value that refers to it can be carried wherever its type allows, and called only where its R is provided, so only inside the handlers of the module when it adds External (`[effect.external]`), and only where `Io` is allowed (`[effect.host-access]`).
+- A pure fn adds nothing, and can be called anywhere.
+- An external function declared as `suspend fn` adds External, `Io` and Async even when `uses {}` is written.
 - An external function declared as `suspend fn` corresponds to a function that returns a Promise in JS, and to an async import in WASI. The calling fiber suspends until completion.
 - In JS, the runtime adds an `AbortSignal` as the last argument of an external function declared as `suspend fn`. It aborts when the waiting fiber is interrupted. When an implementation of a suspend fn operation is waiting on an external function and the caller is interrupted before resume, the runtime also unwinds the implementation and aborts. After resume, the implementation does not wait (E4305). This is for stopping network requests and timers (without it, even if the result is discarded, the requests and timers stay in the host event loop and the process does not exit). A function that does not use the signal MAY ignore it. Interruption stops only waits of this form. A handler that resumes later from a callback is not stopped (discarded continuations in 14.5). The bundled handlers (including `sleep` of SystemClock) are written in this form.
 - In JS, a returned value that is not a Promise is treated as a resolved value. A rejected Promise is a defect, the same as an exception thrown by the call (12.5).
 - In C, an external function declared as `suspend fn` is written so that it reports completion later (12.6).
-- The uses clause of an external function contains only host kinds (`[effect.host-kind]`), or nothing. Anything else, including Async, another effect and a set type parameter, is a compile error (E5002). Suspension is declared with `suspend fn`, not with Async.
+- The uses clause of an external function contains only host kinds (`[effect.host-kind]`), or nothing. Anything else, including Async, `Io`, another effect and a set type parameter, is a compile error (E5002). Suspension is declared with `suspend fn`, not with Async, and host side effects by leaving out `pure`, not with `Io`. A pure fn has no uses clause, not even an empty one (E5002).
 
 ## 12.3 Host types `[ext.host-type]`
 
@@ -88,7 +90,8 @@ Only the following types can be used for the parameters and the return value of 
 
 List and user-defined types cannot be passed directly. They are converted inside a handler.
 
-- The R of a function type in a boundary type (a callback) MUST NOT contain anything other than the host effect Async (`[effect.host]`), host kinds (`[effect.host-kind]`) and, for a function passed at a call of the external function, the External of the module of the external function (`[effect.external]`). A hidden set variable is taken as empty. Passing a function whose R contains an effect is a compile error (E5003). The R MUST NOT contain a capability either, since the host may keep the callback and call it after the with of the capability has ended (E5003). A parameter of an external function marked `@borrowed` (the host holds the callback only during the call) may take a callback whose R contains capabilities. `@borrowed` can be written only on a parameter of function type of an external function (E5004).
+- The R of a function type in a boundary type (a callback) MUST NOT contain anything other than the host effects Async and `Io` (`[effect.host]`), host kinds (`[effect.host-kind]`) and, for a function passed at a call of the external function, the External of the module of the external function (`[effect.external]`). A hidden set variable is taken as empty. Passing a function whose R contains an effect is a compile error (E5003). The R MUST NOT contain a capability either, since the host may keep the callback and call it after the with of the capability has ended (E5003). A parameter of an external function marked `@borrowed` (the host holds the callback only during the call) may take a callback whose R contains capabilities. `@borrowed` can be written only on a parameter of function type of an external function (E5004).
+- The R of a callback passed to a pure fn is Pure (`[type.effect-bound]`): it has only host kinds. Besides what the rule above excludes, it MUST NOT contain `Io`, the External of the module, or a capability, even for a parameter marked `@borrowed` (E4302). `@borrowed` on a parameter of function type of a pure fn therefore has no effect, and is reported with the warning W5002. It is not an error: the declaration keeps compiling, and the mark counts again when `pure` is removed.
 - The parameters and return value of a function passed as a callback are treated the same as the parameters and return value of an external function (a String received from the host is normalized as in 12.5).
 - An external function that returns `()` discards the host's return value and returns `()`.
 - A Bytes received from the host is copied when it crosses the boundary, so a later change to the host's buffer does not change the Bytes, and the Bytes does not keep the rest of a larger host buffer alive. A Bytes passed to the host MUST NOT be modified by the host; if it is, the behavior is unspecified. Whether the runtime passes its own buffer or a copy is implementation-defined.
@@ -201,8 +204,8 @@ pub fn add(a: Int, b: Int) -> Int { a + b }
 
 - `@export` is written on a top-level fn with a body. Writing it on any other declaration, or on a fn without a body, is E1301. Its arguments have the form `(language, "name")` or `(language, "interface", "name")`, as for `@external` (12.1). A fn MAY have several `@export` for the same language. Malformed arguments are E1301, and an unknown language is E1303. An `@export` takes effect when its language is the language of the build target.
 - An `@export` fn exposes itself to the host under each name. Each call by the host is one launch, as main is.
-- The parameters and the return value of an `@export` fn are boundary types (12.4) (E5101). Its E MUST be empty and its R MUST be empty except for Async (E4301). An exported fn is called by a host of a kind the program does not know, so it is given no host kind (`[effect.host]`).
-- A hidden set variable of a parameter's function type is part of the fn's E and R (9.4), so a callback parameter of an `@export` fn is written with `fails {} uses {}` (`f: fn(Int) -> String fails {} uses {}`). Otherwise its E and R are not empty (E4301).
+- The parameters and the return value of an `@export` fn are boundary types (12.4) (E5101). Its E MUST be empty and its R MUST be empty except for the host effects Async and `Io` (E4301). An exported fn is called by a host of a kind the program does not know, so it is given no host kind (`[effect.host]`).
+- A hidden set variable of a parameter's function type is part of the fn's E and R (9.4), so a callback parameter of an `@export` fn is written with `fails {} uses {}` (`f: fn(Int) -> String fails {} uses {}`). Otherwise its E and R are not empty (E4301). A function the host passes there runs host code, so a parameter for one with host side effects is written with `uses { Io }`; written with `uses {}`, it is a promise that the function is pure, as a pure fn is (`[ext.decl]`).
 - An `@export` fn that is not an entry adapter is allowed only in the entry module (E5102).
 - Two exports with the same name for the same language, from `@export`, `@entry` or the launcher of `main.mjs` (`[target.js.module]`), are a compile error (E5103).
 - How each target exposes the fn is in `[target.js.module]`, `[target.native.export]` and `[target.wasm.external]`.
