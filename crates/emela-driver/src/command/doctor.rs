@@ -435,11 +435,7 @@ fn cc_probe() -> String {
 /// The `#include <...>` lines of the runtime's sources, each once, in order.
 fn runtime_headers() -> Vec<&'static str> {
     let mut lines: Vec<&'static str> = Vec::new();
-    for source in [
-        emela_codegen_c::EMELA_H,
-        emela_codegen_c::RUNTIME_H,
-        emela_codegen_c::RUNTIME_C,
-    ] {
+    for (_, source) in emela_codegen_c::RUNTIME_FILES {
         for line in source.lines().map(str::trim) {
             if line.starts_with("#include <") && !lines.contains(&line) {
                 lines.push(line);

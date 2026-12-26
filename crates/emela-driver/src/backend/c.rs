@@ -7,9 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use emela_codegen_c::{
-    BUNDLED_DIR, CError, CErrorKind, COutput, EMELA_H, EMELA_H_FILE, Entry, RUNTIME_C,
-    RUNTIME_C_FILE, RUNTIME_H, RUNTIME_H_FILE, Symbol, TestEntry, compile_profiling,
-    compile_with_lir,
+    BUNDLED_DIR, CError, CErrorKind, COutput, Entry, RUNTIME_C_FILE, RUNTIME_FILES, Symbol,
+    TestEntry, compile_profiling, compile_with_lir,
 };
 
 use crate::backend::testing::{TestBackend, TestModule};
@@ -196,12 +195,10 @@ impl CoreC {
     }
 
     fn output(&mut self, out: COutput) -> BuildOutput {
-        let mut files = vec![
-            OutputFile::new(C_ENTRY_FILE, out.main),
-            OutputFile::new(RUNTIME_C_FILE, RUNTIME_C),
-            OutputFile::new(RUNTIME_H_FILE, RUNTIME_H),
-            OutputFile::new(EMELA_H_FILE, EMELA_H),
-        ];
+        let mut files = vec![OutputFile::new(C_ENTRY_FILE, out.main)];
+        for (name, contents) in RUNTIME_FILES {
+            files.push(OutputFile::new(name, contents));
+        }
         self.sources = vec![PathBuf::from(C_ENTRY_FILE), PathBuf::from(RUNTIME_C_FILE)];
         for (path, contents) in out.bundled {
             let path = PathBuf::from(BUNDLED_DIR).join(path);
@@ -441,10 +438,10 @@ pub fn compile_runtime_object(
     stage_dir: &Path,
     object: &Path,
 ) -> Result<(), Diagnostic> {
-    std::fs::write(stage_dir.join(RUNTIME_C_FILE), RUNTIME_C)
-        .and_then(|()| std::fs::write(stage_dir.join(RUNTIME_H_FILE), RUNTIME_H))
-        .and_then(|()| std::fs::write(stage_dir.join(EMELA_H_FILE), EMELA_H))
-        .map_err(|err| Diagnostic::error(format!("cannot write runtime sources: {err}")))?;
+    for (name, contents) in RUNTIME_FILES {
+        std::fs::write(stage_dir.join(name), contents)
+            .map_err(|err| Diagnostic::error(format!("cannot write runtime sources: {err}")))?;
+    }
     let output = Command::new(cc)
         .args(CC_FLAGS)
         .arg("-c")

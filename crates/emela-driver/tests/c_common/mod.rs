@@ -9,20 +9,17 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use emela_codegen_c::{EMELA_H, RUNTIME_C, RUNTIME_H};
+use emela_codegen_c::RUNTIME_FILES;
 use emela_driver::{CC_FLAGS, CoreC, compile_runtime_object};
 
 /// Deterministic key for a cached `emela_runtime.o`, shared across nextest processes.
-#[allow(clippy::too_many_arguments)]
 pub fn cache_key(
     cc: &Path,
     version_stdout: &[u8],
     version_stderr: &[u8],
     cc_flags: &[&str],
     flags: &[String],
-    runtime_c: &str,
-    runtime_h: &str,
-    emela_h: &str,
+    runtime_files: &[(&str, &str)],
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     cc.hash(&mut hasher);
@@ -30,9 +27,7 @@ pub fn cache_key(
     version_stderr.hash(&mut hasher);
     cc_flags.hash(&mut hasher);
     flags.hash(&mut hasher);
-    runtime_c.hash(&mut hasher);
-    runtime_h.hash(&mut hasher);
-    emela_h.hash(&mut hasher);
+    runtime_files.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -59,9 +54,7 @@ pub fn cached_runtime_object_in(cc: &Path, flags: &[String], cache_dir: &Path) -
         &version_out.stderr,
         &CC_FLAGS,
         flags,
-        RUNTIME_C,
-        RUNTIME_H,
-        EMELA_H,
+        &RUNTIME_FILES,
     );
     let object = cache_dir.join(format!("runtime-{hash:016x}.o"));
     if object.is_file() {

@@ -11,10 +11,10 @@ mod common;
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use common::{PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws};
-use emela_codegen_c::{
-    EMELA_H, EMELA_H_FILE, RUNTIME_C, RUNTIME_C_FILE, RUNTIME_H, RUNTIME_H_FILE,
+use common::{
+    PRELUDE, build_and_run, cc, out_dir, run_with_timeout, to_c, to_c_with_laws, write_runtime,
 };
+use emela_codegen_c::RUNTIME_C_FILE;
 
 /// Checks the bins and the empty evidence table. It allocates and frees through the runtime
 /// itself, then ends with `em_exit`, whose leak check (the runtime is compiled with
@@ -123,9 +123,7 @@ fn run_c_output(name: &str, main_c: &str) -> Output {
     let cc = cc().expect("checked by the caller");
     let dir = out_dir(name);
     std::fs::write(dir.join("main.c"), main_c).unwrap();
-    std::fs::write(dir.join(RUNTIME_C_FILE), RUNTIME_C).unwrap();
-    std::fs::write(dir.join(RUNTIME_H_FILE), RUNTIME_H).unwrap();
-    std::fs::write(dir.join(EMELA_H_FILE), EMELA_H).unwrap();
+    write_runtime(&dir);
     let built = Command::new(cc)
         .args([
             "-std=c11",
