@@ -1139,42 +1139,48 @@ fn a_dropped_main_unwinds_its_children() {
 #[test]
 fn fiber_operations_are_dumped() {
     let mut m = Module::new();
-    let task = m.add_enum(EnumDef {
-        name: "Fiber".into(),
-        params: 1,
+    let exit = m.add_enum(EnumDef {
+        name: "Exit".into(),
+        params: 2,
         variants: vec![],
         error: false,
         external: true,
     });
-    let (s, h) = (
-        m.local("s", TypeId::FIBER_SCOPE),
-        m.local("h", Type::Enum(task, vec![TypeId::INT])),
-    );
-    let of = |m: &mut Module, params, fails| {
+    let of = |m: &mut Module, ret| {
         m.func(FnType {
-            params,
-            ret: TypeId::ANY,
-            fails,
+            params: vec![],
+            ret,
+            fails: false,
             suspends: true,
             ev: false,
             uses: false,
             sets: None,
         })
     };
-    let child_ty = of(&mut m, vec![], true);
-    let child = suspend_lambda(vec![], child_ty, int(1));
-    let body = let_(
-        h,
-        fiber(FiberOp::Fork, vec![var(s), child]),
-        fiber(FiberOp::Join, vec![var(h)]),
+    let kernel = |op, args| fiber(FiberOp::Kernel(op), args);
+    let (code, r) = (
+        m.local("code", TypeId::ANY),
+        m.local("r", Type::Enum(exit, vec![TypeId::INT, TypeId::UNIT])),
     );
-    let body_ty = of(&mut m, vec![TypeId::FIBER_SCOPE], true);
-    let scope = FiberOp::Scope {
-        fails: true,
-        background: false,
+    let run_ty = of(&mut m, TypeId::UNIT);
+    let run = suspend_lambda(vec![], run_ty, kernel(KernelOp::Stop, vec![]));
+    let value_ty = of(&mut m, TypeId::INT);
+    let capture = KernelOp::Capture {
+        exit,
+        suspends: true,
     };
-    let group = fiber(scope, vec![suspend_lambda(vec![s], body_ty, body)]);
-    main_fn(&mut m, true, TypeId::INT, group);
+    let captured = kernel(capture, vec![suspend_lambda(vec![], value_ty, int(1))]);
+    let u = m.local("_", TypeId::UNIT);
+    let body = let_(
+        code,
+        kernel(KernelOp::Code, vec![run]),
+        let_(
+            u,
+            kernel(KernelOp::RunCode, vec![var(code)]),
+            let_(r, captured, int(1)),
+        ),
+    );
+    main_fn(&mut m, true, TypeId::INT, body);
     let text = dump(&m);
     let main = &text[text.find("export suspend fn main").unwrap()..];
     insta::assert_snapshot!("dump", main);

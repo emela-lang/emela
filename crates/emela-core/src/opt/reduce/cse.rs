@@ -572,7 +572,7 @@ fn framed_has_finalizer(m: &Module, ty: TypeId, frames: &[&[TypeId]], depth: u32
     }
     let ty = resolve_param(m, ty, frames);
     match m.ty(ty) {
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any => true,
+        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any => true,
         // An unresolved parameter has no known representation.
         Type::Param(_) => true,
         Type::Tuple(ts) => ts

@@ -1217,24 +1217,10 @@ impl Checker<'_> {
                 }
                 self.on_fail(on_fail, op.fails(), &format!("fiber {}", op.name()));
                 match *op {
-                    FiberOp::Fork
-                    | FiberOp::WithBegin
-                    | FiberOp::CauseToString
-                    | FiberOp::Owner { .. }
-                    | FiberOp::Waiter => Expect::Exactly(Repr::Ref),
-                    FiberOp::Attempt { exit, .. } => Expect::Exactly(enum_repr(self.core, exit)),
+                    FiberOp::CauseToString => Expect::Exactly(Repr::Ref),
                     FiberOp::CauseKind { kind } => Expect::Exactly(enum_repr(self.core, kind)),
-                    FiberOp::CauseRaise { .. }
-                    | FiberOp::Checkpoint
-                    | FiberOp::Wait
-                    | FiberOp::Wake
-                    | FiberOp::Label
-                    | FiberOp::WithEnd
-                    | FiberOp::Begin
-                    | FiberOp::Resume
-                    | FiberOp::Close => Expect::Exactly(Repr::Void),
+                    FiberOp::CauseRaise { .. } => Expect::Exactly(Repr::Void),
                     FiberOp::Kernel(_) => Expect::Unknown,
-                    FiberOp::Scope { .. } | FiberOp::Join => Expect::Unknown,
                 }
             }
             Value::IsError { error, enum_id } | Value::AsError { error, enum_id } => {

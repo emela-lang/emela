@@ -631,12 +631,9 @@ impl<'a, 't> Walker<'a, 't> {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
                     let invoked = match op {
-                        FiberOp::Scope { .. }
-                        | FiberOp::Attempt { .. }
-                        | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
+                        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
                             args.first()
                         }
-                        FiberOp::Fork => args.get(1),
                         _ => None,
                     };
                     if let Some(f) = invoked {
@@ -787,29 +784,15 @@ fn builtin_summary(op: Builtin) -> EffectSummary {
 
 /// Whether a concurrency operation may raise a defect in the current fiber.
 ///
-/// The same classification as the LIR: a child's defect, an interrupted child, a raised cause, a
-/// scope's body, or a use after the scope ended (spec 11.4, 11.8).
+/// A raised cause, or what a function value that it calls raises.
 fn fiber_may_defect(op: FiberOp) -> bool {
-    !matches!(
-        op,
-        FiberOp::CauseKind { .. }
-            | FiberOp::CauseToString
-            | FiberOp::Owner { .. }
-            | FiberOp::Waiter
-            | FiberOp::Wake
-    )
+    !matches!(op, FiberOp::CauseKind { .. } | FiberOp::CauseToString)
 }
 
 /// Whether a concurrency operation waits for work that may never finish.
 fn fiber_waits(op: FiberOp) -> bool {
     matches!(
         op,
-        FiberOp::Scope { .. }
-            | FiberOp::Join
-            | FiberOp::Attempt { .. }
-            | FiberOp::Begin
-            | FiberOp::Resume
-            | FiberOp::Close
-            | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
+        FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

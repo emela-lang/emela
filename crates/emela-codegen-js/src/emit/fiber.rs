@@ -14,9 +14,6 @@
 //!
 //! `Kernel.capture` follows the rules of a function value call: `$capture` returns a generator only
 //! when its function does.
-//!
-//! The operations of the run-time scopes, waits and owners (`FiberOp::Scope`, …) are functions of the
-//! scheduler here, so lowering for this target makes none of them.
 
 use emela_core::{
     CAUSE_DIE, CAUSE_FAIL, EXIT_FAILURE, EXIT_SUCCESS, EnumId, Expr, FiberOp, FnId, KernelOp,
@@ -71,10 +68,6 @@ impl Emitter<'_> {
                 KernelOp::Cancel => "$cancel",
                 KernelOp::Later => "$later",
             },
-            _ => panic!(
-                "invalid IR: the scheduler of the JS target has no fiber operation {}",
-                op.name()
-            ),
         };
         format!("{}({vs})", self.rt(f))
     }

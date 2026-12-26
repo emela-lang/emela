@@ -695,11 +695,16 @@ pub fn is_interrupting() -> Bool {
   !is_outside(fiber) && interrupting(fiber)
 }
 
+## A waiter for one call of `wait_for` of the running task.
 pub fn waiter() -> Waiter {
   Waiter(fiber: current(), wait: cell(None))
 }
 
-## Waits for `owner` (`Kernel.wait`).
+## Stops the running task until `serve(waiter)`. While it is stopped, it counts as a task that waits
+## for what the with of `owner` made, and the notes of an exhaustion call the wait `op`. If the task
+## is interrupted meanwhile, `leave` is called once, and `wait_for` unwinds instead of returning.
+##
+## Outside of this module, only `Runtime.now_or_wait` calls it.
 pub fn wait_for(waiter: Waiter, owner: Owner, op: String, leave: fn() -> () fails {} uses {}) -> ()
   uses { Async } {
   checkpoint()
@@ -729,6 +734,8 @@ pub fn wait_for(waiter: Waiter, owner: Owner, op: String, leave: fn() -> () fail
   park(wait)
 }
 
+## Lets the task that waits with `waiter` run again, after those that can run already. It was given
+## what it waited for, so an interruption that arrives from now on takes effect where it next waits.
 pub fn serve(waiter: Waiter) -> () {
   read(waiter.wait) match {
     Some(wait) -> wake(wait, True)
@@ -1397,7 +1404,7 @@ pub fn attempt[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { 
   exit
 }
 
-## `attempt` for a result that is raised again where the program goes on (`Kernel.attempt`).
+## `attempt` for a result that is raised again where the program goes on.
 pub fn attempt_kept[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R } {
   exit = Kernel.capture(run)
   exit match {
@@ -1797,7 +1804,12 @@ fn tell_changed(owner: Owner) -> () {
   f()
 }
 
-## `Kernel.begin`.
+## Runs `run` as the code of `owner`, up to where it first waits or to its end. It runs for the task
+## that made `caller`, which waits, or will wait, for `owner`.
+##
+## `changed` is called when the code ended, however it did, and after a task stopped in it, once the
+## tasks that can run already have run. It is not called for what happens during `begin` and
+## `resume`, whose caller sees it.
 pub fn begin[E](
   owner: Owner,
   caller: Waiter,
@@ -1815,7 +1827,9 @@ pub fn begin[E](
   write(owner.running, False)
 }
 
-## `Kernel.resume`.
+## Continues the code of `owner` that waits with `stopped`, up to where it next waits or to its end.
+## From now on the code runs for the task that made `caller`. If nothing waits with `stopped`, that
+## is all it does.
 pub fn resume(owner: Owner, caller: Waiter, stopped: Waiter) -> () {
   if read(owner.fiber).is_some() { write(owner.caller, Some(caller)) } else { () }
   adopt(owner, read(caller.fiber.root))
@@ -1855,8 +1869,8 @@ fn outermost_asked(fiber: Option[Fiber], owner: Owner, found: Option[Fiber]) -> 
   }
 }
 
-## `Kernel.close`. How the code ends is discarded, except a defect, which is one of the releases that
-## ran.
+## Interrupts the code of `owner`, and waits until it ended. How it ends is discarded, except a defect,
+## which is one of the releases that ran. Does nothing if the code has not begun or ended before.
 pub fn close(owner: Owner) -> () uses { Async } {
   read(owner.fiber) match {
     Some(body) where !has_ended(body) -> {

@@ -252,7 +252,7 @@ fn eligible(
     // alone; an `@external` type and every finalizer-bearing type must run a release, which this
     // rule does not model. A reference field is fine: the backends release the old field before
     // they overwrite it (see the module documentation). (An enum type is never
-    // Handler/Evidence/Cell/FiberScope/Any; the finalizer test is stated in terms of the type,
+    // Handler/Evidence/Cell/Any; the finalizer test is stated in terms of the type,
     // like drop specialisation states it.)
     let Type::Enum(enum_id, _) = core.ty(f.vars[v].ty) else {
         return false;

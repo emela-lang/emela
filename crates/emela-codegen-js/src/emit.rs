@@ -681,7 +681,7 @@ impl Emitter<'_> {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
             },
-            Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any => {
+            Type::Evidence | Type::Cell(_) | Type::Any => {
                 panic!("invalid IR: {t:?} values cannot be shown")
             }
         }

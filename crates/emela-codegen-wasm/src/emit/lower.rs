@@ -1076,7 +1076,6 @@ impl Builder<'_> {
                 KernelOp::Capture { .. } => unreachable!("emitted above"),
                 KernelOp::Recast { .. } => unreachable!("not in the Flow IR"),
             },
-            _ => unreachable!("the scheduler of this target has no operation {op:?}"),
         };
         for a in args {
             self.operand(cx, ins, a);

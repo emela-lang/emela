@@ -26,12 +26,6 @@ error enum Option.Missing {
   Missing
 }
 
-external enum Rootstock.Kernel.Owner {
-}
-
-external enum Rootstock.Kernel.Waiter {
-}
-
 external enum Rootstock.Kernel.Code {
 }
 

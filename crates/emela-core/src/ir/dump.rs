@@ -568,17 +568,8 @@ impl Printer<'_> {
             }
             Expr::Fiber { op, args } => {
                 write!(self.out, "fiber#{}", op.name()).unwrap();
-                match op {
-                    FiberOp::Scope {
-                        background: true, ..
-                    } => self.out.push_str("[background]"),
-                    FiberOp::Attempt { exit, .. } => {
-                        write!(self.out, "[{}]", self.m.enums[*exit].name).unwrap();
-                    }
-                    FiberOp::CauseKind { kind } => {
-                        write!(self.out, "[{}]", self.m.enums[*kind].name).unwrap();
-                    }
-                    _ => {}
+                if let FiberOp::CauseKind { kind } = op {
+                    write!(self.out, "[{}]", self.m.enums[*kind].name).unwrap();
                 }
                 self.out.push('(');
                 self.exprs(args);
@@ -714,7 +705,6 @@ pub(crate) fn type_name(m: &Module, types: &TypeTable, ty: TypeId) -> String {
         Type::Handler(e) => format!("handler {}", m.effects[*e].name),
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", type_name(m, types, *t)),
-        Type::FiberScope => "fiber_scope".into(),
         Type::Any => "any".into(),
     }
 }

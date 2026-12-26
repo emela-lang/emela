@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! with q = Queue(capacity: 1) { … }
-//! ⇒ let o = fiber#owner("q")
+//! ⇒ let o = Rootstock.Scheduler.owner("q", false)
 //!   let c = Rootstock.Runtime.queue(o, 1)
 //!   let q = Queue {
 //!     try_offer: fn(v) { Rootstock.Runtime.try_offer(c, v) },
@@ -36,8 +36,7 @@ use emela_resolve::hir::{DefId, DefModule, Item};
 
 use super::Lowerer;
 use crate::ir::{
-    Arm, Callee, CtorRef, EffectId, EnumId, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type,
-    TypeId,
+    Arm, Callee, CtorRef, EffectId, EnumId, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
 };
 
 /// The name of the operation that returns the runtime object (`Lowerer::cell_op`). It cannot
@@ -121,7 +120,7 @@ impl Lowerer<'_> {
 
     /// The handler value of the built-in handler `handler`, which provides `effect`, made with the
     /// arguments of its init (`args`). The value binds the runtime object it makes, which the notes
-    /// of an exhaustion call `shown` (`FiberOp::Owner`). `None` for a built-in handler this
+    /// of an exhaustion call `shown` (`Scheduler.owner`). `None` for a built-in handler this
     /// lowering does not know.
     pub(super) fn builtin_handler(
         &mut self,
@@ -146,14 +145,8 @@ impl Lowerer<'_> {
             Builtin::Yield => return None,
         };
         let shown = Expr::Lit(Lit::String(shown));
-        let owner = if self.scheduled {
-            self.scheduler_call("owner", Vec::new(), vec![shown, Expr::Lit(Lit::Bool(std))])
-        } else {
-            Expr::Fiber {
-                op: FiberOp::Owner { std },
-                args: vec![shown],
-            }
-        };
+        let owner =
+            self.scheduler_call("owner", Vec::new(), vec![shown, Expr::Lit(Lit::Bool(std))]);
         let args = std::iter::once(owner).chain(args).collect();
         Some(Expr::Let {
             var: cell,
@@ -189,18 +182,6 @@ impl Lowerer<'_> {
             _ => Vec::new(),
         };
         super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
-    }
-
-    /// `rest` after `FiberOp::Label` of `scope`.
-    pub(super) fn labelled(&mut self, scope: Local, name: String, rest: Expr) -> Expr {
-        Expr::Let {
-            var: self.module.local("_", TypeId::UNIT),
-            value: Box::new(Expr::Fiber {
-                op: FiberOp::Label,
-                args: vec![Expr::Var(scope), Expr::Lit(Lit::String(name))],
-            }),
-            body: Box::new(rest),
-        }
     }
 
     /// The function being lowered as a program calls it (`Task.race`), if it is a public function

@@ -1470,12 +1470,9 @@ impl<'a> Mono<'a> {
         let t = self.out.ty(ty);
         match t {
             Type::Never | Type::Any | Type::Set(_) => return true,
-            Type::Fn(_)
-            | Type::Handler(_)
-            | Type::Evidence
-            | Type::Cell(_)
-            | Type::FiberScope
-            | Type::Param(_) => return false,
+            Type::Fn(_) | Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Param(_) => {
+                return false;
+            }
             _ => {}
         }
         for (pattern, bounds) in &traits.impls {

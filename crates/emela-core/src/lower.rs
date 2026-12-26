@@ -54,7 +54,7 @@ mod traits;
 mod types;
 mod with;
 
-use fiber::{AttemptCall, OnFailure, StartCall, TaskItem};
+use fiber::{OnFailure, RuntimeCall, StartCall, TaskItem};
 use local_fn::Lifted;
 use suspend::Specialization;
 
@@ -217,14 +217,13 @@ pub fn lower_with(
         fn_name: String::new(),
         derive_std: derive_std::Lookups::default(),
         core_fns: FxHashMap::default(),
-        scheduled: true,
     };
     if roots == Roots::Exported {
         cx.collect_host_exports(input.language);
         cx.module.http_service = emela_types::is_http_service(hir);
     }
     cx.declare_enums();
-    cx.scheduled_types();
+    cx.scheduler_types();
     cx.define_ctors();
     for (_, items) in hir.modules.iter() {
         for &def in &items.items {
@@ -456,8 +455,6 @@ struct Lowerer<'a> {
     /// function. [`Lowerer::fn_id`] records every copy, `$suspend` ones too. Passed to
     /// [`crate::opt::run`]; not stored in the module, which monomorphization rebuilds.
     core_fns: FxHashMap<FnId, CoreFn>,
-    /// Whether the target runs the scheduler written in Emela (`Rootstock.Scheduler`).
-    scheduled: bool,
 }
 
 /// An evidence table key: the effect and its type arguments as a string (empty for effects without
@@ -541,7 +538,7 @@ enum Target {
     /// `tasks.start(f)` (`[task.group]`, `[task.background]`).
     Start(Box<StartCall>),
     /// `Exit.attempt(f)`（11.5）．
-    Attempt(Box<AttemptCall>),
+    Runtime(Box<RuntimeCall>),
 }
 
 /// What is needed to lower `State.run(initial, body)`. Locals are allocated up front.
@@ -706,7 +703,7 @@ impl Target {
             Target::StateRun(run) => run.apply(args),
             Target::Fiber(op) => Expr::Fiber { op, args },
             Target::Start(start) => start.apply(args),
-            Target::Attempt(attempt) => attempt.apply(args),
+            Target::Runtime(call) => call.apply(args),
         }
     }
 }
@@ -987,7 +984,7 @@ impl<'a> Lowerer<'a> {
             .effect_ops(def)
             .to_vec()
             .into_iter()
-            // `join` of Tasks is a runtime operation on the task (`FiberOp::Join`), so the handler
+            // `join` of Tasks is a runtime operation on the task (`Scheduler.join`), so the handler
             // value does not carry it. It is declared after `start`, so no index changes.
             .filter(|&op| !self.is_join_op(op))
             .collect::<Vec<_>>()

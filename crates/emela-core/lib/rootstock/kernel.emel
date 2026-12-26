@@ -1,6 +1,6 @@
-# What the runtime written in Emela (`Rootstock.Runtime`) needs from the target: a task can wait,
-# and another can wake it. The scheduler of the target implements `wait` and `wake`; everything
-# around them (who waits in which line, and who is woken when) is in `Rootstock.Runtime`.
+# What the scheduler written in Emela (`Rootstock.Scheduler`) needs from the target: code that can stop
+# and go on, how it ends, and the operations of the host. The rules of tasks, waits, interruptions and
+# exhaustions are not here.
 #
 # Lowering maps these functions to the builtins of cells and to concurrency operations of the
 # Core IR (`FiberFn` in `lower/fiber.rs`).
@@ -23,73 +23,6 @@ pub fn read[A](cell: Cell[A]) -> A
 ## Replaces what the cell holds.
 @intrinsic
 pub fn write[A](cell: Cell[A], value: A) -> ()
-
-## What a wait is for: the with that made the object, and the name of the object in the notes of
-## an exhaustion. Lowering makes it where the with makes the object (`FiberOp::Owner`).
-@external
-pub type Owner
-
-## One wait of a task: `wait` stops the task with it, and `wake` continues that task.
-@external
-pub type Waiter
-
-## A waiter for one call of `wait` of the running task.
-@intrinsic
-pub fn waiter() -> Waiter
-
-## An interruption of the running task that has arrived takes effect here.
-@intrinsic
-pub fn checkpoint() -> () uses { Async }
-
-## Stops the running task until `wake(waiter)`. While it is stopped, it counts as a task that waits
-## for what the with of `owner` made, and the notes of an exhaustion call the wait `op`. If the task
-## is interrupted meanwhile, `leave` is called once, and `wait` unwinds instead of returning.
-##
-## Call it only in `Runtime.now_or_wait`.
-@intrinsic
-pub fn wait(waiter: Waiter, owner: Owner, op: String, leave: fn() -> ()) -> () uses { Async }
-
-## Lets the task that waits with `waiter` run again, after those that can run already. It was given
-## what it waited for, so an interruption that arrives from now on takes effect where it next waits.
-@intrinsic
-pub fn wake(waiter: Waiter) -> ()
-
-# An owner may have code of its own, which runs on a task that the owner has: the body of a
-# generator. A wait for such an owner is a stop of its code, if the task that waits runs the code or
-# was started inside it, and else a wait for what the code gives. An interruption of a scope inside
-# the code takes effect while the code is stopped only when `resume` continues it.
-
-## Runs `run` as the code of `owner`, up to where it first waits or to its end. It runs for the task
-## that made `caller`, which waits, or will wait, for `owner`.
-##
-## `changed` is called when the code ended, however it did, and after a task stopped in it, once the
-## tasks that can run already have run. It is not called for what happens during `begin` and
-## `resume`, whose caller sees it.
-@intrinsic
-pub fn begin[E](
-  owner: Owner,
-  caller: Waiter,
-  run: fn() -> () fails E uses { Async },
-  changed: fn() -> (),
-) -> ()
-
-## Continues the code of `owner` that waits with `stopped`, up to where it next waits or to its end.
-## From now on the code runs for the task that made `caller`. If nothing waits with `stopped`, that
-## is all it does.
-@intrinsic
-pub fn resume(owner: Owner, caller: Waiter, stopped: Waiter) -> ()
-
-## `Exit.attempt(run)` for a result that is raised again where the program goes on: a defect stays the
-## same defect, also one that tells that the host will answer no more.
-@intrinsic
-pub fn attempt[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R }
-
-## Interrupts the code of `owner`, and waits until it ended. An error it ends with is discarded, and
-## a defect is raised here. Does nothing if the code has not begun or ended before.
-@intrinsic
-pub fn close(owner: Owner) -> () uses { Async }
-
-# ---- What the scheduler written in Emela needs (`Rootstock.Scheduler`) ----
 
 ## Code that can stop, and go on from there.
 @external

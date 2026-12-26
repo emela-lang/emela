@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! with g = Generator(body) { … }
-//! ⇒ let c = Rootstock.Runtime.generator(fiber#owner("g"), fn(y, input) {
+//! ⇒ let c = Rootstock.Runtime.generator(Rootstock.Scheduler.owner("g", false), fn(y, input) {
 //!     body(input, ev + Yield { yield_: fn(v) { Rootstock.Runtime.yield_value(y, v) } })
 //!   })
 //!   with g = Generator { next: … } release { Rootstock.Runtime.close_generator(c) } { … }

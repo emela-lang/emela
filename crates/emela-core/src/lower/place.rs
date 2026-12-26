@@ -18,9 +18,6 @@ use crate::ir::{Callee, Expr, FnType, Lit, Local, TypeId};
 impl Lowerer<'_> {
     /// Rewrites the functions lowered since the last call. Returns whether there is more to lower.
     pub(super) fn place_calls(&mut self) -> bool {
-        if !self.scheduled {
-            return false;
-        }
         let ids: Vec<_> = self.module.functions.iter().map(|(id, _)| id).collect();
         let done = std::mem::replace(&mut self.placed, ids.len());
         for id in ids.into_iter().skip(done) {

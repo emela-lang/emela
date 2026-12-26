@@ -1,10 +1,11 @@
-# The part of the runtime that does not depend on the target, on `Rootstock.Kernel`. Lowering calls
+# What tasks wait for, on `Rootstock.Scheduler`: Queue, Semaphore and Generator. Lowering calls
 # these functions for the operations of the built-in handlers (`lower/builtin_handler.rs`), so a
 # program does not see their names.
 
-import Rootstock.Kernel
-import Rootstock.Kernel.{Cell, Owner, Waiter, cell, read, write}
+import Rootstock.Kernel.{Cell, cell, read, write}
 import Rootstock.Line.{Line, line, push, shift}
+import Rootstock.Scheduler
+import Rootstock.Scheduler.{Owner, Waiter}
 import Std.Cause
 import Std.Exit.{Exit, Failure, Success}
 import Std.Generator.{Done, Step, Yielded}
@@ -34,17 +35,17 @@ fn now_or_wait[A, B](
   value: A,
   unanswered: B,
   now: fn() -> Option[B],
-  left: fn() -> (),
+  left: fn() -> () fails {} uses {},
 ) -> B uses { Async } {
-  Kernel.checkpoint()
+  Scheduler.checkpoint()
   now() match {
     Some(answer) -> answer
     None -> {
       id = read(waits.ids)
       write(waits.ids, id + 1)
-      me = Waiting(id:, waiter: Kernel.waiter(), value:, answer: cell(unanswered))
+      me = Waiting(id:, waiter: Scheduler.waiter(), value:, answer: cell(unanswered))
       push(waits.line, me)
-      Kernel.wait(me.waiter, owner, op, || {
+      Scheduler.wait_for(me.waiter, owner, op, || {
         leave(waits.line, id)
         left()
       })
@@ -63,7 +64,7 @@ fn leave[A, B](line: Line[Waiting[A, B]], id: Int) -> () {
 ## Wakes `waiting`, which was taken out of its line, with `answer`.
 fn serve[A, B](waiting: Waiting[A, B], answer: B) -> () {
   write(waiting.answer, answer)
-  Kernel.wake(waiting.waiter)
+  Scheduler.serve(waiting.waiter)
 }
 
 # ---- Queue (`[task.queue]`) ----
@@ -176,7 +177,7 @@ pub fn close[A](q: Queue[A]) -> () {
 fn wake_all[A, B](line: Line[Waiting[A, B]]) -> () {
   shift(line) match {
     Some(waiting) -> {
-      Kernel.wake(waiting.waiter)
+      Scheduler.serve(waiting.waiter)
       wake_all(line)
     }
     None -> ()
@@ -297,7 +298,7 @@ pub fn next[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> Exit[Step[Y, A], 
     "next",
     input,
     None,
-    || if read(calls.line.size) > 0 { None } else { step(g, Kernel.waiter(), input) },
+    || if read(calls.line.size) > 0 { None } else { step(g, Scheduler.waiter(), input) },
     || serve_calls(g),
   )
   answer match {
@@ -334,7 +335,7 @@ fn serve_calls[Y, I, A, E](g: Generator[Y, I, A, E]) -> () {
 fn step[Y, I, A, E](g: Generator[Y, I, A, E], caller: Waiter, input: I) -> Option[Option[Y]] {
   y = g.yields
   if read(g.begun) {
-    Kernel.resume(
+    Scheduler.resume(
       y.owner,
       caller,
       returned_stop(y) match {
@@ -343,12 +344,12 @@ fn step[Y, I, A, E](g: Generator[Y, I, A, E], caller: Waiter, input: I) -> Optio
           write(stop.answer, Some(input))
           stop.waiter
         }
-        None -> Kernel.waiter()
+        None -> Scheduler.waiter()
       },
     )
   } else {
     write(g.begun, True)
-    Kernel.begin(y.owner, caller, || run_body(g, input), || serve_calls(g))
+    Scheduler.begin(y.owner, caller, || run_body(g, input), || serve_calls(g))
   }
   read(y.stops.line.front) match {
     [stop, ..] -> {
@@ -364,7 +365,7 @@ fn step[Y, I, A, E](g: Generator[Y, I, A, E], caller: Waiter, input: I) -> Optio
 
 ## Raises a defect again, since it is one of the release if that ends the body.
 fn run_body[Y, I, A, E](g: Generator[Y, I, A, E], input: I) -> () fails E uses { Async } {
-  result = Kernel.attempt(|| (g.body)(g.yields, input))
+  result = Scheduler.attempt_kept(|| (g.body)(g.yields, input))
   write(g.result, Some(result))
   result match {
     Success(_)     -> ()
@@ -390,5 +391,5 @@ pub fn yield_value[Y, I](y: Yields[Y, I], value: Y) -> I uses { Async } {
 
 ## The release: a body that has not ended is interrupted.
 pub fn close_generator[Y, I, A, E](g: Generator[Y, I, A, E]) -> () uses { Async } {
-  Kernel.close(g.yields.owner)
+  Scheduler.close(g.yields.owner)
 }

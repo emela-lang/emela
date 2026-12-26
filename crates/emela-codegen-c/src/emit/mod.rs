@@ -1463,7 +1463,6 @@ impl<'m> Emitter<'m> {
                 KernelOp::Cancel => ("em_kernel_cancel", 1),
                 KernelOp::Later => ("em_kernel_later", 1),
             },
-            _ => unreachable!("the scheduler of this target has no operation {op:?}"),
         };
         Self::assign(cx, dst, &call(name, &a[..n]));
     }

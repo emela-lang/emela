@@ -368,7 +368,7 @@ fn types_are_interned() {
     let mut m = Module::new();
     assert_eq!(m.intern(Type::Int), TypeId::INT);
     assert_eq!(m.intern(Type::Any), TypeId::ANY);
-    assert_eq!(m.ty(TypeId::FIBER_SCOPE), &Type::FiberScope);
+    assert_eq!(m.ty(TypeId::EVIDENCE), &Type::Evidence);
     let f = FnType {
         params: vec![TypeId::INT],
         ret: TypeId::BOOL,

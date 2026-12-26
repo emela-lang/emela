@@ -3,10 +3,12 @@ source: crates/emela-codegen-js/tests/task.rs
 expression: main
 ---
 export suspend fn main() -> Int {
-  fiber#scope(suspend fn(s%0: fiber_scope) -> any fails {
-    let h%1: Fiber[Int] = fiber#fork(s%0, suspend fn() -> any fails {
-      1
-    })
-    fiber#join(h%1)!
-  })!?
+  let code%0: any = fiber#code(suspend fn() -> () {
+    fiber#stop()!
+  })
+  let _%1: () = fiber#run_code(code%0)
+  let r%2: Exit[Int, ()] = fiber#capture(suspend fn() -> Int {
+    1
+  })!
+  1
 }

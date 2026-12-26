@@ -247,37 +247,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
 
 /// Whether the concurrency operation may raise a defect in the current fiber.
 pub fn fiber_may_defect(op: FiberOp) -> bool {
-    match op {
-        // A task's defect, a raised cause, a scope's body, or an interruption delivered while
-        // waiting.
-        FiberOp::Scope { .. }
-        | FiberOp::Join
-        | FiberOp::CauseRaise { .. }
-        // A group used after it closed (`[task.group]`).
-        | FiberOp::Fork
-        // A wait that is interrupted (`[task.interrupt]`).
-        | FiberOp::Checkpoint
-        | FiberOp::Wait
-        // `attempt` turns the function's defects into a `Failure`, but not an interruption, nor a
-        // defect while the fiber unwinds by one (spec 11.5).
-        | FiberOp::Attempt { .. }
-        // A defect of the code that is closed.
-        | FiberOp::Close
-        // The defect of an exhausted with.
-        | FiberOp::WithEnd => true,
-        // An interruption (or a defect) is raised by `FiberOp::CauseRaise`, and what runs in another
-        // code ends there.
-        FiberOp::Kernel(_) => false,
-        FiberOp::WithBegin
-        | FiberOp::Owner { .. }
-        | FiberOp::Waiter
-        | FiberOp::Wake
-        | FiberOp::Label
-        | FiberOp::CauseKind { .. }
-        | FiberOp::CauseToString
-        | FiberOp::Begin
-        | FiberOp::Resume => false,
-    }
+    // What `Capture` runs ends there, and so does what runs in other code.
+    matches!(op, FiberOp::CauseRaise { .. })
 }
 
 /// Whether an integer division or remainder needs a test for a zero divisor.

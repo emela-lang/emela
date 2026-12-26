@@ -16,8 +16,7 @@
 //! equal, and also when:
 //!
 //! - `A` is `Never` (the value never arrives);
-//! - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#mark`,
-//!   `fiber#owner` and `fiber#waiter`, `Type::Any`);
+//! - either is `Any` (`Type::Any`: inside the handler of a group, and the code of `fiber#code`);
 //! - `B` is `Evidence` and `A` is `()`: where there is no evidence table, `()` is passed (the callee
 //!   does not use it, as the type checker has checked R);
 //! - both are function types whose parameters and return types are compatible (parameters the
@@ -969,83 +968,16 @@ impl<'a> Verifier<'a> {
             .map(|(i, a)| self.sub(Seg::Index("arg", i), a))
             .collect();
         let first = tys.first().copied();
-        match op {
-            // `body: fn(scope) -> A`.
-            FiberOp::Scope { .. } => {
-                if let Some(t) = first {
-                    let ok = match self.t.ty(t) {
-                        Type::Fn(f) => f.params == [TypeId::FIBER_SCOPE],
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#scope of a {}", self.name(t));
-                        self.error(message);
-                    }
-                }
+        // `run: fn() -> A` without the evidence table.
+        if let (FiberOp::Kernel(KernelOp::Capture { .. }), Some(t)) = (op, first) {
+            let ok = match self.t.ty(t) {
+                Type::Fn(f) => f.params.is_empty() && !f.ev,
+                _ => matches!(t, TypeId::ANY | TypeId::NEVER),
+            };
+            if !ok {
+                let message = format!("fiber#capture of a {}", self.name(t));
+                self.error(message);
             }
-            // `scope`, then for fork the parameterless child.
-            FiberOp::Fork => {
-                if let Some(t) = first {
-                    self.expect(t, TypeId::FIBER_SCOPE, "scope");
-                }
-                if let Some(&child) = tys.get(1) {
-                    let ok = match self.t.ty(child) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev,
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#fork of a {}", self.name(child));
-                        self.error(message);
-                    }
-                }
-            }
-            // `name: String`.
-            FiberOp::Owner { .. } => {
-                if let Some(name) = first {
-                    self.expect(name, TypeId::STRING, "name");
-                }
-            }
-            // `op: String`, `leave: fn() -> ()` without the evidence table.
-            FiberOp::Wait => {
-                if let (Some(&op), Some(&leave)) = (tys.get(2), tys.get(3)) {
-                    self.expect(op, TypeId::STRING, "op");
-                    let ok = match self.t.ty(leave) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev && f.ret == TypeId::UNIT,
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#wait with a {}", self.name(leave));
-                        self.error(message);
-                    }
-                }
-            }
-            // `run: fn() -> ()` and `changed: fn() -> ()` without the evidence table.
-            FiberOp::Begin => {
-                for &f in tys.iter().skip(2) {
-                    let ok = match self.t.ty(f) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev && f.ret == TypeId::UNIT,
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#begin with a {}", self.name(f));
-                        self.error(message);
-                    }
-                }
-            }
-            // `f: fn() -> A` without the evidence table.
-            FiberOp::Attempt { .. } => {
-                if let Some(t) = first {
-                    let ok = match self.t.ty(t) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev,
-                        _ => matches!(t, TypeId::ANY | TypeId::NEVER),
-                    };
-                    if !ok {
-                        let message = format!("fiber#attempt of a {}", self.name(t));
-                        self.error(message);
-                    }
-                }
-            }
-            _ => {}
         }
         let first = match op {
             FiberOp::Kernel(KernelOp::Marks) => tys.get(1).copied(),

@@ -543,17 +543,10 @@ impl<'s> Lower<'s> {
             return self.recast(ops.remove(0), first.unwrap_or(ty), ty);
         }
         let ty = self.fiber_result(op, first);
-        // The `fails` of a scope and of `Cause.raise` over-approximates a set type argument that
+        // The `fails` of `Cause.raise` over-approximates a set type argument that
         // monomorphisation made empty. When their failure would leave a body that cannot fail,
         // the types say it cannot fail (the raised cause is then a `Cause[{}]`).
         let op = match op {
-            FiberOp::Scope {
-                fails: true,
-                background,
-            } if !self.fails && self.fail.is_empty() => FiberOp::Scope {
-                fails: false,
-                background,
-            },
             FiberOp::CauseRaise { fails: true } if !self.fails && self.fail.is_empty() => {
                 FiberOp::CauseRaise { fails: false }
             }
@@ -600,12 +593,6 @@ impl<'s> Lower<'s> {
             Type::Never => TypeId::NEVER,
             _ => TypeId::ANY,
         };
-        let nth_arg = |l: &Self, t: TypeId, i: usize| match l.ty(t) {
-            Type::Enum(_, args) => args.get(i).copied().unwrap_or(TypeId::ANY),
-            Type::Never => TypeId::NEVER,
-            _ => TypeId::ANY,
-        };
-        let enum_arg = |l: &Self, t: TypeId| nth_arg(l, t, 0);
         let exit_type = |l: &mut Self, exit: emela_core::EnumId, a: TypeId| {
             let mut args = vec![TypeId::UNIT; l.sh.core.enums[exit].params];
             if let Some(f) = args.first_mut() {
@@ -614,23 +601,6 @@ impl<'s> Lower<'s> {
             l.intern(Type::Enum(exit, args))
         };
         match op {
-            FiberOp::Scope { .. } => fn_ret(self, first),
-            FiberOp::Fork | FiberOp::WithBegin | FiberOp::Owner { .. } | FiberOp::Waiter => {
-                TypeId::ANY
-            }
-            FiberOp::Join => enum_arg(self, first),
-            FiberOp::Attempt { exit, .. } => {
-                let a = fn_ret(self, first);
-                exit_type(self, exit, a)
-            }
-            FiberOp::Checkpoint
-            | FiberOp::Wait
-            | FiberOp::Wake
-            | FiberOp::Label
-            | FiberOp::WithEnd
-            | FiberOp::Begin
-            | FiberOp::Resume
-            | FiberOp::Close => TypeId::UNIT,
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.sh.core.enums[kind].params];
                 self.intern(Type::Enum(kind, args))

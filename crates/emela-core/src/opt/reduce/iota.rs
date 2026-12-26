@@ -39,7 +39,7 @@
 //! Reducing the `match` does not allocate the constructor or tuple, and binds each field into a
 //! local of the selected arm instead, so the last drop of such a field moves. Plan §3.1 keeps drop
 //! points, so a constructor or tuple with a *top-level* field of type `Handler`, `Evidence`,
-//! `Cell`, `FiberScope` or `Any` is a deopt and stays at run time. Only the top-level field types
+//! `Cell` or `Any` is a deopt and stays at run time. Only the top-level field types
 //! are inspected: an aggregate that contains a finalizer-bearing value is not checked
 //! recursively, because whether it may be taken apart is the LIR escape analysis's decision
 //! (`[dyn.memory]`), not this rule's. ζ reduction uses the same top-level set and reading
@@ -394,13 +394,13 @@ fn fields_have_finalizer(m: &mut Module, scrutinee: &Expr) -> bool {
 /// not move.
 ///
 /// `Handler` owns the handler value, `Evidence` the table it points at, `Cell` its contents,
-/// `FiberScope` the scope it opens, and `Any` is not tracked by a type at all. Dropping one of
+/// `Any` is not tracked by a type at all. Dropping one of
 /// them runs that finalizer, so the last drop of such a value stays where it is (plan §3.1). This
 /// is the same top-level set and reading as ζ reduction's `has_finalizer` (`reduce/zeta.rs`).
 fn has_finalizer(m: &Module, ty: TypeId) -> bool {
     matches!(
         m.ty(ty),
-        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any
+        Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Any
     )
 }
 

@@ -397,8 +397,8 @@ fn a_value_saved_by_a_frame_is_not_unique() {
     let suspend_stmt = b.stmt(Stmt::Let {
         dst: None,
         value: Value::Fiber {
-            op: emela_core::FiberOp::Wait,
-            args: vec![emela_lir::Const::Unit.into(); 4],
+            op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
+            args: Vec::new(),
             on_fail: None,
         },
         on_defect: None,

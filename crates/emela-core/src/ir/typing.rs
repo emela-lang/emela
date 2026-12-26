@@ -8,8 +8,7 @@
 //! The type of an `if`, `match` or `escape` is that of its first branch that is not `Never` (a
 //! branch that never returns, like `fail` or `recur`, takes any type), and `Never` if all are.
 //! An operation call (`Callee::Op`) has the operation's return type (`OpDef::ret`) with its
-//! `ty_args` substituted. The handle `FiberOp::Fork` returns is
-//! `Type::Any` (their types differ per use).
+//! `ty_args` substituted.
 //!
 //! # Cost
 //!
@@ -183,10 +182,7 @@ impl<'a> Typer<'a> {
             Expr::Provide { .. } => TypeId::EVIDENCE,
             Expr::Fiber { op, args } => {
                 let first = match op {
-                    FiberOp::Scope { .. }
-                    | FiberOp::Join
-                    | FiberOp::Attempt { .. }
-                    | FiberOp::Kernel(KernelOp::Launch | KernelOp::Capture { .. }) => {
+                    FiberOp::Kernel(KernelOp::Launch | KernelOp::Capture { .. }) => {
                         args.first().map(|a| self.type_of(a))
                     }
                     FiberOp::Kernel(KernelOp::Marks) => args.get(1).map(|a| self.type_of(a)),
@@ -351,42 +347,11 @@ impl<'a> Typer<'a> {
         Some(self.subst(field, &args))
     }
 
-    /// The `i`th type argument of an enum type (`A` of `Task[A]`); `Any` if it is not one.
-    pub fn enum_arg(&self, ty: TypeId, i: usize) -> TypeId {
-        match self.ty(ty) {
-            Type::Enum(_, args) => args.get(i).copied().unwrap_or(TypeId::ANY),
-            Type::Never => TypeId::NEVER,
-            _ => TypeId::ANY,
-        }
-    }
-
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt` and the kernel operations that call a function (for `Marks`, the type of
-    /// that function).
+    /// the kernel operations that call a function (for `Marks`, the type of that function).
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
-            // `body: fn(scope) -> A` → `A`.
-            FiberOp::Scope { .. } => self.fn_ret(first),
-            // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork | FiberOp::WithBegin | FiberOp::Owner { .. } | FiberOp::Waiter => {
-                TypeId::ANY
-            }
-            // `Task[A] -> A`.
-            FiberOp::Join => self.enum_arg(first, 0),
-            // `fn() -> A fails E` → `Exit[A, E]`.
-            FiberOp::Attempt { exit, .. } => {
-                let a = self.fn_ret(first);
-                self.exit_type(exit, a)
-            }
-            FiberOp::Checkpoint
-            | FiberOp::Wait
-            | FiberOp::Wake
-            | FiberOp::Label
-            | FiberOp::WithEnd
-            | FiberOp::Begin
-            | FiberOp::Resume
-            | FiberOp::Close => TypeId::UNIT,
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.m.enums[kind].params];
                 self.intern(Type::Enum(kind, args))

@@ -624,12 +624,11 @@ impl TypeId {
     pub const UNIT: TypeId = TypeId(5);
     pub const NEVER: TypeId = TypeId(6);
     pub const EVIDENCE: TypeId = TypeId(7);
-    pub const FIBER_SCOPE: TypeId = TypeId(8);
-    pub const ANY: TypeId = TypeId(9);
-    pub const BYTES: TypeId = TypeId(10);
-    pub const UINT8: TypeId = TypeId(11);
-    pub const UINT: TypeId = TypeId(12);
-    pub const UINT64: TypeId = TypeId(13);
+    pub const ANY: TypeId = TypeId(8);
+    pub const BYTES: TypeId = TypeId(9);
+    pub const UINT8: TypeId = TypeId(10);
+    pub const UINT: TypeId = TypeId(11);
+    pub const UINT64: TypeId = TypeId(12);
 
     /// The position in the type table.
     pub fn index(self) -> usize {
@@ -716,12 +715,9 @@ pub enum Type {
     Evidence,
     /// A mutable cell holding a value of the type (the state of `State.run`, `Builtin::CellNew`).
     Cell(TypeId),
-    /// The run-time scope that `FiberOp::Scope` passes to its body and `FiberOp::Fork` takes
-    /// (`[task.group]`). Not the capability value of the group, which is a `Handler`.
-    FiberScope,
     /// A value whose type differs per use and is not tracked: inside the handler of a group, the
-    /// task function that start receives (the `A` of `start[A]`, `[task.group]`) and the handles that
-    /// `FiberOp::Fork` returns. Only built-in effects have generic
+    /// task function that start receives (the `A` of `start[A]`, `[task.group]`) and what it
+    /// returns. Only built-in effects have generic
     /// operations (spec 8.1), and lowering builds their handlers. Backends give it a uniform
     /// representation. A handler's implementation of a generic operation sees the operation's own
     /// type parameters as `Any` too (`OpDef`).
@@ -851,7 +847,6 @@ impl Default for TypeTable {
             Type::Unit,
             Type::Never,
             Type::Evidence,
-            Type::FiberScope,
             Type::Any,
             Type::Bytes,
             Type::UInt8,
@@ -1368,7 +1363,7 @@ pub enum Expr {
     /// A concurrency operation (spec chapter 11). The number and meaning of `args` depend on the
     /// `FiberOp` (`FiberOp::arity`), as do whether it may suspend (`FiberOp::suspends`) and fail
     /// (`FiberOp::fails`). Suspending operations occur only in bodies of suspending functions and
-    /// lambdas (they require Async). `FiberOp::Attempt` depends on `f` and follows the same rule as
+    /// lambdas. `KernelOp::Capture` depends on `run` and follows the same rule as
     /// `Expr::Call::suspends`.
     Fiber {
         op: FiberOp,
@@ -1478,82 +1473,13 @@ impl Expr {
 ///
 /// `Expr::Fiber` carries no `fails` / `suspends` marks of its own, unlike `Expr::Call`: for most
 /// operations they follow from the operation. The two that vary carry them in the variant
-/// (`Scope { fails }`, from the body's E, and `Attempt { suspends }`, from `f`'s R).
+/// (`CauseRaise { fails }`, from the cause's E, and `KernelOp::Capture { suspends }`, from `run`'s R).
 ///
-/// Run-time scopes of groups, tasks (`Task[A]`)
-/// and causes (`Cause[E]`) are opaque values chosen by the backend. Capability values may
-/// be put in evidence tables with `Expr::Provide`. Exit (`Std.Exit`) and CauseKind (`Std.Cause`)
-/// are represented like user enums, with constructor order given by `EXIT_SUCCESS`,
+/// Causes (`Cause[E]`) are opaque values chosen by the backend. Exit (`Std.Exit`) and CauseKind
+/// (`Std.Cause`) are represented like user enums, with constructor order given by `EXIT_SUCCESS`,
 /// `EXIT_FAILURE` and `CAUSE_FAIL`, `CAUSE_DIE`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FiberOp {
-    /// The run-time scope of an item of a with that names `Tasks` or `Task.Background`
-    /// (`[task.group]`, `[task.background]`). `[body]`, where `body` is a function value taking
-    /// the run-time scope; it runs the rest of the with (`lower/fiber.rs`). `fails` tells whether
-    /// the body's (and the tasks') E is not empty.
-    ///
-    /// A group (`background` false): when the body returns a value, the remaining tasks are
-    /// interrupted, and the value is returned after all tasks end. The first failure (Fail, Die)
-    /// of a task or the body is the result, and a failure of a task interrupts its siblings and
-    /// the body.
-    ///
-    /// A background (`background` true): when the body ends, with a value or a failure, the tasks
-    /// are waited for without being interrupted, and the result is the body's. A failure of a task
-    /// (only a defect of `on_failure`, since lowering wraps each task in attempt) stops nothing:
-    /// it becomes the result if the body ended with a value or an error, and a note otherwise.
-    /// When the body unwinds by an interruption, or one arrives while the tasks are waited for,
-    /// the tasks are interrupted.
-    Scope { fails: bool, background: bool },
-    /// `tasks.start(f)` (`[task.group]`). `[scope, f]`, where `f` is a parameterless function
-    /// value run as a task. The value is the task. Not a suspension point (the task starts when
-    /// the starting task next suspends).
-    Fork,
-    /// The begin of a with that makes a Queue, a Semaphore, a Generator, a group or a background,
-    /// before its first item. `[]`. The value is the run-time with, which `WithEnd` takes. What the
-    /// items make belongs to it: when all the code inside it waits for what it or a with inside it
-    /// made, it is exhausted, and the code inside it is closed. The WASM backend, which has no
-    /// exhaustion yet, gives a null reference.
-    WithBegin,
-    /// `Task.join(task)` (`[task.cause]`). `[task]`. The task's value. If the task failed or was
-    /// interrupted (seen only while a release holds off an interruption), the caller unwinds as
-    /// interrupted.
-    Join,
-    /// `Exit.attempt(f)` (`[task.cause]`). `[f]`. Calls `f` on the spot and turns Fail and Die into
-    /// `Failure` of the `exit` enum. Interrupt is not caught. `suspends` tells whether `f` may
-    /// suspend (the same rule as `Callee::Indirect` of `Expr::Call::suspends`).
-    /// `keep`: `Rootstock.Kernel.attempt`, whose result is raised again; a defect that tells that
-    /// the host will answer no more stays one.
-    Attempt {
-        exit: EnumId,
-        suspends: bool,
-        keep: bool,
-    },
-    /// What the waits for an object of the runtime written in Emela (`Rootstock.Runtime`) are for
-    /// (`Owner` of `Rootstock.Kernel`). `[name]`, a String with the meaning it has for `Label`. The
-    /// value holds it and the innermost with that is open here (`WithBegin`). The WASM backend,
-    /// which has no exhaustion yet, gives a null reference.
-    Owner { std: bool },
-    /// `Kernel.waiter()`. `[]`. The value is a wait that has not started.
-    Waiter,
-    /// `Kernel.checkpoint()`. `[]`. A suspension point where the task never stops: only a pending
-    /// interruption takes effect. The value is `()`.
-    Checkpoint,
-    /// `Kernel.wait(waiter, owner, op, leave)`. Stops the task until `Wake` of the waiter. While it
-    /// is stopped, it counts in the withs around `owner` as waiting for what they made
-    /// (the proposal `exhaustion`). `leave` is a parameterless function value, called once if the wait is
-    /// given up because of an interruption. The value is `()`.
-    Wait,
-    /// `Kernel.wake(waiter)`. `[waiter]`. Queues the task that waits. It goes on even if an
-    /// interruption arrives before it runs. The value is `()`. Not a suspension point.
-    Wake,
-    /// Names the run-time scope of a group or a background for the notes of an exhaustion.
-    /// `[scope, name]`, where `name` is a String: the public function of std that makes it, which the
-    /// notes show instead of the operation. The WASM backend, which has no notes yet, ignores it. The
-    /// value is `()`.
-    Label,
-    /// The end of a with, after the releases of its items. `[with]`, the value of `WithBegin`. The
-    /// value is `()`; the defect `deadlock` if the with was exhausted. The WASM backend ignores it.
-    WithEnd,
     /// `Cause.kind(c)` (`[task.cause]`). `[cause]`. The value is of the `kind` enum (CauseKind).
     CauseKind { kind: EnumId },
     /// `Cause.to_string(c)` (`[task.cause]`). `[cause]`. `error: …` or `defect: …`.
@@ -1561,17 +1487,6 @@ pub enum FiberOp {
     /// `Cause.raise(c)` (`[task.cause]`). `[cause]`. Fail becomes a failure and Die a defect. The
     /// type is Never, but it may fail. `fails` tells whether the cause's E is not empty.
     CauseRaise { fails: bool },
-    /// `Rootstock.Kernel.begin`: runs the code of an owner on a fiber of its own.
-    /// `[owner, caller, run, changed]`; `run` is a parameterless function value that may suspend
-    /// and fail, and `changed` is `fn() -> ()`. The value is `()`. Not a suspension point: the running
-    /// fiber goes on when the code first waits.
-    Begin,
-    /// `Rootstock.Kernel.resume`: continues the code of an owner. `[owner, caller, stopped]`. The
-    /// value is `()`. Not a suspension point, as [`FiberOp::Begin`].
-    Resume,
-    /// `Rootstock.Kernel.close`: interrupts the code of an owner and waits until it ended.
-    /// `[owner]`. The value is `()`.
-    Close,
     /// What the scheduler written in Emela (`Rootstock.Scheduler`) needs from the target.
     Kernel(KernelOp),
 }
@@ -1740,10 +1655,6 @@ pub const CAUSE_DIE: usize = 1;
 impl FiberOp {
     pub fn arity(self) -> usize {
         match self {
-            FiberOp::WithBegin | FiberOp::Waiter | FiberOp::Checkpoint => 0,
-            FiberOp::Wait | FiberOp::Begin => 4,
-            FiberOp::Resume => 3,
-            FiberOp::Fork | FiberOp::Label => 2,
             FiberOp::Kernel(op) => op.arity(),
             _ => 1,
         }
@@ -1751,58 +1662,23 @@ impl FiberOp {
 
     pub fn suspends(self) -> bool {
         match self {
-            FiberOp::Scope { .. } | FiberOp::Join | FiberOp::Wait | FiberOp::Close => true,
-            FiberOp::Attempt { suspends, .. }
-            | FiberOp::Kernel(KernelOp::Capture { suspends, .. }) => suspends,
-            FiberOp::Kernel(op) => op == KernelOp::Stop,
-            FiberOp::Fork
-            | FiberOp::WithBegin
-            | FiberOp::Owner { .. }
-            | FiberOp::Waiter
-            | FiberOp::Checkpoint
-            | FiberOp::Wake
-            | FiberOp::Label
-            | FiberOp::WithEnd
-            | FiberOp::CauseKind { .. }
-            | FiberOp::CauseToString
-            | FiberOp::CauseRaise { .. }
-            | FiberOp::Begin
-            | FiberOp::Resume => false,
+            FiberOp::Kernel(KernelOp::Capture { suspends, .. }) => suspends,
+            op => op == FiberOp::Kernel(KernelOp::Stop),
         }
     }
 
     /// Whether it may fail (whether the result must be checked).
     pub fn fails(self) -> bool {
-        match self {
-            FiberOp::Scope { fails, .. } | FiberOp::CauseRaise { fails } => fails,
-            _ => false,
-        }
+        matches!(self, FiberOp::CauseRaise { fails: true })
     }
 
     /// The name in dumps.
     pub fn name(self) -> &'static str {
         match self {
-            FiberOp::Scope { .. } => "scope",
-            FiberOp::Fork => "fork",
-            FiberOp::WithBegin => "with_begin",
-            FiberOp::Join => "join",
-            FiberOp::Attempt { keep: false, .. } => "attempt",
-            FiberOp::Attempt { keep: true, .. } => "attempt_keep",
-            FiberOp::Owner { std: false } => "owner",
-            FiberOp::Owner { std: true } => "owner_std",
-            FiberOp::Kernel(op) => op.name(),
-            FiberOp::Waiter => "waiter",
-            FiberOp::Checkpoint => "checkpoint",
-            FiberOp::Wait => "wait",
-            FiberOp::Wake => "wake",
-            FiberOp::Label => "label_std",
-            FiberOp::WithEnd => "with_end",
             FiberOp::CauseKind { .. } => "cause_kind",
             FiberOp::CauseToString => "cause_to_string",
             FiberOp::CauseRaise { .. } => "cause_raise",
-            FiberOp::Begin => "begin",
-            FiberOp::Resume => "resume",
-            FiberOp::Close => "close",
+            FiberOp::Kernel(op) => op.name(),
         }
     }
 }
@@ -1861,7 +1737,7 @@ impl WithBind {
     }
 }
 
-/// The `Release::handler` of the release that ends a with (`FiberOp::WithEnd`), which is not of a
+/// The `Release::handler` of the release that ends a with (`Scheduler.with_end`), which is not of a
 /// handler. No handler has this name, since it is a keyword.
 pub const WITH_END: &str = "with";
 

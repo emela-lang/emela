@@ -6,9 +6,7 @@ use emela_types::{ArgsSource, Row, Supplier, Tag, Ty};
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 
-use crate::ir::{
-    Callee, EffectId, Expr, FiberOp, FnId, Lit, Local, Type, TypeId, WITH_END, WithBind,
-};
+use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, WITH_END, WithBind};
 
 use super::{
     EffectKey, Lowerer, OnFailure, TaskItem, direct, direct_marked, generic_call, is_stateful,
@@ -83,33 +81,16 @@ impl<'a> Lowerer<'a> {
         let outer = self.ev;
         let mut locals: Vec<Local> = Vec::with_capacity(hs.len());
         let mut binds = Vec::new();
-        // What the built-in handlers of this with make belongs to it (`FiberOp::WithBegin`).
+        // What the built-in handlers of this with make belongs to it (`Scheduler.with_begin`).
         if hs
             .iter()
             .any(|(s, _)| matches!(s, Supplier::Handler(h) if self.is_builtin_handler(*h)))
         {
-            let (with, begin, end) = if self.scheduled {
-                let begin = self.scheduler_call("with_begin", Vec::new(), Vec::new());
-                let ty = self.scheduler_ty("With");
-                let with = self.module.local("with", ty);
-                let end = vec![Expr::Var(with)];
-                (
-                    with,
-                    begin,
-                    self.scheduler_call("with_end", Vec::new(), end),
-                )
-            } else {
-                let with = self.module.local("with", TypeId::ANY);
-                let begin = Expr::Fiber {
-                    op: FiberOp::WithBegin,
-                    args: Vec::new(),
-                };
-                let end = Expr::Fiber {
-                    op: FiberOp::WithEnd,
-                    args: vec![Expr::Var(with)],
-                };
-                (with, begin, end)
-            };
+            let begin = self.scheduler_call("with_begin", Vec::new(), Vec::new());
+            let ty = self.scheduler_ty("With");
+            let with = self.module.local("with", ty);
+            let end = vec![Expr::Var(with)];
+            let end = self.scheduler_call("with_end", Vec::new(), end);
             binds.push(WithBind::cleanup(with, begin, WITH_END, end));
         }
         let mut written_args: FxHashMap<ExprId, Local> = FxHashMap::default();
