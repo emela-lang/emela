@@ -77,7 +77,7 @@ operation together with its parameters and result. Array elements stay boxed unl
 representation from before E1 step 6.
 
 In the WASM and C backends, the result of a function passed to an operation with type parameters of
-its own (`start[A]` of `TaskGroup`) stays boxed as well: the operation has one implementation, which
+its own (`start[A]` of `Tasks`) stays boxed as well: the operation has one implementation, which
 takes every `A` as a reference.
 
 ### Default change: closure devirtualisation and closure SRA
