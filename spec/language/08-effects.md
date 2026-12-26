@@ -23,7 +23,7 @@ effect Clock {
 - An operation states the types of its parameters and its return value.
 - If an operation can fail, its declaration has `fails`. Without it, the operation does not fail. A handler cannot fail beyond the declared range. As a result, replacing the handler does not change the caller's E.
 - An effect can have type parameters (`effect State[S]`). Type parameters are limited to ordinary types. Effects with different type arguments are treated as different effects, and in R, `State[Int]` and `State[String]` are distinct. Type arguments cannot be omitted, as in `use State[Int]`. Omitting the type arguments is a compile error (E4008), and a wrong number of them is a compile error (E3101). A type parameter written only in the fails or uses of a function type in an operation's parameters or return value would be a set, so it is a compile error (E4009), but the operation's own `fails S` is accepted as a single error type (7.2), as for fn. In a function type inside a type argument of an effect, omitted fails and uses are empty (as inside declarations in 9.2). However, built-in effects (effects marked `@intrinsic` in the bundled sources; Tasks and Spawn, 11.2, 11.3, and Generator, `[api.std.generator]`) can have set type parameters and type parameters on the operations themselves (`fn start[A](...)`). Writing type parameters on an operation of a user effect is a compile error (E1213; the diagnostic points at the first type parameter). Users cannot write handlers for built-in effects, so no check is needed for handlers that implement polymorphic operations. The type argument of `use State[S]` can be a type parameter of the enclosing fn. Whether an effect is Immediate is determined by the effect's definition and does not depend on its type arguments.
-- Whether two effects in R are the same is decided by comparing them including their type arguments. If a type argument is not yet determined, they are compared by unification, so in `State.run([], || with TestConsole { greet(1) })` the state type is determined from `State[List[String]]` in the body's R. The with rule "a later handler for the same effect takes precedence" and layer duplication (E4102) also count only effects that are the same including type arguments. Type variables left in R are generalized (`fn peek() { modify(|x| x) }` is `∀ A. fn() -> A uses { State[A] }`).
+- Whether two effects in R are the same is decided by comparing them including their type arguments. If a type argument is not yet determined, they are compared by unification, so in `with State([]) { record("a") }`, where record uses `State[List[String]]`, the state type is determined from `State[List[String]]` in the body's R. The with rule "a later handler for the same effect takes precedence" and layer duplication (E4102) also count only effects that are the same including type arguments. Type variables left in R are generalized (`fn peek() { modify(|x| x) }` is `∀ A. fn() -> A uses { State[A] }`).
 - A handler that implements an effect with type parameters writes its type arguments (`handler Fixed: State[Int]`). They MAY mention the type parameters of the handler (`handler Memory[S](value: S): State[S]`, `[effect.handler]`).
 - An operation cannot have a `uses` clause (op_sig in 17.3; writing one is a compile error (E1211), and the diagnostic points at the range of the uses clause). When the implementation of an operation uses another effect, that effect is a requirement of the handler (requires(H) in 9.4) and is satisfied at the with. As a result, replacing the handler does not change the caller's R. A function type in the declaration of an operation is pure unless written otherwise (9.2), and a user effect cannot have a set type parameter (E4009), so an operation cannot take a function that uses other effects. To use a different capability, provide a different handler at the with.
 - An effect MAY declare handler members (`handler Open(path: String): ReadFile fails ...`). A handler member is not an operation: it names a handler that every handler of the effect provides. Its parameters are the parameters of that handler's init, and its `fails` is the E of that init. The effects after the colon are the effects that the handler implements, and follow the same rules as the head of a handler (`[effect.handler]`): an effect that a handler cannot implement (a label, a host effect, a host kind, External or a built-in effect) is a compile error (E4003), and listing the same effect twice or two effects that have an operation or a handler member of the same name is a compile error (E4012). A handler member of a built-in effect MAY list a built-in effect (`Semaphore.Permits` opens `Permit`).
@@ -321,7 +321,7 @@ fn make_greeter() {
 
 ## 8.8 State `[effect.state]`
 
-Mutable state is represented by State, an effect in the bundled core. The state lives in the frame of `State.run`, and values themselves stay immutable.
+Mutable state is represented by State, an effect in the bundled core. A state is opened by the built-in handler State as an item of a with, and lives until the end of that with. Values themselves stay immutable.
 
 ```emel
 pub effect State[S] {
@@ -330,19 +330,34 @@ pub effect State[S] {
   fn update(f: fn(S) -> S) -> ()
 }
 
-pub fn run[S, A, E, R](
-  initial: S,
-  body: fn() -> A fails E uses { State[S], R },
-) -> (A, S) fails E uses { R }
+@intrinsic
+pub handler State[S](initial: S): State[S]
 ```
 
-- `State.run(initial, body)` provides a state whose initial value is initial, runs body, and returns the pair of the value of body and the final state. State[S] is removed from the R of body, so from outside it looks pure.
-- When body fails, the state is discarded and only the error propagates. To also get the state at the point of failure, escape inside body and turn the error into a value.
-- Even if body suspends, the state carries over after it resumes.
-- The bundled TestConsole's `print_line` appends lines to the end of the state in the order they are written, and `print_error_line` discards them. TestClock runs on fake time. `sleep` really waits, and when no fiber can make progress and no host work is pending, it advances the time in the state to the earliest scheduled wake-up time and wakes that fiber. Fibers wake in order of their scheduled times, and fibers with the same time wake in the order they called sleep. With a single fiber, the result is the same as sleep advancing the time and continuing directly. In a with whose R is Immediate, the time advances when no code inside the with can run. The wait is for the runtime, not for the host, so TestClock requires only `State[Instant]`. A negative `ms` is treated as 0 (the same applies to SystemClock).
+```emel
+fn bump(c: use State[Int]) {
+  c.update(|n| n + 1)
+}
+
+fn counts() -> (Int, Int) {
+  with hits = State(0), misses = State(0) {
+    bump(hits)
+    bump(hits)
+    bump(misses)
+    (hits.get(), misses.get())
+  }
+}
+```
+
+- `with x = State(initial) { body }` opens a new state whose value is initial, and binds x to its capability (`use State[S]`). `with State(initial) { body }` provides `State[S]` by name in the body. The value of the with is the value of the body; the body reads the state at the end with `get` when it needs it.
+- State is a built-in handler with the name of its effect (`[module.resolution]`). Its type argument is determined as for any handler with type parameters (`[effect.with]`, `[effect.layer]`, `[effect.label]`): from initial, and otherwise from the R of the body, from how x is used, or from the underlying effect of a label (`Hits by State(0)`); in a layer, only from initial. It can be an item of a layer (`State(initial: 0)`) and the right of `by`.
+- The state ends at the end of the with. Its release does nothing. When the body fails, the state is discarded and only the error propagates. To also get the state at the point of failure, escape inside the body and turn the error into a value.
+- Even if the body suspends, the state carries over after it resumes.
+- A State is a mutable container (14.6). dbg shows the capability as `<state>`.
 - The function passed to update is pure, because it is a function type inside an operation declaration (9.2). Therefore update runs atomically, and even when the state is shared between fibers, intermediate states are not visible (11.1).
-- To have two states of the same type, wrap them in different types to distinguish them (`State[Hits]` and `State[Misses]`).
-- A handler that uses state is written as a handler that requires State. Test handlers take this form.
+- To have two states of the same type, open each as a named item and pass its capability (`bump(hits)` above). Code that uses a state by name tells them apart by wrapping them in different types (`State[Hits]` and `State[Misses]`) or by labels (8.9).
+- A handler that uses state is written as a handler that requires State. Test handlers take this form. The bundled TestConsole's `print_line` appends lines to the end of the state in the order they are written, and `print_error_line` discards them. TestClock runs on fake time. `sleep` really waits, and when no fiber can make progress and no host work is pending, it advances the time in the state to the earliest scheduled wake-up time and wakes that fiber. Fibers wake in order of their scheduled times, and fibers with the same time wake in the order they called sleep. With a single fiber, the result is the same as sleep advancing the time and continuing directly. In a with whose R is Immediate, the time advances when no code inside the with can run. The wait is for the runtime, not for the host, so TestClock requires only `State[Instant]`. A negative `ms` is treated as 0 (the same applies to SystemClock).
+- A test handler that requires State is listed together with an item `State(...)` without a name, which meets its requirement (`[effect.with]`). The test reads the state through an effect alias.
 
 ```emel
 handler TestConsole: Console {
@@ -355,9 +370,21 @@ handler TestConsole: Console {
 
 @test
 fn greets() {
-  (_, lines) = State.run([], || with TestConsole { greet(1) })
-  assert lines == ["Hello, alice!"]
+  with State([]), TestConsole {
+    greet(1)
+    lines <- State[List[String]]
+    assert lines.get() == ["Hello, alice!"]
+  }
 }
+```
+
+- `State.run(initial, body)` is deprecated (`@deprecated`), and remains for one minor version (`[open.next]`). It is a function of `Std.State` written with the handler: it opens `State(initial)` without a name, runs body, and returns the pair of the value of body and the final state. State[S] is removed from the R of body, so from outside it looks pure. Its signature is:
+
+```emel
+pub fn run[S, A, E, R](
+  initial: S,
+  body: fn() -> A fails E uses { State[S], R },
+) -> (A, S) fails E uses { R }
 ```
 
 ## 8.9 Labels `[effect.label]`
