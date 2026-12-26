@@ -473,6 +473,145 @@ fn capability() -> () uses { Async } {
     ));
 }
 
+/// Only the outer side meets a requirement of an item on its own effect (`[effect.with]`), whether the
+/// type arguments of the item and of another that provides the effect are written or inferred, and
+/// also while the requirements of the handler are being inferred (`again` and `Recursive`): `Box[Int]`
+/// is in the R of each function but `other_effect`, whose item requires an effect that is not its
+/// own. Such a requirement does not count either among the effects that determine the type
+/// arguments of another item (`Forget` in `not_a_candidate`).
+#[test]
+fn requirements_on_its_own_effect_with_inferred_type_arguments() {
+    insta::assert_snapshot!(render_handlers(
+        r#"
+effect Box[T] {
+  fn get() -> T
+}
+
+effect Reader {
+  fn read() -> Int
+}
+
+effect Store[T] {
+  fn put(value: T) -> ()
+}
+
+handler Holds[T](v: T): Box[T] {
+  init(v: T) { Self(v:) }
+  fn get() { self.v }
+}
+
+handler Adds(n: Int): Box[Int] {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n }
+}
+
+handler Again[T](v: T): Box[T] {
+  init(v: T) {
+    b <- Box[T]
+    _ = b.get()
+    Self(v:)
+  }
+  fn get() { self.v }
+}
+
+handler Maybe[A](v: Option[A]): Box[Int] {
+  init(v: Option[A]) {
+    b <- Box[A]
+    _ = b.get()
+    Self(v:)
+  }
+  fn get() { 0 }
+}
+
+handler Both(n: Int): Box[Int] + Reader {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n }
+  fn read() { self.n }
+}
+
+handler Reads(n: Int): Reader {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn read() { self.n }
+}
+
+handler Recursive(n: Int): Box[Int] {
+  init(n: Int) {
+    b <- Box[Int]
+    Self(n: n + b.get())
+  }
+  fn get() { self.n + again(0) }
+}
+
+handler Counted(n: Int): Store[Int] {
+  init(n: Int) {
+    s <- Store[Int]
+    s.put(n)
+    Self(n:)
+  }
+  fn put(value) { () }
+}
+
+handler Forget[T]: Store[T] {
+  fn put(value) { () }
+}
+
+fn written() -> Int {
+  with h = Adds(n: 1), Holds[Int](v: 41) { h.get() }
+}
+
+fn inferred() -> Int {
+  with h = Adds(n: 1), Holds(v: 41) { h.get() }
+}
+
+fn both_inferred() -> Int {
+  with h = Again(v: 1), Holds(v: 41) { h.get() }
+}
+
+fn inferred_from_the_other() -> Int {
+  with h = Maybe(v: None), Holds(v: 41) { h.get() }
+}
+
+fn several_effects() -> Int {
+  with h = Both(n: 1), Holds(v: 41) { h.read() }
+}
+
+fn again(n: Int) -> Int {
+  if n == 0 {
+    0
+  } else {
+    with h = Recursive(n: 1), Holds(v: 41) { h.get() }
+  }
+}
+
+fn other_effect() -> Int {
+  with h = Reads(n: 1), Holds(v: 41) { h.read() }
+}
+
+fn not_a_candidate() -> () {
+  with c = Counted(n: 1), Forget {
+    c.put(2)
+    s <- Store[String]
+    s.put("a")
+  }
+}
+
+fn main() {
+  dbg(inferred())
+  ()
+}
+"#
+    ));
+}
+
 /// A handler whose requirement a `Tasks` of the same `with` meets, while the tasks of that
 /// group use the handler's capability, cannot be ordered: the group has to be initialized first
 /// and released last (E4101, `[effect.with]`, issue #1157). The tasks of a group cannot use a

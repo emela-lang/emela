@@ -51,6 +51,8 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
+    /// Effects that `minus` does not remove ([`RowDiff`]).
+    own: Vec<Tag>,
     /// The elements of a solution that it stands for ([`RowDiff`]).
     keep: Keep,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
@@ -473,6 +475,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus,
+                        own: Vec::new(),
                         keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
@@ -620,8 +623,14 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]).
-    fn removed(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
+    /// Whether `minus` removes the element `a` of a lower bound ([`Lower`]), which is not a
+    /// requirement on one of the effects `own` ([`Self::on_own_effect`]). The comparison with `minus`
+    /// may determine the type arguments of `a`, and only then show that it is one.
+    pub(super) fn removed(&mut self, a: &RowElem, minus: &[RowElem], own: &[Tag]) -> bool {
+        !self.on_own_effect(a, own) && self.in_minus(a, minus) && !self.on_own_effect(a, own)
+    }
+
+    fn in_minus(&mut self, a: &RowElem, minus: &[RowElem]) -> bool {
         match a {
             RowElem::Tag(t) => minus
                 .iter()
@@ -738,6 +747,7 @@ impl BodyInfer<'_> {
             lowers.entry(diff.dst).or_default().push(Lower {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
+                own: diff.own,
                 keep: diff.keep,
                 span: None,
             });
@@ -762,6 +772,7 @@ impl BodyInfer<'_> {
                             lowers.entry(v).or_default().push(Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
+                                own: Vec::new(),
                                 keep: Keep::All,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
@@ -843,7 +854,7 @@ impl BodyInfer<'_> {
                         if !keep {
                             continue;
                         }
-                        if self.removed(a, &lower.minus) {
+                        if self.removed(a, &lower.minus, &lower.own) {
                             continue;
                         }
                         let target = solution.entry(v).or_default();
