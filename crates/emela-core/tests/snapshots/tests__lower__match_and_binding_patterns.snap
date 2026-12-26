@@ -253,10 +253,6 @@ error enum Std.Json.SyntaxError {
   SyntaxError(message: String, offset: Int)
 }
 
-enum Std.Json.Rest {
-  Rest(chars: List[String], offset: Int)
-}
-
 error enum Std.Process.InvalidInput {
   InvalidInput
 }
