@@ -353,7 +353,7 @@ pub handler TestFileSystem: FileSystem {
     if file_text(files, path).is_some() {
       st.set(TestFiles(files: fs.filter(|e| path_of(e) != path), directories: kept))
     } else if is_dir(files, path) {
-      if !children(files, path).is_empty() { fail DirectoryNotEmpty(path:) }
+      if has_children(files, path) { fail DirectoryNotEmpty(path:) }
       st.set(TestFiles(files: fs, directories: kept.filter(|d| d != path)))
     } else {
       fail FileNotFound(path:)
@@ -395,12 +395,13 @@ fn all_paths(files: TestFiles) -> List[String] {
 }
 
 fn is_dir(files: TestFiles, path: String) -> Bool {
-  TestFiles(files: fs, directories:) = files
-  (
-    path == "/"
-      || directories.any(|d| d == path)
-      || all_paths(files).any(|p| Path.parent(p) == Some(path))
-  )
+  TestFiles(directories:, ..) = files
+  path == "/" || directories.any(|d| d == path) || has_children(files, path)
+}
+
+# A child such as `d/.` or `d/..` has a parent but no name to list.
+fn has_children(files: TestFiles, dir: String) -> Bool {
+  all_paths(files).any(|p| Path.parent(p) == Some(dir))
 }
 
 ## Whether a file is at one of the ancestors of `path`.

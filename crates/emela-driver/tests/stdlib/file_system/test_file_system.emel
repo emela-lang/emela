@@ -191,6 +191,42 @@ fn remove_errors() {
   assert r == ["FileNotFound(missing)", "DirectoryNotEmpty(docs)"]
 }
 
+fn check_nonempty_directory(initial: TestFiles, child: String) {
+  (_, after) = State.run(
+    initial,
+    || with TestFileSystem {
+      fs <- FileSystem
+      assert outcome(|| fs.remove("d")) == "DirectoryNotEmpty(d)"
+      assert fs.is_directory("d")
+      assert fs.exists(child)
+    },
+  )
+  assert after == initial
+}
+
+@test
+fn remove_checks_children_even_without_a_file_name() {
+  List.each(["d/a", "d/.", "d/..", "d/./a"], |child| {
+    check_nonempty_directory(TestFiles(files: [(child, "a")], directories: []), child)
+    check_nonempty_directory(TestFiles(files: [], directories: ["d", child]), child)
+  })
+}
+
+@test
+fn remove_ignores_unrelated_paths() {
+  files = [("./d/a", "a"), ("docs/b", "b")]
+  initial = TestFiles(files:, directories: ["d"])
+  (_, after) = State.run(
+    initial,
+    || with TestFileSystem {
+      fs <- FileSystem
+      fs.remove("d")
+      assert !fs.exists("d")
+    },
+  )
+  assert after == TestFiles(files:, directories: [])
+}
+
 @test
 fn absolute_paths_have_the_root() {
   (r, _) = State.run(TestFiles(files: [("/tmp/a.txt", "a")], directories: []), || {
