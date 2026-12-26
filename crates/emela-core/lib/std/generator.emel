@@ -7,16 +7,16 @@
 #     g.next(())
 #   }
 #
-# The body receives the capability `out`, and `out.give(x)` stops it there. A program usually uses
+# The body receives the capability `out`, and `out.yield(x)` stops it there. A program usually uses
 # `for` and the functions of `Std.Seq` instead of calling `next`.
 #
 # The effects and the handler are built in: the runtime holds the stopped computation. Lowering
 # turns the handler into a handler value whose operation continues it, with a release that closes
 # it (`lower/generator.rs`).
 
-## What `next` returns: the body stopped at a `give`, or ended.
+## What `next` returns: the body stopped at a `yield`, or ended.
 pub enum Step[Y, A] {
-  ## The body stopped at `out.give(y)`.
+  ## The body stopped at `out.yield(y)`.
   Yielded(Y)
   ## The body ended with this value.
   Done(A)
@@ -27,14 +27,14 @@ pub enum Step[Y, A] {
 @intrinsic
 pub effect Yield[Y, I] {
   ## Gives `value`. The result is the input of the `next` after the one that returned `x`.
-  suspend fn give(value: Y) -> I
+  suspend fn yield(value: Y) -> I
 }
 
 ## A computation run step by step. `E` is the `fails` of its body.
 @intrinsic
 pub effect Generator[Y, I, A, E] {
   ## Runs the body until it, or a task started inside it, gives a value, or until it ends. The first
-  ## `input` is the argument of the body, and each later one is the result of the `give` whose
+  ## `input` is the argument of the body, and each later one is the result of the `yield` whose
   ## value the previous call returned. Values are returned in the order in which they were
   ## given, and calls at the same time are served in the order in which they were made. After
   ## the body ended, each call returns the same `Done`, or fails with the same error.
@@ -42,7 +42,7 @@ pub effect Generator[Y, I, A, E] {
 }
 
 ## Makes a generator from `body`, which starts at the first `next`. Its release closes it: a
-## stopped body is interrupted at its `give`, and the releases of its withs run.
+## stopped body is interrupted at its `yield`, and the releases of its withs run.
 @intrinsic
 pub handler Generator[Y, I, A, E, R](
   body: fn(use Yield[Y, I], I) -> A fails E uses { R },

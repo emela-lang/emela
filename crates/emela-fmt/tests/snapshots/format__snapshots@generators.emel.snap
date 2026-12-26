@@ -3,12 +3,12 @@ source: crates/emela-fmt/tests/format.rs
 expression: "check(&name, &src, 100)"
 input_file: crates/emela-fmt/test_data/generators.emel
 ---
-# Generators, `for`, `break` and `yield`.
-fn items(url: String) -> () uses { Yield[Item, ()], Http } {
-  for batch <- pages(url) {
+# Generators, `for` and `break`.
+fn items(out: use Yield[Item, ()], url: String) -> () uses { Http } {
+  for batch <- |o| pages(o, url) {
     # inside
     for (i, item) <- Seq.from_list(batch) { if i > 3 { break } }
-    x = yield item
-    yield Some(x) # after
+    x = out.yield(item)
+    out.yield(Some(x)) # after
   }
 }

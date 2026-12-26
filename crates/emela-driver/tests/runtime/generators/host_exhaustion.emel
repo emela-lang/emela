@@ -20,7 +20,7 @@ fn main() {
     with g = Generator(|out, _: ()| {
       h <- Host
       h.ask()
-      out.give(1)
+      out.yield(1)
     }) {
       _ = g.next(())
       ()

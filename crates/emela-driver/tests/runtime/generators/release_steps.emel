@@ -22,9 +22,9 @@ handler Steps(n: Int): Res {
 fn joins(out: use Yield[Int, ()], n: Int) -> () uses {} {
   with tasks = Tasks {
     a = tasks.start(|| n)
-    out.give(a.join())
+    out.yield(a.join())
     b = tasks.start(|| n + 1)
-    out.give(b.join())
+    out.yield(b.join())
   }
 }
 

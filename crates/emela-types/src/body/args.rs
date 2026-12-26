@@ -60,7 +60,6 @@ impl BodyInfer<'_> {
                     self.check_cap_arg(*arg, &wanted, param_ty);
                 } else {
                     self.check_expr(*arg, param_ty);
-                    self.fix_yield_of(*arg, param_ty);
                 }
             }
         }

@@ -30,15 +30,15 @@ error Bad derive Show
 
 fn slow(out: use Yield[Int, ()]) -> () uses { Clock, Io } {
   with Slow("a") {
-    out.give(1)
-    out.give(2)
+    out.yield(1)
+    out.yield(2)
   }
 }
 
 fn broken(out: use Yield[Int, ()]) -> () uses { Io } {
   with Broken("b") {
-    out.give(1)
-    out.give(2)
+    out.yield(1)
+    out.yield(2)
   }
 }
 
@@ -51,9 +51,9 @@ fn group(out: use Yield[Int, ()]) -> () fails Bad uses { Clock, Async, Io } {
       fail Bad
       ()
     })
-    out.give(1)
+    out.yield(1)
     c.sleep(1000)
-    out.give(2)
+    out.yield(2)
   }
 }
 
@@ -97,7 +97,7 @@ fn main() {
       dbg(
         Seq.to_list(|out| {
           for a <- slow {
-            for b <- slow { out.give(a * 10 + b) }
+            for b <- slow { out.yield(a * 10 + b) }
           }
         }),
       )

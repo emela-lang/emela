@@ -16,12 +16,11 @@ const RECOVERY: &[SyntaxKind] = &[
     R_PAREN, R_BRACK, L_BRACE, R_BRACE, COMMA, EQ, COLON, THIN_ARROW, NEWLINE, INTERP_END,
 ];
 
-/// `"fail" expr | "assert" expr | "yield" expr | for_stmt | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
+/// `"fail" expr | "assert" expr | for_stmt | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
 pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     let kind = match p.current() {
         FAIL_KW => FAIL_EXPR,
         ASSERT_KW => ASSERT_EXPR,
-        YIELD_KW => YIELD_EXPR,
         FOR_KW => return Some(for_expr(p)),
         _ => {
             let mut lhs = expr_bp(p, 0)?;

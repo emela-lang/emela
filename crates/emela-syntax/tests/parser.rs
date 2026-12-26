@@ -105,19 +105,19 @@ fn 古い_impl_の頭の_for_は_e1402_だけになる() {
     assert!(parse.warnings().is_empty(), "{dump}");
 }
 
-/// `for`, `break` and `yield` are reserved words (`[kw.reserved]`) with syntax of their own, and not
-/// names.
+/// `for` and `break` are reserved words (`[kw.reserved]`) with syntax of their own, and not names.
+/// `yield` is a name.
 #[test]
-fn for_と_yield_の構文木() {
+fn for_と_break_の構文木() {
     let ok = parse(
-        "fn f() {\n  for (i, Some(x)) <- g(a, b) { yield x + 1 }\n  for _ <- g() { break }\n}\n",
+        "fn f() {\n  for (i, Some(x)) <- g(a, b) { out.yield(x + 1) }\n  for _ <- g() { break }\n}\n",
     );
     let dump = ok.debug_dump();
     assert!(ok.diagnostics().is_empty(), "{dump}");
-    for kind in ["FOR_EXPR", "YIELD_EXPR", "BREAK_EXPR"] {
+    for kind in ["FOR_EXPR", "BREAK_EXPR"] {
         assert!(dump.contains(kind), "{dump}");
     }
-    for word in ["for", "break", "yield"] {
+    for word in ["for", "break"] {
         let parse = parse(&format!("fn f({word}: Int) -> Int {{\n  1\n}}\n"));
         assert!(!parse.diagnostics().is_empty(), "{word}");
     }

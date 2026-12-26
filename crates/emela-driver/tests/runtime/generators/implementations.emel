@@ -11,8 +11,8 @@ effect Emit {
 handler Yielding(out: use Yield[Int, ()]): Emit {
   init(out: use Yield[Int, ()]) { Self(out:) }
   fn emit(x) {
-    _: () = self.out.give(x)
-    _: () = self.out.give(x * 10)
+    _: () = self.out.yield(x)
+    _: () = self.out.yield(x * 10)
     x + 1
   }
   fn plain() { 3 }
@@ -37,7 +37,7 @@ fn body(out: use Yield[Int, ()]) -> () uses { Io } {
   with e = Yielding(out) {
     a = e.emit(1)
     b = e.emit(a)
-    out.give(1000 + b)
+    out.yield(1000 + b)
   }
 }
 

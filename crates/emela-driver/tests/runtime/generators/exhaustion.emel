@@ -37,8 +37,8 @@ fn waits() -> Int uses { Async, Console, Io } {
     group.start(|| {
       for x <- |out| {
         with Released("body") {
-          out.give(1)
-          out.give(d.take() escape { QueueClosed -> panic("closed") })
+          out.yield(1)
+          out.yield(d.take() escape { QueueClosed -> panic("closed") })
         }
       } {
         say("got #{x}")
@@ -57,7 +57,7 @@ fn stopped() -> Int uses { Async, Console, Io } {
         inner.start(
           || with Released("inner task") { d.take() escape { QueueClosed -> panic("closed") } },
         )
-        out.give(1)
+        out.yield(1)
       }
     } {
       _ = q.take() escape { QueueClosed -> 0 }
@@ -79,9 +79,9 @@ fn moves() -> Int uses { Async, Clock, Console, Io } {
           q.offer(3) escape { QueueClosed -> () }
           2
         })
-        out.give(0)
+        out.yield(0)
         _ = d.try_offer(1)
-        out.give(u.join())
+        out.yield(u.join())
         t.join()
       }
     }) {
@@ -108,7 +108,7 @@ fn moves() -> Int uses { Async, Clock, Console, Io } {
 fn resumed() -> Int uses { Async, Console, Io } {
   with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1), inner = Tasks {
-      out.give(0)
+      out.yield(0)
       n = Exit.attempt(|| with Tasks { d.take() escape { QueueClosed -> panic("closed") } })
       show("innermost", n)
       d.take() escape { QueueClosed -> panic("closed") }
@@ -134,7 +134,7 @@ fn at_once() -> Int uses { Async, Clock, Console, Io } {
         say("slept")
         0
       })
-      out.give(0)
+      out.yield(0)
       t.join()
     }
   }) {
@@ -160,7 +160,7 @@ fn tasks() -> Int uses { Async, Io } {
         with inner = Tasks {
           _ = inner.start(|| 0).join()
           inner.start(|| {
-            out.give(5)
+            out.yield(5)
             0
           }).join()
         }
@@ -178,7 +178,7 @@ fn tasks() -> Int uses { Async, Io } {
 fn two_calls() -> Int uses { Async, Io } {
   with d = Queue[Int](capacity: 1), group = Tasks {
     with g = Generator(|out, _: ()| {
-      out.give(1)
+      out.yield(1)
       d.take() escape { QueueClosed -> panic("closed") }
     }) {
       _ = g.next(())
@@ -208,7 +208,7 @@ fn driver() -> Int uses { Async, Clock, Console, Io } {
     })
     with g = Generator(|out, _: ()| {
       with d = Queue[Int](capacity: 1), Released("generator") {
-        out.give(1)
+        out.yield(1)
         with inner = Tasks {
           inner.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
         }
@@ -240,7 +240,7 @@ fn continued() -> Int uses { Async, Clock, Io } {
     with d = Queue[Int](capacity: 1) {
       with inner = Tasks {
         t = inner.start(|| d.take() escape { QueueClosed -> panic("closed") })
-        out.give(1)
+        out.yield(1)
         _ = d.try_offer(8)
         t.join()
       }
@@ -260,7 +260,7 @@ fn continued() -> Int uses { Async, Clock, Io } {
 fn opened_inside() -> Int uses { Async, Io } {
   with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1), inner = Tasks {
-      out.give(0)
+      out.yield(0)
       inner.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
     }
   }) {
@@ -278,7 +278,7 @@ fn opened_inside() -> Int uses { Async, Io } {
 fn closing() -> Int uses { Async, Console, Io } {
   with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1) {
-      with Waiting(d) { out.give(1) }
+      with Waiting(d) { out.yield(1) }
     }
   }) {
     _ = g.next(())
@@ -296,7 +296,7 @@ handler Waiting(d: use Queue[Int]): Mark {
 fn closing_with() -> Int uses { Async, Console, Io } {
   with d = Queue[Int](1) {
     with g = Generator(|out, _: ()| {
-      with Released("body"), Waiting(d) { out.give(1) }
+      with Released("body"), Waiting(d) { out.yield(1) }
     }) {
       _ = g.next(())
       0
@@ -310,8 +310,8 @@ fn no_next() -> Int uses { Async, Console, Io } {
     q = Queue[Int](1),
     g = Generator(|out, _: ()| {
       with tasks = Tasks {
-        a = tasks.start(|| with Released("yielding") { out.give(1) })
-        tasks.start(|| out.give(2))
+        a = tasks.start(|| with Released("yielding") { out.yield(1) })
+        tasks.start(|| out.yield(2))
         a.join()
       }
     }),
@@ -331,7 +331,7 @@ fn beside() -> Int uses { Async, Clock, Console, Io } {
           c.sleep(5)
           q.try_offer(6)
         })
-        out.give(1)
+        out.yield(1)
         c.sleep(1000)
       }
     }) {
@@ -345,8 +345,8 @@ fn beside() -> Int uses { Async, Clock, Console, Io } {
 fn fed_in_place() -> Int {
   with q = Queue[Int](1) {
     with g = Generator(|out, _: ()| {
-      out.give(1)
-      out.give(q.take() escape { QueueClosed -> panic("closed") })
+      out.yield(1)
+      out.yield(q.take() escape { QueueClosed -> panic("closed") })
     }) {
       _ = g.next(())
       with tasks = Tasks {
@@ -365,8 +365,8 @@ fn in_std() -> Int uses { Async, Io } {
   with d = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| Task.race([|| d.take() escape { QueueClosed -> panic("closed") }]))
     Seq.to_list(|out| {
-      out.give(1)
-      out.give(d.take() escape { QueueClosed -> panic("closed") })
+      out.yield(1)
+      out.yield(d.take() escape { QueueClosed -> panic("closed") })
     }).length()
   }
 }
@@ -375,8 +375,8 @@ fn in_std() -> Int uses { Async, Io } {
 fn in_place() -> Int {
   with d = Queue[Int](capacity: 1) {
     for _ <- |out| {
-      out.give(1)
-      out.give(d.take() escape { QueueClosed -> panic("closed") })
+      out.yield(1)
+      out.yield(d.take() escape { QueueClosed -> panic("closed") })
     } {
       ()
     }

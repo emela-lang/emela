@@ -61,7 +61,6 @@ fn keyword(word: &str) -> Option<SyntaxKind> {
         "loop" => LOOP_KW,
         "for" => FOR_KW,
         "break" => BREAK_KW,
-        "yield" => YIELD_KW,
         "self" => SELF_KW,
         "Self" => SELF_TYPE_KW,
         "as" => AS_KW,
@@ -143,7 +142,6 @@ mod tests {
             ("loop", Some(LOOP_KW)),
             ("for", Some(FOR_KW)),
             ("break", Some(BREAK_KW)),
-            ("yield", Some(YIELD_KW)),
         ]);
     }
 
@@ -151,6 +149,7 @@ mod tests {
     fn 文脈依存の語と_3_4_の語は名前のまま() {
         check(&[
             ("derive", Some(LOWER_NAME)),
+            ("yield", Some(LOWER_NAME)),
             ("fails", Some(LOWER_NAME)),
             ("uses", Some(LOWER_NAME)),
             ("release", Some(LOWER_NAME)),

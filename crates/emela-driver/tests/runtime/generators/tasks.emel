@@ -25,21 +25,21 @@ fn order() -> () uses { Clock, Async, Io } {
     with tasks = Tasks {
       c <- Clock
       a = tasks.start(|| {
-        x = out.give("a1")
+        x = out.yield("a1")
         dbg("a1 got #{x}")
-        y = out.give("a2")
+        y = out.yield("a2")
         dbg("a2 got #{y}")
         ()
       })
       b = tasks.start(|| {
-        x = out.give("b1")
+        x = out.yield("b1")
         dbg("b1 got #{x}")
         c.sleep(20)
-        y = out.give("b2")
+        y = out.yield("b2")
         dbg("b2 got #{y}")
         ()
       })
-      z = out.give("body #{first}")
+      z = out.yield("body #{first}")
       dbg("body got #{z}")
       a.join()
       b.join()
@@ -70,7 +70,7 @@ fn beside() -> () uses { Clock, Async, Io } {
         dbg("beside")
         ()
       })
-      out.give(1)
+      out.yield(1)
       dbg("after")
       t.join()
     }
@@ -88,9 +88,9 @@ fn callers() -> () uses { Clock, Async, Io } {
   with g = Generator(|out, _: Int| {
     c <- Clock
     c.sleep(5)
-    x = out.give("one")
+    x = out.yield("one")
     c.sleep(5)
-    y = out.give("two")
+    y = out.yield("two")
     c.sleep(5)
     (x, y)
   }) {
@@ -115,7 +115,7 @@ fn callers_and_tasks() -> () uses { Clock, Async, Io } {
       [1, 2, 3].map(
         |i| tasks.start(|| {
           c.sleep(5)
-          x = out.give(i)
+          x = out.yield(i)
           dbg("task #{i} got #{x}")
           ()
         }),
@@ -137,7 +137,7 @@ fn callers_and_tasks() -> () uses { Clock, Async, Io } {
 # `next` after the end gives the same result.
 fn ended() -> () uses { Io } {
   with g = Generator(|out, n: Int| {
-    m = out.give(n)
+    m = out.yield(n)
     m + 1
   }) {
     dbg(g.next(1))
@@ -146,7 +146,7 @@ fn ended() -> () uses { Io } {
     ()
   }
   with g = Generator(|out, n: Int| {
-    m = out.give(n)
+    m = out.yield(n)
     if m == 2 { fail Bad(n: m) }
     m
   }) {
@@ -169,7 +169,7 @@ fn interrupted() -> () uses { Clock, Async, Io } {
     c <- Clock
     with Res("in") {
       c.sleep(30)
-      out.give(1)
+      out.yield(1)
       c.sleep(1000)
     }
   }) {
@@ -212,7 +212,7 @@ fn gives(out: use Yield[Int, ()], go: use Queue[()]) -> () uses {} {
   with tasks = Tasks {
     tasks.start(|| {
       go.take() escape { QueueClosed -> () }
-      out.give(1)
+      out.yield(1)
     }).join()
   }
 }
@@ -223,9 +223,9 @@ fn discarded_after_interruption() -> () uses { Clock, Async, Io } {
   with g = Generator(|out, first: String| {
     c <- Clock
     c.sleep(20)
-    x = out.give("first #{first}")
+    x = out.yield("first #{first}")
     c.sleep(20)
-    y = out.give("second #{x}")
+    y = out.yield("second #{x}")
     c.sleep(20)
     "end #{y}"
   }) {
@@ -248,12 +248,12 @@ fn stopped_task_ends() -> () uses { Clock, Async, Io } {
   with g = Generator(|out, _: String| {
     c <- Clock
     r = Task.timeout(10, || {
-      x = out.give("from the task")
+      x = out.yield("from the task")
       dbg("never #{x}")
       ()
     })
     c.sleep(20)
-    z = out.give("after #{r}")
+    z = out.yield("after #{r}")
     "end #{z}"
   }) {
     c <- Clock
@@ -271,7 +271,7 @@ fn closed() -> () uses { Clock, Async, Io } {
     with tasks = Tasks, Res("body") {
       c <- Clock
       tasks.start(|| {
-        with Res("stopped task") { out.give(1) }
+        with Res("stopped task") { out.yield(1) }
       })
       tasks.start(|| {
         with Res("running task") { c.sleep(1000) }
@@ -296,14 +296,14 @@ fn inner_stopped(out: use Yield[Int, ()]) -> () fails Bad uses { Clock, Async, I
     })
     for _ <- |out| {
       with Res("inner") {
-        out.give(1)
-        out.give(2)
+        out.yield(1)
+        out.yield(2)
       }
     } {
-      out.give(5)
+      out.yield(5)
     }
     for _ <- |out| {
-      with Res("unreached") { out.give(3) }
+      with Res("unreached") { out.yield(3) }
     } { () }
   }
 }

@@ -73,7 +73,7 @@ fn types() {
         r#"import Std.Generator.{Yield}
 import Std.Seq
 
-fn wrong(out: use Yield[Int, ()]) -> () uses {} { out.give("a") }
+fn wrong(out: use Yield[Int, ()]) -> () uses {} { out.yield("a") }
 
 fn main() {
   for Some(x) <- Seq.from_list([Some(1)]) {
@@ -96,11 +96,11 @@ effect Res { fn name() -> String }
 
 handler Direct(out: use Yield[Int, ()]): Res {
   init(out: use Yield[Int, ()]) { Self(out:) }
-  release { self.out.give(1) }
+  release { self.out.yield(1) }
   fn name() { "a" }
 }
 
-fn helper(out: use Yield[Int, ()]) { out.give(2) }
+fn helper(out: use Yield[Int, ()]) { out.yield(2) }
 
 handler Called(out: use Yield[Int, ()]): Res {
   init(out: use Yield[Int, ()]) { Self(out:) }
@@ -115,28 +115,6 @@ handler Inside(out: use Yield[Int, ()]): Res {
   }
   fn name() { "c" }
 }
-
-fn main() {
-  ()
-}
-"#
-    ));
-}
-
-/// The operation of `Yield` has no name: nothing but `yield x` calls it.
-#[test]
-fn yield_has_no_name() {
-    insta::assert_snapshot!(rendered(
-        r#"import Std.Generator.{Yield}
-
-fn alias() {
-  y <- Yield
-  y.yield_(1)
-}
-
-fn effect_name() { Yield.yield_(1) }
-
-fn word() { Yield.yield(1) }
 
 fn main() {
   ()

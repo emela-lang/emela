@@ -2,9 +2,9 @@
 import Std.Generator.{Generator, Yield, Yielded, Done}
 
 fn three(out: use Yield[Int, ()]) -> () uses { Io } {
-  out.give(1)
-  out.give(2)
-  out.give(3)
+  out.yield(1)
+  out.yield(2)
+  out.yield(3)
 }
 
 fn main() {
@@ -13,8 +13,8 @@ fn main() {
     dbg(x)
   }
   with g = Generator(|out, n: Int| {
-    a = out.give(n + 1)
-    b = out.give(a * 2)
+    a = out.yield(n + 1)
+    b = out.yield(a * 2)
     b
   }) {
     dbg(g.next(1))

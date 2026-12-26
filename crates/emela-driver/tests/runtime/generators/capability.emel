@@ -15,7 +15,7 @@ fn main() {
     g = Generator(|out, n: Int| {
       c <- Clock
       c.sleep(1)
-      m = out.give(n)
+      m = out.yield(n)
       if m % 2 == 1 { fail Odd }
       "end #{m}"
     }),

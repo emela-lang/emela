@@ -396,6 +396,7 @@ impl InferCtx {
         self.subsets.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn subsets(&self) -> &[Subset] {
         &self.subsets
     }

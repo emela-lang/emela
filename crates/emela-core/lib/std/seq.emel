@@ -5,7 +5,7 @@ import Std.Generator.{Generator, Yield, Yielded, Done}
 
 ## The elements of `xs`, in order.
 pub fn from_list[A](xs: List[A]) -> fn(use Yield[A, ()]) -> () {
-  |out| List.each(xs, |x| out.give(x))
+  |out| List.each(xs, |x| out.yield(x))
 }
 
 ## Applies `f` to each element.
@@ -13,7 +13,7 @@ pub fn map[A, B, E, R](
   seq: fn(use Yield[A, ()]) -> () fails E uses { R },
   f: fn(A) -> B fails E uses { R },
 ) -> fn(use Yield[B, ()]) -> () fails E uses { R } {
-  |out| for x <- seq { out.give(f(x)) }
+  |out| for x <- seq { out.yield(f(x)) }
 }
 
 ## The elements for which `keep` is True.
@@ -22,7 +22,7 @@ pub fn filter[A, E, R](
   keep: fn(A) -> Bool fails E uses { R },
 ) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
   |out| for x <- seq {
-    if keep(x) { out.give(x) }
+    if keep(x) { out.yield(x) }
   }
 }
 
@@ -36,7 +36,7 @@ pub fn take[A, E, R](
       loop step(left: n) {
         g.next(()) match {
           Yielded(x) -> {
-            out.give(x)
+            out.yield(x)
             if left > 1 { step(left - 1) }
           }
           Done(_) -> ()
@@ -57,7 +57,7 @@ pub fn scan[A, S, E, R](
       g.next(()) match {
         Yielded(x) -> {
           next = f(acc, x)
-          out.give((next, x))
+          out.yield((next, x))
           step(next)
         }
         Done(_) -> ()

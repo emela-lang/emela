@@ -655,12 +655,7 @@ impl BodyInfer<'_> {
             let count = self.ctx.subset_count();
             self.solve_round(&row_diffs);
             self.place_instance_sets();
-            // The rounds fix the inputs of the `yield`s that the declared sets decide, so the
-            // others are known only when nothing changes any more.
-            if self.ctx.subset_count() == count
-                && !self.declared_yield_inputs()
-                && !self.default_yield_inputs()
-            {
+            if self.ctx.subset_count() == count {
                 break;
             }
         }
@@ -668,33 +663,6 @@ impl BodyInfer<'_> {
 
         self.check_subsets(&subsets);
         self.check_releases_yield();
-    }
-
-    /// Gives the type `()` to the input of each `yield` that nothing fixed: its value is discarded
-    /// (`[api.std.generator]`). Returns whether there was one.
-    pub(super) fn default_yield_inputs(&mut self) -> bool {
-        let Some(yield_) = self.yield_def() else {
-            return false;
-        };
-        let mut inputs = Vec::new();
-        for (expr, ty) in self.exprs.iter() {
-            if let ExprKind::Use {
-                effect: Res::Def(d),
-                ..
-            } = self.program.exprs[expr].kind
-                && d == yield_
-                && let Ty::Cap(tags, _) = ty
-            {
-                inputs.extend(tags.iter().filter_map(|t| t.args.get(1)).cloned());
-            }
-        }
-        let mut changed = false;
-        for input in inputs {
-            if matches!(self.ctx.shallow_resolve(&input), Ty::Var(_)) {
-                changed |= self.ctx.unify(&input, &Ty::UNIT).is_ok();
-            }
-        }
-        changed
     }
 
     /// E4016: Yield in the R of a release (`[api.std.generator]`), at each expression that

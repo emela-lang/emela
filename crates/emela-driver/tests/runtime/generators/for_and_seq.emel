@@ -26,7 +26,7 @@ fn lines(out: use Yield[Int, ()], n: Int) -> () uses { Io } {
   with Open("a#{n}") {
     loop go(i: 0) {
       if i < n {
-        out.give(i)
+        out.yield(i)
         go(i + 1)
       }
     }
@@ -34,7 +34,7 @@ fn lines(out: use Yield[Int, ()], n: Int) -> () uses { Io } {
 }
 
 fn failing(out: use Yield[Int, ()]) -> () fails Bad uses { Io } {
-  out.give(1)
+  out.yield(1)
   fail Bad(n: 9)
 }
 
@@ -62,16 +62,16 @@ fn body_fails() -> () fails Bad {
 
 fn forever(out: use Yield[Int, ()]) -> () uses { Io } {
   loop go(i: 0) {
-    out.give(i)
+    out.yield(i)
     go(i + 1)
   }
 }
 
 fn ticks(out: use Yield[Int, ()]) -> () uses { Clock, Io } {
   c <- Clock
-  out.give(1)
+  out.yield(1)
   c.sleep(5)
-  out.give(2)
+  out.yield(2)
 }
 
 fn grouped(out: use Yield[Int, ()]) -> () uses { Clock, Async, Io } {
@@ -81,10 +81,10 @@ fn grouped(out: use Yield[Int, ()]) -> () uses { Clock, Async, Io } {
       c.sleep(5)
       10
     })
-    out.give(1)
-    out.give(a.join())
+    out.yield(1)
+    out.yield(a.join())
     _ = tasks.start(|| c.sleep(100000))
-    out.give(3)
+    out.yield(3)
   }
 }
 

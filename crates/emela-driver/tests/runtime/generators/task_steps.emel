@@ -16,9 +16,9 @@ error Boom derive Show
 fn failing(out: use Yield[Int, ()], n: Int) -> () fails Boom uses {} {
   with tasks = Tasks {
     a = tasks.start(|| n)
-    out.give(a.join())
+    out.yield(a.join())
     b = tasks.start(|| if n > 0 { fail Boom } else { n })
-    out.give(b.join())
+    out.yield(b.join())
     print("not reached")
   }
 }
@@ -36,10 +36,10 @@ fn later(out: use Yield[Int, ()], n: Int) -> () fails Boom uses {} {
       q.take() escape { QueueClosed -> 0 }
       if n > 0 { fail Boom } else { () }
     })
-    out.give(a.join())
+    out.yield(a.join())
     q.try_offer(1)
-    out.give(2)
-    out.give(3)
+    out.yield(2)
+    out.yield(3)
     print("not reached")
   }
 }
@@ -62,7 +62,7 @@ fn waiting(out: use Yield[Int, ()]) -> () uses {} {
       print("not reached")
     })
     a = tasks.start(|| 5)
-    out.give(a.join())
+    out.yield(a.join())
   }
 }
 

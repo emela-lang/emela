@@ -1,13 +1,13 @@
 ---
 source: crates/emela-driver/tests/check/diagnostics/generators.rs
-expression: "rendered(r#\"import Std.Generator.{Yield}\nimport Std.Seq\n\nfn wrong(out: use Yield[Int, ()]) -> () uses {} { out.give(\"a\") }\n\nfn main() {\n  for Some(x) <- Seq.from_list([Some(1)]) {\n    dbg(x)\n  }\n}\n\"#)"
+expression: "rendered(r#\"import Std.Generator.{Yield}\nimport Std.Seq\n\nfn wrong(out: use Yield[Int, ()]) -> () uses {} { out.yield(\"a\") }\n\nfn main() {\n  for Some(x) <- Seq.from_list([Some(1)]) {\n    dbg(x)\n  }\n}\n\"#)"
 ---
 error[E3001]: type mismatch: expected `Int`, found `String`
-   ╭─[ src/main.emel:4:60 ]
+   ╭─[ src/main.emel:4:61 ]
    │
- 4 │ fn wrong(out: use Yield[Int, ()]) -> () uses {} { out.give("a") }
-   │                                                            ─┬─  
-   │                                                             ╰─── 
+ 4 │ fn wrong(out: use Yield[Int, ()]) -> () uses {} { out.yield("a") }
+   │                                                             ─┬─  
+   │                                                              ╰─── 
 ───╯
 
 error[E3108]: refutable pattern in binding: pattern `None` not covered

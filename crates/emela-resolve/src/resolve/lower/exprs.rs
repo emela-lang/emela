@@ -212,10 +212,6 @@ impl Lower<'_, '_> {
                 ExprKind::Fail(self.child_expr(node, 0))
             }
             ASSERT_EXPR => ExprKind::Assert(self.child_expr(node, 0)),
-            YIELD_EXPR => {
-                let value = self.child_expr(node, 0);
-                return self.yield_expr(node, value);
-            }
             FOR_EXPR => {
                 let pat = node.children().find(|c| is_pat(c.kind()));
                 let mut exprs = node.children().filter(|c| is_expr(c.kind()));
@@ -1605,7 +1601,6 @@ fn is_expr(kind: SyntaxKind) -> bool {
             | LAMBDA_EXPR
             | LOOP_EXPR
             | FOR_EXPR
-            | YIELD_EXPR
             | BREAK_EXPR
     )
 }
