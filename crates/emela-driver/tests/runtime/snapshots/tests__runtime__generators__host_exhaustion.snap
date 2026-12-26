@@ -1,0 +1,10 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"host\", include_str!(\"generators/host_exhaustion.emel\"))"
+---
+exit 101
+--- stdout
+--- stderr
+defect: the host will not complete `never`
+note: a task waits for `never`
+note: a task waits in `take` of `q`

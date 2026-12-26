@@ -57,7 +57,27 @@ impl Printer {
         // The `fails` and `uses` clauses read so far, put into `out` as one group (below).
         let mut clauses: Option<Doc> = None;
         let mut first = true;
+        // An external function written with `uses {}` is a pure fn (W5001, `[fmt.signature]`).
+        let made_pure = emela_syntax::rewrite::uses_nothing_external(node);
         for child in significant_children(node) {
+            if made_pure.is_some() && child.as_node() == made_pure.as_ref() {
+                if let Some(c) = clauses.take() {
+                    out = out.append(c.group());
+                }
+                out = out.append(self.comments_around(child.as_node().unwrap()));
+                continue;
+            }
+            if made_pure.is_some()
+                && let Some(t) = child.as_token()
+                && t.kind() == FN_KW
+            {
+                if !first {
+                    out = out.append(self.space());
+                }
+                out = out.append(self.tok_as(t, RcDoc::text("pure fn")));
+                first = false;
+                continue;
+            }
             // `fails` and `uses` clauses go on their own lines, indented, when they do not fit on
             // the line (rule 4 of spec 2.5), and stay there if the source had them there, like
             // `derive`. Both clauses are one group, so they break together. The group comes after
@@ -120,6 +140,11 @@ impl Printer {
                         unbreakable(&doc)
                     }
                     ITEM_LIST | VARIANT_LIST => self.item_list(&n),
+                    // `pure`, whose node has one token.
+                    PURE_MARK => match first_significant_token(&n) {
+                        Some(t) => self.tok(&t),
+                        None => RcDoc::nil(),
+                    },
                     _ => self.node(&n),
                 },
             };
@@ -127,6 +152,30 @@ impl Printer {
         }
         if let Some(c) = clauses {
             out = out.append(c.group());
+        }
+        out
+    }
+
+    /// The comments before and after `clause`, which is not printed: a comment on a line of its own
+    /// goes on the next line, and one at the end of a line stays there. `clause` has none inside.
+    fn comments_around(&mut self, clause: &SyntaxNode) -> Doc {
+        let mut out = RcDoc::nil();
+        if let Some(t) = clause.first_token() {
+            for item in self.take_leading(&t) {
+                if let Leading::Comment(c) = item {
+                    out = out.append(self.hard()).append(self.print_comment(&c));
+                }
+            }
+        }
+        if let Some(t) = clause.last_token() {
+            for c in self.hold_trailing(&t) {
+                let sep = if self.pending {
+                    self.hard()
+                } else {
+                    RcDoc::text(" ")
+                };
+                out = out.append(sep).append(self.print_comment(&c));
+            }
         }
         out
     }

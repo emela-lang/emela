@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(r#\"\nconst SHOWN: Int = dbg(1)\n\nfn written() -> Int uses {} { dbg(1) }\n\nfn with_io() -> Int uses { Io } { dbg(1) }\n\ntrait Sized {\n  fn size(self) -> Int\n}\n\ntype Box(n: Int)\n\nimpl Box: Sized {\n  fn size(self) { dbg(self.n) }\n}\n\nfn main() {\n  _ = dbg(with_io())\n}\n\"#)"
+---
+written: fn() -> Int
+with_io: fn() -> Int uses { Io }
+main: fn() -> () uses { Io }
+`dbg(1)` unhandled effects Io (Const) [host Io] [Io from `dbg`]
+`dbg(1)` unhandled effects Io (Declared) [host Io] [Io from `dbg`]
+`dbg(self.n)` unhandled effects Io (Declared) [host Io] [Io from `dbg`]
+--- R
+dbg(1): Io
+{ dbg(1) }: Io
+dbg(1): Io
+{ dbg(1) }: Io
+dbg(1): Io
+{ dbg(self.n) }: Io
+dbg(self.n): Io
+{   _ = dbg(with_io()) }: Io
+dbg(with_io()): Io
+with_io(): Io

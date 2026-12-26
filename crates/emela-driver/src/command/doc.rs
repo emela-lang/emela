@@ -74,12 +74,14 @@ impl DocKind {
 }
 
 /// The documentation of the bundled core and std modules if `core`, otherwise of the
-/// project's modules. Sorted by module name.
+/// project's modules. Sorted by module name. The modules under `Rootstock` are left out: a
+/// program cannot use them (`[lib.layers]`).
 pub fn collect_docs(program: &TypedProgram, analysis: &Analysis, core: bool) -> Vec<DocModule> {
     let mut modules: Vec<DocModule> = analysis
         .files
         .iter()
         .filter(|&(m, _)| analysis.modules.is_core(m) == core && !analysis.modules.is_dependency(m))
+        .filter(|&(m, _)| !analysis.modules.is_rootstock(m))
         .map(|(m, &file)| collect_module(program, m, analysis.sources[file].text()))
         .collect();
     modules.sort_by(|a, b| a.name.cmp(&b.name));
@@ -140,7 +142,15 @@ fn describe(
     let opaque = if data.is_opaque { "opaque " } else { "" };
     match (item, hir.item(def)) {
         (ast::Item::Fn(_), Some(Item::Fn(it))) => (
-            fn_signature(program, def, &it.sig).unwrap_or_default(),
+            fn_signature(program, def, &it.sig)
+                .map(|s| {
+                    if it.pure_form().is_some() {
+                        format!("pure {s}")
+                    } else {
+                        s
+                    }
+                })
+                .unwrap_or_default(),
             Vec::new(),
         ),
         (ast::Item::Const(_), _) => (const_signature(program, def), Vec::new()),

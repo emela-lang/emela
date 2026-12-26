@@ -59,11 +59,13 @@ fn keyword(word: &str) -> Option<SyntaxKind> {
         "with" => WITH_KW,
         "assert" => ASSERT_KW,
         "loop" => LOOP_KW,
+        "for" => FOR_KW,
+        "break" => BREAK_KW,
         "self" => SELF_KW,
         "Self" => SELF_TYPE_KW,
         "as" => AS_KW,
         "var" | "return" | "while" | "let" | "mut" | "in" | "do" | "try" | "catch" | "throw"
-        | "async" | "yield" | "defer" | "macro" | "mod" => RESERVED_KW,
+        | "async" | "defer" | "macro" | "mod" => RESERVED_KW,
         _ => return None,
     };
     Some(kind)
@@ -138,6 +140,8 @@ mod tests {
             ("return", Some(RESERVED_KW)),
             ("mod", Some(RESERVED_KW)),
             ("loop", Some(LOOP_KW)),
+            ("for", Some(FOR_KW)),
+            ("break", Some(BREAK_KW)),
         ]);
     }
 
@@ -145,6 +149,7 @@ mod tests {
     fn 文脈依存の語と_3_4_の語は名前のまま() {
         check(&[
             ("derive", Some(LOWER_NAME)),
+            ("yield", Some(LOWER_NAME)),
             ("fails", Some(LOWER_NAME)),
             ("uses", Some(LOWER_NAME)),
             ("release", Some(LOWER_NAME)),

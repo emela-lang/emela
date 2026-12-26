@@ -50,6 +50,7 @@ impl BodyInfer<'_> {
                     self.unify_with_label(item.res, &inst);
                 }
                 self.freeze(&mut inst);
+                inst.of_for = item.of_for;
                 inst
             })
             .collect();
@@ -441,6 +442,7 @@ impl BodyInfer<'_> {
                 Vec::new()
             }
         };
+        let arg_caps = self.arg_caps(&f.params);
         let opened = match self.ctx.resolve(&f.ret) {
             Ty::Cap(effects, _) => {
                 let effects: Vec<Tag> = effects
@@ -462,6 +464,7 @@ impl BodyInfer<'_> {
                     provider,
                     effects,
                     uses: f.uses.clone(),
+                    arg_caps,
                     fails: f.fails.clone(),
                 })
             }

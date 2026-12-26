@@ -1,6 +1,6 @@
-//! Tasks (`[task]`): the built-in effects `TaskGroup[E, R]` and `Spawn[E, R]`, the built-in
-//! handlers `Task.Group` and `Task.Background`, the combinators of `Std.Task`, and `Std.Exit`,
-//! `Std.Cause`, `Std.Deferred`, `Std.Semaphore` and `Std.Queue`.
+//! Tasks (`[task]`): the built-in effects `Tasks[E, R]` and `Spawn[E, R]`, the built-in
+//! handlers `Tasks` and `Task.Background`, the combinators of `Std.Task`, and `Std.Exit`,
+//! `Std.Cause`, `Std.Semaphore` and `Std.Queue`.
 //!
 //! Checks that the bundled sources type-check with the types of `[task]`, that the examples of
 //! chapter 11 pass, and that the programs the chapter rejects stop: E4301 with the note for
@@ -66,7 +66,7 @@ fn render(src: &str) -> String {
 }
 
 /// The declared types of `Std.Task`, `Std.Exit`, `Std.Cause` and `Std.Semaphore`, and the
-/// operations of the built-in effects `TaskGroup`, `Spawn`, `Deferred`, `Queue`, `Semaphore` and
+/// operations of the built-in effects `Tasks`, `Spawn`, `Queue`, `Queue`, `Semaphore` and
 /// `Permit`, as `[task]` writes them. The bundled sources have no diagnostics (the combinators
 /// `all`, `race`, `both`, `map` and `timeout` are written in Emela and type-check).
 #[test]
@@ -106,19 +106,11 @@ fn task_sources_typecheck() {
         .iter()
         .filter(|(_, d)| {
             d.kind == DefKind::Effect
-                && [
-                    "TaskGroup",
-                    "Spawn",
-                    "Deferred",
-                    "Queue",
-                    "Semaphore",
-                    "Permit",
-                ]
-                .contains(&d.name.as_str())
+                && ["Tasks", "Spawn", "Queue", "Semaphore", "Permit"].contains(&d.name.as_str())
         })
         .map(|(def, _)| def)
         .collect();
-    assert_eq!(effects.len(), 6, "the built-in effects exist");
+    assert_eq!(effects.len(), 5, "the built-in effects exist");
     let mut out = String::new();
     for (def, data) in program.defs.iter() {
         let listed = (modules.contains(&data.module) && data.kind == DefKind::Fn)
@@ -134,15 +126,14 @@ fn task_sources_typecheck() {
 }
 
 /// The examples of `[task.group]`, `[task.background]`, `[task.combinators]` and
-/// `[task.deferred]`: starting through the capability, joining, the combinators, and Deferred.
-/// Errors of the tasks of a group reach the with's E; the effects they use reach its R, with
-/// Async. The errors of the tasks of a background go to `on_failure`, not to the with.
+/// `[task.queue]`: starting through the capability, joining, the combinators, and Queue.
+/// Errors of the tasks of a group reach the with's E; the effects they use reach its R. The errors of the tasks of a background go to `on_failure`, not to the with.
 #[test]
 fn spec_examples() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task, TaskGroup}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 import Std.Cause.{Cause}
 
 error NotFound(id: Int)
@@ -178,7 +169,7 @@ fn respond(request: Request) -> String {
 }
 
 fn profile() {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     user = tasks.start(|| fetch_user(1))
     orders = tasks.start(|| fetch_orders(1))
     Profile(user: user.join(), orders: orders.join())
@@ -202,10 +193,10 @@ fn pairs() {
 }
 
 fn signal() -> Int uses { Async } {
-  with ready = Deferred(), tasks = Task.Group() {
-    tasks.start(|| ready.complete(1))
-    n = ready.await()
-    peek = ready.poll()
+  with ready = Queue(capacity: 1), tasks = Tasks() {
+    tasks.start(|| ready.try_offer(1))
+    n = ready.take() escape { QueueClosed -> panic("closed") }
+    peek = ready.try_take()
     n
   }
 }
@@ -221,7 +212,7 @@ fn signal() -> Int uses { Async } {
 fn semaphore_and_queue() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Semaphore.{Semaphore}
 import Std.Queue.{Queue, QueueClosed}
 
@@ -261,7 +252,7 @@ fn counted(s: use Semaphore) {
 }
 
 fn run(jobs: List[Job]) {
-  with q = Queue(capacity: 100), tasks = Task.Group() {
+  with q = Queue(capacity: 100), tasks = Tasks() {
     tasks.start(|| {
       jobs.each(|job| q.offer(job))
       q.close()
@@ -285,7 +276,7 @@ fn taken(q: use Queue[Job]) {
 }
 
 fn others(q: use Queue[Job]) {
-  (q.try_offer(Job(id: 1)), q.poll(), q.size())
+  (q.try_offer(Job(id: 1)), q.try_take(), q.size())
 }
 
 fn query(sql: String) -> List[String] {
@@ -300,7 +291,7 @@ fn spec_semaphore(sql: String) {
 }
 
 fn spec_queue(job: Job) {
-  with jobs = Queue(capacity: 100), tasks = Task.Group() {
+  with jobs = Queue(capacity: 100), tasks = Tasks() {
     tasks.start(|| jobs.offer(job))
     next = jobs.take()
     next
@@ -319,7 +310,7 @@ fn spec_queue(job: Job) {
 fn helpers_receive_the_group() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 error Boom
 error Bust
@@ -332,22 +323,22 @@ fn boom() -> Int fails Boom { fail Boom }
 
 fn bust() -> Int fails Bust { fail Bust }
 
-fn crawl[E, R](tasks: use TaskGroup[E, { Log, R }], url: String) -> () {
+fn crawl[E, R](tasks: use Tasks[E, { Log, R }], url: String) -> () {
   tasks.start(|| (use Log).info(url))
   ()
 }
 
-fn spawn_boom[E, R](tasks: use TaskGroup[E | Boom, R]) -> Task[Int] {
+fn spawn_boom[E, R](tasks: use Tasks[E | Boom, R]) -> Task[Int] {
   tasks.start(|| boom())
 }
 
-fn declared() -> Task[Int] uses { TaskGroup[Bust, {}] } {
-  tasks <- TaskGroup
+fn declared() -> Task[Int] uses { Tasks[Bust, {}] } {
+  tasks <- Tasks
   tasks.start(|| bust())
 }
 
 fn both_helpers() -> Int uses { Log, Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     a = spawn_boom(tasks)
     crawl(tasks, "a")
     a.join()
@@ -356,11 +347,11 @@ fn both_helpers() -> Int uses { Log, Async } {
   }
 }
 
-fn omitted(tasks: use TaskGroup) -> () {
+fn omitted(tasks: use Tasks) -> () {
   ()
 }
 
-fn omitted_uses() -> () uses { TaskGroup } {
+fn omitted_uses() -> () uses { Tasks } {
   ()
 }
 "#
@@ -424,7 +415,7 @@ fn kinds(c: Cause[Boom]) -> Bool {
 fn task_effects_are_provided_outside() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 type User(name: String)
 
@@ -437,7 +428,7 @@ handler PostgresUsers: Users {
 }
 
 fn main() {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -447,7 +438,7 @@ fn main() {
 
 fn fixed() -> () uses { Async } {
   with PostgresUsers {
-    with tasks = Task.Group() {
+    with tasks = Tasks() {
       tasks.start(|| (use Users).find(1))
       ()
     }
@@ -455,14 +446,14 @@ fn fixed() -> () uses { Async } {
 }
 
 fn same_with() -> () uses { Async } {
-  with PostgresUsers, tasks = Task.Group() {
+  with PostgresUsers, tasks = Tasks() {
     tasks.start(|| (use Users).find(1))
     ()
   }
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -471,14 +462,14 @@ fn declared() -> () uses { Async } {
 }
 
 fn body_itself() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     (use Users).find(1)
     ()
   }
 }
 
 fn test_started() {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     tasks.start(|| (use Users).find(1))
     ()
   }
@@ -490,61 +481,60 @@ fn test_started() {
 /// The R of a task is provided outside the with of its group: a capability made by an item before
 /// the group in the same with can be used by its tasks; one made by an item after it, or by a
 /// with inside its body, cannot (E4405, `[task.group]`). A task, being a capability-bound type of
-/// the group, cannot leave the with (E4405). Neither can a Deferred, a Semaphore or a Queue.
+/// the group, cannot leave the with (E4405). Neither can a Queue, a Semaphore or a Queue.
 #[test]
 fn capabilities_and_tasks_stay_inside() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
 import Std.Queue.{Queue}
 import Std.Semaphore.{Semaphore}
 
 fn before() -> () uses { Async } {
-  with d = Deferred[Int](), tasks = Task.Group() {
-    tasks.start(|| d.complete(1))
+  with d = Queue[Int](capacity: 1), tasks = Tasks() {
+    tasks.start(|| d.try_offer(1))
     ()
   }
 }
 
 fn after() -> () uses { Async } {
-  with tasks = Task.Group(), d = Deferred[Int]() {
-    tasks.start(|| d.complete(1))
+  with tasks = Tasks(), d = Queue[Int](capacity: 1) {
+    tasks.start(|| d.try_offer(1))
     ()
   }
 }
 
 fn inside() -> () uses { Async } {
-  with tasks = Task.Group() {
-    with d = Deferred[Int]() {
-      tasks.start(|| d.complete(1))
+  with tasks = Tasks() {
+    with d = Queue[Int](capacity: 1) {
+      tasks.start(|| d.try_offer(1))
       ()
     }
   }
 }
 
 fn handle() -> () uses { Async } {
-  t = with tasks = Task.Group() {
+  t = with tasks = Tasks() {
     tasks.start(|| 1)
   }
   ()
 }
 
 fn optional() -> () uses { Async } {
-  t = with tasks = Task.Group() {
+  t = with tasks = Tasks() {
     Some(tasks.start(|| 1))
   }
   ()
 }
 
 fn joined() -> Int uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     tasks.start(|| 1).join()
   }
 }
 
-fn deferred() {
-  with d = Deferred[Int]() { (d, 1) }
+fn queue_shape() {
+  with d = Queue[Int](capacity: 1) { (d, 1) }
 }
 
 fn semaphore() {
@@ -558,15 +548,15 @@ fn queue() {
     ));
 }
 
-/// Only `Task.Group` provides TaskGroup and only `Task.Background` provides Spawn: a handler for
+/// Only `Tasks` provides Tasks and only `Task.Background` provides Spawn: a handler for
 /// either is E4003 (`[task.group]`, `[task.background]`).
 #[test]
 fn task_handlers() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task, TaskGroup, Spawn}
+import Std.Task.{Task, Tasks, Spawn}
 
-handler MyGroup: TaskGroup[{}, {}] {
+handler MyGroup: Tasks[{}, {}] {
   fn start(f) { todo() }
 }
 
@@ -603,16 +593,16 @@ fn wrapped() -> List[Int] uses { Wrap } {
     ));
 }
 
-/// A task may start its siblings (`[task.group]`): the R of a task may have the capability of its
-/// group, or TaskGroup by name, provided by the group it was started in. The errors and effects of
-/// the siblings it starts still reach the group. A function that uses TaskGroup by name starts
-/// tasks recursively under an unbound group; a bound group provides nothing by name
-/// (`[effect.with]`), so its body's TaskGroup is left to the caller.
+/// A task cannot use its own group (E4405, `[task.group]`): the capability that started it, a Task
+/// that the capability started, or the name Tasks of a group without a name. A function whose tasks
+/// use Tasks by name needs a set that has itself. A bound group provides nothing by name
+/// (`[effect.with]`), so its body's Tasks is left to the caller. A task may use a group outside its
+/// own.
 #[test]
-fn tasks_start_siblings() {
+fn a_task_cannot_use_its_own_group() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Spawn, Task, Tasks}
 import Std.Console.{Console, SystemConsole}
 
 error Boom
@@ -620,7 +610,7 @@ error Boom
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() {
-  with SystemConsole, tasks = Task.Group() {
+  with SystemConsole, tasks = Tasks() {
     tasks.start(|| {
       tasks.start(|| (use Console).print_line("x"))
       ()
@@ -630,7 +620,7 @@ fn main() {
 }
 
 fn through_capability() -> () fails Boom uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     tasks.start(|| {
       tasks.start(|| boom())
       ()
@@ -639,9 +629,9 @@ fn through_capability() -> () fails Boom uses { Async } {
   }
 }
 
-fn spawn_tree(depth: Int) -> () uses { TaskGroup[Boom, {}] } {
+fn spawn_tree(depth: Int) -> () uses { Tasks[Boom, {}] } {
   if depth > 0 {
-    tasks <- TaskGroup
+    tasks <- Tasks
     tasks.start(|| {
       spawn_tree(depth - 1)
       boom()
@@ -653,11 +643,65 @@ fn spawn_tree(depth: Int) -> () uses { TaskGroup[Boom, {}] } {
 }
 
 fn recursive() {
-  with Task.Group() { spawn_tree(3) }
+  with Tasks() { spawn_tree(3) }
 }
 
 fn bound_group_by_name() {
-  with tasks = Task.Group() { spawn_tree(3) }
+  with tasks = Tasks() { spawn_tree(3) }
+}
+
+fn joins_sibling() -> Int {
+  with tasks = Tasks() {
+    a = tasks.start(|| 1)
+    tasks.start(|| a.join()).join()
+  }
+}
+
+fn by_name() -> Int uses { Console } {
+  with Tasks() {
+    t <- Tasks
+    t.start(|| {
+      u <- Tasks
+      u.start(|| {
+        (use Console).print_line("x")
+        1
+      }).join()
+    }).join()
+  }
+}
+
+fn two(c: Bool) -> Int {
+  with outer = Tasks() {
+    with inner = Tasks() {
+      which = if c { outer } else { inner }
+      which.start(|| which.start(|| 1).join()).join()
+    }
+  }
+}
+
+fn background() -> () {
+  with bg = Task.Background(on_failure: |_| ()) {
+    bg.start(|| bg.start(|| ()))
+  }
+}
+
+fn background_by_name() -> () {
+  with Task.Background(on_failure: |_| ()) {
+    s <- Spawn
+    s.start(|| (use Spawn).start(|| ()))
+  }
+}
+
+fn group_outside() -> Int {
+  with outer = Tasks() {
+    with inner = Tasks() { inner.start(|| outer.start(|| 1).join()).join() }
+  }
+}
+
+fn name_outside() -> Int {
+  with Tasks() {
+    with inner = Tasks() { inner.start(|| (use Tasks).start(|| 1).join()).join() }
+  }
 }
 "#
     ));
@@ -669,7 +713,7 @@ fn bound_group_by_name() {
 fn nested_groups() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 error Boom
 error Bust
@@ -679,11 +723,11 @@ fn boom() -> Int fails Boom { fail Boom }
 fn bust() -> Int fails Bust { fail Bust }
 
 fn nested() {
-  with outer = Task.Group() {
+  with outer = Tasks() {
     outer.start(|| boom())
-    inner = with tasks = Task.Group() {
+    inner = with tasks = Tasks() {
       tasks.start(|| {
-        tasks.start(|| bust())
+        with own = Tasks() { own.start(|| bust()).join() }
         ()
       })
       outer.start(|| boom())
@@ -747,7 +791,7 @@ fn through_helper() {
     ));
 }
 
-/// The sets of TaskGroup and Spawn in the R of a function value are compared too: a function that
+/// The sets of Tasks and Spawn in the R of a function value are compared too: a function that
 /// starts tasks using more effects, or failing with more errors, does not fit where its caller
 /// provides a group whose tasks have fewer (`[task.group]`, `[type.rules]`). Fewer fit, and a set
 /// variable takes what is started.
@@ -755,7 +799,7 @@ fn through_helper() {
 fn task_sets_of_function_values() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Task.{TaskGroup, Spawn}
+import Std.Task.{Tasks, Spawn}
 
 effect Log {
   fn info(msg: String) -> ()
@@ -763,15 +807,15 @@ effect Log {
 
 error Boom
 
-fn takes_group(f: fn() -> () uses { TaskGroup[{}, { Async }] }) { () }
+fn takes_group(f: fn() -> () uses { Tasks[{}, { Async }] }) { () }
 
 fn takes_spawn[F](f: fn() -> () uses { Spawn[F, { Async }] }) { () }
 
-fn more_effects() uses { TaskGroup[{}, { Async, Log }] } { () }
+fn more_effects() uses { Tasks[{}, { Async, Log }] } { () }
 
-fn more_errors() uses { TaskGroup[Boom, { Async }] } { () }
+fn more_errors() uses { Tasks[Boom, { Async }] } { () }
 
-fn fewer() uses { TaskGroup[{}, {}] } { () }
+fn fewer() uses { Tasks[{}, {}] } { () }
 
 fn spawns_boom() uses { Spawn[Boom, { Async }] } { () }
 
@@ -784,6 +828,219 @@ fn main() {
   takes_spawn(spawns_boom)
   takes_spawn(spawns_log)
 }
+"#
+    ));
+}
+
+/// `[task]`: the bundled modules type-check, and no R of Tasks, Queue and Semaphore has Async.
+#[test]
+fn no_async_in_the_bundled_modules() {
+    let (program, _, resolve_diagnostics) = resolve_main("fn unused() { () }\n");
+    assert_eq!(resolve_diagnostics, []);
+    let types = check_program_with(&program, &CheckOptions::default());
+    assert_eq!(types.diags, []);
+    let cons = &types.ty_table.cons;
+    let mut out = String::new();
+    for (def, data) in program.defs.iter() {
+        let DefModule::Source(m) = data.module else {
+            continue;
+        };
+        let module = program.modules[m].name.to_string();
+        if !["Std.Task", "Std.Queue", "Std.Semaphore"].contains(&module.as_str())
+            || !matches!(data.kind, DefKind::Fn | DefKind::Op)
+        {
+            continue;
+        }
+        if let Some(sig) = types.sigs.get(def) {
+            let owner = match data.parent {
+                Some(p) => program.defs[p].name.as_str(),
+                None => module.as_str(),
+            };
+            writeln!(out, "{owner}.{}: {}", data.name, sig.scheme.display(cons)).unwrap();
+        }
+    }
+    assert!(!out.contains("Async"), "{out}");
+    insta::assert_snapshot!(out);
+}
+
+/// `[task.group]`: `task.join()` is the join of the capability that the type of
+/// the task records, so a function that joins a task it is given requires that capability and
+/// nothing else, and a with that provides it leaves no Async in R. A task of the outer group may be
+/// joined inside the inner one, also by its tasks.
+#[test]
+fn join_requires_the_tasks_of_the_task() {
+    insta::assert_snapshot!(render(
+        r#"import Std.Task
+import Std.Task.{Task, Tasks}
+
+error Boom
+
+effect Log {
+  fn info(s: String) -> ()
+}
+
+fn boom() -> Int fails Boom { fail Boom }
+
+fn wait_for(t: Task[Int]) { t.join() + 1 }
+
+fn wait_all(ts: List[Task[Int]]) { ts.map(|t| t.join()) }
+
+fn immediate(n: Int) -> Int uses {} {
+  with first = Tasks() {
+    a = first.start(|| n)
+    with tasks = Tasks() {
+      b = tasks.start(|| a.join() + 1)
+      wait_for(a) + b.join()
+    }
+  }
+}
+
+fn fails() -> Int fails Boom uses { Log } {
+  with tasks = Tasks() {
+    t = tasks.start(|| {
+      log <- Log
+      log.info("x")
+      boom()
+    })
+    t.join()
+  }
+}
+
+fn nested() -> Int uses {} {
+  with outer = Tasks() {
+    a = outer.start(|| 1)
+    with inner = Tasks() {
+      b = inner.start(|| a.join())
+      a.join() + b.join()
+    }
+  }
+}
+
+fn combined() -> List[Int] uses {} { Task.map([1, 2], |n| n + 1) }
+"#
+    ));
+}
+
+/// `[task.group]`: join is also a function of Std.Task, called by its qualified
+/// name, by an imported name, with `|>` and as a value. Each form requires the capability that the
+/// type of the task records, as the method call does.
+#[test]
+fn join_is_a_function() {
+    insta::assert_snapshot!(render(
+        r#"import Std.Task
+import Std.Task.{Task, Tasks, join}
+
+fn method(t: Task[Int]) { t.join() }
+
+fn qualified(t: Task[Int]) { Task.join(t) }
+
+fn imported(t: Task[Int]) { join(t) }
+
+fn piped(t: Task[Int]) { t |> join }
+
+fn each(ts: List[Task[Int]]) { ts.map(join) }
+
+fn each_qualified(ts: List[Task[Int]]) { ts.map(Task.join) }
+
+fn closed(n: Int) -> Int uses {} {
+  with first = Tasks() {
+    a = first.start(|| n)
+    with tasks = Tasks() {
+      b = tasks.start(|| join(a) + 1)
+      Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)
+    }
+  }
+}
+"#
+    ));
+}
+
+/// `[effect.handler]`: a release that waits for a task or a Queue in a field does
+/// not make Async a requirement of the handler. The capability of the field shows that leaving the
+/// `with` may suspend (`[effect.with]`).
+#[test]
+fn waiting_in_release_adds_no_async() {
+    insta::assert_snapshot!(render(
+        r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler ByTask(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  release { _ = self.task.join() }
+  fn total() { 1 }
+}
+
+handler ByQueue(queue: use Queue[Int]): Total {
+  init(queue: use Queue[Int]) { Self(queue:) }
+  release { _ = self.queue.take() escape { QueueClosed -> 0 } }
+  fn total() { 1 }
+}
+
+fn use_it() -> Int uses { Total } {
+  t <- Total
+  t.total()
+}
+
+fn by_task(t: Task[Int]) { with ByTask(task: t) { use_it() } }
+
+fn by_queue(q: use Queue[Int]) { with ByQueue(queue: q) { use_it() } }
+
+fn closed() -> Int uses {} {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    t = tasks.start(|| 1)
+    q.try_offer(1)
+    by_task(t) + by_queue(q)
+  }
+}
+"#
+    ));
+}
+
+/// The diagnostics of `[task.group]`: join through a capability (E4409), a task
+/// that leaves its with (E4405), a join of a task from outside in an
+/// operation declared with fn (E4303; one of a group in place does not suspend), and `poll` of
+/// Queue, which is `try_take` (E2115).
+#[test]
+fn join_and_old_name_diagnostics() {
+    insta::assert_snapshot!(render(
+        r#"import Std.Queue.{Queue}
+import Std.Task.{Task, Tasks}
+
+effect Total {
+  fn total() -> Int
+}
+
+handler Waits(task: Task[Int]): Total {
+  init(task: Task[Int]) { Self(task:) }
+  fn total() { self.task.join() }
+}
+
+handler Many(tasks: List[Task[Int]]): Total {
+  init(tasks: List[Task[Int]]) { Self(tasks:) }
+  fn total() {
+    self.tasks.map(|t| t.join())
+    1
+  }
+}
+
+handler InPlace: Total {
+  fn total() { with tasks = Tasks() { tasks.start(|| 1).join() } }
+}
+
+fn through(tasks: use Tasks[{}, {}]) {
+  t = tasks.start(|| 1)
+  tasks.join(t)
+}
+
+fn leaves() {
+  with tasks = Tasks() { tasks.start(|| 1) }
+}
+
+fn polls(q: use Queue[Int]) { q.poll() }
 "#
     ));
 }

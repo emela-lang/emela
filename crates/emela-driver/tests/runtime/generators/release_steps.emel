@@ -1,0 +1,90 @@
+## Releases that run a generator with tasks, in functions that do not suspend and inside each other,
+## while the task that runs them is interrupted.
+
+import Std.Clock.{Clock, SystemClock}
+import Std.Generator.{Yield}
+import Std.Task.{Task, Tasks}
+
+@external(c, "./print.c", "emela_test_print")
+@external(js, "console.log")
+pure fn print(s: String) -> ()
+
+error Boom derive Show
+
+effect Res { fn name() -> String }
+
+handler Steps(n: Int): Res {
+  init(n: Int) { Self(n:) }
+  release { steps(self.n) }
+  fn name() { "steps #{self.n}" }
+}
+
+fn joins(out: use Yield[Int, ()], n: Int) -> () uses { Io } {
+  with tasks = Tasks() {
+    a = tasks.start(|| n)
+    out.yield(a.join())
+    b = tasks.start(|| n + 1)
+    out.yield(b.join())
+  }
+}
+
+## The release of the inner one runs inside that of the outer one.
+fn steps(n: Int) -> () uses { Io } {
+  if n == 0 {
+    ()
+  } else {
+    with r = Steps(n - 1) {
+      for x <- |o| joins(o, n * 10) { print("#{r.name()}: #{x}") }
+    }
+  }
+}
+
+fn failing(n: Int) -> () fails Boom uses { Io } {
+  with r = Steps(n) {
+    for x <- |o| joins(o, n) {
+      print("#{r.name()}, body: #{x}")
+      if x == n { fail Boom }
+    }
+  }
+}
+
+fn main() {
+  print("alone")
+  steps(2)
+  failing(2) escape { Boom -> print("boom") }
+  print("interrupted")
+  with SystemClock {
+    c <- Clock
+    first = Task.race(
+      [
+        || {
+          with Steps(2) {
+            c.sleep(1000)
+            print("not reached")
+          }
+          "sleeper"
+        },
+        || {
+          c.sleep(5)
+          "timer"
+        },
+      ],
+    )
+    print(first)
+    second = Task.race(
+      [
+        || {
+          failing(1) escape { Boom -> print("boom") }
+          c.sleep(1000)
+          print("not reached")
+          "sleeper"
+        },
+        || {
+          c.sleep(5)
+          "timer"
+        },
+      ],
+    )
+    print(second)
+  }
+}

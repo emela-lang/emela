@@ -1,11 +1,11 @@
-//! The native target's acceptance corpus (`crates/emela-codegen-c/tests/programs`) run on the WASM
-//! target.
+//! The native target's acceptance corpus (`crates/emela-codegen-c/tests/programs`) and the programs of
+//! the generator tests (`runtime/generators`) run on the WASM target.
 //!
 //! Each `NAME.emel` has `NAME.expected`, the exit code, stdout and stderr of the JS target. The
 //! WASM run must give the same result. The corpus declares `print` with `@external(js, ...)` and
 //! `@external(c, ...)`. The WASM target supports only the externals of `Std`, so this harness
 //! replaces the declaration with a function that prints through `Std.Console` and
-//! `SystemConsole`, just as the C test's helper provides the C implementation.
+//! `SystemConsole`, and the declaration of `sleep` with one that waits with `SystemClock`.
 //!
 //! The target does not support every feature of the corpus yet. The skips are grouped by feature
 //! below, so a program is skipped for one known reason rather than by one growable blocklist.
@@ -48,14 +48,6 @@ struct Skipped {
 
 /// The corpus programs whose feature the WASM target does not support yet.
 const SKIPPED: &[Skipped] = &[
-    // The program's own `sleep` is a custom `suspend fn` external with no WASM host (the
-    // `Std.Clock` host only covers the bundled handler), and its races need fibers.
-    Skipped {
-        feature: "custom sleep host and fiber",
-        reason: "the program's `sleep` has no WASM host, and its races need fibers",
-        expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
-        programs: &["suspend_external"],
-    },
     // The program passes UInt8, UInt and UInt64 to its own external functions, and the target
     // does not take `@external(wasm, ...)` of a user yet (`[target.wasm.external]`).
     Skipped {
@@ -64,9 +56,27 @@ const SKIPPED: &[Skipped] = &[
         expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
         programs: &["unsigned_external"],
     },
+    Skipped {
+        feature: "a wait that the host will not complete",
+        reason: "the programs' `never` has no WASM host",
+        expected_failures: &["has no `@external(wasm, ...)` for target `wasm`"],
+        programs: &[
+            "exhaustion_host",
+            "exhaustion_host_release",
+            "exhaustion_join",
+        ],
+    },
+    // A const cannot have Io (`[effect.host-access]`), so only a `pure fn` of the program can print
+    // in one, and the target does not take it (`[target.wasm.external]`).
+    Skipped {
+        feature: "printing in a const",
+        reason: "a const can print only through an external function of the program",
+        expected_failures: &["constant values cannot use effect `Io`"],
+        programs: &["const_self_release"],
+    },
 ];
 
-/// `exit: N`, `--- stdout`, `--- stderr`: the format the C corpus test parses.
+/// `exit: N` (`exit N` in a snapshot), `--- stdout`, `--- stderr`: the format the C corpus test parses.
 struct Expected {
     code: i32,
     stdout: String,
@@ -78,7 +88,8 @@ fn parse_expected(text: &str) -> Expected {
     let (stdout, stderr) = rest.split_once("--- stderr\n").expect("a stderr section");
     Expected {
         code: head
-            .trim_start_matches("exit: ")
+            .trim_start_matches("exit")
+            .trim_start_matches([':', ' '])
             .parse()
             .expect("an exit code"),
         stdout: stdout.to_owned(),
@@ -91,9 +102,14 @@ fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../emela-codegen-c/tests/programs")
 }
 
-/// The corpus programs, sorted by name.
-fn programs() -> Vec<(String, PathBuf)> {
-    let mut programs: Vec<(String, PathBuf)> = std::fs::read_dir(corpus())
+/// The programs of the generator tests, whose snapshots hold the output of the JS target.
+fn generators() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/runtime/generators")
+}
+
+/// The programs in `dir`, sorted by name.
+fn programs(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut programs: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|e| e == "emel"))
@@ -112,22 +128,38 @@ fn skip_of(name: &str) -> Option<&'static Skipped> {
 }
 
 /// Replaces the corpus `print` external with a function that writes the line through
-/// `Std.Console` (whose WASI 0.3 stdout host the WASM target provides) and imports `Std.Console`.
-/// Programs without `print` (for example `core_bool`) are returned unchanged.
-fn with_wasm_print(src: &str) -> String {
-    if !src.lines().any(|line| line.starts_with("fn print(")) {
-        return src.to_owned();
+/// `Std.Console` (whose WASI 0.3 stdout host the WASM target provides) and imports `Std.Console`, and
+/// the `sleep` external with one that waits with `Std.Clock` and gives its argument.
+/// `print` of the corpus is a `pure fn`, but this one has Io, so a function that prints and has a
+/// `uses` clause must contain Io in it.
+/// Programs without them (for example `core_bool`) are returned unchanged.
+fn with_wasm_hosts(src: &str) -> String {
+    let is_print = |line: &str| {
+        line.strip_prefix("pure ")
+            .unwrap_or(line)
+            .starts_with("fn print(")
+    };
+    let is_sleep = |line: &str| line == "suspend fn sleep(ms: Int) -> Int";
+    let mut out = String::new();
+    if src.lines().any(is_print) {
+        out.push_str("import Std.Console.{Console, SystemConsole}\n");
     }
-    let mut out = String::from("import Std.Console.{Console, SystemConsole}\n");
+    if src.lines().any(is_sleep) {
+        out.push_str("import Std.Clock.{Clock, SystemClock}\n");
+    }
     let mut attributes = Vec::new();
     for line in src.lines() {
         if line.starts_with("@external(") {
             attributes.push(line);
             continue;
         }
-        if line.starts_with("fn print(") {
+        if is_print(line) {
             out.push_str(
-                "fn print(s: String) -> () uses {} {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
+                "fn print(s: String) -> () uses { Io } {\n  with SystemConsole { (use Console).print_line(s) }\n}\n",
+            );
+        } else if is_sleep(line) {
+            out.push_str(
+                "fn sleep(ms: Int) -> Int uses { Async, Io } {\n  with SystemClock { (use Clock).sleep(ms) }\n  ms\n}\n",
             );
         } else {
             for attribute in attributes.iter() {
@@ -202,14 +234,34 @@ fn main() -> ExitCode {
         }),
     ];
     // A skipped program is not a test of its own: `skipped_programs_still_fail` runs it.
-    for (name, path) in programs() {
+    for (name, path) in programs(&corpus()) {
         if skip_of(&name).is_some() {
             continue;
         }
         trials.push(Trial::test(
             format!("programs_behave_as_on_js::{name}"),
             move || {
-                program_behaves_as_on_js(&name, &path);
+                let expected = std::fs::read_to_string(path.with_extension("expected"))
+                    .unwrap_or_else(|_| panic!("{name}.expected is missing"));
+                program_behaves_as_on_js(&name, &path, &expected);
+                Ok(())
+            },
+        ));
+    }
+    for (name, path) in programs(&generators()) {
+        // Its `never` has no WASM host.
+        if name == "host_exhaustion" {
+            continue;
+        }
+        trials.push(Trial::test(
+            format!("generators_behave_as_on_js::{name}"),
+            move || {
+                let snapshot = generators()
+                    .with_file_name(format!("snapshots/tests__runtime__generators__{name}.snap"));
+                let snapshot = std::fs::read_to_string(&snapshot)
+                    .unwrap_or_else(|e| panic!("{}: {e}", snapshot.display()));
+                let expected = snapshot.splitn(3, "---\n").nth(2).expect("a header");
+                program_behaves_as_on_js(&format!("generators_{name}"), &path, expected);
                 Ok(())
             },
         ));
@@ -217,17 +269,14 @@ fn main() -> ExitCode {
     libtest_mimic::run(&Arguments::from_args(), trials).exit_code()
 }
 
-/// The program `name` at `path` gives its `.expected` result on the WASM target.
-fn program_behaves_as_on_js(name: &str, path: &Path) {
+/// The program `name` at `path` gives the `expected` result on the WASM target.
+fn program_behaves_as_on_js(name: &str, path: &Path, expected: &str) {
     if !have_wasmtime() {
         return;
     }
     let src = std::fs::read_to_string(path).unwrap();
-    let expected = parse_expected(
-        &std::fs::read_to_string(path.with_extension("expected"))
-            .unwrap_or_else(|_| panic!("{name}.expected is missing")),
-    );
-    match run_wasm(name, &with_wasm_print(&src)) {
+    let expected = parse_expected(expected);
+    match run_wasm(name, &with_wasm_hosts(&src)) {
         Ok(got) => assert!(
             (got.0, got.1.as_str(), got.2.as_str())
                 == (
@@ -265,7 +314,7 @@ fn skipped_programs_still_fail() {
                 ));
                 continue;
             }
-            let src = with_wasm_print(&std::fs::read_to_string(&path).unwrap());
+            let src = with_wasm_hosts(&std::fs::read_to_string(&path).unwrap());
             let expected = parse_expected(
                 &std::fs::read_to_string(path.with_extension("expected"))
                     .unwrap_or_else(|_| panic!("{name}.expected is missing")),

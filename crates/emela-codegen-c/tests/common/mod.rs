@@ -24,8 +24,8 @@ use emela_codegen_c::{
 };
 use emela_core::Roots;
 
-/// The host side of `print`, of `sleep` (`tests/programs/sleep.c`, a `suspend fn`), and of the
-/// functions of `tests/programs/unsigned.c`.
+/// The host side of `print`, of `sleep` and `never` (`tests/programs/sleep.c` and `never.c`, each a
+/// `suspend fn`), and of the functions of `tests/programs/unsigned.c`.
 pub const HELPER: &str = r#"#include <stdio.h>
 #include <stdint.h>
 #include "emela.h"
@@ -44,17 +44,25 @@ void emela_test_sleep(int32_t ms, em_task *task) {
   em_after(ms, task, emela_test_wake, (void *)(intptr_t)ms);
   em_on_cancel(task, emela_test_wake, (void *)(intptr_t)ms);
 }
+void emela_test_never(em_task *task) { (void)task; }
 "#;
 
 /// Declares `print` for the test programs.
 pub const PRELUDE: &str = r#"@external(js, "console.log")
 @external(c, "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 "#;
 
 /// Lowers `src` and compiles it to C.
 pub fn to_c(src: &str) -> Result<COutput, Vec<CError>> {
     let m = support::try_lower(&[("main.emel", src)], Roots::Exported)
+        .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
+    compile(&m, &Entry::Main)
+}
+
+/// Lowers `src` as `emela build` does for this target and compiles it to C. What waits needs this.
+pub fn to_c_built(src: &str) -> Result<COutput, Vec<CError>> {
+    let m = support::try_lower_for(&[("main.emel", src)], Roots::Exported, "c", true)
         .unwrap_or_else(|e| panic!("lowering failed: {e:#?}"));
     compile(&m, &Entry::Main)
 }
@@ -310,12 +318,17 @@ pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
 /// C compiler.
 pub fn run(name: &str, src: &str) -> Option<Run> {
     cc()?;
-    let out = to_c(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
-    let plain = build_and_run(&out_dir(name), &out, &["-O1"]);
+    let out = to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
+    Some(run_c(name, &out))
+}
+
+/// [`run`] of a compiled program.
+pub fn run_c(name: &str, out: &COutput) -> Run {
+    let plain = build_and_run(&out_dir(name), out, &["-O1"]);
     if let Some(flag) = sanitizers() {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),
-            &out,
+            out,
             &[
                 "-O0",
                 flag,
@@ -329,5 +342,5 @@ pub fn run(name: &str, src: &str) -> Option<Run> {
             "the sanitized build of {name} behaves differently"
         );
     }
-    Some(plain)
+    plain
 }

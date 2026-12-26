@@ -1,59 +1,65 @@
-//! Built-in handlers: `Deferred`, `Queue` and `Semaphore` (`[task.deferred]`, `[task.queue]`,
-//! `[task.semaphore]`).
+//! Built-in handlers: `Queue` and `Semaphore` (`[task.queue]`, `[task.semaphore]`), and those of
+//! `Std.Generator`.
 //!
-//! A built-in handler has no body: the runtime holds what it makes. An item of a with that names
-//! one makes the runtime object with a concurrency operation of the Core IR, and binds a handler
-//! value whose operations are lambdas over that object:
+//! A built-in handler has no body. An item of a with that names one makes a runtime object, and
+//! binds a handler value whose operations are lambdas over that object:
 //!
 //! ```text
-//! with d = Deferred() { … }
-//! ⇒ let c = fiber#deferred()
-//!   let d = Deferred {
-//!     complete: fn(v) { fiber#complete(c, v) },
-//!     await: fn(resume) { resume(fiber#deferred_await(c)) },
-//!     poll: fn() { fiber#poll(c) },
+//! with q = Queue(capacity: 1) { … }
+//! ⇒ let o = Rootstock.Scheduler.owner("q", false)
+//!   let c = Rootstock.Runtime.queue(o, 1)
+//!   let q = Queue {
+//!     try_offer: fn(v) { Rootstock.Runtime.try_offer(c, v) },
+//!     try_take: fn() { Rootstock.Runtime.try_take(c) },
+//!     …
 //!   }
 //! ```
 //!
-//! Their releases do nothing: a task that can use the capability is in a group whose with is
-//! inside the with of the item, so none is left when it ends. The runtime objects are typed as
-//! opaque external types (`EnumDef::external`), one per kind, so that the values that pass
-//! through them keep their types.
+//! The object is a value of the runtime written in Emela (`Rootstock.Runtime`), and its operations
+//! are direct calls of the functions there ([`Lowerer::runtime_call`]).
+//!
+//! The releases of a Queue and a Semaphore do nothing: a task that can use the capability is in a group whose with is
+//! inside the with of the item, so none is left when it ends.
 //!
 //! The effect gets a hidden operation `$cell` that returns the runtime object. A call of an
-//! operation that waits (`await`, `offer`, `take`, opening `Permits`) takes the object with it and
+//! operation that waits (`offer`, `take`, opening `Permits`) takes the object with it and
 //! waits in place in the calling task ([`Lowerer::builtin_op_call`]), so a task interrupted while
-//! it waits loses nothing it was given. The handler value still implements those operations, by
-//! waiting before it calls resume, for completeness. `offer` and `take` report a closed queue as a value,
+//! it waits loses nothing it was given. The handler value still implements those operations, for
+//! completeness. `offer` and `take` report a closed queue as a value,
 //! which the lambda turns into the failure `QueueClosed`, so the runtimes never build an error
 //! value. The handler members `Permits` and `TryPermits` of Semaphore open a `Permit` handler
 //! value paired with the function that gives the permits back (`lower/member.rs`); a task
-//! interrupted while it waits in `fiber#acquire` has taken no permit, and the member's init does
+//! interrupted while it waits in `Runtime.acquire` has taken no permit, and the member's init does
 //! not complete, so no release runs (`[dyn.with]`).
 
 use emela_resolve::hir::{DefId, DefModule, Item};
 
 use super::Lowerer;
 use crate::ir::{
-    Arm, Callee, CtorRef, EffectId, EnumDef, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type,
-    TypeId,
+    Arm, Callee, CtorRef, EffectId, EnumId, Expr, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
 };
 
 /// The name of the operation that returns the runtime object (`Lowerer::cell_op`). It cannot
 /// be the name of an operation written in source.
 const CELL_OP: &str = "$cell";
 
+/// The module of the objects of the built-in handlers.
+const RUNTIME: &str = "Rootstock.Runtime";
+
 /// The built-in handlers.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Builtin {
-    Deferred,
     Queue,
     Semaphore,
+    Generator,
+    /// The effect `Yield`. It has no built-in handler of its own: the capability is made with a
+    /// Generator (`lower/generator.rs`).
+    Yield,
 }
 
 impl Lowerer<'_> {
     /// How `dbg` shows a capability of `effect` (`EffectDef::display`): the built-in effects of
-    /// the built-in handlers Deferred, Queue and Semaphore.
+    /// the built-in handlers of the bundled std.
     pub(super) fn capability_display(&self, effect: DefId) -> Option<&'static str> {
         if !self.is_intrinsic_effect(effect) {
             return None;
@@ -66,9 +72,10 @@ impl Lowerer<'_> {
             self.modules[m].name.to_string().as_str(),
             data.name.as_str(),
         ) {
-            ("Std.Deferred", "Deferred") => Some("<deferred>"),
             ("Std.Queue", "Queue") => Some("<queue>"),
             ("Std.Semaphore", "Semaphore") => Some("<semaphore>"),
+            ("Std.Generator", "Generator") => Some("<generator>"),
+            ("Std.Generator", "Yield") => Some("<yield>"),
             _ => None,
         }
     }
@@ -81,9 +88,10 @@ impl Lowerer<'_> {
     /// The built-in handler whose capabilities are of the effect `effect`.
     fn builtin_of(&self, effect: EffectId) -> Option<Builtin> {
         match self.module.effects[effect].display? {
-            "<deferred>" => Some(Builtin::Deferred),
             "<queue>" => Some(Builtin::Queue),
             "<semaphore>" => Some(Builtin::Semaphore),
+            "<generator>" => Some(Builtin::Generator),
+            "<yield>" => Some(Builtin::Yield),
             _ => None,
         }
     }
@@ -97,34 +105,134 @@ impl Lowerer<'_> {
         args: &[TypeId],
     ) -> Option<OpDef> {
         let name = match display? {
-            "<deferred>" => "Std.Deferred.Deferred",
-            "<queue>" => "Std.Queue.Queue",
-            "<semaphore>" => "Std.Semaphore.Semaphore",
+            "<queue>" => "Queue",
+            "<semaphore>" => "Semaphore",
+            "<generator>" => "Generator",
+            "<yield>" => "Yields",
             _ => return None,
         };
-        let ty = self.runtime_cell(name, args.to_vec());
+        let (_, object) = self
+            .bundled_type(RUNTIME, name)
+            .unwrap_or_else(|| panic!("no type {name} in {RUNTIME}"));
+        let ty = self.module.enum_type(object, args.to_vec());
         Some(OpDef::new(CELL_OP, Vec::new(), ty))
     }
 
     /// The handler value of the built-in handler `handler`, which provides `effect`, made with the
-    /// arguments of its init (`args`). The value binds the runtime object it makes. `None` for a
-    /// built-in handler this lowering does not know.
+    /// arguments of its init (`args`). The value binds the runtime object it makes, which the notes
+    /// of an exhaustion call `shown` (`Scheduler.owner`). `None` for a built-in handler this
+    /// lowering does not know.
     pub(super) fn builtin_handler(
         &mut self,
         handler: DefId,
         effect: EffectId,
         args: Vec<Expr>,
+        shown: &str,
+    ) -> Option<Expr> {
+        let name = self.hir.defs[handler].name.to_string();
+        let which = self.builtin_of(effect)?;
+        let cell_ty = self.cell_ty(effect)?;
+        let cell = self.module.local(&name.to_lowercase(), cell_ty);
+        let handler = self.cell_handler(name, effect, cell)?;
+        let (std, shown) = match self.std_function() {
+            Some(function) => (true, function),
+            None => (false, shown.to_owned()),
+        };
+        let init = match which {
+            Builtin::Queue => "queue",
+            Builtin::Semaphore => "semaphore",
+            Builtin::Generator => "generator",
+            Builtin::Yield => return None,
+        };
+        let shown = Expr::Lit(Lit::String(shown));
+        let owner =
+            self.scheduler_call("owner", Vec::new(), vec![shown, Expr::Lit(Lit::Bool(std))]);
+        let args = std::iter::once(owner).chain(args).collect();
+        Some(Expr::Let {
+            var: cell,
+            value: Box::new(self.runtime_call(init, cell_ty, args)),
+            body: Box::new(handler),
+        })
+    }
+
+    /// The definitions `name` of the bundled module `module`: a type and its constructor share one.
+    pub(super) fn bundled_defs(&self, module: &str, name: &str) -> impl Iterator<Item = DefId> {
+        self.hir.defs.iter().filter_map(move |(def, data)| {
+            let here = data.name == name
+                && matches!(&data.module, DefModule::Source(m)
+                    if self.modules[*m].name.to_string() == module);
+            here.then_some(def)
+        })
+    }
+
+    /// The type `name` of the bundled module `module`, with its enum.
+    pub(super) fn bundled_type(&self, module: &str, name: &str) -> Option<(DefId, EnumId)> {
+        self.bundled_defs(module, name)
+            .find_map(|def| Some((def, *self.enums.get(def)?)))
+    }
+
+    /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
+    /// the runtime object of type `cell_ty`.
+    pub(super) fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
+        let def = self.bundled_defs(RUNTIME, name).next();
+        let def = def.unwrap_or_else(|| panic!("no fn {name} in {RUNTIME}"));
+        let f = self.fn_id(def, 0);
+        let ty_args = match self.module.ty(cell_ty) {
+            Type::Enum(_, args) => args.clone(),
+            _ => Vec::new(),
+        };
+        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
+    }
+
+    /// The function being lowered as a program calls it (`Task.race`), if it is a public function
+    /// of std: the notes of an exhaustion show it for a wait of what it makes.
+    pub(super) fn std_function(&self) -> Option<String> {
+        let def = &self.hir.defs[self.current_def?];
+        let DefModule::Source(module) = def.module else {
+            return None;
+        };
+        if !self.hir.modules.get(module)?.is_core || !def.is_pub {
+            return None;
+        }
+        let module = self.modules[module].name.to_string();
+        let module = module.rsplit('.').next()?;
+        Some(format!("{module}.{}", def.name))
+    }
+
+    /// The type of the runtime object of the capabilities of `effect`.
+    pub(super) fn cell_ty(&self, effect: EffectId) -> Option<TypeId> {
+        let ops = &self.module.effects[effect].ops;
+        Some(ops.iter().find(|o| o.name == CELL_OP)?.ret)
+    }
+
+    /// The runtime object of the capability `handler` of `effect`.
+    pub(super) fn take_cell(&self, handler: Expr, effect: EffectId) -> Option<Expr> {
+        let op = self.module.effects[effect]
+            .ops
+            .iter()
+            .position(|o| o.name == CELL_OP)?;
+        Some(Expr::Call {
+            callee: Callee::Op {
+                handler: Box::new(handler),
+                effect,
+                op,
+                ty_args: Vec::new(),
+            },
+            args: Vec::new(),
+            fails: false,
+            suspends: false,
+        })
+    }
+
+    /// The handler value `name` of `effect` whose runtime object is `cell`.
+    pub(super) fn cell_handler(
+        &mut self,
+        name: String,
+        effect: EffectId,
+        cell: Local,
     ) -> Option<Expr> {
         let which = self.builtin_of(effect)?;
-        let name = self.hir.defs[handler].name.to_string();
         let ops = self.module.effects[effect].ops.clone();
-        let cell_ty = ops.iter().find(|o| o.name == CELL_OP)?.ret;
-        let make = match which {
-            Builtin::Deferred => FiberOp::Deferred,
-            Builtin::Queue => FiberOp::Queue,
-            Builtin::Semaphore => FiberOp::Semaphore,
-        };
-        let cell = self.module.local(&name.to_lowercase(), cell_ty);
         let mut lambdas = Vec::with_capacity(ops.len());
         for op in &ops {
             let params: Vec<Local> = op
@@ -133,23 +241,18 @@ impl Lowerer<'_> {
                 .map(|&t| self.module.local("x", t))
                 .collect();
             let value = self.builtin_op_value(which, op, cell, &params)?;
-            lambdas.push(self.op_lambda(op.suspend, op.fails, params, op.ret, value));
+            lambdas.push(self.op_lambda(op.fails, params, op.ret, value));
         }
-        let made = Expr::Fiber { op: make, args };
-        Some(Expr::Let {
-            var: cell,
-            value: Box::new(made),
-            body: Box::new(Expr::Handler {
-                name,
-                effect,
-                ops: lambdas,
-            }),
+        Some(Expr::Handler {
+            name,
+            effect,
+            ops: lambdas,
         })
     }
 
     /// A call of the operation `op` of `effect` on the capability `handler`, when it is a suspend
     /// fn or a suspend handler member of a built-in handler: it takes the runtime object with
-    /// `$cell` and waits in place, rather than through the handler's implementation and resume.
+    /// `$cell` and waits in place, rather than through the handler's implementation.
     /// The task that waits is the caller, so an interruption reaches it only while it waits, and
     /// what it waited for (a value, permits) is not lost after (`[task.interrupt]`). `None` for
     /// every other operation, which is called as usual.
@@ -165,11 +268,7 @@ impl Lowerer<'_> {
         if !def.suspend {
             return None;
         }
-        let index = self.module.effects[effect]
-            .ops
-            .iter()
-            .position(|o| o.name == CELL_OP)?;
-        let cell_ty = self.module.effects[effect].ops[index].ret;
+        let cell_ty = self.cell_ty(effect)?;
         let h_ty = self.module.handler(effect);
         let h = self.module.local("h", h_ty);
         let cell = self.module.local("cell", cell_ty);
@@ -179,17 +278,7 @@ impl Lowerer<'_> {
             .map(|&t| self.module.local("x", t))
             .collect();
         let value = self.builtin_op_value(which, &def, cell, &params)?;
-        let take_cell = Expr::Call {
-            callee: Callee::Op {
-                handler: Box::new(Expr::Var(h)),
-                effect,
-                op: index,
-                ty_args: Vec::new(),
-            },
-            args: Vec::new(),
-            fails: false,
-            suspends: false,
-        };
+        let take_cell = self.take_cell(Expr::Var(h), effect)?;
         let lets = std::iter::once((h, handler.clone()))
             .chain(params.iter().copied().zip(args.iter().cloned()))
             .chain([(cell, take_cell)])
@@ -234,7 +323,7 @@ impl Lowerer<'_> {
     }
 
     /// The value of the operation `op` of a built-in handler whose runtime object is `cell`, with
-    /// its parameters bound to `params` (for a suspend fn, what it resumes with).
+    /// its parameters bound to `params`.
     fn builtin_op_value(
         &mut self,
         which: Builtin,
@@ -244,16 +333,13 @@ impl Lowerer<'_> {
     ) -> Option<Expr> {
         let c = || Expr::Var(cell);
         let p = |i: usize| Expr::Var(params[i]);
-        let fiber = |op: FiberOp, args: Vec<Expr>| Expr::Fiber { op, args };
+        let cell_ty = self.module.locals[cell].ty;
         Some(match (which, op.name.as_str()) {
             (_, CELL_OP) => c(),
-            (Builtin::Deferred, "complete") => fiber(FiberOp::Complete, vec![c(), p(0)]),
-            (Builtin::Deferred, "await") => fiber(FiberOp::DeferredAwait, vec![c()]),
-            (Builtin::Deferred, "poll") => fiber(FiberOp::Poll, vec![c()]),
             (Builtin::Queue, "offer") => {
                 let closed = self.std_error("Std.Queue", "QueueClosed")?;
                 Expr::If {
-                    cond: Box::new(fiber(FiberOp::Offer, vec![c(), p(0)])),
+                    cond: Box::new(self.runtime_call("offer", cell_ty, vec![c(), p(0)])),
                     then: Box::new(Expr::Lit(Lit::Unit)),
                     else_: Box::new(fail(closed)),
                 }
@@ -263,7 +349,7 @@ impl Lowerer<'_> {
                 let some = self.module.some_ctor();
                 let x = self.module.local("x", op.ret);
                 Expr::Match {
-                    scrutinee: Box::new(fiber(FiberOp::Take, vec![c()])),
+                    scrutinee: Box::new(self.runtime_call("take", cell_ty, vec![c()])),
                     arms: vec![
                         Arm {
                             pat: Pat::Ctor {
@@ -281,16 +367,18 @@ impl Lowerer<'_> {
                     ],
                 }
             }
-            (Builtin::Queue, "try_offer") => fiber(FiberOp::TryOffer, vec![c(), p(0)]),
-            (Builtin::Queue, "poll") => fiber(FiberOp::QueuePoll, vec![c()]),
-            (Builtin::Queue, "size") => fiber(FiberOp::Size, vec![c()]),
-            (Builtin::Queue, "close") => fiber(FiberOp::Close, vec![c()]),
-            (Builtin::Semaphore, "available") => fiber(FiberOp::Available, vec![c()]),
+            // `try_offer`, `try_take`, `size`, `close` and `is_closed`: the functions have the
+            // names of the operations.
+            (Builtin::Queue, name) => {
+                let args = std::iter::once(cell).chain(params.iter().copied());
+                self.runtime_call(name, cell_ty, args.map(Expr::Var).collect())
+            }
+            (Builtin::Semaphore, "available") => self.runtime_call("available", cell_ty, vec![c()]),
             (Builtin::Semaphore, "Permits") => {
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;
                 Expr::Let {
                     var: self.module.local("_", TypeId::UNIT),
-                    value: Box::new(fiber(FiberOp::Acquire, vec![c(), p(0)])),
+                    value: Box::new(self.runtime_call("acquire", cell_ty, vec![c(), p(0)])),
                     body: Box::new(opened),
                 }
             }
@@ -298,41 +386,28 @@ impl Lowerer<'_> {
                 let none = self.std_error("Std.Semaphore", "NoPermits")?;
                 let opened = self.permits(op.ret, cell, params[0], op.suspend)?;
                 Expr::If {
-                    cond: Box::new(fiber(FiberOp::TryAcquire, vec![c(), p(0)])),
+                    cond: Box::new(self.runtime_call("try_acquire", cell_ty, vec![c(), p(0)])),
                     then: Box::new(opened),
                     else_: Box::new(fail(none)),
                 }
             }
+            (Builtin::Generator, "next") => {
+                let Type::Enum(_, cell_args) = self.module.ty(cell_ty) else {
+                    return None;
+                };
+                let errors = *cell_args.get(3)?;
+                let next = self.runtime_call("next", cell_ty, vec![c(), p(0)]);
+                self.raise_exit(next, op.ret, errors, op.fails)?
+            }
+            (Builtin::Yield, "yield") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
             _ => return None,
         })
     }
 
-    /// The lambda implementing an operation whose value is `value`. A suspend fn operation takes
-    /// resume last and resumes with the value (`Expr::Handler`); it suspends exactly when the
+    /// The lambda implementing an operation whose value is `value`. It suspends exactly when the
     /// value does.
-    fn op_lambda(
-        &mut self,
-        suspend: bool,
-        fails: bool,
-        mut params: Vec<Local>,
-        ret: TypeId,
-        value: Expr,
-    ) -> Expr {
+    fn op_lambda(&mut self, fails: bool, params: Vec<Local>, ret: TypeId, value: Expr) -> Expr {
         let suspends = super::suspend::has_suspending_call(&value);
-        let (body, ret) = if suspend {
-            let resume_ty = self.module.fn_type(vec![ret], TypeId::UNIT);
-            let resume = self.module.local("resume", resume_ty);
-            params.push(resume);
-            let body = Expr::Call {
-                callee: Callee::Indirect(Box::new(Expr::Var(resume))),
-                args: vec![value],
-                fails: false,
-                suspends: false,
-            };
-            (body, TypeId::UNIT)
-        } else {
-            (value, ret)
-        };
         let ty = self.module.func(FnType {
             params: params.iter().map(|&l| self.module.locals[l].ty).collect(),
             ret,
@@ -345,7 +420,7 @@ impl Lowerer<'_> {
         Expr::Lambda {
             params,
             ty,
-            body: Box::new(body),
+            body: Box::new(value),
             suspends,
         }
     }
@@ -375,13 +450,13 @@ impl Lowerer<'_> {
             effect: permit,
             ops: vec![count],
         };
+        let cell_ty = self.module.locals[cell].ty;
+        let release = vec![Expr::Var(cell), Expr::Var(n)];
+        let release = self.runtime_call("release", cell_ty, release);
         let release = Expr::Lambda {
             params: Vec::new(),
             ty: release_ty,
-            body: Box::new(Expr::Fiber {
-                op: FiberOp::Release,
-                args: vec![Expr::Var(cell), Expr::Var(n)],
-            }),
+            body: Box::new(release),
             // Marked as its type (`release_fn_ty`): giving permits back does not suspend, but
             // the release of a suspend handler member is called as one that may.
             suspends: suspend,
@@ -389,30 +464,8 @@ impl Lowerer<'_> {
         Some(Expr::Tuple(vec![value, release]))
     }
 
-    /// The opaque type of the runtime object of a built-in handler, named as the type the
-    /// runtimes show (`EnumDef::runtime_display`). Added once per module.
-    fn runtime_cell(&mut self, name: &str, args: Vec<TypeId>) -> TypeId {
-        let found = self
-            .module
-            .enums
-            .iter()
-            .find(|(_, e)| e.external && e.name == name)
-            .map(|(id, _)| id);
-        let id = match found {
-            Some(id) => id,
-            None => self.module.add_enum(EnumDef {
-                name: name.to_owned(),
-                params: args.len(),
-                variants: Vec::new(),
-                error: false,
-                external: true,
-            }),
-        };
-        self.module.enum_type(id, args)
-    }
-
-    /// The constructor of the error `name` of the bundled module `module`.
-    fn std_error(&self, module: &str, name: &str) -> Option<CtorRef> {
+    /// The constructor `name` (of an error or of an enum) of the bundled module `module`.
+    pub(super) fn std_error(&self, module: &str, name: &str) -> Option<CtorRef> {
         self.hir.defs.iter().find_map(|(def, data)| {
             let here = matches!(&data.module, DefModule::Source(m)
                 if self.modules[*m].name.to_string() == module);

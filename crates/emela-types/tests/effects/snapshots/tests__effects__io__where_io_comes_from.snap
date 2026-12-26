@@ -1,0 +1,67 @@
+---
+source: crates/emela-types/tests/effects/io.rs
+expression: "render_effects(&format!(r#\"\n{RANDOM}\neffect Loaded of Dice\n\nlayer Live {{\n  HostDice\n}}\n\nfn by() -> Int uses {{}} {{\n  with Loaded by HostDice {{\n    dice <- Loaded\n    dice.roll()\n  }}\n}}\n\nfn named() -> Int uses {{}} {{\n  with d = HostDice {{ d.roll() }}\n}}\n\nfn layered() -> Int uses {{}} {{\n  with Live() {{\n    dice <- Dice\n    dice.roll()\n  }}\n}}\n\nfn param(f: fn() -> Int uses {{ Io }}) -> Int uses {{}} {{ f() }}\n\ntype Roller(run: fn() -> Int uses {{ Io }})\n\nfn field(r: Roller) -> Int uses {{}} {{ r.run() }}\n\nfn unnamed(r: Roller) -> Int uses {{}} {{ (if True {{ r.run }} else {{ r.run }})() }}\n\nfn rolled(r: Roller) -> Int uses {{ Io }} {{ roll() }}\n\nfn method(r: Roller) -> Int uses {{}} {{ r.rolled() }}\n\nfn printed() -> Int uses {{}} {{ 1 |> dbg }}\n\"#))"
+---
+random_int: fn() -> Int uses { Io, Main.External }
+roll: fn() -> Int uses { Io }
+by: fn() -> Int
+named: fn() -> Int
+layered: fn() -> Int
+param: ∀ E(f). fn(fn() -> Int fails E(f) uses { Io }) -> Int fails E(f)
+field: fn(Roller) -> Int
+unnamed: fn(Roller) -> Int
+rolled: fn(Roller) -> Int uses { Io }
+method: fn(Roller) -> Int
+printed: fn() -> Int
+handler HostDice: use Io
+`with Loaded by HostDice {
+    dice <- Loaded
+    dice.roll()
+  }` unhandled effects Io (Declared) [host Io] [Io from `HostDice`]
+`with d = HostDice { d.roll() }` unhandled effects Io (Declared) [host Io] [Io from `HostDice`]
+`with Live() {
+    dice <- Dice
+    dice.roll()
+  }` unhandled effects Io (Declared) [host Io] [Io from `Live`]
+`f()` unhandled effects Io (Declared) [host Io] [Io from `f`]
+`r.run()` unhandled effects Io (Declared) [host Io] [Io from this call]
+`(if True { r.run } else { r.run })()` unhandled effects Io (Declared) [host Io] [Io from this call]
+`r.rolled()` unhandled effects Io (Declared) [host Io] [Io from `rolled`]
+`1 |> dbg` unhandled effects Io (Declared) [host Io] [Io from `dbg`]
+--- R
+{ random_int() }: { Io, Main.External }
+random_int(): { Io, Main.External }
+{   with HostDice {     dice <- Dice     dice.roll()   } }: Io
+with HostDice {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{   with Loaded by HostDice {     dice <- Loaded     dice.roll()   } }: Io
+with Loaded by HostDice {     dice <- Loaded     dice.roll()   }: Io
+{     dice <- Loaded     dice.roll()   }: Loaded
+dice.roll(): Loaded
+dice.roll: Loaded
+dice: Loaded
+{   with d = HostDice { d.roll() } }: Io
+with d = HostDice { d.roll() }: Io
+{ d.roll() }: d
+d.roll(): d
+{   with Live() {     dice <- Dice     dice.roll()   } }: Io
+with Live() {     dice <- Dice     dice.roll()   }: Io
+{     dice <- Dice     dice.roll()   }: Dice
+dice.roll(): Dice
+dice.roll: Dice
+dice: Dice
+{ f() }: Io
+f(): Io
+{ r.run() }: Io
+r.run(): Io
+{ (if True { r.run } else { r.run })() }: Io
+(if True { r.run } else { r.run })(): Io
+{ roll() }: Io
+roll(): Io
+{ r.rolled() }: Io
+r.rolled(): Io
+{ 1 |> dbg }: Io
+1 |> dbg: Io

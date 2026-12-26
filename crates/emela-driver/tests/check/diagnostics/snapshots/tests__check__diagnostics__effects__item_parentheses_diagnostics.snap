@@ -38,14 +38,14 @@ warning[W4101]: opening `Cell` without parentheses is deprecated
 ────╯
    = help: write `Cell()`
 
-warning[W4101]: opening `Group` without parentheses is deprecated
+warning[W4101]: opening `Tasks` without parentheses is deprecated
     ╭─[ main.emel:57:16 ]
     │
- 57 │   with tasks = Task.Group { () }
+ 57 │   with tasks = Task.Tasks { () }
     │                ─────┬────  
     │                     ╰────── 
 ────╯
-   = help: write `Group()`
+   = help: write `Tasks()`
 
 warning[W4101]: opening `FakeKv` without parentheses is deprecated
     ╭─[ main.emel:58:17 ]

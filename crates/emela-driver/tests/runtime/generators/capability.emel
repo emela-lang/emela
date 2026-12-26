@@ -1,0 +1,31 @@
+# The R of the body is a requirement of the handler, not a part of the effect: a capability is
+# `use Generator[Y, I, A, E]` (`[api.std.generator]`).
+import Std.Generator.{Generator, Yield, Step}
+import Std.Clock.{Clock, SystemClock}
+
+error Odd derive Show
+
+fn advance(g: use Generator[Int, Int, String, Odd]) -> Step[Int, String] fails Odd {
+  g.next(2)
+}
+
+fn main() {
+  with (
+    SystemClock,
+    g = Generator(|out, n: Int| {
+      c <- Clock
+      c.sleep(1)
+      m = out.yield(n)
+      if m % 2 == 1 { fail Odd }
+      "end #{m}"
+    }),
+  ) {
+    r = {
+      dbg(advance(g))
+      dbg(advance(g))
+      "ok"
+    } escape { Odd -> "odd" }
+    dbg(r)
+    ()
+  }
+}

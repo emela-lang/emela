@@ -5,6 +5,8 @@
 # - Loops are self tail calls (`[fn.loop]`), so long lists do not use the stack. Functions that
 #   build a result from the front accumulate it in reverse and then `reverse` it.
 
+import Rootstock.Repr
+
 ## Applies `f` to each element.
 pub fn map[A, B](xs: List[A], f: fn(A) -> B) -> List[B] {
   xs.fold(from: [], f: |acc, x| [f(x), ..acc]).reverse()
@@ -323,6 +325,6 @@ fn compare_lists[A: Ord](xs: List[A], ys: List[A]) -> Ordering {
 ## `[1, 2, 3]`. A String element is quoted (`["a"]`).
 impl List[A: Show]: Show {
   fn show(self) {
-    "[#{self.map(|x| String.show_nested(x)).join(", ")}]"
+    "[#{self.map(|x| Repr.show_nested(x)).join(", ")}]"
   }
 }

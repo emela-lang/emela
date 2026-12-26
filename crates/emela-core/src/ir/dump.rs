@@ -19,7 +19,7 @@
 //! Type arguments follow the name in brackets: direct calls and function values
 //! (`List.map[Shape, Float](xs%1, f%2)`), constructors (`Option.None[Int]`,
 //! `Option.Some[Int](1)`), builtins (`@dbg[Int](x%0)`) and operation calls
-//! (`s%6.Std.Task.TaskGroup[_, _]#start[Int]()`). A list literal is followed by its type
+//! (`s%6.Std.Task.Tasks[_, _]#start[Int]()`). A list literal is followed by its type
 //! (`[1, 2]: List[Int]`), and a lambda by its return type (`fn(x%0: Int) -> Int { .. }`).
 //!
 //! Effects list their operations' types, and an effect with type arguments also what it
@@ -568,17 +568,8 @@ impl Printer<'_> {
             }
             Expr::Fiber { op, args } => {
                 write!(self.out, "fiber#{}", op.name()).unwrap();
-                match op {
-                    FiberOp::Scope {
-                        background: true, ..
-                    } => self.out.push_str("[background]"),
-                    FiberOp::Attempt { exit, .. } => {
-                        write!(self.out, "[{}]", self.m.enums[*exit].name).unwrap();
-                    }
-                    FiberOp::CauseKind { kind } => {
-                        write!(self.out, "[{}]", self.m.enums[*kind].name).unwrap();
-                    }
-                    _ => {}
+                if let FiberOp::CauseKind { kind } = op {
+                    write!(self.out, "[{}]", self.m.enums[*kind].name).unwrap();
                 }
                 self.out.push('(');
                 self.exprs(args);
@@ -714,7 +705,6 @@ pub(crate) fn type_name(m: &Module, types: &TypeTable, ty: TypeId) -> String {
         Type::Handler(e) => format!("handler {}", m.effects[*e].name),
         Type::Evidence => "evidence".into(),
         Type::Cell(t) => format!("cell {}", type_name(m, types, *t)),
-        Type::FiberScope => "fiber_scope".into(),
         Type::Any => "any".into(),
     }
 }

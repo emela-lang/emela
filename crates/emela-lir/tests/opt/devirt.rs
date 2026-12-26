@@ -412,7 +412,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn run(base: Int) -> Int uses { Clock } {
@@ -426,10 +426,9 @@ fn main() {
 ");
     let owner = function(&m, "run");
     let callee = lifted(&m, "run");
-    let stats = run_to_heap(&mut m);
-    // The lambda in run, and the handler's resume: its implementation calls the runtime's resume
-    // through a lambda that takes the evidence table, as every function value does.
-    assert_eq!(stats.devirt, 2);
+    // The lambda in run. The count of the module also has the scheduler's own.
+    assert_eq!(indirect(&m.functions[owner]), 1);
+    run_to_heap(&mut m);
     assert_eq!(indirect(&m.functions[owner]), 0);
     let body = text(&m, "run");
     let call = body
@@ -453,7 +452,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn run(base: Int) -> Int uses { Clock } {
@@ -488,9 +487,11 @@ fn main() {
     }
 
     let mut on = mid(SOURCE);
-    let stats = run_to_heap(&mut on);
-    // The lambda in run and the handler's resume.
-    assert_eq!(stats.devirt, 2);
+    // The lambda in run. The count of the module also has the scheduler's own.
+    let owner = function(&on, "run");
+    assert_eq!(indirect(&on.functions[owner]), 1);
+    run_to_heap(&mut on);
+    assert_eq!(indirect(&on.functions[owner]), 0);
     assert!(
         !frames(&on).is_empty(),
         "the fixture has no suspension point"

@@ -1,5 +1,5 @@
 @intrinsic
-pub handler Deferred[A]: Deferred[A]
+pub handler Queue[A]: Queue[A]
 
 @intrinsic
 pub handler Queue[A](capacity: Int): Queue[A]

@@ -405,7 +405,7 @@ effect Clock {
 }
 
 handler InstantClock: Clock {
-  suspend fn sleep(ms, resume) { resume(ms) }
+  fn sleep(ms) { ms }
 }
 
 fn naps(xs: List[Int]) -> List[Int] uses { Clock } {
@@ -422,23 +422,23 @@ fn main() {
     insta::assert_snapshot!(parts(&m, &["fn main(", "fn naps(", "fn List.map"]));
 }
 
-/// Tasks: TaskGroup's generic operation keeps its own type parameter, and start and attempt get
+/// Tasks: Tasks's generic operation keeps its own type parameter, and start and attempt get
 /// concrete types.
 #[test]
 fn tasks() {
     let m = mono(&lower_files(&[(
         "main.emel",
         "\
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred() {
-    with s = Task.Group() {
+  with d = Queue(capacity: 1) {
+    with s = Tasks() {
       a = s.start(|| [1])
       b = s.start(|| 2)
-      d.complete(\"x\")
+      d.try_offer(\"x\")
       e = Exit.attempt(|| 3)
       List.length(a.join()) + b.join()
     }
@@ -490,9 +490,9 @@ fn generic_roots_are_instantiated() {
     let m = try_lower_off(
         &[(
             "main.emel",
-            "import Std.Task.{Task}\n\
+            "import Std.Task.{Task, Tasks}\n\
              fn child_defect() {\n\
-               with tasks = Task.Group() {\n\
+               with tasks = Tasks() {\n\
                  h = tasks.start(|| panic(\"child\"))\n\
                  h.join()\n\
                }\n\

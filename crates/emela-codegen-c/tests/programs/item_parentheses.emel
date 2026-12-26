@@ -1,9 +1,9 @@
-import Std.Deferred.{Deferred}
-import Std.Task
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 effect Log {
   fn log(msg: String) -> ()
@@ -104,8 +104,8 @@ fn main() {
   with Disk, file = Files.Scratch() { print(file.read()) }
   with Audit by Opened() { audit("e") }
   with Plain, Audit by Log { audit("f") }
-  with ready = Deferred(), tasks = Task.Group() {
-    _ = tasks.start(|| ready.complete(1))
-    print("#{ready.await()}")
+  with ready = Queue(capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| ready.try_offer(1))
+    print("#{ready.take() escape { QueueClosed -> 0 }}")
   }
 }

@@ -44,12 +44,17 @@ pub(crate) struct ItemInst {
     pub(crate) owner: Option<DefId>,
     /// An item of a layer, which infers its type arguments only from the arguments of init.
     pub(crate) in_layer: bool,
+    /// The generator that a `for` makes ([`WithItem::of_for`]).
+    pub(crate) of_for: bool,
     /// E4107 has been reported for it.
     pub(crate) reported: bool,
     /// The handler member that the item opens, once it is found
     /// ([`crate::decl::layer::OpenedMember`]).
     pub(crate) member: Option<crate::decl::layer::OpenedMember>,
 }
+
+/// The place of `A` in `Generator[Y, I, A, E, R]` (`[api.std.generator]`).
+const GENERATOR_RESULT: usize = 2;
 
 impl BodyInfer<'_> {
     /// Instantiates the handler named by `target` at an item, and unifies its type arguments with
@@ -123,6 +128,7 @@ impl BodyInfer<'_> {
             determined,
             owner: self.current,
             in_layer,
+            of_for: false,
             reported: false,
             member: None,
         }
@@ -150,8 +156,7 @@ impl BodyInfer<'_> {
 
     /// The E (`SetKind::Errors`) or the R (`SetKind::Effects`) that the built-in handler
     /// `handler` adds to its `with`, at an item with the type arguments `ty_args`: the sets of
-    /// its set type parameters of that kind, and Async for the R (`[task.group]`,
-    /// `[task.background]`). The errors of the tasks of a handler whose init takes parameters
+    /// its set type parameters of that kind. The errors of the tasks of a handler whose init takes parameters
     /// (`Background(on_failure:)`) go to them, not to the `with`. `None` for other handlers.
     pub(super) fn builtin_handler_sets(
         &self,
@@ -183,11 +188,6 @@ impl BodyInfer<'_> {
         }
         if !any {
             return None;
-        }
-        if kind == crate::ty::SetKind::Effects
-            && let Some(async_) = program.prelude_def("Async")
-        {
-            row.insert(RowElem::Tag(Tag::new(async_)));
         }
         Some(row)
     }
@@ -376,6 +376,10 @@ impl BodyInfer<'_> {
     /// inferred and its definitions generalized (`[effect.with]`): one that appears in the type
     /// of the enclosing declaration is generalized with it (`generalized`), the others are not
     /// determined. A layer has nothing to generalize into.
+    ///
+    /// A `for` drops the result of its generator, so what is left only in the type of that result is
+    /// not an error (`[fn.for]`): it becomes `()`, after every item is checked, so that an item
+    /// that shares it is still reported.
     pub(super) fn check_items_determined(&mut self, generalized: &[(DefId, Vec<(TyVar, u32)>)]) {
         let mut sites: Vec<(Option<ExprId>, usize, ItemInst)> = Vec::new();
         for (expr, insts) in self.item_insts.iter() {
@@ -388,6 +392,7 @@ impl BodyInfer<'_> {
                 sites.push((None, i, inst.clone()));
             }
         }
+        let mut dropped: Vec<TyVar> = Vec::new();
         for (expr, i, inst) in sites {
             if inst.args.is_empty() || inst.reported {
                 continue;
@@ -397,10 +402,17 @@ impl BodyInfer<'_> {
                 .filter(|(d, _)| Some(*d) == inst.owner && !inst.in_layer)
                 .flat_map(|(_, vs)| vs.iter().map(|(v, _)| *v))
                 .collect();
-            let left = inst.args.iter().any(|t| {
-                let t = self.ctx.resolve(t);
-                self.ctx.free_vars(&t).iter().any(|v| !kept.contains(v))
-            });
+            let mut left = false;
+            for (n, arg) in inst.args.iter().enumerate() {
+                let arg = self.ctx.resolve(arg);
+                let vars = self.ctx.free_vars(&arg);
+                let vars = vars.into_iter().filter(|v| !kept.contains(v));
+                if inst.of_for && n == GENERATOR_RESULT {
+                    dropped.extend(vars);
+                } else {
+                    left |= vars.count() > 0;
+                }
+            }
             if !left {
                 continue;
             }
@@ -414,6 +426,27 @@ impl BodyInfer<'_> {
                 None => self.push_unknown(&inst, reason),
             }
         }
+        if dropped.is_empty() {
+            return;
+        }
+        for v in dropped {
+            let _ = self.ctx.unify(&Ty::Var(v), &Ty::UNIT);
+        }
+        // Recorded when the sets were solved (`body/effects.rs`).
+        let mut infos = std::mem::take(&mut self.with_handlers);
+        for info in infos.values_mut() {
+            for bind in &mut info.binds {
+                bind.effect = bind.effect.map_args(|t| self.ctx.resolve(t));
+                bind.supplier = self.resolve_supplier(&bind.supplier);
+                for t in &mut bind.ty_args {
+                    *t = self.ctx.resolve(t);
+                }
+            }
+            for (tag, _) in &mut info.defaults {
+                *tag = tag.map_args(|t| self.ctx.resolve(t));
+            }
+        }
+        self.with_handlers = infos;
     }
 
     /// Reports E4107 for the `i`-th item of the `with` `expr`, once.

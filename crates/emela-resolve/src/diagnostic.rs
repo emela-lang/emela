@@ -171,6 +171,8 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         rewrite: Option<DeprecatedRewrite>,
     },
+    /// A name of the bundled std that was renamed, used by its old name (E2115).
+    Renamed { old: SmolStr, new: SmolStr },
     /// An effect alias written other than as the receiver of `x.op(...)` or `x.op` (E4404,
     /// `[effect.use]`).
     EffectAliasAsValue { name: SmolStr },
@@ -228,6 +230,9 @@ pub enum DiagnosticKind {
     /// `option-error-operators` (`[intro.experimental]`). Without it the grammar has no such
     /// operator, so the driver reports it as the end of a statement that was expected (E1109).
     DisabledOperator { op: &'static str },
+    /// `break` outside a `for` (`[fn.for]`). `in_function`: a `for`
+    /// encloses it, but an anonymous function, a local fn or the right side of `<-` lies between.
+    BreakOutsideFor { in_function: bool },
     /// The name between the two `?` of `?T?` is not an error type: a type parameter, or a name
     /// of another kind (E2106, Experimental `option-error-operators`, `[error.escape]`).
     RejoinNotError { name: SmolStr, found: &'static str },
@@ -463,6 +468,7 @@ impl fmt::Display for DiagnosticKind {
             DiagnosticKind::DeprecatedUse { effect, .. } => {
                 write!(f, "`use {effect}` as an expression is deprecated")
             }
+            DiagnosticKind::Renamed { old, new } => write!(f, "`{old}` was renamed `{new}`"),
             DiagnosticKind::EffectAliasAsValue { name } => write!(
                 f,
                 "`{name}` is an effect alias, not a value: only `{name}.op(...)` and `{name}.op` can be written"
@@ -505,6 +511,9 @@ impl fmt::Display for DiagnosticKind {
             }
             DiagnosticKind::DisabledOperator { op } => {
                 write!(f, "postfix `{op}` is an experimental operator")
+            }
+            DiagnosticKind::BreakOutsideFor { .. } => {
+                f.write_str("`break` is only allowed inside `for`")
             }
             DiagnosticKind::RejoinNotError { name, found } => {
                 write!(f, "expected an error, found {found} `{name}`")

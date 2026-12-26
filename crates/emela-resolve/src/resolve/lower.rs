@@ -4,6 +4,7 @@
 //! The declarations are lowered here; their types in [`types`], their bodies in [`exprs`].
 
 mod exprs;
+mod generators;
 mod loops;
 mod strings;
 mod types;
@@ -44,6 +45,7 @@ pub(crate) fn lower_item(resolver: &mut Resolver<'_>, pending: Pending) {
         init_of: None,
         inner_names: Vec::new(),
         call_update: None,
+        fors: Vec::new(),
     };
     let item = match &pending.item {
         ast::Item::Import(_) => return,
@@ -203,6 +205,9 @@ struct Lower<'r, 'a> {
     /// The callee of the record update being lowered and the update as written, taken by the
     /// callee when it names the handler of [`Self::init_of`] (W4001, E4014).
     call_update: Option<(TextRange, CallUpdate)>,
+    /// The bodies of `for`s and of functions around the expression, innermost last
+    /// (`lower/generators.rs`).
+    fors: Vec<generators::ForScope>,
 }
 
 /// The handler whose init is being lowered ([`Lower::init_of`]).
@@ -439,6 +444,7 @@ impl Lower<'_, '_> {
             sig,
             body,
             is_external: f.has_annotation("external"),
+            is_pure: f.is_pure(),
             externals: attrs(f, "external", self.module),
             is_intrinsic: f.has_annotation("intrinsic"),
             exports: attrs(f, "export", self.module),
@@ -625,9 +631,7 @@ impl Lower<'_, '_> {
                     ty,
                     borrowed: None,
                 });
-                // `_` binds nothing and always matches, so it needs no binding. Without one, a
-                // `_` in place of resume (`suspend fn get(_, _)`) leaves resume unmentioned, as a
-                // name the body does not use does (`[effect.handler]`).
+                // `_` binds nothing and always matches, so it needs no binding.
                 if !matches!(self.r.pat(pat).kind, PatKind::Wild) {
                     let value = self.alloc_expr(ExprKind::Path(Res::Local(local)), range);
                     lets.push(Stmt::Let {
@@ -985,6 +989,7 @@ impl Lower<'_, '_> {
                     },
                     op,
                     is_suspend: f.is_suspend(),
+                    is_delegated: f.is_delegated(),
                     self_local,
                     params,
                     body,
@@ -1235,6 +1240,7 @@ impl Lower<'_, '_> {
                         span: self.span(range),
                     },
                     trait_fn,
+                    is_delegated: f.is_delegated(),
                     params,
                     body,
                 })

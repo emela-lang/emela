@@ -1,9 +1,10 @@
 //! Calls of functions, constructors and capability operations.
 
-use emela_resolve::hir::{Arg, ExprId, ExprKind, Res, Span};
+use emela_resolve::hir::{Arg, ExprId, ExprKind, LocalKind, Res, Span};
 
 use super::{BodyInfer, methods};
 use crate::FnTy;
+use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::{Row, Ty};
 
 impl BodyInfer<'_> {
@@ -56,6 +57,10 @@ impl BodyInfer<'_> {
             }
             _ => self.infer_expr(callee),
         };
+        if self.is_not_for_source(&callee_ty, args) {
+            self.report_for_source(callee, &callee_ty, args);
+            return Ty::Error;
+        }
         // Capability operations (`log.info(...)`) and handler members opened through a capability
         // (`fs.Open(...)`) use the parameter names of the declared operation or member as labels.
         let through_cap = self
@@ -113,5 +118,59 @@ impl BodyInfer<'_> {
         self.calls.insert(expr, slots);
 
         f.ret
+    }
+
+    /// Whether this is the call that a `for` makes of its right side, of type `ty`, and it is not
+    /// known to be a function that takes a capability of `Yield` (`[fn.loop]`).
+    fn is_not_for_source(&mut self, ty: &Ty, args: &[Arg]) -> bool {
+        let program = self.program;
+        let [arg] = args else { return false };
+        let ExprKind::Path(Res::Local(local)) = program.exprs[arg.value].kind else {
+            return false;
+        };
+        if program.locals[local].kind != LocalKind::ForSource {
+            return false;
+        }
+        match self.ctx.shallow_resolve(ty) {
+            Ty::Var(v) => self.ctx.is_int_var(v),
+            Ty::Never => false,
+            Ty::Fn(f) => match f.params.as_slice() {
+                [param] => match self.ctx.shallow_resolve(param) {
+                    Ty::Var(v) => self.ctx.is_int_var(v),
+                    Ty::Error => false,
+                    Ty::Cap(tags, _) => {
+                        let yield_ = program.std_def("Generator", "Yield");
+                        !tags.iter().any(|t| Some(t.def) == yield_)
+                    }
+                    _ => true,
+                },
+                _ => true,
+            },
+            _ => true,
+        }
+    }
+
+    /// Reports the right side of a `for`. The body is checked with the elements of a List, and else
+    /// with an unknown type, so that nothing more is reported for the same mistake. A right side with an error of its own is not reported.
+    fn report_for_source(&mut self, source: ExprId, ty: &Ty, args: &[Arg]) {
+        let found = self.ctx.resolve_for_report(ty);
+        let value = match &found {
+            Ty::List(a) => (**a).clone(),
+            _ => Ty::Error,
+        };
+        for arg in args {
+            let out = self.infer_expr(arg.value);
+            if let Ty::Cap(tags, _) = self.ctx.shallow_resolve(&out) {
+                for given in tags.iter().filter_map(|t| t.args.first()) {
+                    let _ = self.ctx.unify(given, &value);
+                }
+            }
+        }
+        if !matches!(found, Ty::Error) {
+            self.diags.push(Diagnostic {
+                span: Some(self.program.exprs[source].span),
+                kind: DiagnosticKind::ForSource { found },
+            });
+        }
     }
 }

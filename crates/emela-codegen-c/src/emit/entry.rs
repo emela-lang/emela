@@ -2,6 +2,7 @@
 
 use super::external::HostTy;
 use super::*;
+use emela_core::Scheduler;
 
 impl Emitter<'_> {
     pub(super) fn cleanup(&self, out: &mut Writer) {
@@ -213,7 +214,7 @@ impl Emitter<'_> {
                             }
                         }
                     }
-                    w.stmt(&call("em_run", [thunk.as_str(), "EM_REPR_VOID"]));
+                    w.stmt(&call("em_run", [thunk.as_str(), "EM_REPR_VOID", "false"]));
                     w.stmt("em_export_leave()");
                     if ret_ty != HostTy::Unit {
                         w.ret(Some(&result));
@@ -275,8 +276,8 @@ impl Emitter<'_> {
             if profiling {
                 w.stmt("em_test_start()");
             }
-            for ((name, _), (thunk, ret)) in tests.iter().zip(thunks) {
-                w.stmt(&call("em_run", [thunk.as_str(), repr_code_of(ret)]));
+            for ((name, id), (thunk, ret)) in tests.iter().zip(thunks) {
+                w.stmt(&self.run(*id, &thunk, ret));
                 w.stmt(&call(
                     "em_test_result",
                     [names::string_literal(name.as_bytes())],
@@ -286,12 +287,67 @@ impl Emitter<'_> {
         });
     }
 
+    /// The call that runs the entry `id` as one launch.
+    fn run(&self, id: FnId, thunk: &str, ret: CTy) -> String {
+        let suspends = if self.m.functions[id].suspends {
+            "true"
+        } else {
+            "false"
+        };
+        call("em_run", [thunk, repr_code_of(ret), suspends])
+    }
+
+    /// `em_sched`: the functions of the scheduler, called without the evidence table.
+    pub(super) fn scheduler(&mut self, out: &mut Writer, functions: &[FnId]) {
+        let ty = "const em_scheduler *const";
+        if functions.is_empty() {
+            out.decl(ty, "em_sched", Some("NULL"));
+            return out.blank();
+        }
+        let mut fields = Vec::new();
+        for (name, &id) in Scheduler::NAMES.iter().zip(functions) {
+            let f = &self.m.functions[id];
+            let ret = self.repr(f.ret);
+            let mut params = Vec::new();
+            let mut args = Vec::new();
+            for (i, &p) in f.params.iter().enumerate() {
+                let p = &f.vars[p];
+                if matches!(self.core().ty(p.ty), Type::Evidence) {
+                    args.push(call("em_ev_new", ["NULL", "0"]));
+                } else {
+                    params.push(param(cty(p.repr), &format!("a{i}")));
+                    args.push(format!("a{i}"));
+                }
+            }
+            if params.is_empty() {
+                params.push("void".to_owned());
+            }
+            let value = call(&self.fn_names[ix(id)], args);
+            let adapter = format!("em_sched_{name}");
+            out.static_func(&signature(cty(ret), &adapter, params), |w| {
+                if ret == Repr::Void {
+                    w.stmt(&value);
+                } else {
+                    w.ret(Some(&value));
+                }
+            });
+            fields.push(format!(".{name} = {adapter}"));
+        }
+        out.decl(
+            "static const em_scheduler",
+            "em_sched_functions",
+            Some(&init_list(fields)),
+        );
+        out.decl(ty, "em_sched", Some("&em_sched_functions"));
+        out.blank();
+    }
+
     pub(super) fn c_main(&mut self, out: &mut Writer, main: Option<FnId>) {
         self.cleanup(out);
         let thunk = main.map(|id| self.entry_thunk(out, id));
         Self::main_func(out, "em_start(argc, argv)", |w| {
-            if let Some((thunk, ret)) = thunk {
-                w.stmt(&call("em_run", [thunk.as_str(), repr_code_of(ret)]));
+            if let Some((id, (thunk, ret))) = main.zip(thunk) {
+                w.stmt(&self.run(id, &thunk, ret));
             }
         });
     }

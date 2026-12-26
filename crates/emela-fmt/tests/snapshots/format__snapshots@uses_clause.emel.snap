@@ -16,8 +16,7 @@ fn d() -> Int
 }
 
 @external(js, "./x.mjs", "now")
-fn now() -> Int
-  uses {}
+pure fn now() -> Int
 
 fn e(h: Handler[E, Db]) -> Int uses {} {
   uses = use Log

@@ -387,7 +387,6 @@ mod tests {
         for ty in [
             TypeId::NEVER,
             TypeId::EVIDENCE,
-            TypeId::FIBER_SCOPE,
             TypeId::ANY,
             TypeId::BYTES,
             tuple,

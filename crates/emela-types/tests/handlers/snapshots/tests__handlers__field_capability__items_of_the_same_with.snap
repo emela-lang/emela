@@ -1,0 +1,11 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nhandler FromProbe: Counter {\n  fn next() {\n    p <- Probe\n    p.get()\n  }\n}\n\nhandler Plain: Probe {\n  fn get() { 0 }\n}\n\nlayer App(c: use Counter) {\n  Holder(c:)\n}\n\nfn same_with() -> Int uses { Counter } {\n  with Holder(c: use Counter), FromProbe {\n    c <- Counter\n    c.next()\n  }\n}\n\nfn overridden(c: use Counter) { with Holder(c:), Plain { 0 } }\n\nfn layered(c: use Counter) { with App(c:) { 0 } }\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+same_with: fn() -> Int uses { Counter }
+overridden: fn(use Counter) -> Int
+  c: use Counter
+layered: fn(use Counter) -> Int uses { c }
+  c: use Counter

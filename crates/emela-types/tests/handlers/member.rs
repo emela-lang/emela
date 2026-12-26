@@ -96,7 +96,8 @@ fn both() {
 
 /// An inner handler's requirements are the outer handler's; inside an init, a handler member is
 /// opened by calling it, and one of the handler's own effect is the outer provider's. The
-/// operations of a capability in a field of `self` add nothing to R (`[effect.use]`).
+/// capability of one that the init opened is not a requirement through the field that holds it
+/// (`[type.rules]`).
 #[test]
 fn wrapping_providers() {
     insta::assert_snapshot!(run(r#"
@@ -288,9 +289,9 @@ handler Labelled: Run {
 "#));
 }
 
-/// An operation of a capability in a field of `self` is not required by name, but it counts as
-/// its effect for suspension: an fn operation that calls a suspend fn through a field is E4303.
-/// In release, a suspend fn called that way makes Async a requirement, so that the `with` shows
+/// A capability in a field of `self` is a requirement of the handler, and counts as its effect
+/// for suspension: an fn operation that calls a suspend fn through a field is E4303. In
+/// release, a suspend fn called that way also makes Async a requirement, so that the `with` shows
 /// that leaving it may suspend (`[effect.use]`). A field bound to a local variable first is the
 /// same (#866).
 #[test]
@@ -667,10 +668,10 @@ fn opened(c: use Counter) -> Int {
 fn handler_member_invalid_effects() {
     insta::assert_snapshot!(render_bodies(
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 import Std.Semaphore.{Permit}
 import Std.State.{State}
-import Std.Task.{TaskGroup}
+import Std.Task.{Tasks}
 
 effect Log {
   fn write(s: String) -> ()
@@ -695,9 +696,9 @@ effect Bad {
   handler OpenAsync(): Async
   handler OpenHost(): ProcessHost
   handler OpenExt(): External
-  handler OpenDef(): Deferred[Int]
+  handler OpenDef(): Queue[Int]
   handler OpenPerm(): Permit
-  handler OpenGroup(): TaskGroup[{}, {}]
+  handler OpenGroup(): Tasks[{}, {}]
   handler OpenDup(): Log + Log
   handler OpenClash(): Log + OtherLog
   handler OpenMemberClash(): HasSubA + HasSubB

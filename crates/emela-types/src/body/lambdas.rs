@@ -251,8 +251,18 @@ impl BodyInfer<'_> {
                         // coercion (`[type.rules]`).
                         let span = self.program.locals[param.local].span;
                         self.unify_contra_at(span, &from_context, &ty);
+                        // An annotation `use E` cannot say which capabilities it holds: they are
+                        // those of the function type that the closure is checked against.
+                        if matches!(self.ctx.shallow_resolve(&ty), Ty::Cap(..))
+                            && matches!(self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
+                        {
+                            from_context
+                        } else {
+                            ty
+                        }
+                    } else {
+                        ty
                     }
-                    ty
                 }
                 (None, Some(from_context)) => from_context,
                 (None, None) => self.ctx.new_var(),

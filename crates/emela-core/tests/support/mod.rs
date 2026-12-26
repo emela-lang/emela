@@ -10,7 +10,7 @@ use emela_resolve::{
     MemoryFs, ModuleId, ModuleMap, ModuleName, NoBuiltins, build_import_graph, collect_modules,
     imports, resolve,
 };
-use emela_types::check_program;
+use emela_types::{CheckOptions, check_program_with};
 use la_arena::ArenaMap;
 
 /// Resolves `files` (paths from `src` and sources) together with the bundled Prelude and core
@@ -103,6 +103,18 @@ pub fn try_lower(files: &[(&str, &str)], roots: Roots) -> Result<Module, Vec<Str
     )
 }
 
+/// [`try_lower`] for the target of `language`, with the Core IR optimisations on or off.
+pub fn try_lower_for(
+    files: &[(&str, &str)],
+    roots: Roots,
+    language: &str,
+    optimize: bool,
+) -> Result<Module, Vec<String>> {
+    let (core, bundled) = (emela_core::core_sources(), emela_core::bundled_files());
+    try_lower_rooted_lowered_lang(files, roots, core, bundled, optimize, Some(language))
+        .map(|l| l.module)
+}
+
 /// [`try_lower`] with the Core IR optimisations off: the shape of lowering, for its snapshots.
 pub fn try_lower_off(files: &[(&str, &str)], roots: Roots) -> Result<Module, Vec<String>> {
     try_lower_with_off(
@@ -142,6 +154,17 @@ pub fn try_lower_with_opt(
     optimize: bool,
 ) -> Result<Module, Vec<String>> {
     try_lower_rooted(files, roots, core, bundled_files, optimize)
+}
+
+/// Lowers everything of `src` and of the bundled sources for the target `language`, before
+/// monomorphisation and with the Core IR optimisations off.
+pub fn lower_all(src: &str, language: &str) -> Module {
+    let files = [("main.emel", src)];
+    let core = emela_core::core_sources();
+    let bundled = emela_core::bundled_files();
+    try_lower_rooted_lowered_lang(&files, Roots::All, core, bundled, false, Some(language))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .module
 }
 
 /// Lowers from the exported roots, with the Core IR optimisations turned on or off.
@@ -246,13 +269,42 @@ fn try_lower_rooted_lowered_lang(
     language: Option<&str>,
 ) -> Result<emela_core::Lowered, Vec<String>> {
     let (program, modules, entry, texts) = resolve_files(files, core);
-    let types = check_program(&program);
+    // `main` of the entry module is an entry: what the host gives it is checked, not its `uses`
+    // clause (`[effect.with]`).
+    let main = program.modules[entry].items.iter().copied().find(|&def| {
+        let data = &program.defs[def];
+        data.name == "main" && data.kind == emela_resolve::hir::DefKind::Fn
+    });
+    let options = CheckOptions {
+        main,
+        ..CheckOptions::default()
+    };
+    let mut types = check_program_with(&program, &options);
+    // A test that keeps its IR small declares in the `uses` of `main` an effect that no entry is
+    // given. Such a `main` is checked as an ordinary function, against its clause.
+    if types.diags.iter().any(|d| {
+        matches!(
+            d.kind,
+            emela_types::DiagnosticKind::UnhandledEffects {
+                context: emela_types::EffectContext::Main,
+                ..
+            }
+        )
+    }) {
+        types = check_program_with(&program, &CheckOptions::default());
+    }
     // A program that tests how a type parameter that no call determines is instantiated gets
-    // W3002 (`[fn.decl]`).
+    // W3002 (`[fn.decl]`). A `main` that returns the value a test looks at gets W3001.
     let diags: Vec<_> = types
         .diags
         .iter()
-        .filter(|d| !matches!(d.kind, emela_types::DiagnosticKind::UnusedTypeParam { .. }))
+        .filter(|d| {
+            !matches!(
+                d.kind,
+                emela_types::DiagnosticKind::UnusedTypeParam { .. }
+                    | emela_types::DiagnosticKind::MainValueDiscarded { .. }
+            )
+        })
         .collect();
     assert!(diags.is_empty(), "{diags:?}");
     // The files under `src`, as diagnostics would show them (the bundled sources have none).
@@ -277,6 +329,7 @@ fn try_lower_rooted_lowered_lang(
     if let Ok(l) = &lowered {
         assert_well_typed(&l.module);
         if language.is_some()
+            && roots != Roots::All
             && let Err(errors) = emela_core::verify_monomorphic(&l.module)
         {
             let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();

@@ -1,0 +1,40 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"types\", include_str!(\"generators/types.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+2
+"c"
+"a"
+4
+5
+6
+7
+"h"
+"10"
+"20"
+"b"
+["a", "b"]
+5
+9
+1
+Yielded(1)
+Done(())
+Yielded("first")
+Yielded("got b")
+Done("b c")
+Yielded(1)
+Yielded(10)
+Success(11)
+Done(10)
+Yielded(1)
+Yielded(2)
+Yielded(1)
+4
+Done(())
+Yielded(1)
+"b"
+Done("b")

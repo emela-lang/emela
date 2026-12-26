@@ -261,8 +261,8 @@ effect Tick {
 }
 
 handler Instant: Tick {
-  suspend fn tick(n, resume) {
-    resume(n)
+  fn tick(n) {
+    n
   }
 }
 
@@ -274,8 +274,7 @@ fn main() {
 }
 ",
     )];
-    // The handler's resume, a lambda over the runtime's continuation called once, is folded;
-    // the suspending lambda in main is not.
+    // The suspending lambda in main is not folded.
     let (m, _) = lower_files_with_rules(&files, beta_only());
     let ir = dump(&m);
     let main = body_of(&ir, "main");

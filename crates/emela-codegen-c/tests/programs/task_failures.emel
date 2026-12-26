@@ -1,11 +1,11 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause, CauseKind, Fail, Die}
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 error Boom
 
@@ -15,8 +15,13 @@ effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -39,8 +44,8 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn fetch(n: Int, ticks: Int) -> Int uses { Tick } {
-  spin(ticks * 100)
+fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
+  spin(ticks)
   print("fetched #{n}")
   n * 10
 }
@@ -62,21 +67,21 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    r = with tasks = Task.Group() {
-      tasks.start(|| with Res() { spin(100000) })
+  with Tasks(), Ticks {
+    r = with tasks = Tasks() {
+      tasks.start(|| with Res() { spin(1000) })
       tasks.start(|| {
-        spin(1000)
+        spin(10)
         boom()
       })
-      spin(100000)
+      spin(1000)
       print("not reached")
       1
     } escape { Boom -> -1 }
     print("group #{r}")
-    v = with tasks = Task.Group() {
-      tasks.start(|| with Res() { spin(100000) })
-      spin(1000)
+    v = with tasks = Tasks() {
+      tasks.start(|| with Res() { spin(1000) })
+      spin(10)
       2
     }
     print("value #{v}")
@@ -84,16 +89,16 @@ fn main() -> () uses { Async } {
     print(show(Exit.attempt(|| panic("bad"))))
     print(show(Exit.attempt(|| fetch(1, 1))))
     # To stop one task, start it in a group of its own and end the with of that group.
-    with tasks = Task.Group() {
-      with stoppable = Task.Group() {
-        stoppable.start(|| with Res() { spin(100000) })
-        spin(1000)
+    with tasks = Tasks() {
+      with stoppable = Tasks() {
+        stoppable.start(|| with Res() { spin(1000) })
+        spin(10)
         print("stopping")
       }
       ok = tasks.start(|| 7)
       print("join #{show(Exit.attempt(|| ok.join()))}")
     }
-    raised = with tasks = Task.Group() {
+    raised = with tasks = Tasks() {
       Exit.attempt(|| boom()) match {
         Success(v) -> v
         Failure(c) -> Cause.raise(c)
@@ -101,46 +106,46 @@ fn main() -> () uses { Async } {
     } escape { Boom -> -2 }
     print("raise #{raised}")
     e = Exit.attempt(|| {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
-          spin(500)
+          spin(5)
           fail NotFound(id: 1)
         })
         tasks.start(|| {
-          spin(1000)
+          spin(10)
           panic("second")
         })
         tasks.start(|| {
-          spin(1500)
+          spin(15)
           boom()
         })
-        spin(100000)
+        spin(1000)
         0
       }
     })
     print(show(e))
     d = Exit.attempt(|| {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
-          spin(500)
+          spin(5)
           panic("first")
         })
-        tasks.start(|| with Res() { spin(100000) })
+        tasks.start(|| with Res() { spin(1000) })
         tasks.start(|| {
-          spin(1000)
+          spin(10)
           fail NotFound(id: 2)
         })
-        spin(100000)
+        spin(1000)
         0
       }
     })
     print(show(d))
-    # A task waiting on a Deferred that no one fills is interrupted when its group ends.
-    with dd = Deferred[Int](), tasks = Task.Group() {
+    # A task waiting on a Queue that no one fills is interrupted when its group ends.
+    with dd = Queue[Int](capacity: 1), tasks = Tasks() {
       tasks.start(|| {
-        with Res() { dd.await() }
+        with Res() { dd.take() escape { QueueClosed -> panic("closed") } }
       })
-      spin(1000)
+      spin(10)
       print("leaving the waiter")
     }
   }

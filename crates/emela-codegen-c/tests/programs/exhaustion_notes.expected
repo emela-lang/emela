@@ -1,0 +1,82 @@
+exit: 0
+--- stdout
+one: defect: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of one
+several: defect: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of third
+note: the release of handler Failing also failed: the release of second
+note: the release of handler Breaks also failed: the release of first
+of tasks: defect: deadlock
+note: the body waits in `take` of `d`
+note: a task waits in `take` of `d`
+note: a task waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of a
+note: the release of handler Failing also failed: the release of b
+waits
+after value: defect: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+waits
+after defect: defect: the body
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+waits
+after release: defect: the release of before
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Failing also failed: the release of last
+waits
+waits
+two wait: defect: the body
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+forgot
+forgets: defect: the body
+note: the release of handler Forgets also failed: deadlock
+note: a task waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+forgot
+forgets and fails: defect: deadlock
+note: a task waits in `take` of `d`
+note: the release of handler Late also failed: late
+waits
+nested: defect: the body
+note: the release of handler Nests also failed: inside
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+waits
+of group: defect: the body
+note: the release of handler Tasks also failed: deadlock
+note: a task waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+of background: defect: the body
+note: the release of handler Task.Background also failed: deadlock
+note: a task waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+waits
+outside: defect: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `q`
+note: the release of handler Breaks also failed: the release of in
+note: the release of handler Breaks also failed: the release of out
+waits
+inside: defect: deadlock
+note: the body waits in `take` of `q`
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of in
+note: the release of handler Breaks also failed: the release of out
+waits
+in place: defect: the body
+note: the release of handler Waits also failed: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Breaks also failed: the release of next
+in place closes: defect: deadlock
+note: the body waits in `take` of `d`
+note: the release of handler Failing also failed: the release of second
+note: the release of handler Breaks also failed: the release of first
+--- stderr

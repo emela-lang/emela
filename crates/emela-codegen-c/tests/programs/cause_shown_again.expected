@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+--- stderr
+"error: Bad"
+"error: Bad"
+"error: Bad"
+"end"

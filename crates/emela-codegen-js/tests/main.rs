@@ -9,6 +9,7 @@ mod errors;
 mod floats;
 mod release;
 mod run;
+mod scheduled;
 mod suspend;
 mod task;
 

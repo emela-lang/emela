@@ -24,7 +24,7 @@ const BUILTIN_TRAITS: &[&str] = &["Eq", "Ord", "Show"];
 /// The built-in traits determined automatically from the type, which no impl may implement
 /// (`[trait.builtin]`, E3312). Immediate is a constraint on effect sets (spec 9.5); Capability is
 /// satisfied by capability types ([`is_capability_type`]).
-const AUTO_TRAITS: &[&str] = &["Immediate", "Capability"];
+const AUTO_TRAITS: &[&str] = &["Immediate", "Pure", "Capability"];
 
 /// Whether `trait_def` is one of the Prelude's [`AUTO_TRAITS`].
 fn is_auto_trait(program: &Program, trait_def: DefId) -> bool {
@@ -786,7 +786,7 @@ fn register(
         let Ty::Fn(fn_ty) = &sig.scheme.ty else {
             continue;
         };
-        if fn_ty.params.len() != f.params.len() {
+        if fn_ty.params.len() != f.params.len() && !f.is_delegated {
             diags.push(Diagnostic {
                 span: Some(f.name.span),
                 kind: DiagnosticKind::ImplFnParamCount {

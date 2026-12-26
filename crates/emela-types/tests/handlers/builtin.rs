@@ -1,5 +1,5 @@
-//! Built-in handlers with the name of their effect: `Deferred`, `Queue` and `Semaphore`
-//! (`[task.deferred]`, `[task.queue]`, `[task.semaphore]`, `[module.resolution]`). Checks that
+//! Built-in handlers with the name of their effect: `Queue` and `Semaphore`
+//! (`[task.queue]`, `[task.semaphore]`, `[module.resolution]`). Checks that
 //! the name means the handler at an item of a with, a layer and the right of `by`, and the effect
 //! elsewhere; that the type arguments of an item are inferred or written; that the handler members
 //! `Permits` and `TryPermits` open a `Permit`; and that no other handler implements these effects
@@ -108,45 +108,45 @@ fn render(src: &str) -> String {
     out
 }
 
-/// `with d = Deferred` makes a Deferred whose type argument is inferred from the body, and the
-/// capability's operations have the types of `[task.deferred]`. Written type arguments are kept.
+/// `with d = Queue(capacity: 1)` makes a Queue whose type argument is inferred from the body, and
+/// the capability's operations have the types of `[task.queue]`. Written type arguments are kept.
 #[test]
-fn deferred_item() {
+fn queue_operations() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue, QueueClosed}
 
 fn filled() -> Int uses { Async } {
-  with d = Deferred() {
-    first = d.complete(1)
-    second = d.complete(2)
-    polled = d.poll()
-    d.await()
+  with d = Queue(capacity: 1) {
+    first = d.try_offer(1)
+    second = d.try_offer(2)
+    polled = d.try_take()
+    d.take() escape { QueueClosed -> panic("closed") }
   }
 }
 
 fn written() -> Bool {
-  with d = Deferred[String]() { d.complete("a") }
+  with d = Queue[String](capacity: 1) { d.try_offer("a") }
 }
 
-fn passed(d: use Deferred[Int]) -> Option[Int] { d.poll() }
+fn passed(d: use Queue[Int]) -> Option[Int] { d.try_take() }
 
 fn through() -> Option[Int] {
-  with d = Deferred() { passed(d) }
+  with d = Queue(capacity: 1) { passed(d) }
 }
 "#
     ));
 }
 
-/// A Deferred whose type argument nothing determines is E4107 (`[effect.with]`).
+/// A Queue whose type argument nothing determines is E4107 (`[effect.with]`).
 #[test]
-fn deferred_needs_its_type() {
+fn queue_needs_its_type() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Deferred.{Deferred}
+import Std.Queue.{Queue}
 
 fn unknown() -> () {
-  with d = Deferred() { () }
+  with d = Queue(capacity: 1) { () }
 }
 "#
     ));
@@ -169,7 +169,7 @@ fn produce() -> Option[Job] fails QueueClosed uses { Async } {
     n = q.size()
     taken = q.take()
     q.close()
-    q.poll()
+    q.try_take()
   }
 }
 
@@ -264,29 +264,23 @@ fn layered() -> Int {
     ));
 }
 
-/// Only the built-in handlers provide Deferred, Queue, Semaphore and Permit: a handler written
-/// for one is E4003, naming the handler that provides it (`[task.deferred]` to `[task.queue]`).
+/// Only the built-in handlers provide Queue, Semaphore and Permit: a handler written
+/// for one is E4003, naming the handler that provides it (`[task.queue]`, `[task.semaphore]`).
 #[test]
 fn no_handler_for_builtin_effects() {
     insta::assert_snapshot!(render(
         r#"
-import Std.Deferred.{Deferred}
 import Std.Queue.{Queue}
 import Std.Semaphore.{Semaphore, Permit}
 
-handler MyDeferred: Deferred[Int] {
-  fn complete(value) { True }
-  suspend fn await(resume) { resume(1) }
-  fn poll() { None }
-}
-
 handler MyQueue: Queue[Int] {
-  suspend fn offer(value, resume) { resume(()) }
-  suspend fn take(resume) { resume(1) }
+  fn offer(value) { () }
+  fn take() { 1 }
   fn try_offer(value) { True }
-  fn poll() { None }
+  fn try_take() { None }
   fn size() { 0 }
   fn close() { () }
+  fn is_closed() { False }
 }
 
 handler MySemaphore: Semaphore {

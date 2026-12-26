@@ -10,6 +10,10 @@ use super::{Diagnostic, Location, NAMED_ITEM_SUGGESTION, Severity, Span};
 use crate::diagnostic::code;
 use crate::source::SourceDb;
 
+/// How the uses of a Deferred are written with a Queue (E2115, `[task.queue]`).
+const DEFERRED_HELP: &str = "use a `Queue(capacity: 1)`: `try_offer` for `complete` and `take` for \
+                             `await`; for a stop signal, `close`, and `is_closed` at each step";
+
 impl Diagnostic {
     /// Points to a file by ID if its path is in the source table, otherwise keeps the path.
     pub fn from_resolve(diagnostic: &emela_resolve::Diagnostic, sources: &SourceDb) -> Self {
@@ -51,6 +55,20 @@ impl Diagnostic {
                 return Diagnostic::error(format!("undefined module `{name}`"))
                     .with_code(code::UNDEFINED_MODULE)
                     .with_help("`Std.Fiber` was replaced by `Std.Task` (`[task]`)")
+                    .at(location);
+            }
+            // Removed: `[task.queue]`.
+            DiagnosticKind::UndefinedModule { name } if name.to_string() == "Std.Deferred" => {
+                return Diagnostic::error("Deferred was replaced by Queue".to_owned())
+                    .with_code(code::RENAMED_IN_STD)
+                    .with_help(DEFERRED_HELP)
+                    .at(location);
+            }
+            // It exists for the bundled core and std only (`[module.resolution]`).
+            DiagnosticKind::UndefinedModule { name } if name.is_under_rootstock() => {
+                return Diagnostic::error(format!("undefined module `{name}`"))
+                    .with_code(code::UNDEFINED_MODULE)
+                    .with_note("the modules under `Rootstock` are only for the standard library")
                     .at(location);
             }
             DiagnosticKind::UndefinedModule { name } => {
@@ -253,6 +271,14 @@ impl Diagnostic {
                     format!("`use {effect}` as an expression is deprecated"),
                 )
             }
+            DiagnosticKind::Renamed { old, new } => {
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Error,
+                    code::RENAMED_IN_STD,
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
             DiagnosticKind::EffectAliasAsValue { name } => {
                 help = Some(format!("for a fixed value, use {NAMED_ITEM_SUGGESTION}"));
                 (
@@ -414,6 +440,20 @@ impl Diagnostic {
                     Severity::Error,
                     emela_syntax::DiagnosticCode::ExpectedStatementEnd.as_str(),
                     format!("postfix `{op}` is an experimental operator"),
+                )
+            }
+            DiagnosticKind::BreakOutsideFor { in_function } => {
+                if *in_function {
+                    help = Some(
+                        "an anonymous function, a local fn and the right side of `<-` are \
+                         functions of their own; a `break` in them does not reach the `for` outside"
+                            .to_owned(),
+                    );
+                }
+                (
+                    Severity::Error,
+                    code::BREAK_OUTSIDE_FOR,
+                    "`break` is only allowed inside `for`".to_owned(),
                 )
             }
             DiagnosticKind::ImplHead { head } => (

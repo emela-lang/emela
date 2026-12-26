@@ -8,8 +8,7 @@
 //! The type of an `if`, `match` or `escape` is that of its first branch that is not `Never` (a
 //! branch that never returns, like `fail` or `recur`, takes any type), and `Never` if all are.
 //! An operation call (`Callee::Op`) has the operation's return type (`OpDef::ret`) with its
-//! `ty_args` substituted. The handles `FiberOp::Fork` and `FiberOp::Deferred` return are
-//! `Type::Any` (their types differ per use).
+//! `ty_args` substituted.
 //!
 //! # Cost
 //!
@@ -183,13 +182,10 @@ impl<'a> Typer<'a> {
             Expr::Provide { .. } => TypeId::EVIDENCE,
             Expr::Fiber { op, args } => {
                 let first = match op {
-                    FiberOp::Scope { .. }
-                    | FiberOp::Join
-                    | FiberOp::Attempt { .. }
-                    | FiberOp::DeferredAwait
-                    | FiberOp::Poll
-                    | FiberOp::Take
-                    | FiberOp::QueuePoll => args.first().map(|a| self.type_of(a)),
+                    FiberOp::Kernel(KernelOp::Launch | KernelOp::Capture { .. }) => {
+                        args.first().map(|a| self.type_of(a))
+                    }
+                    FiberOp::Kernel(KernelOp::Marks) => args.get(1).map(|a| self.type_of(a)),
                     _ => None,
                 };
                 self.fiber_result(*op, first)
@@ -351,47 +347,37 @@ impl<'a> Typer<'a> {
         Some(self.subst(field, &args))
     }
 
-    /// The `i`th type argument of an enum type (`A` of `Task[A]`); `Any` if it is not one.
-    pub fn enum_arg(&self, ty: TypeId, i: usize) -> TypeId {
-        match self.ty(ty) {
-            Type::Enum(_, args) => args.get(i).copied().unwrap_or(TypeId::ANY),
-            Type::Never => TypeId::NEVER,
-            _ => TypeId::ANY,
-        }
-    }
-
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join`, `Attempt`, `DeferredAwait`, `Poll`, `Take` and `QueuePoll`.
+    /// the kernel operations that call a function (for `Marks`, the type of that function).
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
-            // `body: fn(scope) -> A` → `A`.
-            FiberOp::Scope { .. } => self.fn_ret(first),
-            // Handles whose types differ per use (`Type::Any`).
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
-            // `Task[A] -> A`, `Deferred[A] -> A`.
-            FiberOp::Join | FiberOp::DeferredAwait => self.enum_arg(first, 0),
-            // `fn() -> A fails E` → `Exit[A, E]`.
-            FiberOp::Attempt { exit, .. } => {
-                let a = self.fn_ret(first);
-                self.exit_type(exit, a)
-            }
-            FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
-                TypeId::BOOL
-            }
-            FiberOp::Available | FiberOp::Size => TypeId::INT,
-            // `Deferred[A] -> Option[A]`, `Queue[A] -> Option[A]`.
-            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {
-                let a = self.enum_arg(first, 0);
-                self.option(a)
-            }
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.m.enums[kind].params];
                 self.intern(Type::Enum(kind, args))
             }
             FiberOp::CauseToString => TypeId::STRING,
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Code => TypeId::ANY,
+                KernelOp::Launch | KernelOp::Marks => self.fn_ret(first),
+                KernelOp::Capture { exit, .. } => {
+                    let a = self.fn_ret(first);
+                    self.exit_type(exit, a)
+                }
+                KernelOp::Recast { ty } => ty,
+                KernelOp::Interruption { cause } => {
+                    self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
+                }
+                KernelOp::IsInterruption => TypeId::BOOL,
+                KernelOp::RunCode
+                | KernelOp::Stop
+                | KernelOp::Enter
+                | KernelOp::AddNote
+                | KernelOp::WhenDone
+                | KernelOp::Cancel
+                | KernelOp::Later => TypeId::UNIT,
+            },
         }
     }
 

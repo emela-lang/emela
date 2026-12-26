@@ -145,6 +145,13 @@ fn checks_root_names() {
         check("Util")
     );
     assert!(check("Std")[0].starts_with("E2002"), "{:?}", check("Std"));
+    assert!(
+        check("Rootstock")[0].starts_with(
+            "E2002 `Rootstock` is reserved and cannot be the root name of `github.com/acme/quince`"
+        ),
+        "{:?}",
+        check("Rootstock")
+    );
     assert!(check("List")[0].starts_with("E2002"), "{:?}", check("List"));
     assert!(
         check("lower")[0].starts_with("E2305"),
@@ -153,9 +160,29 @@ fn checks_root_names() {
     );
 }
 
+/// `[module.pome]`: a Pome whose own root name is `Rootstock` is E2002, unless the depending side
+/// gives it another one.
+#[test]
+fn a_pome_named_rootstock_needs_another_root_name() {
+    let app = "import Quin\nimport Quin.Router\n\nfn main() {\n  Quin.answer() + Router.route()\n  ()\n}\n";
+    let named = |module| {
+        let mut dependencies = dependencies(module, COMPILER);
+        dependencies.pomes[0].name = "github.com/acme/rootstock".into();
+        dependencies.pomes[0].last_element = "rootstock".into();
+        diagnostics(&files(app, ROUTER), dependencies)
+    };
+    let found = named(None);
+    assert!(
+        found[0].starts_with("E2002 `Rootstock` is reserved"),
+        "{found:?}"
+    );
+    assert_eq!(named(Some("Quin")), Vec::<String>::new());
+}
+
 #[test]
 fn allows_external_only_when_the_project_says_so() {
-    let router = "@external(js, \"./x.mjs\", \"f\")\nfn f() -> Int uses {}\n\npub fn route() -> Int { f() }\n";
+    let router =
+        "@external(js, \"./x.mjs\", \"f\")\npure fn f() -> Int\n\npub fn route() -> Int { f() }\n";
     let app = "import Quince\n\nfn main() {\n  Quince.answer()\n  ()\n}\n";
     let found = diagnostics(&files(app, router), dependencies(None, COMPILER));
     assert!(
@@ -171,9 +198,9 @@ fn allows_external_only_when_the_project_says_so() {
         Vec::<String>::new()
     );
 
-    // A `pub` external fn MAY be in a dependency (`[ext.decl]`). One declared
-    // with `uses {}` is called from the depending side as any pub fn.
-    let public = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int uses {}\n\npub fn route() -> Int { f() }\n";
+    // A `pub` external fn MAY be in a dependency (`[ext.decl]`). A pure
+    // fn is called from the depending side as any pub fn.
+    let public = "@external(js, \"./x.mjs\", \"f\")\npub pure fn f() -> Int\n\npub fn route() -> Int { f() }\n";
     let app_calls = "import Quince.Router\n\nfn main() {\n  Router.f()\n  ()\n}\n";
     assert_eq!(
         diagnostics(&files(app_calls, public), allowed.clone()),
@@ -195,7 +222,7 @@ fn allows_external_only_when_the_project_says_so() {
 /// host for them.
 #[test]
 fn external_functions_of_a_dependency_keep_their_external() {
-    let router = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int\n\npub fn route() -> Int { 1 }\n\npub effect Raw {\n  fn read() -> Int\n}\n\npub handler RawHost: Raw {\n  fn read() { f() }\n}\n\npub effect Run {\n  fn run(g: fn() -> Int uses { External }) -> Int\n}\n\npub handler Runner: Run {\n  fn run(g) { g() }\n}\n";
+    let router = "@external(js, \"./x.mjs\", \"f\")\npub fn f() -> Int\n\npub fn route() -> Int { 1 }\n\npub effect Raw {\n  fn read() -> Int\n}\n\npub handler RawHost: Raw {\n  fn read() { f() }\n}\n\npub effect Run {\n  fn run(g: fn() -> Int uses { External, Io }) -> Int\n}\n\npub handler Runner: Run {\n  fn run(g) { g() }\n}\n";
     let mut allowed = dependencies(None, COMPILER);
     allowed.allow_external = vec!["github.com/acme/quince".into()];
 

@@ -35,20 +35,20 @@ error[E4003]: handler member `OpenExt` cannot implement `External`: only the hos
     │                          ╰───── 
 ────╯
 
-error[E4003]: handler member `OpenDef` cannot implement `Deferred`: only `Deferred` provides it
+error[E4003]: handler member `OpenDef` cannot implement `Queue`: only `Queue` provides it
     ╭─[ main.emel:19:22 ]
     │
- 19 │   handler OpenDef(): Deferred[Int]
-    │                      ──────┬──────  
-    │                            ╰──────── 
+ 19 │   handler OpenDef(): Queue[Int]
+    │                      ─────┬────  
+    │                           ╰────── 
 ────╯
 
-error[E4003]: handler member `OpenGroup` cannot implement `TaskGroup`: only `Task.Group` provides it
+error[E4003]: handler member `OpenGroup` cannot implement `Tasks`: only `Tasks` provides it
     ╭─[ main.emel:20:24 ]
     │
- 20 │   handler OpenGroup(): TaskGroup[{}, {}]
-    │                        ────────┬────────  
-    │                                ╰────────── 
+ 20 │   handler OpenGroup(): Tasks[{}, {}]
+    │                        ──────┬──────  
+    │                              ╰──────── 
 ────╯
 
 error[E4003]: handler member `OpenMix` cannot implement label `Audit`

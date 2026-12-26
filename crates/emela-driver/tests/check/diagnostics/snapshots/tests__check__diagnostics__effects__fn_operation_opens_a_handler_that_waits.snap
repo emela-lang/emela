@@ -1,0 +1,50 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4303]: the release of handler `AtRelease` may suspend, but operation `total` is not a `suspend fn`
+    ╭─[ main.emel:11:14 ]
+    │
+ 11 │     a = with AtRelease(task: self.task) { 1 }
+    │              ────┬────  
+    │                  ╰────── 
+────╯
+   = help: declare `total` as a `suspend fn` in the effect
+
+error[E4303]: the release of handler `Drains` may suspend, but operation `total` is not a `suspend fn`
+    ╭─[ main.emel:12:14 ]
+    │
+ 12 │     b = with Drains(q: self.q) { 1 }
+    │              ───┬──  
+    │                 ╰──── 
+────╯
+   = help: declare `total` as a `suspend fn` in the effect
+
+error[E4303]: the init of handler `AtInit` may suspend, but operation `total` is not a `suspend fn`
+    ╭─[ main.emel:13:14 ]
+    │
+ 13 │     c = with AtInit(self.q) { 1 }
+    │              ───┬──  
+    │                 ╰──── 
+────╯
+   = help: declare `total` as a `suspend fn` in the effect
+
+error[E4303]: the release of handler `Nested` may suspend, but operation `total` is not a `suspend fn`
+    ╭─[ main.emel:14:14 ]
+    │
+ 14 │     d = with Nested(q: self.q) { 1 }
+    │              ───┬──  
+    │                 ╰──── 
+────╯
+   = help: declare `total` as a `suspend fn` in the effect
+
+error[E4303]: the release of handler `Drains` may suspend, but operation `total` is not a `suspend fn`
+    ╭─[ main.emel:15:14 ]
+    │
+ 15 │     e = with Layered(self.q) { 1 }
+    │              ───┬───  
+    │                 ╰───── 
+────╯
+   = help: declare `total` as a `suspend fn` in the effect
+
+5 errors

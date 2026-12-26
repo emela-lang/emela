@@ -4,7 +4,7 @@
 import Std.Console.{Console}
 import Std.Process.{Process, Stderr, Stdout}
 
-fn errors(i: Int) -> () uses { Console, Stderr } {
+fn errors(i: Int) -> () uses { Console, Io, Stderr } {
   if i < 20000 {
     stderr <- Stderr
     stderr.print_line("error #{i}")

@@ -1,0 +1,25 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"failing\", include_str!(\"generators/failing_source.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+2
+"caught 3"
+4
+"defect: the source panics"
+11
+"error: Bad"
+6
+"error: Bad"
+8
+"success"
+"defect: broken"
+"defect: broken"
+"defect: broken"
+"success"
+"error: Bad"
+"error: Bad"
+"error: Bad"

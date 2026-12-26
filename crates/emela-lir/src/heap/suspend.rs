@@ -1,7 +1,7 @@
 //! The suspend state machines: suspending functions become resumable.
 //!
 //! A suspending function is compiled once, as an ordinary function whose suspension points
-//! (calls that may suspend, concurrency operations that may wait, fairness yields) each get an
+//! (calls that may suspend, concurrency operations that may wait) each get an
 //! `on_suspend` edge ([`Suspend`]) with a resume point (`state`) and the variables to save. The
 //! backend emits each edge as a test after the value: when it came back suspended, the function
 //! allocates a frame of its own holding the state and the saved variables, pushes it onto the
@@ -21,11 +21,9 @@
 //!
 //! What the pass changes, in each suspending function:
 //!
-//! - Before each suspending call it puts a fairness yield ([`RuntimeOp::Yield`], or
-//!   [`RuntimeOp::YieldPerform`] before a `suspend fn` operation, which also delivers a pending
-//!   interruption; spec 11.1, 11.4). A yield is a suspension point with a copy of the call's
-//!   defect landing. They come as often and in the same places as the JS backend's
-//!   `$spend() && (yield $pause())`.
+//! - Before each call of a `suspend fn` operation it puts a [`RuntimeOp::Point`], where a pending
+//!   interruption takes effect, with a copy of the call's defect landing. A task runs until it
+//!   waits, so there is nothing before other calls.
 //! - Each value that may suspend gets its `on_suspend` edge. The saved variables are those live
 //!   after the value on any way on (its landings included) and the references the value borrows:
 //!   after reference counting, the resumed function then owns exactly what the uninterrupted one
@@ -59,20 +57,19 @@ pub fn state_machines(m: &mut Module) {
         }
         let mut f = f.clone();
         let body = f.body.expect("a function with a body");
-        insert_yields(m, &mut f, body);
+        insert_points(m, &mut f, body);
         mark(m, &mut f);
         m.functions[id] = compact(&f);
     }
     m.stage = Stage::StateMachines;
 }
 
-/// Whether the value may come back suspended: a suspending call, a concurrency operation that
-/// may wait, or a fairness yield.
+/// Whether the value may come back suspended: a suspending call, or a concurrency operation that
+/// may wait.
 pub fn may_suspend(v: &Value) -> bool {
     match v {
         Value::Call { suspends, .. } => *suspends,
         Value::Fiber { op, .. } => op.suspends(),
-        Value::Runtime { op, .. } => matches!(op, RuntimeOp::Yield | RuntimeOp::YieldPerform),
         _ => false,
     }
 }
@@ -110,46 +107,38 @@ pub(crate) fn children(stmt: &Stmt) -> Vec<SeqId> {
     }
 }
 
-/// Puts a fairness yield before every suspending call in the sequence (nested ones included).
-fn insert_yields(m: &Module, f: &mut Function, seq: SeqId) {
+/// Puts a suspension point before every call of a `suspend fn` operation in the sequence (nested
+/// ones included).
+fn insert_points(m: &Module, f: &mut Function, seq: SeqId) {
     let stmts = f.seqs[seq].stmts.clone();
     let mut out = Vec::with_capacity(stmts.len());
     for s in stmts {
         for c in children(&f.stmts[s]) {
-            insert_yields(m, f, c);
+            insert_points(m, f, c);
         }
         if let Stmt::Let {
             value:
                 Value::Call {
-                    callee,
+                    callee: Callee::Op { effect, op, .. },
                     suspends: true,
                     ..
                 },
             on_defect,
             ..
         } = &f.stmts[s]
+            && m.core.effects[*effect].ops[*op].suspend
         {
-            let perform = matches!(
-                callee,
-                Callee::Op { effect, op, .. } if m.core.effects[*effect].ops[*op].suspend
-            );
             let landing = *on_defect;
             let on_defect = landing.map(|l| clone_seq(f, l));
-            let op = if perform {
-                RuntimeOp::YieldPerform
-            } else {
-                RuntimeOp::Yield
-            };
-            let y = f.stmts.alloc(Stmt::Let {
+            out.push(f.stmts.alloc(Stmt::Let {
                 dst: None,
                 value: Value::Runtime {
-                    op,
+                    op: RuntimeOp::Point,
                     args: Vec::new(),
                 },
                 on_defect,
                 on_suspend: None,
-            });
-            out.push(y);
+            }));
         }
         out.push(s);
     }

@@ -1,4 +1,4 @@
-//! Tasks, groups, `Deferred`, interruption and release (spec chapter 11, 14.5). The programs are
+//! Tasks, groups, queues, interruption and release (spec chapter 11, 14.5). The programs are
 //! ports of `crates/emela-codegen-c/tests/programs/task_*.emel`; `print` is `dbg` here, so the
 //! order of the lines is what is compared. Skipped without `wasmtime`.
 
@@ -19,19 +19,19 @@ fn scope_joins_children_and_returns_the_body_value() {
     let Some(run) = run_ok(
         "task-scope-basic",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn fetch(n: Int) -> Int { n * 10 }
 
 fn main() -> () uses { Async } {
-  total = with s = Task.Group() {
+  total = with s = Tasks() {
     a = s.start(|| fetch(1))
     b = s.start(|| fetch(2))
     a.join() + b.join()
   }
   dbg(total)
   dbg(
-    with tasks = Task.Group() {
+    with tasks = Tasks() {
       x = tasks.start(|| 1.5)
       y = tasks.start(|| Int64.from_int(7))
       u = tasks.start(|| dbg("unit child"))
@@ -55,10 +55,10 @@ fn scope_interrupts_children_left_at_the_end() {
     let Some(run) = run_ok(
         "task-scope-close",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  v = with tasks = Task.Group() {
+  v = with tasks = Tasks() {
     h = tasks.start(|| dbg("child starts"))
     dbg("body returns")
     2
@@ -82,15 +82,15 @@ fn nested_scopes_close_inside_out() {
     let Some(run) = run_ok(
         "task-scope-nested",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  r = with outer = Task.Group() {
+  r = with outer = Tasks() {
     late = outer.start(|| {
       dbg("late")
       9
     })
-    inner = with tasks = Task.Group() {
+    inner = with tasks = Tasks() {
       a = tasks.start(|| {
         dbg("inner a")
         1
@@ -111,7 +111,7 @@ fn main() -> () uses { Async } {
     ) else {
         return;
     };
-    assert_eq!(run.stderr, "\"late\"\n\"inner a\"\n\"inner b\"\n3\n9\n");
+    assert_eq!(run.stderr, "\"inner a\"\n\"inner b\"\n3\n\"late\"\n9\n");
 }
 
 /// Many fibers and many joins: the scheduler handles a long runnable queue.
@@ -120,10 +120,10 @@ fn many_fibers_join_in_order() {
     let Some(run) = run_ok(
         "task-many",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  total = with tasks = Task.Group() {
+  total = with tasks = Tasks() {
     hs = List.map(List.range(0, 200), |i| tasks.start(|| i + 1))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -138,29 +138,33 @@ fn main() -> () uses { Async } {
     assert_eq!(run.stderr, "20100\n");
 }
 
-/// A Deferred passes a value from a child to any number of waiting fibers; `complete` stores only
-/// the first value and `poll` does not wait (`[task.deferred]`).
+/// A Queue gives each value to one waiting task, in order; `try_offer` and `try_take` do not wait
+/// (`[task.queue]`).
 #[test]
-fn deferred_multiple_waiters_and_complete_once() {
+fn queue_waiters_and_try_operations() {
     let Some(run) = run_ok(
-        "task-deferred",
+        "task-queue-try",
         r##"
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 fn main() -> () uses { Async } {
-  with d = Deferred() {
-    with names = Deferred() {
-      with tasks = Task.Group() {
-        a = tasks.start(|| d.await() + 1)
-        b = tasks.start(|| d.await() + 2)
-        dbg(d.poll())
-        tasks.start(|| dbg(d.complete(40)))
+  with d = Queue(capacity: 1) {
+    with names = Queue(capacity: 1) {
+      with tasks = Tasks() {
+        a = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1)
+        b = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 2)
+        dbg(d.try_take())
+        tasks.start(|| {
+          dbg(d.try_offer(40))
+          dbg(d.try_offer(50))
+        })
         dbg("#{a.join()} #{b.join()}")
-        dbg(d.complete(1))
-        dbg(d.poll())
-        tasks.start(|| names.complete(["x", "y"]))
-        dbg(names.await())
+        dbg(d.try_offer(1))
+        dbg(d.try_offer(2))
+        dbg(d.try_take())
+        tasks.start(|| names.try_offer(["x", "y"]))
+        dbg(names.take() escape { QueueClosed -> panic("closed") })
         ()
       }
     }
@@ -173,7 +177,7 @@ fn main() -> () uses { Async } {
     };
     assert_eq!(
         run.stderr,
-        "None\nTrue\n\"41 42\"\nFalse\nSome(40)\n[\"x\", \"y\"]\n"
+        "None\nTrue\nTrue\n\"41 52\"\nTrue\nFalse\nSome(1)\n[\"x\", \"y\"]\n"
     );
 }
 
@@ -184,14 +188,17 @@ fn ending_a_nested_group_stops_its_task() {
     let Some(run) = run_ok(
         "task-stop",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -204,9 +211,9 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    with tasks = Task.Group() {
-      with stop = Task.Group() {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
+      with stop = Tasks() {
         stop.start(|| {
           spin(100000)
           dbg("not reached")
@@ -235,14 +242,17 @@ fn interrupt_waits_for_a_release() {
     let Some(run) = run_ok(
         "task-release",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -272,8 +282,8 @@ handler SlowRes: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    with tasks = Task.Group() {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
       tasks.start(|| with SlowRes() { spin(100000) })
       spin(1500)
       dbg("interrupting")
@@ -298,7 +308,7 @@ fn child_failure_notes_keep_the_first() {
     let Some(run) = run_ok(
         "task-notes",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -309,7 +319,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -342,9 +355,9 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks(), Ticks {
     caught = Exit.attempt(|| {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
           spin(1000)
           fail Boom
@@ -376,7 +389,7 @@ fn a_note_belongs_to_its_own_failure() {
     let Some(run) = run_ok(
         "task-notes-static",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -387,7 +400,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -412,9 +428,9 @@ fn spin(n: Int) -> () uses { Tick } {
   }
 }
 
-fn once() -> String uses { Async, Tick } {
+fn once() -> String uses { Async, Tick, Io } {
   caught = Exit.attempt(|| {
-    with tasks = Task.Group() {
+    with tasks = Tasks() {
       tasks.start(|| {
         spin(1000)
         fail Boom
@@ -431,7 +447,7 @@ fn once() -> String uses { Async, Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
+  with Tasks(), Ticks {
     dbg(once())
     dbg(once())
   }
@@ -459,7 +475,7 @@ fn attempt_does_not_catch_its_own_interruption() {
     let Some(run) = run_ok(
         "task-attempt-interrupt",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -468,7 +484,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -488,8 +507,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    with tasks = Task.Group() {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
       tasks.start(|| {
         Exit.attempt(|| spin(100000)) match {
           Success(_) -> dbg("attempt success")
@@ -516,7 +535,7 @@ fn body_failure_and_child_note() {
     let Some(run) = run_ok(
         "task-body-failure",
         r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -527,7 +546,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -547,8 +569,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    r = with tasks = Task.Group() {
+  with Tasks(), Ticks {
+    r = with tasks = Tasks() {
       tasks.start(|| {
         spin(1000)
         fail Boom
@@ -572,18 +594,21 @@ fn main() -> () uses { Async } {
 #[test]
 fn scheduler_order_is_deterministic() {
     let src = r##"
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
-fn step(n: Int, tag: String) -> Int uses { Tick } {
+fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
   if n == 0 {
     0
   } else {
@@ -599,16 +624,16 @@ fn step(n: Int, tag: String) -> Int uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Ticks {
-    total = with d = Deferred() {
-      with tasks = Task.Group() {
+  with Tasks(), Ticks {
+    total = with d = Queue(capacity: 1) {
+      with tasks = Tasks() {
         a = tasks.start(|| step(3000, "a"))
         b = tasks.start(|| step(2000, "b"))
         tasks.start(|| {
           step(1000, "c")
-          d.complete("done")
+          d.try_offer("done")
         })
-        dbg(d.await())
+        dbg(d.take() escape { QueueClosed -> panic("closed") })
         a.join() + b.join()
       }
     }
@@ -637,10 +662,10 @@ fn defects_do_not_trap() {
         (
             "task-trap-a",
             r##"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     h = tasks.start(|| panic("child defect"))
     h.join()
     ()
@@ -652,13 +677,13 @@ fn main() -> () uses { Async } {
         (
             "task-trap-b",
             r##"
-import Std.Task.{Task}
-import Std.Deferred.{Deferred}
+import Std.Task.{Task, Tasks}
+import Std.Queue.{Queue, QueueClosed}
 
 fn main() -> () uses { Async } {
-  with d = Deferred[Int]() {
-    with tasks = Task.Group() {
-      tasks.start(|| d.await())
+  with d = Queue[Int](capacity: 1) {
+    with tasks = Tasks() {
+      tasks.start(|| d.take() escape { QueueClosed -> panic("closed") })
       panic("body defect")
     }
   }

@@ -1,0 +1,60 @@
+# A wait inside a function of std is shown by the function the program called, not by what std is
+# made of. The order of the items of a with does not matter.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+fn show[E](name: String, exit: Exit[Int, E]) -> () {
+  exit match {
+    Success(n) -> print("#{name}: #{n}")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+## The tasks wait outside the with of `race`, so the with around it is the one exhausted.
+fn race() -> Int fails QueueClosed uses { Async, Io } {
+  with a = Queue[Int](capacity: 1), group = Tasks() {
+    _ = group.start(|| Task.race([|| a.take()]))
+    Task.race([|| a.take(), || a.take()])
+  }
+}
+
+## Waits for what no one gives: its with is exhausted, though it runs beside other tasks.
+fn idle() -> Int uses { Async, Io } {
+  with d = Queue[Int](capacity: 1) {
+    n = with Tasks() { 1 }
+    n + d.take() escape { QueueClosed -> panic("closed") }
+  }
+}
+
+## The with of `d` is inside the group of `all`, which passes its defect on.
+fn all() -> Int uses { Async, Io } {
+  Task.all([|| idle(), || 1]).length()
+}
+
+fn both() -> Int uses { Async, Io } {
+  with d = Queue[Int](capacity: 1) {
+    (a, _) = Task.both(|| d.take() escape { QueueClosed -> panic("closed") }, || 1)
+    a
+  }
+}
+
+## Two groups in one with: a task of `b` waits for one of `a`, and the with lists the tasks of both.
+fn nested() -> Int uses { Async, Io } {
+  with d = Queue[Int](capacity: 1), a = Tasks(), b = Tasks() {
+    t = a.start(|| d.take() escape { QueueClosed -> panic("closed") })
+    b.start(|| t.join()).join()
+  }
+}
+
+fn main() {
+  show("race", Exit.attempt(|| race()))
+  show("all", Exit.attempt(|| all()))
+  show("both", Exit.attempt(|| both()))
+  show("nested", Exit.attempt(|| nested()))
+}

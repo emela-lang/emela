@@ -2,7 +2,7 @@
 # `List.map(List.range(lo, hi), f)` must give what the hand-written loops give, in the same call
 # order, with the same failures and effects. Tests run this on JS and C (with the leak check) and
 # on WASM.
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.State.{State}
 
 const MAX = 2147483647
@@ -48,8 +48,8 @@ fn failing_fold(from: Int, to: Int) -> Int fails Missing {
   })
 }
 
-fn suspending_fold(from: Int, to: Int) -> Int {
-  with tasks = Task.Group() {
+fn suspending_fold(from: Int, to: Int) -> Int uses { Async } {
+  with tasks = Tasks() {
     List.fold(List.range(from, to), 0, |acc, x| tasks.start(|| acc + x).join())
   }
 }
@@ -93,8 +93,8 @@ fn failing_map(from: Int, to: Int) -> List[Int] fails Missing {
   })
 }
 
-fn suspending_map(from: Int, to: Int) -> List[Int] {
-  with tasks = Task.Group() {
+fn suspending_map(from: Int, to: Int) -> List[Int] uses { Async } {
+  with tasks = Tasks() {
     List.map(List.range(from, to), |x| tasks.start(|| x * 2).join())
   }
 }

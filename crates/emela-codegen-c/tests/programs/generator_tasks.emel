@@ -1,0 +1,76 @@
+## `Tasks` with `task.join()`, the combinators on Queue, and
+## `try_take` and `is_closed` of Queue (`[task.group]`, `[task.queue]`).
+
+import Std.Clock.{Clock, SystemClock}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+error Boom derive Show
+
+fn slow(name: String, ms: Int) -> String uses { Clock, Io } {
+  clock <- Clock
+  clock.sleep(ms)
+  print("end #{name}")
+  name
+}
+
+fn broken() -> String fails Boom uses { Clock, Io } {
+  slow("f", 1)
+  fail Boom
+}
+
+fn join_all[E, R](tasks: use Tasks[E, R], ts: List[Task[String]]) -> List[String] {
+  ts.map(|t| t.join())
+}
+
+fn main() -> () uses { Async, Io } {
+  with SystemClock { run() }
+}
+
+fn run() -> () uses { Clock, Io } {
+  # A task joins one of the group outside its own, and opens a group of its own.
+  with outer = Tasks() {
+    a = outer.start(|| slow("a", 20))
+    with tasks = Tasks() {
+      b = tasks.start(|| "#{a.join()}b")
+      c = tasks.start(|| with own = Tasks() { own.start(|| slow("c", 1)).join() })
+      print("#{List.append(join_all(tasks, [b, c]), join_all(outer, [a]))}")
+    }
+  }
+  print("race #{Task.race([|| slow("late", 2000), || slow("first", 5)])}")
+  print(
+    "timeout #{Task.timeout(5, || slow("never", 2000))} #{Task.timeout(2000, || slow("ok", 5))}",
+  )
+  print("both #{Task.both(|| slow("x", 10), || slow("y", 1))}")
+  print("all #{Task.all([|| slow("p", 5), || slow("q", 1)])}")
+  r = Task.race([|| slow("late", 2000), || broken()]) escape { Boom -> "boom" }
+  print("race #{r}")
+  # `close` as a stop signal: the worker looks at each step.
+  with stop = Queue(capacity: 1), tasks = Tasks() {
+    stop.try_offer("")
+    print("#{stop.try_take()} #{stop.try_take()} #{stop.is_closed()}")
+    worker = tasks.start(|| steps(stop, 0))
+    slow("stop", 20)
+    stop.close()
+    print("stopped #{worker.join() > 0} #{stop.is_closed()}")
+    print(stop.take() escape { QueueClosed -> "closed" })
+  }
+  with s = Semaphore(permits: 1) {
+    print("permits #{Task.map([3, 1], |n| Semaphore.with_permit(s, || slow("#{n}", n)))}")
+  }
+}
+
+fn steps(stop: use Queue[String], n: Int) -> Int uses { Clock, Io } {
+  if stop.is_closed() {
+    n
+  } else {
+    clock <- Clock
+    clock.sleep(1)
+    steps(stop, n + 1)
+  }
+}

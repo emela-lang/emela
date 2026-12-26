@@ -5,8 +5,8 @@
 //! keep that distinction, and read a value into a variable only where one is needed.
 
 use emela_core::{
-    BinOp, Builtin, Callee as CoreCallee, EffectId, Expr, FiberOp, FnType, Lit, Local, OpTy, Sig,
-    Type, TypeId,
+    BinOp, Builtin, Callee as CoreCallee, EffectId, Expr, FiberOp, FnType, KernelOp, Lit, Local,
+    OpTy, Sig, Type, TypeId,
 };
 
 use super::{Div, Lower, R, TMP, Val, ix};
@@ -334,7 +334,9 @@ impl<'s> Lower<'s> {
                 let shown = self.show(TypeId::STRING, v.op);
                 self.val(Some(shown), TypeId::STRING)
             }
-            Builtin::ShowNested => unreachable!("monomorphization replaces String.show_nested"),
+            Builtin::ShowNested => {
+                unreachable!("monomorphization replaces Rootstock.Repr.show_nested")
+            }
             Builtin::CellNew | Builtin::CellGet | Builtin::CellSet => {
                 // A cell is a container: its `()` contents keep a slot.
                 let args = self.slots(args)?;
@@ -537,18 +539,14 @@ impl<'s> Lower<'s> {
             first.get_or_insert(v.ty);
             ops.push(v.op.unwrap_or(Operand::Const(Const::Unit)));
         }
+        if let FiberOp::Kernel(KernelOp::Recast { ty }) = op {
+            return self.recast(ops.remove(0), first.unwrap_or(ty), ty);
+        }
         let ty = self.fiber_result(op, first);
-        // The `fails` of a scope and of `Cause.raise` over-approximates a set type argument that
+        // The `fails` of `Cause.raise` over-approximates a set type argument that
         // monomorphisation made empty. When their failure would leave a body that cannot fail,
         // the types say it cannot fail (the raised cause is then a `Cause[{}]`).
         let op = match op {
-            FiberOp::Scope {
-                fails: true,
-                background,
-            } if !self.fails && self.fail.is_empty() => FiberOp::Scope {
-                fails: false,
-                background,
-            },
             FiberOp::CauseRaise { fails: true } if !self.fails && self.fail.is_empty() => {
                 FiberOp::CauseRaise { fails: false }
             }
@@ -565,17 +563,33 @@ impl<'s> Lower<'s> {
         )
     }
 
+    /// The value `op` of the type `from` as one of the type `to`: boxed or unboxed if one of them is
+    /// held as a reference and the other is not.
+    fn recast(&mut self, op: Operand, from: TypeId, to: TypeId) -> R {
+        let v = match (self.repr(from), self.repr(to)) {
+            (_, Repr::Void) => return self.val(None, to),
+            // Nothing reads the value: any reference does.
+            (Repr::Void, _) => Val {
+                op: Some(Operand::Const(Const::String(String::new()))),
+                ty: TypeId::STRING,
+            },
+            _ => Val {
+                op: Some(op),
+                ty: from,
+            },
+        };
+        let value = self.must_var(&v, "a value");
+        let any = self.assign("a", TypeId::ANY, Value::Coerce(value));
+        let value = self.assign(TMP, to, Value::Coerce(any));
+        self.val(Some(Operand::Var(value)), to)
+    }
+
     /// The type of a concurrency operation (`Typer::fiber_result`). `first` is the type of its
     /// first argument.
     fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         let fn_ret = |l: &Self, t: TypeId| match l.ty(t) {
             Type::Fn(f) => f.ret,
-            Type::Never => TypeId::NEVER,
-            _ => TypeId::ANY,
-        };
-        let enum_arg = |l: &Self, t: TypeId| match l.ty(t) {
-            Type::Enum(_, args) => args.first().copied().unwrap_or(TypeId::ANY),
             Type::Never => TypeId::NEVER,
             _ => TypeId::ANY,
         };
@@ -587,29 +601,33 @@ impl<'s> Lower<'s> {
             l.intern(Type::Enum(exit, args))
         };
         match op {
-            FiberOp::Scope { .. } => fn_ret(self, first),
-            FiberOp::Fork | FiberOp::Deferred | FiberOp::Semaphore | FiberOp::Queue => TypeId::ANY,
-            FiberOp::Join | FiberOp::DeferredAwait => enum_arg(self, first),
-            FiberOp::Attempt { exit, .. } => {
-                let a = fn_ret(self, first);
-                exit_type(self, exit, a)
-            }
-            FiberOp::Acquire | FiberOp::Release | FiberOp::Close => TypeId::UNIT,
-            FiberOp::Complete | FiberOp::TryAcquire | FiberOp::Offer | FiberOp::TryOffer => {
-                TypeId::BOOL
-            }
-            FiberOp::Available | FiberOp::Size => TypeId::INT,
-            FiberOp::Poll | FiberOp::Take | FiberOp::QueuePoll => {
-                let a = enum_arg(self, first);
-                let option = self.sh.core.option_enum();
-                self.intern(Type::Enum(option, vec![a]))
-            }
             FiberOp::CauseKind { kind } => {
                 let args = vec![TypeId::UNIT; self.sh.core.enums[kind].params];
                 self.intern(Type::Enum(kind, args))
             }
             FiberOp::CauseToString => TypeId::STRING,
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Code => TypeId::ANY,
+                // For `Marks`, `first` is its second argument, `make`.
+                KernelOp::Launch | KernelOp::Marks => fn_ret(self, first),
+                KernelOp::Capture { exit, .. } => {
+                    let a = fn_ret(self, first);
+                    exit_type(self, exit, a)
+                }
+                KernelOp::Recast { ty } => ty,
+                KernelOp::Interruption { cause } => {
+                    self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
+                }
+                KernelOp::IsInterruption => TypeId::BOOL,
+                KernelOp::RunCode
+                | KernelOp::Stop
+                | KernelOp::Enter
+                | KernelOp::AddNote
+                | KernelOp::WhenDone
+                | KernelOp::Cancel
+                | KernelOp::Later => TypeId::UNIT,
+            },
         }
     }
 }

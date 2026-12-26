@@ -127,7 +127,7 @@ override any of them. The groups are split by meaning:
 | `emelaStructure` | `type` `enum` `error` `trait` | `Keyword` |
 | `emelaEffectDecl` | `effect` `handler` `layer` | `Keyword` |
 | `emelaEffect` | `use` `with` | `Statement` |
-| `emelaStorageClass` | `pub` `opaque` `suspend` | `Keyword` |
+| `emelaStorageClass` | `pub` `opaque` `suspend` `pure`（`fn` の前） | `Keyword` |
 | `emelaInclude` | `import` | `Include` |
 | `emelaConditional` | `if` `else` `match` | `Conditional` |
 | `emelaException` | `fail` `escape` | `Exception` |
@@ -135,7 +135,7 @@ override any of them. The groups are split by meaning:
 | `emelaSelf` | `self` `Self` | `Special` |
 | `emelaContextual` | `fails` `derive` `init` `release` in their positions | `Keyword` |
 | `emelaReserved` | `as` and the words reserved for the future (`let` `return` ...) | `Error` |
-| `emelaAnnotation` | `@external` `@test` `@intrinsic` `@internal` `@deprecated` | `PreProc` |
+| `emelaAnnotation` | `@external` `@test` `@intrinsic` `@deprecated` | `PreProc` |
 | `emelaComment` / `emelaDocComment` | `#` / `##` | `Comment` / `SpecialComment` |
 | `emelaString` / `emelaEscape` / `emelaInterpDelim` | `"..."` `"""` / `\n` `\u{...}` / `#{` `}` | `String` / `SpecialChar` / `Delimiter` |
 | `emelaNumber` / `emelaFloat` | `42` `0xFF` `0b1010` / `3.14` `1.0e9` | `Number` / `Float` |

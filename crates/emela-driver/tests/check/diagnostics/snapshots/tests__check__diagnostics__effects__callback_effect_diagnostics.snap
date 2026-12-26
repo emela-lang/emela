@@ -3,11 +3,11 @@ source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
 error[E5003]: effect `Greeter` cannot be in the `uses` of a callback: the host calls it without handlers
-    ╭─[ main.emel:13:16 ]
+    ╭─[ main.emel:13:21 ]
     │
- 13 │ fn declared(f: fn() -> () uses { Greeter }) -> () uses {}
-    │                ─────────────┬─────────────  
-    │                             ╰─────────────── 
+ 13 │ pure fn declared(f: fn() -> () uses { Greeter }) -> ()
+    │                     ─────────────┬─────────────  
+    │                                  ╰─────────────── 
 ────╯
    = help: capture the capability of a named item (`with g = H { ... }`) and call its operations
 

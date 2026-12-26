@@ -61,14 +61,15 @@ fn arg_count() -> Int uses { ProcessHost }
 fn arg_at(index: Int) -> String uses { ProcessHost }
 
 ## The arguments from `index` down to 0, prepended to `acc`. It calls external functions, so it
-## has External in R, which the operation of SystemArgs removes (`[effect.external]`).
+## has External and Io in R; the operation of SystemArgs removes External (`[effect.external]`).
 fn args_onto(index: Int, acc: List[String]) -> List[String]
-  uses { External, ProcessHost } {
+  uses { External, Io, ProcessHost } {
   if index < 0 { acc } else { args_onto(index - 1, [arg_at(index), ..acc]) }
 }
 
 ## The arguments given by the host: `argv[1]` and after on native, what the launcher of
 ## `emela run` passes on JS, and `get-arguments` without its first element on WASM. Has no state.
+## Requires Io and ProcessHost.
 pub handler SystemArgs: Args {
   fn get(index) {
     if index >= 0 && index < arg_count() { Some(arg_at(index)) } else { None }
@@ -110,8 +111,8 @@ fn take_text() -> Int uses { ProcessHost }
 fn taken() -> String uses { ProcessHost }
 
 ## Waits for a line and takes it until the take is not 4, and turns the result into what
-## `read_line` returns. It calls external functions, so it has External in R, which the
-## operation of SystemStdin removes (`[effect.external]`).
+## `read_line` returns. It calls external functions, so it has External and Io in R; the
+## operation of SystemStdin removes External (`[effect.external]`).
 fn next_line() -> Option[String]
   fails InvalidInput | StdinFailure
   uses { Async, External, ProcessHost } {
@@ -140,15 +141,15 @@ fn rest_text() -> String
 
 ## The standard input of the process (JS `process.stdin`, file descriptor 0 on native). The host
 ## starts reading only when an operation first waits, and does not keep the program running while
-## no operation waits. Requires Async. Has no state.
+## no operation waits. Requires Async, Io and ProcessHost. Has no state.
 pub handler SystemStdin: Stdin {
-  suspend fn read_line(resume) {
+  fn read_line() {
     line = next_line()
-    resume(line)
+    line
   }
-  suspend fn read_text(resume) {
+  fn read_text() {
     text = rest_text()
-    resume(text)
+    text
   }
 }
 
@@ -158,7 +159,7 @@ pub handler SystemStdin: Stdin {
 pub type StdinLines(lines: List[String])
   derive Eq, Show
 
-## The test handler. It keeps the lines in `State[StdinLines]` and resumes at once, so use it
+## The test handler. It keeps the lines in `State[StdinLines]` and returns at once, so use it
 ## inside `State.run`:
 ##
 ## ```emela
@@ -173,22 +174,22 @@ pub type StdinLines(lines: List[String])
 ## `read_line` removes the first line and returns it, or `None` when no line is left. `read_text`
 ## returns the lines left joined with `\n` and leaves none. It never fails.
 pub handler TestStdin: Stdin {
-  suspend fn read_line(resume) {
+  fn read_line() {
     st <- State[StdinLines]
     StdinLines(lines:) = st.get()
     lines match {
-      [] -> resume(None)
+      [] -> None
       [line, ..rest] -> {
         st.set(StdinLines(lines: rest))
-        resume(Some(line))
+        Some(line)
       }
     }
   }
-  suspend fn read_text(resume) {
+  fn read_text() {
     st <- State[StdinLines]
     StdinLines(lines:) = st.get()
     st.set(StdinLines(lines: []))
-    resume(String.join(lines, "\n"))
+    String.join(lines, "\n")
   }
 }
 
@@ -226,14 +227,14 @@ fn write_stdout(text: String) -> () uses { ProcessHost }
 fn write_stderr(text: String) -> () uses { ProcessHost }
 
 ## The standard output of the process: file descriptor 1, written synchronously, on JS, `stdout`
-## on native, and `wasi:cli/stdout` on WASM. Has no state.
+## on native, and `wasi:cli/stdout` on WASM. Has no state. Requires Io and ProcessHost.
 pub handler SystemStdout: Stdout {
   fn print(text) { write_stdout(text) }
   fn print_line(text) { write_stdout("#{text}\n") }
 }
 
 ## The standard error of the process: file descriptor 2, written synchronously, on JS, `stderr`
-## on native, and `wasi:cli/stderr` on WASM. Has no state.
+## on native, and `wasi:cli/stderr` on WASM. Has no state. Requires Io and ProcessHost.
 pub handler SystemStderr: Stderr {
   fn print(text) { write_stderr(text) }
   fn print_line(text) { write_stderr("#{text}\n") }
@@ -281,8 +282,8 @@ fn append_stderr(text: String) -> () uses { State[StderrText] } {
 # ---- Process ----
 
 ## Platform and the System handlers that need a process: the arguments, the standard streams, the
-## environment variables, the file system and TCP. Requires Async and ProcessHost (`[effect.host]`),
-## which `main`, tests and `Http.serve` are given. A program that uses none of these writes
+## environment variables, the file system and TCP. Requires Async, Io and ProcessHost
+## (`[effect.host]`), which `main`, tests and `Http.serve` are given. A program that uses none of these writes
 ## `with Platform() { ... }` instead.
 pub layer Process {
   Platform()
@@ -339,7 +340,7 @@ pub const EXIT_FAILURE: ExitCode = exit_code(1)
 @external(js, "./process.mjs", "setExitCode")
 @external(c, "./process.c", "emela_process_set_exit_code")
 @external(wasm, "wasi:cli/exit@0.3.0", "exit-with-code")
-fn set_exit_code(code: Int) -> () uses {}
+fn set_exit_code(code: Int) -> ()
 
 ## 0 is how a program ends anyway, so only another code goes to the host.
 fn exit_with(code: ExitCode) -> () {

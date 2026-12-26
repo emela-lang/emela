@@ -73,3 +73,8 @@ pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'s
 /// The namespace of the bundled std modules (`Std.Console`, spec 15.2). `std.emel` and `std/`
 /// cannot be placed directly under the source root (spec 4.1).
 pub const STD: &str = "Std";
+
+/// The namespace of the bundled modules that only the bundled core and std can import
+/// (`Rootstock.Runtime`, `[lib.layers]`). `rootstock.emel` and `rootstock/` cannot be placed
+/// directly under the source root (`[module.name]`).
+pub const ROOTSTOCK: &str = "Rootstock";

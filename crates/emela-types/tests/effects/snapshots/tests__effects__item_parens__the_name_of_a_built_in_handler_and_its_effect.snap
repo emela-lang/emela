@@ -1,30 +1,32 @@
 ---
 source: crates/emela-types/tests/effects/item_parens.rs
-expression: "render_effects(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\n\nfn wait(d: use Deferred[Int]) -> Int { d.await() }\n\nfn by_effect() uses { Deferred[Int] } {\n  d <- Deferred[Int]\n  d.complete(1)\n}\n\nfn opened() {\n  with d = Deferred(), q = Queue(capacity: 1) {\n    d.complete(1)\n    q.offer(wait(d))\n  }\n}\n\nfn opened_by_name() {\n  with Deferred[Int]() { by_effect() }\n}\n\nfn deprecated() {\n  with d = Deferred {\n    d.complete(1)\n    wait(d)\n  }\n}\n\nfn missing() {\n  with q = Queue { q.offer(1) }\n}\n\"#)"
+expression: "render_effects(r#\"\nimport Std.Queue.{Queue}\nimport Std.Task.{Tasks}\n\nfn wait(tasks: use Tasks[{}, {}]) -> Int { tasks.start(|| 1).join() }\n\nfn by_effect() uses { Tasks[{}, {}] } {\n  tasks <- Tasks[{}, {}]\n  tasks.start(|| 1).join()\n}\n\nfn opened() {\n  with tasks = Tasks(), q = Queue(capacity: 1) {\n    q.offer(wait(tasks))\n  }\n}\n\nfn opened_by_name() {\n  with Tasks() { by_effect() }\n}\n\nfn deprecated() {\n  with tasks = Tasks { wait(tasks) }\n}\n\nfn missing() {\n  with q = Queue { q.offer(1) }\n}\n\"#)"
 ---
-wait: fn(use Deferred[Int]) -> Int uses { d }
-by_effect: fn() -> Bool uses { Deferred[Int] }
+wait: fn(use Tasks[{}, {}]) -> Int uses { tasks }
+by_effect: fn() -> Int uses { Tasks[{}, {}] }
 opened: fn() -> () fails QueueClosed
-opened_by_name: fn() -> Bool
+opened_by_name: fn() -> Int
 deprecated: fn() -> Int
 missing: fn() -> () fails QueueClosed
-`Deferred` ItemWithoutParens { name: "Deferred" }
+`Tasks` ItemWithoutParens { name: "Tasks" }
 `Queue` MissingInitArgs { handler: "Queue", params: ["capacity"] }
 --- R
-{ d.await() }: '0
-d.await(): '0
-{   d <- Deferred[Int]   d.complete(1) }: Deferred[Int]
-d.complete(1): Deferred[Int]
-d.complete: Deferred[Int]
-d: Deferred[Int]
-{     d.complete(1)     q.offer(wait(d))   }: { d, q }
-d.complete(1): d
-q.offer(wait(d)): { d, q }
-wait(d): d
-{ by_effect() }: Deferred[Int]
-by_effect(): Deferred[Int]
-{     d.complete(1)     wait(d)   }: d
-d.complete(1): d
-wait(d): d
+{ tasks.start(|| 1).join() }: '0
+tasks.start(|| 1).join(): '0
+tasks.start(|| 1).join: '0
+tasks.start(|| 1): '0
+{   tasks <- Tasks[{}, {}]   tasks.start(|| 1).join() }: Tasks[{}, {}]
+tasks.start(|| 1).join(): Tasks[{}, {}]
+tasks.start(|| 1).join: Tasks[{}, {}]
+tasks.start(|| 1): Tasks[{}, {}]
+tasks.start: Tasks[{}, {}]
+tasks: Tasks[{}, {}]
+{     q.offer(wait(tasks))   }: { tasks, q }
+q.offer(wait(tasks)): { tasks, q }
+wait(tasks): tasks
+{ by_effect() }: Tasks[{}, {}]
+by_effect(): Tasks[{}, {}]
+{ wait(tasks) }: tasks
+wait(tasks): tasks
 { q.offer(1) }: q
 q.offer(1): q

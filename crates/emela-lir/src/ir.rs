@@ -61,8 +61,8 @@ pub enum Stage {
     DefectsExplicit,
     /// Suspending functions made resumable state machines: every value of a suspending function
     /// that may come back suspended has an `on_suspend` edge ([`Suspend`]) that saves the
-    /// variables still needed into a heap frame, and fairness yields ([`RuntimeOp::Yield`],
-    /// [`RuntimeOp::YieldPerform`]) come before suspending calls.
+    /// variables still needed into a heap frame, and a
+    /// [`RuntimeOp::Point`] comes before each call of a `suspend fn` operation.
     StateMachines,
     /// Reference counts explicit: [`Stmt::Dup`] and [`Stmt::Drop`] make every owned reference be
     /// consumed exactly once on every path (see `heap::rc` for who owns what).
@@ -379,8 +379,7 @@ impl Stmt {
 /// The suspension edge of a value in a suspending function (Heap IR, from
 /// [`Stage::StateMachines`]): a resume point of the function's state machine.
 ///
-/// The value (a suspending call, a waiting concurrency operation or a fairness yield) either comes
-/// back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
+/// The value (a suspending call or a waiting concurrency operation) either comes back as usual (fast path: nothing is allocated, the variables stay in locals), or comes back
 /// suspended. Then a frame of the function is allocated with `state` and the `saved` variables
 /// (moved into it), pushed onto the continuation being captured, and the function returns
 /// (suspended) to its caller, which does the same up to the runtime's driver loop. When the
@@ -755,10 +754,10 @@ pub enum RuntimeOp {
     Concat,
     /// `(String) -> ()`: writes the line to stderr (`dbg`).
     DebugPrint,
-    /// `(handler, String) -> ()`: marks the handler value released, so that each of its operations
-    /// is the defect `handler <name> was used after release` from then on (spec 8.6). The string
-    /// is the handler's name.
-    Retire,
+    /// `(String) -> ()`: the cleanup it begins is the release of the handler with that name. Only
+    /// before the defect paths are explicit, which turns the ends of the release into
+    /// [`RuntimeOp::Released`], [`RuntimeOp::ReleaseFailed`] and [`RuntimeOp::ReleaseRaised`].
+    Release,
     /// `(String) -> ()`: makes the message the pending defect. If a defect is already pending (a
     /// release failing while unwinding, spec 14.4), the message becomes a note of it instead.
     /// Heap IR; a [`Term::Unwind`] (through the cleanups) follows.
@@ -777,16 +776,23 @@ pub enum RuntimeOp {
     /// `() -> ()`: marks the start of a release that may suspend: the current fiber is not
     /// interrupted until [`RuntimeOp::Unhold`] (spec 11.4).
     Hold,
-    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`].
+    /// `() -> ()`: the end of a release started with [`RuntimeOp::Hold`], unless it is
+    /// [`RuntimeOp::Released`].
     Unhold,
-    /// `() -> ()`: a fairness yield before a suspending call (spec 11.1). Spends one unit of the
-    /// running fiber's budget; when it runs out, the fiber suspends and goes to the end of the
-    /// queue (and a pending interruption is delivered instead, as a defect). Heap IR, in
-    /// suspending functions only.
-    Yield,
-    /// `() -> ()`: [`RuntimeOp::Yield`] before a call of a `suspend fn` operation, which also
-    /// delivers a pending interruption (spec 11.4: the call is a suspension point). Heap IR.
-    YieldPerform,
+    /// `(ref, String) -> ()`: the end of a release started with [`RuntimeOp::Hold`] that ran with the
+    /// defect `ref` taken out (`[dyn.inside]`). The string is the handler's name. Heap IR.
+    Released,
+    /// `(ref, String) -> ()`: the pending defect is that of the release of the handler with that
+    /// name, which ran with the defect `ref` taken out. Leaves the one the with ends with pending
+    /// (spec 14.4). Consumes the first argument. Heap IR.
+    ReleaseFailed,
+    /// `(String) -> ()`: [`RuntimeOp::ReleaseFailed`] for a release that ran after a value or an
+    /// error. Heap IR.
+    ReleaseRaised,
+    /// `() -> ()`: a call of a `suspend fn` operation follows, where a pending interruption takes
+    /// effect (`[task.interrupt]`): it is delivered as a defect. The task does not stop here. Heap
+    /// IR, in suspending functions only.
+    Point,
     /// `(Array[A]) -> Array[A]`: the same array, held by the result alone: the argument itself when
     /// nothing else holds it, and a copy otherwise. Consumes the argument. What
     /// [`array_loops`](crate::opt::array_loops) puts in front of a loop that writes the array in
@@ -804,15 +810,17 @@ impl RuntimeOp {
             RuntimeOp::ShowString => "show_string",
             RuntimeOp::Concat => "concat",
             RuntimeOp::DebugPrint => "debug_print",
-            RuntimeOp::Retire => "retire",
+            RuntimeOp::Release => "release",
             RuntimeOp::Defect => "defect",
             RuntimeOp::DefectAt => "defect_at",
             RuntimeOp::DefectTake => "defect_take",
             RuntimeOp::DefectResume => "defect_resume",
             RuntimeOp::Hold => "hold",
             RuntimeOp::Unhold => "unhold",
-            RuntimeOp::Yield => "yield",
-            RuntimeOp::YieldPerform => "yield_perform",
+            RuntimeOp::Released => "released",
+            RuntimeOp::ReleaseFailed => "release_failed",
+            RuntimeOp::ReleaseRaised => "release_raised",
+            RuntimeOp::Point => "point",
             RuntimeOp::ArrayOwn => "array_own",
             RuntimeOp::ArrayNew => "array_new",
         }
@@ -825,14 +833,17 @@ impl RuntimeOp {
             RuntimeOp::ShowString => (&[Repr::Ref], Repr::Ref),
             RuntimeOp::Concat => return None,
             RuntimeOp::DebugPrint => (&[Repr::Ref], Repr::Void),
-            RuntimeOp::Retire | RuntimeOp::DefectAt => (&[Repr::Ref, Repr::Ref], Repr::Void),
-            RuntimeOp::Defect | RuntimeOp::DefectResume => (&[Repr::Ref], Repr::Void),
-            RuntimeOp::DefectTake => (&[], Repr::Ref),
             RuntimeOp::ArrayOwn => (&[Repr::Ref], Repr::Ref),
             RuntimeOp::ArrayNew => (&[Repr::I32, Repr::I32], Repr::Ref),
-            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Yield | RuntimeOp::YieldPerform => {
-                (&[], Repr::Void)
+            RuntimeOp::DefectAt | RuntimeOp::Released | RuntimeOp::ReleaseFailed => {
+                (&[Repr::Ref, Repr::Ref], Repr::Void)
             }
+            RuntimeOp::Defect
+            | RuntimeOp::DefectResume
+            | RuntimeOp::Release
+            | RuntimeOp::ReleaseRaised => (&[Repr::Ref], Repr::Void),
+            RuntimeOp::DefectTake => (&[], Repr::Ref),
+            RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Point => (&[], Repr::Void),
         })
     }
 }

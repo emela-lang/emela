@@ -8,9 +8,8 @@
 //! `emela:runtime/filesystem@0.1.0`, a runtime label rather than a WIT interface: one operation
 //! takes several `wasi:filesystem` calls, which the runtime imports itself. The entry adapter of
 //! `Std.Http` names `emela:runtime/http@0.1.0` the same way, over `wasi:http/types`, and the registry
-//! of `Std.Tcp` names `emela:runtime/tcp@0.1.0`, which imports nothing. The TestClock's
-//! `when-stalled` is a scheduler hook of the runtime rather than a WIT import, and is recognized
-//! the same way. [`classify`] recognizes them by their IR name, never by the module/name pair,
+//! of `Std.Tcp` names `emela:runtime/tcp@0.1.0`, which imports nothing.
+//! [`classify`] recognizes them by their IR name, never by the module/name pair,
 //! so a program that names the same WASI function stays an unsupported external in
 //! `check/external.rs`.
 
@@ -46,8 +45,6 @@ pub(crate) enum StdHost {
     ClockNow,
     /// `Std.Clock.sleep` on `SystemClock`: waits through the host's monotonic clock.
     ClockSleep,
-    /// `Std.Clock.sleep` on `TestClock`: waits until the run stalls, without a host timer.
-    ClockWhenStalled,
     /// `Std.FileSystem.read_text`: the text of a file.
     FsReadText,
     /// `Std.FileSystem.write_text`: replaces the text of a file.
@@ -122,7 +119,6 @@ impl StdHost {
             StdHost::RandomFloat => "random_float",
             StdHost::ClockNow => "clock_now",
             StdHost::ClockSleep => "sleep_start",
-            StdHost::ClockWhenStalled => "clock_when_stalled",
             StdHost::FsReadText => "fs_read_text",
             StdHost::FsWriteText => "fs_write_text",
             StdHost::FsAppendText => "fs_append_text",
@@ -177,11 +173,7 @@ impl StdHost {
         matches!(self, StdHost::ClockNow)
     }
 
-    pub(crate) fn is_sleep(self) -> bool {
-        matches!(self, StdHost::ClockSleep | StdHost::ClockWhenStalled)
-    }
-
-    /// Whether the host needs the real monotonic clock import (not the TestClock hook).
+    /// Whether the host needs the monotonic clock.
     pub(crate) fn is_monotonic(self) -> bool {
         matches!(self, StdHost::ClockSleep)
     }
@@ -248,7 +240,6 @@ const STD_HOSTS: &[(&str, StdHost)] = &[
     ("Std.Random.random_float", StdHost::RandomFloat),
     ("Std.Clock.now_milliseconds", StdHost::ClockNow),
     ("Std.Clock.sleep_milliseconds", StdHost::ClockSleep),
-    ("Std.Clock.when_stalled", StdHost::ClockWhenStalled),
     ("Std.FileSystem.host_read_text", StdHost::FsReadText),
     ("Std.FileSystem.host_write_text", StdHost::FsWriteText),
     ("Std.FileSystem.host_append_text", StdHost::FsAppendText),

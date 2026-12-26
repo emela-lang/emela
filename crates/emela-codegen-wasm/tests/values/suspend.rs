@@ -13,14 +13,13 @@
 //!
 //! Two results stay boxed, and the tests assert the boxed form byte for byte:
 //!
-//! - a result of more than one leaf of a suspending function or of a call that may suspend, and
-//!   every suspending operation's result. The runtime's resume channel carries one `i64` word
-//!   selected by representation (`out_mode`/`out_word` for a function, `perform_new`/`perform_end`
-//!   and the `resume_<repr>` thunk for an operation); a one-leaf function result is that word.
-//! - a record passed to a fiber operation. Its thunk (`runtime::fiber::thunk`) is chosen by
-//!   representation and carries one result word, so the type of the function value and its result
-//!   stay boxed. So do those of a function passed to `start` of a task group, whose one
-//!   implementation takes the result of every task function as a reference.
+//! - a result of more than one leaf of a suspending function, of a suspending operation or of a call
+//!   that may suspend. The runtime resumes a frame with one `i64` word and gets one back; a one-leaf
+//!   function result is that word.
+//! - a record passed to a fiber operation. The runtime calls it (`runtime::kernel`) and carries
+//!   one result word, so the type of the function value and its result stay boxed. So do those of a
+//!   function passed to `start` of a task group, whose one implementation takes the result of every
+//!   task function as a reference.
 //!
 //! The option is on by default since E1 step 6; every test here also builds the boxed form
 //! explicitly, so the boxed path stays exercised.
@@ -209,8 +208,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(2)
+  fn wait() {
+    2
   }
 }
 
@@ -313,8 +312,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(1)
+  fn wait() {
+    1
   }
 }
 
@@ -386,8 +385,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(3)
+  fn wait() {
+    3
   }
 }
 
@@ -402,7 +401,7 @@ fn local() -> Int uses { Wait } {
   p.x + p.y + n
 }
 
-fn mixed(m: Mix) -> Int uses { Wait } {
+fn mixed(m: Mix) -> Int uses { Wait, Io } {
   n = (use Wait).wait()
   dbg(m.f)
   m.n + Int64.to_int(m.big) + n
@@ -512,6 +511,8 @@ fn a_frame_saved_at_a_real_suspension_restores_its_leaves() {
 /// A continuation dropped while suspended: the saved record's leaves own nothing, so freeing the
 /// frame runs no release and leaks nothing; the `with` releases still run in order.
 const DROPPED_CONTINUATION: &str = r#"
+import Std.Queue.{Queue, QueueClosed}
+
 type Point(x: Int, y: Int)
 
 effect Wait {
@@ -519,9 +520,9 @@ effect Wait {
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) {
-    dbg("not resuming")
-    ()
+  fn wait() {
+    dbg("waiting")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -542,7 +543,7 @@ fn waits(p: Point) -> Int uses { Wait } {
 
 fn main() -> () uses { Async } {
   with Res() {
-    with Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("never #{waits(Point(x: 3, y: 4))}")
     }
     dbg("after with")
@@ -558,35 +559,38 @@ fn a_dropped_continuation_releases_a_saved_record() {
     let Some(_) = wasmtime() else { return };
     let a = run_bytes(&out_dir("suspend-dropped-off"), &off);
     let b = run_bytes(&out_dir("suspend-dropped-on"), &on);
-    assert_eq!(a.code, 130, "{}", a.stderr);
-    assert_eq!(b.code, 130, "{}", b.stderr);
+    assert_eq!(a.code, 101, "{}", a.stderr);
+    assert_eq!(b.code, 101, "{}", b.stderr);
     assert_eq!(
         (&a.stdout, &a.stderr),
         (&b.stdout, &b.stderr),
         "the by-value form changed the unwinding"
     );
-    assert_eq!(b.stderr, "\"not resuming\"\n\"release res\"\ninterrupted\n");
+    assert_eq!(
+        b.stderr,
+        "\"waiting\"\n\"release res\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
+    );
 }
 
 /// The ABI of a suspending effect operation. The implementation is a closure of the operation's
-/// function type, so a record parameter flattens there too; the result stays boxed because it comes
-/// back through `perform_new`/`perform_end` as one word.
+/// function type, so a record parameter flattens there too; a result of more than one leaf stays boxed because
+/// it comes back to a suspended caller as one word.
 const SUSPENDING_OPERATION: &str = r#"
-type Point(x: Int, y: Int)
+type Point(x: Float, y: Float)
 
 effect Ask {
-  suspend fn ask(p: Point) -> Int
+  suspend fn ask(p: Point) -> Float
 }
 
 handler Asker: Ask {
-  suspend fn ask(p, resume) {
-    resume(p.x + p.y)
+  fn ask(p) {
+    p.x + p.y
   }
 }
 
 fn main() -> () uses { Async } {
   with Asker {
-    dbg((use Ask).ask(Point(x: 1, y: 3)))
+    dbg((use Ask).ask(Point(x: 1.0, y: 3.0)))
     ()
   }
 }
@@ -597,30 +601,27 @@ fn a_suspending_operation_flattens_its_parameters() {
     let (off, on) = compile_pair("suspend-operation", SUSPENDING_OPERATION);
     assert_ne!(off, on, "the option must flatten the operation's parameter");
 
-    // The implementation closure is called with the handler, the two leaves and the resume
-    // function, and returns nothing (the value comes from the resume).
-    let expected = (
-        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
-        [ValType::I32; 0],
-    );
+    // The implementation closure is called with the handler and the two leaves, and returns the
+    // value. The scheduler has no operation with this signature.
+    let expected = ([ValType::I32, ValType::F64, ValType::F64], [ValType::F64]);
     let off_module = module(&off);
     let on_module = module(&on);
     assert!(
         !off_module
             .indirect
             .iter()
-            .any(|s| s.params == expected.0 && s.results.is_empty()),
-        "the boxed operation call is the handler, one reference and the resume function"
+            .any(|s| s.params == expected.0 && s.results == expected.1),
+        "the boxed operation call is the handler and one reference"
     );
     assert!(
         on_module
             .indirect
             .iter()
-            .any(|s| s.params == expected.0 && s.results.is_empty()),
-        "the operation is called with the handler, the leaves and the resume function: {:?}",
+            .any(|s| s.params == expected.0 && s.results == expected.1),
+        "the operation is called with the handler and the leaves: {:?}",
         on_module.indirect
     );
-    same_output("suspend-operation", &off, &on, "", "4\n");
+    same_output("suspend-operation", &off, &on, "", "4.0\n");
 }
 
 /// A suspending operation whose implementation itself suspends: the record parameter flattens into
@@ -637,9 +638,9 @@ effect Slow {
 }
 
 handler Slowpoke: Slow {
-  suspend fn slow(p, resume) {
+  fn slow(p) {
     (use Clock).sleep(10)
-    resume(p.x + p.y)
+    p.x + p.y
   }
 }
 
@@ -661,13 +662,15 @@ fn a_suspending_operation_implementation_saves_its_record() {
         off, on,
         "the option must flatten the implementation's record"
     );
-    // The implementation closure takes its environment (the handler), the record's two leaves and
-    // the resume function, and returns nothing.
+    // The implementation closure takes its environment (the handler), and the record's two
+    // leaves, and returns the value.
     let on_module = module(&on);
     assert!(
-        on_module.indirect.iter().any(|s| s.params
-            == [ValType::I32, ValType::I32, ValType::I32, ValType::I32]
-            && s.results.is_empty()),
+        on_module
+            .indirect
+            .iter()
+            .any(|s| s.params == [ValType::I32, ValType::I32, ValType::I32]
+                && s.results == [ValType::I32]),
         "the implementation is called with the record's leaves: {:?}",
         on_module.indirect
     );
@@ -684,8 +687,8 @@ effect Ask {
 }
 
 handler Asker: Ask {
-  suspend fn ask(p, resume) {
-    resume(Point(x: p.x + 1, y: p.y + 2))
+  fn ask(p) {
+    Point(x: p.x + 1, y: p.y + 2)
   }
 }
 
@@ -746,14 +749,14 @@ fn a_fiber_attempt_record_result_stays_boxed() {
 /// `start` of a task group has one implementation, which calls every task function as one that
 /// returns a reference. No join reads these results.
 const START: &str = r#"
-import Std.Task.{Task}
+import Std.Task.{Tasks}
 
 type Point(x: Int, y: Int)
 
 type Meter(v: Float)
 
 fn main() -> () uses { Async } {
-  with tasks = Task.Group() {
+  with tasks = Tasks() {
     tasks.start(|| Point(x: 1, y: 2))
     tasks.start(|| Meter(v: 1.5))
     dbg(tasks.start(|| 3).join())
@@ -787,8 +790,8 @@ effect Wait {
 }
 
 handler Waiter: Wait {
-  suspend fn wait(resume) {
-    resume(1)
+  fn wait() {
+    1
   }
 }
 

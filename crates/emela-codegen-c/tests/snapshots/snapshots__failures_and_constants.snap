@@ -108,6 +108,8 @@ static em_ref e3_name_Missing(em_ref v0) {
   return ((em_ref)&em_s3);
 }
 
+const em_scheduler *const em_sched = NULL;
+
 static void em_cleanup(void) {
 }
 
@@ -120,6 +122,6 @@ static em_word e0_main_entry(void) {
 
 int main(int argc, char **argv) {
   em_start(argc, argv);
-  em_run(e0_main_entry, EM_REPR_VOID);
+  em_run(e0_main_entry, EM_REPR_VOID, false);
   return em_exit(em_cleanup);
 }

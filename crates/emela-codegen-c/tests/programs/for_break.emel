@@ -1,0 +1,172 @@
+# `for` is an expression of type `()`, and `break` leaves it through every `escape` (`[fn.loop]`): it is
+# not an error, so an arm `_` does not catch it.
+import Std.Exit
+import Std.Exit.{Failure, Success}
+import Std.Generator.{Done, Generator, Yielded}
+import Std.Seq
+
+error Odd(value: Int)
+
+error Big derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Says(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { say("released #{self.name}") }
+}
+
+fn say(s: String) -> () uses { Io } {
+  dbg(s)
+  ()
+}
+
+## Fails with an odd number.
+fn even(x: Int) -> Int fails Odd | Big {
+  if x > 100 { fail Big }
+  if x % 2 == 1 { fail Odd(x) }
+  x
+}
+
+fn wildcard() -> () uses { Io } {
+  for x <- Seq.from_list([1, 2, 3, 4]) {
+    y = {
+      if x == 3 { break }
+      even(x)
+    } escape {
+      _ -> -1
+    }
+    say("wildcard #{x} #{y}")
+  }
+}
+
+## The arms above `_` are tried first, and an arm can leave the `for` too.
+fn arms() -> () uses { Io } {
+  for x <- Seq.from_list([1, 2, 101, 4]) {
+    y = {
+      if x == 4 { break }
+      even(x)
+    } escape {
+      Odd(n) -> n * 10
+      _ -> {
+        say("leaves at #{x}")
+        break
+      }
+    }
+    say("arms #{x} #{y}")
+  }
+}
+
+## Through two of them, a loop, a with and its release.
+fn deep() -> () uses { Io } {
+  for x <- Seq.from_list([1, 2, 3]) {
+    with Says("deep #{x}") {
+      {
+        {
+          loop go(i: 0) {
+            if i == 2 && x == 2 { break }
+            if i < 3 { go(i + 1) } else { even(x) }
+          }
+        } escape {
+          Odd(n) -> even(n + 1)
+          _      -> 0
+        }
+      } escape {
+        _ -> 0
+      }
+      say("deep goes on")
+    }
+  }
+}
+
+## The inner `break` leaves the inner `for`, and an escape outside a `for` sees no `break`.
+fn nested() -> () uses { Io } {
+  for x <- Seq.from_list([1, 2]) {
+    {
+      for y <- Seq.from_list([1, 2, 3]) {
+        if y == 2 { break }
+        say("nested #{x} #{y}")
+      }
+      say("inner ended")
+      if x == 1 { even(1) } else { 0 }
+    } escape {
+      _ -> 0
+    }
+  }
+}
+
+fn attempted() -> () uses { Io } {
+  Exit.attempt(
+    || for x <- Seq.from_list([1, 2]) {
+      {
+        if x == 2 { break }
+        even(x)
+      } escape {
+        _ -> 0
+      }
+    },
+  ) match {
+    Success(_) -> say("attempted")
+    Failure(_) -> say("not reached")
+  }
+}
+
+## A `for` on the right of a binding, in an arm, in a branch, and on the right side of another.
+fn places(n: Option[Int]) -> () uses { Io } {
+  unit = for x <- Seq.from_list([1]) { say("binding #{x}") }
+  assert unit == ()
+  n match {
+    Some(n) -> for x <- Seq.from_list([n, n + 1]) { say("arm #{x}") }
+    None    -> ()
+  }
+  if n == None { for x <- Seq.from_list([5]) { say("branch #{x}") } } else { () }
+  for x <- |out| for y <- Seq.from_list([1, 2]) { out.yield(y * 10) } { say("source #{x}") }
+}
+
+fn steps() -> () uses { Io } {
+  with g = Generator(|out, _: ()| {
+    out.yield(1)
+    "end"
+  }) {
+    first = g.next(())
+    assert first == Yielded(1)
+    last = g.next(())
+    assert last != first && last == Done("end")
+    dbg((first, last))
+    ()
+  }
+}
+
+effect Total {
+  fn total(xs: List[Int]) -> Int
+}
+
+handler Summed: Total {
+  fn total(xs) {
+    show(xs)
+    xs.fold(from: 0, f: |a, b| a + b)
+  }
+}
+
+## A fn operation that does not wait calls a function with a `for`.
+fn show(xs: List[Int]) -> () uses { Io } {
+  for x <- Seq.from_list(xs) { say("total of #{x}") }
+}
+
+fn main() {
+  wildcard()
+  arms()
+  deep()
+  nested()
+  attempted()
+  places(Some(3))
+  places(None)
+  steps()
+  with Summed {
+    t <- Total
+    say("#{t.total([1, 2])}")
+  }
+}

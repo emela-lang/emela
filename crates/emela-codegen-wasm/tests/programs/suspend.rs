@@ -1,9 +1,8 @@
 //! Suspending programs: in-place resumes, the values `resume` carries, a dropped continuation
 //! and a second resume (spec 8.4, 8.7, 14.5). Skipped without `wasmtime`.
 //!
-//! Fibers are not implemented yet; the only host that resumes a continuation later is
-//! `Std.Clock.sleep` (see `tests/wasi/clock.rs`). A continuation that nothing can resume is unwound as
-//! interrupted, which runs its `with` releases.
+//! The only host that resumes a continuation later is `Std.Clock.sleep` (see `tests/wasi/clock.rs`). A
+//! continuation that nothing can resume is unwound by an exhaustion, which runs its `with` releases.
 
 use crate::common;
 
@@ -29,8 +28,8 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) {
-    resume(3)
+  fn tick() {
+    3
   }
 }
 
@@ -70,11 +69,11 @@ effect Values {
 }
 
 handler Resumes: Values {
-  suspend fn int(resume) { resume(41) }
-  suspend fn long(resume) { resume(Int64.from_int(42)) }
-  suspend fn float(resume) { resume(1.5) }
-  suspend fn text(resume) { resume("ok") }
-  suspend fn unit(resume) { resume(()) }
+  fn int() { 41 }
+  fn long() { Int64.from_int(42) }
+  fn float() { 1.5 }
+  fn text() { "ok" }
+  fn unit() { () }
 }
 
 fn main() -> () uses { Async } {
@@ -97,25 +96,27 @@ fn main() -> () uses { Async } {
 }
 
 #[test]
-fn a_dropped_continuation_in_a_non_suspending_function_is_interrupted() {
-    // Nothing can resume it (spec 8.7): the continuation unwinds at once as interrupted and the
-    // handler releases run (spec 14.5).
+fn a_dropped_continuation_in_a_non_suspending_function_is_exhausted() {
+    // Nothing can resume it (spec 8.7): the with of the queue is exhausted at once, and the handler
+    // releases run (spec 14.5).
     let Some(run) = run_code(
         "suspend-dropped",
         r#"
+import Std.Queue.{Queue, QueueClosed}
+
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) {
-    dbg("not resuming")
-    ()
+  fn wait() {
+    dbg("waiting")
+    with d = Queue[Int](capacity: 1) { d.take() escape { QueueClosed -> panic("closed") } }
   }
 }
 
 handler Now: Wait {
-  suspend fn wait(resume) { resume(7) }
+  fn wait() { 7 }
 }
 
 effect Name {
@@ -128,7 +129,7 @@ handler Res(label: String): Name {
   release { dbg("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   dbg("after wait #{n}")
   n
@@ -145,32 +146,34 @@ fn main() {
   }
 }
 "#,
-        130,
+        101,
     ) else {
         return;
     };
     assert_eq!(
         run.stderr,
-        "\"after wait 7\"\n\"now 7\"\n\"release res\"\n\"not resuming\"\n\"release res\"\n\
-         interrupted\n"
+        "\"after wait 7\"\n\"now 7\"\n\"release res\"\n\"waiting\"\n\"release res\"\n\
+         defect: deadlock\nnote: the body waits in `take` of `d`\n"
     );
 }
 
 #[test]
-fn a_dropped_continuation_in_a_suspending_main_stalls() {
-    // The main continuation suspends and the run stalls: every waiting continuation is unwound
-    // as interrupted, from the inside (its releases run).
+fn a_dropped_continuation_in_a_suspending_main_is_exhausted() {
+    // The main continuation suspends and nothing can go on: the defect of the with that made the queue
+    // unwinds it, from the inside (its releases run).
     let Some(run) = run_code(
         "suspend-stall",
         r#"
+import Std.Queue.{Queue, QueueClosed}
+
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) {
-    dbg("not resuming")
-    ()
+  fn wait() {
+    dbg("waiting")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -186,62 +189,12 @@ handler Res: Name {
 
 fn main() -> () uses { Async } {
   with Res() {
-    with Ignores {
+    with Queue[Int](capacity: 1), Ignores {
       dbg("never #{(use Wait).wait()}")
     }
     dbg("after with")
   }
   dbg("done")
-  ()
-}
-"#,
-        130,
-    ) else {
-        return;
-    };
-    assert_eq!(
-        run.stderr,
-        "\"not resuming\"\n\"release res\"\ninterrupted\n"
-    );
-}
-
-#[test]
-fn a_failure_after_resume_is_a_defect() {
-    // The implementation resumed, so its later failure cannot go to the caller: it ends the
-    // program with a defect that shows the error (spec 14.5).
-    let Some(run) = run_code(
-        "suspend-after-resume",
-        r#"
-error Nope
-
-effect Late {
-  suspend fn late() -> Int fails Nope
-}
-
-handler FailsLate: Late {
-  suspend fn late(resume) {
-    resume(1)
-    dbg("after resume")
-    fail Nope
-  }
-}
-
-effect Name {
-  fn name() -> String
-}
-
-handler Res: Name {
-  init { Self }
-  fn name() { "res" }
-  release { dbg("release res") }
-}
-
-fn main() {
-  with Res(), FailsLate {
-    r = (use Late).late() escape { Nope -> -1 }
-    dbg("got #{r}")
-  }
-  dbg("not reached")
   ()
 }
 "#,
@@ -251,8 +204,7 @@ fn main() {
     };
     assert_eq!(
         run.stderr,
-        "\"after resume\"\n\"release res\"\n\
-         defect: operation `late` of handler `FailsLate` failed after resume: Nope\n"
+        "\"waiting\"\n\"release res\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
     );
 }
 
@@ -295,52 +247,22 @@ fn main() {
 }
 
 #[test]
-fn a_second_resume_is_a_defect() {
-    let Some(run) = run_code(
-        "suspend-twice",
-        r#"
-effect Twice {
-  suspend fn twice() -> Int
-}
-
-handler TwiceResumer: Twice {
-  suspend fn twice(resume) {
-    resume(1)
-    resume(2)
-  }
-}
-
-fn main() {
-  with TwiceResumer {
-    dbg("got #{(use Twice).twice()}")
-  }
-}
-"#,
-        101,
-    ) else {
-        return;
-    };
-    assert_eq!(
-        run.stderr,
-        "defect: resume called twice in operation `twice` of handler `TwiceResumer`\n"
-    );
-}
-
-#[test]
 fn a_waiting_operation_inside_a_waiting_implementation_is_unwound() {
-    // Each implementation waits on the next operation and the innermost never resumes. Every
-    // implementation's continuation is unwound as interrupted, from the inside (spec 14.2, 14.5).
+    // Each implementation waits on the next operation and the innermost wait never ends. Every
+    // implementation's continuation is unwound, from the inside (spec 14.2, 14.5).
     let Some(run) = run_code(
         "suspend-nested-waits",
         r#"
+import Std.Queue.{Queue, QueueClosed}
+
 effect Inner {
   suspend fn inner() -> Int
 }
 
 handler Stuck: Inner {
-  suspend fn inner(resume) {
-    dbg("inner never resumes")
-    ()
+  fn inner() {
+    dbg("inner waits")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -349,9 +271,9 @@ effect Middle {
 }
 
 handler Middles: Middle {
-  suspend fn middle(resume) {
+  fn middle() {
     with ResMiddle() {
-      resume((use Inner).inner())
+      (use Inner).inner()
     }
   }
 }
@@ -361,9 +283,9 @@ effect Outer {
 }
 
 handler Outers: Outer {
-  suspend fn outer(resume) {
+  fn outer() {
     with ResOuter() {
-      resume((use Middle).middle())
+      (use Middle).middle()
     }
   }
 }
@@ -385,37 +307,39 @@ handler ResOuter: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Stuck, Middles, Outers {
+  with Queue[Int](capacity: 1), Stuck, Middles, Outers {
     dbg((use Outer).outer())
     ()
   }
 }
 "#,
-        130,
+        101,
     ) else {
         return;
     };
     assert_eq!(
         run.stderr,
-        "\"inner never resumes\"\n\"release middle\"\n\"release outer\"\ninterrupted\n"
+        "\"inner waits\"\n\"release middle\"\n\"release outer\"\ndefect: deadlock\nnote: the body waits in `take` of `Queue[Int]`\n"
     );
 }
 
 #[test]
-fn a_defect_in_an_unwound_implementation_replaces_the_interruption() {
+fn a_defect_in_an_unwound_implementation_is_noted() {
     // The implementation's continuation is unwound before the caller's, and its release's defect
-    // stays the result when the caller is unwound as interrupted afterwards (spec 14.4).
+    // is a note of the exhaustion that unwinds them (spec 14.4).
     let Some(run) = run_code(
         "suspend-impl-release-defect",
         r#"
+import Std.Queue.{Queue, QueueClosed}
+
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Stuck: Wait {
-  suspend fn wait(resume) {
-    dbg("never resumes")
-    ()
+  fn wait() {
+    dbg("waits")
+    (use Queue[Int]).take() escape { QueueClosed -> panic("closed") }
   }
 }
 
@@ -424,9 +348,9 @@ effect Outer {
 }
 
 handler Outers: Outer {
-  suspend fn outer(resume) {
+  fn outer() {
     with Boom() {
-      resume((use Wait).wait())
+      (use Wait).wait()
     }
   }
 }
@@ -445,7 +369,7 @@ handler Boom: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Stuck, Outers {
+  with Queue[Int](capacity: 1), Stuck, Outers {
     dbg((use Outer).outer())
     ()
   }
@@ -457,27 +381,31 @@ fn main() -> () uses { Async } {
     };
     assert_eq!(
         run.stderr,
-        "\"never resumes\"\n\"release boom\"\ndefect: release boom\n"
+        "\"waits\"\n\"release boom\"\ndefect: deadlock\n\
+         note: the body waits in `take` of `Queue[Int]`\n\
+         note: the release of handler Boom also failed: release boom\n"
     );
 }
 
 #[test]
-fn an_interrupted_test_is_reported() {
-    // A test whose continuation is unwound as interrupted: the runner's protocol reports the
-    // `interrupted` outcome (spec 13.4, 14.5).
+fn a_test_that_nothing_can_continue_is_reported() {
+    // A test that waits for what nothing gives: the runner's protocol reports the defect (spec 13.4,
+    // 14.5), and the next test runs.
     let Some(_) = wasmtime() else { return };
     let src = r#"
+import Std.Queue.{Queue, QueueClosed}
+
 effect Wait {
   suspend fn wait() -> Int
 }
 
 handler Ignores: Wait {
-  suspend fn wait(resume) { () }
+  fn wait() { (use Queue[Int]).take() escape { QueueClosed -> panic("closed") } }
 }
 
 @test
-fn interrupted_one() -> () uses { Async } {
-  with Ignores {
+fn waiting_one() -> () uses { Async, Io } {
+  with Queue[Int](capacity: 1), Ignores {
     dbg((use Wait).wait())
     ()
   }
@@ -488,15 +416,16 @@ fn passes_after() {
   assert 1 + 1 == 2
 }
 "#;
-    let bytes = to_wasm_tests(src, &["interrupted_one", "passes_after"])
+    let bytes = to_wasm_tests(src, &["waiting_one", "passes_after"])
         .unwrap_or_else(|e| panic!("WASM compilation failed: {e:#?}"));
     wasmparser::validate(&bytes).unwrap_or_else(|e| panic!("the module is not valid: {e}"));
     let run = run_bytes(&out_dir("suspend-test-protocol"), &bytes);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains(
-            "\x1eemela-test {\"event\":\"result\",\"name\":\"interrupted_one\",\
-             \"outcome\":\"interrupted\"}"
+            "\x1eemela-test {\"event\":\"result\",\"name\":\"waiting_one\",\
+             \"outcome\":\"defect\",\"message\":\"deadlock\\nnote: the body waits in \
+             `take` of `Queue[Int]`\"}"
         ),
         "{}",
         run.stdout
@@ -553,10 +482,10 @@ handler Res: Name {
 }}
 
 handler Ticks: Tick {{
-  suspend fn tick(resume) {{ resume(1) }}
+  fn tick() {{ 1 }}
 }}
 {name}
-fn work() -> Int uses {{ Tick }} {{
+fn work() -> Int uses {{ Tick, Io }} {{
 {work}
 }}
 
@@ -572,7 +501,7 @@ fn main() {{
 
 #[test]
 fn many_suspension_points_run() {
-    // A defect landing runs in place and a fairness yield needs no state, so 300 points do not
+    // A defect landing runs in place and a suspension point needs no state, so 300 points do not
     // make a deeply nested dispatch that an engine takes seconds to compile.
     let (src, total) = many_points(300, true);
     let Some(run) = run("suspend-many", &src) else {

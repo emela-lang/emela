@@ -1,0 +1,525 @@
+---
+source: crates/emela-driver/tests/check/rootstock.rs
+expression: shown
+---
+## an import
+
+error[E2004]: undefined module `Rootstock.Kernel`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Kernel
+   │        ────────┬───────  
+   │                ╰───────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+1 error
+
+## an import
+
+error[E2004]: undefined module `Rootstock.Line`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Line
+   │        ───────┬──────  
+   │               ╰──────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+1 error
+
+## an import
+
+error[E2004]: undefined module `Rootstock.Repr`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Repr
+   │        ───────┬──────  
+   │               ╰──────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+1 error
+
+## an import
+
+error[E2004]: undefined module `Rootstock.Runtime`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Runtime
+   │        ────────┬────────  
+   │                ╰────────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+1 error
+
+## an import
+
+error[E2004]: undefined module `Rootstock.Scheduler`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Scheduler
+   │        ─────────┬─────────  
+   │                 ╰─────────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+1 error
+
+## a name without an import
+
+error[E2101]: cannot find module or trait `Kernel` in this scope
+   ╭─[ src/main.emel:2:3 ]
+   │
+ 2 │   Kernel.launch()
+   │   ───┬──  
+   │      ╰──── 
+───╯
+
+1 error
+
+## a name without an import
+
+error[E2101]: cannot find module or trait `Scheduler` in this scope
+   ╭─[ src/main.emel:2:3 ]
+   │
+ 2 │   Scheduler.waiter()
+   │   ────┬────  
+   │       ╰────── 
+───╯
+
+1 error
+
+## a name without an import
+
+error[E2101]: cannot find value `cell` in this scope
+   ╭─[ src/main.emel:2:3 ]
+   │
+ 2 │   cell(1)
+   │   ──┬─  
+   │     ╰─── 
+───╯
+
+1 error
+
+## a name without an import
+
+error[E2101]: cannot find value `fork` in this scope
+   ╭─[ src/main.emel:2:3 ]
+   │
+ 2 │   fork(1, 2)
+   │   ──┬─  
+   │     ╰─── 
+───╯
+
+1 error
+
+## a type
+
+error[E2101]: cannot find module or trait `Kernel` in this scope
+   ╭─[ src/main.emel:2:6 ]
+   │
+ 2 │   x: Kernel.Owner = panic("")
+   │      ───┬──  
+   │         ╰──── 
+───╯
+
+1 error
+
+## a type
+
+error[E2101]: cannot find module or trait `Scheduler` in this scope
+   ╭─[ src/main.emel:2:6 ]
+   │
+ 2 │   x: Scheduler.Fiber = panic("")
+   │      ────┬────  
+   │          ╰────── 
+───╯
+
+1 error
+
+## a type
+
+error[E2101]: cannot find type `Cell` in this scope
+   ╭─[ src/main.emel:2:6 ]
+   │
+ 2 │   x: Cell[Int] = panic("")
+   │      ──┬─  
+   │        ╰─── 
+───╯
+
+1 error
+
+## a type
+
+error[E2101]: cannot find type `Waiter` in this scope
+   ╭─[ src/main.emel:2:6 ]
+   │
+ 2 │   x: Waiter = panic("")
+   │      ───┬──  
+   │         ╰──── 
+───╯
+
+1 error
+
+## a type
+
+error[E2101]: cannot find type `Child` in this scope
+   ╭─[ src/main.emel:2:6 ]
+   │
+ 2 │   x: Child[Int] = panic("")
+   │      ──┬──  
+   │        ╰──── 
+───╯
+
+1 error
+
+## members
+
+error[E3107]: type `Task[Int]` has no field or function `fiber`
+    ╭─[ src/main.emel:12:8 ]
+    │
+ 12 │   task.fiber
+    │        ──┬──  
+    │          ╰──── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `value`
+    ╭─[ src/main.emel:13:8 ]
+    │
+ 13 │   task.value
+    │        ──┬──  
+    │          ╰──── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `cell`
+    ╭─[ src/main.emel:14:8 ]
+    │
+ 14 │   task.cell
+    │        ──┬─  
+    │          ╰─── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `items`
+    ╭─[ src/main.emel:15:8 ]
+    │
+ 15 │   task.items
+    │        ──┬──  
+    │          ╰──── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `free`
+    ╭─[ src/main.emel:16:8 ]
+    │
+ 16 │   task.free
+    │        ──┬─  
+    │          ╰─── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `fork`
+    ╭─[ src/main.emel:17:8 ]
+    │
+ 17 │   task.fork(1)
+    │        ──┬─  
+    │          ╰─── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `wake`
+    ╭─[ src/main.emel:18:8 ]
+    │
+ 18 │   task.wake()
+    │        ──┬─  
+    │          ╰─── 
+────╯
+
+error[E3107]: type `Task[Int]` has no field or function `close_queue`
+    ╭─[ src/main.emel:19:8 ]
+    │
+ 19 │   task.close_queue()
+    │        ─────┬─────  
+    │             ╰─────── 
+────╯
+
+8 errors
+
+## another type
+
+error[E3001]: type mismatch: expected `String`, found `Task[Int]`
+    ╭─[ src/main.emel:12:15 ]
+    │
+ 12 │   x: String = task
+    │               ──┬─  
+    │                 ╰─── 
+────╯
+
+1 error
+
+## members
+
+error[E4401]: effect `Queue` has no operation `fiber`
+    ╭─[ src/main.emel:12:9 ]
+    │
+ 12 │   queue.fiber
+    │         ──┬──  
+    │           ╰──── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `value`
+    ╭─[ src/main.emel:13:9 ]
+    │
+ 13 │   queue.value
+    │         ──┬──  
+    │           ╰──── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `cell`
+    ╭─[ src/main.emel:14:9 ]
+    │
+ 14 │   queue.cell
+    │         ──┬─  
+    │           ╰─── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `items`
+    ╭─[ src/main.emel:15:9 ]
+    │
+ 15 │   queue.items
+    │         ──┬──  
+    │           ╰──── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `free`
+    ╭─[ src/main.emel:16:9 ]
+    │
+ 16 │   queue.free
+    │         ──┬─  
+    │           ╰─── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `fork`
+    ╭─[ src/main.emel:17:9 ]
+    │
+ 17 │   queue.fork(1)
+    │         ──┬─  
+    │           ╰─── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `wake`
+    ╭─[ src/main.emel:18:9 ]
+    │
+ 18 │   queue.wake()
+    │         ──┬─  
+    │           ╰─── 
+────╯
+
+error[E4401]: effect `Queue` has no operation `close_queue`
+    ╭─[ src/main.emel:19:9 ]
+    │
+ 19 │   queue.close_queue()
+    │         ─────┬─────  
+    │              ╰─────── 
+────╯
+
+8 errors
+
+## another type
+
+error[E3001]: type mismatch: expected `String`, found `use Queue[Int]`
+    ╭─[ src/main.emel:12:15 ]
+    │
+ 12 │   x: String = queue
+    │               ──┬──  
+    │                 ╰──── 
+────╯
+
+1 error
+
+## members
+
+error[E4401]: effect `Permit` has no operation `fiber`
+    ╭─[ src/main.emel:12:11 ]
+    │
+ 12 │   permits.fiber
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `value`
+    ╭─[ src/main.emel:13:11 ]
+    │
+ 13 │   permits.value
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `cell`
+    ╭─[ src/main.emel:14:11 ]
+    │
+ 14 │   permits.cell
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `items`
+    ╭─[ src/main.emel:15:11 ]
+    │
+ 15 │   permits.items
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `free`
+    ╭─[ src/main.emel:16:11 ]
+    │
+ 16 │   permits.free
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `fork`
+    ╭─[ src/main.emel:17:11 ]
+    │
+ 17 │   permits.fork(1)
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `wake`
+    ╭─[ src/main.emel:18:11 ]
+    │
+ 18 │   permits.wake()
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Permit` has no operation `close_queue`
+    ╭─[ src/main.emel:19:11 ]
+    │
+ 19 │   permits.close_queue()
+    │           ─────┬─────  
+    │                ╰─────── 
+────╯
+
+8 errors
+
+## another type
+
+error[E3001]: type mismatch: expected `String`, found `use Permit`
+    ╭─[ src/main.emel:12:15 ]
+    │
+ 12 │   x: String = permits
+    │               ───┬───  
+    │                  ╰───── 
+────╯
+
+1 error
+
+## members
+
+error[E4401]: effect `Generator` has no operation `fiber`
+    ╭─[ src/main.emel:12:11 ]
+    │
+ 12 │   numbers.fiber
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `value`
+    ╭─[ src/main.emel:13:11 ]
+    │
+ 13 │   numbers.value
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `cell`
+    ╭─[ src/main.emel:14:11 ]
+    │
+ 14 │   numbers.cell
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `items`
+    ╭─[ src/main.emel:15:11 ]
+    │
+ 15 │   numbers.items
+    │           ──┬──  
+    │             ╰──── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `free`
+    ╭─[ src/main.emel:16:11 ]
+    │
+ 16 │   numbers.free
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `fork`
+    ╭─[ src/main.emel:17:11 ]
+    │
+ 17 │   numbers.fork(1)
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `wake`
+    ╭─[ src/main.emel:18:11 ]
+    │
+ 18 │   numbers.wake()
+    │           ──┬─  
+    │             ╰─── 
+────╯
+
+error[E4401]: effect `Generator` has no operation `close_queue`
+    ╭─[ src/main.emel:19:11 ]
+    │
+ 19 │   numbers.close_queue()
+    │           ─────┬─────  
+    │                ╰─────── 
+────╯
+
+8 errors
+
+## another type
+
+error[E3001]: type mismatch: expected `String`, found `use Generator[Int, (), (), {}]`
+    ╭─[ src/main.emel:12:15 ]
+    │
+ 12 │   x: String = numbers
+    │               ───┬───  
+    │                  ╰───── 
+────╯
+
+1 error
+
+## an intrinsic of a program
+
+error[E2201]: `@intrinsic` can only be used in the bundled core library
+   ╭─[ src/main.emel:1:1 ]
+   │
+ 1 │ @intrinsic
+   │ ─────┬────  
+   │      ╰────── 
+───╯
+   = help: use `@external` to bind a host function
+
+1 error
+
+## a module of a program
+
+error[E2002]: module name `Rootstock` is reserved
+   ─[ src/rootstock ]
+
+error[E2004]: undefined module `Rootstock.Mine`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Mine
+   │        ───────┬──────  
+   │               ╰──────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+2 errors

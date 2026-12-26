@@ -1,0 +1,20 @@
+exit: 0
+--- stdout
+waits
+joins
+in release: defect: deadlock
+note: the body waits in `take` of `d`
+note: a task waits in `take` of `d`
+joins
+outside: defect: deadlock
+note: the body waits in `join`
+note: a task waits in `take` of `d`
+note: a task waits in `take` of `d`
+caught defect: the host will not complete `never`
+note: a task waits for `never`
+note: a task waits in `take` of `d`
+after global: defect: deadlock
+note: a task waits in `take` of `d`
+note: the body waits in `join`
+goes on: 4
+--- stderr

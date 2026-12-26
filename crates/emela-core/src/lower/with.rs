@@ -6,7 +6,7 @@ use emela_types::{ArgsSource, Row, Supplier, Tag, Ty};
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
 
-use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, WithBind};
+use crate::ir::{Callee, EffectId, Expr, FnId, Lit, Local, Type, WITH_END, WithBind};
 
 use super::{
     EffectKey, Lowerer, OnFailure, TaskItem, direct, direct_marked, generic_call, is_stateful,
@@ -81,6 +81,18 @@ impl<'a> Lowerer<'a> {
         let outer = self.ev;
         let mut locals: Vec<Local> = Vec::with_capacity(hs.len());
         let mut binds = Vec::new();
+        // What the built-in handlers of this with make belongs to it (`Scheduler.with_begin`).
+        if hs
+            .iter()
+            .any(|(s, _)| matches!(s, Supplier::Handler(h) if self.is_builtin_handler(*h)))
+        {
+            let begin = self.scheduler_call("with_begin", Vec::new(), Vec::new());
+            let ty = self.scheduler_ty("With");
+            let with = self.module.local("with", ty);
+            let end = vec![Expr::Var(with)];
+            let end = self.scheduler_call("with_end", Vec::new(), end);
+            binds.push(WithBind::cleanup(with, begin, WITH_END, end));
+        }
         let mut written_args: FxHashMap<ExprId, Local> = FxHashMap::default();
         for (i, item) in items.iter().enumerate() {
             if !info.initialized.get(i).copied().unwrap_or(false) {
@@ -346,7 +358,9 @@ impl<'a> Lowerer<'a> {
                 let args = self.bind_init_args(id, &info.binds[i], &written_args, &layer_item_args);
                 // A group or a background: the rest of the with runs in its run-time scope
                 // (`lower/fiber.rs`).
-                if let Some(background) = self.task_handler(own_id) {
+                let generator = self.is_generator(own_id);
+                let background = self.task_handler(own_id);
+                if generator || background.is_some() {
                     let l = self.module.local("h", handler_ty);
                     let earlier: Vec<(EffectId, Expr)> = hs[..i]
                         .iter()
@@ -364,6 +378,22 @@ impl<'a> Lowerer<'a> {
                         }
                     };
                     locals.push(l);
+                    let Some(background) = background else {
+                        let body = args.into_iter().next();
+                        let ty = self.on_failure_ty(id, info.binds[i].args);
+                        let shown = self.item_shown(items, &info.binds[i]);
+                        let value = body.zip(ty).and_then(|(body, ty)| {
+                            let ty_args = &info.binds[i].ty_args;
+                            let driver = self.generator_driver(own_id, ty_args, body, &ty, ev)?;
+                            self.builtin_handler(h, own_id, vec![driver], &shown)
+                        });
+                        let (Some(value), Some(release)) = (value, self.generator_close(l, own_id))
+                        else {
+                            return self.unsupported("Generator", span);
+                        };
+                        binds.push(WithBind::managed(l, value, "Generator", release));
+                        continue;
+                    };
                     let fails = self.tasks_fail(id, &info.binds[i].ty_args, background);
                     let background = match (background, args.into_iter().next()) {
                         (true, Some(value)) => {
@@ -392,7 +422,8 @@ impl<'a> Lowerer<'a> {
                     binds.push(WithBind::new(l, Expr::Lit(Lit::Unit)));
                     continue;
                 }
-                let Some(value) = self.builtin_handler(h, own_id, args) else {
+                let shown = self.item_shown(items, &info.binds[i]);
+                let Some(value) = self.builtin_handler(h, own_id, args, &shown) else {
                     return self.unsupported("this built-in handler", span);
                 };
                 let l = self.module.local("h", handler_ty);
@@ -633,7 +664,39 @@ impl<'a> Lowerer<'a> {
             ));
         }
         let ret = self.ty(self.expr_ty(id));
-        self.wrap_task_items(binds, body, ret, tasks)
+        let immediate = (self.types.effects.get(id)).is_some_and(|r| !self.row_suspends(r));
+        let with = self.wrap_task_items(binds, body, ret, tasks);
+        if !immediate {
+            return with;
+        }
+        let fails = self.types.errors.get(id).is_some_and(|r| !r.is_empty());
+        let value = self.module.local("value", ret);
+        self.immediate_withs.insert(value, fails);
+        Expr::Let {
+            var: value,
+            value: Box::new(with),
+            body: Box::new(Expr::Var(value)),
+        }
+    }
+
+    /// What the notes of an exhaustion call the capability of `bind`: the
+    /// name of its with item, or its effect as written in a type when it has none (an item of a
+    /// layer never has one). A type parameter in the effect is shown by its name in the source.
+    fn item_shown(&self, items: &[WithItem], bind: &emela_types::WithBind) -> String {
+        if bind.layer_path.is_empty()
+            && let Some(local) = items.get(bind.origin).and_then(|item| item.bind)
+        {
+            return self.hir.locals[local].name.to_string();
+        }
+        let params = self
+            .current_def
+            .and_then(|def| self.types.sigs.get(def))
+            .map_or(&[][..], |sig| &sig.scheme.params);
+        let cap = Ty::cap(vec![bind.effect.clone()], Row::empty());
+        let shown = cap
+            .display_with(&self.types.ty_table.cons, params)
+            .to_string();
+        shown.strip_prefix("use ").unwrap_or(&shown).to_owned()
     }
 
     /// Whether the tasks of a group or a background at an item of the with `id` may fail, and with
@@ -648,7 +711,8 @@ impl<'a> Lowerer<'a> {
         }
     }
 
-    /// The type of the argument `on_failure` of `Task.Background` at an item of the with `id`.
+    /// The type of the first argument of a built-in handler (`on_failure` of `Task.Background`,
+    /// `body` of `Generator`) at an item of the with `id`.
     pub(super) fn on_failure_ty(&self, id: ExprId, source: ArgsSource) -> Option<Ty> {
         let arg = match source {
             ArgsSource::Item(i) => self

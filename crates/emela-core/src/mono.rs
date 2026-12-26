@@ -109,7 +109,9 @@ pub fn monomorphize_from(m: &Module, roots: &[FnId]) -> (Module, Vec<Option<FnId
             Some(mono.target(f, &args).f)
         })
         .collect();
+    let scheduler = (m.scheduler.as_ref()).map(|s| s.map(|f| mono.target(f, &[]).f));
     mono.run();
+    mono.out.scheduler = scheduler;
     (mono.out, out_roots)
 }
 
@@ -270,6 +272,8 @@ impl<'a> Mono<'a> {
             trait_impls: m.trait_impls.clone(),
             show_trait: m.show_trait,
             http_service: m.http_service,
+            // Set by whoever gives its functions as roots.
+            scheduler: None,
             ..Module::default()
         };
         Mono {
@@ -1252,7 +1256,12 @@ impl<'a> Mono<'a> {
                 }
             }
             Expr::Fiber { op, args } => Expr::Fiber {
-                op: *op,
+                op: match *op {
+                    FiberOp::Kernel(KernelOp::Recast { ty }) => {
+                        FiberOp::Kernel(KernelOp::Recast { ty: self.ty(ty) })
+                    }
+                    op => op,
+                },
                 args: self.exprs(args),
             },
         }
@@ -1464,12 +1473,9 @@ impl<'a> Mono<'a> {
         let t = self.out.ty(ty);
         match t {
             Type::Never | Type::Any | Type::Set(_) => return true,
-            Type::Fn(_)
-            | Type::Handler(_)
-            | Type::Evidence
-            | Type::Cell(_)
-            | Type::FiberScope
-            | Type::Param(_) => return false,
+            Type::Fn(_) | Type::Handler(_) | Type::Evidence | Type::Cell(_) | Type::Param(_) => {
+                return false;
+            }
             _ => {}
         }
         for (pattern, bounds) in &traits.impls {
@@ -1623,7 +1629,8 @@ impl<'a> Mono<'a> {
         }
     }
 
-    /// `String.show_nested(x)` (spec 10.6): `x` quoted for a String, otherwise `Show.show(x)`.
+    /// `Rootstock.Repr.show_nested(x)` (spec 10.6): `x` quoted for a String, otherwise
+    /// `Show.show(x)`.
     fn show_nested(&mut self, ty_args: &'a [TypeId], args: &'a [Expr]) -> Expr {
         let ty = self.tys(ty_args)[0];
         let args = self.exprs(args);

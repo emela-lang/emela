@@ -9,6 +9,8 @@ use emela_codegen_js::{Options, RUNTIME, RUNTIME_FILE, RuntimeMode, emit_module}
 use emela_core::build::*;
 use emela_core::*;
 
+use crate::scheduled;
+
 /// Checks that the hand-built IR is well typed (`emela_core::verify`).
 fn assert_well_typed(m: &Module) {
     if let Err(errors) = verify(m) {
@@ -18,13 +20,15 @@ fn assert_well_typed(m: &Module) {
 }
 
 /// Calls `main`, steps it with `$start` if it is a generator, and prints one result line. Like the
-/// entry module (emela-driver), when the event loop empties without a resume, it unwinds with the
+/// entry module (emela-driver), when the event loop empties, it unwinds with the
 /// function `$start` returned.
 ///
 /// - a value: `42` (a suspending main prints `sync 42` / `async 42`); an error: `error: Oops`;
 ///   a defect: `defect: …`
-/// - unwound while suspended: `interrupted`
+/// - nothing can end its wait: the defect of an exhaustion
 const HARNESS: &str = r#"import * as m from "./main.mjs";
+globalThis.hostWait = (ms) => new Promise((f) => setTimeout(() => f(), ms));
+globalThis.hostNever = () => new Promise(() => {});
 let over = false;
 let sync = true;
 let cancel;
@@ -75,6 +79,10 @@ sync = false;
 fn run(name: &str, mut m: Module) -> String {
     tail::loopify(&mut m);
     assert_well_typed(&m);
+    let scheduled = m.scheduler.is_some();
+    if scheduled {
+        m = scheduled::reached(&m);
+    }
     let js = emit_module(
         &m,
         &Options {
@@ -95,7 +103,8 @@ fn run(name: &str, mut m: Module) -> String {
         .expect("cannot start node");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.is_empty(), "node failed:\n{stderr}\n{js}");
-    insta::assert_snapshot!(name, js);
+    let shown = if scheduled { scheduled::own(&js) } else { js };
+    insta::assert_snapshot!(name, shown);
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -238,18 +247,6 @@ fn fn_ty(params: Vec<TypeId>, ret: TypeId) -> Type {
     })
 }
 
-/// The `ms` and `resume` parameters of Clock's `sleep`.
-fn sleep_params(m: &mut Module) -> (Local, Local) {
-    let resume = fn_ty(vec![TypeId::UNIT], TypeId::UNIT);
-    (m.local("ms", TypeId::INT), m.local("resume", resume))
-}
-
-/// The type of `sleep`'s implementation, which takes resume: `fn(Int, fn(()) -> ()) -> ()`.
-fn sleep_ty(m: &mut Module) -> TypeId {
-    let resume = m.intern(fn_ty(vec![TypeId::UNIT], TypeId::UNIT));
-    m.fn_type(vec![TypeId::INT, resume], TypeId::UNIT)
-}
-
 /// `effect Clock { suspend fn sleep(ms: Int) -> () }`．
 fn clock(m: &mut Module) -> EffectId {
     m.add_effect(EffectDef::new(
@@ -258,53 +255,48 @@ fn clock(m: &mut Module) -> EffectId {
     ))
 }
 
-/// A `JsClock` that resumes after `setTimeout`.
+/// A `JsClock` that waits for the Promise of `hostWait(ms)`, which the harness defines.
 fn js_clock(m: &mut Module, clock: EffectId) -> FnId {
-    let callback = m.intern(fn_ty(vec![], TypeId::UNIT));
-    let set_timeout = external(
-        m,
-        "set_timeout",
-        "setTimeout",
-        vec![callback, TypeId::INT],
-        TypeId::UNIT,
-        false,
-    );
-    let f = m.declare("JsClock", false);
-    let (ms, resume) = sleep_params(m);
-    let op_ty = sleep_ty(m);
-    let body = call(
-        set_timeout,
-        vec![
-            lambda(vec![], callback, call_value(var(resume), vec![unit()])),
-            var(ms),
-        ],
-    );
-    m.define(
-        f,
-        vec![],
-        Type::Handler(clock),
-        Expr::Handler {
-            name: "JsClock".into(),
-            effect: clock,
-            ops: vec![lambda(vec![ms, resume], op_ty, body)],
-        },
-    );
-    f
+    let wait = external(m, "wait", "hostWait", vec![TypeId::INT], TypeId::UNIT, true);
+    clock_handler(m, clock, "JsClock", wait)
 }
 
-/// A `NeverClock` that drops resume without calling it.
+/// A `NeverClock` whose wait never ends.
 fn never_clock(m: &mut Module, clock: EffectId) -> FnId {
-    let f = m.declare("NeverClock", false);
-    let (ms, resume) = sleep_params(m);
-    let op_ty = sleep_ty(m);
+    let never = external(
+        m,
+        "never",
+        "hostNever",
+        vec![TypeId::INT],
+        TypeId::UNIT,
+        true,
+    );
+    clock_handler(m, clock, "NeverClock", never)
+}
+
+/// `handler name: Clock { fn sleep(ms) { wait(ms) } }`.
+fn clock_handler(m: &mut Module, clock: EffectId, name: &str, wait: FnId) -> FnId {
+    let f = m.declare(name, false);
+    let ms = m.local("ms", TypeId::INT);
+    let Type::Fn(op) = fn_ty(vec![TypeId::INT], TypeId::UNIT) else {
+        unreachable!()
+    };
+    let op_ty = m.intern(Type::Fn(FnType {
+        suspends: true,
+        ..op
+    }));
     m.define(
         f,
         vec![],
         Type::Handler(clock),
         Expr::Handler {
-            name: "NeverClock".into(),
+            name: name.into(),
             effect: clock,
-            ops: vec![lambda(vec![ms, resume], op_ty, unit())],
+            ops: vec![suspend_lambda(
+                vec![ms],
+                op_ty,
+                call_suspends(wait, vec![var(ms)]),
+            )],
         },
     );
     f
@@ -488,9 +480,9 @@ fn the_first_defect_wins_and_later_ones_are_noted() {
 }
 
 #[test]
-fn releases_run_after_a_later_resume() {
-    // Even if the body suspends and is resumed later, release runs after the body ends.
-    let mut m = Module::new();
+fn releases_run_after_a_wait() {
+    // Even if the body suspends, release runs after the body ends.
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let js_clock = js_clock(&mut m, clock);
@@ -502,21 +494,18 @@ fn releases_run_after_a_later_resume() {
         WithBind::new(c, call(js_clock, vec![])),
         k.managed(&mut m, a, "A"),
     ];
-    let after = k.log_then(&mut m, "resumed", int(42));
+    let after = k.log_then(&mut m, "waited", int(42));
     let x = m.local("_", TypeId::UNIT);
     let body = let_(x, sleep(c, clock, 1), after);
     main_fn(&mut m, true, TypeId::INT, with(binds, body));
-    assert_eq!(
-        run("later_resume", m),
-        "init A\nresumed\nrelease A\nasync 42\n"
-    );
+    assert_eq!(run("wait", m), "init A\nwaited\nrelease A\nasync 42\n");
 }
 
 #[test]
 fn dropped_continuations_release_from_the_inside() {
-    // A main dropped without a resume runs the releases of open `with`s from the inside out, then
-    // ends as interrupted (spec 14.5). The inner `with` is inside the generator behind `yield*`.
-    let mut m = Module::new();
+    // A main whose wait never ends runs the releases of open `with`s from the inside out, then
+    // ends with the defect. The inner `with` is inside the generator behind `yield*`.
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
@@ -542,17 +531,18 @@ fn dropped_continuations_release_from_the_inside() {
     main_fn(&mut m, true, TypeId::UNIT, body);
     assert_eq!(
         run("dropped", m),
-        "init A\ninit B\nrelease B\nrelease A\nasync interrupted\n"
+        "init A\ninit B\nrelease B\nrelease A\n\
+         async defect: the host will not complete `never`\nnote: a task waits for `never`\n"
     );
 }
 
 #[test]
 fn immediate_contexts_release_when_dropped() {
-    // A continuation not resumed inside a non-suspending main (R is Immediate) is also unwound on
-    // the spot, running releases. The `with` (B) inside the generator driven by `$sync` leaves via
+    // A wait that does not end inside a non-suspending main (R is Immediate) is also unwound on
+    // the spot, running releases. The `with` (B) inside the generator run in place leaves via
     // `gen.return()`, and the `with` (A) in main leaves via the `$Interrupted` exception
     // (spec 14.5).
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
@@ -571,21 +561,19 @@ fn immediate_contexts_release_when_dropped() {
     );
     m.define(inner, vec![], TypeId::UNIT, inner_body);
     let a = m.local("a", Type::Handler(k.res));
-    let body = with(
-        vec![k.managed(&mut m, a, "A")],
-        call_suspends(inner, vec![]),
-    );
+    let waits = scheduled::in_place(&mut m, TypeId::UNIT, call_suspends(inner, vec![]));
+    let body = with(vec![k.managed(&mut m, a, "A")], waits);
     main_fn(&mut m, false, TypeId::UNIT, body);
     assert_eq!(
         run("sync_dropped", m),
-        "init A\ninit B\nrelease B\nrelease A\ninterrupted\n"
+        "init A\ninit B\nrelease B\nrelease A\ndefect: deadlock\nnote: a task waits for `never`\n"
     );
 }
 
 #[test]
 fn releases_may_suspend() {
     // A release may call suspend operations (spec 8.4). Resumed later, it continues. The same
-    // holds when unwinding while suspended (interrupted comes after release finishes).
+    // holds when unwinding by an exhaustion (the defect comes after the release finishes).
     for (name, dropped, expected) in [
         (
             "release_suspends",
@@ -595,10 +583,11 @@ fn releases_may_suspend() {
         (
             "release_suspends_dropped",
             true,
-            "init A\nrelease A\nslept\nasync interrupted\n",
+            "init A\nrelease A\nslept\n\
+             async defect: the host will not complete `never`\nnote: a task waits for `never`\n",
         ),
     ] {
-        let mut m = Module::new();
+        let mut m = scheduled::module();
         let k = Kit::new(&mut m);
         let clock = clock(&mut m);
         let js_clock = js_clock(&mut m, clock);
@@ -631,10 +620,9 @@ fn releases_may_suspend() {
 }
 
 #[test]
-fn a_release_defect_while_interrupted_is_the_result() {
-    // A release defect while unwinding a suspension becomes that run's defect. The remaining
-    // releases still run.
-    let mut m = Module::new();
+fn a_release_defect_while_unwinding_is_a_note() {
+    // A release defect while a defect unwinds is a note of it. The remaining releases still run.
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
@@ -651,6 +639,8 @@ fn a_release_defect_while_interrupted_is_the_result() {
     main_fn(&mut m, true, TypeId::UNIT, with(binds, sleep(c, clock, 1)));
     assert_eq!(
         run("interrupted_release_defect", m),
-        "init A\nrelease B\nrelease A\nasync defect: B broke\n"
+        "init A\nrelease B\nrelease A\n\
+         async defect: the host will not complete `never`\nnote: a task waits for `never`\n\
+         note: the release of handler B also failed: B broke\n"
     );
 }

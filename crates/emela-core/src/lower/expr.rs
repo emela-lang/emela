@@ -142,7 +142,7 @@ impl<'a> Lowerer<'a> {
                 },
             }
         };
-        // start of TaskGroup and Spawn wraps the task function, as at a call (`fiber.rs`).
+        // start of Tasks and Spawn wraps the task function, as at a call (`fiber.rs`).
         if self.is_start_op(tag.def, op) {
             let op_ty = self.expr_ty(id).clone();
             let Some(fork) = self.start_call(Expr::Var(h), &tag, &op_ty, id) else {

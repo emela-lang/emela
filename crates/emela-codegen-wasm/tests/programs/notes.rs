@@ -1,6 +1,5 @@
-//! `show_failure` outside a fiber program (spec 10.6, 14.3). A program that suspends without
-//! using fibers has no notes cell (`fiber::prepare` leaves it 0 when the fiber runtime is not
-//! used); the display must not read address 0 (the scratch area) as a notes list.
+//! `show_failure` in a program that suspends without tasks (spec 10.6, 14.3): the display must not
+//! read the scratch area as a list of notes.
 
 use crate::common;
 
@@ -141,7 +140,7 @@ fn a_suspending_program_without_fibers_displays_its_error() {
 #[test]
 fn a_failing_show_does_not_turn_notes_into_a_test_message() {
     let src = r#"
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
 
@@ -156,7 +155,10 @@ effect Tick {
 }
 
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 effect Name {
@@ -179,9 +181,9 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn once() -> Exit[(), Boom] uses { Async } {
-  with Ticks {
+  with Tasks(), Ticks {
     Exit.attempt(|| {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
           spin(1000)
           fail Boom(text: "boom")

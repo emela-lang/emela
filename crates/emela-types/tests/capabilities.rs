@@ -336,13 +336,11 @@ fn main() {
 "#));
 }
 
-/// The capabilities that an init receives as arguments are in its R when it calls their
-/// operations or opens their handler members, and so in requires(H). An item of a with that runs
-/// the init requires, in place of those parameters, the capabilities its arguments give
-/// (`[effect.handler]`, `[type.rules]`, #949): the with that made them removes them, and a
-/// capability parameter of the caller stays in the caller's R. A capability that the init of an
-/// inner handler receives is not a requirement of the outer handler: `unused` does not require
-/// `c`.
+/// The capabilities that an init receives as arguments are captured by the item of a with that runs
+/// the init, whatever the init does with them (`[effect.use]`, `[type.rules]`): the with that made
+/// them removes them, and a capability parameter of the caller stays in the caller's R. A capability
+/// that the init of an inner handler receives is not a requirement of the outer handler: opening
+/// `Unused` does not require `src`.
 #[test]
 fn init_capability_parameters() {
     insta::assert_snapshot!(run(r#"
@@ -555,17 +553,17 @@ handler Ticking: Counter {
 fn errors_record_capabilities() {
     insta::assert_snapshot!(render_bodies(
         r#"
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 error Leak(f: Task[Int])
 
-fn raise(s: use TaskGroup[{}, {}]) {
+fn raise(s: use Tasks[{}, {}]) {
   f = s.start(|| 1)
   fail Leak(f:)
 }
 
 fn caught() uses { Async } {
-  with s = Task.Group() {
+  with s = Tasks() {
     raise(s) escape {
       Leak(f:) -> ()
     }
@@ -573,14 +571,14 @@ fn caught() uses { Async } {
 }
 
 fn leaves() -> Int fails Leak uses { Async } {
-  with s = Task.Group() {
+  with s = Tasks() {
     f = s.start(|| 1)
     if True { fail Leak(f:) } else { f.join() }
   }
 }
 
 fn taken_out() uses { Async } {
-  with s = Task.Group() {
+  with s = Tasks() {
     f = s.start(|| 1)
     (if True { fail Leak(f:) } else { f }) escape {
       Leak(f:) -> f
@@ -596,8 +594,7 @@ fn taken_out() uses { Async } {
 ///
 /// 1. A handler with a capability field and a type parameter: each item decides the hidden set of
 ///    the field together with the type arguments. The R of `b.read()` has `b` only: `x` is in the
-///    hidden set of `b`, and calling an operation of the field through `self` adds nothing to the
-///    R of the caller (`[effect.handler]`).
+///    hidden set of `b`, which is in the R of the with that opens it (`[type.rules]`).
 /// 2. `self` (of type `Box[A]`) is passed as `use Cell[A]`.
 /// 3. A capability made by a `with` inside init cannot be put in a field of `Self(...)` (E4405).
 /// 4. A capability as a type argument (`A = use Counter`): used inside the `with` that made it,
@@ -688,9 +685,10 @@ fn into_outer() {
 "#));
 }
 
-/// A capability held in a field of a handler belongs to a with around the handler's
-/// (`[effect.handler]`). Passing it, or a value that records it, to a capability parameter of an
-/// operation called through the field does not make it a requirement of the handler either:
+/// A capability held in a field of a handler belongs to a with around the handler's, which
+/// removes it from R (`[effect.use]`). So does passing it, or a value that records it, to a
+/// capability parameter of an operation called through the field, without leaving a set of the
+/// field in R:
 /// whether the value comes from an operation of the field or from a field, whether the field is
 /// bound to a local variable first, in release, with the handler opened by an unnamed item, and
 /// for a value of type `use E` (#866). Each fn is `uses {}`.

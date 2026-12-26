@@ -72,12 +72,11 @@ fn show_failure(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_const(0);
     ins.return_();
     ins.end();
-    // Only a program that can record notes (a fiber program) has a notes cell; a suspending
-    // program without fibers has `notes == 0`, and address 0 is the scratch area.
-    let with_notes = b.fiber_plan.as_ref().is_some_and(|plan| plan.notes != 0);
+    // Only a program with a scheduler can record notes.
+    let with_notes = b.sus.is_some();
     if with_notes {
         ins.local_get(0);
-        let f = b.rt("fb_notes_of");
+        let f = b.rt("notes_of");
         ins.call(f);
         ins.local_set(NOTES);
     }
@@ -88,6 +87,9 @@ fn show_failure(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_load(mem(DESC_SHOW, 4));
     ins.local_set(SHOW);
     let ty = b.call_ty(&[Repr::Ref], Repr::Ref);
+    // A `show` function takes its argument.
+    ins.local_get(0);
+    ins.call(rt(b, "dup"));
     ins.local_get(0);
     ins.local_get(SHOW);
     ins.call_indirect(0, ty);
@@ -325,19 +327,11 @@ fn test_result(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_set(MESSAGE);
     // A run unwound as interrupted has its own outcome (spec 14.5); without suspending code the
     // value cannot occur, so the other programs keep the same bytes.
-    if let Some(plan) = &b.sus {
-        if b.fiber_plan.is_some() {
-            ins.global_get(G_DEFECT);
-            let f = b.rt("fb_is_interrupted");
-            ins.call(f);
-        } else {
-            let interrupted = plan.interrupted;
-            ins.global_get(G_DEFECT);
-            ins.i32_const(interrupted as i32);
-            ins.i32_eq();
-        }
+    if b.sus.is_some() {
+        ins.global_get(G_DEFECT);
+        ins.call(rt(b, "is_interrupted"));
         ins.if_(BlockType::Empty);
-        // The interruption is a counted value; release it before the outcome is reported.
+        // Release the interruption before the outcome is reported.
         ins.global_get(G_DEFECT);
         ins.call(rt(b, "drop"));
         ins.i32_const(0);
@@ -350,10 +344,13 @@ fn test_result(b: &mut Builder, ins: &mut InstructionSink) {
     ins.if_(BlockType::Empty);
     ins.i32_const(1);
     ins.local_set(KIND);
+    // A failed assert's defect has its location in `aux` above bit 0 (see `defect`).
     ins.global_get(G_DEFECT);
-    ins.local_set(MESSAGE);
-    ins.i32_const(0);
-    ins.global_set(G_DEFECT);
+    ins.i32_load(mem(AUX, 4));
+    ins.i32_const(!1);
+    ins.i32_and();
+    ins.local_set(LOCATION);
+    take_message(b, ins, MESSAGE);
     ins.else_();
     ins.global_get(G_FAILURE);
     ins.if_(BlockType::Empty);
@@ -374,10 +371,7 @@ fn test_result(b: &mut Builder, ins: &mut InstructionSink) {
     // next test does not observe it ([test.command]).
     ins.global_get(G_DEFECT);
     ins.if_(BlockType::Empty);
-    ins.global_get(G_DEFECT);
-    ins.local_set(MESSAGE);
-    ins.i32_const(0);
-    ins.global_set(G_DEFECT);
+    take_message(b, ins, MESSAGE);
     ins.end();
     ins.end();
     ins.end();
@@ -412,27 +406,29 @@ fn test_result(b: &mut Builder, ins: &mut InstructionSink) {
     write_static(b, ins, 1, TEST_MESSAGE);
     ins.local_get(MESSAGE);
     ins.call(rt(b, "json_string"));
-    // A failed assert's defect has its location in `aux` above bit 0 (see `defect`).
-    ins.local_get(KIND);
-    ins.i32_const(1);
-    ins.i32_eq();
-    ins.if_(BlockType::Empty);
-    ins.local_get(MESSAGE);
-    ins.i32_load(mem(4, 4));
-    ins.i32_const(!1);
-    ins.i32_and();
-    ins.local_tee(LOCATION);
+    ins.local_get(LOCATION);
     ins.if_(BlockType::Empty);
     write_static(b, ins, 1, TEST_LOCATION);
     ins.local_get(LOCATION);
     ins.call(rt(b, "json_string"));
-    ins.end();
     ins.end();
     ins.local_get(MESSAGE);
     ins.call(rt(b, "drop"));
     ins.end();
     write_static(b, ins, 1, TEST_TAIL);
     ins.end();
+}
+
+/// Takes the message of the pending defect into the local `message`, and no defect is pending.
+fn take_message(b: &mut Builder, ins: &mut InstructionSink, message: u32) {
+    ins.global_get(G_DEFECT);
+    ins.i32_load(mem(DEFECT_MESSAGE, 4));
+    ins.local_tee(message);
+    ins.call(rt(b, "dup"));
+    ins.global_get(G_DEFECT);
+    ins.call(rt(b, "drop"));
+    ins.i32_const(0);
+    ins.global_set(G_DEFECT);
 }
 
 /// Writes the closing `done` line.
@@ -464,17 +460,9 @@ fn finish(b: &mut Builder, ins: &mut InstructionSink) {
         ins.end();
     }
     // A run unwound as interrupted exits with 130 and the single line `interrupted` (spec 14.5).
-    if let Some(plan) = &b.sus {
-        if b.fiber_plan.is_some() {
-            ins.global_get(G_DEFECT);
-            let f = b.rt("fb_is_interrupted");
-            ins.call(f);
-        } else {
-            let interrupted = plan.interrupted;
-            ins.global_get(G_DEFECT);
-            ins.i32_const(interrupted as i32);
-            ins.i32_eq();
-        }
+    if b.sus.is_some() {
+        ins.global_get(G_DEFECT);
+        ins.call(rt(b, "is_interrupted"));
         ins.if_(BlockType::Empty);
         write_static(b, ins, 2, b"interrupted\n");
         ins.i32_const(130);
@@ -484,11 +472,12 @@ fn finish(b: &mut Builder, ins: &mut InstructionSink) {
     ins.global_get(G_DEFECT);
     ins.if_(BlockType::Empty);
     write_static(b, ins, 2, b"defect: ");
+    take_message(b, ins, SHOWN);
     ins.i32_const(2);
-    ins.global_get(G_DEFECT);
+    ins.local_get(SHOWN);
     ins.i32_const((HDR + 4) as i32);
     ins.i32_add();
-    ins.global_get(G_DEFECT);
+    ins.local_get(SHOWN);
     ins.i32_load(mem(HDR, 4));
     ins.call(rt(b, "write"));
     write_static(b, ins, 2, b"\n");

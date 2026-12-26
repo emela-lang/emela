@@ -1,0 +1,17 @@
+# A closure whose parameter is annotated `use E` waits as the function type it is passed for says
+# (`[effect.use]`).
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+fn call(f: fn(use Queue[Int]) -> Int fails QueueClosed) -> Int fails QueueClosed {
+  with q = Queue(capacity: 1), tasks = Tasks() {
+    tasks.start(|| q.offer(3))
+    f(q)
+  }
+}
+
+fn main() {
+  dbg(call(|q| q.take()) escape { QueueClosed -> 0 })
+  dbg(call(|q: use Queue[Int]| q.take()) escape { QueueClosed -> 0 })
+  ()
+}

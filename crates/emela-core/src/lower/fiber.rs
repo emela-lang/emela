@@ -1,19 +1,21 @@
 //! Lowering concurrency (spec chapter 11).
 //!
-//! `@intrinsic` functions of `Std.Task`, `Std.Exit` and `Std.Cause` are lowered to `Expr::Fiber`
-//! in the Core IR ([`FiberFn`]). An item of a with that names the built-in handler `Task.Group` or
+//! The scheduler is written in Emela (`Rootstock.Scheduler`), and lowering calls its functions.
+//! `@intrinsic` functions of `Std.Cause` and `Rootstock.Kernel`, on which it is written, are lowered
+//! to `Expr::Fiber` in the Core IR ([`FiberFn`]), and those of `Std.Task`, `Std.Exit` and `Std.Clock` are
+//! functions of the scheduler ([`scheduled_name`]). An item of a with that names the built-in handler `Tasks` or
 //! `Task.Background` makes a run-time scope, and its capability is a handler value that lowering
 //! builds there ([`TaskItem`]). Its operation start becomes an ordinary operation call that wraps
-//! the task function at the call site ([`StartCall`]). The built-in handlers Deferred, Queue and
-//! Semaphore are lowered in `lower/builtin_handler.rs`.
+//! the task function at the call site ([`StartCall`]). The built-in handlers Queue and Semaphore
+//! are lowered in `lower/builtin_handler.rs`.
 //!
 //! The rest of the with (the items after the group and the body) runs inside the run-time scope:
 //!
 //! ```text
-//! with a = A, tasks = Task.Group(), b = B { body }
+//! with a = A, tasks = Tasks(), b = B { body }
 //! ⇒ with a = A {
-//!     fiber#scope(fn(s) {
-//!       with tasks = TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }, b = B { body }
+//!     Scheduler.scope(fn(s) {
+//!       with tasks = Tasks() { start: fn(g) { Scheduler.fork(s, fn() { g(ev) }) } }, b = B { body }
 //!     })
 //!   }
 //! ```
@@ -21,59 +23,119 @@
 //! So the release of the group (waiting for its tasks) runs after those of the items after it and
 //! before those of the items before it (`[effect.with]`). A task uses the handlers in effect
 //! outside the with, and those of the items before the group (`[task.group]`): `ev` is that table,
-//! captured by the handler value, and start's implementation calls the task with it. The group
-//! itself is the capability value that started the task (added when the call site wraps the task
-//! function), so a task can start siblings.
+//! captured by the handler value, and start's implementation calls the task with it.
 //!
-//! Why a handler value, rather than passing the run-time scope to `FiberOp::Fork` directly: the
+//! Why a handler value, rather than passing the run-time scope to `Scheduler.fork` directly: the
 //! task's table must be tied to the capability value, since it is the table at the with, not where
 //! `tasks.start` is. The lambdas of a handler value just capture it.
 //!
 //! A background (`[task.background]`) is the same run-time scope in its background mode
-//! (`FiberOp::Scope::background`): its release waits without interrupting, and a failure of a task
+//! (`Scheduler.scope`): its release waits without interrupting, and a failure of a task
 //! does not stop the others. The failure goes to `on_failure`, which is called in the task: the
 //! task function runs inside `Exit.attempt`, and a `Failure` is passed to `on_failure`. An
 //! interruption is not caught by attempt, so `on_failure` is not called for it.
 //!
-//! The TaskGroup key is always `Std.Task.TaskGroup[_, _]`: its type arguments are sets, which keys
-//! leave out. In nested groups, `use TaskGroup` finds the innermost handler, and a capability value
-//! taken out in an outer group starts into that outer group. Since a task's table holds the
-//! capability value that started it, the tasks of an inner group start their siblings into it.
+//! The Tasks key is always `Std.Task.Tasks[_, _]`: its type arguments are sets, which keys
+//! leave out. In nested groups, `use Tasks` finds the innermost handler, and a capability value
+//! taken out in an outer group starts into that outer group.
+//!
+//! Such a with also has a begin and an end of its own around all of its items (`Scheduler.with_begin`,
+//! left out above), as every with that a built-in handler is an item of has: a with is what is exhausted,
+//! not a group.
+//!
+//! Waiting for a task is the operation join of its group, called only through the function `join` of `Std.Task`. The task itself is all the runtime
+//! needs, so the call is `Scheduler.join` and the handler value has no slot for join
+//! ([`Lowerer::is_join_op`]).
 
 use emela_resolve::hir::{DefId, DefModule, ExprId, Span};
 use emela_types::{FnTy, Tag, Ty};
 
 use super::{Call, Lowerer, Target};
+use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, Callee, CtorRef, EXIT_FAILURE, EffectId, EnumId, Expr, FiberOp, FnType, Lit, Local, Pat,
-    Type, TypeId, WithBind,
+    Arm, Callee, CtorRef, EXIT_FAILURE, EXIT_SUCCESS, EffectId, EnumId, Expr, FiberOp, FnId,
+    FnType, KernelOp, Lit, Local, Pat, Scheduler, SetSummary, Type, TypeId, WithBind,
 };
+
+/// The module of the scheduler written in Emela.
+const SCHEDULER: &str = "Rootstock.Scheduler";
 
 /// `@intrinsic` functions that lowering maps to `Expr::Fiber`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FiberFn {
-    Join,
-    Attempt,
     CauseKind,
     CauseToString,
     CauseRaise,
+    /// `Rootstock.Kernel`: an operation of the scheduler.
+    Kernel(FiberOp),
+    /// `Rootstock.Kernel`: a cell.
+    Cell(Builtin),
+    /// `Rootstock.Kernel.raise`: a defect or an interruption, which is no failure.
+    Raise,
+    /// Operations of `KernelOp` whose result has a type of `Std.Exit` or `Std.Cause`.
+    Capture,
+    Interruption,
+    Recast,
+}
+
+/// The operations of [`KernelOp`] that need nothing from the types.
+fn kernel_op(name: &str) -> Option<KernelOp> {
+    Some(match name {
+        "code" => KernelOp::Code,
+        "run_code" => KernelOp::RunCode,
+        "stop" => KernelOp::Stop,
+        "launch" => KernelOp::Launch,
+        "enter" => KernelOp::Enter,
+        "is_interruption" => KernelOp::IsInterruption,
+        "add_note" => KernelOp::AddNote,
+        "marks" => KernelOp::Marks,
+        "when_done" => KernelOp::WhenDone,
+        "cancel" => KernelOp::Cancel,
+        "later" => KernelOp::Later,
+        _ => return None,
+    })
+}
+
+/// The function of `Rootstock.Scheduler` that an intrinsic of std is. It has the same type parameters.
+fn scheduled_name(module: &str, name: &str) -> Option<&'static str> {
+    Some(match (module, name) {
+        ("Std.Task", "join") => "join",
+        ("Std.Exit", "attempt") => "attempt",
+        ("Std.Clock", "sleep_until") => "sleep_until",
+        _ => return None,
+    })
+}
+
+/// Whether `e` contains a direct call of `f`.
+fn calls(e: &Expr, f: FnId) -> bool {
+    let mut found = matches!(e, Expr::Call { callee: Callee::Direct { f: g, .. }, .. } if *g == f);
+    e.for_each_child(&mut |c| found = found || calls(c, f));
+    found
 }
 
 impl FiberFn {
     /// Looks up from a bundled declaration (module name, function name).
     pub(super) fn lookup(module: &str, name: &str) -> Option<FiberFn> {
         Some(match (module, name) {
-            ("Std.Task", "join") => FiberFn::Join,
-            ("Std.Exit", "attempt") => FiberFn::Attempt,
             ("Std.Cause", "kind") => FiberFn::CauseKind,
             ("Std.Cause", "to_string") => FiberFn::CauseToString,
             ("Std.Cause", "raise") => FiberFn::CauseRaise,
+            ("Rootstock.Kernel", "raise") => FiberFn::Raise,
+            ("Rootstock.Kernel", "capture") => FiberFn::Capture,
+            ("Rootstock.Kernel", "interruption") => FiberFn::Interruption,
+            ("Rootstock.Kernel", "recast") => FiberFn::Recast,
+            ("Rootstock.Kernel", name) if let Some(op) = kernel_op(name) => {
+                FiberFn::Kernel(FiberOp::Kernel(op))
+            }
+            ("Rootstock.Kernel", "cell") => FiberFn::Cell(Builtin::CellNew),
+            ("Rootstock.Kernel", "read") => FiberFn::Cell(Builtin::CellGet),
+            ("Rootstock.Kernel", "write") => FiberFn::Cell(Builtin::CellSet),
             _ => return None,
         })
     }
 }
 
-/// An item of a with that names `Task.Group` or `Task.Background`, found while lowering the with.
+/// An item of a with that names `Tasks` or `Task.Background`, found while lowering the with.
 /// Its bind is a placeholder until [`Lowerer::wrap_task_items`] puts the rest of the with inside
 /// the run-time scope.
 pub(super) struct TaskItem {
@@ -81,7 +143,7 @@ pub(super) struct TaskItem {
     pub(super) at: usize,
     /// The local its handler value is bound to.
     pub(super) local: Local,
-    /// The IR effect it provides (TaskGroup or Spawn).
+    /// The IR effect it provides (Tasks or Spawn).
     pub(super) effect: EffectId,
     /// A background, and its `on_failure` with how to call it.
     pub(super) background: Option<OnFailure>,
@@ -105,13 +167,11 @@ pub(super) struct OnFailure {
 /// ```text
 /// let c = tasks
 /// let x = f
-/// c.start(fn(ev) { x(ev + { TaskGroup: c }) })
+/// c.start(fn(ev) { x(ev) })
 /// ```
 ///
 /// The wrapped function is called by start's implementation in the handler value of the item
-/// ([`TaskItem`]) with the table at the with. The task's TaskGroup is the capability value `c`
-/// that started it, so the task can start siblings (`[task.group]`). If `f`'s R needs no table,
-/// none is passed.
+/// ([`TaskItem`]) with the table at the with. If `f`'s R needs no table, none is passed.
 pub(super) struct StartCall {
     /// The capability value expression.
     pub(super) handler: Expr,
@@ -134,10 +194,7 @@ impl StartCall {
     pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
         let [f]: [Expr; 1] = args.try_into().expect("start takes one argument");
         let child_args = if self.f_takes_ev {
-            vec![Expr::Provide {
-                base: Some(Box::new(Expr::Var(self.ev))),
-                bindings: vec![(self.effect, Expr::Var(self.cap))],
-            }]
+            vec![Expr::Var(self.ev)]
         } else {
             Vec::new()
         };
@@ -174,48 +231,59 @@ impl StartCall {
     }
 }
 
-/// What is needed to lower `Exit.attempt(f)`. If `f`'s R needs a table, `f` is wrapped in a
-/// parameterless function that calls it with the current table (the runtime calls `f` with no
-/// arguments).
-pub(super) struct AttemptCall {
-    exit: EnumId,
-    f_call: Call,
-    /// The current evidence table to pass to `f`; `None` if it needs none.
+/// What is needed to lower the operations of `Rootstock.Kernel` whose last
+/// arguments are functions that the runtime calls. If the R of such a function needs a table, it is
+/// wrapped in a parameterless function that calls it with the current table (the runtime calls it
+/// with no arguments).
+pub(super) struct RuntimeCall {
+    op: FiberOp,
+    /// The last arguments.
+    fns: Vec<FnArg>,
+}
+
+/// A function that the runtime calls.
+struct FnArg {
+    call: Call,
+    /// The current evidence table to pass to it; `None` if it needs none.
     ev: Option<Expr>,
-    /// The type of `f` wrapped in a parameterless function.
+    /// Its parameters (only `when_done` calls a function with one), and its type wrapped in a function
+    /// without the evidence table.
+    params: Vec<Local>,
     wrapped_ty: TypeId,
     f: Local,
 }
 
-impl AttemptCall {
-    pub(super) fn apply(self, args: Vec<Expr>) -> Expr {
-        let [f]: [Expr; 1] = args.try_into().expect("Exit.attempt takes one argument");
-        let op = FiberOp::Attempt {
-            exit: self.exit,
-            suspends: self.f_call.suspends,
-        };
-        let Some(ev) = self.ev else {
-            return Expr::Fiber { op, args: vec![f] };
-        };
-        let wrapped = Expr::Lambda {
-            params: Vec::new(),
-            ty: self.wrapped_ty,
-            body: Box::new(Expr::Call {
-                callee: Callee::Indirect(Box::new(Expr::Var(self.f))),
-                args: vec![ev],
-                fails: self.f_call.fails,
-                suspends: self.f_call.suspends,
-            }),
-            suspends: self.f_call.suspends,
-        };
-        Expr::Let {
-            var: self.f,
-            value: Box::new(f),
-            body: Box::new(Expr::Fiber {
-                op,
-                args: vec![wrapped],
-            }),
+impl RuntimeCall {
+    /// `args` before the functions, and functions that need no table, are variables, literals,
+    /// lambdas or fields of variables, or a call of no effect (the calls in `Rootstock.Runtime`), so
+    /// it does not matter that the functions are evaluated first.
+    pub(super) fn apply(self, mut args: Vec<Expr>) -> Expr {
+        let mut lets = Vec::new();
+        let first = args.len() - self.fns.len();
+        for (arg, f) in args[first..].iter_mut().zip(self.fns) {
+            let Some(ev) = f.ev else { continue };
+            let args = f.params.iter().copied().map(Expr::Var);
+            let wrapped = Expr::Lambda {
+                params: f.params.clone(),
+                ty: f.wrapped_ty,
+                body: Box::new(Expr::Call {
+                    callee: Callee::Indirect(Box::new(Expr::Var(f.f))),
+                    args: args.chain([ev]).collect(),
+                    fails: f.call.fails,
+                    suspends: f.call.suspends,
+                }),
+                suspends: f.call.suspends,
+            };
+            lets.push((f.f, std::mem::replace(arg, wrapped)));
         }
+        let op = Expr::Fiber { op: self.op, args };
+        lets.into_iter()
+            .rev()
+            .fold(op, |body, (var, value)| Expr::Let {
+                var,
+                value: Box::new(value),
+                body: Box::new(body),
+            })
     }
 }
 
@@ -242,33 +310,241 @@ impl Lowerer<'_> {
         };
         let simple = |op| Some(Ok(Target::Fiber(op)));
         match which {
-            FiberFn::Join => simple(FiberOp::Join),
             FiberFn::CauseToString => simple(FiberOp::CauseToString),
             FiberFn::CauseRaise => simple(FiberOp::CauseRaise { fails: call.fails }),
             FiberFn::CauseKind => match self.ret_enum(&fn_ty) {
                 Some(kind) => simple(FiberOp::CauseKind { kind }),
                 None => Some(Err(self.unsupported("Cause.kind", span))),
             },
-            FiberFn::Attempt => {
-                let (Some(exit), Some(f_ty)) = (self.ret_enum(&fn_ty), fn_ty.params.first()) else {
-                    return Some(Err(self.unsupported("Exit.attempt", span)));
+            FiberFn::Cell(op) => {
+                let ty_args = match self.types.type_args.get(callee) {
+                    Some(tys) => tys.iter().map(|t| self.ty(t)).collect(),
+                    None => Vec::new(),
                 };
-                let f_call = Call {
-                    fails: matches!(f_ty, Ty::Fn(f) if !f.fails.is_empty()),
-                    suspends: self.ty_suspends(f_ty),
+                Some(Ok(Target::Builtin { op, ty_args }))
+            }
+            FiberFn::Raise => simple(FiberOp::CauseRaise { fails: false }),
+            FiberFn::Interruption => {
+                let cause = self.ret_enum(&fn_ty)?;
+                simple(FiberOp::Kernel(KernelOp::Interruption { cause }))
+            }
+            FiberFn::Recast => {
+                let ty = self.ty(&fn_ty.ret);
+                simple(FiberOp::Kernel(KernelOp::Recast { ty }))
+            }
+            FiberFn::Kernel(op) if fn_ty.params.iter().all(|t| !matches!(t, Ty::Fn(_))) => {
+                simple(op)
+            }
+            FiberFn::Kernel(_) | FiberFn::Capture => {
+                let mut fns = Vec::new();
+                for ty in &fn_ty.params {
+                    let Ty::Fn(f) = ty else { continue };
+                    let call = Call {
+                        fails: !f.fails.is_empty(),
+                        suspends: self.ty_suspends(ty),
+                    };
+                    let ev = self.ty_takes_ev(ty).then(|| self.ev_arg());
+                    let tys: Vec<TypeId> = f.params.iter().map(|t| self.ty(t)).collect();
+                    let params = tys.iter().map(|&t| self.module.local("x", t)).collect();
+                    let wrapped_ty = self.wrapped_ty(ty, tys, call);
+                    let ir_ty = self.ty(ty);
+                    let f = self.module.local("f", ir_ty);
+                    fns.push(FnArg {
+                        call,
+                        ev,
+                        params,
+                        wrapped_ty,
+                        f,
+                    });
+                }
+                let op = match (which, fns.first(), self.ret_enum(&fn_ty)) {
+                    (FiberFn::Kernel(op), ..) => op,
+                    (FiberFn::Capture, Some(f), Some(exit)) => FiberOp::Kernel(KernelOp::Capture {
+                        exit,
+                        suspends: f.call.suspends,
+                    }),
+                    _ => return Some(Err(self.unsupported("Kernel.capture", span))),
                 };
-                let ev = self.ty_takes_ev(f_ty).then(|| self.ev_arg());
-                let wrapped_ty = self.wrapped_ty(f_ty, Vec::new(), f_call);
-                let f_ty = self.ty(f_ty);
-                Some(Ok(Target::Attempt(Box::new(AttemptCall {
-                    exit,
-                    f_call,
-                    ev,
-                    wrapped_ty,
-                    f: self.module.local("f", f_ty),
-                }))))
+                Some(Ok(Target::Runtime(Box::new(RuntimeCall { op, fns }))))
             }
         }
+    }
+
+    /// The definition that a call of `def` calls: the function of `Rootstock.Scheduler` for an
+    /// intrinsic that is written in Emela ([`scheduled_name`]).
+    pub(super) fn scheduled_def(&self, def: DefId) -> DefId {
+        let data = &self.hir.defs[def];
+        let DefModule::Source(module) = &data.module else {
+            return def;
+        };
+        let module = self.modules[*module].name.to_string();
+        scheduled_name(&module, &data.name)
+            .and_then(|name| self.bundled_defs(SCHEDULER, name).next())
+            .unwrap_or(def)
+    }
+
+    /// Whether `e` contains a call of `Std.Clock.sleep_until`, which waits though its R is empty.
+    pub(super) fn sleeps(&self, e: &Expr) -> bool {
+        let def = self.scheduler_def("sleep_until");
+        let Some(&sleep) = self.fns.get(&(def, 0)) else {
+            return false;
+        };
+        calls(e, sleep)
+    }
+
+    /// `Std.Task.Task`, which std only names, is a type of the scheduler. Called before the constructors are defined.
+    pub(super) fn scheduler_types(&mut self) {
+        let named = self.bundled_type("Std.Task", "Task");
+        let own = self.bundled_type(SCHEDULER, "Child");
+        let (Some((def, old)), Some((_, id))) = (named, own) else {
+            return;
+        };
+        // A program sees a value without constructors, under the name it knows.
+        self.module.enums[id].name = self.module.enums[old].name.clone();
+        self.module.enums[id].external = true;
+        self.enums.insert(def, id);
+    }
+
+    /// The type `name` of `Rootstock.Scheduler`, which has no type parameters.
+    pub(super) fn scheduler_ty(&mut self, name: &str) -> TypeId {
+        let (_, id) = self
+            .bundled_type(SCHEDULER, name)
+            .unwrap_or_else(|| panic!("no type {name} in {SCHEDULER}"));
+        self.module.enum_type(id, Vec::new())
+    }
+
+    /// The set argument for an E that is empty or not.
+    pub(super) fn errors_arg(&mut self, fails: bool) -> TypeId {
+        self.module.intern(Type::Set(SetSummary {
+            fails,
+            ..SetSummary::default()
+        }))
+    }
+
+    /// `Scheduler.scope(background, name, body)`, and what the exit it returns raises.
+    fn scheduled_scope(&mut self, item: &TaskItem, body: Expr, ret: TypeId) -> Expr {
+        let name = self.std_function();
+        let name = self.scheduled_name_value(name);
+        let errors = self.errors_arg(item.fails);
+        let background = Expr::Lit(Lit::Bool(item.background.is_some()));
+        let call = self.scheduler_call("scope", vec![ret, errors], vec![background, name, body]);
+        self.raise_exit(call, ret, errors, item.fails)
+            .expect("Std.Exit is bundled")
+    }
+
+    /// `Option[Scheduler.Name]` of a public function of std.
+    fn scheduled_name_value(&mut self, name: Option<String>) -> Expr {
+        let ty = self.scheduler_ty("Name");
+        let Type::Enum(enum_id, _) = *self.module.ty(ty) else {
+            unreachable!("a type of Emela is an enum in the IR");
+        };
+        let name_ctor = CtorRef {
+            enum_id,
+            variant: 0,
+        };
+        match name {
+            Some(name) => Expr::Ctor {
+                ctor: self.module.some_ctor(),
+                ty_args: vec![ty],
+                args: vec![Expr::Ctor {
+                    ctor: name_ctor,
+                    ty_args: Vec::new(),
+                    args: vec![Expr::Lit(Lit::String(name)), Expr::Lit(Lit::Bool(true))],
+                }],
+            },
+            None => Expr::Ctor {
+                ctor: self.module.none_ctor(),
+                ty_args: vec![ty],
+                args: Vec::new(),
+            },
+        }
+    }
+
+    /// The value of the `Exit[ret, errors]` that `exit` gives, whose failure is raised here: the
+    /// functions of the runtime return one, since their types do not say whether they fail.
+    pub(super) fn raise_exit(
+        &mut self,
+        exit: Expr,
+        ret: TypeId,
+        errors: TypeId,
+        fails: bool,
+    ) -> Option<Expr> {
+        let enum_id = self.exit_enum()?;
+        let failure = CtorRef {
+            enum_id,
+            variant: EXIT_FAILURE,
+        };
+        let cause_ty = *self.module.variant(failure).tys.first()?;
+        let cause_ty = self.module.types.subst(cause_ty, &[ret, errors]);
+        let value = self.module.local("value", ret);
+        let cause = self.module.local("cause", cause_ty);
+        let arm = |variant, x, body| Arm {
+            pat: Pat::Ctor {
+                ctor: CtorRef { enum_id, variant },
+                fields: vec![Pat::Bind(x)],
+            },
+            guard: None,
+            body,
+        };
+        let raise = Expr::Fiber {
+            op: FiberOp::CauseRaise { fails },
+            args: vec![Expr::Var(cause)],
+        };
+        Some(Expr::Match {
+            scrutinee: Box::new(exit),
+            arms: vec![
+                arm(EXIT_SUCCESS, value, Expr::Var(value)),
+                arm(EXIT_FAILURE, cause, raise),
+            ],
+        })
+    }
+
+    /// A call of the function `name` of `Rootstock.Scheduler`.
+    pub(super) fn scheduler_call(
+        &mut self,
+        name: &str,
+        ty_args: Vec<TypeId>,
+        args: Vec<Expr>,
+    ) -> Expr {
+        let f = self.scheduler_fn(name);
+        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
+    }
+
+    /// `Scheduler.attempt(run)`, for a `run` that may suspend.
+    fn scheduled_attempt(&mut self, ty_args: Vec<TypeId>, run: Expr) -> Expr {
+        let def = self.scheduler_def("attempt");
+        // The suspending copy: R is its third type parameter (`suspend.rs`).
+        let f = self.fn_id(def, 1 << 2);
+        let args = vec![run, self.ev_arg()];
+        super::generic_call(super::direct_marked(&self.module, f, args, false), &ty_args)
+    }
+
+    fn scheduler_fn(&mut self, name: &str) -> FnId {
+        let def = self.scheduler_def(name);
+        self.fn_id(def, 0)
+    }
+
+    fn scheduler_def(&self, name: &str) -> DefId {
+        let def = self.bundled_defs(SCHEDULER, name).next();
+        def.unwrap_or_else(|| panic!("no fn {name} in {SCHEDULER}"))
+    }
+
+    /// Makes the functions that the target calls ([`Scheduler`]), once something of the program
+    /// may suspend or uses the scheduler. Returns whether it made them now, with bodies to lower.
+    pub(super) fn add_scheduler(&mut self) -> bool {
+        if self.module.scheduler.is_some() {
+            return false;
+        }
+        let needed = self.module.functions.iter().any(|(_, f)| f.suspends)
+            || self.fns.keys().any(|&(def, _)| {
+                matches!(&self.hir.defs[def].module, DefModule::Source(m)
+                    if self.modules[*m].name.to_string() == SCHEDULER)
+            });
+        if needed {
+            let functions = Scheduler::NAMES.map(|name| self.scheduler_fn(name));
+            self.module.scheduler = Some(Scheduler::new(functions));
+        }
+        needed
     }
 
     /// The enum of the return type (Exit, CauseKind).
@@ -280,7 +556,7 @@ impl Lowerer<'_> {
     }
 
     /// Whether the built-in handler that provides `effect` makes a run-time scope: the effect has
-    /// the operation start (TaskGroup, Spawn). `Some(true)` for a background: start returns `()`
+    /// the operation start (Tasks, Spawn). `Some(true)` for a background: start returns `()`
     /// (Spawn, `[task.background]`).
     pub(super) fn task_handler(&self, effect: EffectId) -> Option<bool> {
         let def = self.module.effects[effect]
@@ -319,7 +595,8 @@ impl Lowerer<'_> {
         for other in &mut items {
             other.at -= item.at;
         }
-        let scope = self.module.local("s", TypeId::FIBER_SCOPE);
+        let scope_ty = self.scheduler_ty("Scope");
+        let scope = self.module.local("s", scope_ty);
         let on_failure = item
             .background
             .as_ref()
@@ -329,27 +606,24 @@ impl Lowerer<'_> {
         let mut inner = vec![WithBind::new(item.local, handler)];
         inner.extend(after);
         let inner = self.wrap_task_items(inner, body, ret, items);
+        // A function of `Rootstock.Scheduler` takes a function value of the language.
+        let ev = self.ev_local();
         let inner_ty = self.module.func(FnType {
-            params: vec![TypeId::FIBER_SCOPE],
+            params: vec![scope_ty],
             ret,
             fails: item.fails,
             suspends: true,
-            ev: false,
+            ev: true,
             uses: false,
             sets: None,
         });
-        let run = Expr::Fiber {
-            op: FiberOp::Scope {
-                fails: item.fails,
-                background: item.background.is_some(),
-            },
-            args: vec![Expr::Lambda {
-                params: vec![scope],
-                ty: inner_ty,
-                body: Box::new(inner),
-                suspends: true,
-            }],
+        let body = Expr::Lambda {
+            params: vec![scope, ev],
+            ty: inner_ty,
+            body: Box::new(inner),
+            suspends: true,
         };
+        let run = self.scheduled_scope(&item, body, ret);
         let run = match on_failure {
             Some((l, f)) => Expr::Let {
                 var: l,
@@ -370,8 +644,8 @@ impl Lowerer<'_> {
     /// The handler value of a group or a background on the run-time scope `scope`:
     ///
     /// ```text
-    /// TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }
-    /// Spawn { start: fn(g) { fiber#fork(s, fn() { attempt(fn() { g(ev) }) match {
+    /// Tasks { start: fn(g) { Scheduler.fork(s, fn() { g(ev) }) } }
+    /// Spawn { start: fn(g) { Scheduler.fork(s, fn() { attempt(fn() { g(ev) }) match {
     ///   Failure(c) -> on_failure(c), _ -> () } }); () } }
     /// ```
     fn task_handler_value(
@@ -403,12 +677,13 @@ impl Lowerer<'_> {
             sets: None,
         });
         let g = self.module.local("g", g_ty);
+        let child_ev = self.ev_local();
         let child_ty = self.module.func(FnType {
             params: Vec::new(),
             ret,
             fails: item.fails && !background,
             suspends: true,
-            ev: false,
+            ev: true,
             uses: false,
             sets: None,
         });
@@ -423,12 +698,13 @@ impl Lowerer<'_> {
         let task = match on_failure {
             None => call_g,
             Some((f, info)) => {
+                let attempted_ev = self.ev_local();
                 let attempted_ty = self.module.func(FnType {
                     params: Vec::new(),
                     ret: TypeId::UNIT,
                     fails: item.fails,
                     suspends: true,
-                    ev: false,
+                    ev: true,
                     uses: false,
                     sets: None,
                 });
@@ -450,20 +726,23 @@ impl Lowerer<'_> {
                     fails: false,
                     suspends: info.suspends,
                 };
+                let attempted = Expr::Lambda {
+                    params: vec![attempted_ev],
+                    ty: attempted_ty,
+                    body: Box::new(call_g),
+                    suspends: true,
+                };
+                let errors = self.errors_arg(item.fails);
+                let effects = self.module.intern(Type::Set(SetSummary {
+                    suspends: true,
+                    ev: true,
+                    ..SetSummary::default()
+                }));
+                let attempt =
+                    self.scheduled_attempt(vec![TypeId::UNIT, errors, effects], attempted);
                 Expr::Let {
                     var: x,
-                    value: Box::new(Expr::Fiber {
-                        op: FiberOp::Attempt {
-                            exit,
-                            suspends: true,
-                        },
-                        args: vec![Expr::Lambda {
-                            params: Vec::new(),
-                            ty: attempted_ty,
-                            body: Box::new(call_g),
-                            suspends: true,
-                        }],
-                    }),
+                    value: Box::new(attempt),
                     body: Box::new(Expr::Match {
                         scrutinee: Box::new(Expr::Var(x)),
                         arms: vec![
@@ -489,15 +768,13 @@ impl Lowerer<'_> {
             }
         };
         let child = Expr::Lambda {
-            params: Vec::new(),
+            params: vec![child_ev],
             ty: child_ty,
             body: Box::new(task),
             suspends: true,
         };
-        let fork = Expr::Fiber {
-            op: FiberOp::Fork,
-            args: vec![Expr::Var(scope), child],
-        };
+        let errors = self.errors_arg(item.fails && !background);
+        let fork = self.scheduler_call("fork", vec![ret, errors], vec![Expr::Var(scope), child]);
         // start of Spawn returns `()`, not the task.
         let fork = if background {
             Expr::Let {
@@ -524,14 +801,14 @@ impl Lowerer<'_> {
             suspends: false,
         };
         Expr::Handler {
-            name: if background { "Background" } else { "Group" }.to_owned(),
+            name: if background { "Background" } else { "Tasks" }.to_owned(),
             effect,
             ops,
         }
     }
 
     /// The enum `Exit` of `Std.Exit`.
-    fn exit_enum(&self) -> Option<EnumId> {
+    pub(super) fn exit_enum(&self) -> Option<EnumId> {
         self.hir.defs.iter().find_map(|(def, data)| {
             let here = matches!(&data.module, DefModule::Source(m)
                 if self.modules[*m].name.to_string() == "Std.Exit");
@@ -544,7 +821,7 @@ impl Lowerer<'_> {
     }
 
     /// Prepares lowering a start call on the capability value `handler` (whose type's tag is
-    /// `tag`, TaskGroup or Spawn). `op_ty` is the instantiated type of start.
+    /// `tag`, Tasks or Spawn). `op_ty` is the instantiated type of start.
     pub(super) fn start_call(
         &mut self,
         handler: Expr,
@@ -613,7 +890,16 @@ impl Lowerer<'_> {
         }
     }
 
-    /// Whether operation `op` on a capability value is start of TaskGroup or Spawn.
+    /// Whether `op` is the operation join of Tasks (`[task.group]`).
+    pub(super) fn is_join_op(&self, op: DefId) -> bool {
+        let data = &self.hir.defs[op];
+        data.name == "join"
+            && data
+                .parent
+                .is_some_and(|effect| self.is_intrinsic_effect(effect))
+    }
+
+    /// Whether operation `op` on a capability value is start of Tasks or Spawn.
     pub(super) fn is_start_op(&self, effect: DefId, op: DefId) -> bool {
         self.is_intrinsic_effect(effect) && self.hir.defs[op].name == "start"
     }

@@ -97,6 +97,7 @@ call s:Expect('fn abs', 'abs', 'emelaFuncDecl')
 call s:Expect('effect Users', 'effect', 'emelaEffectDecl')
 call s:Expect('effect Users', 'Users', 'emelaTypeDecl')
 call s:Expect('suspend fn find', 'suspend', 'emelaStorageClass')
+call s:Expect('pure fn sin', 'pure', 'emelaStorageClass')
 call s:Expect('suspend fn find', 'find', 'emelaFuncDecl')
 call s:Expect('suspend fn find', 'fails', 'emelaContextual')
 call s:Expect('suspend fn find', 'NotFound', 'emelaType')
@@ -187,7 +188,7 @@ call s:Expect('r = x escape', 'fail', 'emelaException')
 call s:Expect('assert self', 'assert', 'emelaStatement')
 call s:Expect('assert self', 'Self', 'emelaSelf')
 
-" `await` is not reserved (spec 3.3): it is the name of an operation of Deferred.
+" `await` is not reserved (spec 3.3): it is an ordinary name.
 call s:Expect('waited = ', 'await', 'emelaFunctionCall')
 call s:Expect('waited = ', 'await', 'emelaFunctionCall', 2)
 call s:Expect('awaiting = ', 'await', '')

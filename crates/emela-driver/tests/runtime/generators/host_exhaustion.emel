@@ -1,0 +1,29 @@
+# The host will not complete what the body of a generator waits for (`[api.std.generator]`).
+import Std.Generator.{Generator}
+import Std.Task
+import Std.Queue.{Queue, QueueClosed}
+
+@external(c, "./never.c", "emela_test_never")
+@external(js, "data:text/javascript,export const never = () => new Promise(() => {})", "never")
+suspend fn never() -> ()
+
+effect Host { suspend fn ask() -> () }
+
+handler Real: Host { fn ask() { never() } }
+
+fn main() {
+  with Real, q = Queue[Int](1), bg = Task.Background(on_failure: |_| ()) {
+    bg.start(|| {
+      q.take() escape { QueueClosed -> 0 }
+      ()
+    })
+    with g = Generator(|out, _: ()| {
+      h <- Host
+      h.ask()
+      out.yield(1)
+    }) {
+      _ = g.next(())
+      ()
+    }
+  }
+}
