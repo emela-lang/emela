@@ -24,7 +24,10 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 |---|---|---|
 | suspend, suspension | 中断（suspend fn） | A call that may stop its caller until it has its result ([dyn.suspend]) |
 | interrupt, interruption | 中断（グループの終わり、兄弟の失敗） | Stopping a task from outside and unwinding it ([task.interrupt]) |
-| suspension point | 中断点 | Where fibers switch and where interruptions take effect |
+| suspension point | 中断点 | Where interruptions take effect ([task.basic]) |
+| close, closing (code) | 閉じる | Interrupting what is no longer continued ([task.interrupt]) |
+| exhaustion, local exhaustion, global exhaustion, exhausted (a with) | 枯渇、局所の枯渇、全体の枯渇、枯渇した | Nothing can run and nothing can wake what waits ([dyn.suspend]) |
+| start, cancel, done (an operation of the host) | 始める、取り消す、終わった | The exchanges of an external `suspend fn` ([ext.call]) |
 | type parameter | 型引数（宣言） | The `A` in `fn f[A]` |
 | type argument | 型引数（使う所） | The `Int` in `List[Int]` |
 | generator, step (a generator), close (a generator) | ジェネレータ、進める、閉じる | A computation that stops at a call of `yield`, continuing it with `next`, and interrupting it where it stopped ([api.std.generator]) |
@@ -89,12 +92,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | loop expression, initial value (of a parameter of a loop expression) | loop 式、最初の値 |
 | function value | 関数の値 |
 | unwind, unwinding | 巻き戻す、巻き戻り |
-| yield (for fairness) | 譲渡 |
 | atomically (without interleaving) | 一息に |
-| fairness | 公平性 |
 | launch | 起動 |
 | sibling | 兄弟 |
-| discarded continuation | 捨てられた継続 |
 | completion, cancellation | 完了、取り消し |
 | queue | 待ち行列 |
 | bundled core, bundled std | 同梱の core、同梱の std |
@@ -136,7 +136,6 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | suspending call, suspending function, non-suspending context | 中断しうる呼び出し、中断しうる関数、中断しない文脈 |
 | suspending copy | 中断用の写し |
 | operation implementation | 操作の実装 |
-| main continuation | 本筋の継続 |
 | on the spot (answer, complete) | その場で |
 | the launch stalls | 起動が止まる |
 | virtual time | 仮の時刻 |

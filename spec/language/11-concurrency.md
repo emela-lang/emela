@@ -7,10 +7,15 @@ The handlers `Group`, `Background`, `Deferred`, `Semaphore` and `Queue`, and `jo
 ## 11.1 Tasks and fibers `[task.basic]`
 
 - A task runs on a fiber: a lightweight unit of execution that switches cooperatively on a single thread. Fibers are not parallel, so tasks are faster only when waits can overlap. Splitting a computation that does not wait into tasks does not change the total time (for parallelism, see 11.7).
-- Switches happen only at suspension points. A suspension point is a call to a suspend operation that requires Async, or a yield that the runtime inserts for fairness.
-- Yields are inserted only at calls that can suspend (8.1). The runtime counts calls that can suspend, and after a fixed number of them it yields to other fibers and to host callbacks. It counts calls, not time, so the order of switches is the same on every run. The number is unspecified.
+- A task runs until it waits for something that is not there yet: an operation whose result is not ready, or a completion of the host. A call that does not wait does not switch tasks.
+- The tasks that can run run in the order in which they became able to run.
+  - A started task becomes able to run when the task that started it next waits or ends. Several tasks started before that do so in the order in which they were started.
+  - A waiting task becomes able to run when its wait is answered. When several waits are answered at once (`close` of a Queue, the end of a task that several tasks join), they are answered in the order in which they started to wait.
+  - A waiting task that is interrupted becomes able to run at that point. The tasks of a group or a background are interrupted in the order in which they were started. When a task of a group fails, the body is interrupted after them.
+- When it switches tasks, the runtime MAY take the completions that the host has delivered (`[ext.call]`). How often it does is unspecified, but a delivered completion is taken after a bounded number of switches, so tasks that keep waking each other cannot keep the host out, except inside a with whose R is Immediate, which runs to its end first.
+- A suspension point is a call of a suspend operation, of an `@external suspend fn` (`[ext.call]`) or of `Task.join`, or the opening of a handler member declared `suspend handler`. Interruptions take effect there (11.5).
 - So programs are written on the assumption that a switch to another task can happen at any call that can suspend. A stretch with no call that can suspend runs atomically. `st.set(st.get() + 1)` is atomic, but in `x = st.get(); helper(); st.set(x + 1)` other tasks can run in between unless the R of `helper` is Immediate.
-- An Immediate function runs atomically as seen from other tasks. No yields are inserted in it either.
+- An Immediate function runs atomically as seen from other tasks. The tasks started inside it switch only among themselves.
 
 ## 11.2 Task.Group `[task.group]`
 
@@ -45,7 +50,7 @@ pub fn join[A](task: Task[A]) -> A uses { Async }
 
 - TaskGroup is a built-in effect, and only `Task.Group` implements it. Users cannot write a handler for it (E4003). Its set type parameters E and R, and the type parameter of `start`, are allowed only for built-in effects (8.1). `Group`, `Background` (11.3) and `Generator` (`[api.std.generator]`) are the only handlers with set type parameters.
 - `with tasks = Task.Group() { body }` makes a group. Its E and R are inferred from the tasks started in it (`[effect.with]`).
-- `tasks.start(f)` starts f as a task of the group and returns a `Task[A]`. start is not a suspension point (it is a fn operation). The task goes into the queue and starts running the next time the starting task suspends. A task interrupted before it starts running ends without calling f.
+- `tasks.start(f)` starts f as a task of the group and returns a `Task[A]`. start is not a suspension point (it is a fn operation). A task interrupted before it starts running ends without calling f.
 - The E and R of f MUST be included in the E and R of the group. The exception is the capability of the group itself (and TaskGroup, which a group without a name provides by name): the R of f MAY contain it, so that a task can start siblings. A task of a named group starts siblings through the capability of the group, since a named item provides nothing by name (`[effect.with]`).
 - A `use` expression and an effect alias of TaskGroup MAY omit its type arguments (`use TaskGroup`, `tasks <- TaskGroup`); they are inferred. A uses clause, the type of a parameter and the other type positions MUST write them (E4008, the same rule as for State in 8.1).
 - A requirement `TaskGroup[E1, R1]` in an R is satisfied by a group `TaskGroup[E2, R2]` with E1 ⊆ E2 and R1 ⊆ R2. A function that starts tasks in a group it does not make writes the type arguments with type parameters, and puts the effects its tasks use in the set, so that another task can add a different error or effect to the same group:
@@ -104,7 +109,7 @@ pub handler Background[E, R]: Spawn[E, R] {
 ```
 
 - Spawn is a built-in effect, and only `Task.Background` implements it (E4003). Its type arguments are treated as those of TaskGroup (11.2): they MAY be omitted in a `use` expression and an effect alias, and a requirement `Spawn[E1, R1]` is satisfied by a provided `Spawn[E2, R2]` with E1 ⊆ E2 and R1 ⊆ R2.
-- `bg.start(f)` starts f as a task and returns `()`. f returns `()`: a task whose value is wanted is started in a group. As in 11.2, start is not a suspension point, the task starts running the next time the starting task suspends, and a task interrupted before it starts running ends without calling f. The rules of 11.2 on the E and R of f and on where R is provided apply to a background as they are.
+- `bg.start(f)` starts f as a task and returns `()`. f returns `()`: a task whose value is wanted is started in a group. As in 11.2, start is not a suspension point, and a task interrupted before it starts running ends without calling f. The rules of 11.2 on the E and R of f and on where R is provided apply to a background as they are.
 - A background does not close. `bg.start(f)` is allowed while the body runs, after a task has failed, and after the body has ended while the release waits. A start on a background is never a defect.
 - The release of a background waits until all its tasks have ended, including the tasks started while it waits. It does not interrupt them, whether the body ended with a value or a failure. The value or failure of the with is that of the body.
 - When the with is interrupted from outside, its tasks are interrupted too. An interruption that arrives while the release waits is held off for the release (11.5), and is passed on to the tasks: they are interrupted, and the release ends after they have unwound.
@@ -147,10 +152,10 @@ users = Task.map(ids, |id| fetch(id))
 
 ## 11.5 Interruption `[task.interrupt]`
 
-- A task of a group is interrupted in two cases: when the body of its group ends, and when a sibling in its group fails. A task of a background is interrupted only when the with of the background is interrupted from outside, including a task started after that interruption (11.3). There is no function that interrupts a task. To stop one task, start it in a group of its own and end the with of that group, or pass it a stop signal with a Deferred (11.8).
+- What is no longer continued is closed: it is interrupted. A task of a group is interrupted when the body of its group ends, and when a sibling in its group fails. So are a generator whose with ends (`[api.std.generator]`) and the code inside an exhausted with (`[dyn.suspend]`). A task of a background is interrupted only when the with of the background is interrupted from outside, including a task started after that interruption (11.3). There is no function that interrupts a task. To stop one task, start it in a group of its own and end the with of that group, or pass it a stop signal with a Deferred (11.8).
 - An interruption takes effect when the target task reaches its next suspension point.
 - An interrupted task unwinds from that point. For the withs along the way, the releases of the handlers run from the inside out.
-- A task is not interrupted while a release is running. The interruption takes effect after the running release finishes. The release of a background passes the interruption on to its tasks (11.3).
+- A task is not interrupted while a release is running, except by local exhaustion (`[dyn.with]`). The interruption takes effect after the running release finishes. The release of a background passes the interruption on to its tasks (11.3).
 - An interruption that has arrived continues as unwinding until it reaches the frame that catches it (the release of a group or a background, or the top level of the program). Even if the task returns to normal processing along the way, for example because escape receives the failure of an inner group, it is interrupted again at the next suspension point.
 
 ## 11.6 Causes of failure `[task.cause]`
@@ -287,8 +292,8 @@ with db = Semaphore(permits: 10) {
 - n less than 1 is a defect (`` `Permits` needs at least 1 permit, but got 0 ``). n greater than the number of permits s was made with is a defect (`` `Permits` asked for 4 permits of a semaphore with 3 ``). The same holds for TryPermits, with its name in the message.
 - `x.count()` is n.
 - `with_permits(s, n, f)` opens Permits and runs f in it, and `try_with_permits(s, n, f)` opens TryPermits and runs f in it, returning `Some` of the value of f, or `None` without running f if the permits cannot be taken. If f itself fails with NoPermits (it opened TryPermits of another semaphore and did not escape it), `try_with_permits` also returns `None`. `with_permit(s, f)` and `try_with_permit(s, f)` are `with_permits(s, 1, f)` and `try_with_permits(s, 1, f)`. All four are plain Emela functions of `Std.Semaphore`.
-- Tasks that wait are served in the order they started to wait. Permits given back go to the first waiting task when enough are free for it. While it waits, no task behind it takes permits, even if fewer permits would be enough. Tasks that receive their permits resume at a later suspension point of the task that gave them back (11.1); giving permits back does not suspend.
-- Permits are counted per opening. Opening Permits of the same semaphore inside the body of another takes further permits. When no task can make progress, the tasks are interrupted as in `[dyn.suspend]`.
+- Tasks that wait are served in the order they started to wait. Permits given back go to the first waiting task when enough are free for it. While it waits, no task behind it takes permits, even if fewer permits would be enough. Giving permits back does not suspend.
+- Permits are counted per opening. Opening Permits of the same semaphore inside the body of another takes further permits.
 - Tasks started inside the body do not hold the permits. The permits are given back at the release of the Permits item, which, when the body contains the with of a group or a background, is after its tasks have ended.
 - `s.available()` counts the permits that no task holds. Another task can run between `available` and a later call, so `available` cannot be used to check and take atomically.
 - A Semaphore is a mutable container (14.6). dbg shows the capability as `<semaphore>`.
