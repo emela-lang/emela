@@ -1,8 +1,9 @@
 //! Renders diagnostics as terminal text (ariadne).
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use ariadne::{Color, Config, IndexType, Label, Report, ReportKind};
+use ariadne::{Cache, Color, Config, FnCache, IndexType, Label, Report, ReportKind};
 
 use crate::diagnostic::{Diagnostic, HELP_PREFIX, Location, Severity, Span};
 use crate::source::SourceDb;
@@ -10,11 +11,12 @@ use crate::source::SourceDb;
 /// Lists all diagnostics separated by blank lines, followed by a count summary.
 pub fn render(diagnostics: &[Diagnostic], sources: &SourceDb, color: bool) -> String {
     let mut out = String::new();
+    let mut cache = source_cache(sources);
     for (i, diagnostic) in diagnostics.iter().enumerate() {
         if i > 0 {
             out.push('\n');
         }
-        out.push_str(&render_one(diagnostic, sources, color));
+        out.push_str(&render_with(diagnostic, sources, &mut cache, color));
     }
     if let Some(summary) = summary(diagnostics) {
         if !diagnostics.is_empty() {
@@ -46,6 +48,34 @@ pub fn summary(diagnostics: &[Diagnostic]) -> Option<String> {
 }
 
 pub fn render_one(diagnostic: &Diagnostic, sources: &SourceDb, color: bool) -> String {
+    render_with(diagnostic, sources, &mut source_cache(sources), color)
+}
+
+/// The texts of `sources` for [`render_with`], by display path.
+///
+/// ariadne splits a file into lines when a diagnostic first shows it. `sources` holds the whole
+/// bundled core besides the project, so one cache is shared by all the diagnostics of a report:
+/// the cost of a diagnostic then does not depend on the size of the sources.
+pub(crate) fn source_cache(sources: &SourceDb) -> impl Cache<String> {
+    let texts: HashMap<String, &str> = sources
+        .iter()
+        .map(|(_, file)| (sources.display_path(file.path()), file.text()))
+        .collect();
+    FnCache::new(move |path: &String| {
+        texts
+            .get(path)
+            .copied()
+            .ok_or_else(|| format!("no source `{path}`"))
+    })
+}
+
+/// [`render_one`] with the [`source_cache`] of `sources`.
+pub(crate) fn render_with(
+    diagnostic: &Diagnostic,
+    sources: &SourceDb,
+    cache: &mut impl Cache<String>,
+    color: bool,
+) -> String {
     // The heading follows rustc: `error[E2003]`, or just `error` without a code.
     let (word, kind_color) = match diagnostic.severity {
         Severity::Error => ("error", Color::Red),
@@ -109,10 +139,6 @@ pub fn render_one(diagnostic: &Diagnostic, sources: &SourceDb, color: bool) -> S
         });
     }
 
-    let cache = ariadne::sources(sources.iter().map(|(_, file)| {
-        let path = sources.display_path(file.path());
-        (path, file.text().to_owned())
-    }));
     let mut buf = Vec::new();
     builder
         .finish()
@@ -159,4 +185,40 @@ fn strip_ansi(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cache that the diagnostics of a report share must not carry anything from one to the
+    /// next: files alternate, a label is in another file, and one diagnostic has no position.
+    #[test]
+    fn a_report_renders_each_diagnostic_as_it_is_alone() {
+        let mut sources = SourceDb::new();
+        let a = sources.add("/p/a.emel", "fn a() {\n  x\n}\n");
+        let b = sources.add("/p/b.emel", "# é\nfn b() {\n  y\n}\n");
+        let at = |file, start: u32, end: u32| {
+            Span::new(file, line_index::TextRange::new(start.into(), end.into()))
+        };
+        let diagnostics = [
+            Diagnostic::error("in a").with_span(at(a, 11, 12)),
+            Diagnostic::error("in b, with a label in a")
+                .with_span(at(b, 16, 17))
+                .with_label(at(a, 3, 4), "here"),
+            Diagnostic::error("nowhere"),
+            Diagnostic::error("in a again").with_span(at(a, 3, 4)),
+        ];
+        for color in [false, true] {
+            let alone: Vec<String> = diagnostics
+                .iter()
+                .map(|d| render_one(d, &sources, color))
+                .collect();
+            assert!(alone[1].contains("a.emel") && alone[1].contains("b.emel"));
+            assert_eq!(
+                render(&diagnostics, &sources, color),
+                format!("{}\n4 errors\n", alone.join("\n"))
+            );
+        }
+    }
 }
