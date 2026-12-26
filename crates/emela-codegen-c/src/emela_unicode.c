@@ -1,7 +1,7 @@
 /* Grapheme clusters (UAX #29, Unicode 17.0.0): `String.length`, `String.chars` and
  * `String.split` with an empty separator (spec 16.2).
  *
- * Appended to emela_runtime.c after the generated emela_unicode_tables.c (`RUNTIME_C` in
+ * Appended to emela_runtime.c after the generated emela_unicode_tables.h (`RUNTIME_C` in
  * lib.rs), so it reads the runtime's static helpers and the tables directly. The rules are those
  * of the WASM runtime (crates/emela-codegen-wasm/src/emit/runtime/text/unicode.rs), whose Rust
  * reference model is tested against the whole GraphemeBreakTest.txt; this file follows that

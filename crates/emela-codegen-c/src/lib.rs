@@ -33,7 +33,7 @@ pub use symbols::Symbol;
 pub const RUNTIME_C: &str = concat!(
     include_str!("emela_runtime.c"),
     "\n",
-    include_str!("emela_unicode_tables.c"),
+    include_str!("emela_unicode_tables.h"),
     "\n",
     include_str!("emela_unicode.c"),
 );
