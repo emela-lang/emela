@@ -572,12 +572,13 @@ The notes defined by `Std.Shape` are `"description"`, `"pattern"`, `"format"`, `
 
 ### Std.State (`std/state.emel`) `[api.std.state]`
 
-The mutable state of `[effect.state]`. `run` is a handler provided by the runtime.
+The mutable state of `[effect.state]`. The handler State is built in.
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `State` | `effect State[S] { fn get() -> S; fn set(value: S) -> (); fn update(f: fn(S) -> S) -> () }` | Emela | Reads and writes a state of type `S` |
-| `run` | `run[S, A, E, R](initial: S, body: fn() -> A fails E uses { State[S], R }) -> (A, S) fails E uses { R }` | runtime | Runs `body` with a state whose initial value is `initial`, and returns the value and the final state. On failure, the state is discarded |
+| `State` (effect) | `effect State[S] { fn get() -> S; fn set(value: S) -> (); fn update(f: fn(S) -> S) -> () }` | Emela | Reads and writes a state of type `S` |
+| `State` (handler) | `@intrinsic handler State[S](initial: S): State[S]` | intrinsic | Opens a state whose initial value is `initial`. Its release does nothing |
+| `run` | `run[S, A, E, R](initial: S, body: fn() -> A fails E uses { State[S], R }) -> (A, S) fails E uses { R }` | Emela | `@deprecated`, remains for one minor version. Opens `State(initial)` without a name, runs `body`, and returns the value and the final state. On failure, the state is discarded |
 
 ```emel
 import Std.State.{State}
@@ -588,8 +589,18 @@ fn count() -> Int uses { State[Int] } {
   st.get()
 }
 
+fn bump(c: use State[Int]) {
+  c.update(|n| n + 1)
+}
+
 fn main() {
-  (n, last) = State.run(0, || count())
+  with State(0) {
+    n = count()
+  }
+  with hits = State(0), misses = State(0) {
+    bump(hits)
+    last = (hits.get(), misses.get())
+  }
 }
 ```
 
@@ -601,7 +612,7 @@ The platform layer and the test layer (`[lib.layers]`).
 |---|---|---|
 | `Console` | `effect Console { fn print_line(text: String) -> (); fn print_error_line(text: String) -> () }` | Writes one line at a time to standard output and standard error. Does not fail |
 | `SystemConsole` | `handler SystemConsole: Console` | The host's standard output and standard error (`console.log` and `console.error` on JS, `stdout` and `stderr` on native). Has no state |
-| `TestConsole` | `handler TestConsole: Console` | Appends the lines of `print_line` to `State[List[String]]` in the order written. Discards `print_error_line`. Used inside `State.run` |
+| `TestConsole` | `handler TestConsole: Console` | Appends the lines of `print_line` to `State[List[String]]` in the order written. Discards `print_error_line`. Listed together with an item `State(...)` (`[effect.state]`) |
 
 ```emel
 import Std.Console.{Console, SystemConsole}
@@ -911,9 +922,12 @@ import Std.State.{State}
 @test
 fn fetches() {
   server = TestServer(respond: |req, n| Some(Response.new(200, "ok")), sent: [])
-  (res, after) = State.run(server, || with TestHttp { Http.get("https://example.com") })
-  assert res.body == "ok"
-  assert List.length(after.sent) == 1
+  with State(server), TestHttp {
+    res = Http.get("https://example.com")
+    assert res.body == "ok"
+    after <- State[TestServer]
+    assert List.length(after.get().sent) == 1
+  }
 }
 ```
 
@@ -1079,25 +1093,25 @@ fn main() {
 ```emel
 import Std.Clock.{Clock, TestClock}
 import Std.Console.{TestConsole}
-import Std.Instant
+import Std.Instant.{Instant}
 import Std.State.{State}
 
 @test
 fn greets() {
-  (_, lines) = State.run([], || with TestConsole { greet(1) })
-  assert lines == ["Hello, 1!"]
+  with State([]), TestConsole {
+    greet(1)
+    lines <- State[List[String]]
+    assert lines.get() == ["Hello, 1!"]
+  }
 }
 
 @test
 fn waits() {
-  start = Instant.from_unix_milliseconds(0)
-  (_, end) = State.run(
-    start,
-    || with TestClock {
-      clock <- Clock
-      clock.sleep(1000)
-    },
-  )
-  assert Instant.to_unix_milliseconds(end) == 1000
+  with State(Instant.from_unix_milliseconds(0)), TestClock {
+    clock <- Clock
+    clock.sleep(1000)
+    time <- State[Instant]
+    assert Instant.to_unix_milliseconds(time.get()) == 1000
+  }
 }
 ```
