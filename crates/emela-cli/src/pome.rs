@@ -133,11 +133,18 @@ fn home() -> Option<PathBuf> {
 
 /// The dependencies of the project at `base` for the build (`Pome.lock`, fetched if missing).
 /// With `tests`, `[dev-dependencies]` too.
-pub fn dependencies(base: &Path, tests: bool) -> Result<Dependencies, PomeError> {
+/// `fs` reads the project and its dependencies, so that `emela compiler` can record what was read.
+/// A fetch shows on `line`.
+pub fn dependencies(
+    fs: &dyn emela_driver::FileSystem,
+    base: &Path,
+    tests: bool,
+    line: StatusLine,
+) -> Result<Dependencies, PomeError> {
     let config = Config::from_env(|k| std::env::var(k).ok(), home()).map_err(PomeError::Usage)?;
-    let progress = Arc::new(CommandProgress::new(StatusLine::stderr()));
+    let progress = Arc::new(CommandProgress::new(line));
     let dependencies = emela_driver::project_dependencies(
-        &emela_driver::OsFs,
+        fs,
         base,
         &Fetcher::new(config, Http::new()).with_progress(Shared(Arc::clone(&progress))),
         tests,

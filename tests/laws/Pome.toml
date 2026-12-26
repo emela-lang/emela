@@ -10,7 +10,3 @@ emela = "0.23.0"
 # update it in the same pull request.
 [replace]
 "github.com/emela-lang/brix" = { path = "brix" }
-
-# `test/unsigned_codec_test.emel` checks the unsigned integer types (`[intro.experimental]`).
-[experimental]
-unsigned-int = true

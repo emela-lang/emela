@@ -750,17 +750,6 @@ impl<'a> Resolver<'a> {
             let Some(target) = self.modules.lookup_from(module, &name) else {
                 continue;
             };
-            if let [single] = name.segments()
-                && self.modules.is_core(target)
-                && self.program.hides_core_module(module, single)
-            {
-                self.error(
-                    module,
-                    path.syntax().text_range(),
-                    DiagnosticKind::UndefinedModule { name },
-                );
-                continue;
-            }
             // Each path prefix points to the module of that name (the `Http` of
             // `import Http.Client`).
             for (i, segment) in segments.iter().enumerate() {
@@ -1055,10 +1044,7 @@ impl<'a> Resolver<'a> {
             (Some(m), None) => Some(DotLeft::Module(m)),
             (None, Some(t)) => Some(self.dot_left_def(t, range)),
             (None, None) => {
-                if let Some(core) = self
-                    .core_module(name)
-                    .filter(|_| !self.program.hides_core_module(module, name))
-                {
+                if let Some(core) = self.core_module(name) {
                     Some(DotLeft::Module(ModRef::Source(core)))
                 } else if self.builtin_modules.contains(name) {
                     Some(DotLeft::Module(ModRef::Builtin(name.clone())))
@@ -1109,8 +1095,7 @@ impl<'a> Resolver<'a> {
             self.modules
                 .iter()
                 .filter(|&(id, _)| self.modules.is_core(id))
-                .map(|(_, m)| m.name.last().clone())
-                .filter(|name| !self.program.hides_core_module(module, name)),
+                .map(|(_, m)| m.name.last().clone()),
         );
         candidates.extend(self.candidates(module, Ns::Type).into_iter().filter(|n| {
             self.lookup(module, Ns::Type, n)
@@ -1336,9 +1321,6 @@ impl<'a> Resolver<'a> {
         name: &SmolStr,
     ) -> Option<DefId> {
         if let Some(core) = self.core_module(name) {
-            if self.program.hides_core_module(module, name) {
-                return None;
-            }
             return self.scopes[core]
                 .get(Ns::Type, name)
                 .filter(|e| !e.imported && self.program.defs[e.target].is_pub)

@@ -51,49 +51,20 @@ pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 /// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
 pub use emela_syntax::ENSURE;
 
-/// The experimental feature of the unsigned integer types (`[intro.experimental]`). The Prelude
-/// types `UInt8`, `UInt` and `UInt64`, the bundled core modules of the same names, and the
-/// definitions of std that name them are hidden from the modules that do not enable it
-/// ([`experimental_feature`]). A value of these types still crosses the boundary of a Pome.
+/// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
+/// 0.30: its name is still accepted, with W2304.
 pub const UNSIGNED_INT: &str = "unsigned-int";
-
-/// The single-segment bundled core modules that only [`UNSIGNED_INT`] provides.
-pub const UNSIGNED_INT_MODULES: &[&str] = &["UInt8", "UInt", "UInt64"];
 
 /// The experimental feature that provides the definition `name` of the bundled core, if only one
 /// does (`[intro.experimental]`). `owner` is the name of the core module that declares it, or
 /// `None` for the built-in Prelude. A module that does not enable the feature does not see it:
 /// name resolution, method calls and completion do not find it
-/// ([`hir::Program::hides_experimental`]), and the exhaustiveness check does not count it as a
-/// variant.
+/// ([`hir::Program::hides_experimental`]).
 pub fn experimental_feature(owner: Option<&[SmolStr]>, name: &str) -> Option<&'static str> {
     let names: &[(&str, &[&str])] = match owner {
-        None => &[
-            (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),
-            (UNSIGNED_INT, &["UInt8", "UInt", "UInt64"]),
-        ],
-        Some([m]) if m == PRELUDE => &[
-            (OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"]),
-            (UNSIGNED_INT, &["UInt8", "UInt", "UInt64"]),
-        ],
-        // Every definition of these modules, whose values can come from another Pome.
-        Some([m]) if UNSIGNED_INT_MODULES.contains(&m.as_str()) => return Some(UNSIGNED_INT),
+        None => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
+        Some([m]) if m == PRELUDE => &[(OPTION_ERROR_OPERATORS, &["Result", "Ok", "Err"])],
         Some([m]) if m == "Option" => &[(OPTION_ERROR_OPERATORS, &["Missing"])],
-        Some([s, m]) if s == STD && m == "Dynamic" => {
-            &[(UNSIGNED_INT, &["uint8", "uint", "uint64"])]
-        }
-        Some([s, m, n]) if s == STD && m == "Dynamic" && n == "Number" => &[(
-            UNSIGNED_INT,
-            &[
-                "from_uint8",
-                "from_uint",
-                "from_uint64",
-                "to_uint8",
-                "to_uint",
-                "to_uint64",
-            ],
-        )],
-        Some([s, m]) if s == STD && m == "Shape" => &[(UNSIGNED_INT, &["UInt8", "UInt", "UInt64"])],
         _ => return None,
     };
     names

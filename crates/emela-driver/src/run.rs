@@ -255,14 +255,29 @@ pub fn wasmtime_program() -> PathBuf {
 /// reach it.
 pub(crate) fn wasmtime_run_command(wasmtime: &Path, entry: &Path) -> Command {
     let mut command = Command::new(wasmtime);
-    command.arg("run").arg("-S").arg("p3=y");
+    command
+        .args(wasmtime_run_args())
+        .arg(entry_for_child(entry));
+    apply_program_cwd(&mut command);
+    command
+}
+
+/// The arguments of wasmtime before the component, starting with the subcommand
+/// (`[target.wasm.run]`). `emela compiler emit` hands them over (`[cmd.compiler]`).
+pub(crate) fn wasmtime_run_args() -> Vec<OsString> {
     // The child's work directory is the root `Std.FileSystem` resolves relative paths
     // against. It is passed as an absolute path (see `preopen_dir`) so changing the child's
     // directory cannot resolve it a second time.
-    command.arg("--dir").arg(preopen_dir());
-    command.arg(entry_for_child(entry));
-    apply_program_cwd(&mut command);
-    command
+    ["run", "-S", "p3=y", "--dir"]
+        .into_iter()
+        .map(OsString::from)
+        .chain([preopen_dir().into_os_string()])
+        .collect()
+}
+
+/// [`wasmtime_run_args`] for an HTTP service. The arguments written after `--` follow them.
+pub(crate) fn wasmtime_serve_args() -> Vec<OsString> {
+    ["serve", "-S", "p3=y,cli=y"].map(OsString::from).to_vec()
 }
 
 /// The oldest wasmtime major version that runs WASI 0.3 components with `-S p3=y`.
@@ -472,9 +487,7 @@ pub(crate) fn wasmtime_serve_command(
     check_wasmtime_version(&wasmtime)?;
     let mut command = Command::new(&wasmtime);
     command
-        .arg("serve")
-        .arg("-S")
-        .arg("p3=y,cli=y")
+        .args(wasmtime_serve_args())
         .args(args)
         .arg(entry_for_child(entry))
         .stdin(Stdio::inherit());

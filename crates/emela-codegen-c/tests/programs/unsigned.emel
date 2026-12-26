@@ -1,4 +1,3 @@
-# experimental: unsigned-int
 # The unsigned integer types UInt8, UInt and UInt64 (`[data.basic]`, `[fn.operator]`,
 # `[api.uint8]`, `[api.uint]`, `[api.uint64]`). Shared with the WASM parity tests, so it uses only
 # the pure language and `dbg`.

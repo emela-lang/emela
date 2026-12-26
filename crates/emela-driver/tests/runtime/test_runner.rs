@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use emela_core::build::*;
 use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, Type, TypeId, WithBind};
 use emela_driver::{
-    AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreC, CoreJs, CoreWasm, Dependencies,
-    DependencyPome, DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles,
-    Output, OutputFile, ParseOnly, Parsed, Reporter, SourceFile, Target, TestBackend, TestCase,
-    TestModule, TestOptions, TestOutcome, TestReport, Typecheck, cc_command, check, runs_in_agent,
-    test, wasmtime_program,
+    AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreJs, CoreWasm, Dependencies, DependencyPome,
+    DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles, Output,
+    OutputFile, ParseOnly, Parsed, Reporter, SourceFile, Target, TestBackend, TestCase, TestModule,
+    TestOptions, TestOutcome, TestReport, Typecheck, cc_command, check, runs_in_agent, test,
+    wasmtime_program,
 };
 use emela_resolve::ModuleId;
 use emela_syntax::SyntaxFeatures;
@@ -1205,11 +1205,12 @@ fn run_on(
             if !starts(&cc, &flags) {
                 return None;
             }
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
             test(
                 fs,
                 input,
                 &mut frontend,
-                &mut CoreC::default(),
+                &mut crate::c_common::with_cached_runtime(&cc, &flags),
                 &options,
                 |_| {},
                 &mut out,

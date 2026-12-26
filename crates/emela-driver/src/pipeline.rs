@@ -650,6 +650,29 @@ fn build_with<F: Frontend, B: Backend<F::Program>>(
     out_dir: &Path,
     require_main: bool,
 ) -> (Analysis, Option<PathBuf>) {
+    let (mut analysis, emitted) = emit_with(fs, input, frontend, backend, out_dir, require_main);
+    let Some((_, entry)) = emitted else {
+        return (analysis, None);
+    };
+    match backend.finish(out_dir, entry) {
+        Ok(entry) => (analysis, Some(entry)),
+        Err(diagnostics) => {
+            analysis.diagnostics.extend(diagnostics);
+            (analysis, None)
+        }
+    }
+}
+
+/// [`build_with`] up to the written output, without [`Backend::finish`]. Returns the output and
+/// the path of its entry.
+pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    backend: &mut B,
+    out_dir: &Path,
+    require_main: bool,
+) -> (Analysis, Option<(BuildOutput, PathBuf)>) {
     let (mut analysis, program) = check(fs, input, frontend);
     if input.entry.is_none() {
         analysis.diagnostics.push(
@@ -698,17 +721,10 @@ fn build_with<F: Frontend, B: Backend<F::Program>>(
             return (analysis, None);
         }
     };
-    let entry = match write_output(out_dir, &output) {
-        Ok(entry) => entry,
+    match write_output(out_dir, &output) {
+        Ok(entry) => (analysis, Some((output, entry))),
         Err(diagnostic) => {
             analysis.diagnostics.push(diagnostic);
-            return (analysis, None);
-        }
-    };
-    match backend.finish(out_dir, entry) {
-        Ok(entry) => (analysis, Some(entry)),
-        Err(diagnostics) => {
-            analysis.diagnostics.extend(diagnostics);
             (analysis, None)
         }
     }

@@ -794,7 +794,6 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
-            unsigned_int: self.sees_feature(emela_resolve::UNSIGNED_INT),
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {

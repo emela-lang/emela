@@ -1,4 +1,4 @@
-//! Plugs hand-written JS in place of the output stage and runs node through the `emela run`
+//! Plugs hand-written JS in place of the output stage and runs the JS host through the `emela run`
 //! path.
 
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use emela_core::{BinOp, Builtin, Expr, FnId, OpTy, TypeId};
 use emela_driver::{
     Analysis, Backend, BuildOutput, Checked, CoreJs, DEFECT_EXIT_CODE, Diagnostic, FileId,
     Frontend, Input, LexOnly, Lower, MemoryFiles, Output, OutputFile, Parsed, RunOptions,
-    RunOutput, SourceFile, build, run,
+    RunOutput, SourceFile, build, js_host_program, run,
 };
 use emela_resolve::ModuleId;
 use emela_syntax::SyntaxFeatures;
@@ -59,7 +59,7 @@ fn run_js(
     js: &str,
     args: &[&str],
 ) -> (Analysis, Option<RunOutput>) {
-    run_with(name, sources, js, args, PathBuf::from("node"))
+    run_with(name, sources, js, args, js_host_program())
 }
 
 fn run_with(
@@ -263,7 +263,7 @@ fn run_ir(name: &str, module: emela_core::Module) -> RunOutput {
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let options = RunOptions {
         out_dir: out_dir(name),
-        js_host: emela_driver::js_host_program(),
+        js_host: js_host_program(),
         args: Vec::new(),
         output: Output::Capture,
     };
@@ -390,10 +390,10 @@ fn run_source(name: &str, main: &str) -> RunOutput {
 }
 
 fn run_source_with(name: &str, main: &str, frontend: &mut Lower) -> RunOutput {
-    run_source_in(name, main, frontend, PathBuf::from("node"))
+    run_source_in(name, main, frontend, js_host_program())
 }
 
-/// Like `run_source_with`, with a given node executable.
+/// Like `run_source_with`, with a given JS host.
 fn run_source_in(name: &str, main: &str, frontend: &mut Lower, js_host: PathBuf) -> RunOutput {
     let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
@@ -615,11 +615,11 @@ console.log(p instanceof Promise, await p);
 await m.late_boom(0).catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -730,11 +730,11 @@ globalThis.laterBytes = async () => 7;
 await m.later().catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -799,10 +799,7 @@ fn main() {
   ()
 }
 "##;
-    let sources = [
-        ("app/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-        ("app/src/main.emel", main),
-    ];
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
     let fs = MemoryFiles::new(sources.iter().copied());
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let dir = out_dir("js-unsigned");
@@ -853,11 +850,11 @@ globalThis.hostLevels = () => [0, 256];
 show(() => m.levels());
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
@@ -1041,11 +1038,11 @@ globalThis.laterRows = async () => "later";
 await m.later().catch((e) => console.log(e.name, e.message));
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
-    let out = std::process::Command::new("node")
+    let out = std::process::Command::new(js_host_program())
         .arg("harness.mjs")
         .current_dir(&dir)
         .output()
-        .expect("cannot start node");
+        .expect("cannot start the JS host");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),

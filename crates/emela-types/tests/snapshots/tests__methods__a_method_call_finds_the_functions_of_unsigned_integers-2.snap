@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/methods.rs
-expression: "render_bodies(&format!(\"# experimental: unsigned-int\\n{DYNAMIC_UINT}\"))"
+expression: "render_bodies(r#\"\nimport Std.Dynamic.{Dynamic}\n\ntrait Width {\n  fn uint(self) -> String\n}\n\nimpl Dynamic: Width {\n  fn uint(self) { \"width\" }\n}\n\nfn call(d: Dynamic) {\n  d.uint()\n}\n\"#)"
 ---
 call: fn(Dynamic) -> {unknown}
   d: Dynamic

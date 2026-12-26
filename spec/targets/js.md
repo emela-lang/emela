@@ -5,8 +5,8 @@ This section defines what the host and users can observe about the JS target. Th
 ## 16.6.1 Hosts `[target.js.host]`
 
 - The supported hosts are as in the introduction of `[target]`.
-- The JS output uses the host's event loop. It learns that the event loop has become empty from the host's `beforeExit` notification. It assumes that if more host work is added after `beforeExit`, the notification comes again the next time the loop becomes empty.
-- Informative: suspension and resumption, yielding, AbortSignal, and the order of virtual time (`[target.js.event-loop]`, `[target.js.abort]`) have been checked to give the same results on Node 22.14 and Bun 1.4.3 (2026-11-14). Bun before 1.4.3 does not run the microtasks that a `beforeExit` listener queues, and `emela test` gives different results on it after a test left suspended.
+- The JS output uses the host's event loop. The host's `beforeExit` notification, that the event loop has become empty, is its report that it will deliver no more completions (`[dyn.suspend]`). It assumes that if more host work is added after `beforeExit`, the notification comes again the next time the loop becomes empty.
+- Informative: suspension and resumption, AbortSignal, and the order of virtual time (`[target.js.event-loop]`, `[target.js.abort]`) have been checked to give the same results on Node 22.14 and Bun 1.4.3 (2026-11-14). Bun before 1.4.3 does not run the microtasks that a `beforeExit` listener queues, and `emela test` gives different results on it after a test left suspended.
 
 ## 16.6.2 Emitted modules `[target.js.module]`
 
@@ -30,7 +30,7 @@ This section defines what the host and users can observe about the JS target. Th
 - Loading `main.mjs` does not require `node:fs` or any other module of the JS host.
 - `main.mjs` is the entry module of the JS host when `import.meta.main` is `true` in it. On a JS host that does not define `import.meta.main`, `main.mjs` is taken to be the entry module when the real path of `process.argv[1]` (symbolic links resolved) is the path of `main.mjs`. On such a host, and only there, a JS host started with code to evaluate and the path of `main.mjs` as `process.argv[1]` (`node -e 'import("./main.mjs")' main.mjs`) launches `main`, and a JS host started through a symbolic link with `--preserve-symlinks-main` does not.
 - An `@export(js, "name")` exposes the fn as the named export `name` of `main.mjs`. `@export(js, "default", "name")` makes it the property `name` of the default export of `main.mjs`, an object. On the `js` target, the middle argument of the three-argument form MUST be `"default"`, and the name of the two-argument form MUST NOT be `"default"`, which is the default export itself (E1301).
-- An exported fn that may suspend is a function that returns a Promise. The Promise resolves to the return value, and rejects with the defect if the launch ends with a defect or an interruption. A fn that does not suspend returns its value and throws on a defect.
+- An exported fn that may suspend is a function that returns a Promise. The Promise resolves to the return value, and rejects with the defect if the launch ends with a defect. A fn that does not suspend returns its value and throws on a defect.
 
 ## 16.6.3 Boundary values `[target.js.value]`
 
@@ -67,14 +67,13 @@ When the host calls an exported fn, the way it ends appears as follows.
 - If it ends with a value, it returns that value.
 - If it ends with an error, it returns a failure value without throwing. The failure value has a method keyed by `Symbol.for("emela.fail")`. This method returns the error value as shown (`[dyn.error]`). When other tasks have also failed, the notes (`[task.group]`) follow, one per line.
 - If it becomes a defect, it throws an `Error` whose `name` is `"Defect"` and whose `message` is the defect message (`[error.defect]`).
-- If it unwinds as interrupted, it throws an `Error` whose `name` is `"Interrupted"`.
 
 ## 16.6.5 Launching a suspending fn `[target.js.start]`
 
 - When the launcher calls a suspending `main`, it returns a generator. The section describes how the runtime's launcher starts `main`; an `@export` fn returns a Promise instead (`[target.js.module]`). The generator is advanced by passing it to `$start(gen, done)`.
-- `$start` calls `done(true, return value)` if the launch ends with a value or an error, and `done(false, exception)` if it ends with a defect or an interruption, exactly once. The forms of the return value and the exception are as in `[target.js.outcome]`.
-- If the fn stays suspended and is never resumed, `done` is not called. Telling this apart is the caller's job: when the event loop becomes empty, the caller calls the function that `$start` returned. If the launch has not ended, this function unwinds the waiting continuations, running the releases from the inside out (`[dyn.suspend]`), and calls `done(false, Interrupted)`. If a release waits on a Promise, the event loop continues. If a release remains suspended, the caller calls the function again the next time the event loop becomes empty.
-- When a fiber is waiting on virtual time, this function does not interrupt the launch, and instead wakes one waiter (`[target.js.event-loop]`).
+- `$start` calls `done(true, return value)` if the launch ends with a value or an error, and `done(false, exception)` if it ends with a defect, exactly once. The forms of the return value and the exception are as in `[target.js.outcome]`.
+- When the event loop becomes empty, the caller calls the function that `$start` returned. If the launch has not ended and no fiber waits on virtual time, this is global exhaustion (`[dyn.suspend]`). If the launch goes on after it, the caller calls the function again the next time the event loop becomes empty.
+- When a fiber is waiting on virtual time, this function wakes one waiter instead (`[target.js.event-loop]`).
 
 ## 16.6.6 Calling external functions `[target.js.external]`
 
@@ -87,17 +86,14 @@ When the host calls an exported fn, the way it ends appears as follows.
 ## 16.6.7 External suspend fns and AbortSignal `[target.js.abort]`
 
 - An `@external` suspend fn calls the host function and waits for the returned value to resolve. A value that is not a Promise is treated as resolved with that value. The resolved value is converted by the same rule as return values (`[target.js.value]`). An exception from the call and a rejected Promise are both defects (`[ext.exception]`). A rejection happens at the position where the fiber was waiting.
-- The host function receives one extra `AbortSignal` after the declared arguments (`[ext.call]`).
-- When the waiting continuation is discarded (an interruption of the fiber, an interruption of the launch), the runtime aborts that `AbortSignal`. When execution continues normally through resume, it does not abort.
-- When an implementation of a suspend fn operation is waiting on an external function and the caller is interrupted before resume, the continuation of the implementation is also unwound, and that wait is aborted. After the implementation has resumed, it does not wait on anything (E4305, `[effect.handler]`).
+- The host function receives one extra `AbortSignal` after the declared arguments.
+- When the wait is interrupted or ends with the defect of global exhaustion, the runtime aborts that `AbortSignal`. When execution continues normally, it does not abort. A function that does not use the signal MAY ignore it, but its requests and timers then stay in the event loop and keep the process from exiting.
 - When the launch ends, all remaining waits are aborted.
 
-## 16.6.8 Event loop and yielding `[target.js.event-loop]`
+## 16.6.8 Event loop `[target.js.event-loop]`
 
-- Yielding for fairness (`[task.basic]`) happens only before a suspending call inside a suspending fn. No yield is inserted before the operations of tasks and their tools (join, `await` of Deferred, `take` of Queue and so on), because they are suspension points themselves.
-- A fiber that yields goes to the end of the queue of fibers waiting to run. Every certain number of yields, the runtime returns control to the host's event loop. At that point, timer and I/O callbacks run. Control is returned to the host with `setImmediate`, or with `setTimeout` with a delay of 0 if the host has no `setImmediate`.
-- Informative: the current implementation yields once every 1000 suspending calls per fiber, and returns to the host's event loop once in 16 yields, counted per launch. The numbers are not specified (`[task.basic]`).
-- An empty event loop is what virtual time (TestClock of `[effect.state]`) treats as "no fiber can proceed and no host work is pending". At that point, if there are waiters on virtual time, the one with the earliest wake-up time (for the same time, the one that started waiting first) is woken, and only that one. It is woken through `setImmediate`, and the next waiter is woken the next time the event loop becomes empty. If there are no waiters, the launch is interrupted (`[target.js.start]`). When a waiting fiber is interrupted, its wait is canceled.
+- To take the completions of the host when it switches tasks (`[task.basic]`), the runtime returns control to the event loop, and the timer and I/O callbacks run. It does so with `setImmediate`, or with `setTimeout` with a delay of 0 if the host has no `setImmediate`.
+- An empty event loop is what virtual time (TestClock of `[effect.state]`) treats as "no fiber can proceed and no host work is pending". At that point, if there are waiters on virtual time, the one with the earliest wake-up time (for the same time, the one that started waiting first) is woken, and only that one. It is woken through `setImmediate`, and the next waiter is woken the next time the event loop becomes empty. When a waiting fiber is interrupted, its wait is canceled.
 
 ## 16.6.9 Output of dbg `[target.js.dbg]`
 

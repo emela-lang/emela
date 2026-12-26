@@ -15,11 +15,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use emela_core::{HostModule, HostRef, Module};
+use emela_resolve::SourceFs;
 
 use crate::diagnostic::code;
 use crate::diagnostic::{Diagnostic, Location};
 use crate::output::OutputFile;
 use crate::project::{Input, SOURCE_DIR};
+use crate::source::Recording;
 
 pub const PROJECT_DIR: &str = "emela_project";
 pub const TESTS_DIR: &str = "emela_tests";
@@ -66,9 +68,7 @@ pub(crate) fn place(
     target: &str,
 ) -> Result<(Module, Vec<OutputFile>), Vec<Diagnostic>> {
     let mut module = module.clone();
-    // Compared after resolving `..` and symbolic links: `[replace]` paths are written relative to
-    // the project, and lowering resolves a file from its source's directory.
-    let roots: Vec<PathBuf> = host_roots.iter().map(|r| canonical(&r.src)).collect();
+    let roots = canonical_roots(host_roots);
     let mut used: BTreeSet<usize> = BTreeSet::new();
     let mut single: BTreeSet<(usize, PathBuf)> = BTreeSet::new();
     for (_, function) in module.functions.iter_mut() {
@@ -83,12 +83,7 @@ pub(crate) fn place(
                 continue;
             };
             let file = canonical(Path::new(&*path));
-            // The deepest root containing the file (a dependency's directory is never under the
-            // project's source root, but `[replace]` may point anywhere).
-            let Some(i) = (0..roots.len())
-                .filter(|&i| file.starts_with(&roots[i]))
-                .max_by_key(|&i| roots[i].components().count())
-            else {
+            let Some(i) = root_of(&file, &roots) else {
                 continue;
             };
             let root = &host_roots[i];
@@ -133,6 +128,78 @@ pub(crate) fn place(
         Ok((module, files))
     } else {
         Err(errors)
+    }
+}
+
+// Compared after resolving `..` and symbolic links: `[replace]` paths are written relative to the
+// project, and lowering resolves a file from its source's directory.
+fn canonical_roots(host_roots: &[HostRoot]) -> Vec<PathBuf> {
+    host_roots.iter().map(|r| canonical(&r.src)).collect()
+}
+
+// The deepest root containing the file (a dependency's directory is never under the project's
+// source root, but `[replace]` may point anywhere).
+fn root_of(file: &Path, roots: &[PathBuf]) -> Option<usize> {
+    (0..roots.len())
+        .filter(|&i| file.starts_with(&roots[i]))
+        .max_by_key(|&i| roots[i].components().count())
+}
+
+/// Records the files that `@external(target, "./file", ...)` points to, and with `copied` (the JS
+/// output) everything [`place`] reads: the files are read as bytes, without the
+/// [`crate::source::FileSystem`]. Called before [`place`], so that it holds when that fails too.
+pub(crate) fn record(
+    fs: &Recording,
+    module: &Module,
+    host_roots: &[HostRoot],
+    target: &str,
+    copied: bool,
+) {
+    let roots = canonical_roots(host_roots);
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    for (_, function) in module.functions.iter() {
+        let bindings = function.external.iter().flat_map(|e| &e.bindings);
+        for binding in bindings.filter(|b| b.target == target) {
+            let HostRef::Import {
+                module: HostModule::File(path),
+                ..
+            } = &binding.host
+            else {
+                continue;
+            };
+            let path = Path::new(path);
+            match root_of(&canonical(path), &roots).filter(|_| copied) {
+                Some(i) => {
+                    fs.file_read(path);
+                    if host_roots[i].copy_all {
+                        used.insert(i);
+                    }
+                }
+                None => fs.file(path),
+            }
+        }
+    }
+    for i in used {
+        record_tree(fs, &host_roots[i].src);
+    }
+}
+
+// What `host_files_under` reads. A file added anywhere in the tree is copied too, so every
+// directory counts.
+fn record_tree(fs: &Recording, dir: &Path) {
+    let Ok(entries) = fs.read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        if entry.name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        let path = dir.join(&entry.name);
+        if entry.is_dir && !path.is_symlink() {
+            record_tree(fs, &path);
+        } else if path.extension().is_none_or(|e| e != "emel") {
+            fs.file_read(&path);
+        }
     }
 }
 

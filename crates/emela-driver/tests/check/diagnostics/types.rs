@@ -785,11 +785,9 @@ fn main() {}
 fn numeric_operand_diagnostics() {
     let mut frontend = Typecheck::default();
     let analysis = check_files(
-        &[
-            ("home/Pome.toml", "[experimental]\nunsigned-int = true\n"),
-            (
-                "home/src/main.emel",
-                r#"fn number(s: String) -> String {
+        &[(
+            "home/main.emel",
+            r#"fn number(s: String) -> String {
   s + s
 }
 
@@ -806,9 +804,8 @@ fn ranges() -> UInt8 {
 
 fn main() {}
 "#,
-            ),
-        ],
-        "home",
+        )],
+        "home/main.emel",
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
@@ -955,6 +952,33 @@ handler Exact: Jobs {
 }
 
 fn main() {}
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// "Did you mean" is the closest of the names that can be looked up at the place
+/// (`spec/diagnostics.md`): at an import, as a type, after a module and after an enum. `UInt64` is
+/// one edit from `Uint64`, and `Int64` is two.
+#[test]
+fn a_suggestion_is_the_closest_name() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Dynamic
+import Std.Shape.{Shape, Uint64}
+
+fn main() {
+  a: Uint64 = 1
+  b = Dynamic.uin
+  c = Shape.Uint64
+  d = Shape.Shape.Uint64
+  ()
+}
 "#,
         )],
         "home/main.emel",

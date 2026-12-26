@@ -5,7 +5,7 @@ JavaScript, WebAssembly and C.
 
 ## Status
 
-The current release is **0.29.2**. Each release is listed in
+The current release is **0.29.3**. Each release is listed in
 [`CHANGELOG.md`](CHANGELOG.md). The 0.11 compiler lives on the
 [`legacy`](https://github.com/emela-lang/emela/tree/legacy) branch.
 
@@ -216,11 +216,16 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela pome`   | Manages dependencies: `add`, `remove`, `install`, `update`, `list`, `verify`                  |
 | `emela lsp`    | Starts the language server over stdio                                                         |
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
+| `emela compiler` | For build tools: `check`, or `emit` without starting another program; writes JSON           |
 
 `emela build`, `run` and `test` take `--profile` on the native target: the
 program runs under the sampling profiler of the system (`sample` on macOS,
 `perf` on Linux), and a summary shows which Emela functions the time goes to
 ([`[cmd.profile]`](spec/tooling/commands.md)).
+
+`emela compiler` is for build tools: it writes the diagnostics, the files it read
+and what it wrote as one JSON object, and leaves the C compiler, the JS host and
+`wasmtime` to the tool ([`[cmd.compiler]`](spec/tooling/commands.md)).
 
 The language server reports diagnostics with quick fixes and offers hover
 (types, `fails`, `uses` and `##` doc comments), inlay hints, completion,
@@ -410,8 +415,8 @@ layer `Std.Process.Process` that adds the ones that need a process,
 `Std.Http.Request` and `Std.Http.Response`. The test handlers `TestConsole`,
 `TestClock`, `TestFileSystem`, `TestHttp`, `TestStdin`, `TestStdout` and
 `TestStderr` keep their state in `State`. The core modules (`List`, `Option`,
-`String`, `Int`, `Int64`, `Float`, `Bool`, and `UInt8`, `UInt` and `UInt64` with
-the experimental feature `unsigned-int`) need no import.
+`String`, `Int`, `Int64`, `UInt8`, `UInt`, `UInt64`, `Float`, `Bool`) need no
+import.
 Every function is listed in [`spec/library/api.md`](spec/library/api.md);
 `emela doc --std` writes the same as HTML.
 

@@ -103,7 +103,7 @@ fn c_backend(optimize: bool) -> CoreC {
     let (cc, mut flags) = cc_command();
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    CoreC::with_cc(cc, &flags).with_optimize(optimize)
+    crate::c_common::with_cached_runtime(&cc, &flags).with_optimize(optimize)
 }
 
 /// Whether wasmtime starts; prints why the WASM tests are skipped otherwise.
@@ -149,9 +149,9 @@ type Outcome = (i32, String, String);
 /// Builds and runs the program at `path` on `platform`, with the optimisation passes on or off.
 ///
 /// `path` is a source file or a project directory. The result is the program's exit code, stdout
-/// and stderr, or the diagnostics that stopped it. `c` is the native backend, kept across
-/// programs so its runtime is not built again for every one; the other targets make their
-/// backend per program.
+/// and stderr, or the diagnostics that stopped it. `c` is the native backend, configured with a
+/// cached runtime object (`c_common`) so the runtime is not compiled again for every program; the
+/// other targets make their backend per program.
 fn run_program(
     platform: Platform,
     path: &Path,
