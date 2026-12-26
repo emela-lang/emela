@@ -451,6 +451,14 @@ impl Lower<'_, '_> {
             _ => Res::Err,
         };
         let args = self.type_arg_list(node.children().find(|n| n.kind() == TYPE_ARG_LIST));
+        if let Some(path) = alias.path() {
+            let span = self.span(path.syntax().text_range());
+            self.r.add_effect_alias(EffectRef {
+                res: effect,
+                args: args.clone(),
+                span,
+            });
+        }
         let Some(token) = alias.name() else {
             return;
         };

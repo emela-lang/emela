@@ -27,7 +27,7 @@ error[E4003]: handler `Host` cannot implement `ProcessHost`: only the host provi
     │           ╰─── 
 ────╯
 
-error[E4402]: `ProcessHost` is a host effect and cannot be used with `use`
+error[E4402]: `ProcessHost` is a host kind and cannot be used with `use`
     ╭─[ main.emel:23:13 ]
     │
  23 │ fn grab() { use ProcessHost }

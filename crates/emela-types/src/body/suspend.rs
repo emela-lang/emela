@@ -131,8 +131,6 @@ impl BodyInfer<'_> {
         for ob in std::mem::take(&mut self.immediates) {
             let row = self.ctx.resolve_row(&ob.row);
             let params = ob.owner.map(|d| self.def_params(d)).unwrap_or_default();
-            // The handler whose fields `Bound(i)` names.
-            let fields = ob.owner.filter(|_| !ob.in_init);
             let mut effects: Vec<SmolStr> = Vec::new();
             let mut sets: Vec<SmolStr> = Vec::new();
             // The R of a callback cannot contain an effect, since the host passes no handlers
@@ -181,11 +179,10 @@ impl BodyInfer<'_> {
                     }
                 }
                 for e in row.elems() {
-                    if let Some(p) = self.field_set(fields, e) {
-                        let name = SmolStr::new(format!("self.{}", cap_param_name(&p.name)));
-                        if !caps.contains(&name) {
-                            caps.push(name);
-                        }
+                    if let Some((name, _)) = self.bound_cap(ob.owner, ob.in_init, &params, e)
+                        && !caps.contains(&name)
+                    {
+                        caps.push(name);
                     }
                 }
                 if !caps.is_empty() {
@@ -224,9 +221,9 @@ impl BodyInfer<'_> {
                             effects.push(program.defs[effect.def].name.clone());
                         }
                     }
-                    // So does a capability in a field of the handler.
-                    e if self.field_set(fields, e).is_some() => {
-                        for effect in self.deciding_effects(fields.map(SetsOf::Fields), e) {
+                    // So does a capability of a field or a parameter.
+                    e if let Some((_, tags)) = self.bound_cap(ob.owner, ob.in_init, &params, e) => {
+                        for effect in tags {
                             let name = &program.defs[effect.def].name;
                             if !is_immediate_effect(program, effect.def) && !effects.contains(name)
                             {
@@ -296,6 +293,36 @@ impl<'a> BodyInfer<'a> {
         let visible = ty_table.decl_caps(handler)?.visible;
         let params = &ty_table.cons[ty_table.con(handler)?].params;
         params.get(*i as usize).filter(|_| *i as usize >= visible)
+    }
+
+    /// The capability that the set `elem` stands for in `owner`, if it does: the name it is
+    /// written with and its effects. It is a parameter of the init of the handler `owner` in the
+    /// init (`in_init`), a field of the handler elsewhere in it ([`Self::field_set`]), and a
+    /// parameter of a function, whose type parameters are `params`.
+    pub(super) fn bound_cap<'p>(
+        &self,
+        owner: Option<DefId>,
+        in_init: bool,
+        params: &'p [TyParam],
+        elem: &RowElem,
+    ) -> Option<(SmolStr, &'p [Tag])>
+    where
+        'a: 'p,
+    {
+        let RowElem::Bound(i) = elem else {
+            return None;
+        };
+        let i = *i as usize;
+        if in_init {
+            let init = self.sigs.init_params(owner?)?;
+            return Some((init.cap_names.get(i)?.clone(), init.cap_effects.get(i)?));
+        }
+        if let Some(p) = self.field_set(owner, elem) {
+            let name = SmolStr::new(format!("self.{}", cap_param_name(&p.name)));
+            return Some((name, p.caps.as_deref().unwrap_or_default()));
+        }
+        let p = params.get(i)?;
+        Some((cap_param_name(&p.name).into(), p.caps.as_deref()?))
     }
 
     /// The effects of the capability set that `elem` is in a part of a handler: of a field in an

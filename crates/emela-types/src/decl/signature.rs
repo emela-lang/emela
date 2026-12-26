@@ -1020,9 +1020,17 @@ fn caps_in_op_result(
     found
 }
 
-/// The first capability type `use E` written in the type expression `ty`, as written.
+/// The first capability type `use E` written in the type expression `ty`, as written. One of an
+/// effect that only the host provides is left out: it is E4402 (`check/host_use.rs`).
 fn written_cap(program: &Program, ty: TypeId) -> Option<SmolStr> {
     match &program.types[ty].kind {
+        TypeKind::Cap(effects)
+            if effects
+                .iter()
+                .any(|e| matches!(e.res, Res::Def(d) if program.is_provided_by_host(d))) =>
+        {
+            None
+        }
         TypeKind::Cap(effects) => Some(SmolStr::new(format!(
             "use {}",
             effects

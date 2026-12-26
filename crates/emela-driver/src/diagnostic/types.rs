@@ -1306,11 +1306,17 @@ impl Diagnostic {
                     "operation `{op}` cannot have type parameters: only built-in effects may declare them"
                 ),
             ),
-            TypeDiagnosticKind::UseHostEffect { effect, external } => (
+            TypeDiagnosticKind::UseHostEffect {
+                effect,
+                host_kind,
+                external,
+            } => (
                 Severity::Error,
                 Some(code::USE_HOST_EFFECT),
                 if *external {
                     format!("`{effect}` cannot be used with `use`")
+                } else if *host_kind {
+                    format!("`{effect}` is a host kind and cannot be used with `use`")
                 } else {
                     format!("`{effect}` is a host effect and cannot be used with `use`")
                 },

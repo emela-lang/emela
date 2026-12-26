@@ -25,9 +25,9 @@ use smol_str::SmolStr;
 use crate::builtins::{BuiltinKind, BuiltinModules, build_prelude};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Expected};
 use crate::hir::{
-    DefData, DefId, DefKind, DefModule, Expr, ExprId, ExprKind, Fields, Item, LocalData, LocalId,
-    LocalKind, ModuleItems, NameRef, Pat, PatId, Program, RefTarget, Res, Span, Stmt, TypeId,
-    TypeKind, TypeRef,
+    DefData, DefId, DefKind, DefModule, EffectRef, Expr, ExprId, ExprKind, Fields, Item, LocalData,
+    LocalId, LocalKind, ModuleItems, NameRef, Pat, PatId, Program, RefTarget, Res, Span, Stmt,
+    TypeId, TypeKind, TypeRef,
 };
 use crate::source::{ModuleId, ModuleMap};
 use crate::suggest::best_match;
@@ -1568,6 +1568,11 @@ impl Resolver<'_> {
     /// Records into [`Program::alias_uses`].
     pub(crate) fn set_alias_use(&mut self, expr: ExprId, alias: Option<LocalId>) {
         self.program.alias_uses.insert(expr, alias);
+    }
+
+    /// Records into [`Program::effect_aliases`].
+    pub(crate) fn add_effect_alias(&mut self, effect: EffectRef) {
+        self.program.effect_aliases.push(effect);
     }
 
     /// Records into [`Program::instead_pats`].

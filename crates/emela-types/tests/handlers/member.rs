@@ -241,6 +241,42 @@ fn g() -> () uses { Quick, Slow } {
 "#));
 }
 
+/// A capability of a parameter of the init counts as its effect there (E4303, `[effect.decl]`):
+/// calling a suspend fn through it, or a function given it, may suspend.
+#[test]
+fn members_that_wait_through_a_parameter_of_init() {
+    insta::assert_snapshot!(run(r#"
+effect Clock {
+  suspend fn sleep(ms: Int) -> ()
+  fn now() -> Int
+}
+
+effect Quick {
+  handler Open(clock: use Clock): ReadFile
+}
+
+fn wait(clock: use Clock) { clock.sleep(1) }
+
+handler Sleeps: Quick {
+  handler Open: ReadFile {
+    init(clock: use Clock) {
+      clock.sleep(1)
+      wait(clock)
+      Self
+    }
+    fn read(max) { max }
+  }
+}
+
+handler Reads: Quick {
+  handler Open(at: Int): ReadFile {
+    init(clock: use Clock) { Self(at: clock.now()) }
+    fn read(max) { max }
+  }
+}
+"#));
+}
+
 /// An item without a name that opens a `suspend handler` member, and the right of `by` that opens
 /// one, may suspend in the body of an fn operation (E4303, `[effect.decl]`). It does only when it
 /// is opened: a later item that overrides it leaves it unopened (`[effect.with]`), even where the
