@@ -172,8 +172,11 @@ impl BodyInfer<'_> {
             if row.tags().any(|t| Some(t.def) == missing) {
                 continue;
             }
+            // A `break` in the operand is no error (`[fn.loop]`).
+            let break_ = self.program.std_def("Generator", "Break");
             let errors = row
                 .tags()
+                .filter(|t| Some(t.def) != break_)
                 .map(|t| {
                     self.ty_table
                         .cons

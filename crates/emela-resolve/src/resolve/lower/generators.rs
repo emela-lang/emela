@@ -16,9 +16,10 @@
 //!
 //! A `for` whose body has a `break` catches `Break` around the `with`. `Break` is an error that no
 //! program can name, so leaving by it is leaving by a failure of the body: the releases on the way
-//! run, and the generator is closed. No other escape can catch it, since an escape names the
-//! errors it catches. `p` is bound by a binding, so a pattern that can fail to match is reported as
-//! it is in a binding.
+//! run, and the generator is closed. `break` is not an error of the program (`[fn.loop]`), so an
+//! arm `_` around it does not catch it: an escape with that arm and a `break` in its expression gets
+//! the arm `Break -> fail Break` above it. `p` is bound by a binding, so a pattern that can fail to
+//! match is reported as it is in a binding.
 
 use emela_syntax::SyntaxNode;
 use rowan::TextRange;
@@ -86,11 +87,58 @@ impl Lower<'_, '_> {
             return self.alloc_expr(ExprKind::Missing, range);
         };
         *breaks = true;
+        self.fail_break(range)
+    }
+
+    fn fail_break(&mut self, range: TextRange) -> ExprId {
         let Some(ctor) = self.generator_def(Ns::Ctor, "Break") else {
             return self.alloc_expr(ExprKind::Missing, range);
         };
         let error = self.alloc_expr(ExprKind::Path(Res::Def(ctor)), range);
         self.alloc_expr(ExprKind::Fail(error), range)
+    }
+
+    /// Runs `lower`, and returns whether a `break` in what it lowered leaves the innermost `for`.
+    pub(super) fn with_breaks<T>(&mut self, lower: impl FnOnce(&mut Self) -> T) -> (T, bool) {
+        let outer = match self.fors.last_mut() {
+            Some(ForScope::Body { breaks }) => std::mem::take(breaks),
+            _ => false,
+        };
+        let out = lower(self);
+        let Some(ForScope::Body { breaks }) = self.fors.last_mut() else {
+            return (out, false);
+        };
+        let inner = *breaks;
+        *breaks |= outer;
+        (out, inner)
+    }
+
+    /// Adds `Break -> fail Break` above the arm `_` of an escape around a `break`. `word` is the
+    /// word `escape`.
+    pub(super) fn pass_break(&mut self, arms: &mut Vec<Arm>, word: TextRange) {
+        let wild = arms
+            .iter()
+            .position(|arm| matches!(self.r.pat(arm.pat).kind, PatKind::Wild));
+        let (Some(at), Some(ctor)) = (wild, self.generator_def(Ns::Ctor, "Break")) else {
+            return;
+        };
+        let pat = self.alloc_pat(
+            PatKind::Ctor {
+                res: Res::Def(ctor),
+                args: None,
+                rest: false,
+            },
+            word,
+        );
+        let body = self.fail_break(word);
+        arms.insert(
+            at,
+            Arm {
+                pat,
+                guard: None,
+                body,
+            },
+        );
     }
 
     /// `for pattern <- e { body }`. `seq` and `body` are the two expressions of the node.
@@ -120,7 +168,7 @@ impl Lower<'_, '_> {
             _ => None,
         };
         let (mut params, body_) = written.unwrap_or_else(|| {
-            let out = self.alloc_local("out".into(), LocalKind::PatParam, seq_range);
+            let out = self.alloc_local("out".into(), LocalKind::ForSource, seq_range);
             let arg = self.alloc_expr(ExprKind::Path(Res::Local(out)), seq_range);
             let call = self.call_expr(seq, vec![arg], seq_range);
             let out = Param {

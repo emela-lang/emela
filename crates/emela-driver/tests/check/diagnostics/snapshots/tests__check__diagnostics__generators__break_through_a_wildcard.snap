@@ -1,0 +1,13 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\n\nerror Boom\n\nfn may(x: Int) -> Int fails Boom { if x > 5 { fail Boom } else { x } }\n\nfn main() {\n  for x <- Seq.from_list([1, 2]) {\n    { if x == 2 { break } } escape { _ -> () }\n    { if x == 2 { break } else { may(x) } } escape { _ -> 0 }\n  }\n}\n\"#)"
+---
+warning[W3201]: no error is raised here
+   ╭─[ src/main.emel:9:38 ]
+   │
+ 9 │     { if x == 2 { break } } escape { _ -> () }
+   │                                      ┬  
+   │                                      ╰── 
+───╯
+
+1 warning

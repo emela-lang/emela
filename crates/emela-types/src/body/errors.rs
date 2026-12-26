@@ -841,7 +841,6 @@ impl BodyInfer<'_> {
                                 RowElem::Cap(c)
                                     if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
                             ),
-                            Keep::Params => matches!(a, RowElem::Bound(_)),
                         };
                         if !keep {
                             continue;
@@ -1743,8 +1742,10 @@ impl BodyInfer<'_> {
             if row.elems().iter().any(|e| !matches!(e, RowElem::Tag(_))) {
                 continue;
             }
+            // The arm `_` does not catch a `break` (`[fn.loop]`).
+            let break_ = self.program.std_def("Generator", "Break");
             if let Some(pat) = wildcard
-                && row.is_empty()
+                && row.tags().all(|t| Some(t.def) == break_)
             {
                 self.diags.push(Diagnostic {
                     span: Some(self.program.pats[pat].span),

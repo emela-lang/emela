@@ -260,8 +260,15 @@ impl Lower<'_, '_> {
                 ExprKind::Match { scrutinee, arms }
             }
             ESCAPE_EXPR => {
-                let expr = self.child_expr(node, 0);
-                let arms = self.arms(node, true);
+                let (expr, breaks) = self.with_breaks(|cx| cx.child_expr(node, 0));
+                let mut arms = self.arms(node, true);
+                if breaks {
+                    let word = node
+                        .children_with_tokens()
+                        .find(|c| c.kind() == ESCAPE_KW)
+                        .map_or(range, |t| t.text_range());
+                    self.pass_break(&mut arms, word);
+                }
                 ExprKind::Escape { expr, arms }
             }
             WITH_EXPR => {
