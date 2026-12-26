@@ -117,8 +117,10 @@ impl<'a> Lowerer<'a> {
             // body's R is not Immediate and it contains a suspending call. With Clock in the body's
             // R, calling only `clock.now()` does not suspend. When R is Immediate but a true call
             // occurs (inside a `with` of a handler that does not wait), the backend runs it on the
-            // spot, as in non-suspending function bodies.
-            let suspends = row_suspends && super::suspend::has_suspending_call(&lowered);
+            // spot, as in non-suspending function bodies. The `sleep` of TestClock waits for the
+            // scheduler, which its R does not show (`[effect.state]`).
+            let suspends = (row_suspends && super::suspend::has_suspending_call(&lowered))
+                || self.sleeps(&lowered);
             // A failure in an operation body returns to the operation's caller (as with lambdas).
             let ty = self.module.func(FnType {
                 params: ps.iter().map(|&l| self.module.locals[l].ty).collect(),

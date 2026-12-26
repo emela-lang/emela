@@ -230,6 +230,7 @@ mod tests {
     /// (`FiberFn` in `lower/fiber.rs`), so they have no row in the builtin table.
     const FIBER_INTRINSICS: &[(&str, &str)] = &[
         ("Std.Task", "join"),
+        ("Std.Clock", "sleep_until"),
         ("Std.Exit", "attempt"),
         ("Std.Cause", "kind"),
         ("Std.Cause", "to_string"),

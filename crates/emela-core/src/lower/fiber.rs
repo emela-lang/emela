@@ -106,7 +106,7 @@ fn scheduled_name(module: &str, name: &str) -> Option<&'static str> {
     Some(match (module, name) {
         ("Std.Task", "join") => "join",
         ("Std.Exit", "attempt") => "attempt",
-        ("Std.Clock", "when_stalled") => "sleep_until",
+        ("Std.Clock", "sleep_until") => "sleep_until",
         ("Rootstock.Kernel", "attempt") => "attempt_kept",
         ("Rootstock.Kernel", "waiter") => "waiter",
         ("Rootstock.Kernel", "checkpoint") => "checkpoint",
@@ -117,6 +117,13 @@ fn scheduled_name(module: &str, name: &str) -> Option<&'static str> {
         ("Rootstock.Kernel", "close") => "close",
         _ => return None,
     })
+}
+
+/// Whether `e` contains a direct call of `f`.
+fn calls(e: &Expr, f: FnId) -> bool {
+    let mut found = matches!(e, Expr::Call { callee: Callee::Direct { f: g, .. }, .. } if *g == f);
+    e.for_each_child(&mut |c| found = found || calls(c, f));
+    found
 }
 
 impl FiberFn {
@@ -411,6 +418,15 @@ impl Lowerer<'_> {
         scheduled_name(&module, &data.name)
             .and_then(|name| self.bundled_defs(SCHEDULER, name).next())
             .unwrap_or(def)
+    }
+
+    /// Whether `e` contains a call of `Std.Clock.sleep_until`, which waits though its R is empty.
+    pub(super) fn sleeps(&self, e: &Expr) -> bool {
+        let def = self.scheduler_def("sleep_until");
+        let Some(&sleep) = self.fns.get(&(def, 0)) else {
+            return false;
+        };
+        calls(e, sleep)
     }
 
     /// Where the target runs the scheduler written in Emela, the types that the other modules only

@@ -1,0 +1,90 @@
+# TestClock requires no Async (`[effect.state]`): its time moves when nothing in the with can go on.
+
+import Std.Clock.{Clock, SystemClock, TestClock}
+import Std.Instant.{Instant}
+import Std.State.{State}
+import Std.Task.{Tasks}
+import Std.Queue.{Queue, QueueClosed}
+
+fn now() -> Int64 uses { State[Instant] } {
+  st <- State[Instant]
+  st.get().to_unix_milliseconds()
+}
+
+fn nap(name: String, ms: Int) -> () uses { State[Instant], Io } {
+  with TestClock {
+    clock <- Clock
+    clock.sleep(ms)
+  }
+  dbg("#{name} #{now()}")
+  ()
+}
+
+# Two tasks that each open TestClock: each with runs to its end, one after the other.
+fn apart() -> () uses { State[Instant], Io } {
+  with tasks = Tasks {
+    x = tasks.start(|| nap("a", 10))
+    y = tasks.start(|| nap("b", 5))
+    x.join()
+    y.join()
+  }
+}
+
+# Two tasks on one TestClock: they sleep at the same time.
+fn together() -> () uses { State[Instant], Io } {
+  with clock = TestClock, tasks = Tasks {
+    x = tasks.start(|| {
+      clock.sleep(10)
+      dbg("c #{now()}")
+      ()
+    })
+    y = tasks.start(|| {
+      clock.sleep(5)
+      dbg("d #{now()}")
+      ()
+    })
+    x.join()
+    y.join()
+  }
+}
+
+# A wait inside of what the sleeper gives is not exhausted.
+fn given() -> () uses { State[Instant], Io } {
+  with clock = TestClock, q = Queue(capacity: 1), tasks = Tasks {
+    tasks.start(|| {
+      clock.sleep(7)
+      q.offer(1) escape { QueueClosed -> () }
+    })
+    dbg(q.take() escape { QueueClosed -> 0 })
+    dbg("e #{now()}")
+    ()
+  }
+}
+
+# The same where the function may suspend.
+fn mixed() -> () uses { Async, Io, State[Instant] } {
+  with wall = SystemClock, tasks = Tasks {
+    x = tasks.start(|| {
+      wall.sleep(1)
+      nap("f", 10)
+    })
+    y = tasks.start(|| {
+      wall.sleep(1)
+      nap("g", 5)
+    })
+    x.join()
+    y.join()
+  }
+}
+
+fn at[R](ms: Int, f: fn() -> () uses { State[Instant], R }) -> () uses { R } {
+  _ = State.run(Instant.from_unix_milliseconds(Int64.from_int(ms)), f)
+  ()
+}
+
+fn main() {
+  at(0, apart)
+  at(0, together)
+  at(0, given)
+  at(0, mixed)
+}
