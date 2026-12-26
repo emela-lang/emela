@@ -583,7 +583,7 @@ handler Ticks: Tick {
   suspend fn tick(resume) { resume(()) }
 }
 
-fn step(n: Int, tag: String) -> Int uses { Tick } {
+fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
   if n == 0 {
     0
   } else {

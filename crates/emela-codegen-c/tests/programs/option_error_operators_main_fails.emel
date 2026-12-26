@@ -1,7 +1,7 @@
 # experimental: option-error-operators
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 ## An error that postfix `!` raises reaches main and is shown with its Show (`[dyn.error]`).
 fn main() -> () fails Option.Missing {

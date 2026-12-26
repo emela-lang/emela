@@ -3,7 +3,7 @@ import Std.Process.{ExitCode}
 
 @external(js, "console.log")
 @external(c, "./print.c", "emela_test_print")
-fn print(s: String) -> () uses {}
+pure fn print(s: String) -> ()
 
 # `[dyn.error]`: a main that suspends returns its `ExitCode` after every task of a group
 # has ended.

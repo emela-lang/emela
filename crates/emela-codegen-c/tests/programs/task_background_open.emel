@@ -29,12 +29,12 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 ## Takes `ticks` hundred suspending calls, then prints.
-fn work(name: String, ticks: Int) -> () uses { Tick } {
+fn work(name: String, ticks: Int) -> () uses { Tick, Io } {
   spin(ticks * 100)
   say("done #{name}")
 }
 
-fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick } {
+fn boom(name: String, ticks: Int) -> () fails Boom uses { Tick, Io } {
   spin(ticks * 100)
   say("failing #{name}")
   fail Boom
