@@ -12,7 +12,7 @@ error NotANumber(text: String) derive Show
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails NotANumber {
-  with Platform {
+  with Platform() {
     console <- Console
     console.print_line("#{request.method} #{Request.path(request)}")
     route(request)

@@ -468,7 +468,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Task.Group {
+    failed = with tasks = Task.Group() {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"
@@ -558,7 +558,7 @@ fn a_404_is_not_a_failure() {
 }
 ```
 
-With `with Platform { ... }`, the same code sends real requests through
+With `with Platform() { ... }`, the same code sends real requests through
 `fetch`. For a deadline, wrap the call in `Task.timeout`; interrupting a task
 that waits on `send` aborts the request.
 
@@ -571,7 +571,7 @@ each request, and it is still an ordinary fn that tests call directly. From
 ```emela
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails NotANumber {
-  with Platform {
+  with Platform() {
     console <- Console
     console.print_line("#{request.method} #{Request.path(request)}")
     route(request)
@@ -605,7 +605,7 @@ fn count(word: String, n: Int) {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     args <- Args
     stderr <- Stderr
     stdout <- Stdout

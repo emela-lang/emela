@@ -45,7 +45,7 @@ fn respond(req: Request, n: Int) -> Option[Response] {
 }
 
 fn main() {
-  with Platform {
+  with Platform() {
     console <- Console
     (_, server) = State.run(TestServer(respond:, sent: []), || {
       with TestHttp {
