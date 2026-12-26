@@ -13,6 +13,7 @@ use emela_driver::{
     wasmtime_program,
 };
 use emela_resolve::ModuleId;
+use emela_syntax::SyntaxFeatures;
 
 use crate::runtime::suspend;
 
@@ -22,7 +23,7 @@ struct HandBuiltTests(TestModule);
 impl Frontend for HandBuiltTests {
     type Program = TestModule;
 
-    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile) -> Parsed {
+    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile, _: SyntaxFeatures) -> Parsed {
         Parsed::default()
     }
 

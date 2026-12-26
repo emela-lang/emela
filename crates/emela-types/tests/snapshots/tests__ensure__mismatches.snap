@@ -1,0 +1,27 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\nfn condition(n: Int) -> Int {\n  ensure n instead { 0 }\n  1\n}\n\nfn guard(n: Int) -> Int {\n  ensure m = n where m instead { 0 }\n  1\n}\n\nfn pattern(n: Int) -> Int {\n  ensure Some(m) = n instead { 0 }\n  1\n}\n\nfn instead_block(o: Option[Int]) -> String {\n  ensure Some(m) = o instead { 0 }\n  \"a\"\n}\n\nfn rest(c: Bool) -> String {\n  ensure c instead { \"a\" }\n  n = 1\n  n\n}\n\nfn unit(c: Bool) {\n  ensure c instead { 0 }\n  x = 1\n}\n\"##)"
+---
+condition: fn(Int) -> Int
+  n: Int
+guard: fn(Int) -> Int
+  n: Int
+  m: Int
+pattern: fn(Int) -> Int
+  n: Int
+  m: ?0
+instead_block: fn(Option[Int]) -> String
+  o: Option[Int]
+  m: Int
+rest: fn(Bool) -> String
+  c: Bool
+  n: Int
+unit: fn(Bool) -> ()
+  c: Bool
+  x: Int
+`n` mismatch: expected `Bool`, found `Int`
+`m` mismatch: expected `Bool`, found `Int`
+`Some(m)` mismatch: expected `Int`, found `Option[?0]`
+`0` mismatch: expected `String`, found `Int`
+`n` mismatch: expected `String`, found `Int`
+`0` mismatch: expected `()`, found `Int`

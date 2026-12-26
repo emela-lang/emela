@@ -1,0 +1,110 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/ensure.rs
+expression: "rendered(\"\",\nr#\"fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  ensure x > 0 instead {\n    ensure x > -9 instead { -9 }\n    0\n  }\n  x\n}\n\nfn only_e1109(x: Int) -> Int {\n  ensure y = x instead { 0 }\n  ensure z: Int = x instead { 0 }\n  ensure x + 1 = 1 instead { 0 }\n  y + z\n}\n\nfn names(ensure: Bool) -> Int {\n  instead = 1\n  if ensure { instead } else { 0 }\n}\n\nfn main() {\n  Some(n) = Some(1)\n  ()\n}\n\"#)"
+---
+error[E1109]: `ensure` is an experimental statement
+   ╭─[ src/main.emel:2:3 ]
+   │
+ 2 │   ensure [x, ..] = xs instead { 0 }
+   │   ───┬──  
+   │      ╰──── 
+───╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+error[E1109]: `ensure` is an experimental statement
+   ╭─[ src/main.emel:3:3 ]
+   │
+ 3 │   ensure x > 0 instead {
+   │   ───┬──  
+   │      ╰──── 
+───╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+error[E1109]: `ensure` is an experimental statement
+   ╭─[ src/main.emel:4:5 ]
+   │
+ 4 │     ensure x > -9 instead { -9 }
+   │     ───┬──  
+   │        ╰──── 
+───╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+error[E1109]: `ensure` is an experimental statement
+    ╭─[ src/main.emel:11:3 ]
+    │
+ 11 │   ensure y = x instead { 0 }
+    │   ───┬──  
+    │      ╰──── 
+────╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+error[E1109]: `ensure` is an experimental statement
+    ╭─[ src/main.emel:12:3 ]
+    │
+ 12 │   ensure z: Int = x instead { 0 }
+    │   ───┬──  
+    │      ╰──── 
+────╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+error[E1109]: `ensure` is an experimental statement
+    ╭─[ src/main.emel:13:3 ]
+    │
+ 13 │   ensure x + 1 = 1 instead { 0 }
+    │   ───┬──  
+    │      ╰──── 
+────╯
+   = note: experimental feature `ensure`
+   = help: enable it with `ensure = true` in the `[experimental]` of `Pome.toml`, or with `--experimental-ensure`
+
+warning[W1001]: `ensure` will be a reserved word
+    ╭─[ src/main.emel:17:10 ]
+    │
+ 17 │ fn names(ensure: Bool) -> Int {
+    │          ───┬──  
+    │             ╰──── 
+────╯
+   = help: rename it; `ensure` is reserved from 0.30
+
+warning[W1001]: `instead` will be a reserved word
+    ╭─[ src/main.emel:18:3 ]
+    │
+ 18 │   instead = 1
+    │   ───┬───  
+    │      ╰───── 
+────╯
+   = help: rename it; `instead` is reserved from 0.30
+
+warning[W1001]: `ensure` will be a reserved word
+    ╭─[ src/main.emel:19:6 ]
+    │
+ 19 │   if ensure { instead } else { 0 }
+    │      ───┬──  
+    │         ╰──── 
+────╯
+   = help: rename it; `ensure` is reserved from 0.30
+
+warning[W1001]: `instead` will be a reserved word
+    ╭─[ src/main.emel:19:15 ]
+    │
+ 19 │   if ensure { instead } else { 0 }
+    │               ───┬───  
+    │                  ╰───── 
+────╯
+   = help: rename it; `instead` is reserved from 0.30
+
+error[E3108]: refutable pattern in binding: pattern `None` not covered
+    ╭─[ src/main.emel:23:3 ]
+    │
+ 23 │   Some(n) = Some(1)
+    │   ───┬───  
+    │      ╰───── 
+────╯
+   = help: use `match` to handle the other cases
+
+7 errors, 4 warnings

@@ -5,6 +5,7 @@
 use rowan::{NodeOrToken, TextRange};
 
 use crate::SyntaxKind::*;
+use crate::ast::Expr;
 use crate::{SyntaxNode, SyntaxToken};
 
 /// The old head of an impl (`impl Show for User`, `impl[A: Eq] Box[A]: Eq`, spec 10.2) and the
@@ -199,13 +200,15 @@ fn pipe_outside_brackets(ty: &SyntaxNode) -> bool {
     false
 }
 
-/// The expression of a block written on one line with one expression (`[fmt.closure]`). As for
-/// the body of an if, "on one line" is about the block's own line breaks: a line break inside
-/// brackets within the expression does not count.
+/// The expression of a block written on one line with one expression (`[fmt.closure]`), and
+/// `None` for one with another statement (a binding, an effect alias, a local fn or an ensure
+/// statement), which can be written only in a block. As for the body of an if, "on one line" is
+/// about the block's own line breaks: a line break inside brackets within the expression does not
+/// count.
 pub fn single_line_expression(block: &SyntaxNode) -> Option<SyntaxNode> {
     let mut stmts = block.children();
     let only = stmts.next()?;
-    if stmts.next().is_some() || only.kind() == BINDING || only.kind() == ERROR {
+    if stmts.next().is_some() || Expr::cast(only.clone()).is_none() {
         return None;
     }
     let broken = block

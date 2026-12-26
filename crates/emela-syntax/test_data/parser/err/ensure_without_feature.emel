@@ -1,0 +1,75 @@
+# Without the feature `ensure`, an ensure statement is E1109 at `ensure`, and its `ensure` and
+# `instead` are not W1001. What is inside it is read as usual.
+fn bool_form(n: Int) -> Int {
+  ensure n > 0 instead { 0 }
+  n
+}
+
+fn pattern_form(x: Option[Int]) -> Int {
+  ensure Some(v) = x where v > 1 instead {
+    0
+  }
+  v
+}
+
+fn parentheses(n: Int) -> Int {
+  ensure (n > 0) instead { 0 }
+  ensure (a, b) = pair(n) instead { 0 }
+  a + b
+}
+
+fn over_lines(n: Int) -> Int {
+  ensure n > 0
+    && n < 9
+  # A line that starts with `instead {` continues the statement.
+  instead { 0 }
+  ensure (n > 1)
+  instead { 0 }
+  n
+}
+
+fn on_one_line(n: Int) -> Int { ensure n > 0 instead { 0 } }
+
+fn nested(n: Int) -> Int {
+  ensure List.all([n], |x| {
+    ensure x > 0 instead { False }
+    x < 9
+  }) instead {
+    ensure n > -9 instead { 1 }
+    0
+  }
+  n
+}
+
+# It has no other error: it is not E1116.
+fn last(a: Bool) -> Int {
+  ensure a instead { 0 }
+}
+
+# Nor is it E1101 or E1111 for its left side.
+fn left_side(a: Int, b: Int) -> Int {
+  ensure c: Int = a instead { 0 }
+  ensure a + b = 1 instead { 0 }
+  ensure f(a): Int = 1 where b > 0 instead { 0 }
+  c
+}
+
+# The other uses of the two words are W1001.
+fn names(ensure: Int, instead: Int) -> Int {
+  ensure ensure > instead instead { 0 }
+  ensure (instead) == if instead { 1 } else { 2 } instead { 0 }
+  instead = ensure
+  instead
+}
+
+# Not ensure statements: the errors are those of the names.
+fn not_a_statement(ensure: Int, a: Bool) -> Int {
+  ensure a
+  ensure instead
+  ensure a else { 0 }
+  ensure = a instead { 0 }
+  x = ensure instead { 0 }
+  ensure = x
+  instead { 0 }
+  ensure
+}

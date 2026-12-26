@@ -15,12 +15,14 @@
 //!   (E1112).
 //! - Report what a local fn cannot have (E1212, E1213) and a local fn as the last statement of its
 //!   block (E1214).
+//! - Report an ensure statement as the last statement of its block (E1116).
 //! - Report an element of the parentheses of a loop expression that is not a name followed by
 //!   `:`, with the form to write (E1101, `[grammar.expr]`).
 
 use rowan::{TextRange, TextSize};
 
 use crate::SyntaxKind::*;
+use crate::ast::{AstNode, EnsureStmt};
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
 use crate::{SyntaxKind, SyntaxNode};
 
@@ -34,14 +36,15 @@ pub(crate) fn validate(root: &SyntaxNode) -> Vec<Diagnostic> {
 /// The words added to `[kw.future]` that stay names until 0.30. In 0.30 they move to `keyword`
 /// in `lexer/name.rs` (they become `RESERVED_KW`), and W1001 is removed.
 const RESERVED_FROM_0_30: &[&str] = &[
-    "finally", "break", "continue", "for", "null", "nil", "typeof",
+    "finally", "break", "continue", "for", "null", "nil", "typeof", "ensure", "instead",
 ];
 
 /// W1001: each of [`RESERVED_FROM_0_30`] written as an identifier, in any position (a
 /// declaration, a parameter, a field, a local, a use), at the word (`[kw.future]`). The words are
 /// all lower case, so only a `LOWER_NAME` token can be one. `for` in the old impl head
 /// `impl Show for User` is the parser's marker of that head, not a name: E1402 reports it, and
-/// W1001 does not.
+/// W1001 does not. Nor are `ensure` and `instead` names in an ensure statement, which E1109
+/// reports; with the feature `ensure`, they are reserved words everywhere.
 fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
     let names = root
         .descendants_with_tokens()
@@ -49,7 +52,8 @@ fn future_reserved_names(root: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         .filter(|t| t.kind() == LOWER_NAME && RESERVED_FROM_0_30.contains(&t.text()));
     for token in names {
         let word = token.text();
-        if word == "for" && token.parent().is_some_and(|p| p.kind() == IMPL_DECL) {
+        let parent = token.parent().map(|p| p.kind());
+        if (word == "for" && parent == Some(IMPL_DECL)) || parent == Some(ENSURE_STMT) {
             continue;
         }
         out.push(Diagnostic {
@@ -69,6 +73,17 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         }
         for child in children {
             walk(&child, out);
+        }
+        return;
+    }
+    if let Some(ensure) = EnsureStmt::cast(node.clone()) {
+        let pattern = ensure.pattern();
+        for child in node.children() {
+            if pattern.as_ref().is_some_and(|p| *p.syntax() == child) {
+                ensure_pattern(node, &child, out);
+            } else {
+                walk(&child, out);
+            }
         }
         return;
     }
@@ -197,6 +212,7 @@ fn walk(node: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         BLOCK_EXPR => {
             unused_lambdas(node, out);
             unused_local_fn(node, out);
+            ensure_without_rest(node, out);
         }
         LOCAL_FN => {
             local_fn_modifiers(node, out);
@@ -411,6 +427,46 @@ fn unused_local_fn(block: &SyntaxNode, out: &mut Vec<Diagnostic>) {
         message: format!("local function `{shown}` is never called"),
         help: Some("call it after the declaration".to_owned()),
     });
+}
+
+/// E1116: an ensure statement as the last statement of its block has no rest (`[fn.ensure]`), at
+/// `ensure`. Not one without `instead` or its block (E1101), which is not written to its end, nor
+/// one without the feature (E1109). An error in its head does not matter.
+fn ensure_without_rest(block: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    let Some(last) = block.children().last().filter(|n| n.kind() == ENSURE_STMT) else {
+        return;
+    };
+    let complete = has_token(&last, INSTEAD_KW)
+        && last
+            .children()
+            .last()
+            .is_some_and(|b| b.kind() == BLOCK_EXPR);
+    if let Some(ensure) = last
+        .first_token()
+        .filter(|t| t.kind() == ENSURE_KW && complete)
+    {
+        out.push(Diagnostic {
+            range: ensure.text_range(),
+            code: DiagnosticCode::EnsureWithoutRest,
+            message: "this `ensure` has nothing after it".to_owned(),
+            help: Some(
+                "write after it the statements that run when the condition holds".to_owned(),
+            ),
+        });
+    }
+}
+
+/// E1111 for the parts of the left side of an ensure statement that are not patterns
+/// (`[grammar.expr]`). Not without the feature, where the statement is E1109 as a whole.
+fn ensure_pattern(ensure: &SyntaxNode, pattern: &SyntaxNode, out: &mut Vec<Diagnostic>) {
+    if !has_token(ensure, ENSURE_KW) {
+        return;
+    }
+    let reported = out.len();
+    binding_target(pattern, out);
+    for d in &mut out[reported..] {
+        d.code = DiagnosticCode::InvalidEnsurePattern;
+    }
 }
 
 /// Accepts only the expression shapes that correspond to spec 17.6 patterns.

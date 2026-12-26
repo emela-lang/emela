@@ -167,10 +167,15 @@ pub enum DiagnosticKind {
     /// E3102, spec 6.5. `missing` holds examples of missing values (`Rect(_, _)`).
     NonExhaustiveMatch { missing: Vec<SmolStr> },
     /// A binding pattern that can fail (E3108, spec 6.3). `missing` holds examples of values that
-    /// do not match.
-    RefutableBinding { missing: Vec<SmolStr> },
+    /// do not match. `ensure` tells whether the module can write an ensure statement instead
+    /// (Experimental `ensure`, `[fn.ensure]`), which the help then names.
+    RefutableBinding { missing: Vec<SmolStr>, ensure: bool },
     /// An arm fully covered by the arms above it (W3101, spec 6.5). A warning.
     UnreachableArm,
+    /// The instead block of an ensure statement whose pattern always matches and has no guard
+    /// (W3101, Experimental `ensure`, `[fn.ensure]`). The span is from `instead` to the end of
+    /// the block. A warning.
+    UnreachableInstead,
     /// Errors of the body not in the declared E (E3201, spec 7.4). `errors` lists them (tags or
     /// names of set type parameters). `declared` tells whether a `fails` clause was written; if
     /// not, the declaration has no errors and these are unhandled. A const's value cannot fail
@@ -714,6 +719,7 @@ impl DiagnosticKind {
         matches!(
             self,
             DiagnosticKind::UnreachableArm
+                | DiagnosticKind::UnreachableInstead
                 | DiagnosticKind::UnraisedError { .. }
                 | DiagnosticKind::NoErrorRaised
                 | DiagnosticKind::RejoinUnraised { .. }

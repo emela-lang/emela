@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use emela_resolve::{DiagnosticKind, DirEntry, Import, ModuleId, SourceFs};
+use emela_syntax::SyntaxFeatures;
 use la_arena::ArenaMap;
 
 use crate::check::analysis::Analysis;
@@ -129,7 +130,15 @@ pub trait Frontend {
     ///
     /// Lexing is left to the frontend because `emela_syntax::parse` lexes again and returns the
     /// lexer diagnostics too; lexing in the pipeline as well would report them twice.
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed;
+    ///
+    /// `features` are the experimental features of the module that change how it is read.
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed;
 
     /// Called once after all read modules are parsed and imports checked. `order` is the
     /// dependency order of the read modules only. Not called if imports are cyclic, since there
@@ -348,8 +357,14 @@ pub struct LexOnly;
 impl Frontend for LexOnly {
     type Program = ();
 
-    fn parse(&mut self, _: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        let lexed = emela_syntax::lex(source.text());
+    fn parse(
+        &mut self,
+        _: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        let lexed = emela_syntax::lex_with(source.text(), features);
         Parsed {
             imports: Vec::new(),
             diagnostics: lexed
@@ -515,7 +530,8 @@ pub fn check<F: Frontend>(
         };
         let file = analysis.sources.add(path, text);
         analysis.files.insert(module, file);
-        let parsed = frontend.parse(module, file, &analysis.sources[file]);
+        let features = analysis.modules.syntax_features(module);
+        let parsed = frontend.parse(module, file, &analysis.sources[file], features);
         file_diagnostics.insert(module, parsed.diagnostics);
         if input.single_file {
             for import in &parsed.imports {

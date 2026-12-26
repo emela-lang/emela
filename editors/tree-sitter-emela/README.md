@@ -38,7 +38,7 @@ is the more permissive one, since an editor has to highlight code that is still 
   parse state; inside a `{` nested in parentheses the block accepts it again.
 - To decide whether a line continues, the scanner looks past whitespace, blank lines and comment
   lines at the first meaningful token: a binary operator other than `-`, `.`, `->`, `|`, `else`,
-  `escape`, or `match` followed by `{` (rules 1 and 3).
+  `escape`, `match` followed by `{`, or `instead` followed by `{` on its line (rules 1 and 3).
 - `fails` and `uses` followed on the same line by an uppercase name or `{` continue the line
   anywhere (rule 4). The old clause `use` on its own line continues a signature, and `derive`
   continues a type, enum or error declaration, only where the grammar places the zero-width tokens
@@ -56,6 +56,10 @@ is the more permissive one, since an editor has to highlight code that is still 
   only where the grammar expects them (tree-sitter's keyword extraction with `word`). The reserved
   words that have syntax cannot be identifiers anywhere (`reserved`). `as` and the words reserved
   for the future (`[kw.future]`) have no syntax, so they read as ordinary names.
+- The grammar does not know which experimental features a project enables, and reads the syntax of
+  all of them. `ensure` and `instead` are therefore keywords in an ensure statement (`[fn.ensure]`)
+  and names elsewhere, as in a module without the feature `ensure`. `ensure (a)` is a call unless
+  `instead` and a block follow.
 - A string ends at the end of its line when its `"` is missing (E1001), so that the rest of the
   file is not read as a string. A `"""` string ends at a line holding only `"""`; the indentation
   before it is whitespace, not body.

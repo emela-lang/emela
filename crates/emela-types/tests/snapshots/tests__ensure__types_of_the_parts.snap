@@ -1,0 +1,18 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\nfn expected(c: Bool) -> List[Int64] {\n  ensure c instead { [] }\n  x = 1\n  [x, 2]\n}\n\nfn in_a_binding(o: Option[Int]) -> String {\n  s = {\n    ensure Some(n) = o instead { \"none\" }\n    \"#{n}\"\n  }\n  f = |k| {\n    ensure n = k + 1 where n > 0 instead { None }\n    Some(n)\n  }\n  ensure Some(m) = f(1) instead { s }\n  \"#{m}\"\n}\n\nfn never(c: Bool) -> Int {\n  ensure panic(\"condition\") instead { 0 }\n  ensure n = 1 where panic(\"guard\") instead { 0 }\n  ensure c instead { n }\n  panic(\"rest\")\n}\n\"##)"
+---
+expected: fn(Bool) -> List[Int64]
+  c: Bool
+  x: Int64
+in_a_binding: fn(Option[Int]) -> String
+  o: Option[Int]
+  n: Int
+  s: String
+  k: Int
+  n: Int
+  f: fn(Int) -> Option[Int]
+  m: Int
+never: fn(Bool) -> Int
+  c: Bool
+  n: Int

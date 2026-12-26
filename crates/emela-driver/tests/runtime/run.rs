@@ -11,6 +11,7 @@ use emela_driver::{
     RunOutput, SourceFile, build, js_host_program, run,
 };
 use emela_resolve::ModuleId;
+use emela_syntax::SyntaxFeatures;
 
 mod effects;
 mod stdlib;
@@ -215,7 +216,7 @@ struct HandBuiltIr(emela_core::Module);
 impl Frontend for HandBuiltIr {
     type Program = emela_core::Module;
 
-    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile) -> Parsed {
+    fn parse(&mut self, _: ModuleId, _: FileId, _: &SourceFile, _: SyntaxFeatures) -> Parsed {
         Parsed::default()
     }
 

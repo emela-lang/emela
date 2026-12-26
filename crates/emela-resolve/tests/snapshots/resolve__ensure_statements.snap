@@ -1,0 +1,152 @@
+---
+source: crates/emela-resolve/tests/resolve.rs
+expression: "run(&[(\"main.emel\",\nr#\"# experimental: ensure\nconst MAX = 9\n\nfn bool_form(n: Int) -> Int {\n  before = n\n  ensure n > 0 instead { before }\n  after = before\n  after\n}\n\nfn pattern_form(x: Option[Int]) -> Int {\n  ensure Some(x) = x where x > 0 instead {\n    y = x\n    0\n  }\n  ensure (a, _) = (x, x) instead { x }\n  a + x\n}\n\nfn nested(x: Int, y: Int) -> Int {\n  ensure x > 0 instead {\n    ensure y > 0 instead { 0 }\n    y\n  }\n  ensure MAX = x instead { 1 }\n  y\n}\n\nfn count(xs: List[Int], n: Int) -> Int {\n  loop go(i: 0) {\n    ensure i < n instead { i }\n    ensure [x, ..] = xs instead { go(i + 1) }\n    go(i + x)\n  }\n}\n\nfn declarations(n: Int) -> Int {\n  fn twice(k: Int) -> Int { k * 2 }\n  ensure n > 0 instead { twice(n) }\n  fn thrice(k: Int) -> Int { twice(k) + k }\n  thrice(n)\n}\n\"#,)])"
+---
+== Main (src/main.emel)
+const Main.MAX
+  9
+fn Main.bool_form
+  param n#0: Int
+  ret Int
+  body
+    block
+      let before#1 =
+        n#0
+      if
+        Gt
+          n#0
+          0
+        block
+          let after#2 =
+            before#1
+          after#2
+      else
+        block
+          before#1
+fn Main.pattern_form
+  param x#3: Option[Int]
+  ret Int
+  body
+    block
+      match
+        x#3
+        arm Option.Some(x#4)
+          guard
+            Gt
+              x#4
+              0
+          block
+            match
+              tuple
+                x#4
+                x#4
+              arm (a#5, _)
+                block
+                  Add
+                    a#5
+                    x#4
+              arm _
+                block
+                  x#4
+        arm _
+          block
+            let y#6 =
+              x#3
+            0
+fn Main.nested
+  param x#7: Int
+  param y#8: Int
+  ret Int
+  body
+    block
+      if
+        Gt
+          x#7
+          0
+        block
+          match
+            x#7
+            arm const Main.MAX
+              block
+                y#8
+            arm _
+              block
+                1
+      else
+        block
+          if
+            Gt
+              y#8
+              0
+            block
+              y#8
+          else
+            block
+              0
+fn Main.count
+  param xs#9: List[Int]
+  param n#10: Int
+  ret Int
+  body
+    block
+      block
+        loop go#11(i#12)
+          block
+            if
+              Lt
+                i#12
+                n#10
+              block
+                match
+                  xs#9
+                  arm [x#13, ..]
+                    block
+                      call
+                        go#11
+                        Add
+                          i#12
+                          x#13
+                  arm _
+                    block
+                      call
+                        go#11
+                        Add
+                          i#12
+                          1
+            else
+              block
+                i#12
+        call
+          go#11
+          i:
+            0
+fn Main.declarations
+  param n#14: Int
+  ret Int
+  body
+    block
+      fn twice#15(k#16: Int) -> Int
+        block
+          Mul
+            k#16
+            2
+      if
+        Gt
+          n#14
+          0
+        block
+          fn thrice#17(k#18: Int) -> Int
+            block
+              Add
+                call
+                  twice#15
+                  k#18
+                k#18
+          call
+            thrice#17
+            n#14
+      else
+        block
+          call
+            twice#15
+            n#14

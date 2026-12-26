@@ -1,0 +1,72 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/ensure.rs
+expression: "rendered(ENABLED,\nr#\"fn patterns(x: Int) -> Int {\n  ensure = x instead { 0 }\n  ensure = x + 1 instead { 0 }\n  ensure : Int = x + 1 instead { 0 }\n  1\n}\n\nfn instead_blocks(x: Int) -> Int {\n  ensure a = x\n  ensure b = x { 0 }\n  ensure c = x instead\n  ensure d = x instead 0\n  a + b + c + d\n}\n\nfn main() {\n  ()\n}\n\"#)"
+---
+error[E1102]: expected expression
+   ╭─[ src/main.emel:2:10 ]
+   │
+ 2 │   ensure = x instead { 0 }
+   │          ┬  
+   │          ╰── 
+───╯
+
+error[E1102]: expected expression
+   ╭─[ src/main.emel:3:10 ]
+   │
+ 3 │   ensure = x + 1 instead { 0 }
+   │          ┬  
+   │          ╰── 
+───╯
+
+error[E1102]: expected expression
+   ╭─[ src/main.emel:4:10 ]
+   │
+ 4 │   ensure : Int = x + 1 instead { 0 }
+   │          ┬  
+   │          ╰── 
+───╯
+
+error[E1101]: expected `=`
+   ╭─[ src/main.emel:4:10 ]
+   │
+ 4 │   ensure : Int = x + 1 instead { 0 }
+   │          ┬  
+   │          ╰── 
+───╯
+   = note: experimental feature `ensure`
+
+error[E1101]: expected `instead`
+   ╭─[ src/main.emel:9:15 ]
+   │
+ 9 │   ensure a = x
+   │               ┬  
+   │               ╰── 
+───╯
+   = note: experimental feature `ensure`
+
+error[E1101]: expected `instead`
+    ╭─[ src/main.emel:10:16 ]
+    │
+ 10 │   ensure b = x { 0 }
+    │                ┬  
+    │                ╰── 
+────╯
+   = note: experimental feature `ensure`
+
+error[E1101]: expected `{`
+    ╭─[ src/main.emel:11:23 ]
+    │
+ 11 │   ensure c = x instead
+    │                       ┬  
+    │                       ╰── 
+────╯
+
+error[E1101]: expected `{`
+    ╭─[ src/main.emel:12:24 ]
+    │
+ 12 │   ensure d = x instead 0
+    │                        ┬  
+    │                        ╰── 
+────╯
+
+8 errors

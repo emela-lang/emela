@@ -929,6 +929,11 @@ pub struct Program {
     /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
     /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
     pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
+    /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
+    /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
+    /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
+    /// block, so the names of P, which are visible in the rest, are visible after it.
+    pub instead_pats: ArenaMap<PatId, ()>,
     /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
     /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the

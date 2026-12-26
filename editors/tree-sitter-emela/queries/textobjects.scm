@@ -85,6 +85,11 @@
 (if_expression
   consequence: (block) @conditional.inner)
 
+(ensure_statement) @conditional.outer
+
+(ensure_statement
+  alternative: (block) @conditional.inner)
+
 (match_expression) @conditional.outer
 
 (match_arm) @conditional.inner

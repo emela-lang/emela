@@ -101,6 +101,11 @@ pub enum SyntaxKind {
     ASSERT_KW,
     /// `loop`
     LOOP_KW,
+    /// `ensure`, with the experimental feature `ensure` (`[kw.reserved]`). Without it, a
+    /// LOWER_NAME.
+    ENSURE_KW,
+    /// `instead`, as ENSURE_KW.
+    INSTEAD_KW,
     /// `self`
     SELF_KW,
     /// `Self`
@@ -386,6 +391,14 @@ pub enum SyntaxKind {
     BINDING,
     /// `log <- Logger` `st <- State[Int]` (an effect alias, `[effect.use]`).
     EFFECT_ALIAS,
+    /// `ensure count > 0 instead { None }` `ensure Some(x) = opt where x > 0 instead { 0 }`
+    /// (Experimental `ensure`, `[fn.ensure]`).
+    ///
+    /// Children: `ensure`; the condition, or the pattern, `=`, the value and, when written, the
+    /// guard in a MATCH_GUARD; `instead` and its block. The pattern is parsed as an expression
+    /// and checked on the tree, as the left side of a BINDING is. In a file that does not enable
+    /// the feature, the statement has the same nodes, and `ensure` and `instead` are LOWER_NAME.
+    ENSURE_STMT,
     /// `if c { a } else { b }`
     IF_EXPR,
     /// `x match { ... }`
@@ -397,7 +410,7 @@ pub enum SyntaxKind {
     MATCH_ARM_LIST,
     /// `Circle(r) where r > 0.0 -> r`
     MATCH_ARM,
-    /// `where r > 0.0`, or `if r > 0.0` (W1401)
+    /// `where r > 0.0`, or `if r > 0.0` (W1401). Also the guard of an ENSURE_STMT.
     MATCH_GUARD,
     /// `with ConsoleLogger, FixedClock { ... }`
     WITH_EXPR,
@@ -494,6 +507,8 @@ impl SyntaxKind {
             WITH_KW => "`with`",
             ASSERT_KW => "`assert`",
             LOOP_KW => "`loop`",
+            ENSURE_KW => "`ensure`",
+            INSTEAD_KW => "`instead`",
             SELF_KW => "`self`",
             SELF_TYPE_KW => "`Self`",
             AS_KW => "`as`",
@@ -584,12 +599,13 @@ mod tests {
     fn 記号と予約語は書いたとおりの綴りで呼ぶ() {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
-            "if else match where fail escape use with assert loop self Self as _ ",
+            "if else match where fail escape use with assert loop ensure instead self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
         );
         let mut seen = BTreeSet::new();
-        for token in crate::lexer::lex(src).tokens {
+        let features = crate::SyntaxFeatures { ensure: true };
+        for token in crate::lexer::lex_with(src, features).tokens {
             let described = token.kind.describe();
             if !described.starts_with('`') {
                 continue;

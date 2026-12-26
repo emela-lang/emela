@@ -1,0 +1,69 @@
+# Ensure statements (Experimental `ensure`, `[fmt.block]`): `instead` on the line where the
+# condition, the value or the guard ends, after one space.
+fn spaces(count:Int,x:Option[Int]) -> Int {
+  ensure   count>0   instead   {0}
+  ensure Some( y )=x   instead{ 0 }
+  ensure Some(y)=x where y>1&&count>2 instead { y }
+  ensure(count,_)=(count,x)instead{}
+  ensure (count > 1) instead { 0 }
+
+  # Before the next statement.
+  y
+}
+
+fn on_the_next_line(a: Bool, x: Option[Int]) -> Int {
+  ensure a
+  instead { 0 }
+  ensure a
+    && !a
+
+    instead { 0 }
+  ensure Some(y) = x
+
+
+  instead {
+    0 }
+  ensure a # trailing
+  instead { 0 }
+  ensure Some(z) = x where z > 0 # trailing
+    # on its own line
+  instead { 0 } # after the block
+  ensure a
+    # on its own line
+    instead { 0 }
+  ensure a instead { # in the block
+    0
+  }
+  y + z
+}
+
+# A line that does not fit is broken in the instead block, and in the brackets of the condition,
+# the value or the guard: never before `where` or `instead`, nor after `=`.
+fn long(first_argument: Int, second_argument: Int, x: Option[Int]) -> Int {
+  ensure first_argument > second_argument instead { compute(first_argument, second_argument, 1000) }
+  ensure first_argument > second_argument instead { compute(first_argument, second_argument, 10000) }
+  ensure Some(found) = look_up(first_argument, second_argument, x, second_argument) instead { 12345 }
+  ensure Some(found) = look_up(first_argument, second_argument, first_argument, second_argument) instead { 0 }
+  ensure Some(found) = look_up(first_argument, second_argument, first_argument, second_argument, first_argument) instead { 0 }
+  ensure Some(found) = look_up(first_argument, second_argument) where found > first_argument && found > second_argument instead { 0 }
+  ensure first_argument > second_argument && second_argument > first_argument && first_argument == 0 instead { 0 }
+  ensure List.all([first_argument, second_argument], |n| {
+    m = n + 1
+    m > 0
+  }) instead { 0 }
+  found
+}
+
+fn blocks(xs: List[Int]) -> Int {
+  f = |x| { ensure x > 0 instead { 0 }
+    x }
+  ensure [x, ..] = xs instead {
+    ensure f(1) > 0 instead { fail Empty }
+    0
+  }
+  ensure xs match { [] -> False
+    _ -> True } instead { 0 }
+  ensure if x > 0 { True } else { False } instead { 0 }
+  loop go(i: 0) { ensure i < x instead { i }
+    go(i + 1) }
+}

@@ -239,6 +239,7 @@ pub enum Stmt {
     Binding(Binding),
     EffectAlias(EffectAlias),
     LocalFn(LocalFn),
+    Ensure(EnsureStmt),
     Expr(Expr),
 }
 
@@ -248,6 +249,7 @@ impl Stmt {
             BINDING => return Some(Stmt::Binding(Binding(node))),
             EFFECT_ALIAS => return Some(Stmt::EffectAlias(EffectAlias(node))),
             LOCAL_FN => return Some(Stmt::LocalFn(LocalFn(node))),
+            ENSURE_STMT => return Some(Stmt::Ensure(EnsureStmt(node))),
             _ => {}
         }
         Expr::cast(node).map(Stmt::Expr)
@@ -296,6 +298,73 @@ impl EffectAlias {
     /// Whether the right side is not an effect name (E1113, reported by validation).
     pub fn is_malformed(&self) -> bool {
         self.path().is_none() || self.0.children().any(|c| c.kind() == ERROR)
+    }
+}
+
+ast_node!(
+    /// `ensure c instead { b }` `ensure p = v where g instead { b }` (Experimental `ensure`,
+    /// `[fn.ensure]`).
+    EnsureStmt,
+    ENSURE_STMT
+);
+
+impl EnsureStmt {
+    /// Whether it is written with a pattern. A `:` after the pattern (E1101) counts too.
+    pub fn is_pattern_form(&self) -> bool {
+        token(&self.0, EQ).is_some() || self.type_error().is_some()
+    }
+    /// The pattern of the pattern form, parsed as an expression as [`Binding::lhs`] is. `None`
+    /// when nothing is written before the `=` or the `:` (`ensure = v instead { b }`, E1102).
+    pub fn pattern(&self) -> Option<Expr> {
+        let end = match self.type_error() {
+            Some(ty) => ty.text_range().start(),
+            None => token(&self.0, EQ)?.text_range().start(),
+        };
+        self.0
+            .children()
+            .take_while(|n| n.text_range().end() <= end)
+            .find_map(Expr::cast)
+    }
+    /// The condition of the Bool form, or the value of the pattern form.
+    pub fn value(&self) -> Option<Expr> {
+        let start = if self.is_pattern_form() {
+            token(&self.0, EQ)?.text_range().end()
+        } else {
+            self.0.text_range().start()
+        };
+        let end = self
+            .instead_token()
+            .map_or(self.0.text_range().end(), |t| t.text_range().start());
+        self.0
+            .children()
+            .filter(|n| n.text_range().start() >= start && n.text_range().end() <= end)
+            .find_map(Expr::cast)
+    }
+    /// `where g`, the guard of the pattern form.
+    pub fn guard(&self) -> Option<SyntaxNode> {
+        self.0.children().find(|n| n.kind() == MATCH_GUARD)
+    }
+    /// The word `instead`. A LOWER_NAME without the feature `ensure`.
+    pub fn instead_token(&self) -> Option<SyntaxToken> {
+        self.0
+            .children_with_tokens()
+            .filter_map(|e| e.into_token())
+            .find(|t| t.text() == "instead")
+    }
+    /// The block after `instead`, or what was read in its place. `None` without the word
+    /// `instead` (E1101), also when a block is written (`ensure c { b }`).
+    pub fn instead(&self) -> Option<Expr> {
+        let start = self.instead_token()?.text_range().end();
+        self.0
+            .children()
+            .filter(|n| n.text_range().start() >= start)
+            .find_map(Expr::cast)
+    }
+    /// The type written after the pattern, with its `:` (E1101).
+    fn type_error(&self) -> Option<SyntaxNode> {
+        self.0
+            .children()
+            .find(|n| n.kind() == ERROR && n.first_token().is_some_and(|t| t.kind() == COLON))
     }
 }
 

@@ -1501,6 +1501,11 @@ impl Resolver<'_> {
         self.program.alias_uses.insert(expr, alias);
     }
 
+    /// Records into [`Program::instead_pats`].
+    pub(crate) fn set_instead_pat(&mut self, pat: PatId) {
+        self.program.instead_pats.insert(pat, ());
+    }
+
     /// Puts `stmts` before the statements of `expr` if it is a block; otherwise hands them back.
     pub(crate) fn prepend_to_block(&mut self, expr: ExprId, stmts: Vec<Stmt>) -> Option<Vec<Stmt>> {
         match &mut self.program.exprs[expr].kind {

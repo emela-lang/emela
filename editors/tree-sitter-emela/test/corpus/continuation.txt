@@ -531,3 +531,49 @@ fn g() -> Int
           (constant_identifier))))
     (block
       (integer))))
+
+==================
+instead at the start of a line continues when its block follows
+==================
+fn f() {
+  ensure a # why
+  # why else
+  instead { 0 }
+  ensure Some(x) = b where x # why
+    instead {
+      0
+    }
+  a
+  instead
+  { 0 }
+  insteadX
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (ensure_statement
+        (identifier)
+        (comment)
+        (comment)
+        (block
+          (integer)))
+      (ensure_statement
+        (call_expression
+          (type_identifier)
+          (arguments
+            (identifier)))
+        (identifier)
+        (identifier)
+        (comment)
+        (block
+          (integer)))
+      (identifier)
+      (identifier)
+      (block
+        (integer))
+      (identifier))))

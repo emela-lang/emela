@@ -1,15 +1,15 @@
 //! Classifying names and reserved words (spec 2.3, 3.1–3.3).
 
-use crate::SyntaxKind;
+use crate::{SyntaxFeatures, SyntaxKind};
 
 /// Classifies a word cut as `[A-Za-z_][A-Za-z0-9_]*`.
 ///
 /// Reserved words are looked up with `keyword`. The contextual words of spec 3.2 and the words of
 /// spec 3.4 come back as ordinary names. Returns `None` if no class matches; the caller reports
 /// the diagnostic.
-pub(super) fn classify_name(word: &str) -> Option<SyntaxKind> {
+pub(super) fn classify_name(word: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
     use SyntaxKind::*;
-    if let Some(kind) = keyword(word) {
+    if let Some(kind) = keyword(word, features) {
         return Some(kind);
     }
 
@@ -32,9 +32,11 @@ pub(super) fn classify_name(word: &str) -> Option<SyntaxKind> {
 }
 
 /// Reserved words (spec 3.1) and words reserved for the future (spec 3.3).
-fn keyword(word: &str) -> Option<SyntaxKind> {
+fn keyword(word: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
     use SyntaxKind::*;
     let kind = match word {
+        "ensure" if features.ensure => ENSURE_KW,
+        "instead" if features.ensure => INSTEAD_KW,
         "fn" => FN_KW,
         "type" => TYPE_KW,
         "enum" => ENUM_KW,
@@ -76,7 +78,8 @@ mod tests {
 
     fn check(cases: &[(&str, Option<SyntaxKind>)]) {
         for &(word, expected) in cases {
-            assert_eq!(classify_name(word), expected, "{word}");
+            let features = SyntaxFeatures::default();
+            assert_eq!(classify_name(word, features), expected, "{word}");
         }
     }
 
@@ -139,6 +142,15 @@ mod tests {
             ("mod", Some(RESERVED_KW)),
             ("loop", Some(LOOP_KW)),
         ]);
+    }
+
+    /// `[kw.reserved]`, `[kw.future]`: reserved words only with the feature `ensure`.
+    #[test]
+    fn ensure_と_instead_は機能があれば予約語() {
+        check(&[("ensure", Some(LOWER_NAME)), ("instead", Some(LOWER_NAME))]);
+        let features = SyntaxFeatures { ensure: true };
+        assert_eq!(classify_name("ensure", features), Some(ENSURE_KW));
+        assert_eq!(classify_name("instead", features), Some(INSTEAD_KW));
     }
 
     #[test]

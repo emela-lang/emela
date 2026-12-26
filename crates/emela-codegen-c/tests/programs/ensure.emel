@@ -1,0 +1,155 @@
+# experimental: ensure
+# Ensure statements (`[fn.ensure]`): which parts are evaluated and in which order
+# (`[dyn.order]`), the value each block ends with, and what runs after a block that ends early.
+import Std.Process.{EXIT_FAILURE, EXIT_SUCCESS, ExitCode}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+fn print(s: String) -> () uses {}
+
+error Rejected(reason: String) derive Show
+
+## Prints `label` when the operand is evaluated.
+fn trace[A](label: String, value: A) -> A {
+  print(label)
+  value
+}
+
+fn show(label: String, value: String) {
+  print("#{label}: #{value}")
+}
+
+## The Bool form: the condition, then one of the rest and the instead block.
+fn bool_form(n: Int) -> String {
+  ensure trace("  condition", n > 0) instead { trace("  instead", "not positive: #{n}") }
+  print("  rest")
+  "positive: #{n}"
+}
+
+## The pattern form: the value, then the guard only when the pattern matches.
+fn pattern_form(o: Option[String]) -> String {
+  ensure Some(s) = trace("  value", o) where trace("  guard", s != "") instead {
+    trace("  instead", "nothing")
+  }
+  print("  rest")
+  "got #{s}"
+}
+
+## Several statements, whose names stay visible, and one that hides a name.
+fn several(xs: List[(String, Int)], limit: Int) -> String {
+  ensure limit > 0 instead { "no limit" }
+  ensure [(name, count), ..rest] = xs instead { "empty" }
+  ensure n = count * 2 where n < limit instead { "#{name}: over by #{count * 2 - limit}" }
+  ensure [(name, _), ..] = rest instead { "only #{name} (#{n})" }
+  "then #{name} (#{n}, #{rest.length()} more)"
+}
+
+## In a loop expression: the instead block ends the loop or goes on, and the rest goes on. The
+## calls are in tail position, so a long loop needs no stack.
+fn count_from(n: Int, step: Int) -> Int {
+  loop go(i: 0, steps: 0) {
+    ensure i < n instead { steps }
+    ensure i % 3 != 1 instead { go(i + 1, steps) }
+    next = i + step
+    go(next, steps + 1)
+  }
+}
+
+## An ensure statement leaves only its block: what follows the block still runs.
+fn inner_blocks(o: Option[Int]) -> Int {
+  a = {
+    ensure Some(n) = o instead { -1 }
+    n * 10
+  }
+  if a > 0 {
+    ensure a > 50 instead { print("  small") }
+    print("  large")
+  }
+  b = o match {
+    Some(n) -> {
+      ensure n > 5 instead { 5 }
+      n
+    }
+    None -> 0
+  }
+  clamp = |x| {
+    ensure x < 100 instead { 100 }
+    x
+  }
+  fn half(x: Int) -> Int {
+    ensure x % 2 == 0 instead {
+      ensure x > 0 instead { 0 }
+      (x - 1) / 2
+    }
+    x / 2
+  }
+  clamp(a) + half(b)
+}
+
+type Range(from: Int, to: Int)
+
+trait Sized {
+  fn size(self) -> Int
+}
+
+impl Range: Sized {
+  fn size(self) {
+    ensure self.from < self.to instead { 0 }
+    self.to - self.from
+  }
+}
+
+effect Store {
+  fn load(key: String) -> String fails Rejected
+}
+
+handler Limited(max: Int): Store {
+  init(limit: Int) {
+    ensure limit > 0 instead { Self(max: 1) }
+    Self(max: limit)
+  }
+
+  release { print("  released #{self.max}") }
+
+  fn load(key) {
+    ensure key.length() <= self.max instead { fail Rejected(reason: "#{key} is over #{self.max}") }
+    "<#{key}>"
+  }
+}
+
+## The instead block and the rest may fail, and the handler of the with is released either way.
+fn load(limit: Int, key: String) -> String {
+  with Limited(limit) {
+    store <- Store
+    ensure key != "" instead { "no key" }
+    text = store.load(key)
+    ensure key != "defer" instead { fail Rejected(reason: "deferred") }
+    text
+  } escape { Rejected(reason) -> "rejected: #{reason}" }
+}
+
+fn main() -> ExitCode {
+  show("bool 1", bool_form(1))
+  show("bool 0", bool_form(0))
+  show("pattern Some", pattern_form(Some("x")))
+  show("pattern empty", pattern_form(Some("")))
+  show("pattern None", pattern_form(None))
+  show("several", several([], 0))
+  show("several", several([], 1))
+  show("several", several([("a", 4)], 5))
+  show("several", several([("a", 4)], 9))
+  show("several", several([("a", 4), ("b", 1), ("c", 2)], 9))
+  show("loop", "#{count_from(10, 1)}")
+  show("long loop", "#{count_from(1_000_000, 1)}")
+  show("inner None", "#{inner_blocks(None)}")
+  show("inner 4", "#{inner_blocks(Some(4))}")
+  show("inner 7", "#{inner_blocks(Some(7))}")
+  show("inner 11", "#{inner_blocks(Some(11))}")
+  show("impl", "#{Range(2, 5).size()} #{Range(5, 2).size()}")
+  show("load", load(3, "abc"))
+  show("load", load(0, "abc"))
+  show("load", load(3, ""))
+  show("load", load(9, "defer"))
+  ensure several([], 0) == "no limit" instead { EXIT_FAILURE }
+  EXIT_SUCCESS
+}

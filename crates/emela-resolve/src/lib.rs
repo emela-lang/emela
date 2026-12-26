@@ -48,6 +48,9 @@ pub const PRELUDE: &str = "Prelude";
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
+/// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
+pub use emela_syntax::ENSURE;
+
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`), stable since
 /// 0.30: its name is still accepted, with W2304.
 pub const UNSIGNED_INT: &str = "unsigned-int";

@@ -61,7 +61,9 @@ syntax match emelaTypeParamDecl "\%([[,]\s*\)\@<=\<\u\w*\>" contained
 " ---------------------------------------------------------------------------
 " Expressions (spec 3.1)
 
-syntax keyword emelaConditional if else match where
+" `ensure` and `instead` are names in a module without the experimental feature `ensure`, which
+" this file cannot tell; they are shown as the keywords that they are with it.
+syntax keyword emelaConditional if else match where ensure instead
 syntax keyword emelaException   fail escape
 syntax keyword emelaEffect      use with
 syntax keyword emelaStatement   assert
