@@ -980,10 +980,11 @@ pub(crate) fn enclosing_def(
 }
 
 /// The marker placed before the type of a suspend fn (effect operations and
-/// `@external suspend fn`).
+/// `@external suspend fn`) and of a pure fn (`[ext.decl]`).
 fn suspend_prefix(hir: &emela_resolve::hir::Program, def: DefId) -> &'static str {
     let suspend = match hir.item(def) {
         Some(Item::Op(op)) => op.sig.is_suspend,
+        Some(Item::Fn(f)) if f.pure_form().is_some() => return "pure ",
         Some(Item::Fn(f)) => f.sig.is_suspend,
         _ => false,
     };

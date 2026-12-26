@@ -1,7 +1,6 @@
 ---
 source: crates/emela-types/tests/spec_examples.rs
-assertion_line: 1163
-expression: "render_bodies(r#\"\ntype Ref[A](value: A)  # 補\n\nfn update[A, R: Immediate](\n  ref: Ref[A],\n  f: fn(A) -> A uses { R },\n) -> () uses { R } {\n  f(ref.value)  # 補\n  ()\n}\n\n@external(js, \"./http_ffi.mjs\", \"fetchText\")\n@external(wasm, \"wasi:http/client\", \"fetch\")\nsuspend fn fetch_text(url: String) -> String\n\nfn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補\n\"#)"
+expression: "render_bodies(r#\"\ntype Ref[A](value: A)  # 補\n\nfn update[A, R: Immediate](\n  ref: Ref[A],\n  f: fn(A) -> A uses { R },\n) -> () uses { R } {\n  f(ref.value)  # 補\n  ()\n}\n\n@external(js, \"./http_ffi.mjs\", \"fetchText\")\n@external(wasm, \"wasi:http/client\", \"fetch\")\nfn fetch_text(url: String) -> String uses { Async }\n\nfn bump(r: Ref[Int]) { update(r, |n| n + 1) }  # 補\n\"#)"
 ---
 update: ∀ A, R: Immediate, E(f). fn(Ref[A], fn(A) -> A fails E(f) uses { R }) -> () fails E(f) uses { R }
   ref: Ref['0]

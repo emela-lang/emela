@@ -17,7 +17,7 @@ effect Console {
 fn console_log(text: String) -> ()
 
 @external(js, "Math.abs")
-fn abs(x: Int) -> Int uses {}
+pure fn abs(x: Int) -> Int
 
 handler SystemConsole: Console {
   fn print_line(text) {
@@ -155,14 +155,14 @@ fn with_set[R](f: fn() -> () uses { R }) -> () uses { R }
 fn with_host() -> () uses { ProcessHost, PageHost }
 
 @external(js, "./x.mjs", "e")
-fn pure() -> () uses {}
+pure fn pure() -> ()
 "#
     ));
 }
 
 /// `[effect.external]`, `[ext.call]`: what each external function adds to R, and the External in
-/// the functions it returns. `uses` omitted adds External; host effects add External and the host
-/// effects; `uses {}` adds nothing, except on a `suspend fn`. A returned function has External
+/// the functions it returns. `uses` omitted adds External and Io; host kinds add them and the host
+/// kinds; a `pure fn` adds nothing, and `uses {}` on a `suspend fn` is not one. A returned function has External
 /// and the host effects in its R, and so do the functions it returns in turn; the parameters of
 /// those function types are callbacks and are left as written. `fails` and `uses` omitted on a
 /// returned function type are empty (`[ext.boundary]`, issue #815). A private fn that calls an
@@ -178,7 +178,7 @@ effect Log {
 }
 
 effect Get {
-  fn get() -> fn(String) -> () uses { External }
+  fn get() -> fn(String) -> () uses { External, Io }
 }
 
 @external(js, "./h.mjs", "write")
@@ -188,7 +188,7 @@ fn host_write(s: String) -> ()
 fn host_read(path: String) -> String uses { ProcessHost }
 
 @external(js, "./h.mjs", "fold")
-fn fold_case(s: String) -> String uses {}
+pure fn fold_case(s: String) -> String
 
 @external(js, "./h.mjs", "wait")
 suspend fn wait() -> () uses {}
@@ -200,7 +200,7 @@ fn take_back() -> fn(String) -> ()
 fn nested() -> fn(fn(Int) -> Int) -> fn(String) -> () uses { ProcessHost }
 
 @external(js, "./h.mjs", "pure")
-fn pure_back() -> fn(Int) -> Int fails {} uses {} uses {}
+pure fn pure_back() -> fn(Int) -> Int fails {} uses {}
 
 fn tagged(tag: String, msg: String) { host_write("[#{tag}] #{msg}") }
 

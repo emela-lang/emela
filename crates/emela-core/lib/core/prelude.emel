@@ -48,7 +48,7 @@ pub fn todo() -> Never
 ## debugging. Any value: a type that satisfies Show is shown like `inspect`, any other as it is
 ## constructed in source (`Plain(name: <a>, f: <fn>)`), its parts that satisfy Show through Show.
 @intrinsic
-pub fn dbg[A](value: A) -> A
+pub fn dbg[A](value: A) -> A uses { Io }
 
 ## The debug display of a value: its Show, with a String quoted even at the top level
 ## (`inspect("a")` is `"a"` with the quotes).

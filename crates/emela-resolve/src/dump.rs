@@ -158,6 +158,9 @@ impl Dumper<'_> {
                 if f.sig.is_suspend {
                     header.push_str(" suspend");
                 }
+                if f.is_pure {
+                    header.push_str(" pure");
+                }
                 if f.is_external {
                     header.push_str(" external");
                 }

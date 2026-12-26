@@ -17,6 +17,8 @@
 //! - Invisible sets from an omitted `uses` on a function-typed parameter of an external function
 //!   carry an `Immediate` bound (callbacks must be Immediate, spec 9.5), so the same mechanism
 //!   checks them.
+//! - Pure (`body/pure.rs`) is recorded in the same place. The invisible sets of a pure fn are
+//!   checked for both.
 //! - The body of an fn operation implementation must either have an Immediate R or contain no
 //!   call that may suspend (E4303, spec 8.1). Whether a call may suspend is decided by the
 //!   operation's declaration (`suspend fn` or not) for operation calls, always for
@@ -29,10 +31,10 @@ use emela_resolve::hir::{
 use smol_str::SmolStr;
 
 use super::{BodyInfer, ImmediateObligation};
-use crate::decl::lower::{TyTable, is_immediate_effect};
+use crate::decl::lower::{TyTable, is_immediate_effect, is_immediate_param};
 use crate::decl::signature::Signatures;
-use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, SuspendingCall};
-use crate::ty::{CapElem, IMMEDIATE, Row, RowElem, Ty, TyParam};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, PureSource, SuspendingCall};
+use crate::ty::{CapElem, IMMEDIATE, PURE, Row, RowElem, Ty, TyParam};
 
 impl BodyInfer<'_> {
     /// A reference to `def` instantiated type parameters `params` with the sets `rows`. Records
@@ -50,7 +52,8 @@ impl BodyInfer<'_> {
         let program = self.program;
         let external = matches!(program.item(def), Some(Item::Fn(f)) if f.is_external);
         for (p, row) in params.iter().zip(rows) {
-            if !p.bounds.iter().any(|b| b == IMMEDIATE) {
+            let pure = p.bounds.iter().any(|b| b == PURE);
+            if !pure && !p.bounds.iter().any(|b| b == IMMEDIATE) {
                 continue;
             }
             let callee = program.defs[def].name.clone();
@@ -69,7 +72,37 @@ impl BodyInfer<'_> {
                 emela_resolve::hir::DefModule::Source(m) if external => program.external_effect(m),
                 _ => None,
             };
+            if pure {
+                let callback = matches!(source, ImmediateSource::ExternalCallback { .. });
+                let form = match program.item(def) {
+                    Some(Item::Fn(f)) if callback => f.pure_form(),
+                    _ => None,
+                };
+                self.pures.push(super::pure::PureObligation {
+                    row: row.clone(),
+                    span,
+                    owner: self.current,
+                    required: match form {
+                        Some(form) => PureSource::Callback {
+                            callee: program.defs[def].name.clone(),
+                            form,
+                        },
+                        None => PureSource::Bound {
+                            param: p.name.clone(),
+                            callee: program.defs[def].name.clone(),
+                        },
+                    },
+                    borrowed,
+                    allowed_external,
+                });
+                // A Pure set is Immediate (`[type.effect-bound]`), so Immediate is checked apart
+                // only for a callback, whose effects that are not Immediate are reported for it.
+                if form.is_none() {
+                    continue;
+                }
+            }
             self.immediates.push(ImmediateObligation {
+                pure,
                 row: row.clone(),
                 span,
                 owner: self.current,
@@ -108,7 +141,7 @@ impl BodyInfer<'_> {
             let mut sets: Vec<SmolStr> = Vec::new();
             // The R of a callback cannot contain an effect, since the host passes no handlers
             // (`[ext.boundary]`). A capability is allowed: the callback reaches its handler
-            // through it. Host effects (Async) are left to the check of Immediate. The External
+            // through it. Host effects (Async, Io) are left to the check of Immediate. The External
             // of the module of the external function is allowed; that of another module is
             // shown with its module (`Log.External`, `[effect.external]`).
             let mut callback: Vec<SmolStr> = Vec::new();
@@ -188,7 +221,9 @@ impl BodyInfer<'_> {
                         }
                     }
                     RowElem::Bound(i) => match params.get(*i as usize) {
-                        Some(p) if p.bounds.iter().any(|b| b == IMMEDIATE) => {}
+                        Some(p) if is_immediate_param(p) => {}
+                        // Reported for Pure alone, which is what the set must be.
+                        Some(_) if ob.pure => {}
                         Some(p) => sets.push(p.name.clone()),
                         None => {}
                     },

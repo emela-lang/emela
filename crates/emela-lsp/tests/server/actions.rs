@@ -248,17 +248,17 @@ fn impl_stubs_are_quickfixes_linked_to_published_diagnostics() {
 
 #[test]
 fn quickfixes_insert_imports_and_extend_effect_and_error_annotations() {
-    let main = "error Missing\neffect Log { fn log() -> () }\nfn io() -> () { Io.print(\"hi\") }\nfn fails() -> () uses {} { fail Missing }\nfn effects() -> () uses {} {\n  log <- Log\n  log.log()\n}\n";
+    let main = "error Missing\neffect Log { fn log() -> () }\nfn io() -> () { Out.print(\"hi\") }\nfn fails() -> () uses {} { fail Missing }\nfn effects() -> () uses {} {\n  log <- Log\n  log.log()\n}\n";
     let files = [
         ("/app/Pome.toml", ""),
         (MAIN, main),
-        ("/app/src/io.emel", "pub fn print(s: String) -> () {}\n"),
+        ("/app/src/out.emel", "pub fn print(s: String) -> () {}\n"),
     ];
     let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
     let published = client.diagnostics();
     assert_eq!(codes(&published), ["E2101", "E3201", "E4301"]);
     for (at, code, inserted) in [
-        ((2, 16), "E2101", "import Io\n"),
+        ((2, 16), "E2101", "import Out\n"),
         ((3, 27), "E3201", " fails Missing"),
         ((6, 4), "E4301", "uses { Log }"),
     ] {

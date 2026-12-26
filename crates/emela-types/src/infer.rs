@@ -1057,12 +1057,19 @@ impl InferCtx {
         existing: Vec<TyParam>,
         env_vars: &[TyVar],
     ) -> Scheme {
-        self.generalize_bounded(ty, existing, env_vars, &Default::default())
-            .0
+        self.generalize_bounded(
+            ty,
+            existing,
+            env_vars,
+            &Default::default(),
+            &Default::default(),
+        )
+        .0
     }
 
     /// Quantifies like [`Self::generalize_with`], adding an `Immediate` bound to the parameters
-    /// that replace set variables in `immediate` (spec 9.5). Also returns the quantified set
+    /// that replace set variables in `immediate` (spec 9.5), and a `Pure` bound to those that
+    /// replace set variables in `pure`. Also returns the quantified set
     /// variables and the indices of the parameters replacing them.
     pub(crate) fn generalize_bounded(
         &mut self,
@@ -1070,6 +1077,7 @@ impl InferCtx {
         existing: Vec<TyParam>,
         env_vars: &[TyVar],
         immediate: &rustc_hash::FxHashSet<RowVar>,
+        pure: &rustc_hash::FxHashSet<RowVar>,
     ) -> (Scheme, Indices<RowVar>, Indices<TyVar>) {
         // If an environment type variable is bound, the type variables it reaches also belong to
         // the environment.
@@ -1116,7 +1124,10 @@ impl InferCtx {
                 }
             };
             let mut param = TyParam::set(SmolStr::new(name));
-            if immediate.contains(&v) {
+            // A Pure set is Immediate, so one bound says both.
+            if pure.contains(&v) {
+                param.bounds.push(SmolStr::new(crate::ty::PURE));
+            } else if immediate.contains(&v) {
                 param.bounds.push(SmolStr::new(crate::ty::IMMEDIATE));
             }
             params.push(param);

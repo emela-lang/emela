@@ -146,18 +146,18 @@ suspend fn host_upgrade_tls(
 suspend fn host_close(registry: Registry, conn: Connection) -> Outcome uses { ProcessHost }
 
 @external(js, "./tcp.mjs", "error")
-fn outcome_error(o: Outcome) -> String uses {}
+pure fn outcome_error(o: Outcome) -> String
 
 @external(js, "./tcp.mjs", "message")
-fn outcome_message(o: Outcome) -> String uses {}
+pure fn outcome_message(o: Outcome) -> String
 
 ## The connection opened by `host_connect`.
 @external(js, "./tcp.mjs", "connection")
-fn outcome_connection(o: Outcome) -> Connection uses {}
+pure fn outcome_connection(o: Outcome) -> Connection
 
 ## The bytes read by `host_read`.
 @external(js, "./tcp.mjs", "bytes")
-fn outcome_bytes(o: Outcome) -> Bytes uses {}
+pure fn outcome_bytes(o: Outcome) -> Bytes
 
 ## Stops with the defect that the host named, if it named one (`[api.std.tcp]`).
 fn check_defect(code: String) -> () {
@@ -203,7 +203,7 @@ fn check_upgrade(code: String, message: String) -> ()
 }
 
 ## The host's TCP client: `node:net` and `node:tls` on JS. Its release closes the connections it
-## opened that are still open.
+## opened that are still open. Requires Async, Io and ProcessHost.
 pub handler SystemTcp(registry: Registry): Tcp {
   init { Self(registry: host_open_registry()) }
 
