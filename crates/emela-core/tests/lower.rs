@@ -896,7 +896,8 @@ fn main() -> Int uses { Async } { Task.race([|| 1]) }
 ",
     )]);
     // The group of the function has its name, and so has its queue.
-    assert_eq!(count(&std, "\"Task.race\", true)"), 2);
+    let name = "Scheduler.Name.Name(text: \"Task.race\", std: true)";
+    assert_eq!(count(&std, name), 1);
     assert_eq!(count(&std, "Scheduler.owner(\"Task.race\", true)"), 1);
 }
 
