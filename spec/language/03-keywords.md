@@ -28,6 +28,7 @@ The following words act as keywords only in the positions shown. In any other po
 | `init` `release` | The body of a handler |
 | `of` `default` | Label declarations (8.9) |
 | `by` | with items (8.9), and after the name of an fn in an impl or a handler (10.2, 8.4) |
+| `pure` | Before `fn` or `suspend fn` in a top-level fn declaration (`[ext.decl]`) |
 
 ## 3.3 Reserved for the future `[kw.future]`
 
@@ -43,7 +44,7 @@ Until 0.30, `finally`, `break`, `continue`, `for`, `null`, `nil`, `typeof`, `ens
 - Experimental (`option-error-operators`). `Ok` and `Err` are constructors of `Result` in the Prelude (`[api.result]`).
 - `panic`, `todo`, and `dbg` are functions in the Prelude.
 - `resume` is the conventional name given to a handler parameter.
-- `Immediate`, `Async`, `Eq`, and similar names are the names of built-in Traits and effects.
+- `Immediate`, `Pure`, `Async`, `Io`, `Eq`, and similar names are the names of built-in Traits and effects.
 
 ## 3.5 Attributes `[kw.annotation]`
 
