@@ -1,0 +1,29 @@
+# A cause that is raised and shown again and again shows the same error each time: showing takes no
+# reference away from it.
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+error Bad(n: Int)
+
+fn show(exit: Exit[(), Bad]) -> String {
+  exit match {
+    Success(_)     -> "success"
+    Failure(cause) -> Cause.to_string(cause)
+  }
+}
+
+fn boom(n: Int) -> () fails Bad { if n > 0 { fail Bad(n:) } }
+
+fn main() {
+  Exit.attempt(|| boom(5)) match {
+    Success(_) -> dbg("no")
+    Failure(cause) -> {
+      again = || Cause.raise(cause)
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+      dbg("end")
+    }
+  }
+  ()
+}

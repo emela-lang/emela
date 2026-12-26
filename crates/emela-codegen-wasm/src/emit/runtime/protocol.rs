@@ -87,6 +87,9 @@ fn show_failure(b: &mut Builder, ins: &mut InstructionSink) {
     ins.i32_load(mem(DESC_SHOW, 4));
     ins.local_set(SHOW);
     let ty = b.call_ty(&[Repr::Ref], Repr::Ref);
+    // A `show` function takes its argument.
+    ins.local_get(0);
+    ins.call(rt(b, "dup"));
     ins.local_get(0);
     ins.local_get(SHOW);
     ins.call_indirect(0, ty);
