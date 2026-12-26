@@ -110,6 +110,8 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::BytesConcat => "$bytesConcat",
         Builtin::BytesEncodeUtf8 => "$bytesEncodeUtf8",
         Builtin::BytesDecodeValidUtf8 => "$bytesDecodeValidUtf8",
+        Builtin::StringUnitAt => "$stringUnitAt",
+        Builtin::StringSliceUnits => "$stringSliceUnits",
         Builtin::ArrayFromList => "$arrayFromList",
         Builtin::ArrayFill => "$arrayFill",
         Builtin::ArrayToList => "$arrayToList",

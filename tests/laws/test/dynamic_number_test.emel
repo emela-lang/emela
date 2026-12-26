@@ -126,7 +126,7 @@ fn writes_up_to_21_digits_in_full() {
 
 @test
 fn rejects_other_text() {
-  assert ["", "-", "-01", "+1", ".5", "1.", "1e", "1e+", "1 "].all(parse_fails)
+  assert ["", "-", "-01", "+1", ".5", "1.", "1e", "1e+", "1 ", "１", "1é", "1e5é"].all(parse_fails)
 }
 
 @test

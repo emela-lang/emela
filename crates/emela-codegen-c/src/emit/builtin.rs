@@ -38,6 +38,9 @@ impl Emitter<'_> {
             Builtin::BytesSlice => named("em_bytes_slice"),
             Builtin::BytesConcat => named("em_bytes_concat"),
             Builtin::BytesEncodeUtf8 | Builtin::BytesDecodeValidUtf8 => named("em_bytes_same"),
+            // `Rootstock.Repr`: a unit of a String is a byte.
+            Builtin::StringUnitAt => call("em_bytes_get_or", [a[0].as_str(), a[1].as_str(), "-1"]),
+            Builtin::StringSliceUnits => named("em_bytes_slice"),
             // Arrays (`[api.std.array]`): the runtime reads from an array's descriptor whether its
             // elements are references, and an array of a value holds the structs inline, so the
             // descriptor also says the size of one.

@@ -914,6 +914,15 @@ export function $bytesDecodeValidUtf8(b) {
   return $utf8Decoder.decode(b);
 }
 
+// `Rootstock.Repr`: a unit is a UTF-16 code unit.
+export function $stringUnitAt(s, i) {
+  return (i >>> 0) < s.length ? s.charCodeAt(i) : -1;
+}
+
+export function $stringSliceUnits(s, from, to) {
+  return s.slice(from, to);
+}
+
 // The source form `Bytes.hex("89504e47")`, as the Show impl in `std/bytes.emel` writes it.
 export function $showBytes(b) {
   let digits = "";

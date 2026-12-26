@@ -179,6 +179,8 @@ pub fn builtin_may_defect(op: Builtin) -> bool {
         | Builtin::BytesConcat
         | Builtin::BytesEncodeUtf8
         | Builtin::BytesDecodeValidUtf8
+        | Builtin::StringUnitAt
+        | Builtin::StringSliceUnits
         | Builtin::IntToString
         | Builtin::IntParse
         | Builtin::IntCheckedAdd

@@ -124,7 +124,8 @@ impl<'m> Builder<'m> {
             BytesFromList => self.option_call(cx, ins, dst, args, "bytes_from_list"),
             BytesGet => self.option_call(cx, ins, dst, args, "bytes_get"),
             // The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, i)`.
-            BytesGetOr => {
+            // `Repr.unit_at` is the same read of a String, whose unit is a byte, with -1 for `d`.
+            BytesGetOr | StringUnitAt => {
                 // Unsigned, so a negative index is above every size too.
                 self.operand(cx, ins, &args[1]);
                 self.operand(cx, ins, &args[0]);
@@ -136,17 +137,22 @@ impl<'m> Builder<'m> {
                 ins.i32_add();
                 ins.i32_load8_u(mem(HDR + 4, 1));
                 ins.else_();
-                self.operand(cx, ins, &args[2]);
+                match args.get(2) {
+                    Some(d) => self.operand(cx, ins, d),
+                    None => {
+                        ins.i32_const(-1);
+                    }
+                }
                 ins.end();
                 self.assign(cx, ins, dst, Repr::I32);
             }
-            BytesToList | BytesSlice | BytesConcat => {
+            BytesToList | BytesSlice | BytesConcat | StringSliceUnits => {
                 for a in args {
                     self.operand(cx, ins, a);
                 }
                 let name = match op {
                     BytesToList => "bytes_to_list",
-                    BytesSlice => "bytes_slice",
+                    BytesSlice | StringSliceUnits => "bytes_slice",
                     _ => "bytes_concat",
                 };
                 let f = self.rt(name);

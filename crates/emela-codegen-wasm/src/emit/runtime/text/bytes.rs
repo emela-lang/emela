@@ -68,6 +68,7 @@ fn implemented(op: Builtin) -> bool {
             | Builtin::BytesToList
             | Builtin::BytesGet
             | Builtin::BytesSlice
+            | Builtin::StringSliceUnits
             | Builtin::BytesConcat
     )
 }

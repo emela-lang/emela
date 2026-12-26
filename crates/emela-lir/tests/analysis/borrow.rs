@@ -546,6 +546,35 @@ fn bytes_only_read_by_bytes_builtins_are_borrowable() {
     assert_eq!(fx.params(id), vec![true, true, true, false]);
 }
 
+/// `Repr.unit_at` only reads the string. `Repr.slice_units` may give back the same object.
+#[test]
+fn a_string_only_read_by_unit_is_borrowable() {
+    let mut fx = Fixture::new();
+    let (id, _) = fx.build("unit", |b| {
+        b.set_ret(TypeId::INT);
+        let read = b.param("read", TypeId::STRING);
+        let sliced = b.param("sliced", TypeId::STRING);
+        b.assign(
+            "part",
+            TypeId::STRING,
+            Value::Builtin {
+                op: Builtin::StringSliceUnits,
+                args: vec![sliced.into(), int(0), int(1)],
+            },
+        );
+        let r = b.assign(
+            "r",
+            TypeId::INT,
+            Value::Builtin {
+                op: Builtin::StringUnitAt,
+                args: vec![read.into(), int(0)],
+            },
+        );
+        b.term(Term::Return(Some(r.into())));
+    });
+    assert_eq!(fx.params(id), vec![true, false]);
+}
+
 #[test]
 fn an_indirect_call_makes_its_arguments_non_borrowable_but_not_its_callee() {
     let mut fx = Fixture::new();
