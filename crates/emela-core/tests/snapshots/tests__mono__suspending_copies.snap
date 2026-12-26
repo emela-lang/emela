@@ -3,22 +3,19 @@ source: crates/emela-core/tests/mono.rs
 expression: "parts(&m, &[\"fn main(\", \"fn naps(\", \"fn List.map\"])"
 ---
 export fn main() -> List[Int] {
-  let _%0: List[Int] = with {
-    let h%1: handler Clock = InstantClock()
-    let ev%2: evidence = provide(; Clock = h%1)
-  } {
-    @dbg[List[Int]]({
-      let x%3: List[Int] = [1, 2]: List[Int]
-      match Rootstock.Scheduler.in_place[List[Int], {}](suspend fn(ev%4: evidence) -> List[Int] {
-        naps(x%3, ev%2)!
-      }) {
-        Std.Exit.Exit.Success(value%5) -> value%5
-        Std.Exit.Exit.Failure(cause%6) -> fiber#cause_raise(cause%6)
-      }
-    })
+  let _%0: List[Int] = match Rootstock.Scheduler.in_place[List[Int], {}](suspend fn(ev%1: evidence) -> List[Int] {
+    with {
+      let h%2: handler Clock = InstantClock()
+      let ev%3: evidence = provide(; Clock = h%2)
+    } {
+      @dbg[List[Int]](naps([1, 2]: List[Int], ev%3)!)
+    }
+  }) {
+    Std.Exit.Exit.Success(value%4) -> value%4
+    Std.Exit.Exit.Failure(cause%5) -> fiber#cause_raise(cause%5)
   }
-  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%7: Int, ev%8: evidence) -> Int {
-    x%7
+  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%6: Int, ev%7: evidence) -> Int {
+    x%6
   }))
 }
 

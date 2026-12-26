@@ -3,142 +3,54 @@ source: crates/emela-codegen-c/tests/snapshots.rs
 expression: "of_program.join(\"\\n/* \")"
 ---
 main */
-static void e0_main_sm(em_ref em_fr, em_word em_in) {
+static void e0_main(void) {
   em_ref v0 = 0;
   em_ref v1 = 0;
   em_ref v2 = 0;
-  em_ref v3 = 0;
-  em_ref v4 = 0;
-  em_ref v5 = 0;
-  em_ref v6 = 0;
-  int32_t v7 = 0;
-  em_ref v8 = 0;
-  em_ref v9 = 0;
-  int32_t v10 = 0;
-  int32_t v11 = 0;
-  em_ref v12 = 0;
-  if (em_fr != NULL) {
-    switch (em_fr->slots[1].i) {
-    case 0:
-      v2 = em_fr->slots[3].p;
-      em_frame_free(em_fr);
-      v6 = em_in.p;
-      goto em_r0;
-    default:
-      em_unreachable();
-    }
+  v0 = ((em_ref)&em_k0);
+  v1 = e11_Rootstock_Scheduler_in_place________(v0);
+  if (em_defect != NULL) {
+    return;
   }
-  v0 = e11_Instant();
-  v1 = em_ev_new(NULL, 1);
-  em_ev_set(v1, 1, 0, 0, v0);
-  v2 = e12_Rootstock_Scheduler_with_begin();
   {
-    v3 = ((em_ref)&em_n0);
-    v4 = em_alloc(&em_d1, 2);
-    v4->slots[0] = (em_word){.fn = (em_fnptr)e165_main_closure0};
-    v4->slots[1] = (em_word){.p = v1};
-    v6 = e14_Rootstock_Scheduler_scope_Int_____(0, v3, v4);
-    if (em_suspending) {
-      em_ref fr = em_frame_new(&em_d2, e0_main_resume, 0, 1);
-      fr->slots[3] = (em_word){.p = v2};
-      em_frame_push(fr);
-      return;
+    switch (em_tag(v1)) {
+    case 0: {
+      em_drop(v1);
+      goto s5_end;
     }
-em_r0:;
-    if (em_defect != NULL) {
-      v5 = em_defect_take();
-      {
-        e13_Rootstock_Scheduler_with_end(v2);
-        if (em_defect != NULL) {
-          em_drop(v2);
-          em_release_failed(v5, ((em_ref)&em_s0));
-          return;
-        }
-        em_drop(v2);
-      }
-      em_defect_resume(v5);
-      return;
-    }
-    {
-      switch (em_tag(v6)) {
-      case 0: {
-        v7 = v6->slots[0].i;
-        em_drop(v6);
-        v10 = v7;
-        goto s20_end;
-      }
-      case 1: {
-        v8 = v6->slots[0].p;
-        em_dup(v8);
-        em_drop(v6);
-        em_cause_raise(v8);
-        if (em_defect != NULL) {
-          em_drop(v8);
-          v9 = em_defect_take();
-          {
-            e13_Rootstock_Scheduler_with_end(v2);
-            if (em_defect != NULL) {
-              em_drop(v2);
-              em_release_failed(v9, ((em_ref)&em_s0));
-              return;
-            }
-            em_drop(v2);
-          }
-          em_defect_resume(v9);
-          return;
-        }
-        em_drop(v2);
-        em_drop(v8);
-        em_unreachable();
-      }
-      default: em_unreachable();
-      }
-      em_unreachable();
-    }
-    s20_end:;
-    {
-      e13_Rootstock_Scheduler_with_end(v2);
+    case 1: {
+      v2 = v1->slots[0].p;
+      em_dup(v2);
+      em_drop(v1);
+      em_cause_raise(v2);
       if (em_defect != NULL) {
         em_drop(v2);
-        em_release_raised(((em_ref)&em_s0));
         return;
       }
       em_drop(v2);
+      em_unreachable();
     }
-    v11 = v10;
+    default: em_unreachable();
+    }
+    em_unreachable();
   }
-  v12 = em_int_to_string(v11);
-  e18_print(v12);
-  if (em_defect != NULL) {
-    em_drop(v12);
-    return;
-  }
-  em_drop(v12);
+  s5_end:;
   return;
-}
-static void e0_main(void) {
-  e0_main_sm(NULL, (em_word){.l = 0});
-}
-static em_word e0_main_resume(em_ref fr, em_word in) {
-  em_word out;
-  out.l = 0;
-  e0_main_sm(fr, in);
-  return out;
 }
 
 /* Instant */
-static em_ref e11_Instant(void) {
+static em_ref e12_Instant(void) {
   em_ref v0 = 0;
   em_ref v1 = 0;
-  v0 = ((em_ref)&em_k2);
-  v1 = em_alloc(&em_d23, 2);
+  v0 = ((em_ref)&em_k3);
+  v1 = em_alloc(&em_d24, 2);
   v1->slots[0] = (em_word){.i = 0};
   v1->slots[1] = (em_word){.p = v0};
   return v1;
 }
 
 /* nap */
-static int32_t e16_nap_sm(em_ref em_fr, em_word em_in, int32_t v0, em_ref v1) {
+static int32_t e17_nap_sm(em_ref em_fr, em_word em_in, int32_t v0, em_ref v1) {
   em_ref v2 = 0;
   int32_t v3 = 0;
   int32_t v4 = 0;
@@ -166,7 +78,7 @@ static int32_t e16_nap_sm(em_ref em_fr, em_word em_in, int32_t v0, em_ref v1) {
     v3 = ((int32_t (*)(em_ref, int32_t))em_closure_fn(v2->slots[1].p))(v2->slots[1].p, v0);
   }
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d38, e16_nap_resume, 0, 2);
+    em_ref fr = em_frame_new(&em_d38, e17_nap_resume, 0, 2);
     fr->slots[3] = (em_word){.i = v0};
     fr->slots[4] = (em_word){.p = v2};
     em_frame_push(fr);
@@ -181,18 +93,143 @@ em_r0:;
   v4 = em_iadd(v3, v0);
   return v4;
 }
-static int32_t e16_nap(int32_t v0, em_ref v1) {
-  return e16_nap_sm(NULL, (em_word){.l = 0}, v0, v1);
+static int32_t e17_nap(int32_t v0, em_ref v1) {
+  return e17_nap_sm(NULL, (em_word){.l = 0}, v0, v1);
 }
-static em_word e16_nap_resume(em_ref fr, em_word in) {
+static em_word e17_nap_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.i = e16_nap_sm(fr, in, 0, NULL);
+  out.i = e17_nap_sm(fr, in, 0, NULL);
   return out;
 }
 
 /* main$closure0 */
-static int32_t e165_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1, em_ref v2) {
+static void e182_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+  em_ref v2 = 0;
+  em_ref v3 = 0;
+  em_ref v4 = 0;
+  em_ref v5 = 0;
+  em_ref v6 = 0;
+  em_ref v7 = 0;
+  em_ref v8 = 0;
+  int32_t v9 = 0;
+  em_ref v10 = 0;
+  em_ref v11 = 0;
+  int32_t v12 = 0;
+  int32_t v13 = 0;
+  em_ref v14 = 0;
+  if (em_fr != NULL) {
+    switch (em_fr->slots[1].i) {
+    case 0:
+      v4 = em_fr->slots[3].p;
+      em_frame_free(em_fr);
+      v8 = em_in.p;
+      goto em_r0;
+    default:
+      em_unreachable();
+    }
+  }
+  em_drop(v1);
+  v2 = e12_Instant();
+  v3 = em_ev_new(NULL, 1);
+  em_ev_set(v3, 1, 0, 0, v2);
+  v4 = e13_Rootstock_Scheduler_with_begin();
+  {
+    v5 = ((em_ref)&em_n1);
+    v6 = em_alloc(&em_d101, 2);
+    v6->slots[0] = (em_word){.fn = (em_fnptr)e183_main_closure0_closure0};
+    v6->slots[1] = (em_word){.p = v3};
+    v8 = e15_Rootstock_Scheduler_scope_Int_____(0, v5, v6);
+    if (em_suspending) {
+      em_ref fr = em_frame_new(&em_d102, e182_main_closure0_resume, 0, 1);
+      fr->slots[3] = (em_word){.p = v4};
+      em_frame_push(fr);
+      return;
+    }
+em_r0:;
+    if (em_defect != NULL) {
+      v7 = em_defect_take();
+      {
+        e14_Rootstock_Scheduler_with_end(v4);
+        if (em_defect != NULL) {
+          em_drop(v4);
+          em_release_failed(v7, ((em_ref)&em_s0));
+          return;
+        }
+        em_drop(v4);
+      }
+      em_defect_resume(v7);
+      return;
+    }
+    {
+      switch (em_tag(v8)) {
+      case 0: {
+        v9 = v8->slots[0].i;
+        em_drop(v8);
+        v12 = v9;
+        goto s20_end;
+      }
+      case 1: {
+        v10 = v8->slots[0].p;
+        em_dup(v10);
+        em_drop(v8);
+        em_cause_raise(v10);
+        if (em_defect != NULL) {
+          em_drop(v10);
+          v11 = em_defect_take();
+          {
+            e14_Rootstock_Scheduler_with_end(v4);
+            if (em_defect != NULL) {
+              em_drop(v4);
+              em_release_failed(v11, ((em_ref)&em_s0));
+              return;
+            }
+            em_drop(v4);
+          }
+          em_defect_resume(v11);
+          return;
+        }
+        em_drop(v4);
+        em_drop(v10);
+        em_unreachable();
+      }
+      default: em_unreachable();
+      }
+      em_unreachable();
+    }
+    s20_end:;
+    {
+      e14_Rootstock_Scheduler_with_end(v4);
+      if (em_defect != NULL) {
+        em_drop(v4);
+        em_release_raised(((em_ref)&em_s0));
+        return;
+      }
+      em_drop(v4);
+    }
+    v13 = v12;
+  }
+  v14 = em_int_to_string(v13);
+  e19_print(v14);
+  if (em_defect != NULL) {
+    em_drop(v14);
+    return;
+  }
+  em_drop(v14);
+  return;
+}
+static void e182_main_closure0(em_ref v0, em_ref v1) {
+  e182_main_closure0_sm(NULL, (em_word){.l = 0}, v0, v1);
+}
+static em_word e182_main_closure0_resume(em_ref fr, em_word in) {
+  em_word out;
+  out.l = 0;
+  e182_main_closure0_sm(fr, in, NULL, NULL);
+  return out;
+}
+
+/* main$closure0$closure0 */
+static int32_t e183_main_closure0_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1, em_ref v2) {
   em_ref v3 = 0;
   em_ref v4 = 0;
   em_ref v5 = 0;
@@ -223,21 +260,21 @@ static int32_t e165_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_
   v3 = v0->slots[1].p;
   em_dup(v3);
   em_dup(v3);
-  v4 = em_alloc(&em_d95, 3);
-  v4->slots[0] = (em_word){.fn = (em_fnptr)e166_main_closure0_closure0};
+  v4 = em_alloc(&em_d103, 3);
+  v4->slots[0] = (em_word){.fn = (em_fnptr)e184_main_closure0_closure0_closure0};
   v4->slots[1] = (em_word){.p = v3};
   v4->slots[2] = (em_word){.p = v1};
-  v5 = em_alloc(&em_d96, 2);
+  v5 = em_alloc(&em_d104, 2);
   v5->slots[0] = (em_word){.i = 0};
   v5->slots[1] = (em_word){.p = v4};
-  v6 = ((em_ref)&em_k32);
+  v6 = ((em_ref)&em_k38);
   em_dup(v5);
-  v7 = em_alloc(&em_d95, 3);
-  v7->slots[0] = (em_word){.fn = (em_fnptr)e168_main_closure0_closure2};
+  v7 = em_alloc(&em_d103, 3);
+  v7->slots[0] = (em_word){.fn = (em_fnptr)e186_main_closure0_closure0_closure2};
   v7->slots[1] = (em_word){.p = v5};
   v7->slots[2] = (em_word){.p = v6};
-  v8 = em_alloc(&em_d1, 2);
-  v8->slots[0] = (em_word){.fn = (em_fnptr)e169_main_closure0_closure3};
+  v8 = em_alloc(&em_d101, 2);
+  v8->slots[0] = (em_word){.fn = (em_fnptr)e187_main_closure0_closure0_closure3};
   v8->slots[1] = (em_word){.p = v7};
   {
     v9 = ((em_ref (*)(em_ref, em_ref))em_closure_fn(v5->slots[1].p))(v5->slots[1].p, v8);
@@ -248,9 +285,9 @@ static int32_t e165_main_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_
     return 0;
   }
   em_drop(v5);
-  v10 = e16_nap(2, v3);
+  v10 = e17_nap(2, v3);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d2, e165_main_closure0_resume, 0, 1);
+    em_ref fr = em_frame_new(&em_d102, e183_main_closure0_closure0_resume, 0, 1);
     fr->slots[3] = (em_word){.p = v9};
     em_frame_push(fr);
     return 0;
@@ -260,9 +297,9 @@ em_r0:;
     em_drop(v9);
     return 0;
   }
-  v11 = e17_Rootstock_Scheduler_join_Int_(v9);
+  v11 = e18_Rootstock_Scheduler_join_Int_(v9);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d98, e165_main_closure0_resume, 1, 1);
+    em_ref fr = em_frame_new(&em_d105, e183_main_closure0_closure0_resume, 1, 1);
     fr->slots[3] = (em_word){.i = v10};
     em_frame_push(fr);
     return 0;
@@ -274,18 +311,18 @@ em_r1:;
   v12 = em_iadd(v10, v11);
   return v12;
 }
-static int32_t e165_main_closure0(em_ref v0, em_ref v1, em_ref v2) {
-  return e165_main_closure0_sm(NULL, (em_word){.l = 0}, v0, v1, v2);
+static int32_t e183_main_closure0_closure0(em_ref v0, em_ref v1, em_ref v2) {
+  return e183_main_closure0_closure0_sm(NULL, (em_word){.l = 0}, v0, v1, v2);
 }
-static em_word e165_main_closure0_resume(em_ref fr, em_word in) {
+static em_word e183_main_closure0_closure0_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.i = e165_main_closure0_sm(fr, in, NULL, NULL, NULL);
+  out.i = e183_main_closure0_closure0_sm(fr, in, NULL, NULL, NULL);
   return out;
 }
 
-/* main$closure0$closure0 */
-static em_ref e166_main_closure0_closure0(em_ref v0, em_ref v1) {
+/* main$closure0$closure0$closure0 */
+static em_ref e184_main_closure0_closure0_closure0(em_ref v0, em_ref v1) {
   em_ref v2 = 0;
   em_ref v3 = 0;
   em_ref v4 = 0;
@@ -294,19 +331,19 @@ static em_ref e166_main_closure0_closure0(em_ref v0, em_ref v1) {
   em_dup(v2);
   v3 = v0->slots[2].p;
   em_dup(v3);
-  v4 = em_alloc(&em_d95, 3);
-  v4->slots[0] = (em_word){.fn = (em_fnptr)e170_main_closure0_closure0_closure0};
+  v4 = em_alloc(&em_d103, 3);
+  v4->slots[0] = (em_word){.fn = (em_fnptr)e188_main_closure0_closure0_closure0_closure0};
   v4->slots[1] = (em_word){.p = v1};
   v4->slots[2] = (em_word){.p = v2};
-  v5 = e15_Rootstock_Scheduler_fork_any_____(v3, v4);
+  v5 = e16_Rootstock_Scheduler_fork_any_____(v3, v4);
   if (em_defect != NULL) {
     return 0;
   }
   return v5;
 }
 
-/* main$closure0$closure1 */
-static int32_t e167_main_closure0_closure1_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+/* main$closure0$closure0$closure1 */
+static int32_t e185_main_closure0_closure0_closure1_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
   int32_t v2 = 0;
   if (em_fr != NULL) {
     switch (em_fr->slots[1].i) {
@@ -318,9 +355,9 @@ static int32_t e167_main_closure0_closure1_sm(em_ref em_fr, em_word em_in, em_re
       em_unreachable();
     }
   }
-  v2 = e16_nap(1, v1);
+  v2 = e17_nap(1, v1);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d99, e167_main_closure0_closure1_resume, 0, 0);
+    em_ref fr = em_frame_new(&em_d106, e185_main_closure0_closure0_closure1_resume, 0, 0);
     em_frame_push(fr);
     return 0;
   }
@@ -330,18 +367,18 @@ em_r0:;
   }
   return v2;
 }
-static int32_t e167_main_closure0_closure1(em_ref v0, em_ref v1) {
-  return e167_main_closure0_closure1_sm(NULL, (em_word){.l = 0}, v0, v1);
+static int32_t e185_main_closure0_closure0_closure1(em_ref v0, em_ref v1) {
+  return e185_main_closure0_closure0_closure1_sm(NULL, (em_word){.l = 0}, v0, v1);
 }
-static em_word e167_main_closure0_closure1_resume(em_ref fr, em_word in) {
+static em_word e185_main_closure0_closure0_closure1_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.i = e167_main_closure0_closure1_sm(fr, in, NULL, NULL);
+  out.i = e185_main_closure0_closure0_closure1_sm(fr, in, NULL, NULL);
   return out;
 }
 
-/* main$closure0$closure2 */
-static int32_t e168_main_closure0_closure2_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+/* main$closure0$closure0$closure2 */
+static int32_t e186_main_closure0_closure0_closure2_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
   em_ref v2 = 0;
   em_ref v3 = 0;
   em_ref v4 = 0;
@@ -365,7 +402,7 @@ static int32_t e168_main_closure0_closure2_sm(em_ref em_fr, em_word em_in, em_re
   em_ev_set(v4, 1, 0, 1, v2);
   v5 = ((int32_t (*)(em_ref, em_ref))em_closure_fn(v3))(v3, v4);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d2, e168_main_closure0_closure2_resume, 0, 1);
+    em_ref fr = em_frame_new(&em_d102, e186_main_closure0_closure0_closure2_resume, 0, 1);
     fr->slots[3] = (em_word){.p = v3};
     em_frame_push(fr);
     return 0;
@@ -378,18 +415,18 @@ em_r0:;
   em_drop(v3);
   return v5;
 }
-static int32_t e168_main_closure0_closure2(em_ref v0, em_ref v1) {
-  return e168_main_closure0_closure2_sm(NULL, (em_word){.l = 0}, v0, v1);
+static int32_t e186_main_closure0_closure0_closure2(em_ref v0, em_ref v1) {
+  return e186_main_closure0_closure0_closure2_sm(NULL, (em_word){.l = 0}, v0, v1);
 }
-static em_word e168_main_closure0_closure2_resume(em_ref fr, em_word in) {
+static em_word e186_main_closure0_closure0_closure2_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.i = e168_main_closure0_closure2_sm(fr, in, NULL, NULL);
+  out.i = e186_main_closure0_closure0_closure2_sm(fr, in, NULL, NULL);
   return out;
 }
 
-/* main$closure0$closure3 */
-static em_ref e169_main_closure0_closure3_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+/* main$closure0$closure0$closure3 */
+static em_ref e187_main_closure0_closure0_closure3_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
   em_ref v2 = 0;
   int32_t v3 = 0;
   em_ref v4 = 0;
@@ -408,7 +445,7 @@ static em_ref e169_main_closure0_closure3_sm(em_ref em_fr, em_word em_in, em_ref
   em_dup(v2);
   v3 = ((int32_t (*)(em_ref, em_ref))em_closure_fn(v2))(v2, v1);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d2, e169_main_closure0_closure3_resume, 0, 1);
+    em_ref fr = em_frame_new(&em_d102, e187_main_closure0_closure0_closure3_resume, 0, 1);
     fr->slots[3] = (em_word){.p = v2};
     em_frame_push(fr);
     return 0;
@@ -422,18 +459,18 @@ em_r0:;
   v4 = em_box((em_word){.i = v3});
   return v4;
 }
-static em_ref e169_main_closure0_closure3(em_ref v0, em_ref v1) {
-  return e169_main_closure0_closure3_sm(NULL, (em_word){.l = 0}, v0, v1);
+static em_ref e187_main_closure0_closure0_closure3(em_ref v0, em_ref v1) {
+  return e187_main_closure0_closure0_closure3_sm(NULL, (em_word){.l = 0}, v0, v1);
 }
-static em_word e169_main_closure0_closure3_resume(em_ref fr, em_word in) {
+static em_word e187_main_closure0_closure0_closure3_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.p = e169_main_closure0_closure3_sm(fr, in, NULL, NULL);
+  out.p = e187_main_closure0_closure0_closure3_sm(fr, in, NULL, NULL);
   return out;
 }
 
-/* main$closure0$closure0$closure0 */
-static em_ref e170_main_closure0_closure0_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
+/* main$closure0$closure0$closure0$closure0 */
+static em_ref e188_main_closure0_closure0_closure0_closure0_sm(em_ref em_fr, em_word em_in, em_ref v0, em_ref v1) {
   em_ref v2 = 0;
   em_ref v3 = 0;
   em_ref v4 = 0;
@@ -455,7 +492,7 @@ static em_ref e170_main_closure0_closure0_closure0_sm(em_ref em_fr, em_word em_i
   em_dup(v3);
   v4 = ((em_ref (*)(em_ref, em_ref))em_closure_fn(v2))(v2, v3);
   if (em_suspending) {
-    em_ref fr = em_frame_new(&em_d2, e170_main_closure0_closure0_closure0_resume, 0, 1);
+    em_ref fr = em_frame_new(&em_d102, e188_main_closure0_closure0_closure0_closure0_resume, 0, 1);
     fr->slots[3] = (em_word){.p = v2};
     em_frame_push(fr);
     return 0;
@@ -468,18 +505,18 @@ em_r0:;
   em_drop(v2);
   return v4;
 }
-static em_ref e170_main_closure0_closure0_closure0(em_ref v0, em_ref v1) {
-  return e170_main_closure0_closure0_closure0_sm(NULL, (em_word){.l = 0}, v0, v1);
+static em_ref e188_main_closure0_closure0_closure0_closure0(em_ref v0, em_ref v1) {
+  return e188_main_closure0_closure0_closure0_closure0_sm(NULL, (em_word){.l = 0}, v0, v1);
 }
-static em_word e170_main_closure0_closure0_closure0_resume(em_ref fr, em_word in) {
+static em_word e188_main_closure0_closure0_closure0_closure0_resume(em_ref fr, em_word in) {
   em_word out;
   out.l = 0;
-  out.p = e170_main_closure0_closure0_closure0_sm(fr, in, NULL, NULL);
+  out.p = e188_main_closure0_closure0_closure0_closure0_sm(fr, in, NULL, NULL);
   return out;
 }
 
 /* Instant$closure0 */
-static int32_t e185_Instant_closure0(em_ref v0, int32_t v1) {
+static int32_t e205_Instant_closure0(em_ref v0, int32_t v1) {
   int32_t v2 = 0;
   v2 = em_iadd(v1, 1);
   return v2;

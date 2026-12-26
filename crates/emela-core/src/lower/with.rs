@@ -664,7 +664,19 @@ impl<'a> Lowerer<'a> {
             ));
         }
         let ret = self.ty(self.expr_ty(id));
-        self.wrap_task_items(binds, body, ret, tasks)
+        let immediate = (self.types.effects.get(id)).is_some_and(|r| !self.row_suspends(r));
+        let with = self.wrap_task_items(binds, body, ret, tasks);
+        if !immediate {
+            return with;
+        }
+        let fails = self.types.errors.get(id).is_some_and(|r| !r.is_empty());
+        let value = self.module.local("value", ret);
+        self.immediate_withs.insert(value, fails);
+        Expr::Let {
+            var: value,
+            value: Box::new(with),
+            body: Box::new(Expr::Var(value)),
+        }
     }
 
     /// What the notes of an exhaustion call the capability of `bind`: the

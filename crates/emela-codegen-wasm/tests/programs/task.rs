@@ -111,7 +111,7 @@ fn main() -> () uses { Async } {
     ) else {
         return;
     };
-    assert_eq!(run.stderr, "\"late\"\n\"inner a\"\n\"inner b\"\n3\n9\n");
+    assert_eq!(run.stderr, "\"inner a\"\n\"inner b\"\n3\n\"late\"\n9\n");
 }
 
 /// Many fibers and many joins: the scheduler handles a long runnable queue.

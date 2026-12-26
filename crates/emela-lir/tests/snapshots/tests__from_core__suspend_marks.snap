@@ -3,30 +3,30 @@ source: crates/emela-lir/tests/from_core.rs
 expression: "parts(&m, &[\"main\", \"nap\", \"InstantClock\"])"
 ---
 export fn main() -> i32 (Int) {
-  h%0: ref (handler Clock) = call InstantClock()
-  ev%1: ref (evidence) = ev_extend([Clock: h%0])
-  f%4: ref (fn() -> Int suspends ev) = suspend closure(ev%2: ref (evidence)) [ev%1] {
-    t%3: i32 (Int) = call nap(1, ev%1)!
+  f%5: ref (fn() -> Int suspends ev) = suspend closure(ev%0: ref (evidence)) [] {
+    h%1: ref (handler Clock) = call InstantClock()
+    ev%2: ref (evidence) = ev_extend([Clock: h%1])
+    t%3: i32 (Int) = call nap(1, ev%2)!
+    s%4: ref (String) = builtin Int.to_string(t%3)
+    runtime debug_print(s%4)
     return t%3
   }
-  t%5: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%4)
-  t%8: i32 (Int) = block 'match%0 {
-    switch tag(t%5) {
+  t%6: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%5)
+  t%9: i32 (Int) = block 'match%0 {
+    switch tag(t%6) {
       case Std.Exit.Exit.Success {
-        x%6: i32 (Int) = field t%5 Std.Exit.Exit.Success#0
-        break 'match%0(x%6)
+        x%7: i32 (Int) = field t%6 Std.Exit.Exit.Success#0
+        break 'match%0(x%7)
       }
       case Std.Exit.Exit.Failure {
-        x%7: ref (Std.Cause.Cause[{}]) = field t%5 Std.Exit.Exit.Failure#0
-        fiber cause_raise(x%7)
+        x%8: ref (Std.Cause.Cause[{}]) = field t%6 Std.Exit.Exit.Failure#0
+        fiber cause_raise(x%8)
         unreachable
       }
     }
     unreachable
   }
-  s%9: ref (String) = builtin Int.to_string(t%8)
-  runtime debug_print(s%9)
-  return t%8
+  return t%9
 }
 
 fn InstantClock() -> ref (handler Clock) {

@@ -1,6 +1,7 @@
-//! Calls that may wait inside code that does not suspend (`[dyn.suspend]`).
+//! Calls that may wait inside code that does not suspend, or inside a with whose R is Immediate
+//! (`[dyn.suspend]`).
 //!
-//! Such a call runs to its end in place, and nothing outside runs meanwhile. Lowering gives it to the
+//! Such a call or with runs to its end in place, and nothing outside runs meanwhile. Lowering gives it to the
 //! scheduler written in Emela, so that a target only runs code that suspends inside other code that
 //! does:
 //!
@@ -9,7 +10,8 @@
 //! ```
 //!
 //! The callee and the arguments are evaluated before, outside of the call in place: one of them may
-//! leave the function. They run once every body is lowered, since only then all bodies are marked.
+//! leave the function. A with is one call in place, not one for each call inside it, since its tasks
+//! go on between them, and what it waits for is decided for all of it (`[dyn.suspend]`). They run once every body is lowered, since only then all bodies are marked.
 
 use super::Lowerer;
 use crate::Typer;
@@ -31,6 +33,13 @@ impl Lowerer<'_> {
     }
 
     fn place(&mut self, e: &mut Expr, suspends: bool) {
+        if let Some(fails) = self.immediate_with(e) {
+            self.place(e, true);
+            if waits(e) {
+                self.run_in_place(e, fails);
+            }
+            return;
+        }
         let inner = match e {
             Expr::Lambda { suspends, .. } => *suspends,
             _ => suspends,
@@ -39,6 +48,17 @@ impl Lowerer<'_> {
         if !suspends && matches!(e, Expr::Call { suspends: true, .. }) {
             self.place_call(e);
         }
+    }
+
+    /// If `e` is the binding of a with whose R is Immediate, makes it the with. Returns whether the
+    /// with may fail.
+    fn immediate_with(&self, e: &mut Expr) -> Option<bool> {
+        let Expr::Let { var, value, .. } = e else {
+            return None;
+        };
+        let fails = *self.immediate_withs.get(var)?;
+        *e = std::mem::replace(value, Expr::Lit(Lit::Unit));
+        Some(fails)
     }
 
     /// Not part of `place`, whose frame would hold all of this for each level of a deep body.
@@ -60,6 +80,20 @@ impl Lowerer<'_> {
         for a in args {
             self.bind_before(a, &mut lets);
         }
+        self.run_in_place(e, fails);
+        let run = std::mem::replace(e, Expr::Lit(Lit::Unit));
+        *e = lets
+            .into_iter()
+            .rev()
+            .fold(run, |body, (var, value)| Expr::Let {
+                var,
+                value: Box::new(value),
+                body: Box::new(body),
+            });
+    }
+
+    /// Makes `e` a call in place of it. Nothing in it leaves it but a failure.
+    fn run_in_place(&mut self, e: &mut Expr, fails: bool) {
         let ret = self.type_of(e);
         let ev = self.ev_local();
         let ty = self.module.func(FnType {
@@ -80,17 +114,9 @@ impl Lowerer<'_> {
         };
         let errors = self.errors_arg(fails);
         let exit = self.scheduler_call("in_place", vec![ret, errors], vec![run]);
-        let value = self
+        *e = self
             .raise_exit(exit, ret, errors, fails)
             .expect("Std.Exit is bundled");
-        *e = lets
-            .into_iter()
-            .rev()
-            .fold(value, |body, (var, value)| Expr::Let {
-                var,
-                value: Box::new(value),
-                body: Box::new(body),
-            });
     }
 
     /// Replaces `e` with a local that is bound to it before the call.
@@ -111,4 +137,17 @@ impl Lowerer<'_> {
         }
         ty
     }
+}
+
+/// Whether `e` has a call that may wait, outside of its lambdas.
+fn waits(e: &Expr) -> bool {
+    if matches!(e, Expr::Call { suspends: true, .. }) {
+        return true;
+    }
+    if matches!(e, Expr::Lambda { .. }) {
+        return false;
+    }
+    let mut found = false;
+    e.for_each_child(&mut |c| found = found || waits(c));
+    found
 }

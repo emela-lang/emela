@@ -31,15 +31,15 @@ fn LocalSleep() -> handler Clock {
       0
     }
     now: fn() -> Int {
-      with {
-        let h%1: handler Clock = PureClock()
-      } {
-        match Rootstock.Scheduler.in_place[Int, {}](suspend fn(ev%2: evidence) -> Int {
-          h%1.Clock#sleep(1)!
-        }) {
-          Std.Exit.Exit.Success(value%3) -> value%3
-          Std.Exit.Exit.Failure(cause%4) -> fiber#cause_raise(cause%4)
+      match Rootstock.Scheduler.in_place[Int, {}](suspend fn(ev%1: evidence) -> Int {
+        with {
+          let h%2: handler Clock = PureClock()
+        } {
+          h%2.Clock#sleep(1)!
         }
+      }) {
+        Std.Exit.Exit.Success(value%3) -> value%3
+        Std.Exit.Exit.Failure(cause%4) -> fiber#cause_raise(cause%4)
       }
     }
   }

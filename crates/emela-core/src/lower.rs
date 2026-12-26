@@ -191,6 +191,7 @@ pub fn lower_with(
         fns: FxHashMap::default(),
         worklist: Vec::new(),
         placed: 0,
+        immediate_withs: FxHashMap::default(),
         layer_args: FxHashMap::default(),
         layer_arg_work: Vec::new(),
         current_def: None,
@@ -391,6 +392,9 @@ struct Lowerer<'a> {
     worklist: Vec<(DefId, Specialization)>,
     /// How many functions of the module [`Lowerer::place_calls`] has seen.
     placed: usize,
+    /// The withs whose R is Immediate: each is lowered to `let x = with ...; x`, and this has that
+    /// variable and whether the with may fail. [`Lowerer::place_calls`] removes the binding.
+    immediate_withs: FxHashMap<Local, bool>,
     /// The arguments of init written in layers → IR functions computing them
     /// ([`Lowerer::layer_arg`]). Only that function adds to it.
     layer_args: FxHashMap<ExprId, FnId>,

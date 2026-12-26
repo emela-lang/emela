@@ -73,6 +73,18 @@ suspend fn count(i%0: i32 (Int), acc%1: i32 (Int), ev%2: ref (evidence)) -> i32 
 }
 
 suspend fn main$closure0(env%0: ref (fn() -> Int suspends ev), ev%1: ref (evidence)) -> i32 (Int) defects env[] {
+  drop ev%1
+  h%2: ref (handler Clock) = call InstantClock()
+  ev%3: ref (evidence) = ev_extend([Clock: h%2])
+  f%4: ref (fn() -> Int suspends ev) = make_closure main$closure0$closure0[]
+  t%5: i32 (Int) = call twice[{}](f%4, ev%3)! on_suspend #0 [] on_defect { unwind }
+  s%6: ref (String) = builtin Int.to_string(t%5)
+  runtime debug_print(s%6)
+  drop s%6
+  return t%5
+}
+
+suspend fn main$closure0$closure0(env%0: ref (fn() -> Int suspends ev), ev%1: ref (evidence)) -> i32 (Int) defects env[] {
   dup ev%1
   t%2: i32 (Int) = call count(2, 0, ev%1)! on_suspend #0 [ev%1] on_defect {
     drop ev%1

@@ -3,55 +3,60 @@ source: crates/emela-core/tests/lower.rs
 expression: "mine.join(\"\\n\\n\")"
 ---
 export suspend fn main(ev%0: evidence) -> () {
-  with {
-    let with%1: Rootstock.Scheduler.With = Rootstock.Scheduler.with_begin() cleanup with {
-      Rootstock.Scheduler.with_end(with%1)
-    }
-    let arg%2: fn(Std.Cause.Cause[{fails}]) -> () ev = fn(c%3: Std.Cause.Cause[{fails}], ev%4: evidence) -> () {
-      (use[Log](ev%4)).Log#info(fiber#cause_to_string(c%3))
-    }
-  } {
-    let on_failure%5: fn(Std.Cause.Cause[{fails}]) -> () ev = arg%2
-    match Rootstock.Scheduler.scope[(), {fails}](true, Option.None[Rootstock.Scheduler.Name], suspend fn(s%6: Rootstock.Scheduler.Scope, ev%7: evidence) -> () fails {
-      with {
-        let h%8: handler Std.Task.Spawn[_, _] = handler Background: Std.Task.Spawn[_, _] {
-          start: fn(g%9: fn(evidence) -> () fails suspends) -> () {
-            let _%10: any = Rootstock.Scheduler.fork[(), {}](s%6, suspend fn(ev%11: evidence) -> () {
-              let exit%12: Std.Exit.Exit[(), ()] = Rootstock.Scheduler.attempt$suspend4[(), {fails}, {suspends, ev}](suspend fn(ev%13: evidence) -> () fails {
-                (g%9)(ev%0)!?
-              }, ev%0)!
-              match exit%12 {
-                Std.Exit.Exit.Failure(cause%14) -> (on_failure%5)(cause%14, ev%0)
-                _ -> ()
-              }
-            })
-            ()
-          }
-        }
-      } {
-        let _%15: () = {
-          let tasks%16: handler Std.Task.Spawn[_, _] = h%8
-          let f%17: fn() -> () fails ev = fn(ev%18: evidence) -> () {
-            (use[Log](ev%18)).Log#info("a")
-          }
-          tasks%16.Std.Task.Spawn[_, _]#start(fn(ev%19: evidence) -> () fails {
-            (f%17)(provide(ev%19; Std.Task.Spawn[_, _] = tasks%16))?
-          })
-        }
-        let _%20: () = {
-          let tasks%21: handler Std.Task.Spawn[_, _] = h%8
-          let f%22: fn() -> () fails ev = fn(ev%23: evidence) -> () fails {
-            fail Oops.Oops
-          }
-          tasks%21.Std.Task.Spawn[_, _]#start(fn(ev%24: evidence) -> () fails {
-            (f%22)(provide(ev%24; Std.Task.Spawn[_, _] = tasks%21))?
-          })
-        }
-        ()
+  match Rootstock.Scheduler.in_place[(), {}](suspend fn(ev%1: evidence) -> () {
+    with {
+      let with%2: Rootstock.Scheduler.With = Rootstock.Scheduler.with_begin() cleanup with {
+        Rootstock.Scheduler.with_end(with%2)
       }
-    })! {
-      Std.Exit.Exit.Success(value%25) -> value%25
-      Std.Exit.Exit.Failure(cause%26) -> fiber#cause_raise(cause%26)?
+      let arg%3: fn(Std.Cause.Cause[{fails}]) -> () ev = fn(c%4: Std.Cause.Cause[{fails}], ev%5: evidence) -> () {
+        (use[Log](ev%5)).Log#info(fiber#cause_to_string(c%4))
+      }
+    } {
+      let on_failure%6: fn(Std.Cause.Cause[{fails}]) -> () ev = arg%3
+      match Rootstock.Scheduler.scope[(), {fails}](true, Option.None[Rootstock.Scheduler.Name], suspend fn(s%7: Rootstock.Scheduler.Scope, ev%8: evidence) -> () fails {
+        with {
+          let h%9: handler Std.Task.Spawn[_, _] = handler Background: Std.Task.Spawn[_, _] {
+            start: fn(g%10: fn(evidence) -> () fails suspends) -> () {
+              let _%11: any = Rootstock.Scheduler.fork[(), {}](s%7, suspend fn(ev%12: evidence) -> () {
+                let exit%13: Std.Exit.Exit[(), ()] = Rootstock.Scheduler.attempt$suspend4[(), {fails}, {suspends, ev}](suspend fn(ev%14: evidence) -> () fails {
+                  (g%10)(ev%0)!?
+                }, ev%0)!
+                match exit%13 {
+                  Std.Exit.Exit.Failure(cause%15) -> (on_failure%6)(cause%15, ev%0)
+                  _ -> ()
+                }
+              })
+              ()
+            }
+          }
+        } {
+          let _%16: () = {
+            let tasks%17: handler Std.Task.Spawn[_, _] = h%9
+            let f%18: fn() -> () fails ev = fn(ev%19: evidence) -> () {
+              (use[Log](ev%19)).Log#info("a")
+            }
+            tasks%17.Std.Task.Spawn[_, _]#start(fn(ev%20: evidence) -> () fails {
+              (f%18)(provide(ev%20; Std.Task.Spawn[_, _] = tasks%17))?
+            })
+          }
+          let _%21: () = {
+            let tasks%22: handler Std.Task.Spawn[_, _] = h%9
+            let f%23: fn() -> () fails ev = fn(ev%24: evidence) -> () fails {
+              fail Oops.Oops
+            }
+            tasks%22.Std.Task.Spawn[_, _]#start(fn(ev%25: evidence) -> () fails {
+              (f%23)(provide(ev%25; Std.Task.Spawn[_, _] = tasks%22))?
+            })
+          }
+          ()
+        }
+      })! {
+        Std.Exit.Exit.Success(value%26) -> value%26
+        Std.Exit.Exit.Failure(cause%27) -> fiber#cause_raise(cause%27)?
+      }
     }
+  }) {
+    Std.Exit.Exit.Success(value%28) -> value%28
+    Std.Exit.Exit.Failure(cause%29) -> fiber#cause_raise(cause%29)
   }
 }

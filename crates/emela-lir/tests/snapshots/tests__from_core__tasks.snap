@@ -3,119 +3,137 @@ source: crates/emela-lir/tests/from_core.rs
 expression: "parts(&m, &[\"main\"])"
 ---
 export suspend fn main() -> i32 (Int) {
-  with%0: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
-  t%53: i32 (Int) = protect {
-    t%1: ref (Rootstock.Scheduler.Owner) = call Rootstock.Scheduler.owner("d", false)
-    queue%2: ref (Rootstock.Runtime.Queue[()]) = call Rootstock.Runtime.queue[()](t%1, 1)
-    f%5: ref (fn(()) -> () fails suspends) = suspend closure() [queue%2] {
-      t%3: i32 (Bool) = call Rootstock.Runtime.offer[()](queue%2)!
-      if t%3 {} else {
-        t%4: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
-        fail t%4
+  f%55: ref (fn() -> Int suspends ev) = suspend closure(ev%0: ref (evidence)) [] {
+    with%1: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
+    t%54: i32 (Int) = protect {
+      t%2: ref (Rootstock.Scheduler.Owner) = call Rootstock.Scheduler.owner("d", false)
+      queue%3: ref (Rootstock.Runtime.Queue[()]) = call Rootstock.Runtime.queue[()](t%2, 1)
+      f%6: ref (fn(()) -> () fails suspends) = suspend closure() [queue%3] {
+        t%4: i32 (Bool) = call Rootstock.Runtime.offer[()](queue%3)!
+        if t%4 {} else {
+          t%5: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+          fail t%5
+        }
+        return
       }
-      return
-    }
-    f%8: ref (fn() -> () fails suspends) = suspend closure() [queue%2] {
-      t%6: ref (Option[()]) = call Rootstock.Runtime.take[()](queue%2)!
-      block 'match%0 {
-        block 'next%1 {
-          switch tag(t%6) {
-            case Option.Some {
-              break 'match%0
+      f%9: ref (fn() -> () fails suspends) = suspend closure() [queue%3] {
+        t%7: ref (Option[()]) = call Rootstock.Runtime.take[()](queue%3)!
+        block 'match%0 {
+          block 'next%1 {
+            switch tag(t%7) {
+              case Option.Some {
+                break 'match%0
+              }
+              default {
+                break 'next%1
+              }
             }
-            default {
-              break 'next%1
+            unreachable
+          }
+          t%8: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
+          fail t%8
+        }
+        return
+      }
+      f%11: ref (fn(()) -> Bool) = closure() [queue%3] {
+        t%10: i32 (Bool) = call Rootstock.Runtime.try_offer[()](queue%3)
+        return t%10
+      }
+      f%13: ref (fn() -> Option[()]) = closure() [queue%3] {
+        t%12: ref (Option[()]) = call Rootstock.Runtime.try_take[()](queue%3)
+        return t%12
+      }
+      f%15: ref (fn() -> Int) = closure() [queue%3] {
+        t%14: i32 (Int) = call Rootstock.Runtime.size[()](queue%3)
+        return t%14
+      }
+      f%16: ref (fn() -> ()) = closure() [queue%3] {
+        call Rootstock.Runtime.close[()](queue%3)
+        return
+      }
+      f%18: ref (fn() -> Bool) = closure() [queue%3] {
+        t%17: i32 (Bool) = call Rootstock.Runtime.is_closed[()](queue%3)
+        return t%17
+      }
+      f%19: ref (fn() -> Rootstock.Runtime.Queue[()]) = closure() [queue%3] {
+        return queue%3
+      }
+      h%20: ref (handler Std.Queue.Queue[()]) = handler Queue: Std.Queue.Queue[()] { offer: f%6, take: f%9, try_offer: f%11, try_take: f%13, size: f%15, close: f%16, is_closed: f%18, $cell: f%19 }
+      ev%21: ref (evidence) = ev_extend([])
+      with%22: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
+      t%53: i32 (Int) = protect {
+        t%23: ref (Option[Rootstock.Scheduler.Name]) = make Option.None
+        f%48: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%24: ref (Rootstock.Scheduler.Scope), ev%25: ref (evidence)) [ev%21, h%20] {
+          f%31: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%26: ref (fn(evidence) -> any suspends)) [ev%21, s%24] {
+            f%29: ref (fn() -> any suspends ev) = suspend closure(ev%27: ref (evidence)) [g%26, ev%21] {
+              t%28: ref (any) = call_indirect g%26(ev%21)!
+              return t%28
+            }
+            t%30: ref (Std.Task.Task[any]) = call Rootstock.Scheduler.fork[any, {}](s%24, f%29)
+            return t%30
+          }
+          h%32: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%31 }
+          f%35: ref (fn() -> List[Int] ev) = closure(ev%33: ref (evidence)) [] {
+            t%34: ref (List[Int]) = list[1]
+            return t%34
+          }
+          f%36: ref (fn() -> List[Int] suspends ev) = coerce f%35
+          f%40: ref (fn(evidence) -> List[Int] suspends) = suspend closure(ev%37: ref (evidence)) [h%32, f%36] {
+            t%38: ref (evidence) = ev_extend(ev%37, [Std.Task.Tasks[_, _]: h%32])
+            t%39: ref (List[Int]) = call_indirect f%36(t%38)!
+            return t%39
+          }
+          a%41: ref (Std.Task.Task[List[Int]]) = call_op h%32.Std.Task.Tasks[_, _]#start(f%40)
+          _%42: i32 (Bool) = call_op h%20.Std.Queue.Queue[()]#try_offer()
+          f%44: ref (fn() -> Int ev) = closure(ev%43: ref (evidence)) [] {
+            return 3
+          }
+          e%45: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.attempt[Int, {}, {}](f%44)
+          t%46: ref (List[Int]) = call Rootstock.Scheduler.join[List[Int]](a%41)!
+          t%47: i32 (Int) = call List.length[Int](t%46)
+          return t%47
+        }
+        t%49: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%23, f%48)!
+        t%52: i32 (Int) = block 'match%2 {
+          switch tag(t%49) {
+            case Std.Exit.Exit.Success {
+              x%50: i32 (Int) = field t%49 Std.Exit.Exit.Success#0
+              break 'match%2(x%50)
+            }
+            case Std.Exit.Exit.Failure {
+              x%51: ref (Std.Cause.Cause[{}]) = field t%49 Std.Exit.Exit.Failure#0
+              fiber cause_raise(x%51)
+              unreachable
             }
           }
           unreachable
         }
-        t%7: ref (Std.Queue.QueueClosed) = make Std.Queue.QueueClosed.QueueClosed
-        fail t%7
+        yield t%52
+      } cleanup {
+        runtime release("with")
+        call Rootstock.Scheduler.with_end(with%22)
       }
-      return
-    }
-    f%10: ref (fn(()) -> Bool) = closure() [queue%2] {
-      t%9: i32 (Bool) = call Rootstock.Runtime.try_offer[()](queue%2)
-      return t%9
-    }
-    f%12: ref (fn() -> Option[()]) = closure() [queue%2] {
-      t%11: ref (Option[()]) = call Rootstock.Runtime.try_take[()](queue%2)
-      return t%11
-    }
-    f%14: ref (fn() -> Int) = closure() [queue%2] {
-      t%13: i32 (Int) = call Rootstock.Runtime.size[()](queue%2)
-      return t%13
-    }
-    f%15: ref (fn() -> ()) = closure() [queue%2] {
-      call Rootstock.Runtime.close[()](queue%2)
-      return
-    }
-    f%17: ref (fn() -> Bool) = closure() [queue%2] {
-      t%16: i32 (Bool) = call Rootstock.Runtime.is_closed[()](queue%2)
-      return t%16
-    }
-    f%18: ref (fn() -> Rootstock.Runtime.Queue[()]) = closure() [queue%2] {
-      return queue%2
-    }
-    h%19: ref (handler Std.Queue.Queue[()]) = handler Queue: Std.Queue.Queue[()] { offer: f%5, take: f%8, try_offer: f%10, try_take: f%12, size: f%14, close: f%15, is_closed: f%17, $cell: f%18 }
-    ev%20: ref (evidence) = ev_extend([])
-    with%21: ref (Rootstock.Scheduler.With) = call Rootstock.Scheduler.with_begin()
-    t%52: i32 (Int) = protect {
-      t%22: ref (Option[Rootstock.Scheduler.Name]) = make Option.None
-      f%47: ref (fn(Rootstock.Scheduler.Scope) -> Int suspends ev) = suspend closure(s%23: ref (Rootstock.Scheduler.Scope), ev%24: ref (evidence)) [ev%20, h%19] {
-        f%30: ref (fn(fn(evidence) -> any suspends) -> any) = closure(g%25: ref (fn(evidence) -> any suspends)) [ev%20, s%23] {
-          f%28: ref (fn() -> any suspends ev) = suspend closure(ev%26: ref (evidence)) [g%25, ev%20] {
-            t%27: ref (any) = call_indirect g%25(ev%20)!
-            return t%27
-          }
-          t%29: ref (Std.Task.Task[any]) = call Rootstock.Scheduler.fork[any, {}](s%23, f%28)
-          return t%29
-        }
-        h%31: ref (handler Std.Task.Tasks[_, _]) = handler Tasks: Std.Task.Tasks[_, _] { start: f%30 }
-        f%34: ref (fn() -> List[Int] ev) = closure(ev%32: ref (evidence)) [] {
-          t%33: ref (List[Int]) = list[1]
-          return t%33
-        }
-        f%35: ref (fn() -> List[Int] suspends ev) = coerce f%34
-        f%39: ref (fn(evidence) -> List[Int] suspends) = suspend closure(ev%36: ref (evidence)) [h%31, f%35] {
-          t%37: ref (evidence) = ev_extend(ev%36, [Std.Task.Tasks[_, _]: h%31])
-          t%38: ref (List[Int]) = call_indirect f%35(t%37)!
-          return t%38
-        }
-        a%40: ref (Std.Task.Task[List[Int]]) = call_op h%31.Std.Task.Tasks[_, _]#start(f%39)
-        _%41: i32 (Bool) = call_op h%19.Std.Queue.Queue[()]#try_offer()
-        f%43: ref (fn() -> Int ev) = closure(ev%42: ref (evidence)) [] {
-          return 3
-        }
-        e%44: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.attempt[Int, {}, {}](f%43)
-        t%45: ref (List[Int]) = call Rootstock.Scheduler.join[List[Int]](a%40)!
-        t%46: i32 (Int) = call List.length[Int](t%45)
-        return t%46
-      }
-      t%48: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.scope[Int, {}](false, t%22, f%47)!
-      t%51: i32 (Int) = block 'match%2 {
-        switch tag(t%48) {
-          case Std.Exit.Exit.Success {
-            x%49: i32 (Int) = field t%48 Std.Exit.Exit.Success#0
-            break 'match%2(x%49)
-          }
-          case Std.Exit.Exit.Failure {
-            x%50: ref (Std.Cause.Cause[{}]) = field t%48 Std.Exit.Exit.Failure#0
-            fiber cause_raise(x%50)
-            unreachable
-          }
-        }
-        unreachable
-      }
-      yield t%51
+      yield t%53
     } cleanup {
       runtime release("with")
-      call Rootstock.Scheduler.with_end(with%21)
+      call Rootstock.Scheduler.with_end(with%1)
     }
-    yield t%52
-  } cleanup {
-    runtime release("with")
-    call Rootstock.Scheduler.with_end(with%0)
+    return t%54
   }
-  return t%53
+  t%56: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%55)
+  t%59: i32 (Int) = block 'match%3 {
+    switch tag(t%56) {
+      case Std.Exit.Exit.Success {
+        x%57: i32 (Int) = field t%56 Std.Exit.Exit.Success#0
+        break 'match%3(x%57)
+      }
+      case Std.Exit.Exit.Failure {
+        x%58: ref (Std.Cause.Cause[{}]) = field t%56 Std.Exit.Exit.Failure#0
+        fiber cause_raise(x%58)
+        unreachable
+      }
+    }
+    unreachable
+  }
+  return t%59
 }

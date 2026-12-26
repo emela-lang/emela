@@ -14,18 +14,23 @@ export suspend fn main() -> List[Int] {
   } {
     @dbg[List[Int]](naps([1, 2]: List[Int], ev%2)!)
   }
-  let _%3: Int = with {
-    let h%4: handler Clock = InstantClock()
-  } {
-    @dbg[Int](h%4.Clock#sleep(1)!)
+  let _%3: Int = match Rootstock.Scheduler.in_place[Int, {}](suspend fn(ev%4: evidence) -> Int {
+    with {
+      let h%5: handler Clock = InstantClock()
+    } {
+      @dbg[Int](h%5.Clock#sleep(1)!)
+    }
+  }) {
+    Std.Exit.Exit.Success(value%6) -> value%6
+    Std.Exit.Exit.Failure(cause%7) -> fiber#cause_raise(cause%7)
   }
-  let _%5: Int = with {
-    let h%6: handler Clock = FetchingClock()
+  let _%8: Int = with {
+    let h%9: handler Clock = FetchingClock()
   } {
-    @dbg[Int](h%6.Clock#sleep(1)!)
+    @dbg[Int](h%9.Clock#sleep(1)!)
   }
-  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%7: Int, ev%8: evidence) -> Int {
-    x%7
+  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%10: Int, ev%11: evidence) -> Int {
+    x%10
   }, ()))
 }
 
