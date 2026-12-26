@@ -1,0 +1,74 @@
+# Closures and local fns that capture the capabilities a handler holds: a value of a field in an
+# operation and the release, an argument in an init, also one whose operation may suspend, and a
+# parameter of a layer.
+type Ticket(n: Int) uses Desk
+
+effect Desk { fn issue() -> Ticket }
+
+effect Label { fn label() -> Int }
+
+effect Slow { suspend fn wait() -> Int }
+
+handler Outside: Desk {
+  fn issue() { Ticket(n: 1) }
+}
+
+handler Named(t: Ticket): Label {
+  init(t: Ticket) { Self(t:) }
+
+  fn label() {
+    t = self.t
+    read = || t.n + 1
+    fn local() { t.n + 1 }
+    read() + local() + call(read) + call(|| t.n)
+  }
+
+  release {
+    t = self.t
+    read = || t.n + 1
+    _ = dbg(read() + call(read))
+  }
+}
+
+handler Waits(n: Int): Label {
+  init(s: use Slow) {
+    read = || s.wait() + 1
+    Self(n: read() + call(read) + call(|| s.wait()))
+  }
+
+  fn label() { self.n }
+}
+
+handler Fn(n: Int): Label {
+  init(n: Int) { Self(n:) }
+
+  fn label() { self.n }
+}
+
+layer App(t: Ticket) {
+  Fn(
+    n: {
+      read = || t.n
+      _ = [read]
+      t.n
+    },
+  )
+}
+
+fn call[R](f: fn() -> Int uses { R }) -> Int uses { R } { f() }
+
+fn main() -> () uses { Io } {
+  with o = Outside {
+    t = o.issue()
+    _ = dbg(with x = Named(t:) { x.label() })
+    with App(t:) {
+      l <- Label
+      _ = dbg(l.label())
+    }
+  }
+  with s = Slows {
+    _ = dbg(with x = Waits(s:) { x.label() })
+  }
+}
+
+handler Slows: Slow { fn wait() { 7 } }

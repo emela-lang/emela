@@ -1730,6 +1730,14 @@ fn main() {
         "handler_field_capability",
         include_str!("../../emela-codegen-c/tests/programs/handler_field_capability.emel"),
     ),
+    (
+        "init_captures",
+        include_str!("../../emela-codegen-c/tests/programs/init_captures.emel"),
+    ),
+    (
+        "held_captures",
+        include_str!("../../emela-codegen-c/tests/programs/held_captures.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops

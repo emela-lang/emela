@@ -25,8 +25,8 @@
 //! that do not suspend themselves (a function that only builds lambdas). The output is right; the
 //! code is only larger.
 
-use emela_resolve::hir::{DefId, ExprId};
-use emela_types::{CapElem, Row, RowElem, Scheme, SetKind, Ty};
+use emela_resolve::hir::{DefId, ExprId, Item};
+use emela_types::{CapElem, Row, RowElem, Scheme, SetKind, Tag, Ty};
 
 use super::Lowerer;
 use crate::ir::Expr;
@@ -51,7 +51,10 @@ impl Lowerer<'_> {
             RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. }) => {
                 !self.is_immediate_effect(effect.def)
             }
-            RowElem::Bound(i) => spec_has(self.spec, *i) || self.field_set_suspends(*i),
+            RowElem::Bound(i) => match self.held_set(*i) {
+                Some(tags) => self.tags_suspend(tags),
+                None => spec_has(self.spec, *i),
+            },
             RowElem::Var(v) => self
                 .current_def
                 .and_then(|def| self.types.generalized_rows.get(def))
@@ -61,20 +64,32 @@ impl Lowerer<'_> {
         })
     }
 
-    /// Whether the set type parameter `i` is a set of capabilities in a field of the handler whose
-    /// operations are being lowered, with an effect that is not Immediate: a task in a field may be
-    /// joined (`[task.group]`). The type checker decides the same for E4303.
-    pub(super) fn field_set_suspends(&self, i: u32) -> bool {
-        self.self_cap
-            .is_some_and(|(handler, ..)| self.field_set_of_suspends(handler, i))
+    /// The effects of the set of capabilities `Bound(i)`, when it is one that the handler or layer
+    /// being lowered holds and not a type parameter of the function: a set of its fields in an
+    /// operation body or the release, and one of the parameters of the init, or of the layer,
+    /// otherwise. The type checker decides E4303 with the same effects: a task in a field may be
+    /// joined (`[task.group]`).
+    pub(super) fn held_set(&self, i: u32) -> Option<&[Tag]> {
+        if let Some((handler, ..)) = self.self_cap {
+            return self.field_set(handler, i);
+        }
+        let def = self.current_def?;
+        let params = match self.hir.item(def)? {
+            Item::Handler(_) => self.types.sigs.init_params(def)?,
+            Item::Layer(_) => self.types.sigs.layer_params(def)?,
+            _ => return None,
+        };
+        params.cap_effects.get(i as usize).map(Vec::as_slice)
     }
 
-    /// [`Self::field_set_suspends`] for the handler `handler`.
-    fn field_set_of_suspends(&self, handler: DefId, i: u32) -> bool {
-        self.types.ty_table.decl_caps(handler).is_some_and(|caps| {
-            caps.hidden_effects(i)
-                .any(|effect| !self.is_immediate_effect(effect))
-        })
+    /// The effects of the set of capabilities `Bound(i)` in a field of `handler`.
+    fn field_set(&self, handler: DefId, i: u32) -> Option<&[Tag]> {
+        self.types.ty_table.decl_caps(handler)?.hidden_effects(i)
+    }
+
+    /// Whether a capability of one of the effects `tags` may suspend.
+    pub(super) fn tags_suspend(&self, tags: &[Tag]) -> bool {
+        tags.iter().any(|t| !self.is_immediate_effect(t.def))
     }
 
     /// Whether the body of the init or the release of `handler` may suspend, by its R. They
@@ -88,10 +103,12 @@ impl Lowerer<'_> {
     ) -> bool {
         self.types.effects.get(body).is_some_and(|r| {
             r.elems().iter().any(|e| match e {
-                RowElem::Bound(i) if release => self.field_set_of_suspends(handler, *i),
+                RowElem::Bound(i) if release => self
+                    .field_set(handler, *i)
+                    .is_some_and(|tags| self.tags_suspend(tags)),
                 RowElem::Bound(i) => (self.types.sigs.init_params(handler))
                     .and_then(|p| p.cap_effects.get(*i as usize))
-                    .is_some_and(|tags| tags.iter().any(|t| !self.is_immediate_effect(t.def))),
+                    .is_some_and(|tags| self.tags_suspend(tags)),
                 e => e
                     .effect_tag()
                     .is_some_and(|t| !self.is_immediate_effect(t.def)),
