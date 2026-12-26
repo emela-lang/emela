@@ -54,3 +54,15 @@ fn reads_binary_back_as_text() {
   assert Json.parse(Json.to_string(Binary(b))) == Text("AP8Q")
   assert Bytes.from_base64("AP8Q") == Some(b)
 }
+
+@test
+fn escapes_between_characters() {
+  assert Json.to_string(Text("あ\"😀\u{1}é")) == "\"あ\\\"😀\\u0001é\""
+  assert Json.to_string(Text("\n\n")) == "\"\\n\\n\""
+  assert Json.to_string(Text("\u{7f}")) == "\"\u{7f}\""
+}
+
+@test
+fn keeps_a_comma_at_the_end_of_a_value() {
+  assert Json.to_string(Items([Text(","), Items([Text(",")])])) == "[\",\",[\",\"]]"
+}
