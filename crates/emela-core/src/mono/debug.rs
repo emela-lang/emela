@@ -9,13 +9,18 @@
 use super::derive::{Parts, ctor_pat, take_apart};
 use super::{Generic, Mono};
 use crate::Builtin;
-use crate::ir::dump::type_name;
 use crate::ir::*;
+
+pub(super) struct DebugSpec {
+    f: FnId,
+    ty: TypeId,
+    /// The requesting enum, even through several lists.
+    by: Option<FnId>,
+}
 
 impl Mono<'_> {
     /// `x` (of type `ty`) in the debug display, inside a value: a String quoted.
     pub(super) fn debug_val(&mut self, ty: TypeId, x: Local) -> StrPart {
-        // The functions for the parts are made on the way, not from a worklist.
         if !self.growth.endless.is_empty() {
             return StrPart::Value(Expr::Var(x), ty);
         }
@@ -109,14 +114,14 @@ impl Mono<'_> {
             params.push(self.out.local("acc", TypeId::STRING));
             params.push(self.out.local("sep", TypeId::STRING));
         }
-        let ty_name = type_name(&self.out, &self.out.types, ty);
+        let ty_name = self.type_in_name(ty);
         let name = self.fresh_name(format!("{ty_name}: debug"));
         let f = self.out.functions.alloc(Function {
             name,
             origin: None,
             exported: false,
             host_exports: Vec::new(),
-            params: params.clone(),
+            params,
             ret: TypeId::STRING,
             type_params: 0,
             set_params: Vec::new(),
@@ -127,24 +132,30 @@ impl Mono<'_> {
             constant: false,
             sets: None,
         });
-        let by = self.growth.current;
+        let mut by = self.growth.current;
         if let Some(show) = self.m.traits.show {
             self.origins.insert(f, show);
             // What the function of a list asks for counts as asked for by the one around it.
             if let Type::Enum(id, args) = self.out.ty(ty).clone() {
                 self.requested(f, Generic::Enum { id, trait_fn: show }, &args);
-                self.growth.current = Some(f);
+                by = Some(f);
             }
         }
         self.debug_fns.insert(ty, f);
-        let body = if list {
+        self.debug_work.push(DebugSpec { f, ty, by });
+        f
+    }
+
+    /// A chain of lists between two instantiations can be arbitrarily long. Make the bodies
+    /// on the worklist so a request for the next one does not recurse on the compiler's stack.
+    pub(super) fn define_debug(&mut self, DebugSpec { f, ty, by }: DebugSpec) {
+        self.growth.current = by;
+        let params = self.out.functions[f].params.clone();
+        self.out.functions[f].body = if matches!(self.out.ty(ty), Type::List(_)) {
             self.debug_list(f, ty, &params)
         } else {
             self.debug_enum(ty, params[0])
         };
-        self.growth.current = by;
-        self.out.functions[f].body = body;
-        f
     }
 
     /// `Name`, `Name(a, b)` or `Name(x: a, y: b)`, each part in the debug display.

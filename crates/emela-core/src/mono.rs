@@ -81,7 +81,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use self::capability::{CapEnum, CapParams};
 pub use self::endless::Generic;
-use self::endless::{Growth, Walk};
+use self::endless::Growth;
 use crate::intrinsics::Builtin;
 use crate::ir::dump::type_name;
 use crate::ir::typing::Typer;
@@ -274,6 +274,8 @@ struct Mono<'a> {
     /// The functions showing values of a type that does not satisfy Show for `dbg`
     /// ([`Mono::debug_val`]), by type.
     debug_fns: FxHashMap<TypeId, FnId>,
+    /// Functions for `dbg` waiting for their bodies, as for derived impls.
+    debug_work: Vec<debug::DebugSpec>,
     /// The entries of output functions that do not take the evidence table, for their use as
     /// values ([`Mono::ev_entry`]).
     ev_entries: FxHashMap<FnId, FnId>,
@@ -318,6 +320,7 @@ impl<'a> Mono<'a> {
             derived_work: Vec::new(),
             error_seen: FxHashSet::default(),
             debug_fns: FxHashMap::default(),
+            debug_work: Vec::new(),
             ev_entries: FxHashMap::default(),
             growth: Growth::default(),
         }
@@ -332,6 +335,8 @@ impl<'a> Mono<'a> {
                 self.define(spec);
             } else if let Some(d) = self.derived_work.pop() {
                 self.define_derived(d);
+            } else if let Some(d) = self.debug_work.pop() {
+                self.define_debug(d);
             } else {
                 crate::tail::loopify_copies(&mut self.out, &self.origins, left);
                 break;
@@ -697,10 +702,7 @@ impl<'a> Mono<'a> {
         };
         let mut name = old.name.clone();
         if !args.is_empty() {
-            let names: Vec<String> = args
-                .iter()
-                .map(|&t| type_name(&self.out, &self.out.types, t))
-                .collect();
+            let names: Vec<String> = args.iter().map(|&t| self.type_in_name(t)).collect();
             name = format!("{name}[{}]", names.join(", "));
         }
         if !self.names.insert(name.clone()) {
@@ -1211,7 +1213,7 @@ impl<'a> Mono<'a> {
                             return assert_bound(test, failed, (l, lhs), (r, rhs));
                         } else if *op_ty == OpTy::Structural
                             && let Some(eq) = self.m.traits.eq
-                            && !self.structural(eq, ty, &mut Walk::default())
+                            && !self.structural(eq, ty)
                         {
                             // Compared through Eq's impl and shown by the backend.
                             let l = self.out.local("left", ty);
@@ -1372,7 +1374,7 @@ impl<'a> Mono<'a> {
         let Some(eq) = self.m.traits.eq else {
             return binary(a, b);
         };
-        if !matches!(op, BinOp::Eq | BinOp::Ne) || self.structural(eq, ty, &mut Walk::default()) {
+        if !matches!(op, BinOp::Eq | BinOp::Ne) || self.structural(eq, ty) {
             return binary(a, b);
         }
         let call = self.trait_call(eq, ty, vec![a, b]);
@@ -1391,7 +1393,7 @@ impl<'a> Mono<'a> {
     /// otherwise through `Show.show` (spec 10.3, 10.6).
     fn show_part(&mut self, v: Expr, ty: TypeId) -> StrPart {
         if let Some(show) = self.m.traits.show
-            && !self.structural(show, ty, &mut Walk::default())
+            && !self.structural(show, ty)
         {
             return StrPart::Value(self.trait_call(show, ty, vec![v]), TypeId::STRING);
         }
@@ -1417,18 +1419,9 @@ impl<'a> Mono<'a> {
     /// operation gives (spec 10.6: types whose impls are all derived may be compared and shown by
     /// their structure). True for the impls the compiler and core provide
     /// (`Dispatch::structural`) and for derived impls (`mono/derive.rs`), when every part is so
-    /// too. A type with an impl written in source is not. `walk` breaks cycles of
-    /// recursive types. The answer has no meaning once the parts are found to have no end
-    /// ([`endless`]).
-    fn structural(&mut self, f: FnId, ty: TypeId, walk: &mut Walk) -> bool {
-        if !self.growth.endless.is_empty() {
-            return false;
-        }
-        // A part that is not structural ends the whole walk: this type has none so far.
-        if walk.has_been_in(ty) {
-            return true;
-        }
-        let parts: Vec<TypeId> = match self.out.ty(ty).clone() {
+    /// too. A type with an impl written in source is not.
+    fn structural(&mut self, f: FnId, ty: TypeId) -> bool {
+        !self.any_part(f, ty, |m, t| match m.out.ty(t) {
             Type::Int
             | Type::Int64
             | Type::UInt8
@@ -1439,35 +1432,18 @@ impl<'a> Mono<'a> {
             | Type::String
             | Type::Unit
             | Type::Never
-            | Type::Any => return true,
-            // Their Eq, Ord and Show are written in `std/bytes.emel` and `std/array.emel`.
-            Type::Bytes | Type::Array(_) => return false,
-            Type::List(t) => vec![t],
-            Type::Tuple(ts) => ts,
-            Type::Enum(id, args) => {
-                if self.out.enums[id].external {
-                    return false;
-                }
-                let mut parts = Vec::new();
-                for v in 0..self.out.enums[id].variants.len() {
-                    for t in self.out.enums[id].variants[v].tys.clone() {
-                        parts.push(self.out.types.subst(t, &args));
-                    }
-                }
-                parts
-            }
-            _ => return false,
-        };
-        if let Some(dispatch) = self.m.dispatch.get(&f)
-            && let Some((impl_fn, _)) = self.pick_impl(f, dispatch, &[ty])
-            && !dispatch.structural.contains(&impl_fn)
-        {
-            return false;
-        }
-        self.enter(f, ty, walk);
-        let ok = parts.into_iter().all(|t| self.structural(f, t, walk));
-        walk.leave();
-        ok
+            | Type::Any => false,
+            Type::Enum(id, _) if m.out.enums[*id].external => true,
+            Type::Enum(..) | Type::List(_) | Type::Tuple(_) => m.written_impl(f, t),
+            _ => true,
+        })
+    }
+
+    fn written_impl(&self, f: FnId, ty: TypeId) -> bool {
+        self.m.dispatch.get(&f).is_some_and(|dispatch| {
+            self.pick_impl(f, dispatch, &[ty])
+                .is_some_and(|(implementation, _)| !dispatch.structural.contains(&implementation))
+        })
     }
 
     /// `dbg(x)` and `inspect(x)` (spec 10.6). A type whose display reaches no written Show impl
@@ -1580,45 +1556,12 @@ impl<'a> Mono<'a> {
         let Some(show) = self.m.traits.show else {
             return false;
         };
-        self.written_show_in(show, ty, &mut Walk::default())
-    }
-
-    fn written_show_in(&mut self, show: FnId, ty: TypeId, walk: &mut Walk) -> bool {
-        // As in `structural`.
-        if !self.growth.endless.is_empty() {
-            return true;
-        }
-        if walk.has_been_in(ty) {
-            return false;
-        }
-        let parts: Vec<TypeId> = match self.out.ty(ty).clone() {
+        self.any_part(show, ty, |m, t| match m.out.ty(t) {
             // Their only Show is the one written in `std/bytes.emel` and `std/array.emel`.
-            Type::Bytes | Type::Array(_) => return true,
-            Type::List(t) => vec![t],
-            Type::Tuple(ts) => ts,
-            Type::Enum(id, args) => {
-                if let Some(dispatch) = self.m.dispatch.get(&show)
-                    && let Some((impl_fn, _)) = self.pick_impl(show, dispatch, &[ty])
-                    && !dispatch.structural.contains(&impl_fn)
-                {
-                    return true;
-                }
-                let mut parts = Vec::new();
-                for v in 0..self.out.enums[id].variants.len() {
-                    for t in self.out.enums[id].variants[v].tys.clone() {
-                        parts.push(self.out.types.subst(t, &args));
-                    }
-                }
-                parts
-            }
-            _ => return false,
-        };
-        self.enter(show, ty, walk);
-        let found = parts
-            .into_iter()
-            .any(|t| self.written_show_in(show, t, walk));
-        walk.leave();
-        found
+            Type::Bytes | Type::Array(_) => true,
+            Type::Enum(..) => m.written_impl(show, t),
+            _ => false,
+        })
     }
 
     /// Records how a failure with an error of type `ty` is shown if it reaches the entry or a

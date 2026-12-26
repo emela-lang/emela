@@ -514,6 +514,23 @@ fn main() {{ dbg(grow(2, 1)) }}
     for xs in [&["[x]"][..], &["(x, x, x, x, x, x, x, x, x, x)"], &ways] {
         assert_endless(&calls(xs), "grow", "recursion of `grow`");
     }
+    // Just two calls would expand to more than a billion occurrences of Int in the name.
+    let source = format!(
+        "fn eight[A](x: A) -> (A, A, A, A, A, A, A, A) {{ (x, x, x, x, x, x, x, x) }}\n{}",
+        calls(&["eight(eight(eight(eight(eight(x)))))"])
+    );
+    assert_endless(&source, "grow", "recursion of `grow`");
+    // Moving an existing type is cheap, but this pair keeps getting larger as it moves.
+    assert_endless(
+        "\
+fn grow[A, B](n: Int, a: A, b: B) -> Int uses {} {
+  if n == 0 { 0 } else { grow(n - 1, (b, b), a) }
+}
+fn main() { dbg(grow(2, 1, 1)) }
+",
+        "grow",
+        "recursion of `grow`",
+    );
     // In tail position, where each argument is made from the one before it or from the other one.
     assert_endless(
         "\
@@ -579,6 +596,31 @@ fn main() { dbg(Deep.deep([1], 2)) }
         "deep",
         "recursion of `List: Deep.deep`",
     );
+}
+
+/// Inspecting the parts of a type and making their debug functions must not use the compiler's
+/// stack for each field along the way, even through several list types per copy.
+#[test]
+fn nested_lists_do_not_hide_endless_instantiation() {
+    let source = "\
+type Mark()
+impl Mark: Show {
+  fn show(self) { \"mark\" }
+}
+enum Ring[A] {
+  End
+  More(Mark, A, List[List[List[List[List[List[List[List[List[Ring[List[A]]]]]]]]]]])
+}
+fn main() {
+  x: Ring[Int] = More(Mark(), 1, [])
+  dbg(x)
+  ()
+}
+";
+    let what = "the debug representation of `Ring`, which contains itself";
+    assert_endless(source, "Ring", what);
+    let plain = source.replace("Mark, ", "").replace("Mark(), ", "");
+    assert_endless(&plain, "Ring", what);
 }
 
 /// A type that contains itself with larger and larger type arguments needs copies without end of
@@ -775,6 +817,71 @@ impl Second[A]: Stage {
 fn main() { dbg(advance(First(1))) }
 ";
     try_lower_mono_off(&[("main.emel", source)]).unwrap();
+}
+
+/// The type arguments of a call can be much larger than those of its caller without the call
+/// being repeated at larger and larger types.
+#[test]
+fn a_large_change_of_type_can_have_an_end() {
+    // Only two copies of stop: the large argument is the same on every subsequent call.
+    let source = "\
+fn eight[A](x: A) -> (A, A, A, A, A, A, A, A) { (x, x, x, x, x, x, x, x) }
+fn stop[A](n: Int, x: A) -> Int uses {} {
+  if n == 0 { 0 } else { 1 + stop(n - 1, eight(eight(eight(eight((1, 2)))))) }
+}
+fn main() { dbg(stop(2, 1)) }
+";
+    try_lower_mono_off(&[("main.emel", source)]).unwrap();
+
+    // Once the fixed type is in the second position, moving it to the first one does not
+    // make a type any larger. Wrapping it on the way adds only one List.
+    let two = source
+        .replace("stop[A](n: Int, x: A)", "stop[A, B](n: Int, a: A, b: B)")
+        .replace("stop(n - 1, eight", "stop(n - 1, b, eight")
+        .replace("stop(2, 1)", "stop(5, 1, 1)");
+    try_lower_mono_off(&[("main.emel", &two)]).unwrap();
+    let wrapped = two.replace("stop(n - 1, b,", "stop(n - 1, [b],");
+    try_lower_mono_off(&[("main.emel", &wrapped)]).unwrap();
+    let paired = two.replace("stop(n - 1, b,", "stop(n - 1, (b, b),");
+    try_lower_mono_off(&[("main.emel", &paired)]).unwrap();
+
+    // The same for a recursive field. Ring has only two instantiations, even for its display.
+    let fixed = (0..4).fold("(Int, Int)".to_owned(), |t, _| {
+        format!("({})", vec![t; 8].join(", "))
+    });
+    let source = format!(
+        "enum Ring[A] {{\n  End\n  More(A, List[Ring[{fixed}]])\n}}\n\
+         fn main() {{\n  x: Ring[Int] = End\n  dbg(x)\n  ()\n}}\n"
+    );
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+
+    // Each implementation asks for one more copy of next, but no implementation recurs.
+    let mut source = String::from(
+        "\
+trait Go {
+  fn go(self) -> Int
+}
+fn next[A: Go](x: A) -> Int uses {} { 1 + Go.go(x) }
+",
+    );
+    for i in 0..13 {
+        source.push_str(&format!("type Stage{i}[A](x: A)\n"));
+        let body = if i == 12 {
+            "0".to_string()
+        } else {
+            format!("next(Stage{}((self, self)))", i + 1)
+        };
+        source.push_str(&format!(
+            "impl Stage{i}[A]: Go {{ fn go(self) {{ {body} }} }}\n"
+        ));
+    }
+    source.push_str("fn main() { dbg(next(Stage0(1))) }\n");
+    try_lower_mono_off(&[("main.emel", &source)]).unwrap();
+
+    // The two helpers also call each other along the way, through a different impl each time.
+    let mut forwarded = source.replace("1 + Go.go(x)", "1 + forward(x)");
+    forwarded.push_str("fn forward[A: Go](x: A) -> Int uses {} { Go.go(x) }\n");
+    try_lower_mono_off(&[("main.emel", &forwarded)]).unwrap();
 }
 
 /// Tasks: TaskGroup's generic operation keeps its own type parameter, and start and attempt get

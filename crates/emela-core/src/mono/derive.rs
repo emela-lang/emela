@@ -12,9 +12,8 @@
 //! - Derived Show writes the value as constructed in source (`Circle(radius: 1.0)`): a String
 //!   field is quoted (`Builtin::ShowString`).
 
-use super::{Generic, Mono, Subst, Target, Walk};
+use super::{Generic, Mono, Subst, Target};
 use crate::Builtin;
-use crate::ir::dump::type_name;
 use crate::ir::*;
 
 /// A derived impl function waiting for its body.
@@ -53,7 +52,7 @@ impl Mono<'_> {
             DeriveOp::Compare => self.m.functions[f].ret,
         };
         // Named like a written impl's function (`Point: Eq.eq`).
-        let ty_name = type_name(&self.out, &self.out.types, ty);
+        let ty_name = self.type_in_name(ty);
         let name = self.fresh_name(format!("{ty_name}: {}", self.m.functions[f].name));
         let new = self.out.functions.alloc(Function {
             name,
@@ -105,16 +104,14 @@ impl Mono<'_> {
         self.growth.current = Some(d.new);
         let params = self.out.functions[d.new].params.clone();
         let body = match d.op {
-            DeriveOp::Eq if self.structural(d.trait_fn, d.ty, &mut Walk::default()) => {
-                Expr::Binary {
-                    op: BinOp::Eq,
-                    ty: OpTy::Structural,
-                    lhs: Box::new(Expr::Var(params[0])),
-                    rhs: Box::new(Expr::Var(params[1])),
-                }
-            }
+            DeriveOp::Eq if self.structural(d.trait_fn, d.ty) => Expr::Binary {
+                op: BinOp::Eq,
+                ty: OpTy::Structural,
+                lhs: Box::new(Expr::Var(params[0])),
+                rhs: Box::new(Expr::Var(params[1])),
+            },
             DeriveOp::Eq => self.eq_enum(d.trait_fn, d.ty, params[0], params[1]),
-            DeriveOp::Show if self.structural(d.trait_fn, d.ty, &mut Walk::default()) => {
+            DeriveOp::Show if self.structural(d.trait_fn, d.ty) => {
                 Expr::Concat(vec![StrPart::Value(Expr::Var(params[0]), d.ty)])
             }
             DeriveOp::Show => self.show_enum(d.trait_fn, d.ty, params[0]),
@@ -241,7 +238,7 @@ impl Mono<'_> {
         match self.out.ty(ty).clone() {
             Type::Unit | Type::Never => Expr::Lit(Lit::Bool(true)),
             t if prim_op(&t).is_some() => bin(prim_op(&t).expect("checked")),
-            _ if self.structural(f, ty, &mut Walk::default()) => bin(OpTy::Structural),
+            _ if self.structural(f, ty) => bin(OpTy::Structural),
             Type::Tuple(ts) => {
                 let xs = self.binds("x", &ts);
                 let ys = self.binds("y", &ts);
@@ -313,7 +310,7 @@ impl Mono<'_> {
                 },
                 TypeId::STRING,
             ),
-            _ if self.structural(f, ty, &mut Walk::default()) => StrPart::Value(Expr::Var(x), ty),
+            _ if self.structural(f, ty) => StrPart::Value(Expr::Var(x), ty),
             Type::Tuple(ts) => {
                 let xs = self.binds("x", &ts);
                 let mut parts = Parts::default();

@@ -14,11 +14,12 @@
 //! ([`Monomorphized::endless`](super::Monomorphized::endless)).
 //!
 //! Each copy knows which copy asked for it ([`Request`]). Endless copies contain an endless chain of
-//! such requests, and with it endlessly many copies of one function. The types in them are made
-//! from the finitely many constructors of the program, so again and again the type arguments of one
-//! of them hold those of an earlier one ([`Mono::holds`]; Kruskal's tree theorem). How much they
-//! have grown ([`Request::from`]) is added up over the copies that come from the same first one,
-//! which passes any limit ([`MAX_GROWN`]) if they have no end.
+//! such requests. After a finite prefix, every definition on the chain has been seen before.
+//! Some definition occurs infinitely often. The types in its requests are made from the finitely
+//! many constructors of the program, so again and again the type arguments of one request hold
+//! those of an earlier one ([`Mono::holds`]; Kruskal's tree theorem). How much they have grown
+//! ([`Request::growth`]) is added up over the copies that come from the same first one, which passes
+//! any limit ([`MAX_GROWN`]) if they have no end.
 //!
 //! Copies that have an end usually do not come near it. A trait function that takes a type apart
 //! asks for smaller type arguments, and for ones that are little larger if it wraps the value on
@@ -34,10 +35,10 @@ use la_arena::ArenaMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::Mono;
+use crate::ir::dump::type_name;
 use crate::ir::*;
 
-/// How much type arguments may grow ([`Mono::size`]), all of them together. With `[x]` for `x` it is
-/// reached after 141 copies, with `(x, x)` after 12.
+/// How much type arguments may grow ([`Mono::size`]), all of them together, once a request repeats.
 const MAX_GROWN: usize = 10_000;
 
 /// What has an instance for each list of type arguments.
@@ -71,9 +72,9 @@ struct Request {
     by: Option<FnId>,
     /// The first copy of `of` among those that led to this one, or this one.
     first: FnId,
-    /// What the type arguments have grown from, as a [`Sizes::sum`]: the same as the earlier ones
-    /// that they hold, or their own if they hold none.
-    from: usize,
+    /// Growth since this run of increasing type arguments began ([`Mono::larger_by`]).
+    /// A new definition on the path starts another run.
+    growth: usize,
     /// Of a first one: see [`MAX_GROWN`].
     grown: usize,
 }
@@ -98,31 +99,35 @@ pub(super) struct Growth {
 /// A walk over the parts of a type, which goes into each type once: types that contain each other
 /// can have far more ways through them than there are types.
 #[derive(Default)]
-pub(super) struct Walk {
+struct Walk {
     /// The types it has been in.
     seen: FxHashSet<TypeId>,
-    /// The types it is inside of.
+    /// The generic enums it is inside of, and the last visit to each on this path.
     path: Vec<Step>,
-}
-
-struct Step {
-    ty: TypeId,
-    /// Of the type arguments of an enum.
-    sizes: Sizes,
-    /// See [`Request::from`].
-    from: usize,
-    /// See [`MAX_GROWN`]; for the types down to this one.
-    grown: usize,
+    last: FxHashMap<EnumId, usize>,
 }
 
 impl Walk {
-    pub(super) fn has_been_in(&self, ty: TypeId) -> bool {
-        self.seen.contains(&ty)
+    fn leave(&mut self) {
+        let step = self.path.pop().unwrap();
+        if let Some(previous) = step.previous {
+            self.last.insert(step.id, previous);
+        } else {
+            self.last.remove(&step.id);
+        }
     }
+}
 
-    pub(super) fn leave(&mut self) {
-        self.path.pop();
-    }
+struct Step {
+    id: EnumId,
+    args: Vec<TypeId>,
+    previous: Option<usize>,
+    /// Of the type arguments of an enum.
+    sizes: Sizes,
+    /// See [`Request::growth`].
+    growth: usize,
+    /// See [`MAX_GROWN`]; for the types down to this one.
+    grown: usize,
 }
 
 /// The definitions that a chain without end goes round through, the ones that make the type
@@ -146,6 +151,17 @@ fn growing_first(
 }
 
 impl Mono<'_> {
+    /// The type as part of a copy's internal name. A shared tuple can grow from a handful of
+    /// nodes to billions of characters in one step, before the copy is even recorded. Use the
+    /// interned ID for such types. The copy's key and signature still use the full type.
+    pub(super) fn type_in_name(&mut self, ty: TypeId) -> String {
+        if self.size(ty) > MAX_GROWN {
+            format!("type#{}", ty.index())
+        } else {
+            type_name(&self.out, &self.out.types, ty)
+        }
+    }
+
     /// Records that the body being made asks for the new copy `new` of `of` for `args`.
     pub(super) fn requested(&mut self, new: FnId, of: Generic, args: &[TypeId]) {
         if args.is_empty() {
@@ -154,16 +170,27 @@ impl Mono<'_> {
         let by = self.growth.current;
         let sizes = self.sizes(args);
         let mut first = new;
-        let mut from = None;
+        let mut growth = 0;
         let mut round = Vec::new();
         let mut at = by;
-        while from.is_none()
-            && let Some(earlier) = at.and_then(|f| self.growth.requests.get(f))
+        let mut repeated = true;
+        while let Some(id) = at
+            && let Some(earlier) = self.growth.requests.get(id)
         {
             round.push((earlier.of, earlier.sizes));
+            // One call may switch to a large fixed type. Even several calls to the same helpers
+            // can go through a different impl each time. Count growth only when every definition
+            // along the way, including the one being called, has already occurred on this path.
+            repeated &= earlier.first != id;
             if earlier.of == of {
                 first = earlier.first;
-                from = self.all_hold(args, &earlier.args).then_some(earlier.from);
+                if !repeated || sizes.sum == args.len() {
+                    break;
+                }
+                if let Some(extra) = self.larger_by(args, &earlier.args) {
+                    growth = earlier.growth.saturating_add(extra);
+                    break;
+                }
             }
             at = earlier.by;
         }
@@ -173,56 +200,155 @@ impl Mono<'_> {
             sizes,
             by,
             first,
-            from: from.unwrap_or(sizes.sum),
+            growth,
             grown: 0,
         };
         self.growth.requests.insert(new, request);
-        if let Some(from) = from {
+        if growth > 0 {
             let grown = &mut self.growth.requests[first].grown;
-            *grown = grown.saturating_add(sizes.sum - from);
+            *grown = grown.saturating_add(growth);
             if *grown > MAX_GROWN && self.growth.endless.is_empty() {
                 self.growth.endless = growing_first(round, sizes);
             }
         }
     }
 
-    /// Goes into `ty` on a walk for the trait function `trait_fn`.
-    pub(super) fn enter(&mut self, trait_fn: FnId, ty: TypeId, walk: &mut Walk) {
-        let (id, args) = match self.out.ty(ty) {
-            Type::Enum(id, args) => (Some(*id), args.clone()),
-            _ => (None, Vec::new()),
-        };
-        let sizes = self.sizes(&args);
-        let mut from = sizes.sum;
-        let mut grown = walk.path.last().map_or(0, |step| step.grown);
-        if let Some(id) = id
-            && !args.is_empty()
-        {
-            let held = walk.path.iter().rposition(|step| {
-                is_larger(sizes.sum, step.sizes.sum)
-                    && matches!(self.out.ty(step.ty), Type::Enum(outer, earlier)
-                        if *outer == id && self.all_hold(&args, earlier))
-            });
-            if let Some(held) = held {
-                from = walk.path[held].from;
-                grown = grown.saturating_add(sizes.sum - from);
-                if grown > MAX_GROWN && self.growth.endless.is_empty() {
-                    let steps = walk.path[held..].iter().rev();
-                    let round = steps.filter_map(|step| match *self.out.ty(step.ty) {
-                        Type::Enum(id, _) => Some((Generic::Enum { id, trait_fn }, step.sizes)),
-                        _ => None,
-                    });
-                    self.growth.endless = growing_first(round, sizes);
+    /// Whether the type itself or any of its fields or elements has the property. Finding one
+    /// ends the whole search, so there is no need to enter a type twice. Keep the path on a
+    /// worklist: a chain of lists and tuples between two enum fields can be arbitrarily deep.
+    pub(super) fn any_part(
+        &mut self,
+        f: FnId,
+        ty: TypeId,
+        found: impl Fn(&Self, TypeId) -> bool,
+    ) -> bool {
+        if !self.growth.endless.is_empty() {
+            return true;
+        }
+        if !matches!(
+            self.out.ty(ty),
+            Type::List(_) | Type::Tuple(_) | Type::Enum(..)
+        ) {
+            return found(self, ty);
+        }
+        let mut walk = Walk::default();
+        let mut todo = vec![Some(ty)];
+        while let Some(item) = todo.pop() {
+            let Some(ty) = item else {
+                walk.leave();
+                continue;
+            };
+            if !walk.seen.insert(ty) {
+                continue;
+            }
+            if found(self, ty) {
+                return true;
+            }
+            match self.out.ty(ty).clone() {
+                Type::List(t) => todo.push(Some(t)),
+                Type::Tuple(ts) => todo.extend(ts.into_iter().rev().map(Some)),
+                Type::Enum(id, args) => {
+                    // Visit the fields in declaration order. Only generic enums can appear on
+                    // this path again with other arguments.
+                    if !args.is_empty() {
+                        todo.push(None);
+                    }
+                    for v in self.out.enums[id].variants.iter().rev() {
+                        for &t in v.tys.iter().rev() {
+                            todo.push(Some(self.out.types.subst(t, &args)));
+                        }
+                    }
+                    if !args.is_empty() {
+                        self.enter(f, id, args, &mut walk);
+                        if !self.growth.endless.is_empty() {
+                            return true;
+                        }
+                    }
                 }
+                _ => {}
             }
         }
-        walk.seen.insert(ty);
+        false
+    }
+
+    fn enter(&mut self, trait_fn: FnId, id: EnumId, args: Vec<TypeId>, walk: &mut Walk) {
+        let sizes = self.sizes(&args);
+        let mut growth = 0;
+        let mut grown = walk.path.last().map_or(0, |step| step.grown);
+        let previous = walk.last.insert(id, walk.path.len());
+        // As for requests, a first change of type can be to a fixed type. Look only at
+        // repeated visits to this enum, and only if an argument can have grown.
+        let mut at = previous;
+        while let Some(i) = at {
+            let step = &walk.path[i];
+            if step.previous.is_none() || sizes.sum == args.len() {
+                break;
+            }
+            if is_larger(sizes.sum, step.sizes.sum)
+                && let Some(extra) = self.larger_by(&args, &step.args)
+            {
+                growth = step.growth.saturating_add(extra);
+                grown = grown.saturating_add(growth);
+                if grown > MAX_GROWN && self.growth.endless.is_empty() {
+                    let round = walk.path[i..]
+                        .iter()
+                        .rev()
+                        .map(|s| (Generic::Enum { id: s.id, trait_fn }, s.sizes));
+                    self.growth.endless = growing_first(round, sizes);
+                }
+                break;
+            }
+            at = step.previous;
+        }
         walk.path.push(Step {
-            ty,
+            id,
+            args,
+            previous,
             sizes,
-            from,
+            growth,
             grown,
         });
+    }
+
+    /// How much larger the arguments have become, if each holds its predecessor. A type moved
+    /// from another argument is already present. From (Int, T) to ((T, T), T), for example,
+    /// only the tuple is new, however large T is.
+    fn larger_by(&self, tys: &[TypeId], earlier: &[TypeId]) -> Option<usize> {
+        if !self.all_hold(tys, earlier) {
+            return None;
+        }
+        let mut extra = 0usize;
+        for (&ty, &old) in tys.iter().zip(earlier) {
+            if ty == old || earlier.contains(&ty) {
+                continue;
+            }
+            let size = self.growth.sizes[&ty];
+            if size == usize::MAX {
+                return Some(usize::MAX);
+            }
+            let base = self.growth.sizes[&old];
+            let mut added = size - base;
+            // The difference can include a larger argument from another position, even
+            // several times. Count the new constructors down to the reused arguments, stopping
+            // as soon as the difference or the limit settles it.
+            if earlier.iter().any(|t| self.growth.sizes[t] > base) {
+                let mut todo = vec![ty];
+                let mut count = 0;
+                while let Some(t) = todo.pop() {
+                    if earlier.contains(&t) {
+                        continue;
+                    }
+                    count += 1;
+                    if count >= added || count > MAX_GROWN {
+                        break;
+                    }
+                    todo.extend(self.parts(t));
+                }
+                added = count;
+            }
+            extra = extra.saturating_add(added);
+        }
+        Some(extra)
     }
 
     /// Whether each of `tys` holds the one of `earlier` at its position ([`Mono::holds`]).
