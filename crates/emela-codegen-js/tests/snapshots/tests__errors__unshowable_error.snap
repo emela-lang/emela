@@ -183,9 +183,12 @@ class $HostCall {
     return typeof this.promise?.then === "function";
   }
 
+  // Nothing takes what the host gives from now on. A rejection must not end the process as an unhandled one, also when
+  // the call was not waited for yet (`$whenDone`).
   cancel() {
     this.live = false;
     this.#controller.abort();
+    if (this.waits()) Promise.resolve(this.promise).catch(() => {});
   }
 
   // What the function gave, once it is not waited for any more.
