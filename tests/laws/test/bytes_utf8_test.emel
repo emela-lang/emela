@@ -1,0 +1,11 @@
+import Std.Bytes
+
+fn round_trips(s: String) -> Bool {
+  Bytes.decode_utf8(Bytes.encode_utf8(s)) == Some(s)
+}
+
+@test
+fn decodes_what_encode_writes() {
+  assert ["", "\u{0}\u{7f}", "0123456789abcdef", "0123456789abcdefg"].all(round_trips)
+  assert ["あa", "0123456789abcdé", "0123456789abcdeé"].all(round_trips)
+}

@@ -899,7 +899,18 @@ export function $bytesEncodeUtf8(s) {
   return $utf8Encoder.encode(s);
 }
 
+// A call of `TextDecoder` costs more than joining up to 16 ASCII characters, except on Bun.
+const $joinShortAscii = globalThis.Bun === undefined;
+
 export function $bytesDecodeValidUtf8(b) {
+  if ($joinShortAscii && b.length <= 16) {
+    let s = "";
+    for (let i = 0; i < b.length; i++) {
+      if (b[i] >= 0x80) return $utf8Decoder.decode(b);
+      s += String.fromCharCode(b[i]);
+    }
+    return s;
+  }
   return $utf8Decoder.decode(b);
 }
 
