@@ -1,0 +1,53 @@
+# A cause that is raised and shown again and again shows the same error each time: showing takes no
+# reference away from it.
+import Std.Cause.{Cause}
+import Std.Exit.{Exit, Success, Failure}
+
+error Plain(n: Int)
+
+error Shown(name: String, id: Int) derive Show
+
+fn show[E](exit: Exit[(), E]) -> String {
+  exit match {
+    Success(_)     -> "success"
+    Failure(cause) -> Cause.to_string(cause)
+  }
+}
+
+fn plain(n: Int) -> () fails Plain { if n > 0 { fail Plain(n:) } }
+
+fn shown(n: Int) -> () fails Shown { if n > 0 { fail Shown(name: "a#{n}", id: n) } }
+
+fn main() {
+  # The same cause shown again, with no raise in between.
+  Exit.attempt(|| shown(3)) match {
+    Success(_) -> dbg("no")
+    Failure(cause) -> {
+      dbg(Cause.to_string(cause))
+      dbg(Cause.to_string(cause))
+      dbg(Cause.to_string(cause))
+    }
+  }
+  # An error without Show, raised again before each showing.
+  Exit.attempt(|| plain(5)) match {
+    Success(_) -> dbg("no")
+    Failure(cause) -> {
+      again = || Cause.raise(cause)
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+    }
+  }
+  # An error with Show keeps its fields.
+  Exit.attempt(|| shown(7)) match {
+    Success(_) -> dbg("no")
+    Failure(cause) -> {
+      again = || Cause.raise(cause)
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+      dbg(show(Exit.attempt(again)))
+    }
+  }
+  dbg("end")
+  ()
+}

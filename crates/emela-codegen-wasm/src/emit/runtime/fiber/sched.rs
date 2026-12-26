@@ -680,6 +680,9 @@ fn perform_end(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.call(append);
     ins.local_set(CHAIN);
     let drop = b.rt("drop");
+    // `show_failure` borrows the failure; release it after building the message.
+    ins.local_get(C);
+    ins.call(drop);
     ins.local_get(W);
     ins.call(drop);
     ins.local_get(WHERE);
