@@ -28,7 +28,9 @@
 //! together. E and R get separate set variables, so they never mix.
 
 use crate::sparse::SparseMap;
-use crate::ty::{CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, substitute_row};
+use crate::ty::{
+    CapElem, CapId, Row, RowElem, RowVar, Tag, Ty, TyParam, is_quantified, substitute_row,
+};
 use emela_resolve::hir::{
     Arm, Block, DefId, DefKind, DefModule, ExprId, ExprKind, Item, LocalId, PatId, PatKind,
     Program, Res, Span, Stmt, StrPart,
@@ -36,7 +38,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
-use super::{BodyInfer, FnParts, RowDiff, fn_parts};
+use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, LayerArg};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
@@ -48,9 +50,8 @@ struct Lower {
     elem: RowElem,
     /// Tags and capabilities.
     minus: Vec<RowElem>,
-    /// Also excludes quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`), used for
-    /// capability sets inside a captured function type's parameters.
-    exclude_quant: bool,
+    /// The elements of a solution that it stands for ([`RowDiff`]).
+    keep: Keep,
     /// Where the constraint comes from, for a capability that leaves (`[effect.escape]`).
     span: Option<Span>,
 }
@@ -471,7 +472,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus,
-                        exclude_quant: false,
+                        keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -692,7 +693,7 @@ impl BodyInfer<'_> {
             lowers.entry(diff.dst).or_default().push(Lower {
                 elem: RowElem::Var(diff.src),
                 minus: diff.minus,
-                exclude_quant: diff.exclude_quant,
+                keep: diff.keep,
                 span: None,
             });
         }
@@ -716,7 +717,7 @@ impl BodyInfer<'_> {
                             lowers.entry(v).or_default().push(Lower {
                                 elem: e.clone(),
                                 minus: minus.clone(),
-                                exclude_quant: false,
+                                keep: Keep::All,
                                 span: match &c.origin {
                                     Origin::Coerce { span, .. } => *span,
                                     _ => None,
@@ -790,12 +791,11 @@ impl BodyInfer<'_> {
                         e => (self.ctx.resolve_row(&Row::from_elems([e.clone()])), None),
                     };
                     for a in atoms.elems() {
-                        if lower.exclude_quant
-                            && matches!(
-                                a,
-                                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_))
-                            )
-                        {
+                        let keep = match lower.keep {
+                            Keep::All => true,
+                            Keep::NotQuantified => !is_quantified(a),
+                        };
+                        if !keep {
                             continue;
                         }
                         if self.removed(a, &lower.minus) {

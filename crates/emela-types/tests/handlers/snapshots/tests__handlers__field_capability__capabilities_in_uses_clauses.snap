@@ -1,0 +1,21 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\neffect Cell[A] {\n  fn read() -> A\n}\n\nhandler Keep[A](v: A): Cell[A] {\n  init(v: A) { Self(v:) }\n  fn read() { self.v }\n}\n\nfn item(c: use Counter) {\n  g = || c.next()\n  with k = Keep(v: g) { 0 }\n}\n\nfn closure(c: use Counter) {\n  g = || c.next()\n  || {\n    _ = g\n    0\n  }\n}\n\nfn called(c: use Counter) {\n  g = || c.next()\n  with k = Keep(v: g) { k.read()() }\n}\n\nfn made(c: use Counter) {\n  g = || c\n  with k = Keep(v: g) { 0 }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+item: fn(use Counter) -> Int
+  c: use Counter
+  g: fn() -> Int uses { '0 }
+  k: use Cell[fn() -> Int uses { '0 }]
+closure: fn(use Counter) -> fn() -> Int
+  c: use Counter
+  g: fn() -> Int uses { '0 }
+called: fn(use Counter) -> Int uses { c }
+  c: use Counter
+  g: fn() -> Int uses { '0 }
+  k: use Cell[fn() -> Int uses { '0 }]
+made: fn(use Counter) -> Int uses { c }
+  c: use Counter
+  g: fn() -> use Counter uses { '0 }
+  k: use Cell[fn() -> use Counter uses { '0 }]

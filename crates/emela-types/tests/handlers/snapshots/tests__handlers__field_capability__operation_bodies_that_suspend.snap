@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\nfn waits(s: use Slow) -> Int { s.wait() }\n\nfn waits_inside(s: use Slow) -> Int { with w = Waiter(s:) { w.wait() } }\n\nhandler Opens(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() {\n    with Waiter(s: self.s) {\n      s <- Slow\n      s.wait()\n    }\n  }\n}\n\nhandler Passes(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { waits(self.s) + waits_inside(self.s) }\n}\n\nhandler AfterResume(s: use Slow): Slow {\n  init(s: use Slow) { Self(s:) }\n  suspend fn wait(resume) {\n    resume(1)\n    _ = waits(self.s)\n  }\n}\n\nhandler Second(c: use Counter, s: use Slow): Probe {\n  init(c: use Counter, s: use Slow) { Self(c:, s:) }\n  fn get() {\n    n = self.c.next()\n    n + self.s.wait()\n  }\n}\n\nhandler SeveralEffects(x: use Counter + Slow): Probe {\n  init(x: use Counter + Slow) { Self(x:) }\n  fn get() {\n    n = self.x.next()\n    n + self.x.wait()\n  }\n}\n\nhandler OnlyImmediate(c: use Counter): Probe {\n  init(c: use Counter) { Self(c:) }\n  fn get() {\n    with Holder(c: self.c), Fixed {\n      s <- Slow\n      p <- Probe\n      s.wait() + p.get()\n    }\n  }\n}\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+waits: fn(use Slow) -> Int uses { s }
+  s: use Slow
+waits_inside: fn(use Slow) -> Int uses { s }
+  s: use Slow
+  w: use Slow
+`s.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`waits(self.s)` SuspendingFnOp { op: "get", call: Fn { callee: Some("waits"), effects: ["Slow"] } }
+`waits_inside(self.s)` SuspendingFnOp { op: "get", call: Fn { callee: Some("waits_inside"), effects: ["Slow"] } }
+`waits(self.s)` Fn { callee: Some("waits"), effects: ["Slow"] } after resume called at `resume(1)`
+`self.s.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`self.x.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }

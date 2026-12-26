@@ -1,0 +1,14 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(&format!(\"{SOURCES}{}\",\nr#\"\nlayer ByName(s: use Slow) {\n  Sources.Open(s, 1)\n}\n\nlayer Through(src: use Sources, s: use Slow) {\n  src.Open(s, 1)\n}\n\nlayer Outer(first: use Counter, s: use Slow) {\n  ByName(s:),\n  Holder(c: first)\n}\n\nfn by_name(s: use Slow) { with ByName(s:) { 0 } }\n\nfn through(src: use Sources, s: use Slow) { with Through(src:, s:) { 0 } }\n\nfn outer(c: use Counter, s: use Slow) { with Outer(first: c, s:) { 0 } }\n\"#))"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+by_name: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+through: fn(use Sources, use Slow) -> Int uses { src, s }
+  src: use Sources
+  s: use Slow
+outer: fn(use Counter, use Slow) -> Int uses { Sources, c, s }
+  c: use Counter
+  s: use Slow

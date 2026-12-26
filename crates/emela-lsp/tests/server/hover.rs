@@ -831,3 +831,82 @@ fn use_wrap(store: use Store[Int]) -> Int uses { store, Cell[Int] } {
     );
     client.shutdown();
 }
+
+/// Hover on a handler or a layer also shows captures(H) (`[type.rules]`, `[lsp.hover]`): the
+/// capabilities that the arguments of the init give, by the parameter of init, although no operation
+/// of them is called.
+#[test]
+fn hover_shows_the_captured_capabilities() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+handler Sized(files: use Files): Files {
+  init(fs: use Files) { Self(files: fs) }
+  fn size() { 0 }
+}
+
+layer App(source: use Files) {
+  Sized(fs: source)
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let text = |hover: Option<lsp::Hover>| match hover.map(|h| h.contents) {
+        Some(lsp::HoverContents::Markup(m)) => m.value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 4, 9)),
+        "```emela\nhandler Sized(files: use Files): Files\ninit(fs: use Files)\nuses { fs }\n```"
+    );
+    assert_eq!(
+        text(client.hover("/app/src/main.emel", 9, 7)),
+        "```emela\nlayer App(source: use Files) { Sized }\nuses { source }\n```"
+    );
+    client.shutdown();
+}
+
+/// At an item, the capabilities that the type arguments bring are shown by the parameter of init
+/// that gives them; a plain argument brings none.
+#[test]
+fn hover_shows_the_capabilities_captured_through_type_arguments() {
+    let src = "effect Files {
+  fn size() -> Int
+}
+
+effect Cell[A] {
+  fn read() -> A
+}
+
+handler Keep[A](v: A, files: use Files): Cell[A] {
+  init(first: A, fs: use Files) { Self(v: first, files: fs) }
+  fn read() { self.v }
+}
+
+fn both(a: use Files, b: use Files) {
+  with x = Keep(first: a, fs: b) { 0 }
+}
+
+fn one(b: use Files) {
+  with x = Keep(first: 1, fs: b) { 0 }
+}
+";
+    let files = [("/app/Pome.toml", ""), ("/app/src/main.emel", src)];
+    let mut client = Client::initialize(&files, Some("/app"), Typecheck::default);
+    let mut uses = |line, column| match client
+        .hover("/app/src/main.emel", line, column)
+        .map(|h| h.contents)
+    {
+        Some(lsp::HoverContents::Markup(m)) => m
+            .value
+            .lines()
+            .find(|l| l.starts_with("uses"))
+            .map(str::to_string),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(uses(8, 9).as_deref(), Some("uses { fs }"));
+    assert_eq!(uses(14, 12).as_deref(), Some("uses { fs, first }"));
+    assert_eq!(uses(18, 12).as_deref(), Some("uses { fs }"));
+    client.shutdown();
+}

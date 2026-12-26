@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(&format!(\"{SOURCES}{}\",\nr#\"\nhandler Named(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { with x = Sources.Open(self.s, 1) { x.wait() } }\n}\n\nhandler Unnamed(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() {\n    with Fixed {\n      with Sources.Open(self.s, 1) {\n        s <- Slow\n        s.wait()\n      }\n    }\n  }\n}\n\neffect Quick {\n  handler Open(s: use Slow): Slow\n}\n\nhandler OnlyArgument(s: use Slow): Probe {\n  init(s: use Slow) { Self(s:) }\n  fn get() { with x = Quick.Open(self.s) { x.wait() } }\n}\n\nhandler Steady: Slow {\n  suspend fn wait(resume) { resume(1) }\n}\n\nfn click() -> Int uses { Quick } {\n  with s = Steady { on_click(|| with x = Quick.Open(s) { 0 }) }\n}\n\"#))"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+click: fn() -> Int uses { Quick }
+  s: use Slow
+  x: use Slow
+`x.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`s.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`x.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`on_click` NotImmediate { effects: ["Slow"], sets: [], required: Bound { param: "R", callee: "on_click" } }

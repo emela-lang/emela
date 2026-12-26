@@ -21,8 +21,16 @@
 //!   its function, and a call puts the argument's set in its place by instantiation.
 //! - A closure or a local fn also has in its R the capabilities in the types of the values it
 //!   captures (`[effect.use]`).
+//! - An item of a `with`, and opening a handler member, also adds the capabilities in the types of
+//!   the arguments of the init, whatever the init does with them (captures(H), `[effect.use]`,
+//!   [`BodyInfer::arg_caps`]). They are kept apart from the dependencies: they are values from
+//!   outside the `with`, so no item of it provides them, they do not take part in the
+//!   initialization order, and lowering passes nothing for them.
 //! - The `self` of a handler ([`crate::ty::CapId::SelfOf`]) is removed at the end of the body
 //!   of its operation, init or release.
+//! - The capability sets of the parameters of the init are removed from the R of the init, and
+//!   those of the fields from the R of the operation bodies and the release (requires(H),
+//!   [`BodyInfer::end_self`]).
 //! - A body's R is contained in the declared R. Without a `uses` clause the declared R is a set
 //!   variable, and the body's R becomes its solution as is (spec 9.3). The bodies of `main` and
 //!   test functions must have an empty R apart from Async (spec 8.3, 13.3), since the runtime
@@ -33,11 +41,11 @@
 
 use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
 
-use super::{BodyInfer, RowDiff, fn_parts};
+use super::{BodyInfer, Keep, RowDiff, fn_parts};
 use crate::decl::layer::{self, PendingWith, Supplier, WithBind, WithInfo};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::infer::{Origin, SetKind};
-use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty};
+use crate::ty::{CapElem, CapId, Row, RowElem, Tag, Ty, caps_in, is_quantified};
 
 impl BodyInfer<'_> {
     /// Computes the R of inferred definition bodies and adds constraints that they are contained
@@ -158,17 +166,10 @@ impl BodyInfer<'_> {
                         );
                     }
                     // The requirements of the inner handlers are the outer handler's; they are
-                    // provided where the outer handler is (`[effect.handler]`). The capabilities
-                    // that the init of an inner handler receives (`Bound(i)`) are the arguments
-                    // given where the member is opened, not where the outer handler is: they are
-                    // not the outer handler's parameters of the same index.
+                    // provided where the outer handler is (`[effect.handler]`).
                     if let Some(Item::Handler(item)) = program.item(def) {
                         for &inner in &item.inner {
                             let row = self.handler_deps(inner);
-                            let caps = self.sigs.init_params(inner).map_or(0, |p| p.caps);
-                            let params: Vec<RowElem> =
-                                (0..caps as u32).map(RowElem::Bound).collect();
-                            let row = self.subtract_elems(&row, &params);
                             self.ctx.add_subset_of(
                                 SetKind::Effects,
                                 row,
@@ -455,6 +456,28 @@ impl BodyInfer<'_> {
             }
             row.extend(&self.subtract(deps, &others));
         }
+        // After the effects above are compared, which may determine type arguments.
+        for entry in &entries {
+            let captured = match &entry.supplier {
+                Supplier::Member { item, .. } => match &entry.member_arg_caps {
+                    Some(caps) => caps.clone(),
+                    None => {
+                        let params = opened
+                            .iter()
+                            .find(|(i, _)| i == item)
+                            .map_or(&[][..], |(_, f)| &f.params);
+                        self.arg_caps(params)
+                    }
+                },
+                Supplier::Handler(h) => {
+                    let rows = self.item_cap_rows(expr, entry);
+                    let params = layer::init_param_types(self.sigs, *h, &entry.ty_args, &rows);
+                    self.arg_caps(&params)
+                }
+                Supplier::Effect(_) => Row::empty(),
+            };
+            row.extend(&captured);
+        }
         let initialized: Vec<bool> = (0..items.len())
             .map(|i| layer::item_evaluated(program, &entries, items, &insts, i))
             .collect();
@@ -477,12 +500,11 @@ impl BodyInfer<'_> {
     }
 
     /// `row` without the `self` of the handler `def` ([`CapId::SelfOf`]): it ends with the body
-    /// of the operation, the init or the release (`[effect.handler]`). With `fields`, in an
-    /// operation body or the release, also without the sets of its fields (`Bound(i)`,
-    /// [`BodyInfer::field_sets`]): the capabilities they hold belong to a with around the
-    /// handler's, so they are not requirements of the handler, also when they are passed to an
-    /// operation or recorded in a value (#866). In init, `Bound(i)` are the sets of init's
-    /// parameters.
+    /// of the operation, the init or the release (`[effect.handler]`). Also without the sets
+    /// `Bound(i)`: of its fields in an operation body or the release (`fields`,
+    /// [`BodyInfer::field_sets`]), and of the parameters of the init in the init. They are values
+    /// that the handler holds or is given, and those given are captured by the item
+    /// ([`BodyInfer::arg_caps`]).
     ///
     /// The External of the module of the handler is removed too: only the init, the release and
     /// the operation bodies of the handlers of a module remove it, before requires(H) is computed
@@ -496,6 +518,9 @@ impl BodyInfer<'_> {
         })];
         if fields {
             minus.extend(self.field_sets(def));
+        } else {
+            let caps = self.sigs.init_params(def).map_or(0, |p| p.caps);
+            minus.extend((0..caps as u32).map(RowElem::Bound));
         }
         if let DefModule::Source(module) = self.program.defs[def].module
             && let Some(external) = self.program.external_effect(module)
@@ -530,20 +555,38 @@ impl BodyInfer<'_> {
             let ty = self.ctx.resolve(&ty);
             caps_in(&ty, false, &mut out, &mut fn_param_caps);
         }
-        // Capabilities inside a captured function type's parameters keep real capabilities in R
-        // (`[effect.use]`), but exclude quantified sets (`CapId::Quant`, bound by a function type
-        // inside the captured type) and skolems (`CapId::Skolem`, the unknown sets of a quantified
-        // function type the captured value was checked against): neither is a capability.
-        for e in fn_param_caps.elems() {
+        out.extend(&self.without_quantified(&fn_param_caps));
+        out
+    }
+
+    /// captures(H) of an item of a `with`, or of a handler member that is opened (`[type.rules]`):
+    /// the capabilities in the types `params` of the parameters of the init, once its arguments
+    /// are checked.
+    pub(super) fn arg_caps(&mut self, params: &[Ty]) -> Row {
+        let mut out = Row::empty();
+        let mut in_fn_params = Row::empty();
+        for ty in params {
+            let ty = self.ctx.resolve(ty);
+            caps_in(&ty, false, &mut out, &mut in_fn_params);
+        }
+        out.extend(&self.without_quantified(&in_fn_params));
+        out
+    }
+
+    /// `caps`, the capability sets inside the parameters of the function types in the type of a
+    /// value ([`caps_in`]), without those that are not capabilities ([`is_quantified`]).
+    fn without_quantified(&mut self, caps: &Row) -> Row {
+        let mut out = Row::empty();
+        for e in caps.elems() {
             match e {
-                RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)) => {}
+                e if is_quantified(e) => {}
                 RowElem::Var(v) => {
                     let d = self.ctx.new_effect_row_var();
                     self.row_diffs.push(RowDiff {
                         dst: d,
                         src: *v,
                         minus: Vec::new(),
-                        exclude_quant: true,
+                        keep: Keep::NotQuantified,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -617,7 +660,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus: minus.to_vec(),
-                        exclude_quant: false,
+                        keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
                     continue;
@@ -651,7 +694,7 @@ impl BodyInfer<'_> {
                         dst: d,
                         src: *v,
                         minus,
-                        exclude_quant: false,
+                        keep: Keep::All,
                     });
                     out.insert(RowElem::Var(d));
                 }
@@ -801,47 +844,5 @@ impl BodyInfer<'_> {
                 });
             }
         }
-    }
-}
-
-/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
-/// and capability-bound types, and the capabilities in the R of its function types. In R, the
-/// name of an effect is the effect.
-///
-/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
-/// caller can exclude `CapId::Quant` and `CapId::Skolem` while keeping real capabilities.
-/// Quantified sets in `f.uses` are bound by the function type itself and are not added.
-fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
-    match ty {
-        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
-            let target = if in_fn_param {
-                &mut *fn_param_out
-            } else {
-                &mut *out
-            };
-            target.extend(&caps.names_as_effects());
-            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
-        }
-        Ty::Fn(f) => {
-            let target = if in_fn_param {
-                &mut *fn_param_out
-            } else {
-                &mut *out
-            };
-            for c in f.uses.caps() {
-                if !matches!(c.id, CapId::Quant(_)) {
-                    target.insert(RowElem::Cap(c.clone()));
-                }
-            }
-            for p in &f.params {
-                caps_in(p, true, out, fn_param_out);
-            }
-            caps_in(&f.ret, in_fn_param, out, fn_param_out);
-            f.fails
-                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
-            f.uses
-                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
-        }
-        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
     }
 }
