@@ -402,6 +402,21 @@ fn excluded(m: &Module, roots: &[FnId]) -> FxHashSet<TypeId> {
             mark_subtree(core, *elem, &mut out);
         }
     }
+    // A record that is written in place is one object, and a field that is written is stored like
+    // the content of a cell.
+    let mut fields = core.clone();
+    for id in core.types.ids() {
+        let Type::Enum(e, args) = core.ty(id) else {
+            continue;
+        };
+        for variant in &core.enums[*e].variants {
+            for &i in &variant.mutable {
+                let content = fields.types.subst(variant.tys[i], args);
+                mark_subtree(&fields, content, &mut out);
+                out.insert(id);
+            }
+        }
+    }
 
     // A suspending operation may come back to its caller through the one-word resume channel, whether
     // or not an implementation in the module suspends, so its result follows the rule for the result

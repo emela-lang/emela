@@ -575,6 +575,11 @@ pub const OPTION_SOME: usize = 0;
 pub const OPTION_NONE: usize = 1;
 
 impl EnumDef {
+    /// Whether values of the type have a field that is written in place ([`VariantDef::mutable`]).
+    pub fn is_mutable(&self) -> bool {
+        self.variants.iter().any(|v| !v.mutable.is_empty())
+    }
+
     /// Prelude's `enum Option[A] { Some(A), None }`. `a` is `Type::Param(0)`.
     pub fn option(a: TypeId) -> Self {
         EnumDef {
@@ -597,6 +602,11 @@ pub struct VariantDef {
     /// Field types, in `fields` order. Used to build show functions (the stand-in for Show) from
     /// types.
     pub tys: Vec<TypeId>,
+    /// The fields that are written in place (`Builtin::FieldSet`), by index. They were cells before
+    /// `opt::cell_fields`, and only `Builtin::FieldGet` reads them. A value of such a type is one
+    /// object that every reference sees change, so a backend never holds it by value, shares it as
+    /// a constant or takes it apart.
+    pub mutable: Vec<usize>,
 }
 
 impl VariantDef {
@@ -605,6 +615,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Unit,
             tys: Vec::new(),
+            mutable: Vec::new(),
         }
     }
 
@@ -613,6 +624,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Positional(tys.len()),
             tys,
+            mutable: Vec::new(),
         }
     }
 
@@ -622,6 +634,7 @@ impl VariantDef {
             name: name.to_owned(),
             fields: VariantFields::Named(names),
             tys,
+            mutable: Vec::new(),
         }
     }
 }
@@ -912,6 +925,11 @@ impl TypeTable {
     /// The ID of the type if the table has it.
     pub fn get(&self, ty: &Type) -> Option<TypeId> {
         self.ids.get(ty).copied()
+    }
+
+    /// The ID of every type, in order.
+    pub fn ids(&self) -> impl Iterator<Item = TypeId> + use<> {
+        (0..self.types.len() as u32).map(TypeId)
     }
 
     /// Every type, in the order of their IDs.

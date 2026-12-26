@@ -118,13 +118,10 @@ export function $scheduler(functions) {
 
 const $GeneratorPrototype = Object.getPrototypeOf(function* () {}).prototype;
 
-function $isGenerator(x) {
+// Whether a suspending call came back with a generator to go on with. A call that turns out to call a non-suspending
+// function (or fn operation) comes back with its value.
+export function $isGenerator(x) {
   return typeof x === "object" && x !== null && $GeneratorPrototype.isPrototypeOf(x);
-}
-
-// When a suspending call turns out to call a non-suspending function (or fn operation), return its value as is.
-export function* $maybe(result) {
-  return $isGenerator(result) ? yield* result : result;
 }
 
 // Code that will run `run`. It has no generator until it first runs, and none if `run` does not suspend.

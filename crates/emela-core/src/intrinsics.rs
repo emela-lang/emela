@@ -231,6 +231,12 @@ pub enum Builtin {
     CellGet,
     /// Replaces the cell's contents. The value is `()`.
     CellSet,
+    /// The content of the `i`th field of a record, where the field was a cell
+    /// (`opt::cell_fields`). Like [`Builtin::CellGet`], it reads what the field holds now, so it does not
+    /// move across a [`Builtin::FieldSet`]. The type arguments are the record type and the field type.
+    FieldGet(u16),
+    /// Replaces the content of such a field. The value is `()`.
+    FieldSet(u16),
     /// A String shown inside another value: quoted and escaped (spec 10.6). What
     /// [`Builtin::ShowNested`] becomes for a String, and what derived Show uses for a String field.
     ShowString,
@@ -672,6 +678,16 @@ impl Builtin {
                 pure: false,
                 ty_params: 1,
                 ..info(Some("$Cell"), "set", &[Param(0), Param(0)], Unit)
+            },
+            Builtin::FieldGet(_) => BuiltinInfo {
+                pure: false,
+                ty_params: 2,
+                ..info(Some("$Field"), "get", &[Param(0)], Param(1))
+            },
+            Builtin::FieldSet(_) => BuiltinInfo {
+                pure: false,
+                ty_params: 2,
+                ..info(Some("$Field"), "set", &[Param(0), Param(1)], Unit)
             },
             Builtin::ShowString => info(Some("$Show"), "string", &[String], String),
             Builtin::DebugPrint => BuiltinInfo {

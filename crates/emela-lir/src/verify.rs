@@ -28,7 +28,7 @@ use rustc_hash::FxHashSet;
 
 use crate::ir::{
     Callee, CaseKey, Function, LabelId, Module, OnFail, Operand, RuntimeOp, SeqId, Stage, Stmt,
-    SwitchOn, Term, Value, VarId,
+    StmtId, SwitchOn, Term, Value, VarId,
 };
 use crate::repr::{Repr, enum_repr, repr_of, repr_of_subst};
 
@@ -159,6 +159,11 @@ pub fn verify_function(m: &Module, f: &Function) -> Vec<VerifyError> {
         frames: Vec::new(),
         enclosing: Vec::new(),
         states: FxHashSet::default(),
+        tails: if stage >= Stage::StateMachines {
+            crate::opt::tail_suspend::tail_suspensions(m, f)
+        } else {
+            FxHashSet::default()
+        },
     };
     c.function();
     let mut errors = c.errors;
@@ -242,6 +247,8 @@ struct Checker<'a> {
     enclosing: Vec<Encl>,
     /// The states of the suspension edges seen.
     states: FxHashSet<u32>,
+    /// The statements that may suspend without an edge (`opt::tail_suspend`).
+    tails: FxHashSet<StmtId>,
 }
 
 /// Suspension edges whose saved variables miss one that is needed after the value.
@@ -473,7 +480,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let stmt = &f.stmts[s];
-                c.stmt(stmt);
+                c.stmt(s, stmt);
                 if let Some(d) = stmt.dst() {
                     c.define(d);
                 }
@@ -482,7 +489,7 @@ impl Checker<'_> {
         });
     }
 
-    fn stmt(&mut self, s: &Stmt) {
+    fn stmt(&mut self, id: StmtId, s: &Stmt) {
         match s {
             Stmt::Let {
                 dst,
@@ -492,7 +499,7 @@ impl Checker<'_> {
             } => {
                 let expect = self.value(value, *dst);
                 self.on_defect(value, *on_defect);
-                self.on_suspend(value, on_suspend.as_ref());
+                self.on_suspend(id, value, on_suspend.as_ref());
                 match (dst, expect) {
                     (Some(d), Expect::Exactly(Repr::Void)) => self.error(
                         ErrorKind::VoidDestination,
@@ -1331,7 +1338,7 @@ impl Checker<'_> {
     }
 
     /// Checks the suspension edge of a let against its value and the function.
-    fn on_suspend(&mut self, value: &Value, edge: Option<&crate::ir::Suspend>) {
+    fn on_suspend(&mut self, id: StmtId, value: &Value, edge: Option<&crate::ir::Suspend>) {
         let may = crate::heap::suspend::may_suspend(value);
         if let Value::Runtime {
             op: RuntimeOp::Point,
@@ -1361,7 +1368,7 @@ impl Checker<'_> {
             return;
         }
         match (self.f.suspends, may, edge) {
-            (true, true, None) => self.error(
+            (true, true, None) if !self.tails.contains(&id) => self.error(
                 ErrorKind::SuspendEdge,
                 "a value that may suspend has no suspension edge".into(),
             ),

@@ -22,6 +22,7 @@
 //! [`CTy`] is the C type of a value: a scalar by representation, or the struct of a layout.
 
 use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
+use emela_lir::analysis::unpack::{Unpack, unpack};
 use emela_lir::{
     Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
     RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Value, VarId, enum_repr,
@@ -749,10 +750,16 @@ impl<'m> Emitter<'m> {
             show,
             refs,
         ];
-        // Only the box of a value has a size to give (`fin` stays 0, as it is for the shapes the
-        // program makes); every other descriptor keeps the shorter form.
+        // Only the box of a value has a size to give, and holds no reference.
         if key.value_size != 0 {
             init.push(key.value_size.to_string());
+        } else if key.refs.len() < 64 {
+            let bits = key
+                .refs
+                .iter()
+                .rev()
+                .fold(0u64, |b, &r| b << 1 | u64::from(r));
+            init.push(format!("EM_REFS({bits:#x})"));
         }
         self.statics.decl(
             "static const em_desc",
@@ -949,6 +956,12 @@ impl<'m> Emitter<'m> {
                 i += 2;
                 continue;
             }
+            if let Some(run) = unpack(f, &seq.stmts[i..])
+                && self.unpack(cx, &seq.stmts[i..i + run.len], &run)
+            {
+                i += run.len;
+                continue;
+            }
             self.stmt(cx, seq.stmts[i]);
             i += 1;
         }
@@ -1024,6 +1037,39 @@ impl<'m> Emitter<'m> {
         let saved = std::mem::replace(&mut cx.w, aside);
         body(self, cx);
         std::mem::replace(&mut cx.w, saved)
+    }
+
+    /// Emits a run of statements that takes an object apart. Returns false, emitting nothing, if a value
+    /// in it is held by value.
+    fn unpack(&mut self, cx: &mut Cx<'_>, stmts: &[StmtId], run: &Unpack) -> bool {
+        let f = cx.f;
+        let counted =
+            |v: VarId| f.vars[v].repr == Repr::Ref && self.values.index(f.vars[v].ty).is_none();
+        if !counted(run.base) || !run.moved.iter().all(|&(slot, v)| slot < 63 && counted(v)) {
+            return false;
+        }
+        for &s in stmts {
+            if matches!(f.stmts[s], Stmt::Let { .. }) {
+                self.stmt(cx, s);
+            }
+        }
+        let base = var(run.base);
+        let slots = run
+            .moved
+            .iter()
+            .fold(0u64, |bits, (slot, _)| bits | 1 << slot);
+        cx.w.if_begin(&format!("{base}->hdr.u.h.rc == 1"));
+        cx.w.stmt(&call(
+            "em_free_moved",
+            [base.clone(), format!("{slots:#x}")],
+        ));
+        cx.w.else_begin();
+        for &(_, v) in &run.moved {
+            cx.w.stmt(&call("em_dup", [var(v)]));
+        }
+        cx.w.stmt(&call("em_drop", [base]));
+        cx.w.end();
+        true
     }
 
     /// `dst = String.append(a, b)` directly followed by the drop of `a`: the append consumes `a`

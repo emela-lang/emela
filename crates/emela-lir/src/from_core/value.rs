@@ -348,6 +348,15 @@ impl<'s> Lower<'s> {
                 };
                 self.emit(ty, Value::Builtin { op, args })
             }
+            Builtin::FieldGet(_) | Builtin::FieldSet(_) => {
+                // A field keeps its slot for a `()`, as in the constructor.
+                let args = self.slots(args)?;
+                let ty = match op {
+                    Builtin::FieldGet(_) => ty_args[1],
+                    _ => TypeId::UNIT,
+                };
+                self.emit(ty, Value::Builtin { op, args })
+            }
             _ => {
                 let mut ops = Vec::with_capacity(args.len());
                 for a in args {

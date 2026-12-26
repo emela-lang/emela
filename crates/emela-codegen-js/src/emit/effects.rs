@@ -23,7 +23,7 @@ use super::{
 };
 
 /// Whether evaluating `e` may suspend (a suspending call or fiber operation outside lambdas).
-fn may_suspend(e: &Expr) -> bool {
+pub(super) fn may_suspend(e: &Expr) -> bool {
     match e {
         Expr::Lambda { .. } => false,
         Expr::Call { suspends: true, .. } => true,

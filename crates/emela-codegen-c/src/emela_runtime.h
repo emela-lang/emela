@@ -101,7 +101,14 @@ typedef struct em_desc {
   uint32_t value_size;
   /* For EM_KIND_RUNTIME: releases what the object holds. */
   void (*fin)(em_ref);
+  /* `refs` as bits, for `em_free`: bit i is set if slot i holds a reference, and EM_REFS_KNOWN is
+   * set. 0 where nobody wrote them down (`refs` is read then), as for more than 63 slots. */
+  uint64_t ref_bits;
 } em_desc;
+
+#define EM_REFS_KNOWN ((uint64_t)1 << 63)
+/* The end of the initializer of a descriptor without a value or a finalizer. */
+#define EM_REFS(bits) 0, NULL, EM_REFS_KNOWN | (bits)
 
 typedef struct em_hdr {
   union {
@@ -180,6 +187,21 @@ static inline em_ref em_alloc(const em_desc *desc, size_t nslots) {
   }
 #endif
   return em_alloc_slow(desc, nslots);
+}
+
+/* Frees `o`, whose count is 1, after the references in the slots `moved` (bits) were moved out. */
+void em_free_rest(em_ref o, uint64_t moved);
+static inline void em_free_moved(em_ref o, uint64_t moved) {
+#if !defined(EM_ASAN)
+  const em_desc *d = o->hdr.desc;
+  if (d->ref_bits == (EM_REFS_KNOWN | moved) && d->nfields <= EM_BIN_MAX) {
+    o->hdr.u.next = em_bins[d->nfields];
+    em_bins[d->nfields] = o;
+    em_live--;
+    return;
+  }
+#endif
+  em_free_rest(o, moved);
 }
 
 /* ---- Pending defect and failure ---- */
@@ -570,7 +592,15 @@ enum { EM_REPR_VOID = 0, EM_REPR_I32 = 1, EM_REPR_I64 = 2, EM_REPR_F64 = 3, EM_R
 
 typedef em_word (*em_resume_fn)(em_ref frame, em_word in);
 
-em_ref em_frame_new(const em_desc *desc, em_resume_fn resume, int32_t state, size_t nsaved);
+static inline em_ref em_frame_new(const em_desc *desc, em_resume_fn resume, int32_t state,
+                                  size_t nsaved) {
+  em_ref fr = em_alloc(desc, 3 + nsaved);
+  fr->slots[0].fn = (em_fnptr)resume;
+  fr->slots[1].l = 0;
+  fr->slots[1].i = state;
+  fr->slots[2].p = NULL;
+  return fr;
+}
 /* Pushes the frame onto the continuation being captured (as the outermost so far). */
 void em_frame_push(em_ref frame);
 /* Frees a frame whose saved variables were moved out: only the shell, since only the
@@ -614,7 +644,15 @@ extern const em_scheduler *const em_sched;
 em_ref em_kernel_code(em_ref run);
 void em_kernel_run_code(em_ref code);
 void em_kernel_stop(void);
-em_ref em_kernel_launch(em_ref make);
+/* The state of the running launch (`Scheduler.Launch`), or NULL. */
+extern em_ref em_state;
+em_ref em_kernel_first_launch(em_ref make);
+static inline em_ref em_kernel_launch(em_ref make) {
+  em_ref state = em_state;
+  if (state == NULL) return em_kernel_first_launch(make);
+  em_dup(state);
+  return state;
+}
 void em_kernel_enter(em_ref state);
 em_ref em_kernel_capture(em_ref f, int32_t repr);
 em_ref em_kernel_interruption(void);

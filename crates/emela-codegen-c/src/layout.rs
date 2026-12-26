@@ -318,6 +318,21 @@ impl<'m> Values<'m> {
 /// the module documentation).
 fn excluded(m: &Module) -> FxHashSet<TypeId> {
     let mut out = FxHashSet::default();
+    // A record that is written in place is one object, and what is written there is a word, as in a
+    // cell.
+    let mut core = m.core.clone();
+    for id in core.types.ids() {
+        let Type::Enum(e, args) = core.types[id].clone() else {
+            continue;
+        };
+        for v in 0..core.enums[e].variants.len() {
+            for i in core.enums[e].variants[v].mutable.clone() {
+                let ty = core.enums[e].variants[v].tys[i];
+                out.insert(core.types.subst(ty, &args));
+                out.insert(id);
+            }
+        }
+    }
     for (_, f) in m.functions.iter() {
         let var = |v: &Operand, out: &mut FxHashSet<TypeId>| {
             if let Operand::Var(v) = v {

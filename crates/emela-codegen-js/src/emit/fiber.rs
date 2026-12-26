@@ -52,8 +52,7 @@ impl Emitter<'_> {
                     if !suspends {
                         return call;
                     }
-                    self.in_generator();
-                    return format!("(yield* {}({call}))", self.rt("$maybe"));
+                    return self.maybe(&call);
                 }
                 KernelOp::Recast { .. } => return vs,
                 KernelOp::Code => "$code",

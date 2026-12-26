@@ -347,7 +347,10 @@ fn plan(
                     on_defect,
                     on_suspend,
                 } if records => {
-                    if !is_record(m, f, *record, ctor, args) {
+                    // A record that is written in place is one object.
+                    if m.core.enums[ctor.enum_id].is_mutable()
+                        || !is_record(m, f, *record, ctor, args)
+                    {
                         continue;
                     }
                     if on_defect.is_some() || on_suspend.is_some() {

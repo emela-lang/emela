@@ -436,28 +436,31 @@ impl Emitter<'_> {
                 cx.w.assign(&format!("{}->slots[0]", var(d)), &w);
                 return;
             }
-            Builtin::CellGet => {
+            Builtin::CellGet | Builtin::FieldGet(_) => {
+                let at = content_slot(op);
                 if let Some(d) = dst {
                     let r = f.vars[d].repr;
-                    cx.w.assign(&var(d), &format!("{}->{}", a[0], slot(0, r)));
+                    cx.w.assign(&var(d), &format!("{}->{}", a[0], slot(at, r)));
                     if r == Repr::Ref {
                         cx.w.stmt(&call("em_dup", [var(d)]));
                     }
                 }
                 return;
             }
-            Builtin::CellSet => {
+            Builtin::CellSet | Builtin::FieldSet(_) => {
+                let at = content_slot(op);
                 let Some(v) = args.get(1) else { return };
                 match Self::operand_repr(f, v) {
                     Repr::Ref => {
+                        let place = format!("{}->{}", a[0], slot(at, Repr::Ref));
                         cx.w.block(|w| {
-                            w.decl("em_ref", "old", Some(&format!("{}->slots[0].p", a[0])));
-                            w.assign(&format!("{}->slots[0].p", a[0]), &a[1]);
+                            w.decl("em_ref", "old", Some(&place));
+                            w.assign(&place, &a[1]);
                             w.stmt("em_drop(old)");
                         });
                     }
                     Repr::Void => {}
-                    r => cx.w.assign(&format!("{}->{}", a[0], slot(0, r)), &a[1]),
+                    r => cx.w.assign(&format!("{}->{}", a[0], slot(at, r)), &a[1]),
                 }
                 return;
             }
@@ -474,6 +477,14 @@ impl Emitter<'_> {
             }
         };
         Self::assign(cx, dst, &e);
+    }
+}
+
+/// The slot that holds what `op` reads or writes: that of a cell, or that of the field.
+fn content_slot(op: Builtin) -> usize {
+    match op {
+        Builtin::FieldGet(i) | Builtin::FieldSet(i) => usize::from(i),
+        _ => 0,
     }
 }
 

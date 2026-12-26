@@ -108,6 +108,7 @@ mod rc;
 pub mod reuse;
 mod sra;
 pub mod switch;
+pub(crate) mod tail_suspend;
 
 #[cfg(test)]
 use std::cell::RefCell;
@@ -185,6 +186,9 @@ pub struct Stats {
     /// Candidate pairs [`reuse`] left as a drop and an allocation, one per adjacent `drop` and
     /// `Make` of the same constructor whose conditions did not hold.
     pub reuse_deopts: u32,
+    /// Suspension points that push no frame, because the function only returns after them
+    /// ([`tail_suspend`]).
+    pub tail_suspends: u32,
 }
 
 impl Stats {
@@ -214,6 +218,7 @@ impl Stats {
         self.drop_deopts += other.drop_deopts;
         self.reuse += other.reuse;
         self.reuse_deopts += other.reuse_deopts;
+        self.tail_suspends += other.tail_suspends;
     }
 }
 
@@ -292,6 +297,9 @@ pub struct LirRules {
     /// operation that a reachable closure record names stays (referenced, not called), and the
     /// backend emits a stub body for it as before.
     pub prune: bool,
+    /// Suspension points in tail position push no frame at [`run_heap`] ([`tail_suspend`]). On by
+    /// default.
+    pub tail_suspend: bool,
 }
 
 impl LirRules {
@@ -311,6 +319,7 @@ impl LirRules {
             reuse: true,
             switch: true,
             prune: true,
+            tail_suspend: true,
         }
     }
 
@@ -330,6 +339,7 @@ impl LirRules {
             reuse: false,
             switch: false,
             prune: false,
+            tail_suspend: false,
         }
     }
 }
@@ -363,6 +373,7 @@ impl Default for LirRules {
             reuse: false,
             switch: true,
             prune: false,
+            tail_suspend: true,
         }
     }
 }
@@ -557,6 +568,12 @@ pub fn run_heap_with(m: &mut Module, options: Options) -> Stats {
         stats.merge(switch::run(m));
         check(m);
     }
+    // The edges go after switch normalisation, which compares arms with their edges, and before the
+    // passes that key their results by the final statements.
+    if options.rules.tail_suspend {
+        stats.merge(tail_suspend::run(m));
+        check(m);
+    }
     // Drop specialisation runs last: the `rc` cleanup and DCE have cut statements and renumbered
     // the ones that remain, so this is the final set of `Drop`s and the statement IDs the backends
     // see (C3/PR-027, [`drop_spec`]).
@@ -745,6 +762,7 @@ mod tests {
             reuse_deopts: 2,
             switch_cases_merged: 1,
             switch_direct: 1,
+            tail_suspends: 2,
         });
         total.merge(Stats {
             array_loops: 4,
@@ -771,9 +789,11 @@ mod tests {
             reuse_deopts: 1,
             switch_cases_merged: 1,
             switch_direct: 2,
+            tail_suspends: 3,
         });
         total.merge(Stats::default());
         assert_eq!(total.array_loops, 7);
+        assert_eq!(total.tail_suspends, 5);
         assert_eq!(total.array_fills, 3);
         assert_eq!(total.array_loop_deopts, 7);
         assert_eq!(total.sra_tuples, 5);

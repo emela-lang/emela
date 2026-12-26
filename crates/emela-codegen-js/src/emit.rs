@@ -64,6 +64,9 @@ pub(crate) struct Emitter<'m> {
     /// Whether the function being emitted (top level or lambda) is a generator (may suspend,
     /// spec 16.5).
     generator: bool,
+    /// Whether the lambda being emitted is a plain function though it suspends: it returns what its
+    /// calls in return position came back with ([`suspend::suspends_only_at_end`]).
+    hands_on: bool,
     /// JS names of the top-level functions, by `FnId` index ([`function_names`]).
     fn_names: Vec<String>,
 }
@@ -91,6 +94,7 @@ pub(crate) fn emit_module(
         fail_targets: Vec::new(),
         imports: Vec::new(),
         generator: false,
+        hands_on: false,
         fn_names: function_names(m),
     };
 
@@ -308,6 +312,10 @@ pub(crate) fn emit_module(
             js_string(&effects::module_specifier(module))
         );
     }
+    // What a call that may suspend came back with (`Emitter::maybe`).
+    if e.used.contains("$isGenerator") {
+        head.push_str("let $came;\n");
+    }
     head.push('\n');
     head + &e.out
 }
@@ -428,6 +436,17 @@ impl Emitter<'_> {
                 );
                 let es: Vec<&Expr> = args.iter().collect();
                 let mut vs = self.values_in_order(&es);
+                if let Builtin::FieldGet(i) | Builtin::FieldSet(i) = op {
+                    let Type::Enum(record, _) = self.m.ty(ty_args[0]) else {
+                        unreachable!("a field of a value that is not a record");
+                    };
+                    let fields = &self.m.enums[*record].variants[0].fields;
+                    let place = format!("{}{}", vs[0], field_access(fields, usize::from(*i)));
+                    return match vs.get(1) {
+                        Some(value) => format!("({place} = {value}, undefined)"),
+                        None => place,
+                    };
+                }
                 if let Builtin::Dbg | Builtin::Inspect = op {
                     vs.push(self.show_fn(&ty_args[0]));
                 }
@@ -852,8 +871,13 @@ impl Emitter<'_> {
         // failures return to the lambda's caller.
         let loops = std::mem::take(&mut self.loops);
         let fail_targets = std::mem::take(&mut self.fail_targets);
+        let hands_on = suspends && suspend::suspends_only_at_end(self.m, body);
         let generator = std::mem::replace(&mut self.generator, suspends);
-        let s = if suspends {
+        let outer_hands_on = std::mem::replace(&mut self.hands_on, hands_on);
+        let s = if hands_on {
+            let body = self.function_body(body);
+            format!("(({ps}) => {{\n{body}}})")
+        } else if suspends {
             // Arrow functions cannot `yield`, so use a generator function expression.
             let body = self.function_body(body);
             format!("(function* ({ps}) {{\n{body}}})")
@@ -867,6 +891,7 @@ impl Emitter<'_> {
         self.loops = loops;
         self.fail_targets = fail_targets;
         self.generator = generator;
+        self.hands_on = outer_hands_on;
         s
     }
 

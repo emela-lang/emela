@@ -120,7 +120,7 @@ static void em_stat_count(const em_desc *desc) {
  * strings, arrays, evidence tables and host boxes keep malloc and free.
  *
  * There is one bin per slot count from 0 to EM_BIN_MAX, so blocks of 16 to 256 bytes in steps of
- * 8. A bin is LIFO, and blocks are neither split nor merged. em_live counts objects, not blocks,
+ * 8. A bin is LIFO, and blocks are neither split nor merged (`em_new_block` makes them). em_live counts objects, not blocks,
  * and does not change.
  *
  * A block in a bin is still allocated for the address sanitizer, so a read after the release would
@@ -139,12 +139,12 @@ void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
 em_ref em_bins[EM_BIN_MAX + 1];
 
 /* Whether the objects of the descriptor come from a bin. */
-static bool em_binned(const em_desc *d) {
+static inline bool em_binned(const em_desc *d) {
   return (d->kind == EM_KIND_FIELDS || d->kind == EM_KIND_RUNTIME) && d->nfields <= EM_BIN_MAX;
 }
 
 /* Returns the dead block `x` to its bin, or to malloc. */
-static void em_release_block(em_ref x) {
+static inline void em_release_block(em_ref x) {
   const em_desc *d = x->hdr.desc;
   if (em_binned(d)) {
     x->hdr.u.next = em_bins[d->nfields];
@@ -153,6 +153,30 @@ static void em_release_block(em_ref x) {
   } else {
     free(x);
   }
+}
+
+/* A new block for a bin. It is cut off a chunk, so that objects made one after the other lie next to each
+ * other whatever malloc does, and a block costs no header of malloc. A chunk is never given back: its
+ * blocks only move between the bins and the program. The chunks grow, so a small program takes little.
+ * The sanitizer gets a block of its own for each object, to see what is written beyond it. */
+static void *em_new_block(size_t size) {
+#ifdef EM_ASAN
+  return malloc(size);
+#else
+  static char *at = NULL;
+  static size_t left = 0;
+  static size_t chunk = (size_t)32 << 10;
+  if (left < size) {
+    at = malloc(chunk);
+    if (at == NULL) return NULL;
+    left = chunk;
+    if (chunk < (size_t)1 << 20) chunk *= 2;
+  }
+  void *block = at;
+  at += size;
+  left -= size;
+  return block;
+#endif
 }
 
 em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
@@ -175,7 +199,9 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
     em_bins[slots] = o->hdr.u.next;
     EM_UNPOISON(o, slots);
   } else {
-    o = malloc(sizeof(em_hdr) + slots * sizeof(em_word));
+    size_t size = sizeof(em_hdr) + slots * sizeof(em_word);
+    /* A call that disagrees may ask for more than a chunk has. */
+    o = binned ? em_new_block(size) : malloc(size);
     if (o == NULL) em_out_of_memory();
   }
   o->hdr.u.h.rc = 1;
@@ -191,6 +217,9 @@ em_ref em_alloc_slow(const em_desc *desc, size_t nslots) {
 void em_free(em_ref o) {
   em_ref stack = NULL;
   em_ref x = o;
+  /* Counted here and not in `em_live`, which any write through a pointer could change as far as the
+   * compiler knows. A finalizer may free too. */
+  int64_t freed = 0;
   for (;;) {
     const em_desc *d = x->hdr.desc;
 #define EM_RELEASE_CHILD(c)                                           \
@@ -203,6 +232,13 @@ void em_free(em_ref o) {
   } while (0)
     switch (d->kind) {
       case EM_KIND_FIELDS: {
+        uint64_t bits = d->ref_bits;
+        if (bits != 0) {
+          for (bits &= ~EM_REFS_KNOWN; bits != 0; bits &= bits - 1) {
+            EM_RELEASE_CHILD(x->slots[__builtin_ctzll(bits)].p);
+          }
+          break;
+        }
         const uint8_t *refs = d->refs;
         uint32_t n = d->nfields;
         for (uint32_t i = 0; i < n; i++) {
@@ -229,11 +265,17 @@ void em_free(em_ref o) {
     }
 #undef EM_RELEASE_CHILD
     em_release_block(x);
-    em_live--;
-    if (stack == NULL) return;
+    freed++;
+    if (stack == NULL) break;
     x = stack;
     stack = x->hdr.u.next;
   }
+  em_live -= freed;
+}
+
+void em_free_rest(em_ref o, uint64_t moved) {
+  for (; moved != 0; moved &= moved - 1) o->slots[__builtin_ctzll(moved)].p = NULL;
+  em_free(o);
 }
 
 /* Drop specialisation (C3/PR-027): the block of a value whose payload holds no reference and has
@@ -249,17 +291,17 @@ static const uint8_t em_refs_cons_val[2] = {0, 1};
 static const uint8_t em_refs_one[1] = {1};
 
 const em_desc em_desc_string = {EM_KIND_STRING, 0, 0, -1, "String", NULL, em_refs_none};
-const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val};
-const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref};
-const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none};
-const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none};
-const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one};
+const em_desc em_desc_cons_val = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_val, EM_REFS(2)};
+const em_desc em_desc_cons_ref = {EM_KIND_FIELDS, 2, 0, -1, "cons", NULL, em_refs_cons_ref, EM_REFS(3)};
+const em_desc em_desc_box_val = {EM_KIND_FIELDS, 1, 0, -1, "box", NULL, em_refs_none, EM_REFS(0)};
+const em_desc em_desc_cell_val = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_none, EM_REFS(0)};
+const em_desc em_desc_cell_ref = {EM_KIND_FIELDS, 1, 0, -1, "cell", NULL, em_refs_one, EM_REFS(1)};
 static const em_desc em_desc_evidence = {EM_KIND_EVIDENCE, 0, 0, -1, "evidence", NULL,
                                          em_refs_none};
 static const em_desc em_desc_host = {EM_KIND_HOST, 1, 0, -1, "host", NULL, em_refs_none};
 /* Prelude's Option as the builtins make it (`Some` is 0, `None` is 1). */
-static const em_desc em_desc_some_val = {EM_KIND_FIELDS, 1, 0, -1, "Some", NULL, em_refs_none};
-static const em_desc em_desc_some_ref = {EM_KIND_FIELDS, 1, 0, -1, "Some", NULL, em_refs_one};
+static const em_desc em_desc_some_val = {EM_KIND_FIELDS, 1, 0, -1, "Some", NULL, em_refs_none, EM_REFS(0)};
+static const em_desc em_desc_some_ref = {EM_KIND_FIELDS, 1, 0, -1, "Some", NULL, em_refs_one, EM_REFS(1)};
 static const em_desc em_desc_none = {EM_KIND_FIELDS, 0, 1, -1, "None", NULL, em_refs_none};
 static em_hdr em_none_obj = EM_STATIC_HDR(&em_desc_none);
 #define EM_NONE ((em_ref)&em_none_obj)
@@ -1805,15 +1847,6 @@ static em_word em_call0(em_ref f, int32_t repr) {
 bool em_suspending = false;
 static em_ref em_susp_head = NULL, em_susp_tail = NULL;
 
-em_ref em_frame_new(const em_desc *desc, em_resume_fn resume, int32_t state, size_t nsaved) {
-  em_ref fr = em_alloc(desc, 3 + nsaved);
-  fr->slots[0].fn = (em_fnptr)resume;
-  fr->slots[1].l = 0;
-  fr->slots[1].i = state;
-  fr->slots[2].p = NULL;
-  return fr;
-}
-
 void em_frame_push(em_ref fr) {
   fr->slots[2].p = NULL;
   if (em_susp_tail == NULL) {
@@ -1844,7 +1877,7 @@ static em_ref em_take_suspension(em_ref rest) {
 /* Code: slot 0 the function that starts it, or NULL once it began; slot 1 the frames where it
  * stopped, or NULL. */
 static const uint8_t em_refs_code[2] = {1, 1};
-static const em_desc em_desc_code = {EM_KIND_FIELDS, 2, 0, -1, "Code", NULL, em_refs_code, 0, NULL};
+static const em_desc em_desc_code = {EM_KIND_FIELDS, 2, 0, -1, "Code", NULL, em_refs_code, EM_REFS(3)};
 
 em_ref em_kernel_code(em_ref run) {
   em_ref code = em_alloc(&em_desc_code, 2);
@@ -1882,11 +1915,10 @@ void em_kernel_stop(void) {
   em_susp_head = em_susp_tail = NULL;
 }
 
-/* The state of the running launch (`Scheduler.Launch`), or NULL. */
-static em_ref em_state = NULL;
+em_ref em_state = NULL;
 
-em_ref em_kernel_launch(em_ref make) {
-  if (em_state == NULL) em_state = em_call0(make, EM_REPR_REF).p;
+em_ref em_kernel_first_launch(em_ref make) {
+  em_state = em_call0(make, EM_REPR_REF).p;
   em_dup(em_state);
   return em_state;
 }
@@ -1915,12 +1947,12 @@ enum { EM_CAUSE_FAIL = 0, EM_CAUSE_DIE = 1, EM_CAUSE_INTERRUPT = 2 };
 
 static const uint8_t em_refs_cause[2] = {0, 1};
 static const em_desc em_desc_cause = {EM_KIND_FIELDS, 2, 0, -1, "Cause", NULL, em_refs_cause,
-                                      0, NULL};
+                                      EM_REFS(2)};
 /* `Exit`: `Success(A)` is 0, `Failure(Cause[E])` is 1. */
 static const em_desc em_desc_success_val = {EM_KIND_FIELDS, 1, 0, -1, "Success", NULL,
-                                            em_refs_none, 0, NULL};
+                                            em_refs_none, EM_REFS(0)};
 static const em_desc em_desc_success_ref = {EM_KIND_FIELDS, 1, 0, -1, "Success", NULL,
-                                            em_refs_one, 0, NULL};
+                                            em_refs_one, EM_REFS(1)};
 static const em_desc em_desc_failure = {EM_KIND_FIELDS, 1, 1, -1, "Failure", NULL, em_refs_one,
                                         0, NULL};
 
@@ -2088,9 +2120,9 @@ static em_ref em_captured(int32_t repr, em_input in) {
 static const uint8_t em_refs_frame_val[4] = {0, 0, 1, 0};
 static const uint8_t em_refs_frame_ref[4] = {0, 0, 1, 1};
 static const em_desc em_desc_frame_val = {EM_KIND_FIELDS, 4, 0, -1, "frame", NULL,
-                                          em_refs_frame_val, 0, NULL};
+                                          em_refs_frame_val, EM_REFS(4)};
 static const em_desc em_desc_frame_ref = {EM_KIND_FIELDS, 4, 0, -1, "frame", NULL,
-                                          em_refs_frame_ref, 0, NULL};
+                                          em_refs_frame_ref, EM_REFS(12)};
 
 static em_word em_capture_resume(em_ref fr, em_word in) {
   int32_t repr = fr->slots[3].i;

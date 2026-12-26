@@ -263,18 +263,31 @@ impl RuntimeCall {
         for (arg, f) in args[first..].iter_mut().zip(self.fns) {
             let Some(ev) = f.ev else { continue };
             let args = f.params.iter().copied().map(Expr::Var);
-            let wrapped = Expr::Lambda {
-                params: f.params.clone(),
-                ty: f.wrapped_ty,
-                body: Box::new(Expr::Call {
-                    callee: Callee::Indirect(Box::new(Expr::Var(f.f))),
-                    args: args.chain([ev]).collect(),
-                    fails: f.call.fails,
-                    suspends: f.call.suspends,
-                }),
+            let call = Expr::Call {
+                callee: Callee::Indirect(Box::new(Expr::Var(f.f))),
+                args: args.chain([ev]).collect(),
+                fails: f.call.fails,
                 suspends: f.call.suspends,
             };
-            lets.push((f.f, std::mem::replace(arg, wrapped)));
+            let value = std::mem::replace(arg, Expr::Lit(Lit::Unit));
+            // Making a function value does nothing else, so it can wait until the wrapper runs. Then
+            // the reductions join the two, and the runtime gets one function value instead of two.
+            let body = if let Expr::Lambda { .. } | Expr::Fn { .. } = value {
+                Expr::Let {
+                    var: f.f,
+                    value: Box::new(value),
+                    body: Box::new(call),
+                }
+            } else {
+                lets.push((f.f, value));
+                call
+            };
+            *arg = Expr::Lambda {
+                params: f.params,
+                ty: f.wrapped_ty,
+                body: Box::new(body),
+                suspends: f.call.suspends,
+            };
         }
         let op = Expr::Fiber { op: self.op, args };
         lets.into_iter()

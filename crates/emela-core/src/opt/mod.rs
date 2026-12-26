@@ -249,6 +249,7 @@ use rustc_hash::FxHashMap;
 use crate::ir::{Expr, FnId, Lit, Module};
 
 pub mod analysis;
+pub mod cell_fields;
 pub mod ceval;
 pub mod elementwise;
 pub mod fusion;
@@ -494,6 +495,8 @@ pub struct Stats {
     /// Closed pure expressions replaced by their value computed at compile time, and the bindings
     /// whose evaluated value was no longer read ([`ceval`]).
     pub ceval: u32,
+    /// Fields of records whose cell became the field itself ([`cell_fields`]).
+    pub cell_fields: u32,
     /// `Array.map(Array.map(a, f), g)` rewritten to `Array.map(a, λx. g(f x))`: one traversal and
     /// no intermediate array (D4/PR-031).
     pub array_map_map: u32,
@@ -580,6 +583,7 @@ impl Stats {
         self.map_filter += other.map_filter;
         self.forward += other.forward;
         self.ceval += other.ceval;
+        self.cell_fields += other.cell_fields;
         self.array_map_map += other.array_map_map;
         self.array_fold_map += other.array_fold_map;
         self.array_filter += other.array_filter;
@@ -629,6 +633,7 @@ impl Stats {
             && self.map_filter == 0
             && self.forward == 0
             && self.ceval == 0
+            && self.cell_fields == 0
             && self.array_map_map == 0
             && self.array_fold_map == 0
             && self.array_filter == 0
@@ -810,8 +815,9 @@ pub fn run_with(m: &mut Module, core_fns: &CoreFns, options: Options) -> Stats {
 /// "After monomorphisation" section.
 ///
 /// The group [`elementwise`] follows δ, which has copied the operations of a library into the
-/// function that chains them. The compile-time evaluation is last, so it also evaluates what the
-/// group leaves closed.
+/// function that chains them. The compile-time evaluation follows, so it also evaluates what the
+/// group leaves closed. [`cell_fields`] is last: no pass of the Core IR knows a field that is
+/// written.
 pub(crate) fn after_monomorphization(
     m: &mut Module,
     core_fns: &CoreFns,
@@ -834,6 +840,8 @@ pub(crate) fn after_monomorphization(
     stats.merge(elementwise::run(m, options));
     check(m);
     stats.ceval += ceval::ceval(m);
+    check(m);
+    stats.cell_fields += cell_fields::cell_fields(m);
     check(m);
     stats
 }

@@ -132,6 +132,9 @@ pub(crate) fn runtime_name(op: Builtin) -> &'static str {
         Builtin::DebugPrint => "$debugPrint",
         Builtin::AssertFail => "$assertDefect",
         Builtin::ShowNested => unreachable!("monomorphization replaces Rootstock.Repr.show_nested"),
+        Builtin::FieldGet(_) | Builtin::FieldSet(_) => {
+            unreachable!("a field is read and written in place")
+        }
         Builtin::ArrayStoreUnchecked => unreachable!("only the low IR has an unchecked store"),
     }
 }

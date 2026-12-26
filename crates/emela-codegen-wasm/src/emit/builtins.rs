@@ -957,7 +957,8 @@ impl<'m> Builder<'m> {
                     self.store_slot(cx, ins, d, 0, &Operand::Const(Const::Unit));
                 }
             }
-            CellGet => {
+            CellGet | FieldGet(_) => {
+                let at = content_offset(op);
                 if let Some(d) = dst {
                     let base = match &args[0] {
                         Operand::Var(v) => *v,
@@ -969,13 +970,13 @@ impl<'m> Builder<'m> {
                     ins.local_get(cx.local(base));
                     match cx.f.vars[d].repr {
                         Repr::I32 | Repr::Ref => {
-                            ins.i32_load(mem(HDR, 4));
+                            ins.i32_load(mem(at, 4));
                         }
                         Repr::I64 => {
-                            ins.i64_load(mem(HDR, 8));
+                            ins.i64_load(mem(at, 8));
                         }
                         Repr::F64 => {
-                            ins.f64_load(mem(HDR, 8));
+                            ins.f64_load(mem(at, 8));
                         }
                         Repr::Void => {}
                     }
@@ -989,7 +990,8 @@ impl<'m> Builder<'m> {
                     }
                 }
             }
-            CellSet => {
+            CellSet | FieldSet(_) => {
+                let at = content_offset(op);
                 let base = match &args[0] {
                     Operand::Var(v) => *v,
                     _ => {
@@ -1002,15 +1004,15 @@ impl<'m> Builder<'m> {
                         // The cell takes the reference to the new value, and gives up the old one.
                         let old = cx.scratch(Repr::Ref, 0);
                         ins.local_get(cx.local(base));
-                        ins.i32_load(mem(HDR, 4));
+                        ins.i32_load(mem(at, 4));
                         ins.local_set(old);
-                        self.store_slot(cx, ins, base, 0, &args[1]);
+                        self.store_slot(cx, ins, base, content_slot(op), &args[1]);
                         ins.local_get(old);
                         let drop = self.rt("drop");
                         ins.call(drop);
                     }
                     Repr::Void => {}
-                    _ => self.store_slot(cx, ins, base, 0, &args[1]),
+                    _ => self.store_slot(cx, ins, base, content_slot(op), &args[1]),
                 }
             }
             other => {
@@ -1343,4 +1345,16 @@ impl<'m> Builder<'m> {
         ins.call(f);
         self.assign(cx, ins, dst, Repr::I64);
     }
+}
+
+/// The slot that holds what `op` reads or writes: that of a cell, or that of the field.
+fn content_slot(op: Builtin) -> usize {
+    match op {
+        Builtin::FieldGet(i) | Builtin::FieldSet(i) => usize::from(i),
+        _ => 0,
+    }
+}
+
+fn content_offset(op: Builtin) -> u32 {
+    HDR + content_slot(op) as u32 * 8
 }

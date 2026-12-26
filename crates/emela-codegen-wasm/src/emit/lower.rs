@@ -4,6 +4,7 @@
 //! which the state machines of `suspend` lower values with too, stays in the parent.
 
 use super::*;
+use emela_lir::analysis::unpack::{Unpack, unpack};
 
 /// Below this many cases, the chain of comparing `if`s is shorter than the nested blocks and the
 /// dispatch of a table.
@@ -36,11 +37,57 @@ impl Builder<'_> {
         yield_dst: Option<VarId>,
     ) {
         let stmts = cx.f.seqs[id].stmts.clone();
-        for s in stmts {
-            self.stmt(cx, ins, s);
+        let mut i = 0;
+        while i < stmts.len() {
+            if let Some(run) = self.unpacking(cx, &stmts[i..]) {
+                for &s in &stmts[i..i + run.len] {
+                    if matches!(cx.f.stmts[s], Stmt::Let { .. }) {
+                        self.stmt(cx, ins, s);
+                    }
+                }
+                self.unpack(cx, ins, &run);
+                i += run.len;
+                continue;
+            }
+            self.stmt(cx, ins, stmts[i]);
+            i += 1;
         }
         let term = cx.f.seqs[id].term.clone();
         self.term(cx, ins, &term, yield_dst);
+    }
+
+    /// The run of statements at the start of `stmts` that takes an object apart, if every value of it
+    /// that is counted is a reference.
+    pub(super) fn unpacking(&self, cx: &FnCtx, stmts: &[StmtId]) -> Option<Unpack> {
+        let run = unpack(cx.f, stmts)?;
+        let counted = |v: VarId| cx.f.vars[v].repr == Repr::Ref && cx.aggregate(v).is_none();
+        (counted(run.base) && run.moved.iter().all(|&(_, v)| counted(v))).then_some(run)
+    }
+
+    /// What the dups and the drop of the run do, after its fields were read.
+    pub(super) fn unpack(&mut self, cx: &FnCtx, ins: &mut InstructionSink, run: &Unpack) {
+        let (dup, drop, free) = (self.rt("dup"), self.rt("drop"), self.rt("free"));
+        let base = cx.local(run.base);
+        ins.local_get(base);
+        ins.i32_load(mem(0, 4));
+        ins.i32_const(1);
+        ins.i32_eq();
+        ins.if_(BlockType::Empty);
+        for &(slot, _) in &run.moved {
+            ins.local_get(base);
+            ins.i32_const(0);
+            ins.i32_store(mem(HDR + slot as u32 * 8, 4));
+        }
+        ins.local_get(base);
+        ins.call(free);
+        ins.else_();
+        for &(_, v) in &run.moved {
+            ins.local_get(cx.local(v));
+            ins.call(dup);
+        }
+        ins.local_get(base);
+        ins.call(drop);
+        ins.end();
     }
 
     pub(super) fn term(
