@@ -155,7 +155,7 @@ fn is_ready(steps: Int, step: fn(Int) -> Int) -> Bool uses { Async, State[Bool],
 
 fn wait_for_a_task[A](wait: fn() -> A fails {} uses { Async, State[Bool] }) -> A uses { Async } {
   (answer, _) = State.run(False, || {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       waiting = tasks.start(wait)
       tasks.start(|| {
         ready <- State[Bool]
