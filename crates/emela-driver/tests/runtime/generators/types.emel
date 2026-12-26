@@ -1,5 +1,5 @@
 # The types of a generator are known where its body has been checked: what `for` binds and what
-# `next` returns, from what the body yields; the input of a `yield`, from the uses clause first
+# `next` returns, from what the body gives; the input of a `give`, from the type of the capability first
 # (`[api.std.generator]`, `[fn.for]`).
 import Std.Exit.{Exit}
 import Std.Generator.{Done, Generator, Yield, Yielded}
@@ -8,51 +8,51 @@ import Std.Task.{Tasks}
 
 type Item(id: Int, name: String)
 
-fn items() -> () uses { Yield[Item, ()] } {
-  yield Item(id: 1, name: "a")
-  yield Item(id: 2, name: "b")
+fn items(out: use Yield[Item, ()]) -> () uses {} {
+  out.give(Item(id: 1, name: "a"))
+  out.give(Item(id: 2, name: "b"))
 }
 
 ## No uses clause: R is inferred.
-fn inferred() {
-  yield Item(id: 3, name: "c")
+fn inferred(out: use Yield[Item, ()]) {
+  out.give(Item(id: 3, name: "c"))
   ()
 }
 
-fn each(xs: List[Int]) {
+fn each(out: use Yield[Item, ()], xs: List[Int]) {
   List.each(xs, |x| {
-    yield Item(id: x, name: "each")
+    out.give(Item(id: x, name: "each"))
     ()
   })
 }
 
-fn emit(x: Int) -> () uses { Yield[Item, ()] } { yield Item(id: x, name: "emit") }
+fn emit(out: use Yield[Item, ()], x: Int) -> () uses {} { out.give(Item(id: x, name: "emit")) }
 
-## The value of the `yield` is discarded: its type is in the uses clause.
-fn discards() -> () uses { Yield[Int, String] } {
-  yield 1
+## The value of the `give` is discarded: its type is in the type of the capability.
+fn discards(out: use Yield[Int, String]) -> () uses {} {
+  out.give(1)
   ()
 }
 
 ## The value is only shown, which does not decide its type.
-fn shows() -> String uses { Yield[String, String] } {
-  leaf = yield "first"
-  other = yield "got #{leaf}"
+fn shows(out: use Yield[String, String]) -> String uses {} {
+  leaf = out.give("first")
+  other = out.give("got #{leaf}")
   "#{leaf} #{other}"
 }
 
 ## A field of the input is read.
-fn reads() -> Int uses { Yield[Int, Item], Io } {
-  item = yield 1
-  again = Exit.attempt(|| (yield item.id).id)
+fn reads(out: use Yield[Int, Item]) -> Int uses { Io } {
+  item = out.give(1)
+  again = Exit.attempt(|| (out.give(item.id)).id)
   dbg(again)
   item.id
 }
 
-## A closure without a written type that yields inside a function with a uses clause.
-fn closure() -> () uses { Yield[Int, String] } {
+## A closure without a written type that captures the capability.
+fn closure(out: use Yield[Int, String]) -> () uses {} {
   f = |n: Int| {
-    yield n
+    out.give(n)
     ()
   }
   f(1)
@@ -60,10 +60,10 @@ fn closure() -> () uses { Yield[Int, String] } {
 }
 
 ## Inside a task.
-fn in_task() -> () uses { Yield[Int, String], Io } {
+fn in_task(out: use Yield[Int, String]) -> () uses { Io } {
   with tasks = Tasks {
     t = tasks.start(|| {
-      s = yield 1
+      s = out.give(1)
       s.length()
     })
     dbg(t.join())
@@ -72,68 +72,67 @@ fn in_task() -> () uses { Yield[Int, String], Io } {
 }
 
 fn main() {
-  for item <- items() { dbg(item.id) }
-  for item <- inferred() { dbg(item.name) }
+  for item <- items { dbg(item.id) }
+  for item <- inferred { dbg(item.name) }
   # `break` is Never, so it can stand where a value of any type is expected.
-  for item <- items() {
+  for item <- items {
     name = if item.id == 1 { item.name } else { break }
     dbg(name)
   }
-  for item <- each([4, 5]) { dbg(item.id) }
-  for item <- List.each([6, 7], emit) { dbg(item.id) }
-  for item <- { yield Item(id: 8, name: "h") } { dbg(item.name) }
+  for item <- |o| each(o, [4, 5]) { dbg(item.id) }
+  for item <- |o| List.each([6, 7], |x| emit(o, x)) { dbg(item.id) }
+  for item <- |out| out.give(Item(id: 8, name: "h")) { dbg(item.name) }
   # A `for` in the sequence, and a sequence that a function of std changes.
-  for id <- {
-    for item <- items() { yield item.id * 10 }
+  for id <- |out| {
+    for item <- items { out.give(item.id * 10) }
   } { dbg(id.to_string()) }
-  for item <- Seq.filter(|| items(), |item| item.id > 1) { dbg(item.name) }
-  dbg(Seq.to_list(|| Seq.map(|| items(), |item| item.name)))
+  for item <- Seq.filter(items, |item| item.id > 1) { dbg(item.name) }
+  dbg(Seq.to_list(Seq.map(items, |item| item.name)))
   # A closure that yields for another generator.
-  for item <- {
-    inner = || {
-      yield "inner"
+  for item <- |out| {
+    for s <- |inner| {
+      inner.give("inner")
       ()
-    }
-    for s <- inner() { dbg(s.length()) }
-    yield Item(id: 9, name: "outer")
+    } { dbg(s.length()) }
+    out.give(Item(id: 9, name: "outer"))
   } { dbg(item.id) }
-  with g = Generator(|_: ()| items()) {
+  with g = Generator(|out, _: ()| items(out)) {
     g.next(()) match {
       Yielded(item) -> dbg(item.id)
       Done(_)       -> dbg(0)
     }
     ()
   }
-  with g = Generator(|_: String| discards()) {
+  with g = Generator(|out, _: String| discards(out)) {
     dbg(g.next("a"))
     dbg(g.next("b"))
     ()
   }
-  with g = Generator(|_: String| shows()) {
+  with g = Generator(|out, _: String| shows(out)) {
     dbg(g.next("a"))
     dbg(g.next("b"))
     dbg(g.next("c"))
     ()
   }
-  with g = Generator(|_: Item| reads()) {
+  with g = Generator(|out, _: Item| reads(out)) {
     dbg(g.next(Item(id: 0, name: "")))
     dbg(g.next(Item(id: 10, name: "")))
     dbg(g.next(Item(id: 11, name: "")))
     ()
   }
-  with g = Generator(|_: String| closure()) {
+  with g = Generator(|out, _: String| closure(out)) {
     dbg(g.next("a"))
     dbg(g.next("b"))
     ()
   }
-  with g = Generator(|_: String| in_task()) {
+  with g = Generator(|out, _: String| in_task(out)) {
     dbg(g.next("a"))
     dbg(g.next("four"))
     ()
   }
-  # No type is written: the value of the `yield` is used, and `next` gives the input.
-  with g = Generator(|_| {
-    x = yield 1
+  # No type is written: the value of the `give` is used, and `next` gives the input.
+  with g = Generator(|out, _| {
+    x = out.give(1)
     dbg(x)
   }) {
     dbg(g.next("a"))

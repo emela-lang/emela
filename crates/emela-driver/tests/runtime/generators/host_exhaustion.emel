@@ -17,10 +17,10 @@ fn main() {
       q.take() escape { QueueClosed -> 0 }
       ()
     })
-    with g = Generator(|_: ()| {
+    with g = Generator(|out, _: ()| {
       h <- Host
       h.ask()
-      yield 1
+      out.give(1)
     }) {
       _ = g.next(())
       ()

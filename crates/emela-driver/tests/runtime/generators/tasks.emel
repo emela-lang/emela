@@ -21,25 +21,25 @@ effect Named { fn name() -> String }
 # Two tasks and the body yield. The values are in the order in which they were yielded, and each
 # `yield` gets the input of the `next` after the one that returned its value.
 fn order() -> () uses { Clock, Async, Io } {
-  with g = Generator(|first: String| {
+  with g = Generator(|out, first: String| {
     with tasks = Tasks {
       c <- Clock
       a = tasks.start(|| {
-        x = yield "a1"
+        x = out.give("a1")
         dbg("a1 got #{x}")
-        y = yield "a2"
+        y = out.give("a2")
         dbg("a2 got #{y}")
         ()
       })
       b = tasks.start(|| {
-        x = yield "b1"
+        x = out.give("b1")
         dbg("b1 got #{x}")
         c.sleep(20)
-        y = yield "b2"
+        y = out.give("b2")
         dbg("b2 got #{y}")
         ()
       })
-      z = yield "body #{first}"
+      z = out.give("body #{first}")
       dbg("body got #{z}")
       a.join()
       b.join()
@@ -62,7 +62,7 @@ fn order() -> () uses { Clock, Async, Io } {
 
 # A task that does not yield goes on while the generator is stopped.
 fn beside() -> () uses { Clock, Async, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with tasks = Tasks {
       c <- Clock
       t = tasks.start(|| {
@@ -70,7 +70,7 @@ fn beside() -> () uses { Clock, Async, Io } {
         dbg("beside")
         ()
       })
-      yield 1
+      out.give(1)
       dbg("after")
       t.join()
     }
@@ -85,12 +85,12 @@ fn beside() -> () uses { Clock, Async, Io } {
 
 # The calls wait in the order in which they were made.
 fn callers() -> () uses { Clock, Async, Io } {
-  with g = Generator(|_: Int| {
+  with g = Generator(|out, _: Int| {
     c <- Clock
     c.sleep(5)
-    x = yield "one"
+    x = out.give("one")
     c.sleep(5)
-    y = yield "two"
+    y = out.give("two")
     c.sleep(5)
     (x, y)
   }) {
@@ -109,13 +109,13 @@ fn callers() -> () uses { Clock, Async, Io } {
 
 # A task yields while two calls wait.
 fn callers_and_tasks() -> () uses { Clock, Async, Io } {
-  with g = Generator(|_: Int| {
+  with g = Generator(|out, _: Int| {
     with tasks = Tasks {
       c <- Clock
       [1, 2, 3].map(
         |i| tasks.start(|| {
           c.sleep(5)
-          x = yield i
+          x = out.give(i)
           dbg("task #{i} got #{x}")
           ()
         }),
@@ -136,8 +136,8 @@ fn callers_and_tasks() -> () uses { Clock, Async, Io } {
 
 # `next` after the end gives the same result.
 fn ended() -> () uses { Io } {
-  with g = Generator(|n: Int| {
-    m = yield n
+  with g = Generator(|out, n: Int| {
+    m = out.give(n)
     m + 1
   }) {
     dbg(g.next(1))
@@ -145,8 +145,8 @@ fn ended() -> () uses { Io } {
     dbg(g.next(3))
     ()
   }
-  with g = Generator(|n: Int| {
-    m = yield n
+  with g = Generator(|out, n: Int| {
+    m = out.give(n)
     if m == 2 { fail Bad(n: m) }
     m
   }) {
@@ -165,11 +165,11 @@ fn ended() -> () uses { Io } {
 
 # A `next` that is interrupted does not stop the body: its value goes to the next call.
 fn interrupted() -> () uses { Clock, Async, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     c <- Clock
     with Res("in") {
       c.sleep(30)
-      yield 1
+      out.give(1)
       c.sleep(1000)
     }
   }) {
@@ -184,7 +184,7 @@ fn interrupted() -> () uses { Clock, Async, Io } {
 # and the task that called `next`, so the main task closes the group in between.
 fn given_before_interrupted() -> () uses { Async, Io } {
   with go = Queue(capacity: 2), wake = Queue(capacity: 1), back = Queue(capacity: 1) {
-    with g = Generator(|_: ()| gives(go)) {
+    with g = Generator(|out, _: ()| gives(out, go)) {
       with tasks = Tasks {
         tasks.start(|| {
           dbg(g.next(()))
@@ -208,11 +208,11 @@ fn given_before_interrupted() -> () uses { Async, Io } {
   }
 }
 
-fn gives(go: use Queue[()]) -> () uses { Yield[Int, ()] } {
+fn gives(out: use Yield[Int, ()], go: use Queue[()]) -> () uses {} {
   with tasks = Tasks {
     tasks.start(|| {
       go.take() escape { QueueClosed -> () }
-      yield 1
+      out.give(1)
     }).join()
   }
 }
@@ -220,12 +220,12 @@ fn gives(go: use Queue[()]) -> () uses { Yield[Int, ()] } {
 # After an interrupted `next`, the next call returns the value of the code that went on, and its
 # input has no `yield` to go to: it is discarded.
 fn discarded_after_interruption() -> () uses { Clock, Async, Io } {
-  with g = Generator(|first: String| {
+  with g = Generator(|out, first: String| {
     c <- Clock
     c.sleep(20)
-    x = yield "first #{first}"
+    x = out.give("first #{first}")
     c.sleep(20)
-    y = yield "second #{x}"
+    y = out.give("second #{x}")
     c.sleep(20)
     "end #{y}"
   }) {
@@ -245,15 +245,15 @@ fn discarded_after_interruption() -> () uses { Clock, Async, Io } {
 # The task whose value was returned last is interrupted while it is stopped: the input of the next
 # `next` is discarded.
 fn stopped_task_ends() -> () uses { Clock, Async, Io } {
-  with g = Generator(|_: String| {
+  with g = Generator(|out, _: String| {
     c <- Clock
     r = Task.timeout(10, || {
-      x = yield "from the task"
+      x = out.give("from the task")
       dbg("never #{x}")
       ()
     })
     c.sleep(20)
-    z = yield "after #{r}"
+    z = out.give("after #{r}")
     "end #{z}"
   }) {
     c <- Clock
@@ -267,11 +267,11 @@ fn stopped_task_ends() -> () uses { Clock, Async, Io } {
 
 # Closing interrupts the body and its tasks, whether they are stopped at a `yield` or run.
 fn closed() -> () uses { Clock, Async, Io } {
-  for x <- {
+  for x <- |out| {
     with tasks = Tasks, Res("body") {
       c <- Clock
       tasks.start(|| {
-        with Res("stopped task") { yield 1 }
+        with Res("stopped task") { out.give(1) }
       })
       tasks.start(|| {
         with Res("running task") { c.sleep(1000) }
@@ -286,7 +286,7 @@ fn closed() -> () uses { Clock, Async, Io } {
 
 # A task fails while the code of an inner generator is stopped: the scope outside unwinds when the
 # outer generator continues.
-fn inner_stopped() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
+fn inner_stopped(out: use Yield[Int, ()]) -> () fails Bad uses { Clock, Async, Io } {
   with tasks = Tasks, Res("scope") {
     c <- Clock
     tasks.start(|| {
@@ -294,16 +294,16 @@ fn inner_stopped() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
       fail Bad(n: 7)
       ()
     })
-    for _ <- {
+    for _ <- |out| {
       with Res("inner") {
-        yield 1
-        yield 2
+        out.give(1)
+        out.give(2)
       }
     } {
-      yield 5
+      out.give(5)
     }
-    for _ <- {
-      with Res("unreached") { yield 3 }
+    for _ <- |out| {
+      with Res("unreached") { out.give(3) }
     } { () }
   }
 }
@@ -321,7 +321,7 @@ fn main() {
     stopped_task_ends()
     closed()
     r = {
-      for x <- inner_stopped() {
+      for x <- inner_stopped {
         dbg(x)
         c <- Clock
         c.sleep(20)

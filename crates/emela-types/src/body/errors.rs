@@ -36,6 +36,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, IoSource, LayerArg};
@@ -697,7 +698,8 @@ impl BodyInfer<'_> {
     }
 
     /// E4016: Yield in the R of a release (`[api.std.generator]`), at each expression that
-    /// requires it. A `yield` that a Generator inside the release answers is not in its R.
+    /// requires it, also through a capability in a field of the handler. A `yield` that a
+    /// Generator inside the release answers is not in its R.
     fn check_releases_yield(&mut self) {
         let Some(yield_) = self.program.std_def("Generator", "Yield") else {
             return;
@@ -717,7 +719,14 @@ impl BodyInfer<'_> {
                 .get(body)
                 .into_iter()
                 .flat_map(|row| row.elems())
-                .filter(|e| e.effect_tag().is_some_and(|t| t.def == yield_))
+                .filter(|e| match e.effect_tag() {
+                    Some(t) => t.def == yield_,
+                    // The set of a field: the R of the release leaves it out, since the with that
+                    // opens the handler has it, but the release may still call it.
+                    None => self
+                        .part_set(Some(SetsOf::Fields(handler)), e)
+                        .is_some_and(|tags| tags.iter().any(|t| t.def == yield_)),
+                })
                 .cloned()
                 .collect();
             for (origin, _) in self.group_by_origin(&rows, body, &yields) {

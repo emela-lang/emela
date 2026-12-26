@@ -66,13 +66,16 @@ impl Lowerer<'_> {
         let handler = self.cell_handler("Yield".to_owned(), yield_, y)?;
         let call = Expr::Call {
             callee: Callee::Indirect(Box::new(Expr::Var(f))),
-            args: vec![
-                Expr::Var(input),
-                Expr::Provide {
-                    base: outer.as_ref().map(|(l, _)| Box::new(Expr::Var(*l))),
-                    bindings: vec![(yield_, handler)],
-                },
-            ],
+            args: {
+                let mut args = vec![handler, Expr::Var(input)];
+                if self.ty_takes_ev(body_ty) {
+                    args.push(match &outer {
+                        Some((l, _)) => Expr::Var(*l),
+                        None => Expr::Lit(Lit::Unit),
+                    });
+                }
+                args
+            },
             fails: next.fails,
             suspends,
         };

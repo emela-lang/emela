@@ -35,10 +35,10 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () uses { Console, Io } {
 fn waits() -> Int uses { Async, Console, Io } {
   with d = Queue[Int](capacity: 1), group = Tasks {
     group.start(|| {
-      for x <- {
+      for x <- |out| {
         with Released("body") {
-          yield 1
-          yield d.take() escape { QueueClosed -> panic("closed") }
+          out.give(1)
+          out.give(d.take() escape { QueueClosed -> panic("closed") })
         }
       } {
         say("got #{x}")
@@ -52,12 +52,12 @@ fn waits() -> Int uses { Async, Console, Io } {
 ## the generator is the one exhausted.
 fn stopped() -> Int uses { Async, Console, Io } {
   with q = Queue[Int](1), group = Tasks {
-    for _ <- {
+    for _ <- |out| {
       with d = Queue[Int](capacity: 1), inner = Tasks {
         inner.start(
           || with Released("inner task") { d.take() escape { QueueClosed -> panic("closed") } },
         )
-        yield 1
+        out.give(1)
       }
     } {
       _ = q.take() escape { QueueClosed -> 0 }
@@ -70,7 +70,7 @@ fn stopped() -> Int uses { Async, Console, Io } {
 ## is exhausted.
 fn moves() -> Int uses { Async, Clock, Console, Io } {
   with q = Queue[Int](1) {
-    with g = Generator(|_: ()| {
+    with g = Generator(|out, _: ()| {
       with d = Queue[Int](capacity: 1), inner = Tasks {
         t = inner.start(|| d.take() escape { QueueClosed -> panic("closed") })
         u = inner.start(|| {
@@ -79,9 +79,9 @@ fn moves() -> Int uses { Async, Clock, Console, Io } {
           q.offer(3) escape { QueueClosed -> () }
           2
         })
-        yield 0
+        out.give(0)
         _ = d.try_offer(1)
-        yield u.join()
+        out.give(u.join())
         t.join()
       }
     }) {
@@ -106,9 +106,9 @@ fn moves() -> Int uses { Async, Clock, Console, Io } {
 
 ## The with in the body is the one exhausted when the generator goes on under another caller.
 fn resumed() -> Int uses { Async, Console, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1), inner = Tasks {
-      yield 0
+      out.give(0)
       n = Exit.attempt(|| with Tasks { d.take() escape { QueueClosed -> panic("closed") } })
       show("innermost", n)
       d.take() escape { QueueClosed -> panic("closed") }
@@ -126,7 +126,7 @@ fn resumed() -> Int uses { Async, Console, Io } {
 ## The task of the stopped body is outside the with that called `next`: that with is exhausted at
 ## once, before the task ends.
 fn at_once() -> Int uses { Async, Clock, Console, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with inner = Tasks {
       t = inner.start(|| {
         clock <- Clock
@@ -134,7 +134,7 @@ fn at_once() -> Int uses { Async, Clock, Console, Io } {
         say("slept")
         0
       })
-      yield 0
+      out.give(0)
       t.join()
     }
   }) {
@@ -156,11 +156,11 @@ fn at_once() -> Int uses { Async, Clock, Console, Io } {
 fn tasks() -> Int uses { Async, Io } {
   with group = Tasks {
     group.start(|| {
-      for x <- {
+      for x <- |out| {
         with inner = Tasks {
           _ = inner.start(|| 0).join()
           inner.start(|| {
-            yield 5
+            out.give(5)
             0
           }).join()
         }
@@ -177,8 +177,8 @@ fn tasks() -> Int uses { Async, Io } {
 ## that called runs it.
 fn two_calls() -> Int uses { Async, Io } {
   with d = Queue[Int](capacity: 1), group = Tasks {
-    with g = Generator(|_: ()| {
-      yield 1
+    with g = Generator(|out, _: ()| {
+      out.give(1)
       d.take() escape { QueueClosed -> panic("closed") }
     }) {
       _ = g.next(())
@@ -206,9 +206,9 @@ fn driver() -> Int uses { Async, Clock, Console, Io } {
       say("slept")
       7
     })
-    with g = Generator(|_: ()| {
+    with g = Generator(|out, _: ()| {
       with d = Queue[Int](capacity: 1), Released("generator") {
-        yield 1
+        out.give(1)
         with inner = Tasks {
           inner.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
         }
@@ -236,11 +236,11 @@ fn driver() -> Int uses { Async, Clock, Console, Io } {
 
 ## A stopped generator is not exhausted: its task waits for what the next `next` gives.
 fn continued() -> Int uses { Async, Clock, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1) {
       with inner = Tasks {
         t = inner.start(|| d.take() escape { QueueClosed -> panic("closed") })
-        yield 1
+        out.give(1)
         _ = d.try_offer(8)
         t.join()
       }
@@ -258,9 +258,9 @@ fn continued() -> Int uses { Async, Clock, Io } {
 
 ## The body of the generator opened the with that is exhausted, and another task runs it.
 fn opened_inside() -> Int uses { Async, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1), inner = Tasks {
-      yield 0
+      out.give(0)
       inner.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
     }
   }) {
@@ -276,9 +276,9 @@ fn opened_inside() -> Int uses { Async, Io } {
 
 ## The release of a generator whose body waits in a release for what only the body made.
 fn closing() -> Int uses { Async, Console, Io } {
-  with g = Generator(|_: ()| {
+  with g = Generator(|out, _: ()| {
     with d = Queue[Int](capacity: 1) {
-      with Waiting(d) { yield 1 }
+      with Waiting(d) { out.give(1) }
     }
   }) {
     _ = g.next(())
@@ -295,8 +295,8 @@ handler Waiting(d: use Queue[Int]): Mark {
 ## The same, but the release waits for the with around the generator, whose body has ended.
 fn closing_with() -> Int uses { Async, Console, Io } {
   with d = Queue[Int](1) {
-    with g = Generator(|_: ()| {
-      with Released("body"), Waiting(d) { yield 1 }
+    with g = Generator(|out, _: ()| {
+      with Released("body"), Waiting(d) { out.give(1) }
     }) {
       _ = g.next(())
       0
@@ -308,10 +308,10 @@ fn closing_with() -> Int uses { Async, Console, Io } {
 fn no_next() -> Int uses { Async, Console, Io } {
   with (
     q = Queue[Int](1),
-    g = Generator(|_: ()| {
+    g = Generator(|out, _: ()| {
       with tasks = Tasks {
-        a = tasks.start(|| with Released("yielding") { yield 1 })
-        tasks.start(|| yield 2)
+        a = tasks.start(|| with Released("yielding") { out.give(1) })
+        tasks.start(|| out.give(2))
         a.join()
       }
     }),
@@ -324,14 +324,14 @@ fn no_next() -> Int uses { Async, Console, Io } {
 ## The body waits for the host while the caller waits inside the with: not exhausted.
 fn beside() -> Int uses { Async, Clock, Console, Io } {
   with q = Queue[Int](1) {
-    with g = Generator(|_: ()| {
+    with g = Generator(|out, _: ()| {
       with tasks = Tasks {
         c <- Clock
         tasks.start(|| {
           c.sleep(5)
           q.try_offer(6)
         })
-        yield 1
+        out.give(1)
         c.sleep(1000)
       }
     }) {
@@ -344,9 +344,9 @@ fn beside() -> Int uses { Async, Clock, Console, Io } {
 ## R is Immediate, and a task offers what the body of the generator waits for.
 fn fed_in_place() -> Int {
   with q = Queue[Int](1) {
-    with g = Generator(|_: ()| {
-      yield 1
-      yield q.take() escape { QueueClosed -> panic("closed") }
+    with g = Generator(|out, _: ()| {
+      out.give(1)
+      out.give(q.take() escape { QueueClosed -> panic("closed") })
     }) {
       _ = g.next(())
       with tasks = Tasks {
@@ -364,9 +364,9 @@ fn fed_in_place() -> Int {
 fn in_std() -> Int uses { Async, Io } {
   with d = Queue[Int](capacity: 1), group = Tasks {
     _ = group.start(|| Task.race([|| d.take() escape { QueueClosed -> panic("closed") }]))
-    Seq.to_list(|| {
-      yield 1
-      yield d.take() escape { QueueClosed -> panic("closed") }
+    Seq.to_list(|out| {
+      out.give(1)
+      out.give(d.take() escape { QueueClosed -> panic("closed") })
     }).length()
   }
 }
@@ -374,9 +374,9 @@ fn in_std() -> Int uses { Async, Io } {
 ## R is Immediate: nothing outside can wake it.
 fn in_place() -> Int {
   with d = Queue[Int](capacity: 1) {
-    for _ <- {
-      yield 1
-      yield d.take() escape { QueueClosed -> panic("closed") }
+    for _ <- |out| {
+      out.give(1)
+      out.give(d.take() escape { QueueClosed -> panic("closed") })
     } {
       ()
     }

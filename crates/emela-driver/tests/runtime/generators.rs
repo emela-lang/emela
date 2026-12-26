@@ -53,7 +53,7 @@ fn for_and_seq() {
     insta::assert_snapshot!(run_js("for", include_str!("generators/for_and_seq.emel")));
 }
 
-/// The first input is the argument of the body, and each later one the value of its `yield`.
+/// The first input is the argument of the body, and each later one the value of its `give`.
 #[test]
 fn next() {
     insta::assert_snapshot!(run_js("next", include_str!("generators/next.emel")));
@@ -134,7 +134,7 @@ fn capability() {
     insta::assert_snapshot!(run_js("cap", include_str!("generators/capability.emel")));
 }
 
-/// The input of a `yield` whose value is discarded is `()`, where no declaration fixes it.
+/// The input of a `give` whose value is discarded is `()`, where no declaration fixes it.
 #[test]
 fn discarded_input() {
     insta::assert_snapshot!(run_js(
@@ -144,7 +144,7 @@ fn discarded_input() {
 }
 
 /// What a `for` binds and what `next` returns are known where the code after them is checked, and
-/// the input of a `yield` comes from the uses clause first.
+/// the input of a `give` comes from the type of the capability first.
 #[test]
 fn types() {
     insta::assert_snapshot!(run_js("types", include_str!("generators/types.emel")));
@@ -162,7 +162,7 @@ fn closure_annotation() {
 /// The WASM target reports a program that reaches a generator, instead of compiling it wrong.
 #[test]
 fn unsupported_on_wasm() {
-    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(|| Seq.from_list([1])))\n  ()\n}\n";
+    let main = "import Std.Seq\nfn main() {\n  dbg(Seq.to_list(Seq.from_list([1])))\n  ()\n}\n";
     let fs = MemoryFiles::new([("app/Pome.toml", ""), ("app/src/main.emel", main)]);
     let input = Input::resolve(&fs, Path::new("app")).unwrap();
     let mut frontend = Lower::default().with_target(Target::Wasm);

@@ -418,7 +418,7 @@ impl Lowerer<'_> {
                 let next = self.runtime_call("next", cell_ty, vec![c(), p(0)]);
                 self.raise_exit(next, op.ret, errors, op.fails)?
             }
-            (Builtin::Yield, "yield") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
+            (Builtin::Yield, "give") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
             _ => return None,
         })
     }

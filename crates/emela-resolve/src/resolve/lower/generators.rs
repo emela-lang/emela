@@ -143,14 +143,32 @@ impl Lower<'_, '_> {
         self.region = region;
         let unit = self.alloc_type(TypeKind::Unit, seq_range);
         let input = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let input = Param {
+            local: input,
+            ty: Some(unit),
+            borrowed: None,
+        };
+        // `for x <- |out| e`: the function itself, with the input added. Otherwise `|out, _| f(out)`.
+        let written = match &self.r.expr(seq).kind {
+            ExprKind::Lambda { params, body } if params.len() == 1 => Some((params.clone(), *body)),
+            _ => None,
+        };
+        let (mut params, body_) = written.unwrap_or_else(|| {
+            let out = self.alloc_local("out".into(), LocalKind::PatParam, seq_range);
+            let arg = self.alloc_expr(ExprKind::Path(Res::Local(out)), seq_range);
+            let call = self.call_expr(seq, vec![arg], seq_range);
+            let out = Param {
+                local: out,
+                ty: None,
+                borrowed: None,
+            };
+            (vec![out], call)
+        });
+        params.push(input);
         let generator = self.alloc_expr(
             ExprKind::Lambda {
-                params: vec![Param {
-                    local: input,
-                    ty: Some(unit),
-                    borrowed: None,
-                }],
-                body: seq,
+                params,
+                body: body_,
             },
             seq_range,
         );

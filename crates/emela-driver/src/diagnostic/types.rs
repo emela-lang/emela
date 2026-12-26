@@ -36,8 +36,16 @@ impl Diagnostic {
                 "made here; it ends with this `with`".to_owned(),
             ),
             emela_types::LeakFrom::Call(callee) => (
-                format!("capability `{cap}` leaves the `{callee}` that made it"),
-                format!("made for this function by `{callee}`"),
+                if callee == "the function" {
+                    format!("capability `{cap}` leaves the function that received it")
+                } else {
+                    format!("capability `{cap}` leaves the `{callee}` that made it")
+                },
+                if callee == "the function" {
+                    "received by this function".to_owned()
+                } else {
+                    format!("made for this function by `{callee}`")
+                },
             ),
             emela_types::LeakFrom::Handler(handler) => (
                 format!("capability `{cap}` leaves the handler `{handler}`"),

@@ -13,56 +13,56 @@ pure fn print(s: String) -> ()
 
 error Boom derive Show
 
-fn failing(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
+fn failing(out: use Yield[Int, ()], n: Int) -> () fails Boom uses {} {
   with tasks = Tasks {
     a = tasks.start(|| n)
-    yield a.join()
+    out.give(a.join())
     b = tasks.start(|| if n > 0 { fail Boom } else { n })
-    yield b.join()
+    out.give(b.join())
     print("not reached")
   }
 }
 
 fn show(n: Int) -> () fails Boom uses {} {
-  for x <- failing(n) { print("x #{x}") }
+  for x <- |o| failing(o, n) { print("x #{x}") }
 }
 
 ## The offer wakes the second task, which runs when the running one waits: nothing does until the body
 ## ends.
-fn later(n: Int) -> () fails Boom uses { Yield[Int, ()] } {
+fn later(out: use Yield[Int, ()], n: Int) -> () fails Boom uses {} {
   with q = Queue(capacity: 1), tasks = Tasks {
     a = tasks.start(|| n)
     tasks.start(|| {
       q.take() escape { QueueClosed -> 0 }
       if n > 0 { fail Boom } else { () }
     })
-    yield a.join()
+    out.give(a.join())
     q.try_offer(1)
-    yield 2
-    yield 3
+    out.give(2)
+    out.give(3)
     print("not reached")
   }
 }
 
 fn show_later(n: Int) -> () fails Boom uses {} {
-  for x <- later(n) { print("later #{x}") }
+  for x <- |o| later(o, n) { print("later #{x}") }
 }
 
 fn left() -> () uses {} {
-  for x <- waiting() {
+  for x <- waiting {
     print("left #{x}")
     break
   }
 }
 
-fn waiting() -> () uses { Yield[Int, ()] } {
+fn waiting(out: use Yield[Int, ()]) -> () uses {} {
   with q = Queue(capacity: 1), tasks = Tasks {
     tasks.start(|| {
       q.take() escape { QueueClosed -> 0 }
       print("not reached")
     })
     a = tasks.start(|| 5)
-    yield a.join()
+    out.give(a.join())
   }
 }
 
@@ -94,11 +94,11 @@ fn main() {
   left()
   print("after left")
   print("async")
-  for x <- waiting() {
+  for x <- waiting {
     print("w #{x}")
     break
   }
-  (for x <- failing(1) { print("x #{x}") }) escape { Boom -> print("boom") }
-  (for x <- later(1) { print("later #{x}") }) escape { Boom -> print("boom later") }
+  (for x <- |o| failing(o, 1) { print("x #{x}") }) escape { Boom -> print("boom") }
+  (for x <- |o| later(o, 1) { print("later #{x}") }) escape { Boom -> print("boom later") }
   print("end")
 }
