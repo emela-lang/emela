@@ -1,0 +1,279 @@
+## A fn that calls itself in tail position for another instantiation: with other type arguments
+## ([type.inference]), with another set of errors or effects, or in a default implementation, for
+## another type ([trait.decl]). Each call runs with the types, the errors and the effects of its own
+## arguments. A tail call to the fn itself does not consume stack ([target.tail-call]), also through
+## a trait. The ones through a trait that can suspend let other tasks run now and then
+## ([task.basic]).
+
+import Std.Exit.{Exit, Success, Failure}
+import Std.State.{State}
+import Std.Task.{Task}
+
+# The numbers come from a handler, so that the calls are not evaluated at compile time.
+effect Input {
+  fn count(n: Int) -> Int
+}
+
+handler Same: Input {
+  fn count(n) { n }
+}
+
+trait Describe {
+  fn describe(self) -> String
+  fn twice(self, n: Int) -> String {
+    Describe.twice(Describe.describe(self), n + 1)
+  }
+}
+
+impl Int: Describe {
+  fn describe(self) { "an Int" }
+}
+
+impl Float: Describe {
+  fn describe(self) { "a Float" }
+}
+
+impl String: Describe {
+  fn describe(self) { "a String" }
+  fn twice(self, n) { "#{self} #{n}" }
+}
+
+fn last[A: Describe](n: Int, x: A) -> String fails {} uses {} {
+  if n == 0 { Describe.describe(x) } else { last(n - 1, "s") }
+}
+
+fn number[A: Describe + Show](n: Int, x: A) -> String fails {} uses {} {
+  n match {
+    0 -> "#{x} is #{Describe.describe(x)}"
+    1 -> number(0, 1.5)
+    _ -> number(n - 1, n)
+  }
+}
+
+fn swap[A: Show, B: Show](n: Int, a: A, b: B) -> String fails {} uses {} {
+  if n == 0 { "#{a} #{b}" } else { swap(n - 1, b, a) }
+}
+
+fn found[A: Describe](n: Int, x: A) -> Bool fails {} uses {} {
+  Describe.describe(x) == "a String" || n > 0 && found(n - 1, "s")
+}
+
+trait Countdown {
+  fn countdown(self, n: Int) -> Int
+}
+
+type Steps(done: Int)
+
+impl Steps: Countdown {
+  fn countdown(self, n) {
+    if n == 0 { self.done } else { Countdown.countdown(Steps(self.done + 1), n - 1) }
+  }
+}
+
+# It can suspend, and the function passed on is another one than the one given.
+fn total(n: Int, sum: Int, f: fn() -> Int) -> Int uses { Async } {
+  if n == 0 { sum } else { total(n - 1, sum + f(), || 1) }
+}
+
+const TRACE: Bool = False
+
+# The same, but the optimiser removes the call that passes another one on.
+fn traced(n: Int, sum: Int, f: fn(Int) -> Int) -> Int uses { Async, Bonus } {
+  if n == 0 {
+    sum
+  } else if TRACE {
+    traced(n - 1, sum + f(1), plus_ten)
+  } else {
+    traced(n - 1, sum + f(1), f)
+  }
+}
+
+# Asks until the answer is yes, or as often as there are steps.
+trait Wait {
+  fn wait(self, asked: Int) -> String uses { Async, State[Bool] }
+}
+
+impl Steps: Wait {
+  fn wait(self, asked) {
+    ready <- State[Bool]
+    if ready.get() {
+      "ready"
+    } else if asked == self.done {
+      "not ready"
+    } else {
+      Wait.wait(self, asked + 1)
+    }
+  }
+}
+
+const STRICT: Bool = True
+
+# Its calls are not in tail position, though the optimiser drops the `&&`.
+fn is_ready(steps: Int, step: fn(Int) -> Int) -> Bool uses { Async, State[Bool], Bonus } {
+  ready <- State[Bool]
+  if ready.get() || steps <= 0 { ready.get() } else { is_ready(step(steps) - 1, same) && STRICT }
+}
+
+fn wait_for_a_task[A](wait: fn() -> A fails {} uses { Async, State[Bool] }) -> A uses { Async } {
+  (answer, _) = State.run(False, || {
+    with tasks = Task.Group {
+      waiting = tasks.start(wait)
+      tasks.start(|| {
+        ready <- State[Bool]
+        ready.set(True)
+      })
+      waiting.join()
+    }
+  })
+  answer
+}
+
+error Boom(n: Int)
+
+fn boom() -> Int fails Boom { fail Boom(7) }
+
+# The function passed on fails, also when the first one cannot.
+fn failing[E](n: Int, f: fn() -> Int fails E) -> Int fails E | Boom uses {} {
+  if n == 0 {
+    x = f()
+    dbg("after f")
+    x + 100
+  } else {
+    failing(n - 1, || {
+      k = f()
+      fail Boom(k)
+    })
+  }
+}
+
+fn caught[E](n: Int, f: fn() -> Int fails E) -> Int fails {} uses {} {
+  if n == 0 {
+    f() escape {
+      _ -> 0 - 1
+    }
+  } else {
+    caught(n - 1, || {
+      k = f()
+      fail Boom(k)
+    })
+  }
+}
+
+fn other[E1, E2](n: Int, f: fn() -> Int fails E1, g: fn() -> Int fails E2) -> Int
+  fails E1 | E2
+  uses {} {
+  if n == 0 {
+    x = f()
+    dbg("after f")
+    x + 100
+  } else {
+    other(n - 1, g, f)
+  }
+}
+
+effect Bonus {
+  fn bonus() -> Int
+}
+
+handler Ten: Bonus {
+  fn bonus() { 10 }
+}
+
+fn same(n: Int) -> Int { n }
+
+fn positive(n: Int) -> Int fails Boom {
+  if n > 0 { n } else { fail Boom(n) }
+}
+
+fn plus_ten(n: Int) -> Int uses { Bonus } {
+  b <- Bonus
+  n + b.bonus()
+}
+
+# Functions that differ in what they fail with and use take turns.
+fn turns(n: Int, f: fn(Int) -> Int fails Boom uses {}) -> Int fails Boom uses {} {
+  with Ten { take_turns(n, 0, f) }
+}
+
+fn take_turns(n: Int, sum: Int, f: fn(Int) -> Int) -> Int fails Boom uses { Bonus } {
+  if n == 0 {
+    sum
+  } else if n % 3 == 0 {
+    take_turns(n - 1, sum + f(1), plus_ten)
+  } else if n % 3 == 1 {
+    take_turns(n - 1, sum + f(1), positive)
+  } else {
+    take_turns(n - 1, sum + f(1), same)
+  }
+}
+
+# The types of the values passed on differ only in what they say about errors.
+fn exits[A](n: Int, sum: Int, _last: A) -> Int fails {} uses {} {
+  if n == 0 {
+    sum
+  } else if n % 2 == 0 {
+    exits(n - 1, sum + 1, Exit.attempt(|| positive(n)))
+  } else {
+    exits(n - 1, sum + 2, Exit.attempt(|| n))
+  }
+}
+
+# The function is passed on to one that takes over its effects.
+fn mapped(n: Int, xs: List[Int], f: fn(Int) -> Int) -> List[Int] uses { Bonus } {
+  ys = List.map(xs, f)
+  if n == 0 { ys } else { mapped(n - 1, ys, plus_ten) }
+}
+
+fn show(f: fn() -> Int fails Boom uses {}) -> String {
+  Exit.attempt(f) match {
+    Success(n) -> "ok #{n}"
+    Failure(_) -> "failed"
+  }
+}
+
+fn main() -> () uses { Async } {
+  with Same {
+    input <- Input
+    n = input.count(1)
+    dbg(last(0, n))
+    dbg(last(n, n))
+    dbg(last(n + 2, 1.5))
+    dbg(number(0, n))
+    dbg(number(n, "s"))
+    dbg(number(n + 2, "s"))
+    dbg(swap(n, n, "s"))
+    dbg(swap(n + 1, n, "s"))
+    dbg(found(0, n))
+    dbg(found(n, n))
+    dbg(Describe.twice(n, 0))
+    dbg(Describe.twice(1.5, 0))
+    dbg(Describe.twice("s", 0))
+    dbg(Countdown.countdown(Steps(0), input.count(1000000)))
+    dbg(total(input.count(1000000), 0, || 5))
+    limit = input.count(100000)
+    dbg(wait_for_a_task(|| Wait.wait(Steps(limit), 0)))
+    dbg(wait_for_a_task(|| {
+      with Ten { is_ready(limit, plus_ten) }
+    }))
+    dbg(show(|| failing(n - 1, || n)))
+    dbg(show(|| failing(n, || n)))
+    dbg(show(|| failing(n + 1, || n)))
+    dbg(caught(n - 1, || n))
+    dbg(caught(n, || n))
+    dbg(caught(n + 1, || n))
+    dbg(show(|| other(n - 1, || n, boom)))
+    dbg(show(|| other(n, || n, boom)))
+    dbg(show(|| other(n + 1, || n, boom)))
+    dbg(show(|| other(n, boom, || n + 1)))
+    steps = input.count(1000000)
+    dbg(exits(steps, 0, n))
+    dbg(show(|| turns(steps, same)))
+    dbg(show(|| turns(n + 1, |k| positive(k - n))))
+    with Ten {
+      dbg(traced(steps, 0, same))
+      dbg(mapped(n - 1, [n, n + 1], same))
+      dbg(mapped(n + 1, [n, n + 1], same))
+      ()
+    }
+  }
+}

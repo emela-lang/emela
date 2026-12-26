@@ -6,8 +6,8 @@
 //! structure, which already gives this. Other enums and lists get a function per type
 //! (`Plain: debug`), generated here once monomorphization knows the type.
 
-use super::Mono;
 use super::derive::{Parts, ctor_pat, take_apart};
+use super::{Generic, Mono};
 use crate::Builtin;
 use crate::ir::dump::type_name;
 use crate::ir::*;
@@ -15,6 +15,10 @@ use crate::ir::*;
 impl Mono<'_> {
     /// `x` (of type `ty`) in the debug display, inside a value: a String quoted.
     pub(super) fn debug_val(&mut self, ty: TypeId, x: Local) -> StrPart {
+        // The functions for the parts are made on the way, not from a worklist.
+        if !self.growth.endless.is_empty() {
+            return StrPart::Value(Expr::Var(x), ty);
+        }
         if !self.written_show(ty) {
             if ty == TypeId::STRING {
                 return StrPart::Value(
@@ -123,8 +127,14 @@ impl Mono<'_> {
             constant: false,
             sets: None,
         });
+        let by = self.growth.current;
         if let Some(show) = self.m.traits.show {
             self.origins.insert(f, show);
+            // What the function of a list asks for counts as asked for by the one around it.
+            if let Type::Enum(id, args) = self.out.ty(ty).clone() {
+                self.requested(f, Generic::Enum { id, trait_fn: show }, &args);
+                self.growth.current = Some(f);
+            }
         }
         self.debug_fns.insert(ty, f);
         let body = if list {
@@ -132,13 +142,8 @@ impl Mono<'_> {
         } else {
             self.debug_enum(ty, params[0])
         };
+        self.growth.current = by;
         self.out.functions[f].body = body;
-        if list {
-            // The list function calls itself in tail position on the rest of the list. Lowering
-            // loopified everything before monomorphization, so this one is loopified here, to
-            // keep long lists off the stack.
-            crate::tail::loopify_function(&mut self.out, f);
-        }
         f
     }
 

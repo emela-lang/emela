@@ -251,6 +251,126 @@ fn loopify_through_short_circuit() {
     }
 }
 
+/// `fn go[A, B, {E}](n, a: A) = if n == 0 then a else if n == 1 then go[A, B, E](..) else
+/// go[<args>](..)`, with the type arguments that `args` gives.
+fn generic_go(args: impl Fn(&mut Module, [TypeId; 3]) -> Vec<TypeId>) -> (Module, FnId) {
+    let mut m = Module::new();
+    let go = m.declare("go", false);
+    let (a_ty, b_ty, e_param) = (m.type_param(0), m.type_param(1), m.type_param(2));
+    let e_ty = m.intern(Type::Set(SetSummary {
+        params: vec![e_param],
+        ..SetSummary::default()
+    }));
+    let own = vec![a_ty, b_ty, e_ty];
+    let args = args(&mut m, [a_ty, b_ty, e_ty]);
+    let n = m.local("n", TypeId::INT);
+    let a = m.local("a", a_ty);
+    let is = |k| bin(BinOp::Eq, OpTy::Int, var(n), int(k));
+    let body = if_(
+        is(0),
+        var(a),
+        if_(
+            is(1),
+            call_ty(go, own, vec![int(0), var(a)]),
+            call_ty(go, args, vec![int(1), var(a)]),
+        ),
+    );
+    m.define(go, vec![n, a], a_ty, body);
+    m.functions[go].type_params = 3;
+    m.functions[go].set_params = vec![2];
+    (m, go)
+}
+
+#[test]
+fn loopify_rewrites_calls_that_pass_the_type_parameters_on() {
+    let (mut m, go) = generic_go(|_, own| own.to_vec());
+    assert!(tail::loopify_function(&mut m, go));
+    assert!(matches!(m.functions[go].body, Expr::Loop { .. }));
+}
+
+/// Another instantiation is not a next iteration, whether a type, the order of the parameters or a
+/// set differs. The call of the function for the same one stays too: it becomes a loop once
+/// monomorphization has made a function of each instantiation.
+#[test]
+fn loopify_leaves_calls_for_another_instantiation() {
+    type Args = fn(&mut Module, [TypeId; 3]) -> Vec<TypeId>;
+    let cases: [(&str, Args); 5] = [
+        ("a known type", |_, [_, b, e]| vec![TypeId::INT, b, e]),
+        ("a larger type", |m, [a, b, e]| vec![m.list(a), b, e]),
+        ("another order", |_, [a, b, e]| vec![b, a, e]),
+        ("a known set", |m, [a, b, _]| {
+            vec![a, b, m.intern(Type::Set(SetSummary::default()))]
+        }),
+        ("a larger set", |m, [a, b, _]| {
+            let larger = SetSummary {
+                fails: true,
+                params: vec![m.type_param(2)],
+                ..SetSummary::default()
+            };
+            vec![a, b, m.intern(Type::Set(larger))]
+        }),
+    ];
+    for (name, args) in cases {
+        let (mut m, go) = generic_go(args);
+        let before = m.functions[go].body.clone();
+        assert!(!tail::loopify_function(&mut m, go), "{name}");
+        assert_eq!(tail::loopify(&mut m), [go].into_iter().collect(), "{name}");
+        assert_eq!(m.functions[go].body, before, "{name}");
+    }
+}
+
+/// Types that differ only in sets have a joined one, wherever in them the sets are. Whether a call
+/// of a function value may fail is more than that: it decides how the value is called.
+#[test]
+fn sets_in_types_are_joined() {
+    let mut types = TypeTable::default();
+    let mut set = |fails, ev| {
+        types.intern(Type::Set(SetSummary {
+            fails,
+            ev,
+            ..SetSummary::default()
+        }))
+    };
+    let (none, error, effect) = (set(false, false), set(true, false), set(false, true));
+    let both = set(true, true);
+    let mut func = |fails, uses| {
+        types.func(FnType {
+            fails,
+            uses,
+            ..FnType::pure(Vec::new(), TypeId::INT)
+        })
+    };
+    let (plain, using, failing) = (func(false, false), func(false, true), func(true, false));
+    let some_enum = EnumId::from_raw(0.into());
+    for (a, b, joined) in [
+        (none, error, Some(error)),
+        (error, effect, Some(both)),
+        (plain, using, Some(using)),
+        (plain, failing, None),
+        (plain, TypeId::INT, None),
+    ] {
+        assert_eq!(types.join_sets(a, b), joined);
+        assert_eq!(types.join_sets(b, a), joined);
+        let mut inside = |t| {
+            [
+                types.list(t),
+                types.tuple(vec![TypeId::INT, t]),
+                types.enum_type(some_enum, vec![t]),
+                types.func(FnType::pure(vec![t], t)),
+            ]
+        };
+        let (a, b, joined) = (inside(a), inside(b), joined.map(inside));
+        for i in 0..a.len() {
+            assert_eq!(types.join_sets(a[i], b[i]), joined.map(|t| t[i]));
+        }
+    }
+    let (pair, triple) = (
+        types.tuple(vec![none; 2]),
+        types.tuple(vec![none, none, none]),
+    );
+    assert_eq!(types.join_sets(pair, triple), None);
+}
+
 fn prelude_cons() -> (emela_types::TyCons, crate::SigCons) {
     use emela_types::{TyConData, TyConKind, TyCons, TyParam};
     let mut cons = TyCons::new();

@@ -11,30 +11,71 @@
 //!
 //! Fallible self tail calls (`fails: true`) are loopified too. A failure of a tail-position call
 //! propagates straight to the caller, so failing on the next iteration gives the same result.
+//!
+//! A generic function can call itself with type arguments other than its own type parameters
+//! (`[type.inference]`), as can a default implementation of a trait function, for another type
+//! (`[trait.decl]`). Such a call is not a next iteration: the loop variables would get values of
+//! other types, and the body, which monomorphization copies for one instantiation, would treat them
+//! by the types of the first. A function with one is left as it is. Monomorphization makes a
+//! function of each instantiation and loopifies those ([`loopify_copies`]). For instantiations that
+//! differ only in sets (the E and R of function values) it makes one function.
+//!
+//! There, a call through a trait function can turn out to be a self tail call too. It becomes a next
+//! iteration only if it cannot suspend. The calls that can are counted, so that other tasks run now
+//! and then (`[task.basic]`), and iterations are not: a function that waits for another task in this
+//! way would never let it run.
 
-use rustc_hash::FxHashMap;
+use la_arena::ArenaMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::ir::*;
 
-pub fn loopify(module: &mut Module) {
+/// Returns the functions that are left as they are because of a self tail call for another
+/// instantiation.
+pub fn loopify(module: &mut Module) -> FxHashSet<FnId> {
     let ids: Vec<FnId> = module.functions.iter().map(|(id, _)| id).collect();
+    let mut left = FxHashSet::default();
+    for id in ids {
+        if calls_another_instantiation(module, id) {
+            left.insert(id);
+        }
+        loopify_function(module, id);
+    }
+    left
+}
+
+/// Loopifies the copies that monomorphization made. `origins` has the function that each one is a
+/// copy of. A copy that can suspend becomes a loop only if its function is one that [`loopify`]
+/// `left`. That function does not tell any more: the optimisations in between can turn other calls
+/// into tail calls and remove the tail calls there were.
+pub(crate) fn loopify_copies(
+    module: &mut Module,
+    origins: &ArenaMap<FnId, FnId>,
+    left: &FxHashSet<FnId>,
+) {
+    let ids: Vec<FnId> = (module.functions.iter())
+        .filter(|&(id, f)| !f.suspends || origins.get(id).is_some_and(|f| left.contains(f)))
+        .map(|(id, _)| id)
+        .collect();
     for id in ids {
         loopify_function(module, id);
     }
 }
 
-/// Does nothing if there is no self tail call. Returns whether the function was rewritten.
+/// Does nothing if there is no self tail call, or if one is for another instantiation of the
+/// function. Returns whether the function was rewritten.
 pub fn loopify_function(module: &mut Module, f: FnId) -> bool {
     // A const's zero-argument entry point must pass through the runtime cell on every reference.
     // Loopifying a self-tail-call in its initializer bypasses that guard and can hang forever.
     if module.functions[f].constant {
         return false;
     }
-    let arity = module.functions[f].params.len();
-    if !has_tail_self_call(&module.functions[f].body, f, arity) {
+    let calls = self_tail_calls(module, f);
+    if calls.is_empty() || !calls.iter().all(|args| is_same_instantiation(module, args)) {
         return false;
     }
     let params = module.functions[f].params.clone();
+    let arity = params.len();
     let vars: Vec<Local> = params
         .iter()
         .map(|&p| {
@@ -60,26 +101,71 @@ fn is_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
     matches!(e, Expr::Call { callee: Callee::Direct { f: g, .. }, args, .. } if *g == f && args.len() == arity)
 }
 
-fn has_tail_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
-    if is_self_call(e, f, arity) {
-        return true;
-    }
+/// Whether a call of a function in its own body passes the type parameters on as they are, so that
+/// it is for the instantiation the body is in. A set type parameter is passed on as the set of
+/// nothing but its elements.
+fn is_same_instantiation(module: &Module, ty_args: &[TypeId]) -> bool {
+    ty_args
+        .iter()
+        .enumerate()
+        .all(|(i, &arg)| match module.ty(arg) {
+            Type::Param(p) => *p == i,
+            Type::Set(set) => {
+                !(set.fails || set.suspends || set.ev)
+                    && matches!(set.params[..], [p] if *module.ty(p) == Type::Param(i))
+            }
+            _ => false,
+        })
+}
+
+/// Whether the function has a self tail call for another instantiation.
+fn calls_another_instantiation(module: &Module, f: FnId) -> bool {
+    self_tail_calls(module, f)
+        .iter()
+        .any(|ty_args| !is_same_instantiation(module, ty_args))
+}
+
+/// The type arguments of each self tail call of the function.
+pub(crate) fn self_tail_calls(module: &Module, f: FnId) -> Vec<&[TypeId]> {
+    let func = &module.functions[f];
+    let mut calls = Vec::new();
+    tail_self_calls(&func.body, f, func.params.len(), &mut calls);
+    calls
+}
+
+/// Adds the type arguments of each self call in tail position of `e` to `out`.
+fn tail_self_calls<'a>(e: &'a Expr, f: FnId, arity: usize, out: &mut Vec<&'a [TypeId]>) {
     match e {
-        Expr::Let { body, .. } => has_tail_self_call(body, f, arity),
+        Expr::Call {
+            callee: Callee::Direct { ty_args, .. },
+            ..
+        } if is_self_call(e, f, arity) => out.push(ty_args),
+        Expr::Let { body, .. } => tail_self_calls(body, f, arity, out),
         Expr::If { then, else_, .. } => {
-            has_tail_self_call(then, f, arity) || has_tail_self_call(else_, f, arity)
+            tail_self_calls(then, f, arity, out);
+            tail_self_calls(else_, f, arity, out);
         }
-        Expr::Match { arms, .. } => arms.iter().any(|a| has_tail_self_call(&a.body, f, arity)),
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                tail_self_calls(&arm.body, f, arity, out);
+            }
+        }
         // The right side of a short-circuit operator is in tail position too.
         Expr::Binary {
             op: BinOp::And | BinOp::Or,
             rhs,
             ..
-        } => has_tail_self_call(rhs, f, arity),
+        } => tail_self_calls(rhs, f, arity, out),
         // An escape's target is not in tail position (its arms may run afterwards, spec 6.8), and
         // its arms are not visited either.
-        _ => false,
+        _ => {}
     }
+}
+
+fn has_tail_self_call(e: &Expr, f: FnId, arity: usize) -> bool {
+    let mut calls = Vec::new();
+    tail_self_calls(e, f, arity, &mut calls);
+    !calls.is_empty()
 }
 
 fn rewrite_tail(e: &mut Expr, f: FnId, arity: usize) {

@@ -35,6 +35,7 @@ use crate::ir::{
     BinOp, BundledFile, Callee, CtorRef, EffectDef, EffectId, EnumId, Expr, FiberOp, FnId,
     HostExport, Lit, Local, Module, OpDef, OpTy, Origin, Pat, Type, TypeId,
 };
+use crate::mono::Generic;
 use crate::opt::{CoreFn, CoreFns};
 
 mod builtin_handler;
@@ -279,8 +280,9 @@ pub fn lower_with(
     if !cx.errors.is_empty() {
         return Err(cx.errors);
     }
-    // Target-neutral, so done once here: every backend gets self tail calls as loops (16.3).
-    crate::tail::loopify(&mut cx.module);
+    // Target-neutral, so done here: every backend gets self tail calls as loops
+    // (`[target.tail-call]`). Monomorphization does it once more, for its copies.
+    let left = crate::tail::loopify(&mut cx.module);
     // The Core IR optimisations also run for every target, before the IR is verified and
     // monomorphized. They preserve evaluation order, effects, failures, `with` releases and drop
     // points.
@@ -307,7 +309,11 @@ pub fn lower_with(
         Roots::Tests => tests.clone(),
         _ => crate::mono::exported(&cx.module),
     };
-    let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots);
+    let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots, &left);
+    if !mono.endless.is_empty() {
+        cx.report_endless(&mono.endless);
+        return Err(cx.errors);
+    }
     // Until derive generates impls, the type checker counts a `derive` as an impl
     // (`emela_types::Traits::satisfies`), so a call can reach a type without one.
     for (f, ty) in &mono.missing_impls {
@@ -1297,6 +1303,73 @@ impl<'a> Lowerer<'a> {
             what: what.to_owned(),
             span: Some(span),
         });
+    }
+
+    /// Reports the definitions that need copies without end for each other
+    /// ([`Monomorphized::endless`]), at the first of them that is not a bundled one (`Option`, in
+    /// which a type contains itself).
+    ///
+    /// [`Monomorphized::endless`]: crate::mono::Monomorphized::endless
+    fn report_endless(&mut self, round: &[Generic]) {
+        let found: Vec<_> = round.iter().map(|&of| self.describe_endless(of)).collect();
+        let bundled = |span: Option<Span>| span.is_none_or(|s| self.modules.is_core(s.module));
+        let (what, span) = (found.iter().find(|&&(_, span)| !bundled(span)))
+            .or(found.first())
+            .cloned()
+            .expect("a definition");
+        self.errors.push(LowerError::Unsupported { what, span });
+    }
+
+    /// What to say about a definition in [`Self::report_endless`], and where it is.
+    fn describe_endless(&self, of: Generic) -> (String, Option<Span>) {
+        let m = &self.module;
+        let written = |f| self.fns.iter().find(|&(_, &id)| id == f);
+        // An impl function that lowering derived stands for its trait function and its type.
+        let derived = |f| {
+            m.dispatch.iter().find_map(|(&trait_fn, d)| {
+                let &(ty, _) = d.impls.iter().find(|&&(_, impl_fn)| impl_fn == f)?;
+                match *m.ty(ty) {
+                    Type::Enum(id, _) => Some(Generic::Enum { id, trait_fn }),
+                    _ => None,
+                }
+            })
+        };
+        let of = match of {
+            Generic::Fn(f) if written(f).is_none() => derived(f).unwrap_or(of),
+            _ => of,
+        };
+        let (what, def) = match of {
+            Generic::Fn(f) => {
+                // The suspending copies of a definition, its local fns and the init of a handler
+                // are named after it, with a `$` in between.
+                let name = |f: FnId| m.functions[f].name.split('$').next();
+                let def =
+                    written(f).or_else(|| self.fns.iter().find(|&(_, &id)| name(id) == name(f)));
+                let what = format!(
+                    "recursion of `{}` with ever larger type arguments",
+                    name(f).unwrap_or_default()
+                );
+                (what, def.map(|(&(def, _), _)| def))
+            }
+            Generic::Enum { id, trait_fn } => {
+                let derived = m.dispatch[&trait_fn].derived.as_ref();
+                let what = if Some(trait_fn) == m.traits.show
+                    && !derived.is_some_and(|d| d.enums.contains(&id))
+                {
+                    // `dbg` shows a type without Show too.
+                    "the debug representation of".to_owned()
+                } else {
+                    format!("`{}` for", m.functions[trait_fn].name)
+                };
+                let def = self.enums.iter().find(|&(_, &e)| e == id);
+                let what = format!(
+                    "{what} `{}`, which contains itself with ever larger type arguments",
+                    m.enums[id].name
+                );
+                (what, def.map(|(def, _)| def))
+            }
+        };
+        (what, def.and_then(|def| self.hir.defs[def].span))
     }
 
     /// Whether it is a builtin effect (`@intrinsic effect`).

@@ -192,6 +192,20 @@ pub fn lower_files_mono_with_stats(
     (lowered.module, lowered.stats)
 }
 
+/// Lowers from the exported roots for the target language `js`, as a build does, with the Core IR
+/// optimisations off. Errors are formatted as by [`try_lower`].
+pub fn try_lower_mono_off(files: &[(&str, &str)]) -> Result<Module, Vec<String>> {
+    try_lower_rooted_lowered_lang(
+        files,
+        Roots::Exported,
+        emela_core::core_sources(),
+        emela_core::bundled_files(),
+        false,
+        Some("js"),
+    )
+    .map(|l| l.module)
+}
+
 /// Lowers with the Core IR passes off, then runs the reduction pipeline with `rules`.
 ///
 /// This is how a rule's tests isolate it: the module arrives at the pipeline as lowering made it,

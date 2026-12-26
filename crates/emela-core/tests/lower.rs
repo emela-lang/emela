@@ -155,7 +155,7 @@ fn public_roots_remain_available_to_external_backends() {
 
 #[test]
 fn self_tail_calls_come_out_as_loops() {
-    // Lowering loopifies once for every backend (spec 16.3).
+    // Lowering loopifies for every backend (`[target.tail-call]`).
     let m = lower_files(&[(
         "main.emel",
         "fn main() -> Int { count(10, 0) }\n\nfn count(n: Int, acc: Int) -> Int {\n  if n == 0 { acc } else { count(n - 1, acc + 1) }\n}\n",

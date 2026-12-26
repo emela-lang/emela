@@ -85,11 +85,12 @@
 //!   folder and the algebraic laws would simplify a literal index's condition before the next
 //!   sweep. It stays off by default until its milestone measures it (A11/PR-040).
 //! - **Loop-invariant variables after the fusions and bounds-check elimination, before δ.** The
-//!   loops are all there by then: loopification builds its loops in lowering, before the first
-//!   sweep, and the range fusion has just built its own. Bounds-check elimination reads the loop
-//!   exactly as the fusion wrote it, so the rewrite waits for it. δ comes after, so a callee's
-//!   loop is already without its invariant variables when δ measures and copies it. The unswitch
-//!   of the next sweep sees the init of a removed variable as bound outside the loop.
+//!   loops are all there by then, but for those that monomorphization makes ([`crate::tail`]):
+//!   loopification builds its loops in lowering, before the first sweep, and the range fusion has
+//!   just built its own. Bounds-check elimination reads the loop exactly as the fusion wrote it,
+//!   so the rewrite waits for it. δ comes after, so a callee's loop is already without its
+//!   invariant variables when δ measures and copies it. The unswitch of the next sweep sees the
+//!   init of a removed variable as bound outside the loop.
 //! - **δ, then β.** δ expands the direct calls; β applies the linear lambdas that survived the
 //!   expansion and the ones a copy brought in. β runs after δ for that reason, and both run after
 //!   the fusions.

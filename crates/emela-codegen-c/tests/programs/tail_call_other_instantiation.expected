@@ -1,0 +1,40 @@
+exit: 0
+--- stdout
+--- stderr
+"an Int"
+"a String"
+"a String"
+"1 is an Int"
+"1.5 is a Float"
+"1.5 is a Float"
+"s 1"
+"1 s"
+False
+True
+"an Int 1"
+"a Float 1"
+"s 0"
+1000000
+1000004
+"ready"
+True
+"after f"
+"ok 101"
+"failed"
+"failed"
+1
+-1
+-1
+"after f"
+"ok 101"
+"failed"
+"after f"
+"ok 101"
+"after f"
+"ok 102"
+1500000
+"ok 4333330"
+"failed"
+1000000
+[1, 2]
+[21, 22]

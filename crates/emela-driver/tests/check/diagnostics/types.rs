@@ -1,7 +1,7 @@
 //! Diagnostics of type checking: method calls, names that stay free, closures, local functions
 //! and type parameters.
 
-use emela_driver::{Typecheck, render};
+use emela_driver::{Lower, Target, Typecheck, render};
 
 use super::check_files;
 
@@ -961,4 +961,67 @@ fn main() {}
         &mut frontend,
     );
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// A fn or a type that would need copies for larger and larger type arguments without end is
+/// reported by a build, at its name. The type checker accepts it (`[type.inference]`), so check
+/// reports nothing.
+#[test]
+fn endless_instantiation_is_reported_by_a_build() {
+    let sources = [
+        r#"fn grow[A](n: Int, x: A) -> Int fails {} uses {} {
+  if n == 0 { 0 } else { grow(n - 1, [x]) }
+}
+
+fn main() {
+  dbg(grow(2, 1))
+  ()
+}
+"#,
+        // The default implementation of a trait function.
+        r#"trait Deep {
+  fn deep(self, n: Int) -> Int {
+    if n == 0 { 0 } else { 1 + Deep.deep([self], n - 1) }
+  }
+}
+
+impl Int: Deep {
+}
+
+impl List[A]: Deep {
+}
+
+fn main() {
+  dbg(Deep.deep(1, 2))
+  ()
+}
+"#,
+        // A type that contains itself, without a recursive fn.
+        r#"enum Nest[A] {
+  End
+  More(A, Nest[(A, A)])
+}
+  derive Eq
+
+fn main() {
+  dbg(More(1, End) == End)
+  ()
+}
+"#,
+    ];
+    let mut out = String::new();
+    for source in sources {
+        let files = [("home/main.emel", source)];
+        let checked = check_files(&files, "home/main.emel", &mut Typecheck::default());
+        assert_eq!(render(&checked.diagnostics, &checked.sources, false), "");
+        let [js, native, wasm] = [Target::Js, Target::Native, Target::Wasm].map(|target| {
+            let mut frontend = Lower::default().with_target(target);
+            let analysis = check_files(&files, "home/main.emel", &mut frontend);
+            render(&analysis.diagnostics, &analysis.sources, false)
+        });
+        assert_eq!(js, native);
+        assert_eq!(js, wasm);
+        out.push_str(&js);
+    }
+    insta::assert_snapshot!(out);
 }
