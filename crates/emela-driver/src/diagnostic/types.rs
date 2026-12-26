@@ -39,8 +39,16 @@ impl Diagnostic {
                 "made here; it ends with this `with`".to_owned(),
             ),
             emela_types::LeakFrom::Call(callee) => (
-                format!("capability `{cap}` leaves the `{callee}` that made it"),
-                format!("made for this function by `{callee}`"),
+                if callee == "the function" {
+                    format!("capability `{cap}` leaves the function that received it")
+                } else {
+                    format!("capability `{cap}` leaves the `{callee}` that made it")
+                },
+                if callee == "the function" {
+                    "received by this function".to_owned()
+                } else {
+                    format!("made for this function by `{callee}`")
+                },
             ),
             emela_types::LeakFrom::Handler(handler) => (
                 format!("capability `{cap}` leaves the handler `{handler}`"),
@@ -572,6 +580,22 @@ impl Diagnostic {
                 Some(code::UNKNOWN_OPERATION),
                 format!("effect `{effect}` has no operation `{op}`"),
             ),
+            TypeDiagnosticKind::BoundOpThroughCapability { op, ty } => {
+                help = Some(format!("call it as `{}.{op}()`", ty.to_lowercase()));
+                (
+                    Severity::Error,
+                    Some(code::JOIN_THROUGH_CAPABILITY),
+                    format!("`{op}` is called on a `{ty}`, not through a capability"),
+                )
+            }
+            TypeDiagnosticKind::RenamedOperation { old, new } => {
+                help = Some(format!("write `{new}`"));
+                (
+                    Severity::Error,
+                    Some(code::RENAMED_IN_STD),
+                    format!("`{old}` was renamed `{new}`"),
+                )
+            }
             TypeDiagnosticKind::UnhandledEffects {
                 effects,
                 context,
@@ -1014,6 +1038,16 @@ impl Diagnostic {
                     ),
                 )
             }
+            TypeDiagnosticKind::ReleaseYields { handler } => {
+                help = Some(
+                    "yield the value at the end of the code inside the `with` instead".to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::RELEASE_YIELDS),
+                    format!("a release cannot `yield`, but `release` of handler `{handler}` may"),
+                )
+            }
             TypeDiagnosticKind::DuplicateLayerEffect {
                 layer,
                 effect,
@@ -1340,27 +1374,6 @@ impl Diagnostic {
                     format!("effect `{effect}` has no operations"),
                 )
             }
-            TypeDiagnosticKind::SuspendMismatch {
-                op,
-                effect,
-                suspend,
-            } => {
-                if *suspend {
-                    help = Some(format!("implement it with `suspend fn {op}(..., resume)`"));
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is a `suspend fn` in effect `{effect}`"),
-                    )
-                } else {
-                    help = Some("remove `suspend`".to_owned());
-                    (
-                        Severity::Error,
-                        Some(code::SUSPEND_MISMATCH),
-                        format!("operation `{op}` is not a `suspend fn` in effect `{effect}`"),
-                    )
-                }
-            }
             TypeDiagnosticKind::SuspendingFnOp { op, call } => {
                 let declare = format!("declare `{op}` as a `suspend fn` in the effect");
                 let cause = match call {
@@ -1374,8 +1387,14 @@ impl Diagnostic {
                         help = Some(declare);
                         format!("external function `{callee}` may suspend")
                     }
-                    SuspendingCall::Member { .. } => {
+                    SuspendingCall::Member { .. } | SuspendingCall::Handler { .. } => {
                         help = Some(declare);
+                        suspending_cause(call)
+                    }
+                    SuspendingCall::For => {
+                        help = Some(format!(
+                            "{declare}, or write the `for` in a function of its own"
+                        ));
                         suspending_cause(call)
                     }
                     SuspendingCall::Fn { callee, effects } => {
@@ -1408,42 +1427,37 @@ impl Diagnostic {
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
                 )
             }
-            TypeDiagnosticKind::SuspendAfterResume {
-                call,
-                resume,
-                passed,
-            } => {
-                help = Some("start the rest with `Spawn` before calling `resume`".to_owned());
-                if let Some(&file) = files.get(resume.module) {
-                    let text = if *passed {
-                        "the caller may resume from here"
-                    } else {
-                        "the caller resumes here"
-                    };
-                    label = Some((Span::new(file, resume.range), text.to_owned()));
-                }
-                let what = match call {
-                    SuspendingCall::Op { op, .. } => format!("call to `{op}`"),
-                    SuspendingCall::External { callee } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn {
-                        callee: Some(callee),
-                        ..
-                    } => format!("call to `{callee}`"),
-                    SuspendingCall::Fn { callee: None, .. } => "this call".to_owned(),
-                    SuspendingCall::Member { effect, member } => {
-                        format!("opening handler member `{member}` of `{effect}`")
+            TypeDiagnosticKind::ForSource { found } => {
+                help = Some(
+                    match found {
+                        Ty::List(_) => "write `Seq.from_list(...)` for the elements of a List",
+                        _ => {
+                            "write a function that takes the capability, like `|out| items(out, ...)`"
+                        }
                     }
-                };
-                let after = if *passed {
-                    "after `resume` has been passed on"
-                } else {
-                    "after `resume` has been called"
-                };
+                    .to_owned(),
+                );
                 (
                     Severity::Error,
-                    Some(code::SUSPEND_AFTER_RESUME),
-                    format!("{what} may suspend {after}"),
+                    Some(code::TYPE_MISMATCH),
+                    format!(
+                        "type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `{}`",
+                        found.display(cons)
+                    ),
                 )
+            }
+            TypeDiagnosticKind::SuspendImpl { op, takes_resume } => {
+                let message = if *takes_resume {
+                    help = Some(format!(
+                        "write `fn {op}` without `resume`, and make what is passed to `resume` \
+                         the value of the body"
+                    ));
+                    format!("the implementation of `{op}` cannot take `resume`")
+                } else {
+                    help = Some(format!("write `fn {op}`"));
+                    format!("the implementation of `{op}` cannot be written `suspend fn`")
+                };
+                (Severity::Error, Some(code::SUSPEND_IMPL), message)
             }
             TypeDiagnosticKind::NotImmediate {
                 effects,
@@ -1851,10 +1865,15 @@ fn suspending_cause(call: &SuspendingCall) -> String {
             format!("operation `{op}` of `{effect}` is a `suspend fn` and may suspend")
         }
         SuspendingCall::External { callee } => format!("external function `{callee}` may suspend"),
+        SuspendingCall::For => "this `for` may suspend".to_owned(),
         SuspendingCall::Member { effect, member } => {
             format!(
                 "handler member `{member}` of `{effect}` is a `suspend handler` and may suspend"
             )
+        }
+        SuspendingCall::Handler { handler, release } => {
+            let part = if *release { "release" } else { "init" };
+            format!("the {part} of handler `{handler}` may suspend")
         }
         SuspendingCall::Fn { callee, effects } => {
             let list = quoted_list("effect", "effects", effects);

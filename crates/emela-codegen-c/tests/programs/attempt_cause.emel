@@ -18,7 +18,7 @@ effect Tick {
 
 ## Resumes in place: the suspension point never really suspends.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() { () }
 }
 
 effect Name {

@@ -1,8 +1,8 @@
 ## `[task.group]`, `[effect.with]`: a task uses the handlers outside the with of its group, even a
-## closure made inside a `with` in the body of the group. `s <- TaskGroup` starts into the
+## closure made inside a `with` in the body of the group. `s <- Tasks` starts into the
 ## innermost unbound group at each call.
 
-import Std.Task.{Task, TaskGroup}
+import Std.Task.{Task, Tasks}
 
 effect Greeter {
   fn greet(s: String) -> String
@@ -18,7 +18,7 @@ handler Shout: Greeter {
 
 fn main() -> () uses { Async } {
   with Shout {
-    with tasks = Task.Group() {
+    with tasks = Tasks() {
       with Plain {
         g <- Greeter
         h = || g.greet("alias")
@@ -32,9 +32,9 @@ fn main() -> () uses { Async } {
     }
     # A task of an outer group, given a closure made in a `with` inside an inner group.
     # A bound group provides nothing by name, so `outer` starts into the outer group even inside it.
-    with Task.Group() {
-      outer <- TaskGroup
-      with tasks = Task.Group() {
+    with Tasks() {
+      outer <- Tasks
+      with tasks = Tasks() {
         with Plain {
           g <- Greeter
           h = || g.greet("outer child")
@@ -42,7 +42,7 @@ fn main() -> () uses { Async } {
           ()
         }
       }
-      s <- TaskGroup
+      s <- Tasks
       _ = s.start(|| dbg((use Greeter).greet("alias start"))).join()
       ()
     }

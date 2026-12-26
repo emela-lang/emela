@@ -373,8 +373,8 @@ pub handler EnvConfig: Config {
 }
 
 pub handler JsClock: Clock {
-  suspend fn sleep(ms, resume) {
-    resume(())
+  fn sleep(ms) {
+    ()
   }
   fn now() { todo() }
 }

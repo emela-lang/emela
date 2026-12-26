@@ -6,8 +6,7 @@ export fn main() -> i32 (Int) defects {
   self%0: ref (Counted) = call Counted$init()
   dup self%0
   h%1: ref (handler Pool) = call Counted(self%0)
-  t%12: i32 (Int) = block 'protect%9 {
-    dup h%1
+  t%12: i32 (Int) = block 'protect%5 {
     ev%2: ref (evidence) = ev_extend([Pool: h%1])
     t%10: i32 (Int) = block 'escape%0 {
       err%8: ref (any) = block 'caught%1 {
@@ -18,13 +17,7 @@ export fn main() -> i32 (Int) defects {
           drop ev%2
           defect%4: ref (any) = runtime defect_take()
           block 'cleanup%2 {
-            block 'protect%4 {
-              t%5: i32 (Int) = call Counted$release(self%0)
-              block 'cleanup%3 {
-                runtime retire(h%1, "Counted")
-                drop h%1
-              }
-            }
+            t%5: i32 (Int) = call Counted$release(self%0)
           }
           runtime defect_resume(defect%4)
           unwind
@@ -35,27 +28,20 @@ export fn main() -> i32 (Int) defects {
         drop s%7
         break 'escape%0(t%6)
       }
-      block 'next%5 {
+      block 'next%3 {
         is%9: i32 (Bool) = is_error err%8 Empty
         drop err%8
         if is%9 {
           break 'escape%0(0)
         } else {
           drop self%0
-          drop h%1
         }
-        break 'next%5
+        break 'next%3
       }
       unreachable
     }
-    block 'cleanup%6 {
-      block 'protect%8 {
-        t%11: i32 (Int) = call Counted$release(self%0)
-        block 'cleanup%7 {
-          runtime retire(h%1, "Counted")
-          drop h%1
-        }
-      }
+    block 'cleanup%4 {
+      t%11: i32 (Int) = call Counted$release(self%0)
     }
     yield t%10
   }

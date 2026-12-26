@@ -8,9 +8,9 @@ effect Sink[M] {
 handler QueueSink[M](queue: use Queue[M]): Sink[M] {
   init(queue: use Queue[M]) { Self(queue:) }
 
-  suspend fn put(message, resume) {
+  fn put(message) {
     self.queue.offer(message)
-    resume(())
+    ()
   }
 }
 

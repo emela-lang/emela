@@ -63,7 +63,6 @@ pub fn repr_of(core: &emela_core::Module, ty: TypeId) -> Repr {
         | Type::Handler(_)
         | Type::Evidence
         | Type::Cell(_)
-        | Type::FiberScope
         | Type::Any
         | Type::Param(_) => Repr::Ref,
     }

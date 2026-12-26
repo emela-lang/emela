@@ -3,8 +3,8 @@
 //! The checks are split by what they inspect: the whole module and the collected diagnostics
 //! here, and external functions in `external`. Reachability itself is target-independent and
 //! lives in `emela_lir::analysis::reach`; this module filters its external functions by the
-//! `wasm` binding. Suspending functions, `suspend fn` operations, fibers and the scopes and
-//! Deferred values of chapter 11 are supported; `suspend fn` external functions are not (they
+//! `wasm` binding. Suspending functions, `suspend fn` operations, fibers and the scopes
+//! of chapter 11 are supported; `suspend fn` external functions are not (they
 //! need a host callback), so a reachable call to one without a `wasm` binding is unsupported.
 
 mod external;

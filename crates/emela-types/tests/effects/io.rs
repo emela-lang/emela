@@ -27,6 +27,9 @@ suspend fn wait() -> ()
 @external(js, "./h.mjs", "waitEmpty")
 suspend fn wait_empty() -> () uses {}
 
+@external(js, "./h.mjs", "waitBack")
+suspend fn wait_back() -> (fn(String) -> ()) uses { ProcessHost }
+
 @external(js, "./h.mjs", "fold")
 pure fn fold_case(s: String) -> String
 
@@ -239,6 +242,15 @@ fn e() -> () uses {}
 
 @external(js, "./x.mjs", "f")
 suspend fn f() -> () uses {}
+
+@external(js, "./x.mjs", "g")
+suspend fn g() -> () uses { Async }
+
+@external(js, "./x.mjs", "h")
+fn h() -> () uses { Async, ProcessHost }
+
+@external(js, "./x.mjs", "i")
+pure fn i() -> () uses { Async }
 "#
     ));
 }
@@ -250,7 +262,7 @@ suspend fn f() -> () uses {}
 fn async_has_io() {
     insta::assert_snapshot!(render_effects(
         r#"
-import Std.Task.{TaskGroup}
+import Std.Task.{Tasks}
 
 @external(js, "./x.mjs", "wait")
 suspend fn host_wait() -> Int
@@ -267,7 +279,7 @@ effect Voice {
 }
 
 handler JsHost: Host {
-  suspend fn wait(resume) { resume(host_wait()) }
+  fn wait() { host_wait() }
 }
 
 handler JsVoice: Voice {
@@ -296,7 +308,7 @@ fn takes(f: fn() -> Int uses { Async }) -> Int uses { Async } { f() }
 
 fn gives() { takes(|| say()) + takes(|| wait()) }
 
-fn starts(tasks: use TaskGroup[{}, { Async }]) { tasks.start(|| say()) }
+fn starts(tasks: use Tasks[{}, { Async }]) { tasks.start(|| say()) }
 
 fn io_only() -> Int uses { Io } { wait() }
 
@@ -465,7 +477,7 @@ fn reaches(f: fn() -> Int uses { Io }, @borrowed g: fn() -> Int) -> Int
 #[test]
 fn tasks_that_reach_the_host() {
     insta::assert_snapshot!(render_effects(&format!(
-        r#"import Std.Task.{{Spawn, Task}}
+        r#"import Std.Task.{{Spawn, Task, Tasks}}
 {RANDOM}
 fn small() -> () uses {{ Spawn[{{}}, {{}}] }} {{
   spawn <- Spawn
@@ -482,7 +494,7 @@ fn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{
 }}
 
 fn grouped() -> () uses {{}} {{
-  with g = Task.Group() {{
+  with g = Tasks() {{
     _ = g.start(|| roll())
   }}
 }}
@@ -518,9 +530,9 @@ handler Both(d: use Dice): Dice {{
 
 handler Waits(d: use Dice): Wait {{
   init(d: use Dice) {{ Self(d:) }}
-  suspend fn wait(resume) {{
+  fn wait() {{
     host_wait()
-    resume(self.d.roll())
+    self.d.roll()
   }}
 }}
 
@@ -529,13 +541,6 @@ handler Closes(c: use Clock): Dice {{
   release {{ self.c.sleep(1) }}
   fn roll() {{ 1 }}
 }}
-
-handler Later(kept: use Dice): Wait {{
-  init(d: use Dice) {{ Self(kept: d) }}
-  suspend fn wait(resume) {{ keep(resume) }}
-}}
-
-fn keep(_f: fn(Int) -> ()) {{ () }}
 
 layer Live(d: use Dice) {{
   Both(d:)
@@ -550,8 +555,6 @@ fn labelled(d: use Dice) {{ with Loaded by Both(d:) {{ 0 }} }}
 fn waits(d: use Dice) {{ with w = Waits(d:) {{ w.wait() }} }}
 
 fn closes(c: use Clock) {{ with Closes(c:) {{ 0 }} }}
-
-fn later(d: use Dice) {{ with w = Later(d:) {{ w.wait() }} }}
 
 fn missing(d: use Dice) -> Int uses {{}} {{ with b = Both(d:) {{ b.roll() }} }}
 

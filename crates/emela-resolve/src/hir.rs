@@ -124,6 +124,9 @@ pub enum LocalKind {
     /// body starts with a binding of the pattern to it. The name is the pattern's text, for
     /// display.
     PatParam,
+    /// The capability that a `for` passes to its right side, which is a function of it
+    /// (`[fn.loop]`). It has no name in scope.
+    ForSource,
     /// A binding `x = ...` and the variables in its pattern.
     Binding,
     /// The name of a local fn (`[fn.local]`). Its parameters are [`LocalKind::Param`].
@@ -476,6 +479,9 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
+    /// The generator that a `for` makes (`[fn.for]`), not an item that is written. The `for` drops
+    /// its result, so the type of the result need not be determined.
+    pub of_for: bool,
 }
 
 impl WithItem {
@@ -748,7 +754,7 @@ pub struct EffectItem {
     pub ops: Vec<DefId>,
     /// The handler members (`[effect.decl]`), in declaration order.
     pub members: Vec<DefId>,
-    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`TaskGroup`, `[task.group]`).
+    /// A built-in effect of the bundled sources, marked with `@intrinsic` (`Tasks`, `[task.group]`).
     /// Only built-in effects may have set type parameters and operation type parameters
     /// (spec 8.1).
     pub is_intrinsic: bool,
@@ -809,7 +815,7 @@ pub struct HandlerItem {
     /// matched by name. `None` for a top-level handler; `Res::Err` when no member has its name.
     pub member: Option<Res>,
     /// A built-in handler of the bundled sources, marked with `@intrinsic` and without a body
-    /// (`Deferred`, `[kw.annotation]`). The runtime implements its init, release and operations;
+    /// (`Queue`, `[kw.annotation]`). The runtime implements its init, release and operations;
     /// the fields declared after its name are the parameters of its init.
     pub is_intrinsic: bool,
 }
@@ -820,7 +826,10 @@ pub struct HandlerOp {
     pub name: Label,
     /// The effect operation implemented.
     pub op: Res,
+    /// Written `suspend fn`, the form before 0.30 (E4017).
     pub is_suspend: bool,
+    /// Written `fn name by e`, which is not implemented and has been reported.
+    pub is_delegated: bool,
     /// The implicit `self`.
     pub self_local: LocalId,
     pub params: Vec<Param>,
@@ -880,6 +889,8 @@ pub struct ImplFn {
     pub name: Label,
     /// The trait function implemented.
     pub trait_fn: Res,
+    /// As [`HandlerOp::is_delegated`].
+    pub is_delegated: bool,
     pub params: Vec<Param>,
     pub body: Option<ExprId>,
 }
@@ -906,7 +917,7 @@ pub enum Item {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModuleItems {
-    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Task.Group`).
+    /// The module's name (`Std.Task`). Used to name definitions in diagnostics (`Tasks`).
     pub name: ModuleName,
     /// In source order.
     pub items: Vec<DefId>,
@@ -966,8 +977,8 @@ pub struct Program {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its
     /// block, so the names of P, which are visible in the rest, are visible after it.
     pub instead_pats: ArenaMap<PatId, ()>,
-    /// Built-in handlers with the name of the one effect they implement (`Deferred`, `Queue`,
-    /// `Semaphore`, `[module.resolution]`): the effect → the handler. Only the effect is in the
+    /// Built-in handlers with the name of the one effect they implement (`Queue`, `Semaphore`,
+    /// `[module.resolution]`): the effect → the handler. Only the effect is in the
     /// type namespace; the name means the handler at an item of a with or a layer and on the
     /// right of `by`.
     pub twin_handlers: ArenaMap<DefId, DefId>,
@@ -1063,9 +1074,18 @@ impl Program {
     /// The definition `name` of the bundled core module `module` (`Option.Missing`). `None` when
     /// the core was not read.
     pub fn core_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[module], name)
+    }
+
+    /// The definition `name` of the bundled module `Std.<module>`.
+    pub fn std_def(&self, module: &str, name: &str) -> Option<DefId> {
+        self.def_in(&[crate::STD, module], name)
+    }
+
+    fn def_in(&self, module: &[&str], name: &str) -> Option<DefId> {
         self.modules
             .values()
-            .find(|m| m.is_core && m.name.segments() == [module])?
+            .find(|m| m.is_core && m.name.segments() == module)?
             .items
             .iter()
             .copied()

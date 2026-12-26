@@ -13,10 +13,10 @@ error[E2004]: undefined module `Std.Fiber`
 
 1 error
 
-error[E4003]: handler `MyGroup` cannot implement `TaskGroup`: only `Task.Group` provides it
+error[E4003]: handler `MyGroup` cannot implement `Tasks`: only `Tasks` provides it
     ╭─[ main.emel:13:9 ]
     │
- 13 │ handler MyGroup: TaskGroup[{}, {}] {
+ 13 │ handler MyGroup: Tasks[{}, {}] {
     │         ───┬───  
     │            ╰───── 
 ────╯

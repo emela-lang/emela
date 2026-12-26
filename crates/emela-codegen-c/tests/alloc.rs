@@ -24,6 +24,8 @@ const RUNTIME_TEST: &str = r#"
 
 #include "emela_runtime.h"
 
+const em_scheduler *const em_sched = NULL;
+
 static int failures = 0;
 
 static void check(int ok, const char *what) {
@@ -511,6 +513,7 @@ fn an_allocation_failure_ends_the_program() {
 #include "emela_runtime.h"
 
 static const uint8_t plain[1] = {0};
+const em_scheduler *const em_sched = NULL;
 static const em_desc huge_desc = {EM_KIND_FIELDS, 1, 0, -1, "huge", NULL, plain};
 
 int main(void) {

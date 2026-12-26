@@ -225,6 +225,8 @@
 "import" @keyword.import
 
 "loop" @keyword.repeat
+"for" @keyword.repeat
+(break_expression) @keyword.repeat
 
 [
   "if"

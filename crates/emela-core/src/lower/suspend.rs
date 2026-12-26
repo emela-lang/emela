@@ -92,6 +92,30 @@ impl Lowerer<'_> {
         tags.iter().any(|t| !self.is_immediate_effect(t.def))
     }
 
+    /// Whether the body of the init or the release of `handler` may suspend, by its R. They
+    /// may wait for a task or a Queue in a field or a parameter, which a capability set stands for
+    /// (`[effect.handler]`).
+    pub(super) fn handler_part_suspends(
+        &self,
+        handler: DefId,
+        body: ExprId,
+        release: bool,
+    ) -> bool {
+        self.types.effects.get(body).is_some_and(|r| {
+            r.elems().iter().any(|e| match e {
+                RowElem::Bound(i) if release => self
+                    .field_set(handler, *i)
+                    .is_some_and(|tags| self.tags_suspend(tags)),
+                RowElem::Bound(i) => (self.types.sigs.init_params(handler))
+                    .and_then(|p| p.cap_effects.get(*i as usize))
+                    .is_some_and(|tags| self.tags_suspend(tags)),
+                e => e
+                    .effect_tag()
+                    .is_some_and(|t| !self.is_immediate_effect(t.def)),
+            })
+        })
+    }
+
     /// Whether calling a value of function type `ty` inside the function being lowered may suspend.
     pub(super) fn ty_suspends(&self, ty: &Ty) -> bool {
         matches!(ty, Ty::Fn(f) if self.row_suspends(&f.uses))

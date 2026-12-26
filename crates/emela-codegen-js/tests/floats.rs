@@ -302,19 +302,14 @@ fn an_iteration_that_suspends_needs_objects() {
     let done = var(l.x);
     assert!(l.held(TypeId::FLOAT, done, next).is_empty());
 
-    // let s = semaphore(1); let _ = acquire(s, 1); go(i - 1, x + y, y)
+    // let _ = stop(); go(i - 1, x + y, y)
     let mut l = Loop::new();
     l.m.functions[l.go].suspends = true;
-    let s = l.m.local("s", TypeId::ANY);
     let unit = l.m.local("_", TypeId::UNIT);
     let next = let_(
-        s,
-        fiber(FiberOp::Semaphore, vec![int(1)]),
-        let_(
-            unit,
-            fiber(FiberOp::Acquire, vec![var(s), int(1)]),
-            l.next(float_op(BinOp::Add, var(l.x), var(l.y)), var(l.y)),
-        ),
+        unit,
+        fiber(FiberOp::Kernel(KernelOp::Stop), vec![]),
+        l.next(float_op(BinOp::Add, var(l.x), var(l.y)), var(l.y)),
     );
     let done = var(l.x);
     assert!(l.held(TypeId::FLOAT, done, next).is_empty());

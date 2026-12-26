@@ -1,0 +1,144 @@
+# Global exhaustion: the host will not complete what a task waits for. Each task that waits for the
+# host gets the defect at the call of the external function, and `Exit.attempt` observes it. Withs whose
+# code waits only inside them end with `deadlock` before.
+import Std.Cause.{Cause}
+import Std.Queue.{Queue, QueueClosed}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Task.{Task, Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+suspend fn never() -> ()
+
+@external(js, "./never.mjs", "never")
+@external(c, "./never.c", "emela_test_never")
+suspend fn silent() -> ()
+
+@external(js, "./sleep.mjs", "sleep")
+@external(c, "./sleep.c", "emela_test_sleep")
+suspend fn sleep(ms: Int) -> Int
+
+effect Host {
+  suspend fn ask() -> ()
+  suspend fn ask_other() -> ()
+  suspend fn nap(ms: Int) -> Int
+}
+
+handler Hosts: Host {
+  fn ask() { never() }
+  fn ask_other() { silent() }
+  fn nap(ms) { sleep(ms) }
+}
+
+fn ask() -> () uses { Host, Io } {
+  h <- Host
+  h.ask()
+}
+
+fn ask_other() -> () uses { Host, Io } {
+  h <- Host
+  h.ask_other()
+}
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Released(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release { print("released #{self.name}") }
+}
+
+## Raises the defect it caught again after it started a task: the program went on, so the release waits
+## for the task.
+fn raised() -> () uses { Async, Host, Io } {
+  with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
+    Exit.attempt(|| ask()) match {
+      Success(_) -> ()
+      Failure(c) -> {
+        bg.start(|| {
+          h <- Host
+          _ = h.nap(5)
+          print("task ended")
+        })
+        Cause.raise(c)
+      }
+    }
+  }
+}
+
+fn attempt(name: String, f: fn() -> () uses { Async, Host, Io }) -> () uses { Async, Host, Io } {
+  Exit.attempt(f) match {
+    Success(_) -> print("#{name}: ended")
+    Failure(c) -> print("#{name}: #{Cause.to_string(c)}")
+  }
+}
+
+fn main() {
+  with Hosts {
+    attempt("direct", || with Released("direct") { ask() })
+    attempt("group", || {
+      with d = Queue[()](capacity: 1), group = Tasks() {
+        _ = group.start(|| d.take() escape { QueueClosed -> panic("closed") })
+        t = group.start(|| with Released("task") { ask() })
+        t.join()
+      }
+    })
+    # Both tasks get a defect: the first is the result, the other a note.
+    attempt("siblings", || {
+      with group = Tasks() {
+        _ = group.start(|| ask())
+        group.start(|| ask_other()).join()
+      }
+    })
+    # A task that observes its own defect goes on, and so does its group.
+    attempt("observed", || {
+      with group = Tasks() {
+        t = group.start(|| {
+          attempt("task", || ask())
+          print("task goes on")
+        })
+        t.join()
+      }
+    })
+    # Not global: the with of `d` finds it, whatever the host still does.
+    attempt("queue", || {
+      with d = Queue[()](capacity: 1) {
+        with group = Tasks() {
+          group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
+        }
+      }
+    })
+    # The `Exit.attempt` is inside the exhausted with, so it is closed too.
+    attempt("closed", || {
+      with d = Queue[()](capacity: 1) {
+        with group = Tasks() {
+          _ = group.start(
+            || with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } },
+          )
+          Exit.attempt(|| d.take() escape { QueueClosed -> panic("closed") }) match {
+            Success(_) -> print("not reached")
+            Failure(_) -> print("not reached")
+          }
+        }
+      }
+    })
+    print("main goes on")
+    attempt("background", || {
+      with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
+        bg.start(|| ask())
+        print("body")
+      }
+    })
+    attempt("raised", || raised())
+    with bg = Task.Background(on_failure: |c| print("failed #{Cause.to_string(c)}")) {
+      bg.start(|| ask())
+      with Released("main") { ask() }
+    }
+  }
+}

@@ -384,13 +384,13 @@ fn future_reserved_name_diagnostics() {
             "home/main.emel",
             r#"type Box(nil: Int)
 
-fn typeof(for: Int) -> Int {
-  null = Box(nil: for)
+fn typeof(finally: Int) -> Int {
+  null = Box(nil: finally)
   null.nil
 }
 
 fn main() {
-  dbg(typeof(for: 1))
+  dbg(typeof(finally: 1))
   ()
 }
 "#,
@@ -853,12 +853,12 @@ effect Kv {
 
 handler Store: Kv {
   fn put((_, 0): (String, Int)) { 0 }
-  suspend fn get(key: Int, resume: fn(String) -> ()) { () }
+  fn get(key: Int) { 0 }
 }
 
 handler Extra: Kv {
   fn put(_, _) { 0 }
-  suspend fn get(_) { () }
+  fn get() { 0 }
 }
 
 fn main() {}
@@ -934,21 +934,21 @@ handler Narrower: Jobs {
   fn first(n: Never) { () }
   fn second(f: fn(Int) -> Int fails {}) { () }
   fn third(f: fn(Int) -> Int uses {}) { () }
-  suspend fn fourth(_, _, resume: Never) { () }
+  fn fourth(_, _) { 0 }
 }
 
 handler Disjoint: Jobs {
   fn first(_) { () }
   fn second(f: fn(Int) -> Int fails Bam) { () }
   fn third(f: fn(Int) -> Int uses { Pong }) { () }
-  suspend fn fourth(_, _, _) { () }
+  fn fourth(_, _) { 0 }
 }
 
 handler Exact: Jobs {
   fn first(n: Int) { () }
   fn second(f: fn(Int) -> Int fails Boom) { () }
   fn third(f: fn(Int) -> Int) { () }
-  suspend fn fourth(log: Holder[use Log], logged: Logged, resume: fn(Int) -> ()) { resume(1) }
+  fn fourth(log: Holder[use Log], logged: Logged) { 1 }
 }
 
 fn main() {}

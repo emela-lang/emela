@@ -165,7 +165,7 @@ fn slot(t: Ticket) -> Int {
   with x = Slot() { x.put(t) }
 }
 
-fn main() -> () {
+fn main() -> () uses { Io } {
   with Outside {
     d <- Desk
     t = d.issue()

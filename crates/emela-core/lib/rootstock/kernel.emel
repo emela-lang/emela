@@ -1,0 +1,104 @@
+# What the scheduler written in Emela (`Rootstock.Scheduler`) needs from the target: code that can stop
+# and go on, how it ends, and the operations of the host. The rules of tasks, waits, interruptions and
+# exhaustions are not here.
+#
+# Lowering maps these functions to the builtins of cells and to concurrency operations of the
+# Core IR (`FiberFn` in `lower/fiber.rs`).
+
+import Std.Cause.{Cause}
+import Std.Exit.{Exit}
+
+## A mutable place that holds a value of type `A`.
+@external
+pub type Cell[A]
+
+## Makes a cell that holds `value`.
+@intrinsic
+pub fn cell[A](value: A) -> Cell[A]
+
+## What the cell holds.
+@intrinsic
+pub fn read[A](cell: Cell[A]) -> A
+
+## Replaces what the cell holds.
+@intrinsic
+pub fn write[A](cell: Cell[A], value: A) -> ()
+
+## Code that can stop, and go on from there.
+@external
+pub type Code
+
+## Code that will run `run`, which nothing may leave but its value: the errors, defects and
+## interruptions of `run` end inside it (`capture`).
+@intrinsic
+pub fn code(run: fn() -> () uses { Async }) -> Code
+
+## Runs the code from where it stopped, or from its start, until it stops or ends.
+@intrinsic
+pub fn run_code(code: Code) -> ()
+
+## Stops the code that calls it, and returns when `run_code` runs that code again.
+@intrinsic
+pub fn stop() -> () uses { Async }
+
+## The state of the launch that is running, made with `make` when there is none. `S` is always
+## `Scheduler.Launch`.
+@intrinsic
+pub fn launch[S](make: fn() -> S) -> S
+
+## Makes `state` that of the launch that is running.
+@intrinsic
+pub fn enter[S](state: S) -> ()
+
+## Runs `run` and turns how it ends into a value, also when it unwinds by an interruption: its cause
+## is one of `is_interruption`, which never gets to a program.
+@intrinsic
+pub fn capture[A, E, R](run: fn() -> A fails E uses { R }) -> Exit[A, E] uses { R }
+
+## Raises a defect or an interruption again.
+@intrinsic
+pub fn raise[E](cause: Cause[E]) -> Never
+
+## A new interruption.
+@intrinsic
+pub fn interruption() -> Cause[{}]
+
+## Whether `cause` is an interruption.
+@intrinsic
+pub fn is_interruption[E](cause: Cause[E]) -> Bool
+
+## A value of any type.
+@external
+pub type Value
+
+## The same value, as another type that it has: a cause with another E, or the type that a `Value`
+## had.
+@intrinsic
+pub fn recast[A, B](value: A) -> B
+
+## Adds the line `note` to what `cause` shows.
+@intrinsic
+pub fn add_note[E](cause: Cause[E], note: String) -> ()
+
+## What the scheduler notes about the defect or the interruption `cause`, made with `make` the first
+## time. It stays with the cause when that is raised and caught again. `M` is always
+## `Scheduler.Marks`.
+@intrinsic
+pub fn marks[M](cause: Cause[{}], make: fn() -> M) -> M
+
+## An operation of the host that code waits for.
+@external
+pub type HostCall
+
+## Calls `done` once the host has completed `call`, with whether it ended with an exception, unless
+## it was cancelled before.
+@intrinsic
+pub fn when_done(call: HostCall, done: fn(Bool) -> ()) -> ()
+
+## Asks the host to stop `call`. Its completion is ignored.
+@intrinsic
+pub fn cancel(call: HostCall) -> ()
+
+## Calls `f` after the host has had a turn to deliver its completions.
+@intrinsic
+pub fn later(f: fn() -> ()) -> ()

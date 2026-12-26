@@ -1,5 +1,5 @@
 import Std.Queue.{Queue, QueueClosed}
-import Std.Task
+import Std.Task.{Tasks}
 
 effect IntSink {
   suspend fn put_int(message: Int) -> () fails QueueClosed
@@ -17,10 +17,7 @@ effect Cell[A] {
 handler IntQueueSink(queue: use Queue[Int]): IntSink {
   init(queue: use Queue[Int]) { Self(queue:) }
 
-  suspend fn put_int(message, resume) {
-    self.queue.offer(message)
-    resume(())
-  }
+  fn put_int(message) { self.queue.offer(message) }
 }
 
 handler Fixed(n: Int): Counter {
@@ -107,7 +104,7 @@ effect Recv {
 handler FromQueue(q: use Queue[Int]): Recv {
   init(q: use Queue[Int]) { Self(q:) }
 
-  suspend fn recv(resume) { resume(self.q.take()) }
+  fn recv() { self.q.take() }
 }
 
 # Waits for the task that offers the value: the queue is in its R.
@@ -119,8 +116,8 @@ fn get(q: use Queue[Int]) -> Int fails QueueClosed {
 }
 
 fn main() -> () fails QueueClosed {
-  with q = Queue[Int](capacity: 1), group = Task.Group() {
-    _ = group.start(|| fill(q))
+  with q = Queue[Int](capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| fill(q))
     a = q.take()
     b = q.take()
     _ = dbg((a, b))
@@ -130,7 +127,7 @@ fn main() -> () fails QueueClosed {
     _ = dbg(through_members(c))
     _ = dbg(apply(|| with p = Plus(c:, by: 100) { p.next() }))
   }
-  with q = Queue[Int](capacity: 1), tasks = Task.Group() {
+  with q = Queue[Int](capacity: 1), tasks = Tasks() {
     _ = tasks.start(|| q.offer(42))
     _ = dbg(get(q))
   }

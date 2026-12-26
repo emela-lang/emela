@@ -36,8 +36,8 @@
 //!   test functions must have an empty R apart from Async (spec 8.3, 13.3), since the runtime
 //!   provides Async.
 //! - A handler's dependencies are the union of the R of init, release and the operation bodies
-//!   (a set variable). A suspend fn implementation that may call resume later also depends on
-//!   Async (spec 8.7, `body/suspend.rs`).
+//!   (a set variable). An implementation that waits for the host has Async in its R
+//!   (spec 8.7).
 
 use emela_resolve::hir::{BinaryOp, DefId, DefModule, ExprId, ExprKind, Item, Res, Stmt, WithItem};
 
@@ -116,13 +116,13 @@ impl BodyInfer<'_> {
                 }
                 Some(Item::Handler(_)) => {
                     let deps = self.handler_deps(def);
-                    let bodies: Vec<(usize, ExprId, bool)> = self
+                    let bodies: Vec<(usize, ExprId)> = self
                         .handler_bodies
                         .iter()
                         .filter(|b| b.handler == def)
-                        .map(|b| (b.index, b.body, b.resume_later))
+                        .map(|b| (b.index, b.body))
                         .collect();
-                    for (index, body, resume_later) in bodies {
+                    for (index, body) in bodies {
                         self.ctx.enter_scope(body);
                         let row = self.expr_effects(body);
                         self.ctx.exit_scope();
@@ -131,11 +131,6 @@ impl BodyInfer<'_> {
                         if let Some(rigid) = self.quantified_lambdas.get(&body).cloned() {
                             let minus: Vec<RowElem> = rigid.into_iter().map(RowElem::Cap).collect();
                             row = self.subtract_elems(&row, &minus);
-                        }
-                        // A suspend fn implementation that may call resume later requires Async
-                        // (spec 8.7).
-                        if resume_later {
-                            self.ty_table.insert_async(&mut row);
                         }
                         self.ctx.add_subset_of(
                             SetKind::Effects,
@@ -427,16 +422,21 @@ impl BodyInfer<'_> {
                 .filter(|e| !entry.own.contains(e))
                 .cloned()
                 .collect();
-            // The tasks of a built-in handler may use the capabilities of the items before it, and
-            // its own to start siblings (`[task.group]`); they are met in the same `with`. Those
-            // of the items after it are removed too, so that they do not leave through the R of
-            // the `with`: the set type argument of the item reports them (`check_task_items`).
+            // The tasks of a built-in handler may use the capabilities of the items before it
+            // (`[task.group]`); they are met in the same `with`. Its own and those of the items after it
+            // are removed too, so that they do not leave through the R of the `with`: the set type
+            // argument of the item reports them (`check_task_items`).
             if let Supplier::Handler(h) = &entry.supplier
                 && self
                     .builtin_handler_sets(*h, &entry.ty_args, SetKind::Effects)
                     .is_some()
             {
-                let mut minus: Vec<RowElem> = others.into_iter().map(RowElem::Tag).collect();
+                let own = entry
+                    .own
+                    .iter()
+                    .filter(|t| entry.named && self.is_group(t.def));
+                let others = others.into_iter().chain(own.cloned());
+                let mut minus: Vec<RowElem> = others.map(RowElem::Tag).collect();
                 minus.extend((0..items.len() as u32).map(|i| {
                     RowElem::Cap(CapElem {
                         id: CapId::Item {
@@ -720,7 +720,7 @@ impl BodyInfer<'_> {
             } = w;
             let deps: Vec<Row> = deps.iter().map(|d| self.ctx.resolve_row(d)).collect();
             // The effects of items whose type arguments are inferred (`Holds(v: 41)`,
-            // `Task.Group`) are compared with the dependencies once solved, as the type checker
+            // `Tasks`) are compared with the dependencies once solved, as the type checker
             // matched them (`[effect.with]`, issue #1157).
             let entries: Vec<layer::Entry> = entries
                 .into_iter()
@@ -791,7 +791,7 @@ impl BodyInfer<'_> {
     /// `supplier` with the type arguments of the effect whose handler member it opens resolved:
     /// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
     /// after the item is inferred (`[effect.handler]`).
-    fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
+    pub(super) fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
         match supplier {
             Supplier::Member {
                 member,

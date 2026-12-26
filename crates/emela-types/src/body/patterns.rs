@@ -1,6 +1,6 @@
 //! Patterns: binding the locals they introduce and checking them against the scrutinee's type.
 
-use emela_resolve::hir::{DefId, ExprId, ListRest, PatArg, PatId, PatKind, Res};
+use emela_resolve::hir::{DefId, ListRest, PatArg, PatId, PatKind, Res};
 use smol_str::SmolStr;
 
 use super::BodyInfer;
@@ -8,35 +8,6 @@ use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::ty::Ty;
 
 impl BodyInfer<'_> {
-    /// Records `value` as what the variables of `pat` are bound from
-    /// ([`BodyInfer::bound_values`]).
-    pub(super) fn bind_value(&mut self, pat: PatId, value: ExprId) {
-        match &self.program.pats[pat].kind {
-            PatKind::Bind(local) => {
-                self.bound_values.insert(*local, value);
-            }
-            PatKind::Tuple(elems) => {
-                for &elem in elems {
-                    self.bind_value(elem, value);
-                }
-            }
-            PatKind::List { elems, rest } => {
-                for &elem in elems {
-                    self.bind_value(elem, value);
-                }
-                if let Some(local) = rest.and_then(|r| r.binding) {
-                    self.bound_values.insert(local, value);
-                }
-            }
-            PatKind::Ctor { args, .. } => {
-                for arg in args.iter().flatten() {
-                    self.bind_value(arg.pat, value);
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// Also records the types of the variables the pattern binds.
     ///
     /// `ty` is the type of the incoming value, so it is the expected side and the pattern's type

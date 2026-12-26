@@ -43,7 +43,7 @@ pub error NoPermits
 ## `with_permits(s, 1, f)`.
 pub fn with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A
   fails E
-  uses { Async, R } {
+  uses { R } {
   with_permits(s, 1, f)
 }
 
@@ -51,7 +51,7 @@ pub fn with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -
 ## value, an error, a defect or an interruption.
 pub fn with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A
   fails E
-  uses { Async, R } {
+  uses { R } {
   with _held = s.Permits(n:) { f() }
 }
 

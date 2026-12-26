@@ -207,3 +207,26 @@ fn main() {
 "#
     ));
 }
+
+/// A `break` in the operand is no error (`[fn.loop]`), so E3205 does not list it.
+#[test]
+fn break_in_an_operand() {
+    let shown = rendered(
+        ENABLED,
+        r#"import Std.Seq
+
+error Boom
+
+fn may(x: Int) -> Int fails Boom { if x > 5 { fail Boom } else { x } }
+
+fn main() {
+  for x <- Seq.from_list([1, 2]) { { if x == 2 { break } else { may(x) } }? }
+}
+"#,
+    );
+    assert!(
+        shown.contains("no error in `fails Boom` can be escaped with `?`"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Break"), "{shown}");
+}

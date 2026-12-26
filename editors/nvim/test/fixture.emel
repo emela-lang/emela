@@ -70,7 +70,7 @@ fn literals() {
   r = x escape { NotFound(_) -> fail Other }
   assert self == Self
   waited = ready.await() + d.await()
-  awaiting = Deferred.await
+  awaiting = ready.await
   ensure Some(limit) = lookup(id) where limit > 0 instead { "none" }
   greeting = load(id) match {
     Some(user) where user.active -> user.name
@@ -79,3 +79,6 @@ fn literals() {
   }
   first = users |> List.find(|u| u.id == id) match { Some(u) -> u None -> guest }
 }
+
+@external(js, "Math.sin")
+pure fn sin(x: Float) -> Float

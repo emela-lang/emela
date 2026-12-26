@@ -5,54 +5,36 @@ expression: "parts(&m, &[\"main\", \"pick\", \"Strict$release\"])"
 export fn main() -> i32 (Int) defects {
   call Strict$init()
   h%0: ref (handler Pool) = call Strict()
-  t%7: i32 (Int) = block 'protect%6 {
-    dup h%0
+  t%5: i32 (Int) = block 'protect%2 {
     ev%1: ref (evidence) = ev_extend([Pool: h%0])
     t%2: ref (List[Int]) = list[1]
-    t%5: i32 (Int) = call pick(t%2, ev%1) on_defect {
+    t%4: i32 (Int) = call pick(t%2, ev%1) on_defect {
       drop ev%1
       drop t%2
       defect%3: ref (any) = runtime defect_take()
       block 'cleanup%0 {
-        block 'protect%2 {
-          call Strict$release() on_defect {
-            defect%4: ref (any) = runtime defect_take()
-            block 'cleanup%1 {
-              runtime retire(h%0, "Strict")
-              drop h%0
-            }
-            runtime defect_resume(defect%4)
-            runtime defect_resume(defect%3)
-            unwind
-          }
-          drop h%0
-          drop defect%3
-          unreachable
+        call Strict$release() on_defect {
+          runtime release_failed(defect%3, "Strict")
+          unwind
         }
+        drop defect%3
+        unreachable
       }
       runtime defect_resume(defect%3)
       unwind
     }
     drop ev%1
     drop t%2
-    block 'cleanup%3 {
-      block 'protect%5 {
-        call Strict$release() on_defect {
-          defect%6: ref (any) = runtime defect_take()
-          block 'cleanup%4 {
-            runtime retire(h%0, "Strict")
-            drop h%0
-          }
-          runtime defect_resume(defect%6)
-          unwind
-        }
-        drop h%0
-        unreachable
+    block 'cleanup%1 {
+      call Strict$release() on_defect {
+        runtime release_raised("Strict")
+        unwind
       }
+      unreachable
     }
-    yield t%5
+    yield t%4
   }
-  return t%7
+  return t%5
 }
 
 fn Strict$release() -> void (Never) defects {

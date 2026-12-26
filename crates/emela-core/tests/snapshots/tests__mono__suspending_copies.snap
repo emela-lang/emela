@@ -3,14 +3,19 @@ source: crates/emela-core/tests/mono.rs
 expression: "parts(&m, &[\"fn main(\", \"fn naps(\", \"fn List.map\"])"
 ---
 export fn main() -> List[Int] {
-  let _%0: List[Int] = with {
-    let h%1: handler Clock = InstantClock()
-    let ev%2: evidence = provide(; Clock = h%1)
-  } {
-    @dbg[List[Int]](naps([1, 2]: List[Int], ev%2)!)
+  let _%0: List[Int] = match Rootstock.Scheduler.in_place[List[Int], {}](suspend fn(ev%1: evidence) -> List[Int] {
+    with {
+      let h%2: handler Clock = InstantClock()
+      let ev%3: evidence = provide(; Clock = h%2)
+    } {
+      @dbg[List[Int]](naps([1, 2]: List[Int], ev%3)!)
+    }
+  }) {
+    Std.Exit.Exit.Success(value%4) -> value%4
+    Std.Exit.Exit.Failure(cause%5) -> fiber#cause_raise(cause%5)
   }
-  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%3: Int, ev%4: evidence) -> Int {
-    x%3
+  @dbg[List[Int]](List.map[Int, Int, {}, {}]([1]: List[Int], fn(x%6: Int, ev%7: evidence) -> Int {
+    x%6
   }))
 }
 
@@ -31,4 +36,28 @@ suspend fn List.map$suspend8[Int, Int, {}, {suspends, ev}](xs%0: List[Int], f%1:
   List.reverse[Int](List.fold$suspend8[Int, List[Int], {}, {suspends, ev}](xs%0, []: List[Int], suspend fn(acc%3: List[Int], x%4: Int, ev%5: evidence) -> List[Int] {
     [(f%1)(x%4, ev%5)!, ..acc%3]: List[Int]
   }, ev%2)!)
+}
+
+fn List.map[Rootstock.Scheduler.Wait, String, {}, {}](xs%0: List[Rootstock.Scheduler.Wait], f%1: fn(Rootstock.Scheduler.Wait) -> String ev) -> List[String] {
+  List.reverse[String](List.fold[Rootstock.Scheduler.Wait, List[String], {}, {}](xs%0, []: List[String], fn(acc%2: List[String], x%3: Rootstock.Scheduler.Wait, ev%4: evidence) -> List[String] {
+    [(f%1)(x%3, ev%4), ..acc%2]: List[String]
+  }))
+}
+
+fn List.map[Rootstock.Scheduler.Wait, List[Rootstock.Scheduler.Wait], {}, {}](xs%0: List[Rootstock.Scheduler.Wait], f%1: fn(Rootstock.Scheduler.Wait) -> List[Rootstock.Scheduler.Wait] ev) -> List[List[Rootstock.Scheduler.Wait]] {
+  List.reverse[List[Rootstock.Scheduler.Wait]](List.fold[Rootstock.Scheduler.Wait, List[List[Rootstock.Scheduler.Wait]], {}, {}](xs%0, []: List[List[Rootstock.Scheduler.Wait]], fn(acc%2: List[List[Rootstock.Scheduler.Wait]], x%3: Rootstock.Scheduler.Wait, ev%4: evidence) -> List[List[Rootstock.Scheduler.Wait]] {
+    [(f%1)(x%3, ev%4), ..acc%2]: List[List[Rootstock.Scheduler.Wait]]
+  }))
+}
+
+fn List.map[Rootstock.Scheduler.Wait, Rootstock.Scheduler.Fiber, {}, {}](xs%0: List[Rootstock.Scheduler.Wait], f%1: fn(Rootstock.Scheduler.Wait) -> Rootstock.Scheduler.Fiber ev) -> List[Rootstock.Scheduler.Fiber] {
+  List.reverse[Rootstock.Scheduler.Fiber](List.fold[Rootstock.Scheduler.Wait, List[Rootstock.Scheduler.Fiber], {}, {}](xs%0, []: List[Rootstock.Scheduler.Fiber], fn(acc%2: List[Rootstock.Scheduler.Fiber], x%3: Rootstock.Scheduler.Wait, ev%4: evidence) -> List[Rootstock.Scheduler.Fiber] {
+    [(f%1)(x%3, ev%4), ..acc%2]: List[Rootstock.Scheduler.Fiber]
+  }))
+}
+
+fn List.map[Rootstock.Scheduler.Fiber, List[Rootstock.Scheduler.Fiber], {}, {}](xs%0: List[Rootstock.Scheduler.Fiber], f%1: fn(Rootstock.Scheduler.Fiber) -> List[Rootstock.Scheduler.Fiber] ev) -> List[List[Rootstock.Scheduler.Fiber]] {
+  List.reverse[List[Rootstock.Scheduler.Fiber]](List.fold[Rootstock.Scheduler.Fiber, List[List[Rootstock.Scheduler.Fiber]], {}, {}](xs%0, []: List[List[Rootstock.Scheduler.Fiber]], fn(acc%2: List[List[Rootstock.Scheduler.Fiber]], x%3: Rootstock.Scheduler.Fiber, ev%4: evidence) -> List[List[Rootstock.Scheduler.Fiber]] {
+    [(f%1)(x%3, ev%4), ..acc%2]: List[List[Rootstock.Scheduler.Fiber]]
+  }))
 }

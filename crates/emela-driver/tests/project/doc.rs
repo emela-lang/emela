@@ -181,9 +181,9 @@ fn core_docs_cover_core_and_std() {
     let group = modules
         .iter()
         .find(|m| m.name == "Std.Task")
-        .and_then(|m| m.items.iter().find(|i| i.name == "TaskGroup"))
+        .and_then(|m| m.items.iter().find(|i| i.name == "Tasks"))
         .unwrap();
-    assert_eq!(group.signature, "effect TaskGroup[E, R]");
+    assert_eq!(group.signature, "effect Tasks[E, R]");
     assert!(
         group.children[0].signature.starts_with("fn start[A]("),
         "{}",

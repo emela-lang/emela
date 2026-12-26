@@ -8,13 +8,13 @@ sort_with: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int
 sort_by: ∀ E(f), R(f): Pure. fn(fn() -> Int fails E(f) uses { R(f) }) -> Int fails E(f) uses { R(f) }
 twice: ∀ R: Pure, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
 handler HostDice: use Io
-handler Fields: use Async
+handler Fields: use {}
 handler Given: use {}
 `@borrowed` BorrowedOnPure { function: "sort_by", form: Keyword }
 `twice` NotPure { effects: [], caps: ["self", "self.d"], sets: [], required: Bound { param: "R", callee: "twice" } }
 `sort_with` CallbackCapabilities { caps: ["self", "self.d"], callee: "sort_with" }
 `sort_by` NotPure { effects: [], caps: ["self", "self.d"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
-`sort_by` NotImmediate { effects: ["Async", "Wait"], sets: [], required: ExternalCallback { callee: "sort_by" } }
+`sort_by` NotImmediate { effects: ["Wait"], sets: [], required: ExternalCallback { callee: "sort_by" } }
 `sort_by` NotPure { effects: [], caps: ["self"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
 `twice` NotPure { effects: [], caps: ["given"], sets: [], required: Bound { param: "R", callee: "twice" } }
 `sort_with` CallbackCapabilities { caps: ["given"], callee: "sort_with" }
@@ -39,9 +39,9 @@ sort_with(|| self.d.roll()): { self, '0 }
 self.d.roll(): '0
 sort_by(|| self.d.roll()): { self, '0 }
 self.d.roll(): '0
-{     _ = sort_by(|| self.w.wait())   }: { Async, self, '1 }
-sort_by(|| self.w.wait()): { Async, self, '1 }
-self.w.wait(): { Async, '1 }
+{     _ = sort_by(|| self.w.wait())   }: { self, '1 }
+sort_by(|| self.w.wait()): { self, '1 }
+self.w.wait(): '1
 {     _ = twice(|| given.roll())     _ = sort_with(|| given.roll())     Self(n: sort_by(|| given.roll()))   }: '0
 twice(|| given.roll()): '0
 given.roll(): '0

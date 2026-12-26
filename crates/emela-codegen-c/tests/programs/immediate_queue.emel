@@ -1,0 +1,23 @@
+# A Queue awaited where R is Immediate (issue #942): directly in main, which writes no uses
+# clause, and in a fn without one. The value is already stored, so `await` resumes on the spot
+# (`[dyn.suspend]`).
+import Std.Queue.{Queue, QueueClosed}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+fn get() -> Int {
+  with d = Queue(capacity: 1) {
+    _ = d.try_offer(2)
+    d.take() escape { QueueClosed -> panic("closed") }
+  }
+}
+
+fn main() {
+  with d = Queue(capacity: 1) {
+    _ = d.try_offer(1)
+    print("main #{d.take() escape { QueueClosed -> panic("closed") }}")
+  }
+  print("fn #{get()}")
+}

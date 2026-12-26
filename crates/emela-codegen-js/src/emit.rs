@@ -167,6 +167,18 @@ pub(crate) fn emit_module(
         e.line("");
     }
 
+    // The runtime calls the scheduler written in Emela.
+    if let Some(scheduler) = &m.scheduler {
+        let connect = e.rt("$scheduler");
+        let functions: Vec<String> = Scheduler::NAMES
+            .iter()
+            .zip(scheduler.functions())
+            .map(|(name, f)| format!("{name}: {}", e.fn_js(f)))
+            .collect();
+        e.line(&format!("{connect}({{ {} }});", functions.join(", ")));
+        e.line("");
+    }
+
     // A show function may need another enum's show function, so emit until none are left.
     while e.shows_done < e.shows.len() {
         let id = e.shows[e.shows_done];
@@ -559,7 +571,7 @@ impl Emitter<'_> {
                 format!("{c}.{}", effects::effect_key(self.m, *effect))
             }
             Expr::Provide { base, bindings } => self.provide(base.as_deref(), bindings),
-            Expr::Handler { name, effect, ops } => self.handler(name, *effect, ops),
+            Expr::Handler { effect, ops, .. } => self.handler(*effect, ops),
             // A `with` with release evaluates its body inside `try`, so the value goes through a
             // temporary.
             Expr::With { binds, .. } if binds.iter().any(|b| b.release.is_some()) => {
@@ -671,12 +683,12 @@ impl Emitter<'_> {
             // Only `dbg` shows a function (`[trait.builtin]`): a function type has no Show, so
             // interpolation and `inspect` of one never get here.
             Type::Fn(_) => self.rt("$showFn").to_owned(),
-            // Only the capabilities of Deferred, Queue and Semaphore are shown (`[task.deferred]`).
+            // Only the capabilities of Queue and Semaphore are shown (`[task.queue]`).
             Type::Handler(e) => match self.m.effects[*e].display {
                 Some(text) => format!("(() => {})", js_string(text)),
                 None => panic!("invalid IR: capability values cannot be shown (spec 8.2)"),
             },
-            Type::Evidence | Type::Cell(_) | Type::FiberScope | Type::Any => {
+            Type::Evidence | Type::Cell(_) | Type::Any => {
                 panic!("invalid IR: {t:?} values cannot be shown")
             }
         }
@@ -699,19 +711,16 @@ impl Emitter<'_> {
         params.extend((0..def.params).map(|i| format!("$a{i}")));
         let name = self.show_enum(id);
         self.line(&format!("function {name}({}) {{", params.join(", ")));
-        if let Some(text) = def.runtime_display() {
-            self.line(&format!("  return {};", js_string(text)));
-            self.line("}");
-            return;
-        }
         self.show_params = Some(def.params);
         self.indent += 1;
-        let switch = def.variants.len() > 1;
+        // The constructors of a value of the runtime are not shown (`Lowerer::scheduled_types`).
+        let variants = if def.external { &[] } else { &def.variants[..] };
+        let switch = variants.len() > 1;
         if switch {
             self.line("switch (v.$tag) {");
             self.indent += 1;
         }
-        for (k, variant) in def.variants.iter().enumerate() {
+        for (k, variant) in variants.iter().enumerate() {
             assert_eq!(
                 variant.tys.len(),
                 variant.fields.len(),

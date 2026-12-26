@@ -113,6 +113,8 @@ pub enum DiagnosticCode {
     MisplacedTypeParams,
     /// A local fn as the last statement of its block, which nothing can call (`[fn.local]`).
     UnusedLocalFn,
+    /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
+    MisplacedPure,
     /// `ensure` without its `instead`, or a `:` where the `=` after its pattern is expected
     /// (Experimental `ensure`, `[grammar.expr]`).
     ExpectedInEnsure,
@@ -122,8 +124,6 @@ pub enum DiagnosticCode {
     /// An ensure statement as the last statement of its block, which has no rest (Experimental
     /// `ensure`, `[fn.ensure]`).
     EnsureWithoutRest,
-    /// `pure` on an fn that is not an external function, or on a `suspend fn` (`[ext.decl]`).
-    MisplacedPure,
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
@@ -181,10 +181,10 @@ impl DiagnosticCode {
             Self::MisplacedTypeParams => "E1213",
             Self::UnusedLocalFn => "E1214",
             Self::LeftArrow => "E1113",
+            Self::MisplacedPure => "E5005",
             Self::ExpectedInEnsure => "E1101",
             Self::InvalidEnsurePattern => "E1111",
             Self::EnsureWithoutRest => "E1116",
-            Self::MisplacedPure => "E5005",
             Self::GuardAfterIf => "W1401",
             Self::FutureReservedName => "W1001",
         }

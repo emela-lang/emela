@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/handlers/member.rs
-expression: "render_bodies(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Semaphore.{Permit}\nimport Std.State.{State}\nimport Std.Task.{TaskGroup}\n\neffect Log {\n  fn write(s: String) -> ()\n}\n\neffect Audit of Log\n\neffect OtherLog {\n  fn write(s: String) -> ()\n}\n\neffect HasSubA {\n  handler Sub(): Log\n}\n\neffect HasSubB {\n  handler Sub(): OtherLog\n}\n\neffect Bad {\n  handler OpenAudit(): Audit\n  handler OpenAsync(): Async\n  handler OpenHost(): ProcessHost\n  handler OpenExt(): External\n  handler OpenDef(): Deferred[Int]\n  handler OpenPerm(): Permit\n  handler OpenGroup(): TaskGroup[{}, {}]\n  handler OpenDup(): Log + Log\n  handler OpenClash(): Log + OtherLog\n  handler OpenMemberClash(): HasSubA + HasSubB\n  handler OpenStates(): State[Int] + State[String]\n  handler OpenMix(): Log + Audit\n}\n\neffect OnlyAudit {\n  handler OpenAudit(): Audit\n}\n\nhandler MemOnlyAudit: OnlyAudit {\n  handler OpenAudit: Log {\n    init { Self }\n    fn write(s) { () }\n  }\n}\n\nfn use_bad() uses { Bad } {\n  with Bad.OpenAudit() { () }\n  with a = Bad.OpenAudit() { () }\n  with x = Bad.OpenMix() { x.write(\"ok\") }\n}\n\"#)"
+expression: "render_bodies(r#\"\nimport Std.Queue.{Queue}\nimport Std.Semaphore.{Permit}\nimport Std.State.{State}\nimport Std.Task.{Tasks}\n\neffect Log {\n  fn write(s: String) -> ()\n}\n\neffect Audit of Log\n\neffect OtherLog {\n  fn write(s: String) -> ()\n}\n\neffect HasSubA {\n  handler Sub(): Log\n}\n\neffect HasSubB {\n  handler Sub(): OtherLog\n}\n\neffect Bad {\n  handler OpenAudit(): Audit\n  handler OpenAsync(): Async\n  handler OpenHost(): ProcessHost\n  handler OpenExt(): External\n  handler OpenDef(): Queue[Int]\n  handler OpenPerm(): Permit\n  handler OpenGroup(): Tasks[{}, {}]\n  handler OpenDup(): Log + Log\n  handler OpenClash(): Log + OtherLog\n  handler OpenMemberClash(): HasSubA + HasSubB\n  handler OpenStates(): State[Int] + State[String]\n  handler OpenMix(): Log + Audit\n}\n\neffect OnlyAudit {\n  handler OpenAudit(): Audit\n}\n\nhandler MemOnlyAudit: OnlyAudit {\n  handler OpenAudit: Log {\n    init { Self }\n    fn write(s) { () }\n  }\n}\n\nfn use_bad() uses { Bad } {\n  with Bad.OpenAudit() { () }\n  with a = Bad.OpenAudit() { () }\n  with x = Bad.OpenMix() { x.write(\"ok\") }\n}\n\"#)"
 ---
 use_bad: fn() -> () uses { Bad }
   a: {unknown}
@@ -9,9 +9,9 @@ use_bad: fn() -> () uses { Bad }
 `Async` HostEffectHandler { handler: "OpenAsync", effect: "Async", is_member: true }
 `ProcessHost` HostEffectHandler { handler: "OpenHost", effect: "ProcessHost", is_member: true }
 `External` HostEffectHandler { handler: "OpenExt", effect: "External", is_member: true }
-`Deferred[Int]` IntrinsicHandler { handler: "OpenDef", effect: "Deferred", provider: "Deferred", is_member: true }
+`Queue[Int]` IntrinsicHandler { handler: "OpenDef", effect: "Queue", provider: "Queue", is_member: true }
 `Permit` IntrinsicHandler { handler: "OpenPerm", effect: "Permit", provider: "Semaphore", is_member: true }
-`TaskGroup[{}, {}]` IntrinsicHandler { handler: "OpenGroup", effect: "TaskGroup", provider: "Task.Group", is_member: true }
+`Tasks[{}, {}]` IntrinsicHandler { handler: "OpenGroup", effect: "Tasks", provider: "Tasks", is_member: true }
 `Log` RepeatedHandlerEffect { handler: "OpenDup", effect: "Log", is_member: true }
 `OtherLog` SharedOperationName { handler: "OpenClash", op: "write", first: "Log", second: "OtherLog", is_member: true }
 `HasSubB` SharedOperationName { handler: "OpenMemberClash", op: "Sub", first: "HasSubA", second: "HasSubB", is_member: true }

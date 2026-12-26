@@ -44,8 +44,8 @@ effect Wait {
 }
 
 handler Waits: Wait {
-  suspend fn values(resume) {
-    resume((later8(255), later32(4294967295), later64(18446744073709551615)))
+  fn values() {
+    (later8(255), later32(4294967295), later64(18446744073709551615))
   }
 }
 
