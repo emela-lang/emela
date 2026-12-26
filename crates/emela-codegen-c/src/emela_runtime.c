@@ -144,7 +144,7 @@ static bool em_binned(const em_desc *d) {
 }
 
 /* Returns the dead block `x` to its bin, or to malloc. */
-static void em_release_block(em_ref x) {
+static inline void em_release_block(em_ref x) {
   const em_desc *d = x->hdr.desc;
   if (em_binned(d)) {
     x->hdr.u.next = em_bins[d->nfields];

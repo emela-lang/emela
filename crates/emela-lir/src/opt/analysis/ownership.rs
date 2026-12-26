@@ -411,8 +411,7 @@ fn transfer(
         } => {
             apply_uses(m, f, borrows, value, &mut state);
 
-            // A `Make` that reuses the block of an old variable consumes it (C4/PR-042): the old
-            // variable owns no reference after it, whatever the analysis proved before.
+            // A constructor that writes into a cell consumes the variable of the cell.
             if let Some(&old) = f.reuse.get(&sid)
                 && counted(f, old)
             {

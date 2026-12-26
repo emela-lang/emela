@@ -23,9 +23,9 @@
 
 use emela_core::{Builtin, EnumId, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId};
 use emela_lir::{
-    Callee, CaseKey, Const, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp, PrimTy, Repr,
-    RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Value, VarId, enum_repr,
-    repr_of, repr_of_subst,
+    Callee, CaseKey, Const, DropKind, FnId, Function, LabelId, Module, OnFail, Operand, PrimOp,
+    PrimTy, Repr, RuntimeOp, SeqId, Stage, Stmt, StmtId, Suspend, SwitchOn, Term, Unpack, Value,
+    VarId, enum_repr, repr_of,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -317,6 +317,9 @@ struct Cx<'a> {
     /// For a suspending function emitted as a state machine, its C name (its resume function
     /// is `name_resume`).
     machine: Option<String>,
+    /// The cell that the next allocation of the statement being emitted writes into
+    /// ([`Function::reuse`]).
+    cell: Option<VarId>,
     /// The resume points met so far.
     resumes: Vec<ResumePoint>,
 }
@@ -778,6 +781,7 @@ impl<'m> Emitter<'m> {
             loops: Vec::new(),
             used_labels: FxHashSet::default(),
             machine: machine.clone(),
+            cell: None,
             resumes: Vec::new(),
         };
         self.seq(&mut cx, body, None);
@@ -1074,11 +1078,10 @@ impl<'m> Emitter<'m> {
                 if !f.suspends && emela_lir::may_suspend(value) {
                     self.internal(format!("a call that may wait in {}", f.name));
                 }
-                match f.reuse.get(&id).copied() {
-                    // Perceus reuse (C4/PR-042): write the new fields into the old block instead
-                    // of allocating a new one.
-                    Some(old) => self.reuse_make(cx, *dst, old, value),
-                    None => self.value(cx, *dst, value),
+                cx.cell = f.reuse.get(&id).copied();
+                self.value(cx, *dst, value);
+                if cx.cell.take().is_some() {
+                    self.internal(format!("a value that takes no cell in {}", f.name));
                 }
                 if let Some(edge) = on_suspend {
                     self.suspend_edge(cx, edge, *dst);
@@ -1191,11 +1194,20 @@ impl<'m> Emitter<'m> {
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", f.name)),
             Stmt::Dup(v) => self.count(cx, "em_dup", *v),
             Stmt::Drop(v) => {
+                if let Some(unpack) = f.unpacks.get(&id) {
+                    self.unpack(cx, *v, unpack);
+                    return;
+                }
                 // Drop specialisation (C3/PR-027): a value whose payload holds no reference and
                 // whose type has no finalizer gives its block back without walking it.
                 let op = match cx.f.drop_kinds.get(&id) {
-                    Some(emela_lir::opt::drop_spec::DropKind::Block) => "em_drop_block",
-                    _ => "em_drop",
+                    Some(&DropKind::Cell(slots)) => {
+                        cx.w.stmt(&call("em_cell_drop", [var(*v), slots.to_string()]));
+                        return;
+                    }
+                    Some(DropKind::Block) => "em_drop_block",
+                    Some(DropKind::Static) => return,
+                    Some(DropKind::Generic) | None => "em_drop",
                 };
                 self.count(cx, op, *v);
             }
@@ -1298,10 +1310,12 @@ impl<'m> Emitter<'m> {
                 return;
             }
         };
-        cx.w.assign(
-            &target,
-            &call("em_alloc", [format!("&em_d{desc}"), n.to_string()]),
-        );
+        let (desc, n) = (format!("&em_d{desc}"), n.to_string());
+        let new = match cx.cell.take() {
+            Some(cell) => call("em_alloc_in", [var(cell), desc, n]),
+            None => call("em_alloc", [desc, n]),
+        };
+        cx.w.assign(&target, &new);
         let mut slot = 0;
         if let Some(first) = first {
             cx.w.assign(&format!("{target}->slots[0]"), &first);
@@ -1334,93 +1348,37 @@ impl<'m> Emitter<'m> {
         cx.w.assign(&var(d), &format!("({c_ty}){init}"));
     }
 
-    /// The `Make` `dst = …` of a statement whose old block is reused (C4/PR-042): the destination
-    /// becomes the old variable, every old field that holds a reference is released, and the new
-    /// fields are written into the same object.
-    ///
-    /// `opt::reuse` proved that the old variable has exactly one use, the removed drop, so no
-    /// argument reads the old block and no other variable reaches it. A reference field is
-    /// released with the drop the old block's own release would have run, before the new field is
-    /// stored: the slot owns one reference and the new argument owns another (the `Make` consumes
-    /// it), so the release cannot free the argument's value, even when both denote the same
-    /// object. The constructor and the type are the same, so the descriptor, the tag, the number
-    /// of slots and the reference slots are the ones the object already has; a value held by
-    /// value is a struct copy, exactly as without reuse (a nullary constructor is static data,
-    /// which both values already are).
-    fn reuse_make(&mut self, cx: &mut Cx<'_>, dst: Option<VarId>, old: VarId, value: &Value) {
-        let Value::Make { ctor, args } = value else {
-            self.internal(format!(
-                "a reuse of a value that is not a `make` in {}",
-                cx.f.name
-            ));
-            return;
-        };
-        let Some(d) = dst else {
-            self.internal(format!("reuse without a destination in {}", cx.f.name));
-            return;
-        };
+    /// A `drop` that takes its value apart (`opt::reuse`, [`Unpack`]).
+    fn unpack(&mut self, cx: &mut Cx<'_>, v: VarId, unpack: &Unpack) {
         let f = cx.f;
-        if enum_repr(self.core(), ctor.enum_id) == Repr::I32 {
-            // The representation is the tag itself: there is no block.
-            cx.w.assign(&var(d), &var(old));
-            return;
-        }
-        if let Some(i) = self.values.index(f.vars[d].ty) {
-            // Held by value: no allocation to reuse; the copy is the whole statement.
-            self.aggregate(cx, Some(d), i, args);
-            return;
-        }
-        cx.w.assign(&var(d), &var(old));
-        // The old slots own one reference each: give each back with the drop the removed `drop`
-        // would have run, in slot order, before the slot is overwritten.
-        for slot in self.ref_slots(f, old, ctor.enum_id, ctor.variant) {
-            let slot = format!("{}->slots[{slot}].p", var(d));
-            cx.w.stmt(&call("em_drop", [slot]));
-        }
-        for (slot, a) in args.iter().enumerate() {
-            let w = self.word(f, a);
-            cx.w.assign(&format!("{}->slots[{slot}]", var(d)), &w);
-        }
-    }
-
-    /// The slots of the object of `old` that hold a reference, in slot order, from the fields of
-    /// the constructor's variant and the type arguments of the object's type.
-    ///
-    /// The descriptor was made from the same field representations
-    /// ([`Value::Make`] marks a slot a reference when its argument is `Repr::Ref`, and the
-    /// verifier takes an argument's representation from the field type), so these are the slots
-    /// the old block's drop would release.
-    fn ref_slots(
-        &mut self,
-        f: &Function,
-        old: VarId,
-        enum_id: EnumId,
-        variant: usize,
-    ) -> Vec<usize> {
-        let reprs = {
-            let core = self.core();
-            match core.ty(f.vars[old].ty) {
-                Type::Enum(id, args) if *id == enum_id => {
-                    core.enums[enum_id].variants.get(variant).map(|v| {
-                        v.tys
-                            .iter()
-                            .map(|&t| repr_of_subst(core, t, args))
-                            .collect::<Vec<_>>()
-                    })
-                }
-                _ => None,
-            }
-        };
-        let Some(reprs) = reprs else {
-            self.internal(format!("a reuse of an unexpected value in {}", f.name));
-            return Vec::new();
-        };
-        reprs
+        let v = var(v);
+        // A slot read into a value held by value holds a box of it, which nothing took over.
+        let (boxed, moved): (Vec<_>, Vec<_>) = unpack
+            .moved
             .iter()
-            .enumerate()
-            .filter(|(_, r)| **r == Repr::Ref)
-            .map(|(i, _)| i)
-            .collect()
+            .partition(|&&(_, x)| self.values.index(f.vars[x].ty).is_some());
+        let mut rest = unpack.rest.clone();
+        rest.extend(boxed.iter().map(|&(slot, _)| slot));
+        rest.sort_unstable();
+        cx.w.if_begin(&call("em_unique", [v.clone()]));
+        for slot in rest {
+            cx.w.stmt(&call("em_drop", [format!("{v}->slots[{slot}].p")]));
+        }
+        match unpack.cell {
+            Some(cell) => cx.w.assign(&var(cell), &v),
+            None => {
+                cx.w.stmt(&call("em_cell_free", [v.clone(), unpack.slots.to_string()]))
+            }
+        }
+        cx.w.else_begin();
+        for (_, x) in moved {
+            cx.w.stmt(&call("em_dup", [var(x)]));
+        }
+        cx.w.stmt(&call("em_drop_shared", [v]));
+        if let Some(cell) = unpack.cell {
+            cx.w.assign(&var(cell), "NULL");
+        }
+        cx.w.end();
     }
 
     /// The representation of the first type argument of the enum type `ty` (`Exit[A, E]`,

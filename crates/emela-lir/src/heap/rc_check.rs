@@ -15,10 +15,10 @@
 //! never marked when [`LirRules::rc_borrow`](crate::opt::LirRules::rc_borrow) is off), so reference
 //! counting forgetting to give a view its reference is still reported.
 //!
-//! A `let` whose value is a `Make` that reuses an old block
-//! ([`Function::reuse`](crate::ir::Function::reuse), C4/PR-042) consumes the old variable: the drop
-//! that released it is gone and the reference moved to the destination of the `Make`. Without that
-//! rule the old variable would leave its scope with a reference.
+//! A `drop` that takes its value apart ([`Function::unpacks`](crate::ir::Function::unpacks)) gives
+//! each variable it moves a slot to a reference, and defines the variable of the cell with one. The
+//! `let` that writes into the cell ([`Function::reuse`](crate::ir::Function::reuse)) consumes that
+//! variable, and a path without one must drop it.
 //!
 //! The ownership rules are shared with the pass, so a mistake in the rules themselves is not
 //! caught here.
@@ -272,11 +272,9 @@ impl Check<'_> {
                         self.take(&mut tokens, v, "a consuming use of");
                     }
                 }
-                // A `Make` that reuses the block of an old variable consumes it (C4/PR-042,
-                // `opt::reuse`): the `drop` that would have released it is gone, and its reference
-                // moved to the destination of the `Make`.
-                if let Some(&old) = f.reuse.get(&s) {
-                    self.take(&mut tokens, old, "the reuse of");
+                // A constructor that writes into a cell consumes the variable of the cell.
+                if let Some(&cell) = f.reuse.get(&s) {
+                    self.take(&mut tokens, cell, "the reuse of");
                 }
                 for &(v, mode) in &uses {
                     if mode == Mode::Borrow {
@@ -315,6 +313,14 @@ impl Check<'_> {
             }
             Stmt::Drop(v) => {
                 self.take(&mut tokens, *v, "drop of");
+                if let Some(unpack) = f.unpacks.get(&s) {
+                    for &(_, x) in &unpack.moved {
+                        tokens[ix(x)] += 1;
+                    }
+                    if let Some(cell) = unpack.cell {
+                        self.define(&mut tokens, cell, 1);
+                    }
+                }
                 Some(tokens)
             }
             Stmt::If {

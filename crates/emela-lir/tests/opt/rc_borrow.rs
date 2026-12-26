@@ -48,12 +48,14 @@ impl Fixture {
     }
 }
 
-/// The Heap IR passes with only the borrow elision switched on or off (SRA and the rest of the `rc`
+/// The Heap IR passes with only the borrow elision switched on or off, without reuse, which moves
+/// the pairs these tests look at (SRA and the rest of the `rc`
 /// cleanup as in a default build).
 fn options(borrow: bool) -> Options {
     Options {
         rules: LirRules {
             rc_borrow: borrow,
+            reuse: false,
             ..LirRules::default()
         },
     }
@@ -519,6 +521,7 @@ fn lowered(src: &str) -> Module {
         Options {
             rules: LirRules {
                 rc_borrow: false,
+                reuse: false,
                 ..LirRules::default()
             },
         },

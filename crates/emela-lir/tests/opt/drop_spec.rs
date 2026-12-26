@@ -54,10 +54,12 @@ fn heap(src: &str, rules: LirRules) -> (Module, Stats) {
     (m, stats)
 }
 
-/// The rules of these tests: the default passes, with drop specialisation on.
+/// The rules of these tests: the default passes without reuse, which classifies drops of its own,
+/// with drop specialisation on.
 fn with_drop_spec() -> LirRules {
     LirRules {
         drop_spec: true,
+        reuse: false,
         ..LirRules::default()
     }
 }
@@ -66,6 +68,7 @@ fn with_drop_spec() -> LirRules {
 fn without_drop_spec() -> LirRules {
     LirRules {
         drop_spec: false,
+        reuse: false,
         ..LirRules::default()
     }
 }
@@ -77,6 +80,7 @@ fn only_drop_spec() -> LirRules {
         drop_spec: true,
         dce: false,
         borrow: false,
+        reuse: false,
         ..LirRules::default()
     }
 }
@@ -266,12 +270,17 @@ fn the_flag_off_leaves_the_heap_ir_and_the_counters_alone() {
     assert_eq!(stats.drop_specialized, 0);
     assert_eq!(stats.drop_deopts, 0);
 
-    // `run_heap` uses the default rules, where drop specialisation is opt-in.
+    // Drop specialisation is opt-in.
     let (mut off, _) = heap(PROGRAM, without_drop_spec());
-    let stats = emela_lir::opt::run_heap(&mut off, true);
+    let stats = emela_lir::opt::run_heap_with(
+        &mut off,
+        Options {
+            rules: without_drop_spec(),
+        },
+    );
     assert!(
         off.functions.iter().all(|(_, f)| f.drop_kinds.is_empty()),
-        "`run_heap` specialised a drop with the default rules"
+        "`run_heap_with` specialised a drop with the flag off"
     );
     assert_eq!(stats.drop_specialized, 0);
     assert_eq!(stats.drop_deopts, 0);

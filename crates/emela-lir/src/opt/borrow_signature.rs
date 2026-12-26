@@ -178,6 +178,13 @@ impl BorrowReport {
 ///
 /// Returns what it wrote ([`BorrowReport`]); the report is not a rewrite count.
 pub fn insert_borrow_signature(m: &mut Module) -> BorrowReport {
+    insert_borrow_signature_with(m, false)
+}
+
+/// [`insert_borrow_signature`], for a build that runs [`crate::opt::reuse`] if `reuse`. A parameter
+/// whose cell a constructor of the callee could write into then stays owned: a borrowed one would
+/// keep its cell in use, and every constructor would allocate.
+pub(crate) fn insert_borrow_signature_with(m: &mut Module, reuse: bool) -> BorrowReport {
     assert_eq!(
         m.stage,
         Stage::StateMachines,
@@ -214,6 +221,12 @@ pub fn insert_borrow_signature(m: &mut Module) -> BorrowReport {
         // The host, the entry and indirect callers pass owned arguments.
         if f.exported || taken.contains(&id) || host_called.contains(&id) {
             borrowed.fill(false);
+        }
+        if reuse && borrowed.contains(&true) {
+            let reusable = crate::opt::reuse::reusable_params(&m.core, f);
+            for (slot, p) in borrowed.iter_mut().zip(&f.params) {
+                *slot &= !reusable.contains(p);
+            }
         }
         signatures.insert(id, borrowed);
     }

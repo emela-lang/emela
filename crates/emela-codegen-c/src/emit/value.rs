@@ -113,7 +113,12 @@ impl Emitter<'_> {
                     let r = Self::operand_repr(f, e) == Repr::Ref;
                     let w = self.word(f, e);
                     let flag = if r { "true" } else { "false" };
-                    cx.w.assign(&var(d), &call("em_cons", [w, flag.to_owned(), var(d)]));
+                    let (flag, rest) = (flag.to_owned(), var(d));
+                    let new = match cx.cell.take() {
+                        Some(cell) => call("em_cons_in", [var(cell), w, flag, rest]),
+                        None => call("em_cons", [w, flag, rest]),
+                    };
+                    cx.w.assign(&var(d), &new);
                 }
             }
             Value::ListIsEmpty(v) => Self::assign(cx, dst, &format!("({} == NULL)", var(*v))),

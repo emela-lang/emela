@@ -65,25 +65,27 @@ static int32_t e2_count(em_ref v0) {
     {
       v2 = (v1 == NULL);
       if (v2) {
-        em_drop(v1);
         v7 = 0;
         goto s7_end;
       } else {
         v3 = v1->slots[0].p;
-        em_dup(v3);
         v4 = v1->slots[1].p;
-        em_dup(v4);
-        em_drop(v1);
+        if (em_unique(v1)) {
+          em_cell_free(v1, 2);
+        } else {
+          em_dup(v3);
+          em_dup(v4);
+          em_drop_shared(v1);
+        }
         switch (em_tag(v3)) {
         case 0: {
-          em_drop(v3);
+          em_drop_block(v3);
           v5 = e2_count(v4);
           v6 = em_iadd(1, v5);
           v7 = v6;
           goto s7_end;
         }
         case 1: {
-          em_drop(v3);
           {
             em_ref t0 = v4;
             v1 = t0;
