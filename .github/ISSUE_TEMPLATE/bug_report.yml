@@ -10,7 +10,10 @@ body:
 
         Before opening, please search existing issues to avoid duplicates. If
         this is a language-design or specification question rather than a
-        compiler bug, please raise it in `emela-lang/specification` instead.
+        compiler bug, please raise it in `emela-lang/spec` instead.
+
+        Do not report a security vulnerability here. [Report it
+        privately](https://github.com/emela-lang/emela/security/advisories/new) instead.
 
   - type: textarea
     id: summary
