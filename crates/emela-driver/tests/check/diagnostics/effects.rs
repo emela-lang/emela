@@ -1976,6 +1976,62 @@ fn main() -> () fails QueueClosed {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// Leaving a group or a background waits for its tasks, so opening one in the body of an fn operation
+/// is a call that may suspend, reported as the release (E4303, `[effect.decl]`). It is accepted where
+/// the R of the body is Immediate, as for any other such call.
+#[test]
+fn fn_operation_opens_a_group() {
+    let mut frontend = Typecheck::default();
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Queue.{Queue, QueueClosed}
+import Std.Task
+import Std.Task.{Tasks}
+
+effect Work {
+  fn run() -> Int
+}
+
+fn take(q: use Queue[Int]) -> Int { q.take() escape { QueueClosed -> 0 } }
+
+handler Grouped(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with tasks = Tasks {
+      tasks.start(|| take(self.q))
+      1
+    }
+  }
+}
+
+handler Backed(q: use Queue[Int]): Work {
+  init(q: use Queue[Int]) { Self(q:) }
+
+  fn run() {
+    with bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| {
+        _ = take(self.q)
+      })
+      1
+    }
+  }
+}
+
+handler Alone: Work {
+  fn run() { with tasks = Tasks { tasks.start(|| 1).join() } }
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut frontend,
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// A `with` in the body of an operation declared with fn opens a handler that waits for a task or a
 /// Queue it was given, in its release or its init: E4303 at the item, also when another handler or a
 /// layer is in between. One whose task ends inside the operation is accepted.

@@ -5,18 +5,20 @@
 //! An init or a release may suspend by the same two conditions as the body of an fn operation: its
 //! R is not Immediate, and it contains a call that may suspend, or a `with` of such a handler.
 
-use emela_resolve::hir::{DefId, ExprId, ExprKind, Program};
+use emela_resolve::hir::{DefId, ExprId, ExprKind, Item, Program};
 use la_arena::ArenaMap;
 use rustc_hash::FxHashSet;
 
 use crate::body::{NonSuspendingBody, WaitingPart};
 use crate::decl::layer::{Supplier, WithInfo};
+use crate::decl::signature::Signatures;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, SuspendingCall};
 
 /// Called once every body is inferred, since a handler may be opened before the group of
 /// definitions that has it.
 pub(crate) fn check(
     program: &Program,
+    sigs: &Signatures,
     withs: &ArenaMap<ExprId, WithInfo>,
     parts: &[WaitingPart],
     bodies: Vec<NonSuspendingBody>,
@@ -28,6 +30,19 @@ pub(crate) fn check(
         .filter(|p| p.waits)
         .map(|p| (p.handler, p.release))
         .collect();
+    // Leaving a group or a background waits for its tasks (`[task.group]`, `[task.background]`).
+    // The runtime implements these handlers, so they have no part.
+    let tasks = ["Tasks", "Spawn"].map(|name| program.std_def("Task", name));
+    waiting.extend(
+        program
+            .defs
+            .iter()
+            .filter(|&(def, _)| {
+                matches!(program.item(def), Some(Item::Handler(h)) if h.is_intrinsic)
+                    && (sigs.handler_effects(def).iter()).any(|t| tasks.contains(&Some(t.def)))
+            })
+            .map(|(def, _)| (def, true)),
+    );
     loop {
         let more: Vec<_> = parts
             .iter()
