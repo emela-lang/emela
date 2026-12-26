@@ -26,6 +26,7 @@ use crate::diagnostic::EffectContext;
 mod const_cycle;
 pub(crate) mod entry_main;
 pub(crate) mod export;
+mod host_use;
 pub(crate) mod program_types;
 mod public_absence;
 mod scc;
@@ -89,6 +90,7 @@ pub fn check_program_with(program: &Program, options: &CheckOptions) -> ProgramT
     let mut sigs = Signatures::collect_with_builtins(program, &ty_table, &builtins, &mut diags);
     let traits = crate::decl::traits::collect(program, &ty_table, &mut sigs, &mut diags);
     crate::check::const_cycle::check(program, &mut diags);
+    host_use::check(program, &mut diags);
 
     let mut types = ProgramTypes {
         ty_table,

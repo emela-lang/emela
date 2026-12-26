@@ -958,6 +958,9 @@ pub struct Program {
     /// `{ h <- E; h.op(...) }`). Such a `use E` is not a capability value: it makes no root
     /// (`[effect.escape]`), and `x.op` without a call resolves E each time it is called.
     pub alias_uses: ArenaMap<ExprId, Option<LocalId>>,
+    /// The right side E of each effect alias `x <- E` (`[effect.use]`), used or not: an alias
+    /// itself has no expression.
+    pub effect_aliases: Vec<EffectRef>,
     /// The `_` patterns that the pattern form of an ensure statement stands for (`[fn.ensure]`):
     /// `ensure P = v instead { b }` and the rest of its block are lowered to `v match { P -> {
     /// rest }⏎ _ -> { b } }`. The span of such a pattern is from `instead` to the end of its

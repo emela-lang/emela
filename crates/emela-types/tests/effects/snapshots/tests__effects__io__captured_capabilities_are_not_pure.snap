@@ -17,7 +17,7 @@ handler Given: use {}
 `sort_by` NotImmediate { effects: ["Async", "Wait"], sets: [], required: ExternalCallback { callee: "sort_by" } }
 `sort_by` NotPure { effects: [], caps: ["self"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
 `twice` NotPure { effects: [], caps: ["given"], sets: [], required: Bound { param: "R", callee: "twice" } }
-`sort_with` NotPure { effects: [], caps: ["given"], sets: [], required: Callback { callee: "sort_with", form: Keyword } }
+`sort_with` CallbackCapabilities { caps: ["given"], callee: "sort_with" }
 `sort_by` NotPure { effects: [], caps: ["given"], sets: [], required: Callback { callee: "sort_by", form: Keyword } }
 --- R
 { random_int() }: { Io, Main.External }

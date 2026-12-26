@@ -113,6 +113,94 @@ fn main() {
     ));
 }
 
+/// `use` of a host effect, a host kind or External is E4402 wherever a type is written, once at
+/// each place, and so is an effect alias of one, at its declaration, whether it is used or not
+/// (`[effect.host]`, `[effect.external]`). They can be written in a uses clause.
+#[test]
+fn use_of_host_effects() {
+    insta::assert_snapshot!(render_effects(
+        r#"
+effect Logger {
+  fn info(msg: String) -> ()
+}
+
+effect Slot[A] {
+  fn put(value: A) -> ()
+}
+
+effect Opens {
+  fn give(io: use Io) -> ()
+  handler Open(io: use Io): Logger
+}
+
+type Alone(io: use Io)
+
+enum Either {
+  Left(use Async)
+  Right(other: use PageHost)
+}
+
+error Failed(io: use Io)
+
+trait Shown {
+  fn shown(self, io: use Io) -> ()
+}
+
+handler Held(io: use Io): Logger {
+  init(given: use Async) { fail Failed(io: given) }
+  fn info(msg) { () }
+}
+
+layer Live(io: use Io) {
+  Held(io)
+}
+
+const NONE: Option[use Io] = None
+
+@external(js, "./x.mjs", "x")
+fn host(f: fn(use Io) -> ()) -> ()
+
+fn params(a: use Async, b: use Io, c: use ProcessHost, d: use External) -> () { () }
+
+fn result(io: Int) -> use Io { panic("x") }
+
+fn nested(
+  a: List[use Io],
+  b: (Int, use Io),
+  c: fn(use Io) -> use Async,
+  d: use Slot[use Io],
+  e: use Logger + Io,
+) -> () uses { Slot[use Io] } {
+  ()
+}
+
+fn body() {
+  x: Option[use Io] = None
+  f = |io: use Io| ()
+  fn g(io: use Io) { () }
+  h <- Slot[use Io]
+  ()
+}
+
+fn called(io: use Io) { io.read() }
+
+fn aliases() {
+  unused <- Async
+  called <- Io
+  called.read()
+  called.write()
+  value <- ProcessHost
+  value
+  external <- External
+  slot <- Logger
+  ()
+}
+
+fn allowed(f: fn() -> () uses { Async, Io, ProcessHost, External }) -> () uses { Io } { () }
+"#
+    ));
+}
+
 /// The body of an fn operation implementation must either have an Immediate R or contain no call
 /// that may suspend (E4303, spec 8.1), the latter judged per call. Operation calls are decided by
 /// the operation's declaration, so the fn operation `now` of Clock (which has a suspend fn) may be

@@ -3,7 +3,7 @@
 //!
 //! The driver decides the wording and error codes; this module only holds the contents.
 
-use emela_resolve::hir::{PureForm, Span};
+use emela_resolve::hir::{DefId, Program, PureForm, Span};
 use smol_str::SmolStr;
 
 use crate::infer::TypeError;
@@ -437,9 +437,14 @@ pub enum DiagnosticKind {
     /// Type parameters on an operation of a user effect (E1213, spec 8.1). Only built-in effects
     /// may have them.
     OpTypeParams { op: SmolStr },
-    /// `use` of a host effect or of External (E4402, `[effect.host]`, `[effect.external]`). Neither
-    /// has operations; only the host provides them. `external` tells External apart.
-    UseHostEffect { effect: SmolStr, external: bool },
+    /// `use` of a host effect, a host kind or External (E4402, `[effect.host]`,
+    /// `[effect.external]`). None has operations; only the host provides them. `host_kind` and
+    /// `external` tell the last two apart.
+    UseHostEffect {
+        effect: SmolStr,
+        host_kind: bool,
+        external: bool,
+    },
     /// An effect other than ProcessHost and PageHost in the uses clause of an external function
     /// (E5002, `[ext.call]`), Async and a set type parameter included. At the effect. `added`
     /// is its name when it is External or Io, which are added without being written.
@@ -760,6 +765,15 @@ pub struct LayerArg {
 }
 
 impl DiagnosticKind {
+    /// E4402 for `effect`, which only the host provides.
+    pub(crate) fn use_host_effect(program: &Program, effect: DefId) -> Self {
+        DiagnosticKind::UseHostEffect {
+            effect: program.defs[effect].name.clone(),
+            host_kind: program.is_host_kind(effect),
+            external: program.is_external_effect(effect),
+        }
+    }
+
     /// Otherwise an error.
     pub fn is_warning(&self) -> bool {
         matches!(

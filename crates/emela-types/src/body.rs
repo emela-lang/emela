@@ -1218,18 +1218,18 @@ impl<'a> BodyInfer<'a> {
             ExprKind::Escape { expr: inner, arms } => self.infer_escape(*inner, arms),
             // `use X` is X's capability value (spec 8.2). X is added to R when the body's R is
             // computed. A host effect and External have no operations; only the host provides
-            // them (`[effect.host]`, `[effect.external]`).
+            // them (`[effect.host]`, `[effect.external]`). An effect alias is reported where it
+            // is declared (`check/host_use.rs`).
             ExprKind::Use {
                 effect: Res::Def(effect),
                 ..
             } if program.is_provided_by_host(*effect) => {
-                self.diags.push(Diagnostic {
-                    span: Some(e.span),
-                    kind: DiagnosticKind::UseHostEffect {
-                        effect: program.defs[*effect].name.clone(),
-                        external: program.is_external_effect(*effect),
-                    },
-                });
+                if program.alias_uses.get(expr).copied().flatten().is_none() {
+                    self.diags.push(Diagnostic {
+                        span: Some(e.span),
+                        kind: DiagnosticKind::use_host_effect(program, *effect),
+                    });
+                }
                 Ty::Error
             }
             // A built-in effect's type arguments may be omitted (`use TaskGroup`, `[task.group]`); they are

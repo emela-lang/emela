@@ -775,14 +775,16 @@ impl TyTable {
             }
             // `use E1 + ... + En` (`[effect.use]`): the type of the capability values of those
             // effects, the same type as that of the expression `use E` for one. Name resolution
-            // has already reported a name that is not an effect.
+            // has already reported a name that is not an effect, and `check/host_use.rs` reports
+            // an effect that only the host provides.
             TypeKind::Cap(effects) => {
                 let mut tags = Vec::with_capacity(effects.len());
                 for effect in effects {
                     let Res::Def(def) = effect.res else {
                         return Ty::Error;
                     };
-                    if program.defs[def].kind != DefKind::Effect {
+                    if program.defs[def].kind != DefKind::Effect || program.is_provided_by_host(def)
+                    {
                         return Ty::Error;
                     }
                     match self.effect_tag(

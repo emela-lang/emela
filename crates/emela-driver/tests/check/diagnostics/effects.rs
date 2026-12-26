@@ -964,6 +964,80 @@ fn main() {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// E4402 (`[effect.host-access]`) at the effect in a type and in an effect alias, once at each
+/// place, with a message for a host effect, a host kind and External.
+#[test]
+fn use_of_host_effect_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"effect Log {
+  fn add(n: Int) -> ()
+  fn give() -> use Io
+}
+
+fn a(x: use Async) -> () { () }
+
+fn b(x: use Io) -> () { x.read() }
+
+fn c(x: use ProcessHost) -> () { () }
+
+fn d(x: use Log + External) -> () { () }
+
+fn e() {
+  unused <- Async
+  io <- Io
+  io.read()
+  ()
+}
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
+/// E5003 (`[ext.boundary]`) names the parameter of the init or of the function that has the
+/// capability.
+#[test]
+fn callback_capability_of_a_parameter() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"@external(js, "./each.mjs", "each")
+fn each(n: Int, f: fn(Int) -> ()) -> ()
+
+effect Log {
+  fn add(n: Int) -> ()
+}
+
+effect Op {
+  fn run() -> Int
+}
+
+handler Fill(n: Int): Op {
+  init(log: use Log) {
+    each(3, |i| log.add(i))
+    Self(n: 3)
+  }
+
+  fn run() { self.n }
+}
+
+fn passed(given: use Log) { each(3, |i| given.add(i)) }
+
+fn main() { () }
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// E1113 (`[grammar.lex]`): `<-` is one token. In an expression it is an error that shows the
 /// comparison; at the head of a statement, a right side that is not an effect gets the comparison
 /// built from what was written as a help.

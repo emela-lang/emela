@@ -546,6 +546,87 @@ handler Ticking: Counter {
 "#));
 }
 
+/// The capabilities of the parameters of an init, those in a capability-bound type included, and
+/// of the parameters of a function are capabilities in the R of a callback too (E5003,
+/// `[ext.boundary]`), named by the parameter. A parameter marked `@borrowed` may take them, and
+/// each counts as its effect for Immediate (E4302, `[type.effect-bound]`). A callback of a pure fn
+/// is reported once at each place.
+#[test]
+fn callbacks_with_capabilities_of_parameters() {
+    insta::assert_snapshot!(run(r#"
+@external(js, "./ffi.mjs", "each")
+fn each(n: Int, f: fn(Int) -> ()) -> ()
+
+@external(js, "./ffi.mjs", "each")
+fn each_now(n: Int, @borrowed f: fn(Int) -> ()) -> ()
+
+@external(js, "./ffi.mjs", "count")
+pure fn count(f: fn(Int) -> ()) -> Int
+
+@external(js, "./ffi.mjs", "count")
+pure fn count_now(@borrowed f: fn(Int) -> ()) -> Int
+
+fn soon[R: Immediate](f: fn() -> () uses { R }) -> () { () }
+
+effect Slow {
+  suspend fn nap() -> ()
+  fn tick() -> ()
+}
+
+type Holder(logger: use Logger)
+
+handler Filled(start: Int): Counter {
+  init(start: Int, log: use Logger, holder: Holder, slow: use Slow) {
+    each(1, |_| log.info("late"))
+    each(2, |_| {
+      log.info("late")
+      holder.logger.info("late")
+    })
+    each_now(3, |_| log.info("now"))
+    each_now(4, |_| slow.tick())
+    soon(|| log.info("soon"))
+    soon(|| slow.tick())
+    _ = count(|_| log.info("late"))
+    _ = count_now(|_| log.info("now"))
+    _ = count_now(|_| slow.tick())
+    Self(start:)
+  }
+  fn next() { self.start }
+}
+
+effect Logged {
+  handler Open(log: use Logger): Counter
+}
+
+handler Logs: Logged {
+  handler Open: Counter {
+    init(log: use Logger) {
+      each(1, |_| log.info("late"))
+      each_now(2, |_| log.info("now"))
+      Self
+    }
+    fn next() { 1 }
+  }
+}
+
+fn passed(log: use Logger, holder: Holder, slow: use Slow) {
+  each(1, |_| log.info("late"))
+  each(2, |_| holder.logger.info("late"))
+  each_now(3, |_| log.info("now"))
+  each_now(4, |_| slow.tick())
+  soon(|| log.info("soon"))
+  _ = count(|_| log.info("late"))
+  _ = count_now(|_| log.info("now"))
+  _ = count_now(|_| slow.tick())
+}
+
+fn local(log: use Logger) {
+  fn inner(given: use Logger) { each(1, |_| given.info("late")) }
+  inner(log)
+}
+"#));
+}
+
 /// An error whose fields record capabilities records them in its tag in E (`[type.rules]`): it
 /// cannot leave the with that made them (E4405, #719), and the fields of an error caught by
 /// `escape` take the capabilities of the tag, so a value taken out of it cannot leave either.
