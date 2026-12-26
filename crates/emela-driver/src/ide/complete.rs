@@ -59,7 +59,7 @@ pub enum CompletionKind {
 const KEYWORDS: &[&str] = &[
     "fn", "type", "enum", "error", "const", "trait", "impl", "effect", "handler", "layer",
     "import", "pub", "opaque", "suspend", "if", "else", "match", "where", "fail", "escape", "use",
-    "with", "assert", "loop", "self", "Self",
+    "with", "assert", "loop", "for", "break", "self", "Self",
 ];
 
 /// The reserved words of the experimental feature `ensure` (`[kw.reserved]`), offered with
@@ -982,7 +982,7 @@ impl<'a> Tokens<'a> {
                     if self.word_before(open, "uses") {
                         return Some(Slot::Effect);
                     }
-                    // `TaskGroup[E, { `: an effect set as a type argument.
+                    // `Tasks[E, { `: an effect set as a type argument.
                     if enclosing.is_some_and(|e| self.type_args(e))
                         && matches!(self.kind(open - 1), Some(K::L_BRACK | K::COMMA))
                     {
@@ -1234,7 +1234,12 @@ fn visible_locals(
         params
             .iter()
             .map(|p| p.local)
-            .filter(|&l| hir.locals[l].kind != LocalKind::PatParam)
+            .filter(|&l| {
+                !matches!(
+                    hir.locals[l].kind,
+                    LocalKind::PatParam | LocalKind::ForSource
+                )
+            })
             .collect()
     };
     for (_, item) in hir.items.iter() {

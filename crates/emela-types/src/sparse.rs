@@ -49,6 +49,10 @@ impl<T, V> SparseMap<Idx<T>, V> {
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = (Idx<T>, &V)> {
         self.map.iter().map(|(&k, v)| (idx(k), v))
     }
+
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
+        self.map.values_mut()
+    }
 }
 
 impl<IDX, V: Clone> Clone for SparseMap<IDX, V> {

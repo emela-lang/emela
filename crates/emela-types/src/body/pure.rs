@@ -7,6 +7,7 @@ use emela_resolve::hir::{DefId, Span};
 use smol_str::SmolStr;
 
 use super::BodyInfer;
+use super::suspend::SetsOf;
 use crate::decl::lower::is_immediate_effect;
 use crate::diagnostic::{Diagnostic, DiagnosticKind, PureSource};
 use crate::ty::{CapId, PURE, Row, RowElem, cap_param_name};
@@ -94,7 +95,7 @@ impl BodyInfer<'_> {
                     // A capability in a field of the handler.
                     e if let Some(p) = self.field_set(fields, e) => {
                         let immediate = self
-                            .deciding_effects(fields, e)
+                            .deciding_effects(fields.map(SetsOf::Fields), e)
                             .iter()
                             .all(|t| is_immediate_effect(program, t.def));
                         if !callback || (ob.borrowed && immediate) {
