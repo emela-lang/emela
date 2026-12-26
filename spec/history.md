@@ -2,6 +2,10 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-26 (Flags of EMELA_CC_ARGS are outside the rules of [target])
+
+- `[target]`, `[target.native.cc]`: `[target]` requires the same program to give the same observable results on every target. A flag in `EMELA_CC_ARGS` can break this for the native executable (`-ffast-math` turns `0.0 / 0.0` into `1.0`, and makes `dbg` of an infinity end abnormally). This proposal says that `[target]` does not hold for an executable built with a flag that changes how the emitted C and the runtime are compiled or linked, without listing those flags. Adopted in the proposal `cc-args-outside-target` (emela-lang/spec#55).
+
 ## 2026-12-26 (Parentheses on the items of a with that make or run something)
 
 - `[diag.list]`, `[grammar.decl]`, `[grammar.expr]`, `[module.resolution]`, `[effect.use]`, `[effect.with]`, `[effect.handler]`, `[effect.layer]`, `[effect.label]`, `[task.group]`, `[task.combinators]`, `[task.deferred]`, `[task.queue]`, `[ext.decl]`, `[test]`, `[lib.layers]`, `[lib.http-service]`, `[api.std.process]`, `[api.std.platform]`, `[lsp.code-action]`: - An item has parentheses when something is made or run for it, also without arguments: a handler that has an init (`with PrimaryDb()`), a layer (`with AppBase()`), a handler member (`with Files.Scratch()`) and a built-in handler (`with tasks = Task.Group()`). - A handler that has no init, fields or release only provides its effects, and is written without parentheses, as now: `with ConsoleLogger`, `L by FileLog`. So are a label and an effect: `with L`, `L by E`. - The name of a built-in handler that is also the name of its effect (`Queue`, `Deferred`, `Semaphore`) means the handler when parentheses follow, and the effect otherwise. Adopted in the proposal `item-parentheses` (emela-lang/spec#35).
