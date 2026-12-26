@@ -10,7 +10,11 @@ autotests = false
 emela-core.workspace = true
 
 [dev-dependencies]
+emela-resolve.workspace = true
+emela-syntax.workspace = true
+emela-types.workspace = true
 insta.workspace = true
+la-arena.workspace = true
 
 [[test]]
 name = "tests"
