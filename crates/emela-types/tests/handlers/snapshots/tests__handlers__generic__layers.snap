@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/handlers/generic.rs
-expression: "repo(r#\"\nlayer AppTest {\n  InMemoryRepo[UserId, User]\n  Constant(value: 0)\n}\n\nlayer Missing {\n  InMemoryRepo\n}\n\nfn count() -> Int uses { State[Int] } { (use State[Int]).get() }\n\nfn main() { State.run([], || with AppTest { count() }) }\n\"#)"
+expression: "repo(r#\"\nlayer AppTest {\n  InMemoryRepo[UserId, User]\n  Constant(value: 0)\n}\n\nlayer Missing {\n  InMemoryRepo\n}\n\nfn count() -> Int uses { State[Int] } { (use State[Int]).get() }\n\nfn main() { State.run([], || with AppTest() { count() }) }\n\"#)"
 ---
 count: fn() -> Int uses { State[Int] }
 main: fn() -> (Int, List[(UserId, User)])
@@ -38,6 +38,6 @@ use State[S]: State['0]
 (use State[Int]).get(): State[Int]
 (use State[Int]).get: State[Int]
 use State[Int]: State[Int]
-with AppTest { count() }: State[List[(UserId, User)]]
+with AppTest() { count() }: State[List[(UserId, User)]]
 { count() }: State[Int]
 count(): State[Int]

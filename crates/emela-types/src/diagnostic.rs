@@ -329,7 +329,8 @@ pub enum DiagnosticKind {
     /// consts along the cycle, repeating the first one at the end.
     ConstCycle { cycle: Vec<SmolStr> },
     /// A handler value's constructor used outside that handler's `init` (E4005, spec 8.4).
-    HandlerCtorOutsideInit { handler: SmolStr },
+    /// `item` is how an item of `with` opens the handler (`Counter(...)`, `[effect.with]`).
+    HandlerCtorOutsideInit { handler: SmolStr, item: SmolStr },
     /// A handler with fields but no `init` (E4006, spec 8.4).
     MissingInit { handler: SmolStr },
     /// A handler whose init takes parameters, written without arguments (E4104,
@@ -344,10 +345,20 @@ pub enum DiagnosticKind {
         layer: SmolStr,
         params: Vec<SmolStr>,
     },
-    /// Arguments written for something that takes none (E4104, `[effect.handler]`): a handler
-    /// whose init takes no parameters (`with H()` included), a layer, or a label. `kind` names
-    /// what it is (`handler`, `layer`, `label`).
-    UnexpectedInitArgs { name: SmolStr, kind: &'static str },
+    /// Arguments written for something that takes none (E4104, `[effect.with]`). With `parens`,
+    /// an argument is written for a handler whose init takes no parameters or a layer without
+    /// parameters, which keep the parentheses. Without, parentheses, also empty, are written
+    /// after a handler that has no init, fields or release, a label, or an effect on the right of
+    /// `by`. `kind` names what it is (`handler`, `layer`, `label`, `effect`).
+    UnexpectedInitArgs {
+        name: SmolStr,
+        kind: &'static str,
+        parens: bool,
+    },
+    /// An item of a `with` or a layer, or the right of `by`, written without the parentheses it
+    /// has to have (`[effect.with]`): W4101 until 0.30, and E4108 from 0.30. It is opened as with
+    /// `()`. `name` is what it opens (`FakeKv`, `AppBase`, `Files.Scratch`).
+    ItemWithoutParens { name: SmolStr },
     /// E4007, spec 8.4. `errors` lists the errors the release can raise.
     ReleaseFails {
         handler: SmolStr,
@@ -361,6 +372,8 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         first: SmolStr,
         second: SmolStr,
+        /// How items of `with` open the layer and `second` (`Loud()`, `Quiet`, `[effect.with]`).
+        items: Box<(SmolStr, SmolStr)>,
         is_member: bool,
     },
     /// Layers include each other in a cycle (E4103, spec 8.5). `cycle` names the layers along the
@@ -388,9 +401,11 @@ pub enum DiagnosticKind {
     LabelProvidedTwice { label: SmolStr },
     /// A handler or a handler member written for a label (E4003, `[effect.label]`,
     /// `[effect.decl]`). A label takes a handler of its base with `by`. `owner` is `Some` with the
-    /// enclosing effect's name for a handler member declaration.
+    /// enclosing effect's name for a handler member declaration. `item` is how the right of `by`
+    /// opens the handler (`HandlerA`, `Files.OpenAudit(...)`, `[effect.with]`).
     HandlerOfLabel {
         handler: SmolStr,
+        item: SmolStr,
         label: SmolStr,
         base: SmolStr,
         owner: Option<SmolStr>,
@@ -688,6 +703,8 @@ impl EffectContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LayerArg {
     pub layer: SmolStr,
+    /// How an item of `with` opens the layer (`AppLive()`, `[effect.with]`).
+    pub layer_item: SmolStr,
     pub handler: SmolStr,
 }
 
@@ -702,6 +719,7 @@ impl DiagnosticKind {
                 | DiagnosticKind::RejoinUnraised { .. }
                 | DiagnosticKind::PublicAbsence { .. }
                 | DiagnosticKind::UnusedLabelProvider { .. }
+                | DiagnosticKind::ItemWithoutParens { .. }
                 | DiagnosticKind::UnusedDerive { .. }
                 | DiagnosticKind::MainValueDiscarded { .. }
                 | DiagnosticKind::UnusedTypeParam { .. }

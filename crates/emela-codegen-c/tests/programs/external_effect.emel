@@ -51,7 +51,7 @@ handler Kept(f: fn(String) -> () uses { External }): Log {
 }
 
 fn main() {
-  with FileLog {
+  with FileLog() {
     log <- Log
     log.info("one")
   }

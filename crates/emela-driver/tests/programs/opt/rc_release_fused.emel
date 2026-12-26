@@ -33,7 +33,7 @@ fn total(n: Int) -> Int {
 }
 
 fn main() {
-  with Session {
+  with Session() {
     dbg(total(4))
   }
   dbg("after")

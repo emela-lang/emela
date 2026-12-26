@@ -604,7 +604,7 @@ handler PoolH: Pool {
   fn get() { 0 }
 }
 
-const SELF: Int = with PoolH { if True { SELF } else { 0 } }
+const SELF: Int = with PoolH() { if True { SELF } else { 0 } }
 
 fn main() {
   dbg(SELF)
@@ -657,8 +657,8 @@ fn work(xs: List[Int]) -> Int {
 }
 
 fn main() {
-  with Outer {
-    with Inner {
+  with Outer() {
+    with Inner() {
       dbg("inner #{(use Pool).get()}")
     }
     work([1, 2, 3])
@@ -699,8 +699,8 @@ handler ResB: Pool {
 }
 
 fn main() {
-  with ResA {
-    with ResB {
+  with ResA() {
+    with ResB() {
       panic("body")
     }
   }
@@ -965,7 +965,7 @@ fn traced_default(d: Int) -> Int {
 }
 
 fn or_suspending(a: Array[Int], i: Int) -> Int {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     Array.get(a, i) |> Option.or(tasks.start(|| 7).join())
   }
 }
@@ -1066,7 +1066,7 @@ fn main() {
   dbg(List.fold(List.range(0, 4), 0, |acc, x| {
     if x == 2 { fail Missing } else { acc + x }
   }) escape { Missing -> -1 })
-  dbg(with tasks = Task.Group {
+  dbg(with tasks = Task.Group() {
     List.fold(List.range(0, 3), 0, |acc, x| tasks.start(|| acc + x).join())
   })
   (value, updates) = State.run(0, || {

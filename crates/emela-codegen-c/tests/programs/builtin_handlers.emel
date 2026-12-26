@@ -69,8 +69,8 @@ fn defects() -> () {
 }
 
 fn interrupted() -> () uses { Async } {
-  with s = Semaphore(permits: 1), held = Deferred[()], never = Deferred[()] {
-    with f = Task.Group {
+  with s = Semaphore(permits: 1), held = Deferred[()](), never = Deferred[()]() {
+    with f = Task.Group() {
       f.start(|| {
         with _held = s.Permits(n: 1) {
           held.complete(())
@@ -90,7 +90,7 @@ fn interrupted() -> () uses { Async } {
 }
 
 fn shown() -> () {
-  with d = Deferred[Int], q = Queue[Int](capacity: 1), s = Semaphore(permits: 1) {
+  with d = Deferred[Int](), q = Queue[Int](capacity: 1), s = Semaphore(permits: 1) {
     dbg(d)
     dbg(q)
     dbg(s)

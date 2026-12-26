@@ -725,7 +725,7 @@ fn quote(prefix: String) -> () fails InvalidInput | StdinFailure uses { Console,
 }
 
 fn main() {
-  with Process {
+  with Process() {
     prefix = (use Args).get(0) match {
       Some(p) -> p
       None    -> "> "
@@ -748,7 +748,7 @@ import Std.Process.{Process, Stderr, StderrText, Stdout, StdoutText, TestStderr,
 import Std.State.{State}
 
 fn main() {
-  with Process {
+  with Process() {
     (use Stdout).print("Hello, ")
     (use Stdout).print_line("alice!")
   }
@@ -1426,7 +1426,7 @@ layer AppBase {
 }
 
 layer AppLive(db_url: String, kv: String) {
-  AppBase
+  AppBase()
   PostgresUsers(url: db_url)
   WorkerKv(binding: kv)
 }

@@ -30,8 +30,8 @@ handler Res: Name {
 }
 
 fn main() -> () uses { Async } {
-  with tasks = Task.Group {
-    with Res, FailsLate {
+  with tasks = Task.Group() {
+    with Res(), FailsLate {
       r = (use Late).late() escape { Nope -> -1 }
       print("got #{r}")
     }

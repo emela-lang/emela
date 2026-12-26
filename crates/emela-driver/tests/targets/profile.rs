@@ -35,7 +35,7 @@ fn outer(n: Int) -> Int {
 }
 
 fn main() -> ExitCode {
-  with Process {
+  with Process() {
     args <- Args
     n = args.list().length()
     dbg(fib(n + 20))

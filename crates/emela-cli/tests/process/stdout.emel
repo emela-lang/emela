@@ -19,5 +19,5 @@ fn write() -> () uses { Stdout, Stderr } {
 }
 
 fn main() {
-  with Process { write() }
+  with Process() { write() }
 }

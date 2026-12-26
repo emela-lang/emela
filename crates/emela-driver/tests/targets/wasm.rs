@@ -140,7 +140,7 @@ fn process_with_system_tcp_runs_under_wasmtime() {
     if !have_wasmtime() {
         return;
     }
-    let main = "import Std.Console.{Console}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process {\n    console <- Console\n    console.print_line(\"ok\")\n  }\n}\n";
+    let main = "import Std.Console.{Console}\nimport Std.Process.{Process}\n\nfn main() {\n  with Process() {\n    console <- Console\n    console.print_line(\"ok\")\n  }\n}\n";
     let (analysis, output) = run_wasm("process-tcp", main);
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     let output = output.unwrap();
@@ -303,7 +303,7 @@ fn a_release_defect_keeps_the_first_defect() {
            1 / zero\n\
          }\n\
          fn main() {\n\
-           with Outer { dbg(work()) }\n\
+           with Outer() { dbg(work()) }\n\
          }\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
@@ -324,7 +324,7 @@ fn a_release_defect_keeps_the_first_defect() {
            fn get() { self.n }\n\
          }\n\
          fn main() {\n\
-           with Outer { dbg((use Pool).get()) }\n\
+           with Outer() { dbg((use Pool).get()) }\n\
          }\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
@@ -412,7 +412,7 @@ fn tasks_are_supported() {
     // `[target.wasm.unsupported]` lists no construct: a group emits and runs.
     let (analysis, output) = run_wasm(
         "tasks",
-        "import Std.Task.{Task}\nfn main() -> () uses { Async } {\n  with tasks = Task.Group { () }\n}\n",
+        "import Std.Task.{Task}\nfn main() -> () uses { Async } {\n  with tasks = Task.Group() { () }\n}\n",
     );
     assert!(!analysis.has_errors(), "{:?}", analysis.diagnostics);
     let output = output.expect("the program ran");

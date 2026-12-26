@@ -469,14 +469,14 @@ import Std.Instant
 import Std.State.{State}
 
 fn main() {
-  with Platform {
+  with Platform() {
     now = Instant.to_unix_milliseconds((use Clock).now())
     (use Console).print_line("now > 0: #{now > Int64.from_int(0)}")
   }
   start = Instant.from_unix_milliseconds(Int64.from_int(5))
-  (_, end) = State.run(start, || with Platform, TestClock { (use Clock).sleep(10) })
-  (_, lines) = State.run([], || with Platform, TestConsole { (use Console).print_line("x") })
-  with Platform {
+  (_, end) = State.run(start, || with Platform(), TestClock { (use Clock).sleep(10) })
+  (_, lines) = State.run([], || with Platform(), TestConsole { (use Console).print_line("x") })
+  with Platform() {
     (use Console).print_line("#{Instant.to_unix_milliseconds(end)} #{lines}")
   }
 }
@@ -735,7 +735,7 @@ fn attempt(req: Request) -> String uses { Http } {
 
 fn main() {
   base = "BASE"
-  with Platform {
+  with Platform() {
     c = use Console
     c.print_line(attempt(Request.new(Get, "#{base}/echo")))
     c.print_line(attempt(Request(body: "東京", ..Request.new(Post, "#{base}/echo")) |> Request.add_header("X-One", "1")))

@@ -21,7 +21,7 @@ pub fn app(request: Request) -> Response {
 - Route on `(request.method, Request.segments(request))`. Segments are percent-decoded, without empty ones. `Request.query(request)` gives `List[(String, String)]`.
 - `Response.new(status, body) |> Response.add_header("content-type", "application/json")`.
 - If `app` ends with an error or a defect, the client gets 500 and the cause goes to stderr. Use `-> Response` and handle errors yourself to choose the status (400, 404).
-- Wrap I/O in `with Platform { ... }` or `with Process { ... }` inside `app`.
+- Wrap I/O in `with Platform() { ... }` or `with Process() { ... }` inside `app`.
 
 ## State between requests
 

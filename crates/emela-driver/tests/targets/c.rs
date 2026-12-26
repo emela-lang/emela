@@ -189,7 +189,7 @@ fn process_with_system_tcp_runs_natively() {
 import Std.Process.{Process}
 
 fn main() {
-  with Process {
+  with Process() {
     console <- Console
     console.print_line("ok")
   }
@@ -208,7 +208,7 @@ fn tcp_operations_are_e0412_natively() {
     let main = r##"import Std.Tcp.{Tcp, SystemTcp}
 
 fn main() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     tcp.close(tcp.connect("localhost", 80))
   } escape {

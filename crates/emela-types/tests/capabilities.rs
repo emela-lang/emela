@@ -565,7 +565,7 @@ fn raise(s: use TaskGroup[{}, {}]) {
 }
 
 fn caught() uses { Async } {
-  with s = Task.Group {
+  with s = Task.Group() {
     raise(s) escape {
       Leak(f:) -> ()
     }
@@ -573,14 +573,14 @@ fn caught() uses { Async } {
 }
 
 fn leaves() -> Int fails Leak uses { Async } {
-  with s = Task.Group {
+  with s = Task.Group() {
     f = s.start(|| 1)
     if True { fail Leak(f:) } else { f.join() }
   }
 }
 
 fn taken_out() uses { Async } {
-  with s = Task.Group {
+  with s = Task.Group() {
     f = s.start(|| 1)
     (if True { fail Leak(f:) } else { f }) escape {
       Leak(f:) -> f

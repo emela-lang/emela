@@ -1,7 +1,7 @@
 # The FileSystem effect and its handlers (the platform and test layers of `[lib.layers]`).
 #
 # Text (UTF-8) only. Use it as `fs <- FileSystem` and `fs.read_text("notes.txt")` and provide it with
-# `with SystemFileSystem { ... }`, or with `with Process { ... }` from `Std.Process`.
+# `with SystemFileSystem { ... }`, or with `with Process() { ... }` from `Std.Process`.
 # Relative paths are resolved from the current directory of the process. Paths are not
 # normalized (no `..` resolution, no `~` expansion).
 #
