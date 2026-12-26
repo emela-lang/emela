@@ -1,5 +1,5 @@
-//! The capabilities in the fields of a handler are requirements of the handler (`[effect.use]`,
-//! `[effect.handler]`, `[type.rules]`).
+//! The capabilities given to the init of a handler are in the R of the with that opens it
+//! (`[effect.use]`, `[effect.handler]`, `[type.rules]`).
 //!
 //! The output shows each fn's type and its local variables' types, then the diagnostics.
 
@@ -46,8 +46,8 @@ fn run(src: &str) -> String {
     render_bodies(&format!("{COMMON}{src}"))
 }
 
-/// The R of a with that opens a handler contains the capabilities given to its init for the
-/// fields: whether or not an operation of the field is called (`Idle`), through a value of a
+/// The R of a with that opens a handler contains the capabilities given to its init: whether or not
+/// an operation of the field is called (`Idle`) or there is a field (`Dropped`), through a value of a
 /// capability-bound type, for each of several fields, and on the right of `by`. Outside the with
 /// that made the capability, R does not have it (`removed`).
 #[test]
@@ -116,8 +116,8 @@ fn removed() {
 "#));
 }
 
-/// A field whose declared type has a type parameter counts by its type at the item, as a captured
-/// value does. A type parameter that is in no field adds nothing (`Sized`).
+/// A parameter whose declared type has a type parameter counts by its type at the item, as a captured
+/// value does, also when the init puts it in no field (`Sized`).
 #[test]
 fn fields_of_type_parameters() {
     insta::assert_snapshot!(run(r#"
@@ -524,4 +524,174 @@ fn click() -> Int uses { Quick } {
 }
 "#
     )));
+}
+
+const DESK: &str = r#"
+type Ticket(n: Int) uses Desk
+
+effect Desk {
+  fn issue() -> Ticket
+}
+
+effect Label {
+  fn label() -> Int
+}
+
+effect Shop {
+  handler Open(): Label
+}
+
+effect Cell[A] {
+  fn put(v: A) -> ()
+}
+
+handler Loud: Desk {
+  fn issue() {
+    l <- Label
+    Ticket(n: l.label())
+  }
+}
+
+handler Named(t: Ticket): Label {
+  init(t: Ticket) { Self(t:) }
+  fn label() { self.t.n + 1 }
+}
+
+handler Keeper(t: Ticket): Label {
+  init() {
+    d <- Desk
+    Self(t: d.issue())
+  }
+  fn label() { self.t.n + 10 }
+}
+
+handler Shops: Shop {
+  handler Open(t: Ticket): Label {
+    init() {
+      d <- Desk
+      Self(t: d.issue())
+    }
+    fn label() { self.t.n + 10 }
+  }
+}
+"#;
+
+/// The capabilities in the types of the arguments of an init are not requirements of the handler,
+/// whatever the init does with them, so that no item of the same with provides them and there is no
+/// cycle (E4101); the R of the with has them. A closure of the init that captures one is the same.
+#[test]
+fn arguments_that_the_init_uses() {
+    insta::assert_snapshot!(run(&format!(
+        "{DESK}{}",
+        r#"
+handler Cached(n: Int): Label {
+  init(t: Ticket) {
+    with Named(t:) {
+      l <- Label
+      Self(n: l.label())
+    }
+  }
+  fn label() { self.n }
+}
+
+handler ByClosure(n: Int): Label {
+  init(t: Ticket) {
+    read = || t.n
+    Self(n: read())
+  }
+  fn label() { self.n }
+}
+
+handler Kept(t: Ticket, n: Int): Label {
+  init(t: Ticket) { Self(t:, n: named(t)) }
+  fn label() { self.n }
+}
+
+fn named(t: Ticket) { with x = Named(t:) { x.label() } }
+
+fn cached(t: Ticket) { with Loud, Cached(t:) { 0 } }
+
+fn by_closure(t: Ticket) { with Loud, ByClosure(t:) { 0 } }
+
+fn kept(t: Ticket) { with Loud, Kept(t:) { 0 } }
+"#
+    )));
+}
+
+/// What an init needs from its own requirements stays a requirement, though it puts it in a field:
+/// the inner handler `Open` gives it to `Shops`. The result of `none` records `Desk`, so the item
+/// captures it.
+#[test]
+fn requirements_of_the_init() {
+    insta::assert_snapshot!(run(&format!(
+        "{DESK}{}",
+        r#"
+handler Many(ts: List[Ticket]): Label {
+  init(ts: List[Ticket]) { Self(ts:) }
+  fn label() { 0 }
+}
+
+fn none() -> List[Ticket] uses {} { [] }
+
+fn keeper() -> Int uses {} { with x = Keeper { x.label() } }
+
+fn shop() -> Int uses {} { with Shops { with x = Shop.Open { x.label() } } }
+
+fn many() -> Int uses {} { with x = Many(ts: none()) { x.label() } }
+"#
+    )));
+}
+
+/// An init without parameters captures nothing, whatever the type arguments of the item are
+/// (`Slot`). An argument that the init leaves unused is captured (`Emptied`, `Unused`): in an fn
+/// operation, a call of a fn that opens such a handler with a capability that may wait may suspend
+/// (E4303).
+#[test]
+fn arguments_that_the_init_leaves() {
+    insta::assert_snapshot!(run(r#"
+effect Cell[A] {
+  fn put(v: A) -> ()
+}
+
+handler Slot[A](vs: List[A]): Cell[A] {
+  init() { Self(vs: []) }
+  fn put(v) { () }
+}
+
+handler Emptied[A](vs: List[A]): Cell[A] {
+  init(v: A) { Self(vs: []) }
+  fn put(v) { () }
+}
+
+handler Unused(n: Int): Probe {
+  init(s: use Slow) { Self(n: 0) }
+  fn get() { self.n }
+}
+
+handler InSlot(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() { slot(self.s) }
+}
+
+handler InEmptied(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() { emptied(self.s) }
+}
+
+handler InUnused(s: use Slow): Probe {
+  init(s: use Slow) { Self(s:) }
+  fn get() { unused(self.s) }
+}
+
+fn slot(s: use Slow) {
+  with x = Slot {
+    x.put(s)
+    0
+  }
+}
+
+fn emptied(s: use Slow) { with x = Emptied(v: s) { 0 } }
+
+fn unused(s: use Slow) { with x = Unused(s:) { x.get() } }
+"#));
 }

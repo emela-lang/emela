@@ -93,6 +93,13 @@ impl Signatures {
             .find(|t| t.def == effect)
     }
 
+    /// captures(H) where `handler` is declared (`[type.rules]`): the capability sets of the
+    /// parameters of its init, as `Bound(i)`.
+    pub fn init_captures(&self, handler: DefId) -> Row {
+        let caps = self.init_params(handler).map_or(0, |p| p.caps);
+        Row::from_elems((0..caps as u32).map(RowElem::Bound))
+    }
+
     /// The parameters of a handler's init. `None` if it takes none (or has no init).
     pub fn init_params(&self, handler: DefId) -> Option<&InitParams> {
         self.init_params.get(handler)

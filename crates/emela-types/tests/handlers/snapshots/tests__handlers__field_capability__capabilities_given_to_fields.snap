@@ -17,7 +17,7 @@ held: fn(Id) -> Int uses { id }
 record: fn(use Counter, use Counter) -> Int uses { a, b }
   a: use Counter
   b: use Counter
-dropped: fn(use Counter) -> Int
+dropped: fn(use Counter) -> Int uses { c }
   c: use Counter
 labelled: fn(use Counter) -> Int uses { c }
   c: use Counter

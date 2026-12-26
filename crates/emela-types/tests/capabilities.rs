@@ -336,13 +336,11 @@ fn main() {
 "#));
 }
 
-/// The capabilities that an init receives as arguments are in its R when it calls their
-/// operations or opens their handler members, and so in requires(H). An item of a with that runs
-/// the init requires, in place of those parameters, the capabilities its arguments give
-/// (`[effect.handler]`, `[type.rules]`, #949): the with that made them removes them, and a
-/// capability parameter of the caller stays in the caller's R. A capability that the init of an
-/// inner handler receives is not a requirement of the outer handler: `unused` does not require
-/// `c`.
+/// The capabilities that an init receives as arguments are captured by the item of a with that runs
+/// the init, whatever the init does with them (`[effect.use]`, `[type.rules]`): the with that made
+/// them removes them, and a capability parameter of the caller stays in the caller's R. A capability
+/// that the init of an inner handler receives is not a requirement of the outer handler: opening
+/// `Unused` does not require `src`.
 #[test]
 fn init_capability_parameters() {
     insta::assert_snapshot!(run(r#"

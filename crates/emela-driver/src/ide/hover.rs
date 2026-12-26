@@ -583,11 +583,13 @@ pub(crate) fn handler_text(
             fails.unwrap_or_default()
         ));
     }
-    // requires(H) (`[type.rules]`).
-    let deps = [&types.handler_uses, &types.handler_fields]
-        .into_iter()
-        .filter_map(|rows| rows.get(def))
-        .fold(emela_types::Row::empty(), |all, row| all.union(row));
+    // requires(H) and captures(H) (`[type.rules]`, `[lsp.hover]`).
+    let deps = types
+        .handler_uses
+        .get(def)
+        .cloned()
+        .unwrap_or_default()
+        .union(&types.sigs.init_captures(def));
     if !deps.is_empty() {
         let deps = deps.map_tys(inst);
         let cap_names = types

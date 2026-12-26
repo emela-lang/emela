@@ -12,7 +12,7 @@ many: fn(use Counter) -> Int uses { c }
   k: use Cell[use Counter]
 plain: fn() -> Int
   k: use Cell[Int]
-sized: fn(use Counter) -> Int
+sized: fn(use Counter) -> Int uses { c }
   c: use Counter
   k: use Size[use Counter]
 removed: fn() -> Int

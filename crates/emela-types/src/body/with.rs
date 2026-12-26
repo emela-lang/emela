@@ -426,7 +426,7 @@ impl BodyInfer<'_> {
                 Vec::new()
             }
         };
-        let arg_caps = self.member_arg_caps(&f.params);
+        let arg_caps = self.arg_caps(&f.params);
         let opened = match self.ctx.resolve(&f.ret) {
             Ty::Cap(effects, _) => {
                 let effects: Vec<Tag> = effects

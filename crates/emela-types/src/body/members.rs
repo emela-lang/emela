@@ -186,9 +186,6 @@ impl BodyInfer<'_> {
     /// init (E4106, `[effect.use]`, `[effect.handler]`). Records the opening.
     pub(super) fn check_member_open(&mut self, expr: ExprId, member: DefId, span: Span) {
         self.member_opens.insert(expr, member);
-        if let Some(handler) = self.in_init {
-            self.init_opens.push((handler, expr));
-        }
         if self.in_init.is_none() || !self.member_callees.contains(&expr) {
             self.diags.push(Diagnostic {
                 span: Some(span),
