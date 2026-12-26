@@ -1,0 +1,101 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Seq\n\ntype User(name: String)\n\nfn ticks(n: Int) -> List[Int] { [n] }\n\nfn numbers(xs: List[Int]) { Seq.from_list(xs) }\n\nfn nothing() -> List[Int] { [] }\n\nfn main() {\n  users = [User(name: \"Ann\")]\n  for u <- users { dbg(u.name) }\n  for u <- users { dbg(u.nme) }\n  for x <- ticks(1) { dbg(x + 1) }\n  for x <- ticks { dbg(x + 1) }\n  for x <- nothing { dbg(x) }\n  for x <- numbers { dbg(x + 1) }\n  for x <- 3 { dbg(x) }\n  for x <- |a, b| a { dbg(x) }\n  for x <- numbers([1]) { dbg(x) }\n  # The right side has an error of its own.\n  for x <- nope { dbg(x) }\n  for x <- { break } { dbg(x) }\n}\n\"#)"
+---
+error[E2101]: cannot find value `nope` in this scope
+    ╭─[ src/main.emel:23:12 ]
+    │
+ 23 │   for x <- nope { dbg(x) }
+    │            ──┬─  
+    │              ╰─── 
+────╯
+
+error[E3113]: `break` is only allowed inside `for`
+    ╭─[ src/main.emel:24:14 ]
+    │
+ 24 │   for x <- { break } { dbg(x) }
+    │              ──┬──  
+    │                ╰──── 
+────╯
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[User]`
+    ╭─[ src/main.emel:13:12 ]
+    │
+ 13 │   for u <- users { dbg(u.name) }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[User]`
+    ╭─[ src/main.emel:14:12 ]
+    │
+ 14 │   for u <- users { dbg(u.nme) }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3106]: no field or function `nme` for type `User`
+    ╭─[ src/main.emel:14:26 ]
+    │
+ 14 │   for u <- users { dbg(u.nme) }
+    │                          ─┬─  
+    │                           ╰─── 
+────╯
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[Int]`
+    ╭─[ src/main.emel:15:12 ]
+    │
+ 15 │   for x <- ticks(1) { dbg(x + 1) }
+    │            ────┬───  
+    │                ╰───── 
+────╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `fn(Int) -> List[Int]`
+    ╭─[ src/main.emel:16:12 ]
+    │
+ 16 │   for x <- ticks { dbg(x + 1) }
+    │            ──┬──  
+    │              ╰──── 
+────╯
+   = help: write a function that takes the capability, like `|out| items(out, ...)`
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `fn() -> List[Int]`
+    ╭─[ src/main.emel:17:12 ]
+    │
+ 17 │   for x <- nothing { dbg(x) }
+    │            ───┬───  
+    │               ╰───── 
+────╯
+   = help: write a function that takes the capability, like `|out| items(out, ...)`
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `fn(List[Int]) -> fn(use Yield[Int, ()]) -> ()`
+    ╭─[ src/main.emel:18:12 ]
+    │
+ 18 │   for x <- numbers { dbg(x + 1) }
+    │            ───┬───  
+    │               ╰───── 
+────╯
+   = help: write a function that takes the capability, like `|out| items(out, ...)`
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `Int`
+    ╭─[ src/main.emel:19:12 ]
+    │
+ 19 │   for x <- 3 { dbg(x) }
+    │            ┬  
+    │            ╰── 
+────╯
+   = help: write a function that takes the capability, like `|out| items(out, ...)`
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `fn(?73, ?74) -> ?73`
+    ╭─[ src/main.emel:20:12 ]
+    │
+ 20 │   for x <- |a, b| a { dbg(x) }
+    │            ────┬───  
+    │                ╰───── 
+────╯
+   = help: write a function that takes the capability, like `|out| items(out, ...)`
+
+11 errors

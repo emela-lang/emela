@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+--- stderr
+[30, 10, 20]
+50
+"defect: deadlock\nnote: the body waits in `join`\nnote: a task waits in `take` of `q`"
+30

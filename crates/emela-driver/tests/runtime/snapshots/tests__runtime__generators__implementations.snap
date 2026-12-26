@@ -1,0 +1,15 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+assertion_line: 79
+expression: "run_js(\"impl\", include_str!(\"generators/implementations.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+10
+2
+20
+1003
+4
+-7

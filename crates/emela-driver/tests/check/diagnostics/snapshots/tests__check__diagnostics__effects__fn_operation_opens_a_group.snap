@@ -1,0 +1,23 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+error[E4303]: the release of handler `Tasks` may suspend, but operation `run` is not a `suspend fn`
+    ╭─[ main.emel:15:18 ]
+    │
+ 15 │     with tasks = Tasks() {
+    │                  ──┬──  
+    │                    ╰──── 
+────╯
+   = help: declare `run` as a `suspend fn` in the effect
+
+error[E4303]: the release of handler `Background` may suspend, but operation `run` is not a `suspend fn`
+    ╭─[ main.emel:26:15 ]
+    │
+ 26 │     with bg = Task.Background(on_failure: |_| ()) {
+    │               ───────┬───────  
+    │                      ╰───────── 
+────╯
+   = help: declare `run` as a `suspend fn` in the effect
+
+2 errors

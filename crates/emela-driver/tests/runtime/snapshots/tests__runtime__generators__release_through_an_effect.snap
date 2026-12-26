@@ -1,0 +1,12 @@
+---
+source: crates/emela-driver/tests/runtime/generators.rs
+expression: "run_js(\"release_through_an_effect\",\ninclude_str!(\"generators/release_through_an_effect.emel\"))"
+---
+exit 0
+--- stdout
+--- stderr
+1
+9
+"logged"
+1
+"defect: deadlock\nnote: a task waits in `yield`"

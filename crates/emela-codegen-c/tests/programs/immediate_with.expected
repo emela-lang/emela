@@ -1,0 +1,13 @@
+exit: 0
+--- stdout
+--- stderr
+"in"
+"offers"
+"out 1"
+"other"
+"boom"
+"other"
+"defect: deadlock\nnote: the body waits in `take` of `q`"
+"other"
+"a 10"
+"b 15"

@@ -1,0 +1,7 @@
+exit: 0
+--- stdout
+value 42
+all 124
+queues 101
+late True
+--- stderr
