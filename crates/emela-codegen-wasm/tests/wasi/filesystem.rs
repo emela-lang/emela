@@ -444,3 +444,88 @@ fn a_long_listing_reads_several_chunks() {
         run.stderr
     );
 }
+
+/// Runs `src` like [`run_fs_prepared`], with linear memory limited to `pages` pages of 64 KiB.
+fn run_fs_limited(name: &str, setup: impl FnOnce(&Path), src: &str, pages: u32) -> Option<Run> {
+    wasmtime()?;
+    let bytes = compile_checked(src);
+    let dir = std::path::absolute(out_dir(name)).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    setup(&dir);
+    Some(run_bytes_with_command(&dir, &bytes, |command| {
+        command.arg("--dir").arg(&dir);
+        command
+            .arg("-W")
+            .arg(format!("max-memory-size={}", pages * 65536));
+        // The guest runs its own failure path, not a trap of the host.
+        command.arg("-W").arg("trap-on-grow-failure=n");
+    }))
+}
+
+#[test]
+fn reading_again_and_again_gives_the_memory_back() {
+    // Each read takes the read buffer (it doubles to 256 KiB) and the text. The last read of a
+    // round fails after its bytes have been read, and gives its buffer back too.
+    let src = r#"import Std.FileSystem.{FileSystem, InvalidText, SystemFileSystem}
+
+fn rounds(left: Int, total: Int) {
+  if left == 0 {
+    total
+  } else {
+    files <- FileSystem
+    text = files.read_text("text.txt")
+    broken = files.read_text("broken.txt") escape { InvalidText(..) -> "" }
+    rounds(left - 1, total + String.byte_size(text) + String.byte_size(broken))
+  }
+}
+
+fn main() {
+  with SystemFileSystem {
+    dbg(rounds(100, 0))
+  }
+}
+"#;
+    let setup = |dir: &Path| {
+        std::fs::write(dir.join("text.txt"), vec![b'a'; 200_000]).unwrap();
+        std::fs::write(dir.join("broken.txt"), vec![0xFF; 200_000]).unwrap();
+    };
+    let Some(run) = run_fs_limited("fs-read-memory", setup, src, 16) else {
+        return;
+    };
+    assert_eq!(run.stderr, "20000000\n");
+    assert_eq!(run.code, 0);
+}
+
+#[test]
+fn listing_again_and_again_gives_the_memory_back() {
+    // Forty names of 100 bytes: more than one chunk of entries, and a listing that grows.
+    let src = r#"import Std.FileSystem.{FileSystem, SystemFileSystem}
+
+fn rounds(left: Int, total: Int) {
+  if left == 0 {
+    total
+  } else {
+    files <- FileSystem
+    rounds(left - 1, total + List.length(files.list_directory("names")))
+  }
+}
+
+fn main() {
+  with SystemFileSystem {
+    dbg(rounds(200, 0))
+  }
+}
+"#;
+    let setup = |dir: &Path| {
+        std::fs::create_dir(dir.join("names")).unwrap();
+        for i in 0..40 {
+            std::fs::write(dir.join(format!("names/{i:0>100}")), "").unwrap();
+        }
+    };
+    let Some(run) = run_fs_limited("fs-list-memory", setup, src, 4) else {
+        return;
+    };
+    assert_eq!(run.stderr, "8000\n");
+    assert_eq!(run.code, 0);
+}
