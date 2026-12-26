@@ -134,8 +134,8 @@ impl BodyInfer<'_> {
                         }
                         // A suspend fn implementation that may call resume later requires Async
                         // (spec 8.7).
-                        if resume_later && let Some(async_) = program.prelude_def("Async") {
-                            row.insert(RowElem::Tag(Tag::new(async_)));
+                        if resume_later {
+                            self.ty_table.insert_async(&mut row);
                         }
                         self.ctx.add_subset_of(
                             SetKind::Effects,

@@ -853,6 +853,14 @@ impl TyTable {
         }
     }
 
+    /// Adds Async to `row`, and Io with it (`[effect.host-access]`).
+    pub(crate) fn insert_async(&self, row: &mut Row) {
+        if let Some((async_, io)) = self.cons.async_io {
+            row.insert(RowElem::Tag(Tag::new(async_)));
+            row.insert(RowElem::Tag(Tag::new(io)));
+        }
+    }
+
     /// The set of a `uses` clause. Effects become tags, set type parameters `RowElem::Bound`.
     pub(crate) fn lower_effect_set(
         &self,

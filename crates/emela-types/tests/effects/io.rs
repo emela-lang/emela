@@ -489,3 +489,117 @@ fn grouped() -> () uses {{}} {{
 "#
     )));
 }
+
+/// `[type.rules]`, `[effect.host-access]`: the R of a with has both the capabilities given to the
+/// init of the handler it opens (captures(H)) and the Io that the handler requires (requires(H)),
+/// also through a layer, a member and the right of `by`. Io is not listed beside Async.
+#[test]
+fn captured_capabilities_and_io() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"import Std.Clock.{{Clock, SystemClock}}
+{RANDOM}
+@external(js, "./h.mjs", "wait")
+suspend fn host_wait() -> ()
+
+effect Wait {{
+  suspend fn wait() -> Int
+}}
+
+effect Dices {{
+  handler Open(d: use Dice): Dice
+}}
+
+effect Loaded of Dice
+
+handler Both(d: use Dice): Dice {{
+  init(d: use Dice) {{ Self(d:) }}
+  fn roll() {{ self.d.roll() + random_int() }}
+}}
+
+handler Waits(d: use Dice): Wait {{
+  init(d: use Dice) {{ Self(d:) }}
+  suspend fn wait(resume) {{
+    host_wait()
+    resume(self.d.roll())
+  }}
+}}
+
+handler Closes(c: use Clock): Dice {{
+  init(c: use Clock) {{ Self(c:) }}
+  release {{ self.c.sleep(1) }}
+  fn roll() {{ 1 }}
+}}
+
+handler Later(kept: use Dice): Wait {{
+  init(d: use Dice) {{ Self(kept: d) }}
+  suspend fn wait(resume) {{ keep(resume) }}
+}}
+
+fn keep(_f: fn(Int) -> ()) {{ () }}
+
+layer Live(d: use Dice) {{
+  Both(d:)
+}}
+
+fn item(d: use Dice) {{ with b = Both(d:) {{ b.roll() }} }}
+
+fn layered(d: use Dice) {{ with Live(d:) {{ 0 }} }}
+
+fn labelled(d: use Dice) {{ with Loaded by Both(d:) {{ 0 }} }}
+
+fn waits(d: use Dice) {{ with w = Waits(d:) {{ w.wait() }} }}
+
+fn closes(c: use Clock) {{ with Closes(c:) {{ 0 }} }}
+
+fn later(d: use Dice) {{ with w = Later(d:) {{ w.wait() }} }}
+
+fn missing(d: use Dice) -> Int uses {{}} {{ with b = Both(d:) {{ b.roll() }} }}
+
+fn missing_async(d: use Dice) -> Int uses {{}} {{ with w = Waits(d:) {{ w.wait() }} }}
+"#
+    )));
+}
+
+/// `[type.effect-bound]`, `[ext.boundary]`: a capability in a field of a handler, or given to its
+/// init, is not Pure (E4302). A callback of a pure fn that E5003 or Immediate reports is not
+/// reported again.
+#[test]
+fn captured_capabilities_are_not_pure() {
+    insta::assert_snapshot!(render_effects(&format!(
+        r#"
+{RANDOM}
+effect Wait {{
+  suspend fn wait() -> Int
+}}
+
+@external(js, "./x.mjs", "a")
+pure fn sort_with(f: fn() -> Int) -> Int
+
+@external(js, "./x.mjs", "b")
+pure fn sort_by(@borrowed f: fn() -> Int) -> Int
+
+fn twice[R: Pure](f: fn() -> Int uses {{ R }}) -> Int uses {{ R }} {{ f() + f() }}
+
+handler Fields(d: use Dice, w: use Wait): Dice {{
+  init(d: use Dice, w: use Wait) {{ Self(d:, w:) }}
+  fn roll() {{
+    _ = twice(|| self.d.roll())
+    _ = sort_with(|| self.d.roll())
+    sort_by(|| self.d.roll())
+  }}
+  release {{
+    _ = sort_by(|| self.w.wait())
+  }}
+}}
+
+handler Given(n: Int): Dice {{
+  init(given: use Dice) {{
+    _ = twice(|| given.roll())
+    _ = sort_with(|| given.roll())
+    Self(n: sort_by(|| given.roll()))
+  }}
+  fn roll() {{ self.n }}
+}}
+"#
+    )));
+}
