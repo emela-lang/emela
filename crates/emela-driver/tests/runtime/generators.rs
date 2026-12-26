@@ -150,6 +150,15 @@ fn types() {
     insta::assert_snapshot!(run_js("types", include_str!("generators/types.emel")));
 }
 
+/// The annotation `use E` of a parameter does not hide that the closure may wait.
+#[test]
+fn closure_annotation() {
+    insta::assert_snapshot!(run_js(
+        "closure",
+        include_str!("generators/closure_annotation.emel")
+    ));
+}
+
 /// The WASM target reports a program that reaches a generator, instead of compiling it wrong.
 #[test]
 fn unsupported_on_wasm() {
