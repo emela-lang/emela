@@ -3,8 +3,8 @@
 //! Suspending functions and lambdas (`Function::suspends`, `Expr::Lambda::suspends`) become
 //! generators, and suspending calls (`Expr::Call::suspends`) are chained with `yield*`. An operation
 //! is called like a function value (`yield* $maybe(h.op(args))`); its implementation returns its
-//! result. An `@external suspend fn` is `yield $await(promise)`, which sends the request up to the
-//! runtime driver (`$start`) that steps the outermost generator.
+//! result. An `@external suspend fn` waits in `host_wait` of the scheduler written in Emela, which
+//! stops the generator with a `yield` that reaches the runtime (`$runCode`).
 //!
 //! ```js
 //! function* greet(ev) {
@@ -20,7 +20,8 @@
 //! the interruption that unwinds to the end of it.
 //!
 //! A call of a suspend fn operation in a generator is a suspension point, where a pending
-//! interruption takes effect (`[task.interrupt]`): `($point() && (yield $pause()), (yield* ...))`.
+//! interruption takes effect (`[task.interrupt]`): `is_interrupting() && (yield* checkpoint())` of the
+//! scheduler comes first.
 //! Nothing else is put in front of a suspending call: a fiber runs until it waits (`[task.basic]`),
 //! and what it waits for (join, an `@external suspend fn`, ...) is a suspension point itself.
 //!
@@ -55,7 +56,7 @@ impl Emitter<'_> {
                     return call;
                 }
                 if !self.generator {
-                    return format!("{}({call})", self.rt("$sync"));
+                    return self.in_place(&call);
                 }
                 format!("(yield* {call})")
             }
@@ -80,14 +81,14 @@ impl Emitter<'_> {
                     return call;
                 }
                 if !self.generator {
-                    return format!("{}({call})", self.rt("$sync"));
+                    return self.in_place(&call);
                 }
                 let maybe = self.rt("$maybe");
                 let call = format!("(yield* {maybe}({call}))");
                 if point {
-                    let point = self.rt("$point");
-                    let pause = self.rt("$pause");
-                    return format!("({point}() && (yield {pause}()), {call})");
+                    let point = self.scheduler_fn(|s| s.is_interrupting);
+                    let checkpoint = self.scheduler_fn(|s| s.checkpoint);
+                    return format!("({point}() && (yield* {checkpoint}()), {call})");
                 }
                 call
             }

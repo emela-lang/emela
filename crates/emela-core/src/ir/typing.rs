@@ -183,9 +183,13 @@ impl<'a> Typer<'a> {
             Expr::Provide { .. } => TypeId::EVIDENCE,
             Expr::Fiber { op, args } => {
                 let first = match op {
-                    FiberOp::Scope { .. } | FiberOp::Join | FiberOp::Attempt { .. } => {
+                    FiberOp::Scope { .. }
+                    | FiberOp::Join
+                    | FiberOp::Attempt { .. }
+                    | FiberOp::Kernel(KernelOp::Launch | KernelOp::Capture { .. }) => {
                         args.first().map(|a| self.type_of(a))
                     }
+                    FiberOp::Kernel(KernelOp::Marks) => args.get(1).map(|a| self.type_of(a)),
                     _ => None,
                 };
                 self.fiber_result(*op, first)
@@ -357,7 +361,8 @@ impl<'a> Typer<'a> {
     }
 
     /// The type of a concurrency operation. `first` is the type of its first argument, needed by
-    /// `Scope`, `Join` and `Attempt`.
+    /// `Scope`, `Join`, `Attempt` and the kernel operations that call a function (for `Marks`, the type of
+    /// that function).
     pub fn fiber_result(&mut self, op: FiberOp, first: Option<TypeId>) -> TypeId {
         let first = first.unwrap_or(TypeId::ANY);
         match op {
@@ -388,6 +393,25 @@ impl<'a> Typer<'a> {
             }
             FiberOp::CauseToString => TypeId::STRING,
             FiberOp::CauseRaise { .. } => TypeId::NEVER,
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Code => TypeId::ANY,
+                KernelOp::Launch | KernelOp::Marks => self.fn_ret(first),
+                KernelOp::Capture { exit, .. } => {
+                    let a = self.fn_ret(first);
+                    self.exit_type(exit, a)
+                }
+                KernelOp::Interruption { cause } | KernelOp::Recast { cause } => {
+                    self.intern(Type::Enum(cause, vec![TypeId::UNIT]))
+                }
+                KernelOp::IsInterruption => TypeId::BOOL,
+                KernelOp::RunCode
+                | KernelOp::Stop
+                | KernelOp::Enter
+                | KernelOp::AddNote
+                | KernelOp::WhenDone
+                | KernelOp::Cancel
+                | KernelOp::Later => TypeId::UNIT,
+            },
         }
     }
 

@@ -88,14 +88,27 @@ impl<'a> Lowerer<'a> {
             .iter()
             .any(|(s, _)| matches!(s, Supplier::Handler(h) if self.is_builtin_handler(*h)))
         {
-            let with = self.module.local("with", TypeId::ANY);
-            let begin = Expr::Fiber {
-                op: FiberOp::WithBegin,
-                args: Vec::new(),
-            };
-            let end = Expr::Fiber {
-                op: FiberOp::WithEnd,
-                args: vec![Expr::Var(with)],
+            let (with, begin, end) = if self.scheduled {
+                let begin = self.scheduler_call("with_begin", Vec::new(), Vec::new());
+                let ty = self.scheduler_ty("With");
+                let with = self.module.local("with", ty);
+                let end = vec![Expr::Var(with)];
+                (
+                    with,
+                    begin,
+                    self.scheduler_call("with_end", Vec::new(), end),
+                )
+            } else {
+                let with = self.module.local("with", TypeId::ANY);
+                let begin = Expr::Fiber {
+                    op: FiberOp::WithBegin,
+                    args: Vec::new(),
+                };
+                let end = Expr::Fiber {
+                    op: FiberOp::WithEnd,
+                    args: vec![Expr::Var(with)],
+                };
+                (with, begin, end)
             };
             binds.push(WithBind::cleanup(with, begin, WITH_END, end));
         }

@@ -270,6 +270,8 @@ impl<'a> Mono<'a> {
             trait_impls: m.trait_impls.clone(),
             show_trait: m.show_trait,
             http_service: m.http_service,
+            // Set by whoever gives its functions as roots.
+            scheduler: None,
             ..Module::default()
         };
         Mono {

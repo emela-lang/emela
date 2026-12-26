@@ -164,13 +164,13 @@ impl Emitter<'_> {
     ///   $t0 = $e;
     ///   throw $e;
     /// } finally {
-    ///   const $t1 = $hold();           // only when the release may suspend (spec 11.4)
+    ///   $hold();                       // only when the release may suspend (spec 11.4)
     ///   try {
     ///     …                            // release
     ///   } catch ($e) {
     ///     throw $releaseDefect($t0, $e, "Pool");
     ///   } finally {
-    ///     $unhold($t1, $t0, "Pool");
+    ///     $unhold($t0, "Pool");
     ///   }
     /// }
     /// ```
@@ -195,12 +195,11 @@ impl Emitter<'_> {
             self.line("} finally {");
             self.indent += 1;
             // A release that may suspend is not interrupted until it ends (spec 11.4).
-            let hold = may_suspend(&r.body).then(|| {
-                let h = self.tmp();
+            let holds = may_suspend(&r.body);
+            if holds {
                 let f = self.rt("$hold");
-                self.line(&format!("const {h} = {f}();"));
-                h
-            });
+                self.line(&format!("{f}();"));
+            }
             self.line("try {");
             self.indent += 1;
             // The release value is discarded. It cannot fail (E is empty, spec 8.4), so it needs
@@ -215,9 +214,9 @@ impl Emitter<'_> {
             self.line("} catch ($e) {");
             self.line(&format!("  throw {merge}({thrown}, $e, {handler});"));
             self.line("} finally {");
-            if let Some(h) = hold {
+            if holds {
                 let f = self.rt("$unhold");
-                self.line(&format!("  {f}({h}, {thrown}, {handler});"));
+                self.line(&format!("  {f}({thrown}, {handler});"));
             }
             self.line("}");
             self.indent -= 1;
@@ -360,21 +359,27 @@ impl Emitter<'_> {
         foreign: &str,
         site: &Site<'_>,
     ) {
-        let abortable = self.rt("$abortable");
-        self.line(&format!("const $c = {abortable}();"));
+        let host_call = self.rt("$hostCall");
+        self.line(&format!("const $c = {host_call}();"));
         let mut args = args.to_vec();
         args.push("$c.signal".to_owned());
-        self.line("let $p;");
         self.line("try {");
-        self.line(&format!("  $p = {callee}({});", args.join(", ")));
+        self.line(&format!("  $c.promise = {callee}({});", args.join(", ")));
         self.line("} catch ($e) {");
         self.line(&format!("  throw {foreign}($e);"));
         self.line("}");
-        let name = match site {
-            Site::Return(name) => format!(", {}", js_string(name)),
-            _ => String::new(),
+        let Site::Return(name) = site else {
+            unreachable!("a host function returns its result");
         };
-        let wait = format!("(yield {}($p, $c{name}))", self.rt("$await"));
+        // A function that answered on the spot leaves nothing to wait for.
+        let host_wait = self.scheduler_fn(|s| s.host_wait);
+        let checkpoint = self.scheduler_fn(|s| s.checkpoint);
+        let (host_wait, checkpoint) = (
+            format!("{host_wait}($c, {})", js_string(name)),
+            format!("{checkpoint}()"),
+        );
+        self.line(&format!("yield* $c.waits() ? {host_wait} : {checkpoint};"));
+        let wait = "$c.result()";
         match ret {
             TypeId::UNIT => {
                 self.line(&format!("{wait};"));

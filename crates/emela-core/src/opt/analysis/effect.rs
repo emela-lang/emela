@@ -75,8 +75,8 @@ use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
 use crate::ir::{
-    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, Lit, Module, OpTy, Pat, Type, TypeId,
-    has_builtin_show,
+    Arm, BinOp, Callee, Expr, FiberOp, FnId, FnType, KernelOp, Lit, Module, OpTy, Pat, Type,
+    TypeId, has_builtin_show,
 };
 
 use super::callgraph::direct_targets;
@@ -631,7 +631,11 @@ impl<'a, 't> Walker<'a, 't> {
                     // The operations that run a function value now: its body is not the
                     // allocation of the lambda.
                     let invoked = match op {
-                        FiberOp::Scope { .. } | FiberOp::Attempt { .. } => args.first(),
+                        FiberOp::Scope { .. }
+                        | FiberOp::Attempt { .. }
+                        | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
+                            args.first()
+                        }
                         FiberOp::Fork => args.get(1),
                         _ => None,
                     };
@@ -806,5 +810,6 @@ fn fiber_waits(op: FiberOp) -> bool {
             | FiberOp::Begin
             | FiberOp::Resume
             | FiberOp::Close
+            | FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::RunCode | KernelOp::Stop)
     )
 }

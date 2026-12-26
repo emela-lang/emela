@@ -144,6 +144,17 @@ pub fn try_lower_with_opt(
     try_lower_rooted(files, roots, core, bundled_files, optimize)
 }
 
+/// Lowers everything of `src` and of the bundled sources for the target `language`, before
+/// monomorphisation and with the Core IR optimisations off.
+pub fn lower_all(src: &str, language: &str) -> Module {
+    let files = [("main.emel", src)];
+    let core = emela_core::core_sources();
+    let bundled = emela_core::bundled_files();
+    try_lower_rooted_lowered_lang(&files, Roots::All, core, bundled, false, Some(language))
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .module
+}
+
 /// Lowers from the exported roots, with the Core IR optimisations turned on or off.
 pub fn lower_files_with(files: &[(&str, &str)], optimize: bool) -> Module {
     try_lower_with_opt(
@@ -306,6 +317,7 @@ fn try_lower_rooted_lowered_lang(
     if let Ok(l) = &lowered {
         assert_well_typed(&l.module);
         if language.is_some()
+            && roots != Roots::All
             && let Err(errors) = emela_core::verify_monomorphic(&l.module)
         {
             let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();

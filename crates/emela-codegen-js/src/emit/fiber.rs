@@ -1,31 +1,26 @@
-//! Emits the fiber operations (spec chapter 11).
+//! Emits what the scheduler written in Emela (`Rootstock.Scheduler`) needs, and the operations on
+//! causes.
 //!
-//! Each operation is a call of a runtime function. Operations that wait (the run-time scope of a
-//! group or a background, join, wait) are generators or requests
-//! handled by the scheduler, chained in generators:
+//! Each operation is a call of a runtime function. Code of a fiber is a generator, and a stop of it is
+//! a `yield` that reaches `$runCode`, which steps the generator:
 //!
 //! ```js
-//! const $t0 = (yield* $scope((function* (s$1) { … })));   // with tasks = Tasks
-//! const a$2 = $fork(s$1, (function* () { … }));            // tasks.start(f)
-//! const v$3 = (yield $join(a$2));                          // a.join()
+//! function* park(wait$1) {
+//!   …
+//!   (yield);              // Kernel.stop()
+//!   …
+//! }
 //! ```
 //!
-//! A request can also appear in a function that does not suspend. The built-in handlers
-//! Semaphore and Queue do not require Async, so `with s = Semaphore(permits: 1) { … }` leaves
-//! R Immediate (`[effect.with]`, `[task.queue]`) and the function is not a generator (issue #942).
-//! No other fiber can use a capability made there, so the request either is served on the
-//! spot or is never served. `$syncWait` runs it in place. When it is not served, the with that made the
-//! capability is exhausted, and the code inside it unwinds to its end.
+//! `Kernel.capture` follows the rules of a function value call: `$capture` returns a generator only
+//! when its function does.
 //!
-//! `Tasks` does not require Async either, so a group whose tasks have an Immediate R is written in
-//! a function that is not a generator. `$sync` runs its scope to
-//! the end in place, with the tasks on a run of their own (`[task.group]`).
-//!
-//! `Exit.attempt` follows the rules of a function value call: `$attempt` returns a generator only
-//! when `f` does.
+//! The operations of the run-time scopes, waits and owners (`FiberOp::Scope`, …) are functions of the
+//! scheduler here, so lowering for this target makes none of them.
 
 use emela_core::{
-    CAUSE_DIE, CAUSE_FAIL, EXIT_FAILURE, EXIT_SUCCESS, EnumId, Expr, FiberOp, VariantFields,
+    CAUSE_DIE, CAUSE_FAIL, EXIT_FAILURE, EXIT_SUCCESS, EnumId, Expr, FiberOp, FnId, KernelOp,
+    Scheduler, VariantFields,
 };
 
 use super::Emitter;
@@ -40,69 +35,67 @@ impl Emitter<'_> {
             op.name()
         );
         match op {
-            FiberOp::Attempt { exit, .. } => self.check_exit(exit),
+            FiberOp::Kernel(KernelOp::Capture { exit, .. }) => self.check_exit(exit),
             FiberOp::CauseKind { kind } => self.check_cause_kind(kind),
             _ => {}
         }
         let es: Vec<&Expr> = args.iter().collect();
-        let vs = self.values_in_order(&es);
-        let vs = vs.join(", ");
-        let (f, waits) = match op {
-            // A background passes the flag after the body (`$scope`).
-            FiberOp::Scope { .. } => ("$scope", Wait::Generator),
-            FiberOp::Fork => ("$fork", Wait::No),
-            FiberOp::WithBegin => ("$withBegin", Wait::No),
-            FiberOp::Join => ("$join", Wait::Request),
-            FiberOp::Attempt { suspends, keep, .. } => {
-                let keep = if keep { ", true" } else { "" };
-                let call = format!("{}({vs}{keep})", self.rt("$attempt"));
-                if !suspends {
-                    return call;
+        let vs = self.values_in_order(&es).join(", ");
+        let f = match op {
+            FiberOp::CauseKind { .. } => "$causeKind",
+            FiberOp::CauseToString => "$causeToString",
+            FiberOp::CauseRaise { .. } => "$causeRaise",
+            FiberOp::Kernel(op) => match op {
+                KernelOp::Stop => {
+                    assert!(
+                        self.generator,
+                        "invalid IR: a stop in a function that does not suspend"
+                    );
+                    return "(yield)".to_owned();
                 }
-                if !self.generator {
-                    return format!("{}({call})", self.rt("$sync"));
+                KernelOp::Capture { suspends, .. } => {
+                    let call = format!("{}({vs})", self.rt("$capture"));
+                    if !suspends {
+                        return call;
+                    }
+                    if !self.generator {
+                        return self.in_place(&call);
+                    }
+                    return format!("(yield* {}({call}))", self.rt("$maybe"));
                 }
-                return format!("(yield* {}({call}))", self.rt("$maybe"));
-            }
-            FiberOp::Checkpoint => {
-                // The fiber of a call in place (`$sync`) begins without an interruption.
-                if !self.generator {
-                    return "undefined".to_owned();
-                }
-                let (point, pause) = (self.rt("$point"), self.rt("$pause"));
-                return format!("({point}() && (yield {pause}()), undefined)");
-            }
-            FiberOp::Owner { .. } => ("$owner", Wait::No),
-            FiberOp::Waiter => ("$waiter", Wait::No),
-            FiberOp::Wait => ("$wait", Wait::Request),
-            FiberOp::Wake => ("$wake", Wait::No),
-            FiberOp::Label => ("$label", Wait::No),
-            FiberOp::WithEnd => ("$withEnd", Wait::No),
-            FiberOp::CauseKind { .. } => ("$causeKind", Wait::No),
-            FiberOp::CauseToString => ("$causeToString", Wait::No),
-            FiberOp::CauseRaise { .. } => ("$causeRaise", Wait::No),
-            FiberOp::Begin => ("$begin", Wait::No),
-            FiberOp::Resume => ("$resume", Wait::No),
-            FiberOp::Close => ("$close", Wait::Generator),
+                KernelOp::Recast { .. } => return vs,
+                KernelOp::Code => "$code",
+                KernelOp::RunCode => "$runCode",
+                KernelOp::Launch => "$launchState",
+                KernelOp::Enter => "$enter",
+                KernelOp::Interruption { .. } => "$interruption",
+                KernelOp::IsInterruption => "$isInterruption",
+                KernelOp::AddNote => "$addNote",
+                KernelOp::Marks => "$marks",
+                KernelOp::WhenDone => "$whenDone",
+                KernelOp::Cancel => "$cancel",
+                KernelOp::Later => "$later",
+            },
+            _ => panic!(
+                "invalid IR: the scheduler of the JS target has no fiber operation {}",
+                op.name()
+            ),
         };
-        // A background passes the flag after the body (`$scope`), and an owner after the name.
-        let call = match op {
-            FiberOp::Owner { std: true }
-            | FiberOp::Scope {
-                background: true, ..
-            } => format!("{}({vs}, true)", self.rt(f)),
-            _ => format!("{}({vs})", self.rt(f)),
-        };
-        match waits {
-            Wait::No => call,
-            Wait::Generator if self.generator => format!("(yield* {call})"),
-            // `Tasks` does not require Async: with tasks whose R is
-            // Immediate, the function around the with does not suspend. No task waits for anything
-            // but its siblings, so the group runs to its end in place.
-            Wait::Generator => format!("{}({call})", self.rt("$sync")),
-            Wait::Request if self.generator => format!("(yield {call})"),
-            Wait::Request => format!("{}({call})", self.rt("$syncWait")),
-        }
+        format!("{}({vs})", self.rt(f))
+    }
+
+    /// The value of `call`, which may give a generator, in a function that does not suspend. The
+    /// scheduler runs it to its end in place, so nothing outside runs meanwhile (`[dyn.suspend]`).
+    pub(super) fn in_place(&mut self, call: &str) -> String {
+        format!("{}({call})", self.rt("$sync"))
+    }
+
+    /// The name of a function of the scheduler.
+    pub(super) fn scheduler_fn(&self, f: impl FnOnce(&Scheduler) -> FnId) -> &str {
+        let scheduler = self.m.scheduler.as_ref();
+        self.fn_js(f(
+            scheduler.expect("invalid IR: a program that may suspend has a scheduler")
+        ))
     }
 
     /// The runtime builds `Exit` values as `{ $tag: 0 | 1, $0: … }`.
@@ -128,14 +121,4 @@ impl Emitter<'_> {
             "invalid IR: CauseKind has the wrong shape"
         );
     }
-}
-
-#[derive(PartialEq, Eq)]
-enum Wait {
-    /// Does not suspend.
-    No,
-    /// A runtime generator, chained with `yield*`.
-    Generator,
-    /// A request to the scheduler, sent with `yield`.
-    Request,
 }

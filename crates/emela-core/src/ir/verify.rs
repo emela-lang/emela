@@ -1047,6 +1047,10 @@ impl<'a> Verifier<'a> {
             }
             _ => {}
         }
+        let first = match op {
+            FiberOp::Kernel(KernelOp::Marks) => tys.get(1).copied(),
+            _ => first,
+        };
         self.t.fiber_result(op, first)
     }
 }

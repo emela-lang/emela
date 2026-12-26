@@ -1077,6 +1077,7 @@ impl Builder<'_> {
                 let f = self.rt("fb_kernel_wake");
                 ins.call(f);
             }
+            FiberOp::Kernel(op) => unreachable!("this target has its own scheduler: {op:?}"),
             // Rejected before emission (`check.rs`).
             FiberOp::Begin | FiberOp::Resume | FiberOp::Close => {
                 unreachable!("generators are not supported")

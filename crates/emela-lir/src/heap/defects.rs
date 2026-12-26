@@ -264,6 +264,9 @@ pub fn fiber_may_defect(op: FiberOp) -> bool {
         | FiberOp::Close
         // The defect of an exhausted with.
         | FiberOp::WithEnd => true,
+        // An interruption (or a defect) is raised by `FiberOp::CauseRaise`, and what runs in another
+        // code ends there.
+        FiberOp::Kernel(_) => false,
         FiberOp::WithBegin
         | FiberOp::Owner { .. }
         | FiberOp::Waiter

@@ -14,7 +14,7 @@ use emela_driver::{
 };
 use emela_resolve::ModuleId;
 
-use crate::runtime::suspend;
+use crate::runtime::{scheduled, suspend};
 
 /// A frontend that returns hand-built test IR in place of the type checking results.
 struct HandBuiltTests(TestModule);
@@ -853,7 +853,7 @@ fn suspended_tests_are_awaited_or_exhausted() {
     // A suspending test function is awaited. A test whose wait never ends, or that
     // hits a defect inside a host callback, is reported as failed and the rest continue
     // (spec 14.5).
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let resolve = suspend::resolve(&mut m);
     let set_timeout = suspend::set_timeout(&mut m);
     let (never, wait) = suspend::never(&mut m);
@@ -919,6 +919,11 @@ fn suspended_tests_are_awaited_or_exhausted() {
     };
     case(&mut m, "releases_when_exhausted", true, releasing);
 
+    let functions: Vec<_> = tests.iter().map(|t| t.function).collect();
+    let (m, functions) = scheduled::reached_from(&m, &functions);
+    for (test, function) in tests.iter_mut().zip(functions) {
+        test.function = function;
+    }
     let (report, out) = run_ir("suspend", TestModule { module: m, tests }, None);
     let outcomes: Vec<_> = report
         .results

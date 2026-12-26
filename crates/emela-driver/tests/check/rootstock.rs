@@ -387,3 +387,159 @@ fn names(ty: &Ty, is: &dyn Fn(DefId) -> bool, program: &TypedProgram) -> bool {
         _ => false,
     }
 }
+
+/// Nothing of the runtime that the objects of std are written on shows in a program: neither the
+/// names of the bundled modules under `Rootstock` nor what the values of std are made of.
+#[test]
+fn a_program_sees_nothing_of_the_runtime() {
+    // `body` is the body of a fn with a value of each type.
+    let with_values = |body: &str| {
+        format!(
+            "\
+import Std.Generator.{{Generator}}
+import Std.Queue.{{Queue}}
+import Std.Semaphore.{{Permit, Semaphore}}
+import Std.Task.{{Task, Tasks}}
+
+fn f(
+  task: Task[Int],
+  queue: use Queue[Int],
+  permits: use Permit,
+  numbers: use Generator[Int, (), (), {{}}],
+) -> () uses {{ Async }} {{
+  {body}
+  ()
+}}
+
+fn main() {{ () }}
+"
+        )
+    };
+    let expression = |e: &str| format!("fn main() {{\n  {e}\n  ()\n}}\n");
+    let bundled = |main: &str| {
+        let (analysis, _) = checked_with(CoreSource::bundled(), main);
+        render(&analysis.diagnostics, &analysis.sources, false)
+    };
+    let mut shown = String::new();
+    let mut show = |title: &str, main: &str| {
+        let errors = bundled(main);
+        assert!(errors.contains("error["), "{title} is accepted:\n{main}");
+        shown.push_str(&format!("## {title}\n\n{errors}\n"));
+        errors
+    };
+
+    for module in ["Kernel", "Line", "Repr", "Runtime", "Scheduler"] {
+        let main = format!("import Rootstock.{module}\n\nfn main() {{ () }}\n");
+        show("an import", &main);
+    }
+    for name in [
+        "Kernel.launch()",
+        "Scheduler.waiter()",
+        "cell(1)",
+        "fork(1, 2)",
+    ] {
+        show("a name without an import", &expression(name));
+    }
+    for ty in [
+        "Kernel.Owner",
+        "Scheduler.Fiber",
+        "Cell[Int]",
+        "Waiter",
+        "Child[Int]",
+    ] {
+        show("a type", &expression(&format!("x: {ty} = panic(\"\")")));
+    }
+    // What a program writes appears in the message, and nothing else does.
+    let internals = [
+        "Rootstock",
+        "Kernel",
+        "Scheduler",
+        "Runtime",
+        "Cell",
+        "Child",
+        "Fiber",
+        "Waiter",
+        "Line",
+    ];
+    let hidden = |title: &str, errors: &str| {
+        for name in internals {
+            assert!(!errors.contains(name), "{title} shows {name}:\n{errors}");
+        }
+    };
+    let members = [
+        "fiber",
+        "value",
+        "cell",
+        "items",
+        "free",
+        "fork(1)",
+        "wake()",
+        "close_queue()",
+    ];
+    for value in ["task", "queue", "permits", "numbers"] {
+        let body: Vec<String> = members.iter().map(|m| format!("{value}.{m}")).collect();
+        let errors = show("members", &with_values(&body.join("\n  ")));
+        hidden(value, &errors);
+        assert_eq!(errors.matches("error[").count(), members.len(), "{errors}");
+        let body = format!("x: String = {value}");
+        let errors = show("another type", &with_values(&body));
+        hidden(value, &errors);
+        assert_eq!(errors.matches("error[").count(), 1, "{errors}");
+    }
+    let own_intrinsic = "@intrinsic\nfn launch() -> Int\n\nfn main() {\n  launch()\n  ()\n}\n";
+    hidden(
+        "an intrinsic",
+        &show("an intrinsic of a program", own_intrinsic),
+    );
+
+    // A program has no modules of that name either (`[module.name]`).
+    let fs = MemoryFiles::new([
+        ("/app/Pome.toml", ""),
+        (MAIN, "import Rootstock.Mine\n\nfn main() { () }\n"),
+        ("/app/src/rootstock/mine.emel", "pub fn f() -> Int { 1 }\n"),
+    ]);
+    let input = Input::resolve(&fs, Path::new("/app")).unwrap();
+    let (analysis, _) = check(&fs, &input, &mut Typecheck::default());
+    let errors = render(&analysis.diagnostics, &analysis.sources, false);
+    shown.push_str(&format!("## a module of a program\n\n{errors}"));
+    insta::assert_snapshot!(shown);
+}
+
+/// Hovering a value of std tells its type as a program writes it.
+#[test]
+fn hover_shows_the_types_of_std() {
+    let main = "\
+import Std.Queue.{Queue}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Tasks}
+
+fn main() {
+  with tasks = Tasks, queue = Queue[Int](1), permits = Semaphore(1) {
+    task = tasks.start(|| 1)
+    queue.try_offer(task.join())
+    dbg(permits.available())
+  }
+  ()
+}
+";
+    let (analysis, program) = checked_with(CoreSource::bundled(), main);
+    let file = analysis.sources.file_id(Path::new(MAIN)).unwrap();
+    let mut shown = String::new();
+    for name in [
+        "tasks =",
+        "queue =",
+        "permits =",
+        "task =",
+        "start",
+        "join",
+        "try_offer",
+        "available",
+    ] {
+        let at = TextSize::try_from(main.find(name).unwrap()).unwrap();
+        let hover = Typecheck::hover(&program, &analysis, file, at);
+        let hover = hover.map_or("nothing".to_owned(), |h| h.contents);
+        shown.push_str(&format!("## {name}\n\n{hover}\n\n"));
+    }
+    assert!(!shown.contains("Rootstock"), "{shown}");
+    insta::assert_snapshot!(shown);
+}

@@ -32,12 +32,100 @@ external enum Rootstock.Kernel.Owner {
 external enum Rootstock.Kernel.Waiter {
 }
 
-enum Rootstock.Runtime.Line[A] {
+external enum Rootstock.Kernel.Code {
+}
+
+external enum Rootstock.Kernel.HostCall {
+}
+
+enum Rootstock.Line.Line[A] {
   Line(front: cell List[A], back: cell List[A], size: cell Int)
 }
 
+enum Rootstock.Scheduler.Launch {
+  Launch(ids: cell Int, exhaustions: cell Int, current: cell Rootstock.Scheduler.Fiber, roots: cell List[Rootstock.Scheduler.Root])
+}
+
+enum Rootstock.Scheduler.Root {
+  Root(place: Bool, queue: Rootstock.Line.Line[Rootstock.Scheduler.Job], started: Rootstock.Line.Line[Rootstock.Scheduler.Job], suspects: cell List[Rootstock.Scheduler.With], fibers: cell Std.Map.Map[Int, Rootstock.Scheduler.Fiber], sleepers: cell Std.Map.Map[(Int64, Int), Rootstock.Scheduler.Wait], running: cell Bool, paused: cell Bool, halted: cell Bool, over: cell Bool, exhaustion: Rootstock.Scheduler.Exhaustion, main: cell Option[Rootstock.Scheduler.Fiber])
+}
+
+enum Rootstock.Scheduler.Job {
+  Begin(Rootstock.Scheduler.Fiber)
+  Continue(Rootstock.Scheduler.Fiber, Bool)
+  Unwind(Rootstock.Scheduler.Fiber)
+  Stopped(Rootstock.Scheduler.Wait, Rootstock.Scheduler.Owner)
+}
+
+enum Rootstock.Scheduler.Fiber {
+  Fiber(id: Int, root: cell Rootstock.Scheduler.Root, parent: Rootstock.Scheduler.Parent, inner: cell Option[Rootstock.Scheduler.With], outer: Option[Rootstock.Scheduler.Fiber], place: cell Option[Rootstock.Scheduler.Fiber], code: cell Option[Rootstock.Kernel.Code], raise: cell Option[Std.Cause.Cause[{}]], wait: cell Option[Rootstock.Scheduler.Wait], pending: cell List[Rootstock.Scheduler.Target], unwinding: cell Bool, unwinds: cell List[Rootstock.Scheduler.Target], holds: cell Int, scopes: cell Int, waiting: cell Option[Rootstock.Scheduler.Scope], end: cell Option[Rootstock.Scheduler.End], watchers: cell List[Rootstock.Scheduler.Wait])
+}
+
+enum Rootstock.Scheduler.Parent {
+  Main(fn() -> () ev)
+  Group(Rootstock.Scheduler.Scope)
+  Body(Rootstock.Scheduler.Owner)
+}
+
+enum Rootstock.Scheduler.End {
+  Returned
+  Raised(Std.Cause.Cause[{}])
+}
+
+enum Rootstock.Scheduler.Target {
+  Target(id: Int, depth: Int, closing: Option[Rootstock.Scheduler.Exhaustion])
+}
+
+enum Rootstock.Scheduler.Wait {
+  Wait(id: Int, fiber: Rootstock.Scheduler.Fiber, live: cell Bool, closing: Bool, what: Rootstock.Scheduler.What, counts: cell Bool, inside: Option[Rootstock.Scheduler.With], owner: Option[Rootstock.Scheduler.Owner], leave: fn() -> () ev)
+}
+
+enum Rootstock.Scheduler.What {
+  Host(name: String, call: Rootstock.Kernel.HostCall)
+  Operation(op: String, name: Option[Rootstock.Scheduler.Name])
+  Time(Int64)
+}
+
+enum Rootstock.Scheduler.Name {
+  Name(text: String, std: Bool)
+}
+
+enum Rootstock.Scheduler.Waiter {
+  Waiter(fiber: Rootstock.Scheduler.Fiber, wait: cell Option[Rootstock.Scheduler.Wait])
+}
+
+enum Rootstock.Scheduler.Exhaustion {
+  Exhaustion(defect: cell Option[Std.Cause.Cause[{}]], at: cell Int, carrier: cell Rootstock.Scheduler.Carrier, ended: cell Bool)
+}
+
+enum Rootstock.Scheduler.Carrier {
+  Nobody
+  Defect
+  Exhausted(Rootstock.Scheduler.Exhaustion)
+}
+
+enum Rootstock.Scheduler.With {
+  With(id: Int, fiber: Rootstock.Scheduler.Fiber, parent: Option[Rootstock.Scheduler.With], depth: Int, total: cell Int, blocked: cell Int, exhaustion: Rootstock.Scheduler.Exhaustion)
+}
+
+enum Rootstock.Scheduler.Marks {
+  Marks(carries: cell List[Int], after: cell Int, release: cell Option[String], global: cell Bool, of: cell Option[Rootstock.Scheduler.Exhaustion], target: cell Rootstock.Scheduler.Target)
+}
+
+enum Rootstock.Scheduler.Scope {
+  Scope(id: Int, fiber: Rootstock.Scheduler.Fiber, depth: Int, background: Bool, inside: Option[Rootstock.Scheduler.With], name: Option[Rootstock.Scheduler.Name], tasks: cell Std.Map.Map[Int, Rootstock.Scheduler.Fiber], closed: cell Bool, outside: cell Bool, body_done: cell Bool, first: cell Option[Std.Cause.Cause[{}]], closer: cell Option[Rootstock.Scheduler.Wait])
+}
+
+enum Rootstock.Scheduler.Child[A] {
+  Child(fiber: Rootstock.Scheduler.Fiber, scope: Rootstock.Scheduler.Scope, value: cell Option[A])
+}
+
+enum Rootstock.Scheduler.Owner {
+  Owner(id: Int, maker: Rootstock.Scheduler.Fiber, inside: Option[Rootstock.Scheduler.With], name: Rootstock.Scheduler.Name, fiber: cell Option[Rootstock.Scheduler.Fiber], caller: cell Option[Rootstock.Scheduler.Waiter], running: cell Bool, changed: cell fn() -> () ev, closer: cell Option[Rootstock.Scheduler.Wait])
+}
+
 enum Rootstock.Runtime.Waits[A, B] {
-  Waits(ids: cell Int, line: Rootstock.Runtime.Line[Rootstock.Runtime.Waiting[A, B]])
+  Waits(ids: cell Int, line: Rootstock.Line.Line[Rootstock.Runtime.Waiting[A, B]])
 }
 
 enum Rootstock.Runtime.Waiting[A, B] {
@@ -45,7 +133,7 @@ enum Rootstock.Runtime.Waiting[A, B] {
 }
 
 enum Rootstock.Runtime.Queue[A] {
-  Queue(owner: Rootstock.Kernel.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Runtime.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
+  Queue(owner: Rootstock.Kernel.Owner, capacity: Int, closed: cell Bool, items: Rootstock.Line.Line[A], takers: Rootstock.Runtime.Waits[(), Option[A]], offerers: Rootstock.Runtime.Waits[A, Bool])
 }
 
 enum Rootstock.Runtime.Semaphore {

@@ -9,6 +9,8 @@ use emela_codegen_js::{Options, RUNTIME, RUNTIME_FILE, RuntimeMode, emit_module}
 use emela_core::build::*;
 use emela_core::*;
 
+use crate::scheduled;
+
 /// Checks that the hand-built IR is well typed (`emela_core::verify`).
 fn assert_well_typed(m: &Module) {
     if let Err(errors) = verify(m) {
@@ -72,6 +74,10 @@ sync = false;
 fn run(name: &str, mut m: Module) -> String {
     tail::loopify(&mut m);
     assert_well_typed(&m);
+    let scheduled = m.scheduler.is_some();
+    if scheduled {
+        m = scheduled::reached(&m);
+    }
     let js = emit_module(
         &m,
         &Options {
@@ -92,7 +98,8 @@ fn run(name: &str, mut m: Module) -> String {
         .expect("cannot start node");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.is_empty(), "node failed:\n{stderr}\n{js}");
-    insta::assert_snapshot!(name, js);
+    let shown = if scheduled { scheduled::own(&js) } else { js };
+    insta::assert_snapshot!(name, shown);
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -232,7 +239,7 @@ fn suspend_main(
 fn an_implementation_that_does_not_wait_does_not_suspend() {
     // The caller goes on at once with the result. Suspending calls inside a 100,000-iteration self
     // tail call loop do not grow the stack. The loop never waits, so it finishes inside `$start`.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock = clock(&mut m);
     let instant = clock_handler(&mut m, clock, "InstantClock", false, |_, ms| var(ms));
 
@@ -271,7 +278,7 @@ fn an_implementation_that_does_not_wait_does_not_suspend() {
 fn a_waiting_implementation_returns_its_result() {
     // An implementation that waits for the host returns its result to the suspended caller. The same
     // holds for a handler taken from the evidence table, and across a suspending function call.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock = clock(&mut m);
     let resolve = resolve(&mut m);
     let js_clock = clock_handler(&mut m, clock, "JsClock", true, |_, ms| {
@@ -313,7 +320,7 @@ fn a_waiting_implementation_returns_its_result() {
 #[test]
 fn a_wait_that_never_ends_is_a_defect() {
     // When the event loop empties, the host completes nothing more: a defect where main waits.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock = clock(&mut m);
     let never = never(&mut m);
     let never = clock_handler(&mut m, clock, "NeverClock", true, |_, _| {
@@ -330,7 +337,7 @@ fn a_wait_that_never_ends_is_a_defect() {
 fn failing_operation_fails_at_the_call() {
     // An operation implementation that fails returns the failure to the
     // operation's caller (the call's `fails` is true).
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let oops = m.add_enum(EnumDef {
         name: "Oops".into(),
         params: 0,
@@ -362,7 +369,7 @@ fn failing_operation_fails_at_the_call() {
 #[test]
 fn external_promises_are_awaited() {
     // `@external suspend fn` awaits the Promise the host returns (spec 12.2).
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let resolve = external(
         &mut m,
         "resolve",
@@ -386,7 +393,7 @@ fn external_promises_are_awaited() {
 fn rejected_promises_are_defects() {
     // A rejected Promise is a defect (spec 12.5). A reason that is not an Error shows as
     // `uncaught exception: …`.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let reject = external(
         &mut m,
         "reject",
@@ -413,7 +420,7 @@ fn rejected_promises_are_defects() {
 fn suspending_function_values() {
     // A function value called by a suspending call may or may not suspend. A suspending operation
     // implementation (a generator) may await a Promise.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock = clock(&mut m);
     let resolve = resolve(&mut m);
     // fn sleep(ms) { resolve(ms) * 10 }
@@ -470,7 +477,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     // Suspending calls can appear in a non-suspending function (R is Immediate) inside a `with`
     // of a handler that does not wait (spec 8.7). They run to completion on the spot; one that
     // waits is exhausted.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock_effect = clock(&mut m);
     let instant = clock_handler(&mut m, clock_effect, "InstantClock", false, |_, ms| var(ms));
     // suspend fn twice(h) = h.sleep(20) + h.sleep(1)
@@ -504,7 +511,7 @@ fn immediate_contexts_run_suspending_calls_in_place() {
     );
     assert_eq!(run("sync_in_place", m), "42\n");
 
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let clock_effect = clock(&mut m);
     let never = never(&mut m);
     let never = clock_handler(&mut m, clock_effect, "NeverClock", true, |_, _| {

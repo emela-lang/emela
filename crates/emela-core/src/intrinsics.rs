@@ -187,7 +187,7 @@ pub enum Builtin {
     BytesConcat,
     /// `Bytes.encode_utf8`: the UTF-8 bytes of the string.
     BytesEncodeUtf8,
-    /// The private `decode_valid_utf8`: the string of bytes that `decode_utf8` has already
+    /// `Rootstock.Repr.decode_valid_utf8`: the string of bytes that `decode_utf8` has already
     /// checked to be valid UTF-8. Backends need not check again.
     BytesDecodeValidUtf8,
 
@@ -613,7 +613,15 @@ impl Builtin {
             Builtin::BytesSlice => info(B, "slice", &[Bytes, Int, Int], Bytes),
             Builtin::BytesConcat => info(B, "concat", &[List(&Bytes)], Bytes),
             Builtin::BytesEncodeUtf8 => info(B, "encode_utf8", &[String], Bytes),
-            Builtin::BytesDecodeValidUtf8 => info(B, "decode_valid_utf8", &[Bytes], String),
+            Builtin::BytesDecodeValidUtf8 => BuiltinInfo {
+                ty_params: 1,
+                ..info(
+                    Some("Rootstock.Repr"),
+                    "decode_valid_utf8",
+                    &[Param(0)],
+                    String,
+                )
+            },
             Builtin::ArrayFromList => array("from_list", &[List(&Param(0))], ARR),
             Builtin::ArrayToList => array("to_list", &[ARR], List(&Param(0))),
             Builtin::ArraySize => array("size", &[ARR], Int),

@@ -62,6 +62,8 @@ pub struct Module {
     /// `Std.Http.serve` instead of `main`. Set only for the normal build (`Roots::Exported`); the
     /// backends write the host's server for it (`serve.mjs` on JS).
     pub http_service: bool,
+    /// The scheduler written in Emela, if the target runs it and the program needs one.
+    pub scheduler: Option<Scheduler>,
 }
 
 /// A trait, by its index in [`Module::trait_impls`].
@@ -1570,6 +1572,155 @@ pub enum FiberOp {
     /// `Rootstock.Kernel.close`: interrupts the code of an owner and waits until it ended.
     /// `[owner]`. The value is `()`.
     Close,
+    /// What the scheduler written in Emela (`Rootstock.Scheduler`) needs from the target.
+    Kernel(KernelOp),
+}
+
+/// The functions of `Rootstock.Kernel` on which `Rootstock.Scheduler` is written, except the cells
+/// and `raise` (`FiberOp::CauseRaise`). A function value among the arguments takes no evidence table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KernelOp {
+    /// `[run]`. The value is code that will run `run`, a parameterless function value that may
+    /// suspend and raises nothing.
+    Code,
+    /// `[code]`. Runs the code from where it stopped until it stops or ends. Not a suspension point.
+    RunCode,
+    /// `[]`. Stops the code that `RunCode` runs. The only operation that suspends by itself.
+    Stop,
+    /// `[make]`. The state of the running launch, made with `make` if there is none.
+    Launch,
+    /// `[state]`. Replaces the state of the running launch.
+    Enter,
+    /// `[run]`. Calls `run` on the spot and turns how it ends into a value of the `exit` enum, also an
+    /// interruption.
+    Capture { exit: EnumId, suspends: bool },
+    /// `[]`. The cause of a new interruption.
+    Interruption { cause: EnumId },
+    /// `[cause]`. Whether it is an interruption.
+    IsInterruption,
+    /// `[cause]`. The same cause, with another E.
+    Recast { cause: EnumId },
+    /// `[cause, note]`. Adds the line to what the cause shows.
+    AddNote,
+    /// `[cause, make]`. A value that stays with the cause, made with `make` the first time.
+    Marks,
+    /// `[call, done]`. Calls `done` when the host has completed the call, with whether it ended with an
+    /// exception.
+    WhenDone,
+    /// `[call]`. Asks the host to stop the call, whose completion is then ignored.
+    Cancel,
+    /// `[f]`. Calls `f` after a turn of the host.
+    Later,
+}
+
+impl KernelOp {
+    fn arity(self) -> usize {
+        match self {
+            KernelOp::Stop | KernelOp::Interruption { .. } => 0,
+            KernelOp::AddNote | KernelOp::Marks | KernelOp::WhenDone => 2,
+            _ => 1,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            KernelOp::Code => "code",
+            KernelOp::RunCode => "run_code",
+            KernelOp::Stop => "stop",
+            KernelOp::Launch => "launch",
+            KernelOp::Enter => "enter",
+            KernelOp::Capture { .. } => "capture",
+            KernelOp::Interruption { .. } => "interruption",
+            KernelOp::IsInterruption => "is_interruption",
+            KernelOp::Recast { .. } => "recast",
+            KernelOp::AddNote => "add_note",
+            KernelOp::Marks => "marks",
+            KernelOp::WhenDone => "when_done",
+            KernelOp::Cancel => "cancel",
+            KernelOp::Later => "later",
+        }
+    }
+}
+
+/// The functions of `Rootstock.Scheduler` that the target calls ([`Module::scheduler`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scheduler {
+    /// `start(run, done) -> Launch`: a launch.
+    pub start: FnId,
+    /// `stalled(launch)`: the host will complete nothing more.
+    pub stalled: FnId,
+    /// `interrupt_launch(launch)`: the reader of standard output has closed it.
+    pub interrupt_launch: FnId,
+    /// `in_place(run) -> Option[Cause]`: a call that may wait, in a function that does not suspend.
+    pub in_place: FnId,
+    /// `is_interrupting() -> Bool` and `checkpoint()`: a suspension point.
+    pub is_interrupting: FnId,
+    pub checkpoint: FnId,
+    /// `host_wait(call, name)`: waits for an `@external suspend fn`.
+    pub host_wait: FnId,
+    /// `hold()` and `released(thrown, name)`: around a release that may suspend.
+    pub hold: FnId,
+    pub released: FnId,
+    /// `release_failed(thrown, failure, name) -> Cause`: what a release that raised ends with.
+    pub release_failed: FnId,
+}
+
+impl Scheduler {
+    /// Their names in `Rootstock.Scheduler`, in the order of [`Scheduler::functions`].
+    pub const NAMES: [&'static str; 10] = [
+        "start",
+        "stalled",
+        "interrupt_launch",
+        "in_place",
+        "is_interrupting",
+        "checkpoint",
+        "host_wait",
+        "hold",
+        "released",
+        "release_failed",
+    ];
+
+    pub fn new(functions: [FnId; 10]) -> Self {
+        let [
+            start,
+            stalled,
+            interrupt_launch,
+            in_place,
+            is_interrupting,
+            checkpoint,
+            host_wait,
+            hold,
+            released,
+            release_failed,
+        ] = functions;
+        Scheduler {
+            start,
+            stalled,
+            interrupt_launch,
+            in_place,
+            is_interrupting,
+            checkpoint,
+            host_wait,
+            hold,
+            released,
+            release_failed,
+        }
+    }
+
+    pub fn functions(&self) -> [FnId; 10] {
+        [
+            self.start,
+            self.stalled,
+            self.interrupt_launch,
+            self.in_place,
+            self.is_interrupting,
+            self.checkpoint,
+            self.host_wait,
+            self.hold,
+            self.released,
+            self.release_failed,
+        ]
+    }
 }
 
 /// The index of `Success(A)` in `Exit`.
@@ -1588,6 +1739,7 @@ impl FiberOp {
             FiberOp::Wait | FiberOp::Begin => 4,
             FiberOp::Resume => 3,
             FiberOp::Fork | FiberOp::Label => 2,
+            FiberOp::Kernel(op) => op.arity(),
             _ => 1,
         }
     }
@@ -1595,7 +1747,9 @@ impl FiberOp {
     pub fn suspends(self) -> bool {
         match self {
             FiberOp::Scope { .. } | FiberOp::Join | FiberOp::Wait | FiberOp::Close => true,
-            FiberOp::Attempt { suspends, .. } => suspends,
+            FiberOp::Attempt { suspends, .. }
+            | FiberOp::Kernel(KernelOp::Capture { suspends, .. }) => suspends,
+            FiberOp::Kernel(op) => op == KernelOp::Stop,
             FiberOp::Fork
             | FiberOp::WithBegin
             | FiberOp::Owner { .. }
@@ -1631,6 +1785,7 @@ impl FiberOp {
             FiberOp::Attempt { keep: true, .. } => "attempt_keep",
             FiberOp::Owner { std: false } => "owner",
             FiberOp::Owner { std: true } => "owner_std",
+            FiberOp::Kernel(op) => op.name(),
             FiberOp::Waiter => "waiter",
             FiberOp::Checkpoint => "checkpoint",
             FiberOp::Wait => "wait",

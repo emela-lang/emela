@@ -225,6 +225,7 @@ impl<'a> Lowerer<'a> {
                 None => return Ok(Target::Value(self.expr(callee), call, ev)),
             },
         };
+        let def = self.scheduled_def(def);
         let is_trait_fn = hir.defs[def].kind == DefKind::TraitFn;
         match hir.item(def) {
             Some(Item::Fn(f)) if f.body.is_some() => {

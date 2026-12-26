@@ -160,6 +160,18 @@ pub(crate) fn emit_module(
         e.line("");
     }
 
+    // The runtime calls the scheduler written in Emela.
+    if let Some(scheduler) = &m.scheduler {
+        let connect = e.rt("$scheduler");
+        let functions: Vec<String> = Scheduler::NAMES
+            .iter()
+            .zip(scheduler.functions())
+            .map(|(name, f)| format!("{name}: {}", e.fn_js(f)))
+            .collect();
+        e.line(&format!("{connect}({{ {} }});", functions.join(", ")));
+        e.line("");
+    }
+
     // A show function may need another enum's show function, so emit until none are left.
     while e.shows_done < e.shows.len() {
         let id = e.shows[e.shows_done];
@@ -694,12 +706,14 @@ impl Emitter<'_> {
         self.line(&format!("function {name}({}) {{", params.join(", ")));
         self.show_params = Some(def.params);
         self.indent += 1;
-        let switch = def.variants.len() > 1;
+        // The constructors of a value of the runtime are not shown (`Lowerer::scheduled_types`).
+        let variants = if def.external { &[] } else { &def.variants[..] };
+        let switch = variants.len() > 1;
         if switch {
             self.line("switch (v.$tag) {");
             self.indent += 1;
         }
-        for (k, variant) in def.variants.iter().enumerate() {
+        for (k, variant) in variants.iter().enumerate() {
             assert_eq!(
                 variant.tys.len(),
                 variant.fields.len(),

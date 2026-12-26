@@ -215,12 +215,14 @@ pub fn lower_with(
         fn_name: String::new(),
         derive_std: derive_std::Lookups::default(),
         core_fns: FxHashMap::default(),
+        scheduled: input.language == Some("js"),
     };
     if roots == Roots::Exported {
         cx.collect_host_exports(input.language);
         cx.module.http_service = emela_types::is_http_service(hir);
     }
     cx.declare_enums();
+    cx.scheduled_types();
     cx.define_ctors();
     for (_, items) in hir.modules.iter() {
         for &def in &items.items {
@@ -254,7 +256,7 @@ pub fn lower_with(
             cx.define_fn(def, spec);
         } else if let Some((layer, arg)) = cx.layer_arg_work.pop() {
             cx.define_layer_arg(layer, arg);
-        } else {
+        } else if !cx.add_scheduler() {
             break;
         }
     }
@@ -301,10 +303,18 @@ pub fn lower_with(
             lines.join("\n")
         );
     }
-    let mono_roots = match roots {
+    let mut mono_roots = match roots {
         Roots::Tests => tests.clone(),
         _ => crate::mono::exported(&cx.module),
     };
+    // The target calls them too. They come after the roots of the program.
+    let program_roots = mono_roots.len();
+    mono_roots.extend(
+        cx.module
+            .scheduler
+            .iter()
+            .flat_map(crate::ir::Scheduler::functions),
+    );
     let mut mono = crate::mono::monomorphize_traced(&cx.module, &mono_roots);
     // Until derive generates impls, the type checker counts a `derive` as an impl
     // (`emela_types::Traits::satisfies`), so a call can reach a type without one.
@@ -315,6 +325,10 @@ pub fn lower_with(
         });
     }
     // Every root of a normal build (main and the exported fns) is an entry (spec 12.1).
+    let scheduler = mono.roots.split_off(program_roots);
+    if let Ok(functions) = scheduler.try_into() {
+        mono.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    }
     let entries: Vec<FnId> = mono.roots.clone();
     cx.check_target(&mono, &entries, target);
     if !cx.errors.is_empty() {
@@ -438,6 +452,8 @@ struct Lowerer<'a> {
     /// function. [`Lowerer::fn_id`] records every copy, `$suspend` ones too. Passed to
     /// [`crate::opt::run`]; not stored in the module, which monomorphization rebuilds.
     core_fns: FxHashMap<FnId, CoreFn>,
+    /// Whether the target runs the scheduler written in Emela (`Rootstock.Scheduler`).
+    scheduled: bool,
 }
 
 /// An evidence table key: the effect and its type arguments as a string (empty for effects without

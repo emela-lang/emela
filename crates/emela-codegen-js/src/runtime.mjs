@@ -103,231 +103,17 @@ export function $wellFormed(s) {
 // ---- Suspension and resumption (spec 8.4, 14.5, 16.5) ----
 //
 // Suspending functions are generators, and suspending calls are chained with `yield*`. An operation is called like a
-// function value: its implementation returns the result (`[effect.handler]`). An `@external suspend fn` is
-// `yield $await(promise)`, and a fiber operation that waits (join, take, ...) is `yield` of a
-// `$FiberRequest`; the request is sent up to the scheduler ($step) that runs the fiber's outermost generator.
+// function value: its implementation returns the result (`[effect.handler]`). Which generator goes on when is up to the
+// scheduler written in Emela (`Rootstock.Scheduler`), whose functions the output gives to `$scheduler`. What it needs of
+// the target is here (`Rootstock.Kernel`): code that can stop (`$code`, `$runCode`, and a `yield` in the code), the state of
+// the running launch, and the calls of the host.
 
-class $Await {
-  constructor(promise, controller, name) {
-    this.promise = promise;
-    // The name of the external function, for the defect of an exhaustion.
-    this.name = name;
-    // The AbortController whose signal was passed to the external function (12.2); aborted when the waiting
-    // continuation is dropped.
-    this.controller = controller;
-  }
-}
+// The functions of the scheduler that this file calls (`Scheduler::NAMES` of emela-core). Null in a program that never
+// suspends and starts no tasks.
+let $s = null;
 
-// A suspension point where nothing is waited for: an interruption takes effect there (`$point`).
-const $PAUSE = Object.freeze({});
-
-// A request of a fiber operation (chapter 11). `run(fiber, wake, wait)` returns what to pass to the waiting fiber
-// right away (`{ mode, value }`), or undefined to suspend it until `wake(mode, value)` is called. A `closing` request
-// (a scope waiting for its children) is not cut short when the run is unwound.
-//
-// `wake("served", value)` continues with `value` even if an interruption arrived after the wake: the fiber was given
-// what it waited for (permits, a value of a queue) and no longer waits, so the interruption takes effect at its next
-// suspension point instead, and nothing it was given is lost (11.9, 11.10). A request that keeps the fiber in a line
-// sets `wait.onDrop` to leave the line when the fiber is interrupted while it waits.
-//
-// `op` is the name of the operation and `target` what answers it (a cell of `$cell`, or a `$Scope`), for the
-// exhaustion below.
-class $FiberRequest {
-  constructor(run, op, target, closing = false) {
-    this.run = run;
-    this.op = op;
-    this.target = target;
-    this.closing = closing;
-  }
-}
-
-export function $await(promise, controller, name) {
-  return new $Await(promise, controller, name);
-}
-
-// A controller for the AbortSignal passed as the last argument of a suspend fn external function (12.2).
-export function $abortable() {
-  return new AbortController();
-}
-
-const $later = typeof setImmediate === "function" ? setImmediate : (f) => setTimeout(f, 0);
-
-// Whether an interruption is to take effect at a call of a suspend fn operation, which is a suspension point (11.4):
-// the call is then preceded by `yield $pause()`, where the interruption is thrown.
-export function $point() {
-  return $current !== null && $current.interrupting();
-}
-
-export function $pause() {
-  return $PAUSE;
-}
-
-// ---- Exhaustion (the proposal `exhaustion`) ----
-//
-// A fiber runs until it waits; nothing makes it yield before (`[task.basic]`). The fibers that can run run in the order in
-// which they became able to: a woken one when it is woken, a started one when its starter next waits or ends
-// (`$Root#started`). The completions of the host are taken after at most `$HOST_SWITCHES` switches.
-//
-// A run ends with a defect when nothing can run and nothing can wake what waits. A with finds it for the code inside it
-// (local exhaustion): its body, the tasks of the groups and backgrounds it made, and the bodies of the generators it
-// made. When all of it waits, and for what this with or one inside it made, the with closes that code and ends with the
-// defect, whatever runs outside. A capability only reaches the code inside the with that made it, so code that waits for
-// what a with made is inside that with, and inside every with around it: each `$With` counts its fibers, those of the
-// withs inside it included, and those among them that wait for what it or a with inside it made. The two are compared
-// where either changes, and an equal with is exhausted once the running fiber has stopped (`$Root#settle`).
-//
-// The rest is found when the host reports that it will deliver no more completions (`$Root#stalled`). Each fiber that
-// waits for an external function gets a defect there.
-const $HOST_SWITCHES = 1000;
-const $NOTES = 10;
-
-// Names a `$Scope` that the public function `name` of std makes: the notes show the function instead of the operation.
-export function $label(scope, name) {
-  scope.label = name;
-  scope.std = true;
-}
-
-// A with that makes a Queue, a Semaphore, a Generator, a group or a background, from before its first item until its
-// items are released.
-class $With {
-  constructor(fiber) {
-    // The fiber that runs its body, and the with around it there.
-    this.fiber = fiber;
-    this.parent = fiber.inner;
-    this.depth = fiber.scopes;
-    // The fibers inside it, and how many of them wait for what was made inside it.
-    this.total = 1;
-    this.blocked = 0;
-    this.ended = false;
-    // The defect it ends with once it was exhausted (`$exhaust`).
-    this.defect = undefined;
-    this.at = 0;
-    this.carrier = undefined;
-  }
-}
-
-// Exhaustions are numbered in the order they were found. A defect and an exhaustion of the code it unwinds are one
-// result: the first is that result, and the other a note on it that names the release it happened in (14.4).
-let $exhaustions = 0;
-
-// `x` (a `$With`, or `$Root#exhaustion` for what no with made) is exhausted with `defect`.
-function $exhaust(x, defect) {
-  x.defect = defect;
-  x.at = ++$exhaustions;
-  // Once it is a note: the defect it is a note on, or the exhaustion whose defect that is.
-  x.carrier = undefined;
-}
-
-// The exhaustions around the running code that are no notes yet, the first one first.
-function $open() {
-  const fiber = $current ?? $outside;
-  const open = [];
-  for (let w = fiber.inner; w !== null; w = w.parent) if (w.defect !== undefined) open.push(w);
-  const outer = fiber.root?.exhaustion;
-  if (outer !== undefined) open.push(outer);
-  return open.filter((x) => x.carrier === undefined).sort((a, b) => a.at - b.at);
-}
-
-function $noteRelease(defect, name, error) {
-  const message = error instanceof Error ? error.message : String(error);
-  defect.message += `\nnote: the release of handler ${name} also failed: ${message}`;
-  if (error?.carries !== undefined) $carry(defect, error.carries);
-}
-
-// The exhaustions `xs` are among the notes of `defect`.
-function $carry(defect, xs) {
-  defect.carries = [...(defect.carries ?? []), ...xs];
-}
-
-// The release of handler `name` ended, after the code inside ended with `thrown` (undefined for a value or an error). An
-// exhaustion found while it waited is a note on the defect that came before. Returns the exhaustion that `thrown`, an
-// interruption, unwinds to, if it does.
-function $released(thrown, name) {
-  if (!(thrown instanceof Error)) return undefined;
-  const open = $open();
-  if (!$isInterrupted(thrown)) {
-    for (const x of open) {
-      if (x.at <= (thrown.after ?? 0)) continue;
-      $noteRelease(thrown, name, x.defect);
-      x.carrier = thrown;
-      $carry(thrown, [x]);
-    }
-    return undefined;
-  }
-  const target = thrown.scope ?? null;
-  if (open.length === 0 || (target !== null && target.defect === undefined)) return undefined;
-  const [first, ...later] = open;
-  for (const x of later) {
-    $noteRelease(first.defect, name, x.defect);
-    x.carrier = first;
-    $carry(first.defect, [x]);
-  }
-  return first;
-}
-
-// What the code that `x` closed ends with, where the code inside ended with `thrown`.
-function $endExhausted(x, thrown) {
-  const { defect, carrier } = x;
-  if (!(thrown instanceof Error)) return defect;
-  if ($isInterrupted(thrown)) {
-    // A note on the defect of an exhaustion of the code around, which the interruption goes on to.
-    return carrier !== undefined && !(carrier instanceof Error) && !carrier.ended ? thrown : defect;
-  }
-  if (thrown.carries?.includes(x)) return thrown;
-  $noteRelease(defect, thrown.release ?? "Tasks", $foreign(thrown));
-  return defect;
-}
-
-export function $withBegin() {
-  const fiber = $current ?? $outside;
-  const w = new $With(fiber);
-  fiber.scopes++;
-  fiber.inner = w;
-  return w;
-}
-
-// The items were released. The name of this release is `$WITH_END` (`$releaseDefect`).
-export function $withEnd(w) {
-  const fiber = w.fiber;
-  w.ended = true;
-  fiber.scopes--;
-  fiber.inner = w.parent;
-  fiber.pending = fiber.pending.filter((s) => s !== w);
-  fiber.unwinds.delete(w);
-  if (w.defect !== undefined) {
-    w.defect.with = w;
-    throw w.defect;
-  }
-}
-
-const $WITH_END = "with";
-
-// The defect `message` with a note for each of the waits, in the order they started. `body` is the fiber that runs the
-// body of the with (or of main). `global` tells that the host will deliver nothing more, so releases do not wait.
-function $exhausted(message, waits, body, global = false) {
-  const lines = [message];
-  for (const wait of waits.slice(0, $NOTES)) {
-    if (wait.host !== undefined) {
-      lines.push(`note: a task waits for \`${wait.host}\``);
-      continue;
-    }
-    const who = $runsFor(wait.fiber, body) ? "the body" : "a task";
-    const { label, std } = wait.target ?? {};
-    // The generator that code stopped at a `yield` belongs to is not named.
-    const what = wait.op === "yield" ? "`yield`" : std ? `\`${label}\`` : `\`${wait.op}\`${label === undefined ? "" : ` of \`${label}\``}`;
-    lines.push(`note: ${who} waits in ${what}`);
-  }
-  if (waits.length > $NOTES) lines.push(`note: and ${waits.length - $NOTES} more tasks wait`);
-  const defect = new $Defect(lines.join("\n"));
-  defect.global = global;
-  return defect;
-}
-
-// Whether `fiber` runs for `body`: it is `body`, it runs a call in place of it (`$sync`), or it runs the body of a
-// generator for a `next` that `body` waits in.
-function $runsFor(fiber, body) {
-  for (let f = fiber; f !== null; f = f.scope === null ? f.outer : $callerOf(f)) if (f === body) return true;
-  return false;
+export function $scheduler(functions) {
+  $s = functions;
 }
 
 const $GeneratorPrototype = Object.getPrototypeOf(function* () {}).prototype;
@@ -341,463 +127,115 @@ export function* $maybe(result) {
   return $isGenerator(result) ? yield* result : result;
 }
 
-// ---- The scheduler (spec chapter 11, 14.5) ----
-//
-// A run (main or a test function) is a `$Root`, a scheduler of fibers on one thread. Every fiber is advanced by
-// `$step`, and only one runs at a time: a fiber woken by another (a child that ended, a value put in a Queue) is put
-// on the queue and runs after the running one suspends. Tasks run in the order they were queued, so the order of
-// switches is the same on every run. A host callback queues the continuation and drains the
-// queue inside that call, so the continuation runs inside the callback.
+// Code that will run `run`. It has no generator until it first runs, and none if `run` does not suspend.
+export function $code(run) {
+  return { run, gen: undefined };
+}
 
-// The fiber being stepped, or null outside the scheduler (in host callbacks).
-let $current = null;
+export function $runCode(code) {
+  if (code.run !== null) {
+    const { run } = code;
+    code.run = null;
+    const r = run();
+    if (!$isGenerator(r)) return;
+    code.gen = r;
+  }
+  code.gen.next();
+}
 
-// The runs that have not ended: the ones a closed standard output interrupts (`$output`).
-const $roots = new Set();
+// The state of the launch that is running (`Launch` of the scheduler), or undefined.
+let $state;
+// The launches that a closed standard output interrupts (`$output`): those entered that have not ended.
+const $launches = new Set();
+const $endedLaunches = new WeakSet();
 
-class $Root {
-  constructor(done) {
-    this.done = done;
-    this.over = false;
-    $roots.add(this);
-    // In a run of `$sync`: what it was exhausted with, for a wait for what no with made (`$exhaust`).
-    this.exhaustion = undefined;
-    // Jobs waiting to run (`{ fiber, run }`), undefined once taken, and whether the queue is being drained.
-    this.queue = [];
-    this.running = false;
-    // A run of `$sync` whose call returned: jobs only wait here until another run takes over (`$move`).
-    this.halted = false;
-    // Continuations waiting for a promise or a fiber request (`{ gen, fiber, live, closing }`), in
-    // the order they started waiting.
-    this.waits = new Set();
-    // Fibers that have not ended.
-    this.fibers = new Set();
-    // A run of `$sync`: it never waits for the host.
-    this.sync = false;
-    // Waiting for the run to stall (`$whenStalled`): `{ at, seq, resolve }`.
-    this.sleepers = [];
-    this.sleeperSeq = 0;
-    // The root fiber; the tasks started by the running fiber, which become
-    // able to run when it stops; the withs that may be exhausted; and whether the queue waits for a turn of the host.
-    this.main = null;
-    this.started = [];
-    this.suspects = [];
-    this.paused = false;
+export function $enter(state) {
+  $state = state;
+  if (!$endedLaunches.has(state)) $launches.add(state);
+}
+
+export function $launchState(make) {
+  if ($state === undefined) $enter(make());
+  return $state;
+}
+
+export const $later = typeof setImmediate === "function" ? setImmediate : (f) => setTimeout(f, 0);
+
+// A call of an `@external suspend fn` (12.2). The function gets `signal` as its last argument, and `promise` is what it
+// returned.
+class $HostCall {
+  #controller = new AbortController();
+  promise = undefined;
+  live = true;
+  failed = false;
+  value = undefined;
+
+  get signal() {
+    return this.#controller.signal;
   }
 
-  // Called when nothing can go on: no fiber is runnable and the host has nothing pending (the event loop is empty).
-  // Wakes the sleeper with the earliest time (the earliest call among equal times), which is how TestClock moves
-  // its time forward (8.8). With no sleeper, the run is exhausted.
-  stalled() {
-    if (this.over) return;
-    if (this.sleepers.length === 0) {
-      this.hostDone();
-      return;
-    }
-    let first = 0;
-    for (let i = 1; i < this.sleepers.length; i++) {
-      const a = this.sleepers[i];
-      const b = this.sleepers[first];
-      if (a.at < b.at || (a.at === b.at && a.seq < b.seq)) first = i;
-    }
-    const [sleeper] = this.sleepers.splice(first, 1);
-    // Through a macrotask: the host does not report a stall again after a handler that only settled promises.
-    $later(() => sleeper.resolve());
+  waits() {
+    return typeof this.promise?.then === "function";
   }
 
-  finish(ok, value) {
-    if (this.over) return;
-    this.over = true;
-    $roots.delete(this);
-    this.queue = [];
-    this.started = [];
-    this.suspects = [];
-    // Stops what the continuations that will not go on still wait for (timers, requests), so the host can
-    // exit.
-    for (const wait of this.waits) wait.controller?.abort();
-    this.waits.clear();
-    this.sleepers = [];
-    this.done(ok, value);
+  cancel() {
+    this.live = false;
+    this.#controller.abort();
   }
 
-  // The root fiber (main or the test function) ended.
-  rootEnded(ok, value) {
-    this.finish(ok, value);
-  }
-
-  // Queues `run`, which continues `fiber`.
-  schedule(fiber, run) {
-    this.queue.push({ fiber, run });
-    if (!this.running && !this.paused && !this.halted) this.drain();
-  }
-
-  // Runs `run` once the running fiber stops, or at once when none runs (a call from the host).
-  start(fiber, run) {
-    if (this.running) this.started.push({ fiber, run });
-    else this.schedule(fiber, run);
-  }
-
-  // The running fiber waits or ended: the tasks it started can run, and a with is exhausted if all the code inside it
-  // waits inside it, the innermost first.
-  settle() {
-    if (this.started.length > 0) {
-      for (const job of this.started) if (job !== undefined) this.queue.push(job);
-      this.started = [];
-    }
-    while (this.suspects.length > 0 && !this.over) {
-      const suspects = this.suspects;
-      this.suspects = [];
-      for (const w of suspects) {
-        if (!w.ended && w.blocked === w.total) this.exhaust(w);
-      }
-    }
-  }
-
-  // Counts `wait` in the withs that what answers it is inside of (`by` 1), or no longer (`by` -1).
-  block(wait, by) {
-    for (let w = wait.target.with; w !== null; w = w.parent) {
-      w.blocked += by;
-      if (w.blocked === w.total) this.suspects.push(w);
-    }
-  }
-
-  // Counts a fiber that begins inside the with `inner` (`by` 1), or that ended (`by` -1).
-  count(inner, by) {
-    for (let w = inner; w !== null; w = w.parent) {
-      w.total += by;
-      if (w.blocked === w.total) this.suspects.push(w);
-    }
-  }
-
-  // What the fibers inside the with `w` (all of them for null) wait for, in the order they started to wait. A release
-  // that waits for the tasks or the body it closes is left out, since those are listed. So is the `next` that a generator
-  // is running for, since what holds it is in the body.
-  waiting(w) {
-    return [...this.waits].filter(
-      (wait) =>
-        !wait.closing &&
-        !(wait.target instanceof $Owner && wait.target.fiber !== null && $callerOf(wait.target.fiber) === wait.fiber) &&
-        (w === null || wait.fiber.inside(w)),
-    );
-  }
-
-  // Closes the code inside the exhausted with `w`: its body is interrupted, and the releases of its items close the rest.
-  // What is left when that moves nothing waits in releases, which are cut short.
-  exhaust(w) {
-    const before = this.waits.size;
-    if (w.defect === undefined) {
-      $exhaust(w, $exhausted("deadlock", this.waiting(w), w.fiber));
-      w.fiber.interrupt(w);
-    }
-    if (this.waits.size === before) this.cut((wait) => wait.fiber.inside(w));
-  }
-
-  // The host will deliver no more completions while something still waits (global exhaustion). Each fiber that waits for
-  // an external function gets the defect there. When none does, no code is left that anything can continue.
-  hostDone() {
-    const waits = this.waiting(null);
-    // Made before any of them continues, so each lists all of them.
-    const hosts = waits
-      .filter((wait) => wait.host !== undefined)
-      .map((wait) => [
-        wait,
-        $exhausted(`the host will not complete \`${wait.host}\``, waits, this.main, true),
-      ]);
-    this.running = true;
-    try {
-      for (const [wait, defect] of hosts) {
-        // The host is told that nothing waits any more (12.2).
-        wait.controller?.abort();
-        wait.wake("throw", defect);
-      }
-      if (hosts.length === 0) this.interrupt();
-    } finally {
-      this.running = false;
-    }
-    this.drain();
-    // The host reports again only after more work went through it.
-    if (!this.over) $later(() => {});
-  }
-
-  // Runs the queued tasks in order. The queue is read from a moving head instead of `shift`, which
-  // copies the rest of a long array: with many thousands of fibers queued at once, each would cost
-  // the length of the queue. The consumed prefix is cut off once it is most of the array, and when
-  // the drain stops. A task may replace the queue (`finish`); reading starts over from the new one.
-  drain() {
-    this.running = true;
-    let q = this.queue;
-    let i = 0;
-    let switches = 0;
-    try {
-      while (!this.over && !this.halted) {
-        if (q !== this.queue) {
-          q = this.queue;
-          i = 0;
-        }
-        if (i >= q.length) break;
-        if (!this.sync && ++switches > $HOST_SWITCHES) {
-          this.paused = true;
-          $later(() => {
-            this.paused = false;
-            if (!this.running) this.drain();
-          });
-          break;
-        }
-        const job = q[i];
-        q[i++] = undefined;
-        if (i > 4096 && i * 2 > q.length) {
-          q.splice(0, i);
-          i = 0;
-        }
-        // Undefined if another run took the job over (`$move`).
-        if (job === undefined) continue;
-        job.run();
-        this.settle();
-      }
-    } finally {
-      if (q === this.queue && i > 0) q.splice(0, i);
-      this.running = false;
-    }
-  }
-
-  // Unwinds the run as interrupted (14.5): every fiber is interrupted, and every waiting continuation is thrown
-  // `$Interrupted` at once, which runs the releases of its open withs from the inside (the `finally` blocks). This
-  // also cuts short releases left suspended, which are otherwise not interrupted (11.4). Only scopes waiting for
-  // their children keep waiting, since the children are unwound too. A release may suspend again; if it is resumed
-  // the unwinding goes on, and if it is left suspended, calling this again cuts it short and goes on outward.
-  interrupt() {
-    if (this.over) return;
-    for (const fiber of this.fibers) {
-      if (!fiber.unwinding && !fiber.pending.includes(null)) fiber.pending.push(null);
-    }
-    this.cut(() => true);
-    if (!this.running) this.drain();
-  }
-
-  // Throws `$Interrupted` at every waiting continuation that `chosen` picks, also in a release.
-  cut(chosen) {
-    const waits = [...this.waits].reverse().filter((wait) => !wait.closing && chosen(wait));
-    for (const wait of waits) {
-      if (!wait.live) continue;
-      $drop(this, wait);
-      const fiber = wait.fiber;
-      this.queue.push({ fiber, run: () => $step(fiber, wait.gen, "throw", fiber.deliver()) });
-    }
+  // What the function gave, once it is not waited for any more.
+  result() {
+    if (this.failed) throw this.value;
+    return this.waits() ? this.value : this.promise;
   }
 }
 
-// A fiber (11.1). The root fiber runs main or a test function; the others are forked into a scope.
-class $Fiber {
-  constructor(root, scope) {
-    this.root = root;
-    // The `$Scope` it was forked into, or the `$Owner` whose code it runs; null for the root fiber.
-    this.scope = scope;
-    // The innermost `$With` it is in: the last one whose body runs on it, or the one that made `scope`.
-    this.inner = scope === null ? null : scope.with;
-    // For the fiber of a call in place (`$sync`): the fiber that called, and what to call when it ends. And the fiber of
-    // the call in place that this one makes.
-    this.outer = null;
-    this.done = null;
-    this.place = null;
-    // Its wait while it is suspended.
-    this.wait = null;
-    // Interruptions not yet delivered: null (the whole fiber), or a `$Scope` or a `$With` whose body runs on this fiber.
-    this.pending = [];
-    // An interruption of the whole fiber has been delivered; it is unwinding.
-    this.unwinding = false;
-    // Scopes whose body is unwinding by an interruption delivered to this fiber (until the scope receives it).
-    this.unwinds = new Set();
-    // Above 0 while it runs a release or a scope waits for its children; interruptions wait until then (11.4).
-    this.holds = 0;
-    // The number of scopes and withs whose body runs on this fiber (the depth of the next one).
-    this.scopes = 0;
-    // The run-time scope of a background whose release waits for its tasks on this fiber.
-    this.waiting = null;
-    // Once it ended: `{ ok, value }`, and the cause (a `$Cause`, or null when it returned a value).
-    this.result = undefined;
-    this.cause = null;
-    // Called once when it ends.
-    this.watchers = [];
-    root.fibers.add(this);
-  }
-
-  // Calls the forked function `f` and steps what it returns.
-  begin(f) {
-    if (this.pending.length > 0) {
-      this.finish(false, new $Interrupted());
-      return;
-    }
-    const prev = $current;
-    $current = this;
-    let r;
-    try {
-      r = f();
-    } catch (error) {
-      this.finish(false, error);
-      return;
-    } finally {
-      $current = prev;
-    }
-    if ($isGenerator(r)) $step(this, r, "next", undefined);
-    else this.finish(true, r);
-  }
-
-  finish(ok, value) {
-    if (this.result !== undefined) return;
-    this.result = { ok, value };
-    this.cause = ok
-      ? value instanceof $Fail
-        ? new $Cause($CAUSE_FAIL, value)
-        : null
-      : $isInterrupted(value)
-        ? new $Cause($CAUSE_INTERRUPT, undefined)
-        : new $Cause($CAUSE_DIE, value);
-    this.wait = null;
-    this.root.fibers.delete(this);
-    if (this.scope === null) {
-      if (this.done !== null) this.done(ok, value);
-      else this.root.rootEnded(ok, value);
-      return;
-    }
-    this.root.count(this.scope.with, -1);
-    this.scope.childEnded(this);
-    const watchers = this.watchers;
-    this.watchers = [];
-    for (const watch of watchers) watch();
-  }
-
-  // Asks the fiber to unwind as interrupted (11.4). `target` is null for the whole fiber, or a scope or a with whose
-  // body runs on this fiber (only that body unwinds). It takes effect at the fiber's next suspension point, and not while
-  // it runs a release.
-  interrupt(target) {
-    // It runs a call in place, which waits for it.
-    if (this.place !== null && target !== null) {
-      this.place.interrupt(target);
-      return;
-    }
-    if (this.result !== undefined || this.unwinding) return;
-    if (target === null ? this.pending.includes(null) : this.pending.includes(target) || this.unwinds.has(target)) {
-      return;
-    }
-    this.pending.push(target);
-    // The release of a background that waits for its tasks passes the interruption on to them (11.3).
-    if (this.waiting !== null) this.waiting.interruptedWhileWaiting();
-    if (this.holds > 0) return;
-    // The body of a scope that is stopped at a `yield` unwinds when the generator continues (`$resume`).
-    if (target !== null && $isStopped(this)) return;
-    this.unwindWait();
-  }
-
-  // Unwinds its wait by the outermost pending interruption.
-  unwindWait() {
-    const wait = this.wait;
-    if (wait === null || !wait.live) return;
-    $drop(this.root, wait);
-    this.root.schedule(this, () => $step(this, wait.gen, "throw", this.deliver()));
-  }
-
-  // Whether it runs code inside the with `w`.
-  inside(w) {
-    for (let v = this.inner; v !== null; v = v.parent) if (v === w) return true;
-    return false;
-  }
-
-  // Whether an interruption is to be delivered at the next suspension point: one is pending, or one delivered
-  // earlier is still unwinding (code that caught a failure on the way, such as an escape of a `$Fail` an inner
-  // scope returned, is unwound again).
-  interrupting() {
-    return this.holds === 0 && (this.pending.length > 0 || this.unwinding || this.unwinds.size > 0);
-  }
-
-  // Whether an interruption delivered to this fiber is unwinding it.
-  isUnwinding() {
-    return this.unwinding || this.unwinds.size > 0;
-  }
-
-  // Takes the outermost interruption (pending or unwinding) and returns the exception that unwinds it.
-  deliver() {
-    let target = null;
-    if (!this.unwinding && !this.pending.includes(null)) {
-      for (const scope of [...this.pending, ...this.unwinds]) {
-        if (target === null || scope.depth < target.depth) target = scope;
-      }
-    }
-    if (target === null) {
-      this.unwinding = true;
-      this.pending = [];
-      this.unwinds.clear();
-    } else {
-      this.pending = this.pending.filter((scope) => scope !== target);
-      this.unwinds.add(target);
-    }
-    return new $Interrupted(target);
-  }
-
-  // Continues the continuation queued with `mode` and `value`. If an interruption arrived in the meantime, it is
-  // delivered instead, unless the fiber was `served` (`$FiberRequest`).
-  resume(gen, mode, value, served = false) {
-    if (!served && mode !== "throw" && this.interrupting()) {
-      mode = "throw";
-      value = this.deliver();
-    }
-    $step(this, gen, mode, value);
-  }
-
-  // Calls `settled()` once the fiber has ended: right away (returning its result) or later (passing its result to
-  // `wake`). `settled` returns `{ mode, value }`.
-  watch(wake, settled) {
-    if (this.result !== undefined) return settled();
-    this.watchers.push(() => {
-      const now = settled();
-      wake(now.mode, now.value);
-    });
-    return undefined;
-  }
+export function $hostCall() {
+  return new $HostCall();
 }
 
-// Stands for the running fiber in code that no `$Root` runs (a program that does not suspend, a callback of the host).
-// What a call in place leaves goes to its run, which never runs anything itself.
-const $outside = new $Fiber(new $Root(() => {}), null);
-$outside.root.halted = true;
-$roots.delete($outside.root);
-
-// Moves the fibers of the run `from` that `chosen` picks to the run `to`, with their waits and jobs.
-function $move(from, to, chosen) {
-  const fibers = [...from.fibers].filter(chosen);
-  if (from === to || fibers.length === 0) return;
-  for (const fiber of fibers) {
-    from.fibers.delete(fiber);
-    to.fibers.add(fiber);
-    fiber.root = to;
-  }
-  for (const wait of [...from.waits]) {
-    if (wait.fiber.root !== to) continue;
-    from.waits.delete(wait);
-    to.waits.add(wait);
-  }
-  for (const jobs of [from.queue, from.started]) {
-    for (let i = 0; i < jobs.length; i++) {
-      const job = jobs[i];
-      if (job === undefined || job.fiber.root !== to) continue;
-      jobs[i] = undefined;
-      to.queue.push(job);
-    }
-  }
+export function $whenDone(call, done) {
+  const end = (failed, value) => {
+    if (!call.live) return;
+    call.failed = failed;
+    call.value = value;
+    done(failed);
+  };
+  // A host exception (rejection) becomes a defect and is thrown at the waiting point (12.5).
+  Promise.resolve(call.promise).then(
+    (value) => end(false, value),
+    (error) => end(true, $foreign(error)),
+  );
 }
 
-// Runs the generator `gen` that called a suspending function to completion. `done(ok, value)` is called with
+export function $cancel(call) {
+  call.cancel();
+}
+
+// Runs the generator `gen` that called a suspending function to completion, as one launch. `done(ok, value)` is called with
 // `(true, return value)` when it finishes and `(false, exception)` on a defect. It is not called while it stays
 // suspended.
-// Returns the function the launcher calls when the event loop runs dry (`$Root#stalled`). It wakes the earliest
-// TestClock sleeper if any. Otherwise, if the run has not ended, it unwinds the run as interrupted, running the
-// releases of the open withs (`$Root#interrupt`), and then `done(false, …)` is called with `$Interrupted` (or a
-// defect a release raised).
+// Returns the function the launcher calls when the event loop runs dry (`stalled` of the scheduler), which ends what waits
+// for the host with a defect, or unwinds the launch as interrupted if nothing does.
 export function $start(gen, done) {
-  const root = new $Root(done);
-  const main = new $Fiber(root, null);
-  root.main = main;
-  root.schedule(main, () => $step(main, gen, "next", undefined));
-  return () => root.stalled();
+  let ok = true;
+  let value;
+  const launch = $s.start(
+    function* () {
+      try {
+        value = yield* gen;
+      } catch (error) {
+        ok = false;
+        value = error;
+      }
+    },
+    () => {
+      $endedLaunches.add($state);
+      $launches.delete($state);
+      done(ok, value);
+    },
+  );
+  return () => $s.stalled(launch);
 }
 
 // The stall functions (`$start`'s result) of the launches of exported functions that have not ended.
@@ -850,419 +288,51 @@ export function $serve(request, ctx, launch) {
   });
 }
 
-// A continuation unwound while interrupted (11.4, 14.5). Thrown into a fiber when it is interrupted, by `$sync`
-// when a call that stays suspended is made in a non-suspending function, and by `Cause.raise` of an
-// Interrupt. It unwinds like a defect, but `Exit.attempt` does not catch it. `scope` is the scope whose body is
-// being interrupted, or null when the whole fiber is. The launcher and the test runner report it as `interrupted`.
+// A continuation unwound while interrupted (11.4, 14.5). The scheduler raises it where the code waits. It unwinds like a
+// defect, but `Exit.attempt` does not catch it. The launcher and the test runner report it as `interrupted`.
 export class $Interrupted extends Error {
-  constructor(scope = null) {
+  constructor() {
     super("interrupted");
     this.name = "Interrupted";
-    this.scope = scope;
   }
 }
 
-// Runs a suspending call inside a non-suspending function to completion in place (InstantClock, 8.7), on a run and a
-// fiber of its own, which stands for the running one: it is inside the same withs, and an interruption of one of them
-// goes to it. If it stays suspended, a with is exhausted (`$Root#settle`), and the call unwinds to it. Returns `result` as
-// is when it is not a generator.
+// Runs a suspending call inside a non-suspending function to completion in place (`in_place` of the scheduler). Returns
+// `result` as is when it is not a generator.
 export function $sync(result) {
   if (!$isGenerator(result)) return result;
-  const outer = $current ?? $outside;
-  let out;
-  const root = new $Root(() => {});
-  root.sync = true;
-  const fiber = new $Fiber(root, null);
-  root.main = fiber;
-  fiber.outer = outer;
-  fiber.inner = outer.inner;
-  fiber.scopes = outer.scopes;
-  fiber.done = (ok, value) => {
-    out = { ok, value };
-    root.halted = true;
-  };
-  outer.place = fiber;
-  try {
-    root.schedule(fiber, () => $step(fiber, result, "next", undefined));
-    if (out === undefined) {
-      // It waits for what no with around it made (a time of TestClock): no one can continue it.
-      root.exhaustion = { ended: false };
-      $exhaust(root.exhaustion, $exhausted("deadlock", root.waiting(null), fiber));
-      // Each round cuts short the releases left suspended, so this ends.
-      while (out === undefined && root.waits.size > 0) root.interrupt();
-    }
-  } finally {
-    outer.place = null;
-    $roots.delete(root);
-  }
-  // The code that called is unwound too, up to the end of the with (`$attemptCaught`).
-  for (const w of [...fiber.pending, ...fiber.unwinds]) if (w instanceof $With && !w.ended) outer.unwinds.add(w);
-  // The bodies of generators that have not ended.
-  $move(root, outer.root, () => true);
-  if (root.exhaustion !== undefined) {
-    root.exhaustion.ended = true;
-    throw $endExhausted(root.exhaustion, out?.ok === false ? out.value : undefined);
-  }
-  if (!out.ok) throw out.value;
-  return out.value;
-}
-
-// A request to the scheduler (`Permits`, `offer`, `take`) inside a non-suspending function
-// (issue #942). The capability was made where R is Immediate, so no other fiber can serve it later.
-export function $syncWait(request) {
-  return $sync(
-    (function* () {
-      return yield request;
-    })(),
-  );
-}
-
-// Advances `gen` (the continuation of `fiber`) with `mode` ("next" or "throw") and `input` until it next suspends or
-// finishes. When it finishes, the fiber ends. While it is suspended, it is in `root.waits`.
-function $step(fiber, gen, mode, input) {
-  const prev = $current;
-  $current = fiber;
-  try {
-    $advance(fiber, gen, mode, input);
-  } finally {
-    $current = prev;
-  }
-}
-
-function $advance(fiber, gen, mode, input) {
-  for (;;) {
-    if (fiber.root.over) return;
-    let r;
-    try {
-      r = gen[mode](input);
-    } catch (error) {
-      fiber.finish(false, error);
-      return;
-    }
-    if (r.done) {
-      fiber.finish(true, r.value);
-      return;
-    }
-    const request = r.value;
-    // An interruption takes effect when the fiber reaches a suspension point, unless it runs a release (11.4).
-    if (fiber.interrupting()) {
-      mode = "throw";
-      input = fiber.deliver();
-      continue;
-    }
-    if (request === $PAUSE) {
-      mode = "next";
-      input = undefined;
-      continue;
-    }
-    const closing = request instanceof $FiberRequest && request.closing;
-    const wait = { gen, fiber, live: true, closing, controller: undefined, onDrop: undefined };
-    $describe(wait, request);
-    const suspend = () => {
-      fiber.root.waits.add(wait);
-      if (wait.counts) fiber.root.block(wait, 1);
-      fiber.wait = wait;
-    };
-    // Takes the suspended `gen` back to continue it, unless it was unwound in the meantime (`$Fiber#interrupt`,
-    // `$Root#interrupt`).
-    const take = () => {
-      if (!wait.live) return false;
-      wait.live = false;
-      fiber.root.waits.delete(wait);
-      if (wait.counts) fiber.root.block(wait, -1);
-      if (fiber.wait === wait) fiber.wait = null;
-      return true;
-    };
-    const cont = (mode, value) => {
-      if (!take()) return;
-      const served = mode === "served";
-      if (served) mode = "next";
-      // `$resume` continues code on the spot; otherwise it is queued.
-      if ($current === fiber) $step(fiber, gen, mode, value);
-      else fiber.root.schedule(fiber, () => fiber.resume(gen, mode, value, served));
-    };
-    wait.wake = cont;
-    if (request instanceof $Await) {
-      // The function answered on the spot, so there is nothing to wait for.
-      if (typeof request.promise?.then !== "function") {
-        mode = "next";
-        input = request.promise;
-        continue;
-      }
-      wait.controller = request.controller;
-      suspend();
-      // A host exception (rejection) becomes a defect and is thrown at the waiting point (12.5).
-      Promise.resolve(request.promise).then(
-        (value) => cont("next", value),
-        (error) => cont("throw", $foreign(error)),
-      );
-      return;
-    }
-    const now = request.run(fiber, cont, wait);
-    if (now === undefined) {
-      suspend();
-      return;
-    }
-    mode = now.mode;
-    input = now.value;
-  }
-}
-
-// Notes on `wait` what it waits for: the external function (`host`), or the operation (`op`) and what answers it
-// (`target`). It `counts` in the withs around what answers it when only the program can answer it.
-function $describe(wait, request) {
-  wait.host = undefined;
-  wait.op = undefined;
-  wait.target = undefined;
-  wait.counts = false;
-  if (request instanceof $Await) wait.host = request.name;
-  else if (request instanceof $FiberRequest) {
-    wait.op = request.op;
-    wait.target = request.target;
-    wait.counts = true;
-  }
-}
-
-// Drops a waiting continuation that is unwound or abandoned: it will not be continued, and what it waits for is
-// stopped (the AbortSignal of an external function, 12.2).
-function $drop(root, wait) {
-  wait.live = false;
-  root.waits.delete(wait);
-  if (wait.counts) root.block(wait, -1);
-  if (wait.fiber.wait === wait) wait.fiber.wait = null;
-  wait.controller?.abort();
-  wait.onDrop?.();
-}
-
-// The host function behind TestClock's `sleep` (8.8, std/clock.mjs). Returns a promise resolved when the run of
-// the calling fiber stalls and `at` is the earliest time waited for (`$Root#stalled`). Aborting `signal` (the
-// fiber was interrupted) takes it back.
-function $whenStalled(at, signal) {
-  const root = $current?.root;
-  if (root === undefined) throw new $Defect("TestClock was used outside a run");
-  return new Promise((resolve) => {
-    const sleeper = { at, seq: root.sleeperSeq++, resolve };
-    root.sleepers.push(sleeper);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        root.sleepers = root.sleepers.filter((s) => s !== sleeper);
-      },
-      { once: true },
-    );
-  });
-}
-
-// std/clock.mjs reaches the runtime through this key, since the runtime may be inlined into the output.
-globalThis[Symbol.for("emela.whenStalled")] = $whenStalled;
-
-// ---- Fiber operations (spec chapter 11) ----
-
-// The run-time scope of a group or a background (`[task.group]`, `[task.background]`). Its body (the rest of the
-// with) runs on `fiber`, and its tasks are forked fibers.
-class $Scope {
-  constructor(fiber, background) {
-    this.fiber = fiber;
-    this.depth = fiber.scopes;
-    // A background: its tasks are not interrupted when the body ends or a task fails.
-    this.background = background;
-    // The with that made it.
-    this.with = fiber.inner;
-    this.label = undefined;
-    this.std = false;
-    // Tasks that have not ended.
-    this.children = new Set();
-    // No more starts (a group only): the body ended or something failed. A background does not close
-    // (`[task.background]`).
-    this.closed = false;
-    // A background whose with was interrupted from outside after its body ended (the body unwound by
-    // an interruption, or one arrived while the release waits). While the body runs, `interrupted()`
-    // looks at the fiber instead.
-    this.interruptedOutside = false;
-    this.bodyDone = false;
-    // The first failure (a Fail or Die `$Cause`) of the body or a task; the result of the scope.
-    this.first = undefined;
-    // Called when the last task ends while the scope waits for them.
-    this.closer = null;
-  }
-
-  // A failure of the body or a task. In a group, the first one becomes the result and interrupts the siblings and the
-  // body; later ones are added as notes. A failure of a task of a background (a defect of `on_failure`) stops
-  // nothing, and the body's result decides what it becomes (`$scope`).
-  failed(cause) {
-    if (this.first !== undefined) {
-      this.first.note(cause);
-      return;
-    }
-    this.first = cause;
-    if (this.background) return;
-    this.closed = true;
-    for (const child of this.children) child.interrupt(null);
-    if (!this.bodyDone) this.fiber.interrupt(this);
-  }
-
-  childEnded(child) {
-    this.children.delete(child);
-    const cause = child.cause;
-    if (cause !== null && cause.kind !== $CAUSE_INTERRUPT) this.failed(cause);
-    if (this.children.size === 0 && this.closer !== null) {
-      const closer = this.closer;
-      this.closer = null;
-      closer();
-    }
-  }
-
-  // An interruption of the fiber arrived while the release waits: a background passes it on to its tasks (11.3).
-  interruptedWhileWaiting() {
-    this.interruptedOutside = true;
-    for (const child of this.children) child.interrupt(null);
-  }
-
-  // Whether the with of a background was interrupted from outside (`[task.background]`). While the body runs, an
-  // interruption of the whole fiber or of the body of an enclosing scope (a smaller depth), pending or unwinding,
-  // reaches the with from outside; one of an inner scope does not.
-  interrupted() {
-    if (this.interruptedOutside) return true;
-    if (this.bodyDone) return false;
-    const fiber = this.fiber;
-    if (fiber.unwinding) return true;
-    for (const target of [...fiber.pending, ...fiber.unwinds]) {
-      if (target === null || target.depth < this.depth) return true;
-    }
-    return false;
-  }
-}
-
-// The run-time scope of a group or a background (`FiberOp::Scope`). Runs `body(scope)` on the current fiber. When the
-// body ends, a group interrupts the remaining tasks; a background waits for them without interrupting, unless the
-// body unwinds by an interruption. Once all of them ended the scope returns. A group returns the first failure of
-// the body or a task if any, otherwise how the body ended. A background returns how the body ended, unless a task
-// failed (a defect of `on_failure`): that is a defect of its release (14.4).
-export function* $scope(body, background = false) {
-  const fiber = $current;
-  const scope = new $Scope(fiber, background);
-  fiber.scopes++;
-  let ok;
   let value;
-  try {
-    value = yield* $maybe(body(scope));
-    ok = true;
-  } catch (error) {
-    ok = false;
-    value = error;
-  }
-  fiber.scopes--;
-  fiber.pending = fiber.pending.filter((s) => s !== scope);
-  fiber.unwinds.delete(scope);
-  scope.bodyDone = true;
-  if (!background) scope.closed = true;
-  const interrupted = !ok && $isInterrupted(value);
-  if (!background) {
-    if (ok ? value instanceof $Fail : !interrupted) {
-      scope.failed(new $Cause(ok ? $CAUSE_FAIL : $CAUSE_DIE, value));
-    }
-    for (const child of scope.children) child.interrupt(null);
-  } else if (interrupted || fiber.pending.length > 0 || (!ok && value?.global)) {
-    // Nothing can wake its tasks either at a global exhaustion.
-    scope.interruptedWhileWaiting();
-  }
-  if (scope.children.size > 0) {
-    fiber.holds++;
-    if (background) fiber.waiting = scope;
-    try {
-      yield new $FiberRequest(
-        (_, wake) => {
-          if (scope.children.size === 0) return { mode: "next", value: undefined };
-          scope.closer = () => wake("next", undefined);
-          return undefined;
-        },
-        undefined,
-        scope,
-        true,
-      );
-    } finally {
-      fiber.holds--;
-      if (background) fiber.waiting = null;
-    }
-  }
-  const first = scope.first;
-  $released(first === undefined || background ? (ok ? undefined : value) : first.value, background ? "Task.Background" : "Tasks");
-  // A defect of `on_failure` is a defect of the release of the background (11.3, 14.4).
-  if (background && first !== undefined) throw $releaseDefect(ok ? undefined : value, first.value, "Task.Background");
-  if (background) {
-    if (ok) return value;
-    throw value;
-  }
-  if (first !== undefined) {
-    if (first.kind === $CAUSE_FAIL) return first.value;
-    throw first.value;
-  }
-  if (ok) return value;
-  throw value;
+  const thrown = $s.in_place(function* () {
+    value = yield* result;
+  });
+  if (thrown !== $None) throw thrown.$0.value;
+  return value;
 }
 
-// `tasks.start(f)` (11.2) and `bg.start(f)` (11.3). The task starts running when the current fiber next suspends. A
-// background does not close: a task started after its with was interrupted from outside is interrupted before it
-// starts running, so it ends without calling `f` and `on_failure` is not called for it (`[task.background]`). The
-// release waits for it like any other task.
-export function $fork(scope, f) {
-  if (scope.closed) throw new $Defect("tasks were used after they closed");
-  const root = scope.fiber.root;
-  const child = new $Fiber(root, scope);
-  scope.children.add(child);
-  if (scope.background && scope.interrupted()) child.pending.push(null);
-  root.count(scope.with, 1);
-  root.start(child, () => child.begin(f));
-  return child;
-}
+// ---- Causes (spec chapter 11) ----
 
-// `Task.join(h)` (11.6). A task that failed or was interrupted has unwound its whole group, so a joiner that sees it
-// (only while it runs a release) unwinds as interrupted.
-export function $join(h) {
-  return new $FiberRequest(
-    (_, wake) =>
-      h.watch(wake, () => {
-        const cause = h.cause;
-        if (cause === null) return { mode: "next", value: h.result.value };
-        return { mode: "throw", value: new $Interrupted() };
-      }),
-    "join",
-    h.scope,
-  );
-}
-
-// `Exit.attempt(f)` (11.5). Turns a Fail or a Die of `f` into `Failure(cause)`. An interruption is not caught.
-// Returns a generator when `f` returned one. The result is raised again with `keep` (`Kernel.attempt`).
-export function $attempt(f, keep = false) {
+// `Kernel.capture(f)`: how `f` ended as an `Exit`, also by an interruption. Returns a generator when `f` returned one.
+export function $capture(f) {
   let r;
   try {
     r = f();
   } catch (error) {
-    return $attemptCaught(error, keep);
+    return $exit(1, $causeOf(error));
   }
-  return $isGenerator(r) ? $attemptGen(r, keep) : $attemptValue(r);
+  return $isGenerator(r) ? $captureGen(r) : $captured(r);
 }
 
-function* $attemptGen(gen, keep) {
+function* $captureGen(gen) {
   let value;
   try {
     value = yield* gen;
   } catch (error) {
-    return $attemptCaught(error, keep);
+    return $exit(1, $causeOf(error));
   }
-  return $attemptValue(value);
+  return $captured(value);
 }
 
-// While the fiber unwinds by an interruption, a defect (a release that failed on the way) is not caught either: it
-// stays the fiber's result (14.4).
-function $attemptCaught(error, keep) {
-  if ($isInterrupted(error) || $current?.isUnwinding()) throw error;
-  // The program goes on, so raising it again later is an ordinary defect.
-  if (error?.global && !keep) error.global = false;
-  return $exit(1, new $Cause($CAUSE_DIE, error));
-}
-
-function $attemptValue(value) {
+function $captured(value) {
   return value instanceof $Fail ? $exit(1, new $Cause($CAUSE_FAIL, value)) : $exit(0, value);
 }
 
@@ -1271,175 +341,46 @@ function $exit(tag, value) {
   return { $tag: tag, $0: value };
 }
 
-// ---- What the runtime written in Emela needs (`Rootstock.Kernel`) ----
-
-// `Owner`: the target of a wait. It may have code of its own (`$begin`), the body of a generator, which runs on a fiber
-// of its own, like the tasks started inside it. The code is stepped inside the call that gives it an input, not through
-// the queue, so a `next` whose body only yields returns without letting other fibers run.
-class $Owner {
-  constructor(name, std) {
-    // The fiber that made it, and the with that did, which its code is inside of.
-    this.maker = $current ?? $outside;
-    this.with = this.maker.inner;
-    this.label = name;
-    this.std = std;
-    // The fiber of its code, the waiter of the call it runs for, whether that call steps it right now, and what to
-    // call: the function of `$begin`, and when the code ended that of the release that waits for it.
-    this.fiber = null;
-    this.caller = null;
-    this.running = false;
-    this.changed = null;
-    this.closer = null;
-  }
-
-  // The code ended (the owner is the scope of its fiber). The tasks started inside it ended before.
-  childEnded() {
-    this.closer?.();
-    if (!this.running) this.changed();
-  }
-}
-
-export function $owner(name, std = false) {
-  return new $Owner(name, std);
-}
-
-// `Waiter`: `wake` continues the fiber that waits.
-export function $waiter() {
-  return { fiber: $current, wake: undefined };
-}
-
-// The wait counts in the withs around `owner` until the fiber is woken or interrupted (`$advance`).
-export function $wait(waiter, owner, op, leave) {
-  return new $FiberRequest((fiber, wake, wait) => {
-    waiter.wake = wake;
-    wait.onDrop = leave;
-    if (!$runsIn(fiber, owner)) $adopt(owner, fiber.root);
-    else if (!owner.running) {
-      // It counts once the calls that wait have had its value.
-      wait.counts = false;
-      const run = () => {
-        if (wait.live) {
-          wait.counts = true;
-          fiber.root.block(wait, 1);
-        }
-        owner.changed();
-      };
-      fiber.root.queue.push({ fiber, run });
-    }
-    return undefined;
-  }, op, owner);
-}
-
-export function $wake(waiter) {
-  waiter.wake("served", undefined);
-}
-
-export function $begin(owner, caller, run, changed) {
-  const root = caller.fiber.root;
-  owner.caller = caller;
-  owner.changed = changed;
-  owner.fiber = new $Fiber(root, owner);
-  root.count(owner.with, 1);
-  owner.running = true;
-  owner.fiber.begin(run);
-  owner.running = false;
-}
-
-export function $resume(owner, caller, stopped) {
-  owner.caller = caller;
-  $adopt(owner, caller.fiber.root);
-  if (stopped.wake === undefined) return;
-  // A scope around the code failed while it was stopped: the outermost one unwinds instead (`$Fiber#interrupt`).
-  let unwind = null;
-  for (let fiber = stopped.fiber; fiber !== null; fiber = fiber === owner.fiber ? null : $callerOf(fiber)) {
-    if (fiber.pending.length > 0 && fiber.holds === 0) unwind = fiber;
-  }
-  if (unwind !== null) {
-    unwind.unwindWait();
-    return;
-  }
-  const prev = $current;
-  $current = stopped.fiber;
-  owner.running = true;
-  try {
-    stopped.wake("next", undefined);
-  } finally {
-    owner.running = false;
-    $current = prev;
-  }
-}
-
-// How the code ends is discarded, except a defect, which is one of the releases that ran.
-export function* $close(owner) {
-  if (owner.fiber === null || owner.fiber.result !== undefined) return undefined;
-  const fiber = $current;
-  $adopt(owner, fiber.root);
-  fiber.holds++;
-  try {
-    yield new $FiberRequest((_, wake) => {
-      owner.closer = () => wake("next", undefined);
-      owner.fiber.interrupt(null);
-      return undefined;
-    }, undefined, owner, true);
-  } finally {
-    fiber.holds--;
-  }
-  const { ok, value } = owner.fiber.result;
-  if (!ok && !$isInterrupted(value)) throw value;
-  return undefined;
-}
-
-// The fiber that waits for what the code that `fiber` runs gives, and for which it runs, or null.
-function $callerOf(fiber) {
-  const owner = fiber.scope;
-  const caller = owner instanceof $Owner ? owner.caller.fiber : null;
-  return caller?.wait?.target === owner && !caller.wait.closing ? caller : null;
-}
-
-// Whether `fiber` runs the code of `owner`, or inside it.
-function $runsIn(fiber, owner) {
-  for (let s = fiber.scope; s !== null; s = (s instanceof $Owner ? s.maker : s.fiber).scope) if (s === owner) return true;
-  return false;
-}
-
-// The code of `owner` goes on in the run of the fiber that calls: a call in place has a run of its own (`$sync`).
-function $adopt(owner, root) {
-  const { fiber } = owner;
-  if (fiber !== null && fiber.root !== root) $move(fiber.root, root, (f) => $runsIn(f, owner));
-}
-
-// Whether `fiber` is stopped in the code of an owner, or waits for an owner whose code is (a `yield` to an outer
-// generator).
-function $isStopped(fiber) {
-  for (;;) {
-    const owner = fiber.wait?.target;
-    if (!(owner instanceof $Owner)) return false;
-    if ($runsIn(fiber, owner)) return true;
-    if (owner.fiber === null) return false;
-    fiber = owner.fiber;
-  }
-}
-
-// `CauseKind` (`Fail`, `Die`, in that order). How an interrupted fiber ended is kept as a third kind, which is never a
-// value of `CauseKind` (an interruption is not a cause, 11.6).
+// `CauseKind` (`Fail`, `Die`, in that order). An interruption is a third kind, which only the scheduler sees and which is
+// never a value of `CauseKind` (an interruption is not a cause, 11.6).
 const $CAUSE_FAIL = 0;
 const $CAUSE_DIE = 1;
 const $CAUSE_INTERRUPT = 2;
 const $causeKinds = [Object.freeze({ $tag: 0 }), Object.freeze({ $tag: 1 })];
 
-// Why a fiber did not end with a value (11.5). `value` is the `$Fail` of a Fail and the thrown exception of a Die.
+// Why code did not end with a value (11.5). `value` is the `$Fail` of a Fail and the thrown exception of the others.
 class $Cause {
   constructor(kind, value) {
     this.kind = kind;
     this.value = value;
   }
+}
 
-  // Adds a later failure `other` as a note to the display of this one (11.2).
-  note(other) {
-    const note = `note: another task also failed: ${$causeToString(other)}`;
-    if (this.kind === $CAUSE_FAIL) (this.value.notes ??= []).push(note);
-    else if (this.value instanceof Error) this.value.message += `\n${note}`;
-  }
+// The cause of the thrown `error`.
+function $causeOf(error) {
+  if ($isInterrupted(error)) return new $Cause($CAUSE_INTERRUPT, error);
+  return new $Cause($CAUSE_DIE, error instanceof Error ? error : $foreign(error));
+}
+
+export function $interruption() {
+  return new $Cause($CAUSE_INTERRUPT, new $Interrupted());
+}
+
+export function $isInterruption(c) {
+  return c.kind === $CAUSE_INTERRUPT;
+}
+
+// Adds a line to the display of the cause (11.2).
+export function $addNote(c, note) {
+  if (c.kind === $CAUSE_FAIL) (c.value.notes ??= []).push(note);
+  else c.value.message += `\n${note}`;
+}
+
+// What the scheduler notes about a cause stays with the thrown value.
+const $MARKS = Symbol("marks");
+
+export function $marks(c, make) {
+  return (c.value[$MARKS] ??= make());
 }
 
 export function $causeKind(c) {
@@ -1463,46 +404,34 @@ export function $causeRaise(c) {
 
 // Marks the start of a release that may suspend: the current fiber is not interrupted until `$unhold` (11.4).
 export function $hold() {
-  const fiber = $current;
-  if (fiber !== null) fiber.holds++;
-  return fiber;
+  $s.hold();
 }
 
 // The end of that release, of handler `name`. `thrown` is as in `$releaseDefect`.
-export function $unhold(fiber, thrown, name) {
-  $released(thrown, name);
-  if (fiber !== null) fiber.holds--;
+export function $unhold(thrown, name) {
+  $s.released($thrown(thrown), name);
 }
 
 // ---- Releasing handlers (spec 8.4, 8.6, 14.2, 14.4) ----
 
 // What a with ends with when the release of handler `name` threw `error` (a defect, or `$Interrupted` if a suspend
 // operation in it was dropped). `thrown` is what the body (and the releases inside it) threw, or undefined if it
-// ended with a value or an error, or was closed as interrupted.
+// ended with a value or an error.
 // If the body already ended in a defect, that first defect stays the result and the release's defect is added to
-// its message as a note. Otherwise the release's defect becomes the result (14.4).
-//
-// The same holds for the defect of an exhaustion, which the interruption `thrown` unwinds to: it is the first defect, and
-// the release's defect its note.
+// its message as a note. Otherwise the release's defect becomes the result (14.4). The scheduler decides it where the
+// program has one, for the defect of an exhaustion.
 export function $releaseDefect(thrown, error, name) {
-  if (name === $WITH_END) return $endExhausted(error.with, thrown);
-  const exhausted = $released(thrown, name);
-  const failed = !$isInterrupted(error);
-  if (thrown === undefined || $isInterrupted(thrown)) {
-    if (!failed) return error;
-    if (exhausted !== undefined) {
-      $noteRelease(exhausted.defect, name, $foreign(error));
-      return thrown;
-    }
-    if (error instanceof Error) {
-      // For an exhaustion that came before it (`$endExhausted`).
-      error.release ??= name;
-      error.after = $open().at(-1)?.at ?? error.after;
-    }
-    return error;
+  if ($s !== null) return $s.release_failed($thrown(thrown), $causeOf(error), name).value;
+  if (thrown === undefined || $isInterrupted(thrown)) return error;
+  if (!$isInterrupted(error)) {
+    thrown.message += `\nnote: the release of handler ${name} also failed: ${$foreign(error).message}`;
   }
-  if (thrown instanceof Error && failed) $noteRelease(thrown, name, error);
   return thrown;
+}
+
+// `Option[Cause]` of what the code inside a with threw.
+function $thrown(thrown) {
+  return thrown === undefined ? $None : { $tag: 0, $0: $causeOf(thrown) };
 }
 
 function $isInterrupted(x) {
@@ -1670,7 +599,7 @@ function $writeAll(fd, bytes) {
 
 // Writes `text` to standard output (`fd` 1) or standard error (`fd` 2).
 //
-// A write to a standard output whose reader has closed it (EPIPE) does not return: every fiber of every run is
+// A write to a standard output whose reader has closed it (EPIPE) does not return: every fiber of every launch is
 // interrupted (11.4), and the fiber that wrote unwinds as interrupted from here. The launcher then exits with 141
 // and writes nothing. A closed standard error discards the write, and the program goes on. Other errors of the
 // host (no descriptor at all) discard the write, as `console.log` does.
@@ -1691,11 +620,7 @@ export function $output(fd, text) {
       return;
     }
     $stdoutClosed = true;
-    for (const root of [...$roots]) {
-      for (const fiber of [...root.fibers]) {
-        if (fiber !== $current) fiber.interrupt(null);
-      }
-    }
+    for (const launch of [...$launches]) $s.interrupt_launch(launch);
     throw new $Interrupted();
   }
 }

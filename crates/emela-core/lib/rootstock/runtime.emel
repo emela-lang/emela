@@ -4,44 +4,10 @@
 
 import Rootstock.Kernel
 import Rootstock.Kernel.{Cell, Owner, Waiter, cell, read, write}
+import Rootstock.Line.{Line, line, push, shift}
 import Std.Cause
 import Std.Exit.{Exit, Failure, Success}
 import Std.Generator.{Done, Step, Yielded}
-
-# ---- Lines ----
-
-## Values in the order they were added: `front`, and then `back` in reverse. Adding and taking the
-## first cost constant time on average.
-type Line[A](front: Cell[List[A]], back: Cell[List[A]], size: Cell[Int])
-
-fn line[A]() -> Line[A] {
-  Line(front: cell([]), back: cell([]), size: cell(0))
-}
-
-## Adds `value` at the end.
-fn push[A](line: Line[A], value: A) -> () {
-  size = read(line.size)
-  write(line.size, size + 1)
-  if size == 0 { write(line.front, [value]) } else { write(line.back, [value, ..read(line.back)]) }
-}
-
-## Takes the first value out. `front` is empty only when the line is.
-fn shift[A](line: Line[A]) -> Option[A] {
-  read(line.front) match {
-    [] -> None
-    [first, ..rest] -> {
-      write(line.size, read(line.size) - 1)
-      rest match {
-        [] -> {
-          write(line.front, read(line.back).reverse())
-          write(line.back, [])
-        }
-        _ -> write(line.front, rest)
-      }
-      Some(first)
-    }
-  }
-}
 
 # ---- Waiting ----
 

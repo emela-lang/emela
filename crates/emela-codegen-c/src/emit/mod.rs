@@ -1506,6 +1506,7 @@ impl<'m> Emitter<'m> {
             FiberOp::Begin => cx.w.stmt(&call("em_fiber_begin_code", &a[..4])),
             FiberOp::Resume => cx.w.stmt(&call("em_fiber_resume_code", &a[..3])),
             FiberOp::Close => cx.w.stmt(&call("em_fiber_close_code", &a[..1])),
+            FiberOp::Kernel(op) => unreachable!("this target has its own scheduler: {op:?}"),
         }
     }
 

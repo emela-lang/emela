@@ -36,12 +36,16 @@ use emela_resolve::hir::{DefId, DefModule, Item};
 
 use super::Lowerer;
 use crate::ir::{
-    Arm, Callee, CtorRef, EffectId, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type, TypeId,
+    Arm, Callee, CtorRef, EffectId, EnumId, Expr, FiberOp, FnType, Lit, Local, OpDef, Pat, Type,
+    TypeId,
 };
 
 /// The name of the operation that returns the runtime object (`Lowerer::cell_op`). It cannot
 /// be the name of an operation written in source.
 const CELL_OP: &str = "$cell";
+
+/// The module of the objects of the built-in handlers.
+const RUNTIME: &str = "Rootstock.Runtime";
 
 /// The built-in handlers.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -108,9 +112,9 @@ impl Lowerer<'_> {
             "<yield>" => "Yields",
             _ => return None,
         };
-        let object = self.runtime_defs(name);
-        let object = object.filter_map(|def| self.enums.get(def)).next();
-        let object = *object.unwrap_or_else(|| panic!("no type {name} in Rootstock.Runtime"));
+        let (_, object) = self
+            .bundled_type(RUNTIME, name)
+            .unwrap_or_else(|| panic!("no type {name} in {RUNTIME}"));
         let ty = self.module.enum_type(object, args.to_vec());
         Some(OpDef::new(CELL_OP, Vec::new(), ty))
     }
@@ -141,9 +145,14 @@ impl Lowerer<'_> {
             Builtin::Generator => "generator",
             Builtin::Yield => return None,
         };
-        let owner = Expr::Fiber {
-            op: FiberOp::Owner { std },
-            args: vec![Expr::Lit(Lit::String(shown))],
+        let shown = Expr::Lit(Lit::String(shown));
+        let owner = if self.scheduled {
+            self.scheduler_call("owner", Vec::new(), vec![shown, Expr::Lit(Lit::Bool(std))])
+        } else {
+            Expr::Fiber {
+                op: FiberOp::Owner { std },
+                args: vec![shown],
+            }
         };
         let args = std::iter::once(owner).chain(args).collect();
         Some(Expr::Let {
@@ -153,21 +162,27 @@ impl Lowerer<'_> {
         })
     }
 
-    /// The definitions `name` of `Rootstock.Runtime`: a type and its constructor share one.
-    fn runtime_defs(&self, name: &str) -> impl Iterator<Item = DefId> {
+    /// The definitions `name` of the bundled module `module`: a type and its constructor share one.
+    pub(super) fn bundled_defs(&self, module: &str, name: &str) -> impl Iterator<Item = DefId> {
         self.hir.defs.iter().filter_map(move |(def, data)| {
             let here = data.name == name
                 && matches!(&data.module, DefModule::Source(m)
-                    if self.modules[*m].name.to_string() == "Rootstock.Runtime");
+                    if self.modules[*m].name.to_string() == module);
             here.then_some(def)
         })
+    }
+
+    /// The type `name` of the bundled module `module`, with its enum.
+    pub(super) fn bundled_type(&self, module: &str, name: &str) -> Option<(DefId, EnumId)> {
+        self.bundled_defs(module, name)
+            .find_map(|def| Some((def, *self.enums.get(def)?)))
     }
 
     /// A call of the function `name` of `Rootstock.Runtime`, whose type parameters are those of
     /// the runtime object of type `cell_ty`.
     pub(super) fn runtime_call(&mut self, name: &str, cell_ty: TypeId, args: Vec<Expr>) -> Expr {
-        let def = self.runtime_defs(name).next();
-        let def = def.unwrap_or_else(|| panic!("no fn {name} in Rootstock.Runtime"));
+        let def = self.bundled_defs(RUNTIME, name).next();
+        let def = def.unwrap_or_else(|| panic!("no fn {name} in {RUNTIME}"));
         let f = self.fn_id(def, 0);
         let ty_args = match self.module.ty(cell_ty) {
             Type::Enum(_, args) => args.clone(),
@@ -396,40 +411,12 @@ impl Lowerer<'_> {
                 }
             }
             (Builtin::Generator, "next") => {
-                let exit = self.exit_enum()?;
                 let Type::Enum(_, cell_args) = self.module.ty(cell_ty) else {
                     return None;
                 };
-                let exit_args = [op.ret, *cell_args.get(3)?];
-                let failure = CtorRef {
-                    enum_id: exit,
-                    variant: 1,
-                };
-                let cause_ty = *self.module.variant(failure).tys.first()?;
-                let cause_ty = self.module.types.subst(cause_ty, &exit_args);
-                let step = self.module.local("step", op.ret);
-                let cause = self.module.local("cause", cause_ty);
-                let arm = |variant, x, body| Arm {
-                    pat: Pat::Ctor {
-                        ctor: CtorRef {
-                            enum_id: exit,
-                            variant,
-                        },
-                        fields: vec![Pat::Bind(x)],
-                    },
-                    guard: None,
-                    body,
-                };
-                // Raised here, since only the call knows whether the generator may fail: the type of
-                // the runtime object leaves its errors out.
-                let raise = Expr::Fiber {
-                    op: FiberOp::CauseRaise { fails: op.fails },
-                    args: vec![Expr::Var(cause)],
-                };
-                Expr::Match {
-                    scrutinee: Box::new(self.runtime_call("next", cell_ty, vec![c(), p(0)])),
-                    arms: vec![arm(0, step, Expr::Var(step)), arm(1, cause, raise)],
-                }
+                let errors = *cell_args.get(3)?;
+                let next = self.runtime_call("next", cell_ty, vec![c(), p(0)]);
+                self.raise_exit(next, op.ret, errors, op.fails)?
             }
             (Builtin::Yield, "yield") => self.runtime_call("yield_value", cell_ty, vec![c(), p(0)]),
             _ => return None,

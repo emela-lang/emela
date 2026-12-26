@@ -8,6 +8,7 @@ mod effects;
 mod errors;
 mod release;
 mod run;
+mod scheduled;
 mod suspend;
 mod task;
 

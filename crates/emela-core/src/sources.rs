@@ -39,6 +39,11 @@ const SOURCES: &[(&str, &str)] = &[
         "Rootstock.Kernel",
         include_str!("../lib/rootstock/kernel.emel"),
     ),
+    ("Rootstock.Line", include_str!("../lib/rootstock/line.emel")),
+    (
+        "Rootstock.Scheduler",
+        include_str!("../lib/rootstock/scheduler.emel"),
+    ),
     (
         "Rootstock.Runtime",
         include_str!("../lib/rootstock/runtime.emel"),
@@ -240,6 +245,21 @@ mod tests {
         ("Rootstock.Kernel", "resume"),
         ("Rootstock.Kernel", "close"),
         ("Rootstock.Kernel", "attempt"),
+        ("Rootstock.Kernel", "code"),
+        ("Rootstock.Kernel", "run_code"),
+        ("Rootstock.Kernel", "stop"),
+        ("Rootstock.Kernel", "launch"),
+        ("Rootstock.Kernel", "enter"),
+        ("Rootstock.Kernel", "capture"),
+        ("Rootstock.Kernel", "raise"),
+        ("Rootstock.Kernel", "interruption"),
+        ("Rootstock.Kernel", "is_interruption"),
+        ("Rootstock.Kernel", "recast"),
+        ("Rootstock.Kernel", "add_note"),
+        ("Rootstock.Kernel", "marks"),
+        ("Rootstock.Kernel", "when_done"),
+        ("Rootstock.Kernel", "cancel"),
+        ("Rootstock.Kernel", "later"),
     ];
 
     /// Every row is declared exactly once, with the table's parameter and return types and number

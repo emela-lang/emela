@@ -630,6 +630,103 @@ await m.late_boom(0).catch((e) => console.log(e.name, e.message));
     );
 }
 
+/// `dbg` of a value of the runtime shows nothing of what it is made of.
+#[test]
+fn dbg_hides_the_values_of_the_runtime() {
+    let main = r#"import Std.Queue.{Queue}
+import Std.Semaphore.{Semaphore}
+import Std.Task.{Tasks}
+
+fn main() {
+  with tasks = Tasks, queue = Queue[Int](1), permits = Semaphore(1) {
+    task = tasks.start(|| 1)
+    dbg(task)
+    dbg(Some([task]))
+    dbg(queue)
+    dbg(permits)
+    ()
+  }
+}
+"#;
+    let output = run_source("dbg-runtime-values", main);
+    assert_eq!(
+        (output.code, text(&output.stderr)),
+        (0, "undefined\nSome([])\n<queue>\n<semaphore>\n")
+    );
+}
+
+/// Every call of an exported fn is a launch with a state of its own: the tasks, the waits and the
+/// exhaustion of one call do not touch another that is waiting for the host.
+#[test]
+fn js_exports_run_side_by_side() {
+    let main = r##"import Std.Clock.{Clock, SystemClock}
+import Std.Exit.{Exit, Failure, Success}
+import Std.Cause
+import Std.Queue.{Queue}
+import Std.Task.{Tasks}
+
+@external(js, "console.log")
+pure fn print(s: String) -> ()
+
+@export(js, "twice")
+fn twice(name: String, ms: Int) -> Int {
+  with SystemClock, tasks = Tasks {
+    slept = tasks.start(|| {
+      (use Clock).sleep(ms)
+      print("#{name} slept")
+      ms
+    })
+    slept.join() * 2
+  }
+}
+
+@export(js, "stuck")
+fn stuck(name: String) -> String {
+  with queue = Queue[Int](1) {
+    Exit.attempt(|| {
+      with inner = Queue[Int](1) { inner.take() escape { _ -> 0 } }
+    }) match {
+      Success(_) -> "took"
+      Failure(c) -> {
+        queue.try_offer(1) escape { _ -> False }
+        "#{name}: #{Cause.to_string(c)}"
+      }
+    }
+  }
+}
+
+fn main() { () }
+"##;
+    let sources = [("app/Pome.toml", ""), ("app/src/main.emel", main)];
+    let fs = MemoryFiles::new(sources.iter().copied());
+    let input = Input::resolve(&fs, Path::new("app")).unwrap();
+    let dir = out_dir("js-exports-side-by-side");
+    let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
+    assert!(entry.is_some(), "{:?}", analysis.diagnostics);
+    // `stuck` is exhausted while `twice` waits for its timers, and `b` ends before `a`.
+    let harness = r#"import * as m from "./main.mjs";
+const a = m.twice("a", 40);
+const b = m.twice("b", 5);
+console.log(await m.stuck("c"));
+console.log(await b);
+console.log(await Promise.all([a, m.twice("d", 5)]));
+"#;
+    std::fs::write(dir.join("harness.mjs"), harness).unwrap();
+    let out = std::process::Command::new("node")
+        .arg("harness.mjs")
+        .current_dir(&dir)
+        .output()
+        .expect("cannot start node");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        (text(&out.stdout), text(&out.stderr)),
+        (
+            "c: defect: deadlock\nnote: the body waits in `take` of `inner`\nb slept\n10\nd slept\na slept\n[ 80, 10 ]\n",
+            ""
+        )
+    );
+}
+
 /// `[target.js.value]`, `[ext.boundary]`: a Bytes crosses as a `Uint8Array`. One from JS (a return
 /// value, a value a suspend fn resolves to, an argument of a callback or of an exported fn) is
 /// copied, only the bytes its view shows; a subclass (`Buffer`) is accepted, and any other value,

@@ -9,6 +9,8 @@ use emela_codegen_js::{Options, RUNTIME, RUNTIME_FILE, RuntimeMode, emit_module}
 use emela_core::build::*;
 use emela_core::*;
 
+use crate::scheduled;
+
 /// Checks that the hand-built IR is well typed (`emela_core::verify`).
 fn assert_well_typed(m: &Module) {
     if let Err(errors) = verify(m) {
@@ -77,6 +79,10 @@ sync = false;
 fn run(name: &str, mut m: Module) -> String {
     tail::loopify(&mut m);
     assert_well_typed(&m);
+    let scheduled = m.scheduler.is_some();
+    if scheduled {
+        m = scheduled::reached(&m);
+    }
     let js = emit_module(
         &m,
         &Options {
@@ -97,7 +103,8 @@ fn run(name: &str, mut m: Module) -> String {
         .expect("cannot start node");
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(stderr.is_empty(), "node failed:\n{stderr}\n{js}");
-    insta::assert_snapshot!(name, js);
+    let shown = if scheduled { scheduled::own(&js) } else { js };
+    insta::assert_snapshot!(name, shown);
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -475,7 +482,7 @@ fn the_first_defect_wins_and_later_ones_are_noted() {
 #[test]
 fn releases_run_after_a_wait() {
     // Even if the body suspends, release runs after the body ends.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let js_clock = js_clock(&mut m, clock);
@@ -498,7 +505,7 @@ fn releases_run_after_a_wait() {
 fn dropped_continuations_release_from_the_inside() {
     // A main whose wait never ends runs the releases of open `with`s from the inside out, then
     // ends with the defect. The inner `with` is inside the generator behind `yield*`.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
@@ -535,7 +542,7 @@ fn immediate_contexts_release_when_dropped() {
     // the spot, running releases. The `with` (B) inside the generator driven by `$sync` leaves via
     // `gen.return()`, and the `with` (A) in main leaves via the `$Interrupted` exception
     // (spec 14.5).
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);
@@ -582,7 +589,7 @@ fn releases_may_suspend() {
              async defect: the host will not complete `never`\nnote: a task waits for `never`\n",
         ),
     ] {
-        let mut m = Module::new();
+        let mut m = scheduled::module();
         let k = Kit::new(&mut m);
         let clock = clock(&mut m);
         let js_clock = js_clock(&mut m, clock);
@@ -617,7 +624,7 @@ fn releases_may_suspend() {
 #[test]
 fn a_release_defect_while_unwinding_is_a_note() {
     // A release defect while a defect unwinds is a note of it. The remaining releases still run.
-    let mut m = Module::new();
+    let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let clock = clock(&mut m);
     let never = never_clock(&mut m, clock);

@@ -1,0 +1,71 @@
+---
+source: crates/emela-driver/tests/check/rootstock.rs
+expression: shown
+---
+## tasks =
+
+```emela
+tasks: use Tasks[{}, {}]
+capabilities: tasks
+```
+
+## queue =
+
+```emela
+queue: use Queue[Int]
+capabilities: queue
+```
+
+## permits =
+
+```emela
+permits: use Semaphore
+capabilities: permits
+```
+
+## task =
+
+```emela
+task: Task[Int]
+capabilities: tasks
+```
+
+## start
+
+```emela
+fn(fn() -> Int fails {} uses { Tasks[{}, {}] }) -> Task[Int] uses { tasks }
+capabilities: tasks
+```
+
+---
+
+Starts `f` as a task. The task starts running the next time the starting task suspends. `f`
+may use the capability itself, to start and to join siblings.
+
+## join
+
+```emela
+fn(Task[Int]) -> Int uses { tasks }
+capabilities: tasks
+```
+
+## try_offer
+
+```emela
+fn(Int) -> Bool uses { queue }
+```
+
+---
+
+Adds `value` and returns True if the queue is neither full nor closed. Otherwise returns
+False and adds nothing. Does not suspend.
+
+## available
+
+```emela
+fn() -> Int uses { permits }
+```
+
+---
+
+The number of permits that no task holds. Does not suspend.

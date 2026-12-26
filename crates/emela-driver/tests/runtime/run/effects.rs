@@ -545,12 +545,12 @@ fn main() {
     insta::assert_snapshot!(text(&output.stdout));
 }
 
-use crate::runtime::suspend;
+use crate::runtime::{scheduled, suspend};
 
 #[test]
 fn suspended_main_waits_for_promises() {
     // A suspended main waits on the event loop, resumes and finishes.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let resolve = suspend::resolve(&mut m);
     suspend::main(
         &mut m,
@@ -566,7 +566,7 @@ fn suspended_main_waits_for_promises() {
             )],
         ),
     );
-    let output = run_ir("suspend-promise", m);
+    let output = run_ir("suspend-promise", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (0, "", "42\n")
@@ -576,7 +576,7 @@ fn suspended_main_waits_for_promises() {
 #[test]
 fn a_wait_that_never_ends_is_a_defect() {
     // A main whose wait the host never completes ends with a defect and exit code 101.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let (never, wait) = suspend::never(&mut m);
     let h = m.local("h", Type::Handler(wait));
     suspend::main(
@@ -587,7 +587,7 @@ fn a_wait_that_never_ends_is_a_defect() {
             body: Box::new(suspend::forever(wait, h)),
         },
     );
-    let output = run_ir("suspend-interrupted", m);
+    let output = run_ir("suspend-interrupted", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (
@@ -602,7 +602,7 @@ fn a_wait_that_never_ends_is_a_defect() {
 fn exhausted_main_releases_before_the_defect() {
     // A main unwound while suspended also runs the releases of open `with`s, then ends with the
     // defect of the exhaustion.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let (never, wait) = suspend::never(&mut m);
     let log = suspend::log(&mut m);
     let (h, r) = (
@@ -618,7 +618,7 @@ fn exhausted_main_releases_before_the_defect() {
             body: Box::new(suspend::forever(wait, h)),
         },
     );
-    let output = run_ir("release-interrupted", m);
+    let output = run_ir("release-interrupted", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (
@@ -633,7 +633,7 @@ fn exhausted_main_releases_before_the_defect() {
 fn defects_after_resuming_and_in_callbacks() {
     // A defect after resuming and a defect inside a host callback both end as defects
     // (spec 7.5).
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let resolve = suspend::resolve(&mut m);
     let x = m.local("_", TypeId::INT);
     suspend::main(
@@ -645,14 +645,14 @@ fn defects_after_resuming_and_in_callbacks() {
             builtin(Builtin::Panic, vec![string("after")]),
         ),
     );
-    let output = run_ir("suspend-defect", m);
+    let output = run_ir("suspend-defect", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stderr)),
         (DEFECT_EXIT_CODE, "defect: after\n")
     );
 
     // main stays suspended while a setTimeout callback panics. This is not `interrupted`.
-    let mut m = emela_core::Module::new();
+    let mut m = scheduled::module();
     let set_timeout = suspend::set_timeout(&mut m);
     let (never, wait) = suspend::never(&mut m);
     let callback = m.fn_type(vec![], TypeId::UNIT);
@@ -682,7 +682,7 @@ fn defects_after_resuming_and_in_callbacks() {
             )),
         },
     );
-    let output = run_ir("suspend-callback-defect", m);
+    let output = run_ir("suspend-callback-defect", scheduled::reached(&m));
     assert_eq!(
         (output.code, text(&output.stderr)),
         (DEFECT_EXIT_CODE, "defect: late\n")

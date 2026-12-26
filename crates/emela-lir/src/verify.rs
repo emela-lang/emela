@@ -1233,6 +1233,7 @@ impl Checker<'_> {
                     | FiberOp::Begin
                     | FiberOp::Resume
                     | FiberOp::Close => Expect::Exactly(Repr::Void),
+                    FiberOp::Kernel(_) => Expect::Unknown,
                     FiberOp::Scope { .. } | FiberOp::Join => Expect::Unknown,
                 }
             }
