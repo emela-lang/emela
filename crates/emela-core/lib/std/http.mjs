@@ -4,8 +4,9 @@
 // Lists cannot cross the boundary, so the request is built by `newRequest` and `withHeader`, and
 // the response headers are read one by one by index.
 //
-// The content-type is left to fetch, which sends `text/plain;charset=UTF-8` for a string body. The
-// body is decoded with the default `ignoreBOM: false`, so a leading BOM is dropped.
+// A request with a body and no content-type gets `text/plain;charset=UTF-8` here: Node's fetch adds
+// it for a string body, Bun's (as of 1.4.4) does not. The body of a response is decoded with the
+// default `ignoreBOM: false`, so a leading BOM is dropped.
 
 const RESPONSE = 0;
 const INVALID_URL = 1;
@@ -36,10 +37,13 @@ export async function send(req, signal) {
   }
   // GET and HEAD cannot have a body in fetch; an empty body is sent as no body.
   const body = req.body === "" && (req.method === "GET" || req.method === "HEAD") ? undefined : req.body;
+  const headers = body === undefined || req.headers.some(([name]) => name.toLowerCase() === "content-type")
+    ? req.headers
+    : [...req.headers, ["content-type", "text/plain;charset=UTF-8"]];
   let res;
   let bytes;
   try {
-    res = await fetch(url, { method: req.method, headers: req.headers, body, redirect: "follow", signal });
+    res = await fetch(url, { method: req.method, headers, body, redirect: "follow", signal });
     bytes = await res.arrayBuffer();
   } catch (e) {
     return failure(CONNECTION_FAILED, describe(e));

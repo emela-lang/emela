@@ -12,6 +12,10 @@
 と、Windows 向けの zip `emela-<tag>-x86_64-pc-windows-msvc.zip`（中身は `emela.exe`）。
 `install.sh` は tarball の名前を引く。Windows 向けのインストーラはまだない。
 
+Release には、配布物の SHA-256 を並べた `SHA256SUMS` も載せる。`install.sh` は展開の前に照合し、
+合わないときと `SHA256SUMS` がないときは入れずに止まる。`SHA256SUMS` のない v0.29.2 以前だけは、
+警告を出して検証せずに入れる。
+
 VSCode 拡張（`editors/vscode`）は別に出す。下の「VSCode 拡張」を見る。
 
 ## 正式版（release-plz）
@@ -46,7 +50,7 @@ GITHUB_TOKEN で開いた PR では CI が動かず、merge queue に入れな�
    1. release-plz が `vX.Y.Z` タグを打ち、下書きの GitHub Release を作る
       （タグを打つのは `emela-cli` パッケージだけ）。
    2. `build` が Linux と macOS で tarball を、Windows で zip を作り、Release に載せる。
-   3. `publish-release` が下書きを公開する。
+   3. `publish-release` が `SHA256SUMS` を載せ、下書きを公開する。
    4. `pin-nix` が tarball の hash を `nix/versions.json` に書く PR を開き、merge queue に入れる。
       これが main に入ると、flake の `emela` がその版を取ってくる。手で pin し直すときは `nix/pin.sh vX.Y.Z`。
 
@@ -90,7 +94,7 @@ v0.29.0 までは `feat:` でも minor を上げていた。それより後は�
    Windows（`x86_64-pc-windows-msvc`）で `cargo build --release --bin emela` を走らせ、
    tarball（Windows は zip）に固める。
 3. GitHub Release を prerelease として作り（本文は `--generate-notes`）、
-   2つの tarball と zip を載せる。同じタグの Release が既にあれば tarball を差し替える。
+   2つの tarball と zip、`SHA256SUMS` を載せる。同じタグの Release が既にあれば差し替える。
 
 `nix/versions.json` には載せない（正式版だけ）。
 

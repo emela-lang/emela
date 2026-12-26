@@ -46,22 +46,22 @@ fn show[A, E](e: Exit[A, E]) -> String {
 fn main() -> () uses { Async } {
   with Ticks {
     caught = Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| {
           spin(1000)
           fail Boom
         })
-        tasks.start(|| with Res { spin(100000) })
+        tasks.start(|| with Res() { spin(100000) })
         spin(100000)
       }
     })
     print(show(caught))
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       tasks.start(|| {
         spin(1000)
         panic("first")
       })
-      tasks.start(|| with Res { spin(100000) })
+      tasks.start(|| with Res() { spin(100000) })
       spin(100000)
     }
   }

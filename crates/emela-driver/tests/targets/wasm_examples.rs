@@ -112,6 +112,7 @@ fn run_on(path: &Path, target: Target, name: &str) -> Result<Outcome, Box<Analys
             code,
             stdout,
             stderr,
+            ..
         }) if !analysis.has_errors() => Ok((
             code,
             String::from_utf8_lossy(&stdout).into_owned(),

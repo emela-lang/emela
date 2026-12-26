@@ -1,0 +1,113 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/effects.rs
+expression: "render(&analysis.diagnostics, &analysis.sources, false)"
+---
+warning[W4101]: opening `FakeKv` without parentheses is deprecated
+    ╭─[ main.emel:44:3 ]
+    │
+ 44 │   FakeKv
+    │   ───┬──  
+    │      ╰──── 
+────╯
+   = help: write `FakeKv()`
+
+warning[W4101]: opening `AppBase` without parentheses is deprecated
+    ╭─[ main.emel:54:8 ]
+    │
+ 54 │   with AppBase { () }
+    │        ───┬───  
+    │           ╰───── 
+────╯
+   = help: write `AppBase()`
+
+warning[W4101]: opening `Files.Scratch` without parentheses is deprecated
+    ╭─[ main.emel:55:14 ]
+    │
+ 55 │   with Disk, Files.Scratch { () }
+    │              ──────┬──────  
+    │                    ╰──────── 
+────╯
+   = help: write `Files.Scratch()`
+
+warning[W4101]: opening `Cell` without parentheses is deprecated
+    ╭─[ main.emel:56:8 ]
+    │
+ 56 │   with Cell[Int] { () }
+    │        ──┬─  
+    │          ╰─── 
+────╯
+   = help: write `Cell()`
+
+warning[W4101]: opening `Group` without parentheses is deprecated
+    ╭─[ main.emel:57:16 ]
+    │
+ 57 │   with tasks = Task.Group { () }
+    │                ─────┬────  
+    │                     ╰────── 
+────╯
+   = help: write `Group()`
+
+warning[W4101]: opening `FakeKv` without parentheses is deprecated
+    ╭─[ main.emel:58:17 ]
+    │
+ 58 │   with Cache by FakeKv { cached() }
+    │                 ───┬──  
+    │                    ╰──── 
+────╯
+   = help: write `FakeKv()`
+
+error[E4104]: handler `FakeKv` takes no arguments
+    ╭─[ main.emel:59:14 ]
+    │
+ 59 │   with FakeKv(1) { () }
+    │              ─┬─  
+    │               ╰─── 
+────╯
+   = help: write `FakeKv()`
+
+error[E4104]: layer `AppBase` takes no arguments
+    ╭─[ main.emel:60:15 ]
+    │
+ 60 │   with AppBase(1) { () }
+    │               ─┬─  
+    │                ╰─── 
+────╯
+   = help: write `AppBase()`
+
+error[E4104]: handler `EchoKv` takes no arguments
+    ╭─[ main.emel:61:14 ]
+    │
+ 61 │   with EchoKv() { () }
+    │              ─┬  
+    │               ╰── 
+────╯
+   = help: write `EchoKv` without parentheses
+
+error[E4104]: effect `Kv` takes no arguments
+    ╭─[ main.emel:62:27 ]
+    │
+ 62 │   with EchoKv, Cache by Kv() { cached() }
+    │                           ─┬  
+    │                            ╰── 
+────╯
+   = help: write `Kv` without parentheses
+
+error[E4104]: label `Cache` takes no arguments
+    ╭─[ main.emel:63:21 ]
+    │
+ 63 │   with EchoKv, Cache() by Kv { cached() }
+    │                     ─┬  
+    │                      ╰── 
+────╯
+   = help: write `Cache` without parentheses
+
+error[E4104]: handler `RemoteKv` needs arguments for its `init`
+    ╭─[ main.emel:64:8 ]
+    │
+ 64 │   with RemoteKv { () }
+    │        ────┬───  
+    │            ╰───── 
+────╯
+   = help: write `RemoteKv(url: ...)`
+
+6 errors, 6 warnings

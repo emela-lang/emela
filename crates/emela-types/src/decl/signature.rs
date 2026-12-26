@@ -12,6 +12,7 @@ use emela_resolve::hir::{
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
 
+use crate::decl::layer::item_as_opened;
 use crate::decl::lower::{
     FieldCaps, Hidden, Omitted, Scope, TyTable, effect_params, has_omitted_fails, has_omitted_uses,
     immediate_bounds, is_immediate_effect, is_intrinsic_effect, prelude_bounds, ty_params,
@@ -236,6 +237,7 @@ impl Signatures {
                                 span: program.defs[def].span,
                                 kind: DiagnosticKind::HandlerOfLabel {
                                     handler: program.defs[def].name.clone(),
+                                    item: item_as_opened(program, def, &program.defs[def].name),
                                     label: program.defs[effect].name.clone(),
                                     base: label_base_name(program, effect),
                                     owner: None,
@@ -1086,6 +1088,8 @@ fn member_signature(
                 span: Some(effect_ref.span),
                 kind: DiagnosticKind::HandlerOfLabel {
                     handler: member_name.clone(),
+                    // `[diag.list]` shows the member with arguments, whether or not it takes any.
+                    item: SmolStr::new(format!("{owner_name}.{member_name}(...)")),
                     label: program.defs[f].name.clone(),
                     base: label_base_name(program, f),
                     owner: Some(owner_name.clone()),

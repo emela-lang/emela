@@ -748,7 +748,7 @@ impl Builder<'_> {
                     ins.i64_ge_u();
                 }
             },
-            PrimTy::I32 => match op {
+            PrimTy::I32 | PrimTy::Pos => match op {
                 Add => {
                     ins.i32_add();
                 }

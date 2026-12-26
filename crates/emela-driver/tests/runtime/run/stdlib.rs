@@ -46,17 +46,19 @@ fn main() {
     assert!(ints.len() > 1, "all 100 values are the same");
 }
 
-/// Writes a script that sets environment variables and then starts node, returning its path.
+/// Writes a script that sets environment variables and then starts the JS host, returning its path.
 /// Calling `std::env::set_var` inside a test would race with parallel tests, so the variables
-/// are passed to node only.
+/// are passed to the JS host only.
 #[cfg(unix)]
-fn node_with_env(name: &str, exports: &str) -> PathBuf {
+fn js_host_with_env(name: &str, exports: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
-    let dir = out_dir(&format!("{name}-node"));
+    let dir = out_dir(&format!("{name}-js-host"));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("node");
-    std::fs::write(&path, format!("#!/bin/sh\n{exports}\nexec node \"$@\"\n")).unwrap();
+    let path = dir.join("js-host");
+    let host = emela_driver::js_host_program();
+    let script = format!("#!/bin/sh\n{exports}\nexec '{}' \"$@\"\n", host.display());
+    std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
@@ -67,7 +69,7 @@ fn env_runs_through_handlers() {
     // The bundled Env is provided by its System handler (spec 15.2). An empty value is
     // distinguished from an unset one. The second half reads other values just by swapping the
     // handler (dependency injection, spec chapter 13).
-    let node = node_with_env(
+    let js_host = js_host_with_env(
         "env",
         "export EMELA_TEST_SET=hello EMELA_TEST_EMPTY=\nunset EMELA_TEST_UNSET",
     );
@@ -100,9 +102,9 @@ fn main() {
 }
 "##,
         &mut Lower::default(),
-        node.clone(),
+        js_host.clone(),
     );
-    let _ = std::fs::remove_dir_all(node.parent().unwrap());
+    let _ = std::fs::remove_dir_all(js_host.parent().unwrap());
     assert_eq!(
         (output.code, text(&output.stdout), text(&output.stderr)),
         (
@@ -469,14 +471,14 @@ import Std.Instant
 import Std.State.{State}
 
 fn main() {
-  with Platform {
+  with Platform() {
     now = Instant.to_unix_milliseconds((use Clock).now())
     (use Console).print_line("now > 0: #{now > Int64.from_int(0)}")
   }
   start = Instant.from_unix_milliseconds(Int64.from_int(5))
-  (_, end) = State.run(start, || with Platform, TestClock { (use Clock).sleep(10) })
-  (_, lines) = State.run([], || with Platform, TestConsole { (use Console).print_line("x") })
-  with Platform {
+  (_, end) = State.run(start, || with Platform(), TestClock { (use Clock).sleep(10) })
+  (_, lines) = State.run([], || with Platform(), TestConsole { (use Console).print_line("x") })
+  with Platform() {
     (use Console).print_line("#{Instant.to_unix_milliseconds(end)} #{lines}")
   }
 }
@@ -703,8 +705,9 @@ fn system_http_talks_to_a_local_server() {
     // Points the bundled SystemHttp (fetch, spec 15.2) at the local server; nothing leaves the
     // machine. Response headers are lowercased and sorted by name, same-named headers are joined
     // with `, `, and set-cookie stays separate. date and others change every time, so only chosen
-    // names are checked. 4xx is not a failure. Redirects are followed. Connection failure messages
-    // vary across Node versions, so only the cause code on a refused connection is checked.
+    // names are checked. A body without a content-type gets the default one, on every JS host. 4xx is
+    // not a failure. Redirects are followed. Connection failure messages vary across JS hosts and
+    // their versions, so only the cause code on a refused connection is checked.
     let server = LocalServer::start("http-system");
     let base = format!("http://127.0.0.1:{}", server.port);
     let closed = format!("http://127.0.0.1:{}/", server.closed_port);
@@ -735,10 +738,11 @@ fn attempt(req: Request) -> String uses { Http } {
 
 fn main() {
   base = "BASE"
-  with Platform {
+  with Platform() {
     c = use Console
     c.print_line(attempt(Request.new(Get, "#{base}/echo")))
     c.print_line(attempt(Request(body: "東京", ..Request.new(Post, "#{base}/echo")) |> Request.add_header("X-One", "1")))
+    c.print_line(attempt(Request(body: "{}", ..Request.new(Post, "#{base}/echo")) |> Request.add_header("Content-Type", "application/json")))
     c.print_line(attempt(Request.new(Head, "#{base}/echo")))
     c.print_line(attempt(Request.new(Get, "#{base}/redirect")))
     c.print_line(attempt(Request.new(Get, "#{base}/missing")))
@@ -762,6 +766,7 @@ fn main() {
             format!(
                 "200 {echo} GET - - \n\
                  200 {echo} POST text/plain;charset=UTF-8 1 東京\n\
+                 200 {echo} POST application/json - {{}}\n\
                  200 {echo} \n\
                  200 {echo} GET - - \n\
                  404 [] not found 東\n\

@@ -1,0 +1,13 @@
+---
+source: crates/emela-types/tests/effects/item_parens.rs
+expression: "diagnostics(BUILTIN, src)"
+---
+`(1)` UnexpectedInitArgs { name: "WithInit", kind: "handler", parens: true }
+`(1)` UnexpectedInitArgs { name: "App", kind: "layer", parens: true }
+`(1)` UnexpectedInitArgs { name: "Plain", kind: "handler", parens: false }
+`()` UnexpectedInitArgs { name: "Log", kind: "effect", parens: false }
+`()` UnexpectedInitArgs { name: "Audit", kind: "label", parens: false }
+`()` UnexpectedInitArgs { name: "Audit", kind: "label", parens: false }
+`Remote` MissingInitArgs { handler: "Remote", params: ["url"] }
+`Live` MissingLayerArgs { layer: "Live", params: ["url"] }
+`Remote` MissingInitArgs { handler: "Remote", params: ["url"] }

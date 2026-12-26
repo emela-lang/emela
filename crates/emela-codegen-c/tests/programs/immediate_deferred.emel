@@ -8,14 +8,14 @@ import Std.Deferred.{Deferred}
 fn print(s: String) -> () uses {}
 
 fn get() -> Int {
-  with d = Deferred {
+  with d = Deferred() {
     _ = d.complete(2)
     d.await()
   }
 }
 
 fn main() {
-  with d = Deferred {
+  with d = Deferred() {
     _ = d.complete(1)
     print("main #{d.await()}")
   }

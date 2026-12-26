@@ -16,7 +16,7 @@ fn errors(i: Int) -> () uses { Console, Stderr } {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     errors(0)
     stdout <- Stdout
     stdout.print_line("done")

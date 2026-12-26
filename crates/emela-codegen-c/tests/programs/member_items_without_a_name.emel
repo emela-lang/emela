@@ -111,7 +111,7 @@ fn through(fs: use Files) -> Int {
 }
 
 fn main() {
-  with MemFiles {
+  with MemFiles() {
     _ = dbg(with Files.Open("a") { first() })
     with Audit by Files {
       _ = dbg(with Audit.Open("label") { first() })
@@ -129,7 +129,7 @@ fn main() {
     _ = dbg(with Files.Open(path("over")), Plain { first() })
     _ = dbg(with Plain, Files.Open(path("ccc")) { first() })
     # The member item meets the requirement of another item, which is initialized after it.
-    with Reading, Files.Open("dddd") {
+    with Reading(), Files.Open("dddd") {
       logger <- Logger
       logger.info("reading")
     }
@@ -144,7 +144,7 @@ fn main() {
     _ = dbg(with r = Reads by Files.Lock("named") { r.query("select") })
     _ = dbg(with r = Reads by Ledger("ledger") { r.query("select") })
   }
-  with fs = MemFiles {
+  with fs = MemFiles() {
     _ = dbg(through(fs))
     _ = dbg(with Source by fs.Open("by capability") { source() })
   }

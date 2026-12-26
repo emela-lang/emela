@@ -2,9 +2,8 @@ name: CI / Rust
 
 # The compiler's Rust code: formatting, clippy and the test suite. Called from ci.yml.
 #
-# On Linux the tests run from the archive that ci-build.yml builds. A push to main runs the lint
-# and builds the tests on macOS without running them, to refill the caches (ci.yml). Only main
-# saves them.
+# The tests run on Linux, from the archive that ci-build.yml builds; ci-macos.yml runs them on
+# macOS. A push to main runs only the lint, to refill its cache (ci.yml). Only main saves it.
 
 on:
   workflow_call:
@@ -25,9 +24,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  # Every test on Node, and the JS tests of the compiler on Bun, the other JS host that `[target]`
-  # supports: `emela run` and `emela test` in `crates/emela-driver` and `crates/emela-cli`, and the
-  # JS side of the WASM tests. The examples and the laws on Bun are in ci-emela.yml.
+  # Every test on Node except the JS-only `.expected` checks of `emela-driver::parity`, and the JS
+  # tests of the compiler on Bun, the other JS host that `[target]` supports: `emela run` and
+  # `emela test` in `crates/emela-driver` and `crates/emela-cli`, and the JS side of the WASM
+  # tests. The examples and the laws on Bun are in ci-emela.yml.
   #
   # The tests are bound by CPU. They are built once (ci-build.yml) and split over four runners;
   # each runs its share on Node, then its share of the Bun tests. Running both hosts on the same
@@ -55,7 +55,8 @@ jobs:
         with:
           bun-version: 1.4.3
       # `emela run` and the JS backend tests execute the generated code with node. On Bun some
-      # tests still start node themselves (the JS backend's own tests and the HTTP harness).
+      # tests still start node themselves (most of `runtime::run`, the local test servers and a few
+      # JS harnesses).
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -72,14 +73,29 @@ jobs:
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
-      # The run on Bun leaves out the optimisation tests of emela-driver (`opt::`) except those
-      # named `*_on_js`: the others build for native C or WASM and never start the JS host, so on
-      # Bun they would only repeat the run on Node. They took about a fifth of the Bun run, and on
-      # one shard more than half of it.
+      # The run on Bun leaves out the groups below. None of their tests starts `EMELA_JS_HOST`, so
+      # they would only repeat the run on Node (about three fifths of the tests, and about three
+      # tenths of the Bun CPU time):
+      # - `emela-codegen-wasm`, except `programs::unicode::intl_segmenter_agrees_on_wasm`, which
+      #   checks `Intl.Segmenter` against the JS host; the rest only build WASM and run wasmtime.
+      # - `emela-driver`'s unit tests (the only JS hosts they start are fake scripts) and
+      #   `emela-driver::wasm_corpus` (wasmtime against `.expected`).
+      # - the modules of `emela-driver::tests` that run no JS: `check::`, `ide::`, `project::`,
+      #   `targets::backends::`, `targets::profile::`, `targets::wasm::`, `opt::` except `*_on_js`,
+      #   and `targets::c::` except `assert_shows_both_sides_with_inspect`, which also runs on JS.
+      # - `targets::http_service::`, which runs the JS output but always with `node`.
+      #
+      # On Node, `emela-driver::parity` runs `codegen_programs_run_the_same_on_js_and_c` (JS
+      # against live C) and `emela-codegen-c::run` checks C against `.expected`, so the run on
+      # Node leaves out `codegen_programs_match_expected_on_js`. On Bun, C was already checked on
+      # Node, so the run on Bun leaves out `codegen_programs_run_the_same_on_js_and_c` and runs
+      # `codegen_programs_match_expected_on_js` against `.expected` instead of rebuilding C for
+      # every program.
       - name: Test on Node
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
+          -E 'all() - (binary_id(emela-driver::parity) & test(/^codegen_programs_match_expected_on_js::/))'
       - name: Test on Bun
         if: ${{ !cancelled() }}
         env:
@@ -87,64 +103,11 @@ jobs:
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
-          -E '(package(emela-driver) | package(emela-cli) | package(emela-codegen-wasm))
-          - (binary_id(emela-driver::tests) & test(/^opt::/) & !test(/_on_js$/))'
-
-  # The tests whose result can depend on the OS, on macOS, on Node. The organization has few macOS
-  # runners, and the merge queue builds several groups at once, so one runner builds the tests and
-  # runs them. A pull request skips it; a push to main only builds, to refill the cache.
-  #
-  # The Linux jobs run every test, so this job leaves out what gives the same result on any OS, which
-  # was about three fifths of its CPU time:
-  # - the crates that only compile and check (`EXCLUDE`). Their test binaries are not built.
-  # - emela-playground, which compiles in the browser and starts no process. Building it also took a
-  #   build slot that `emela-cli` waited for.
-  # - the optimisation tests of emela-driver (`opt::`). Whether a pass keeps the output of a program
-  #   is a property of the compiler, not of the OS.
-  # - the WASM tests. A WASI component runs the same under wasmtime on any OS.
-  # - the codegen programs of `emela-driver::parity`. They compare C with JS run live; on macOS the
-  #   C side is still checked by `emela-codegen-c::run`, against the output of JS that is recorded
-  #   in the repository, with the leak check and the sanitizers.
-  # What stays is what reaches the C compiler, the C runtime, the file system, processes and the
-  # network: the native target, `emela run` and `emela test`, the CLI, Pome and the LSP.
-  macos:
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    # Line tables are enough for the backtraces, and build faster. Set on the
-    # job, not the step, so that rust-cache keys the cache on it.
-    env:
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      # As in ci-build.yml: the compiler under test runs a third as long at opt-level 1.
-      CARGO_PROFILE_DEV_OPT_LEVEL: "1"
-      EXCLUDE: >-
-        --exclude emela-syntax --exclude emela-resolve --exclude emela-types --exclude emela-core
-        --exclude emela-lir --exclude emela-fmt --exclude emela-codegen-js --exclude emela-codegen-wasm
-        --exclude emela-playground
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 26
-      # Some tests that stay still build for WASM (the CLI's target selection, for one).
-      - uses: bytecodealliance/actions/wasmtime/setup@v1
-        with:
-          version: 49.0.3
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-      - name: Test
-        if: github.event_name != 'push'
-        run: >-
-          cargo nextest run --workspace $EXCLUDE --locked --profile ci
-          -E 'all()
-          - (binary_id(emela-driver::tests) & (test(/^opt::/) | test(/^targets::wasm/)))
-          - binary_id(emela-driver::wasm_parity) - binary_id(emela-driver::wasm_corpus)
-          - (binary_id(emela-driver::parity) & test(/^codegen_programs_run_the_same_on_js_and_c/))'
-      - name: Build the tests
-        if: github.event_name == 'push'
-        run: cargo nextest run --workspace $EXCLUDE --locked --profile ci --no-run
+          -E '(package(emela-driver) | package(emela-cli)
+          | (binary_id(emela-codegen-wasm::tests) & test(/^programs::unicode::intl_segmenter_agrees_on_wasm$/)))
+          - binary_id(emela-driver) - binary_id(emela-driver::wasm_corpus)
+          - (binary_id(emela-driver::tests) & (test(/^(check|ide|project)::/)
+          | (test(/^opt::/) & !test(/_on_js$/))
+          | test(/^targets::(backends|http_service|profile|wasm)::/)
+          | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))))
+          - (binary_id(emela-driver::parity) & test(/^codegen_programs_run_the_same_on_js_and_c::/))'

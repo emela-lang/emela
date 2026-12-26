@@ -126,8 +126,8 @@ impl Input {
                 .with_code(code::PATH_NOT_FOUND)
         };
         let absolute = fs.absolute(path).map_err(|_| not_found())?;
-        let is_file = fs.is_file(&absolute);
-        if !is_file && !fs.is_dir(&absolute) {
+        let is_file = !fs.is_dir(&absolute);
+        if is_file && !fs.is_file(&absolute) {
             return Err(not_found());
         }
         let start = if is_file {

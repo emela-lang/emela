@@ -1,0 +1,30 @@
+---
+source: crates/emela-types/tests/effects/item_parens.rs
+expression: "render_effects(r#\"\nimport Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\n\nfn wait(d: use Deferred[Int]) -> Int { d.await() }\n\nfn by_effect() uses { Deferred[Int] } {\n  d <- Deferred[Int]\n  d.complete(1)\n}\n\nfn opened() {\n  with d = Deferred(), q = Queue(capacity: 1) {\n    d.complete(1)\n    q.offer(wait(d))\n  }\n}\n\nfn opened_by_name() {\n  with Deferred[Int]() { by_effect() }\n}\n\nfn deprecated() {\n  with d = Deferred {\n    d.complete(1)\n    wait(d)\n  }\n}\n\nfn missing() {\n  with q = Queue { q.offer(1) }\n}\n\"#)"
+---
+wait: fn(use Deferred[Int]) -> Int uses { d }
+by_effect: fn() -> Bool uses { Deferred[Int] }
+opened: fn() -> () fails QueueClosed
+opened_by_name: fn() -> Bool
+deprecated: fn() -> Int
+missing: fn() -> () fails QueueClosed
+`Deferred` ItemWithoutParens { name: "Deferred" }
+`Queue` MissingInitArgs { handler: "Queue", params: ["capacity"] }
+--- R
+{ d.await() }: '0
+d.await(): '0
+{   d <- Deferred[Int]   d.complete(1) }: Deferred[Int]
+d.complete(1): Deferred[Int]
+d.complete: Deferred[Int]
+d: Deferred[Int]
+{     d.complete(1)     q.offer(wait(d))   }: { d, q }
+d.complete(1): d
+q.offer(wait(d)): { d, q }
+wait(d): d
+{ by_effect() }: Deferred[Int]
+by_effect(): Deferred[Int]
+{     d.complete(1)     wait(d)   }: d
+d.complete(1): d
+wait(d): d
+{ q.offer(1) }: q
+q.offer(1): q

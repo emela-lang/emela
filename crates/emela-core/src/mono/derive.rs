@@ -57,6 +57,8 @@ impl Mono<'_> {
         let name = self.fresh_name(format!("{ty_name}: {}", self.m.functions[f].name));
         let new = self.out.functions.alloc(Function {
             name,
+            // No function is written for it, so it counts as the trait function it implements.
+            origin: self.m.functions[f].origin.clone(),
             exported: false,
             host_exports: Vec::new(),
             params,

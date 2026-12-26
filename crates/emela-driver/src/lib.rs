@@ -3,6 +3,7 @@
 //! Holds the source table, collects and renders each stage's diagnostics, and runs the emitted JS
 //! on node (or builds the emitted C with cc and runs the executable).
 
+pub use command::compiler::{API_VERSION, CompilerRequest, EmitRequest, TestSelection};
 pub use command::doctor::{DoctorFormat, doctor};
 pub use diagnostic::code;
 pub use project::dependencies::check_dependency_targets;
@@ -18,6 +19,7 @@ mod ide;
 mod js_host;
 mod output;
 mod pipeline;
+mod profile;
 mod project;
 mod run;
 mod source;
@@ -25,8 +27,8 @@ mod target;
 mod version;
 
 pub use backend::c::{
-    C_ENTRY_FILE, C_EXECUTABLE, CC_ARGS_ENV, CC_ENV, CoreC, build_executable, cc_command,
-    run_native,
+    C_ENTRY_FILE, C_EXECUTABLE, CC_ARGS_ENV, CC_ENV, CC_FLAGS, CoreC, build_executable, cc_command,
+    compile_runtime_object, run_native,
 };
 pub use backend::js::{CoreJs, JS_ENTRY_FILE};
 pub use command::doc::{
@@ -71,6 +73,7 @@ pub use pipeline::{
     Backend, CORE_DIR, Checked, CoreSource, Frontend, LexOnly, NoJsBackend, Parsed, RunOptions,
     Runner, build, bundled_path, check, run,
 };
+pub use profile::{PROFILE_FILE, Profiler, SYMBOLS_FILE};
 pub use project::pome::project_dependencies;
 pub use project::{
     DOC_OUT_DIR, Dependencies, DependencyPome, DependencyRef, ENTRY_FILE, Input, JS_OUT_DIR,
@@ -81,5 +84,5 @@ pub use run::{
     ProgramCommand, RunOutput, WASMTIME_ENV, run_node, run_wasmtime, wasmtime_program,
     with_program_cwd, with_program_timeout,
 };
-pub use source::{FileId, FileSystem, MemoryFiles, SourceDb, SourceFile};
+pub use source::{FileId, FileSystem, Inputs, MemoryFiles, Recording, SourceDb, SourceFile};
 pub use target::Target;

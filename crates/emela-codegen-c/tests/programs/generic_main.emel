@@ -8,7 +8,7 @@ fn print(s: String) -> () uses {}
 # nothing) and set parameters; the native target instantiates them instead of skipping main.
 fn main() {
   print("start")
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     h = tasks.start(|| panic("child"))
     h.join()
   }

@@ -1,0 +1,27 @@
+# A mutation pair: these are the forms the fusions `bytes_get_match` and `bytes_option_or` take as
+# their input, a `match` on `Bytes.get(b, i)` and `Option.or(Bytes.get(b, i), d)`.
+# `bytes_get_expanded.emel` is the same program with each read bound to a name first, which the
+# fusions leave alone. Both must print the same.
+
+import Std.Bytes.{Bytes}
+
+fn sum(b: Bytes, i: Int, acc: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> sum(b, i + 1, acc + x)
+    None    -> acc
+  }
+}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), d)
+}
+
+fn main() {
+  b = Bytes.encode_utf8("aé")
+  dbg(sum(b, 0, 0))
+  dbg(sum(b, -1, 0))
+  dbg(get_or(b, 0, -1))
+  dbg(get_or(b, 2, -1))
+  dbg(get_or(b, 3, -1))
+  dbg(get_or(b, -1, -1))
+}

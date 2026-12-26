@@ -109,17 +109,28 @@ test result: FAILED. 1 passed; 1 failed; 0 filtered out
 | ok | The test function returned a value | (not printed) |
 | defect | The test function stopped with a defect (`[error.defect]`, `[test.assert]`) | `defect: <message>` |
 | error | An unhandled error came out of the test function (`[test.constraints]`) | `error: <display of the error value>` |
-| interrupted | Ended while suspended without being resumed (`[dyn.suspend]`) | `interrupted` |
 | Early exit | The program exited while tests were running | `the test runner exited with code <exit code> while running this test` |
 
 - The display of an error is the same as for an error that reached `main` (`[dyn.error]`). If the error type satisfies Show, the inspect display (`[trait.builtin]`) is printed. Otherwise only the name of the error is printed.
-- A test function that can suspend is awaited until it finishes. If nothing is left to wait for while it has not been resumed, the result is interrupted, and the runner proceeds to the next test. Also, when, inside a test function that does not suspend, a continuation is discarded on the spot without being resumed, the result is interrupted.
-- An exception thrown inside a host callback while tests are running is a defect of the running test. Continuations of finished tests (a resume called later and so on) are not advanced.
+- A test function that can suspend is awaited until it finishes.
+- An exception thrown inside a host callback while tests are running is a defect of the running test. The code of finished tests is not continued.
 - On an early exit (when an external function terminates the process and so on), the test that was running fails. If tests after it did not run, `; 1 test after it did not run` or `; N tests after it did not run` is appended after the details line. Tests that did not run get no result line.
-- After a test with defect, error, or interrupted, the remaining tests continue.
+- After a test with defect or error, the remaining tests continue.
 - A failure has a location when it is a defect from a failed assert (`[test.assert]`). Other failures have no location.
 - A location is shown as `<path>:<line>:<column>`. The path is relative to the project directory, and in single-file mode to the directory that contains the file. For an assert in a dependency Pome, the path is the path of its source file, not of the build output.
 - The location is shown only by the test runner. A defect that reaches `main` is displayed as in `[error.defect]`, without a location. Lines and columns are counted from 1, as in diagnostics (`[diag]`).
+
+## Result lines `[cmd.test.events]`
+
+A program written by `emela compiler emit --tests` (`[cmd.compiler]`) writes its results to standard output on every target.
+
+- `event_prefix` is U+001E followed by `emela-test ` (ending with a space).
+- A result starts at an occurrence of `event_prefix`, wherever it is in a line, and the rest of that line is one JSON object. The text before it on the same line, and every line without it, is what the tests wrote. When a test writes `event_prefix` itself, the results MAY be misread.
+- When a test ends, the program writes `{"event":"result","name":<name>,"outcome":<outcome>}`, with a newline, and flushes standard output before the next test starts. `name` is the name of `[cmd.test.output]`. `outcome` is `ok`, `defect`, `error` or `interrupted` (`[cmd.test.outcome]`). For a `defect` and an `error`, `message` is the text after `defect: ` or `error: ` in the details of the failure. `location` is present when the failure has a location, in the form of `[cmd.test.outcome]`. An `ok` and an `interrupted` have neither.
+- After the last test, the program writes `{"event":"done"}`. If the program ends without it, the first of the selected tests that has no result is the one that was running (an early exit), whatever the exit code is.
+- The exit code of a program that reaches `done` is 0, whether or not a test failed.
+- `emela test` starts the program with no arguments and an empty standard input (`[cmd.test.output]`). A tool that starts it with arguments or with a standard input MAY get other results.
+- Keys MAY be added to the objects. Any other change to them raises `api` (`[cmd.compiler]`).
 
 ## Exit code `[cmd.test.exit]`
 

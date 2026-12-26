@@ -112,7 +112,7 @@ import Std.Console.{Console}
 import Std.Process.{Process}
 
 fn main() {
-  with Process {               # args, stdin/stdout, files, env, network
+  with Process() {             # args, stdin/stdout, files, env, network
     console <- Console
     console.print_line("hello")
   }

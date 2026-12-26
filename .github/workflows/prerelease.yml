@@ -139,13 +139,17 @@ jobs:
           pattern: emela-*
           merge-multiple: true
 
+      # install.sh verifies the tarball against this file and refuses a release without it.
+      - name: Compute the checksums
+        run: sha256sum emela-*.tar.gz emela-*.zip | tee SHA256SUMS
+
       # Re-running on an existing release (e.g. via workflow_dispatch) replaces
       # the assets instead of failing on the create.
       - name: Create prerelease and upload tarballs
         run: |
           if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" ./emela-*.tar.gz ./emela-*.zip --clobber
+            gh release upload "$TAG" ./emela-*.tar.gz ./emela-*.zip SHA256SUMS --clobber
           else
-            gh release create "$TAG" ./emela-*.tar.gz ./emela-*.zip \
+            gh release create "$TAG" ./emela-*.tar.gz ./emela-*.zip SHA256SUMS \
               --prerelease --verify-tag --generate-notes --title "$TAG"
           fi

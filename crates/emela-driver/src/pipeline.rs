@@ -20,6 +20,7 @@ use crate::ide::nav::{NavTarget, RenameError};
 use crate::ide::signature::SignatureInfo;
 use crate::ide::tokens::SemanticToken;
 use crate::output::{BuildOutput, write_output};
+use crate::profile::Profiler;
 use crate::project::{ENTRY_FILE, Input, PROJECT_FILE, TEST_DIR};
 use crate::run::{
     Output, ProgramCommand, RunOutput, native_command, node_command, wasmtime_command,
@@ -319,6 +320,12 @@ pub trait Backend<P> {
     /// How what [`Backend::finish`] returned runs.
     fn runner(&self) -> Runner {
         Runner::Node
+    }
+
+    /// The profiler to run what [`Backend::finish`] returned under (`[cmd.profile]`), if any. Only
+    /// for [`Runner::Native`].
+    fn profiler(&self) -> Option<Profiler> {
+        None
     }
 }
 
@@ -628,6 +635,29 @@ fn build_with<F: Frontend, B: Backend<F::Program>>(
     out_dir: &Path,
     require_main: bool,
 ) -> (Analysis, Option<PathBuf>) {
+    let (mut analysis, emitted) = emit_with(fs, input, frontend, backend, out_dir, require_main);
+    let Some((_, entry)) = emitted else {
+        return (analysis, None);
+    };
+    match backend.finish(out_dir, entry) {
+        Ok(entry) => (analysis, Some(entry)),
+        Err(diagnostics) => {
+            analysis.diagnostics.extend(diagnostics);
+            (analysis, None)
+        }
+    }
+}
+
+/// [`build_with`] up to the written output, without [`Backend::finish`]. Returns the output and
+/// the path of its entry.
+pub(crate) fn emit_with<F: Frontend, B: Backend<F::Program>>(
+    fs: &dyn FileSystem,
+    input: &Input,
+    frontend: &mut F,
+    backend: &mut B,
+    out_dir: &Path,
+    require_main: bool,
+) -> (Analysis, Option<(BuildOutput, PathBuf)>) {
     let (mut analysis, program) = check(fs, input, frontend);
     if input.entry.is_none() {
         analysis.diagnostics.push(
@@ -676,17 +706,10 @@ fn build_with<F: Frontend, B: Backend<F::Program>>(
             return (analysis, None);
         }
     };
-    let entry = match write_output(out_dir, &output) {
-        Ok(entry) => entry,
+    match write_output(out_dir, &output) {
+        Ok(entry) => (analysis, Some((output, entry))),
         Err(diagnostic) => {
             analysis.diagnostics.push(diagnostic);
-            return (analysis, None);
-        }
-    };
-    match backend.finish(out_dir, entry) {
-        Ok(entry) => (analysis, Some(entry)),
-        Err(diagnostics) => {
-            analysis.diagnostics.extend(diagnostics);
             (analysis, None)
         }
     }
@@ -737,7 +760,13 @@ pub fn run<F: Frontend, B: Backend<F::Program>>(
             };
             node_command(&options.js_host, &script, &options.args)
         }),
-        Runner::Native => Ok(native_command(&entry, &options.args)),
+        Runner::Native => {
+            let command = native_command(&entry, &options.args);
+            match backend.profiler() {
+                Some(profiler) => profiler.check().map(|()| command.with_profiler(profiler)),
+                None => Ok(command),
+            }
+        }
         Runner::Wasmtime if server => wasmtime_serve_command(&entry, &options.args),
         Runner::Wasmtime => wasmtime_command(&entry, &options.args),
         Runner::BuildOnly => unreachable!("build-only backends return before generating a command"),

@@ -32,7 +32,7 @@ literal    = int_lit | float_lit | string_lit
 - `char` is any character except `"`, `\`, and newline. `hex_digit` is `0` to `9`, `a` to `f`, and `A` to `F`.
 - `1..2` reads as `dec_lit ".." dec_lit`, and `1.x` reads as `dec_lit "." lower_name`. If no digit follows the decimal point, the literal is not a floating-point number.
 - `<-` is one token. A comparison with a negated operand is written with a space between `<` and `-` (`a < -1`).
-- `<-` after an operand in an expression (`a<-1`, `a <- 1`) is a compile error (E1113). `<-` is written only in a statement `x <- E` (`[grammar.expr]`).
+- `<-` after an operand in an expression (`a<-1`, `a <- 1`) is a compile error (E1113). `<-` is written only in a statement `x <- E` and in a `for` (`[grammar.expr]`).
 - In a statement `x <- R`, R that is not an effect name (`x <- 1`, `x <- LIMIT`, `x <- Int.abs(3)`) is a compile error (E1113). The diagnostic shows the comparison written with a space, `x < -R`, as a help.
 
 ## 17.3 Modules and declarations `[grammar.decl]`
@@ -53,7 +53,7 @@ annotation   = "@" lower_name [ "(" annot_arg { "," annot_arg } ")" ]
 annot_arg    = lower_name | literal | lower_name ":" literal | qualified
 qualified    = type_name { "." type_name } "." lower_name
 
-fn_decl      = [ "suspend" ] "fn" lower_name [ type_params ]
+fn_decl      = [ "pure" ] [ "suspend" ] "fn" lower_name [ type_params ]
                "(" [ params ] ")" [ signature ] [ block ]
 signature    = [ "->" type [ "fails" error_set ] ] [ "uses" effect_set ]
 params       = param { "," param }
@@ -87,8 +87,8 @@ handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
 effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
-             | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
-             | [ "suspend" ] "fn" lower_name "by" expr             (* delegation; 8.4 *)
+             | "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
+             | "fn" lower_name "by" expr                           (* delegation; 8.4 *)
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
@@ -109,12 +109,14 @@ pat_param    = pattern [ ":" type ]                              (* 8.4, 10.2 *)
 The following restrictions apply outside the grammar.
 
 - An fn_decl without a body, and a top-level suspend fn, are allowed only when they have `@external`. A trait_item fn does not need a default implementation, and this restriction does not apply to it.
+- `pure` is a contextual keyword (3.2). It is allowed only on an fn_decl that has `@external`, no body and no `suspend` (E5005, `[ext.decl]`).
 - `fails` and `uses` are contextual keywords (3.2). Writing `use` in the place of `uses` is a compile error (E1404), and the diagnostic shows the rewrite.
 - A `qualified` annot_arg is allowed only as the argument of `@entry`.
 - `opaque` can be applied only to type and enum.
 - Each parameter of init or of a layer is a lower_name with a type (8.4, 8.5).
 - The type_params of a handler_decl are not allowed on an inner handler (E1213).
-- The type arguments of a supply can be written only when it names a handler with type parameters.
+- The type arguments of a supply can be written only when it names a handler with type parameters, or an effect on the right of `by`.
+- Whether a supply has parentheses is decided by what it names (`[effect.with]`). A layer, a handler member, a built-in handler and a handler that has an init, fields or a release have them. Any other handler, a label, and an effect on the right of `by` do not (E4104). Until 0.30, required parentheses MAY be left out where no argument is needed (W4101); from 0.30 it is a compile error (E4108).
 - A type_decl without fields is allowed only when it has `@external` (or `@intrinsic` in the bundled sources, 3.5).
 - A handler_decl without a body, and an init without a block, are allowed only in a top-level handler_decl with `@intrinsic` in the bundled sources (a built-in handler, 3.5). Elsewhere the missing `{` is a syntax error (E1101).
 - An enum_decl has at least one variant. Never is the only type with no values.
@@ -157,6 +159,8 @@ ensure_stmt = "ensure" ( pattern "=" expr [ "where" expr ] | expr ) "instead" bl
 
 expr       = "fail" expr
            | "assert" expr
+           | "for" pattern "<-" expr block
+           | "break"
            | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }
 
 pipe_expr  = or_expr  { "|>" or_expr }
@@ -210,7 +214,7 @@ lambda_param = pattern [ ":" type ]
 - To call an operation of `use X` in place, wrap it in parentheses: `(use X).op(...)`. Writing `.` or `(` directly after `use X` is a compile error (E1108).
 - In an argument list, a positional argument cannot follow a named argument.
 - Until 0.30, the guard of an arm MAY be written after `if` instead of `where`, with the same meaning (W1401). From 0.30 it is a compile error (E1406).
-- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Arguments can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
+- The type arguments on the right of `by` can be written when it names an effect (`Hits by State[Int]`) or a handler with type parameters (`Hits by Memory[Int](initial: 0)`). Parentheses can be written only when it names a handler or opens a handler member (`Source by Files.Open(p)`, `[effect.label]`).
 - `Self` as an expression is the value of a handler, and can be written only inside the init of a handler, called with its fields or alone (8.4).
 - A trailing `..expr` in an argument list is a record update of a constructor (5.3). Writing it in a function call is a compile error (E2111). Writing an argument after `..` is a compile error (E1104).
 - A `..expr` in a list literal can appear only once, at the end. `[x, y, ..rest]` is the list `rest` with `x` and `y` added in front. What follows `..` is not limited to a name and can be any expression (`[x, ..List.tail(xs)]`). `[..rest]` with no elements, and `..` in the middle or more than once (`[..a, ..b]`), cannot be written.

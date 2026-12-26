@@ -30,7 +30,7 @@ fn visit(n: Int, stop: Int) -> () fails Stop uses { Log } {
 
 fn main() {
   dbg("z 1")
-  with Session {
+  with Session() {
     n = 1 + 1
     (use Log).log("inside #{n}")
     dbg(visit(n, 2))

@@ -49,7 +49,7 @@ fn failing_fold(from: Int, to: Int) -> Int fails Missing {
 }
 
 fn suspending_fold(from: Int, to: Int) -> Int {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     List.fold(List.range(from, to), 0, |acc, x| tasks.start(|| acc + x).join())
   }
 }
@@ -94,7 +94,7 @@ fn failing_map(from: Int, to: Int) -> List[Int] fails Missing {
 }
 
 fn suspending_map(from: Int, to: Int) -> List[Int] {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     List.map(List.range(from, to), |x| tasks.start(|| x * 2).join())
   }
 }

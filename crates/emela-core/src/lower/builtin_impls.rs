@@ -89,6 +89,8 @@ struct Builder<'a> {
 
 impl Builder<'_> {
     fn register(&mut self, trait_fn: FnId, ty: TypeId, f: FnId) {
+        // No function is written for it, so it counts as the trait function it implements.
+        self.m.functions[f].origin = self.m.functions[trait_fn].origin.clone();
         if let Some(d) = self.m.dispatch.get_mut(&trait_fn) {
             d.impls.push((ty, f));
             d.structural.push(f);

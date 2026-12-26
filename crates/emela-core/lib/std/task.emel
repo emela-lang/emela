@@ -7,7 +7,7 @@
 #
 #   (user, orders) = Task.both(|| fetch_user(1), || fetch_orders(1))
 #
-#   with tasks = Task.Group {
+#   with tasks = Task.Group() {
 #     a = tasks.start(|| fetch_user(1))
 #     a.join()
 #   }
@@ -61,7 +61,7 @@ pub fn join[A](task: Task[A]) -> A uses { Async }
 ## Runs all of `fs` concurrently and returns their values in order. If one fails, the others are
 ## interrupted and `all` fails.
 pub fn all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { Async, R } {
-  with tasks = Group {
+  with tasks = Group() {
     started = fs.map(|f| tasks.start(f))
     started.map(|task| join(task))
   }
@@ -70,7 +70,7 @@ pub fn all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E u
 ## Runs all of `fs` concurrently and takes the first to end; the others are interrupted. If the
 ## first to end fails, `race` fails with that error.
 pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R } {
-  with first = Deferred, tasks = Group {
+  with first = Deferred(), tasks = Group() {
     fs.map(|f| tasks.start(|| first.complete(f())))
     first.await()
   }
@@ -81,7 +81,7 @@ pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses {
 pub fn both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B)
   fails E
   uses { Async, R } {
-  with tasks = Group {
+  with tasks = Group() {
     a = tasks.start(f)
     b = tasks.start(g)
     (join(a), join(b))
@@ -93,7 +93,7 @@ pub fn both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E us
 pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
   fails E
   uses { Async, R } {
-  with tasks = Group {
+  with tasks = Group() {
     started = xs.map(|x| tasks.start(|| f(x)))
     started.map(|task| join(task))
   }
@@ -105,7 +105,7 @@ pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
 pub fn timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A]
   fails E
   uses { Clock, Async, R } {
-  with first = Deferred, tasks = Group {
+  with first = Deferred(), tasks = Group() {
     tasks.start(|| first.complete(Some(f())))
     tasks.start(|| {
       clock <- Clock

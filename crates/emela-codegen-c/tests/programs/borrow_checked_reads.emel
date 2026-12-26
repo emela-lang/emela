@@ -1,0 +1,76 @@
+# A function that only reads its array behind the bounds test of a `match` on `Array.get` borrows
+# the array: a caller that does not own it (a function value that captures the array, a function
+# that borrows it itself) passes it without taking a reference. The array is used again after every
+# call, also after one that fails or raises a defect (the leak check and the sanitizers see a count
+# that is off by one). `marked` reads its array the same way and then writes it: it owns the array,
+# and the array of its caller stays as it is.
+import Std.Array
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+error Outside(i: Int)
+
+fn pick(a: Array[String], i: Int) -> String fails Outside {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> fail Outside(i: i)
+  }
+}
+
+fn two(a: Array[String], i: Int) -> String fails Outside { "#{pick(a, i)}#{pick(a, i + 1)}" }
+
+fn marked(a: Array[String], i: Int) -> Array[String] fails Outside {
+  Array.get(a, i) match {
+    Some(x) -> Array.set(a, i, "#{x}!")
+    None    -> fail Outside(i: i)
+  }
+}
+
+fn total(a: Array[Float], n: Int) -> Float {
+  loop go(i: 0, s: 0.0) {
+    if i == n {
+      s
+    } else {
+      x = Array.get(a, i) match {
+        Some(x) -> x
+        None    -> panic("no number #{i}")
+      }
+      go(i + 1, s + x)
+    }
+  }
+}
+
+fn picks(a: Array[String], i: Int) -> String {
+  f = |k: Int| "#{pick(a, k)} #{two(a, k)}"
+  s = "#{f(i)} #{f(i + 1)}" escape { Outside(i) -> "outside #{i}" }
+  "#{s}, #{Array.size(a)} left"
+}
+
+fn marks(a: Array[String], i: Int) -> String {
+  f = |k: Int| String.join(Array.to_list(marked(a, k)), " ")
+  s = "#{f(i)}, #{f(i + 1)}" escape { Outside(i) -> "outside #{i}" }
+  "#{s}, #{Array.size(a)} left"
+}
+
+fn totals(a: Array[Float], n: Int) -> String {
+  f = |k: Int| total(a, k) + total(a, k + 1)
+  s = Exit.attempt(|| f(n)) match {
+    Success(x) -> Float.to_string(x)
+    Failure(c) -> Cause.to_string(c)
+  }
+  "#{s}, #{Array.size(a)} left"
+}
+
+fn main() {
+  words = Array.from_list(List.map(List.range(0, 4), |i| "w#{i}"))
+  numbers = Array.from_list(List.map(List.range(0, 3), |i| Float.from_int(i) + 0.5))
+  List.each([-1, 0, 1, 2, 3, 4], |i| {
+    dbg(picks(words, i))
+    dbg(marks(words, i))
+    dbg(totals(numbers, i))
+    ()
+  })
+  dbg((words, numbers))
+  ()
+}

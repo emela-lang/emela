@@ -39,7 +39,11 @@ pub fn to_heap_with(m: &mut Module, optimize: bool) -> opt::Stats {
 /// `optimize` off no optimisation runs, borrow inference included; with [`opt::Options::default`]
 /// this is exactly [`to_heap_with`].
 pub fn to_heap_with_options(m: &mut Module, optimize: bool, options: opt::Options) -> opt::Stats {
-    let mut stats = opt::run_flow(m, optimize);
+    let mut stats = if optimize {
+        opt::run_flow_with(m, options)
+    } else {
+        opt::run_flow(m, false)
+    };
     convert_closures(m);
     // SRA and closure devirtualisation need lifted closures, and must run before `state_machines`
     // fixes `Suspend::saved` (parent plan §4.3).

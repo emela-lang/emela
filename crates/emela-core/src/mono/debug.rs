@@ -109,6 +109,7 @@ impl Mono<'_> {
         let name = self.fresh_name(format!("{ty_name}: debug"));
         let f = self.out.functions.alloc(Function {
             name,
+            origin: None,
             exported: false,
             host_exports: Vec::new(),
             params: params.clone(),

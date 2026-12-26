@@ -581,8 +581,9 @@ fn map_loop(
 /// capture set is computed later), so not creating it changes nothing observable: memory use and
 /// when a program runs out of memory are implementation-defined (`[effect.handler]`).
 ///
-/// The table is the call's evidence argument, which lowering makes a local or `()`; reading it in
-/// the body has no evaluation to move or repeat.
+/// The table is the call's evidence argument, which lowering makes a local or `()`, or the empty
+/// table, which is what `()` becomes in a monomorphic module; reading it in the body has no
+/// evaluation to move or repeat.
 ///
 /// Deopt: `f` is not a lambda, suspends, its parameters do not line up with the loop's variables
 /// and the table, or the table is another expression.
@@ -601,7 +602,11 @@ pub(super) fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Optio
     }
     let mut body = (**body).clone();
     if let Some(ev) = ev {
-        if !matches!(ev, Expr::Var(_) | Expr::Lit(_)) {
+        let is_empty_table = matches!(
+            ev,
+            Expr::Provide { base: None, bindings } if bindings.is_empty()
+        );
+        if !is_empty_table && !matches!(ev, Expr::Var(_) | Expr::Lit(_)) {
             return None;
         }
         replace_var(&mut body, params[args.len()], ev);
@@ -610,13 +615,10 @@ pub(super) fn inlined_step(f: &Expr, args: &[Local], ev: Option<&Expr>) -> Optio
     Some(body)
 }
 
-/// Replaces every `Var(var)` in `e` by `value`, a variable or a literal.
+/// Replaces every `Var(var)` in `e` by `value`: a variable, a literal or the empty evidence table,
+/// which evaluate to themselves.
 pub(super) fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
-    if matches!(e, Expr::Var(l) if *l == var) {
-        *e = value.clone();
-        return;
-    }
-    crate::tail::for_each_child_mut(e, &mut |c| replace_var(c, var, value));
+    crate::opt::reduce::subst::replace(e, var, value, &mut 0);
 }
 
 /// Replaces every `Var(params[i])` in `e` by `Var(args[i])`. Locals are unique in a function, so

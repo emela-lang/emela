@@ -122,7 +122,7 @@ fn main() -> () uses { Async } {
     # Interrupted from outside while the release waits: the tasks unwind, and a task their
     # releases start is interrupted before it starts running. on_failure is not called for it.
     show(Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| {
           with Task.Background(on_failure: report) {
             spawn <- Spawn
@@ -141,7 +141,7 @@ fn main() -> () uses { Async } {
     # Interrupted from outside while the body runs: a task that a release in the body starts
     # while the body unwinds is interrupted before it starts running too.
     show(Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| {
           with Task.Background(on_failure: report) {
             with StartOnRelease(name: "l") {

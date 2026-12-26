@@ -11,7 +11,7 @@
 //! ```
 //!
 //! A request can also appear in a function that does not suspend. The built-in handlers Deferred,
-//! Semaphore and Queue do not require Async, so `with d = Deferred { d.await() }` leaves R
+//! Semaphore and Queue do not require Async, so `with d = Deferred() { d.await() }` leaves R
 //! Immediate (`[effect.with]`, `[task.deferred]`) and the function is not a generator (issue
 //! #942). No other fiber can use a capability made there, so the request either is served on the
 //! spot or is never served. `$syncWait` runs it in place and throws `$Interrupted` when it is not

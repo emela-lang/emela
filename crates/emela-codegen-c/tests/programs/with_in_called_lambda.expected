@@ -1,0 +1,6 @@
+exit: 0
+--- stdout
+--- stderr
+2
+3
+(42, 0)

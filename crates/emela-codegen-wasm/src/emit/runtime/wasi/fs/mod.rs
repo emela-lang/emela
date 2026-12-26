@@ -17,11 +17,12 @@
 //! this module decides. WASI `error-code`s are mapped per operation, like the JS `classify` and
 //! the C `emela_fs_classify` tables.
 //!
-//! The outcome block and the strings it names are not reference counted and are not freed: a
-//! command is short lived and the WASM target has no leak check, so this matches the JS handler
-//! (whose `release` is a no-op too). Only paths relative to the preopened directory are
-//! supported; an absolute path fails with the WASI `not-permitted` code, which is classified as
-//! `FileAccessDenied`.
+//! The outcome owns its text and its names: `fs_outcome_text` and the others give out references
+//! of their own, and `fs_release_outcome` drops the outcome with what it owns. The buffers of an
+//! operation are dropped when it ends, so a program that keeps reading files or listing
+//! directories runs in a fixed amount of memory. Only paths relative to the preopened directory
+//! are supported; an absolute path fails with the WASI `not-permitted` code, which is classified
+//! as `FileAccessDenied`.
 
 mod dir;
 mod ops;
@@ -31,7 +32,7 @@ use super::*;
 use dir::{mkdir, names_push, names_sort};
 use ops::{
     create_directory, exists, list_directory, outcome, outcome_name_at, outcome_string, read_text,
-    remove, write_text,
+    release_outcome, remove, write_text,
 };
 use stream::{read_all, write_all};
 
@@ -107,6 +108,8 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "fs_outcome_error" | "fs_outcome_message" | "fs_outcome_text" => i32s(1),
         // names, name
         "fs_outcome_name_at" => i32s(2),
+        // names, count, i
+        "fs_release_outcome" => i32s(3),
         _ => Vec::new(),
     }
 }
@@ -134,6 +137,9 @@ pub(crate) struct Plan {
     pub(crate) params: u32,
     /// One chunk of `read-directory` entries (16 records of 24 bytes).
     pub(crate) dirbuf: u32,
+    /// Whether a directory is being listed: `cabi_realloc` then makes a block for each string
+    /// (`canon.rs`).
+    pub(crate) listing: u32,
     /// A descriptor for raw (non-reference-counted) byte and pointer blocks.
     pub(crate) raw_desc: u32,
     /// The descriptor of an outcome block (five reference-free slots).
@@ -378,6 +384,7 @@ pub(in crate::emit::runtime) fn prepare(b: &mut Builder<'_>) {
     let params = b.alloc_static(32);
     // 16 `directory-entry` records of 24 bytes.
     let dirbuf = b.alloc_static(24 * 16);
+    let listing = b.alloc_static(4);
     let raw_desc = b.desc(DescKey {
         kind: 0,
         tag: 0,
@@ -428,6 +435,7 @@ pub(in crate::emit::runtime) fn prepare(b: &mut Builder<'_>) {
         buf,
         params,
         dirbuf,
+        listing,
         raw_desc,
         outcome_desc,
         empty,
@@ -472,7 +480,7 @@ pub(in crate::emit::runtime) fn emit(
             ins.i32_load(mem(OUT_COUNT, 4));
         }
         "fs_outcome_name_at" => outcome_name_at(b, ins),
-        "fs_release_outcome" => {}
+        "fs_release_outcome" => release_outcome(b, ins),
         _ => return false,
     }
     true
@@ -480,7 +488,8 @@ pub(in crate::emit::runtime) fn emit(
 
 // ---- small helpers ----
 
-/// `fs_alloc_raw(size)`: a raw block of at least `size` bytes, from its header (`HDR`).
+/// `fs_alloc_raw(size)`: the address of `size` bytes in a raw block of their own, after its
+/// header. [`drop_raw`] gives the block back.
 fn alloc_raw(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const SLOTS: u32 = 1;
     let p = plan(b);
@@ -494,6 +503,16 @@ fn alloc_raw(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(SLOTS);
     ins.i32_const(p.raw_desc as i32);
     ins.call(alloc);
+    ins.i32_const(HDR as i32);
+    ins.i32_add();
+}
+
+/// Drops the block of the bytes at local `bytes`, which `fs_alloc_raw` returned.
+fn drop_raw(b: &mut Builder<'_>, ins: &mut InstructionSink, bytes: u32) {
+    ins.local_get(bytes);
+    ins.i32_const(HDR as i32);
+    ins.i32_sub();
+    ins.call(b.rt("drop"));
 }
 
 /// `fs_utf8(ptr, len) -> i32`: whether the bytes are valid UTF-8 (the fatal WHATWG decoder's

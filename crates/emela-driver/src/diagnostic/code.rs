@@ -189,6 +189,11 @@ pub const INIT_ARGS_MISMATCH: &str = "E4104";
 pub const MEMBER_ITEM_FORM: &str = "E4105";
 pub const MEMBER_OUTSIDE_INIT: &str = "E4106";
 pub const HANDLER_ARGS_UNKNOWN: &str = "E4107";
+/// `[effect.with]`: an item of a with or a layer, or the right of `by`, without the parentheses
+/// it has to have. From 0.30.
+pub const ITEM_WITHOUT_PARENS: &str = "E4108";
+/// `[effect.with]`: until 0.30, what E4108 reports from 0.30.
+pub const DEPRECATED_ITEM_WITHOUT_PARENS: &str = "W4101";
 
 // E42xx: effect labels
 pub const LABEL_BASE: &str = "E4201";
@@ -243,10 +248,13 @@ pub const CANNOT_READ: &str = "E9002";
 pub const CANNOT_WRITE_OUTPUT: &str = "E9003";
 
 // E91xx: external tools
-/// An external tool (the JS host, cc, wasmtime) is not found, cannot be started, or is too
-/// old (`[cmd.build]`, `[target.native.cc]`, `[target.wasm.run]`).
+/// An external tool (the JS host, cc, wasmtime, the profiler) is not found, cannot be started,
+/// or is too old (`[cmd.build]`, `[target.native.cc]`, `[target.wasm.run]`, `[cmd.profile]`).
 pub const TOOL_UNAVAILABLE: &str = "E9101";
 pub const INVALID_JS_OUTPUT: &str = "E9102";
 pub const CC_FAILED: &str = "E9103";
+/// The profiler of `--profile` started but failed, or may not sample the program
+/// (`[cmd.profile]`).
+pub const PROFILER_FAILED: &str = "E9104";
 /// `EMELA_NODE` was read to choose the JS host (`[cmd.build]`).
 pub const NODE_ENV_DEPRECATED: &str = "W9101";

@@ -292,15 +292,15 @@ handler HPong: Pong {
 }
 
 layer Loud {
-  Counter
+  Counter()
   Quiet
 }
 
 layer Twice { Quiet, Quiet }
 
-layer LoopA { LoopB }
+layer LoopA { LoopB() }
 
-layer LoopB { LoopA }
+layer LoopB { LoopA() }
 
 layer PingPong {
   HPing
@@ -810,7 +810,7 @@ handler Sleepy: Files {
 
 fn f() -> () uses { Files } {
   x = Files.Open(\"a\")
-  with y = App { () }
+  with y = App() { () }
   ()
 }
 ";
@@ -847,7 +847,7 @@ handler MemoryFiles: Files {
 }
 
 fn main() {
-  with MemoryFiles, f = Files.Open, t = Files.Temporary {
+  with MemoryFiles, f = Files.Open, t = Files.Temporary() {
     _ = f.read(1) + t.read(1)
   }
 }
@@ -953,7 +953,7 @@ pub fn f() -> String { with PageFiles { (use Files).title() } }
 
 fn main() {
   with PageFiles { (use Files).title() }
-  with Platform { (use FileSystem).exists("x") }
+  with Platform() { (use FileSystem).exists("x") }
   ()
 }
 "#,
@@ -1269,6 +1269,87 @@ handler NoInit(n: Int): Counts {
     insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
 }
 
+/// W4101 and E4104 (`[effect.with]`, `[effect.layer]`, `[effect.label]`): the parentheses of an
+/// item of a `with` or a layer and of the right of `by`. Only E4104 is reported where arguments
+/// are missing.
+#[test]
+fn item_parentheses_diagnostics() {
+    let analysis = check_files(
+        &[(
+            "home/main.emel",
+            r#"import Std.Task
+
+effect Kv {
+  fn get(key: String) -> String
+}
+
+effect Cache of Kv
+
+effect Files {
+  handler Scratch(): Kv
+}
+
+handler FakeKv: Kv {
+  init { Self }
+  fn get(key) { key }
+}
+
+handler RemoteKv(url: String): Kv {
+  init(url: String) { Self(url:) }
+  fn get(key) { self.url }
+}
+
+handler EchoKv: Kv {
+  fn get(key) { key }
+}
+
+handler Cell[A]: Kv + Holds[A] {
+  init { Self }
+  fn get(key) { key }
+  fn held() { None }
+}
+
+effect Holds[A] {
+  fn held() -> Option[A]
+}
+
+handler Disk: Files {
+  handler Scratch(): Kv {
+    fn get(key) { key }
+  }
+}
+
+layer AppBase {
+  FakeKv
+  Disk
+}
+
+fn cached() {
+  cache <- Cache
+  cache.get("a")
+}
+
+fn main() {
+  with AppBase { () }
+  with Disk, Files.Scratch { () }
+  with Cell[Int] { () }
+  with tasks = Task.Group { () }
+  with Cache by FakeKv { cached() }
+  with FakeKv(1) { () }
+  with AppBase(1) { () }
+  with EchoKv() { () }
+  with EchoKv, Cache by Kv() { cached() }
+  with EchoKv, Cache() by Kv { cached() }
+  with RemoteKv { () }
+}
+"#,
+        )],
+        "home/main.emel",
+        &mut Typecheck::default(),
+    );
+    insta::assert_snapshot!(render(&analysis.diagnostics, &analysis.sources, false));
+}
+
 /// The diagnostics of handlers with type parameters (`[effect.handler]`, `[effect.with]`,
 /// `[effect.layer]`): E4009, E4107, E1213, E4013, E3101 on an item, and the help of E4008 in the
 /// head of a handler.
@@ -1336,7 +1417,7 @@ fn ints() -> List[Int] uses { Cell[List[Int]] } { (use Cell[List[Int]]).get() }
 
 fn strings() -> List[String] uses { Cell[List[String]] } { (use Cell[List[String]]).get() }
 
-fn unknown() { with Blank { () } }
+fn unknown() { with Blank() { () } }
 
 fn two_fit() { with Empty { (ints(), strings()) } }
 
@@ -1345,7 +1426,7 @@ fn may_override() { with Fixed, Pass { (use Cell[Int]).get() } }
 fn not_generic() { with Fixed[Int] { () } }
 
 layer Missing {
-  Blank
+  Blank()
 }
 "#,
         )],
@@ -1438,7 +1519,7 @@ handler MySpawn: Spawn[{}, {}] {
 }
 
 fn main() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1447,7 +1528,7 @@ fn main() {
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -1701,7 +1782,7 @@ fn from_factory() -> () uses {} {
 }
 
 fn main() -> () uses { Async } {
-  with Task.Group {
+  with Task.Group() {
     with Spawner {
       s <- Spawn
       s.spawn()
@@ -1815,7 +1896,7 @@ pub effect Spawn {
 
 pub handler Spawner: Spawn {
   suspend fn spawn(resume) {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       _ = tasks.start(|| host_log("task"))
     }
     resume(())
@@ -1841,7 +1922,7 @@ handler Greeter: Greet {
 
 fn main() -> () uses { Async } {
   _ = Log.fold_case("pure")
-  with FileLog, Greeter, Runner, Relayer, Spawner {
+  with FileLog(), Greeter, Runner, Relayer, Spawner {
     g <- Greet
     g.greet("you")
     run <- Run

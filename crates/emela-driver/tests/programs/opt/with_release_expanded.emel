@@ -25,7 +25,7 @@ fn go(i: Int, n: Int, acc: Int) -> Int {
 }
 
 fn main() {
-  with Session {
+  with Session() {
     dbg(sum_range(4))
     (use Log).log("inside")
   }

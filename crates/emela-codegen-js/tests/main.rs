@@ -6,6 +6,7 @@
 mod assert;
 mod effects;
 mod errors;
+mod floats;
 mod release;
 mod run;
 mod suspend;

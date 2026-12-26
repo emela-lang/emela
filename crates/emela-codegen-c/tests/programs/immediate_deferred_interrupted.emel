@@ -20,7 +20,7 @@ handler Res: Name {
 }
 
 fn wait() -> Int {
-  with Res, d = Deferred {
+  with Res(), d = Deferred() {
     d.await()
   }
 }

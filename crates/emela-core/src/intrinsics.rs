@@ -197,6 +197,9 @@ pub enum Builtin {
     /// `Array.from_list(xs)`: the elements in the order of `xs`.
     ArrayFromList,
     ArrayToList,
+    /// `Array.fill(value, count)` (private): `Array.repeat` without the wrapper. Empty if `count`
+    /// is not positive.
+    ArrayFill,
     ArraySize,
     /// `Array.get(a, index)`. `None` if out of range or negative.
     ArrayGet,
@@ -247,6 +250,11 @@ pub enum Builtin {
     /// `match Array.get(a, index) { … }` makes (`opt::fusion::option`); the caller has checked that
     /// `index` is in range. A reference result is owned once more.
     ArrayLoadUnchecked,
+    /// `$Array.store_unchecked(a, index, value)`: `a` with the element at `index` replaced, written
+    /// into `a` itself. Only the low IR makes it (`emela_lir::opt::array_loops`), for elements that
+    /// are numbers, where it has proved that `index` is in range and that nothing else holds `a`.
+    /// It consumes `a` and returns the same array, so it neither copies nor raises a defect.
+    ArrayStoreUnchecked,
     /// `$Array.map_range(lo, hi, f)`: the array of `f(i)` for each `i` in `lo..hi`, in ascending
     /// order. What the Core IR pass that fuses
     /// `Array.from_list(List.map(List.range(lo, hi), f))` makes (`opt::fusion::list`); it builds neither
@@ -255,6 +263,11 @@ pub enum Builtin {
     /// its type, so it stops the call at the first one, and the array is released with the
     /// elements already written. The type arguments are the element type and the type of `f`.
     ArrayMapRange,
+    /// `Bytes.get_or(b, index, d)`: the byte at `index`, or `d`. What the Core IR passes that fuse
+    /// `Option.or` and a `match` on `Bytes.get(b, index)` make (`opt::fusion::option`). Every
+    /// argument is evaluated once, in `b`, `index`, `d` order, and `d` is evaluated even when
+    /// `index` is in range.
+    BytesGetOr,
 }
 
 /// `@intrinsic` declarations (module name, function name) that lowering maps as runtime handlers.
@@ -493,6 +506,7 @@ impl Builtin {
         Builtin::BytesDecodeValidUtf8,
         Builtin::ArrayFromList,
         Builtin::ArrayToList,
+        Builtin::ArrayFill,
         Builtin::ArraySize,
         Builtin::ArrayGet,
         Builtin::ArraySet,
@@ -616,6 +630,7 @@ impl Builtin {
             Builtin::BytesDecodeValidUtf8 => info(B, "decode_valid_utf8", &[Bytes], String),
             Builtin::ArrayFromList => array("from_list", &[List(&Param(0))], ARR),
             Builtin::ArrayToList => array("to_list", &[ARR], List(&Param(0))),
+            Builtin::ArrayFill => array("fill", &[Param(0), Int], ARR),
             Builtin::ArraySize => array("size", &[ARR], Int),
             Builtin::ArrayGet => array("get", &[ARR, Int], Option(&Param(0))),
             Builtin::ArraySet => array("set", &[ARR, Int, Param(0)], ARR),
@@ -665,6 +680,15 @@ impl Builtin {
                 ty_params: 1,
                 ..info(Some("$Array"), "load_unchecked", &[ARR, Int], Param(0))
             },
+            Builtin::ArrayStoreUnchecked => BuiltinInfo {
+                ty_params: 1,
+                ..info(
+                    Some("$Array"),
+                    "store_unchecked",
+                    &[ARR, Int, Param(0)],
+                    ARR,
+                )
+            },
             // The type arguments are the element type `A` and the type of `f`: `Sig` cannot write a
             // function parameter, so it is a type parameter of this row.
             Builtin::ArrayMapRange => BuiltinInfo {
@@ -676,6 +700,7 @@ impl Builtin {
                     Array(&Param(0)),
                 )
             },
+            Builtin::BytesGetOr => info(Some("$Bytes"), "get_or", &[Bytes, Int, Int], Int),
         }
     }
 

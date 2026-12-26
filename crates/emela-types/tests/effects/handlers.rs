@@ -114,15 +114,15 @@ handler Unit(): Logger {
 }
 
 fn lookup() {
-  with EnvConfig, PostgresUsers { (use Users).find(1) }
+  with EnvConfig, PostgresUsers() { (use Users).find(1) }
 }
 
 fn reversed() {
-  with PostgresUsers, EnvConfig { (use Users).find(1) }
+  with PostgresUsers(), EnvConfig { (use Users).find(1) }
 }
 
 fn logged() {
-  with Quiet, EnvConfig, PostgresUsers { (use Users).find(1) }
+  with Quiet(), EnvConfig, PostgresUsers() { (use Users).find(1) }
 }
 "#
     ));
@@ -429,7 +429,7 @@ fn function_sets() -> Int {
 }
 
 fn same_sets() -> () uses { Async } {
-  with GroupStarter, Task.Group {
+  with GroupStarter, Task.Group() {
     s <- Starter
     s.kick()
   }
@@ -437,7 +437,7 @@ fn same_sets() -> () uses { Async } {
 
 fn wider_sets() -> () uses { Async } {
   with Notes {
-    with GroupStarter, Task.Group {
+    with GroupStarter, Task.Group() {
       tasks <- TaskGroup
       _ = tasks.start(|| {
         n <- Note
@@ -497,7 +497,7 @@ handler UsesGroup: Reader {
 }
 
 fn main() -> () uses { Async } {
-  with h = UsesGroup, Task.Group {
+  with h = UsesGroup, Task.Group() {
     tasks <- TaskGroup
     _ = tasks.start(|| h.get())
     ()
@@ -505,7 +505,7 @@ fn main() -> () uses { Async } {
 }
 
 fn written_after() -> () uses { Async } {
-  with Task.Group, h = UsesGroup {
+  with Task.Group(), h = UsesGroup {
     tasks <- TaskGroup
     _ = tasks.start(|| h.get())
     ()

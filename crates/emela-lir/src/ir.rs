@@ -6,7 +6,9 @@
 //! sequences a statement holds) is given by the IDs in [`Seq::stmts`] and in the compound
 //! statements.
 
-use emela_core::{Builtin, CtorRef, EffectId, EnumId, External, FiberOp, TypeId};
+use std::sync::Arc;
+
+use emela_core::{Builtin, CtorRef, EffectId, EnumId, External, FiberOp, Origin, TypeId};
 use la_arena::{Arena, Idx};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -109,6 +111,10 @@ impl Module {
 pub struct Function {
     /// Unique in the module.
     pub name: String,
+    /// The Emela function it comes from (`emela_core::Function::origin`). A function lifted from
+    /// a closure has the origin of the function that contains the closure. `None` for the show
+    /// and equality functions that `from_core` makes.
+    pub origin: Option<Arc<Origin>>,
     pub exported: bool,
     /// Only parameters with a representation: a parameter of type `()` or `Never` has no variable
     /// and no argument. The evidence table, if taken, is an ordinary last parameter (`ref`, Core
@@ -204,6 +210,7 @@ impl Function {
     pub fn new(name: &str) -> Self {
         Function {
             name: name.to_owned(),
+            origin: None,
             exported: false,
             params: Vec::new(),
             borrowed: Vec::new(),
@@ -780,6 +787,15 @@ pub enum RuntimeOp {
     /// `() -> ()`: [`RuntimeOp::Yield`] before a call of a `suspend fn` operation, which also
     /// delivers a pending interruption (spec 11.4: the call is a suspension point). Heap IR.
     YieldPerform,
+    /// `(Array[A]) -> Array[A]`: the same array, held by the result alone: the argument itself when
+    /// nothing else holds it, and a copy otherwise. Consumes the argument. What
+    /// [`array_loops`](crate::opt::array_loops) puts in front of a loop that writes the array in
+    /// place.
+    ArrayOwn,
+    /// `(Int, Int) -> Array[A]`: a new array of `max(0, hi - lo)` elements whose contents are not
+    /// set. Made by [`array_loops`](crate::opt::array_loops) for elements that are numbers, which
+    /// the loop after it writes one by one.
+    ArrayNew,
 }
 
 impl RuntimeOp {
@@ -797,6 +813,8 @@ impl RuntimeOp {
             RuntimeOp::Unhold => "unhold",
             RuntimeOp::Yield => "yield",
             RuntimeOp::YieldPerform => "yield_perform",
+            RuntimeOp::ArrayOwn => "array_own",
+            RuntimeOp::ArrayNew => "array_new",
         }
     }
 
@@ -810,6 +828,8 @@ impl RuntimeOp {
             RuntimeOp::Retire | RuntimeOp::DefectAt => (&[Repr::Ref, Repr::Ref], Repr::Void),
             RuntimeOp::Defect | RuntimeOp::DefectResume => (&[Repr::Ref], Repr::Void),
             RuntimeOp::DefectTake => (&[], Repr::Ref),
+            RuntimeOp::ArrayOwn => (&[Repr::Ref], Repr::Ref),
+            RuntimeOp::ArrayNew => (&[Repr::I32, Repr::I32], Repr::Ref),
             RuntimeOp::Hold | RuntimeOp::Unhold | RuntimeOp::Yield | RuntimeOp::YieldPerform => {
                 (&[], Repr::Void)
             }
@@ -921,6 +941,12 @@ impl PrimOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrimTy {
     I32,
+    /// The counter of a loop, or a position in an array: an `i32` for which
+    /// [`array_loops`](crate::opt::array_loops) has proved that `+`, `-` and `*` give the exact
+    /// result, inside the range of `i32`. The operations are those of [`PrimTy::I32`]; what the
+    /// type adds is that a backend need not make them wrap, so that the C compiler can see that
+    /// positions follow one another.
+    Pos,
     I64,
     /// UInt8: a value from 0 to 255 in an `i32`. `+`, `-` and `*` keep the low 8 bits; `/`, `%`
     /// and the comparisons are those of `i32`, which agree on these values (`[fn.operator]`).
@@ -938,7 +964,7 @@ pub enum PrimTy {
 impl PrimTy {
     pub fn repr(self) -> Repr {
         match self {
-            PrimTy::I32 | PrimTy::U8 | PrimTy::U32 => Repr::I32,
+            PrimTy::I32 | PrimTy::Pos | PrimTy::U8 | PrimTy::U32 => Repr::I32,
             PrimTy::I64 | PrimTy::U64 => Repr::I64,
             PrimTy::F64 => Repr::F64,
             PrimTy::String => Repr::Ref,
@@ -948,6 +974,7 @@ impl PrimTy {
     pub fn name(self) -> &'static str {
         match self {
             PrimTy::I32 => "i32",
+            PrimTy::Pos => "pos",
             PrimTy::I64 => "i64",
             PrimTy::U8 => "u8",
             PrimTy::U32 => "u32",

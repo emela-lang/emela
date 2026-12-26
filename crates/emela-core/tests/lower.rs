@@ -703,13 +703,13 @@ handler Spare: Users {
 }
 
 layer AppLive {
-  Pool
+  Pool()
   Env
 }
 
 fn main() {
-  dbg(with AppLive { (use Users).find(1) } escape { Down -> \"down\" })
-  with AppLive, Spare { dbg((use Users).find(2)) }
+  dbg(with AppLive() { (use Users).find(1) } escape { Down -> \"down\" })
+  with AppLive(), Spare() { dbg((use Users).find(2)) }
 }
 ",
     )]);
@@ -753,8 +753,8 @@ handler Tx(conn: Int): Execute + Query {
 fn read_only(q: use Query) -> Int { q.query(\"a\") }
 
 fn main() {
-  dbg(with Tx { (use Query).query(\"b\") })
-  dbg(with tx = Tx { read_only(tx) + tx.query(\"c\") })
+  dbg(with Tx() { (use Query).query(\"b\") })
+  dbg(with tx = Tx() { read_only(tx) + tx.query(\"c\") })
 }
 ",
     )]);
@@ -810,7 +810,7 @@ layer AppLive {
 
 fn main() {
   with Pool(n: port()), Env(url: \"a\") { dbg((use Users).find(1)) }
-  with AppLive, Pool(n: 2) { dbg((use Users).find(2)) }
+  with AppLive(), Pool(n: 2) { dbg((use Users).find(2)) }
   with Pool(n: port()), Spare { dbg((use Users).find(3)) }
 }
 ",
@@ -861,6 +861,46 @@ fn main() {
     insta::assert_snapshot!(mine.join("\n\n"));
 }
 
+/// The body of `State.run` (`[effect.state]`) is called through a local of the type of the
+/// parameter when an expression chooses it, so that the call fails and suspends as that type says
+/// and not as the first branch does. A function, a lambda and a local are called as they are.
+#[test]
+fn state_run_binds_a_chosen_body() {
+    let m = lower_files(&[(
+        "main.emel",
+        "\
+import Std.State.{State}
+
+error Missing
+
+fn zero() -> Int uses { State[Int] } { 0 }
+fn failing() -> Int fails Missing uses { State[Int] } { fail Missing }
+
+fn chosen(x: Int) -> (Int, Int) fails Missing {
+  State.run(1, if x > 0 { zero } else { failing })
+}
+
+fn direct(body: fn() -> Int fails Missing uses { State[Int] }) -> (Int, Int) fails Missing {
+  State.run(2, failing)
+  State.run(3, || failing())
+  State.run(4, body)
+}
+
+fn main() -> (Int, Int) fails Missing {
+  chosen(0)
+  direct(failing)
+}
+",
+    )]);
+    let out = dump(&m);
+    let mine: Vec<&str> = out
+        .split("\n\n")
+        .filter(|f| ["fn chosen(", "fn direct("].iter().any(|k| f.contains(k)))
+        .collect();
+    assert_eq!(mine.len(), 2, "{out}");
+    insta::assert_snapshot!(mine.join("\n\n"));
+}
+
 /// Concurrency (spec chapter 11). An item `Task.Group` runs the rest of the with in a run-time
 /// scope and binds the handler of the group (start), and start wraps the task function.
 /// `with d = Deferred` makes the Deferred and binds a handler value over it (`[task.deferred]`). A
@@ -879,8 +919,8 @@ import Std.Deferred.{Deferred}
 effect Log { fn info(msg: String) -> () }
 
 fn main() -> Int uses { Log, Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Deferred() {
+    with s = Task.Group() {
       a = s.start(|| (use Log).info(\"a\"))
       b = s.start(|| 2)
       d.complete(1)

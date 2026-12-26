@@ -62,6 +62,52 @@ fn main() {
 }
 ";
 
+/// `Option.or(Bytes.get(b, i), d)`, the left-hand side of `bytes_option_or`.
+const BYTES_OPTION_OR_INPUT: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), d)
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
+/// `match Bytes.get(b, i) { Some(x) -> …; None -> … }`, the left-hand side of `bytes_get_match` and
+/// the hand-written expansion of `bytes_option_or`.
+const BYTES_GET_MATCH_INPUT: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> x
+    None -> d
+  }
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
+/// The hand-written expansion of `bytes_get_match`: no byte is negative, so `-1` stands for `None`.
+const BYTES_GET_MATCH_EXPANSION: &str = "\
+import Std.Bytes.{Bytes}
+
+fn get_or(b: Bytes, i: Int, d: Int) -> Int {
+  Option.or(Bytes.get(b, i), -1) match {
+    -1 -> d
+    x -> x
+  }
+}
+
+fn main() {
+  dbg(get_or(Bytes.encode_utf8(\"ab\"), 0, -1))
+}
+";
+
 /// `List.fold(List.range(lo, hi), init, f)`, the left-hand side of `range_fold`.
 ///
 /// This is the driver's mutation pair `range_fused.emel` / `range_expanded.emel`.
@@ -257,7 +303,7 @@ struct Case {
 }
 
 /// The cases, one per implemented law, in pipeline order.
-const CASES: [Case; 15] = [
+const CASES: [Case; 17] = [
     Case {
         id: LawId::OptionOr,
         input: OPTION_OR_INPUT,
@@ -271,6 +317,20 @@ const CASES: [Case; 15] = [
         entry: "get_or",
         fused: &["@$Array.load_unchecked", "@Std.Array.size"],
         expansion: None,
+    },
+    Case {
+        id: LawId::BytesOptionOr,
+        input: BYTES_OPTION_OR_INPUT,
+        entry: "get_or",
+        fused: &["@$Bytes.get_or"],
+        expansion: Some(BYTES_GET_MATCH_INPUT),
+    },
+    Case {
+        id: LawId::BytesGetMatch,
+        input: BYTES_GET_MATCH_INPUT,
+        entry: "get_or",
+        fused: &["@$Bytes.get_or"],
+        expansion: Some(BYTES_GET_MATCH_EXPANSION),
     },
     Case {
         id: LawId::MapMap,
@@ -414,6 +474,8 @@ fn only(id: LawId) -> Laws {
     match id {
         LawId::OptionOr => laws.option_or = true,
         LawId::ArrayGetMatch => laws.array_get_match = true,
+        LawId::BytesOptionOr => laws.bytes_option_or = true,
+        LawId::BytesGetMatch => laws.bytes_get_match = true,
         LawId::RangeFold => laws.range_fold = true,
         LawId::RangeMapArray => laws.range_map_array = true,
         LawId::RangeMap => laws.range_map = true,
@@ -429,6 +491,7 @@ fn only(id: LawId) -> Laws {
         LawId::ArrayMap => laws.array_map = true,
         LawId::ArrayPipeline => laws.array_pipeline = true,
         LawId::StringConcat => laws.string_concat = true,
+        LawId::ArrayCompose => laws.array_compose = true,
     }
     laws
 }
@@ -438,6 +501,8 @@ fn counter(stats: Stats, id: LawId) -> u32 {
     match id {
         LawId::OptionOr => stats.option_or,
         LawId::ArrayGetMatch => stats.array_get_match,
+        LawId::BytesOptionOr => stats.bytes_option_or,
+        LawId::BytesGetMatch => stats.bytes_get_match,
         LawId::MapMap => stats.map_map,
         LawId::FoldMap => stats.fold_map,
         LawId::FilterMap => stats.filter_map,
@@ -452,6 +517,7 @@ fn counter(stats: Stats, id: LawId) -> u32 {
         LawId::RangeMapArray => stats.map_range,
         LawId::RangeMap => stats.range_map,
         LawId::StringConcat => stats.string_concat,
+        LawId::ArrayCompose => stats.array_compose,
         LawId::ArrayPipeline => 0,
     }
 }
@@ -540,11 +606,12 @@ fn apply(source: &str, laws: Laws) -> (Module, u32, Stats) {
     (module, applied, stats)
 }
 
-/// The laws whose equation is pinned in another test file, because their right-hand side is the
-/// shape lowering already produces: `string_builder.rs` compares the string law's append chain
+/// The laws whose equation is pinned in another test file. The right-hand side of the string law is
+/// the shape lowering already produces: `string_builder.rs` compares the string law's append chain
 /// with the interpolation that is already one `Expr::Concat`, which the `expansion` here cannot
-/// express (a program the law would leave untouched with the fused token absent).
-const PINNED_ELSEWHERE: [LawId; 1] = [LawId::StringConcat];
+/// express (a program the law would leave untouched with the fused token absent). `compose.rs` has
+/// `array_compose`, which [`fusion::run`] does not call.
+const PINNED_ELSEWHERE: [LawId; 2] = [LawId::StringConcat, LawId::ArrayCompose];
 
 /// Every implemented law has a case here or in the file named for it, and that case makes its
 /// registered body fire: the registry has no entry that no test exercises, and no case names a law

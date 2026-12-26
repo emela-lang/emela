@@ -131,7 +131,7 @@ fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
     with TestClock {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         a = tasks.start(|| sleeper("a", 100))
         b = tasks.start(|| sleeper("b", 50))
         a.join()

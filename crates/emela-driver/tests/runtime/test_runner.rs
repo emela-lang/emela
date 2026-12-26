@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use emela_core::build::*;
 use emela_core::{Assert, BinOp, Builtin, Expr, Module, OpTy, Type, TypeId, WithBind};
 use emela_driver::{
-    AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreC, CoreJs, CoreWasm, Dependencies,
-    DependencyPome, DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles,
-    Output, OutputFile, ParseOnly, Parsed, Reporter, SourceFile, Target, TestBackend, TestCase,
-    TestModule, TestOptions, TestOutcome, TestReport, Typecheck, cc_command, check, runs_in_agent,
-    test, wasmtime_program,
+    AGENT_ENV_VARS, Analysis, BuildOutput, Checked, CoreJs, CoreWasm, Dependencies, DependencyPome,
+    DependencyRef, Diagnostic, FileId, Frontend, Input, LowerTests, MemoryFiles, Output,
+    OutputFile, ParseOnly, Parsed, Reporter, SourceFile, Target, TestBackend, TestCase, TestModule,
+    TestOptions, TestOutcome, TestReport, Typecheck, cc_command, check, runs_in_agent, test,
+    wasmtime_program,
 };
 use emela_resolve::ModuleId;
 
@@ -1014,17 +1014,17 @@ fn main() {}
 
 @test
 fn finds() {
-  with SystemConsole, Pool { assert (use Users).find(1) == "pool 1" }
+  with SystemConsole, Pool() { assert (use Users).find(1) == "pool 1" }
 }
 
 @test
 fn init_fails() {
-  with SystemConsole, Pool, Broken { (use Users).find(1) }
+  with SystemConsole, Pool(), Broken() { (use Users).find(1) }
 }
 
 @test
 fn stuck() {
-  with SystemConsole, Pool, Stuck { (use Wait).forever() }
+  with SystemConsole, Pool(), Stuck { (use Wait).forever() }
 }
 "##,
         ),
@@ -1204,11 +1204,12 @@ fn run_on(
             if !starts(&cc, &flags) {
                 return None;
             }
+            let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
             test(
                 fs,
                 input,
                 &mut frontend,
-                &mut CoreC::default(),
+                &mut crate::c_common::with_cached_runtime(&cc, &flags),
                 &options,
                 |_| {},
                 &mut out,
@@ -1370,7 +1371,7 @@ fn passes() {
 
 @test
 fn release_fails_too() {
-  with Leaky { assert (use Res).get() == 2 }
+  with Leaky() { assert (use Res).get() == 2 }
 }
 
 @test
@@ -1413,7 +1414,7 @@ fn in_a_const() {
             ("passes".to_owned(), None),
             (
                 "release_fails_too".to_owned(),
-                location("src/main.emel:81:16")
+                location("src/main.emel:81:18")
             ),
             ("in_a_const".to_owned(), location("src/main.emel:30:3")),
             ("Util.in_util".to_owned(), location("src/util.emel:3:3")),

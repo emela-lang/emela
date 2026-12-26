@@ -1,6 +1,9 @@
 //! The native target (`[target.native]`) through the `emela build`, `run` and `test` paths: the
 //! output is compiled with the C compiler (`EMELA_CC` or `cc`) and run. Tests that need cc are skipped, with a
 //! message, when it cannot start.
+//!
+//! The run on Bun in `.github/workflows/ci-rust.yml` leaves out this module, except the tests it
+//! names. When adding a test here that also runs on JS, add its name there.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -189,7 +192,7 @@ fn process_with_system_tcp_runs_natively() {
 import Std.Process.{Process}
 
 fn main() {
-  with Process {
+  with Process() {
     console <- Console
     console.print_line("ok")
   }
@@ -208,7 +211,7 @@ fn tcp_operations_are_e0412_natively() {
     let main = r##"import Std.Tcp.{Tcp, SystemTcp}
 
 fn main() {
-  with SystemTcp {
+  with SystemTcp() {
     tcp <- Tcp
     tcp.close(tcp.connect("localhost", 80))
   } escape {
@@ -552,6 +555,9 @@ fn raises_a_defect() {
 
 /// A failed comparison shows both sides with `inspect` (spec 13.2, 10.6), values of a type
 /// parameter too, the same on JS and C. Sides whose type does not satisfy Show are not shown.
+///
+/// The run on Bun in `.github/workflows/ci-rust.yml` selects this test by its name: change the
+/// name there too when renaming it, or the test silently stops running on Bun.
 #[test]
 fn assert_shows_both_sides_with_inspect() {
     if !have_cc() {
@@ -1665,4 +1671,316 @@ fn exported_functions_take_and_return_bytes() {
         assert_eq!(text(&output.stderr), stderr, "{last}");
         assert_eq!(output.code, code, "{last}");
     }
+}
+
+/// `cached_runtime_object_in` compiles `emela_runtime.c` with both the fixed compiler flags and
+/// the trailing flags, stores the object on disk under its deterministic key, and reuses it on a
+/// second call; `CoreC::with_runtime_object` links that object instead of `emela_runtime.c`.
+#[test]
+fn runtime_object_reuses_disk_cache_and_passes_all_flags() {
+    if !have_cc() {
+        return;
+    }
+    let (real_cc, base_flags) = emela_driver::cc_command();
+    let dir = out_dir("runtime-cache-reuse");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache");
+    let log = dir.join("invocations.log");
+    let wrapper = dir.join("wrap-cc");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real_cc.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut flags = base_flags;
+    flags.push("-DEMELA_LEAK_CHECK".to_owned());
+    let flag_refs: Vec<&str> = flags.iter().map(String::as_str).collect();
+    let (fs, input) = project("fn main() {\n  dbg(40 + 2)\n  ()\n}\n");
+
+    let obj1 = crate::c_common::cached_runtime_object_in(&wrapper, &flags, &cache);
+    let version = Command::new(&wrapper).arg("--version").output().unwrap();
+    let expected_name = format!(
+        "runtime-{:016x}.o",
+        crate::c_common::cache_key(
+            &wrapper,
+            &version.stdout,
+            &version.stderr,
+            &emela_driver::CC_FLAGS,
+            &flags,
+            emela_codegen_c::RUNTIME_C,
+            emela_codegen_c::RUNTIME_H,
+            emela_codegen_c::EMELA_H,
+        )
+    );
+    assert_eq!(obj1.file_name().unwrap().to_str().unwrap(), expected_name);
+
+    let out1 = dir.join("out1");
+    let (analysis, entry) = build(
+        &fs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut CoreC::with_cc(&wrapper, &flag_refs).with_runtime_object(&obj1),
+        &out1,
+    );
+    assert_eq!(codes(&analysis), []);
+    let exe = entry.unwrap();
+    let ran = Command::new(&exe).output().unwrap();
+    assert!(ran.status.success());
+    assert_eq!(text(&ran.stderr), "42\n");
+
+    // Second call hits the disk cache without invoking `cc -c` again.
+    let obj2 = crate::c_common::cached_runtime_object_in(&wrapper, &flags, &cache);
+    assert_eq!(obj2, obj1);
+    let out2 = dir.join("out2");
+    let (analysis, _) = build(
+        &fs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut CoreC::with_cc(&wrapper, &flag_refs).with_runtime_object(&obj2),
+        &out2,
+    );
+    assert_eq!(codes(&analysis), []);
+
+    let lines: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let compiles: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains(" -c ") && l.contains("emela_runtime.c"))
+        .collect();
+    assert_eq!(
+        compiles.len(),
+        1,
+        "expected one cached runtime compile: {lines:#?}"
+    );
+    for required in [
+        "-std=c11",
+        "-O2",
+        "-ffp-contract=off",
+        "-fno-strict-aliasing",
+        "-pthread",
+        "-DEMELA_LEAK_CHECK",
+    ] {
+        assert!(
+            compiles[0].split_whitespace().any(|arg| arg == required),
+            "cached runtime compile missed `{required}`: {}",
+            compiles[0]
+        );
+    }
+
+    let links: Vec<&String> = lines.iter().filter(|l| l.contains(" -o main ")).collect();
+    assert_eq!(links.len(), 2, "expected two link invocations: {lines:#?}");
+    let obj_str = obj1.to_string_lossy();
+    for link in links {
+        assert!(
+            link.contains(obj_str.as_ref()),
+            "link did not use cached object `{obj_str}`: {link}"
+        );
+        assert!(
+            !link.contains("emela_runtime.c"),
+            "link still compiled emela_runtime.c: {link}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Different trailing flags and different compiler `--version` outputs produce distinct cached
+/// runtime objects.
+#[test]
+fn runtime_cache_separates_flags_and_compiler_version() {
+    if !have_cc() {
+        return;
+    }
+    let (real_cc, base_flags) = emela_driver::cc_command();
+    let dir = out_dir("runtime-cache-keys");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache");
+    let ver_file = dir.join("version.txt");
+    std::fs::write(&ver_file, "fake-cc 1.0\n").unwrap();
+    let wrapper = dir.join("ver-cc");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\nexec '{}' \"$@\"\n",
+            ver_file.display(),
+            real_cc.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let obj_plain = crate::c_common::cached_runtime_object_in(&wrapper, &base_flags, &cache);
+
+    let mut with_leak = base_flags.clone();
+    with_leak.push("-DEMELA_LEAK_CHECK".to_owned());
+    let obj_leak = crate::c_common::cached_runtime_object_in(&wrapper, &with_leak, &cache);
+    assert_ne!(obj_plain, obj_leak);
+
+    std::fs::write(&ver_file, "fake-cc 2.0\n").unwrap();
+    let obj_v2 = crate::c_common::cached_runtime_object_in(&wrapper, &base_flags, &cache);
+    assert_ne!(obj_plain, obj_v2);
+    assert_ne!(obj_leak, obj_v2);
+
+    let objects: Vec<_> = std::fs::read_dir(&cache)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "o"))
+        .collect();
+    assert_eq!(objects.len(), 3, "{objects:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `cache_key` depends on every input (including the runtime sources and compiler version) and on
+/// nothing process-specific such as a PID or random seed.
+#[test]
+fn runtime_cache_key_changes_with_every_input_and_is_process_independent() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let cc = Path::new("cc");
+    let v_out = b"gcc 14.0";
+    let v_err = b"";
+    let cc_flags = ["-std=c11", "-O2"];
+    let flags = vec!["-DEMELA_LEAK_CHECK".to_owned()];
+    let rt_c = "int em_rt(void) { return 0; }";
+    let rt_h = "int em_rt(void);";
+    let em_h = "typedef int em_int;";
+
+    let base = crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, em_h);
+
+    // Must match a plain hash of only the explicit inputs, so no PID or random state can enter.
+    let mut expected = DefaultHasher::new();
+    cc.hash(&mut expected);
+    v_out.hash(&mut expected);
+    v_err.hash(&mut expected);
+    cc_flags.as_slice().hash(&mut expected);
+    flags.as_slice().hash(&mut expected);
+    rt_c.hash(&mut expected);
+    rt_h.hash(&mut expected);
+    em_h.hash(&mut expected);
+    assert_eq!(base, expected.finish());
+
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(
+            Path::new("clang"),
+            v_out,
+            v_err,
+            &cc_flags,
+            &flags,
+            rt_c,
+            rt_h,
+            em_h
+        )
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, b"gcc 15.0", v_err, &cc_flags, &flags, rt_c, rt_h, em_h)
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, v_out, b"warn", &cc_flags, &flags, rt_c, rt_h, em_h)
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(
+            cc,
+            v_out,
+            v_err,
+            &["-std=c11", "-O0"],
+            &flags,
+            rt_c,
+            rt_h,
+            em_h
+        )
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &[], rt_c, rt_h, em_h)
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, "changed", rt_h, em_h)
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, "changed", em_h)
+    );
+    assert_ne!(
+        base,
+        crate::c_common::cache_key(cc, v_out, v_err, &cc_flags, &flags, rt_c, rt_h, "changed")
+    );
+}
+
+/// Profiling builds ignore `CoreC::with_runtime_object` and compile `emela_runtime.c` in one
+/// invocation with the profiling flags.
+#[test]
+fn profiling_ignores_runtime_object() {
+    if !have_cc() {
+        return;
+    }
+    let (real_cc, base_flags) = emela_driver::cc_command();
+    let dir = out_dir("runtime-cache-profile");
+    std::fs::create_dir_all(&dir).unwrap();
+    let cache = dir.join("cache");
+    let log = dir.join("invocations.log");
+    let wrapper = dir.join("wrap-cc");
+    std::fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
+            log.display(),
+            real_cc.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let obj = crate::c_common::cached_runtime_object_in(&wrapper, &base_flags, &cache);
+    let before = std::fs::read_to_string(&log).unwrap().lines().count();
+    let base: Vec<&str> = base_flags.iter().map(String::as_str).collect();
+    let (fs, input) = project("fn main() {\n  dbg(1)\n  ()\n}\n");
+    let out = dir.join("out");
+    let (analysis, _) = build(
+        &fs,
+        &input,
+        &mut Lower::default().with_target(Target::Native),
+        &mut CoreC::with_cc(&wrapper, &base)
+            .with_runtime_object(&obj)
+            .with_profiling(true),
+        &out,
+    );
+    assert_eq!(codes(&analysis), []);
+
+    let after: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .skip(before)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        after.len(),
+        1,
+        "profiling must compile in one invocation: {after:#?}"
+    );
+    assert!(after[0].contains("emela_runtime.c"), "{after:#?}");
+    assert!(
+        !after[0].contains(obj.to_string_lossy().as_ref()),
+        "profiling must not link the cached object: {after:#?}"
+    );
+    assert!(
+        after[0].contains("-fno-omit-frame-pointer"),
+        "profiling flags missing: {after:#?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

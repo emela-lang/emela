@@ -5,7 +5,7 @@ A test is a function with `@test`, and checks are written with `assert`. Replaci
 ```emel
 @test
 fn greet_returns_user() {
-  with AppTest {
+  with AppTest() {
     user = greet(1)
     assert user.name == "alice"
   }
@@ -13,7 +13,7 @@ fn greet_returns_user() {
 
 @test
 fn greet_fails_for_unknown_id() {
-  with AppTest {
+  with AppTest() {
     result = Some(greet(999)) escape { NotFound(_) -> None }
     assert result == None
   }
@@ -70,7 +70,7 @@ fn sort_keeps_length() {
 
 ## 13.3 Constraints on test functions `[test.constraints]`
 
-- The R of a test function MUST be empty except for the host effect Async and the host kind ProcessHost. The test runner provides both, because tests run in a process (`[effect.host]`).
+- The R of a test function MUST be empty except for the host effects Async and `Io` and the host kind ProcessHost. The test runner provides them, because tests run in a process (`[effect.host]`).
 - An error that is not handled is reported as a failure of that test. The E of a test function MAY be non-empty. Errors are shown the same way as for main in 14.3.
 - A defect is also reported as a failure of that test. The other tests keep running.
 
@@ -81,5 +81,4 @@ fn sort_keeps_length() {
 - When a filter is given, only the tests whose names contain it as a substring (case-sensitive) run. In single-file mode, only the tests in modules reachable by import from the entry point run.
 - Results go to standard output, in the form of the selected reporter (`[cmd.test.reporter]`).
 - The exit code is 1 if at least one test fails, and 0 otherwise (also 0 when there are no tests). When the program exits in the middle of a test, the running test is a failure.
-- A test that ends while suspended without being resumed is reported as an `interrupted` failure, and the remaining tests continue (14.5).
 - The output is written to `target/emela/test` and does not overwrite the output of a normal build.

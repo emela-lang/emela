@@ -8,9 +8,10 @@
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use emela_driver::{
-    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, FileSystem,
-    Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Reporter, RunOptions, Runner, SourceDb,
-    Target, TestBackend, TestModule, TestOptions, Typecheck,
+    Analysis, Backend, BuildOutput, CoreC, CoreJs, CoreWasm, Diagnostic, DoctorFormat, EmitRequest,
+    FileSystem, Input, Lower, LowerTests, MemoryFiles, OsFs, Output, Profiler, Reporter,
+    RunOptions, Runner, SourceDb, Target, TestBackend, TestModule, TestOptions, TestSelection,
+    Typecheck,
 };
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -58,6 +59,10 @@ enum Command {
         /// The target [default: `[build].target` of Pome.toml, or js]
         #[arg(long, value_enum)]
         target: Option<TargetArg>,
+        /// Make a profiling build, whose symbols are the paths of Emela functions (`--target native`
+        /// only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -76,6 +81,10 @@ enum Command {
         /// Arguments passed to the program (write them after `--`)
         #[arg(last = true)]
         args: Vec<OsString>,
+        /// Run under the sampling profiler of the system (`sample` or `perf`) and show where the
+        /// time goes, by Emela function (`--target native` only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -96,6 +105,10 @@ enum Command {
         /// plain otherwise]
         #[arg(long, value_enum)]
         reporter: Option<ReporterArg>,
+        /// Run the tests under the sampling profiler of the system (`sample` or `perf`) and show
+        /// where the time goes, by Emela function and by test (`--target native` only)
+        #[arg(long)]
+        profile: bool,
         /// Compile without the IR optimisation passes (for differential testing)
         #[arg(long, hide = true)]
         no_opt: bool,
@@ -130,6 +143,11 @@ enum Command {
     },
     /// Start the language server over standard input and output
     Lsp,
+    /// Run the stages of the compiler for a build tool, and write the result as one JSON object
+    Compiler {
+        #[command(subcommand)]
+        stage: CompilerStage,
+    },
     /// Report whether the programs each build target uses can be found and are new enough
     Doctor {
         /// A path in the project [default: .]
@@ -140,6 +158,37 @@ enum Command {
         /// Output format
         #[arg(long, value_enum, default_value_t = DoctorFormatArg::Text)]
         format: DoctorFormatArg,
+    },
+}
+
+/// The stages `emela compiler` runs (`[cmd.compiler]`). Neither starts another program: the C
+/// compiler and the hosts are left to the build tool.
+#[derive(Subcommand)]
+enum CompilerStage {
+    /// Report diagnostics without compiling
+    Check {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+    },
+    /// Write the output of the compiler: JS modules, C sources or a WASM component
+    Emit {
+        /// Entry file or project directory [default: .]
+        path: Option<PathBuf>,
+        /// Output directory [default: the one of `emela build`, or of `emela test` with `--tests`]
+        #[arg(long)]
+        out_dir: Option<PathBuf>,
+        /// The target [default: `[build].target` of Pome.toml, or js]
+        #[arg(long, value_enum)]
+        target: Option<TargetArg>,
+        /// Report an entry without `main` as `emela run` does
+        #[arg(long, conflicts_with = "tests")]
+        require_main: bool,
+        /// Write a program that runs the functions marked `@test`
+        #[arg(long)]
+        tests: bool,
+        /// Only the tests whose name contains this string
+        #[arg(long, requires = "tests")]
+        filter: Option<String>,
     },
 }
 
@@ -214,6 +263,8 @@ const DIAGNOSTIC_FAILURE: u8 = 1;
 
 /// The commands that take the flags `--experimental-<name>` (`[cmd.build]`, `[cmd.test]`).
 const EXPERIMENTAL_COMMANDS: [&str; 4] = ["check", "build", "run", "test"];
+/// The command whose stages take them too (`[cmd.compiler]`).
+const COMPILER_COMMAND: &str = "compiler";
 
 fn main() -> ExitCode {
     let (args, experimental) = take_experimental_flags(std::env::args_os().collect());
@@ -230,12 +281,14 @@ fn main() -> ExitCode {
             path,
             out_dir,
             target,
+            profile,
             no_opt,
         } => build(
             &path_or_current(path),
             out_dir,
             target,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Run {
@@ -243,6 +296,7 @@ fn main() -> ExitCode {
             out_dir,
             target,
             args,
+            profile,
             no_opt,
         } => run(
             &path_or_current(path),
@@ -250,6 +304,7 @@ fn main() -> ExitCode {
             target,
             args,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Test {
@@ -258,6 +313,7 @@ fn main() -> ExitCode {
             out_dir,
             target,
             reporter,
+            profile,
             no_opt,
         } => test(
             &path_or_current(path),
@@ -266,6 +322,7 @@ fn main() -> ExitCode {
             target,
             reporter,
             experimental,
+            profile,
             !no_opt,
         ),
         Command::Fmt { paths, check } => fmt(paths, check),
@@ -277,6 +334,7 @@ fn main() -> ExitCode {
         } => doc(path, std, format, out_dir),
         Command::Pome { command } => pome::pome(command),
         Command::Lsp => lsp(),
+        Command::Compiler { stage } => compiler(stage, experimental),
         Command::Doctor {
             path,
             target,
@@ -331,8 +389,8 @@ fn new_pome(name: &str, lib: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `build`, `run` and
-/// `test`, and returns the rest with the names. The names are taken before clap sees them, so
+/// Takes the flags `--experimental-<name>` out of the arguments of `check`, `build`, `run`,
+/// `test` and `compiler`, and returns the rest with the names. The names are taken before clap sees them, so
 /// that a flag of a feature this compiler does not know is the warning W2304 instead of an
 /// unknown-argument error (`[cmd.build]`); the pipeline reports it. Arguments after `--` belong
 /// to the program, and the other commands do not take the flags.
@@ -345,6 +403,7 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     let Some(command) = command.filter(|&i| {
         EXPERIMENTAL_COMMANDS
             .iter()
+            .chain(&[COMPILER_COMMAND])
             .any(|c| args[i].to_str() == Some(c))
     }) else {
         return (args, Vec::new());
@@ -369,30 +428,33 @@ fn take_experimental_flags(args: Vec<OsString>) -> (Vec<OsString>, Vec<String>) 
     (rest, names)
 }
 
-/// Adds a flag `--experimental-<name>` to `check`, `build`, `run` and `test` for each feature, so
-/// that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
+/// Adds a flag `--experimental-<name>` to `check`, `build`, `run`, `test` and the stages of
+/// `compiler` for each feature, so that `--help` lists them (`[cmd.build]`). The flags themselves are taken out of the arguments
 /// by [`take_experimental_flags`] before parsing.
 fn with_experimental_flags(
     mut command: clap::Command,
     features: &[&emela_driver::Feature],
 ) -> clap::Command {
+    let with_flags = |mut command: clap::Command| {
+        for feature in features {
+            command = command.arg(
+                clap::Arg::new(format!("experimental-{}", feature.name))
+                    .long(format!("experimental-{}", feature.name))
+                    .action(clap::ArgAction::SetTrue)
+                    .help(format!(
+                        "Enable the experimental feature `{}` (since {}): {}",
+                        feature.name, feature.since, feature.summary
+                    )),
+            );
+        }
+        command
+    };
     for name in EXPERIMENTAL_COMMANDS {
-        command = command.mut_subcommand(name, |mut sub| {
-            for feature in features {
-                sub = sub.arg(
-                    clap::Arg::new(format!("experimental-{}", feature.name))
-                        .long(format!("experimental-{}", feature.name))
-                        .action(clap::ArgAction::SetTrue)
-                        .help(format!(
-                            "Enable the experimental feature `{}` (since {}): {}",
-                            feature.name, feature.since, feature.summary
-                        )),
-                );
-            }
-            sub
-        });
+        command = command.mut_subcommand(name, with_flags);
     }
-    command
+    command.mut_subcommand(COMPILER_COMMAND, |compiler| {
+        compiler.mut_subcommands(with_flags)
+    })
 }
 
 fn path_or_current(path: Option<PathBuf>) -> PathBuf {
@@ -416,22 +478,54 @@ fn check(path: &Path, experimental: Vec<String>) -> ExitCode {
 /// after printing E2302 for an unknown target in Pome.toml.
 /// Also `None` after printing E2307 when a dependency does not support the target (spec 4.7).
 fn resolve_target(input: &Input, flag: Option<TargetArg>, default: Target) -> Option<Target> {
+    try_resolve_target(&OsFs, input, flag, default)
+        .map_err(|diagnostics| print_diagnostics(&diagnostics, &project_sources(input)))
+        .ok()
+}
+
+/// [`resolve_target`] without printing.
+fn try_resolve_target(
+    fs: &dyn FileSystem,
+    input: &Input,
+    flag: Option<TargetArg>,
+    default: Target,
+) -> Result<Target, Vec<Diagnostic>> {
     let target = match flag {
         Some(flag) => flag.select(),
-        None => match emela_driver::project_target(&OsFs, input) {
-            Ok(target) => target.unwrap_or(default),
-            Err(diagnostic) => {
-                print_diagnostics(&[diagnostic], &project_sources(input));
-                return None;
-            }
-        },
+        None => emela_driver::project_target(fs, input)
+            .map_err(|diagnostic| vec![diagnostic])?
+            .unwrap_or(default),
     };
     let unsupported = emela_driver::check_dependency_targets(&input.dependencies, target);
-    if !unsupported.is_empty() {
-        print_diagnostics(&unsupported, &project_sources(input));
-        return None;
+    if unsupported.is_empty() {
+        Ok(target)
+    } else {
+        Err(unsupported)
     }
-    Some(target)
+}
+
+/// Ends the command `name` when `--profile` is given with a target other than `native`: an error in
+/// the command-line arguments, like an unknown value of `--target` (`[cmd.profile]`).
+fn check_profile_target(name: &str, target: Target) {
+    if target == Target::Native {
+        return;
+    }
+    let mut command = Cli::command();
+    command.build();
+    command
+        .find_subcommand_mut(name)
+        .expect("the subcommand exists")
+        .error(
+            clap::error::ErrorKind::ArgumentConflict,
+            format!("`--profile` needs `--target native`, but the target is `{target}`"),
+        )
+        .exit();
+}
+
+fn native(optimize: bool, profile: bool) -> CoreC {
+    CoreC::default()
+        .with_optimize(optimize)
+        .with_profiling(profile)
 }
 
 /// An empty source database that shows paths relative to the project, as the diagnostics of the
@@ -447,6 +541,7 @@ fn build(
     out_dir: Option<PathBuf>,
     target: Option<TargetArg>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, false, experimental) else {
@@ -455,6 +550,9 @@ fn build(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("build", target);
+    }
     let out_dir = out_dir.unwrap_or_else(|| input.default_out_dir_for(target));
     let mut frontend = Lower::default().with_target(target).with_optimize(optimize);
     let (analysis, _) = match target {
@@ -463,7 +561,7 @@ fn build(
             &OsFs,
             &input,
             &mut frontend,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             &out_dir,
         ),
         Target::Wasm => emela_driver::build(
@@ -483,6 +581,7 @@ fn run(
     target: Option<TargetArg>,
     args: Vec<OsString>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, false, experimental) else {
@@ -491,6 +590,9 @@ fn run(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("run", target);
+    }
     let options = RunOptions {
         out_dir: out_dir.unwrap_or_else(|| input.default_out_dir_for(target)),
         js_host: js_host(target),
@@ -503,7 +605,7 @@ fn run(
             &input,
             &options,
             target,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             optimize,
         ),
         Target::Wasm => run_with(
@@ -543,7 +645,10 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     );
     match output {
         // Pass the program's exit code through, truncated to 8 bits like a shell does.
-        Some(output) => ExitCode::from(output.code as u8),
+        Some(output) => {
+            print_rendered(output.profile.as_deref().unwrap_or_default());
+            ExitCode::from(output.code as u8)
+        }
         None => {
             // Diagnostics about failing to start the program were appended after those already
             // printed.
@@ -558,6 +663,7 @@ fn run_with<B: Backend<emela_driver::CoreModule>>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn test(
     path: &Path,
     filter: Option<String>,
@@ -565,6 +671,7 @@ fn test(
     target: Option<TargetArg>,
     reporter: Option<ReporterArg>,
     experimental: Vec<String>,
+    profile: bool,
     optimize: bool,
 ) -> ExitCode {
     let Some(input) = resolve_input(&OsFs, path, true, experimental) else {
@@ -573,6 +680,9 @@ fn test(
     let Some(target) = resolve_target(&input, target, Target::default()) else {
         return ExitCode::from(DIAGNOSTIC_FAILURE);
     };
+    if profile {
+        check_profile_target("test", target);
+    }
     let options = TestOptions {
         out_dir: out_dir.unwrap_or_else(|| emela_driver::default_test_out_dir_for(&input, target)),
         js_host: js_host(target),
@@ -593,7 +703,7 @@ fn test(
             &input,
             &options,
             target,
-            &mut Native(CoreC::default().with_optimize(optimize)),
+            &mut Native(native(optimize, profile)),
             optimize,
         ),
         Target::Wasm => test_with(
@@ -632,7 +742,10 @@ fn test_with<B: TestBackend<TestModule>>(
         &mut stdout.lock(),
     );
     match report {
-        Some(report) => ExitCode::from(report.exit_code()),
+        Some(report) => {
+            print_rendered(report.profile.as_deref().unwrap_or_default());
+            ExitCode::from(report.exit_code())
+        }
         None => {
             let rest = &analysis.diagnostics[reported..];
             if rest.is_empty() {
@@ -796,6 +909,80 @@ fn doctor(path: &Path, target: Option<TargetArg>, format: DoctorFormatArg) -> Ex
     ExitCode::from(code)
 }
 
+/// `emela compiler` (`[cmd.compiler]`): writes the answer to standard output, whether or not there
+/// are errors.
+fn compiler(stage: CompilerStage, experimental: Vec<String>) -> ExitCode {
+    let (answer, ok) = compiler_answer(stage, experimental);
+    let _ = writeln!(std::io::stdout().lock(), "{answer}");
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(DIAGNOSTIC_FAILURE)
+    }
+}
+
+fn compiler_answer(stage: CompilerStage, experimental: Vec<String>) -> (String, bool) {
+    // Everything the command reads goes through `fs`, which lists it in the answer (`inputs`).
+    let fs = emela_driver::Recording::default();
+    let request = emela_driver::CompilerRequest {
+        version: VERSION,
+        fs: &fs,
+    };
+    let (path, with_tests) = match &stage {
+        CompilerStage::Check { path } => (path, true),
+        CompilerStage::Emit { path, tests, .. } => (path, *tests),
+    };
+    let path = path_or_current(path.clone());
+    // Nothing is written to standard error, on a terminal either.
+    let progress = progress::StatusLine::hidden;
+    let input = match try_resolve_input(&fs, &path, with_tests, experimental, progress) {
+        Ok(input) => input,
+        Err(InputError::Path(diagnostic)) => {
+            return request.failure(None, &[diagnostic], &SourceDb::new());
+        }
+        Err(InputError::Dependencies(input, error)) => {
+            // The next fetch may pass without any file changing.
+            if matches!(error, emela_pome::project::PomeError::Fetch(_)) {
+                fs.depends_on_more();
+            }
+            return request.line_failure(&input, &error.to_string());
+        }
+    };
+    let CompilerStage::Emit {
+        out_dir,
+        target,
+        require_main,
+        tests,
+        filter,
+        ..
+    } = stage
+    else {
+        return request.check(&input);
+    };
+    let target = match try_resolve_target(&fs, &input, target, Target::default()) {
+        Ok(target) => target,
+        Err(diagnostics) => {
+            return request.failure(Some(&input), &diagnostics, &project_sources(&input));
+        }
+    };
+    let out_dir = out_dir.unwrap_or_else(|| {
+        if tests {
+            emela_driver::default_test_out_dir_for(&input, target)
+        } else {
+            input.default_out_dir_for(target)
+        }
+    });
+    request.emit(
+        &input,
+        &EmitRequest {
+            target,
+            out_dir,
+            require_main,
+            tests: tests.then_some(TestSelection { filter }),
+        },
+    )
+}
+
 fn lsp() -> ExitCode {
     // Use the same frontend as `check` so the diagnostics are the same.
     match emela_lsp::run_stdio(VERSION, Typecheck::default) {
@@ -817,25 +1004,46 @@ fn resolve_input(
     tests: bool,
     experimental: Vec<String>,
 ) -> Option<Input> {
-    let mut input = match Input::resolve(fs, path) {
-        Ok(input) if tests => input.with_tests(fs),
-        Ok(input) => input,
-        Err(diagnostic) => {
+    match try_resolve_input(fs, path, tests, experimental, progress::StatusLine::stderr) {
+        Ok(input) => Some(input),
+        Err(InputError::Path(diagnostic)) => {
             print_diagnostics(&[diagnostic], &SourceDb::new());
-            return None;
+            None
         }
-    };
-    input.experimental = experimental;
-    if !input.single_file {
-        match pome::dependencies(&input.base, tests) {
-            Ok(dependencies) => input.dependencies = dependencies,
-            Err(e) => {
-                eprintln!("error: {e}");
-                return None;
-            }
+        Err(InputError::Dependencies(_, error)) => {
+            eprintln!("error: {error}");
+            None
         }
     }
-    Some(input)
+}
+
+/// Why [`try_resolve_input`] has no input.
+enum InputError {
+    Path(Diagnostic),
+    /// The project, without its dependencies, and why it does not have them.
+    Dependencies(Box<Input>, emela_pome::project::PomeError),
+}
+
+/// [`resolve_input`] without printing. The fetch of the dependencies shows on `progress`.
+fn try_resolve_input(
+    fs: &dyn FileSystem,
+    path: &Path,
+    tests: bool,
+    experimental: Vec<String>,
+    progress: impl FnOnce() -> progress::StatusLine,
+) -> Result<Input, InputError> {
+    let mut input = Input::resolve(fs, path).map_err(InputError::Path)?;
+    if tests {
+        input = input.with_tests(fs);
+    }
+    input.experimental = experimental;
+    if !input.single_file {
+        match pome::dependencies(fs, &input.base, tests, progress()) {
+            Ok(dependencies) => input.dependencies = dependencies,
+            Err(error) => return Err(InputError::Dependencies(Box::new(input), error)),
+        }
+    }
+    Ok(input)
 }
 
 /// [`CoreC`] with progress while the C compiler runs: the only slow step of a native build.
@@ -880,6 +1088,10 @@ where
     fn runner(&self) -> Runner {
         Backend::<P>::runner(&self.0)
     }
+
+    fn profiler(&self) -> Option<Profiler> {
+        Backend::<P>::profiler(&self.0)
+    }
 }
 
 impl<P> TestBackend<P> for Native
@@ -905,6 +1117,10 @@ where
 
     fn runner(&self) -> Runner {
         TestBackend::<P>::runner(&self.0)
+    }
+
+    fn profiler(&self) -> Option<Profiler> {
+        TestBackend::<P>::profiler(&self.0)
     }
 }
 
