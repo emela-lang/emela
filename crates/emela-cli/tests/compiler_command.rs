@@ -4,6 +4,9 @@
 //!
 //! The commands run with no program on PATH, so a stage that starts one fails. The tests that run
 //! the output skip native without a C compiler and WASM without wasmtime, with a message.
+//!
+//! The run on Bun in `.github/workflows/ci-rust.yml` leaves out this module, except the tests whose
+//! names begin with `js_`. Give a test that runs the JS output such a name.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -859,8 +862,7 @@ fn wasm_output_runs() {
 }
 
 /// When a test ends the program, the results before it were written and `done` is missing.
-#[test]
-fn an_early_exit_has_no_done() {
+fn an_early_exit_has_no_done(target: &str) {
     let source = "@external(js, \"./exit.mjs\", \"quit\")\n@external(c, \"./exit.c\", \"quit\")\n\
                   fn quit() -> Int\n\neffect Host { fn quit() -> Int }\n\
                   handler Native: Host { fn quit() { quit() } }\n\n\
@@ -879,21 +881,29 @@ fn an_early_exit_has_no_done() {
             "#include \"emela.h\"\n#include <stdlib.h>\nint32_t quit(void) { _Exit(0); }\n",
         ),
     ]);
-    for target in ["js", "native"] {
-        let answer = ask_ok(dir.path(), &["emit", "--tests", "--target", target]);
-        let output = &answer["output"];
-        assert_eq!(output["tests"]["names"], json!(["first", "quits", "third"]));
-        let Some(ran) = run_output(dir.path(), output) else {
-            continue;
-        };
-        assert_eq!(ran.status.code(), Some(0));
-        assert_eq!(
-            text(&ran.stdout),
-            format!(
-                "{}{{\"event\":\"result\",\"name\":\"first\",\"outcome\":\"ok\"}}\n",
-                output["tests"]["event_prefix"].as_str().unwrap()
-            ),
-            "{target}"
-        );
-    }
+    let answer = ask_ok(dir.path(), &["emit", "--tests", "--target", target]);
+    let output = &answer["output"];
+    assert_eq!(output["tests"]["names"], json!(["first", "quits", "third"]));
+    let Some(ran) = run_output(dir.path(), output) else {
+        return;
+    };
+    assert_eq!(ran.status.code(), Some(0));
+    assert_eq!(
+        text(&ran.stdout),
+        format!(
+            "{}{{\"event\":\"result\",\"name\":\"first\",\"outcome\":\"ok\"}}\n",
+            output["tests"]["event_prefix"].as_str().unwrap()
+        ),
+        "{target}"
+    );
+}
+
+#[test]
+fn js_early_exit_has_no_done() {
+    an_early_exit_has_no_done("js");
+}
+
+#[test]
+fn native_early_exit_has_no_done() {
+    an_early_exit_has_no_done("native");
 }
