@@ -28,22 +28,22 @@ handler Broken(n: String): Res {
 
 error Bad derive Show
 
-fn slow() -> () uses { Yield[Int, ()], Clock, Io } {
+fn slow(out: use Yield[Int, ()]) -> () uses { Clock, Io } {
   with Slow("a") {
-    yield 1
-    yield 2
+    out.yield(1)
+    out.yield(2)
   }
 }
 
-fn broken() -> () uses { Yield[Int, ()], Io } {
+fn broken(out: use Yield[Int, ()]) -> () uses { Io } {
   with Broken("b") {
-    yield 1
-    yield 2
+    out.yield(1)
+    out.yield(2)
   }
 }
 
 # A task of the group fails while the generator is stopped.
-fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
+fn group(out: use Yield[Int, ()]) -> () fails Bad uses { Clock, Async, Io } {
   with tasks = Tasks {
     c <- Clock
     tasks.start(|| {
@@ -51,9 +51,9 @@ fn group() -> () fails Bad uses { Yield[Int, ()], Clock, Async, Io } {
       fail Bad
       ()
     })
-    yield 1
+    out.yield(1)
     c.sleep(1000)
-    yield 2
+    out.yield(2)
   }
 }
 
@@ -69,20 +69,20 @@ fn attempt(name: String, f: fn() -> () uses { Clock, Async, Io }) -> () uses { C
 fn main() {
   with SystemClock {
     attempt("slow", || {
-      for x <- slow() {
+      for x <- slow {
         dbg(x)
         break
       }
     })
     attempt("broken", || {
-      for x <- broken() {
+      for x <- broken {
         dbg(x)
         break
       }
     })
     attempt("group", || {
       r = {
-        for x <- group() {
+        for x <- group {
           dbg(x)
           c <- Clock
           c.sleep(50)
@@ -95,9 +95,9 @@ fn main() {
     })
     attempt("nested stop", || {
       dbg(
-        Seq.to_list(|| {
-          for a <- slow() {
-            for b <- slow() { yield a * 10 + b }
+        Seq.to_list(|out| {
+          for a <- slow {
+            for b <- slow { out.yield(a * 10 + b) }
           }
         }),
       )

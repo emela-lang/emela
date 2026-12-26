@@ -8,10 +8,11 @@ effect Emit {
 }
 
 # The implementation yields: it stops the body that called the operation.
-handler Yielding: Emit {
+handler Yielding(out: use Yield[Int, ()]): Emit {
+  init(out: use Yield[Int, ()]) { Self(out:) }
   fn emit(x) {
-    _: () = yield x
-    _: () = yield x * 10
+    _: () = self.out.yield(x)
+    _: () = self.out.yield(x * 10)
     x + 1
   }
   fn plain() { 3 }
@@ -32,16 +33,16 @@ handler Halving: Half {
   }
 }
 
-fn body() -> () uses { Yield[Int, ()], Io } {
-  with e = Yielding {
+fn body(out: use Yield[Int, ()]) -> () uses { Io } {
+  with e = Yielding(out) {
     a = e.emit(1)
     b = e.emit(a)
-    yield 1000 + b
+    out.yield(1000 + b)
   }
 }
 
 fn main() {
-  for x <- body() { dbg(x) }
+  for x <- body { dbg(x) }
   with SystemClock, h = Halving {
     dbg(h.half(8) escape { Odd(n:) -> -n })
     dbg(h.half(7) escape { Odd(n:) -> -n })

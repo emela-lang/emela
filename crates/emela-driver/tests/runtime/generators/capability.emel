@@ -12,10 +12,10 @@ fn advance(g: use Generator[Int, Int, String, Odd]) -> Step[Int, String] fails O
 fn main() {
   with (
     SystemClock,
-    g = Generator(|n: Int| {
+    g = Generator(|out, n: Int| {
       c <- Clock
       c.sleep(1)
-      m = yield n
+      m = out.yield(n)
       if m % 2 == 1 { fail Odd }
       "end #{m}"
     }),

@@ -1,48 +1,42 @@
-# Functions on sequences (`[api.std.seq]`). A sequence is a function that
-# yields its elements, passed as a function value: `Seq.take(|| items(url), 30)`.
-#
-# The functions that transform a sequence yield themselves, so they can be the right side of a
-# `for`. The functions that consume a sequence return a value, and close it when they stop early.
+# Functions on sequences. A sequence is a function that gives its elements to the capability it
+# takes: `fn(use Yield[A, ()]) -> ()`. The functions that transform a sequence return one.
 
 import Std.Generator.{Generator, Yield, Yielded, Done}
 
 ## The elements of `xs`, in order.
-pub fn from_list[A](xs: List[A]) -> () uses { Yield[A, ()] } {
-  xs match {
-    [] -> ()
-    [x, ..rest] -> {
-      yield x
-      from_list(rest)
-    }
-  }
+pub fn from_list[A](xs: List[A]) -> fn(use Yield[A, ()]) -> () {
+  |out| List.each(xs, |x| out.yield(x))
 }
 
 ## Applies `f` to each element.
-pub fn map[A, B, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }, f: fn(A) -> B) -> ()
-  fails E
-  uses { Yield[B, ()], R } {
-  for x <- seq() { yield f(x) }
+pub fn map[A, B, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  f: fn(A) -> B fails {} uses {},
+) -> fn(use Yield[B, ()]) -> () fails E uses { R } {
+  |out| for x <- seq { out.yield(f(x)) }
 }
 
 ## The elements for which `keep` is True.
-pub fn filter[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }, keep: fn(A) -> Bool) -> ()
-  fails E
-  uses { Yield[A, ()], R } {
-  for x <- seq() {
-    if keep(x) { yield x }
+pub fn filter[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  keep: fn(A) -> Bool fails {} uses {},
+) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
+  |out| for x <- seq {
+    if keep(x) { out.yield(x) }
   }
 }
 
 ## The first `n` elements. Closes `seq` after the last of them, without asking for another.
-pub fn take[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }, n: Int) -> ()
-  fails E
-  uses { Yield[A, ()], R } {
-  if n > 0 {
-    with g = Generator(|_: ()| seq()) {
+pub fn take[A, E, R](
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
+  n: Int,
+) -> fn(use Yield[A, ()]) -> () fails E uses { R } {
+  |out| if n > 0 {
+    with g = Generator(|o, _: ()| seq(o)) {
       loop step(left: n) {
         g.next(()) match {
           Yielded(x) -> {
-            yield x
+            out.yield(x)
             if left > 1 { step(left - 1) }
           }
           Done(_) -> ()
@@ -54,18 +48,16 @@ pub fn take[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }, n: Int) -
 
 ## The accumulated value after each element, with the element: `(f(acc, x), x)`.
 pub fn scan[A, S, E, R](
-  seq: fn() -> () fails E uses { Yield[A, ()], R },
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
   init: S,
-  f: fn(S, A) -> S,
-) -> ()
-  fails E
-  uses { Yield[(S, A), ()], R } {
-  with g = Generator(|_: ()| seq()) {
+  f: fn(S, A) -> S fails {} uses {},
+) -> fn(use Yield[(S, A), ()]) -> () fails E uses { R } {
+  |out| with g = Generator(|o, _: ()| seq(o)) {
     loop step(acc: init) {
       g.next(()) match {
         Yielded(x) -> {
           next = f(acc, x)
-          yield (next, x)
+          out.yield((next, x))
           step(next)
         }
         Done(_) -> ()
@@ -75,7 +67,7 @@ pub fn scan[A, S, E, R](
 }
 
 ## Every element, in order.
-pub fn to_list[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }) -> List[A]
+pub fn to_list[A, E, R](seq: fn(use Yield[A, ()]) -> () fails E uses { R }) -> List[A]
   fails E
   uses { R } {
   fold(seq, [], |acc, x| [x, ..acc]).reverse()
@@ -83,12 +75,12 @@ pub fn to_list[A, E, R](seq: fn() -> () fails E uses { Yield[A, ()], R }) -> Lis
 
 ## The first element for which `matches` is True.
 pub fn find[A, E, R](
-  seq: fn() -> () fails E uses { Yield[A, ()], R },
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
   matches: fn(A) -> Bool,
 ) -> Option[A]
   fails E
   uses { R } {
-  with g = Generator(|_: ()| seq()) {
+  with g = Generator(|o, _: ()| seq(o)) {
     loop step() {
       g.next(()) match {
         Yielded(x) -> if matches(x) { Some(x) } else { step() }
@@ -100,13 +92,13 @@ pub fn find[A, E, R](
 
 ## Folds from the front.
 pub fn fold[A, S, E, R](
-  seq: fn() -> () fails E uses { Yield[A, ()], R },
+  seq: fn(use Yield[A, ()]) -> () fails E uses { R },
   init: S,
   f: fn(S, A) -> S,
 ) -> S
   fails E
   uses { R } {
-  with g = Generator(|_: ()| seq()) {
+  with g = Generator(|o, _: ()| seq(o)) {
     loop step(acc: init) {
       g.next(()) match {
         Yielded(x) -> step(f(acc, x))

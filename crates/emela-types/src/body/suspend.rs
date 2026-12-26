@@ -266,7 +266,7 @@ impl BodyInfer<'_> {
 
 /// The capability sets that `Bound(i)` names in a part of a handler.
 #[derive(Clone, Copy)]
-enum SetsOf {
+pub(super) enum SetsOf {
     /// Those of its fields: an operation body, the release.
     Fields(DefId),
     /// Those of the parameters of its init.
@@ -301,7 +301,7 @@ impl<'a> BodyInfer<'a> {
 
     /// The effects of the capability set that `elem` is in a part of a handler: of a field in an
     /// operation body or the release, of a parameter in the init.
-    fn part_set(&self, sets: Option<SetsOf>, elem: &RowElem) -> Option<&'a [Tag]> {
+    pub(super) fn part_set(&self, sets: Option<SetsOf>, elem: &RowElem) -> Option<&'a [Tag]> {
         match (sets?, elem) {
             (SetsOf::Fields(handler), _) => self.field_set(Some(handler), elem)?.caps.as_deref(),
             (SetsOf::Init(handler), RowElem::Bound(i)) => {

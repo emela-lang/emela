@@ -36,6 +36,7 @@ use emela_resolve::hir::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use smol_str::SmolStr;
 
+use super::suspend::SetsOf;
 use super::{BodyInfer, FnParts, Keep, RowDiff, fn_parts};
 use crate::diagnostic::LeakFrom;
 use crate::diagnostic::{BoundItem, EffectContext, IoSource, LayerArg};
@@ -654,12 +655,7 @@ impl BodyInfer<'_> {
             let count = self.ctx.subset_count();
             self.solve_round(&row_diffs);
             self.place_instance_sets();
-            // The rounds fix the inputs of the `yield`s that the declared sets decide, so the
-            // others are known only when nothing changes any more.
-            if self.ctx.subset_count() == count
-                && !self.declared_yield_inputs()
-                && !self.default_yield_inputs()
-            {
+            if self.ctx.subset_count() == count {
                 break;
             }
         }
@@ -669,35 +665,9 @@ impl BodyInfer<'_> {
         self.check_releases_yield();
     }
 
-    /// Gives the type `()` to the input of each `yield` that nothing fixed: its value is discarded
-    /// (`[api.std.generator]`). Returns whether there was one.
-    pub(super) fn default_yield_inputs(&mut self) -> bool {
-        let Some(yield_) = self.yield_def() else {
-            return false;
-        };
-        let mut inputs = Vec::new();
-        for (expr, ty) in self.exprs.iter() {
-            if let ExprKind::Use {
-                effect: Res::Def(d),
-                ..
-            } = self.program.exprs[expr].kind
-                && d == yield_
-                && let Ty::Cap(tags, _) = ty
-            {
-                inputs.extend(tags.iter().filter_map(|t| t.args.get(1)).cloned());
-            }
-        }
-        let mut changed = false;
-        for input in inputs {
-            if matches!(self.ctx.shallow_resolve(&input), Ty::Var(_)) {
-                changed |= self.ctx.unify(&input, &Ty::UNIT).is_ok();
-            }
-        }
-        changed
-    }
-
     /// E4016: Yield in the R of a release (`[api.std.generator]`), at each expression that
-    /// requires it. A `yield` that a Generator inside the release answers is not in its R.
+    /// requires it, also through a capability in a field of the handler. A `yield` that a
+    /// Generator inside the release answers is not in its R.
     fn check_releases_yield(&mut self) {
         let Some(yield_) = self.program.std_def("Generator", "Yield") else {
             return;
@@ -717,7 +687,14 @@ impl BodyInfer<'_> {
                 .get(body)
                 .into_iter()
                 .flat_map(|row| row.elems())
-                .filter(|e| e.effect_tag().is_some_and(|t| t.def == yield_))
+                .filter(|e| match e.effect_tag() {
+                    Some(t) => t.def == yield_,
+                    // The set of a field: the R of the release leaves it out, since the with that
+                    // opens the handler has it, but the release may still call it.
+                    None => self
+                        .part_set(Some(SetsOf::Fields(handler)), e)
+                        .is_some_and(|tags| tags.iter().any(|t| t.def == yield_)),
+                })
                 .cloned()
                 .collect();
             for (origin, _) in self.group_by_origin(&rows, body, &yields) {

@@ -1,11 +1,9 @@
-//! `yield`, `for` and `break` (`[fn.for]`, `[api.std.generator]`): each is
-//! lowered to what it means in terms of `Std.Generator`, so the passes after name resolution do not
-//! see them. Type inference has two rules for the effect `Yield`: the default of its input, and
-//! E4016 (`body/errors.rs` of emela-types).
+//! `for` and `break` (`[fn.for]`): each is lowered to what it means in terms of `Std.Generator`, so
+//! the passes after name resolution do not see them. Type inference has one rule for the effect
+//! `Yield`: E4016 (`body/errors.rs` of emela-types).
 //!
 //! ```text
-//! yield x                ⇒ Yield.yield(x)
-//! for p <- e { body }    ⇒ with g = Generator(|_: ()| e) {
+//! for p <- e { body }    ⇒ with g = Generator(|out, _: ()| e(out)) {
 //!                            loop for() {
 //!                              g.next(()) match {
 //!                                Yielded(x) -> { p = x; body; for() }
@@ -31,22 +29,6 @@ use crate::diagnostic::DiagnosticKind;
 use crate::hir::*;
 use crate::module_name::ModuleName;
 use crate::resolve::Ns;
-use crate::source::{ModuleId, ModuleMap};
-
-/// The name of the operation of `Yield`, which is declared as `yield_`. It is a word of the grammar,
-/// so no program can write it as the name of an operation.
-const YIELD: &str = "yield";
-
-/// The name of the operation that an effect of `module` declares as `name`.
-pub(crate) fn op_name(modules: &ModuleMap, module: ModuleId, name: &str) -> SmolStr {
-    if name == "yield_"
-        && modules.lookup(&ModuleName::new([crate::STD, "Generator"])) == Some(module)
-    {
-        YIELD.into()
-    } else {
-        name.into()
-    }
-}
 
 /// What `break` finds around it ([`Lower::fors`]).
 pub(super) enum ForScope {
@@ -95,22 +77,6 @@ impl Lower<'_, '_> {
         self.alloc_expr(ExprKind::Field { base, name }, range)
     }
 
-    pub(super) fn yield_expr(&mut self, node: &SyntaxNode, value: ExprId) -> ExprId {
-        let range = node.text_range();
-        let word = node.first_token().map_or(range, |t| t.text_range());
-        let Some(effect) = self.generator_def(Ns::Type, "Yield") else {
-            return self.alloc_expr(ExprKind::Missing, range);
-        };
-        let effect = ExprKind::Use {
-            effect: Res::Def(effect),
-            args: Vec::new(),
-        };
-        let base = self.alloc_expr(effect, word);
-        self.r.set_alias_use(base, None);
-        let op = self.op_expr(base, YIELD, word);
-        self.call_expr(op, vec![value], range)
-    }
-
     /// `break`.
     pub(super) fn break_expr(&mut self, range: TextRange) -> ExprId {
         let target = self.fors.last_mut();
@@ -143,14 +109,32 @@ impl Lower<'_, '_> {
         self.region = region;
         let unit = self.alloc_type(TypeKind::Unit, seq_range);
         let input = self.alloc_local("_".into(), LocalKind::PatParam, seq_range);
+        let input = Param {
+            local: input,
+            ty: Some(unit),
+            borrowed: None,
+        };
+        // `for x <- |out| e`: the function itself, with the input added. Otherwise `|out, _| f(out)`.
+        let written = match &self.r.expr(seq).kind {
+            ExprKind::Lambda { params, body } if params.len() == 1 => Some((params.clone(), *body)),
+            _ => None,
+        };
+        let (mut params, body_) = written.unwrap_or_else(|| {
+            let out = self.alloc_local("out".into(), LocalKind::PatParam, seq_range);
+            let arg = self.alloc_expr(ExprKind::Path(Res::Local(out)), seq_range);
+            let call = self.call_expr(seq, vec![arg], seq_range);
+            let out = Param {
+                local: out,
+                ty: None,
+                borrowed: None,
+            };
+            (vec![out], call)
+        });
+        params.push(input);
         let generator = self.alloc_expr(
             ExprKind::Lambda {
-                params: vec![Param {
-                    local: input,
-                    ty: Some(unit),
-                    borrowed: None,
-                }],
-                body: seq,
+                params,
+                body: body_,
             },
             seq_range,
         );

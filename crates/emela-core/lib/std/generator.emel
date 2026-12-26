@@ -1,15 +1,14 @@
-# Generators (`[api.std.generator]`): a computation that stops at `yield`
+# Generators (`[api.std.generator]`): a computation that stops where it gives a value
 # and is continued by `next`.
 #
 # Import it with `import Std.Generator.{Generator, Yield, Yielded, Done}`:
 #
-#   with g = Generator(|_: ()| numbers()) {
+#   with g = Generator(|out, _| numbers(out)) {
 #     g.next(())
 #   }
 #
-# `yield x` calls the operation of `Yield`, which name resolution renames so that no program can
-# call it in another way (`resolve/lower/generators.rs`). A program usually uses `for` and
-# the functions of `Std.Seq` instead of calling `next`.
+# The body receives the capability `out`, and `out.yield(x)` stops it there. A program usually uses
+# `for` and the functions of `Std.Seq` instead of calling `next`.
 #
 # The effects and the handler are built in: the runtime holds the stopped computation. Lowering
 # turns the handler into a handler value whose operation continues it, with a release that closes
@@ -17,27 +16,27 @@
 
 ## What `next` returns: the body stopped at a `yield`, or ended.
 pub enum Step[Y, A] {
-  ## The body stopped at `yield y`.
+  ## The body stopped at `out.yield(y)`.
   Yielded(Y)
   ## The body ended with this value.
   Done(A)
 }
 
-## Stops the code that calls it and gives a value to a `next`. Its operation has no name: only
-## `yield x` calls it. Only `Generator` provides it, and a release cannot use it.
+## Stops the code that calls it and gives a value to a `next`. Only
+## `Generator` provides it, to its body, and a release cannot use it.
 @intrinsic
 pub effect Yield[Y, I] {
-  ## `yield x`. The result is the input of the `next` after the one that returned `x`.
-  suspend fn yield_(value: Y) -> I
+  ## Gives `value`. The result is the input of the `next` after the one that returned `x`.
+  suspend fn yield(value: Y) -> I
 }
 
 ## A computation run step by step. `E` is the `fails` of its body.
 @intrinsic
 pub effect Generator[Y, I, A, E] {
-  ## Runs the body until it, or a task started inside it, yields, or until it ends. The first
-  ## `input` is the argument of the body, and each later one is the value of the `yield` whose
+  ## Runs the body until it, or a task started inside it, gives a value, or until it ends. The first
+  ## `input` is the argument of the body, and each later one is the result of the `yield` whose
   ## value the previous call returned. Values are returned in the order in which they were
-  ## yielded, and calls at the same time are served in the order in which they were made. After
+  ## given, and calls at the same time are served in the order in which they were made. After
   ## the body ended, each call returns the same `Done`, or fails with the same error.
   suspend fn next(input: I) -> Step[Y, A] fails E
 }
@@ -45,12 +44,9 @@ pub effect Generator[Y, I, A, E] {
 ## Makes a generator from `body`, which starts at the first `next`. Its release closes it: a
 ## stopped body is interrupted at its `yield`, and the releases of its withs run.
 @intrinsic
-pub handler Generator[Y, I, A, E, R](body: fn(I) -> A fails E uses { Yield[Y, I], R }): Generator[
-  Y,
-  I,
-  A,
-  E,
-]
+pub handler Generator[Y, I, A, E, R](
+  body: fn(use Yield[Y, I], I) -> A fails E uses { R },
+): Generator[Y, I, A, E]
 
 # `break` fails with this error, which the `for` around it catches. No program can name it.
 error Break

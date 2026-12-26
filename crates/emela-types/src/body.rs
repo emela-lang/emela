@@ -49,7 +49,6 @@ mod pure;
 mod refs;
 mod suspend;
 mod with;
-mod yields;
 
 /// The result of inferring one group of definitions. Types have unification bindings followed.
 pub(crate) struct BodyTypes {
@@ -359,11 +358,6 @@ pub(crate) struct BodyInfer<'a> {
     /// the effects they provide by name. `None` marks the body of an anonymous function or a local
     /// fn, whose R the withs around it do not provide (`[effect.with]`).
     name_providers: Vec<Option<(ExprId, Vec<Tag>)>>,
-    /// The declared `Yield` of the functions around the expression, innermost last; `None` where
-    /// it is not known (`body/yields.rs`).
-    yields: Vec<Option<Tag>>,
-    /// Anonymous functions passed where a function type is expected → whether that type has a `Yield`.
-    passed_lambdas: SparseMap<ExprId, bool>,
     /// The R of the function being called, for the arguments checked next ([`Self::check_args`]).
     callee_uses: Option<Row>,
     /// The effects that the function being called provides by name to the lambda checked next
@@ -557,8 +551,6 @@ impl<'a> BodyInfer<'a> {
             member_callees: FxHashSet::default(),
             member_bound: FxHashSet::default(),
             name_providers: Vec::new(),
-            yields: Vec::new(),
-            passed_lambdas: SparseMap::new(),
             callee_uses: None,
             provided_to_lambda: None,
             with_members: SparseMap::new(),
@@ -786,10 +778,7 @@ impl<'a> BodyInfer<'a> {
             self.set_local(p.local, ty);
         }
         if let Some(body) = body {
-            let declared = self.declared_yield(&f.uses);
-            self.yields.push(declared);
             self.check_expr(body, &f.ret);
-            self.yields.pop();
         }
     }
 
@@ -1278,10 +1267,7 @@ impl<'a> BodyInfer<'a> {
                 let args = (0..params)
                     .map(|i| match self.ty_table.set_kind(*effect, i) {
                         Some(kind) => Ty::Set(kind, Row::var(self.ctx.new_row_var())),
-                        None => (i == 1)
-                            .then(|| self.yield_input(*effect))
-                            .flatten()
-                            .unwrap_or_else(|| self.ctx.new_var()),
+                        None => self.ctx.new_var(),
                     })
                     .collect();
                 let tag = Tag::with_args(*effect, args);

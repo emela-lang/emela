@@ -19,12 +19,12 @@ handler Steps(n: Int): Res {
   fn name() { "steps #{self.n}" }
 }
 
-fn joins(n: Int) -> () uses { Yield[Int, ()], Io } {
+fn joins(out: use Yield[Int, ()], n: Int) -> () uses { Io } {
   with tasks = Tasks {
     a = tasks.start(|| n)
-    yield a.join()
+    out.yield(a.join())
     b = tasks.start(|| n + 1)
-    yield b.join()
+    out.yield(b.join())
   }
 }
 
@@ -34,14 +34,14 @@ fn steps(n: Int) -> () uses { Io } {
     ()
   } else {
     with r = Steps(n - 1) {
-      for x <- joins(n * 10) { print("#{r.name()}: #{x}") }
+      for x <- |o| joins(o, n * 10) { print("#{r.name()}: #{x}") }
     }
   }
 }
 
 fn failing(n: Int) -> () fails Boom uses { Io } {
   with r = Steps(n) {
-    for x <- joins(n) {
+    for x <- |o| joins(o, n) {
       print("#{r.name()}, body: #{x}")
       if x == n { fail Boom }
     }

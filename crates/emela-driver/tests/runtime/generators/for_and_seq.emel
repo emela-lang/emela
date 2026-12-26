@@ -22,24 +22,24 @@ handler Open(n: String): Res {
 
 error Bad(n: Int)
 
-fn lines(n: Int) -> () uses { Yield[Int, ()], Io } {
+fn lines(out: use Yield[Int, ()], n: Int) -> () uses { Io } {
   with Open("a#{n}") {
     loop go(i: 0) {
       if i < n {
-        yield i
+        out.yield(i)
         go(i + 1)
       }
     }
   }
 }
 
-fn failing() -> () fails Bad uses { Yield[Int, ()], Io } {
-  yield 1
+fn failing(out: use Yield[Int, ()]) -> () fails Bad uses { Io } {
+  out.yield(1)
   fail Bad(n: 9)
 }
 
 fn sum() -> Int fails Bad {
-  with g = Generator(|_: ()| failing()) {
+  with g = Generator(|o, _: ()| failing(o)) {
     loop go(acc: 0) {
       g.next(()) match {
         Yielded(x) -> go(acc + x)
@@ -50,47 +50,47 @@ fn sum() -> Int fails Bad {
 }
 
 fn sum_for() -> () fails Bad {
-  for x <- failing() { dbg(x) }
+  for x <- failing { dbg(x) }
 }
 
 fn body_fails() -> () fails Bad {
-  for x <- lines(3) {
+  for x <- |o| lines(o, 3) {
     if x == 1 { fail Bad(n: 77) }
     dbg(x)
   }
 }
 
-fn forever() -> () uses { Yield[Int, ()], Io } {
+fn forever(out: use Yield[Int, ()]) -> () uses { Io } {
   loop go(i: 0) {
-    yield i
+    out.yield(i)
     go(i + 1)
   }
 }
 
-fn ticks() -> () uses { Yield[Int, ()], Clock, Io } {
+fn ticks(out: use Yield[Int, ()]) -> () uses { Clock, Io } {
   c <- Clock
-  yield 1
+  out.yield(1)
   c.sleep(5)
-  yield 2
+  out.yield(2)
 }
 
-fn grouped() -> () uses { Yield[Int, ()], Clock, Async, Io } {
+fn grouped(out: use Yield[Int, ()]) -> () uses { Clock, Async, Io } {
   c <- Clock
   with tasks = Tasks {
     a = tasks.start(|| {
       c.sleep(5)
       10
     })
-    yield 1
-    yield a.join()
+    out.yield(1)
+    out.yield(a.join())
     _ = tasks.start(|| c.sleep(100000))
-    yield 3
+    out.yield(3)
   }
 }
 
 fn main() {
-  for x <- lines(3) { dbg(x) }
-  for x <- lines(5) {
+  for x <- |o| lines(o, 3) { dbg(x) }
+  for x <- |o| lines(o, 5) {
     if x == 1 { break }
     dbg(x)
   }
@@ -107,30 +107,30 @@ fn main() {
       ()
     }
   }
-  dbg(Seq.to_list(|| Seq.take(|| Seq.map(|| forever(), |x: Int| x * x), 4)))
-  dbg(Seq.fold(|| Seq.take(|| forever(), 5), 0, |a: Int, b: Int| a + b))
+  dbg(Seq.to_list(Seq.take(Seq.map(forever, |x: Int| x * x), 4)))
+  dbg(Seq.fold(Seq.take(forever, 5), 0, |a: Int, b: Int| a + b))
   dbg(Seq.find(forever, |x: Int| x > 6))
-  dbg(Seq.to_list(|| Seq.scan(|| lines(4), 0, |a: Int, b: Int| a + b)))
-  dbg(Seq.to_list(|| Seq.filter(|| lines(4), |a: Int| a > 1)))
-  for a <- lines(2) {
-    for b <- lines(2) {
+  dbg(Seq.to_list(Seq.scan(|o| lines(o, 4), 0, |a: Int, b: Int| a + b)))
+  dbg(Seq.to_list(Seq.filter(|o| lines(o, 4), |a: Int| a > 1)))
+  for a <- |o| lines(o, 2) {
+    for b <- |o| lines(o, 2) {
       if b == 1 { break }
       dbg((a, b))
     }
   }
   with SystemClock {
     c <- Clock
-    for x <- ticks() { dbg(x) }
-    for x <- grouped() { dbg(x) }
+    for x <- ticks { dbg(x) }
+    for x <- grouped { dbg(x) }
     r = Task.timeout(30, || {
-      for x <- lines(3) {
+      for x <- |o| lines(o, 3) {
         dbg(x)
         c.sleep(20)
       }
     })
     dbg(r)
   }
-  with g = Generator(|_: ()| lines(1)) {
+  with g = Generator(|o, _: ()| lines(o, 1)) {
     dbg(g.next(()))
     dbg(g.next(()))
     dbg(g.next(()))

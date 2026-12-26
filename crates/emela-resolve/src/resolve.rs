@@ -788,10 +788,7 @@ impl<'a> Resolver<'a> {
         let mut seen: FxHashMap<SmolStr, TextRange> = FxHashMap::default();
         let mut defs = Vec::new();
         for token in names {
-            let (mut name, range) = token_name(&token);
-            if kind == DefKind::Op {
-                name = lower::op_name(self.modules, module, &name);
-            }
+            let (name, range) = token_name(&token);
             if let Some(&first) = seen.get(&name) {
                 self.error(
                     module,

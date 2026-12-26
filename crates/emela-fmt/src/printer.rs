@@ -412,8 +412,9 @@ impl Printer {
             // `Map[K: Eq, V: Eq]` in `impl Map[K: Eq, V: Eq]: Eq`.
             IMPL_TYPE => self.seq(node, |_, cur| cur != TYPE_PARAM_LIST),
             MATCH_GUARD => self.guard(node),
-            RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | YIELD_EXPR | FOR_EXPR
-            | CAP_TYPE => self.seq(node, |_, _| true),
+            RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | FOR_EXPR | CAP_TYPE => {
+                self.seq(node, |_, _| true)
+            }
             USES_CLAUSE => self.uses_clause(node),
             // No space before `:`.
             PARAM | TYPE_PARAM | NAMED_ARG | FIELD_PAT | BINDING | ANNOT_ARG | LOOP_PARAM => {

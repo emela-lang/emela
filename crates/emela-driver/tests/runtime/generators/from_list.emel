@@ -1,4 +1,4 @@
-# `Seq.from_list(xs)` yields; `List.each(xs, f)` calls (`[api.list]`).
+# `Seq.from_list(xs)` gives; `List.each(xs, f)` calls (`[api.list]`).
 import Std.Seq
 
 fn main() {
@@ -11,7 +11,7 @@ fn main() {
     dbg(x)
     ()
   })
-  dbg(Seq.to_list(|| Seq.map(|| Seq.from_list(["a", "b"]), |s: String| "#{s}!")))
+  dbg(Seq.to_list(Seq.map(Seq.from_list(["a", "b"]), |s: String| "#{s}!")))
   n = 200000
   for x <- Seq.from_list(List.range(0, n)) {
     if x == n - 1 {

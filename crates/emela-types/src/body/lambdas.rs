@@ -147,19 +147,9 @@ impl BodyInfer<'_> {
     fn local_fn_body(&mut self, f: &LocalFn, ret: &Ty) {
         let outer = self.binder.replace(f.body);
         self.name_providers.push(None);
-        let info = self.local_fns.get(f.local);
-        let declared = if let Some(info) = info.filter(|i| i.uses_written) {
-            self.declared_yield(&info.uses)
-        } else if self.program.locals[f.local].kind == LocalKind::Loop {
-            self.yields.last().cloned().flatten()
-        } else {
-            None
-        };
-        self.yields.push(declared);
         self.ctx.enter_scope(f.body);
         self.check_expr(f.body, ret);
         self.ctx.exit_scope();
-        self.yields.pop();
         self.name_providers.pop();
         self.binder = outer;
     }
@@ -250,18 +240,6 @@ impl BodyInfer<'_> {
         }
         self.ctx.enter_scope(expr);
 
-        // Where the function type expected has no `Yield`, the function called runs the closure in its
-        // own R, which is in the R of the function around.
-        let declared = match &expected_fn {
-            Some(f) => {
-                let declared = self.declared_yield(&f.uses);
-                self.passed_lambdas.insert(expr, declared.is_some());
-                declared.or_else(|| self.yields.last().cloned().flatten())
-            }
-            None => None,
-        };
-        self.yields.push(declared);
-
         let mut param_tys = Vec::new();
         for (i, param) in params.iter().enumerate() {
             let from_context = expected_fn.as_ref().map(|f| f.params[i].clone());
@@ -273,8 +251,18 @@ impl BodyInfer<'_> {
                         // coercion (`[type.rules]`).
                         let span = self.program.locals[param.local].span;
                         self.unify_contra_at(span, &from_context, &ty);
+                        // An annotation `use E` cannot say which capabilities it holds: they are
+                        // those of the function type that the closure is checked against.
+                        if matches!(self.ctx.shallow_resolve(&ty), Ty::Cap(..))
+                            && matches!(self.ctx.shallow_resolve(&from_context), Ty::Cap(..))
+                        {
+                            from_context
+                        } else {
+                            ty
+                        }
+                    } else {
+                        ty
                     }
-                    ty
                 }
                 (None, Some(from_context)) => from_context,
                 (None, None) => self.ctx.new_var(),
@@ -290,7 +278,6 @@ impl BodyInfer<'_> {
             }
             None => self.infer_expr(body),
         };
-        self.yields.pop();
         self.ctx.exit_scope();
         if by_name {
             self.name_providers.pop();

@@ -105,8 +105,6 @@ pub enum SyntaxKind {
     FOR_KW,
     /// `break`
     BREAK_KW,
-    /// `yield`
-    YIELD_KW,
     /// `self`
     SELF_KW,
     /// `Self`
@@ -430,8 +428,6 @@ pub enum SyntaxKind {
     /// `for x <- items(url) { ... }` (`[fn.for]`). Children: the pattern,
     /// the expression whose yields are walked, and the body.
     FOR_EXPR,
-    /// `yield x` (`[api.std.generator]`).
-    YIELD_EXPR,
     /// `break` (`[fn.for]`).
     BREAK_EXPR,
     /// `(to:, acc: [])`, the parameters of a loop expression with their initial values.
@@ -511,7 +507,6 @@ impl SyntaxKind {
             LOOP_KW => "`loop`",
             FOR_KW => "`for`",
             BREAK_KW => "`break`",
-            YIELD_KW => "`yield`",
             SELF_KW => "`self`",
             SELF_TYPE_KW => "`Self`",
             AS_KW => "`as`",
@@ -602,7 +597,7 @@ mod tests {
     fn 記号と予約語は書いたとおりの綴りで呼ぶ() {
         let src = concat!(
             "fn type enum error const trait impl effect handler layer import pub opaque suspend ",
-            "if else match where fail escape use with assert loop for break yield self Self as _ ",
+            "if else match where fail escape use with assert loop for break self Self as _ ",
             "( ) [ ] { } , . .. : = -> | |> + - * / % ! ? == != < <= <- > >= && || @ ",
             "\"#{x}\"\n\"\"\"\nt\n\"\"\"\n",
         );
