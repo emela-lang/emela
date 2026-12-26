@@ -7,6 +7,28 @@ bump may include breaking language changes while the language stabilizes).
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/emela-lang/emela/compare/v0.29.3...v0.30.0) - 2026-12-26
+
+### Added
+
+- *(cli)* main をビルドした emela に次のバージョンを名乗らせる ([#1268](https://github.com/emela-lang/emela/pull/1268)) (by @Allianaab2m)
+- ビルドツールのために，コンパイラの各段階の結果を JSON で返す emela compiler を足す ([#1267](https://github.com/emela-lang/emela/pull/1267)) (by @Allianaab2m)
+- 実験的機能 ensure で ensure 文を書けるようにする ([#1245](https://github.com/emela-lang/emela/pull/1245)) (by @somnicattus)
+- [**breaking**] 同梱のソースだけが import できる Rootstock を予約し，internal 属性をなくす ([#1218](https://github.com/emela-lang/emela/pull/1218)) (by @Allianaab2m)
+- [**breaking**] 符号なし整数型 UInt8，UInt，UInt64 を stable にする ([#1148](https://github.com/emela-lang/emela/pull/1148)) (by @Allianaab2m)
+
+### Fixed
+
+- Bun で，本文のあるリクエストに既定の content-type が付かないのを直す ([#1254](https://github.com/emela-lang/emela/pull/1254)) (by @somnicattus)
+- *(core)* 空の evidence を `provide` の土台に代入しない ([#1249](https://github.com/emela-lang/emela/pull/1249)) (by @Allianaab2m)
+
+### Other
+
+- Bun のテストから JS ホストを起動しないテストを外す ([#1243](https://github.com/emela-lang/emela/pull/1243)) (by @somnicattus)
+- *(driver)* 診断を 1 件描画するたびに全ソースを複製しないようにする ([#1269](https://github.com/emela-lang/emela/pull/1269)) (by @Allianaab2m)
+- Bun の parity テストではコーパスを C 再ビルドせず .expected と比べる ([#1262](https://github.com/emela-lang/emela/pull/1262)) (by @somnicattus)
+- *(driver)* emela-driver のネイティブテストで emela_runtime.o をキャッシュして使い回す ([#1261](https://github.com/emela-lang/emela/pull/1261)) (by @somnicattus)
+
 ## [0.29.3](https://github.com/emela-lang/emela/compare/v0.29.2...v0.29.3) - 2026-12-26
 
 ### Added
