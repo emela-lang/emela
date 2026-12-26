@@ -224,7 +224,7 @@
           "name": "storage.modifier.emela"
         },
         {
-          "match": "\\b(loop|for|break|yield)\\b",
+          "match": "\\b(loop|for|break)\\b",
           "name": "keyword.control.loop.emela"
         },
         {

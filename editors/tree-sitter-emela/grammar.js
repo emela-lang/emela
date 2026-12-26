@@ -27,7 +27,7 @@ const RESERVED = [
   'fn', 'type', 'enum', 'error', 'const', 'trait', 'impl', 'effect', 'handler', 'layer', 'import',
   'pub', 'opaque', 'suspend',
   'if', 'else', 'match', 'where', 'fail', 'escape', 'use', 'with', 'assert', 'loop',
-  'self', 'for', 'break', 'yield',
+  'self', 'for', 'break',
 ];
 
 module.exports = grammar({
@@ -516,7 +516,6 @@ module.exports = grammar({
     _expression: $ => choice(
       $.fail_expression,
       $.assert_expression,
-      $.yield_expression,
       $.match_expression,
       $.escape_expression,
       $.binary_expression,
@@ -533,9 +532,6 @@ module.exports = grammar({
     fail_expression: $ => prec.right(-1, seq('fail', $._expression)),
 
     assert_expression: $ => prec.right(-1, seq('assert', $._expression)),
-
-    // [api.std.generator]
-    yield_expression: $ => prec.right(-1, seq('yield', $._expression)),
 
     match_expression: $ => prec.left(0, seq(
       field('value', $._expression),

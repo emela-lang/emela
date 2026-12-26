@@ -3678,10 +3678,6 @@
         },
         {
           "type": "SYMBOL",
-          "name": "yield_expression"
-        },
-        {
-          "type": "SYMBOL",
           "name": "match_expression"
         },
         {
@@ -3752,23 +3748,6 @@
           {
             "type": "STRING",
             "value": "assert"
-          },
-          {
-            "type": "SYMBOL",
-            "name": "_expression"
-          }
-        ]
-      }
-    },
-    "yield_expression": {
-      "type": "PREC_RIGHT",
-      "value": -1,
-      "content": {
-        "type": "SEQ",
-        "members": [
-          {
-            "type": "STRING",
-            "value": "yield"
           },
           {
             "type": "SYMBOL",
@@ -6200,10 +6179,6 @@
       {
         "type": "STRING",
         "value": "break"
-      },
-      {
-        "type": "STRING",
-        "value": "yield"
       }
     ]
   }

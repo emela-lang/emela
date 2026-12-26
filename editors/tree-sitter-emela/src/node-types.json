@@ -168,10 +168,6 @@
       {
         "type": "with_expression",
         "named": true
-      },
-      {
-        "type": "yield_expression",
-        "named": true
       }
     ]
   },
@@ -3208,21 +3204,6 @@
     }
   },
   {
-    "type": "yield_expression",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": false,
-      "required": true,
-      "types": [
-        {
-          "type": "_expression",
-          "named": true
-        }
-      ]
-    }
-  },
-  {
     "type": "!",
     "named": false
   },
@@ -3521,10 +3502,6 @@
   },
   {
     "type": "with",
-    "named": false
-  },
-  {
-    "type": "yield",
     "named": false
   },
   {

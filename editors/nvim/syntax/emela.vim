@@ -67,7 +67,7 @@ syntax keyword emelaConditional if else match where
 syntax keyword emelaException   fail escape
 syntax keyword emelaEffect      use with
 syntax keyword emelaStatement   assert
-syntax keyword emelaRepeat      loop for break yield
+syntax keyword emelaRepeat      loop for break
 syntax keyword emelaSelf        self Self
 
 " `as` is reserved without syntax in 0.20, and the words of spec 3.3 have no syntax at all.

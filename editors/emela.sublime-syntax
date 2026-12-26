@@ -185,7 +185,7 @@ contexts:
       scope: keyword.control.conditional.emela
     - match: '\b(fail|escape)\b'
       scope: keyword.control.exception.emela
-    - match: '\b(loop|for|break|yield)\b'
+    - match: '\b(loop|for|break)\b'
       scope: keyword.control.loop.emela
     - match: '\bfn\b'
       scope: storage.type.function.emela
