@@ -26,8 +26,8 @@ mod target;
 mod version;
 
 pub use backend::c::{
-    C_ENTRY_FILE, C_EXECUTABLE, CC_ARGS_ENV, CC_ENV, CoreC, build_executable, cc_command,
-    run_native,
+    C_ENTRY_FILE, C_EXECUTABLE, CC_ARGS_ENV, CC_ENV, CC_FLAGS, CoreC, build_executable, cc_command,
+    compile_runtime_object, run_native,
 };
 pub use backend::js::{CoreJs, JS_ENTRY_FILE};
 pub use command::doc::{

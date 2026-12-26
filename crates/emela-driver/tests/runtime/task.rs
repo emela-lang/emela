@@ -35,7 +35,7 @@ fn c_backend() -> Option<CoreC> {
     }
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    Some(CoreC::with_cc(cc, &flags))
+    Some(crate::c_common::with_cached_runtime(&cc, &flags))
 }
 
 /// Runs main with `emela run` on JS, and on C when cc starts (the results must agree). Returns

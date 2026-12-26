@@ -22,7 +22,7 @@ fn c_backend() -> Option<CoreC> {
         return None;
     }
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    Some(CoreC::with_cc(cc, &flags))
+    Some(crate::c_common::with_cached_runtime(&cc, &flags))
 }
 
 fn run_on(name: &str, main: &str, target: Target) -> (Analysis, Option<RunOutput>) {
