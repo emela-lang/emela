@@ -4,6 +4,8 @@ import Std.FileSystem.{
   FileSystem,
   SystemFileSystem,
   TestFileSystem,
+  TestFiles,
+  DirectoryNotEmpty,
   FileNotFound,
   FileSystemFailure,
   IsADirectory,
@@ -87,6 +89,61 @@ fn copy_large_file() {
 fn in_memory() {
   (_, files) = State.run(FileSystem.test_files([]), || with TestFileSystem { exercise() })
   assert files == FileSystem.test_files([]).add_bytes("d/b", Bytes.hex("00ff80000d0a"))
+}
+
+fn check_nonempty(files: TestFiles, names: List[String]) {
+  (_, after) = State.run(
+    files,
+    || with TestFileSystem {
+      fs <- FileSystem
+      assert fs.list_directory("d") == names
+      rejected = {
+        fs.remove("d")
+        None
+      } escape {
+        DirectoryNotEmpty(path:) -> Some(path)
+      }
+      assert rejected == Some("d")
+      assert fs.is_directory("d")
+    },
+  )
+  assert after == files
+  assert inspect(after) == inspect(files)
+}
+
+@test
+fn remove_parent_of_file() {
+  check_nonempty(FileSystem.test_files([("d/a", "A")]), ["a"])
+  check_nonempty(FileSystem.test_files([("d/.", "A")]), [])
+  check_nonempty(FileSystem.test_files([("d/..", "A")]), [])
+}
+
+@test
+fn remove_parent_of_implicit_directory() {
+  files = FileSystem.test_files([]).add_bytes("d/./a", Bytes.hex("00ff"))
+  check_nonempty(files, [])
+  assert inspect(files) == "FileSystem.test_files([]).add_bytes(\"d/./a\", Bytes.hex(\"00ff\"))"
+}
+
+@test
+fn remove_parent_of_explicit_directory() {
+  check_nonempty(FileSystem.test_files([]).add_directory("d/.."), [])
+}
+
+@test
+fn remove_empty_parent_with_similar_prefix() {
+  other = FileSystem.test_files([("dd/a", "A")])
+  (_, after) = State.run(
+    other.add_directory("d/."),
+    || with TestFileSystem {
+      fs <- FileSystem
+      fs.remove("d/.")
+      assert fs.is_directory("d")
+      fs.remove("d")
+      assert !fs.exists("d")
+    },
+  )
+  assert after == other
 }
 
 @test

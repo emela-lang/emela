@@ -494,7 +494,10 @@ pub handler TestFileSystem: FileSystem {
     if files.files.contains(path) {
       st.set(TestFiles(files: files.files.remove(path), ..files))
     } else if is_dir(files, path) {
-      if !children(files, path).is_empty() { fail DirectoryNotEmpty(path:) }
+      # An entry ending in . or .. has a parent even when Path.file_name returns None.
+      if entries(files).any(|child| Path.parent(child) == Some(path)) {
+        fail DirectoryNotEmpty(path:)
+      }
       st.set(TestFiles(directories: files.directories.remove(path), ..files))
     } else {
       fail FileNotFound(path:)
