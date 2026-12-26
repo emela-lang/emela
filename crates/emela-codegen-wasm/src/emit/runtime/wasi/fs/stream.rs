@@ -3,7 +3,7 @@
 use super::*;
 
 // The size belongs to the open descriptor, even if the path has since been replaced.
-fn byte_capacity(b: &mut Builder<'_>, ins: &mut InstructionSink, fd: u32, cap: u32) {
+fn read_capacity(b: &mut Builder<'_>, ins: &mut InstructionSink, fd: u32, cap: u32) {
     // The result payload starts at 8. The descriptor-type variant takes 16 bytes
     // (its other case carries an option<string>), then comes the u64 link count.
     const SIZE: u32 = 8 + 16 + 8;
@@ -115,10 +115,9 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     let utf8 = b.rt("fs_utf8");
     ins.i32_const(4096);
     ins.local_set(CAP);
-    ins.local_get(BINARY);
-    ins.if_(BlockType::Empty);
-    byte_capacity(b, ins, 0, CAP);
-    ins.end();
+    // Size text reads too. Keeping the last oversized growth buffer alive as the
+    // result can otherwise exhaust a small heap during the following read.
+    read_capacity(b, ins, 0, CAP);
     // read-via-stream(fd, 0, buf) -> [stream, future]
     ins.local_get(0);
     ins.i64_const(0);

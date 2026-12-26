@@ -453,8 +453,8 @@ fn component_imports(bytes: &[u8]) -> Vec<String> {
 }
 
 #[test]
-fn a_large_text_grows_the_read_buffer() {
-    // One 50 KB file exercises the growing buffer and several stream reads.
+fn a_large_text_round_trips() {
+    // Read a file much larger than the fallback buffer through the descriptor's stream.
     let src = "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    text = String.join(List.map(List.range(0, 5000), |_| \"0123456789\"), \"\")\n    fs.write_text(\"big.txt\", text)\n    dbg(String.length(fs.read_text(\"big.txt\")))\n    dbg(String.length(text))\n  }\n}\n";
     let Some(run) = run_fs("fs-large", &[], src) else {
         return;

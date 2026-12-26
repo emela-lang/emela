@@ -73,7 +73,9 @@ export async function readBytes(path) {
       let data = new Uint8Array(stat.size > 0 ? stat.size + 1 : 4096);
       let used = 0;
       for (;;) {
-        const { bytesRead } = await file.read(data, used, data.length - used, null);
+        // The probe can make the allocation one byte larger than a signed read count.
+        const count = Math.min(MAX_BYTES, data.length - used);
+        const { bytesRead } = await file.read(data, used, count, null);
         if (bytesRead === 0) return ok({ bytes: data.subarray(0, used) });
         used += bytesRead;
         if (used > MAX_BYTES) return tooLarge();
