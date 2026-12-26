@@ -977,17 +977,29 @@ em_ref em_array_set_agg(em_ref a, int32_t index, const void *value) {
 
 /* ---- Numbers ---- */
 
-em_ref em_int_to_string(int32_t n) {
-  char buf[16];
-  snprintf(buf, sizeof buf, "%" PRId32, n);
-  return em_str_cstr(buf);
+/* The decimal digits of `n`, after a `-` if `negative`, written from the last digit. Not
+ * `snprintf`, which reads its format on every call: that was about half of the time of a loop that
+ * builds short strings from numbers. */
+static em_ref em_str_decimal(uint64_t n, bool negative) {
+  /* 2^64 - 1 has 20 digits, and -2^63 has 19 and the sign. */
+  char buf[20];
+  size_t at = sizeof buf;
+  do {
+    buf[--at] = (char)('0' + n % 10);
+    n /= 10;
+  } while (n != 0);
+  if (negative) buf[--at] = '-';
+  return em_str_from(buf + at, sizeof buf - at);
 }
 
-em_ref em_int64_to_string(int64_t n) {
-  char buf[24];
-  snprintf(buf, sizeof buf, "%" PRId64, n);
-  return em_str_cstr(buf);
+/* The magnitude is taken without overflow, also of the smallest Int64. */
+static em_ref em_str_signed(int64_t n) {
+  return em_str_decimal(n < 0 ? 0 - (uint64_t)n : (uint64_t)n, n < 0);
 }
+
+em_ref em_int_to_string(int32_t n) { return em_str_signed(n); }
+
+em_ref em_int64_to_string(int64_t n) { return em_str_signed(n); }
 
 /* `Int.parse`: decimal digits with an optional sign, within the Int range. */
 em_ref em_int_parse(em_ref s) {
@@ -1046,17 +1058,9 @@ em_ref em_int64_checked_sub(int64_t a, int64_t b) {
   return em_some_l(a - b);
 }
 
-em_ref em_uint_to_string(int32_t n) {
-  char buf[16];
-  snprintf(buf, sizeof buf, "%" PRIu32, (uint32_t)n);
-  return em_str_cstr(buf);
-}
+em_ref em_uint_to_string(int32_t n) { return em_str_decimal((uint32_t)n, false); }
 
-em_ref em_uint64_to_string(int64_t n) {
-  char buf[24];
-  snprintf(buf, sizeof buf, "%" PRIu64, (uint64_t)n);
-  return em_str_cstr(buf);
-}
+em_ref em_uint64_to_string(int64_t n) { return em_str_decimal((uint64_t)n, false); }
 
 /* Reads decimal digits with an optional leading `+` into `*out`, `false` if there are none, if
  * anything else is in `s`, or if the value is above `max`. */

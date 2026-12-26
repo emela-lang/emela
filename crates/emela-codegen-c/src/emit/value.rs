@@ -66,11 +66,10 @@ impl Emitter<'_> {
                         cx.w.assign(&var(d), &format!("{}->{}", var(*base), slot(*index, r)));
                     }
                     // The field of an enum value, which holds a box of the value.
-                    CTy::Agg(_) => cx.w.stmt(&format!(
-                        "em_unbox_value(&{}, {}->slots[{index}].p)",
-                        var(d),
-                        var(*base)
-                    )),
+                    CTy::Agg(i) => {
+                        let e = self.unboxed(i, &format!("{}->slots[{index}].p", var(*base)));
+                        cx.w.assign(&var(d), &e);
+                    }
                 }
             }
             Value::Tag(v) => {
@@ -123,12 +122,9 @@ impl Emitter<'_> {
                         CTy::Scalar(r) => {
                             cx.w.assign(&var(d), &format!("{}->{}", var(*v), slot(0, r)));
                         }
-                        CTy::Agg(_) => {
-                            cx.w.stmt(&format!(
-                                "em_unbox_value(&{}, {}->slots[0].p)",
-                                var(d),
-                                var(*v)
-                            ));
+                        CTy::Agg(i) => {
+                            let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                            cx.w.assign(&var(d), &e);
                         }
                     }
                 }
@@ -169,12 +165,11 @@ impl Emitter<'_> {
                         CTy::Scalar(r) => {
                             cx.w.assign(&var(d), &format!("{}->{}", var(*env), slot(index + 1, r)));
                         }
-                        CTy::Agg(_) => cx.w.stmt(&format!(
-                            "em_unbox_value(&{}, {}->slots[{}].p)",
-                            var(d),
-                            var(*env),
-                            index + 1
-                        )),
+                        CTy::Agg(i) => {
+                            let from = format!("{}->slots[{}].p", var(*env), index + 1);
+                            let e = self.unboxed(i, &from);
+                            cx.w.assign(&var(d), &e);
+                        }
                     }
                 }
             }
@@ -281,12 +276,9 @@ impl Emitter<'_> {
                         let e = call("em_box", [word_of(Repr::Ref, &boxed)]);
                         cx.w.assign(&var(d), &e);
                     }
-                    (CTy::Scalar(Repr::Ref), CTy::Agg(_)) => {
-                        cx.w.stmt(&format!(
-                            "em_unbox_value(&{}, {}->slots[0].p)",
-                            var(d),
-                            var(*v)
-                        ));
+                    (CTy::Scalar(Repr::Ref), CTy::Agg(i)) => {
+                        let e = self.unboxed(i, &format!("{}->slots[0].p", var(*v)));
+                        cx.w.assign(&var(d), &e);
                     }
                     (CTy::Scalar(a), CTy::Scalar(b)) => {
                         let e = if b == Repr::Ref {

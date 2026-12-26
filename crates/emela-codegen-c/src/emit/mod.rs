@@ -325,8 +325,9 @@ struct Cx<'a> {
 /// goes.
 struct ResumePoint {
     state: u32,
-    /// Each saved variable, and whether its type is held by value: then the frame's slot is a box.
-    saved: Vec<(VarId, bool)>,
+    /// Each saved variable, and the C struct of its type if that is held by value: then the
+    /// frame's slot is a box.
+    saved: Vec<(VarId, Option<String>)>,
     dst: Option<VarId>,
 }
 
@@ -383,6 +384,12 @@ fn is_machine(f: &Function) -> bool {
         })
 }
 
+/// The struct `c_ty` in the box `boxed`, as an expression. The type is in the C, so the C compiler
+/// knows the size and copies the value with a few loads.
+fn unboxed(c_ty: &str, boxed: &str) -> String {
+    call("EM_UNBOX", [c_ty, boxed])
+}
+
 /// The entry of a state machine with a frame: restores the saved variables of the frame's state,
 /// frees the frame, takes the input as the suspended value's result and jumps after it.
 fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
@@ -390,14 +397,12 @@ fn resume_dispatch(w: &mut Writer, f: &Function, resumes: &[ResumePoint]) {
         w.switch("em_fr->slots[1].i", |w| {
             for r in resumes {
                 w.case(&r.state.to_string(), |w| {
-                    for (i, &(v, boxed)) in r.saved.iter().enumerate() {
+                    for (i, (v, c_ty)) in r.saved.iter().enumerate() {
+                        let v = *v;
                         let from = format!("em_fr->{}", slot(i + 3, f.vars[v].repr));
-                        if boxed {
+                        if let Some(c_ty) = c_ty {
                             // The frame owns the box; the struct is its bytes and owns nothing.
-                            w.stmt(&call(
-                                "em_unbox_value",
-                                [format!("&{}", var(v)), from.clone()],
-                            ));
+                            w.assign(&var(v), &unboxed(c_ty, &from));
                             w.stmt(&call("em_drop", [from]));
                         } else {
                             w.assign(&var(v), &from);
@@ -561,6 +566,11 @@ impl<'m> Emitter<'m> {
             "em_box_value",
             [format!("&{value}"), format!("&em_d{desc}")],
         )
+    }
+
+    /// The value of layout `i` in the box `boxed` (`EM_UNBOX`), the inverse of [`Self::box_of`].
+    fn unboxed(&self, i: usize, boxed: &str) -> String {
+        unboxed(&self.values.get(i).c_ty, boxed)
     }
 
     /// The descriptor of a box of layout `i` (the shape it would have as a heap object).
@@ -906,7 +916,7 @@ impl<'m> Emitter<'m> {
                 w.if_begin(&enter);
                 w.decl(c_ty, "ready", Some("{0}"));
                 w.if_("w.p != NULL", |w| {
-                    w.stmt(&call("em_unbox_value", ["&ready", "w.p"]));
+                    w.assign("ready", &unboxed(c_ty, "w.p"));
                     w.stmt(&call("em_drop", ["w.p"]));
                 });
                 w.ret(Some("ready"));
@@ -1248,7 +1258,10 @@ impl<'m> Emitter<'m> {
             saved: edge
                 .saved
                 .iter()
-                .map(|&v| (v, self.values.index(f.vars[v].ty).is_some()))
+                .map(|&v| {
+                    let layout = self.values.index(f.vars[v].ty);
+                    (v, layout.map(|i| self.values.get(i).c_ty.clone()))
+                })
                 .collect(),
             dst,
         });
