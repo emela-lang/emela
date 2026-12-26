@@ -1702,7 +1702,8 @@ fn prim(op: PrimOp, ty: PrimTy, a: &[String]) -> String {
         }
         PrimTy::F64 => match op {
             PrimOp::Rem => format!("em_fmod({}, {})", a[0], a[1]),
-            PrimOp::Neg => format!("(-{})", a[0]),
+            // The operand may be a negative constant, and `--` is the decrement operator.
+            PrimOp::Neg => format!("(-({}))", a[0]),
             PrimOp::Not => format!("(!{})", a[0]),
             _ => bin(op.symbol()),
         },
