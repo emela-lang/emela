@@ -76,9 +76,14 @@ v0.29.0 までは `feat:` でも minor を上げていた。それより後は�
    - 追加だけなら、印を外し `Stage::Stable` にして `feat:` で入れる（patch）。
    - 今の書き方を壊すなら、先に patch で deprecation の警告を出し、次の minor で
      `feat!:` として切り替える。
-4. 破壊的な変更は experimental の裏に溜め、minor でまとめて切り替える。`feat!:` が
-   `main` に入ると release PR は次の minor になるので、`feat!:` をマージする時期が
-   minor を出す時期になる。
+4. 次のバージョンは `main` で開発する。`feat!:` も用意ができたら `main` に入れてよい。
+   `feat!:` が入ると release PR は次の minor になり、それをマージする時期が minor を出す
+   時期になる。それまで `main` から patch は出せない。
+
+`main` をビルドした `emela --version` は `0.30.0-dev+<hash>` のように次のバージョンを名乗る。
+前のリリースより後のコミットから `crates/emela-cli/build.rs` が決めるので、`Cargo.toml` の
+version は release PR がマージされるまで前のリリースのままにする。`[pome].emela` と比べるのは
+`Cargo.toml` の version のほう。
 
 ## プレリリース（prerelease.yml）
 

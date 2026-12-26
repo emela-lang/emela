@@ -20,9 +20,8 @@ use std::process::ExitCode;
 mod pome;
 mod progress;
 
-/// The version `--version` prints: the workspace version, then `+<short hash>` when built from a
-/// git checkout (see `build.rs`).
-const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), env!("EMELA_VERSION_SUFFIX"));
+/// The version `--version` prints: the release or the next version, and the commit (see `build.rs`).
+const VERSION: &str = env!("EMELA_VERSION");
 
 /// Compile, run, test, and format Emela programs.
 #[derive(Parser)]
