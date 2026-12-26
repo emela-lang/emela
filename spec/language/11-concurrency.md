@@ -2,13 +2,7 @@
 
 The unit of concurrent work is the task. A task is started only through the capability of a with item that bounds its lifetime: `Task.Group` for tasks whose results are awaited, and `Task.Background` for tasks whose results are not. There is no dedicated syntax for asynchrony or concurrency (async, await). The tools are in `Std.Task` (Task, TaskGroup, Spawn, Group, Background), `Std.Deferred`, `Std.Semaphore`, `Std.Queue`, `Std.Exit` and `Std.Cause`.
 
-The handlers `Group`, `Background`, `Deferred`, `Semaphore` and `Queue`, and `join` and `attempt`, are `@intrinsic` and implemented by the runtime, because they need operations that cannot be written in Emela:
-
-- Interrupting a task and unwinding the releases of the withs along the way (11.5). An Emela continuation can only be resumed once with `resume(v)`, and there is no way to discard a waiting continuation and unwind it.
-- Receiving a task's defect, stopping its siblings, and turning it into a value with attempt (11.6). A defect can be observed only at a boundary (7.5).
-- The yield for fairness (11.1) and the AbortSignal that stops external work (12.2).
-
-Adding a way to discard continuations or receive defects to the language would let these be written in Emela too, but it is not added, because it would break the promises that a continuation is resumed at most once and that a defect is visible only at a boundary. The combinators (11.4) are written in plain Emela on top of them. An intrinsic is not syntax, so it does not contradict the policy above of having no dedicated syntax.
+The handlers `Group`, `Background`, `Deferred`, `Semaphore` and `Queue`, and `join` and `attempt`, are `@intrinsic` and implemented by the runtime. The combinators (11.4) are written in plain Emela on top of them. An intrinsic is not syntax, so it does not contradict the policy above of having no dedicated syntax.
 
 ## 11.1 Tasks and fibers `[task.basic]`
 
@@ -49,7 +43,7 @@ pub handler Group[E, R]: TaskGroup[E, R]
 pub fn join[A](task: Task[A]) -> A uses { Async }
 ```
 
-- TaskGroup is a built-in effect, and only `Task.Group` implements it. Users cannot write a handler for it (E4003). Its set type parameters E and R, and the type parameter of `start`, are allowed only for built-in effects (8.1). `Group` and `Background` (11.3) are the only handlers with set type parameters.
+- TaskGroup is a built-in effect, and only `Task.Group` implements it. Users cannot write a handler for it (E4003). Its set type parameters E and R, and the type parameter of `start`, are allowed only for built-in effects (8.1). `Group`, `Background` (11.3) and `Generator` (`[api.std.generator]`) are the only handlers with set type parameters.
 - `with tasks = Task.Group() { body }` makes a group. Its E and R are inferred from the tasks started in it (`[effect.with]`).
 - `tasks.start(f)` starts f as a task of the group and returns a `Task[A]`. start is not a suspension point (it is a fn operation). The task goes into the queue and starts running the next time the starting task suspends. A task interrupted before it starts running ends without calling f.
 - The E and R of f MUST be included in the E and R of the group. The exception is the capability of the group itself (and TaskGroup, which a group without a name provides by name): the R of f MAY contain it, so that a task can start siblings. A task of a named group starts siblings through the capability of the group, since a named item provides nothing by name (`[effect.with]`).

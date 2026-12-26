@@ -29,7 +29,7 @@ The standard library is divided into two parts: core, which cannot be separated 
 |---|---|---|
 | core | Short names (`List`, `String`). Usable without an import | The Prelude and the modules of the types the compiler knows as syntax (numbers, String, List, Option, Bool; literals, interpolation, `..`, and so on). They correspond one to one with the table of built-in functions, so they work only with the same version of the compiler |
 | core, for the bundled sources only | Under `Rootstock` (`Rootstock.Runtime`). Used through an import, by the modules of core and std only (`[module.resolution]`) | What core and std are built on and a program must not have. Not specified, and MAY change in any release: the specification describes what a program observes through the other modules |
-| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The modules that have `@intrinsic` (State, Task) work only with the same version of the runtime. A new `@intrinsic` is declared in core, not in std |
+| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The modules that have `@intrinsic` (State, Task) work only with the same version of the runtime. An `@intrinsic` that programs do not use by name is declared under `Rootstock`; one that they use by name (`Generator`, `Queue`) can be in std |
 
 The compiler does not bundle `Std.Embedded.*` modules.
 
@@ -38,7 +38,7 @@ Within std, modules are divided into four layers by their nature.
 | Layer | Nature | Contents |
 |---|---|---|
 | value | Pure and independent of the host | Instant, Duration, Path, Bytes, Array, Dynamic (values in no particular format, and Encode and Decode), Shape (the shapes of types, and Shaped), Json. Collections (Map, Set) in 0.24 |
-| effect | Concurrency and state | State, Task, Exit, Cause, Deferred (0.20), Semaphore, Queue. Schedule and Stream come in later versions |
+| effect | Concurrency and state | State, Task, Exit, Cause, Deferred (0.20), Semaphore, Queue, Generator, Seq. Schedule and Stream come in later versions |
 | platform | Effect declarations and the host handlers, and the value types used only with them | Console, Process (Args, Stdin, Stdout, Stderr, ExitCode), Clock, Random, Env, FileSystem, Http, Tcp |
 | test | Replacements for testing | Handlers such as TestClock and TestConsole. They keep their state in State (8.8), so they are used inside `State.run`. Value comparison helpers, generators, and property testing are not placed in std (below) |
 

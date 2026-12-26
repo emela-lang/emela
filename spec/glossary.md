@@ -22,12 +22,12 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 
 | English | 日本語 | Meaning |
 |---|---|---|
-| suspend, suspension | 中断（suspend fn、resume） | A call that may stop and be resumed later by the handler |
+| suspend, suspension | 中断（suspend fn） | A call that may stop its caller until it has its result ([dyn.suspend]) |
 | interrupt, interruption | 中断（グループの終わり、兄弟の失敗） | Stopping a task from outside and unwinding it ([task.interrupt]) |
 | suspension point | 中断点 | Where fibers switch and where interruptions take effect |
 | type parameter | 型引数（宣言） | The `A` in `fn f[A]` |
 | type argument | 型引数（使う所） | The `Int` in `List[Int]` |
-| continuation | 継続 | What `resume` resumes |
+| generator, step (a generator), close (a generator) | ジェネレータ、進める、閉じる | A computation that stops at a call of `yield`, continuing it with `next`, and interrupting it where it stopped ([api.std.generator]) |
 | line continuation | 行の継続 | [lex.continuation] |
 | requirement, requires(H) | 依存、依存(H) | Effects a handler needs |
 | captured capabilities, captures(H) | 取り込んだ capability、取り込み(H) | Capabilities in the types of the arguments of an item of a with ([type.rules]) |
@@ -137,7 +137,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | suspending copy | 中断用の写し |
 | operation implementation | 操作の実装 |
 | main continuation | 本筋の継続 |
-| on the spot (resume, complete) | その場で |
+| on the spot (answer, complete) | その場で |
 | the launch stalls | 起動が止まる |
 | virtual time | 仮の時刻 |
 | evidence table | 証拠の表 |

@@ -88,8 +88,7 @@ When the host calls an exported fn, the way it ends appears as follows.
 
 - An `@external` suspend fn calls the host function and waits for the returned value to resolve. A value that is not a Promise is treated as resolved with that value. The resolved value is converted by the same rule as return values (`[target.js.value]`). An exception from the call and a rejected Promise are both defects (`[ext.exception]`). A rejection happens at the position where the fiber was waiting.
 - The host function receives one extra `AbortSignal` after the declared arguments (`[ext.call]`).
-- When the waiting continuation is discarded (an interruption of the fiber, an interruption of the launch), the runtime aborts that `AbortSignal`. When execution continues normally through resume, it does not abort.
-- When an implementation of a suspend fn operation is waiting on an external function and the caller is interrupted before resume, the continuation of the implementation is also unwound, and that wait is aborted. After the implementation has resumed, it does not wait on anything (E4305, `[effect.handler]`).
+- When the wait is interrupted (an interruption of the fiber, an interruption of the launch), the runtime aborts that `AbortSignal`. When execution continues normally, it does not abort.
 - When the launch ends, all remaining waits are aborted.
 
 ## 16.6.8 Event loop and yielding `[target.js.event-loop]`
