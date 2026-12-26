@@ -37,14 +37,14 @@ handler PostgresUsers(conn: Connection): Users {
   fn find(id) { todo(self.conn) }
 }
 
-layer AppLive { PostgresUsers, ConsoleLogger }
+layer AppLive { PostgresUsers(), ConsoleLogger }
 
 impl Shape: Show {
   fn show(self) { "shape" }
 }
 
 fn run[A, R](f: fn() -> A fails A | B uses { A, R }) -> A uses { R } {
-  with AppLive { f() }
+  with AppLive() { f() }
 }
 
 fn literals() {

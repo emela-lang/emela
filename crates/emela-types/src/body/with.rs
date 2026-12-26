@@ -119,6 +119,7 @@ impl BodyInfer<'_> {
                                 self.item_without_parens(
                                     item.supplier_span(),
                                     format!("{effect}.{}", program.defs[member].name),
+                                    "handler member",
                                 );
                             }
                             Vec::new()
@@ -436,6 +437,7 @@ impl BodyInfer<'_> {
                     self.item_without_parens(
                         m.span,
                         format!("{effect}.{}", program.defs[member].name),
+                        "handler member",
                     );
                 }
                 Vec::new()
@@ -477,7 +479,7 @@ impl BodyInfer<'_> {
     /// of [`crate::decl::signature::InitParams`]). A handler whose init takes parameters or a
     /// layer with parameters needs them (E4104); anything else takes none (E4104). A handler that
     /// something is made or run for ([`handler_has_parens`]) and a layer have parentheses also
-    /// without arguments (W4101); nothing else has them (E4104, `[effect.with]`). `span` is where
+    /// without arguments (E4108); nothing else has them (E4104, `[effect.with]`). `span` is where
     /// `target` is written.
     ///
     /// For a handler with type parameters, the types of the parameters are instantiated with
@@ -522,10 +524,14 @@ impl BodyInfer<'_> {
         let params = target_kind.as_ref().zip(instantiated.as_ref());
         match (params, args) {
             (None, None) => {
-                if let Some(Target::Handler(def) | Target::Layer(def)) = target_kind
-                    && has_parens
-                {
-                    self.item_without_parens(span, &program.defs[def].name);
+                match target_kind {
+                    Some(Target::Handler(def)) if has_parens => {
+                        self.item_without_parens(span, &program.defs[def].name, "handler");
+                    }
+                    Some(Target::Layer(def)) => {
+                        self.item_without_parens(span, &program.defs[def].name, "layer");
+                    }
+                    _ => {}
                 }
                 (Vec::new(), Vec::new())
             }
@@ -602,14 +608,15 @@ impl BodyInfer<'_> {
         }
     }
 
-    /// W4101 at `span`: `name` is opened without the parentheses it has to have
+    /// E4108 at `span`: `name`, a `kind`, is opened without the parentheses it has to have
     /// (`[effect.with]`). Not for a handler member of a capability (`c.M`), whose parentheses the
     /// syntax requires (E1101).
-    fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>) {
+    fn item_without_parens(&mut self, span: Span, name: impl AsRef<str>, kind: &'static str) {
         self.diags.push(Diagnostic {
             span: Some(span),
             kind: DiagnosticKind::ItemWithoutParens {
                 name: SmolStr::new(name),
+                kind,
             },
         });
     }

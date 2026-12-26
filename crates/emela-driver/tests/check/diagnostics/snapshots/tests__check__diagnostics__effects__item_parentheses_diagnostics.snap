@@ -2,7 +2,7 @@
 source: crates/emela-driver/tests/check/diagnostics/effects.rs
 expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 ---
-warning[W4101]: opening `FakeKv` without parentheses is deprecated
+error[E4108]: handler `FakeKv` is opened without parentheses
     ╭─[ main.emel:44:3 ]
     │
  44 │   FakeKv
@@ -11,7 +11,7 @@ warning[W4101]: opening `FakeKv` without parentheses is deprecated
 ────╯
    = help: write `FakeKv()`
 
-warning[W4101]: opening `AppBase` without parentheses is deprecated
+error[E4108]: layer `AppBase` is opened without parentheses
     ╭─[ main.emel:54:8 ]
     │
  54 │   with AppBase { () }
@@ -20,7 +20,7 @@ warning[W4101]: opening `AppBase` without parentheses is deprecated
 ────╯
    = help: write `AppBase()`
 
-warning[W4101]: opening `Files.Scratch` without parentheses is deprecated
+error[E4108]: handler member `Files.Scratch` is opened without parentheses
     ╭─[ main.emel:55:14 ]
     │
  55 │   with Disk, Files.Scratch { () }
@@ -29,7 +29,7 @@ warning[W4101]: opening `Files.Scratch` without parentheses is deprecated
 ────╯
    = help: write `Files.Scratch()`
 
-warning[W4101]: opening `Cell` without parentheses is deprecated
+error[E4108]: handler `Cell` is opened without parentheses
     ╭─[ main.emel:56:8 ]
     │
  56 │   with Cell[Int] { () }
@@ -38,7 +38,7 @@ warning[W4101]: opening `Cell` without parentheses is deprecated
 ────╯
    = help: write `Cell()`
 
-warning[W4101]: opening `Group` without parentheses is deprecated
+error[E4108]: handler `Group` is opened without parentheses
     ╭─[ main.emel:57:16 ]
     │
  57 │   with tasks = Task.Group { () }
@@ -47,7 +47,7 @@ warning[W4101]: opening `Group` without parentheses is deprecated
 ────╯
    = help: write `Group()`
 
-warning[W4101]: opening `FakeKv` without parentheses is deprecated
+error[E4108]: handler `FakeKv` is opened without parentheses
     ╭─[ main.emel:58:17 ]
     │
  58 │   with Cache by FakeKv { cached() }
@@ -110,4 +110,4 @@ error[E4104]: handler `RemoteKv` needs arguments for its `init`
 ────╯
    = help: write `RemoteKv(url: ...)`
 
-6 errors, 6 warnings
+12 errors
