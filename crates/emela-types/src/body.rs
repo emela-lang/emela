@@ -993,9 +993,14 @@ impl<'a> BodyInfer<'a> {
         let layer_ty_args = std::mem::take(&mut self.layer_insts)
             .into_iter()
             .map(|(layer, insts)| {
+                // The groups after this one read them, and a variable of this group means nothing
+                // there. Those left are already E4107 (`Self::check_items_determined`).
                 let args = insts
                     .iter()
-                    .map(|i| i.args.iter().map(|t| self.ctx.resolve(t)).collect())
+                    .map(|i| {
+                        let args = i.args.iter().map(|t| self.ctx.resolve(t));
+                        args.map(|t| t.vars_to_error()).collect()
+                    })
                     .collect();
                 (layer, args)
             })

@@ -300,6 +300,21 @@ fn main() { State.run([], || with AppTest() { count() }) }
     ));
 }
 
+/// A layer whose item has undetermined type arguments (E4107) is opened by a definition of a
+/// later group: the error is reported once, at the layer.
+#[test]
+fn opened_layer_not_determined() {
+    insta::assert_snapshot!(repo(
+        r#"
+layer Empty {
+  Constant(value: [])
+}
+
+fn main() { with Empty() { () } }
+"#
+    ));
+}
+
 /// The right of `by` (`[effect.label]`): type arguments can be written, and are inferred from the
 /// arguments of init and from the underlying effect of the label.
 #[test]
