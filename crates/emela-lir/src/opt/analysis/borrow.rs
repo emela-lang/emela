@@ -16,7 +16,7 @@
 //!           ([`Builtin::ArrayLoadUnchecked`]), the array of `Array.size`, the string of
 //!           `String.length`, `String.byte_size`, `String.code_points` and `String.chars`, both
 //!           strings of `String.contains`, `String.starts_with` and `String.ends_with`, and the
-//!           runtime operations that only read (`concat`, `show_string`, `debug_print`, `retire`).
+//!           runtime operations that only read (`concat`, `show_string`, `debug_print`, `released`).
 //!           A position of a direct call is a read when the callee's parameter may be borrowed;
 //!           the transfer crosses direct calls that way. Every other use may keep a reference, so
 //!           a parameter with it is not borrowable: every other builtin argument (a builtin may
@@ -364,6 +364,7 @@ impl Walk<'_> {
                     // the pending defect.
                     // The value of `array_own` is its argument or a copy of it.
                     RuntimeOp::DefectResume
+                    | RuntimeOp::ReleaseFailed
                     | RuntimeOp::Defect
                     | RuntimeOp::DefectAt
                     | RuntimeOp::ArrayOwn => self.keep(args),
@@ -371,12 +372,13 @@ impl Walk<'_> {
                     RuntimeOp::ShowString
                     | RuntimeOp::Concat
                     | RuntimeOp::DebugPrint
-                    | RuntimeOp::Retire
+                    | RuntimeOp::Release
+                    | RuntimeOp::Released
+                    | RuntimeOp::ReleaseRaised
                     | RuntimeOp::DefectTake
                     | RuntimeOp::Hold
                     | RuntimeOp::Unhold
-                    | RuntimeOp::Yield
-                    | RuntimeOp::YieldPerform
+                    | RuntimeOp::Point
                     | RuntimeOp::ArrayNew => {}
                 }
             }

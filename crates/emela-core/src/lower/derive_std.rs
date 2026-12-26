@@ -781,9 +781,14 @@ impl Lowerer<'_> {
         self.module.intern(Type::Enum(id, args))
     }
 
-    /// The definition `name` of kind `kind` in the bundled module `module` ([`DYNAMIC`] or
-    /// [`SHAPE`]).
-    fn std_def(&mut self, module: &'static str, name: &str, kind: DefKind) -> Option<DefId> {
+    /// The definition `name` of kind `kind` in the bundled module `module` ([`DYNAMIC`],
+    /// [`SHAPE`] or `Std.Generator`).
+    pub(super) fn std_def(
+        &mut self,
+        module: &'static str,
+        name: &str,
+        kind: DefKind,
+    ) -> Option<DefId> {
         let hir = self.hir;
         let defs = self.derive_std.defs.get_or_insert_with(|| {
             let mut defs = FxHashMap::default();
@@ -794,7 +799,7 @@ impl Lowerer<'_> {
                 let Some(items) = hir.modules.get(m).filter(|items| items.is_core) else {
                     continue;
                 };
-                let module = [DYNAMIC, SHAPE]
+                let module = [DYNAMIC, SHAPE, super::generator::GENERATOR]
                     .into_iter()
                     .find(|&std| items.name.to_string() == std);
                 if let Some(module) = module {

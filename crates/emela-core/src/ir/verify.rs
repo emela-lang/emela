@@ -10,15 +10,13 @@
 //! branches of `if` / `match` / `escape` against each other, `loop` initial values and `recur`
 //! arguments against the loop variables, patterns against the scrutinee, builtins and concurrency
 //! operations against their signatures, operation calls against the `OpDef` after substituting
-//! `ty_args`, the implementations in a handler value against the `OpDef`s (with resume last for a
-//! suspend fn), and a handler provided for an evidence table key against the key's effect.
+//! `ty_args`, the implementations in a handler value against the `OpDef`s, and a handler provided for an evidence table key against the key's effect.
 //!
 //! A value of type `A` may flow into a slot of type `B` ([`Verifier::compatible`]) when they are
 //! equal, and also when:
 //!
 //! - `A` is `Never` (the value never arrives);
-//! - either is `Any` (inside Scope's handler and the handles of `fiber#fork`, `fiber#deferred`,
-//!   `fiber#semaphore` and `fiber#queue`, `Type::Any`);
+//! - either is `Any` (`Type::Any`: inside the handler of a group, and the code of `fiber#code`);
 //! - `B` is `Evidence` and `A` is `()`: where there is no evidence table, `()` is passed (the callee
 //!   does not use it, as the type checker has checked R);
 //! - both are function types whose parameters and return types are compatible (parameters the
@@ -806,9 +804,8 @@ impl<'a> Verifier<'a> {
     }
 
     /// An implementation of type `t` of operation `o` in a handler value: a function value without
-    /// the evidence table, taking the operation's parameters (and for a suspend fn, resume of type
-    /// `fn(ret) -> ()` last) and returning the operation's result (`()` for a suspend fn, whose
-    /// body's value is discarded, spec 8.4). The operation's own type parameters are `Any` (the
+    /// the evidence table, taking the operation's parameters and returning the operation's
+    /// result (`[effect.handler]`). The operation's own type parameters are `Any` (the
     /// implementation serves every instantiation, `OpDef`).
     fn implementation(&mut self, o: &OpDef, t: TypeId) {
         if matches!(t, TypeId::NEVER | TypeId::ANY) {
@@ -820,17 +817,8 @@ impl<'a> Verifier<'a> {
             return;
         };
         let any = vec![TypeId::ANY; o.type_params];
-        let mut params = self.t.subst_all(&o.params, &any);
+        let params = self.t.subst_all(&o.params, &any);
         let ret = self.t.subst(o.ret, &any);
-        let result = if o.suspend {
-            let resume = self
-                .t
-                .intern(Type::Fn(FnType::pure(vec![ret], TypeId::UNIT)));
-            params.push(resume);
-            TypeId::UNIT
-        } else {
-            ret
-        };
         if f.ev {
             self.error(format!("operation {} implemented taking evidence", o.name));
         }
@@ -852,7 +840,7 @@ impl<'a> Verifier<'a> {
         for (&p, &q) in params.iter().zip(&f.params) {
             self.expect(p, q, "parameter");
         }
-        self.expect(f.ret, result, "result");
+        self.expect(f.ret, ret, "result");
     }
 
     /// An evidence table where one must be (`Use::ctx`, `Provide::base`): not `()`.
@@ -1112,70 +1100,21 @@ impl<'a> Verifier<'a> {
             .map(|(i, a)| self.sub(Seg::Index("arg", i), a))
             .collect();
         let first = tys.first().copied();
-        match op {
-            // `body: fn(scope) -> A`.
-            FiberOp::Scope { .. } => {
-                if let Some(t) = first {
-                    let ok = match self.t.ty(t) {
-                        Type::Fn(f) => f.params == [TypeId::FIBER_SCOPE],
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#scope of a {}", self.name(t));
-                        self.error(message);
-                    }
-                }
+        // `run: fn() -> A` without the evidence table.
+        if let (FiberOp::Kernel(KernelOp::Capture { .. }), Some(t)) = (op, first) {
+            let ok = match self.t.ty(t) {
+                Type::Fn(f) => f.params.is_empty() && !f.ev,
+                _ => matches!(t, TypeId::ANY | TypeId::NEVER),
+            };
+            if !ok {
+                let message = format!("fiber#capture of a {}", self.name(t));
+                self.error(message);
             }
-            // `scope`, then for fork the parameterless child.
-            FiberOp::Fork => {
-                if let Some(t) = first {
-                    self.expect(t, TypeId::FIBER_SCOPE, "scope");
-                }
-                if let (FiberOp::Fork, Some(&child)) = (op, tys.get(1)) {
-                    let ok = match self.t.ty(child) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev,
-                        _ => false,
-                    };
-                    if !ok {
-                        let message = format!("fiber#fork of a {}", self.name(child));
-                        self.error(message);
-                    }
-                }
-            }
-            // `permits` or `capacity`.
-            FiberOp::Semaphore | FiberOp::Queue => {
-                if let Some(n) = first {
-                    self.expect(n, TypeId::INT, "size");
-                }
-            }
-            // `semaphore`, `n: Int`.
-            FiberOp::Acquire | FiberOp::TryAcquire | FiberOp::Release => {
-                if let Some(&n) = tys.get(1) {
-                    self.expect(n, TypeId::INT, "n");
-                }
-            }
-            // `deferred: Deferred[A]`, `value: A`; `queue: Queue[A]`, `value: A`.
-            FiberOp::Complete | FiberOp::Offer | FiberOp::TryOffer => {
-                if let (Some(d), Some(&v)) = (first, tys.get(1)) {
-                    let a = self.t.enum_arg(d, 0);
-                    self.expect(v, a, "value");
-                }
-            }
-            // `f: fn() -> A` without the evidence table.
-            FiberOp::Attempt { .. } => {
-                if let Some(t) = first {
-                    let ok = match self.t.ty(t) {
-                        Type::Fn(f) => f.params.is_empty() && !f.ev,
-                        _ => matches!(t, TypeId::ANY | TypeId::NEVER),
-                    };
-                    if !ok {
-                        let message = format!("fiber#attempt of a {}", self.name(t));
-                        self.error(message);
-                    }
-                }
-            }
-            _ => {}
         }
+        let first = match op {
+            FiberOp::Kernel(KernelOp::Marks) => tys.get(1).copied(),
+            _ => first,
+        };
         self.t.fiber_result(op, first)
     }
 }
