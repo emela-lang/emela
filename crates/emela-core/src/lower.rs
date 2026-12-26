@@ -344,6 +344,7 @@ pub fn lower_with(
     // f(x) }`) becomes a candidate; δ left it alone before monomorphisation because of its set
     // type parameters. The rule keeps its budget and counter; see `opt::reduce::delta`.
     if optimize {
+        stats.handlers += resolve_handlers(&mut mono);
         let core_fns = post_mono_core_fns(&mono.origins, &cx.core_fns);
         stats.merge(crate::opt::after_monomorphization(
             &mut mono.module,
@@ -360,6 +361,30 @@ pub fn lower_with(
         tests,
         stats,
     })
+}
+
+/// Resolves the handlers known at compile time ([`crate::opt::handlers`]) in the monomorphic
+/// module, and drops the functions that nothing calls after it by monomorphizing again from the
+/// same roots.
+fn resolve_handlers(mono: &mut crate::mono::Monomorphized) -> u32 {
+    let resolved = crate::opt::handlers::static_handlers(&mut mono.module, &mono.roots);
+    crate::opt::check(&mono.module);
+    if resolved == 0 {
+        return 0;
+    }
+    let mut roots = mono.roots.clone();
+    let program_roots = roots.len();
+    roots.extend((mono.module.scheduler.iter()).flat_map(crate::ir::Scheduler::functions));
+    let mut new = crate::mono::monomorphize_traced(&mono.module, &roots);
+    if let Ok(functions) = new.roots.split_off(program_roots).try_into() {
+        new.module.scheduler = Some(crate::ir::Scheduler::new(functions));
+    }
+    // From the new functions to those lowering made. A copy for a handler has none.
+    new.origins = (new.origins.iter())
+        .filter_map(|(f, &old)| Some((f, *mono.origins.get(old)?)))
+        .collect();
+    *mono = new;
+    resolved
 }
 
 /// The [`CoreFns`] map of the monomorphic module: every output function whose input lowering

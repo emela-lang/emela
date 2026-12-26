@@ -186,7 +186,9 @@
 //!
 //! # After monomorphisation
 //!
-//! A build checks the module and monomorphizes it after [`run`] (`crate::mono`), and then runs one
+//! A build checks the module and monomorphizes it after [`run`] (`crate::mono`). It then resolves the
+//! handlers that are known at compile time (`handlers`, [`Stats::handlers`]), which copies functions
+//! for the handlers they get, and drops the functions that nothing calls any more. After that it runs one
 //! further stage on the monomorphic module, through `after_monomorphization`: the fusion law
 //! `array_get_match`, ζ for the bindings it leaves, δ reduction, and compile-time evaluation. This
 //! is not a second pipeline and it has no fixed point of its own; each runs once, with its
@@ -252,6 +254,7 @@ pub mod analysis;
 pub mod ceval;
 pub mod elementwise;
 pub mod fusion;
+pub(crate) mod handlers;
 pub mod r#loop;
 pub mod reduce;
 #[cfg(test)]
@@ -547,6 +550,9 @@ pub struct Stats {
     /// Loops over an array composed into the loop that read the array they built: one loop and
     /// one array less each.
     pub array_compose: u32,
+    /// Calls of an operation of a handler known at compile time turned into direct calls
+    /// ([`handlers`]).
+    pub handlers: u32,
     /// Sites a rule examined and left alone: a failed precondition, or an analysis that answered
     /// `Unknown`. A deopt is not a rewrite and does not keep the fixed-point loop going.
     pub deopt: u32,
@@ -602,6 +608,7 @@ impl Stats {
         self.dead += other.dead;
         self.in_range += other.in_range;
         self.array_compose += other.array_compose;
+        self.handlers += other.handlers;
         self.deopt += other.deopt;
         self.passes += other.passes;
     }
@@ -651,6 +658,7 @@ impl Stats {
             && self.dead == 0
             && self.in_range == 0
             && self.array_compose == 0
+            && self.handlers == 0
     }
 }
 
@@ -856,7 +864,7 @@ pub(super) fn each_body(m: &mut Module, f: &mut impl FnMut(&mut Module, &mut Exp
 ///
 /// The fusion registry calls this after each law it runs, at the points the five direct fusion
 /// calls had before the registry.
-pub(in crate::opt) fn check(m: &Module) {
+pub(crate) fn check(m: &Module) {
     #[cfg(debug_assertions)]
     if let Err(errors) = crate::ir::verify(m) {
         let lines: Vec<String> = errors.iter().map(ToString::to_string).collect();

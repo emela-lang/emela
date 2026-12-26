@@ -287,6 +287,9 @@ fn main() {
         (Some(0), "now 43 after 5\nlocal 14\n", "")
     );
     let js = std::fs::read_to_string(project.dir.join("target/emela/js/main.mjs")).unwrap();
-    assert!(!js.contains("now: (function*"), "{js}");
-    assert!(js.contains("now: (() => (((ev$"), "{js}");
+    // The handlers are known, so `now` is a function of its own: not a generator, although `wait` of
+    // `JsTimer` is.
+    assert!(js.contains("function* JsTimer_wait("), "{js}");
+    assert!(js.contains("function LocalWait_now("), "{js}");
+    assert!(!js.contains("function* InstantTimer_now"), "{js}");
 }

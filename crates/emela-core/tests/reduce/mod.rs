@@ -14,4 +14,5 @@ mod post_mono_delta;
 mod rebuild;
 mod skeleton;
 mod split_vars;
+mod static_handler;
 mod zeta;
