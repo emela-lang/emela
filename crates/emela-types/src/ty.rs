@@ -1312,3 +1312,39 @@ pub(crate) fn cap_param_name(name: &str) -> &str {
         .map(|n| n.split(',').next().unwrap_or(n))
         .unwrap_or(name)
 }
+
+/// Whether `elem` is a quantified set (`CapId::Quant`, bound by a function type) or a skolem
+/// (`CapId::Skolem`, the unknown set of a quantified function type that a value was checked
+/// against). Neither is a capability.
+pub(crate) fn is_quantified(elem: &RowElem) -> bool {
+    matches!(elem, RowElem::Cap(c) if matches!(c.id, CapId::Quant(_) | CapId::Skolem(_)))
+}
+
+/// Adds the capabilities that `ty` records (`[effect.use]`): the sets of its capability types
+/// and capability-bound types. In R, the name of an effect is the effect. The R of a function type
+/// is not counted: it enters R where the function is called (`[type.rules]`).
+///
+/// Capabilities inside a function type's parameters are collected into `fn_param_out` so the
+/// caller can leave out those that are not capabilities ([`is_quantified`]).
+pub(crate) fn caps_in(ty: &Ty, in_fn_param: bool, out: &mut Row, fn_param_out: &mut Row) {
+    match ty {
+        Ty::Cap(_, caps) | Ty::Set(SetKind::Caps, caps) => {
+            let target = if in_fn_param {
+                &mut *fn_param_out
+            } else {
+                &mut *out
+            };
+            target.extend(&caps.names_as_effects());
+            ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        Ty::Fn(f) => {
+            for p in &f.params {
+                caps_in(p, true, out, fn_param_out);
+            }
+            caps_in(&f.ret, in_fn_param, out, fn_param_out);
+            f.fails
+                .for_each_ty(|child| caps_in(child, in_fn_param, out, fn_param_out));
+        }
+        _ => ty.for_each_child(|child| caps_in(child, in_fn_param, out, fn_param_out)),
+    }
+}

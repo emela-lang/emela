@@ -1,0 +1,17 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(&format!(\"{SOURCES}{}\",\nr#\"\nhandler ByName(s: use Slow): Probe {\n  init(s: use Slow) { Self(s: Sources.Open(s, 1)) }\n  fn get() { 0 }\n}\n\nhandler Through(s: use Slow): Probe {\n  init(src: use Sources, s: use Slow) { Self(s: src.Open(s, 1)) }\n  fn get() { 0 }\n}\n\nhandler Piped(s: use Slow): Probe {\n  init(s: use Slow) { Self(s: s |> Sources.Open(1)) }\n  fn get() { 0 }\n}\n\nhandler Inside: Probe {\n  init {\n    with s = Fixed {\n      with x = Sources.Open(s, 1) { () }\n    }\n    Self\n  }\n  fn get() { 0 }\n}\n\nhandler Generic[A](p: use Probe, n: Int): Probe {\n  init(v: A) { Self(p: Boxes.Put(v), n: 1) }\n  fn get() { self.n }\n}\n\nfn by_name(s: use Slow) { with ByName(s:) { 0 } }\n\nfn through(src: use Sources, s: use Slow) { with Through(src:, s:) { 0 } }\n\nfn piped(s: use Slow) { with Piped(s:) { 0 } }\n\nfn inside() { with Inside { 0 } }\n\nfn generic(c: use Counter) { with Generic(v: c) { 0 } }\n\nfn same_with() { with ByName(s: use Slow), Fixed { 0 } }\n\"#))"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+by_name: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+through: fn(use Sources, use Slow) -> Int uses { src, s }
+  src: use Sources
+  s: use Slow
+piped: fn(use Slow) -> Int uses { Sources, s }
+  s: use Slow
+inside: fn() -> Int uses { Sources }
+generic: fn(use Counter) -> Int uses { Boxes[use Counter], c }
+  c: use Counter
+same_with: fn() -> Int uses { Slow, Sources }

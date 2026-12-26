@@ -19,6 +19,9 @@ pub(super) struct PureObligation {
     pub(super) span: Span,
     /// The definition being inferred (`RowElem::Bound` in `row` refers to its type parameters).
     pub(super) owner: Option<DefId>,
+    /// Whether the reference is in the init of the handler `owner`, where `RowElem::Bound` in
+    /// `row` refers to the sets of init's parameters.
+    pub(super) in_init: bool,
     pub(super) required: PureSource,
     /// For a callback of a pure fn: whether its parameter is `@borrowed`.
     pub(super) borrowed: bool,
@@ -39,6 +42,12 @@ impl BodyInfer<'_> {
             let callback = matches!(ob.required, PureSource::Callback { .. });
             let row = self.ctx.resolve_row(&ob.row);
             let params = ob.owner.map(|d| self.def_params(d)).unwrap_or_default();
+            // The handler whose fields `Bound(i)` names, or whose init's parameters it does.
+            let fields = ob.owner.filter(|_| !ob.in_init);
+            let init = ob
+                .owner
+                .filter(|_| ob.in_init)
+                .and_then(|h| self.sigs.init_params(h));
             let mut effects: Vec<SmolStr> = Vec::new();
             let mut caps: Vec<SmolStr> = Vec::new();
             let mut sets: Vec<SmolStr> = Vec::new();
@@ -77,6 +86,22 @@ impl BodyInfer<'_> {
                     }
                     RowElem::Cap(_) if callback && !ob.borrowed => {}
                     RowElem::Cap(c) => add(&mut caps, c.name.clone()),
+                    RowElem::Bound(i) if ob.in_init => {
+                        if let Some(name) = init.and_then(|p| p.cap_names.get(*i as usize)) {
+                            add(&mut caps, name.clone());
+                        }
+                    }
+                    // A capability in a field of the handler.
+                    e if let Some(p) = self.field_set(fields, e) => {
+                        let immediate = self
+                            .deciding_effects(fields, e)
+                            .iter()
+                            .all(|t| is_immediate_effect(program, t.def));
+                        if !callback || (ob.borrowed && immediate) {
+                            let name = cap_param_name(&p.name);
+                            add(&mut caps, SmolStr::new(format!("self.{name}")));
+                        }
+                    }
                     RowElem::Bound(i) => match params.get(*i as usize) {
                         Some(p) if p.bounds.iter().any(|b| b == PURE) => {}
                         // The set of a capability parameter is a capability.

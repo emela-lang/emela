@@ -178,6 +178,15 @@ pub struct DeclCaps {
     pub(crate) effects: Vec<Vec<Tag>>,
 }
 
+impl DeclCaps {
+    /// The effects of the capabilities in the set type parameter `i` of the declaration, if it is
+    /// one of the hidden ones.
+    pub fn hidden_effects(&self, i: u32) -> Option<&[Tag]> {
+        let i = (i as usize).checked_sub(self.visible)?;
+        self.effects.get(i).map(Vec::as_slice)
+    }
+}
+
 /// Gives the capability sets in the field types of `owner` its hidden set type parameters
 /// ([`DeclCaps`]).
 pub(crate) struct FieldCaps {

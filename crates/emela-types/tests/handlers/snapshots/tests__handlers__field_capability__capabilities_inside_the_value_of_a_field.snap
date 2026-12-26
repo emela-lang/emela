@@ -1,0 +1,15 @@
+---
+source: crates/emela-types/tests/handlers/field_capability.rs
+expression: "run(r#\"\ntype Box(a: use Slow, b: use Counter)\n\nhandler InTuple(p: (use Counter, use Slow)): Probe {\n  init(p: (use Counter, use Slow)) { Self(p:) }\n  fn get() {\n    (c, s) = self.p\n    c.next() + s.wait()\n  }\n}\n\nhandler InBox(b: Box): Probe {\n  init(b: Box) { Self(b:) }\n  fn get() { self.b.a.wait() }\n}\n\nhandler Beside(b: Box): Probe {\n  init(b: Box) { Self(b:) }\n  fn get() { self.b.b.next() + on_click(|| self.b.b.next()) }\n}\n\nhandler ClosingBox(b: Box): Probe {\n  init(b: Box) { Self(b:) }\n  release { _ = self.b.a.wait() }\n  fn get() { 0 }\n}\n\nhandler ClosingTuple(p: (use Counter, use Slow)): Probe {\n  init(p: (use Counter, use Slow)) { Self(p:) }\n  release {\n    (_, s) = self.p\n    _ = s.wait()\n  }\n  fn get() { 0 }\n}\n\nhandler ClosingMatch(b: Box): Probe {\n  init(b: Box) { Self(b:) }\n  release {\n    _ = self.b match {\n      Box(a:, b: _) -> a.wait()\n    }\n  }\n  fn get() { 0 }\n}\n\nfn closing_box(b: Box) { with ClosingBox(b:) { 0 } }\n\nfn closing_tuple(c: use Counter, s: use Slow) { with ClosingTuple(p: (c, s)) { 0 } }\n\nfn closing_match(b: Box) { with ClosingMatch(b:) { 0 } }\n\"#)"
+---
+on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
+  f: fn() -> Int fails '1 uses { '0 }
+closing_box: fn(Box) -> Int uses { Async, b, b }
+  b: Box
+closing_tuple: fn(use Counter, use Slow) -> Int uses { Async, c, s }
+  c: use Counter
+  s: use Slow
+closing_match: fn(Box) -> Int uses { Async, b, b }
+  b: Box
+`s.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }
+`self.b.a.wait()` SuspendingFnOp { op: "get", call: Op { effect: "Slow", op: "wait" } }

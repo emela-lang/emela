@@ -1747,6 +1747,23 @@ fn main() {
         "suspend_value_record_result",
         include_str!("../../emela-codegen-c/tests/programs/suspend_value_record_result.emel"),
     ),
+    // The capabilities in the fields of handlers are in R (`[type.rules]`).
+    (
+        "handler_field_capability",
+        include_str!("../../emela-codegen-c/tests/programs/handler_field_capability.emel"),
+    ),
+    (
+        "captured_capabilities",
+        include_str!("../../emela-codegen-c/tests/programs/captured_capabilities.emel"),
+    ),
+    (
+        "init_captures",
+        include_str!("../../emela-codegen-c/tests/programs/init_captures.emel"),
+    ),
+    (
+        "held_captures",
+        include_str!("../../emela-codegen-c/tests/programs/held_captures.emel"),
+    ),
 ];
 
 /// Programs that build on JS but stop on WASM, with a part of the diagnostic message that stops

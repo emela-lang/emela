@@ -224,10 +224,10 @@ pub(crate) struct BodyInfer<'a> {
     /// The handler whose init is being inferred. A handler value's constructor can only be used
     /// in its own init (E4005).
     in_init: Option<DefId>,
-    /// The value each local variable bound by `x = value` was bound to: a capability in a field
-    /// of a handler stays one through such a binding (`p = self.pool`,
-    /// [`Self::field_capability`]).
-    let_values: FxHashMap<LocalId, ExprId>,
+    /// The value that the pattern of each local variable takes apart (`x = value`,
+    /// `(x, y) = value`, an arm of `match value`): a capability in a field of a handler stays one
+    /// through such a binding (`p = self.pool`, [`Self::is_field_capability`]).
+    bound_values: FxHashMap<LocalId, ExprId>,
     /// References from other definitions in the group to `pending` definitions with written type
     /// parameters. Checked against the definitions' final types once the group is inferred
     /// ([`Self::finish`]).
@@ -380,14 +380,23 @@ pub(crate) struct BodyInfer<'a> {
     pure_vars: rustc_hash::FxHashSet<RowVar>,
 }
 
-/// A set variable `dst` that receives the solution of `src` minus `minus` (and, when
-/// `exclude_quant` is set, without `CapId::Quant` / `CapId::Skolem`).
+/// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
+/// `keep` keeps.
 #[derive(Clone)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
-    exclude_quant: bool,
+    keep: Keep,
+}
+
+/// The elements of a solution that a [`RowDiff`] keeps.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    All,
+    /// Not the quantified sets and skolems (`CapId::Quant`, `CapId::Skolem`): for the capability
+    /// sets inside the parameters of a function type in the type of a captured value.
+    NotQuantified,
 }
 
 /// The parameters and body of a function definition: a top-level fn, a trait's function or an
@@ -460,7 +469,7 @@ impl<'a> BodyInfer<'a> {
             handler_bodies: Vec::new(),
             handler_parts: Vec::new(),
             in_init: None,
-            let_values: FxHashMap::default(),
+            bound_values: FxHashMap::default(),
             deferred: Vec::new(),
             instance_sets: Vec::new(),
             locals: SparseMap::new(),
@@ -995,6 +1004,7 @@ impl<'a> BodyInfer<'a> {
                                 .map(|t| t.map_args(|a| self.ctx.resolve(a)))
                                 .collect(),
                             uses: self.ctx.resolve_row(&m.uses),
+                            arg_caps: self.ctx.resolve_row(&m.arg_caps),
                             fails: self.ctx.resolve_row(&m.fails),
                         })
                     })
@@ -1331,9 +1341,7 @@ impl<'a> BodyInfer<'a> {
                         }
                         None => self.infer_expr(*value),
                     };
-                    if let PatKind::Bind(local) = self.program.pats[*pat].kind {
-                        self.let_values.insert(local, *value);
-                    }
+                    self.bind_value(*pat, *value);
                     self.bind_pat(*pat, &bound_ty);
                     self.coverage.push(CoverageSite::Binding {
                         pat: *pat,
@@ -1624,6 +1632,7 @@ impl<'a> BodyInfer<'a> {
         let mut result = Ty::Never;
 
         for arm in arms {
+            self.bind_value(arm.pat, scrutinee);
             self.bind_pat(arm.pat, &scrutinee_ty);
 
             if let Some(guard) = arm.guard {
@@ -2004,6 +2013,9 @@ struct ImmediateObligation {
     span: Span,
     /// The referenced definition (`RowElem::Bound` in `row` refers to its type parameters).
     owner: Option<DefId>,
+    /// Whether the reference is in the init of the handler `owner`, where `RowElem::Bound` in
+    /// `row` refers to the sets of init's parameters.
+    in_init: bool,
     source: crate::diagnostic::ImmediateSource,
     /// For a callback of an external function: whether its parameter is `@borrowed`, so that
     /// capabilities may be in its R (`[ext.boundary]`).

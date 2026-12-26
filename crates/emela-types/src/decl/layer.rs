@@ -21,7 +21,9 @@ use smol_str::SmolStr;
 use crate::decl::lower::{Omitted, Scope, TyTable};
 use crate::decl::signature::{Signatures, is_label};
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
-use crate::ty::{CapId, Row, RowElem, Tag, Ty, TyCons, substitute_bound};
+use crate::ty::{
+    CapId, Row, RowElem, Tag, Ty, TyCons, caps_in, is_quantified, substitute, substitute_bound,
+};
 
 /// What provides an effect listed in `with`: a handler, or the provider of an effect already in
 /// scope (a label in `with AuditLog`, or the right of `by` in `with AuditLog by Console`, issue
@@ -96,6 +98,9 @@ pub(crate) struct Entry {
     /// For a handler member expanded from a layer, its requirement (`{ E }` or `{ cap }`) after
     /// substituting capability set parameters.
     pub(crate) member_uses: Option<Row>,
+    /// For a handler member expanded from a layer, the capabilities in the types of its arguments
+    /// ([`LayerMemberOpened::arg_caps`]), after the same substitution.
+    pub(crate) member_arg_caps: Option<Row>,
     /// For a handler member expanded from a layer, the E of its init.
     pub(crate) member_fails: Option<Row>,
 }
@@ -108,6 +113,8 @@ pub struct LayerMemberOpened {
     pub provider: MemberProvider,
     pub effects: Vec<Tag>,
     pub uses: Row,
+    /// captures(E.M(a)): the capabilities in the types of the arguments (`[type.rules]`).
+    pub arg_caps: Row,
     pub fails: Row,
 }
 
@@ -618,6 +625,7 @@ pub(crate) fn with_entries(
                     cap_rows: Vec::new(),
                     layer_path: Vec::new(),
                     member_uses: None,
+                    member_arg_caps: None,
                     member_fails: None,
                 });
             }
@@ -664,6 +672,7 @@ pub(crate) fn with_entries(
                 cap_rows: Vec::new(),
                 layer_path: Vec::new(),
                 member_uses: None,
+                member_arg_caps: None,
                 member_fails: None,
             });
             continue;
@@ -687,6 +696,7 @@ pub(crate) fn with_entries(
                         cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
+                        member_arg_caps: None,
                         member_fails: None,
                     });
                 }
@@ -746,6 +756,7 @@ pub(crate) fn with_entries(
                                     cap_rows: cap_rows.clone(),
                                     layer_path: f.path.clone(),
                                     member_uses: None,
+                                    member_arg_caps: None,
                                     member_fails: None,
                                 });
                             }
@@ -757,6 +768,8 @@ pub(crate) fn with_entries(
                                 item: origin,
                             };
                             let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                            let arg_caps =
+                                apply_cap_subst(&opened.arg_caps, f.cap_subst.as_deref());
                             let fails = f.cap_subst.as_deref().map_or_else(
                                 || opened.fails.clone(),
                                 |s| crate::ty::substitute_row(&opened.fails, &[], s),
@@ -776,6 +789,7 @@ pub(crate) fn with_entries(
                                     cap_rows: Vec::new(),
                                     layer_path: f.path.clone(),
                                     member_uses: Some(uses.clone()),
+                                    member_arg_caps: Some(arg_caps.clone()),
                                     member_fails: Some(fails.clone()),
                                 });
                             }
@@ -798,6 +812,7 @@ pub(crate) fn with_entries(
                         cap_rows: Vec::new(),
                         layer_path: Vec::new(),
                         member_uses: None,
+                        member_arg_caps: None,
                         member_fails: None,
                     });
                 }
@@ -1359,6 +1374,7 @@ pub(crate) fn check_layers(
                             cap_rows: cap_rows.clone(),
                             layer_path: f.path.clone(),
                             member_uses: None,
+                            member_arg_caps: None,
                             member_fails: None,
                         });
                     }
@@ -1376,6 +1392,7 @@ pub(crate) fn check_layers(
                         item: f.origin,
                     };
                     let uses = apply_cap_subst(&opened.uses, f.cap_subst.as_deref());
+                    let arg_caps = apply_cap_subst(&opened.arg_caps, f.cap_subst.as_deref());
                     let fails = f.cap_subst.as_deref().map_or_else(
                         || opened.fails.clone(),
                         |s| crate::ty::substitute_row(&opened.fails, &[], s),
@@ -1414,6 +1431,7 @@ pub(crate) fn check_layers(
                             cap_rows: Vec::new(),
                             layer_path: f.path.clone(),
                             member_uses: Some(uses.clone()),
+                            member_arg_caps: Some(arg_caps.clone()),
                             member_fails: Some(fails.clone()),
                         });
                     }
@@ -1461,10 +1479,23 @@ pub(crate) fn check_layers(
                         let f = instantiate_row(f, &e.ty_args, &e.cap_rows);
                         fails.extend(&f);
                     }
+                    // The capabilities it captures (`[type.rules]`): no item of the layer
+                    // provides them, since they come from its arguments.
+                    let (mut caps, mut in_fn_params) = (Row::empty(), Row::empty());
+                    for ty in init_param_types(sigs, *h, &e.ty_args, &e.cap_rows) {
+                        caps_in(&ty, false, &mut caps, &mut in_fn_params);
+                    }
+                    uses.extend(&caps);
+                    for c in in_fn_params.elems().iter().filter(|c| !is_quantified(c)) {
+                        uses.insert(c.clone());
+                    }
                 }
                 Supplier::Member { .. } => {
                     if let Some(f) = &e.member_fails {
                         fails.extend(f);
+                    }
+                    if let Some(caps) = &e.member_arg_caps {
+                        uses.extend(caps);
                     }
                 }
                 Supplier::Effect(_) => {}
@@ -1510,6 +1541,21 @@ pub(crate) fn instantiate_row(row: &Row, ty_args: &[Ty], cap_rows: &[Row]) -> Ro
         return row.clone();
     }
     crate::ty::substitute_row(row, ty_args, cap_rows)
+}
+
+/// The types of the parameters of the init of `handler` at an item with the type arguments
+/// `ty_args`, whose arguments give their capability sets `cap_rows`. The capabilities in them are
+/// captures(H) (`[type.rules]`).
+pub(crate) fn init_param_types(
+    sigs: &Signatures,
+    handler: DefId,
+    ty_args: &[Ty],
+    cap_rows: &[Row],
+) -> Vec<Ty> {
+    let tys = sigs.init_params(handler).map_or(&[][..], |p| &p.tys);
+    tys.iter()
+        .map(|ty| substitute(ty, ty_args, cap_rows))
+        .collect()
 }
 
 /// The effect name for diagnostics; `State[Int]` if it has type arguments.

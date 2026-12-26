@@ -583,15 +583,30 @@ pub(crate) fn handler_text(
             fails.unwrap_or_default()
         ));
     }
-    if let Some(deps) = types.handler_uses.get(def)
-        && !deps.is_empty()
-    {
-        let deps = deps.map_tys(inst);
-        let cap_names = types
-            .sigs
-            .init_params(def)
-            .map_or(&[][..], |p| p.cap_names.as_slice());
-        let scope = DisplayScope::with_caps(cap_names, bound);
+    // requires(H) and captures(H) (`[type.rules]`, `[lsp.hover]`). The captured capabilities are
+    // shown by the parameters of init that give them, also where a type argument of the item has
+    // them.
+    let mut deps = types
+        .handler_uses
+        .get(def)
+        .cloned()
+        .unwrap_or_default()
+        .union(&types.sigs.init_captures(def))
+        .map_tys(inst);
+    let init = types.sigs.init_params(def);
+    let mut cap_names = init.map_or_else(Vec::new, |p| p.cap_names.clone());
+    if let (Some(params), Some(args)) = (init, item_args) {
+        for i in types.sigs.init_captures_by_args(def, args) {
+            if let Some(Some(name)) = params.labels.get(i)
+                && !cap_names.contains(name)
+            {
+                deps.insert(RowElem::Bound(cap_names.len() as u32));
+                cap_names.push(name.clone());
+            }
+        }
+    }
+    if !deps.is_empty() {
+        let scope = DisplayScope::with_caps(&cap_names, bound);
         let deps = scope.shift_row(&deps);
         text.push_str(&format!(
             "\nuses {}",
