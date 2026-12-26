@@ -472,6 +472,29 @@ fn an_unkeyed_statement_is_unknown_not_not_unique() {
     );
 }
 
+/// A `Switch` whose arms have no statements has many more points than statements: the fixpoint
+/// visits each of them.
+#[test]
+fn a_switch_with_many_arms_converges() {
+    let arms: String = (0..64)
+        .map(|n| format!("    {n} -> {}.0\n", n * n * 7919 % 1009))
+        .collect();
+    let m = heap(&format!(
+        "\
+fn digit(n: Int) -> Float {{
+  n match {{
+{arms}    _ -> 0.5
+  }}
+}}
+
+fn main(n: Int) {{
+  dbg(digit(n))
+}}
+"
+    ));
+    facts(&m);
+}
+
 #[test]
 fn the_facts_are_deterministic() {
     let m = heap(

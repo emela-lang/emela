@@ -435,7 +435,7 @@ import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
   with d = Queue(capacity: 1) {
-    with s = Tasks {
+    with s = Tasks() {
       a = s.start(|| [1])
       b = s.start(|| 2)
       d.try_offer(\"x\")
@@ -492,7 +492,7 @@ fn generic_roots_are_instantiated() {
             "main.emel",
             "import Std.Task.{Task, Tasks}\n\
              fn child_defect() {\n\
-               with tasks = Tasks {\n\
+               with tasks = Tasks() {\n\
                  h = tasks.start(|| panic(\"child\"))\n\
                  h.join()\n\
                }\n\

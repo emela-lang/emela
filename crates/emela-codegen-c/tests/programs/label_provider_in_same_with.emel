@@ -40,7 +40,7 @@ fn main() {
     (use Audit).log("y")
   }
   # And through init and release of a stateful handler.
-  with PrintLog, Audit by Tagged {
+  with PrintLog, Audit by Tagged() {
     (use Audit).log("z")
   }
   # Nested, as before.

@@ -60,7 +60,7 @@ defect: assertion failed: "日本語" == "英語"
 defect: boom
 
 ---- release_fails_too ----
- --> src/main.emel:81:16
+ --> src/main.emel:81:18
 defect: assertion failed: (use Res).get() == 2
   left: 1
  right: 2

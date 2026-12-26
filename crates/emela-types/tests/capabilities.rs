@@ -563,7 +563,7 @@ fn raise(s: use Tasks[{}, {}]) {
 }
 
 fn caught() uses { Async } {
-  with s = Tasks {
+  with s = Tasks() {
     raise(s) escape {
       Leak(f:) -> ()
     }
@@ -571,14 +571,14 @@ fn caught() uses { Async } {
 }
 
 fn leaves() -> Int fails Leak uses { Async } {
-  with s = Tasks {
+  with s = Tasks() {
     f = s.start(|| 1)
     if True { fail Leak(f:) } else { f.join() }
   }
 }
 
 fn taken_out() uses { Async } {
-  with s = Tasks {
+  with s = Tasks() {
     f = s.start(|| 1)
     (if True { fail Leak(f:) } else { f }) escape {
       Leak(f:) -> f

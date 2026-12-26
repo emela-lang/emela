@@ -2,6 +2,18 @@
 
 This is the record of changes to the specification. New entries are added at the top. Each entry names the sections it changed. A number without a repository (`#1034`) is a pull request of emela-lang/emela, where the specification was kept until 2026-12; later entries name the pull request of emela-lang/spec.
 
+## 2026-12-26 (Flags of EMELA_CC_ARGS are outside the rules of [target])
+
+- `[target]`, `[target.native.cc]`: `[target]` requires the same program to give the same observable results on every target. A flag in `EMELA_CC_ARGS` can break this for the native executable (`-ffast-math` turns `0.0 / 0.0` into `1.0`, and makes `dbg` of an infinity end abnormally). This proposal says that `[target]` does not hold for an executable built with a flag that changes how the emitted C and the runtime are compiled or linked, without listing those flags. Adopted in the proposal `cc-args-outside-target` (emela-lang/spec#55).
+
+## 2026-12-26 (Parentheses on the items of a with that make or run something)
+
+- `[diag.list]`, `[grammar.decl]`, `[grammar.expr]`, `[module.resolution]`, `[effect.use]`, `[effect.with]`, `[effect.handler]`, `[effect.layer]`, `[effect.label]`, `[task.group]`, `[task.combinators]`, `[task.deferred]`, `[task.queue]`, `[ext.decl]`, `[test]`, `[lib.layers]`, `[lib.http-service]`, `[api.std.process]`, `[api.std.platform]`, `[lsp.code-action]`: - An item has parentheses when something is made or run for it, also without arguments: a handler that has an init (`with PrimaryDb()`), a layer (`with AppBase()`), a handler member (`with Files.Scratch()`) and a built-in handler (`with tasks = Task.Group()`). - A handler that has no init, fields or release only provides its effects, and is written without parentheses, as now: `with ConsoleLogger`, `L by FileLog`. So are a label and an effect: `with L`, `L by E`. - The name of a built-in handler that is also the name of its effect (`Queue`, `Deferred`, `Semaphore`) means the handler when parentheses follow, and the effect otherwise. Adopted in the proposal `item-parentheses` (emela-lang/spec#35).
+
+## 2026-12-26 (Rootstock, the modules of the bundled sources only)
+
+- `[kw.annotation]`, `[module.name]`, `[module.resolution]`, `[module.pome]`, `[lib.layers]`, `[lib.api-rules]`, `[api]`, `[api.string]`, `[lsp.completion]`, `[cmd.lib-dir]`, `[diag.list]`: The bundled sources get a place for what the standard library is built on and programs must not touch: the modules under `Rootstock` (`Rootstock.Runtime`). Only the bundled core and std can import them; for every other module they do not exist. The attribute `@internal` is removed, because a module under `Rootstock` does what it did. ```emel # std/queue.emel, a bundled source import Rootstock.Runtime # src/main.emel, a program import Rootstock.Runtime # error[E2004]: undefined module `Rootstock.Runtime` ``` | Part | Modules | Who can use it | |---|---|---| | core | The Prelude, `List`, `String`, ... | Every module, without an import | | core | Under `Rootstock` (`Rootstock.Runtime`) | The bundled core and std, through an import | | std | Under `Std` (`Std.Queue`) | Every module, through an import | Adopted in the proposal `rootstock` (emela-lang/spec#64).
+
 ## 2026-12-17 (any and all for Map and Set)
 
 - `[api.std.map]`, `[api.std.set]`: `Map.any`, `Map.all`, `Set.any` and `Set.all` tell whether some element, or every element, of the collection satisfies a predicate. They stop as soon as the result is decided. The predicate of Map takes the key and the value. ```emel ready = jobs.all(|_, job| job.done) has_admin = users.any(|name, _| name.starts_with("admin")) ``` Adopted in the proposal `map-set-any-all` (emela-lang/spec#28).

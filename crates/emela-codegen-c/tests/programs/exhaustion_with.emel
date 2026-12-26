@@ -56,20 +56,20 @@ fn show(name: String, f: fn() -> Int uses { Async, Nap }) -> () uses { Async, Na
 
 ## A task waits for an item before the group. What waits for the host outside does not keep the with.
 fn before() -> Int uses { Async, Nap } {
-  with outer = Tasks {
+  with outer = Tasks() {
     slow = outer.start(|| {
       n = nap(20)
       print("slept")
       n
     })
-    show("item before", || with d = Queue[Int](1), tasks = Tasks { tasks.start(|| take(d)).join() })
+    show("item before", || with d = Queue[Int](1), tasks = Tasks() { tasks.start(|| take(d)).join() })
     slow.join()
   }
 }
 
 ## The same with the items the other way round.
 fn after() -> Int uses { Async } {
-  with tasks = Tasks, d = Queue[Int](1) {
+  with tasks = Tasks(), d = Queue[Int](1) {
     tasks.start(|| 0).join()
     take(d)
   }
@@ -77,7 +77,7 @@ fn after() -> Int uses { Async } {
 
 ## A with without a group, beside a task that waits for the host.
 fn alone() -> Int uses { Async, Nap } {
-  with outer = Tasks {
+  with outer = Tasks() {
     slow = outer.start(|| {
       n = nap(20)
       print("slept")
@@ -92,7 +92,7 @@ fn alone() -> Int uses { Async, Nap } {
 fn outer_queue() -> Int uses { Async } {
   with q = Queue[Int](1) {
     with Released("inner") {
-      with d = Queue[Int](1), tasks = Tasks {
+      with d = Queue[Int](1), tasks = Tasks() {
         tasks.start(|| take(q)).join()
         take(d)
       }
@@ -102,12 +102,12 @@ fn outer_queue() -> Int uses { Async } {
 
 ## The same, and a task outside offers later: nothing is exhausted.
 fn offered() -> Int uses { Async, Nap } {
-  with q = Queue[Int](1), outer = Tasks {
+  with q = Queue[Int](1), outer = Tasks() {
     outer.start(|| {
       nap(5)
       q.try_offer(7)
     })
-    with d = Queue[Int](1), tasks = Tasks {
+    with d = Queue[Int](1), tasks = Tasks() {
       d.try_offer(1)
       tasks.start(|| take(q)).join() + take(d)
     }
@@ -116,7 +116,7 @@ fn offered() -> Int uses { Async, Nap } {
 
 ## The code inside may use the host. The with is exhausted once none of it waits for the host.
 fn with_host() -> Int uses { Async, Nap } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     late = tasks.start(|| {
       nap(5)
       print("late ended")
@@ -131,7 +131,7 @@ fn test_clock() -> Int uses { Async } {
   (n, _) = State.run(
     Instant.from_unix_milliseconds(Int64.from_int(0)),
     || with TestClock {
-      with d = Queue[Int](1), tasks = Tasks {
+      with d = Queue[Int](1), tasks = Tasks() {
         tasks.start(|| {
           c <- Clock
           c.sleep(1000)

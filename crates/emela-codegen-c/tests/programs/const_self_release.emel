@@ -17,7 +17,7 @@ fn probe() -> Bool {
   True
 }
 
-const SELF: Int = with PoolH { if probe() { SELF } else { 0 } }
+const SELF: Int = with PoolH() { if probe() { SELF } else { 0 } }
 
 fn main() {
   dbg(SELF)

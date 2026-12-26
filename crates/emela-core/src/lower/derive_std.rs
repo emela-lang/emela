@@ -198,6 +198,8 @@ impl Lowerer<'_> {
             i += 1;
         }
         let f = self.module.declare(&name, false);
+        // No function is written for it, so it counts as the trait function it implements.
+        self.module.functions[f].origin = Some(self.origin(trait_fn));
         self.derive_std.names.insert(name);
         self.derive_std.named = self.module.functions.len();
         let dynamic = self.std_type(DYNAMIC, "Dynamic", Vec::new());

@@ -9,9 +9,9 @@ fn pass(gate: use Queue[()]) -> () uses { Async } {
 ## Two of three permits are free. The first task in the line wants all of them, so the tasks behind
 ## it wait too. When it is interrupted, those the free permits are enough for go on, in order.
 fn front(first: Int) -> () uses { Io, Async } {
-  with s = Semaphore(permits: 3), gate = Queue[()](capacity: 1), tasks = Tasks {
+  with s = Semaphore(permits: 3), gate = Queue[()](capacity: 1), tasks = Tasks() {
     tasks.start(|| Semaphore.with_permit(s, || pass(gate)))
-    with stop = Tasks {
+    with stop = Tasks() {
       stop.start(|| Semaphore.with_permits(s, first, || dbg("the first runs")))
       List.range(1, 4).each(|i| {
         tasks.start(|| Semaphore.with_permits(s, i, || dbg("#{i} runs, #{s.available()} free")))
@@ -29,12 +29,12 @@ fn front(first: Int) -> () uses { Io, Async } {
 
 ## The task that leaves is behind the first one, which goes on waiting.
 fn behind() -> () uses { Io, Async } {
-  with s = Semaphore(permits: 2), gate = Queue[()](capacity: 1), tasks = Tasks {
+  with s = Semaphore(permits: 2), gate = Queue[()](capacity: 1), tasks = Tasks() {
     tasks.start(|| Semaphore.with_permit(s, || pass(gate)))
     tasks.start(|| ()).join()
     tasks.start(|| Semaphore.with_permits(s, 2, || dbg("the first runs")))
     tasks.start(|| ()).join()
-    with stop = Tasks {
+    with stop = Tasks() {
       stop.start(|| Semaphore.with_permit(s, || dbg("the second runs")))
       stop.start(|| ()).join()
     }
@@ -48,7 +48,7 @@ fn behind() -> () uses { Io, Async } {
 fn all(n: Int) -> Int uses { Async } {
   if n == 0 { 0 } else {
     left = with s = Semaphore(permits: 2), gate = Queue[()](capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         List.range(0, 6).each(|i| {
           tasks.start(|| Semaphore.with_permits(s, 1 + i % 2, || pass(gate)))
           ()

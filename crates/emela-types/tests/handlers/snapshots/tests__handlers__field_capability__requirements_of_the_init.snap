@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/handlers/field_capability.rs
-expression: "run(&format!(\"{DESK}{}\",\nr#\"\nhandler Many(ts: List[Ticket]): Label {\n  init(ts: List[Ticket]) { Self(ts:) }\n  fn label() { 0 }\n}\n\nfn none() -> List[Ticket] uses {} { [] }\n\nfn keeper() -> Int uses {} { with x = Keeper { x.label() } }\n\nfn shop() -> Int uses {} { with Shops { with x = Shop.Open { x.label() } } }\n\nfn many() -> Int uses {} { with x = Many(ts: none()) { x.label() } }\n\"#))"
+expression: "run(&format!(\"{DESK}{}\",\nr#\"\nhandler Many(ts: List[Ticket]): Label {\n  init(ts: List[Ticket]) { Self(ts:) }\n  fn label() { 0 }\n}\n\nfn none() -> List[Ticket] uses {} { [] }\n\nfn keeper() -> Int uses {} { with x = Keeper() { x.label() } }\n\nfn shop() -> Int uses {} { with Shops { with x = Shop.Open() { x.label() } } }\n\nfn many() -> Int uses {} { with x = Many(ts: none()) { x.label() } }\n\"#))"
 ---
 on_click: ∀ R: Immediate, E(f). fn(fn() -> Int fails E(f) uses { R }) -> Int fails E(f) uses { R }
   f: fn() -> Int fails '1 uses { '0 }
@@ -11,6 +11,6 @@ shop: fn() -> Int
   x: use Label
 many: fn() -> Int
   x: use Label
-`with x = Keeper { x.label() }` unhandled effects Desk (Declared)
-`with Shops { with x = Shop.Open { x.label() } }` unhandled effects Desk (Declared)
+`with x = Keeper() { x.label() }` unhandled effects Desk (Declared)
+`with Shops { with x = Shop.Open() { x.label() } }` unhandled effects Desk (Declared)
 `with x = Many(ts: none()) { x.label() }` unhandled effects Desk (Declared)

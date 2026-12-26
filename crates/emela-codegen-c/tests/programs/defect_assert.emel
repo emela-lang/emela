@@ -19,7 +19,7 @@ handler Leaky(n: Int): Pool {
 }
 
 fn main() {
-  with Leaky {
+  with Leaky() {
     assert (use Pool).get() == 2
   }
 }

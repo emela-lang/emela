@@ -95,7 +95,7 @@ error[E4301]: effects `Io`, `Log.External` are not declared in `uses`
 error[E4301]: effect `Main.External` is not provided in `main`
     ╭─[ src/main.emel:74:3 ]
     │
- 74 │ ╭─▶   with Tasks {
+ 74 │ ╭─▶   with Tasks() {
     ┆ ┆   
  79 │ ├─▶   }
     │ │         

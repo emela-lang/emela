@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(&format!(r#\"import Std.Task.{{Spawn, Task, Tasks}}\n{RANDOM}\nfn small() -> () uses {{ Spawn[{{}}, {{}}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn grouped() -> () uses {{}} {{\n  with g = Tasks {{\n    _ = g.start(|| roll())\n  }}\n}}\n\"#))"
+expression: "render_effects(&format!(r#\"import Std.Task.{{Spawn, Task, Tasks}}\n{RANDOM}\nfn small() -> () uses {{ Spawn[{{}}, {{}}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{\n  spawn <- Spawn\n  spawn.start(|| {{\n    _ = roll()\n  }})\n}}\n\nfn grouped() -> () uses {{}} {{\n  with g = Tasks() {{\n    _ = g.start(|| roll())\n  }}\n}}\n\"#))"
 ---
 random_int: fn() -> Int uses { Io, Main.External }
 roll: fn() -> Int uses { Io }
@@ -36,8 +36,8 @@ spawn.start: Spawn[{}, Io]
 spawn: Spawn[{}, Io]
 {     _ = roll()   }: Io
 roll(): Io
-{   with g = Tasks {     _ = g.start(|| roll())   } }: Io
-with g = Tasks {     _ = g.start(|| roll())   }: Io
+{   with g = Tasks() {     _ = g.start(|| roll())   } }: Io
+with g = Tasks() {     _ = g.start(|| roll())   }: Io
 {     _ = g.start(|| roll())   }: g
 g.start(|| roll()): g
 roll(): Io

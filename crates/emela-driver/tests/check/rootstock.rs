@@ -514,7 +514,7 @@ import Std.Semaphore.{Semaphore}
 import Std.Task.{Tasks}
 
 fn main() {
-  with tasks = Tasks, queue = Queue[Int](1), permits = Semaphore(1) {
+  with tasks = Tasks(), queue = Queue[Int](1), permits = Semaphore(1) {
     task = tasks.start(|| 1)
     queue.try_offer(task.join())
     dbg(permits.available())

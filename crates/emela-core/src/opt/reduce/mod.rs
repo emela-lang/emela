@@ -6,6 +6,10 @@
 //! below is the order of plan §4; the order [`crate::opt::run_with`] applies them in is in the
 //! rustdoc of [`crate::opt`].
 //!
+//! `flatten`, `project`, `copy`, `dead` and `in_range` run only after monomorphisation, on one
+//! function body at a time, as part of the group [`crate::opt::elementwise`]. They need what holds
+//! only there (every local is bound once), and the facts the group works out once for all of them.
+//!
 //! Most rules have the shape `fn(&mut Module) -> RuleStats`; δ also takes the bundled core
 //! functions that it must leave as calls (`fn(&mut Module, &CoreFns) -> RuleStats`). Every rule
 //! fills only its counter. A rule that cannot keep its contract leaves the module untouched and
@@ -28,11 +32,16 @@ pub mod subst;
 mod algebra;
 mod beta;
 mod bounds;
+mod copy;
 mod cse;
+mod dead;
 mod delta;
 mod eta;
+mod flatten;
 mod fold;
+mod in_range;
 mod iota;
+mod project;
 mod rebuild;
 mod zeta;
 
@@ -41,11 +50,16 @@ mod zeta;
 pub(super) use algebra::algebra;
 pub(super) use beta::beta;
 pub(super) use bounds::bounds;
+pub(super) use copy::copy;
 pub(super) use cse::cse;
+pub(super) use dead::dead;
 pub(super) use delta::delta;
 pub(super) use eta::eta;
+pub(super) use flatten::flatten;
 pub(super) use fold::fold;
+pub(super) use in_range::in_range;
 pub(super) use iota::iota;
+pub(super) use project::project;
 pub(super) use rebuild::rebuild;
 pub(super) use zeta::zeta;
 // The guards of ζ's copy, which the loop-invariant variable rewrite of [`crate::opt::r#loop`] applies

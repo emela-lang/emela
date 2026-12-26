@@ -61,7 +61,7 @@ fn in_place() -> Int {
 }
 
 fn waits() -> Int uses { Async, Io } {
-  with d = Queue[Int](capacity: 1), group = Tasks {
+  with d = Queue[Int](capacity: 1), group = Tasks() {
     group.start(|| {
       with Gated(d:) {
         g <- Gate
@@ -84,7 +84,7 @@ handler Closing(name: String, d: use Queue[Int]): Gate {
 
 ## The task ends its body, and waits in the release of the inner handler.
 fn closes() -> Int uses { Async, Io } {
-  with d = Queue[Int](capacity: 1), group = Tasks {
+  with d = Queue[Int](capacity: 1), group = Tasks() {
     group.start(|| {
       with Closing("outer", d) {
         with Closing("inner", d) {

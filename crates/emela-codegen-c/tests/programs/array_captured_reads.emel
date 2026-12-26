@@ -1,0 +1,80 @@
+# A function value that reads a captured array twice, each read with an arm for an index out of
+# range that raises a defect or fails. The reads count no reference to the array: the arm that
+# leaves must not release it, and it stays alive for the read that follows and for the uses after
+# the call. The first read is out of range, or the second, or neither (the leak check and the
+# sanitizers see a count that is off by one).
+import Std.Array
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+error Outside(i: Int)
+
+fn number(a: Array[Float], i: Int) -> Float {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("no number #{i}")
+  }
+}
+
+fn word(a: Array[String], i: Int) -> String {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("no word #{i}")
+  }
+}
+
+fn show[E](e: Exit[Array[String], E]) -> String {
+  e match {
+    Success(xs) -> String.join(Array.to_list(xs), " ")
+    Failure(c)  -> Cause.to_string(c)
+  }
+}
+
+fn sums(a: Array[Float], p: Int, q: Int) -> String {
+  e = Exit.attempt(|| {
+    xs = Array.from_list(
+      List.map(List.range(0, Array.size(a)), |i| number(a, i + p) + number(a, i + q)),
+    )
+    Array.from_list(List.map(List.range(0, Array.size(xs)), |i| Float.to_string(number(xs, i))))
+  })
+  "#{show(e)}, #{Array.size(a)} left"
+}
+
+fn pairs(a: Array[String], p: Int, q: Int) -> String {
+  e = Exit.attempt(|| {
+    Array.from_list(
+      List.map(List.range(0, Array.size(a)), |i| "#{word(a, i + p)}#{word(a, i + q)}"),
+    )
+  })
+  "#{show(e)}, #{Array.size(a)} left"
+}
+
+fn checked(a: Array[String], p: Int, q: Int) -> String {
+  pair = |i: Int| {
+    x = Array.get(a, i + p) match {
+      Some(x) -> x
+      None    -> fail Outside(i: i + p)
+    }
+    y = Array.get(a, i + q) match {
+      Some(y) -> y
+      None    -> fail Outside(i: i + q)
+    }
+    "#{x}#{y}"
+  }
+  s = "#{pair(0)} #{pair(1)}" escape { Outside(i) -> "outside #{i}" }
+  "#{s}, #{Array.size(a)} left"
+}
+
+fn main() {
+  numbers = Array.from_list(List.map(List.range(0, 3), |i| Float.from_int(i) * 0.5))
+  words = Array.from_list(List.map(List.range(0, 2), |i| "w#{i}"))
+  List.each([(0, 0), (0, 1), (1, 0), (0, -1), (-1, 0)], |(p, q)| {
+    dbg(sums(numbers, p, q))
+    dbg(pairs(words, p, q))
+    dbg(checked(words, p, q))
+    ()
+  })
+  dbg((numbers, words))
+  ()
+}

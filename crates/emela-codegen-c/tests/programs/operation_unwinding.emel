@@ -68,7 +68,7 @@ fn main() {
     dbg("after outer")
 
     # Two tasks at once: the group waits for both.
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| inner.inner(60000))
       tasks.start(|| inner.inner(60000))
       clock.sleep(5)

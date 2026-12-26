@@ -17,9 +17,12 @@ mod check;
 mod emit;
 mod layout;
 mod names;
+mod symbols;
 mod writer;
 
 use emela_core::FnId;
+
+pub use symbols::Symbol;
 
 /// The C runtime implementation, written next to the output as [`RUNTIME_C_FILE`].
 ///
@@ -85,6 +88,9 @@ pub struct COutput {
     /// C sources of the project that external functions point to (`HostModule::File`, absolute
     /// paths). The caller compiles them with the program.
     pub host_files: Vec<String>,
+    /// The symbols of the functions of the program, for a profiling build ([`compile_profiling`]);
+    /// empty otherwise.
+    pub symbols: Vec<Symbol>,
 }
 
 /// Why a program cannot be compiled to C.
@@ -152,7 +158,20 @@ pub fn compile_with_lir(
     optimize: bool,
     lir_options: emela_lir::opt::Options,
 ) -> Result<COutput, Vec<CError>> {
-    compile_with_values_and_lir(core, entry, optimize, true, lir_options)
+    compile_with_values_and_lir(core, entry, optimize, true, false, lir_options)
+}
+
+/// [`compile_with_lir`] for a profiling build (`[cmd.profile]`): the emitted C names the symbols
+/// of the functions that come from Emela functions after the paths of those, with assembler
+/// labels, and [`COutput::symbols`] lists them. Only the names differ, so the C compiler makes
+/// the same code. The labels are an extension of C (`[target.native.cc]`).
+pub fn compile_profiling(
+    core: &emela_core::Module,
+    entry: &Entry,
+    optimize: bool,
+    lir_options: emela_lir::opt::Options,
+) -> Result<COutput, Vec<CError>> {
+    compile_with_values_and_lir(core, entry, optimize, true, true, lir_options)
 }
 
 /// [`compile_with`] with the by-value layout of records and tuples (`layout`, private) switched
@@ -175,6 +194,7 @@ pub fn compile_with_values(
         entry,
         optimize,
         values,
+        false,
         emela_lir::opt::Options::default(),
     )
 }
@@ -184,6 +204,7 @@ fn compile_with_values_and_lir(
     entry: &Entry,
     optimize: bool,
     values: bool,
+    profiling: bool,
     lir_options: emela_lir::opt::Options,
 ) -> Result<COutput, Vec<CError>> {
     // With `Entry::Main`, main (if any) comes first, then the exported fns (`[target.native.export]`).
@@ -289,7 +310,7 @@ fn compile_with_values_and_lir(
             return Err(internal("the Heap IR verifier", errors));
         }
     }
-    emit::emit(&lir, &entry, &scheduler, values)
+    emit::emit(&lir, &entry, &scheduler, values, profiling)
 }
 
 /// The Flow IR function of a Core function.

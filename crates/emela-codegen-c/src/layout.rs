@@ -43,6 +43,9 @@
 //! following keep the boxed representation for the type:
 //!
 //! - an argument of a fiber or runtime operation, or of a `Cell`;
+//! - an argument of an effect operation with type parameters of its own (`start[A]` of
+//!   `TaskGroup`), and the result of a function passed to it: its one implementation takes every
+//!   `A` as a reference;
 //! - a type with a field that is not a scalar or such an aggregate (`String`, `List`, a
 //!   multi-variant enum, `Any`, …): that field is a reference.
 //!
@@ -58,7 +61,7 @@
 //! declaration.
 
 use emela_core::{Builtin, Type, TypeId};
-use emela_lir::{Module, Operand, Repr, Stmt, Value, repr_of};
+use emela_lir::{Callee, Module, Operand, Repr, Stmt, Value, repr_of};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::writer::Writer;
@@ -340,12 +343,20 @@ fn excluded(m: &Module) -> FxHashSet<TypeId> {
                     op: Builtin::CellNew | Builtin::CellSet,
                     args,
                 } => args,
+                // An operation with type parameters of its own has one implementation for every
+                // instantiation.
+                Value::Call {
+                    callee: Callee::Op { effect, op, .. },
+                    args,
+                    ..
+                } if m.core.effects[*effect].ops[*op].type_params > 0 => args,
                 _ => continue,
             };
             for o in args {
                 var(o, &mut out);
                 // A fiber operation calls the closure it is given through the runtime, which
-                // passes the result as a word and a representation.
+                // passes the result as a word and a representation. An operation with type
+                // parameters calls it as a function that returns a reference.
                 if let Operand::Var(v) = o
                     && let Type::Fn(ft) = m.core.ty(f.vars[*v].ty)
                 {
@@ -360,7 +371,7 @@ fn excluded(m: &Module) -> FxHashSet<TypeId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emela_core::{EnumDef, VariantDef};
+    use emela_core::{EffectDef, EnumDef, OpDef, VariantDef};
     use emela_lir::{Const, FnBuilder, Term};
 
     /// The layouts of a module with one function, whose body `build` writes. The module is
@@ -523,5 +534,54 @@ mod tests {
             );
         });
         assert_eq!(values.index(rec), None);
+    }
+
+    /// Whether `Point` is held by value in a module that passes a function returning it, or a list
+    /// of it, to an operation with `type_params` type parameters of its own.
+    fn by_value_as_a_result_for_an_operation(type_params: usize, list: bool) -> bool {
+        let mut core = emela_core::Module::new();
+        let rec = record(&mut core, "Point", vec![("x", TypeId::INT)]);
+        let result = if list { core.list(rec) } else { rec };
+        let task = core.fn_type(Vec::new(), result);
+        let a = core.type_param(0);
+        let param = if type_params == 0 {
+            task
+        } else {
+            core.fn_type(Vec::new(), a)
+        };
+        let start = OpDef {
+            type_params,
+            ..OpDef::new("start", vec![param], TypeId::UNIT)
+        };
+        let effect = core.add_effect(EffectDef::new("Group", vec![start]));
+        let group = core.handler(effect);
+        let values = values_of(core, |b| {
+            b.assign("p", rec, Value::Const(Const::Unit));
+            let handler = b.assign("h", group, Value::Const(Const::Unit));
+            let f = b.assign("f", task, Value::Const(Const::Unit));
+            b.let_(
+                None,
+                Value::Call {
+                    callee: Callee::Op {
+                        handler,
+                        effect,
+                        op: 0,
+                    },
+                    args: vec![Operand::Var(f)],
+                    suspends: false,
+                    on_fail: None,
+                },
+            );
+        });
+        values.index(rec).is_some()
+    }
+
+    #[test]
+    fn a_result_for_an_operation_with_type_parameters_keeps_the_box() {
+        // Its one implementation takes the result as a reference, whatever the type is.
+        assert!(by_value_as_a_result_for_an_operation(0, false));
+        assert!(!by_value_as_a_result_for_an_operation(1, false));
+        // A list is one already, whatever it holds.
+        assert!(by_value_as_a_result_for_an_operation(1, true));
     }
 }

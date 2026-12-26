@@ -88,20 +88,20 @@ pub struct WasmOptions {
     /// `Any`, and an array element. A variable live across a suspension is saved as one frame slot
     /// per scalar leaf, and the restore path reads the leaves back in order.
     ///
-    /// Two results stay boxed: a suspending function's or operation's result of more than one leaf
-    /// (the runtime's resume channel carries one word), and a function value passed to a fiber
-    /// operation together with its parameters and result (the runtime carries one word). The
-    /// entry thunk, exports, externals, constants and error shows keep the boxed form, so a type
-    /// used in one of those places stays boxed everywhere.
+    /// Two results stay boxed: a result of more than one leaf of a suspending function or
+    /// operation, or of a call that may suspend (the runtime's resume channel carries one word),
+    /// and a function value passed to a fiber operation together with its parameters and result
+    /// (the runtime carries one word). The entry thunk, exports, externals, constants and error
+    /// shows keep the boxed form, so a type used in one of those places stays boxed everywhere.
     pub values: bool,
     /// E2 step 2: store an array element that is an all-scalar record or tuple inline (one
     /// 8-byte slot per scalar leaf) instead of a reference to a separately allocated box.
     ///
     /// Off by default. It changes the array descriptor's element stride and the array runtime,
     /// but not the IR: an element is still represented as a reference. Construction (`from_list`,
-    /// `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and never
-    /// allocate one box per element. Elements that contain a reference are rejected (there is no
-    /// per-field drop map).
+    /// `fill`, `map_range`), `Array.set`, `slice`, `concat` and `copy` copy the element's slots and
+    /// never allocate one box per element. Elements that contain a reference are rejected (there is
+    /// no per-field drop map).
     ///
     /// With `values` also on, `ArrayGetOr` and `ArrayLoadUnchecked` whose destination is held by
     /// value read the element directly: the bounds test is the same as the boxed lowering's (none

@@ -19,9 +19,9 @@ handler AtInit(n: Int): Total {
 }
 
 fn main() -> () uses { Async, Io } {
-  with q = Queue[Int](capacity: 1), later = Queue[Int](capacity: 1), outer = Tasks {
+  with q = Queue[Int](capacity: 1), later = Queue[Int](capacity: 1), outer = Tasks() {
     slow = outer.start(|| later.take() escape { QueueClosed -> 0 })
-    with tasks = Tasks {
+    with tasks = Tasks() {
       a = tasks.start(|| {
         with AtInit(q) {
           t <- Total

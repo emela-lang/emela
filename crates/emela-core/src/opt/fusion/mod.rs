@@ -14,7 +14,8 @@
 //! laws where they will be inserted. [`run`] iterates that table, so the registry order *is* the
 //! pipeline order; the order is fixed because
 //!
-//! - `option_or` and `array_get_match` match the same `Array.get` and do not overlap;
+//! - `option_or` and `array_get_match` match the same `Array.get` and do not overlap, and so do
+//!   `bytes_option_or` and `bytes_get_match` with `Bytes.get`;
 //! - `map_map`, `fold_map` and `filter_map` build the call (`List.map(xs, λx. g(f x))`,
 //!   `List.fold(xs, init, λa, x. g(a, f x))`) that `range_fold` and `range_map` fuse next, so they
 //!   come before the range laws and a range pipeline is fused completely in one sweep;
@@ -58,12 +59,15 @@ use crate::ir::Module;
 use crate::opt::{CoreFns, PassStats, Stats};
 
 mod array;
+mod compose;
 mod forward;
 mod law;
 mod list;
 mod option;
 mod string;
 
+pub use compose::MAX_COMPOSED_NODES;
+pub(super) use compose::array_compose;
 pub use law::{Law, LawId};
 
 /// What one law changed in one sweep: the sites it rewrote and the counters it filled.
@@ -110,6 +114,10 @@ pub struct Laws {
     pub option_or: bool,
     /// `match Array.get(a, i) { … }` to a bounds test and a load.
     pub array_get_match: bool,
+    /// `Option.or(Bytes.get(b, i), d)` to `BytesGetOr`.
+    pub bytes_option_or: bool,
+    /// `match Bytes.get(b, i) { … }` to a `match` on a `BytesGetOr`.
+    pub bytes_get_match: bool,
     /// `List.map(List.map(xs, f), g)` to one traversal. Off in [`Laws::default`] (D3/PR-030).
     pub map_map: bool,
     /// `List.fold(List.map(xs, f), init, g)` to one traversal. Off in [`Laws::default`]
@@ -142,6 +150,9 @@ pub struct Laws {
     pub array_pipeline: bool,
     /// A chain of string concatenations to one allocation (D5/PR-032).
     pub string_concat: bool,
+    /// A loop over an array and the loop that reads the array to one loop. It runs after
+    /// monomorphisation ([`crate::opt::elementwise`]), not in [`run`].
+    pub array_compose: bool,
 }
 
 impl Laws {
@@ -150,6 +161,8 @@ impl Laws {
         Self {
             option_or: true,
             array_get_match: true,
+            bytes_option_or: true,
+            bytes_get_match: true,
             map_map: true,
             fold_map: true,
             filter_map: true,
@@ -165,6 +178,7 @@ impl Laws {
             range_map: true,
             array_pipeline: true,
             string_concat: true,
+            array_compose: true,
         }
     }
 
@@ -173,6 +187,8 @@ impl Laws {
         Self {
             option_or: false,
             array_get_match: false,
+            bytes_option_or: false,
+            bytes_get_match: false,
             map_map: false,
             fold_map: false,
             filter_map: false,
@@ -188,6 +204,7 @@ impl Laws {
             range_map: false,
             array_pipeline: false,
             string_concat: false,
+            array_compose: false,
         }
     }
 
@@ -196,6 +213,8 @@ impl Laws {
         match id {
             LawId::OptionOr => self.option_or,
             LawId::ArrayGetMatch => self.array_get_match,
+            LawId::BytesOptionOr => self.bytes_option_or,
+            LawId::BytesGetMatch => self.bytes_get_match,
             LawId::MapMap => self.map_map,
             LawId::FoldMap => self.fold_map,
             LawId::FilterMap => self.filter_map,
@@ -211,6 +230,7 @@ impl Laws {
             LawId::RangeMap => self.range_map,
             LawId::ArrayPipeline => self.array_pipeline,
             LawId::StringConcat => self.string_concat,
+            LawId::ArrayCompose => self.array_compose,
         }
     }
 }
@@ -239,13 +259,22 @@ pub fn run(m: &mut Module, core_fns: &CoreFns, laws: Laws, stats: &mut Stats) ->
     run_with_budget(m, core_fns, laws, stats, MAX_FUSIONS_PER_SWEEP)
 }
 
-/// Runs the law `array_get_match` alone, for the stage after monomorphisation. The element type of
-/// a read in a generic function is concrete only there. The other laws and the forwarding of
-/// bindings match calls of the bundled functions, which [`run`] has already seen.
-pub(super) fn array_get_match(m: &mut Module, core_fns: &CoreFns) -> Stats {
-    let done = option::array_get_match(m, core_fns);
-    super::check(m);
-    done.stats
+/// Runs the laws `array_get_match` and `array_map` once more, for the stage after monomorphisation.
+/// Both make a loop that loads elements, and decline a type parameter as the element, which may be
+/// instantiated with a type without a representation. The element type of a generic function is
+/// concrete only there. The other laws and the forwarding of bindings match calls of the bundled
+/// functions, which [`run`] has already seen.
+pub(super) fn after_monomorphization(m: &mut Module, core_fns: &CoreFns, laws: Laws) -> Stats {
+    let mut stats = Stats::default();
+    if laws.array_get_match {
+        stats.merge(option::array_get_match(m, core_fns).stats);
+        super::check(m);
+    }
+    if laws.array_map {
+        stats.merge(array::map(m, core_fns).stats);
+        super::check(m);
+    }
+    stats
 }
 
 /// [`run`] with an explicit cap on the applications of one sweep.
@@ -269,7 +298,7 @@ pub fn run_with_budget(
     }
     for law in self::laws() {
         let Some(body) = law.body() else {
-            // Reserved: no body, whatever the flag says.
+            // Reserved, or a law of the stage after monomorphisation.
             continue;
         };
         if !laws.is_enabled(law.id) {

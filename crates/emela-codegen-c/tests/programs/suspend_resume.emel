@@ -49,8 +49,8 @@ handler FailsEarly: Late {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks, Slowly {
-    with tasks = Tasks {
+  with Tasks(), Ticks, Slowly {
+    with tasks = Tasks() {
       a = tasks.start(|| {
         v = (use Slow).slow(15)
         print("caller got #{v}")

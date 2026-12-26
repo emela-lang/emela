@@ -306,6 +306,9 @@ int64_t em_lushr(int64_t a, int32_t by);
 
 /* ---- Builtins (arguments borrowed, results owned) ---- */
 
+/* A String or a Bytes is an EM_KIND_STRING object: the byte length, then the bytes and a NUL. */
+#define EM_STR_LEN(s) ((size_t)(s)->slots[0].l)
+#define EM_STR_BYTES(s) ((char *)&(s)->slots[1])
 int32_t em_str_eq(em_ref a, em_ref b);
 /* Code point order (the same as UTF-8 byte order): negative, 0 or positive. */
 int32_t em_str_cmp(em_ref a, em_ref b);
@@ -337,6 +340,11 @@ em_ref em_string_ascii_upper(em_ref s);
 em_ref em_bytes_from_list(em_ref xs);
 em_ref em_bytes_to_list(em_ref b);
 em_ref em_bytes_get(em_ref b, int32_t index);
+/* The Core IR fusion of `Option.or` and of a `match` on `Bytes.get(b, index)`. */
+static inline int32_t em_bytes_get_or(em_ref b, int32_t index, int32_t d) {
+  if (index < 0 || (size_t)index >= EM_STR_LEN(b)) return d;
+  return (unsigned char)EM_STR_BYTES(b)[index];
+}
 em_ref em_bytes_slice(em_ref b, int32_t from, int32_t to);
 em_ref em_bytes_concat(em_ref parts);
 /* The same object, owned once more: `encode_utf8`, and `decode_utf8` of bytes already checked. */
@@ -349,6 +357,8 @@ em_ref em_bytes_same(em_ref b);
 extern const em_desc em_desc_array_val;
 extern const em_desc em_desc_array_ref;
 em_ref em_array_from_list(em_ref xs, const em_desc *desc);
+/* `count` copies of `value`, or none if `count` is negative. */
+em_ref em_array_fill(em_word value, int32_t count, const em_desc *desc);
 /* A new array of `n` elements, uninitialized: what `$Array.map_range` fills. `desc` is the
  * descriptor of the array to make, as for `em_array_from_list`, so that an array of values gets
  * the size of one element. Its loop writes each element before the next call; a defect from the
@@ -388,17 +398,45 @@ static inline em_word em_array_get_or(em_ref a, int32_t index, bool ref, em_word
   if (ref) em_dup(a->slots[1 + index].p);
   return a->slots[1 + index];
 }
+/* The position of an element that is read or written without a test, because the compiler has
+ * proved that it is in range and, for a write, that nothing else holds the array. A build with
+ * `EM_CHECK_ARRAYS` (the tests of the compiler) looks, and stops at a wrong proof. */
+#ifdef EM_CHECK_ARRAYS
+int32_t em_proved_read(em_ref a, int32_t index);
+int32_t em_proved_write(em_ref a, int32_t index);
+#define EM_READ_AT(a, index) em_proved_read((a), (index))
+#define EM_WRITE_AT(a, index) em_proved_write((a), (index))
+#else
+#define EM_READ_AT(a, index) (index)
+#define EM_WRITE_AT(a, index) (index)
+#endif
 /* The Core IR fusion of `match Array.get(a, index)`: the caller has checked that `index` is in
  * range. A reference result is owned once more. */
 static inline em_word em_array_load_unchecked(em_ref a, int32_t index, bool ref) {
-  if (ref) em_dup(a->slots[1 + index].p);
-  return a->slots[1 + index];
+  if (ref) em_dup(a->slots[1 + EM_READ_AT(a, index)].p);
+  return a->slots[1 + EM_READ_AT(a, index)];
 }
 em_ref em_array_set(em_ref a, int32_t index, em_word value);
 /* Whether `Array.set` may write in place: `index` is in range and nothing else holds the array.
  * The emitter tests this inline and calls the runtime for the copy and for the defect. */
 static inline bool em_array_owned_at(em_ref a, int32_t index) {
   return index >= 0 && index < EM_ARRAY_LEN(a) && a->hdr.u.h.rc == 1;
+}
+/* The elements of an array of Float or Int64, as numbers rather than as the words that hold them.
+ * A loop over the words reads and writes a member of a union, and GCC then gives up on finding out
+ * whether two arrays overlap, which it has to know to run several turns of the loop at once. The
+ * bytes are the same either way (`-fno-strict-aliasing` is among the flags). */
+#define EM_ARRAY_F64(a) ((double *)&(a)->slots[1])
+#define EM_ARRAY_I64(a) ((int64_t *)&(a)->slots[1])
+/* `max(0, hi - lo)`, the number of positions from `lo` to `hi`. */
+static inline int64_t em_range_size(int32_t lo, int32_t hi) {
+  return hi > lo ? (int64_t)hi - (int64_t)lo : 0;
+}
+/* The array held by the result alone: `a` when nothing else holds it, and a copy otherwise. What
+ * a loop that writes the array in place asks once, before it starts. Consumes `a`. */
+em_ref em_array_own_copy(em_ref a);
+static inline em_ref em_array_own(em_ref a) {
+  return a->hdr.u.h.rc == 1 ? a : em_array_own_copy(a);
 }
 /* Element `index` of an array of values whose C size is `size`, a constant for the C compiler. */
 static inline void *em_array_at_agg(em_ref a, int32_t index, size_t size) {
@@ -409,6 +447,7 @@ em_ref em_array_concat(em_ref parts, const em_desc *desc);
 /* The same for an array whose elements are records or tuples held by value (`em_a3` in
  * `main.c`): the bytes of each element are stored inline. `elem` is the descriptor of one element,
  * for the box that takes it out of the array (a box is an object whose slots are the bytes). */
+em_ref em_array_fill_agg(const void *value, int32_t count, const em_desc *desc);
 em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem);
 em_ref em_array_to_list_agg(em_ref a, const em_desc *elem);
 void em_array_get_or_agg(em_ref a, int32_t index, const void *d, void *out);
@@ -626,6 +665,8 @@ em_ref em_from_export_bytes(const uint8_t *data, size_t len, const char *functio
 em_bytes em_to_export_bytes(em_ref b);
 /* Reports how the test function that just returned ended, as a line of the test runner protocol
  * on stdout, and clears a pending defect or failure. */
+/* Marks the start of the first test, in a profiling build (`[cmd.profile]`). */
+void em_test_start(void);
 void em_test_result(const char *name);
 void em_test_done(void);
 /* Ends the run: reports a pending defect (`defect: ...`, 101) or failure (`error: ...`, 1),

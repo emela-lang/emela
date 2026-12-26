@@ -62,7 +62,7 @@ handler Fixed(n: Int): Ask {
 fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
 
 fn main() {
-  with Fixed {
+  with Fixed() {
     k = (use Ask).ask()
     print("#{twice(|x| x * k, 3)}")
   }
@@ -110,7 +110,7 @@ fn nap(ms: Int) -> Int uses { Clock } {
 
 fn main() -> () uses { Async } {
   with Instant {
-    total = with tasks = Tasks {
+    total = with tasks = Tasks() {
       a = tasks.start(|| nap(1))
       nap(2) + a.join()
     }

@@ -44,7 +44,7 @@ fn broken(out: use Yield[Int, ()]) -> () uses { Io } {
 
 # A task of the group fails while the generator is stopped.
 fn group(out: use Yield[Int, ()]) -> () fails Bad uses { Clock, Async, Io } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     c <- Clock
     tasks.start(|| {
       c.sleep(5)

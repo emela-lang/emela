@@ -4,7 +4,7 @@ import Std.Queue.{Queue, QueueClosed}
 import Std.Task.{Tasks}
 
 fn call(f: fn(use Queue[Int]) -> Int fails QueueClosed) -> Int fails QueueClosed {
-  with q = Queue(capacity: 1), tasks = Tasks {
+  with q = Queue(capacity: 1), tasks = Tasks() {
     tasks.start(|| q.offer(3))
     f(q)
   }

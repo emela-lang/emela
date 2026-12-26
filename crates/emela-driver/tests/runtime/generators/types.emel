@@ -61,7 +61,7 @@ fn closure(out: use Yield[Int, String]) -> () uses {} {
 
 ## Inside a task.
 fn in_task(out: use Yield[Int, String]) -> () uses { Io } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     t = tasks.start(|| {
       s = out.yield(1)
       s.length()

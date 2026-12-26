@@ -44,7 +44,8 @@
 //!   variable passed is not live after the call, the pass moves its reference into the call, so the
 //!   runtime sees a count of 1 and updates the array in place (`[api.std.array]`); otherwise a
 //!   `dup` before the call leaves the count above 1 and the runtime copies. The other arguments of
-//!   `set` are borrowed.
+//!   `set` are borrowed. `$Array.store_unchecked` and `array_own`, which `opt::array_loops` makes
+//!   of an `Array.set` in a loop, consume their array as well.
 //!
 //! Where the pass puts `dup` and `drop`, from liveness (a backward analysis over the structured
 //! control, with a fixpoint at loops):
@@ -236,7 +237,7 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
     match v {
         Value::Const(_) | Value::FnRef(_) => {}
         Value::Builtin {
-            op: Builtin::ArraySet,
+            op: Builtin::ArraySet | Builtin::ArrayStoreUnchecked,
             args,
         } => {
             each(&args[..1], Mode::Consume, use_);
@@ -329,7 +330,9 @@ pub(crate) fn value_uses(m: &Module, f: &Function, v: &Value, use_: &mut dyn FnM
         Value::Handler { ops, .. } => ops.iter().for_each(|&x| one(x, Mode::Consume, use_)),
         Value::Runtime { op, args } => {
             let mode = match op {
-                RuntimeOp::DefectResume | RuntimeOp::ReleaseFailed => Mode::Consume,
+                RuntimeOp::DefectResume | RuntimeOp::ReleaseFailed | RuntimeOp::ArrayOwn => {
+                    Mode::Consume
+                }
                 _ => Mode::Borrow,
             };
             each(args, mode, use_);

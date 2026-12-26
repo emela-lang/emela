@@ -69,7 +69,7 @@ fn defects() -> () {
 
 fn interrupted() -> () uses { Async, Io } {
   with s = Semaphore(permits: 1), held = Queue[()](capacity: 2), never = Queue[()](capacity: 1) {
-    with f = Tasks {
+    with f = Tasks() {
       f.start(|| {
         with _held = s.Permits(n: 1) {
           # Two tasks wait for it.

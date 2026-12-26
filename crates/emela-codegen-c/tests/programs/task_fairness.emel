@@ -35,7 +35,7 @@ fn count(name: String, i: Int, n: Int, every: Int) -> Int uses { Tick, Io } {
 fn main() -> () uses { Async } {
   with Ticks {
     total = with d = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         a = tasks.start(|| count("a", 0, 40000, 2500))
         b = tasks.start(|| count("b", 0, 30000, 2500))
         c = tasks.start(|| count("c", 0, 5000, 1000))

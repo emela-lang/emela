@@ -95,7 +95,7 @@ fn main() {
       _ = dbg("#{a.name()} #{b.name()} #{write_side()}")
     }
     # An init that opens a handler member of Db by name opens that of the outer handler.
-    with p = Pool {
+    with p = Pool() {
       _ = dbg(p.who())
     }
   }

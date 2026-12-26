@@ -1,0 +1,8 @@
+exit: 0
+--- stdout
+--- stderr
+None
+Some(4.5)
+Some(0.0)
+Some(4.5)
+Some(3.0)

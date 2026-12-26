@@ -50,14 +50,14 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks, Outer {
-    total = with tasks = Tasks {
+  with Tasks(), Ticks, Outer {
+    total = with tasks = Tasks() {
       a = tasks.start(|| fetch(1, 60))
       b = tasks.start(|| fetch(2, 10))
       a.join() + b.join()
     }
     print("total #{total}")
-    with tasks = Tasks {
+    with tasks = Tasks() {
       outside = || print((use Name).name())
       with Inner {
         a = tasks.start(outside)
@@ -67,9 +67,9 @@ fn main() -> () uses { Async } {
         b.join()
       }
     }
-    with tasks = Tasks {
+    with tasks = Tasks() {
       a = tasks.start(
-        || with own = Tasks {
+        || with own = Tasks() {
           b = own.start(|| fetch(2, 10))
           print("child")
           b.join()
@@ -77,10 +77,10 @@ fn main() -> () uses { Async } {
       )
       print("joined #{a.join()}")
     }
-    r = with outer = Tasks {
+    r = with outer = Tasks() {
       late = outer.start(|| fetch(9, 50))
-      inner = with tasks = Tasks {
-        tasks.start(|| with own = Tasks { own.start(|| boom()).join() })
+      inner = with tasks = Tasks() {
+        tasks.start(|| with own = Tasks() { own.start(|| boom()).join() })
         spin(1000)
         0
       } escape { Boom -> -1 }
@@ -88,7 +88,7 @@ fn main() -> () uses { Async } {
       late.join()
     }
     print("outer #{r}")
-    floats = with tasks = Tasks {
+    floats = with tasks = Tasks() {
       x = tasks.start(|| 1.5)
       y = tasks.start(|| Int64.from_int(7))
       u = tasks.start(|| print("unit child"))

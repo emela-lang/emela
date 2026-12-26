@@ -3,7 +3,7 @@
 #
 # `with q = Queue(capacity: c)` makes an empty queue, and `q` is its capability:
 #
-#   with q = Queue(capacity: 100), tasks = Tasks {
+#   with q = Queue(capacity: 100), tasks = Tasks() {
 #     tasks.start(|| {
 #       jobs.each(|job| q.offer(job))
 #       q.close()

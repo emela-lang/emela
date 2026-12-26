@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
+use std::time::Instant;
 
 use emela_codegen_js::{
     Options, RUNTIME, RUNTIME_FILE, RuntimeMode, TEST_EVENT_PREFIX, TestEntry,
@@ -34,6 +35,7 @@ use crate::pipeline::{
     Backend, Checked, CoreSource, Frontend, NoJsBackend, Parsed, Runner, build_only_diagnostic,
     check,
 };
+use crate::profile::{Profiler, TestTime};
 use crate::project::Input;
 use crate::run::{
     Deadline, Output, exit_code, join_reader, read_to_end_on_thread, spawn_error, wait_child,
@@ -186,6 +188,11 @@ pub trait TestBackend<P> {
     fn runner(&self) -> Runner {
         Runner::Node
     }
+
+    /// The profiler to run the tests under (see [`Backend::profiler`]).
+    fn profiler(&self) -> Option<Profiler> {
+        None
+    }
 }
 
 impl<P> TestBackend<P> for NoJsBackend {
@@ -330,15 +337,33 @@ pub fn test<F: Frontend, B: TestBackend<F::Program>>(
             (wasmtime, command)
         }
     };
+    let profiler = backend.profiler();
+    if let Some(Err(diagnostic)) = profiler.as_ref().map(Profiler::check) {
+        analysis.diagnostics.push(diagnostic);
+        return (analysis, None);
+    }
     let mut display = report::Display::new(options.reporter, options.color, out);
-    match run_tests(&program, command, &selected, options.output, &mut display) {
-        Ok((results, stderr)) => {
+    let ran = run_tests(
+        &program,
+        command,
+        &selected,
+        options.output,
+        profiler,
+        &mut display,
+    );
+    match ran {
+        Ok((results, stderr, profile)) => {
             let report = TestReport {
                 results,
                 filtered_out,
                 stderr,
+                profile: profile.as_ref().and_then(|p| p.as_ref().ok()).cloned(),
             };
             display.finish(&report);
+            if let Some(Err(diagnostic)) = profile {
+                analysis.diagnostics.push(diagnostic);
+                return (analysis, None);
+            }
             (analysis, Some(report))
         }
         Err(diagnostic) => {
@@ -408,6 +433,9 @@ fn prepare<P, B: TestBackend<P>>(
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 enum Event {
+    /// The first test starts. Only a profiling build writes it (`[cmd.profile]`), so that the
+    /// time of the first test does not include the start of the process.
+    Start,
     Result {
         name: String,
         outcome: Outcome,
@@ -431,14 +459,17 @@ enum Outcome {
 
 /// Runs the tests with `command` (node on the entry module, or the test executable; `program`
 /// names it in diagnostics), passing results to `display` as they are collected, with the stdout
-/// lines that are not result lines.
+/// lines that are not result lines. With `profiler`, the tests run under it, and the last value is
+/// the summary of the profile or why there is none.
+#[allow(clippy::type_complexity)]
 fn run_tests(
     program: &Path,
     mut command: Command,
     selected: &[String],
     output: Output,
+    profiler: Option<Profiler>,
     display: &mut report::Display,
-) -> Result<(Vec<TestResult>, Vec<u8>), Diagnostic> {
+) -> Result<(Vec<TestResult>, Vec<u8>, Option<Result<String, Diagnostic>>), Diagnostic> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -448,6 +479,7 @@ fn run_tests(
         });
     let deadline = Deadline::start();
     let mut child = command.spawn().map_err(|err| spawn_error(program, &err))?;
+    let session = profiler.map(|p| p.attach(child.id()));
     // Read stderr on another thread so a full pipe cannot stall node.
     let stderr = child.stderr.take().map(read_to_end_on_thread);
     // Read stdout on another thread too, so a deadline can stop a child that writes nothing.
@@ -458,7 +490,7 @@ fn run_tests(
             let mut line = Vec::new();
             match stdout.read_until(b'\n', &mut line) {
                 Ok(0) | Err(_) => break,
-                Ok(_) if send_line.send(line).is_err() => break,
+                Ok(_) if send_line.send((line, Instant::now())).is_err() => break,
                 Ok(_) => {}
             }
         }
@@ -466,9 +498,11 @@ fn run_tests(
 
     display.start(selected);
     let mut results = Vec::new();
+    let mut times = Vec::new();
+    let mut test_start = Instant::now();
     let mut finished = false;
     loop {
-        let line = match deadline {
+        let (line, at_time) = match deadline {
             None => match lines.recv() {
                 Ok(line) => line,
                 Err(_) => break,
@@ -519,13 +553,20 @@ fn run_tests(
                     location,
                 };
                 display.result(&result);
+                times.push(TestTime {
+                    name: result.name.clone(),
+                    elapsed: at_time.saturating_duration_since(test_start),
+                });
+                test_start = at_time;
                 results.push(result);
             }
+            Some(Event::Start) => test_start = at_time,
             Some(Event::Done) => finished = true,
             None => display.output(line),
         }
     }
     let status = wait_child(&mut child, deadline).map_err(|err| spawn_error(program, &err))?;
+    let ended = Instant::now();
     let stderr = join_reader(stderr);
     if !finished || results.len() < selected.len() {
         // node exited midway (`process.exit` from an external function, or an output error). The
@@ -541,8 +582,13 @@ fn run_tests(
                 location: None,
             };
             display.result(&result);
+            times.push(TestTime {
+                name: result.name.clone(),
+                elapsed: ended.saturating_duration_since(test_start),
+            });
             results.push(result);
         }
     }
-    Ok((results, stderr))
+    let profile = session.map(|s| s.finish(Some(&times)));
+    Ok((results, stderr, profile))
 }

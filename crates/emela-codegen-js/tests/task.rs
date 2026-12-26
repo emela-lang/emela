@@ -393,7 +393,7 @@ impl Kit {
         fail(ctor(self.oops, vec![]))
     }
 
-    /// `with s = Tasks { body }`: the run-time scope of a group.
+    /// `with s = Tasks() { body }`: the run-time scope of a group.
     fn scope(&self, s: Local, fails: bool, body: Expr) -> Expr {
         self.group(false, s, fails, body)
     }

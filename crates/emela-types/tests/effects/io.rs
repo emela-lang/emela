@@ -158,7 +158,7 @@ fn named() -> Int uses {{}} {{
 }}
 
 fn layered() -> Int uses {{}} {{
-  with Live {{
+  with Live() {{
     dice <- Dice
     dice.roll()
   }}
@@ -485,7 +485,7 @@ fn enough() -> () uses {{ Spawn[{{}}, {{ Async }}] }} {{
 }}
 
 fn grouped() -> () uses {{}} {{
-  with g = Tasks {{
+  with g = Tasks() {{
     _ = g.start(|| roll())
   }}
 }}

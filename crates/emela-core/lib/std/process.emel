@@ -5,7 +5,7 @@
 # Use them through effect aliases (`args <- Args`, then `args.get(0)`, `stdin.read_line()` and
 # `stdout.print("? ")`), and
 # provide them with `with SystemArgs, SystemStdin, SystemStdout { ... }`, or with
-# `with Process { ... }`. The external functions of the System handlers need a process, so they
+# `with Process() { ... }`. The external functions of the System handlers need a process, so they
 # are declared with `uses { ProcessHost }` and the handlers require ProcessHost (`[effect.host]`).
 #
 # The host gives the arguments as a count and an element at an index: a List cannot cross the
@@ -284,16 +284,16 @@ fn append_stderr(text: String) -> () uses { State[StderrText] } {
 ## Platform and the System handlers that need a process: the arguments, the standard streams, the
 ## environment variables, the file system and TCP. Requires Async, Io and ProcessHost
 ## (`[effect.host]`), which `main`, tests and `Http.serve` are given. A program that uses none of these writes
-## `with Platform { ... }` instead.
+## `with Platform() { ... }` instead.
 pub layer Process {
-  Platform
+  Platform()
   SystemArgs
   SystemStdin
   SystemStdout
   SystemStderr
   SystemEnv
   SystemFileSystem
-  SystemTcp
+  SystemTcp()
 }
 
 # ---- ExitCode ----

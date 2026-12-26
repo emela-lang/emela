@@ -4,7 +4,7 @@ import Std.Console.{Console}
 import Std.Process.{Args, Process}
 
 fn main() {
-  with Process {
+  with Process() {
     a = use Args
     (use Console).print_line("#{a.list()} #{a.get(0)} #{a.get(-1)}")
   }

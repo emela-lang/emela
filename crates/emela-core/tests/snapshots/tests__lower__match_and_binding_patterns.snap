@@ -560,19 +560,23 @@ fn Std.Map.to_list_onto[A, B](m%0: Std.Map.Map[A, B], acc%1: List[(A, B)]) -> Li
 
 fn Std.Bytes.compare_from(a%0: Bytes, b%1: Bytes, i%2: Int) -> Prelude.Ordering {
   loop(a%3: Bytes = a%0, b%4: Bytes = b%1, i%5: Int = i%2) {
-    match (@Std.Bytes.get(a%3, i%5), @Std.Bytes.get(b%4, i%5)) {
-      (Option.Some(x%6), Option.Some(y%7)) -> if (x%6 <[Int] y%7) {
-        Prelude.Ordering.Less
-      } else {
-        if (x%6 >[Int] y%7) {
-          Prelude.Ordering.Greater
+    match @Std.Bytes.get(a%3, i%5) {
+      Option.Some(x%6) -> match @Std.Bytes.get(b%4, i%5) {
+        Option.Some(y%7) -> if (x%6 <[Int] y%7) {
+          Prelude.Ordering.Less
         } else {
-          recur(a%3, b%4, (i%5 +[Int] 1))
+          if (x%6 >[Int] y%7) {
+            Prelude.Ordering.Greater
+          } else {
+            recur(a%3, b%4, (i%5 +[Int] 1))
+          }
         }
+        Option.None -> Prelude.Ordering.Greater
       }
-      (Option.Some(_), Option.None) -> Prelude.Ordering.Greater
-      (Option.None, Option.Some(_)) -> Prelude.Ordering.Less
-      (Option.None, Option.None) -> Prelude.Ordering.Equal
+      Option.None -> match @Std.Bytes.get(b%4, i%5) {
+        Option.Some(_) -> Prelude.Ordering.Less
+        Option.None -> Prelude.Ordering.Equal
+      }
     }
   }
 }

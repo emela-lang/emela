@@ -76,7 +76,7 @@ fn ticks(out: use Yield[Int, ()]) -> () uses { Clock, Io } {
 
 fn grouped(out: use Yield[Int, ()]) -> () uses { Clock, Async, Io } {
   c <- Clock
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = tasks.start(|| {
       c.sleep(5)
       10

@@ -54,6 +54,7 @@ fn mid(files: &[(&str, &str)], roots: Roots) -> Module {
 fn sra(records: bool) -> Options {
     Options {
         rules: LirRules {
+            array_loops: false,
             sra: true,
             sra_records: records,
             devirt: false,

@@ -29,8 +29,8 @@ fn work(xs: List[Int]) -> Int {
 }
 
 fn main() {
-  with Outer {
-    with Inner {
+  with Outer() {
+    with Inner() {
       print("inner #{(use Pool).get()}")
     }
     work([1, 2, 3])

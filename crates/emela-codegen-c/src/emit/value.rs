@@ -257,6 +257,12 @@ impl Emitter<'_> {
                     RuntimeOp::ReleaseRaised => call("em_release_raised", &a[..1]),
                     RuntimeOp::Release => unreachable!("releases end before the Heap IR"),
                     RuntimeOp::Point => call("em_point", [""; 0]),
+                    RuntimeOp::ArrayOwn => call("em_array_own", &a[..1]),
+                    RuntimeOp::ArrayNew => {
+                        let desc = self.array_of(dst.map(|d| f.vars[d].ty));
+                        let count = call("em_range_size", &a[..2]);
+                        call("em_array_new", [count, desc])
+                    }
                 };
                 Self::assign(cx, dst, &e);
             }

@@ -396,9 +396,10 @@ fn compile_probe(cc: &Path, args: &[String]) -> Option<String> {
     let result = (|| {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(dir.join(PROBE_FILE), cc_probe()).map_err(|e| e.to_string())?;
-        let output = crate::backend::c::cc_invocation(cc, args, &dir, &[PathBuf::from(PROBE_FILE)])
-            .output()
-            .map_err(|e| e.to_string())?;
+        let output =
+            crate::backend::c::cc_invocation(cc, &[], args, &dir, &[PathBuf::from(PROBE_FILE)])
+                .output()
+                .map_err(|e| e.to_string())?;
         if output.status.success() {
             return Ok(());
         }

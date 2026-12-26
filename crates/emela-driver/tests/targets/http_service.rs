@@ -103,7 +103,7 @@ handler Noted: Note {
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response fails Teapot {
-  with SystemConsole, SystemClock, Noted {
+  with SystemConsole, SystemClock, Noted() {
     (use Note).note("#{request.method} #{request.url}")
     (request.method, Request.segments(request)) match {
       (Get, ["echo", ..rest]) -> Response.new(
@@ -490,7 +490,7 @@ fn route(request: Request) -> Response { Response.new(200, request.url) } # 補
 
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
-  with Platform { route(request) }
+  with Platform() { route(request) }
 }
 "##;
     let client = r##"import Std.Http.{Http, TestServer, TestHttp}

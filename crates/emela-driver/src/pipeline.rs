@@ -20,6 +20,7 @@ use crate::ide::nav::{NavTarget, RenameError};
 use crate::ide::signature::SignatureInfo;
 use crate::ide::tokens::SemanticToken;
 use crate::output::{BuildOutput, write_output};
+use crate::profile::Profiler;
 use crate::project::{ENTRY_FILE, Input, PROJECT_FILE, TEST_DIR};
 use crate::run::{
     Output, ProgramCommand, RunOutput, native_command, node_command, wasmtime_command,
@@ -319,6 +320,12 @@ pub trait Backend<P> {
     /// How what [`Backend::finish`] returned runs.
     fn runner(&self) -> Runner {
         Runner::Node
+    }
+
+    /// The profiler to run what [`Backend::finish`] returned under (`[cmd.profile]`), if any. Only
+    /// for [`Runner::Native`].
+    fn profiler(&self) -> Option<Profiler> {
+        None
     }
 }
 
@@ -737,7 +744,13 @@ pub fn run<F: Frontend, B: Backend<F::Program>>(
             };
             node_command(&options.js_host, &script, &options.args)
         }),
-        Runner::Native => Ok(native_command(&entry, &options.args)),
+        Runner::Native => {
+            let command = native_command(&entry, &options.args);
+            match backend.profiler() {
+                Some(profiler) => profiler.check().map(|()| command.with_profiler(profiler)),
+                None => Ok(command),
+            }
+        }
         Runner::Wasmtime if server => wasmtime_serve_command(&entry, &options.args),
         Runner::Wasmtime => wasmtime_command(&entry, &options.args),
         Runner::BuildOnly => unreachable!("build-only backends return before generating a command"),

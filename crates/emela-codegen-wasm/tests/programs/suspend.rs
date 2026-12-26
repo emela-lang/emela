@@ -136,10 +136,10 @@ fn waits() -> Int uses { Wait, Name, Io } {
 }
 
 fn main() {
-  with Now, Res {
+  with Now, Res() {
     dbg("now #{waits()}")
   }
-  with Res {
+  with Res() {
     with Ignores {
       dbg("never #{waits()}")
     }
@@ -188,7 +188,7 @@ handler Res: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Res {
+  with Res() {
     with Queue[Int](capacity: 1), Ignores {
       dbg("never #{(use Wait).wait()}")
     }
@@ -272,7 +272,7 @@ effect Middle {
 
 handler Middles: Middle {
   fn middle() {
-    with ResMiddle {
+    with ResMiddle() {
       (use Inner).inner()
     }
   }
@@ -284,7 +284,7 @@ effect Outer {
 
 handler Outers: Outer {
   fn outer() {
-    with ResOuter {
+    with ResOuter() {
       (use Middle).middle()
     }
   }
@@ -349,7 +349,7 @@ effect Outer {
 
 handler Outers: Outer {
   fn outer() {
-    with Boom {
+    with Boom() {
       (use Wait).wait()
     }
   }
@@ -470,7 +470,7 @@ handler Res: Name {
         ""
     };
     let work = if with_release {
-        format!("  with Res {{\n{body}    v{last}\n  }}")
+        format!("  with Res() {{\n{body}    v{last}\n  }}")
     } else {
         format!("{body}  v{last}")
     };

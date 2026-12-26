@@ -2,7 +2,7 @@
 # `[lib.layers]`).
 #
 # Use it as `clock <- Clock` and `clock.now()` and provide it with `with SystemClock { ... }`, or with
-# `with Platform { ... }` from `Std.Platform`.
+# `with Platform() { ... }` from `Std.Platform`.
 #
 # Clock has a suspend fn, so every function that uses Clock may suspend, even one that only calls
 # `now` (the marks follow R).

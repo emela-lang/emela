@@ -5,7 +5,7 @@ expression: "render(&analysis.diagnostics, &analysis.sources, false)"
 error[E4303]: the release of handler `Tasks` may suspend, but operation `run` is not a `suspend fn`
     ╭─[ main.emel:15:18 ]
     │
- 15 │     with tasks = Tasks {
+ 15 │     with tasks = Tasks() {
     │                  ──┬──  
     │                    ╰──── 
 ────╯

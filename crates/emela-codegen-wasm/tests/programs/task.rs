@@ -24,14 +24,14 @@ import Std.Task.{Task, Tasks}
 fn fetch(n: Int) -> Int { n * 10 }
 
 fn main() -> () uses { Async } {
-  total = with s = Tasks {
+  total = with s = Tasks() {
     a = s.start(|| fetch(1))
     b = s.start(|| fetch(2))
     a.join() + b.join()
   }
   dbg(total)
   dbg(
-    with tasks = Tasks {
+    with tasks = Tasks() {
       x = tasks.start(|| 1.5)
       y = tasks.start(|| Int64.from_int(7))
       u = tasks.start(|| dbg("unit child"))
@@ -58,7 +58,7 @@ fn scope_interrupts_children_left_at_the_end() {
 import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  v = with tasks = Tasks {
+  v = with tasks = Tasks() {
     h = tasks.start(|| dbg("child starts"))
     dbg("body returns")
     2
@@ -85,12 +85,12 @@ fn nested_scopes_close_inside_out() {
 import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  r = with outer = Tasks {
+  r = with outer = Tasks() {
     late = outer.start(|| {
       dbg("late")
       9
     })
-    inner = with tasks = Tasks {
+    inner = with tasks = Tasks() {
       a = tasks.start(|| {
         dbg("inner a")
         1
@@ -123,7 +123,7 @@ fn many_fibers_join_in_order() {
 import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  total = with tasks = Tasks {
+  total = with tasks = Tasks() {
     hs = List.map(List.range(0, 200), |i| tasks.start(|| i + 1))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -151,7 +151,7 @@ import Std.Queue.{Queue, QueueClosed}
 fn main() -> () uses { Async } {
   with d = Queue(capacity: 1) {
     with names = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         a = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1)
         b = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 2)
         dbg(d.try_take())
@@ -211,9 +211,9 @@ fn spin(n: Int) -> () uses { Tick } {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    with tasks = Tasks {
-      with stop = Tasks {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
+      with stop = Tasks() {
         stop.start(|| {
           spin(100000)
           dbg("not reached")
@@ -282,9 +282,9 @@ handler SlowRes: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    with tasks = Tasks {
-      tasks.start(|| with SlowRes { spin(100000) })
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
+      tasks.start(|| with SlowRes() { spin(100000) })
       spin(1500)
       dbg("interrupting")
     }
@@ -355,14 +355,14 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     caught = Exit.attempt(|| {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           spin(1000)
           fail Boom
         })
-        tasks.start(|| with Res { spin(100000) })
+        tasks.start(|| with Res() { spin(100000) })
         spin(100000)
         ()
       }
@@ -430,12 +430,12 @@ fn spin(n: Int) -> () uses { Tick } {
 
 fn once() -> String uses { Async, Tick, Io } {
   caught = Exit.attempt(|| {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
         spin(1000)
         fail Boom
       })
-      tasks.start(|| with Res { spin(100000) })
+      tasks.start(|| with Res() { spin(100000) })
       spin(100000)
       ()
     }
@@ -447,7 +447,7 @@ fn once() -> String uses { Async, Tick, Io } {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     dbg(once())
     dbg(once())
   }
@@ -507,8 +507,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    with tasks = Tasks {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
       tasks.start(|| {
         Exit.attempt(|| spin(100000)) match {
           Success(_) -> dbg("attempt success")
@@ -569,8 +569,8 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    r = with tasks = Tasks {
+  with Tasks(), Ticks {
+    r = with tasks = Tasks() {
       tasks.start(|| {
         spin(1000)
         fail Boom
@@ -624,9 +624,9 @@ fn step(n: Int, tag: String) -> Int uses { Tick, Io } {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     total = with d = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         a = tasks.start(|| step(3000, "a"))
         b = tasks.start(|| step(2000, "b"))
         tasks.start(|| {
@@ -665,7 +665,7 @@ fn defects_do_not_trap() {
 import Std.Task.{Task, Tasks}
 
 fn main() -> () uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| panic("child defect"))
     h.join()
     ()
@@ -682,7 +682,7 @@ import Std.Queue.{Queue, QueueClosed}
 
 fn main() -> () uses { Async } {
   with d = Queue[Int](capacity: 1) {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| d.take() escape { QueueClosed -> panic("closed") })
       panic("body defect")
     }

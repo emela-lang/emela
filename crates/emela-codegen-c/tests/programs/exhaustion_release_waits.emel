@@ -56,7 +56,7 @@ fn show(name: String, f: fn() -> Int uses { Io }) -> () uses { Io } {
 
 ## The release of one task gives what that of the other waits for.
 fn answered() -> Int uses { Io } {
-  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Takes("a", r) { take(d) })
     tasks.start(|| with Gives("b", r, 5) { take(d) })
     take(d)
@@ -65,7 +65,7 @@ fn answered() -> Int uses { Io } {
 
 ## More than once: each release waits for the next one.
 fn chain() -> Int uses { Io } {
-  with d = Queue[Int](1), r = Queue[Int](1), s = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), r = Queue[Int](1), s = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Takes("a", r) { take(d) })
     tasks.start(|| with Gives("b", r, 5) { with Takes("b", s) { take(d) } })
     tasks.start(|| with Gives("c", s, 6) { take(d) })
@@ -84,7 +84,7 @@ handler Asks(q: use Queue[Int]): Mark {
   init(q: use Queue[Int]) { Self(q:) }
   fn mark() { () }
   release {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       t = tasks.start(|| take(self.q))
       tasks.start(|| self.q.try_offer(3))
       say("asked #{t.join()}")
@@ -101,7 +101,7 @@ fn cut_off() -> Int uses { Io } {
 
 ## Two that wait again after one was answered.
 fn cut_later() -> Int uses { Io } {
-  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Says("a"), Takes("a", d) { with Takes("a", r) { take(d) } })
     tasks.start(|| with Says("b"), Takes("b", d) { with Gives("b", r, 5) { take(d) } })
     take(d)
@@ -110,7 +110,7 @@ fn cut_later() -> Int uses { Io } {
 
 ## The body waits in a release when the with is found exhausted, and the tasks wait outside one.
 fn body_in_release() -> Int uses { Io } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Says("a") { take(d) })
     tasks.start(|| with Says("b") { take(d) })
     with Takes("body", d) { 1 }
@@ -119,7 +119,7 @@ fn body_in_release() -> Int uses { Io } {
 
 ## A task waits in a release, and the body does not.
 fn task_in_release() -> Int uses { Io } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Takes("a", d) { 1 })
     tasks.start(|| with Says("b") { take(d) })
     with Says("body") { take(d) }
@@ -128,7 +128,7 @@ fn task_in_release() -> Int uses { Io } {
 
 ## The body in a release could be answered by the release of a task.
 fn answered_by_task() -> Int uses { Io } {
-  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), r = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Gives("a", r, 8) { take(d) })
     with Takes("body", r) { 1 }
   }

@@ -74,7 +74,7 @@ fn main() {
 
 fn run() -> () uses { Ask, Io } {
   show("in a release", || with Asks("a") { 1 })
-  show("a release that fails", || with Breaks { 2 })
+  show("a release that fails", || with Breaks() { 2 })
   show(
     "a release after a defect of the host",
     || with Asks("b") {
@@ -84,7 +84,7 @@ fn run() -> () uses { Ask, Io } {
   )
   show(
     "a task in a release",
-    || with tasks = Tasks {
+    || with tasks = Tasks() {
       a = tasks.start(|| with Asks("c") { 4 })
       b = tasks.start(
         || Exit.attempt(|| ask_other()) match {
@@ -100,7 +100,7 @@ fn run() -> () uses { Ask, Io } {
   )
   show(
     "others go on waiting",
-    || with q = Queue[Int](1), tasks = Tasks {
+    || with q = Queue[Int](1), tasks = Tasks() {
       t = tasks.start(|| take(q))
       with Asks("d") { () }
       q.try_offer(6)

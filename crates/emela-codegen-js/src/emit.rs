@@ -19,6 +19,7 @@ mod builtins;
 mod effects;
 mod errors;
 mod fiber;
+mod floats;
 mod suspend;
 
 use errors::FailTarget;
@@ -48,6 +49,9 @@ pub(crate) struct Emitter<'m> {
     next_label: u32,
     used: BTreeSet<&'static str>,
     loops: Vec<LoopCtx>,
+    /// The Float variables, of the loops of the function being emitted, that are held as numbers
+    /// (see [`floats`]).
+    held_as_numbers: BTreeSet<Local>,
     /// Enums whose show functions are to be emitted. Emitted ones stay (up to `shows_done`).
     shows: Vec<EnumId>,
     shows_done: usize,
@@ -80,6 +84,7 @@ pub(crate) fn emit_module(
         next_label: 0,
         used: BTreeSet::new(),
         loops: Vec::new(),
+        held_as_numbers: BTreeSet::new(),
         shows: Vec::new(),
         shows_done: 0,
         show_params: None,
@@ -153,6 +158,8 @@ pub(crate) fn emit_module(
         ));
         e.indent += 1;
         e.generator = f.suspends;
+        e.held_as_numbers.clear();
+        floats::held_as_numbers(m, &f.body, &mut e.held_as_numbers);
         e.stmt(&f.body, &Dest::Return);
         e.generator = false;
         e.indent -= 1;
@@ -920,7 +927,15 @@ impl Emitter<'_> {
                     let decls: Vec<String> = cells
                         .iter()
                         .zip(&vs)
-                        .map(|(c, v)| format!("{c} = {v}"))
+                        .zip(vars.iter().zip(inits))
+                        .map(|((c, v), (var, init))| {
+                            // Unary plus: see `floats`.
+                            if self.held_as_numbers.contains(var) && !floats::is_number(init) {
+                                format!("{c} = +{v}")
+                            } else {
+                                format!("{c} = {v}")
+                            }
+                        })
                         .collect();
                     self.line(&format!("let {};", decls.join(", ")));
                 }

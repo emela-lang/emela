@@ -282,17 +282,21 @@ impl Bytes: Ord {
 }
 
 fn compare_from(a: Bytes, b: Bytes, i: Int) -> Ordering {
-  (get(a, i), get(b, i)) match {
-    (Some(x), Some(y)) -> if x < y {
-      Less
-    } else if x > y {
-      Greater
-    } else {
-      compare_from(a, b, i + 1)
+  get(a, i) match {
+    Some(x) -> get(b, i) match {
+      Some(y) -> if x < y {
+        Less
+      } else if x > y {
+        Greater
+      } else {
+        compare_from(a, b, i + 1)
+      }
+      None -> Greater
     }
-    (Some(_), None) -> Greater
-    (None, Some(_)) -> Less
-    (None, None)    -> Equal
+    None -> get(b, i) match {
+      Some(_) -> Less
+      None    -> Equal
+    }
   }
 }
 

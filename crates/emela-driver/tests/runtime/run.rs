@@ -638,7 +638,7 @@ import Std.Semaphore.{Semaphore}
 import Std.Task.{Tasks}
 
 fn main() {
-  with tasks = Tasks, queue = Queue[Int](1), permits = Semaphore(1) {
+  with tasks = Tasks(), queue = Queue[Int](1), permits = Semaphore(1) {
     task = tasks.start(|| 1)
     dbg(task)
     dbg(Some([task]))
@@ -670,7 +670,7 @@ pure fn print(s: String) -> ()
 
 @export(js, "twice")
 fn twice(name: String, ms: Int) -> Int {
-  with SystemClock, tasks = Tasks {
+  with SystemClock, tasks = Tasks() {
     slept = tasks.start(|| {
       (use Clock).sleep(ms)
       print("#{name} slept")

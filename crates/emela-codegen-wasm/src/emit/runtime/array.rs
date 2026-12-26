@@ -28,6 +28,11 @@ pub(super) const FUNCS: &[Sig] = &[
         &[ValType::I32, ValType::I32],
         &[ValType::I32],
     ),
+    (
+        "array_fill",
+        &[ValType::I64, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
     ("array_new", &[ValType::I64, ValType::I32], &[ValType::I32]),
     (
         "array_to_list",
@@ -68,6 +73,11 @@ pub(super) const FUNCS: &[Sig] = &[
         &[ValType::I32],
     ),
     (
+        "array_fill_agg",
+        &[ValType::I32, ValType::I32, ValType::I32],
+        &[ValType::I32],
+    ),
+    (
         "array_to_list_agg",
         &[ValType::I32, ValType::I32, ValType::I32],
         &[ValType::I32],
@@ -103,6 +113,7 @@ pub(super) const FUNCS: &[Sig] = &[
 pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
         "array_from_list" => i32s(5),          // n, p, a, at, refs
+        "array_fill" => i32s(4),               // out, at, end, size
         "array_new" => i32s(2),                // n, out
         "array_to_list" => i32s(3),            // head, i, cell
         "array_get" => i32s(1),                // cell
@@ -111,6 +122,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "array_slice" => i32s(2),              // n, from
         "array_concat" => i32s(7),             // total, p, out, at, part, i, refs
         "array_from_list_agg" => i32s(4),      // n, p, a, at
+        "array_fill_agg" => i32s(4),           // out, at, end, size
         "array_to_list_agg" => i32s(4),        // head, i, cell, box
         "array_get_agg" => i32s(2),            // cell, box
         "array_set_agg" => i32s(5),            // n, out, shown, msg, size
@@ -123,6 +135,7 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
 pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bool {
     match name {
         "array_from_list" => array_from_list(b, ins),
+        "array_fill" => array_fill(b, ins, false),
         "array_new" => array_new(b, ins),
         "array_to_list" => array_to_list(b, ins),
         "array_get" => array_get(b, ins),
@@ -131,6 +144,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "array_slice" => array_slice(b, ins),
         "array_concat" => array_concat(b, ins),
         "array_from_list_agg" => array_from_list_agg(b, ins),
+        "array_fill_agg" => array_fill(b, ins, true),
         "array_to_list_agg" => array_to_list_agg(b, ins),
         "array_get_agg" => array_get_agg(b, ins),
         "array_set_agg" => array_set_agg(b, ins),
@@ -290,6 +304,85 @@ fn array_from_list(b: &Builder, ins: &mut InstructionSink) {
     ins.end();
     ins.end();
     ins.local_get(A);
+}
+
+/// `array_fill(value, count, desc)`: `count` copies of the word `value`, or none if `count` is
+/// negative. In `array_fill_agg` (`agg`), `value` is a box and each element is a copy of its
+/// slots.
+fn array_fill(b: &Builder, ins: &mut InstructionSink, agg: bool) {
+    const COUNT: u32 = 1;
+    const OUT: u32 = 3;
+    const AT: u32 = 4;
+    const END: u32 = 5;
+    const SIZE: u32 = 6;
+    ins.local_get(COUNT);
+    ins.i32_const(0);
+    ins.local_get(COUNT);
+    ins.i32_const(0);
+    ins.i32_gt_s();
+    ins.select();
+    ins.local_tee(COUNT);
+    ins.i64_extend_i32_u();
+    ins.local_get(2);
+    ins.call(rt(b, "array_new"));
+    ins.local_set(OUT);
+    elem_bytes(ins, OUT);
+    ins.local_set(SIZE);
+    // `at` and `end` are addresses.
+    ins.local_get(OUT);
+    ins.i32_const((HDR + 8) as i32);
+    ins.i32_add();
+    ins.local_tee(AT);
+    ins.local_get(COUNT);
+    ins.local_get(SIZE);
+    ins.i32_mul();
+    ins.i32_add();
+    ins.local_set(END);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(AT);
+    ins.local_get(END);
+    ins.i32_eq();
+    ins.br_if(1);
+    ins.local_get(AT);
+    ins.local_get(0);
+    if agg {
+        ins.i32_const(HDR as i32);
+        ins.i32_add();
+        ins.local_get(SIZE);
+        ins.memory_copy(0, 0);
+    } else {
+        ins.i64_store(mem(0, 8));
+    }
+    ins.local_get(AT);
+    ins.local_get(SIZE);
+    ins.i32_add();
+    ins.local_set(AT);
+    ins.br(0);
+    ins.end();
+    ins.end();
+    if !agg {
+        // The array owns a reference in each element.
+        elems_are_refs(ins, OUT);
+        ins.if_(BlockType::Empty);
+        ins.block(BlockType::Empty);
+        ins.loop_(BlockType::Empty);
+        ins.local_get(COUNT);
+        ins.i32_eqz();
+        ins.br_if(1);
+        ins.local_get(0);
+        ins.i32_wrap_i64();
+        ins.call(rt(b, "dup"));
+        ins.local_get(COUNT);
+        ins.i32_const(1);
+        ins.i32_sub();
+        ins.local_set(COUNT);
+        ins.br(0);
+        ins.end();
+        ins.end();
+        ins.end();
+    }
+    ins.local_get(OUT);
 }
 
 /// The largest element count an array can hold in 8-byte slots: the length slot plus the

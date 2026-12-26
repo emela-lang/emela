@@ -91,7 +91,7 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with Res {
+        with Res() {
           print("body #{(use Name).name()}")
           panic("inside")
         }
@@ -101,8 +101,8 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with Res {
-          with BadRes { boom() }
+        with Res() {
+          with BadRes() { boom() }
         }
       }),
     ),
@@ -110,7 +110,7 @@ fn main() -> () uses { Async } {
   print(
     show(
       Exit.attempt(|| {
-        with BadRes { panic("first") }
+        with BadRes() { panic("first") }
       }),
     ),
   )
@@ -179,7 +179,7 @@ fn main() -> () uses { Async } {
       print(
         show(
           Exit.attempt(|| {
-            with Res {
+            with Res() {
               nap(10)
               print("woke #{(use Name).name()}")
               panic("after sleep")
@@ -190,14 +190,14 @@ fn main() -> () uses { Async } {
       print(
         show(
           Exit.attempt(|| {
-            with Res {
+            with Res() {
               inner = Exit.attempt(|| {
                 nap(5)
                 fail NotFound(id: 4)
               })
               print("inner #{show(inner)}")
               nap(5)
-              with BadRes { 1 }
+              with BadRes() { 1 }
             }
           }),
         ),

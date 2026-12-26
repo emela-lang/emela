@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/task.rs
-expression: "render(r#\"\nimport Std.Task.{Spawn, Task, Tasks}\nimport Std.Console.{Console, SystemConsole}\n\nerror Boom\n\nfn boom() -> Int fails Boom { fail Boom }\n\nfn main() {\n  with SystemConsole, tasks = Tasks {\n    tasks.start(|| {\n      tasks.start(|| (use Console).print_line(\"x\"))\n      ()\n    })\n    ()\n  }\n}\n\nfn through_capability() -> () fails Boom uses { Async } {\n  with tasks = Tasks {\n    tasks.start(|| {\n      tasks.start(|| boom())\n      ()\n    })\n    ()\n  }\n}\n\nfn spawn_tree(depth: Int) -> () uses { Tasks[Boom, {}] } {\n  if depth > 0 {\n    tasks <- Tasks\n    tasks.start(|| {\n      spawn_tree(depth - 1)\n      boom()\n    })\n    ()\n  } else {\n    ()\n  }\n}\n\nfn recursive() {\n  with Tasks { spawn_tree(3) }\n}\n\nfn bound_group_by_name() {\n  with tasks = Tasks { spawn_tree(3) }\n}\n\nfn joins_sibling() -> Int {\n  with tasks = Tasks {\n    a = tasks.start(|| 1)\n    tasks.start(|| a.join()).join()\n  }\n}\n\nfn by_name() -> Int uses { Console } {\n  with Tasks {\n    t <- Tasks\n    t.start(|| {\n      u <- Tasks\n      u.start(|| {\n        (use Console).print_line(\"x\")\n        1\n      }).join()\n    }).join()\n  }\n}\n\nfn two(c: Bool) -> Int {\n  with outer = Tasks {\n    with inner = Tasks {\n      which = if c { outer } else { inner }\n      which.start(|| which.start(|| 1).join()).join()\n    }\n  }\n}\n\nfn background() -> () {\n  with bg = Task.Background(on_failure: |_| ()) {\n    bg.start(|| bg.start(|| ()))\n  }\n}\n\nfn background_by_name() -> () {\n  with Task.Background(on_failure: |_| ()) {\n    s <- Spawn\n    s.start(|| (use Spawn).start(|| ()))\n  }\n}\n\nfn group_outside() -> Int {\n  with outer = Tasks {\n    with inner = Tasks { inner.start(|| outer.start(|| 1).join()).join() }\n  }\n}\n\nfn name_outside() -> Int {\n  with Tasks {\n    with inner = Tasks { inner.start(|| (use Tasks).start(|| 1).join()).join() }\n  }\n}\n\"#)"
+expression: "render(r#\"\nimport Std.Task.{Spawn, Task, Tasks}\nimport Std.Console.{Console, SystemConsole}\n\nerror Boom\n\nfn boom() -> Int fails Boom { fail Boom }\n\nfn main() {\n  with SystemConsole, tasks = Tasks() {\n    tasks.start(|| {\n      tasks.start(|| (use Console).print_line(\"x\"))\n      ()\n    })\n    ()\n  }\n}\n\nfn through_capability() -> () fails Boom uses { Async } {\n  with tasks = Tasks() {\n    tasks.start(|| {\n      tasks.start(|| boom())\n      ()\n    })\n    ()\n  }\n}\n\nfn spawn_tree(depth: Int) -> () uses { Tasks[Boom, {}] } {\n  if depth > 0 {\n    tasks <- Tasks\n    tasks.start(|| {\n      spawn_tree(depth - 1)\n      boom()\n    })\n    ()\n  } else {\n    ()\n  }\n}\n\nfn recursive() {\n  with Tasks() { spawn_tree(3) }\n}\n\nfn bound_group_by_name() {\n  with tasks = Tasks() { spawn_tree(3) }\n}\n\nfn joins_sibling() -> Int {\n  with tasks = Tasks() {\n    a = tasks.start(|| 1)\n    tasks.start(|| a.join()).join()\n  }\n}\n\nfn by_name() -> Int uses { Console } {\n  with Tasks() {\n    t <- Tasks\n    t.start(|| {\n      u <- Tasks\n      u.start(|| {\n        (use Console).print_line(\"x\")\n        1\n      }).join()\n    }).join()\n  }\n}\n\nfn two(c: Bool) -> Int {\n  with outer = Tasks() {\n    with inner = Tasks() {\n      which = if c { outer } else { inner }\n      which.start(|| which.start(|| 1).join()).join()\n    }\n  }\n}\n\nfn background() -> () {\n  with bg = Task.Background(on_failure: |_| ()) {\n    bg.start(|| bg.start(|| ()))\n  }\n}\n\nfn background_by_name() -> () {\n  with Task.Background(on_failure: |_| ()) {\n    s <- Spawn\n    s.start(|| (use Spawn).start(|| ()))\n  }\n}\n\nfn group_outside() -> Int {\n  with outer = Tasks() {\n    with inner = Tasks() { inner.start(|| outer.start(|| 1).join()).join() }\n  }\n}\n\nfn name_outside() -> Int {\n  with Tasks() {\n    with inner = Tasks() { inner.start(|| (use Tasks).start(|| 1).join()).join() }\n  }\n}\n\"#)"
 ---
 boom: fn() -> Int fails Boom
 main: fn() -> () uses { Io }
@@ -38,7 +38,7 @@ name_outside: fn() -> Int
 `|| {
       tasks.start(|| boom())
       ()
-    }` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 364..369 }) }
+    }` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 366..371 }) }
 `{
   if depth > 0 {
     tasks <- Tasks
@@ -51,9 +51,9 @@ name_outside: fn() -> Int
     ()
   }
 }` effect set mismatch: expected `uses {}`, found `uses { Tasks[Boom, {}] }`
-`|| a.join()` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 811..816 }) }
-`Tasks` CapabilityLeak { cap: "Tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 934..939 }) }
-`{ inner }` CapabilityLeak { cap: "inner", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1160..1165 }) }
-`|| which.start(|| 1).join()` CapabilityLeak { cap: "outer", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1135..1140 }) }
-`|| bg.start(|| ())` CapabilityLeak { cap: "bg", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1315..1330 }) }
-`Task.Background` CapabilityLeak { cap: "Spawn", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1432..1447 }) }
+`|| a.join()` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 819..824 }) }
+`Tasks` CapabilityLeak { cap: "Tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 944..949 }) }
+`{ inner }` CapabilityLeak { cap: "inner", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1174..1179 }) }
+`|| which.start(|| 1).join()` CapabilityLeak { cap: "outer", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1147..1152 }) }
+`|| bg.start(|| ())` CapabilityLeak { cap: "bg", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1331..1346 }) }
+`Task.Background` CapabilityLeak { cap: "Spawn", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 1448..1463 }) }

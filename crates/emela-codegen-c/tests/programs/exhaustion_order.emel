@@ -28,7 +28,7 @@ fn count(name: String, i: Int) -> Int uses { Tick, Io } {
 }
 
 fn main() -> () fails QueueClosed uses { Async, Io } {
-  with Ticks, q = Queue[Int](capacity: 1), d = Queue[Int](capacity: 1), group = Tasks {
+  with Ticks, q = Queue[Int](capacity: 1), d = Queue[Int](capacity: 1), group = Tasks() {
     a = group.start(|| count("a", 0))
     b = group.start(|| count("b", 0))
     print("started")

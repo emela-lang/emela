@@ -84,6 +84,7 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(BUF);
     ins.local_get(LEN);
     ins.memory_copy(0, 0);
+    drop_raw(b, ins, BUF);
     ins.local_get(S);
     ins.local_set(BUF);
     ins.local_get(CAP);
@@ -174,12 +175,14 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(p.err as i32);
     ins.i32_load(mem(0, 4));
     ins.if_(BlockType::Empty);
+    drop_raw(b, ins, BUF);
     ins.i32_const(0);
     ins.return_();
     ins.end();
     ins.local_get(BUF);
     ins.local_get(LEN);
     ins.call(str_from_raw);
+    drop_raw(b, ins, BUF);
 }
 
 /// `fs_write_all(fd, text, append)`: writes or appends `text`, setting `err` on failure.

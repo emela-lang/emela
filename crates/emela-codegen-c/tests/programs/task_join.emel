@@ -10,11 +10,11 @@ import Std.Task.{Task, Tasks, join}
 pure fn print(s: String) -> ()
 
 fn forms(n: Int) -> Int uses {} {
-  with first = Tasks {
+  with first = Tasks() {
     a = first.start(|| n)
-    with second = Tasks {
+    with second = Tasks() {
       b = second.start(|| join(a) + 1)
-      with third = Tasks {
+      with third = Tasks() {
         c = third.start(|| b |> join)
         Task.join(a)
           + [a, b, c].map(join).fold(0, |x, y| x + y)
@@ -25,7 +25,7 @@ fn forms(n: Int) -> Int uses {} {
 }
 
 fn waiting(n: Int) -> Int uses { Clock } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = tasks.start(|| {
       clock <- Clock
       clock.sleep(1)

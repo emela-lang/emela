@@ -21,9 +21,9 @@ fn slow(n: Int) -> Int uses { Nap } {
 }
 
 fn sum(a: Int, b: Int) -> Int uses { Nap } {
-  with outer = Tasks {
+  with outer = Tasks() {
     x = outer.start(|| slow(a))
-    with tasks = Tasks {
+    with tasks = Tasks() {
       y = tasks.start(|| x.join() + slow(b))
       y.join()
     }
@@ -31,7 +31,7 @@ fn sum(a: Int, b: Int) -> Int uses { Nap } {
 }
 
 fn stuck() -> Int uses { Nap } {
-  with q = Queue[Int](capacity: 1), tasks = Tasks {
+  with q = Queue[Int](capacity: 1), tasks = Tasks() {
     tasks.start(|| slow(1) + q.take() escape { QueueClosed -> 0 }).join()
   }
 }

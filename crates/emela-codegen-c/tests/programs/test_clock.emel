@@ -22,7 +22,7 @@ fn nap(name: String, ms: Int) -> () uses { State[Instant], Io } {
 
 # Two tasks that each open TestClock: each with runs to its end, one after the other.
 fn apart() -> () uses { State[Instant], Io } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     x = tasks.start(|| nap("a", 10))
     y = tasks.start(|| nap("b", 5))
     x.join()
@@ -32,7 +32,7 @@ fn apart() -> () uses { State[Instant], Io } {
 
 # Two tasks on one TestClock: they sleep at the same time.
 fn together() -> () uses { State[Instant], Io } {
-  with clock = TestClock, tasks = Tasks {
+  with clock = TestClock, tasks = Tasks() {
     x = tasks.start(|| {
       clock.sleep(10)
       dbg("c #{now()}")
@@ -50,7 +50,7 @@ fn together() -> () uses { State[Instant], Io } {
 
 # A wait inside of what the sleeper gives is not exhausted.
 fn given() -> () uses { State[Instant], Io } {
-  with clock = TestClock, q = Queue(capacity: 1), tasks = Tasks {
+  with clock = TestClock, q = Queue(capacity: 1), tasks = Tasks() {
     tasks.start(|| {
       clock.sleep(7)
       q.offer(1) escape { QueueClosed -> () }
@@ -63,7 +63,7 @@ fn given() -> () uses { State[Instant], Io } {
 
 # The same where the function may suspend.
 fn mixed() -> () uses { Async, Io, State[Instant] } {
-  with wall = SystemClock, tasks = Tasks {
+  with wall = SystemClock, tasks = Tasks() {
     x = tasks.start(|| {
       wall.sleep(1)
       nap("f", 10)

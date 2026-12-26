@@ -26,7 +26,7 @@ fn check() -> () {
 # withs have run and its output is written.
 fn main() -> ExitCode {
   check()
-  with Res {
+  with Res() {
     print("body #{(use Name).name()}")
     dbg("to stderr")
     Process.exit_code(3)

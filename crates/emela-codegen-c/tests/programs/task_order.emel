@@ -37,14 +37,14 @@ fn show(name: String, f: fn() -> Int fails Boom uses { Clock, Io }) -> () uses {
 }
 
 ## Lets the tasks run up to where they wait.
-fn turn() -> () { with t = Tasks { t.start(|| ()).join() } }
+fn turn() -> () { with t = Tasks() { t.start(|| ()).join() } }
 
 fn closing() -> Int uses { Io } {
-  with q = Queue[Int](1), tasks = Tasks {
+  with q = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| waits("a", q))
     tasks.start(|| waits("b", q))
     tasks.start(|| waits("c", q))
-    with never = Queue[Int](1), t = Tasks {
+    with never = Queue[Int](1), t = Tasks() {
       t.start(|| never.try_offer(1)).join()
       1
     }
@@ -52,7 +52,7 @@ fn closing() -> Int uses { Io } {
 }
 
 fn sibling_fails() -> Int fails Boom uses { Clock, Io } {
-  with q = Queue[Int](1), tasks = Tasks {
+  with q = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| waits("a", q))
     tasks.start(|| {
       c <- Clock
@@ -86,7 +86,7 @@ fn background() -> Int uses { Clock, Io } {
 }
 
 fn queue_close() -> Int uses { Io } {
-  with q = Queue[Int](1), tasks = Tasks {
+  with q = Queue[Int](1), tasks = Tasks() {
     ts = [1, 2, 3].map(
       |n| tasks.start(|| {
         x = take(q)
@@ -103,9 +103,9 @@ fn queue_close() -> Int uses { Io } {
 }
 
 fn joins() -> Int uses { Io } {
-  with q = Queue[Int](1), outer = Tasks {
+  with q = Queue[Int](1), outer = Tasks() {
     t = outer.start(|| take(q))
-    with tasks = Tasks {
+    with tasks = Tasks() {
       ts = [1, 2, 3].map(
         |n| tasks.start(|| {
           x = t.join()
@@ -120,7 +120,7 @@ fn joins() -> Int uses { Io } {
 }
 
 fn started() -> Int uses { Io } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = tasks.start(|| say("first"))
     b = tasks.start(|| say("second"))
     say("starter goes on")
@@ -132,7 +132,7 @@ fn started() -> Int uses { Io } {
 
 ## A started task and a woken one: in the order in which they became able to run.
 fn mixed() -> Int uses { Io } {
-  with q = Queue[Int](1), tasks = Tasks {
+  with q = Queue[Int](1), tasks = Tasks() {
     a = tasks.start(|| {
       take(q)
       say("woken")

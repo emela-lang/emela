@@ -292,6 +292,117 @@ fn main() {
     assert_eq!(stats.array_get_match, 0, "{stats:?}");
 }
 
+/// The two shapes on `Bytes.get` become the internal `BytesGetOr`, and no `Bytes.get` is left.
+#[test]
+fn reads_of_a_byte_are_fused() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Bytes.{Bytes}
+
+fn total(b: Bytes, i: Int, acc: Int) -> Int {
+  Bytes.get(b, i) match {
+    Some(x) -> total(b, i + 1, acc + x)
+    None -> acc
+  }
+}
+
+fn any(b: Bytes, i: Int) -> Bool {
+  Bytes.get(b, i) match {
+    None -> False
+    Some(_) -> True
+  }
+}
+
+fn at(b: Bytes, i: Int) -> Int {
+  Bytes.get(b, i) |> Option.or(0)
+}
+
+fn main() {
+  b = Bytes.encode_utf8(\"ab\")
+  dbg((total(b, 0, 0), any(b, 1), at(b, 2)))
+}
+",
+    )];
+    let (m, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.bytes_get_match, 2, "{stats:?}");
+    assert_eq!(stats.bytes_option_or, 1, "{stats:?}");
+    let ir = dump(&m);
+    assert!(ir.contains("@$Bytes.get_or(b%0, i%1, -1)"), "{ir}");
+    assert!(ir.contains("@$Bytes.get_or(b%0, i%1, 0)"), "{ir}");
+    assert!(!ir.contains("@Std.Bytes.get("), "{ir}");
+}
+
+/// A guard, a literal pattern, a read that a name holds and a user's `or` are not the shapes that
+/// the laws match, so they keep the `Option`. So does a `match` that chooses between a function
+/// that may fail and one that does not: the other order of the arms would give it another type.
+#[test]
+fn other_reads_of_a_byte_are_not_fused() {
+    let files = [(
+        "main.emel",
+        "\
+import Std.Bytes.{Bytes}
+
+fn guarded(b: Bytes) -> Int {
+  Bytes.get(b, 0) match {
+    Some(x) where x > 1 -> x
+    Some(_) -> 1
+    None -> 0
+  }
+}
+
+fn literal(b: Bytes) -> Int {
+  Bytes.get(b, 0) match {
+    Some(97) -> 1
+    _ -> 0
+  }
+}
+
+fn bound(b: Bytes) -> Int {
+  x = Bytes.get(b, 0)
+  x match {
+    Some(y) -> y
+    None -> 0
+  }
+}
+
+fn or(opt: Option[Int], default: Int) -> Int {
+  opt match {
+    Some(x) -> x
+    None -> default
+  }
+}
+
+error Bad
+
+fn bad() -> Int fails Bad {
+  fail Bad
+}
+
+fn good() -> Int {
+  1
+}
+
+fn chosen(b: Bytes) -> Int fails Bad {
+  f = Bytes.get(b, 0) match {
+    Some(_) -> bad
+    None -> good
+  }
+  f()
+}
+
+fn main() {
+  b = Bytes.encode_utf8(\"ab\")
+  dbg((guarded(b), literal(b), bound(b), or(Bytes.get(b, 0), 2)))
+  dbg(chosen(b) escape { Bad -> 3 })
+}
+",
+    )];
+    let (_, stats) = lower_files_with_stats(&files, true);
+    assert_eq!(stats.bytes_get_match, 0, "{stats:?}");
+    assert_eq!(stats.bytes_option_or, 0, "{stats:?}");
+}
+
 /// `Array.from_list(List.map(List.range(lo, hi), f))` becomes the internal `ArrayMapRange`, whose
 /// type arguments are the element type and the type of `f`. A boundary range (negative `lo`, and
 /// `hi` not above `lo`) and an element type that is not `Int` are fused all the same.

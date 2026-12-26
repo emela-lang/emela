@@ -157,7 +157,7 @@ fn beta_let(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
         && m.locals[last].ty == TypeId::EVIDENCE
         && matches!(arg, Expr::Var(_) | Expr::Lit(_))
     {
-        replace_var(&mut expanded, last, arg);
+        subst::replace(&mut expanded, last, arg, &mut 0);
         params.pop();
         args.pop();
     }
@@ -181,16 +181,6 @@ fn beta_let(m: &Module, e: &mut Expr, stats: &mut RuleStats) {
     );
     *e = *body;
     stats.applied += 1;
-}
-
-/// Replaces every read of `var` in `e` by `value`, a variable or a literal. Locals are unique in a
-/// module, so no binder inside `e` can capture `value`.
-fn replace_var(e: &mut Expr, var: Local, value: &Expr) {
-    if matches!(e, Expr::Var(v) if *v == var) {
-        *e = value.clone();
-        return;
-    }
-    crate::tail::for_each_child_mut(e, &mut |c| replace_var(c, var, value));
 }
 
 /// Whether the `let` at `e` has the shape of β and its expansion is safe and within budget.

@@ -16,7 +16,7 @@ fn stop_here(q: use Queue[Int], what: String) -> () uses { Io } {
 
 fn taken() -> () uses { Async, Io } {
   with q = Queue[Int](capacity: 1), never = Queue[Int](capacity: 1) {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
         n = q.take() escape { QueueClosed -> 0 }
         dbg("took #{n}")
@@ -32,7 +32,7 @@ fn taken() -> () uses { Async, Io } {
 fn offered() -> () uses { Async, Io } {
   with q = Queue[Int](capacity: 1), never = Queue[Int](capacity: 1) {
     q.try_offer(1)
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
         q.offer(2) escape { QueueClosed -> say("closed") }
         dbg("offered")
@@ -47,7 +47,7 @@ fn offered() -> () uses { Async, Io } {
 
 fn permitted() -> () uses { Async, Io } {
   with s = Semaphore(permits: 1), never = Queue[Int](capacity: 1) {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       with s.Permits(1) {
         tasks.start(|| {
           with s.Permits(1) {

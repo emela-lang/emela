@@ -4,7 +4,7 @@
 //! a loop, or change the counter that a loop walks, so their contracts name the loop they apply to
 //! and the evaluations they move instead of an equation between expressions.
 //!
-//! The module has two implemented transformations:
+//! The module has three implemented transformations:
 //!
 //! - **Unswitching**: an `if` inside a loop whose condition is invariant is lifted around the loop,
 //!   so the test runs once. [`unswitch`] performs it for the bounds test that
@@ -16,6 +16,9 @@
 //!   itself is removed, and the loop body reads its init instead. [`invariant_vars`] performs it
 //!   for every loop, the ones loopification builds and the ones the fusion laws build; its
 //!   contract is in [`invariant`].
+//! - **Split variables**: a loop variable that is an `Option` of numbers becomes a flag and the
+//!   numbers, and the `Option` is made when the loop ends. [`split_vars`] performs it; its contract
+//!   is in [`split`].
 //!
 //! Two transformations are reserved for later work:
 //!
@@ -75,8 +78,10 @@ use crate::ir::{BinOp, Expr, Lit, Local, Module, OpTy};
 use crate::opt::{PassStats, each_body};
 
 mod invariant;
+mod split;
 
 pub(in crate::opt) use invariant::invariant_vars;
+pub(in crate::opt) use split::split_vars;
 
 /// The largest loop body the pass unswitches, in expressions. The body is copied once, so the
 /// budget keeps a function from doubling its size for a test that is cheap next to it. It fits
@@ -275,7 +280,7 @@ fn outside(index: &Expr, bound: &FxHashSet<Local>) -> bool {
 }
 
 /// The `(index, array)` of the bounds test `(i >= 0) && (i < Array.size(a))`.
-fn in_range(cond: &Expr) -> Option<(Expr, Local)> {
+pub(in crate::opt) fn in_range(cond: &Expr) -> Option<(Expr, Local)> {
     let Expr::Binary {
         op: BinOp::And,
         ty: OpTy::Bool,

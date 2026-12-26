@@ -71,7 +71,7 @@ fn show[A](exit: Exit[A, Boom]) -> () {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     # The release waits for the tasks without interrupting them; the value is the body's.
     v = with bg = Task.Background(on_failure: report) {
       bg.start(|| work("a", 30))
@@ -117,7 +117,7 @@ fn main() -> () uses { Async } {
     # The with is interrupted from outside while its release waits: the interruption is passed on
     # to the tasks, which unwind (on_failure is not called for them), and the release ends after.
     show(Exit.attempt(|| {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           with bg = Task.Background(on_failure: report) {
             bg.start(|| {
@@ -136,7 +136,7 @@ fn main() -> () uses { Async } {
     }))
     # Interrupted while the body runs: the tasks are interrupted too.
     show(Exit.attempt(|| {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           with bg = Task.Background(on_failure: report) {
             bg.start(|| {

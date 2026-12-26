@@ -55,16 +55,16 @@ handler SlowRes: Name {
 ## unwinds and runs its releases from the inside, and main gets the defect.
 fn main() -> () uses { Async } {
   with d = Queue[()](capacity: 1) {
-    with Tasks, Ticks, Res {
-      with tasks = Tasks {
+    with Tasks(), Ticks, Res() {
+      with tasks = Tasks() {
         tasks.start(|| {
-          with SlowRes {
+          with SlowRes() {
             d.take() escape { QueueClosed -> panic("closed") }
             print("never")
           }
         })
         tasks.start(|| {
-          with Res {
+          with Res() {
             spin(20)
             print("child waits")
             d.take() escape { QueueClosed -> panic("closed") }

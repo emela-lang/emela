@@ -67,9 +67,9 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    r = with tasks = Tasks {
-      tasks.start(|| with Res { spin(1000) })
+  with Tasks(), Ticks {
+    r = with tasks = Tasks() {
+      tasks.start(|| with Res() { spin(1000) })
       tasks.start(|| {
         spin(10)
         boom()
@@ -79,8 +79,8 @@ fn main() -> () uses { Async } {
       1
     } escape { Boom -> -1 }
     print("group #{r}")
-    v = with tasks = Tasks {
-      tasks.start(|| with Res { spin(1000) })
+    v = with tasks = Tasks() {
+      tasks.start(|| with Res() { spin(1000) })
       spin(10)
       2
     }
@@ -89,16 +89,16 @@ fn main() -> () uses { Async } {
     print(show(Exit.attempt(|| panic("bad"))))
     print(show(Exit.attempt(|| fetch(1, 1))))
     # To stop one task, start it in a group of its own and end the with of that group.
-    with tasks = Tasks {
-      with stoppable = Tasks {
-        stoppable.start(|| with Res { spin(1000) })
+    with tasks = Tasks() {
+      with stoppable = Tasks() {
+        stoppable.start(|| with Res() { spin(1000) })
         spin(10)
         print("stopping")
       }
       ok = tasks.start(|| 7)
       print("join #{show(Exit.attempt(|| ok.join()))}")
     }
-    raised = with tasks = Tasks {
+    raised = with tasks = Tasks() {
       Exit.attempt(|| boom()) match {
         Success(v) -> v
         Failure(c) -> Cause.raise(c)
@@ -106,7 +106,7 @@ fn main() -> () uses { Async } {
     } escape { Boom -> -2 }
     print("raise #{raised}")
     e = Exit.attempt(|| {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           spin(5)
           fail NotFound(id: 1)
@@ -125,12 +125,12 @@ fn main() -> () uses { Async } {
     })
     print(show(e))
     d = Exit.attempt(|| {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           spin(5)
           panic("first")
         })
-        tasks.start(|| with Res { spin(1000) })
+        tasks.start(|| with Res() { spin(1000) })
         tasks.start(|| {
           spin(10)
           fail NotFound(id: 2)
@@ -141,9 +141,9 @@ fn main() -> () uses { Async } {
     })
     print(show(d))
     # A task waiting on a Queue that no one fills is interrupted when its group ends.
-    with dd = Queue[Int](capacity: 1), tasks = Tasks {
+    with dd = Queue[Int](capacity: 1), tasks = Tasks() {
       tasks.start(|| {
-        with Res { dd.take() escape { QueueClosed -> panic("closed") } }
+        with Res() { dd.take() escape { QueueClosed -> panic("closed") } }
       })
       spin(10)
       print("leaving the waiter")

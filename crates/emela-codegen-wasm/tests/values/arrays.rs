@@ -52,6 +52,14 @@ fn main() {
   dbg(Array.concat([Array.slice(b, 2, 3)]))
   dbg(Array.concat([Array.slice(b, 0, 1), Array.empty(), Array.slice(b, 2, 3)]))
 
+  # A count known only at run time, so that the compiler makes none of these arrays.
+  one = dbg(1)
+  dbg(Array.repeat(Point(x: one, y: 2), one + 2))
+  dbg(Array.repeat(Point(x: one, y: 2), one - 2))
+  dbg(Array.repeat((one, Point(x: 3, y: 4)), one + 1))
+  dbg(Array.repeat(Named(name: "r", n: one), one + 1))
+  dbg(Array.repeat(0.5, one + 1))
+
   m = make(0, 4)
   dbg(m)
   dbg(bump(m, 0, Array.size(m)))

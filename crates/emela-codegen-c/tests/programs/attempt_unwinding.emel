@@ -58,11 +58,11 @@ fn show[A, E](e: Exit[A, E]) -> String {
 
 fn main() -> () uses { Async } {
   with Queue[Int](capacity: 1), Parked {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
-        with Loud {
+        with Loud() {
           r = Exit.attempt(|| {
-            with Res {
+            with Res() {
               n = (use Wait).wait()
               print("not resumed #{n}")
             }

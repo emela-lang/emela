@@ -255,7 +255,7 @@ fn provided() -> Int {
 }
 
 fn layered() -> Int {
-  with Fresh {
+  with Fresh() {
     q <- Queue[String]
     q.size()
   }

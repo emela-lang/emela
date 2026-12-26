@@ -35,7 +35,7 @@ fn fetch(n: Int, ticks: Int) -> Int uses { Tick, Io } {
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     xs = Task.all([|| fetch(1, 60), || fetch(2, 10)])
     print("all #{xs}")
     w = Task.race([|| fetch(3, 200), || fetch(4, 10)])

@@ -169,7 +169,7 @@ fn respond(request: Request) -> String {
 }
 
 fn profile() {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     user = tasks.start(|| fetch_user(1))
     orders = tasks.start(|| fetch_orders(1))
     Profile(user: user.join(), orders: orders.join())
@@ -193,7 +193,7 @@ fn pairs() {
 }
 
 fn signal() -> Int uses { Async } {
-  with ready = Queue(capacity: 1), tasks = Tasks {
+  with ready = Queue(capacity: 1), tasks = Tasks() {
     tasks.start(|| ready.try_offer(1))
     n = ready.take() escape { QueueClosed -> panic("closed") }
     peek = ready.try_take()
@@ -252,7 +252,7 @@ fn counted(s: use Semaphore) {
 }
 
 fn run(jobs: List[Job]) {
-  with q = Queue(capacity: 100), tasks = Tasks {
+  with q = Queue(capacity: 100), tasks = Tasks() {
     tasks.start(|| {
       jobs.each(|job| q.offer(job))
       q.close()
@@ -291,7 +291,7 @@ fn spec_semaphore(sql: String) {
 }
 
 fn spec_queue(job: Job) {
-  with jobs = Queue(capacity: 100), tasks = Tasks {
+  with jobs = Queue(capacity: 100), tasks = Tasks() {
     tasks.start(|| jobs.offer(job))
     next = jobs.take()
     next
@@ -338,7 +338,7 @@ fn declared() -> Task[Int] uses { Tasks[Bust, {}] } {
 }
 
 fn both_helpers() -> Int uses { Log, Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = spawn_boom(tasks)
     crawl(tasks, "a")
     a.join()
@@ -428,7 +428,7 @@ handler PostgresUsers: Users {
 }
 
 fn main() {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -438,7 +438,7 @@ fn main() {
 
 fn fixed() -> () uses { Async } {
   with PostgresUsers {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| (use Users).find(1))
       ()
     }
@@ -446,14 +446,14 @@ fn fixed() -> () uses { Async } {
 }
 
 fn same_with() -> () uses { Async } {
-  with PostgresUsers, tasks = Tasks {
+  with PostgresUsers, tasks = Tasks() {
     tasks.start(|| (use Users).find(1))
     ()
   }
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -462,14 +462,14 @@ fn declared() -> () uses { Async } {
 }
 
 fn body_itself() -> () uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     (use Users).find(1)
     ()
   }
 }
 
 fn test_started() {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     tasks.start(|| (use Users).find(1))
     ()
   }
@@ -491,21 +491,21 @@ import Std.Queue.{Queue}
 import Std.Semaphore.{Semaphore}
 
 fn before() -> () uses { Async } {
-  with d = Queue[Int](capacity: 1), tasks = Tasks {
+  with d = Queue[Int](capacity: 1), tasks = Tasks() {
     tasks.start(|| d.try_offer(1))
     ()
   }
 }
 
 fn after() -> () uses { Async } {
-  with tasks = Tasks, d = Queue[Int](capacity: 1) {
+  with tasks = Tasks(), d = Queue[Int](capacity: 1) {
     tasks.start(|| d.try_offer(1))
     ()
   }
 }
 
 fn inside() -> () uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     with d = Queue[Int](capacity: 1) {
       tasks.start(|| d.try_offer(1))
       ()
@@ -514,21 +514,21 @@ fn inside() -> () uses { Async } {
 }
 
 fn handle() -> () uses { Async } {
-  t = with tasks = Tasks {
+  t = with tasks = Tasks() {
     tasks.start(|| 1)
   }
   ()
 }
 
 fn optional() -> () uses { Async } {
-  t = with tasks = Tasks {
+  t = with tasks = Tasks() {
     Some(tasks.start(|| 1))
   }
   ()
 }
 
 fn joined() -> Int uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     tasks.start(|| 1).join()
   }
 }
@@ -610,7 +610,7 @@ error Boom
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() {
-  with SystemConsole, tasks = Tasks {
+  with SystemConsole, tasks = Tasks() {
     tasks.start(|| {
       tasks.start(|| (use Console).print_line("x"))
       ()
@@ -620,7 +620,7 @@ fn main() {
 }
 
 fn through_capability() -> () fails Boom uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     tasks.start(|| {
       tasks.start(|| boom())
       ()
@@ -643,22 +643,22 @@ fn spawn_tree(depth: Int) -> () uses { Tasks[Boom, {}] } {
 }
 
 fn recursive() {
-  with Tasks { spawn_tree(3) }
+  with Tasks() { spawn_tree(3) }
 }
 
 fn bound_group_by_name() {
-  with tasks = Tasks { spawn_tree(3) }
+  with tasks = Tasks() { spawn_tree(3) }
 }
 
 fn joins_sibling() -> Int {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = tasks.start(|| 1)
     tasks.start(|| a.join()).join()
   }
 }
 
 fn by_name() -> Int uses { Console } {
-  with Tasks {
+  with Tasks() {
     t <- Tasks
     t.start(|| {
       u <- Tasks
@@ -671,8 +671,8 @@ fn by_name() -> Int uses { Console } {
 }
 
 fn two(c: Bool) -> Int {
-  with outer = Tasks {
-    with inner = Tasks {
+  with outer = Tasks() {
+    with inner = Tasks() {
       which = if c { outer } else { inner }
       which.start(|| which.start(|| 1).join()).join()
     }
@@ -693,14 +693,14 @@ fn background_by_name() -> () {
 }
 
 fn group_outside() -> Int {
-  with outer = Tasks {
-    with inner = Tasks { inner.start(|| outer.start(|| 1).join()).join() }
+  with outer = Tasks() {
+    with inner = Tasks() { inner.start(|| outer.start(|| 1).join()).join() }
   }
 }
 
 fn name_outside() -> Int {
-  with Tasks {
-    with inner = Tasks { inner.start(|| (use Tasks).start(|| 1).join()).join() }
+  with Tasks() {
+    with inner = Tasks() { inner.start(|| (use Tasks).start(|| 1).join()).join() }
   }
 }
 "#
@@ -723,11 +723,11 @@ fn boom() -> Int fails Boom { fail Boom }
 fn bust() -> Int fails Bust { fail Bust }
 
 fn nested() {
-  with outer = Tasks {
+  with outer = Tasks() {
     outer.start(|| boom())
-    inner = with tasks = Tasks {
+    inner = with tasks = Tasks() {
       tasks.start(|| {
-        with own = Tasks { own.start(|| bust()).join() }
+        with own = Tasks() { own.start(|| bust()).join() }
         ()
       })
       outer.start(|| boom())
@@ -886,9 +886,9 @@ fn wait_for(t: Task[Int]) { t.join() + 1 }
 fn wait_all(ts: List[Task[Int]]) { ts.map(|t| t.join()) }
 
 fn immediate(n: Int) -> Int uses {} {
-  with first = Tasks {
+  with first = Tasks() {
     a = first.start(|| n)
-    with tasks = Tasks {
+    with tasks = Tasks() {
       b = tasks.start(|| a.join() + 1)
       wait_for(a) + b.join()
     }
@@ -896,7 +896,7 @@ fn immediate(n: Int) -> Int uses {} {
 }
 
 fn fails() -> Int fails Boom uses { Log } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     t = tasks.start(|| {
       log <- Log
       log.info("x")
@@ -907,9 +907,9 @@ fn fails() -> Int fails Boom uses { Log } {
 }
 
 fn nested() -> Int uses {} {
-  with outer = Tasks {
+  with outer = Tasks() {
     a = outer.start(|| 1)
-    with inner = Tasks {
+    with inner = Tasks() {
       b = inner.start(|| a.join())
       a.join() + b.join()
     }
@@ -943,9 +943,9 @@ fn each(ts: List[Task[Int]]) { ts.map(join) }
 fn each_qualified(ts: List[Task[Int]]) { ts.map(Task.join) }
 
 fn closed(n: Int) -> Int uses {} {
-  with first = Tasks {
+  with first = Tasks() {
     a = first.start(|| n)
-    with tasks = Tasks {
+    with tasks = Tasks() {
       b = tasks.start(|| join(a) + 1)
       Task.join(a) + [a, b].map(join).fold(0, |x, y| x + y)
     }
@@ -990,7 +990,7 @@ fn by_task(t: Task[Int]) { with ByTask(task: t) { use_it() } }
 fn by_queue(q: use Queue[Int]) { with ByQueue(queue: q) { use_it() } }
 
 fn closed() -> Int uses {} {
-  with q = Queue(capacity: 1), tasks = Tasks {
+  with q = Queue(capacity: 1), tasks = Tasks() {
     t = tasks.start(|| 1)
     q.try_offer(1)
     by_task(t) + by_queue(q)
@@ -1028,7 +1028,7 @@ handler Many(tasks: List[Task[Int]]): Total {
 }
 
 handler InPlace: Total {
-  fn total() { with tasks = Tasks { tasks.start(|| 1).join() } }
+  fn total() { with tasks = Tasks() { tasks.start(|| 1).join() } }
 }
 
 fn through(tasks: use Tasks[{}, {}]) {
@@ -1037,7 +1037,7 @@ fn through(tasks: use Tasks[{}, {}]) {
 }
 
 fn leaves() {
-  with tasks = Tasks { tasks.start(|| 1) }
+  with tasks = Tasks() { tasks.start(|| 1) }
 }
 
 fn polls(q: use Queue[Int]) { q.poll() }

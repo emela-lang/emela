@@ -32,7 +32,7 @@ fn main() {
     late = Task.timeout(100, || fetch(8, 1000))
     console.print_line("timeout: #{late}")
     # A failing task interrupts its siblings, and the error reaches the with.
-    failed = with tasks = Tasks {
+    failed = with tasks = Tasks() {
       ok = tasks.start(|| fetch(9, 1000))
       bad = tasks.start(|| fetch(-1, 100))
       "#{ok.join()} #{bad.join()}"

@@ -40,9 +40,9 @@ fn main() -> () uses { Async, Io } {
 }
 
 fn run() -> () uses { Clock, Io } {
-  with q = Queue(capacity: 1), first = Tasks {
+  with q = Queue(capacity: 1), first = Tasks() {
     t = first.start(|| q.take() escape { QueueClosed -> 0 })
-    with tasks = Tasks {
+    with tasks = Tasks() {
       late = tasks.start(|| {
         t.join()
         q.try_offer(100)

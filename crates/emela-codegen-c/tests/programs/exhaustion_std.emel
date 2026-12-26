@@ -18,7 +18,7 @@ fn show[E](name: String, exit: Exit[Int, E]) -> () {
 
 ## The tasks wait outside the with of `race`, so the with around it is the one exhausted.
 fn race() -> Int fails QueueClosed uses { Async, Io } {
-  with a = Queue[Int](capacity: 1), group = Tasks {
+  with a = Queue[Int](capacity: 1), group = Tasks() {
     _ = group.start(|| Task.race([|| a.take()]))
     Task.race([|| a.take(), || a.take()])
   }
@@ -27,7 +27,7 @@ fn race() -> Int fails QueueClosed uses { Async, Io } {
 ## Waits for what no one gives: its with is exhausted, though it runs beside other tasks.
 fn idle() -> Int uses { Async, Io } {
   with d = Queue[Int](capacity: 1) {
-    n = with Tasks { 1 }
+    n = with Tasks() { 1 }
     n + d.take() escape { QueueClosed -> panic("closed") }
   }
 }
@@ -46,7 +46,7 @@ fn both() -> Int uses { Async, Io } {
 
 ## Two groups in one with: a task of `b` waits for one of `a`, and the with lists the tasks of both.
 fn nested() -> Int uses { Async, Io } {
-  with d = Queue[Int](capacity: 1), a = Tasks, b = Tasks {
+  with d = Queue[Int](capacity: 1), a = Tasks(), b = Tasks() {
     t = a.start(|| d.take() escape { QueueClosed -> panic("closed") })
     b.start(|| t.join()).join()
   }

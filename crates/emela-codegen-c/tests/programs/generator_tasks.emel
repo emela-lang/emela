@@ -34,11 +34,11 @@ fn main() -> () uses { Async, Io } {
 
 fn run() -> () uses { Clock, Io } {
   # A task joins one of the group outside its own, and opens a group of its own.
-  with outer = Tasks {
+  with outer = Tasks() {
     a = outer.start(|| slow("a", 20))
-    with tasks = Tasks {
+    with tasks = Tasks() {
       b = tasks.start(|| "#{a.join()}b")
-      c = tasks.start(|| with own = Tasks { own.start(|| slow("c", 1)).join() })
+      c = tasks.start(|| with own = Tasks() { own.start(|| slow("c", 1)).join() })
       print("#{List.append(join_all(tasks, [b, c]), join_all(outer, [a]))}")
     }
   }
@@ -51,7 +51,7 @@ fn run() -> () uses { Clock, Io } {
   r = Task.race([|| slow("late", 2000), || broken()]) escape { Boom -> "boom" }
   print("race #{r}")
   # `close` as a stop signal: the worker looks at each step.
-  with stop = Queue(capacity: 1), tasks = Tasks {
+  with stop = Queue(capacity: 1), tasks = Tasks() {
     stop.try_offer("")
     print("#{stop.try_take()} #{stop.try_take()} #{stop.is_closed()}")
     worker = tasks.start(|| steps(stop, 0))

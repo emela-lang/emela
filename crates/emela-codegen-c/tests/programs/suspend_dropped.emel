@@ -38,10 +38,10 @@ fn waits() -> Int uses { Wait, Name, Io } {
 }
 
 fn main() {
-  with Now, Res {
+  with Now, Res() {
     print("now #{waits()}")
   }
-  with Res {
+  with Res() {
     with Ignores {
       print("never #{waits()}")
     }

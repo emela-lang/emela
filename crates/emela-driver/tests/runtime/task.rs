@@ -115,6 +115,7 @@ fn run_main_on(name: &str, main: &str, target: Target) -> (i32, String, String) 
         code,
         stdout,
         stderr,
+        ..
     } = output.unwrap();
     (
         code,
@@ -275,7 +276,7 @@ fn children_run_concurrently_and_are_joined() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    total = with s = Tasks {
+    total = with s = Tasks() {
       a = s.start(|| fetch(1, 60))
       b = s.start(|| fetch(2, 10))
       a.join() + b.join()
@@ -343,7 +344,7 @@ fn tasks_get_the_handlers_outside_their_group() {
             r##"
 fn main() {
   with SystemConsole, Outer {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       outside = || say((use Name).name())
       with Inner {
         a = tasks.start(outside)
@@ -439,14 +440,14 @@ fn main() {
       r <- Reader
       say("read #{r.read()}")
     }
-    with GroupStarter, Tasks {
+    with GroupStarter, Tasks() {
       s <- Starter
       s.kick()
       tasks <- Tasks
       _ = tasks.start(|| (use Clock).sleep(1))
       (use Clock).sleep(10)
     }
-    with h = UsesDb, bg = Task.Background(on_failure: report), RealDb {
+    with h = UsesDb(), bg = Task.Background(on_failure: report), RealDb() {
       bg.start(|| {
         (use Clock).sleep(10)
         say("task reads #{h.get()}")
@@ -479,9 +480,9 @@ fn tasks_open_groups_of_their_own() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       a = tasks.start(|| {
-        with own = Tasks {
+        with own = Tasks() {
           b = own.start(|| fetch(2, 10))
           say("child")
           b.join()
@@ -489,12 +490,12 @@ fn main() {
       })
       say("joined #{a.join()}")
     }
-    r = with outer = Tasks {
+    r = with outer = Tasks() {
       late = outer.start(|| fetch(9, 50))
-      inner = with tasks = Tasks {
+      inner = with tasks = Tasks() {
         tasks.start(|| {
           outer.start(|| fetch(3, 5))
-          with own = Tasks { own.start(|| boom()).join() }
+          with own = Tasks() { own.start(|| boom()).join() }
         })
         (use Clock).sleep(1000)
         0
@@ -529,8 +530,8 @@ fn a_failing_task_interrupts_its_siblings() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    r = with tasks = Tasks {
-      tasks.start(|| with Res { (use Clock).sleep(1000) })
+    r = with tasks = Tasks() {
+      tasks.start(|| with Res() { (use Clock).sleep(1000) })
       tasks.start(|| {
         (use Clock).sleep(10)
         boom()
@@ -540,8 +541,8 @@ fn main() {
       1
     } escape { Boom -> -1 }
     say("group #{r}")
-    v = with tasks = Tasks {
-      tasks.start(|| with Res { (use Clock).sleep(1000) })
+    v = with tasks = Tasks() {
+      tasks.start(|| with Res() { (use Clock).sleep(1000) })
       (use Clock).sleep(10)
       2
     }
@@ -571,13 +572,13 @@ fn later_failures_are_notes() {
             r##"
 fn main() {
   with SystemConsole, SystemClock {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
         (use Clock).sleep(10)
         panic("first")
       })
       tasks.start(|| {
-        with Res {
+        with Res() {
           (use Clock).sleep(1000)
         }
       })
@@ -613,16 +614,16 @@ fn main() {
     say(show(Exit.attempt(|| boom())))
     say(show(Exit.attempt(|| panic("bad"))))
     say(show(Exit.attempt(|| fetch(1, 1))))
-    with tasks = Tasks {
-      with stop = Tasks {
-        stop.start(|| with Res { (use Clock).sleep(1000) })
+    with tasks = Tasks() {
+      with stop = Tasks() {
+        stop.start(|| with Res() { (use Clock).sleep(1000) })
         (use Clock).sleep(10)
       }
       say("stopped")
       ok = tasks.start(|| 7)
       say("join #{show(Exit.attempt(|| ok.join()))}")
     }
-    r = with tasks = Tasks {
+    r = with tasks = Tasks() {
       Exit.attempt(|| boom()) match {
         Success(v) -> v
         Failure(c) -> Cause.raise(c)
@@ -655,7 +656,7 @@ fn queue_try_take() {
 fn main() {
   with SystemConsole, SystemClock {
     with d = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         a = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 1)
         b = tasks.start(|| (d.take() escape { QueueClosed -> panic("closed") }) + 2)
         tasks.start(|| {
@@ -709,7 +710,7 @@ fn races() {
 
 @test
 fn child_error() {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| boom())
     h.join()
   }
@@ -717,7 +718,7 @@ fn child_error() {
 
 @test
 fn child_defect() {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| panic("child"))
     h.join()
   }
@@ -767,7 +768,7 @@ fn wakes_in_time_order() {
   ((_, lines), end) = State.run(zero(), || {
     State.run([], || {
       with TestConsole, TestClock {
-        with tasks = Tasks {
+        with tasks = Tasks() {
           tasks.start(|| {
             (use Clock).sleep(30)
             at("a")
@@ -872,7 +873,7 @@ import Std.Task.{Task, Tasks}
 
 @test
 fn deadlock() {
-  with a = Queue[Int](1), group = Tasks {
+  with a = Queue[Int](1), group = Tasks() {
     group.start(|| a.take()).join()
   }
 }
@@ -881,7 +882,7 @@ fn deadlock() {
 fn sleeps() {
   (n, _) = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
     with TestClock {
-      with a = Queue[Int](1), group = Tasks {
+      with a = Queue[Int](1), group = Tasks() {
         group.start(|| {
           clock <- Clock
           clock.sleep(1000)

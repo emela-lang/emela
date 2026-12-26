@@ -4,7 +4,7 @@
 #
 #   import Std.Task.{Tasks}
 #
-#   with tasks = Tasks {
+#   with tasks = Tasks() {
 #     a = tasks.start(|| fetch_user(1))
 #     a.join()
 #   }
@@ -64,7 +64,7 @@ pub handler Background[E, R]: Spawn[E, R] {
 ## Runs all of `fs` concurrently and returns their values in order. If one fails, the others are
 ## interrupted and `all` fails.
 pub fn all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { R } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     started = fs.map(|f| tasks.start(f))
     started.map(|task| task.join())
   }
@@ -74,7 +74,7 @@ pub fn all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E u
 ## first to end fails, `race` fails with its cause. Nothing that ends after it changes the result: a
 ## failure is put into the queue as a value, so it does not fail the group.
 pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { R } {
-  ended = with first = Queue(capacity: 1), tasks = Tasks {
+  ended = with first = Queue(capacity: 1), tasks = Tasks() {
     fs.map(|f| tasks.start(|| first.try_offer(Exit.attempt(f))))
     first.take() escape {
       QueueClosed -> panic("the queue of race is never closed")
@@ -91,7 +91,7 @@ pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses {
 pub fn both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B)
   fails E
   uses { R } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     a = tasks.start(f)
     b = tasks.start(g)
     (a.join(), b.join())
@@ -103,7 +103,7 @@ pub fn both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E us
 pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
   fails E
   uses { R } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     started = xs.map(|x| tasks.start(|| f(x)))
     started.map(|task| task.join())
   }
@@ -115,7 +115,7 @@ pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
 pub fn timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A]
   fails E
   uses { Clock, R } {
-  ended = with first = Queue(capacity: 1), tasks = Tasks {
+  ended = with first = Queue(capacity: 1), tasks = Tasks() {
     tasks.start(|| first.try_offer(Some(Exit.attempt(f))))
     tasks.start(|| {
       clock <- Clock

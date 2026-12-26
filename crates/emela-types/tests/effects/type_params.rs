@@ -360,7 +360,7 @@ layer Twice {
 
 fn later_wins() { with Zero, One { (use State[Int]).get() } }
 
-fn layered() { with Both { (use State[String]).get() } }
+fn layered() { with Both() { (use State[String]).get() } }
 
 fn same_with() { with Zero, Reads { (use Console).print_line("x") } }
 

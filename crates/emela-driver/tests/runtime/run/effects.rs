@@ -314,7 +314,7 @@ handler Stuck: Wait {
 }
 
 layer AppLive {
-  Pool
+  Pool()
   EnvConfig
 }
 "#;
@@ -331,10 +331,10 @@ fn stateful_handlers_and_layers_run() {
     let output = run_stateful(
         "stateful",
         r#"fn main() {
-  with SystemConsole, AppLive {
+  with SystemConsole, AppLive() {
     (use Console).print_line((use Users).find(1))
   }
-  with SystemConsole, AppLive, Spare {
+  with SystemConsole, AppLive(), Spare() {
     (use Console).print_line((use Users).find(2))
   }
 }
@@ -367,7 +367,7 @@ fn failing_init_releases_what_was_initialized() {
 }
 
 fn main() {
-  with SystemConsole, SpareFirst, Pool {
+  with SystemConsole, SpareFirst(), Pool() {
     (use Console).print_line("body")
   }
 }
@@ -386,7 +386,7 @@ fn release_defects_follow_the_body() {
     let output = run_stateful(
         "stateful-release-defect",
         r#"fn main() {
-  with SystemConsole, EnvConfig, Pool, Fragile {
+  with SystemConsole, EnvConfig, Pool(), Fragile() {
     (use Wait).forever()
   }
 }
@@ -406,7 +406,7 @@ fn release_defects_follow_the_body() {
     let output = run_stateful(
         "stateful-release-note",
         r#"fn main() {
-  with SystemConsole, Fragile { panic("boom") }
+  with SystemConsole, Fragile() { panic("boom") }
 }
 "#,
     );
@@ -427,11 +427,11 @@ fn exhausted_main_releases_first() {
     for (name, main) in [
         (
             "stateful-interrupted",
-            "fn main() {\n  with SystemConsole, AppLive, Queue[()](capacity: 1), Stuck { (use Wait).forever() }\n}\n",
+            "fn main() {\n  with SystemConsole, AppLive(), Queue[()](capacity: 1), Stuck { (use Wait).forever() }\n}\n",
         ),
         (
             "stateful-interrupted-async",
-            "fn main() {\n  with SystemConsole, SystemClock, AppLive, Queue[()](capacity: 1), Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
+            "fn main() {\n  with SystemConsole, SystemClock, AppLive(), Queue[()](capacity: 1), Stuck {\n    (use Clock).sleep(1)\n    (use Wait).forever()\n  }\n}\n",
         ),
     ] {
         let output = run_stateful(name, main);
@@ -750,7 +750,7 @@ handler Keeps(inner: use ReadFile): Holder {
 }
 
 fn main() {
-  with SystemConsole, SystemClock, SlowFiles, Keeps {
+  with SystemConsole, SystemClock, SlowFiles, Keeps() {
     (use Console).print_line("#{(use Holder).total()}")
   }
 }

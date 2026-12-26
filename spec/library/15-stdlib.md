@@ -28,7 +28,8 @@ The standard library is divided into two parts: core, which cannot be separated 
 | Part | Location | Contents |
 |---|---|---|
 | core | Short names (`List`, `String`). Usable without an import | The Prelude and the modules of the types the compiler knows as syntax (numbers, String, List, Option, Bool; literals, interpolation, `..`, and so on). They correspond one to one with the table of built-in functions, so they work only with the same version of the compiler |
-| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The effect layer that has `@intrinsic` (State, Task) works only with the same version of the runtime |
+| core, for the bundled sources only | Under `Rootstock` (`Rootstock.Runtime`). Used through an import, by the modules of core and std only (`[module.resolution]`) | What core and std are built on and a program must not have. Not specified, and MAY change in any release: the specification describes what a program observes through the other modules |
+| std | Under `Std` (`Std.Console`). Used through an import | Everything else. Modules that can be written in pure Emela and the platform handlers can be distributed separately from the compiler. The modules that have `@intrinsic` (State, Task) work only with the same version of the runtime. A new `@intrinsic` is declared in core, not in std |
 
 The compiler does not bundle `Std.Embedded.*` modules.
 
@@ -51,14 +52,14 @@ Within std, modules are divided into four layers by their nature.
 - A system handler that uses the host has a name prefixed with `System` (`SystemConsole`, `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemClock`, `SystemRandom`, `SystemEnv`, `SystemFileSystem`, `SystemHttp`, `SystemTcp`). A test handler is prefixed with `Test` (`TestClock`, `TestConsole`, `TestStdin`, `TestStdout`, `TestStderr`). Both are placed in the same module as their effect (`import Std.Clock.{Clock, SystemClock, TestClock}`).
 - A platform module usually declares one effect and has the name of that effect (`Std.Clock`). `Std.Process` declares several effects, one for each thing the process has exactly one of (its arguments, its standard input, its standard output and its standard error), and their handlers (`import Std.Process.{Args, Stdin, SystemStdin}`).
 - The external functions of `SystemArgs`, `SystemStdin`, `SystemStdout`, `SystemStderr`, `SystemEnv`, `SystemFileSystem` and `SystemTcp` are declared with `uses { ProcessHost }`, so these handlers require the host kind ProcessHost (`[effect.host-kind]`). `SystemConsole`, `SystemClock`, `SystemRandom` and `SystemHttp` require no host kind.
-- The layer `Platform`, placed in `Std.Platform`, bundles the System handlers that every host has: SystemConsole, SystemClock, SystemRandom and SystemHttp. It requires no host kind, so it can be written in main, a test, an exported fn and a page. The layer `Process`, placed in `Std.Process`, bundles Platform and the System handlers that need a process: SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem and SystemTcp. It requires ProcessHost. main is usually written `with Platform { ... }`, or `with Process { ... }` when it uses arguments, the standard streams, environment variables, files or TCP. To replace some of them, the replacements are listed after it, as in `with Platform, TestClock { ... }` (8.3). No bundle of test handlers is provided (TestClock and TestConsole require separate States, so bundling them only nests `State.run` and makes nothing easier).
+- The layer `Platform`, placed in `Std.Platform`, bundles the System handlers that every host has: SystemConsole, SystemClock, SystemRandom and SystemHttp. It requires no host kind, so it can be written in main, a test, an exported fn and a page. The layer `Process`, placed in `Std.Process`, bundles Platform and the System handlers that need a process: SystemArgs, SystemStdin, SystemStdout, SystemStderr, SystemEnv, SystemFileSystem and SystemTcp. It requires ProcessHost. main is usually written `with Platform() { ... }`, or `with Process() { ... }` when it uses arguments, the standard streams, environment variables, files or TCP. To replace some of them, the replacements are listed after it, as in `with Platform(), TestClock { ... }` (8.3). No bundle of test handlers is provided (TestClock and TestConsole require separate States, so bundling them only nests `State.run` and makes nothing easier).
 
 ```emel
 import Std.Platform.{Platform}
 import Std.Console.{Console}
 
 fn main() {
-  with Platform {
+  with Platform() {
     console <- Console
     console.print_line("hi")
   }
@@ -204,7 +205,7 @@ pub fn post(url: String, body: String) -> Response fails InvalidUrl | Connection
 ```emel
 @entry(Http.serve)
 pub fn app(request: Request) -> Response {
-  with Platform { route(request) }
+  with Platform() { route(request) }
 }
 ```
 
@@ -237,12 +238,13 @@ pub fn app(request: Request) -> Response uses { Spawn[{}, { Async }] } {
 - When the launch ends with an interruption (it stalled, `[dyn.suspend]`), no response is made, and the host gets an error: on JS the Promise that `fetch` returned rejects (`[target.js.module]`). `serve.mjs` then writes `interrupted` to standard error and answers with status 500.
 - The responses with status 405, 400 and 500 above have the body `Method Not Allowed`, `Bad Request` and `Internal Server Error`, with `content-type: text/plain;charset=UTF-8`.
 - On JS, `serve` is the property `fetch` of the default export of `main.mjs` (`[target.js.module]`). On WASM, `main.wasm` is a component of the world `wasi:http/service@0.3.0` that exports `handle` of `wasi:http/handler@0.3.0` (`[target.wasm.output]`). The native target does not support HTTP services yet (`[target.native.unsupported]`).
-- `Http.serve` provides the host kind ProcessHost (`[effect.host-kind]`). An HTTP service runs in a process, so `with Process { ... }` can be written in the fn.
+- `Http.serve` provides the host kind ProcessHost (`[effect.host-kind]`). An HTTP service runs in a process, so `with Process() { ... }` can be written in the fn.
 
 ## 15.4 API conventions `[lib.api-rules]`
 
 Functions in the standard library (core and std) are named according to the following conventions. Conventions are added starting from those decided in 18.1 #34.
 
+- A pub declaration that a program can use MUST NOT have a type of a module under `Rootstock` in its signature.
 - The subject is the first argument, so the function can be written with a pipe, as in `xs |> List.map(f)`.
 - An argument that takes a function is named `f` and is passed by position, not by name (`List.map(xs, |x| ...)`). The proposal to use `with` and `where` as argument names was not adopted: both are reserved words (3.1) and cannot be used as parameter names, and the case is not strong enough to add syntax that separates the external argument name from the internal name.
 - A function that calls `f` with the elements of a collection calls it in the order of the collection (List from the first element, Array from index 0, Map and Set in key order), at most once per element. When the result is decided before the last element (`any`, `all`, `find`, `find_index`), or when `f` fails, `f` is not called on the remaining elements. This does not apply to `sort_by`, whose calls of `f` are not specified, or to the functions of `Std.Task`, which run concurrently (`[api.std.task]`).

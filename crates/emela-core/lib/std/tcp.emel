@@ -1,7 +1,7 @@
 # The Tcp effect and its handler (the platform layer of `[lib.layers]`, `[api.std.tcp]`).
 #
 # A TCP client. Use it as `tcp <- Tcp` and `tcp.connect("localhost", 6379)`, and provide it with
-# `with SystemTcp { ... }`, or with `with Process { ... }` from `Std.Process`.
+# `with SystemTcp() { ... }`, or with `with Process() { ... }` from `Std.Process`.
 #
 # SystemTcp keeps a registry of the connections it opened, made by its init and closed by its
 # release. A connection records the registry that opened it, so an operation can tell a

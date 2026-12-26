@@ -20,7 +20,7 @@ handler Res: Name {
 }
 
 fn wait() -> Int {
-  with Res, d = Queue(capacity: 1) {
+  with Res(), d = Queue(capacity: 1) {
     d.take() escape { QueueClosed -> panic("closed") }
   }
 }

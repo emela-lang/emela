@@ -227,7 +227,7 @@ fn work() -> Int uses { Pool } {
 }
 
 fn main() {
-  with Counted {
+  with Counted() {
     dbg(work())
   }
 }
@@ -300,7 +300,7 @@ import Std.Queue.{Queue}
 
 fn main() -> Int uses { Async } {
   with d = Queue(capacity: 1) {
-    with s = Tasks {
+    with s = Tasks() {
       a = s.start(|| [1])
       d.try_offer(())
       e = Exit.attempt(|| 3)
@@ -332,8 +332,8 @@ handler Later: Wait {
 }
 
 fn main() -> Int uses { Async, Wait } {
-  with Later { () }
-  with s = Tasks {
+  with Later() { () }
+  with s = Tasks() {
     a = s.start(|| 1)
     a.join()
   }

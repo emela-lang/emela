@@ -1,0 +1,111 @@
+import Std.Queue.{Queue, QueueClosed}
+import Std.Task.{Tasks}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Log {
+  fn log(msg: String) -> ()
+}
+
+effect Audit of Log
+
+effect Read {
+  fn read() -> String
+}
+
+effect Files {
+  handler Scratch(): Read
+}
+
+handler Plain: Log {
+  fn log(msg) { print("plain: #{msg}") }
+}
+
+handler Opened: Log {
+  init {
+    print("open")
+    Self
+  }
+
+  release {
+    print("close")
+  }
+
+  fn log(msg) { print("opened: #{msg}") }
+}
+
+handler Fields(tag: String): Log {
+  init {
+    print("open fields")
+    Self(tag: "fields")
+  }
+
+  fn log(msg) { print("#{self.tag}: #{msg}") }
+}
+
+handler OnlyRelease: Log {
+  release {
+    print("release")
+  }
+
+  fn log(msg) { print("only release: #{msg}") }
+}
+
+handler Disk: Files {
+  handler Scratch(name: String): Read {
+    init {
+      print("open scratch")
+      Self(name: "scratch")
+    }
+
+    release {
+      print("close #{self.name}")
+    }
+
+    fn read() { self.name }
+  }
+}
+
+layer Inner {
+  Opened()
+}
+
+layer App() {
+  Inner()
+  Disk
+  Files.Scratch()
+}
+
+fn say(msg: String) {
+  log <- Log
+  log.log(msg)
+}
+
+fn audit(msg: String) {
+  audit <- Audit
+  audit.log(msg)
+}
+
+fn read() {
+  file <- Read
+  file.read()
+}
+
+# An item has parentheses when something is made or run for it (`[effect.with]`): each `()` here
+# runs an init, a release or both, and an item without them runs neither.
+fn main() {
+  with Plain { say("a") }
+  with Opened() { say("b") }
+  with Fields() { say("c") }
+  with OnlyRelease() { say("d") }
+  with App() { say(read()) }
+  with Disk, file = Files.Scratch() { print(file.read()) }
+  with Audit by Opened() { audit("e") }
+  with Plain, Audit by Log { audit("f") }
+  with ready = Queue(capacity: 1), tasks = Tasks() {
+    _ = tasks.start(|| ready.try_offer(1))
+    print("#{ready.take() escape { QueueClosed -> 0 }}")
+  }
+}

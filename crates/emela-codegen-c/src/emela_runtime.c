@@ -292,9 +292,6 @@ em_ref em_host_box(void *h) {
 
 /* ---- Strings ---- */
 
-#define EM_STR_LEN(s) ((size_t)(s)->slots[0].l)
-#define EM_STR_BYTES(s) ((char *)&(s)->slots[1])
-
 static em_ref em_str_alloc(size_t len) {
   em_ref s = em_alloc(&em_desc_string, 1 + (len + 1 + sizeof(em_word) - 1) / sizeof(em_word));
   s->slots[0].l = (int64_t)len;
@@ -785,6 +782,28 @@ em_ref em_box_value(const void *value, const em_desc *desc) {
   return o;
 }
 
+em_ref em_array_own_copy(em_ref a) {
+  em_ref out = em_array_copy(a, 0, EM_ARRAY_LEN(a));
+  em_drop(a);
+  return out;
+}
+
+#ifdef EM_CHECK_ARRAYS
+static void em_unproved(const char *what, em_ref a, int32_t index) {
+  fprintf(stderr, "the compiler was wrong about a %s: position %" PRId32 ", size %" PRId64
+          ", count %" PRIu32 "\n", what, index, EM_ARRAY_LEN(a), a->hdr.u.h.rc);
+  abort();
+}
+int32_t em_proved_read(em_ref a, int32_t index) {
+  if (index < 0 || index >= EM_ARRAY_LEN(a)) em_unproved("read", a, index);
+  return index;
+}
+int32_t em_proved_write(em_ref a, int32_t index) {
+  if (!em_array_owned_at(a, index)) em_unproved("write", a, index);
+  return index;
+}
+#endif
+
 em_ref em_array_from_list(em_ref xs, const em_desc *desc) {
   int64_t n = 0;
   for (em_ref p = xs; p != NULL; p = p->slots[1].p) n++;
@@ -799,6 +818,16 @@ em_ref em_array_from_list(em_ref xs, const em_desc *desc) {
       a->slots[1 + i] = p->slots[0];
       if (ref) em_dup(p->slots[0].p);
     }
+  }
+  return a;
+}
+
+em_ref em_array_fill(em_word value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  for (int64_t i = 1; i <= n; i++) a->slots[i] = value;
+  if (desc->refs[0] != 0) {
+    for (int64_t i = 0; i < n; i++) em_dup(value.p);
   }
   return a;
 }
@@ -881,6 +910,20 @@ em_ref em_array_concat(em_ref parts, const em_desc *desc) {
 }
 
 /* ---- Arrays of values held by value ---- */
+
+em_ref em_array_fill_agg(const void *value, int32_t count, const em_desc *desc) {
+  int64_t n = count > 0 ? count : 0;
+  em_ref a = em_array_alloc(n, desc);
+  char *elems = em_array_at(a, 0);
+  size_t size = desc->value_size;
+  size_t end = (size_t)n * size;
+  if (n > 0) memcpy(elems, value, size);
+  /* The bytes written so far are copied behind themselves until the array is full. */
+  for (size_t done = size; done < end; done *= 2) {
+    memcpy(elems + done, elems, done < end - done ? done : end - done);
+  }
+  return a;
+}
 
 em_ref em_array_get_agg(em_ref a, int32_t index, const em_desc *elem) {
   if (index < 0 || index >= EM_ARRAY_LEN(a)) return EM_NONE;
@@ -1132,7 +1175,12 @@ static void em_next_decimal(const char *s, char *out, size_t size) {
  * interval is symmetric, and a nearest candidate outside it has both neighbours outside. Each
  * precision therefore tests the nearest candidate first and then, at a normal power of two,
  * its upward neighbour; testing the nearest first also keeps the tie-break on the closest
- * value. */
+ * value.
+ *
+ * The precisions start at 15 for a normal number. A decimal that reads back as x is at most half
+ * an ulp away, 2^-53 of x, and neighbouring 15-digit decimals are at least 10^-15 of x apart. So
+ * a decimal of 15 digits or fewer that reads back as x is the nearest 15-digit one, and the
+ * zeros at its end are removed below. A subnormal has fewer bits, so it starts at 1. */
 static void em_format_float(double x, char *out, size_t size) {
   if (isnan(x)) {
     snprintf(out, size, "NaN");
@@ -1148,9 +1196,10 @@ static void em_format_float(double x, char *out, size_t size) {
   }
   unsigned long long bits;
   memcpy(&bits, &x, sizeof bits);
-  bool power_of_two = (bits & ((1ULL << 52) - 1)) == 0 && ((bits >> 52) & 0x7ff) != 0;
+  bool normal = ((bits >> 52) & 0x7ff) != 0;
+  bool power_of_two = (bits & ((1ULL << 52) - 1)) == 0 && normal;
   char buf[40], up[40];
-  for (int p = 1; p <= 17; p++) {
+  for (int p = normal ? 15 : 1; p <= 17; p++) {
     snprintf(buf, sizeof buf, "%.*e", p - 1, x);
     if (strtod(buf, NULL) == x) break;
     if (!power_of_two) continue;
@@ -3316,6 +3365,11 @@ static void em_json_string(const char *s, size_t n) {
     }
   }
   putchar('"');
+}
+
+void em_test_start(void) {
+  fputs(EM_TEST_EVENT "{\"event\":\"start\"}\n", stdout);
+  fflush(stdout);
 }
 
 void em_test_result(const char *name) {

@@ -68,6 +68,9 @@ pub(super) fn quickfixes(
             Some(code::DEPRECATED_HANDLER_NAME_AS_VALUE | code::HANDLER_NAME_AS_VALUE) => {
                 handler_name_to_self(tree.syntax(), span.range)
             }
+            Some(code::DEPRECATED_ITEM_WITHOUT_PARENS | code::ITEM_WITHOUT_PARENS) => {
+                item_parens(tree.syntax(), span.range)
+            }
             Some(code::UNUSED_TYPE_PARAM) => {
                 unused_type_param(program, module, span.range, tree.syntax())
             }
@@ -448,6 +451,22 @@ fn deprecated_use(root: &SyntaxNode, diagnostic: &Diagnostic, range: TextRange) 
         ]
     };
     Some((format!("Rewrite as `{name} <- {effect}`"), edits))
+}
+
+/// An item of `with` or `layer`, or the right of `by`, without the parentheses it has to have
+/// (W4101, E4108, `[lsp.code-action]`): `()` goes after the name and its type arguments.
+fn item_parens(root: &SyntaxNode, range: TextRange) -> Option<Fix> {
+    // An item without type arguments is the PATH itself; with them, a SUPPLY around it.
+    let path = root
+        .descendants()
+        .find(|n| n.kind() == SyntaxKind::PATH && n.text_range() == range)?;
+    let item = path
+        .parent()
+        .filter(|p| p.kind() == SyntaxKind::SUPPLY)
+        .unwrap_or(path);
+    let title = format!("Write `{}()`", item.text());
+    let at = TextRange::empty(item.text_range().end());
+    Some((title, vec![(at, "()".to_owned())]))
 }
 
 /// The name of a handler written for its value inside its init (W4001, E4014,

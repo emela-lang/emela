@@ -25,9 +25,9 @@ handler ToQueue(queue: use Queue[String]): Log {
 }
 
 fn sum(n: Int) -> Int uses { Io } {
-  with outer = Tasks {
+  with outer = Tasks() {
     a = outer.start(|| n)
-    with tasks = Tasks {
+    with tasks = Tasks() {
       b = tasks.start(|| a.join() + 1)
       a.join() + b.join()
     }
@@ -35,7 +35,7 @@ fn sum(n: Int) -> Int uses { Io } {
 }
 
 fn broken(n: Int) -> Int fails Boom uses { Io } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     never = tasks.start(|| {
       print("not cut short")
       1
@@ -47,7 +47,7 @@ fn broken(n: Int) -> Int fails Boom uses { Io } {
 
 ## A value moves through a full Queue between two tasks.
 fn hand_over() -> List[Int] uses { Io } {
-  with q = Queue(capacity: 1), tasks = Tasks {
+  with q = Queue(capacity: 1), tasks = Tasks() {
     tasks.start(|| {
       List.each([1, 2, 3], |n| q.offer(n) escape { QueueClosed -> () })
       q.close()
@@ -67,15 +67,15 @@ fn drain(q: use Queue[Int], got: List[Int]) -> List[Int] {
 ## Nobody offers: the group is exhausted, though this function does not suspend (the proposal
 ## `exhaustion`).
 fn stuck() -> Int uses { Io } {
-  with q = Queue(capacity: 1), tasks = Tasks {
+  with q = Queue(capacity: 1), tasks = Tasks() {
     t = tasks.start(|| q.take() escape { QueueClosed -> 0 })
     t.join()
   }
 }
 
 fn nested(n: Int) -> Int uses { Io } {
-  with outer = Tasks {
-    outer.start(|| with inner = Tasks { inner.start(|| sum(n)).join() + sum(1) }).join()
+  with outer = Tasks() {
+    outer.start(|| with inner = Tasks() { inner.start(|| sum(n)).join() + sum(1) }).join()
   }
 }
 
@@ -106,7 +106,7 @@ fn main() {
   print("hand over #{hand_over()}")
   print("nested #{nested(2)}")
   background()
-  with q = Queue(capacity: 1), tasks = Tasks {
+  with q = Queue(capacity: 1), tasks = Tasks() {
     reader = tasks.start(|| {
       a = q.take() escape { QueueClosed -> "closed" }
       b = q.take() escape { QueueClosed -> "closed" }

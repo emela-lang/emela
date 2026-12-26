@@ -12,10 +12,10 @@
 //! The rest of the with (the items after the group and the body) runs inside the run-time scope:
 //!
 //! ```text
-//! with a = A, tasks = Tasks, b = B { body }
+//! with a = A, tasks = Tasks(), b = B { body }
 //! ⇒ with a = A {
 //!     Scheduler.scope(fn(s) {
-//!       with tasks = Tasks { start: fn(g) { Scheduler.fork(s, fn() { g(ev) }) } }, b = B { body }
+//!       with tasks = Tasks() { start: fn(g) { Scheduler.fork(s, fn() { g(ev) }) } }, b = B { body }
 //!     })
 //!   }
 //! ```

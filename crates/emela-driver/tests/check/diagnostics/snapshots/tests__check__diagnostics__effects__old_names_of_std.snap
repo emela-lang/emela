@@ -32,7 +32,7 @@ error[E2115]: `TaskGroup` was renamed `Tasks`
 error[E2101]: cannot find handler, layer or label `Deferred` in this scope
     ╭─[ src/main.emel:12:12 ]
     │
- 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group() {
     │            ────┬───  
     │                ╰───── 
 ────╯
@@ -40,7 +40,7 @@ error[E2101]: cannot find handler, layer or label `Deferred` in this scope
 error[E2115]: `Group` was renamed `Tasks`
     ╭─[ src/main.emel:12:59 ]
     │
- 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group {
+ 12 │   with d = Deferred, q = Queue(capacity: 1), tasks = Task.Group() {
     │                                                           ──┬──  
     │                                                             ╰──── 
 ────╯

@@ -19,7 +19,7 @@ fn say(s: String) -> () uses { Io } {
 
 # Its tasks switch among themselves, and it gives its value.
 fn queue(wall: use Clock) -> () {
-  n = with q = Queue[Int](capacity: 1), inner = Tasks {
+  n = with q = Queue[Int](capacity: 1), inner = Tasks() {
     t = inner.start(|| {
       dbg("offers")
       q.offer(1) escape { QueueClosed -> () }
@@ -35,7 +35,7 @@ fn queue(wall: use Clock) -> () {
 
 # A failure of one of its tasks leaves it.
 fn failing(wall: use Clock) -> () {
-  with inner = Tasks {
+  with inner = Tasks() {
     t = inner.start(|| fail Boom)
     t.join()
   } escape { Boom -> say("boom") }
@@ -56,7 +56,7 @@ fn exhausted(wall: use Clock) -> () {
 }
 
 fn beside(run: fn(use Clock) -> () uses { Async, Io }) -> () uses { Async, Io } {
-  with wall = SystemClock, tasks = Tasks {
+  with wall = SystemClock, tasks = Tasks() {
     a = tasks.start(|| run(wall))
     b = tasks.start(|| {
       dbg("other")
@@ -70,7 +70,7 @@ fn beside(run: fn(use Clock) -> () uses { Async, Io }) -> () uses { Async, Io } 
 # Each TestClock moves the time by itself.
 fn clocks() -> () uses { Async, Io } {
   _ = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || {
-    with wall = SystemClock, tasks = Tasks {
+    with wall = SystemClock, tasks = Tasks() {
       a = tasks.start(|| {
         with inner = TestClock { inner.sleep(10) }
         st <- State[Instant]

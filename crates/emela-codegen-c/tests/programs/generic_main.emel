@@ -8,7 +8,7 @@ pure fn print(s: String) -> ()
 # nothing) and set parameters; the native target instantiates them instead of skipping main.
 fn main() -> () uses { Async, Io } {
   print("start")
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| panic("child"))
     h.join()
   }

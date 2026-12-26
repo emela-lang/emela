@@ -27,7 +27,7 @@ fn show(day: String) {
 }
 
 fn main() {
-  with Process {
+  with Process() {
     console <- Console
     fs <- FileSystem
     console.print_line(String.trim(show("monday")))

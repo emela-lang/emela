@@ -43,11 +43,11 @@ fn drain[A](q: use Queue[A], acc: List[A]) -> List[A] uses { Async } {
 }
 
 fn main() -> () fails QueueClosed uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     # A queue of capacity 1 with several producers: the values come out in the order the offers
     # started.
     got = with q = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           [1, 2, 3].each(|x| q.offer(x))
           dbg("producer a done")
@@ -67,7 +67,7 @@ fn main() -> () fails QueueClosed uses { Async } {
 
     # Consumers waiting to take are served in order.
     with q = Queue[String](capacity: 4), ready = Queue[()](capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| dbg("first took #{q.take()}"))
         tasks.start(|| dbg("second took #{q.take()}"))
         tasks.start(|| ready.try_offer(()))
@@ -90,7 +90,7 @@ fn main() -> () fails QueueClosed uses { Async } {
 
     # Close with values left: they can still be taken, then take fails with QueueClosed.
     with q = Queue(capacity: 10) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| {
           [1, 2, 3].each(|x| q.offer(x))
           q.close()
@@ -113,7 +113,7 @@ fn main() -> () fails QueueClosed uses { Async } {
     # add nothing.
     with empty = Queue[String](capacity: 1), full = Queue[String](capacity: 1), ready = Queue[()](capacity: 1) {
       full.offer("kept")
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| dbg("taker: #{empty.take() escape { QueueClosed -> "closed" }}"))
         tasks.start(|| {
           r = {
@@ -133,16 +133,16 @@ fn main() -> () fails QueueClosed uses { Async } {
     # An interrupted offer adds nothing, and a taker interrupted while it waits leaves the line.
     with q = Queue[Int](capacity: 1), ready = Queue[()](capacity: 1), again = Queue[()](capacity: 1) {
       q.offer(1)
-      with tasks = Tasks {
+      with tasks = Tasks() {
         # Ending the with of a group interrupts its tasks.
-        with stop = Tasks {
+        with stop = Tasks() {
           stop.start(|| q.offer(2))
           stop.start(|| ready.try_offer(()))
           ready.take() escape { QueueClosed -> panic("closed") }
         }
         dbg("offerer interrupted")
         dbg([q.try_take(), q.try_take()])
-        with stop = Tasks {
+        with stop = Tasks() {
           stop.start(|| q.take())
           tasks.start(|| dbg("second taker got #{q.take()}"))
           stop.start(|| again.try_offer(()))

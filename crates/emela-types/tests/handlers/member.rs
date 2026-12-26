@@ -126,7 +126,7 @@ fn traced() -> Int fails Missing uses { Files, Console } {
 }
 
 fn opener() -> () fails Missing uses { Files } {
-  with Opener { (use Console).print_line("x") }
+  with Opener() { (use Console).print_line("x") }
 }
 "#));
 }
@@ -186,7 +186,7 @@ handler WrongEffect: Files {
 fn f() -> () fails Missing uses { Files } {
   x = Files.Open("a")
   with Files.Open("b") { () }
-  with y = App { () }
+  with y = App() { () }
   ()
 }
 "#));

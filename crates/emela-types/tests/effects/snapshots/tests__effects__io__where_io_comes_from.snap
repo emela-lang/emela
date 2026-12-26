@@ -1,6 +1,6 @@
 ---
 source: crates/emela-types/tests/effects/io.rs
-expression: "render_effects(&format!(r#\"\n{RANDOM}\neffect Loaded of Dice\n\nlayer Live {{\n  HostDice\n}}\n\nfn by() -> Int uses {{}} {{\n  with Loaded by HostDice {{\n    dice <- Loaded\n    dice.roll()\n  }}\n}}\n\nfn named() -> Int uses {{}} {{\n  with d = HostDice {{ d.roll() }}\n}}\n\nfn layered() -> Int uses {{}} {{\n  with Live {{\n    dice <- Dice\n    dice.roll()\n  }}\n}}\n\nfn param(f: fn() -> Int uses {{ Io }}) -> Int uses {{}} {{ f() }}\n\ntype Roller(run: fn() -> Int uses {{ Io }})\n\nfn field(r: Roller) -> Int uses {{}} {{ r.run() }}\n\nfn unnamed(r: Roller) -> Int uses {{}} {{ (if True {{ r.run }} else {{ r.run }})() }}\n\nfn rolled(r: Roller) -> Int uses {{ Io }} {{ roll() }}\n\nfn method(r: Roller) -> Int uses {{}} {{ r.rolled() }}\n\nfn printed() -> Int uses {{}} {{ 1 |> dbg }}\n\"#))"
+expression: "render_effects(&format!(r#\"\n{RANDOM}\neffect Loaded of Dice\n\nlayer Live {{\n  HostDice\n}}\n\nfn by() -> Int uses {{}} {{\n  with Loaded by HostDice {{\n    dice <- Loaded\n    dice.roll()\n  }}\n}}\n\nfn named() -> Int uses {{}} {{\n  with d = HostDice {{ d.roll() }}\n}}\n\nfn layered() -> Int uses {{}} {{\n  with Live() {{\n    dice <- Dice\n    dice.roll()\n  }}\n}}\n\nfn param(f: fn() -> Int uses {{ Io }}) -> Int uses {{}} {{ f() }}\n\ntype Roller(run: fn() -> Int uses {{ Io }})\n\nfn field(r: Roller) -> Int uses {{}} {{ r.run() }}\n\nfn unnamed(r: Roller) -> Int uses {{}} {{ (if True {{ r.run }} else {{ r.run }})() }}\n\nfn rolled(r: Roller) -> Int uses {{ Io }} {{ roll() }}\n\nfn method(r: Roller) -> Int uses {{}} {{ r.rolled() }}\n\nfn printed() -> Int uses {{}} {{ 1 |> dbg }}\n\"#))"
 ---
 random_int: fn() -> Int uses { Io, Main.External }
 roll: fn() -> Int uses { Io }
@@ -19,7 +19,7 @@ handler HostDice: use Io
     dice.roll()
   }` unhandled effects Io (Declared) [host Io] [Io from `HostDice`]
 `with d = HostDice { d.roll() }` unhandled effects Io (Declared) [host Io] [Io from `HostDice`]
-`with Live {
+`with Live() {
     dice <- Dice
     dice.roll()
   }` unhandled effects Io (Declared) [host Io] [Io from `Live`]
@@ -47,8 +47,8 @@ dice: Loaded
 with d = HostDice { d.roll() }: Io
 { d.roll() }: d
 d.roll(): d
-{   with Live {     dice <- Dice     dice.roll()   } }: Io
-with Live {     dice <- Dice     dice.roll()   }: Io
+{   with Live() {     dice <- Dice     dice.roll()   } }: Io
+with Live() {     dice <- Dice     dice.roll()   }: Io
 {     dice <- Dice     dice.roll()   }: Dice
 dice.roll(): Dice
 dice.roll: Dice

@@ -83,7 +83,7 @@ fn main() {
   with Hosts {
     attempt("direct", || with Released("direct") { ask() })
     attempt("group", || {
-      with d = Queue[()](capacity: 1), group = Tasks {
+      with d = Queue[()](capacity: 1), group = Tasks() {
         _ = group.start(|| d.take() escape { QueueClosed -> panic("closed") })
         t = group.start(|| with Released("task") { ask() })
         t.join()
@@ -91,14 +91,14 @@ fn main() {
     })
     # Both tasks get a defect: the first is the result, the other a note.
     attempt("siblings", || {
-      with group = Tasks {
+      with group = Tasks() {
         _ = group.start(|| ask())
         group.start(|| ask_other()).join()
       }
     })
     # A task that observes its own defect goes on, and so does its group.
     attempt("observed", || {
-      with group = Tasks {
+      with group = Tasks() {
         t = group.start(|| {
           attempt("task", || ask())
           print("task goes on")
@@ -109,7 +109,7 @@ fn main() {
     # Not global: the with of `d` finds it, whatever the host still does.
     attempt("queue", || {
       with d = Queue[()](capacity: 1) {
-        with group = Tasks {
+        with group = Tasks() {
           group.start(|| d.take() escape { QueueClosed -> panic("closed") }).join()
         }
       }
@@ -117,7 +117,7 @@ fn main() {
     # The `Exit.attempt` is inside the exhausted with, so it is closed too.
     attempt("closed", || {
       with d = Queue[()](capacity: 1) {
-        with group = Tasks {
+        with group = Tasks() {
           _ = group.start(
             || with Released("waiting") { d.take() escape { QueueClosed -> panic("closed") } },
           )

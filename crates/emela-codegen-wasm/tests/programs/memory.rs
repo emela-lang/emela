@@ -730,7 +730,7 @@ fn short_lived_fibers_reuse_their_records() {
 import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -759,7 +759,7 @@ fn many_short_lived_fibers_keep_the_same_bound() {
 import Std.Task.{Task, Tasks}
 
 fn round(i: Int) -> Int uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| tasks.start(|| i + j))
     List.fold(hs, 0, |acc, h| acc + h.join())
   }
@@ -791,7 +791,7 @@ import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     hs = List.map(List.range(0, 20), |j| {
       tasks.start(|| {
         (use Clock).sleep(1)
@@ -847,7 +847,7 @@ error Big(
 )
 
 fn round(k: Int) -> () fails Big uses { Async } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| 1)
     x = h.join()
     fail Big(a: "a", b: "b", c: "c", d: "d", e: "e", f: "f", g: "g", h: "h", i: "i", j: "j")
@@ -937,7 +937,7 @@ import Std.Instant.{Instant}
 import Std.State.{State}
 
 fn round(i: Int) -> Int uses { Async, Clock } {
-  with tasks = Tasks {
+  with tasks = Tasks() {
     h = tasks.start(|| {
       (use Clock).sleep(1)
       1
@@ -996,7 +996,7 @@ fn round(i: Int) -> Int uses { Async } {
       left.offer("also left #{i}")
       left.close()
     }
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| {
         List.range(0, 20).each(|j| q.offer("value #{i} #{j}"))
         q.close()

@@ -38,7 +38,7 @@ fn show[A, E](e: Exit[A, E]) -> String {
 }
 
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
+  with Tasks(), Ticks {
     # At most 2 of the 5 tasks hold a permit at once.
     ns = with s = Semaphore(permits: 2) {
       Task.map(
@@ -56,7 +56,7 @@ fn main() -> () uses { Async } {
     # First in, first out: a task that asks for more permits than are free makes the tasks
     # behind it wait, and try_with_permit does not go ahead of it.
     with s = Semaphore(permits: 3), gate = Queue(capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         a = tasks.start(
           || Semaphore.with_permits(s, 2, || {
             dbg("a holds 2")
@@ -93,7 +93,7 @@ fn main() -> () uses { Async } {
       dbg("after an error in try: #{t}, #{s.available()} free")
       dbg(show(Exit.attempt(|| Semaphore.with_permit(s, || panic("broken")))))
       dbg("after a defect: #{s.available()} free")
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(
           || Semaphore.with_permit(s, || {
             started.try_offer(())
@@ -108,10 +108,10 @@ fn main() -> () uses { Async } {
 
     # A task interrupted while it waits leaves the line and takes no permit.
     with s = Semaphore(permits: 2), gate = Queue[()](capacity: 1), ready = Queue[()](capacity: 1) {
-      with tasks = Tasks {
+      with tasks = Tasks() {
         tasks.start(|| Semaphore.with_permit(s, || gate.take() escape { QueueClosed -> panic("closed") }))
         # Ending the with of a group interrupts its tasks.
-        with stop = Tasks {
+        with stop = Tasks() {
           stop.start(|| Semaphore.with_permits(s, 2, || dbg("big runs")))
           tasks.start(|| Semaphore.with_permit(s, || dbg("small runs")))
           stop.start(|| ready.try_offer(()))

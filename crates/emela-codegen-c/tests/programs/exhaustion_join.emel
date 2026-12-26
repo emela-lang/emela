@@ -56,7 +56,7 @@ fn show(name: String, f: fn() -> Int uses { Async, Host }) -> () uses { Async, H
 
 ## The release that waits is cut short, which ends the task too. The next release joins it.
 fn in_release() -> Int {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     t = tasks.start(|| take(d))
     with Joins(t) {
       with Waits(d) { take(d) }
@@ -66,9 +66,9 @@ fn in_release() -> Int {
 
 ## The same for a task that joins one of the group outside its own in a release.
 fn outside() -> Int {
-  with d = Queue[Int](1), outer = Tasks {
+  with d = Queue[Int](1), outer = Tasks() {
     t = outer.start(|| take(d))
-    with tasks = Tasks {
+    with tasks = Tasks() {
       tasks.start(|| with Joins(t) { take(d) }).join()
     }
   }
@@ -77,7 +77,7 @@ fn outside() -> Int {
 ## The host completes nothing: `ask` fails, and the task that waits for `d` is not closed by that, since the
 ## body can still offer. Joining it then exhausts the with.
 fn after_global() -> Int uses { Async, Host } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     h <- Host
     t = tasks.start(|| take(d))
     Exit.attempt(|| h.ask()) match {
@@ -90,7 +90,7 @@ fn after_global() -> Int uses { Async, Host } {
 
 ## The body offers after the same defect, and the task goes on.
 fn goes_on() -> Int uses { Async, Host } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     h <- Host
     t = tasks.start(|| take(d))
     Exit.attempt(|| h.ask()) match {

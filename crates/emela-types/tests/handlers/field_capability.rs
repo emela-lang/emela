@@ -181,7 +181,7 @@ handler Either(c: use Counter): Probe {
   fn get() { self.c.next() }
 }
 
-fn by_name() { with ByName { 0 } }
+fn by_name() { with ByName() { 0 } }
 
 fn by_capability(cs: use Counters) { with ByCapability(cs:) { 0 } }
 
@@ -472,7 +472,7 @@ fn through(src: use Sources, s: use Slow) { with Through(src:, s:) { 0 } }
 
 fn piped(s: use Slow) { with Piped(s:) { 0 } }
 
-fn inside() { with Inside { 0 } }
+fn inside() { with Inside() { 0 } }
 
 fn generic(c: use Counter) { with Generic(v: c) { 0 } }
 
@@ -633,9 +633,9 @@ handler Many(ts: List[Ticket]): Label {
 
 fn none() -> List[Ticket] uses {} { [] }
 
-fn keeper() -> Int uses {} { with x = Keeper { x.label() } }
+fn keeper() -> Int uses {} { with x = Keeper() { x.label() } }
 
-fn shop() -> Int uses {} { with Shops { with x = Shop.Open { x.label() } } }
+fn shop() -> Int uses {} { with Shops { with x = Shop.Open() { x.label() } } }
 
 fn many() -> Int uses {} { with x = Many(ts: none()) { x.label() } }
 "#
@@ -684,7 +684,7 @@ handler InUnused(s: use Slow): Probe {
 }
 
 fn slot(s: use Slow) {
-  with x = Slot {
+  with x = Slot() {
     x.put(s)
     0
   }

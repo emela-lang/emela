@@ -312,7 +312,10 @@ pub fn build_and_run(dir: &Path, out: &COutput, flags: &[&str]) -> Run {
 }
 
 /// Compiles `src` to C and runs it, once plainly and once with ASan and UBSan when cc supports
-/// them (the outputs must agree). `None` without a C compiler.
+/// them (the outputs must agree). The second build also stops at an element that is read or
+/// written without a test where the compiler was wrong to leave it out (`EM_CHECK_ARRAYS`): a
+/// write into an array that something else holds is no error for the sanitizers. `None` without a
+/// C compiler.
 pub fn run(name: &str, src: &str) -> Option<Run> {
     cc()?;
     let out = to_c_built(src).unwrap_or_else(|e| panic!("C compilation failed: {e:#?}"));
@@ -326,7 +329,12 @@ pub fn run_c(name: &str, out: &COutput) -> Run {
         let checked = build_and_run(
             &out_dir(&format!("{name}-san")),
             out,
-            &["-O0", flag, "-fno-sanitize-recover=all"],
+            &[
+                "-O0",
+                flag,
+                "-fno-sanitize-recover=all",
+                "-DEM_CHECK_ARRAYS",
+            ],
         );
         assert_eq!(
             (&plain.stdout, &plain.stderr, plain.code),

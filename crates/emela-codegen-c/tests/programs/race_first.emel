@@ -49,7 +49,7 @@ fn run() -> () uses { Clock, Io } {
   show("value, then a defect", Exit.attempt(|| Task.race([|| 42, || panic("later")])))
   show("defect, then a value", Exit.attempt(|| Task.race([|| panic("first"), || 42])))
   show("the rest unwinds", Exit.attempt(|| Task.race([|| with Says("a") { late() }, || 1])))
-  show("defect in a release", Exit.attempt(|| Task.race([|| with Breaks { late() }, || 1])))
+  show("defect in a release", Exit.attempt(|| Task.race([|| with Breaks() { late() }, || 1])))
   show(
     "failure of a waiting one",
     Exit.attempt(

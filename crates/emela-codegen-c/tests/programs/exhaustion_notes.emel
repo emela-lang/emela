@@ -90,7 +90,7 @@ fn several() -> Int uses { Async } {
 
 ## The releases of two tasks.
 fn of_tasks() -> Int uses { Async } {
-  with d = Queue[Int](1), tasks = Tasks {
+  with d = Queue[Int](1), tasks = Tasks() {
     tasks.start(|| with Breaks("a") { take(d) })
     tasks.start(|| with Failing("b") { take(d) })
     take(d)
@@ -150,7 +150,7 @@ fn nested() -> Int uses { Async } {
 
 ## The release of the group waits for a task, whose release waits.
 fn of_group() -> Int uses { Async } {
-  with d = Queue[Int](1), Breaks("next"), tasks = Tasks {
+  with d = Queue[Int](1), Breaks("next"), tasks = Tasks() {
     tasks.start(|| with Waits(d) { 1 })
     tasks.start(|| 1).join()
     panic("the body")

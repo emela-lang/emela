@@ -164,7 +164,9 @@ impl<'a> Lowerer<'a> {
         let source = &mut self.module.functions[main];
         source.name = "main$value".to_owned();
         source.exported = false;
+        let origin = source.origin.clone();
         let wrapper = self.module.declare("main", true);
+        self.module.functions[wrapper].origin = origin;
         Some((wrapper, main, exit_with))
     }
 

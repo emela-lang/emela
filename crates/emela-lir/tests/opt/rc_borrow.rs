@@ -11,7 +11,7 @@ use emela_core::{Builtin, Roots, Type, TypeId, monomorphize_from, verify_monomor
 use emela_lir::opt::analysis::{liveness, ownership};
 use emela_lir::opt::{LirRules, Options, Stats, run_heap_with};
 use emela_lir::{
-    Const, FnBuilder, FnId, Module, Stage, Stmt, Term, Value, dump_function, from_core,
+    Const, FnBuilder, FnId, Module, Stage, Stmt, Term, Value, VarId, dump_function, from_core,
     to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
@@ -169,12 +169,14 @@ fn a_root_dropped_before_the_paired_drop_deopts() {
     assert_eq!(text(&fx.m, id), before);
 }
 
-/// The drop is reached on one arm only: the arms disagree, so the pair stays.
-#[test]
-fn a_view_reached_on_one_branch_only_deopts() {
-    let mut fx = Fixture::new();
+/// `t = tail(root); dup t; if c { h = head(t); drop t; … } else { yield 0 }; drop t; …`: one arm
+/// gives the reference back, and `leave` ends it; the other flows on to the `drop` after the `if`.
+fn view_released_on_one_arm(
+    fx: &mut Fixture,
+    leave: impl FnOnce(&mut FnBuilder<'_>, VarId, VarId, VarId),
+) -> FnId {
     let list = fx.list;
-    let id = fx.build("branch", |b| {
+    fx.build("branch", |b| {
         b.set_ret(TypeId::INT);
         let c = b.param("c", TypeId::BOOL);
         let root = b.assign(
@@ -192,19 +194,45 @@ fn a_view_reached_on_one_branch_only_deopts() {
             Some(r),
             c,
             |b| {
-                // This arm gives the reference back and leaves.
                 let h = b.assign("h", TypeId::INT, Value::ListHead(t));
                 b.stmt(Stmt::Drop(t));
-                b.stmt(Stmt::Drop(root));
-                b.term(Term::Return(Some(h.into())));
+                leave(b, root, t, h);
             },
-            // This one flows on to the drop after the `if`.
             |b| b.term(Term::Yield(Some(Const::Int(0).into()))),
         );
         b.stmt(Stmt::Drop(t));
         let _e = b.assign("e", TypeId::BOOL, Value::ListIsEmpty(root));
         b.stmt(Stmt::Drop(root));
         b.term(Term::Return(Some(r.into())));
+    })
+}
+
+/// The arm that gives the reference back releases the root and returns. Only the other arm goes on
+/// after the `if`, and the root is alive until the last use of the view on both paths.
+#[test]
+fn a_view_released_on_an_arm_that_leaves_is_elided() {
+    let mut fx = Fixture::new();
+    let id = view_released_on_one_arm(&mut fx, |b, root, _, h| {
+        b.stmt(Stmt::Drop(root));
+        b.term(Term::Return(Some(h.into())));
+    });
+    let stats = run(&mut fx.m, true);
+    assert_eq!(stats.rc_borrow_pairs, 1, "{stats:?}");
+    let after = text(&fx.m, id);
+    assert!(!after.contains("dup"), "{after}");
+    assert!(!after.contains("drop t"), "{after}");
+    // The root is released on both paths.
+    assert_eq!(after.matches("drop root").count(), 2, "{after}");
+}
+
+/// The arm that gives the reference back takes another and goes on after the `if` too: the arms
+/// disagree on the first one, so the pair stays.
+#[test]
+fn a_view_released_on_one_branch_only_deopts() {
+    let mut fx = Fixture::new();
+    let id = view_released_on_one_arm(&mut fx, |b, _, t, h| {
+        b.stmt(Stmt::Dup(t));
+        b.term(Term::Yield(Some(h.into())));
     });
     let before = snapshot(&mut fx.m, id);
     let stats = run(&mut fx.m, true);

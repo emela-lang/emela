@@ -68,9 +68,7 @@ jobs:
         env:
           EMELA_JS_HOST: bun
         run: |
-          emela="$GITHUB_WORKSPACE/bin/emela"
-          "$emela" pome install
-          "$emela" test --target js
+          "$GITHUB_WORKSPACE/bin/emela" test --target js
 
   # The compiler for the browser (crates/emela-playground), which the playground of the docs
   # site runs: it still builds for wasm32, and what it compiles runs without node.

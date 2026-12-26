@@ -1,14 +1,14 @@
 ---
 source: crates/emela-types/tests/effects/handlers.rs
-expression: "render_handlers(r#\"\nimport Std.Task.{Task, Tasks}\n\neffect Reader {\n  fn get() -> Int\n}\n\nhandler UsesGroup: Reader {\n  fn get() {\n    tasks <- Tasks\n    _ = tasks.start(|| ())\n    1\n  }\n}\n\nfn main() -> () uses { Async } {\n  with h = UsesGroup, Tasks {\n    tasks <- Tasks\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\nfn written_after() -> () uses { Async } {\n  with Tasks, h = UsesGroup {\n    tasks <- Tasks\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\"#)"
+expression: "render_handlers(r#\"\nimport Std.Task.{Task, Tasks}\n\neffect Reader {\n  fn get() -> Int\n}\n\nhandler UsesGroup: Reader {\n  fn get() {\n    tasks <- Tasks\n    _ = tasks.start(|| ())\n    1\n  }\n}\n\nfn main() -> () uses { Async } {\n  with h = UsesGroup, Tasks() {\n    tasks <- Tasks\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\nfn written_after() -> () uses { Async } {\n  with Tasks(), h = UsesGroup {\n    tasks <- Tasks\n    _ = tasks.start(|| h.get())\n    ()\n  }\n}\n\"#)"
 ---
 main: fn() -> () uses { Async }
 written_after: fn() -> () uses { Async }
 handler UsesGroup: use Tasks[{}, {}]
-with h = UsesGroup, Tasks: init [UsesGroup, Tasks]
-with Tasks, h = UsesGroup: init [Tasks, UsesGroup]
+with h = UsesGroup, Tasks(): init [UsesGroup, Tasks]
+with Tasks(), h = UsesGroup: init [Tasks, UsesGroup]
 `UsesGroup` HandlerCycle { cycle: ["UsesGroup", "Tasks", "UsesGroup"] }
-`Tasks` CapabilityLeak { cap: "h", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 357..366 }) }
+`Tasks` CapabilityLeak { cap: "h", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 361..370 }) }
 --- R
 {     tasks <- Tasks     _ = tasks.start(|| ())     1   }: Tasks[{}, {}]
 tasks.start(|| ()): Tasks[{}, {}]

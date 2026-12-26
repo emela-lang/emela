@@ -36,9 +36,9 @@ fn fail_late() -> String fails Empty uses { Tick } {
 ## An interruption is not an error, so an arm `_` does not handle it (`[error.escape]`,
 ## `[task.cause]`).
 fn main() -> () uses { Async } {
-  with Tasks, Ticks {
-    with tasks = Tasks {
-      with stop = Tasks {
+  with Tasks(), Ticks {
+    with tasks = Tasks() {
+      with stop = Tasks() {
         stop.start(|| print(fail_late() escape { _ -> "caught" }))
         spin(10)
       }

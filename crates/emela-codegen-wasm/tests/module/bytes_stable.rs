@@ -107,13 +107,13 @@ import Std.Console.{Console}
 import Std.Platform.{Platform}
 
 fn main() {
-  with Platform {
+  with Platform() {
     (use Console).print_line("platform")
   }
 }
 "#,
-        116351,
-        0xa69b_c04f_612d_7575,
+        116201,
+        0x1d4e_91c5_094d_9893,
     ),
     (
         "state_and_options",
@@ -179,8 +179,8 @@ pub fn fails_with_an_error() -> Int fails Nope { half(3) }
 pub fn raises_a_defect() { panic("boom") }
 "#,
     &["passes", "fails_with_an_error", "raises_a_defect"],
-    111701,
-    0x5644_8370_ffde_3559,
+    111551,
+    0x7026_d9a5_61d6_ab55,
 )];
 
 /// Compares each `(name, bytes, expected length, expected FNV-1a)` and fails once, listing the new
@@ -247,5 +247,5 @@ fn main() {
     );
     wasmparser::validate(&output.module).expect("the inline-array module is valid");
     // The C2 profitability rule changes the borrows of the call sites in this program.
-    check([("inline_array", output.module, 16394, 0x637b_d378_0759_6d91)]);
+    check([("inline_array", output.module, 16411, 0xa252_5659_3730_3b80)]);
 }

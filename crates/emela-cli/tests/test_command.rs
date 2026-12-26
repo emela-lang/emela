@@ -138,7 +138,7 @@ handler PoolH: Pool {
   fn get() { 0 }
 }
 
-const SELF_REL: Int = with PoolH { if probe_rel() { SELF_REL } else { 0 } }
+const SELF_REL: Int = with PoolH() { if probe_rel() { SELF_REL } else { 0 } }
 
 fn probe_rel() -> Bool {
   trace("probe rel\n")

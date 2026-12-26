@@ -693,6 +693,7 @@ impl<'a> Mono<'a> {
         let ret = subst_type(&mut Subst { mono: self, args }, old.ret, args);
         let new = self.out.functions.alloc(Function {
             name,
+            origin: old.origin.clone(),
             exported: old.exported && args.is_empty(),
             host_exports: if args.is_empty() {
                 old.host_exports.clone()
@@ -843,8 +844,9 @@ impl<'a> Mono<'a> {
             return e;
         }
         let func = &self.out.functions[f];
-        let (fname, fparams, ret, fails, suspends) = (
+        let (fname, origin, fparams, ret, fails, suspends) = (
             func.name.clone(),
+            func.origin.clone(),
             func.params.clone(),
             func.ret,
             func.fails,
@@ -863,6 +865,7 @@ impl<'a> Mono<'a> {
         let name = self.fresh_name(format!("{fname}$ev"));
         let entry = self.out.functions.alloc(Function {
             name,
+            origin,
             exported: false,
             host_exports: Vec::new(),
             params,

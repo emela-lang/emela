@@ -162,7 +162,7 @@ fn labelled() -> Int {
 }
 
 fn slot(t: Ticket) -> Int {
-  with x = Slot { x.put(t) }
+  with x = Slot() { x.put(t) }
 }
 
 fn main() -> () uses { Io } {
@@ -177,15 +177,15 @@ fn main() -> () uses { Io } {
     _ = dbg(with Loudly(t:) { issued() }) # 2
     _ = dbg(with Loud, Both(t:) { issued() }) # 3
     # The inits run in the order of the items: Cached does not need Noisy.
-    _ = dbg(with Cached(t:), Noisy { issued() + labelled() }) # 7
-    _ = dbg(with CachedByClosure(t:), Noisy { issued() + labelled() }) # 7
+    _ = dbg(with Cached(t:), Noisy() { issued() + labelled() }) # 7
+    _ = dbg(with CachedByClosure(t:), Noisy() { issued() + labelled() }) # 7
     _ = dbg(slot(t)) # 0
   }
-  _ = dbg(with Outside, Keeper { labelled() }) # 11
+  _ = dbg(with Outside, Keeper() { labelled() }) # 11
   _ = dbg(
     with Outside, Counter {
-      with Shop.Open { labelled() }
+      with Shop.Open() { labelled() }
     },
   ) # 11
-  _ = dbg(with Outside, Counter, Reseller { labelled() }) # 11
+  _ = dbg(with Outside, Counter, Reseller() { labelled() }) # 11
 }

@@ -318,7 +318,8 @@ fn alloc(b: &mut Builder, ins: &mut InstructionSink) {
     ins.local_get(ALLOC_NEED);
     ins.i64_extend_i32_u();
     ins.i64_add();
-    // `alloc` does not run inside a host callback, so its failure writes the line.
+    // A failure writes the line. Only a directory listing runs `alloc` inside a host callback
+    // (`wasi/canon.rs`); the host refuses the write there, and the program traps all the same.
     ins.i32_const(0);
     ins.call(rt(b, "heap_reserve"));
     ins.local_get(ALLOC_P);

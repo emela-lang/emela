@@ -8,7 +8,7 @@ pure fn print(s: String) -> ()
 # `[dyn.error]`: a main that suspends returns its `ExitCode` after every task of a group
 # has ended.
 fn main() -> ExitCode uses { Async } {
-  n = with tasks = Tasks {
+  n = with tasks = Tasks() {
     a = tasks.start(|| 40)
     b = tasks.start(|| 2)
     a.join() + b.join()

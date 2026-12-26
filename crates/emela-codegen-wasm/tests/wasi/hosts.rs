@@ -296,7 +296,7 @@ import Std.Console.{Console}
 import Std.Platform.{Platform}
 
 fn main() {
-  with Platform {
+  with Platform() {
     (use Console).print_line("platform")
   }
 }
@@ -320,7 +320,7 @@ import Std.Env.{Env}
 import Std.Process.{Process}
 
 fn main() {
-  with Process {
+  with Process() {
     dbg((use Env).get("EMELA_TEST_UNSET"))
   }
 }
@@ -343,7 +343,7 @@ import Std.Platform.{Platform}
 import Std.Random.{Random}
 
 fn main() {
-  with Platform {
+  with Platform() {
     dbg((use Random).float() >= 0.0 && (use Random).float() < 1.0)
   }
 }
@@ -367,7 +367,7 @@ import Std.Instant.{Instant}
 import Std.Platform.{Platform}
 
 fn main() {
-  with Platform {
+  with Platform() {
     dbg(Instant.to_unix_milliseconds((use Clock).now()) > Int64.from_int(0))
   }
 }
@@ -400,7 +400,7 @@ import Std.Console.{Console}
 import Std.Platform.{Platform}
 
 fn main() {
-  with Platform {
+  with Platform() {
     (use Console).print_line("no http")
   }
 }
@@ -611,7 +611,7 @@ handler Timed(id: Int): Res {
 }
 
 fn main() {
-  with SystemClock, Timed {
+  with SystemClock, Timed() {
     dbg((use Res).id())
   }
 }

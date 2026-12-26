@@ -156,7 +156,7 @@ handler Res: Name {
 }
 
 fn main() -> () uses { Async } {
-  with Res {
+  with Res() {
     with Queue[Int](capacity: 1), Ignores {
       dbg("body #{(use Wait).wait()}")
     }
@@ -200,7 +200,7 @@ handler Res: Name {
 
 fn main() -> () uses { Async } {
   with Ticks {
-    with Res {
+    with Res() {
       with Queue[Int](capacity: 1), Ignores {
         dbg("body #{(use Wait).wait()}")
       }
@@ -229,7 +229,7 @@ effect Go {
 
 handler Slow: Go {
   fn go() {
-    with InnerRes {
+    with InnerRes() {
       dbg("impl body")
       (use Wait).wait()
       dbg("impl after wait")
@@ -255,7 +255,7 @@ handler InnerRes: Name {
 }
 
 fn caller() -> Int uses { Go, Io } {
-  with OuterRes {
+  with OuterRes() {
     v = (use Go).go()
     dbg("caller got #{v}")
     v
@@ -490,7 +490,7 @@ handler InnerRes: Tag {
 }
 
 fn inner() -> Int {
-  with InnerRes {
+  with InnerRes() {
     with Ignores {
       (use Wait).wait()
     }
@@ -510,7 +510,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with MainRes {
+      with MainRes() {
         with Going {
           dbg("go #{(use Outer).go()}")
         }
@@ -580,7 +580,7 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      with MainRes {
+      with MainRes() {
         with Queue[Int](capacity: 1), Dropping, Retrying {
           dbg("go #{(use Retry).go()}")
         }
@@ -641,7 +641,7 @@ handler Retrying: Retry {
 fn main() -> () uses { Async } {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   (_, end) = State.run(start, || {
-    with tasks = Tasks {
+    with tasks = Tasks() {
       with TestClock {
         with Ticks, Retrying {
           dbg("go #{(use Retry).go()}")
@@ -694,7 +694,7 @@ fn echo(from: use Queue[Int], to: use Queue[Int]) -> Int uses { Async } {
 
 ## Two tasks wake each other until the clock closes their queues.
 fn main() -> () uses { Io, Async } {
-  with SystemClock, a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), tasks = Tasks {
+  with SystemClock, a = Queue[Int](capacity: 1), b = Queue[Int](capacity: 1), tasks = Tasks() {
     one = tasks.start(|| echo(a, b))
     two = tasks.start(|| echo(b, a))
     _ = a.try_offer(0)
@@ -731,12 +731,12 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      v = with outer = Tasks {
+      v = with outer = Tasks() {
         t = outer.start(|| {
           (use Clock).sleep(10)
           5
         })
-        with tasks = Tasks {
+        with tasks = Tasks() {
           h = tasks.start(|| {
             n = t.join()
             dbg("child got #{n}")
@@ -782,7 +782,7 @@ fn main() {
   State.run(start, || {
     with TestClock {
       v = with q = Queue(capacity: 1) {
-        with tasks = Tasks {
+        with tasks = Tasks() {
           h = tasks.start(|| {
             n = q.take() escape { QueueClosed -> panic("closed") }
             dbg("child got #{n}")
@@ -856,8 +856,8 @@ fn main() -> () uses { Async } {
   State.run(start, || {
     with TestClock {
       with CallingOuter, SlowInner {
-        with tasks = Tasks {
-          with stop = Tasks {
+        with tasks = Tasks() {
+          with stop = Tasks() {
             stop.start(|| (use Outer).outer())
             (use Clock).sleep(20)
             (use Clock).sleep(30)

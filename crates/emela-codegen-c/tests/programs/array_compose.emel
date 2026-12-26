@@ -1,0 +1,246 @@
+# Chains of elementwise operations of a vector. The compiler makes one loop of a chain and builds
+# none of the arrays between. Every element, every size and the first defect of a chain have to be
+# what the separate loops give, also where the loops must stay apart. The inputs go through
+# `Int.parse` and `Float.parse`, so that nothing here is evaluated at compile time.
+import Std.Array.{Array}
+import Std.Cause
+import Std.Exit.{Exit, Success, Failure}
+
+trait Ring {
+  fn plus(self, other: Self) -> Self
+  fn minus(self, other: Self) -> Self
+  fn times(self, other: Self) -> Self
+}
+
+impl Float: Ring {
+  fn plus(self, other) { self + other }
+  fn minus(self, other) { self - other }
+  fn times(self, other) { self * other }
+}
+
+impl Int: Ring {
+  fn plus(self, other) { self + other }
+  fn minus(self, other) { self - other }
+  fn times(self, other) { self * other }
+}
+
+# An element that is a record.
+type Dual(value: Float, slope: Float)
+  derive Show
+
+impl Dual: Ring {
+  fn plus(self, other) { Dual(self.value + other.value, self.slope + other.slope) }
+  fn minus(self, other) { Dual(self.value - other.value, self.slope - other.slope) }
+  fn times(self, other) {
+    Dual(self.value * other.value, self.slope * other.value + self.value * other.slope)
+  }
+}
+
+type Vector[T](values: Array[T])
+  derive Show
+
+fn at[T](values: Array[T], index: Int) -> T {
+  Array.get(values, index) match {
+    Some(x) -> x
+    None    -> panic("no element #{index}")
+  }
+}
+
+fn same_size[T](name: String, a: Vector[T], b: Vector[T]) -> () {
+  if Array.size(a.values) != Array.size(b.values) {
+    panic("#{name}: #{Array.size(a.values)} and #{Array.size(b.values)} elements")
+  }
+}
+
+fn add[T: Ring](a: Vector[T], b: Vector[T]) -> Vector[T] {
+  same_size("add", a, b)
+  x = a.values
+  y = b.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i).plus(at(y, i)))))
+}
+
+fn sub[T: Ring](a: Vector[T], b: Vector[T]) -> Vector[T] {
+  same_size("sub", a, b)
+  x = a.values
+  y = b.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i).minus(at(y, i)))))
+}
+
+fn scale[T: Ring](v: Vector[T], k: T) -> Vector[T] {
+  x = v.values
+  Vector(Array.from_list(List.range(0, Array.size(x)).map(|i| at(x, i).times(k))))
+}
+
+# A zero in `b` is a defect that names the operation and the position.
+fn quotients(a: Vector[Int], b: Vector[Int], name: String) -> Vector[Int] {
+  same_size(name, a, b)
+  x = a.values
+  y = b.values
+  Vector(
+    Array.from_list(
+      List.range(0, Array.size(x)).map(|i| {
+        d = at(y, i)
+        if d == 0 { panic("#{name}: zero at #{i}") } else { at(x, i) / d }
+      }),
+    ),
+  )
+}
+
+# One loop.
+fn chain[T: Ring](a: Vector[T], b: Vector[T], c: Vector[T], k: T) -> Vector[T] {
+  a.add(b.scale(k)).sub(c)
+}
+
+# The scaled vector is read by two loops that become one, and its size is read too.
+fn twice[T: Ring](a: Vector[T], b: Vector[T], k: T) -> Vector[T] {
+  t = b.scale(k)
+  a.add(t).sub(t)
+}
+
+# The same vector on both sides.
+fn squared[T: Ring](a: Vector[T], k: T) -> Vector[T] {
+  t = a.scale(k)
+  t.add(t)
+}
+
+# A vector that is also a part of the result has to be built.
+fn kept[T: Ring](a: Vector[T], b: Vector[T], k: T) -> (Vector[T], Vector[T]) {
+  t = b.scale(k)
+  (a.add(t), t)
+}
+
+# Two loops that stay two both read it.
+fn shared[T: Ring](a: Vector[T], b: Vector[T], k: T) -> (Vector[T], Vector[T]) {
+  t = b.scale(k)
+  (a.add(t), a.sub(t))
+}
+
+# The next element of the scaled vector, not the one the loop is at.
+fn shifted[T: Ring](a: Vector[T], k: T) -> Array[T] {
+  t = a.scale(k).values
+  n = Array.size(t)
+  Array.from_list(List.range(0, n).map(|i| at(t, if i + 1 < n { i + 1 } else { 0 })))
+}
+
+# Every element of the scaled vector is read in every turn.
+fn sums(a: Vector[Float], k: Float) -> Array[Float] {
+  t = a.scale(k).values
+  n = Array.size(t)
+  Array.from_list(
+    List.range(0, n).map(
+      |i| loop go(j: 0, s: 0.0) {
+        if j < n { go(j + 1, s + at(t, j) * at(t, i)) } else { s }
+      },
+    ),
+  )
+}
+
+# The loop runs over a part of the scaled vector.
+fn tail_of[T: Ring](a: Vector[T], k: T, from: Int) -> Array[T] {
+  t = a.scale(k).values
+  Array.from_list(List.range(from, Array.size(t)).map(|i| at(t, i)))
+}
+
+# `a` is written between the loop that reads it and the one that uses the result.
+fn written(a: Array[Float], k: Float) -> Array[Float] {
+  t = Vector(a).scale(k)
+  b = Array.set(a, 0, 100.0)
+  Vector(b).add(t).values
+}
+
+# The defect of the division comes before the one of the sizes: the loop that divides stays first.
+fn defect_order(a: Vector[Int], b: Vector[Int], c: Vector[Int]) -> Vector[Int] {
+  a.quotients(b, "quotients").add(c)
+}
+
+# Two divisions: a zero at the last position of the first one comes before a zero at the first
+# position of the second one.
+fn defect_positions(a: Vector[Int], b: Vector[Int], c: Vector[Int]) -> Vector[Int] {
+  a.quotients(b, "first").quotients(c, "second")
+}
+
+fn number(text: String) -> Float {
+  Float.parse(text) escape { _ -> panic("not a Float") }
+}
+
+fn integer(text: String) -> Int {
+  Int.parse(text) escape { _ -> panic("not an Int") }
+}
+
+fn floats(text: List[String]) -> Vector[Float] {
+  Vector(Array.from_list(text.map(number)))
+}
+
+fn ints(text: List[String]) -> Vector[Int] {
+  Vector(Array.from_list(text.map(integer)))
+}
+
+fn duals(text: List[String]) -> Vector[Dual] {
+  Vector(
+    Array.from_list(
+      text.map(|s| {
+        x = number(s)
+        Dual(x, x - 1.0)
+      }),
+    ),
+  )
+}
+
+fn show[A: Show](name: String, f: fn() -> A) -> () {
+  Exit.attempt(f) match {
+    Success(x) -> {
+      dbg((name, x))
+      ()
+    }
+    Failure(c) -> {
+      dbg((name, Cause.to_string(c)))
+      ()
+    }
+  }
+}
+
+fn main() {
+  a = floats(["1.5", "-2.25", "0.1", "-0.0", "1e300"])
+  b = floats(["0.3", "7.0", "-0.7", "0.0", "1e10"])
+  c = floats(["0.2", "0.4", "0.8", "1.6", "-3.2"])
+  k = number("1.1")
+  short = floats(["1.0", "2.0"])
+  none = floats([])
+
+  show("chain", || chain(a, b, c, k))
+  show("chain of the same", || chain(a, a, a, k))
+  show("chain of none", || chain(none, none, none, k))
+  show("chain, the first size", || chain(a, short, c, k))
+  show("chain, the last size", || chain(a, b, short, k))
+  show("twice", || twice(a, b, k))
+  show("squared", || squared(a, k))
+  show("kept", || kept(a, b, k))
+  show("shared", || shared(a, b, k))
+  show("shifted", || shifted(a, k))
+  show("sums", || sums(short, k))
+  show("tail", || tail_of(a, k, 2))
+  show("tail from before", || tail_of(a, k, -1))
+  show("tail of nothing", || tail_of(a, k, 9))
+  show("written", || written(b.values, k))
+
+  p = ints(["6", "-7", "2147483647"])
+  q = ints(["4", "2", "3"])
+  r = ints(["1", "0", "5"])
+  show("chain of Int", || chain(p, q, r, 3))
+  show("twice of Int", || twice(p, q, 2147483647))
+  one = ints(["1"])
+  show("division", || defect_order(p, q, r))
+  show("division, a zero and a wrong size", || defect_order(p, r, one))
+  show("division, a wrong size", || defect_order(p, q, one))
+  show("two divisions", || defect_positions(p, q, q))
+  show("two divisions, a zero in the second", || defect_positions(p, q, r))
+  show("two divisions, zeros in both", || {
+    defect_positions(p, ints(["1", "1", "0"]), ints(["0", "1", "1"]))
+  })
+
+  u = duals(["2.0", "3.0"])
+  v = duals(["0.5", "-4.0"])
+  show("chain of Dual", || chain(u, v, u, Dual(3.0, 1.0)))
+  show("twice of Dual", || twice(u, v, Dual(3.0, 1.0)))
+  show("the inputs", || (a, b, p, u))
+}
