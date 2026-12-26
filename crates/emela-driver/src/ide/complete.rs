@@ -1225,7 +1225,12 @@ fn visible_locals(
         params
             .iter()
             .map(|p| p.local)
-            .filter(|&l| hir.locals[l].kind != LocalKind::PatParam)
+            .filter(|&l| {
+                !matches!(
+                    hir.locals[l].kind,
+                    LocalKind::PatParam | LocalKind::ForSource
+                )
+            })
             .collect()
     };
     for (_, item) in hir.items.iter() {

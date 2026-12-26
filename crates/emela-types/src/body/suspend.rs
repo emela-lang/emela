@@ -20,7 +20,7 @@
 //!   `@external suspend fn`, and by the callee type's R (not Immediate) for functions and
 //!   function values.
 
-use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, Res, Span, WithItem};
+use emela_resolve::hir::{BinaryOp, DefId, ExprId, ExprKind, Item, LocalKind, Res, Span, WithItem};
 use smol_str::SmolStr;
 
 use super::{BodyInfer, ImmediateObligation, NonSuspendingBody, WaitingPart};
@@ -538,6 +538,13 @@ impl<'a> BodyInfer<'a> {
                 effect,
                 op: data.name.clone(),
             });
+        }
+        // The local fn that a `for` is lowered to. `for` is no name that a program can give one.
+        if let ExprKind::Path(Res::Local(l)) = program.exprs[callee].kind
+            && program.locals[l].kind == LocalKind::Loop
+            && program.locals[l].name == "for"
+        {
+            return Some(SuspendingCall::For);
         }
         let named = self.callee_def(callee);
         if let Some(def) = named

@@ -678,7 +678,7 @@ impl InferCtx {
     /// The form for error reports. Undetermined integer-literal type variables are shown as
     /// `Int`, since that is what they default to. Unsolved set variables are omitted, since they
     /// play no part in explaining a type mismatch.
-    fn resolve_for_report(&mut self, ty: &Ty) -> Ty {
+    pub(crate) fn resolve_for_report(&mut self, ty: &Ty) -> Ty {
         match self.shallow_resolve(ty) {
             Ty::Var(v) if self.is_int_var(v) => Ty::INT,
             Ty::Fn(f) => {

@@ -20,7 +20,7 @@ pub enum Step[Y, A] {
   Yielded(Y)
   ## The body ended with this value.
   Done(A)
-}
+} derive Eq, Show
 
 ## Stops the code that calls it and gives a value to a `next`. Only
 ## `Generator` provides it, to its body, and a release cannot use it.

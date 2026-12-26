@@ -1353,6 +1353,12 @@ impl Diagnostic {
                         help = Some(declare);
                         suspending_cause(call)
                     }
+                    SuspendingCall::For => {
+                        help = Some(format!(
+                            "{declare}, or write the `for` in a function of its own"
+                        ));
+                        suspending_cause(call)
+                    }
                     SuspendingCall::Fn { callee, effects } => {
                         // Going through a function counts as possibly suspending even if it only
                         // calls fn operations (spec 8.1). With only Async, calling the operation
@@ -1381,6 +1387,25 @@ impl Diagnostic {
                     Severity::Error,
                     Some(code::SUSPENDING_FN_OP),
                     format!("{cause}, but operation `{op}` is not a `suspend fn`"),
+                )
+            }
+            TypeDiagnosticKind::ForSource { found } => {
+                help = Some(
+                    match found {
+                        Ty::List(_) => "write `Seq.from_list(...)` for the elements of a List",
+                        _ => {
+                            "write a function that takes the capability, like `|out| items(out, ...)`"
+                        }
+                    }
+                    .to_owned(),
+                );
+                (
+                    Severity::Error,
+                    Some(code::TYPE_MISMATCH),
+                    format!(
+                        "type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `{}`",
+                        found.display(cons)
+                    ),
                 )
             }
             TypeDiagnosticKind::SuspendImpl { op, takes_resume } => {
@@ -1802,6 +1827,7 @@ fn suspending_cause(call: &SuspendingCall) -> String {
             format!("operation `{op}` of `{effect}` is a `suspend fn` and may suspend")
         }
         SuspendingCall::External { callee } => format!("external function `{callee}` may suspend"),
+        SuspendingCall::For => "this `for` may suspend".to_owned(),
         SuspendingCall::Member { effect, member } => {
             format!(
                 "handler member `{member}` of `{effect}` is a `suspend handler` and may suspend"

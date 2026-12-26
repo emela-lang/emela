@@ -450,6 +450,9 @@ pub enum DiagnosticKind {
         effect: SmolStr,
         call: SuspendingCall,
     },
+    /// The right side of a `for` is not a function that takes a capability of `Yield` (E3001,
+    /// `[fn.loop]`).
+    ForSource { found: Ty },
     /// The implementation of an operation is written `suspend fn` (E4017, `[effect.handler]`):
     /// the form before 0.30. `takes_resume`: with a last parameter `resume`.
     SuspendImpl { op: SmolStr, takes_resume: bool },
@@ -608,6 +611,8 @@ pub enum SuspendingCall {
     Op { effect: SmolStr, op: SmolStr },
     /// A call of an `@external suspend fn`.
     External { callee: SmolStr },
+    /// A `for`, which waits in `next` of its generator (`[fn.loop]`).
+    For,
     /// Opening a `suspend handler` member, as a call inside an init or as an item of `with`
     /// (`[effect.decl]`).
     Member { effect: SmolStr, member: SmolStr },
