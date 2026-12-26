@@ -216,11 +216,16 @@ compile for native or WASM (E5001, [`[target.wasm.external]`](spec/targets/wasm.
 | `emela pome`   | Manages dependencies: `add`, `remove`, `install`, `update`, `list`, `verify`                  |
 | `emela lsp`    | Starts the language server over stdio                                                         |
 | `emela doctor` | Reports whether the programs each target uses are installed; `--format json`                  |
+| `emela compiler` | For build tools: `check`, or `emit` without starting another program; writes JSON           |
 
 `emela build`, `run` and `test` take `--profile` on the native target: the
 program runs under the sampling profiler of the system (`sample` on macOS,
 `perf` on Linux), and a summary shows which Emela functions the time goes to
 ([`[cmd.profile]`](spec/tooling/commands.md)).
+
+`emela compiler` is for build tools: it writes the diagnostics, the files it read
+and what it wrote as one JSON object, and leaves the C compiler, the JS host and
+`wasmtime` to the tool ([`[cmd.compiler]`](spec/tooling/commands.md)).
 
 The language server reports diagnostics with quick fixes and offers hover
 (types, `fails`, `uses` and `##` doc comments), inlay hints, completion,

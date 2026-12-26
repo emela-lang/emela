@@ -53,6 +53,9 @@ pub const CC_FLAGS: [&str; 6] = [
 /// The flags a profiling build adds (`[target.native.cc]`).
 const PROFILING_CC_FLAGS: [&str; 2] = ["-g", "-fno-omit-frame-pointer"];
 
+/// The libraries every native build links with, after the sources.
+pub(crate) const CC_LIBS: [&str; 1] = ["-lm"];
+
 /// Turns the Core IR into C and builds it with the C compiler (`emela build --target native`).
 /// Host C files that external functions point to are compiled with it.
 #[derive(Debug, Clone)]
@@ -118,6 +121,11 @@ impl CoreC {
     pub fn with_lir_options(mut self, options: emela_lir::opt::Options) -> Self {
         self.lir_options = options;
         self
+    }
+
+    /// The C sources to compile after `emit`, relative to the output directory or absolute.
+    pub(crate) fn sources(&self) -> &[PathBuf] {
+        &self.sources
     }
 
     /// Makes a profiling build, and runs it under the profiler of the operating system
@@ -329,7 +337,7 @@ pub(crate) fn cc_invocation(
         .arg("-o")
         .arg(C_EXECUTABLE)
         .args(sources)
-        .arg("-lm")
+        .args(CC_LIBS)
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null());
