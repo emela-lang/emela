@@ -6,7 +6,7 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 
 | Number | Question | Related |
 |---|---|---|
-| 1 | ~~Whether to guarantee by types that resume runs at most once, or to check it at run time and make a violation a defect~~ Decided (2026-10-10): checked at run time, and a violation is a defect. A linter warns | 8.4, 14.5 |
+| 1 | ~~Whether to guarantee by types that resume runs at most once, or to check it at run time and make a violation a defect~~ No longer applies: a program has no `resume` | `[effect.handler]` |
 | 2 | ~~Whether to keep match in prefix form. The current prefix form is temporary~~ Decided (2026-10-13): postfix only (`expr match { arms }`). This matches escape and lets code be written along the flow of a pipe | 6.5 |
 | 3 | The syntax of derive rules for trait authors. The compiler holds the rules for Eq, Ord and Show (2026-10-19), and for Encode, Decode, ObjectKey and Shaped with the field attributes `@key` and `@tag` (`derive-encode-decode-shaped`) | 3.5, 10.5 |
 | 4 | ~~Restrictions on closures passed to fork. How to treat a closure that captures a suspend capability of the parent~~ Decided (2026-10-13): no restriction. A child inherits the handlers in effect at the point where Fiber.scope is called, and the E and R of the child MUST be included in the E and R of the scope (Scope is the scope the child belongs to). Reading and writing shared state across suspension points, and calling suspend operations concurrently, are the responsibility of the code's author | 11.2 |
@@ -35,7 +35,7 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 | 27 | Whether built-in display (Show, dbg, interpolation) and structural comparison are allowed to have a limit on the nesting depth of values. If so, whether exceeding it is a defect, consistent across both targets | 10.6, 16.3 |
 | 28 | When a function is passed where a set contains two or more set type parameters (`fails E1 \| E2`, `uses { R1, R2 }`), which variable receives the set of the passed function. Currently an approximation assigns it to the first variable, which can reject correct programs | 7.4, 9.3 |
 | 29 | For a definition whose type is inferred, when the set variables of E and R in the function type of a parameter have lower bounds, whether to find the most general type. Currently an approximation picks the least solution, which is not a principal type | 9.3 |
-| 30 | How to treat a bound other than Immediate (a trait) on an effect set type parameter. Whether it is a compile error or is given a meaning (currently "not supported yet") | 9.5 |
+| 30 | How to treat a bound other than Immediate and Pure (a trait) on an effect set type parameter. Whether it is a compile error or is given a meaning (currently "not supported yet") | 9.5 |
 | 31 | Whether writing one type parameter in both fails and uses (`type T[X](f: fn() -> () fails X uses { X })`) is a compile error. Currently it takes the kind of whichever appears first | 9.2 |
 | 32 | ~~How to treat a directory in the project outside the source root (`scripts/`) when it is given. `check` checks the whole project, and `fmt` reports E2006. Which to align to~~ Decided (2026-10-13): align to fmt; check, build, run, and test also report E2006 | 4.1, Appendix B |
 | 33 | ~~The names of the platform handlers and how they are bundled~~ Decided (2026-10-12): one handler such as `SystemConsole` has an `@external` for each target. It is placed in the same module as its effect and bundled into the layer `Std.Platform.Platform` | 12.1, 15.2 |
@@ -73,3 +73,4 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 - [ ] Remaining for 0.20: the Http server. In 0.24, Trait, collections (18.1 #36), and JSON
 - [x] 0.29: capabilities are told apart in types and in R (`capability-identity`). Capture checking and the checks at run time of 8.6 and `[fiber.escape]` are removed, and leaks of capabilities and handles are compile errors from the types
 - [ ] 0.30: `use E` written as an expression becomes a compile error (8.2)
+- [ ] The minor version after the one that adds `Io`: `uses {}` on an external function that is not a `suspend fn` becomes a compile error (E5002, 12.1)

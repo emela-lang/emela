@@ -53,8 +53,6 @@ The following points are implementation-defined, and programs MUST NOT depend on
 
 - The memory representation of values, and when they are freed
 - How traits are implemented (dictionary passing or a copy per type)
-- How continuations are implemented
-- The order of execution when several fibers can run
 - The result of a program that cannot obtain the memory it needs, including whether it is a defect, whether releases run, whether the failure can be observed at `Exit.attempt`, what, if anything, is written, and the exit status
 
 ## 16.5 Informative: intended implementation `[target.impl-hint]`
@@ -68,7 +66,7 @@ Informative.
 | Functions that reach a suspend fn | Converted to generators | Converted to state machines. Replaced once Stack Switching becomes available | Converted to state machines (emitted from the same low-level IR as WASM) |
 | Functions with a polymorphic R (`R(f)` of `List.map`) | The original function is kept as non-suspending output, and a separate "suspending copy" (`List.map$suspend8`) is emitted for calls that pass a suspending function (specialization) | Monomorphized together with generics | Same |
 | Function values | Take the evidence table as their last argument whatever their R, so a value with a smaller R is called the same way as one with a larger R, also inside a list or a tuple. A function whose R needs no table is passed as a value through an entry that takes the table and ignores it; a direct call passes no table | Same | Same |
-| Async | Has no handler value, so it is not put in the evidence table. main and test functions whose R is only Async are called with no arguments | Same | Same |
+| Async and `Io` | Have no handler value, so they are not put in the evidence table. main and test functions whose R has only them are called with no arguments | Same | Same |
 | Errors | Returned as return values | Same | Same |
 | defect | An exception of a dedicated class | Propagated explicitly through return values (no exceptions) | Same |
 | Memory management | The host's GC | Reference counting in linear memory (Perceus style) | Reference counting (Perceus style) |

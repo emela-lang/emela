@@ -24,7 +24,7 @@ fn c_backend() -> Option<CoreC> {
     }
     flags.push("-DEMELA_LEAK_CHECK".to_owned());
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
-    Some(CoreC::with_cc(cc, &flags))
+    Some(crate::c_common::with_cached_runtime(&cc, &flags))
 }
 
 /// The failing tests on JS and then on C (when cc starts), as (target, name, outcome).

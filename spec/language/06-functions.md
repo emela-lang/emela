@@ -199,7 +199,7 @@ scores
 
 ## 6.8 Repetition `[fn.loop]`
 
-- There is no for or while. Repetition is written with recursion, with a loop expression (below), or with functions such as `List.map` and `List.fold`.
+- There is no while. Repetition is written with recursion, with a loop expression (below), with functions such as `List.map` and `List.fold`, or, over the values that a generator yields, with `for` (below).
 - A tail call to the function itself is guaranteed not to consume stack. For a local fn, a call to its own name inside its body, where the name refers to that local fn, is a call to itself. For a loop expression, a call to its name inside its body is a call to itself. The same holds for functions that contain suspend operations.
 - Tail calls between mutually recursive functions are not guaranteed. The compiler detects them and warns.
 
@@ -238,6 +238,42 @@ pub fn range(from: Int, to: Int) -> List[Int] {
 - The name is visible only inside the body, not in the parentheses and not after the loop expression. The body can refer to the variables visible at the loop expression. A parameter, binding or local fn of the same name inside the body hides the name, as in 6.9, and the rules on the name below do not apply to what the hiding name refers to.
 - The name can be written only as the callee of a call in tail position of the body. A call anywhere else is a compile error (E3111): a call not in tail position (`onto(..) + 1`, an argument of another call, the right-hand side of a binding, a statement that is not the last of its block), and a call inside the target or an arm of an `escape`, the body of a `with`, an anonymous function, a local fn or another loop expression that is itself in the body. An `escape` or `with` around the whole loop expression does not count: `loop go(..) { .. } escape { .. }` is allowed. The name written as a value (`List.map(xs, onto)`, `f = onto`) is a compile error (E3112). A pipe into the name (`acc |> onto(n)`, `n |> onto`) is a call to it (6.7). The name is not found by a method call (9.4).
 - The type of each parameter is the monomorphic type that its initial value and the arguments of the calls to the name determine. It is not generalized (6.3). A type that they leave open, or that is needed before they determine it (a field access, 9.4), is given by the return type or by a binding with a type before the loop expression (`empty: List[Int] = []`, then `acc: empty`).
+
+`for` runs its body for each value that a generator yields (`[api.std.generator]`).
+
+```emel
+fn first_long(out: use Yield[String, ()], lines: List[String]) -> () {
+  for line <- Seq.from_list(lines) {
+    if String.length(line) > 80 {
+      out.yield(line)
+      break
+    }
+  }
+}
+```
+
+- `for x <- e { body }` is an expression of type `()`. e is a function that takes a capability of `Yield[Y, ()]` and yields through it: `fn(use Yield[Y, ()]) -> A`. Its result is discarded, so an A that is not determined, as when e ends with `fail` or `panic`, is not an error here (E4107). Its E and R are in those of the `for`, as those of body are. The `for` means the following, with `break` leaving the loop. e is therefore evaluated once, inside the generator, when the loop starts.
+
+  ```emel
+  with g = Generator(|out, _| e(out)) {
+    loop step() {
+      g.next(()) match {
+        Yielded(x) -> {
+          body
+          step()
+        }
+        Done(_) -> ()
+      }
+    }
+  }
+  ```
+
+- The left side of `<-` is an irrefutable pattern (`for (i, item) <- ...`), as that of a binding is (E3108). Its type is Y, determined by e: body is checked after e.
+- The names `out` and `g` above stand for names that neither e nor body can refer to.
+- A function that takes only the capability is written by its name (`for x <- ticks { ... }`). One that takes more is called in an anonymous function (`for line <- |out| first_long(out, lines) { ... }`), and code written in place is the body of one (`for x <- |out| { ... } { ... }`).
+- The capability is made anew for each `for`. A local fn, and an anonymous function bound to a variable, are not generalized over the capability that they take (6.3), so passing one that was defined outside the `for` as e makes the capability leave the `for` (E4405). A top-level fn, or an anonymous function written as e, takes it.
+- `break` is an expression of type Never. It ends the innermost `for` that lexically encloses it, and takes no value. It is not an error, so no `escape` catches it. Outside a `for`, and inside an anonymous function, a local fn or the right side of another `for` in the body of a `for`, it is a compile error (E3113).
+- In the implementation of an fn operation whose R is not Immediate, a `for` is E4303 also when it only walks a List, because `next` is a suspend fn (`[effect.decl]`). Written in a function of its own, whose R is Immediate, it is allowed.
 
 ## 6.9 Local functions `[fn.local]`
 

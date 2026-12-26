@@ -41,11 +41,11 @@ The native target makes an executable for the machine that runs the compiler. Th
 ## 16.7.3 Running `[target.native.run]`
 
 - `emela run --target native` starts `main` in the output directory. It passes the arguments after `--`, and the program inherits standard input. `Args.list` of SystemArgs returns `argv[1]` and after (`[api.std.process]`). The exit code is as in `[cmd.build]`.
-- An error, a defect or an interruption that reaches the entry point is printed to standard error as one line, `error: <value>`, `defect: <message>` or `interrupted` respectively, and the program exits with exit code 1, 101 or 130 (`[dyn.error]`, `[error.defect]`, `[dyn.suspend]`).
+- An error or a defect that reaches the entry point is printed to standard error, as `error: <value>` or `defect: <message>`, and the program exits with exit code 1 or 101 (`[dyn.error]`, `[error.defect]`).
 - The executable ignores SIGPIPE. A write to a closed standard output or standard error is detected from the result of the write and handled as in `[api.std.process]`: for standard output, the program unwinds and exits with exit code 141, writing nothing to standard error; for standard error, the write is discarded and the program continues.
 - When `main` returns an `ExitCode` (`[dyn.error]`), the executable exits with its exit code, after standard output and standard error are flushed.
 - `emela run --profile` and `emela test --profile` start `main` under the profiler of the operating system (`[cmd.profile]`). Arguments, standard input and the exit code are as without it.
-- `emela test --target native` runs the selected test functions in order, in one process of one executable. State (the values of evaluated consts, for example) carries over between tests. The output of results and the exit code are as in `[test.command]`, and the result of each test is one of success, error, defect or interruption.
+- `emela test --target native` runs the selected test functions in order, in one process of one executable. State (the values of evaluated consts, for example) carries over between tests. The output of results and the exit code are as in `[test.command]`, and the result of each test is one of success, error or defect.
 - If the environment variable `EMELA_LEAK_CHECK` is not empty, the executable checks at exit whether any allocations have not been freed yet. If there are, it prints `emela: leak check: <count> allocations are still live` to standard error and exits with exit code 99.
 
 ## 16.7.4 Constructs not supported yet `[target.native.unsupported]`
@@ -60,12 +60,12 @@ Only the functions reachable from the entry point are checked. Unreachable ones 
 
 The completions of external functions declared as `suspend fn` (`[ext.c-host]`) are delivered by the runtime's event loop.
 
-- The event loop runs when no fiber can run. While fibers keep yielding, the runtime also inserts non-blocking iterations from time to time, and calls the callbacks that are ready. How often is implementation-defined.
+- The event loop runs when no fiber can run. When it switches fibers, the runtime also inserts non-blocking iterations from time to time (`[task.basic]`), and calls the callbacks that are ready.
 - One iteration waits for one of: a file descriptor registered with `em_on_readable` or `em_on_writable` becoming ready, the earliest timer deadline, or a completion from another thread.
 - Time is in milliseconds of a monotonic clock. It is fixed to the value read at the start of each iteration of the event loop, and the timer checks and the deadlines of `em_after` (the fixed time + `ms`) within the same iteration all use this value.
 - Timers are called in order of deadline, and in order of registration for the same deadline. A timer registered inside a callback is called in the next iteration, even if its deadline has passed.
 - Completions from other threads are delivered to fibers in the order they arrive.
-- If there is no fiber that can run, no work waiting for a non-blocking iteration, no registration (timers and file descriptors), and no completion not yet delivered, the launch has stalled. In this case, if there are fibers sleeping on TestClock, the one with the earliest time is woken, as in `[effect.state]`. Otherwise, as in `[dyn.suspend]`, all fibers are interrupted, the waiting continuations are unwound, and the waiting tasks are canceled (`[ext.c-host]`). If the unwinding adds no new work and no registration, the launch ends.
+- If there is no fiber that can run, no work waiting for a non-blocking iteration, no registration (timers and file descriptors), and no completion not yet delivered, the launch has stalled. In this case, if there are fibers sleeping on TestClock, the one with the earliest time is woken, as in `[effect.state]`. Otherwise it is global exhaustion (`[dyn.suspend]`).
 - Tasks held by other threads are not by themselves a reason for the launch not to stall. To keep it waiting, the host holds its own registration (`[ext.c-host]`).
 
 ## 16.7.6 Exported functions `[target.native.export]`
@@ -74,7 +74,7 @@ The completions of external functions declared as `suspend fn` (`[ext.c-host]`) 
 - A parameter or return value of a function type is not supported yet on the native target. It is a compile error with no code: ``exported function `f` takes a callback, which target `native` does not support yet`` (the form of callbacks is open, 18.1 #38).
 - A String argument is copied into an Emela string, and sequences that are not valid UTF-8 are replaced as for the return value of an external function (12.4). A NULL argument is a defect of the launch, with the message ``exported function `f` was given NULL``. A String return value is passed to the host as NUL-terminated UTF-8 allocated with `malloc`, which the host frees. A return value that contains U+0000 is a defect of the launch, with the message `a string passed to C contains U+0000`.
 - A Bytes argument is received as `const uint8_t *data, size_t len` and copied into a Bytes. A NULL `data` with a `len` greater than 0 is a defect of the launch, with the message ``exported function `f` was given NULL``, and a `len` greater than 2^31 - 1 is a defect of the launch, with the message ``exported function `f` was given more bytes than a Bytes can hold``. A Bytes return value is passed to the host as an `em_bytes` (12.4) whose `data` is allocated with `malloc`, or is NULL when `len` is 0, and the host frees it.
-- When the launch of an exported fn ends with a defect or an interruption, the process ends as it does when main ends with one (`defect: <message>` and exit code 101, or `interrupted` and exit code 130, 14.5). The exported function does not return to the host.
+- When the launch of an exported fn ends with a defect, the process ends as it does when main ends with one (`defect: <message>` and exit code 101). The exported function does not return to the host.
 - An exported fn with Async in its R is a compile error on the native target (E5202).
 - Calling an exported fn while a launch is running on the same thread is a defect, with the message ``exported function `f` was called while Emela code is running``. The process ends as for a defect of an exported fn above. This covers a call back from a host function that Emela called, and a call from an interrupt or signal handler. The runtime checks it on entry to the export.
 - Calling an exported fn from another thread is unspecified.

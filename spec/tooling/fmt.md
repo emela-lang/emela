@@ -5,7 +5,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 ## Input and output `[fmt.io]`
 
 - The line width is 100. Width is counted as display width, and a full-width character counts as 2. A line that does not fit because a string or name is long can exceed the width.
-- A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause), E1405 (`fn(...)` in an expression) and E1406 (a guard written after `if`) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`).
+- A file with a syntax error is not formatted. E1404 (`use` in the place of the uses clause), E1405 (`fn(...)` in an expression) and E1406 (a guard written after `if`) are not syntax errors here: the formatter rewrites them (`[fmt.signature]`, `[fmt.closure]`, `[fmt.block]`). It also rewrites `uses {}` on an external function as `pure fn` (W5001, and E5002 from the minor version after the one that adds `Io`, `[fmt.signature]`).
 - The formatter re-reads the formatted result and confirms that it has no syntax error and that its token sequence and order of comments match the input, apart from these rewrites. If they do not match, it is an internal error, and the input is not rewritten.
 - Line endings are normalized to LF, trailing whitespace is removed, and the file ends with a single newline. An empty file is output empty.
 - The indentation and width cannot be changed. The formatting options the language server receives (`[lsp.formatting]`) do not change them either.
@@ -26,6 +26,7 @@ This section defines the shape of the source the formatter outputs. The formatte
 
 - A block or a sequence of arms (match, escape) stays on one line as long as it was written on one line in the original source (no line breaks, at most one statement or arm) and fits in the width. If the original spans multiple lines, it is formatted on multiple lines. An empty block is `{}`.
 - The blocks of if, else if, and else are broken together. If any of them is multiline, all of them are multiline.
+- One space is placed on each side of the `<-` of a `for` and before its block (`for x <- xs { ... }`).
 - A `}` followed by `else {` on the next line is normalized to `} else {` (rule 3 of `[lex.continuation]`). However, if the `}` is followed by a trailing comment, `else` is placed on the next line.
 - The formatter rewrites `if` before the guard of a match or escape arm (W1401, E1406) as `where`.
 - Experimental (`ensure`). The formatter writes the `instead` of an ensure statement on the line where the condition, or the value and the guard, end, after one space. However, if that line ends with a trailing comment, `instead` is placed on the next line. The instead block follows the first item of this section. A long ensure statement is broken only by the rules of `[fmt.wrap]` inside the condition, the value or the guard, and inside the instead block: the formatter does not break before `where` or `instead`, or after `=`.
@@ -63,6 +64,7 @@ The signatures of fn declarations and effect operations are formatted as follows
 - The `{` of the body is attached to the last line of the signature.
 - The inside of a clause (the `|` sequence of `fails`, the set of `uses`) is not broken, except for things that force a line break, such as a comment inside `uses { ... }`.
 - A uses clause always has braces. The formatter adds them around a bare name (`uses Db` becomes `uses { Db }`, `uses R` becomes `uses { R }`), and rewrites the old clause (E1404: `use Db` becomes `uses { Db }`). Set type arguments of named types are not changed.
+- On an fn declaration that has `@external`, no body, no `suspend` and no `pure`, the formatter removes a uses clause `uses {}` and writes `pure` before `fn` (W5001, and E5002 from the minor version after the one that adds `Io`, `[ext.decl]`). It goes by the written form only: an fn whose `@external` is not among its attributes is not changed. It keeps `@borrowed` on the parameters (W5002). A clause written `use {}` (E1404) is rewritten in the same run. A uses clause with a comment inside is not rewritten, since the formatter keeps every comment (`[fmt.io]`).
 - A signature that fits is put on one line. However, if the original source wrote the clauses on the next line, they stay on the next line even if they fit. If either clause is on the next line, the whole group is broken, so both are lined up on the next line. Line breaks in the parameter sequence of the original source are not kept.
 
 ```emel

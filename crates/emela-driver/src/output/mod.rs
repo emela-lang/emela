@@ -7,6 +7,7 @@ use crate::diagnostic::code;
 use crate::diagnostic::{Diagnostic, Location};
 
 pub(crate) mod host_files;
+pub(crate) mod imports;
 
 /// `path` is relative to the output directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
