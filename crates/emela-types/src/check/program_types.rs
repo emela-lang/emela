@@ -90,8 +90,8 @@ pub struct ProgramTypes {
     /// instantiated type and its `type_args` and `type_rows`, as a `Path` to it would, and the
     /// `calls` of the call put x first, as a pipe does.
     pub methods: ArenaMap<ExprId, DefId>,
-    /// A handler's dependencies (the union of the R of init, release and the operation bodies;
-    /// "deps(H)" in spec 9.4). Only for inferred handlers.
+    /// A handler's dependencies, requires(H) (`[type.rules]`): what it needs provided to run, which
+    /// lowering passes it. Only for inferred handlers.
     pub handler_uses: ArenaMap<DefId, Row>,
     /// The E of a handler's init, which goes into the E of `with` (spec 9.4). Only for inferred
     /// handlers.

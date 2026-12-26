@@ -20,7 +20,8 @@ use crate::decl::lower::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason};
 use crate::ty::{
-    CAPABILITY, IMMEDIATE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
+    CAPABILITY, IMMEDIATE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam, caps_in,
+    is_quantified, substitute,
 };
 
 pub struct Signature {
@@ -38,6 +39,9 @@ pub struct InitParams {
     /// The number of capability sets in `tys`, `Bound(0)` and on: each item of a with (or nested
     /// layer) that runs the init or opens the layer decides them.
     pub caps: usize,
+    /// The effects of each capability set, which decide whether a call with it in its R may
+    /// suspend (`[effect.use]`).
+    pub cap_effects: Vec<Vec<Tag>>,
     /// The parameter name for each capability set `Bound(0)` and on, for hover and signature help
     /// (`[lsp.hover]`, `[lsp.completion]`).
     pub cap_names: Vec<SmolStr>,
@@ -89,6 +93,32 @@ impl Signatures {
         self.handler_effects(handler)
             .iter()
             .find(|t| t.def == effect)
+    }
+
+    /// captures(H) where `handler` is declared (`[type.rules]`): the capability sets of the
+    /// parameters of its init, as `Bound(i)`.
+    pub fn init_captures(&self, handler: DefId) -> Row {
+        let caps = self.init_params(handler).map_or(0, |p| p.caps);
+        Row::from_elems((0..caps as u32).map(RowElem::Bound))
+    }
+
+    /// The parameters of the init of `handler`, by index, that capture capabilities through the
+    /// type arguments `ty_args` of an item (`v: A` where A is `use Counter`, `[type.rules]`).
+    pub fn init_captures_by_args(&self, handler: DefId, ty_args: &[Ty]) -> Vec<usize> {
+        let Some(params) = self.init_params(handler) else {
+            return Vec::new();
+        };
+        // The declared sets are left out: they are in `init_captures`.
+        let sets = vec![Row::empty(); params.caps];
+        let captures = |ty: &Ty| {
+            let (mut caps, mut in_fn_params) = (Row::empty(), Row::empty());
+            let ty = substitute(ty, ty_args, &sets);
+            caps_in(&ty, false, &mut caps, &mut in_fn_params);
+            !caps.is_empty() || in_fn_params.elems().iter().any(|e| !is_quantified(e))
+        };
+        (0..params.tys.len())
+            .filter(|&i| captures(&params.tys[i]))
+            .collect()
     }
 
     /// The parameters of a handler's init. `None` if it takes none (or has no init).
@@ -1600,6 +1630,7 @@ fn init_params(
         tys,
         labels: param_labels(program, params),
         caps: found.len(),
+        cap_effects: found.iter().map(|(tags, _)| tags.clone()).collect(),
         cap_names: cap_param_names(found),
     }
 }
@@ -1658,6 +1689,7 @@ fn layer_params(
         tys,
         labels: param_labels(program, params),
         caps: found.len(),
+        cap_effects: found.iter().map(|(tags, _)| tags.clone()).collect(),
         cap_names: cap_param_names(found),
     }
 }
