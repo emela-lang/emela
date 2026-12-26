@@ -962,13 +962,6 @@ impl Program {
         feature.is_some_and(|feature| self.lacks_feature(module, feature))
     }
 
-    /// Whether the bundled core module `name` is one that only `unsigned-int` provides, and
-    /// `module` does not see that feature (`[intro.experimental]`).
-    pub fn hides_core_module(&self, module: ModuleId, name: &str) -> bool {
-        crate::UNSIGNED_INT_MODULES.contains(&name)
-            && self.lacks_feature(module, crate::UNSIGNED_INT)
-    }
-
     fn lacks_feature(&self, module: ModuleId, feature: &str) -> bool {
         self.modules
             .get(module)

@@ -6,8 +6,8 @@
 //! settled the types ([`crate::body`]).
 
 use emela_resolve::hir::{
-    Arg, Arm, DefId, DefModule, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res,
-    UnaryOp, int_literal_value,
+    Arg, Arm, DefId, ExprId, ExprKind, Item, Literal, PatId, PatKind, Program, Res, UnaryOp,
+    int_literal_value,
 };
 use smol_str::SmolStr;
 
@@ -23,9 +23,6 @@ pub(crate) struct Shapes<'a> {
     pub(crate) program: &'a Program,
     pub(crate) ty_table: &'a TyTable,
     pub(crate) sigs: &'a Signatures,
-    /// The module whose matches are checked sees the definitions of `unsigned-int`
-    /// (`ModuleItems::sees_feature`). Otherwise the variants of the feature are hidden.
-    pub(crate) unsigned_int: bool,
 }
 
 impl CtorTable for Shapes<'_> {
@@ -102,26 +99,10 @@ impl Shapes<'_> {
             Some(Ty::Fn(f)) => f.params.iter().map(|p| substitute_bound(p, args)).collect(),
             _ => Vec::new(),
         };
-        let name = self.program.defs[ctor].name.clone();
         VariantShape {
-            hidden: !self.unsigned_int && self.experimental(ctor),
-            name,
+            name: self.program.defs[ctor].name.clone(),
             fields,
         }
-    }
-
-    /// Whether `ctor` is a variant of the bundled core that only `unsigned-int` provides
-    /// ([`emela_resolve::experimental_feature`]).
-    fn experimental(&self, ctor: DefId) -> bool {
-        let data = &self.program.defs[ctor];
-        let DefModule::Source(owner) = data.module else {
-            return false;
-        };
-        self.program.modules.get(owner).is_some_and(|items| {
-            items.is_core
-                && emela_resolve::experimental_feature(Some(items.name.segments()), &data.name)
-                    == Some(emela_resolve::UNSIGNED_INT)
-        })
     }
 
     /// Parts that do not fit the type (the type checker has reported them) become wildcards so

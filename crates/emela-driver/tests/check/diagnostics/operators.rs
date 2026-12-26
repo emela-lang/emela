@@ -45,6 +45,14 @@ fn main() {
     ));
 }
 
+/// `[intro.experimental]`: without the feature, an import does not find `Option.Missing` either.
+#[test]
+fn import_without_the_feature() {
+    let src = "import Option.{Missing}\n\nfn main() {\n  ()\n}\n";
+    insta::assert_snapshot!(rendered("", src));
+    assert!(!rendered(ENABLED, src).contains("error"));
+}
+
 /// `[kw.non-keyword]`, `[lib.prelude]`: with the feature, `Result`, `Ok` and `Err` are in the
 /// Prelude, so a definition of the same name gets W2102. `Option.Missing` is not in the Prelude:
 /// a program's own `Missing` shadows nothing and is another error. The module `Bool` has no

@@ -429,7 +429,7 @@ fn f(n: Int, big: Int64, r: Float, c: Bool) -> Bool {
 /// against that type (`[lex.literal]`).
 #[test]
 fn unsigned_int_literals() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn take(n: UInt) -> UInt { n }
 
 fn f() -> UInt8 {
@@ -452,7 +452,7 @@ fn f() -> UInt8 {
 /// implicit conversion (`[fn.operator]`).
 #[test]
 fn unsigned_operators() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn f(a: UInt8, b: UInt, c: UInt64, n: Int) -> Bool {
   p = a + 1
   q = b * b - 3
@@ -479,7 +479,7 @@ fn g(a: UInt8, b: UInt, c: UInt64, n: Int) -> UInt {
 /// is out of the range of an unsigned type (E3004, `[lex.literal]`).
 #[test]
 fn unsigned_literal_patterns() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 fn name(c: UInt64) -> Int {
   c match {
     18446744073709551615 -> 0
@@ -509,7 +509,7 @@ fn negative(b: UInt) -> Int {
 /// (`[lib.prelude]`).
 #[test]
 fn a_module_type_hides_a_prelude_unsigned_type() {
-    insta::assert_snapshot!(run(r#"# experimental: unsigned-int
+    insta::assert_snapshot!(run(r#"
 type UInt(value: Int)
 
 fn f(x: UInt) -> Int { x.value }

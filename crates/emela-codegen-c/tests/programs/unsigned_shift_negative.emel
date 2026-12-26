@@ -1,4 +1,3 @@
-# experimental: unsigned-int
 # A negative shift amount is a defect, also for the unsigned types (`[fn.operator]`).
 
 fn shift(n: UInt8, by: Int) -> UInt8 {

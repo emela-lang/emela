@@ -1541,7 +1541,6 @@ impl BodyInfer<'_> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
-            unsigned_int: self.sees_unsigned_int(),
         };
         let mut tags: Vec<DefId> = Vec::new();
         for &(_, def) in caught {

@@ -711,7 +711,6 @@ impl Context<'_> {
                 modules.is_core(id)
                     && data.name.segments().len() == 1
                     && data.name.last() != emela_resolve::PRELUDE
-                    && !self.hir().hides_core_module(self.module, data.name.last())
             })
             .map(|(id, data)| (Some(id), data.name.clone()));
         imported
