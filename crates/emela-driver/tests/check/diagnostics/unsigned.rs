@@ -98,3 +98,24 @@ fn main() {{
         )
     ));
 }
+
+/// "Did you mean" is the closest of the names that can be looked up at the place
+/// (`spec/diagnostics.md`). Without the feature it is never an unsigned type, function or variant:
+/// not at an import, as a type, after a module and after an enum. `UInt64` is one edit from
+/// `Uint64`, and `Int64` is two.
+#[test]
+fn a_suggestion_is_a_name_that_the_module_sees() {
+    let src = r#"import Std.Dynamic
+import Std.Shape.{Shape, Uint64}
+
+fn main() {
+  a: Uint64 = 1
+  b = Dynamic.uin
+  c = Shape.Uint64
+  d = Shape.Shape.Uint64
+  ()
+}
+"#;
+    insta::assert_snapshot!("suggestions_without_the_feature", rendered("", src));
+    insta::assert_snapshot!("suggestions_with_the_feature", rendered(ENABLED, src));
+}

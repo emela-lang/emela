@@ -478,7 +478,7 @@ impl Lower<'_, '_> {
                     .filter(|&v| !self.r.program.hides_experimental(self.module, v));
                 if found.is_none() {
                     let owner = self.r.def(*e).name.clone();
-                    let suggestion = best_match(name, &self.r.variant_names(*e));
+                    let suggestion = best_match(name, &self.r.variant_names(*e, self.module));
                     self.error(
                         range,
                         DiagnosticKind::UndefinedMember {
