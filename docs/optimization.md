@@ -47,9 +47,10 @@ LIR (after lowering; heap passes after reference counting)
                     elision, DCE, borrow inference, switch normalisation,
                     and closure devirtualisation with closure SRA.
                     Drop specialisation is implemented but opt-in because
-                    its measured size cost has no measured runtime gain;
-                    reuse of a uniquely owned constructor (its old reference
-                    fields released first) is C4 and is opt-in too; record
+                    its measured size cost has no measured runtime gain.
+                    Reuse (C4) moves what a match binds out of a value held
+                    once and writes the next constructor of the same size
+                    into its cell; it is on by default. Record
                     SRA rewrites nothing on the corpus and stays off.
                     Suspension frame pruning is reserved.
 Lowering and code generation
@@ -323,6 +324,41 @@ read behind a panicking arm, 50,000 times (arm64, ms before and after): 112 to 5
 to 104 on WASM. The C source of the programs of `crates/emela-codegen-c/tests/programs` shrinks by
 less than 0.01%: four of the 130 change.
 
+### Reuse of matched values
+
+Reference counting gives every variable that a `match` binds a reference, and then releases the
+matched value. The release walks the same slots to take the references back and puts the cell on a
+free list, from which the next constructor takes it. When the value is held once, all of this
+cancels out. Three passes over the Heap IR remove it:
+
+- Borrow inference leaves a parameter owned when a constructor of the same type could write into
+  its cell. A borrowed parameter keeps its cell in use.
+- `defer` moves the reference of a view down to the release of its base, on every path separately.
+  A path that does not use the view loses the `dup` and the `drop`.
+- `reuse` joins the `dup`s before a `drop` with that `drop`. The code tests at run time whether the
+  value is held once. If it is, the slots are moved out, and the first constructor with the same
+  number of slots on each path writes into the cell. A path without one gives the cell back. If it
+  is not, the references are counted as before and the constructor allocates.
+
+The cell has a variable that owns it like any reference, so the balance check of the verifier covers
+it on every path, including the landings of defects and failures. A function that suspends is left
+alone, because its frame would have to save the cell.
+
+Measured with five programs (arm64, user time in ms before and after, the first quartile of 9
+alternating runs on a machine with other work):
+
+| Program | Native | WASM |
+|---|---|---|
+| insertion into a red-black tree | 1357 to 907 | 1586 to 954 |
+| `List` reversed and mapped | 325 to 84 | 483 to 102 |
+| rewriting of an expression tree | 270 to 87 | 484 to 148 |
+| insertion into `Std.Map` | 699 to 309 | 1003 to 645 |
+| a queue of two lists | 604 to 133 | 1179 to 249 |
+
+The test and the two ways after it cost code. The programs pinned in `bytes_stable.rs` grow by 0.3%
+to 1.7%, and the two that contain the scheduler by 4.9% and 5.1%. The C source of the five programs
+above grows by 1.7% to 6.3%.
+
 ## Terms
 
 | Term | Meaning |
@@ -377,7 +413,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
-| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse of a uniquely owned, same-constructor record, whose old reference fields it releases first (C4/PR-042) is opt-in, and record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
+| [`crates/emela-lir/src/opt/`](../crates/emela-lir/src/opt/) | The LIR passes: loops over arrays without the tests that are known to hold (`array_loops`), SRA of tuples (records behind a flag), rc cleanup with the borrow elision, DCE, borrow inference and switch normalisation (E4), on by default. Switch normalisation writes the canonical case form the backends read: sorted and distinct keys, one case for the bodies that are the same sequence, and a direct block when every arm is that body. Drop specialisation is opt-in: with it on the M3 measurement grew the native binary by up to 7.5% and the C source by up to 3.7%, with no measured runtime gain. Reuse (`defer` and `reuse`, C4) is on by default. Record SRA rewrites nothing on the corpus and is off by default. Closure devirtualisation (E5/PR-037) and closure SRA of a record's scalar captures (C5/PR-043, after E5) are on by default as of the default change recorded above; suspension frame pruning is reserved. |
 | [`crates/emela-lir/src/analysis/reach.rs`](../crates/emela-lir/src/analysis/reach.rs) | The target-independent reachability analysis: called and referenced functions, performed handler operations and reachable externals, on the Flow and Heap IR. `prune_functions` removes neither-called-nor-referenced functions behind `LirRules::prune` (off by default). Both backends read the same analysis for bodies and host imports. |
 | [`crates/emela-codegen-c/`](../crates/emela-codegen-c/) | The C backend: representation and layout; a canonical switch is one C `switch` with a label per key. |
 | [`crates/emela-codegen-wasm/`](../crates/emela-codegen-wasm/) | The WASM backend: representation (records and tuples by value by default, array elements inline only with E2), dead code elimination, and the switch encoding (`br_table` or the chain of `if`s, chosen from the canonical keys). `WasmOptions::boxed()` restores the pre-E1-step-6 representation. |

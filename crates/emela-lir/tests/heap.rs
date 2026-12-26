@@ -7,7 +7,7 @@ use crate::support;
 use emela_core::{Roots, monomorphize_from, verify_monomorphic};
 use emela_lir::{
     Callee, ErrorKind, Module, Stage, Stmt, Value, dump_function, from_core, to_heap, to_heap_with,
-    verify,
+    to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
 
@@ -124,7 +124,8 @@ fn every_example_converts() {
 /// `List.map`'s closure reads a capture out of its environment and passes it on, and reference
 /// counting gives that view a reference of its own; `rc_cleanup` takes the reference back, so the
 /// two dumps differ only in `dup`/`drop` statements. SRA (the other pass) has nothing to replace
-/// here, so the rest of the Heap IR is identical.
+/// here, and reuse, which turns constructors into writes, is off, so the rest of the Heap IR is
+/// identical.
 #[test]
 fn the_optimize_switch_reaches_the_heap_passes() {
     let files = [(
@@ -138,7 +139,12 @@ fn main() {
     let mut off = flow(&files, Roots::Exported);
     let mut on = flow(&files, Roots::Exported);
     let none: emela_lir::opt::Stats = to_heap_with(&mut off, false);
-    let stats: emela_lir::opt::Stats = to_heap_with(&mut on, true);
+    let rules = emela_lir::opt::LirRules {
+        reuse: false,
+        ..Default::default()
+    };
+    let stats: emela_lir::opt::Stats =
+        to_heap_with_options(&mut on, true, emela_lir::opt::Options { rules });
     assert_eq!(none.rc_pairs, 0);
     assert_eq!(none.sra_tuples, 0);
     assert!(stats.rc_pairs > 0, "{stats:?}");

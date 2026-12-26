@@ -73,7 +73,7 @@ pub fn run(m: &mut Module) -> Stats {
                         kinds.insert(stmt_id, DropKind::Block);
                         stats.drop_specialized += 1;
                     }
-                    DropKind::Generic => stats.drop_deopts += 1,
+                    _ => stats.drop_deopts += 1,
                 }
             }
         }

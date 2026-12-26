@@ -3,6 +3,8 @@
 //! operations. They call each other as the IR nests, so they are one module; `Builder::value`,
 //! which the state machines of `suspend` lower values with too, stays in the parent.
 
+use emela_lir::DropKind;
+
 use super::*;
 
 /// Below this many cases, the chain of comparing `if`s is shorter than the nested blocks and the
@@ -163,11 +165,10 @@ impl Builder<'_> {
                     "{} calls code that may suspend",
                     cx.f.name
                 );
-                match cx.f.reuse.get(&id).copied() {
-                    // Perceus reuse (C4/PR-042): write the new fields into the old block instead
-                    // of allocating a new one.
-                    Some(old) => self.reuse_make(cx, ins, dst, old, &value),
-                    None => self.value(cx, ins, dst, &value),
+                cx.cell = cx.f.reuse.get(&id).copied();
+                self.value(cx, ins, dst, &value);
+                if cx.cell.take().is_some() {
+                    self.internal(format!("a value that takes no cell in {}", cx.f.name));
                 }
                 if let Some(landing) = on_defect {
                     ins.global_get(G_DEFECT);
@@ -257,46 +258,25 @@ impl Builder<'_> {
                 ins.end();
             }
             Stmt::Protect { .. } => self.internal(format!("protect left in {}", cx.f.name)),
-            Stmt::Dup(v) => {
-                // A value held by value owns no reference: nothing to count (the C backend's
-                // `count` does the same).
-                if cx.aggregate(v).is_some() {
-                    return;
-                }
-                ins.local_get(cx.local(v));
-                // `dup`: count the object unless it is null or static (rc == 0).
-                let obj = cx.scratch(Repr::I32, 0);
-                let rc = cx.scratch(Repr::Ref, 0);
-                ins.local_set(obj);
-                ins.local_get(obj);
-                ins.i32_eqz();
-                ins.if_(BlockType::Empty);
-                ins.else_();
-                ins.local_get(obj);
-                ins.i32_load(mem(0, 4));
-                ins.local_set(rc);
-                ins.local_get(rc);
-                ins.i32_eqz();
-                ins.if_(BlockType::Empty);
-                ins.else_();
-                ins.local_get(obj);
-                ins.local_get(rc);
-                ins.i32_const(1);
-                ins.i32_add();
-                ins.i32_store(mem(0, 4));
-                ins.end();
-                ins.end();
-            }
+            Stmt::Dup(v) => self.dup(cx, ins, v),
             Stmt::Drop(v) => {
                 // A value held by value owns no reference: nothing to release.
                 if cx.aggregate(v).is_some() {
+                    return;
+                }
+                if let Some(unpack) = cx.f.unpacks.get(&id) {
+                    self.unpack(cx, ins, v, unpack);
+                    return;
+                }
+                if cx.f.drop_kinds.get(&id) == Some(&DropKind::Static) {
                     return;
                 }
                 ins.local_get(cx.local(v));
                 // Drop specialisation (C3/PR-027): a value whose payload holds no reference and
                 // whose type has no finalizer gives its block back without walking it.
                 let name = match cx.f.drop_kinds.get(&id) {
-                    Some(emela_lir::opt::drop_spec::DropKind::Block) => "drop_block",
+                    // A cell is null or held once, so its drop is that of a block.
+                    Some(DropKind::Block | DropKind::Cell(_)) => "drop_block",
                     _ => "drop",
                 };
                 let drop = self.rt(name);
@@ -556,104 +536,89 @@ impl Builder<'_> {
         }
     }
 
-    /// The `Make` `dst = …` of a statement whose old block is reused (C4/PR-042): the destination
-    /// becomes the old variable, every old field that holds a reference is released, and the new
-    /// fields are written into the same object.
-    ///
-    /// `opt::reuse` proved that the old variable has exactly one use, the removed drop, so no
-    /// argument reads the old block and no other variable reaches it. A reference field is
-    /// released with the drop the old block's own release would have run, before the new field is
-    /// stored: the slot owns one reference and the new argument owns another (the `Make` consumes
-    /// it), so the release cannot free the argument's value, even when both denote the same
-    /// object. The constructor and the type are the same, so the descriptor, the tag, the number
-    /// of slots and the reference slots are the ones the object already has. A nullary
-    /// constructor is static data, which both values already are.
-    pub(super) fn reuse_make(
+    /// Adds a reference to the value of `v`.
+    fn dup(&mut self, cx: &mut FnCtx, ins: &mut InstructionSink, v: VarId) {
+        // A value held by value owns no reference: nothing to count (the C backend's
+        // `count` does the same).
+        if cx.aggregate(v).is_some() {
+            return;
+        }
+        ins.local_get(cx.local(v));
+        // `dup`: count the object unless it is null or static (rc == 0).
+        let obj = cx.scratch(Repr::I32, 0);
+        let rc = cx.scratch(Repr::Ref, 0);
+        ins.local_set(obj);
+        ins.local_get(obj);
+        ins.i32_eqz();
+        ins.if_(BlockType::Empty);
+        ins.else_();
+        ins.local_get(obj);
+        ins.i32_load(mem(0, 4));
+        ins.local_set(rc);
+        ins.local_get(rc);
+        ins.i32_eqz();
+        ins.if_(BlockType::Empty);
+        ins.else_();
+        ins.local_get(obj);
+        ins.local_get(rc);
+        ins.i32_const(1);
+        ins.i32_add();
+        ins.i32_store(mem(0, 4));
+        ins.end();
+        ins.end();
+    }
+
+    /// A `drop` that takes its value apart (`emela_lir::opt::reuse`, [`emela_lir::Unpack`]).
+    fn unpack(
         &mut self,
         cx: &mut FnCtx,
         ins: &mut InstructionSink,
-        dst: Option<VarId>,
-        old: VarId,
-        value: &emela_lir::Value,
+        v: VarId,
+        unpack: &emela_lir::Unpack,
     ) {
-        let emela_lir::Value::Make { ctor, args } = value else {
-            self.internal(format!(
-                "a reuse of a value that is not a `make` in {}",
-                cx.f.name
-            ));
-            return;
-        };
-        let Some(d) = dst else {
-            self.internal(format!("reuse without a destination in {}", cx.f.name));
-            return;
-        };
-        if enum_repr(self.core(), ctor.enum_id) == Repr::I32 {
-            // The representation is the tag itself: there is no block.
-            ins.local_get(cx.local(old));
-            ins.local_set(cx.local(d));
-            return;
-        }
-        if self.layout(cx.f.vars[d].ty).is_some() {
-            // Held by value: there is no allocation to reuse; the copy is the whole statement.
-            for a in args {
-                self.operand(cx, ins, a);
-            }
-            self.assign(cx, ins, Some(d), Repr::Ref);
-            return;
-        }
-        ins.local_get(cx.local(old));
-        ins.local_set(cx.local(d));
-        // The old slots own one reference each: give each back with the drop the removed `drop`
-        // would have run, in slot order, before the slot is overwritten.
+        let v = cx.local(v);
+        ins.local_get(v);
+        ins.i32_load(mem(0, 4));
+        ins.i32_const(1);
+        ins.i32_eq();
+        ins.if_(BlockType::Empty);
         let drop = self.rt("drop");
-        for slot in self.ref_slots(cx.f, old, ctor.enum_id, ctor.variant) {
-            ins.local_get(cx.local(d));
+        // A slot read into a value held by value holds a box of it, which nothing took over.
+        let boxed = unpack
+            .moved
+            .iter()
+            .filter(|&&(_, x)| cx.aggregate(x).is_some())
+            .map(|&(slot, _)| slot);
+        let mut rest: Vec<usize> = unpack.rest.iter().copied().chain(boxed).collect();
+        rest.sort_unstable();
+        for slot in rest {
+            ins.local_get(v);
             ins.i32_load(mem(HDR + slot as u32 * 8, 4));
             ins.call(drop);
         }
-        for (i, a) in args.iter().enumerate() {
-            self.store_slot(cx, ins, d, i, a);
-        }
-    }
-
-    /// The slots of the object of `old` that hold a reference, in slot order, from the fields of
-    /// the constructor's variant and the type arguments of the object's type.
-    ///
-    /// The descriptor was made from the same field representations ([`Value::Make`] marks a slot
-    /// a reference when its argument is `Repr::Ref`, and the verifier takes an argument's
-    /// representation from the field type), so these are the slots the old block's drop would
-    /// release.
-    pub(super) fn ref_slots(
-        &mut self,
-        f: &Function,
-        old: VarId,
-        enum_id: EnumId,
-        variant: usize,
-    ) -> Vec<usize> {
-        let reprs = {
-            let core = self.core();
-            match core.ty(f.vars[old].ty) {
-                Type::Enum(id, args) if *id == enum_id => {
-                    core.enums[enum_id].variants.get(variant).map(|v| {
-                        v.tys
-                            .iter()
-                            .map(|&t| repr_of_subst(core, t, args))
-                            .collect::<Vec<_>>()
-                    })
-                }
-                _ => None,
+        match unpack.cell {
+            Some(cell) => {
+                ins.local_get(v);
+                ins.local_set(cx.local(cell));
             }
-        };
-        let Some(reprs) = reprs else {
-            self.internal(format!("a reuse of an unexpected value in {}", f.name));
-            return Vec::new();
-        };
-        reprs
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| **r == Repr::Ref)
-            .map(|(i, _)| i)
-            .collect()
+            None => {
+                let free = self.rt("drop_block");
+                ins.local_get(v);
+                ins.call(free);
+            }
+        }
+        ins.else_();
+        for &(_, x) in &unpack.moved {
+            self.dup(cx, ins, x);
+        }
+        // Not the last reference, so this only counts.
+        ins.local_get(v);
+        ins.call(drop);
+        if let Some(cell) = unpack.cell {
+            ins.i32_const(0);
+            ins.local_set(cx.local(cell));
+        }
+        ins.end();
     }
 
     pub(super) fn prim(&mut self, ins: &mut InstructionSink, op: PrimOp, ty: PrimTy) {

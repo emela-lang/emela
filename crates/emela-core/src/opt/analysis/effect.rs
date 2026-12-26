@@ -634,6 +634,7 @@ impl<'a, 't> Walker<'a, 't> {
                         FiberOp::Kernel(KernelOp::Capture { .. } | KernelOp::Launch) => {
                             args.first()
                         }
+                        FiberOp::Kernel(KernelOp::Marks) => args.get(1),
                         _ => None,
                     };
                     if let Some(f) = invoked {

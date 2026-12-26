@@ -94,21 +94,23 @@ fn main() {
 }
 ";
 
-/// The default LIR options with borrow inference on.
+/// The default LIR options without reuse, which decides on borrowing too, with borrow inference on.
 fn borrow_options() -> Options {
     Options {
         rules: LirRules {
             borrow: true,
+            reuse: false,
             ..LirRules::default()
         },
     }
 }
 
-/// The default LIR options with borrow inference explicitly off (the owned calling convention).
+/// The default LIR options without reuse, which decides on borrowing too, with borrow inference explicitly off (the owned calling convention).
 fn owned_options() -> Options {
     Options {
         rules: LirRules {
             borrow: false,
+            reuse: false,
             ..LirRules::default()
         },
     }

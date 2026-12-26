@@ -158,15 +158,16 @@ pub struct Function {
     /// The keys are the statements of this function. A copy that renumbers its statements does
     /// not keep the map: `heap::copy::compact` clears it, and the pass runs last.
     pub drop_kinds: FxHashMap<StmtId, DropKind>,
-    /// Heap IR, from [`reuse`](crate::opt::reuse) (C4/PR-042): for each `let` whose value is a
-    /// [`Value::Make`] that reuses a block, the variable whose block it reuses. The `drop` that
-    /// released that variable is gone; the `Make` consumes it, and the backends give the
-    /// destination the old block, release the references its fields held, and write the new
-    /// fields into it, instead of allocating.
-    ///
-    /// A missing entry means an ordinary allocation. Like [`drop_kinds`](Self::drop_kinds) the
-    /// keys are statements of this function, and a copy that renumbers statements
-    /// ([`heap::copy::compact`](crate::heap)) clears it.
+    /// Heap IR, from [`reuse`](crate::opt::reuse): the `drop`s that take a value apart instead of
+    /// releasing it as a whole. Like [`drop_kinds`](Self::drop_kinds) the keys are statements of
+    /// this function, and a copy that renumbers statements ([`heap::copy::compact`](crate::heap))
+    /// clears it.
+    pub unpacks: FxHashMap<StmtId, Unpack>,
+    /// Heap IR, from [`reuse`](crate::opt::reuse): for each `let` whose value (a
+    /// [`Value::Make`], [`Value::Tuple`] or [`Value::List`]) may write into a cell that an entry
+    /// of [`unpacks`](Self::unpacks) kept, the variable of the cell ([`Unpack::cell`]). The
+    /// statement consumes the variable. At run time the variable may be null; the statement then
+    /// allocates. The keys are statements, as in [`unpacks`](Self::unpacks).
     pub reuse: FxHashMap<StmtId, VarId>,
     /// Heap IR, from [`rc`](crate::opt::rc)'s local-base rule (`LirRules::rc_borrow`): the view
     /// variables whose `dup`/`drop` pair the rule removed because the base chain ends at a local
@@ -203,6 +204,30 @@ pub enum DropKind {
     /// The value's type proves that its payload holds no reference and has no finalizer: check
     /// the count, give the block back, and walk nothing.
     Block,
+    /// The value is known to be static data or the empty list: there is nothing to release.
+    Static,
+    /// The variable is an [`Unpack::cell`]: null, or a cell of so many slots without contents to
+    /// give back.
+    Cell(usize),
+}
+
+/// A `drop v` that takes the value apart ([`Function::unpacks`]).
+///
+/// When `v` holds the only reference, the references in the slots `moved` become those of the
+/// variables, the ones in the slots `rest` are released, and the cell is kept in `cell`, or given
+/// back without one. Otherwise each variable of `moved` gets a reference of its own, `v` gives up
+/// its reference, and `cell` is null.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unpack {
+    /// The number of slots of the cell.
+    pub slots: usize,
+    /// The slots whose reference a view takes over, in slot order. The variable was defined by a
+    /// read of the slot and owns nothing before the `drop`.
+    pub moved: Vec<(usize, VarId)>,
+    /// The other slots that hold a reference.
+    pub rest: Vec<usize>,
+    /// The variable this statement defines for the cell, if a constructor may write into it.
+    pub cell: Option<VarId>,
 }
 
 impl Function {
@@ -221,6 +246,7 @@ impl Function {
             external: None,
             env: None,
             drop_kinds: FxHashMap::default(),
+            unpacks: FxHashMap::default(),
             reuse: FxHashMap::default(),
             rc_local_bases: FxHashSet::default(),
             defects: false,

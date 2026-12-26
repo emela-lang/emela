@@ -29,16 +29,17 @@ function $unreachable() {
 }
 
 // The value of a const (spec 5.6), evaluated by `init` on the first reference and remembered. `cell.state` is 0 (not
-// evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the defect the evaluation
-// raised). A defect is remembered like a value: the value is pure, so evaluating again would raise it again. Its
-// message names the const. Referring to a const while it is being evaluated is a defect; that defect keeps its
-// message and is not remembered by any const it passes through (each of them would raise it again anyway).
+// evaluated yet), 1 (being evaluated), 2 (`cell.value` is the value) or 3 (`cell.value` is the message and the location
+// of the defect the evaluation raised). A defect is remembered like a value: the value is pure, so evaluating again
+// would raise it again. Its message names the const. Each reference raises a defect of its own, since a raised one may
+// get notes. Referring to a const while it is being evaluated is a defect; that defect keeps its message and is not
+// remembered by any const it passes through (each of them would raise it again anyway).
 function $constant(cell, name, init) {
   switch (cell.state) {
     case 2:
       return cell.value;
     case 3:
-      throw cell.value;
+      throw new $Defect(cell.value.message, cell.value.location);
     case 1: {
       const defect = new $Defect(`const ${name} refers to itself while being evaluated`);
       defect.$selfReference = true;
@@ -57,10 +58,9 @@ function $constant(cell, name, init) {
       throw error;
     }
     // The remembered defect keeps the location of a failed assert.
-    const defect = new $Defect(`while evaluating const ${name}: ${error.message}`, error.location);
-    cell.value = defect;
+    cell.value = { message: `while evaluating const ${name}: ${error.message}`, location: error.location };
     cell.state = 3;
-    throw defect;
+    throw new $Defect(cell.value.message, cell.value.location);
   }
 }
 

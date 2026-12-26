@@ -53,21 +53,23 @@ fn main() {
 }
 ";
 
-/// The default LIR options with drop specialisation on.
+/// The default LIR options without reuse, which classifies drops too, with drop specialisation on.
 fn drop_options() -> Options {
     Options {
         rules: LirRules {
             drop_spec: true,
+            reuse: false,
             ..LirRules::default()
         },
     }
 }
 
-/// The default LIR options with drop specialisation explicitly off (every drop generic).
+/// The default LIR options without reuse, which classifies drops too, with drop specialisation explicitly off (every drop generic).
 fn generic_drop_options() -> Options {
     Options {
         rules: LirRules {
             drop_spec: false,
+            reuse: false,
             ..LirRules::default()
         },
     }

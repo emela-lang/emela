@@ -26,6 +26,42 @@ fn fill_and_mark(a: Array[Int], i: Int, n: Int) -> (Array[Int], Array[Int]) {
   if i >= n { (Array.set(a, 0, 99), a) } else { fill_and_mark(Array.set(a, i, i * 2), i + 1, n) }
 }
 
+fn at(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None -> -1
+  }
+}
+
+# Two writes in one turn, neither of which reads the array after the other wrote to it.
+fn flip(a: Array[Int], lo: Int, hi: Int) -> Array[Int] {
+  if lo >= hi {
+    a
+  } else {
+    x = at(a, lo)
+    y = at(a, hi)
+    flip(Array.set(Array.set(a, lo, y), hi, x), lo + 1, hi - 1)
+  }
+}
+
+# The second write reads the array after the first one, and must see the old element.
+fn swap_late(a: Array[Int], i: Int, n: Int) -> Array[Int] {
+  if i + 1 >= n {
+    a
+  } else {
+    swap_late(Array.set(Array.set(a, i, at(a, i + 1)), i + 1, at(a, i)), i + 1, n)
+  }
+}
+
+# As `swap_late`, where the read is in a later argument of the call.
+fn sum_old(a: Array[Int], i: Int, n: Int, sum: Int) -> (Array[Int], Int) {
+  if i + 1 >= n {
+    (a, sum)
+  } else {
+    sum_old(Array.set(Array.set(a, i, 0), i + 1, 7), i + 1, n, sum + at(a, i))
+  }
+}
+
 error Small
 
 fn first(a: Array[Int]) -> Int {
@@ -65,6 +101,12 @@ fn main() {
   dbg(fill_and_mark(zeros, 0, 5))
   dbg(fill_and_check(zeros, 0, 5))
   dbg(zeros)
+  dbg(flip(filled, 0, 4))
+  dbg(filled)
+  dbg(swap_late(filled, 0, 5))
+  dbg(filled)
+  dbg(sum_old(filled, 0, 5, 0))
+  dbg(filled)
 
   start = "x"
   grown = build(0, 5, start)

@@ -1,0 +1,36 @@
+# Each reference to a const whose evaluation raised a defect raises it anew: what the release of a
+# `with` notes on one of them (`[dyn.defect]`) does not show in the next.
+import Std.Cause
+import Std.Exit
+import Std.Exit.{Failure, Success}
+
+effect Leave {
+  fn leave() -> ()
+}
+
+handler Leaves: Leave {
+  init { Self }
+  release { panic("release") }
+  fn leave() { () }
+}
+
+const BROKEN: Int = panic("boom")
+const OUTER: Int = BROKEN + 1
+
+fn show(label: String, f: fn() -> Int) -> () uses { Io } {
+  Exit.attempt(f) match {
+    Success(n) -> dbg("#{label}: #{n}")
+    Failure(c) -> dbg("#{label}: #{Cause.to_string(c)}")
+  }
+  ()
+}
+
+fn main() {
+  show("first", || BROKEN)
+  show("in a with", || with Leaves() { BROKEN })
+  show("again", || BROKEN)
+  show("in two withs", || with Leaves() { with Leaves() { BROKEN } })
+  show("through a const", || with Leaves() { OUTER })
+  show("through a const again", || OUTER)
+  show("last", || BROKEN)
+}
