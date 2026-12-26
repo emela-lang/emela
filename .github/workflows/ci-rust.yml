@@ -24,9 +24,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  # Every test on Node, and the JS tests of the compiler on Bun, the other JS host that `[target]`
-  # supports: `emela run` and `emela test` in `crates/emela-driver` and `crates/emela-cli`, and the
-  # JS side of the WASM tests. The examples and the laws on Bun are in ci-emela.yml.
+  # Every test on Node except the JS-only `.expected` checks of `emela-driver::parity`, and the JS
+  # tests of the compiler on Bun, the other JS host that `[target]` supports: `emela run` and
+  # `emela test` in `crates/emela-driver` and `crates/emela-cli`, and the JS side of the WASM
+  # tests. The examples and the laws on Bun are in ci-emela.yml.
   #
   # The tests are bound by CPU. They are built once (ci-build.yml) and split over four runners;
   # each runs its share on Node, then its share of the Bun tests. Running both hosts on the same
@@ -83,10 +84,18 @@ jobs:
       #   `targets::backends::`, `targets::profile::`, `targets::wasm::`, `opt::` except `*_on_js`,
       #   and `targets::c::` except `assert_shows_both_sides_with_inspect`, which also runs on JS.
       # - `targets::http_service::`, which runs the JS output but always with `node`.
+      #
+      # On Node, `emela-driver::parity` runs `codegen_programs_run_the_same_on_js_and_c` (JS
+      # against live C) and `emela-codegen-c::run` checks C against `.expected`, so the run on
+      # Node leaves out `codegen_programs_match_expected_on_js`. On Bun, C was already checked on
+      # Node, so the run on Bun leaves out `codegen_programs_run_the_same_on_js_and_c` and runs
+      # `codegen_programs_match_expected_on_js` against `.expected` instead of rebuilding C for
+      # every program.
       - name: Test on Node
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
+          -E 'all() - (binary_id(emela-driver::parity) & test(/^codegen_programs_match_expected_on_js::/))'
       - name: Test on Bun
         if: ${{ !cancelled() }}
         env:
@@ -100,4 +109,5 @@ jobs:
           - (binary_id(emela-driver::tests) & (test(/^(check|ide|project)::/)
           | (test(/^opt::/) & !test(/_on_js$/))
           | test(/^targets::(backends|http_service|profile|wasm)::/)
-          | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))))'
+          | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))))
+          - (binary_id(emela-driver::parity) & test(/^codegen_programs_run_the_same_on_js_and_c::/))'

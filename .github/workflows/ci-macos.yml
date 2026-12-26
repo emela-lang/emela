@@ -22,9 +22,11 @@ jobs:
   # - the optimisation tests of emela-driver (`opt::`). Whether a pass keeps the output of a program
   #   is a property of the compiler, not of the OS.
   # - the WASM tests. A WASI component runs the same under wasmtime on any OS.
-  # - the codegen programs of `emela-driver::parity`. They compare C with JS run live; on macOS the
-  #   C side is still checked by `emela-codegen-c::run`, against the output of JS that is recorded
-  #   in the repository, with the leak check and the sanitizers.
+  # - the codegen programs of `emela-driver::parity`. `codegen_programs_run_the_same_on_js_and_c`
+  #   compares C with JS run live (on macOS the C side is still checked by `emela-codegen-c::run`,
+  #   against the output of JS recorded in the repository, with the leak check and the
+  #   sanitizers), and `codegen_programs_match_expected_on_js` checks JS against `.expected`,
+  #   which does not depend on the OS and is covered on Linux.
   # What stays is what reaches the C compiler, the C runtime, the file system, processes and the
   # network: the native target, `emela run` and `emela test`, the CLI, Pome and the LSP.
   macos:
@@ -64,7 +66,7 @@ jobs:
           -E 'all()
           - (binary_id(emela-driver::tests) & (test(/^opt::/) | test(/^targets::wasm/)))
           - binary_id(emela-driver::wasm_parity) - binary_id(emela-driver::wasm_corpus)
-          - (binary_id(emela-driver::parity) & test(/^codegen_programs_run_the_same_on_js_and_c/))'
+          - (binary_id(emela-driver::parity) & test(/^codegen_programs_(run_the_same_on_js_and_c|match_expected_on_js)::/))'
       - name: Build the tests
         if: github.event_name == 'push'
         run: cargo nextest run --workspace $EXCLUDE --locked --profile ci --no-run
