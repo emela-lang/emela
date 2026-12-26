@@ -1183,7 +1183,12 @@ static void em_next_decimal(const char *s, char *out, size_t size) {
  * interval is symmetric, and a nearest candidate outside it has both neighbours outside. Each
  * precision therefore tests the nearest candidate first and then, at a normal power of two,
  * its upward neighbour; testing the nearest first also keeps the tie-break on the closest
- * value. */
+ * value.
+ *
+ * The precisions start at 15 for a normal number. A decimal that reads back as x is at most half
+ * an ulp away, 2^-53 of x, and neighbouring 15-digit decimals are at least 10^-15 of x apart. So
+ * a decimal of 15 digits or fewer that reads back as x is the nearest 15-digit one, and the
+ * zeros at its end are removed below. A subnormal has fewer bits, so it starts at 1. */
 static void em_format_float(double x, char *out, size_t size) {
   if (isnan(x)) {
     snprintf(out, size, "NaN");
@@ -1199,9 +1204,10 @@ static void em_format_float(double x, char *out, size_t size) {
   }
   unsigned long long bits;
   memcpy(&bits, &x, sizeof bits);
-  bool power_of_two = (bits & ((1ULL << 52) - 1)) == 0 && ((bits >> 52) & 0x7ff) != 0;
+  bool normal = ((bits >> 52) & 0x7ff) != 0;
+  bool power_of_two = (bits & ((1ULL << 52) - 1)) == 0 && normal;
   char buf[40], up[40];
-  for (int p = 1; p <= 17; p++) {
+  for (int p = normal ? 15 : 1; p <= 17; p++) {
     snprintf(buf, sizeof buf, "%.*e", p - 1, x);
     if (strtod(buf, NULL) == x) break;
     if (!power_of_two) continue;
