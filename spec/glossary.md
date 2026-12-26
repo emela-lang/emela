@@ -30,6 +30,7 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | continuation | 継続 | What `resume` resumes |
 | line continuation | 行の継続 | [lex.continuation] |
 | requirement, requires(H) | 依存、依存(H) | Effects a handler needs |
+| captured capabilities, captures(H) | 取り込んだ capability、取り込み(H) | Capabilities in the types of the arguments of an item of a with ([type.rules]) |
 | dependency | 依存（Pome） | A Pome that another Pome uses |
 | free | 解放（メモリ） | Returning memory |
 | release | release | The cleanup block of a handler |
