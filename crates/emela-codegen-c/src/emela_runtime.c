@@ -4247,6 +4247,14 @@ void em_sync_enter(void) { em_sync_depth++; }
 /* Drops the request of a continuation unwound in place. */
 static void em_sync_forget(em_wait *w) {
   if (w->task != NULL) em_task_cancel(w->task);
+  /* The continuation leaves the line of the Semaphore or Queue, as in `em_drop_wait`. */
+  if (w->leave != NULL) {
+    void (*leave)(em_wait *) = w->leave;
+    w->leave = NULL;
+    leave(w);
+    em_drop(w->owner);
+    w->owner = NULL;
+  }
   em_perform *p = w->on_drop;
   if (p != NULL) {
     w->on_drop = NULL;

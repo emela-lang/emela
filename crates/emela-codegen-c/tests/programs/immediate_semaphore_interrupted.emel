@@ -1,0 +1,29 @@
+# Permits that are not free, asked for where R is Immediate (issue #942). No other task can give
+# them back, so the continuation unwinds as interrupted (`[dyn.suspend]`), and it leaves the line
+# of the Semaphore: the permits given back during the unwinding are free again.
+import Std.Semaphore.{Semaphore}
+
+@external(js, "console.log")
+@external(c, "./print.c", "emela_test_print")
+pure fn print(s: String) -> ()
+
+effect Name {
+  fn name() -> String
+}
+
+handler Watching(s: use Semaphore): Name {
+  init(s: use Semaphore) { Self(s:) }
+  fn name() { "watching" }
+  release { print("free at release: #{self.s.available()}") }
+}
+
+fn main() {
+  with s = Semaphore(permits: 2) {
+    with Watching(s) {
+      with p = s.Permits(n: 1) {
+        print("holding #{p.count()}, free #{s.available()}")
+        with q = s.Permits(n: 2) { print("got #{q.count()}") }
+      }
+    }
+  }
+}

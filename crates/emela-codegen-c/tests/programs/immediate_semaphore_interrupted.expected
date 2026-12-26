@@ -1,0 +1,6 @@
+exit: 130
+--- stdout
+holding 1, free 1
+free at release: 2
+--- stderr
+interrupted
