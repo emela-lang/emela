@@ -386,8 +386,8 @@ fn init_parameters_are_completed_in_init() {
     assert!(in_op.iter().any(|l| l == "key"), "{in_op:?}");
 }
 
-/// `[lsp.completion]`: `@intrinsic` and `@internal` are offered only in the bundled core
-/// sources, where they can be written (E2201, E2206).
+/// `[lsp.completion]`: `@intrinsic` is offered only in the bundled core sources, where it can be
+/// written (E2201).
 #[test]
 fn core_only_attributes_are_completed_in_core() {
     let text = "@\nfn main() {}\n";
@@ -425,9 +425,10 @@ fn core_only_attributes_are_completed_in_core() {
         })
         .expect("a core source with @intrinsic");
     let core = labels(core, offset);
-    for name in ["external", "intrinsic", "internal"] {
+    for name in ["external", "intrinsic"] {
         assert!(core.iter().any(|l| l == name), "{name}: {core:?}");
     }
+    assert!(!core.iter().any(|l| l == "internal"), "{core:?}");
 }
 
 /// `[fn.local]`: hover shows a local fn's type and doc comment, document symbols list it under

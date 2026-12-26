@@ -49,7 +49,7 @@ pub enum Builtin {
     /// `String.ascii_upper` (private): `to_ascii_uppercase` without the wrapper. Only ASCII a to
     /// z become A to Z.
     StringAsciiUpper,
-    /// `String.show_nested` (`@internal`): the Show of a value inside another value (spec 10.6),
+    /// `Rootstock.Repr.show_nested`: the Show of a value inside another value (spec 10.6),
     /// for the Show impls in core. Monomorphization replaces it with [`Builtin::ShowString`] for a
     /// String and with a call of `Show.show` for any other type, so backends never see it.
     ShowNested,
@@ -539,7 +539,7 @@ impl Builtin {
             Builtin::StringAsciiUpper => info(S, "ascii_upper", &[String], String),
             Builtin::ShowNested => BuiltinInfo {
                 ty_params: 1,
-                ..info(S, "show_nested", &[Param(0)], String)
+                ..info(Some("Rootstock.Repr"), "show_nested", &[Param(0)], String)
             },
             Builtin::IntToString => info(I, "to_string", &[Int], String),
             Builtin::IntParse => info(I, "parse_or_none", &[String], Option(&Int)),

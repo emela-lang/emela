@@ -1094,7 +1094,7 @@ impl<'a> Resolver<'a> {
         candidates.extend(
             self.modules
                 .iter()
-                .filter(|&(id, _)| self.modules.is_core(id))
+                .filter(|&(id, _)| self.modules.is_core(id) && self.modules.can_see(module, id))
                 .map(|(_, m)| m.name.last().clone()),
         );
         candidates.extend(self.candidates(module, Ns::Type).into_iter().filter(|n| {

@@ -1623,7 +1623,8 @@ impl<'a> Mono<'a> {
         }
     }
 
-    /// `String.show_nested(x)` (spec 10.6): `x` quoted for a String, otherwise `Show.show(x)`.
+    /// `Rootstock.Repr.show_nested(x)` (spec 10.6): `x` quoted for a String, otherwise
+    /// `Show.show(x)`.
     fn show_nested(&mut self, ty_args: &'a [TypeId], args: &'a [Expr]) -> Expr {
         let ty = self.tys(ty_args)[0];
         let args = self.exprs(args);

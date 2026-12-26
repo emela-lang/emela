@@ -1,0 +1,40 @@
+---
+source: crates/emela-driver/tests/check/rootstock.rs
+expression: "rendered(\"\\\nimport Rootstock.Graft\nimport Rootstock.Graft.{Cell, peek}\nimport Rootstock.Nothing\nimport Missing\n\nfn main() { () }\n\")"
+---
+error[E2004]: undefined module `Rootstock.Graft`
+   ╭─[ src/main.emel:1:8 ]
+   │
+ 1 │ import Rootstock.Graft
+   │        ───────┬───────  
+   │               ╰───────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+error[E2004]: undefined module `Rootstock.Graft`
+   ╭─[ src/main.emel:2:8 ]
+   │
+ 2 │ import Rootstock.Graft.{Cell, peek}
+   │        ───────┬───────  
+   │               ╰───────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+error[E2004]: undefined module `Rootstock.Nothing`
+   ╭─[ src/main.emel:3:8 ]
+   │
+ 3 │ import Rootstock.Nothing
+   │        ────────┬────────  
+   │                ╰────────── 
+───╯
+   = note: the modules under `Rootstock` are only for the standard library
+
+error[E2004]: undefined module `Missing`
+   ╭─[ src/main.emel:4:8 ]
+   │
+ 4 │ import Missing
+   │        ───┬───  
+   │           ╰───── 
+───╯
+
+4 errors

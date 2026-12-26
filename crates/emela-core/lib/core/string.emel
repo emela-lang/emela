@@ -57,13 +57,6 @@ pub fn code_points(s: String) -> List[Int]
 @intrinsic
 pub fn from_code_point(n: Int) -> Option[String]
 
-## The Show of a value shown inside another value (`[trait.builtin]`): a String is quoted and
-## escaped (`"a\"b"`), any other type is its `Show.show`. For the Show impls in core (`[1, 2]`,
-## `["a"]`).
-@internal
-@intrinsic
-pub fn show_nested[A: Show](value: A) -> String
-
 ## `s` with A to Z changed to a to z. Other characters, including non-ASCII letters, are left as
 ## they are.
 pub fn to_ascii_lowercase(s: String) -> String {

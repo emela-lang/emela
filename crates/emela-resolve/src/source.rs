@@ -14,7 +14,7 @@ use smol_str::SmolStr;
 
 use crate::diagnostic::{Diagnostic, DiagnosticKind};
 use crate::naming::to_type_name;
-use crate::{ModuleName, PRELUDE, STD};
+use crate::{ModuleName, PRELUDE, ROOTSTOCK, STD};
 
 pub const EXTENSION: &str = "emel";
 
@@ -167,7 +167,8 @@ impl ModuleMap {
 
     /// Looks up the module an import path in `importer` names (spec 4.7): a module of the
     /// importer's own Pome, else a module of one of its dependencies under the root name it gave
-    /// them, else a bundled core module. Dependencies of dependencies are not visible.
+    /// them, else a bundled core module. Dependencies of dependencies are not visible, nor are the
+    /// modules under `Rootstock` outside the bundled sources ([`ModuleMap::can_see`]).
     ///
     /// The project's test root modules and `[dev-dependencies]` are visible only from the test
     /// root (spec 13.1); [`ModuleMap::is_test_only`] tells such an import apart.
@@ -179,7 +180,8 @@ impl ModuleMap {
             None => self
                 .lookup(name)
                 .filter(|&id| !self.package_of.contains_key(&id))
-                .filter(|&id| from_tests || !self.is_test(id)),
+                .filter(|&id| from_tests || !self.is_test(id))
+                .filter(|&id| self.can_see(importer, id)),
         };
         if own.is_some() {
             return own;
@@ -204,7 +206,20 @@ impl ModuleMap {
                     .copied(),
             };
         }
-        self.lookup(name).filter(|&id| self.is_core(id))
+        self.lookup(name)
+            .filter(|&id| self.is_core(id) && self.can_see(importer, id))
+    }
+
+    /// Whether `module` exists for `importer`, as far as the modules under `Rootstock` go: only
+    /// the bundled core and std see those (`[module.resolution]`). The other rules of visibility
+    /// are in [`ModuleMap::lookup_from`].
+    pub fn can_see(&self, importer: ModuleId, module: ModuleId) -> bool {
+        !self.is_rootstock(module) || self.is_core(importer)
+    }
+
+    /// Whether a module is a bundled one under `Rootstock` (`[lib.layers]`).
+    pub fn is_rootstock(&self, id: ModuleId) -> bool {
+        self.is_core(id) && self.modules[id].name.is_under_rootstock()
     }
 
     /// Whether an import that [`ModuleMap::lookup_from`] does not find names a module only the
@@ -462,13 +477,18 @@ impl Collector<'_> {
             if entry.is_dir {
                 let name = entry.name.to_string_lossy();
                 match to_type_name(&name) {
-                    // `std/` at the root is reserved for the bundled std modules (spec 4.1, 15.2).
-                    Ok(segment) if prefix.is_empty() && segment == STD => self.error(
-                        &path,
-                        DiagnosticKind::ReservedModuleName {
-                            name: ModuleName::new([segment]),
-                        },
-                    ),
+                    // `std/` and `rootstock/` at the root are reserved for the bundled modules
+                    // (`[module.name]`, `[lib.layers]`).
+                    Ok(segment)
+                        if prefix.is_empty() && (segment == STD || segment == ROOTSTOCK) =>
+                    {
+                        self.error(
+                            &path,
+                            DiagnosticKind::ReservedModuleName {
+                                name: ModuleName::new([segment]),
+                            },
+                        )
+                    }
                     Ok(segment) => {
                         prefix.push(segment);
                         self.walk(&path, prefix);
@@ -524,8 +544,8 @@ impl Collector<'_> {
         let name = ModuleName::new(prefix.iter().cloned().chain([segment]));
 
         let reserved_in_tests = self.test_root && (name.last() == MAIN || name.last() == LIB);
-        if prefix.is_empty() && (name.last() == PRELUDE || name.last() == STD || reserved_in_tests)
-        {
+        let reserved = [PRELUDE, STD, ROOTSTOCK].iter().any(|r| name.last() == r);
+        if prefix.is_empty() && (reserved || reserved_in_tests) {
             self.error(&path, DiagnosticKind::ReservedModuleName { name });
             return;
         }
@@ -690,6 +710,52 @@ mod tests {
             names(&map),
             ["App.Std = src/app/std.emel", "Console = src/console.emel"]
         );
+    }
+
+    #[test]
+    fn rootstock_is_reserved() {
+        // Like `Std`: `rootstock.emel` and `rootstock/` at the root only (`[module.name]`).
+        let (map, diagnostics) = collect(&[
+            "src/rootstock.emel",
+            "src/rootstock/runtime.emel",
+            "src/app/rootstock.emel",
+            "src/runtime.emel",
+        ]);
+        assert_eq!(
+            diagnostics,
+            [
+                "src/rootstock: module name `Rootstock` is reserved",
+                "src/rootstock.emel: module name `Rootstock` is reserved",
+            ]
+        );
+        assert_eq!(
+            names(&map),
+            [
+                "App.Rootstock = src/app/rootstock.emel",
+                "Runtime = src/runtime.emel"
+            ]
+        );
+    }
+
+    /// `[module.resolution]`: only a bundled module finds a module under `Rootstock`. A bundled
+    /// module is known by [`ModuleMap::add_core`], not by its path.
+    #[test]
+    fn only_bundled_modules_find_rootstock() {
+        let (mut map, main, router, _) = packages();
+        let mut core = |name: &str| {
+            let file = PathBuf::from("/somewhere/else").join(name);
+            map.add_core(ModuleName::parse(name), file).0
+        };
+        let runtime = core("Rootstock.Runtime");
+        let list = core("List");
+        let queue = core("Std.Queue");
+        let name = ModuleName::parse("Rootstock.Runtime");
+        for bundled in [list, queue, runtime] {
+            assert_eq!(map.lookup_from(bundled, &name), Some(runtime));
+        }
+        for other in [main, router] {
+            assert_eq!(map.lookup_from(other, &name), None);
+        }
     }
 
     #[test]

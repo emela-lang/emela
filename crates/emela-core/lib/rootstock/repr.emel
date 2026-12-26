@@ -1,0 +1,5 @@
+## The Show of a value shown inside another value (`[trait.builtin]`): a String is quoted and
+## escaped (`"a\"b"`), any other type is its `Show.show`. For the Show impls in core (`[1, 2]`,
+## `["a"]`).
+@intrinsic
+pub fn show_nested[A: Show](value: A) -> String
