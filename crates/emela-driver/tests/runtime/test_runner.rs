@@ -1306,7 +1306,7 @@ fn run_everywhere_with(
 /// shown through a written Show impl, an ordering through `Ord.compare`, sides without Show, and
 /// an assert in a generic function. Columns are counted in characters, as in diagnostics. A
 /// panic has no location. The location stays when the runtime adds to the message (a release
-/// that also failed, a const that remembers the defect).
+/// that also failed, a const that remembers the defect), also at a later reference to that const.
 #[test]
 fn failures_show_where_the_assert_is() {
     let fs = MemoryFiles::new([
@@ -1400,6 +1400,11 @@ fn release_fails_too() {
 fn in_a_const() {
   assert LIMIT == 3
 }
+
+@test
+fn in_a_const_again() {
+  assert LIMIT == 3
+}
 "##,
         ),
         (
@@ -1439,6 +1444,10 @@ fn in_a_const() {
                 location("src/main.emel:81:18")
             ),
             ("in_a_const".to_owned(), location("src/main.emel:30:3")),
+            (
+                "in_a_const_again".to_owned(),
+                location("src/main.emel:30:3")
+            ),
             ("Util.in_util".to_owned(), location("src/util.emel:3:3")),
         ]
     );
