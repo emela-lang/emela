@@ -418,13 +418,17 @@ fn build_writes_js() {
     assert!(js.contains("export { main };"), "{js}");
 }
 
+/// Sources of a `src/lib.emel` without `src/main.emel`: no test, a test, and a test with a `main`
+/// that no command runs.
+const LIBRARY_ONLY: &[&str] = &[
+    "pub fn f() -> Int { 1 }\n",
+    "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n",
+    "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n\nfn main() { panic(\"must not run\") }\n",
+];
+
 #[test]
-fn library_only_project_uses_lib_as_entry_for_check_and_test() {
-    for source in [
-        "pub fn f() -> Int { 1 }\n",
-        "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n",
-        "pub fn f() -> Int { 1 }\n\n@test\nfn works() { assert f() == 1 }\n\nfn main() { panic(\"must not run\") }\n",
-    ] {
+fn library_only_project_uses_lib_as_entry_for_check_build_and_run() {
+    for source in LIBRARY_ONLY {
         let project = Project::new(
             "library-only",
             &[("Pome.toml", ""), ("src/lib.emel", source)],
@@ -432,7 +436,6 @@ fn library_only_project_uses_lib_as_entry_for_check_and_test() {
         let check = project.emela(&["check"]);
         assert_eq!((check.code, check.stderr.as_str()), (Some(0), ""));
 
-        // Build before running tests so their output cannot mask an unwanted build artifact.
         for target in ["js", "native", "wasm"] {
             for path in [".", "src"] {
                 let build = project.emela(&["build", path, "--target", target]);
@@ -454,6 +457,16 @@ fn library_only_project_uses_lib_as_entry_for_check_and_test() {
                 assert!(!project.path().join("target").exists());
             }
         }
+    }
+}
+
+#[test]
+fn library_only_project_uses_lib_as_entry_for_test() {
+    for source in LIBRARY_ONLY {
+        let project = Project::new(
+            "library-only-test",
+            &[("Pome.toml", ""), ("src/lib.emel", source)],
+        );
         let test = project.emela(&["test"]);
         assert_eq!((test.code, test.stderr.as_str()), (Some(0), ""));
         if source.contains("@test") {

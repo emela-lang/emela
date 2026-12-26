@@ -1,4 +1,7 @@
 //! Target selection rejects retired embedded commands and preserves ordinary project builds.
+//!
+//! The run on Bun in `.github/workflows/ci-rust.yml` leaves out this module, which runs no JS. Put a
+//! test that runs JS in another module, or change the filter there.
 
 use std::path::Path;
 use std::process::{Command, Output};

@@ -33,7 +33,7 @@ fn run_moved(project: &Path) -> String {
     let moved = tempfile::tempdir().unwrap();
     let target = moved.path().join("out");
     std::fs::rename(project.join("target/emela/js"), &target).unwrap();
-    let out = Command::new("node")
+    let out = Command::new(emela_driver::js_host_program())
         .arg(target.join("main.mjs"))
         .output()
         .unwrap();
