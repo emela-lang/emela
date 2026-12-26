@@ -597,7 +597,7 @@ fn add(a: Expr, b: Expr) -> Expr {
 
 #[test]
 fn children_run_concurrently_and_are_joined() {
-    // The scope waits only where the fibers wait: b's shorter sleep ends first (11.1, 11.2).
+    // The scope waits only where the fibers wait: b's much shorter sleep ends first (11.1, 11.2).
     let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let (c, n, s) = (
@@ -610,7 +610,7 @@ fn children_run_concurrently_and_are_joined() {
         m.local("b", k.fiber_ty(TypeId::INT)),
     );
     let (x, y) = (m.local("x", TypeId::INT), m.local("y", TypeId::INT));
-    let child_a = seq(&k, &mut m, vec![k.sleep(c, 20), k.log("a"), int(1)]);
+    let child_a = seq(&k, &mut m, vec![k.sleep(c, 300), k.log("a"), int(1)]);
     let child_b = seq(&k, &mut m, vec![k.sleep(c, 10), k.log("b"), int(2)]);
     let joined = k.log_then(&mut m, "joined", add(var(x), var(y)));
     let body = let_(
@@ -686,7 +686,7 @@ fn a_failing_child_interrupts_its_siblings_and_the_body() {
         vec![
             (k.fork(s, failing), k.fiber_ty(TypeId::NEVER)),
             (k.fork(s, stuck), k.fiber_ty(TypeId::UNIT)),
-            (k.sleep(c, 50), Type::Unit),
+            (k.sleep(n, 1), Type::Unit),
             (int(1), Type::Int),
         ],
     );
@@ -738,7 +738,7 @@ fn later_failures_are_added_as_notes() {
             vec![
                 (k.fork(s, failing), k.fiber_ty(TypeId::NEVER)),
                 (k.fork(s, breaking), k.fiber_ty(TypeId::UNIT)),
-                (k.sleep(c, 50), Type::Unit),
+                (k.sleep(n, 1), Type::Unit),
                 (int(1), Type::Int),
             ],
         );
@@ -763,7 +763,11 @@ fn a_background_waits_for_its_tasks_without_interrupting_them() {
         k.clock_local(&mut m, "n"),
         k.scope_local(&mut m, "s"),
     );
-    let ends = seq(&k, &mut m, vec![k.sleep(c, 10), k.log("task ends"), unit()]);
+    let ends = seq(
+        &k,
+        &mut m,
+        vec![k.sleep(c, 300), k.log("task ends"), unit()],
+    );
     let task = k.managed(&mut m, "A", ends);
     let body = seq_ty(
         &k,
@@ -1041,7 +1045,7 @@ fn a_running_release_is_not_interrupted() {
         &mut m,
         vec![k.log("release A"), k.sleep(c, 20), k.log("released A")],
     );
-    let child_body = seq(&k, &mut m, vec![k.sleep(c, 5), k.log("child done"), unit()]);
+    let child_body = seq(&k, &mut m, vec![k.log("child done"), unit()]);
     let child = with(
         vec![WithBind::managed(a, k.handler("A"), "A", release)],
         child_body,
@@ -1083,11 +1087,11 @@ fn an_inner_scope_failure_only_unwinds_its_body() {
     let outer_child_body = seq(
         &k,
         &mut m,
-        vec![k.sleep(c, 30), k.log("outer child done"), unit()],
+        vec![k.sleep(c, 300), k.log("outer child done"), unit()],
     );
     let outer_child = k.managed(&mut m, "O", outer_child_body);
     let failing = seq(&k, &mut m, vec![k.sleep(c, 5), k.oops()]);
-    let inner_body = k.managed(&mut m, "I", k.sleep(c, 100));
+    let inner_body = k.managed(&mut m, "I", k.sleep(n, 1));
     let inner = seq_ty(
         &k,
         &mut m,
@@ -1188,9 +1192,10 @@ fn fiber_operations_are_dumped() {
 
 #[test]
 fn a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again() {
-    // The child C is interrupted while it waits in an inner scope. The inner child fails after
-    // its release, so the inner scope returns that error and C's escape catches it. C is still
-    // interrupted: it unwinds again at its next suspension point (11.4).
+    // The child C is interrupted while it waits in an inner scope, whose child runs its release
+    // by then. The inner child fails after its release, so the inner scope returns that error and
+    // C's escape catches it. C is still interrupted: it unwinds again at its next suspension point
+    // (11.4).
     let mut m = scheduled::module();
     let k = Kit::new(&mut m);
     let (c, n, s, s2, r) = (
@@ -1207,7 +1212,7 @@ fn a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again() {
     );
     let held = with(
         vec![WithBind::managed(r, k.handler("R"), "R", release)],
-        k.sleep(c, 5),
+        unit(),
     );
     let inner_child = seq(&k, &mut m, vec![held, k.oops()]);
     let inner = k.scope(
@@ -1218,7 +1223,7 @@ fn a_fiber_that_catches_a_failure_while_unwinding_is_unwound_again() {
             &mut m,
             vec![
                 (k.fork(s2, inner_child), k.fiber_ty(TypeId::NEVER)),
-                (k.sleep(c, 100), Type::Unit),
+                (k.sleep(n, 1), Type::Unit),
                 (unit(), Type::Unit),
             ],
         ),

@@ -24,7 +24,7 @@ function* main() {
               const r$32 = { name: (() => ("R")) };
               let $t3;
               try {
-                $t2 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(5))));
+                $t2 = undefined;
               } catch ($e) {
                 $t3 = $e;
                 throw $e;
@@ -43,7 +43,7 @@ function* main() {
               const _$31 = $t2;
               return new $Fail(Oops$Oops);
             }));
-            const _$36 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(c$12.sleep(100))));
+            const _$36 = (Rootstock_Scheduler_is_interrupting() && (yield* Rootstock_Scheduler_checkpoint()), (yield* $maybe(n$13.sleep(1))));
             return undefined;
           })));
           $m2: {

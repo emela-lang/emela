@@ -660,8 +660,7 @@ fn main() {
 /// exhaustion of one call do not touch another that is waiting for the host.
 #[test]
 fn js_exports_run_side_by_side() {
-    let main = r##"import Std.Clock.{Clock, SystemClock}
-import Std.Exit.{Exit, Failure, Success}
+    let main = r##"import Std.Exit.{Exit, Failure, Success}
 import Std.Cause
 import Std.Queue.{Queue}
 import Std.Task.{Tasks}
@@ -669,15 +668,26 @@ import Std.Task.{Tasks}
 @external(js, "console.log")
 pure fn print(s: String) -> ()
 
+@external(js, "globalThis.answer")
+suspend fn answer(name: String) -> Int
+
+effect Host {
+  suspend fn ask(name: String) -> Int
+}
+
+handler JsHost: Host {
+  fn ask(name) { answer(name) }
+}
+
 @export(js, "twice")
-fn twice(name: String, ms: Int) -> Int {
-  with SystemClock, tasks = Tasks() {
-    slept = tasks.start(|| {
-      (use Clock).sleep(ms)
-      print("#{name} slept")
-      ms
+fn twice(name: String) -> Int {
+  with JsHost, tasks = Tasks() {
+    answered = tasks.start(|| {
+      n = (use Host).ask(name)
+      print("#{name} answered")
+      n
     })
-    slept.join() * 2
+    answered.join() * 2
   }
 }
 
@@ -704,13 +714,20 @@ fn main() { () }
     let dir = out_dir("js-exports-side-by-side");
     let (analysis, entry) = build(&fs, &input, &mut Lower::default(), &mut CoreJs, &dir);
     assert!(entry.is_some(), "{:?}", analysis.diagnostics);
-    // `stuck` is exhausted while `twice` waits for its timers, and `b` ends before `a`.
+    // `stuck` is exhausted while `a` and `b` wait for the host, which answers `b` and `d` before `a`.
     let harness = r#"import * as m from "./main.mjs";
-const a = m.twice("a", 40);
-const b = m.twice("b", 5);
+const answers = {};
+globalThis.answer = (name) => new Promise((resolve) => { answers[name] = resolve; });
+const a = m.twice("a");
+const b = m.twice("b");
 console.log(await m.stuck("c"));
+answers.b(5);
 console.log(await b);
-console.log(await Promise.all([a, m.twice("d", 5)]));
+const d = m.twice("d");
+answers.d(5);
+console.log(await d);
+answers.a(40);
+console.log(await a);
 "#;
     std::fs::write(dir.join("harness.mjs"), harness).unwrap();
     let out = std::process::Command::new("node")
@@ -722,7 +739,7 @@ console.log(await Promise.all([a, m.twice("d", 5)]));
     assert_eq!(
         (text(&out.stdout), text(&out.stderr)),
         (
-            "c: defect: deadlock\nnote: the body waits in `take` of `inner`\nb slept\n10\nd slept\na slept\n[ 80, 10 ]\n",
+            "c: defect: deadlock\nnote: the body waits in `take` of `inner`\nb answered\n10\nd answered\n10\na answered\n80\n",
             ""
         )
     );

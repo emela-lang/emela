@@ -61,19 +61,22 @@ fn given() -> () uses { State[Instant], Io } {
   }
 }
 
-# The same where the function may suspend.
+# The same where the function may suspend: both go on when `slept` ends, in the order of the joins.
 fn mixed() -> () uses { Async, Io, State[Instant] } {
-  with wall = SystemClock, tasks = Tasks() {
-    x = tasks.start(|| {
-      wall.sleep(1)
-      nap("f", 10)
-    })
-    y = tasks.start(|| {
-      wall.sleep(1)
-      nap("g", 5)
-    })
-    x.join()
-    y.join()
+  with wall = SystemClock, first = Tasks() {
+    slept = first.start(|| wall.sleep(1))
+    with tasks = Tasks() {
+      x = tasks.start(|| {
+        slept.join()
+        nap("f", 10)
+      })
+      y = tasks.start(|| {
+        slept.join()
+        nap("g", 5)
+      })
+      x.join()
+      y.join()
+    }
   }
 }
 
