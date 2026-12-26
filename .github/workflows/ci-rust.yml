@@ -54,7 +54,7 @@ jobs:
         with:
           bun-version: 1.4.3
       # `emela run` and the JS backend tests execute the generated code with node. On Bun some
-      # tests still start node themselves (the JS backend's own tests and the HTTP harness).
+      # tests still start node themselves (the local test servers and a few JS harnesses).
       - uses: actions/setup-node@v7
         with:
           node-version: 26
@@ -71,10 +71,16 @@ jobs:
       # Unpack into the checkout, where the tests were built: they start `target/debug/emela` by
       # the path built into them. The run on Bun unpacks over the first.
       #
-      # The run on Bun leaves out the optimisation tests of emela-driver (`opt::`) except those
-      # named `*_on_js`: the others build for native C or WASM and never start the JS host, so on
-      # Bun they would only repeat the run on Node. They took about a fifth of the Bun run, and on
-      # one shard more than half of it.
+      # The run on Bun leaves out what never starts `EMELA_JS_HOST`, which would only repeat the
+      # run on Node (about three fifths of the tests, and about three tenths of the Bun CPU time):
+      # - `emela-codegen-wasm`, except `programs::unicode::intl_segmenter_agrees_on_wasm`, which
+      #   checks `Intl.Segmenter` against the JS host; the rest only build WASM and run wasmtime.
+      # - `emela-driver`'s unit tests (they pass fake environments rather than starting a host) and
+      #   `emela-driver::wasm_corpus` (wasmtime against `.expected`, no JS).
+      # - the non-JS modules of `emela-driver::tests`: `check::`, `ide::` and `project::` (check
+      #   only), `opt::` except `*_on_js` (C or WASM), `targets::backends::`, `targets::profile::`
+      #   and `targets::wasm::` (no JS), `targets::http_service::` (starts `node` directly), and
+      #   `targets::c::` except `assert_shows_both_sides_with_inspect` (native only).
       - name: Test on Node
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
@@ -86,5 +92,10 @@ jobs:
         run: >-
           cargo nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to . --extract-overwrite
           --profile ci --partition "$PARTITION"
-          -E '(package(emela-driver) | package(emela-cli) | package(emela-codegen-wasm))
-          - (binary_id(emela-driver::tests) & test(/^opt::/) & !test(/_on_js$/))'
+          -E '(package(emela-driver) | package(emela-cli)
+          | (binary_id(emela-codegen-wasm::tests) & test(/^programs::unicode::intl_segmenter_agrees_on_wasm$/)))
+          - binary_id(emela-driver) - binary_id(emela-driver::wasm_corpus)
+          - (binary_id(emela-driver::tests) & (test(/^(check|ide|project)::/)
+          | (test(/^opt::/) & !test(/_on_js$/))
+          | test(/^targets::(backends|http_service|profile|wasm)::/)
+          | (test(/^targets::c::/) & !test(/^targets::c::assert_shows_both_sides_with_inspect$/))))'
