@@ -1,0 +1,67 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"fn main() {\n  for _ <- [] { () }\n  for x <- [] { x.name }\n  for _ <- [[]] { () }\n  for _ <- [None] { () }\n  for (n, rest) <- [(1, [])] {\n    dbg(n + 1)\n    dbg(rest)\n  }\n  for (n, _) <- [(1, [])] { n.name }\n}\n\"#)"
+---
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[?4]`
+   ╭─[ src/main.emel:2:12 ]
+   │
+ 2 │   for _ <- [] { () }
+   │            ─┬  
+   │             ╰── 
+───╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[?13]`
+   ╭─[ src/main.emel:3:12 ]
+   │
+ 3 │   for x <- [] { x.name }
+   │            ─┬  
+   │             ╰── 
+───╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[List[?23]]`
+   ╭─[ src/main.emel:4:12 ]
+   │
+ 4 │   for _ <- [[]] { () }
+   │            ──┬─  
+   │              ╰─── 
+───╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[Option[?33]]`
+   ╭─[ src/main.emel:5:12 ]
+   │
+ 5 │   for _ <- [None] { () }
+   │            ───┬──  
+   │               ╰──── 
+───╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[(Int, List[?44])]`
+   ╭─[ src/main.emel:6:20 ]
+   │
+ 6 │   for (n, rest) <- [(1, [])] {
+   │                    ────┬────  
+   │                        ╰────── 
+───╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3001]: type mismatch: expected `fn(use Yield[Y, ()]) -> A`, found `List[(Int, List[?60])]`
+    ╭─[ src/main.emel:10:17 ]
+    │
+ 10 │   for (n, _) <- [(1, [])] { n.name }
+    │                 ────┬────  
+    │                     ╰────── 
+────╯
+   = help: write `Seq.from_list(...)` for the elements of a List
+
+error[E3107]: type `Int` has no field or function `name`
+    ╭─[ src/main.emel:10:31 ]
+    │
+ 10 │   for (n, _) <- [(1, [])] { n.name }
+    │                               ──┬─  
+    │                                 ╰─── 
+────╯
+
+7 errors

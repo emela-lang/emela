@@ -185,6 +185,26 @@ fn main() {
     ));
 }
 
+/// Of a List whose elements have a type that nothing determines, only the right side is reported
+/// (E3001). What is known of that type is checked in the body.
+#[test]
+fn wrong_source_with_undetermined_elements() {
+    insta::assert_snapshot!(rendered(
+        r#"fn main() {
+  for _ <- [] { () }
+  for x <- [] { x.name }
+  for _ <- [[]] { () }
+  for _ <- [None] { () }
+  for (n, rest) <- [(1, [])] {
+    dbg(n + 1)
+    dbg(rest)
+  }
+  for (n, _) <- [(1, [])] { n.name }
+}
+"#
+    ));
+}
+
 /// A `for` in the implementation of a fn operation may suspend, also when it goes through a List, so
 /// it is E4303 where the R of the body is not Immediate (`[effect.decl]`). A function with the `for`
 /// is Immediate.
