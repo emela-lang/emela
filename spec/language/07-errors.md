@@ -158,6 +158,7 @@ A defect represents a mistake in the program or an unrecoverable abnormal condit
 | A failed conversion from Float to Int | `Float.floor(NaN)` | `cannot convert NaN to Int` |
 | A negative shift amount | `Int.shift_left(1, -1)` | `negative shift amount: -1` |
 | A value that matches no match arm | When it slips past the exhaustiveness check | `unreachable: no match arm matched` |
+| Exhaustion | Tasks that wait for each other | `deadlock`, or ``the host will not complete `f` `` (`[dyn.suspend]`) |
 | A call to an external function without a target annotation | An external function reached from a public fn | ``external function `console_log` is not available on this target`` (`[ext.decl]`) |
 
 Whether resource exhaustion is a defect is implementation-defined (`[dyn.memory]`); programs MUST NOT depend on its classification.

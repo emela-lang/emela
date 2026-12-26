@@ -14,7 +14,7 @@ This appendix defines the externally visible behavior of the `emela` command. `e
 - `build` and `run` take the flag `--profile`, which makes a profiling build, and for `run` runs the program under a sampling profiler (`[cmd.profile]`). `check` does not take it.
 - The exit code is as follows.
   - 1 if the diagnostics include an error. 0 if there are only warnings.
-  - When `run` reaches the program, the exit code of the program: 0, or the value of the `ExitCode` that `main` returned (`[dyn.error]`), when main ends with a value; 1 for an error (14.3); 101 for a defect (7.5); 130 for an interruption (14.5); 141 for a write to a closed standard output (`[api.std.process]`).
+  - When `run` reaches the program, the exit code of the program: 0, or the value of the `ExitCode` that `main` returned (`[dyn.error]`), when main ends with a value; 1 for an error (14.3); 101 for a defect (7.5); 141 for a write to a closed standard output (`[api.std.process]`).
   - 128 + the signal number when stopped by a signal.
 
 Experimental features:
@@ -60,12 +60,10 @@ Running the program (JS):
 | `main` ended with a value of `ExitCode` (`[dyn.error]`) | nothing | the exit code of the value |
 | An error that reached `main` (14.3) | `error: <display of the error value>` | 1 |
 | defect (7.5) | `defect: <message>` | 101 |
-| Ended while suspended without being resumed (14.5) | `interrupted` | 130 |
 | A write to a closed standard output (`[api.std.process]`) | nothing | 141 |
 | An exception that is not a defect | the JS host's stack display | 1 |
 
 - The display of the error value is the same as inspect (10.6) if the error type satisfies Show (for `error DbError(message: String) derive Show`, `error: DbError(message: "down")`), and only the name otherwise (`error: Retry`).
-- "Ended while suspended without being resumed" means that nothing remains to resume the continuation of `main` and the event loop has nothing left to wait for. Also, when, inside a `main` that does not suspend, a continuation is discarded on the spot without being resumed, the program ends on the spot with `interrupted` and 130.
 - A defect thrown inside a host callback also ends with `defect: <message>` and 101, like a defect of `main`. When stopping on a defect, remaining host work such as timers is not run. An exception that is not a defect thrown inside a host callback prints the stack and ends with 1.
 
 Diagnostics and help:
@@ -101,7 +99,7 @@ The profiling build:
 Running:
 
 - The command starts the program under the profiler, which samples the call stack at a fixed interval. The interval is implementation-defined. The profile MAY miss the first moments of the program, before the profiler is attached to it.
-- When the program ends, the command writes the profile to the output directory and prints a summary to standard error. It does so however the program ends (with a value, an error, a defect or an interruption), and the exit code is the exit code of the program.
+- When the program ends, the command writes the profile to the output directory and prints a summary to standard error. It does so however the program ends (with a value, an error or a defect), and the exit code is the exit code of the program.
 - When the profiler cannot be started, it is E9101. When it starts but fails, or the operating system does not allow it to sample the program, it is E9104. In both cases the exit code is 1.
 - A frame of the profile is an Emela function, named by its path in the program (`Main.fib`) and located at its definition. The profile does not need to resolve lines inside a function.
 - A function that the compiler inlined into another appears either as a frame of its own, marked as inlined, or counted in the function it was inlined into. Which inlining is shown as its own frame is implementation-defined.

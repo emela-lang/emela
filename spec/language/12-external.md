@@ -61,10 +61,8 @@ suspend fn fetch_text(url: String) -> String
 - An external function can be called and referred to anywhere. What it requires is in R: External, which only the bodies of the handlers of the module remove, and the host effects Async and `Io` and the host kinds, which only the entry provides. A function value that refers to it can be carried wherever its type allows, and called only where its R is provided, so only inside the handlers of the module when it adds External (`[effect.external]`), and only where `Io` is allowed (`[effect.host-access]`).
 - A pure fn adds nothing, and can be called anywhere.
 - An external function declared as `suspend fn` adds External, `Io` and Async even when `uses {}` is written.
-- An external function declared as `suspend fn` corresponds to a function that returns a Promise in JS, and to an async import in WASI. The calling fiber suspends until completion.
-- In JS, the runtime adds an `AbortSignal` as the last argument of an external function declared as `suspend fn`. It aborts when the waiting fiber is interrupted. This is for stopping network requests and timers (without it, even if the result is discarded, the requests and timers stay in the host event loop and the process does not exit). A function that does not use the signal MAY ignore it.
-- In JS, a returned value that is not a Promise is treated as a resolved value. A rejected Promise is a defect, the same as an exception thrown by the call (12.5).
-- In C, an external function declared as `suspend fn` is written so that it reports completion later (12.6).
+- A call of an external function declared as `suspend fn` is three exchanges with the host: the runtime asks the host to start an operation, asks it to cancel the operation when the waiting task is interrupted, and is told by the host that the operation is done, with its result. The calling task waits until then. Their form is in `[target.js.abort]` for JS and in 12.6 for C.
+- A host that drops an operation without telling that it is done makes global exhaustion (`[dyn.suspend]`).
 - The uses clause of an external function contains only host kinds (`[effect.host-kind]`), or nothing. Anything else, including Async, `Io`, another effect and a set type parameter, is a compile error (E5002). Suspension is declared with `suspend fn`, not with Async, and host side effects by leaving out `pure`, not with `Io`. A pure fn has no uses clause, not even an empty one (E5002).
 
 ## 12.3 Host types `[ext.host-type]`
@@ -184,11 +182,10 @@ void host_sleep(int32_t ms, em_task *task) {
 - A file descriptor registration fires only once. When the descriptor is ready, the runtime removes the registration and then calls the callback. To wait again, register again.
 - Completing a task removes the timers and file descriptors registered for that task, and their callbacks are no longer called. Passing a completed task to `em_after`, `em_on_readable`, `em_on_writable` or `em_on_cancel` does nothing.
 - When the waiting fiber is interrupted (11.4), the callback registered with `em_on_cancel(task, callback, ctx)` is called (notification of cancellation, 12.2). Even after the interruption, the C side calls a completion function exactly once (the value is discarded). This frees the storage of `task`.
-- Besides when the waiting fiber is interrupted, the runtime cancels a task and calls its `em_on_cancel` callback when the launch has stalled and discarded continuations are unwound (`[target.native.event-loop]`), when the launch ends, and when a wait in a non-suspending context is unwound (`[dyn.suspend]`).
+- The runtime also cancels a task and calls its `em_on_cancel` callback when the launch ends, and when the waiting fiber gets the defect of global exhaustion (`[dyn.suspend]`).
 - Calling `em_on_cancel` again on the same task replaces the previous callback. Calling `em_on_cancel` before completion on a task that has already been canceled calls the callback on the spot.
 - The bundled `sleep` completes right away inside its cancellation callback. This also removes the timer.
 - Registrations left after the launch ends are discarded. Tasks that have not completed are not freed (another thread can complete them later, and that completion discards its value).
-- When the event loop has no registered waits, only uncompleted `task`s remain, and every fiber has stopped, the continuations are treated as continuations discarded while suspended (14.5).
 - A host function that hands a task to another thread MUST keep the event loop waiting with its own registration (an `em_after` with a long deadline, for example). Tasks held by other threads alone do not keep the launch from being considered stalled (`[target.native.event-loop]`). The registration is removed on completion.
 - The types and the function signatures of `emela.h` can change between versions, like any other API.
 
