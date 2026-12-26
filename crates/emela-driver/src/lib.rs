@@ -3,6 +3,7 @@
 //! Holds the source table, collects and renders each stage's diagnostics, and runs the emitted JS
 //! on node (or builds the emitted C with cc and runs the executable).
 
+pub use command::compiler::{API_VERSION, CompilerRequest, EmitRequest, TestSelection};
 pub use command::doctor::{DoctorFormat, doctor};
 pub use diagnostic::code;
 pub use project::dependencies::check_dependency_targets;
@@ -83,5 +84,5 @@ pub use run::{
     ProgramCommand, RunOutput, WASMTIME_ENV, run_node, run_wasmtime, wasmtime_program,
     with_program_cwd, with_program_timeout,
 };
-pub use source::{FileId, FileSystem, MemoryFiles, SourceDb, SourceFile};
+pub use source::{FileId, FileSystem, Inputs, MemoryFiles, Recording, SourceDb, SourceFile};
 pub use target::Target;
