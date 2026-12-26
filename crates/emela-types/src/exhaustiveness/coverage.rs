@@ -28,6 +28,15 @@ pub(crate) struct Shapes<'a> {
     pub(crate) unsigned_int: bool,
 }
 
+/// What [`Shapes::pat`] took as a wildcard without the pattern having one there.
+#[derive(Default)]
+struct Found {
+    /// A const whose value cannot be known.
+    computed: bool,
+    /// A part that does not fit the type, a field without a part (and no `..`), or one with two.
+    misfit: bool,
+}
+
 impl CtorTable for Shapes<'_> {
     type Ty = Ty;
 
@@ -76,11 +85,11 @@ impl Shapes<'_> {
     /// guarded arm (spec 5.6, 6.5): such a const stands for any value of its type, and the arm
     /// is neither counted for exhaustiveness nor covers the arms below it.
     pub(crate) fn arm(&self, pat: PatId, ty: &Ty, guarded: bool) -> exhaustiveness::Arm {
-        let mut computed = false;
-        let pat = self.pat(pat, ty, &mut computed);
+        let mut found = Found::default();
+        let pat = self.pat(pat, ty, &mut found);
         exhaustiveness::Arm {
             pat,
-            guarded: guarded || computed,
+            guarded: guarded || found.computed,
         }
     }
 
@@ -124,19 +133,29 @@ impl Shapes<'_> {
         })
     }
 
+    /// Whether every part of the pattern `pat` fits the type `ty`, and its constructors have one
+    /// part for each field, or `..`. What does not has been reported, and the check takes it as a
+    /// wildcard ([`Shapes::pat`]), so nothing can be said about which values the pattern that was
+    /// meant matches.
+    pub(crate) fn fits(&self, pat: PatId, ty: &Ty) -> bool {
+        let mut found = Found::default();
+        self.pat(pat, ty, &mut found);
+        !found.misfit
+    }
+
     /// Parts that do not fit the type (the type checker has reported them) become wildcards so
     /// that the check does not break down. A const whose value cannot be known
-    /// ([`Shapes::const_pat`]) becomes a wildcard and sets `computed`.
-    fn pat(&self, pat: PatId, ty: &Ty, computed: &mut bool) -> Pat {
+    /// ([`Shapes::const_pat`]) becomes a wildcard too. `found` records which of the two there were.
+    fn pat(&self, pat: PatId, ty: &Ty, found: &mut Found) -> Pat {
         let program = self.program;
         let shape = self.shape(ty);
         match (&program.pats[pat].kind, shape) {
-            (PatKind::Wild | PatKind::Bind(_) | PatKind::Missing, _) => Pat::Wild,
+            (PatKind::Wild | PatKind::Bind(_), _) => Pat::Wild,
             (PatKind::Lit(lit), TyShape::Opaque) => Pat::Lit(lit_value(lit, false)),
             (PatKind::Const(Res::Def(def)), _) => match self.const_pat(*def, ty, &mut Vec::new()) {
                 Some(p) => p,
                 None => {
-                    *computed = true;
+                    found.computed = true;
                     Pat::Wild
                 }
             },
@@ -145,13 +164,13 @@ impl Shapes<'_> {
                 elems
                     .iter()
                     .zip(&tys)
-                    .map(|(&p, ty)| self.pat(p, ty, computed))
+                    .map(|(&p, ty)| self.pat(p, ty, found))
                     .collect(),
             ),
             (PatKind::List { elems, rest }, TyShape::List(elem_ty)) => Pat::List {
                 prefix: elems
                     .iter()
-                    .map(|&p| self.pat(p, &elem_ty, computed))
+                    .map(|&p| self.pat(p, &elem_ty, found))
                     .collect(),
                 rest: rest.is_some(),
             },
@@ -159,16 +178,17 @@ impl Shapes<'_> {
                 PatKind::Ctor {
                     res: Res::Def(ctor),
                     args,
-                    ..
+                    rest,
                 },
                 TyShape::Enum(variants),
             ) => {
                 let Some(variant) = self.variant_index(*ctor, ty) else {
+                    found.misfit = true;
                     return Pat::Wild;
                 };
                 let field_tys = &variants[variant].fields;
                 let labels = self.sigs.get(*ctor).map(|sig| sig.labels.as_slice());
-                let mut fields = Vec::new();
+                let mut fields: Vec<(usize, Pat)> = Vec::new();
                 let mut next_positional = 0;
                 for arg in args.iter().flatten() {
                     let position = match &arg.label {
@@ -182,15 +202,21 @@ impl Shapes<'_> {
                         }),
                     };
                     // Fields that could not be placed have been reported by the type checker.
-                    if let Some(i) = position
-                        && let Some(field_ty) = field_tys.get(i)
-                    {
-                        fields.push((i, self.pat(arg.pat, field_ty, computed)));
+                    match position.and_then(|i| Some((i, field_tys.get(i)?))) {
+                        Some((i, field_ty)) => {
+                            found.misfit |= fields.iter().any(|&(given, _)| given == i);
+                            fields.push((i, self.pat(arg.pat, field_ty, found)));
+                        }
+                        None => found.misfit = true,
                     }
                 }
+                found.misfit |= !rest && fields.len() < field_tys.len();
                 Pat::Variant { variant, fields }
             }
-            _ => Pat::Wild,
+            _ => {
+                found.misfit = true;
+                Pat::Wild
+            }
         }
     }
 

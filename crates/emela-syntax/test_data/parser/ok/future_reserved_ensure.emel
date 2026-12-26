@@ -1,0 +1,22 @@
+# Without the feature `ensure`, `ensure` and `instead` are names until 0.30, and each use as an
+# identifier is reported with W1001 at the word ([kw.future]), also in what comes close to an
+# ensure statement.
+import Lib.{instead}
+
+type Box(ensure: Bool)
+
+fn ensure(instead: Bool) -> Bool {
+  instead
+}
+
+fn close(instead: Bool, box: Box) -> Int {
+  ensure(instead)
+  ensure(instead).then(|x| { x })
+  ensure = box.ensure
+  ensure == if instead { True } else { False }
+  ensure != if box.instead { True } else { False }
+  ensure -1
+  ensure
+  instead
+  { 0 }
+}

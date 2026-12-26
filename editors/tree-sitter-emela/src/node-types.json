@@ -554,6 +554,10 @@
           "named": true
         },
         {
+          "type": "ensure_statement",
+          "named": true
+        },
+        {
           "type": "local_function",
           "named": true
         }
@@ -905,6 +909,62 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "ensure_statement",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "condition": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "guard": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -3313,6 +3373,10 @@
     "named": false
   },
   {
+    "type": "ensure",
+    "named": false
+  },
+  {
     "type": "enum",
     "named": false
   },
@@ -3366,6 +3430,10 @@
   },
   {
     "type": "init",
+    "named": false
+  },
+  {
+    "type": "instead",
     "named": false
   },
   {

@@ -70,7 +70,7 @@ fn resolve_sources(
     let mut import_lists = ArenaMap::default();
     let mut syntax = Vec::new();
     for (id, text) in texts.iter() {
-        let parse = emela_syntax::parse(text);
+        let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
         if id == main {
             syntax = parse.diagnostics().to_vec();
         } else {
@@ -140,13 +140,17 @@ pub fn describe(src: &str, cons: &TyCons, d: &TypeDiagnostic) -> String {
                 missing.join(", ")
             )
         }
-        DiagnosticKind::RefutableBinding { missing } => {
+        DiagnosticKind::RefutableBinding { missing, ensure } => {
             format!(
-                "`{text}` refutable pattern in binding: {} not covered",
-                missing.join(", ")
+                "`{text}` refutable pattern in binding: {} not covered{}",
+                missing.join(", "),
+                if *ensure { " (or `ensure`)" } else { "" }
             )
         }
         DiagnosticKind::UnreachableArm => format!("`{text}` warning: unreachable match arm"),
+        DiagnosticKind::UnreachableInstead => {
+            format!("`{text}` warning: unreachable instead block")
+        }
         DiagnosticKind::MissingPatternFields { ctor, fields } => {
             format!(
                 "`{text}` pattern `{ctor}` does not mention {}",

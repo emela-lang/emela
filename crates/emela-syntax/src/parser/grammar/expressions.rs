@@ -14,6 +14,7 @@ use crate::parser::{CompletedMarker, Parser};
 /// what follows.
 const RECOVERY: &[SyntaxKind] = &[
     R_PAREN, R_BRACK, L_BRACE, R_BRACE, COMMA, EQ, COLON, THIN_ARROW, NEWLINE, INTERP_END,
+    INSTEAD_KW,
 ];
 
 /// `"fail" expr | "assert" expr | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }`
@@ -43,12 +44,21 @@ pub(crate) fn expr(p: &mut Parser<'_>) -> Option<CompletedMarker> {
     Some(m.complete(p, kind))
 }
 
-/// `binding | effect_alias | expr`．`binding = pattern [ ":" type ] "=" expr`
+/// `binding | effect_alias | ensure_stmt | expr`．`binding = pattern [ ":" type ] "=" expr`
 ///
 /// The left side is parsed as an expression first, and rewrapped in BINDING if `:` or `=`
 /// follows. A lower_name immediately followed by `<-` starts an effect alias
-/// (`[grammar.expr]`).
+/// (`[grammar.expr]`). A statement that starts with the reserved word `ensure` is an ensure
+/// statement; where it is a name (without the feature `ensure`), one that has the form of an
+/// ensure statement is read as one and reported ([`disabled_ensure_stmt`]).
 pub(crate) fn stmt(p: &mut Parser<'_>) {
+    if p.at(ENSURE_KW) {
+        ensure_stmt(p);
+        return;
+    }
+    if p.at_contextual_kw("ensure") && disabled_ensure_stmt(p) {
+        return;
+    }
     if p.at(LOWER_NAME) && p.nth(1) == LEFT_ARROW {
         effect_alias(p);
         return;
@@ -64,6 +74,95 @@ pub(crate) fn stmt(p: &mut Parser<'_>) {
     p.expect(EQ);
     expr(p);
     m.complete(p, BINDING);
+}
+
+/// `ensure_stmt = "ensure" ( pattern "=" expr [ "where" expr ] | expr ) "instead" block`
+/// (Experimental `ensure`, `[fn.ensure]`).
+///
+/// One diagnostic is reported for a missing `instead`, and what is left of the line is skipped.
+/// A block in its place is read to its end, so that the next statement is read as one.
+fn ensure_stmt(p: &mut Parser<'_>) {
+    let m = p.start();
+    p.bump_kind(ENSURE_KW);
+    let read = ensure_head(p, true);
+    if p.eat(INSTEAD_KW) {
+        block_or_error(p);
+    } else if read || !at_stmt_end(p) {
+        p.error(DiagnosticCode::ExpectedInEnsure, "expected `instead`");
+        if p.at(L_BRACE) {
+            block(p);
+        } else if !at_stmt_end(p) {
+            skip_to_line_end(p);
+        }
+    }
+    m.complete(p, ENSURE_STMT);
+}
+
+/// What is between `ensure` and `instead`: the condition, or the pattern, the value and the
+/// guard. Returns whether an expression comes after `ensure`.
+///
+/// The pattern is parsed as an expression, as the left side of a binding is, and it is the
+/// pattern form when `=` or `:` follows. A type cannot be written on the pattern: the `:` is
+/// where `=` was expected, and the type is kept in an ERROR node. It is reported only with
+/// `enabled`: without the feature, the statement is E1109 as a whole.
+fn ensure_head(p: &mut Parser<'_>, enabled: bool) -> bool {
+    let read = expr(p).is_some();
+    if p.at(COLON) {
+        if enabled {
+            p.error(DiagnosticCode::ExpectedInEnsure, "expected `=`");
+        }
+        let m = p.start();
+        p.bump();
+        type_(p);
+        m.complete(p, ERROR);
+    } else if !p.at(EQ) {
+        return read;
+    }
+    if p.eat(EQ) {
+        expr(p);
+        if p.at(WHERE_KW) {
+            let m = p.start();
+            p.bump();
+            expr(p);
+            m.complete(p, MATCH_GUARD);
+        }
+    }
+    true
+}
+
+/// An ensure statement where `ensure` and `instead` are names, because the module does not enable
+/// the feature `ensure`: E1109 at `ensure` (`[diag.list]`). Returns false, having read nothing,
+/// when the statement does not have the form of one: when nothing is between `ensure` and `=`
+/// (`ensure = v` binds the name), or no `instead` with a block on its line follows what would be
+/// the condition, or the value and the guard.
+///
+/// In a source without a syntax error, `instead {` is only the end of the condition of an if and
+/// the start of its block, which are read here as parts of that if. So no statement of such a
+/// source has the form of an ensure statement.
+fn disabled_ensure_stmt(p: &mut Parser<'_>) -> bool {
+    if p.is_name_ensure() {
+        return false;
+    }
+    let start = p.checkpoint();
+    let m = p.start();
+    p.error(
+        DiagnosticCode::DisabledEnsure,
+        "`ensure` is an experimental statement",
+    );
+    p.bump();
+    let binds_name = p.at(EQ) || p.at(COLON);
+    if !binds_name && ensure_head(p, false) && p.at_contextual_kw("instead") && p.nth(1) == L_BRACE
+    {
+        p.bump();
+        block(p);
+        m.complete(p, ENSURE_STMT);
+        true
+    } else {
+        m.abandon(p);
+        p.rewind(start);
+        p.set_name_ensure();
+        false
+    }
 }
 
 /// `effect_alias = lower_name "<-" type_ref [ "[" type { "," type } "]" ]`.
@@ -93,7 +192,7 @@ fn effect_alias(p: &mut Parser<'_>) {
     m.complete(p, EFFECT_ALIAS);
 }
 
-/// `"{" { stmt NL } "}"`. `stmt = binding | local_fn | expr`.
+/// `"{" { stmt NL } "}"`. `stmt = binding | effect_alias | local_fn | ensure_stmt | expr`.
 ///
 /// A local fn (`[fn.local]`) and a top-level declaration both start with `fn` at the start of a
 /// line. When the braces of the input balance, it is a local fn, as the grammar says. When they

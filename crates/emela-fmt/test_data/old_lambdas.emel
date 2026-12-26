@@ -23,5 +23,6 @@ fn old(xs: List[Int]) {
     a = tasks.start(fn() { fetch(1) })
     a.join()
   })
+  alias = fn(x) { l <- Logger }
   last = fn(x) { x }
 }

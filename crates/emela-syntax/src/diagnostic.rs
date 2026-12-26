@@ -55,6 +55,10 @@ pub enum DiagnosticCode {
     LeftArrow,
     /// A statement not followed by a newline or `}`. `a b`
     ExpectedStatementEnd,
+    /// An ensure statement in a module that does not enable the experimental feature `ensure`,
+    /// at `ensure`: the grammar has no such statement there (`[intro.experimental]`,
+    /// `[diag.list]`). The driver adds the note of the feature and the help that enables it.
+    DisabledEnsure,
     /// `_`, or a bare `..` (without an expression), outside a pattern.
     PatternFormOutsidePattern,
     /// The left side of a binding cannot be read as a pattern. `a + b = 1`
@@ -109,6 +113,15 @@ pub enum DiagnosticCode {
     MisplacedTypeParams,
     /// A local fn as the last statement of its block, which nothing can call (`[fn.local]`).
     UnusedLocalFn,
+    /// `ensure` without its `instead`, or a `:` where the `=` after its pattern is expected
+    /// (Experimental `ensure`, `[grammar.expr]`).
+    ExpectedInEnsure,
+    /// The left side of an ensure statement is not a pattern (Experimental `ensure`,
+    /// `[grammar.expr]`).
+    InvalidEnsurePattern,
+    /// An ensure statement as the last statement of its block, which has no rest (Experimental
+    /// `ensure`, `[fn.ensure]`).
+    EnsureWithoutRest,
     /// The guard of a match or escape arm written after `if` instead of `where`
     /// (`[grammar.expr]`). A warning until 0.30; from 0.30 the same form is the error E1406.
     GuardAfterIf,
@@ -138,7 +151,7 @@ impl DiagnosticCode {
             Self::ChainedComparison => "E1106",
             Self::PositionalAfterNamed => "E1107",
             Self::UnparenthesizedUse => "E1108",
-            Self::ExpectedStatementEnd => "E1109",
+            Self::ExpectedStatementEnd | Self::DisabledEnsure => "E1109",
             Self::PatternFormOutsidePattern => "E1110",
             Self::InvalidBindingTarget => "E1111",
             Self::ImportAfterDeclaration => "E1201",
@@ -166,6 +179,9 @@ impl DiagnosticCode {
             Self::MisplacedTypeParams => "E1213",
             Self::UnusedLocalFn => "E1214",
             Self::LeftArrow => "E1113",
+            Self::ExpectedInEnsure => "E1101",
+            Self::InvalidEnsurePattern => "E1111",
+            Self::EnsureWithoutRest => "E1116",
             Self::GuardAfterIf => "W1401",
             Self::FutureReservedName => "W1001",
         }

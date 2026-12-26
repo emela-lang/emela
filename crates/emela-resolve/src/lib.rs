@@ -48,6 +48,9 @@ pub const PRELUDE: &str = "Prelude";
 /// from the modules that do not enable it ([`ModuleMap::set_features`]).
 pub const OPTION_ERROR_OPERATORS: &str = "option-error-operators";
 
+/// The experimental feature `ensure` (`[fn.ensure]`), which the parser reads.
+pub use emela_syntax::ENSURE;
+
 /// The experimental feature of the unsigned integer types (`[intro.experimental]`). The Prelude
 /// types `UInt8`, `UInt` and `UInt64`, the bundled core modules of the same names, and the
 /// definitions of std that name them are hidden from the modules that do not enable it

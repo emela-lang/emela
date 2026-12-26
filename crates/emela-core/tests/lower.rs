@@ -1471,3 +1471,67 @@ fn main() {
     // Lowering twice gives the same off shape, which is what the snapshots fix.
     assert_eq!(off, dump(&lower_files_with(&files, false)));
 }
+
+/// An ensure statement and its rest lower to what the if or the match they stand for lowers to
+/// (Experimental `ensure`, `[fn.ensure]`): several in one block, one in the instead block of
+/// another, and one in a loop expression, whose calls stay jumps (`[fn.loop]`).
+#[test]
+fn ensure_statements_lower_to_if_and_match() {
+    let feature = "# experimental: ensure\n";
+    let main = "
+fn find(xs: List[Int], n: Int) -> Option[Int] { if n > 1 { xs.get(n) } else { None } }
+
+fn main() {
+  dbg(f([1, 2], 3))
+}
+";
+    let written = "
+fn f(xs: List[Int], n: Int) -> Int {
+  before = n + 1
+  ensure n > 0 instead { before }
+  ensure Some(x) = find(xs, n) where x > before instead {
+    ensure [first, ..] = xs instead { -1 }
+    first
+  }
+  y = x + before
+  loop go(i: y) {
+    ensure i > 9 instead { i }
+    ensure Some(j) = find(xs, i) instead { go(i - 2) }
+    go(j - 1)
+  }
+}
+";
+    let rewritten = "
+fn f(xs: List[Int], n: Int) -> Int {
+  before = n + 1
+  if n > 0 {
+    find(xs, n) match {
+      Some(x) where x > before -> {
+        y = x + before
+        loop go(i: y) {
+          if i > 9 {
+            find(xs, i) match {
+              Some(j) -> { go(j - 1) }
+              _ -> { go(i - 2) }
+            }
+          } else { i }
+        }
+      }
+      _ -> {
+        xs match {
+          [first, ..] -> { first }
+          _ -> { -1 }
+        }
+      }
+    }
+  } else { before }
+}
+";
+    for optimize in [false, true] {
+        let lowered = |f: &str| {
+            let src = format!("{feature}{f}{main}");
+            dump(&lower_files_with(&[("main.emel", &src)], optimize))
+        };
+        assert_eq!(lowered(written), lowered(rewritten));
+    }
+}

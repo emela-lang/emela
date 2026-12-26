@@ -18,6 +18,9 @@ use crate::target::Target;
 pub(crate) const OPTION_ERROR_OPERATORS_NOTE: &str =
     "experimental feature `option-error-operators`";
 
+/// The note of the diagnostics of the experimental feature `ensure` (`[intro.experimental]`).
+pub(crate) const ENSURE_NOTE: &str = "experimental feature `ensure`";
+
 impl Diagnostic {
     /// E4405: a capability leaves what made it (`[effect.escape]`, `[diag.list]`).
     pub fn from_capability_leak(
@@ -394,8 +397,13 @@ impl Diagnostic {
                     quoted_list("pattern", "patterns", missing)
                 ),
             ),
-            TypeDiagnosticKind::RefutableBinding { missing } => {
-                help = Some("use `match` to handle the other cases".to_owned());
+            TypeDiagnosticKind::RefutableBinding { missing, ensure } => {
+                let write = if *ensure {
+                    "`match` or `ensure ... instead`"
+                } else {
+                    "`match`"
+                };
+                help = Some(format!("use {write} to handle the other cases"));
                 (
                     Severity::Error,
                     Some(code::REFUTABLE_BINDING),
@@ -447,6 +455,15 @@ impl Diagnostic {
                 Some(code::UNREACHABLE_MATCH_ARM),
                 "unreachable match arm".to_owned(),
             ),
+            TypeDiagnosticKind::UnreachableInstead => {
+                note = Some(ENSURE_NOTE.to_owned());
+                help = Some("the pattern always matches; write it as a binding".to_owned());
+                (
+                    Severity::Warning,
+                    Some(code::UNREACHABLE_MATCH_ARM),
+                    "unreachable `instead` block".to_owned(),
+                )
+            }
             TypeDiagnosticKind::UnhandledErrors {
                 errors,
                 declared,

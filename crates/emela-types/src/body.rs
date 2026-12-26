@@ -773,15 +773,15 @@ impl<'a> BodyInfer<'a> {
             .map(|(_, ty, params)| (ty.clone(), params.clone()))
     }
 
-    /// Whether the module of the definition being inferred sees the definitions of the
-    /// experimental feature `unsigned-int` (`[intro.experimental]`).
-    fn sees_unsigned_int(&self) -> bool {
+    /// Whether the module of the definition being inferred sees what the experimental feature
+    /// `name` provides (`[intro.experimental]`).
+    fn sees_feature(&self, name: &str) -> bool {
         match &self.module {
             DefModule::Source(module) => self
                 .program
                 .modules
                 .get(*module)
-                .is_none_or(|items| items.sees_feature(emela_resolve::UNSIGNED_INT)),
+                .is_none_or(|items| items.sees_feature(name)),
             _ => true,
         }
     }
@@ -794,7 +794,7 @@ impl<'a> BodyInfer<'a> {
             program: self.program,
             ty_table: self.ty_table,
             sigs: self.sigs,
-            unsigned_int: self.sees_unsigned_int(),
+            unsigned_int: self.sees_feature(emela_resolve::UNSIGNED_INT),
         };
         for site in std::mem::take(&mut self.coverage) {
             match site {
@@ -817,9 +817,28 @@ impl<'a> BodyInfer<'a> {
                         });
                     }
                     for i in result.redundant {
+                        let pat = arms[i].pat;
+                        let instead = self.program.instead_pats.get(pat).is_some();
+                        // Nothing is said of an ensure statement that is an error as a whole
+                        // (E1109, without the feature), that has no instead block (E1101), or
+                        // whose pattern has an error: whether that matches is not known.
+                        if instead
+                            && (!self.sees_feature(emela_resolve::ENSURE)
+                                || !matches!(
+                                    self.program.exprs[arms[i].body].kind,
+                                    ExprKind::Block(_)
+                                )
+                                || !shapes.fits(arms[0].pat, &ty))
+                        {
+                            continue;
+                        }
                         self.diags.push(Diagnostic {
-                            span: Some(self.program.pats[arms[i].pat].span),
-                            kind: DiagnosticKind::UnreachableArm,
+                            span: Some(self.program.pats[pat].span),
+                            kind: if instead {
+                                DiagnosticKind::UnreachableInstead
+                            } else {
+                                DiagnosticKind::UnreachableArm
+                            },
                         });
                     }
                 }
@@ -845,6 +864,7 @@ impl<'a> BodyInfer<'a> {
                             span: Some(self.program.pats[pat].span),
                             kind: DiagnosticKind::RefutableBinding {
                                 missing: witnesses(&result.missing),
+                                ensure: self.sees_feature(emela_resolve::ENSURE),
                             },
                         });
                     }

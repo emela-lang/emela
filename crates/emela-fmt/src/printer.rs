@@ -405,6 +405,9 @@ impl Printer {
             // `Map[K: Eq, V: Eq]` in `impl Map[K: Eq, V: Eq]: Eq`.
             IMPL_TYPE => self.seq(node, |_, cur| cur != TYPE_PARAM_LIST),
             MATCH_GUARD => self.guard(node),
+            // `instead` goes to the next line only after a trailing comment, and the instead
+            // block breaks on its own (`[fmt.block]`).
+            ENSURE_STMT => self.seq(node, |_, _| true),
             RET_TYPE | FAILS_CLAUSE | FAIL_EXPR | ASSERT_EXPR | CAP_TYPE => {
                 self.seq(node, |_, _| true)
             }

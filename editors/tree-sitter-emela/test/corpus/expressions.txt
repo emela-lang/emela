@@ -731,3 +731,156 @@ fn f(db_url: String) {
           (call_expression
             (identifier)
             (arguments)))))))
+
+==================
+Ensure statements
+==================
+fn f() {
+  ensure n > 0 instead { 0 }
+  ensure Some(x) = a instead {}
+  ensure Ok(y) = b(x) where y > 1 && c instead {
+    ensure (d) instead { fail Empty }
+    1
+  }
+  ensure if a { b } else { c } instead { 2 }
+  ensure instead instead { 3 }
+  y
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters)
+    (block
+      (ensure_statement
+        (binary_expression
+          (identifier)
+          (integer))
+        (block
+          (integer)))
+      (ensure_statement
+        (call_expression
+          (type_identifier)
+          (arguments
+            (identifier)))
+        (identifier)
+        (block))
+      (ensure_statement
+        (call_expression
+          (type_identifier)
+          (arguments
+            (identifier)))
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier)))
+        (binary_expression
+          (binary_expression
+            (identifier)
+            (integer))
+          (identifier))
+        (block
+          (ensure_statement
+            (parenthesized_expression
+              (identifier))
+            (block
+              (fail_expression
+                (type_identifier))))
+          (integer)))
+      (ensure_statement
+        (if_expression
+          (identifier)
+          (block
+            (identifier))
+          (block
+            (identifier)))
+        (block
+          (integer)))
+      (ensure_statement
+        (identifier)
+        (block
+          (integer)))
+      (identifier))))
+
+==================
+The names ensure and instead
+==================
+fn ensure(instead: Bool) {
+  ensure = f(ensure: 1, instead: 2)
+  ensure <- Logger
+  ensure(instead)
+  ensure(instead).then(|x| { x })
+  ensure == if instead { a } else { b }
+  ensure - 1
+  ensure match { ensure -> ensure }
+  x.ensure
+  instead
+}
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (block
+      (binding
+        (identifier)
+        (call_expression
+          (identifier)
+          (arguments
+            (named_argument
+              (identifier)
+              (integer))
+            (named_argument
+              (identifier)
+              (integer)))))
+      (effect_alias
+        (identifier)
+        (type_reference
+          (type_identifier)))
+      (call_expression
+        (identifier)
+        (arguments
+          (identifier)))
+      (call_expression
+        (field_expression
+          (call_expression
+            (identifier)
+            (arguments
+              (identifier)))
+          (identifier))
+        (arguments
+          (lambda
+            (lambda_parameters
+              (lambda_parameter
+                (identifier)))
+            (block
+              (identifier)))))
+      (binary_expression
+        (identifier)
+        (if_expression
+          (identifier)
+          (block
+            (identifier))
+          (block
+            (identifier))))
+      (binary_expression
+        (identifier)
+        (integer))
+      (match_expression
+        (identifier)
+        (match_arms
+          (match_arm
+            (identifier)
+            (identifier))))
+      (field_expression
+        (identifier)
+        (identifier))
+      (identifier))))

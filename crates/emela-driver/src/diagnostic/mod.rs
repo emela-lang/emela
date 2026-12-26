@@ -14,7 +14,7 @@ pub(crate) mod render;
 mod resolve;
 mod types;
 
-pub(crate) use types::OPTION_ERROR_OPERATORS_NOTE;
+pub(crate) use types::{ENSURE_NOTE, OPTION_ERROR_OPERATORS_NOTE};
 
 /// The prefix of notes that are help.
 pub const HELP_PREFIX: &str = "help: ";
@@ -143,8 +143,25 @@ impl Diagnostic {
         let out = Diagnostic::new(severity, &diagnostic.message)
             .with_code(diagnostic.code.as_str())
             .with_span(Span::new(file, diagnostic.range));
+        use emela_syntax::DiagnosticCode::*;
+        let feature = matches!(
+            diagnostic.code,
+            DisabledEnsure | ExpectedInEnsure | InvalidEnsurePattern | EnsureWithoutRest
+        );
+        let out = if feature {
+            out.with_note(ENSURE_NOTE)
+        } else {
+            out
+        };
         match &diagnostic.help {
             Some(help) => out.with_help(help),
+            None if diagnostic.code == DisabledEnsure => {
+                let feature = emela_syntax::ENSURE;
+                out.with_help(format!(
+                    "enable it with `{feature} = true` in the `[experimental]` of `Pome.toml`, \
+                     or with `--experimental-{feature}`"
+                ))
+            }
             None => out,
         }
     }

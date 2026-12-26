@@ -62,6 +62,10 @@ const KEYWORDS: &[&str] = &[
     "with", "assert", "loop", "self", "Self",
 ];
 
+/// The reserved words of the experimental feature `ensure` (`[kw.reserved]`), offered with
+/// [`KEYWORDS`] in a module that enables it.
+const ENSURE_KEYWORDS: &[&str] = &["ensure", "instead"];
+
 /// Filtering by the partially typed name is left to the editor.
 pub(crate) fn complete(
     program: &TypedProgram,
@@ -116,7 +120,12 @@ pub(crate) fn complete(
                     // At the start of a call argument, offer labels not yet written first.
                     let mut items = labels(program, analysis, file, offset, start, &cx.docs);
                     items.extend(cx.in_scope(offset, |_| true));
-                    items.extend(KEYWORDS.iter().map(|k| Completion {
+                    let ensure = if analysis.modules.syntax_features(module).ensure {
+                        ENSURE_KEYWORDS
+                    } else {
+                        &[]
+                    };
+                    items.extend(KEYWORDS.iter().chain(ensure).map(|k| Completion {
                         label: (*k).to_owned(),
                         kind: CompletionKind::Keyword,
                         documentation: None,
@@ -1271,7 +1280,25 @@ fn visible_locals(
         }
     }
     for (_, Expr { kind, span }) in hir.exprs.iter() {
-        if span.module != module || !span.range.contains_inclusive(offset) {
+        if span.module != module {
+            continue;
+        }
+        // The names of the pattern of an ensure statement: in the guard, and from after the
+        // instead block to the end of the block it is in, where the rest is written (`[fn.ensure]`).
+        if let ExprKind::Match { arms, .. } = kind
+            && let [arm, instead] = &arms[..]
+            && hir.instead_pats.get(instead.pat).is_some()
+        {
+            let instead = hir.pats[instead.pat].span.range;
+            if let Some(guard) = arm.guard {
+                let range = TextRange::new(span_of(guard).start(), instead.start());
+                add(pat_locals(hir, arm.pat), range);
+            }
+            let rest = TextRange::new(instead.end(), span_of(arm.body).end());
+            add(pat_locals(hir, arm.pat), rest);
+            continue;
+        }
+        if !span.range.contains_inclusive(offset) {
             continue;
         }
         match kind {

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use emela_driver::{
-    Dependencies, DependencyPome, DependencyRef, Features, Input, MemoryFiles, Target, Typecheck,
-    check, check_dependency_targets,
+    Dependencies, DependencyPome, DependencyRef, Features, Frontend, Input, MemoryFiles, Target,
+    Typecheck, check, check_dependency_targets,
 };
 
 // The project depends on quince (github.com/acme/quince); quince depends on http-kit, which it
@@ -478,6 +478,72 @@ fn option_error_operators_follow_each_pome() {
             "E1109 postfix `?` is an experimental operator",
         ]
     );
+}
+
+/// `[intro.experimental]`, `[module.pome]`: each Pome is read with its own features. quince enables
+/// `ensure` and writes an ensure statement; in the project, which does not, one is E1109, and
+/// `ensure` and `instead` are names (W1001, `[kw.future]`).
+#[test]
+fn ensure_follows_each_pome() {
+    let main = "import Quince\n\nfn main() {\n  instead = Quince.first([1])\n  ensure instead > 0 instead { () }\n  ()\n}\n";
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", main),
+        ("deps/quince/Pome.toml", ""),
+        (
+            "deps/quince/src/lib.emel",
+            "pub fn first(xs: List[Int]) -> Int {\n  ensure [x, ..] = xs instead { 0 }\n  x\n}\n",
+        ),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    let mut deps = dependencies(None, COMPILER);
+    deps.pomes[0].experimental = Features::new(["ensure"]);
+    assert_eq!(
+        diagnostics(&fs, deps),
+        [
+            "E1109 `ensure` is an experimental statement",
+            "W1001 `instead` will be a reserved word",
+            "W1001 `instead` will be a reserved word",
+        ]
+    );
+}
+
+/// Renaming writes the new name in every Pome that uses it, so a word that the feature `ensure`
+/// reserves in one of them is refused, wherever the renaming starts (`[kw.reserved]`).
+#[test]
+fn renaming_follows_the_reserved_words_of_each_pome() {
+    let main = "import Quince\n\nfn main() {\n  one = Quince.first()\n  dbg(one)\n  ()\n}\n";
+    let quince = "pub fn first() -> Int { 1 }\n";
+    let fs = MemoryFiles::new([
+        ("app/Pome.toml", ""),
+        ("app/src/main.emel", main),
+        ("deps/quince/Pome.toml", ""),
+        ("deps/quince/src/lib.emel", quince),
+        ("deps/http-kit/Pome.toml", ""),
+        ("deps/http-kit/src/lib.emel", "pub fn get() -> Int { 3 }\n"),
+    ]);
+    let renames = |app: &[&str], dependency: &[&str], path: &str, text: &str, name: &str| {
+        let mut input = Input::resolve(&fs, Path::new("app")).unwrap();
+        input.dependencies = dependencies(None, COMPILER);
+        input.dependencies.pomes[0].experimental = Features::new(dependency.iter().copied());
+        input.experimental = app.iter().map(|name| (*name).to_owned()).collect();
+        let (analysis, program) = check(&fs, &input, &mut Typecheck::default());
+        let file = analysis.sources.file_id(Path::new(path)).unwrap();
+        let at = u32::try_from(text.find(name).unwrap()).unwrap().into();
+        <Typecheck>::rename(&program.unwrap(), &analysis, file, at, "instead").is_ok()
+    };
+    let from_main = ("/app/src/main.emel", main);
+    let from_quince = ("/deps/quince/src/lib.emel", quince);
+    for (path, text) in [from_main, from_quince] {
+        assert!(renames(&[], &[], path, text, "first"), "{path}");
+        assert!(!renames(&["ensure"], &[], path, text, "first"), "{path}");
+        assert!(!renames(&[], &["ensure"], path, text, "first"), "{path}");
+    }
+    // A name that only a Pome without the feature uses.
+    let (path, text) = from_main;
+    assert!(renames(&[], &["ensure"], path, text, "one"));
+    assert!(!renames(&["ensure"], &[], path, text, "one"));
 }
 
 /// `[intro.experimental]`, `[module.pome]`: `unsigned-int` hides only names. quince enables it

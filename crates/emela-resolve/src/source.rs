@@ -390,6 +390,12 @@ impl ModuleMap {
         self.features.get(&id).map_or(&[], Vec::as_slice)
     }
 
+    /// The features that change how the source of a module is read, of those it sees: the ones
+    /// enabled for it, and every one for the bundled core (`[intro.experimental]`).
+    pub fn syntax_features(&self, id: ModuleId) -> emela_syntax::SyntaxFeatures {
+        emela_syntax::SyntaxFeatures::new(|name| self.is_core(id) || self.has_feature(id, name))
+    }
+
     fn insert(&mut self, data: ModuleData) -> ModuleId {
         let name = data.name.clone();
         let id = self.modules.alloc(data);

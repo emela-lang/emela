@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use emela_resolve::hir::{DefId, DefKind, Program};
 use emela_resolve::{BuiltinModules, Import, ModuleId, ModuleName, NoBuiltins};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{Parse, SyntaxKind};
+use emela_syntax::{Parse, SyntaxFeatures, SyntaxKind};
 use emela_types::{CheckOptions, ProgramTypes, check_program_with};
 use la_arena::ArenaMap;
 
@@ -47,11 +47,17 @@ impl ParseOnly {
 impl Frontend for ParseOnly {
     type Program = ();
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
         let parse = if source.path().starts_with(CORE_DIR) {
             parse_core(source.text())
         } else {
-            emela_syntax::parse(source.text())
+            emela_syntax::parse_with(source.text(), features)
         };
         let diagnostics = parse
             .diagnostics()
@@ -79,7 +85,8 @@ impl Frontend for ParseOnly {
 ///
 /// Every check reads the whole bundled core, and the language server checks again after each
 /// edit, so parsing it would otherwise be repeated each time. Keyed by the text, since a parse
-/// depends on nothing else (a frontend may be given other core sources).
+/// depends on nothing else: a frontend may be given other core sources, and the core sees every
+/// feature (`[intro.experimental]`), as [`emela_resolve::ModuleMap::syntax_features`] says.
 fn parse_core(text: &str) -> Parse {
     static PARSES: Mutex<BTreeMap<String, Parse>> = Mutex::new(BTreeMap::new());
     let mut parses = PARSES
@@ -88,7 +95,7 @@ fn parse_core(text: &str) -> Parse {
     if let Some(parse) = parses.get(text) {
         return parse.clone();
     }
-    let parse = emela_syntax::parse(text);
+    let parse = emela_syntax::parse_with(text, SyntaxFeatures::new(|_| true));
     parses.insert(text.to_owned(), parse.clone());
     parse
 }
@@ -134,8 +141,14 @@ impl<B: BuiltinModules> Resolve<B> {
 impl<B: BuiltinModules> Frontend for Resolve<B> {
     type Program = Program;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        self.parse.parse(module, file, source)
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        self.parse.parse(module, file, source, features)
     }
 
     fn core_sources(&self) -> Vec<CoreSource> {
@@ -246,8 +259,14 @@ impl<B: BuiltinModules> Typecheck<B> {
 impl<B: BuiltinModules> Frontend for Typecheck<B> {
     type Program = TypedProgram;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        self.resolve.parse(module, file, source)
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        self.resolve.parse(module, file, source, features)
     }
 
     fn core_sources(&self) -> Vec<CoreSource> {
@@ -527,8 +546,14 @@ impl<B: BuiltinModules> Lower<B> {
 impl<B: BuiltinModules> Frontend for Lower<B> {
     type Program = emela_core::Module;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        self.typecheck.parse(module, file, source)
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        self.typecheck.parse(module, file, source, features)
     }
 
     fn core_sources(&self) -> Vec<CoreSource> {
