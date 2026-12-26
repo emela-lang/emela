@@ -269,13 +269,11 @@ em_ref em_box(em_word w);
 em_ref em_host_box(void *h);
 static inline void *em_host_get(em_ref o) { return o->slots[0].h; }
 
-/* The bytes of a box of a value the emitter holds by value (a record or tuple in an `em_word`):
- * a box has the bytes of the value in its slots, so this is the value. */
-static inline void em_unbox_value(void *out, em_ref o) {
-  unsigned char *to = out;
-  const unsigned char *from = (const unsigned char *)o->slots;
-  for (uint32_t i = 0; i < o->hdr.desc->value_size; i++) to[i] = from[i];
-}
+/* The value in the box `o` of a value the emitter holds by value (a record or tuple in an
+ * `em_word`), whose C struct is `type`: a box has the bytes of the value in its slots
+ * (`em_box_value`). Reading them through the struct relies on -fno-strict-aliasing, as the static
+ * objects do. */
+#define EM_UNBOX(type, o) (*(const type *)(o)->slots)
 
 /* ---- Integers (spec 16.1): wrapping, without undefined behavior ---- */
 
