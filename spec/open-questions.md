@@ -6,7 +6,7 @@ This is the list of points that are not yet agreed on. To decide one, write a pr
 
 | Number | Question | Related |
 |---|---|---|
-| 1 | ~~Whether to guarantee by types that resume runs at most once, or to check it at run time and make a violation a defect~~ Decided (2026-10-10): checked at run time, and a violation is a defect. A linter warns | 8.4, 14.5 |
+| 1 | ~~Whether to guarantee by types that resume runs at most once, or to check it at run time and make a violation a defect~~ No longer applies: a program has no `resume` | `[effect.handler]` |
 | 2 | ~~Whether to keep match in prefix form. The current prefix form is temporary~~ Decided (2026-10-13): postfix only (`expr match { arms }`). This matches escape and lets code be written along the flow of a pipe | 6.5 |
 | 3 | The syntax of derive rules for trait authors. The compiler holds the rules for Eq, Ord and Show (2026-10-19), and for Encode, Decode, ObjectKey and Shaped with the field attributes `@key` and `@tag` (`derive-encode-decode-shaped`) | 3.5, 10.5 |
 | 4 | ~~Restrictions on closures passed to fork. How to treat a closure that captures a suspend capability of the parent~~ Decided (2026-10-13): no restriction. A child inherits the handlers in effect at the point where Fiber.scope is called, and the E and R of the child MUST be included in the E and R of the scope (Scope is the scope the child belongs to). Reading and writing shared state across suspension points, and calling suspend operations concurrently, are the responsibility of the code's author | 11.2 |

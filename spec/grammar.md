@@ -32,7 +32,7 @@ literal    = int_lit | float_lit | string_lit
 - `char` is any character except `"`, `\`, and newline. `hex_digit` is `0` to `9`, `a` to `f`, and `A` to `F`.
 - `1..2` reads as `dec_lit ".." dec_lit`, and `1.x` reads as `dec_lit "." lower_name`. If no digit follows the decimal point, the literal is not a floating-point number.
 - `<-` is one token. A comparison with a negated operand is written with a space between `<` and `-` (`a < -1`).
-- `<-` after an operand in an expression (`a<-1`, `a <- 1`) is a compile error (E1113). `<-` is written only in a statement `x <- E` (`[grammar.expr]`).
+- `<-` after an operand in an expression (`a<-1`, `a <- 1`) is a compile error (E1113). `<-` is written only in a statement `x <- E` and in a `for` (`[grammar.expr]`).
 - In a statement `x <- R`, R that is not an effect name (`x <- 1`, `x <- LIMIT`, `x <- Int.abs(3)`) is a compile error (E1113). The diagnostic shows the comparison written with a space, `x < -R`, as a help.
 
 ## 17.3 Modules and declarations `[grammar.decl]`
@@ -87,8 +87,8 @@ handler_decl = "handler" type_name [ type_params ] [ "(" [ fields ] ")" ]
 effect_ref   = type_ref [ "[" type { "," type } "]" ]
 handler_item = "init" [ "(" [ params ] ")" ] [ block ]
              | "release" block
-             | [ "suspend" ] "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
-             | [ "suspend" ] "fn" lower_name "by" expr             (* delegation; 8.4 *)
+             | "fn" lower_name "(" [ pat_param { "," pat_param } ] ")" block
+             | "fn" lower_name "by" expr                           (* delegation; 8.4 *)
              | handler_decl                                      (* inner handler; 8.4 *)
 
 layer_decl   = "layer" type_name [ "(" [ params ] ")" ] "{" supply { sep supply } "}"
@@ -159,6 +159,8 @@ ensure_stmt = "ensure" ( pattern "=" expr [ "where" expr ] | expr ) "instead" bl
 
 expr       = "fail" expr
            | "assert" expr
+           | "for" pattern "<-" expr block
+           | "break"
            | pipe_expr { ( "escape" | "match" ) "{" { arm NL } "}" }
 
 pipe_expr  = or_expr  { "|>" or_expr }

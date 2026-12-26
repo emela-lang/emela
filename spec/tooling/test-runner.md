@@ -114,7 +114,7 @@ test result: FAILED. 1 passed; 1 failed; 0 filtered out
 
 - The display of an error is the same as for an error that reached `main` (`[dyn.error]`). If the error type satisfies Show, the inspect display (`[trait.builtin]`) is printed. Otherwise only the name of the error is printed.
 - A test function that can suspend is awaited until it finishes. If nothing is left to wait for while it has not been resumed, the result is interrupted, and the runner proceeds to the next test. Also, when, inside a test function that does not suspend, a continuation is discarded on the spot without being resumed, the result is interrupted.
-- An exception thrown inside a host callback while tests are running is a defect of the running test. Continuations of finished tests (a resume called later and so on) are not advanced.
+- An exception thrown inside a host callback while tests are running is a defect of the running test. The code of finished tests is not continued.
 - On an early exit (when an external function terminates the process and so on), the test that was running fails. If tests after it did not run, `; 1 test after it did not run` or `; N tests after it did not run` is appended after the details line. Tests that did not run get no result line.
 - After a test with defect, error, or interrupted, the remaining tests continue.
 - A failure has a location when it is a defect from a failed assert (`[test.assert]`). Other failures have no location.
