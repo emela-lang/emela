@@ -956,14 +956,6 @@ impl<'m> Builder<'m> {
                 } else {
                     self.store_slot(cx, ins, d, 0, &Operand::Const(Const::Unit));
                 }
-                // The cell keeps a reference of its own, so the caller can still give up its own
-                // (the C runtime dups in `em_cell_new`).
-                if content == Repr::Ref {
-                    let a = args.first().expect("a reference has a value");
-                    self.operand(cx, ins, a);
-                    let dup = self.rt("dup");
-                    ins.call(dup);
-                }
             }
             CellGet => {
                 if let Some(d) = dst {
@@ -1007,11 +999,7 @@ impl<'m> Builder<'m> {
                 };
                 match Self::operand_repr(cx.f, &args[1]) {
                     Repr::Ref => {
-                        // Take the cell's own reference before replacing the old value, then
-                        // release it (the C runtime dups and drops in `em_cell_set`).
-                        self.operand(cx, ins, &args[1]);
-                        let dup = self.rt("dup");
-                        ins.call(dup);
+                        // The cell takes the reference to the new value, and gives up the old one.
                         let old = cx.scratch(Repr::Ref, 0);
                         ins.local_get(cx.local(base));
                         ins.i32_load(mem(HDR, 4));

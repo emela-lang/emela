@@ -15,6 +15,7 @@
 
 use super::layout::{CPBUF, DIGITS, DIGITS64, FUTUREBUF, HOSTBUF, JSONBUF, NEWLINE, PAGE, WAITBUF};
 use super::*;
+use defect::{DEFECT_MARKS, DEFECT_MESSAGE};
 use wasm_encoder::{InstructionSink, ValType};
 
 /// A runtime function: its name and wasm signature.
@@ -42,8 +43,8 @@ mod alloc;
 pub(crate) mod array;
 mod constant;
 mod defect;
-pub(super) mod fiber;
-mod notes;
+pub(super) mod kernel;
+mod launch;
 pub(super) mod number;
 mod protocol;
 pub(super) mod text;
@@ -133,13 +134,6 @@ const MODULES: &[RuntimeModule] = &[
         used: always,
     },
     RuntimeModule {
-        funcs: notes::FUNCS,
-        locals: notes::locals,
-        setup: no_setup,
-        emit: notes::emit,
-        used: always,
-    },
-    RuntimeModule {
         funcs: wasi::console::FUNCS,
         locals: wasi::console::locals,
         setup: no_setup,
@@ -182,21 +176,6 @@ const MODULES: &[RuntimeModule] = &[
         used: wasi::clock::used,
     },
     RuntimeModule {
-        funcs: fiber::sched::FUNCS,
-        locals: fiber::sched::locals,
-        // The scheduler's cells are allocated by `emit::suspend::prepare`.
-        setup: no_setup,
-        emit: fiber::sched::emit,
-        used: super::suspend::used,
-    },
-    RuntimeModule {
-        funcs: fiber::async_bridge::FUNCS,
-        locals: fiber::async_bridge::locals,
-        setup: no_setup,
-        emit: fiber::async_bridge::emit,
-        used: fiber::async_bridge::used,
-    },
-    RuntimeModule {
         funcs: wasi::fs::FUNCS,
         locals: wasi::fs::locals,
         // The plan's cells are allocated by `wasi::fs::prepare`, before the index space is assigned.
@@ -210,13 +189,6 @@ const MODULES: &[RuntimeModule] = &[
         setup: no_setup,
         emit: wasi::tcp::emit,
         used: wasi::tcp::used,
-    },
-    RuntimeModule {
-        funcs: fiber::attempt::FUNCS,
-        locals: fiber::attempt::locals,
-        setup: no_setup,
-        emit: fiber::attempt::emit,
-        used: |b| b.uses_attempt(),
     },
     RuntimeModule {
         funcs: wasi::http::FUNCS,
@@ -234,14 +206,6 @@ const MODULES: &[RuntimeModule] = &[
         used: text::bytes::used,
     },
     RuntimeModule {
-        funcs: fiber::FUNCS,
-        locals: fiber::locals,
-        // The fiber runtime's statics belong to `emit::suspend::prepare`, like the scheduler's.
-        setup: no_setup,
-        emit: fiber::emit,
-        used: super::suspend::used,
-    },
-    RuntimeModule {
         funcs: array::FUNCS,
         locals: array::locals,
         setup: no_setup,
@@ -249,11 +213,19 @@ const MODULES: &[RuntimeModule] = &[
         used: |b| b.uses_arrays(),
     },
     RuntimeModule {
-        funcs: fiber::line::FUNCS,
-        locals: fiber::line::locals,
+        funcs: kernel::FUNCS,
+        locals: kernel::locals,
+        // The cells are allocated by `emit::suspend::prepare`.
         setup: no_setup,
-        emit: fiber::line::emit,
-        used: fiber::line::used,
+        emit: kernel::emit,
+        used: super::suspend::used,
+    },
+    RuntimeModule {
+        funcs: launch::FUNCS,
+        locals: launch::locals,
+        setup: no_setup,
+        emit: launch::emit,
+        used: super::suspend::used,
     },
     // Appended last, so a program that does not change ASCII case keeps every function index (and
     // the bytes) of the modules before this one.
@@ -289,7 +261,6 @@ pub(crate) fn register(b: &mut Builder) {
     if number::float::used(b) {
         number::float::prepare(b);
     }
-    fiber::async_bridge::prepare(b);
     wasi::fs::prepare(b);
     wasi::http::prepare(b);
     for module in MODULES {

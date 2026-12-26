@@ -93,6 +93,20 @@ impl Builder<'_> {
         )
     }
 
+    /// Lets the host go on, and comes back in the same turn if it has nothing to do.
+    pub(crate) fn thread_yield(&mut self) -> u32 {
+        self.host_import("$root", "[thread-yield]", Vec::new(), vec![ValType::I32])
+    }
+
+    pub(crate) fn waitable_set_poll(&mut self) -> u32 {
+        self.host_import(
+            "$root",
+            "[waitable-set-poll]",
+            vec![ValType::I32, ValType::I32],
+            vec![ValType::I32],
+        )
+    }
+
     pub(crate) fn waitable_set_drop(&mut self) -> u32 {
         self.host_import(
             "$root",

@@ -28,6 +28,7 @@ pub(super) const FUNCS: &[Sig] = &[
     ("heap_reserve", &[ValType::I64, ValType::I32], &[]),
     ("dup", &[ValType::I32], &[]),
     ("drop", &[ValType::I32], &[]),
+    ("free", &[ValType::I32], &[]),
     ("free_large", &[ValType::I32, ValType::I32], &[]),
     ("tag", &[ValType::I32], &[ValType::I32]),
     ("is_error", &[ValType::I32, ValType::I32], &[ValType::I32]),
@@ -44,7 +45,8 @@ pub(super) fn locals(name: &str) -> Vec<(u32, ValType)> {
         "alloc" => i32s(7),                        // need, cur, prev, next, p, idx, rem
         "heap_reserve" => vec![(1, ValType::I64)], // memory bytes, after the parameters
         "dup" => i32s(1),                          // rc
-        "drop" => i32s(13),                        // rc..size, slot
+        "drop" => i32s(1),                         // rc
+        "free" => vec![(13, ValType::I32), (1, ValType::I64)], // rc..size, slot, flags
         "free_large" => i32s(3),                   // prev, cur, next
         "ev_lookup" => i32s(3),                    // count, i, e
         _ => Vec::new(),                           // other modules own their locals
@@ -75,6 +77,7 @@ pub(super) fn emit(b: &mut Builder, name: &str, ins: &mut InstructionSink) -> bo
         "heap_reserve" => heap_reserve(b, ins),
         "dup" => dup(ins),
         "drop" => drop_(b, ins),
+        "free" => free(b, ins),
         "free_large" => free_large(ins),
         "drop_block" => drop_block(b, ins),
         "tag" => tag(ins),
@@ -459,8 +462,38 @@ fn dup(ins: &mut InstructionSink) {
     ins.i32_store(mem(0, 4));
 }
 
+/// Gives up a reference. Most calls only count down, so what frees an object is [`free`], and this
+/// stays small enough to need no stack frame.
 fn drop_(b: &Builder, ins: &mut InstructionSink) {
-    const RC: u32 = 2;
+    const RC: u32 = 1;
+    ins.local_get(0);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.return_();
+    ins.end();
+    ins.local_get(0);
+    ins.i32_load(mem(0, 4));
+    ins.local_tee(RC);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.return_();
+    ins.end();
+    ins.local_get(0);
+    ins.local_get(RC);
+    ins.i32_const(1);
+    ins.i32_sub();
+    ins.local_tee(RC);
+    ins.i32_store(mem(0, 4));
+    ins.local_get(RC);
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.local_get(0);
+    ins.call(rt(b, "free"));
+    ins.end();
+}
+
+/// Frees an object whose count reached zero, and every object that only it kept alive.
+fn free(b: &Builder, ins: &mut InstructionSink) {
     const PUSH: u32 = 3;
     const Q: u32 = 4;
     const D: u32 = 5;
@@ -471,30 +504,8 @@ fn drop_(b: &Builder, ins: &mut InstructionSink) {
     const C: u32 = 10;
     const CRC: u32 = 11;
     const SIZE: u32 = 12;
-    ins.local_get(0);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
-    ins.local_get(0);
-    ins.i32_load(mem(0, 4));
-    ins.local_set(RC);
-    ins.local_get(RC);
-    ins.i32_eqz();
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
-    ins.local_get(RC);
-    ins.i32_const(1);
-    ins.i32_sub();
-    ins.local_set(RC);
-    ins.local_get(0);
-    ins.local_get(RC);
-    ins.i32_store(mem(0, 4));
-    ins.local_get(RC);
-    ins.if_(BlockType::Empty);
-    ins.return_();
-    ins.end();
+    const SLOT: u32 = 2;
+    const FLAGS: u32 = 14;
     // The worklist of objects to free is linked through `aux`. The first object's `aux` may hold
     // anything (a stale free-list link from a reused block, a string's self-reference marker), so
     // it ends the list here; the others get theirs when they are pushed.
@@ -576,15 +587,38 @@ fn drop_(b: &Builder, ins: &mut InstructionSink) {
     ins.local_get(N);
     ins.i32_ge_u();
     ins.br_if(1);
+    // The flags of eight slots at once (`Builder::desc` pads them), so slots without a
+    // reference cost nothing.
     ins.local_get(REFS);
     ins.local_get(I);
     ins.i32_add();
-    ins.i32_load8_u(mem(0, 1));
-    ins.if_(BlockType::Empty);
-    release_slot(ins, Q, I, C, CRC, PUSH);
+    ins.i64_load(mem(0, 1));
+    ins.local_set(FLAGS);
+    ins.block(BlockType::Empty);
+    ins.loop_(BlockType::Empty);
+    ins.local_get(FLAGS);
+    ins.i64_eqz();
+    ins.br_if(1);
+    ins.local_get(FLAGS);
+    ins.i64_ctz();
+    ins.i32_wrap_i64();
+    ins.i32_const(3);
+    ins.i32_shr_u();
+    ins.local_get(I);
+    ins.i32_add();
+    ins.local_set(SLOT);
+    release_slot(ins, Q, SLOT, C, CRC, PUSH);
+    ins.local_get(FLAGS);
+    ins.local_get(FLAGS);
+    ins.i64_const(1);
+    ins.i64_sub();
+    ins.i64_and();
+    ins.local_set(FLAGS);
+    ins.br(0);
+    ins.end();
     ins.end();
     ins.local_get(I);
-    ins.i32_const(1);
+    ins.i32_const(8);
     ins.i32_add();
     ins.local_set(I);
     ins.br(0);
