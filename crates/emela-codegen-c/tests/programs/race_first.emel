@@ -1,0 +1,86 @@
+# The first to finish decides the result of `race` and `timeout` (`[task.combinators]`), and nothing
+# that ends after it changes that, except a defect in the release of an interrupted task.
+import Std.Cause
+import Std.Clock.{Clock, SystemClock, TestClock}
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
+import Std.Instant.{Instant}
+import Std.State.{State}
+import Std.Task
+
+error Boom derive Show
+
+effect Mark {
+  fn mark() -> ()
+}
+
+handler Breaks: Mark {
+  fn mark() { () }
+  release { panic("release") }
+}
+
+handler Says(name: String): Mark {
+  init(name: String) { Self(name:) }
+  fn mark() { () }
+  release {
+    dbg("released #{self.name}")
+    ()
+  }
+}
+
+fn show[A: Show](name: String, e: Exit[A, Boom]) -> () uses { Io } {
+  text = e match {
+    Success(a) -> "#{a}"
+    Failure(c) -> Cause.to_string(c)
+  }
+  dbg("#{name}: #{text}")
+  ()
+}
+
+fn late() -> Int uses { Clock } {
+  c <- Clock
+  c.sleep(1000)
+  0
+}
+
+fn run() -> () uses { Clock, Io } {
+  show("value, then a failure", Exit.attempt(|| Task.race([|| 42, || fail Boom])))
+  show("failure, then a value", Exit.attempt(|| Task.race([|| fail Boom, || 42])))
+  show("value, then a defect", Exit.attempt(|| Task.race([|| 42, || panic("later")])))
+  show("defect, then a value", Exit.attempt(|| Task.race([|| panic("first"), || 42])))
+  show("the rest unwinds", Exit.attempt(|| Task.race([|| with Says("a") { late() }, || 1])))
+  show("defect in a release", Exit.attempt(|| Task.race([|| with Breaks { late() }, || 1])))
+  show(
+    "failure of a waiting one",
+    Exit.attempt(
+      || Task.race(
+        [
+          || late(),
+          || {
+            c <- Clock
+            c.sleep(5)
+            fail Boom
+          },
+        ],
+      ),
+    ),
+  )
+  show("in time", Exit.attempt(|| Task.timeout(10, || 3)))
+  show("fails in time", Exit.attempt(|| Task.timeout(10, || fail Boom)))
+  show("runs out", Exit.attempt(|| Task.timeout(10, || with Says("t") { late() })))
+  # The time runs out and f fails at the same time: which was first decides.
+  show(
+    "both",
+    Exit.attempt(
+      || Task.timeout(10, || {
+        c <- Clock
+        c.sleep(10)
+        fail Boom
+      }),
+    ),
+  )
+}
+
+fn main() {
+  _ = State.run(Instant.from_unix_milliseconds(Int64.from_int(0)), || with TestClock { run() })
+}

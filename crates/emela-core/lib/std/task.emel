@@ -14,8 +14,11 @@
 # written in Emela on top of them and of Queue (`[task.combinators]`). Nothing here requires Async:
 # it comes only from waiting for the host.
 
+import Std.Cause
 import Std.Cause.{Cause}
 import Std.Clock.{Clock}
+import Std.Exit
+import Std.Exit.{Exit, Failure, Success}
 import Std.Queue.{Queue, QueueClosed}
 
 ## The capability to start tasks whose results are awaited, and to wait for them. `E` and `R` are
@@ -68,13 +71,18 @@ pub fn all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E u
 }
 
 ## Runs all of `fs` concurrently and takes the first to end; the others are interrupted. If the
-## first to end fails, `race` fails with that error.
+## first to end fails, `race` fails with its cause. Nothing that ends after it changes the result: a
+## failure is put into the queue as a value, so it does not fail the group.
 pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { R } {
-  with first = Queue(capacity: 1), tasks = Tasks {
-    fs.map(|f| tasks.start(|| first.try_offer(f())))
+  ended = with first = Queue(capacity: 1), tasks = Tasks {
+    fs.map(|f| tasks.start(|| first.try_offer(Exit.attempt(f))))
     first.take() escape {
       QueueClosed -> panic("the queue of race is never closed")
     }
+  }
+  ended match {
+    Success(value) -> value
+    Failure(cause) -> Cause.raise(cause)
   }
 }
 
@@ -102,13 +110,13 @@ pub fn map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B]
 }
 
 ## Waits for `f` up to `ms` milliseconds. Returns `Some` with its value if it ends in time;
-## otherwise interrupts it and returns `None`. Wrap it in `Option.or_fail` to fail instead. The
+## otherwise interrupts it and returns `None`, even if it fails before that. Wrap it in `Option.or_fail` to fail instead. The
 ## time is measured with `Clock`.
 pub fn timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A]
   fails E
   uses { Clock, R } {
-  with first = Queue(capacity: 1), tasks = Tasks {
-    tasks.start(|| first.try_offer(Some(f())))
+  ended = with first = Queue(capacity: 1), tasks = Tasks {
+    tasks.start(|| first.try_offer(Some(Exit.attempt(f))))
     tasks.start(|| {
       clock <- Clock
       clock.sleep(ms)
@@ -117,5 +125,10 @@ pub fn timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A]
     first.take() escape {
       QueueClosed -> panic("the queue of timeout is never closed")
     }
+  }
+  ended match {
+    Some(Success(value)) -> Some(value)
+    Some(Failure(cause)) -> Cause.raise(cause)
+    None                 -> None
   }
 }

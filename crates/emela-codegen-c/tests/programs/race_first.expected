@@ -1,0 +1,16 @@
+exit: 0
+--- stdout
+--- stderr
+"value, then a failure: 42"
+"failure, then a value: error: Boom"
+"value, then a defect: 42"
+"defect, then a value: defect: first"
+"released a"
+"the rest unwinds: 1"
+"defect in a release: defect: release"
+"failure of a waiting one: error: Boom"
+"in time: Some(3)"
+"fails in time: error: Boom"
+"released t"
+"runs out: None"
+"both: error: Boom"
