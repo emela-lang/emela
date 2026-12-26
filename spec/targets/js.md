@@ -93,7 +93,7 @@ When the host calls an exported fn, the way it ends appears as follows.
 ## 16.6.8 Event loop `[target.js.event-loop]`
 
 - To take the completions of the host when it switches tasks (`[task.basic]`), the runtime returns control to the event loop, and the timer and I/O callbacks run. It does so with `setImmediate`, or with `setTimeout` with a delay of 0 if the host has no `setImmediate`.
-- An empty event loop is what virtual time (TestClock of `[effect.state]`) treats as "no fiber can proceed and no host work is pending". At that point, if there are waiters on virtual time, the one with the earliest wake-up time (for the same time, the one that started waiting first) is woken, and only that one. It is woken through `setImmediate`, and the next waiter is woken the next time the event loop becomes empty. When a waiting fiber is interrupted, its wait is canceled.
+- Outside a with whose R is Immediate, an empty event loop is what virtual time (TestClock of `[effect.state]`) treats as "no fiber can proceed and no host work is pending". At that point, if there are waiters on virtual time, the one with the earliest wake-up time (for the same time, the one that started waiting first) is woken, and only that one. It is woken through `setImmediate`, and the next waiter is woken the next time the event loop becomes empty. When a waiting fiber is interrupted, its wait is canceled.
 
 ## 16.6.9 Output of dbg `[target.js.dbg]`
 

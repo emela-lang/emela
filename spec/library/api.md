@@ -725,7 +725,7 @@ fn main() {
 |---|---|---|
 | `Clock` | `effect Clock { suspend fn sleep(ms: Int) -> (); fn now() -> Instant }` | Waits (a negative value is the same as 0). The current point in time |
 | `SystemClock` | `handler SystemClock: Clock` | `sleep` waits on `setTimeout` through an `@external suspend fn` (an interruption clears the timer, `[ext.call]`), and `now` is `Date.now()` (`timespec_get` on native). On native, `sleep` waits on a timer of the runtime's event loop (`em_after`); when interrupted, it completes at once and clears the timer (`[ext.c-host]`). Has no state. Requires Async (`[effect.async]`) and `Io` (`[effect.host-access]`) |
-| `TestClock` | `handler TestClock: Clock` | The time is a virtual time in `State[Instant]` (`[effect.state]`). `sleep(ms)` really waits; when no fiber can make progress and the host has no pending work, the clock advances to the earliest scheduled time and wakes that sleeper (at the same time, in call order; a negative value is 0). `now` is that time. Requires Async, and `Io` since it waits through an external function. The waiting external function `when_stalled` is held by the runtime on both JS and native (`em_when_stalled` on native) |
+| `TestClock` | `handler TestClock: Clock` | The time is a virtual time in `State[Instant]` (`[effect.state]`). `sleep(ms)` waits for the virtual time to advance, and `now` is that time |
 
 - The time that sleep waits follows the precision of the timer, and its accuracy is not guaranteed.
 - When a TestClock sleep wakes up, if the time in the state is already later than the wake-up time, the time is not advanced (nor moved back).
@@ -751,24 +751,24 @@ fn main() {
 
 ### Std.Task (`std/task.emel`) `[api.std.task]`
 
-Concurrency (`[task]`). Used with `import Std.Task.{Task}`.
+Concurrency (`[task]`). Used with `import Std.Task.{Tasks}`.
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Task` | `@external type Task[A] uses TaskGroup` | runtime | A task started in a group. A capability-bound type of TaskGroup: cannot leave the with of the group (`[task.group]`) |
-| `TaskGroup` | `@intrinsic effect TaskGroup[E, R] { fn start[A](f: fn() -> A fails E uses { R }) -> Task[A] }` | built-in | The capability to start tasks whose results are awaited. Only `Group` provides it |
+| `Task` | `@external type Task[A] uses Tasks` | runtime | A task started in a group. A capability-bound type of Tasks: cannot leave the with of the group (`[task.group]`) |
+| `Tasks` (effect) | `@intrinsic effect Tasks[E, R] { fn start[A](f: fn() -> A fails E uses { R }) -> Task[A]; suspend fn join[A](task: Task[A]) -> A }` | built-in | The capability to start tasks whose results are awaited, and to wait for them. Only the handler `Tasks` provides it |
 | `Spawn` | `@intrinsic effect Spawn[E, R] { fn start(f: fn() -> () fails E uses { R }) -> () }` | built-in | The capability to start tasks whose results are not awaited. Only `Background` provides it |
-| `Group` | `@intrinsic handler Group[E, R]: TaskGroup[E, R]` | intrinsic | When the body ends, interrupts the tasks left and waits until they have unwound. A failure of a task interrupts its siblings and fails the with |
-| `Background` | `@intrinsic handler Background[E, R]: Spawn[E, R]`, `init(on_failure: fn(Cause[E]) -> () uses { R })` | intrinsic | When the body ends, waits until the tasks have ended, including the ones they start while it waits. It does not close, so a start on it is never a defect. A failure of a task goes to `on_failure` (`[task.background]`) |
-| `join` | `join[A](task: Task[A]) -> A uses { Async }` | intrinsic | Waits for the task to finish and returns its value |
-| `all` | `all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { Async, R }` | Emela | Runs all of them concurrently and collects the results in the original order |
-| `race` | `race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R }` | Emela | Takes the first one to finish and interrupts the rest |
-| `both` | `both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B) fails E uses { Async, R }` | Emela | Runs the two concurrently and returns a pair |
-| `map` | `map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B] fails E uses { Async, R }` | Emela | Applies `f` to each element concurrently |
-| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { Clock, Async, R }` | Emela | Waits up to `ms` milliseconds. If `f` does not finish in time, interrupts it and returns `None` |
+| `Tasks` (handler) | `@intrinsic handler Tasks[E, R]: Tasks[E, R]` | intrinsic | When the body ends, interrupts the tasks left and waits until they have unwound. A failure of a task interrupts its siblings and fails the with |
+| `Background` | `@intrinsic handler Background[E, R]: Spawn[E, R]`, `init(on_failure: fn(Cause[E]) -> () uses { R })` | intrinsic | When the body ends, waits until the tasks have ended. It does not close, so a start on it is never a defect. A failure of a task goes to `on_failure` (`[task.background]`) |
+| `join` | `join[A](task: Task[A]) -> A` | intrinsic | Waits for the task to finish and returns its value |
+| `all` | `all[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> List[A] fails E uses { R }` | Emela | Runs all of them concurrently and collects the results in the original order |
+| `race` | `race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { R }` | Emela | Takes the first one to finish, a value or a failure, and interrupts the rest |
+| `both` | `both[A, B, E, R](f: fn() -> A fails E uses { R }, g: fn() -> B fails E uses { R }) -> (A, B) fails E uses { R }` | Emela | Runs the two concurrently and returns a pair |
+| `map` | `map[A, B, E, R](xs: List[A], f: fn(A) -> B fails E uses { R }) -> List[B] fails E uses { R }` | Emela | Applies `f` to each element concurrently |
+| `timeout` | `timeout[A, E, R](ms: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { Clock, R }` | Emela | Waits up to `ms` milliseconds. If `f` does not finish in time, interrupts it and returns `None` |
 
 - `all` and `map` start all tasks first, then join them in the original order.
-- `timeout` starts a task that puts `Some(f())` into a Deferred and a task that waits ms with Clock and then puts None, and returns whichever was put first. Time is measured with the Clock handler at the call site, so inside TestClock it is measured in virtual time.
+- `timeout` starts a task that puts `Some(Exit.attempt(f))` into a Queue and a task that waits ms with Clock and then puts None, and whichever was put first is the result: the value of f as `Some`, the failure of f, or `None` (`[task.combinators]`). Time is measured with the Clock handler at the call site, so inside TestClock it is measured in virtual time.
 
 ### Std.Exit (`std/exit.emel`) `[api.std.exit]`
 
@@ -791,15 +791,6 @@ How a computation ended, and `attempt`, which turns errors and defects into that
 
 impl (`[trait.derive]`): CauseKind has `derive Eq, Show`. Cause holds functions, so it does not satisfy Eq, Ord, or Show (display it with `to_string` or dbg). For the same reason, Exit of Std.Exit does not satisfy them either.
 
-### Std.Deferred (`std/deferred.emel`) `[api.std.deferred]`
-
-Used with `import Std.Deferred.{Deferred}` (`[task.deferred]`).
-
-| Declaration | Signature | Implementation | Description |
-|---|---|---|---|
-| `Deferred` (effect) | `@intrinsic effect Deferred[A] { fn complete(value: A) -> Bool; suspend fn await() -> A; fn poll() -> Option[A] }` | built-in | A container that can be filled with a value only once |
-| `Deferred` (handler) | `@intrinsic handler Deferred[A]: Deferred[A]` | intrinsic | Makes an empty Deferred. Its release does nothing |
-
 ### Std.Semaphore (`std/semaphore.emel`) `[api.std.semaphore]`
 
 Used with `import Std.Semaphore.{Semaphore}` (`[task.semaphore]`).
@@ -810,8 +801,8 @@ Used with `import Std.Semaphore.{Semaphore}` (`[task.semaphore]`).
 | `Permit` | `@intrinsic effect Permit { fn count() -> Int }` | built-in | Permits held. `count` is how many |
 | `Semaphore` (handler) | `@intrinsic handler Semaphore(permits: Int): Semaphore` | intrinsic | Makes a semaphore with that many permits |
 | `NoPermits` | `error NoPermits` | Emela | TryPermits could not take the permits without waiting |
-| `with_permit` | `with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A fails E uses { Async, R }` | Emela | `with_permits(s, 1, f)` |
-| `with_permits` | `with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A fails E uses { Async, R }` | Emela | Opens Permits of n, runs `f` in it, and gives them back however `f` ends |
+| `with_permit` | `with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> A fails E uses { R }` | Emela | `with_permits(s, 1, f)` |
+| `with_permits` | `with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> A fails E uses { R }` | Emela | Opens Permits of n, runs `f` in it, and gives them back however `f` ends |
 | `try_with_permit` | `try_with_permit[A, E, R](s: use Semaphore, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { R }` | Emela | `try_with_permits(s, 1, f)` |
 | `try_with_permits` | `try_with_permits[A, E, R](s: use Semaphore, n: Int, f: fn() -> A fails E uses { R }) -> Option[A] fails E uses { R }` | Emela | Runs `f` only if n permits can be taken without waiting |
 
@@ -821,9 +812,13 @@ Used with `import Std.Queue.{Queue}` (`[task.queue]`).
 
 | Declaration | Signature | Implementation | Description |
 |---|---|---|---|
-| `Queue` (effect) | `@intrinsic effect Queue[A] { suspend fn offer(value: A) -> () fails QueueClosed; suspend fn take() -> A fails QueueClosed; fn try_offer(value: A) -> Bool; fn poll() -> Option[A]; fn size() -> Int; fn close() -> () }` | built-in | Values in order, up to a capacity |
+| `Queue` (effect) | `@intrinsic effect Queue[A] { suspend fn offer(value: A) -> () fails QueueClosed; suspend fn take() -> A fails QueueClosed; fn try_offer(value: A) -> Bool; fn try_take() -> Option[A]; fn size() -> Int; fn close() -> (); fn is_closed() -> Bool }` | built-in | Values in order, up to a capacity |
 | `Queue` (handler) | `@intrinsic handler Queue[A](capacity: Int): Queue[A]` | intrinsic | Makes an empty queue. Its release does nothing |
 | `QueueClosed` | `error QueueClosed` | Emela | The queue is closed (and, for `take`, empty) |
+
+### Std.Deferred (removed) `[api.std.deferred]`
+
+Removed with `[task.deferred]`.
 
 ### Std.Generator (`std/generator.emel`) `[api.std.generator]`
 
