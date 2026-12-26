@@ -121,7 +121,7 @@ import Std.Clock.{Clock, TestClock}
 import Std.Instant.{Instant}
 import Std.State.{State}
 
-fn sleeper(label: String, ms: Int) -> () uses { Clock } {
+fn sleeper(label: String, ms: Int) -> () uses { Clock, Io } {
   (use Clock).sleep(ms)
   dbg("#{label} #{Instant.to_unix_milliseconds((use Clock).now())}")
   ()

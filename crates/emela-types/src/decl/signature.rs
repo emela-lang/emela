@@ -7,7 +7,7 @@
 
 use emela_resolve::hir::{
     DefId, DefKind, DefModule, EffectItem, Fields, FnItem, FnSig, HandlerItem, Item, LabelOf,
-    LocalKind, MemberItem, Param, Program, Res, Span, TypeId, TypeKind,
+    LocalKind, MemberItem, Param, Program, PureForm, Res, Span, TypeId, TypeKind,
 };
 use la_arena::ArenaMap;
 use smol_str::SmolStr;
@@ -15,13 +15,13 @@ use smol_str::SmolStr;
 use crate::decl::layer::item_as_opened;
 use crate::decl::lower::{
     FieldCaps, Hidden, Omitted, Scope, TyTable, effect_params, has_omitted_fails, has_omitted_uses,
-    immediate_bounds, is_immediate_effect, is_intrinsic_effect, prelude_bounds, ty_params,
+    is_immediate_effect, is_intrinsic_effect, prelude_bounds, set_bounds, ty_params,
     type_param_defs, with_traits,
 };
-use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason};
+use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason, PureSource};
 use crate::ty::{
-    CAPABILITY, IMMEDIATE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam, caps_in,
-    is_quantified, substitute,
+    CAPABILITY, IMMEDIATE, PURE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
+    caps_in, is_quantified, substitute,
 };
 
 pub struct Signature {
@@ -343,11 +343,8 @@ impl Signatures {
     }
 }
 
-/// The uses clause of an external function contains only ProcessHost and PageHost (E5002,
-/// `[ext.call]`). Async is declared with `suspend fn` instead, and a set type parameter or an
-/// effect of the program would let the host function run outside a handler.
 /// `@borrowed` can be written only on a parameter of function type of an external function
-/// (E5004, `[ext.boundary]`).
+/// (E5004, `[ext.boundary]`). On one of a pure fn it has no effect (W5002).
 fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
     let (params, external): (Vec<&Param>, bool) = match program.item(def) {
         Some(Item::Fn(f) | Item::TraitFn(f)) => (f.sig.params.iter().collect(), f.is_external),
@@ -363,6 +360,10 @@ fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
         ),
         _ => return,
     };
+    let pure = match program.item(def) {
+        Some(Item::Fn(f)) => f.pure_form(),
+        _ => None,
+    };
     for p in params {
         let Some(span) = p.borrowed else {
             continue;
@@ -374,27 +375,58 @@ fn check_borrowed(program: &Program, def: DefId, diags: &mut Vec<Diagnostic>) {
                 span: Some(span),
                 kind: DiagnosticKind::BorrowedPosition,
             });
+        } else if let Some(form) = pure {
+            diags.push(Diagnostic {
+                span: Some(span),
+                kind: DiagnosticKind::BorrowedOnPure {
+                    function: program.defs[def].name.clone(),
+                    form,
+                },
+            });
         }
     }
 }
 
+/// The uses clause of an external function contains only ProcessHost and PageHost, and a pure fn
+/// has none (E5002, `[ext.call]`, `[ext.decl]`). A set type parameter or an effect of the program
+/// would let the host function run outside a handler. An empty clause declares a pure fn, which is
+/// deprecated (W5001).
 fn check_external_uses(program: &Program, def: DefId, item: &FnItem, diags: &mut Vec<Diagnostic>) {
     let Some(uses) = &item.sig.uses else {
         return;
     };
+    let kind = match item.pure_form() {
+        Some(PureForm::Keyword) => Some(DiagnosticKind::UsesOnPure),
+        Some(PureForm::UsesNothing) => Some(DiagnosticKind::ExternalUsesNothing),
+        None => None,
+    };
+    if let Some(kind) = kind {
+        diags.push(Diagnostic {
+            span: Some(uses.span),
+            kind,
+        });
+        return;
+    }
+    let io = program.prelude_def("Io");
     for effect in &uses.items {
         let allowed = match effect.res {
-            Res::Def(d) => program.is_host_effect(d) && program.defs[d].name != "Async",
+            Res::Def(d) => program.is_host_kind(d),
             // An unresolved name is reported by name resolution.
             Res::Err => true,
             _ => false,
         };
         if !allowed {
+            let added = match effect.res {
+                Res::Def(d) if program.is_external_effect(d) || Some(d) == io => {
+                    Some(program.defs[d].name.clone())
+                }
+                _ => None,
+            };
             diags.push(Diagnostic {
                 span: Some(effect.span),
                 kind: DiagnosticKind::ExternalUses {
                     function: program.defs[def].name.clone(),
-                    external: matches!(effect.res, Res::Def(d) if program.is_external_effect(d)),
+                    added,
                 },
             });
         }
@@ -517,18 +549,16 @@ fn fn_signature(
     })
 }
 
-/// Adds the External of the module that declares the external function `def` to its R `uses`,
-/// and, with the host effects of its uses clause, to the R of the functions it returns: `ret`
-/// when it is a function type, and the return types of those function types in turn
-/// (`[effect.external]`). The host may return a host function or a callback it received
+/// Adds the External of the module that declares the external function `def` and the host effect Io
+/// (`[effect.host-access]`) to its R `uses`, and, with the host kinds of its uses clause, to the R
+/// of the functions it returns: `ret` when it is a function type, and the return types of those
+/// function types in turn (`[effect.external]`). The host may return a host function or a callback it received
 /// earlier. The parameters of those function types are callbacks that Emela passes to the host
 /// and are left as written (`[ext.boundary]`).
 ///
-/// An external function declared with `uses {}` that is not a `suspend fn` adds nothing
-/// (`[ext.call]`).
+/// A pure fn adds nothing (`[ext.call]`).
 fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, ret: &mut Ty) {
-    let declared_pure = item.sig.uses.as_ref().is_some_and(|u| u.items.is_empty());
-    if declared_pure && !item.sig.is_suspend {
+    if item.pure_form().is_some() {
         return;
     }
     let DefModule::Source(module) = program.defs[def].module else {
@@ -539,6 +569,11 @@ fn add_external(program: &Program, def: DefId, item: &FnItem, uses: &mut Row, re
     };
     let mut added = uses.clone();
     added.insert(RowElem::Tag(Tag::new(external)));
+    // Io stays in R up to the entry, where the handlers of the module remove External
+    // (`[effect.host-access]`).
+    if let Some(io) = program.prelude_def("Io") {
+        added.insert(RowElem::Tag(Tag::new(io)));
+    }
     *uses = added.clone();
     let mut ret = ret;
     while let Ty::Fn(f) = ret {
@@ -612,15 +647,15 @@ fn prelude_trait_fn_signature(
 
 /// Checks the bounds on a fn's type parameters (spec 9.5, `[trait.builtin]`).
 ///
-/// - Immediate can only be put on effect sets (type parameters written in a `uses` clause)
+/// - Immediate and Pure can only be put on effect sets (type parameters written in a `uses` clause)
 ///   (E4304).
 /// - Capability can only be put on ordinary type parameters, not on error sets or effect sets
 ///   (E4408).
-/// - Bounds other than Immediate (traits) on an effect set are "not supported yet". Trait bounds
+/// - Bounds other than Immediate and Pure (traits) on an effect set are "not supported yet". Trait bounds
 ///   on ordinary type parameters are checked where the fn is referenced (spec 10.3).
 /// - A `uses` clause written in a function-typed parameter of an external function must be
-///   Immediate (E4302). An omitted `uses` clause is an invisible set and gets the Immediate bound
-///   ([`FnParams::new`]).
+///   Immediate, and one of a pure fn also Pure (E4302). An omitted `uses` clause is an invisible
+///   set and gets the bound ([`FnParams::new`]).
 fn check_bounds(
     program: &Program,
     ty_table: &TyTable,
@@ -635,9 +670,15 @@ fn check_bounds(
         .filter_map(|p| p.ty)
         .chain(sig.ret)
         .collect();
-    let immediate = program.prelude_def(IMMEDIATE);
+    let set_constraints = [IMMEDIATE, PURE].map(|name| program.prelude_def(name));
     let capability = program.prelude_def(CAPABILITY);
     let mut constrained = Vec::new();
+    // Where Pure is required, Immediate alone is not enough.
+    let required = if item.pure_form().is_some() {
+        &[PURE][..]
+    } else {
+        &[IMMEDIATE, PURE]
+    };
     let defs: Vec<DefId> = sig.type_params.iter().map(|tp| tp.def).collect();
     let sets = ty_table.classify_fn_sets(program, &defs, types.iter().copied(), sig.uses.as_ref());
     for (i, tp) in sig.type_params.iter().enumerate() {
@@ -663,23 +704,29 @@ fn check_bounds(
                 });
             }
         }
-        let spans = immediate_bounds(program, tp);
         if !in_uses {
-            for span in spans {
-                diags.push(Diagnostic {
-                    span: Some(span),
-                    kind: DiagnosticKind::ImmediateOnNonEffect {
-                        param: program.defs[tp.def].name.clone(),
-                    },
-                });
+            for constraint in [IMMEDIATE, PURE] {
+                for span in prelude_bounds(program, tp, constraint) {
+                    diags.push(Diagnostic {
+                        span: Some(span),
+                        kind: DiagnosticKind::SetConstraintOnNonEffect {
+                            constraint,
+                            param: program.defs[tp.def].name.clone(),
+                        },
+                    });
+                }
             }
             continue;
         }
-        if !spans.is_empty() {
+        if set_bounds(program, tp)
+            .iter()
+            .any(|b| required.contains(&b.as_str()))
+        {
             constrained.push(tp.def);
         }
         for &(res, span) in &tp.bounds {
-            if matches!(res, Res::Def(d) if Some(d) != immediate && Some(d) != capability) {
+            if matches!(res, Res::Def(d) if !set_constraints.contains(&Some(d)) && Some(d) != capability)
+            {
                 diags.push(Diagnostic {
                     span: Some(span),
                     kind: DiagnosticKind::Unsupported {
@@ -694,10 +741,13 @@ fn check_bounds(
     }
     // The `uses` clauses of an external function's callbacks. An effect other than a host
     // effect cannot be there at all (`[ext.boundary]`); a host effect and a set must be
-    // Immediate.
+    // Immediate, and in a pure fn Pure. A set of a pure fn is reported for Pure alone, since a
+    // Pure set is Immediate, and an effect that is not Immediate is not reported for Pure too.
     struct Found {
         callback: Vec<SmolStr>,
         effects: Vec<SmolStr>,
+        /// Host effects that are Immediate (Io), which only a pure fn does not allow.
+        host: Vec<SmolStr>,
         sets: Vec<SmolStr>,
     }
     fn walk(program: &Program, ty: TypeId, constrained: &[DefId], found: &mut Found) {
@@ -715,14 +765,23 @@ fn check_bounds(
             TypeKind::Fn {
                 params, ret, uses, ..
             } => {
-                for item in uses.iter().flat_map(|u| &u.items) {
+                let items = || uses.iter().flat_map(|u| &u.items);
+                let has_async = items().any(|item| {
+                    matches!(item.res, Res::Def(d) if program.prelude_def("Async") == Some(d))
+                });
+                for item in items() {
                     let Res::Def(d) = item.res else {
                         continue;
                     };
+                    // Async has Io (`[effect.host-access]`), so Io is not reported beside it.
+                    if has_async && program.prelude_def("Io") == Some(d) {
+                        continue;
+                    }
                     let name = program.defs[d].name.clone();
                     let list = match program.defs[d].kind {
                         DefKind::Effect if !program.is_host_effect(d) => &mut found.callback,
                         DefKind::Effect if !is_immediate_effect(program, d) => &mut found.effects,
+                        DefKind::Effect if !program.is_host_kind(d) => &mut found.host,
                         DefKind::TypeParam if !constrained.contains(&d) => &mut found.sets,
                         _ => continue,
                     };
@@ -752,13 +811,15 @@ fn check_bounds(
         let mut found = Found {
             callback: Vec::new(),
             effects: Vec::new(),
+            host: Vec::new(),
             sets: Vec::new(),
         };
         walk(program, ty, &constrained, &mut found);
         let Found {
             callback,
             effects,
-            sets,
+            host,
+            mut sets,
         } = found;
         if !callback.is_empty() {
             diags.push(Diagnostic {
@@ -770,6 +831,23 @@ fn check_bounds(
                     bound_item: true,
                 },
             });
+        }
+        if let Some(form) = item.pure_form() {
+            let sets = std::mem::take(&mut sets);
+            if !host.is_empty() || !sets.is_empty() {
+                diags.push(Diagnostic {
+                    span: program.types[ty].span,
+                    kind: DiagnosticKind::NotPure {
+                        effects: host,
+                        caps: Vec::new(),
+                        sets,
+                        required: PureSource::Declared {
+                            callee: program.defs[def].name.clone(),
+                            form,
+                        },
+                    },
+                });
+            }
         }
         if effects.is_empty() && sets.is_empty() {
             continue;
@@ -1349,7 +1427,7 @@ pub(crate) struct FnParams {
 
 impl FnParams {
     /// For an external function, invisible effect sets in parameter types get an `Immediate`
-    /// bound (callbacks must be Immediate, spec 9.5).
+    /// bound, and for a pure fn a `Pure` one (`[type.effect-bound]`).
     pub(crate) fn new(program: &Program, ty_table: &TyTable, item: &FnItem) -> Self {
         Self::with_self(program, ty_table, item, None)
     }
@@ -1382,7 +1460,7 @@ impl FnParams {
             None => kinds,
         };
         let skip = defs.len() - own.len();
-        // Immediate is kept on effect sets and traits on ordinary type parameters. Immediate on a
+        // Immediate and Pure are kept on effect sets and traits on ordinary type parameters. One on a
         // non-effect-set type parameter is made E4304 by [`check_bounds`], and a trait on an
         // effect set is "not supported yet".
         let own_params = ty_params(program, &own)
@@ -1392,10 +1470,7 @@ impl FnParams {
             .map(|((p, &kind), tp)| {
                 let mut p = TyParam { kind, ..p };
                 match kind {
-                    ParamKind::Set if !immediate_bounds(program, tp).is_empty() => {
-                        p.bounds.push(SmolStr::new(IMMEDIATE));
-                    }
-                    ParamKind::Set => {}
+                    ParamKind::Set => p.bounds.extend(set_bounds(program, tp)),
                     ParamKind::Type => with_traits(program, &mut p, tp),
                 }
                 p
@@ -1405,7 +1480,12 @@ impl FnParams {
             .into_iter()
             .chain(own_params)
             .collect();
-        let hidden = Hidden::new(defs.len(), item.is_external);
+        let bound = match (item.is_external, item.pure_form()) {
+            (_, Some(_)) => Some(PURE),
+            (true, None) => Some(IMMEDIATE),
+            (false, None) => None,
+        };
+        let hidden = Hidden::new(defs.len(), bound);
         FnParams {
             defs,
             kinds,

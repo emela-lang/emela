@@ -317,7 +317,7 @@ fn main() {
 fn a_trait_impl_that_writes_or_defects_deopts() {
     let map_map = "\
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }
@@ -351,7 +351,7 @@ fn main() {
 ";
     let fold_map = "\
 trait Describe {
-  fn describe(self) -> Int {
+  fn describe(self) -> Int uses { Io } {
     0
   }
 }

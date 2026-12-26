@@ -19,8 +19,7 @@ effect Store {
 }
 
 @external(js, "./x.mjs", "now")
-fn now() -> Int
-  uses {}
+pure fn now() -> Int
 
 fn long_params(first_argument: String, second_argument: String, third_argument: Int) -> Int
   fails Boom {

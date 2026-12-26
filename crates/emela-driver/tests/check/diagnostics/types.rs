@@ -625,7 +625,7 @@ impl User: Describe {
 }
 
 @external(js, "./x.mjs", "f")
-fn ext[A](x: Int) -> Int uses {}
+pure fn ext[A](x: Int) -> Int
 
 fn main() {
   dbg(f())
@@ -695,7 +695,7 @@ impl Box[A]: Describe {
 }
 
 @external(js, "./x.mjs", "f")
-fn ext[A](x: A) -> A uses {}
+pure fn ext[A](x: A) -> A
 
 fn main() {
   dbg(param(1))

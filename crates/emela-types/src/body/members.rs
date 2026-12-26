@@ -101,9 +101,8 @@ impl BodyInfer<'_> {
         if self.is_field_capability(base)
             && self.in_release(expr)
             && matches!(program.item(op), Some(Item::Op(o)) if o.sig.is_suspend)
-            && let Some(async_) = program.prelude_def("Async")
         {
-            uses.insert(RowElem::Tag(Tag::new(async_)));
+            self.ty_table.insert_async(&mut uses);
         }
         match ty {
             // The capabilities passed to the operation's capability parameters are in R too.

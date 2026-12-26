@@ -128,7 +128,7 @@ handler Res(label: String): Name {
   release { dbg("release #{self.label}") }
 }
 
-fn waits() -> Int uses { Wait, Name } {
+fn waits() -> Int uses { Wait, Name, Io } {
   n = (use Wait).wait()
   dbg("after wait #{n}")
   n
@@ -556,7 +556,7 @@ handler Ticks: Tick {{
   suspend fn tick(resume) {{ resume(1) }}
 }}
 {name}
-fn work() -> Int uses {{ Tick }} {{
+fn work() -> Int uses {{ Tick, Io }} {{
 {work}
 }}
 

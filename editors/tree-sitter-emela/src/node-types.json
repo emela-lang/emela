@@ -3465,6 +3465,10 @@
     "named": false
   },
   {
+    "type": "pure",
+    "named": false
+  },
+  {
     "type": "release",
     "named": false
   },

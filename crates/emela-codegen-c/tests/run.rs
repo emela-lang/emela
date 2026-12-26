@@ -176,7 +176,7 @@ fn callbacks_to_c_are_rejected() {
     let (kind, message) = error_of(
         r#"
 @external(c, "emela_on")
-fn on(f: fn(Int) -> Int) -> () uses {}
+pure fn on(f: fn(Int) -> Int) -> ()
 
 fn main() { on(|x| x) }
 "#,

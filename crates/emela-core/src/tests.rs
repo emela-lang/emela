@@ -284,7 +284,7 @@ fn builtin_names_are_unique_and_found_by_lookup() {
     for &op in Builtin::ALL {
         let i = op.info();
         assert_eq!(Builtin::lookup(i.module, i.name), Some(op), "{}", i.path());
-        assert!(i.pure, "{} is not pure", i.path());
+        assert_eq!(i.pure, op != Builtin::Dbg, "{}", i.path());
     }
     assert_eq!(
         Builtin::lookup(Some("String"), "length"),

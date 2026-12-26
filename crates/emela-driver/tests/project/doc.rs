@@ -346,3 +346,24 @@ fn core_docs_leave_out_implementation_notes() {
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
+
+/// A pure fn is shown with `pure`, also one declared with `uses {}` (W5001), and an external
+/// function that reaches the host has Io in its uses clause (`[effect.host-access]`).
+#[test]
+fn pure_fns_and_io() {
+    let modules = docs(
+        &[
+            ("/app/Pome.toml", ""),
+            (
+                "/app/src/main.emel",
+                "@external(js, \"a\")\npub pure fn a() -> Int\n\n@external(js, \"b\")\npub fn b() -> Int uses {}\n\n@external(js, \"c\")\npub fn c() -> Int\n",
+            ),
+        ],
+        false,
+    );
+    let shown = format!("{modules:?}");
+    for signature in ["pure fn a() -> Int", "pure fn b() -> Int"] {
+        assert!(shown.contains(&format!("\"{signature}\"")), "{shown}");
+    }
+    assert!(shown.contains("fn c() -> Int uses { Io, "), "{shown}");
+}

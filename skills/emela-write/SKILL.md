@@ -133,7 +133,7 @@ fn area_of_a_rect() {
 
 - `@test` goes on a fn with no parameters, in any file (a test next to the code can call private fns) or under `test/`.
 - `assert a == b` shows both sides when it fails.
-- A test may only use `Async` and `ProcessHost`; open every other effect inside it with a test handler (`TestConsole`, `TestFileSystem`, your own handler) or `State.run`.
+- A test may only use `Async`, `Io` and `ProcessHost`; open every other effect inside it with a test handler (`TestConsole`, `TestFileSystem`, your own handler) or `State.run`.
 
 ## Choosing designs
 

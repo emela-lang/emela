@@ -220,7 +220,7 @@
           "name": "storage.type.emela"
         },
         {
-          "match": "\\b(pub|opaque|suspend)\\b",
+          "match": "\\b(pub|opaque|suspend)\\b|\\bpure\\b(?=\\s+(?:suspend\\s+)?fn\\b)",
           "name": "storage.modifier.emela"
         },
         {
