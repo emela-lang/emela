@@ -1,6 +1,6 @@
 //! The bundled `Std.FileSystem` and `Std.Path` (spec 15.2) through the `emela test` path. The test
 //! sources are the `.emel` files in `file_system/`, and every test function must pass, on JS and
-//! on C (when cc starts; the C runtime with its leak check).
+//! native (when cc starts, with its leak check). The byte tests also run on WASM with wasmtime.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,7 +76,15 @@ fn failures_on(name: &str, main: &str, target: Target) -> Vec<(Target, String, T
             |_| {},
             &mut out,
         ),
-        Target::Wasm => unreachable!("the file system tests run js and c"),
+        Target::Wasm => test(
+            &fs,
+            &input,
+            &mut frontend,
+            &mut emela_driver::CoreWasm::default(),
+            &options,
+            |_| {},
+            &mut out,
+        ),
     };
     let _ = std::fs::remove_dir_all(&options.out_dir);
     // The programs still write `use E` as an expression (W4401, deprecated).
@@ -123,6 +131,40 @@ fn system_file_system_on_a_temporary_directory() {
         let result = failures_on("system-fs", &main, target);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!(result, []);
+    }
+}
+
+#[test]
+fn binary_files_on_disk_and_in_memory() {
+    let mut targets = vec![Target::Js];
+    if c_backend().is_some() {
+        targets.push(Target::Native);
+    }
+    if Command::new(emela_driver::wasmtime_program())
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        targets.push(Target::Wasm);
+    }
+    for target in targets {
+        let root = temp_dir(&format!("binary-fs-{target}"));
+        std::fs::create_dir_all(&root).unwrap();
+        // Exercise short reads and a write large enough to yield on native.
+        let seed: Vec<u8> = (0..1_048_579).map(|i| i as u8).collect();
+        std::fs::write(root.join("seed.bin"), &seed).unwrap();
+        let main = include_str!("file_system/binary_files.emel");
+        let result =
+            emela_driver::with_program_cwd(&root, || failures_on("binary-fs", main, target));
+        assert_eq!(result, []);
+        // Reading through the same handler could hide a conversion in both directions.
+        assert_eq!(
+            std::fs::read(root.join("d/b")).unwrap(),
+            [0, 255, 128, 0, 13, 10]
+        );
+        assert!(!root.join("d/a").exists());
+        assert_eq!(std::fs::read(root.join("copy.bin")).unwrap(), seed);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 

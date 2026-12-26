@@ -2,18 +2,81 @@
 
 use super::*;
 
-/// `fs_read_all(fd)`: the file's text, or 0 with `err` set.
+// The size belongs to the open descriptor, even if the path has since been replaced.
+fn byte_capacity(b: &mut Builder<'_>, ins: &mut InstructionSink, fd: u32, cap: u32) {
+    // The result payload starts at 8. The descriptor-type variant takes 16 bytes
+    // (its other case carries an option<string>), then comes the u64 link count.
+    const SIZE: u32 = 8 + 16 + 8;
+    let p = plan(b);
+    let stat = import(
+        b,
+        "[async-lower][method]descriptor.stat",
+        vec![ValType::I32; 2],
+        vec![ValType::I32],
+    );
+    ins.local_get(fd);
+    ins.i32_const(p.buf as i32);
+    ins.call(stat);
+    ins.call(b.rt("fs_await"));
+    // A failed size query is not a failed read. Keep the small buffer in that case.
+    ins.i32_const(2);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(p.buf as i32);
+    ins.i32_load8_u(mem(0, 1));
+    ins.i32_eqz();
+    ins.if_(BlockType::Empty);
+    ins.i32_const(p.buf as i32);
+    ins.i32_load8_u(mem(8, 1));
+    ins.i32_const(DT_DIRECTORY);
+    ins.i32_eq();
+    ins.if_(BlockType::Empty);
+    read_error(ins, p, E_IS_DIR);
+    ins.end();
+    ins.i32_const(p.buf as i32);
+    ins.i64_load(mem(SIZE, 8));
+    ins.i64_const(i32::MAX as i64);
+    ins.i64_gt_u();
+    ins.if_(BlockType::Empty);
+    read_error(ins, p, E_FAILURE);
+    ins.end();
+    // Leave room for one more byte so a full file needs no second allocation to see EOF.
+    ins.i32_const(p.buf as i32);
+    ins.i32_load(mem(SIZE, 4));
+    ins.i32_const(1);
+    ins.i32_add();
+    ins.local_set(cap);
+    ins.end();
+    ins.end();
+}
+
+fn read_error(ins: &mut InstructionSink, p: Plan, code: i32) {
+    ins.i32_const(p.err as i32);
+    ins.i32_const(code);
+    ins.i32_store(mem(0, 4));
+    ins.i32_const(0);
+    ins.return_();
+}
+
+fn payload(ins: &mut InstructionSink, buffer: u32) {
+    ins.local_get(buffer);
+    ins.i32_const((HDR + 4) as i32);
+    ins.i32_add();
+}
+
+/// `fs_read_all(fd, binary)`: the file contents, or 0 with `err` set.
 pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const BUF: u32 = 1;
-    const CAP: u32 = 2;
-    const LEN: u32 = 3;
-    const CHUNK: u32 = 4;
-    const CODE: u32 = 5;
-    const AMOUNT: u32 = 6;
-    const STATUS: u32 = 7;
-    const STREAM: u32 = 8;
-    const FUTURE: u32 = 9;
-    const S: u32 = 10;
+    const BINARY: u32 = 1;
+    const BUF: u32 = 2;
+    const CAP: u32 = 3;
+    const LEN: u32 = 4;
+    const CHUNK: u32 = 5;
+    const CODE: u32 = 6;
+    const AMOUNT: u32 = 7;
+    const STATUS: u32 = 8;
+    const STREAM: u32 = 9;
+    const FUTURE: u32 = 10;
+    const S: u32 = 11;
     let p = plan(b);
     let read_via = import(
         b,
@@ -46,10 +109,16 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
         Vec::new(),
     );
     let wait_code = b.rt("fs_wait_code");
-    let alloc_raw = b.rt("fs_alloc_raw");
-    let str_from_raw = b.rt("str_from_raw");
+    let new = b.rt("str_new");
+    let drop_buffer = b.rt("drop");
     let classify = b.rt("fs_classify");
     let utf8 = b.rt("fs_utf8");
+    ins.i32_const(4096);
+    ins.local_set(CAP);
+    ins.local_get(BINARY);
+    ins.if_(BlockType::Empty);
+    byte_capacity(b, ins, 0, CAP);
+    ins.end();
     // read-via-stream(fd, 0, buf) -> [stream, future]
     ins.local_get(0);
     ins.i64_const(0);
@@ -61,35 +130,43 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const((p.buf + 4) as i32);
     ins.i32_load(mem(0, 4));
     ins.local_set(FUTURE);
-    ins.i32_const(4096);
-    ins.call(alloc_raw);
+    // Bytes and String have the same layout. Read into an unshared object, then record
+    // the actual length before handing it to the caller.
+    ins.local_get(CAP);
+    ins.i64_extend_i32_u();
+    ins.call(new);
     ins.local_set(BUF);
-    ins.i32_const(4096);
-    ins.local_set(CAP);
     ins.i32_const(0);
     ins.local_set(LEN);
     ins.block(BlockType::Empty);
     ins.loop_(BlockType::Empty);
-    // Grow the buffer when it is full.
     ins.local_get(LEN);
     ins.local_get(CAP);
     ins.i32_eq();
     ins.if_(BlockType::Empty);
+    // Growth is possible even after stat. Cap the next request at 2^31 (one probe byte).
+    ins.local_get(CAP);
+    ins.i32_const(1 << 30);
+    ins.i32_lt_u();
+    ins.if_(BlockType::Result(ValType::I32));
     ins.local_get(CAP);
     ins.i32_const(1);
     ins.i32_shl();
-    ins.call(alloc_raw);
+    ins.else_();
+    ins.i32_const(i32::MIN);
+    ins.end();
+    ins.local_tee(CAP);
+    ins.i64_extend_i32_u();
+    ins.call(new);
     ins.local_set(S);
-    ins.local_get(S);
-    ins.local_get(BUF);
+    payload(ins, S);
+    payload(ins, BUF);
     ins.local_get(LEN);
     ins.memory_copy(0, 0);
+    ins.local_get(BUF);
+    ins.call(drop_buffer);
     ins.local_get(S);
     ins.local_set(BUF);
-    ins.local_get(CAP);
-    ins.i32_const(1);
-    ins.i32_shl();
-    ins.local_set(CAP);
     ins.end();
     // chunk = min(cap - len, MAX_COUNT)
     ins.local_get(CAP);
@@ -104,7 +181,7 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.select();
     ins.local_set(CHUNK);
     ins.local_get(STREAM);
-    ins.local_get(BUF);
+    payload(ins, BUF);
     ins.local_get(LEN);
     ins.i32_add();
     ins.local_get(CHUNK);
@@ -129,7 +206,18 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(LEN);
     ins.local_get(AMOUNT);
     ins.i32_add();
-    ins.local_set(LEN);
+    ins.local_tee(LEN);
+    ins.i32_const(i32::MAX);
+    ins.i32_gt_u();
+    ins.if_(BlockType::Empty);
+    ins.local_get(STREAM);
+    ins.call(drop_stream);
+    ins.local_get(FUTURE);
+    ins.call(drop_future);
+    ins.local_get(BUF);
+    ins.call(drop_buffer);
+    read_error(ins, p, E_FAILURE);
+    ins.end();
     ins.local_get(STATUS);
     ins.i32_const(0);
     ins.i32_ne();
@@ -155,13 +243,14 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.call(drop_stream);
     ins.local_get(FUTURE);
     ins.call(drop_future);
-    // Invalid UTF-8 is InvalidText, like the JS fatal decoder and the C validator; the bytes are
-    // never read with replacement characters, so writing the text back would not change the file.
+    // Only the text operation asks for validation.
     ins.i32_const(p.err as i32);
     ins.i32_load(mem(0, 4));
+    ins.local_get(BINARY);
+    ins.i32_or();
     ins.i32_eqz();
     ins.if_(BlockType::Empty);
-    ins.local_get(BUF);
+    payload(ins, BUF);
     ins.local_get(LEN);
     ins.call(utf8);
     ins.i32_eqz();
@@ -174,15 +263,18 @@ pub(super) fn read_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.i32_const(p.err as i32);
     ins.i32_load(mem(0, 4));
     ins.if_(BlockType::Empty);
+    ins.local_get(BUF);
+    ins.call(drop_buffer);
     ins.i32_const(0);
     ins.return_();
     ins.end();
     ins.local_get(BUF);
     ins.local_get(LEN);
-    ins.call(str_from_raw);
+    ins.i32_store(mem(HDR, 4));
+    ins.local_get(BUF);
 }
 
-/// `fs_write_all(fd, text, append)`: writes or appends `text`, setting `err` on failure.
+/// `fs_write_all(fd, data, append)`: writes the bytes of a Bytes or a String.
 pub(super) fn write_all(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     const PACKED: u32 = 3;
     const READER: u32 = 4;

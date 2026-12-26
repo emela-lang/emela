@@ -250,7 +250,7 @@ external enum Std.FileSystem.Outcome {
 }
 
 enum Std.FileSystem.TestFiles {
-  TestFiles(files: List[(String, String)], directories: List[String])
+  TestFiles(files: Std.Map.Map[String, Bytes], directories: Std.Set.Set[String])
 }
 
 error enum Std.Tcp.HostNotFound {

@@ -43,7 +43,7 @@ pub(super) fn outcome(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.local_get(O);
 }
 
-pub(super) fn read_text(b: &mut Builder<'_>, ins: &mut InstructionSink) {
+pub(super) fn read_file(b: &mut Builder<'_>, ins: &mut InstructionSink, binary: bool) {
     const ROOT: u32 = 1;
     const FD: u32 = 2;
     const TEXT: u32 = 3;
@@ -77,6 +77,7 @@ pub(super) fn read_text(b: &mut Builder<'_>, ins: &mut InstructionSink) {
     ins.return_();
     ins.end();
     ins.local_get(FD);
+    ins.i32_const(i32::from(binary));
     ins.call(read_all);
     ins.local_set(TEXT);
     ins.local_get(FD);
@@ -114,7 +115,7 @@ pub(super) fn write_text(b: &mut Builder<'_>, ins: &mut InstructionSink, append:
     ins.end();
     ins.local_get(ROOT);
     ins.local_get(0);
-    // write_text truncates; append_text opens for append.
+    // Both bytes and text use the same length-prefixed payload.
     ins.i32_const(if append { 1 } else { 9 }); // create | truncate
     ins.i32_const(2); // descriptor-flags::write
     ins.i32_const(OP_WRITE);

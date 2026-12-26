@@ -79,6 +79,44 @@ fn emela_path(path: &Path) -> String {
     out
 }
 
+/// A sparse file costs no data blocks. A small memory limit catches a read that
+/// mistakes the link count for the size in descriptor-stat and grows its buffer.
+#[cfg(unix)]
+#[test]
+fn a_byte_read_checks_the_descriptor_size_before_allocating() {
+    if wasmtime().is_none() {
+        return;
+    }
+    let src = format!(
+        r#"import Std.Bytes
+{FS_IMPORTS}
+
+{ERROR_NAME}
+
+fn main() {{
+  with SystemFileSystem {{
+    fs <- FileSystem
+    dbg(error_name(|| {{ _ = fs.read_bytes("large.bin") }}))
+    dbg(fs.read_bytes("tiny.bin").size())
+  }}
+}}
+"#
+    );
+    let bytes = compile_checked(&src);
+    let dir = out_dir("fs-byte-limit");
+    std::fs::File::create(dir.join("large.bin"))
+        .unwrap()
+        .set_len(1 << 31)
+        .unwrap();
+    std::fs::write(dir.join("tiny.bin"), [0, 255]).unwrap();
+    let run = run_bytes_with_command(&dir, &bytes, |command| {
+        command.args(["--dir", ".", "-W", "max-memory-size=67108864"]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stderr, "\"FileSystemFailure\"\n2\n");
+}
+
 #[test]
 fn writes_reads_and_appends() {
     let src = "import Std.FileSystem.{FileSystem, SystemFileSystem}\n\nfn main() {\n  with SystemFileSystem {\n    fs = use FileSystem\n    fs.write_text(\"a.txt\", \"héllo 👍\")\n    fs.append_text(\"a.txt\", \"!\")\n    fs.append_text(\"b.txt\", \"new\")\n    dbg(fs.read_text(\"a.txt\"))\n    dbg(fs.read_text(\"b.txt\"))\n    fs.write_text(\"b.txt\", \"replaced\")\n    dbg(fs.read_text(\"b.txt\"))\n  }\n}\n";

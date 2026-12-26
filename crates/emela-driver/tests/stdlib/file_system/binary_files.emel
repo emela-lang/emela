@@ -1,0 +1,128 @@
+import Std.Bytes
+import Std.FileSystem
+import Std.FileSystem.{
+  FileSystem,
+  SystemFileSystem,
+  TestFileSystem,
+  FileNotFound,
+  FileSystemFailure,
+  IsADirectory,
+  InvalidText,
+}
+import Std.State
+
+fn main() {}
+
+# The same paths, contents and errors on disk and in State.
+fn exercise() {
+  fs <- FileSystem
+  fs.create_directory("d")
+  fs.write_text("d/a", "A")
+  fs.append_bytes("d/a", Bytes.hex("00ff"))
+  assert fs.read_bytes("d/a") == Bytes.hex("4100ff")
+  assert error_name(|| { _ = fs.read_text("d/a") }) == "invalid"
+
+  fs.write_bytes("d/a", Bytes.hex("efbbbf780d0a"))
+  assert fs.read_text("d/a").code_points() == [65279, 120, 13, 10]
+  fs.append_text("d/a", "é")
+  assert fs.read_bytes("d/a") == Bytes.hex("efbbbf780d0ac3a9")
+  fs.write_bytes("d/a", Bytes.empty())
+  assert fs.read_bytes("d/a") == Bytes.empty()
+
+  fs.append_bytes("d/b", Bytes.empty())
+  assert fs.exists("d/b")
+  fs.append_bytes("d/b", Bytes.hex("00ff8000"))
+  fs.append_bytes("d/b", Bytes.hex("0d0a"))
+  assert fs.read_bytes("d/b") == Bytes.hex("00ff80000d0a")
+  assert fs.list_directory("d") == ["a", "b"]
+
+  assert error_name(|| { _ = fs.read_bytes("") }) == "missing"
+  assert error_name(|| fs.write_bytes("", Bytes.empty())) == "missing"
+  assert error_name(|| fs.append_bytes("", Bytes.empty())) == "missing"
+  assert error_name(|| { _ = fs.read_bytes("missing") }) == "missing"
+  assert error_name(|| { _ = fs.read_bytes("d") }) == "directory"
+  assert error_name(|| fs.write_bytes("d", Bytes.empty())) == "directory"
+  assert error_name(|| fs.append_bytes("d", Bytes.empty())) == "directory"
+  assert error_name(|| fs.write_bytes("missing/a", Bytes.empty())) == "missing"
+  assert error_name(|| fs.append_bytes("d/b/c", Bytes.empty())) == "missing"
+  assert error_name(|| fs.write_bytes("d/b\u{0}x", Bytes.empty())) == "failure"
+  assert error_name(|| { _ = fs.read_bytes("d/b\u{0}x") }) == "failure"
+  assert error_name(|| fs.append_bytes("d/b\u{0}x", Bytes.hex("61"))) == "failure"
+  assert fs.read_bytes("d/b") == Bytes.hex("00ff80000d0a")
+  fs.remove("d/a")
+}
+
+fn error_name[E](body: fn() -> () fails E uses { FileSystem }) -> String
+  fails E
+  uses { FileSystem } {
+  {
+    body()
+    "ok"
+  } escape {
+    FileNotFound(..)      -> "missing"
+    IsADirectory(..)      -> "directory"
+    InvalidText(..)       -> "invalid"
+    FileSystemFailure(..) -> "failure"
+  }
+}
+
+@test
+fn on_disk() {
+  with SystemFileSystem { exercise() }
+}
+
+@test
+fn copy_large_file() {
+  with SystemFileSystem {
+    fs <- FileSystem
+    data = fs.read_bytes("seed.bin")
+    assert data.size() == 1048579
+    assert data.get(4095) == Some(255)
+    assert data.get(1048578) == Some(2)
+    fs.write_bytes("copy.bin", data)
+  }
+}
+
+@test
+fn in_memory() {
+  (_, files) = State.run(FileSystem.test_files([]), || with TestFileSystem { exercise() })
+  assert files == FileSystem.test_files([]).add_bytes("d/b", Bytes.hex("00ff80000d0a"))
+}
+
+@test
+fn every_state_can_be_rebuilt() {
+  (_, files) = State.run(
+    FileSystem.test_files([]),
+    || with TestFileSystem {
+      fs <- FileSystem
+      assert error_name(|| fs.write_text("", "x")) == "missing"
+      assert error_name(|| fs.append_text("a\u{0}b", "x")) == "failure"
+      assert error_name(|| fs.create_directory("")) == "failure"
+      assert error_name(|| fs.create_directory("a\u{0}b")) == "failure"
+      fs.write_bytes("a", Bytes.hex("00"))
+      fs.create_directory("b/c")
+    },
+  )
+  assert inspect(files)
+    == "FileSystem.test_files([]).add_bytes(\"a\", Bytes.hex(\"00\")).add_directory(\"b/c\")"
+}
+
+@test
+fn files_are_values() {
+  start = FileSystem.test_files([("z", "old"), ("z", "new")])
+  files = start.add_bytes("a/b", Bytes.hex("ff")).add_directory("c/d")
+  assert start.paths() == ["z"]
+  assert files.paths() == ["a/b", "z"]
+  assert files.text("z") == Some("new")
+  assert files.bytes("z") == Some(Bytes.hex("6e6577"))
+  assert files.text("a/b") == None
+  assert files.bytes("a/b") == Some(Bytes.hex("ff"))
+  assert files.bytes("a") == None
+  assert files.text("missing") == None
+  assert files == files.add_directory("a").add_directory("c").add_directory("/")
+  assert files != files.add_directory("empty")
+  assert files != files.add_bytes("a/b", Bytes.hex("00"))
+  assert files.add_bytes("z", Bytes.hex("41")).text("z") == Some("A")
+  assert inspect(files)
+    == "FileSystem.test_files([(\"z\", \"new\")]).add_bytes(\"a/b\", Bytes.hex(\"ff\")).add_directory(\"c/d\")"
+}

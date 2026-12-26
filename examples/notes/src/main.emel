@@ -1,8 +1,8 @@
-# Files. FileSystem reads and writes text; its operations are `suspend fn`s, and each one
+# Files. FileSystem reads and writes text or bytes. Its operations are `suspend fn`s, and each one
 # fails only with the errors it lists, so `escape` can handle exactly those.
 
 import Std.Console.{Console}
-import Std.FileSystem.{FileSystem, FileNotFound, TestFileSystem, TestFiles}
+import Std.FileSystem.{FileSystem, FileNotFound, TestFileSystem}
 import Std.Path
 import Std.State.{State}
 import Std.Process.{Process}
@@ -39,19 +39,19 @@ fn main() {
 
 @test
 fn notes_are_appended() {
-  (n, TestFiles(files:, ..)) = State.run(TestFiles(files: [], directories: []), || {
+  (n, files) = State.run(FileSystem.test_files([]), || {
     with TestFileSystem {
       note("monday", "a")
       note("monday", "b")
     }
   })
   assert n == 2
-  assert files == [("notes/monday.txt", "a\nb\n")]
+  assert files == FileSystem.test_files([("notes/monday.txt", "a\nb\n")])
 }
 
 @test
 fn missing_notes_are_reported() {
-  (text, _) = State.run(TestFiles(files: [], directories: []), || {
+  (text, _) = State.run(FileSystem.test_files([]), || {
     with TestFileSystem { show("sunday") }
   })
   assert text == "no notes in notes/sunday.txt"

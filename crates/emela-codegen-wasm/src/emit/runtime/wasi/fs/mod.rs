@@ -12,14 +12,12 @@
 //! across the suspension, which the Emela host functions cannot express: each is one call.
 //!
 //! The host functions return the same outcome object as the JS and C host files: the error name,
-//! a message, the text and the listed names. `file_system.emel`'s handler turns the name into the
+//! a message, the text or bytes and the listed names. The handler turns the name into the
 //! matching Emela error, so the classification (not found, permission, a directory, ...) is what
 //! this module decides. WASI `error-code`s are mapped per operation, like the JS `classify` and
 //! the C `emela_fs_classify` tables.
 //!
-//! The outcome block and the strings it names are not reference counted and are not freed: a
-//! command is short lived and the WASM target has no leak check, so this matches the JS handler
-//! (whose `release` is a no-op too). Only paths relative to the preopened directory are
+//! A byte read transfers the buffer to its caller. Only paths relative to the preopened directory are
 //! supported; an absolute path fails with the WASI `not-permitted` code, which is classified as
 //! `FileAccessDenied`.
 
@@ -30,13 +28,12 @@ mod stream;
 use super::*;
 use dir::{mkdir, names_push, names_sort};
 use ops::{
-    create_directory, exists, list_directory, outcome, outcome_name_at, outcome_string, read_text,
+    create_directory, exists, list_directory, outcome, outcome_name_at, outcome_string, read_file,
     remove, write_text,
 };
 use stream::{read_all, write_all};
 
 pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
-    ("fs_alloc_raw", &[ValType::I32], &[ValType::I32]),
     ("fs_utf8", &[ValType::I32; 2], &[ValType::I32]),
     ("fs_root", &[], &[ValType::I32]),
     ("fs_await", &[ValType::I32], &[ValType::I32]),
@@ -45,13 +42,15 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
     ("fs_classify", &[ValType::I32; 2], &[ValType::I32]),
     ("fs_open", &[ValType::I32; 5], &[ValType::I32]),
     ("fs_stat", &[ValType::I32; 3], &[ValType::I32]),
-    ("fs_read_all", &[ValType::I32], &[ValType::I32]),
+    ("fs_read_all", &[ValType::I32; 2], &[ValType::I32]),
     ("fs_write_all", &[ValType::I32; 3], &[]),
     ("fs_mkdir", &[ValType::I32; 3], &[ValType::I32]),
     ("fs_names_push", &[ValType::I32], &[]),
     ("fs_names_sort", &[], &[]),
     ("fs_outcome", &[], &[ValType::I32]),
     ("fs_read_text", &[ValType::I32], &[ValType::I32]),
+    ("fs_read_bytes", &[ValType::I32], &[ValType::I32]),
+    ("fs_take_bytes", &[ValType::I32], &[ValType::I32]),
     ("fs_write_text", &[ValType::I32; 2], &[ValType::I32]),
     ("fs_append_text", &[ValType::I32; 2], &[ValType::I32]),
     ("fs_exists", &[ValType::I32], &[ValType::I32]),
@@ -69,7 +68,6 @@ pub(in crate::emit::runtime) const FUNCS: &[Sig] = &[
 
 pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
     match name {
-        "fs_alloc_raw" => i32s(1),
         // i, continuation bytes, first byte, low bound, high bound, j
         "fs_utf8" => i32s(6),
         // list pointer, list length, descriptor
@@ -94,7 +92,7 @@ pub(in crate::emit::runtime) fn locals(name: &str) -> Vec<(u32, ValType)> {
         // outcome, error name
         "fs_outcome" => i32s(2),
         // root, descriptor, text
-        "fs_read_text" => i32s(3),
+        "fs_read_text" | "fs_read_bytes" => i32s(3),
         // root, descriptor
         "fs_write_text" | "fs_append_text" => i32s(2),
         "fs_exists" | "fs_is_directory" => i32s(1),
@@ -120,7 +118,7 @@ pub(crate) struct Plan {
     pub(crate) err: u32,
     /// The message string of the last outcome.
     pub(crate) msg: u32,
-    /// The text string of the last outcome.
+    /// The text or bytes of the last read.
     pub(crate) text: u32,
     /// The names array of the last listing, and its length and capacity.
     pub(crate) names: u32,
@@ -208,6 +206,11 @@ pub(crate) fn imports(b: &mut Builder<'_>) {
         (
             "[async-lower][method]descriptor.open-at",
             vec![I32, I32],
+            vec![I32],
+        ),
+        (
+            "[async-lower][method]descriptor.stat",
+            vec![I32; 2],
             vec![I32],
         ),
         (
@@ -441,7 +444,6 @@ pub(in crate::emit::runtime) fn emit(
     ins: &mut InstructionSink,
 ) -> bool {
     match name {
-        "fs_alloc_raw" => alloc_raw(b, ins),
         "fs_utf8" => utf8(ins),
         "fs_root" => root(b, ins),
         "fs_await" => await_(b, ins),
@@ -456,7 +458,16 @@ pub(in crate::emit::runtime) fn emit(
         "fs_names_push" => names_push(b, ins),
         "fs_names_sort" => names_sort(b, ins),
         "fs_outcome" => outcome(b, ins),
-        "fs_read_text" => read_text(b, ins),
+        "fs_read_text" => read_file(b, ins, false),
+        "fs_read_bytes" => read_file(b, ins, true),
+        "fs_take_bytes" => {
+            // Transfer the reference. Releasing the outcome must leave the result alive.
+            ins.local_get(0);
+            ins.i32_load(mem(OUT_TEXT, 4));
+            ins.local_get(0);
+            ins.i32_const(plan(b).empty as i32);
+            ins.i32_store(mem(OUT_TEXT, 4));
+        }
         "fs_write_text" => write_text(b, ins, false),
         "fs_append_text" => write_text(b, ins, true),
         "fs_exists" => exists(b, ins, false),
@@ -479,22 +490,6 @@ pub(in crate::emit::runtime) fn emit(
 }
 
 // ---- small helpers ----
-
-/// `fs_alloc_raw(size)`: a raw block of at least `size` bytes, from its header (`HDR`).
-fn alloc_raw(b: &mut Builder<'_>, ins: &mut InstructionSink) {
-    const SLOTS: u32 = 1;
-    let p = plan(b);
-    let alloc = b.rt("alloc");
-    ins.local_get(0);
-    ins.i32_const(7);
-    ins.i32_add();
-    ins.i32_const(3);
-    ins.i32_shr_u();
-    ins.local_set(SLOTS);
-    ins.local_get(SLOTS);
-    ins.i32_const(p.raw_desc as i32);
-    ins.call(alloc);
-}
 
 /// `fs_utf8(ptr, len) -> i32`: whether the bytes are valid UTF-8 (the fatal WHATWG decoder's
 /// rules: no overlong forms, no surrogates, nothing above U+10FFFF).

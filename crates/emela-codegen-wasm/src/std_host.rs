@@ -50,9 +50,13 @@ pub(crate) enum StdHost {
     ClockWhenStalled,
     /// `Std.FileSystem.read_text`: the text of a file.
     FsReadText,
-    /// `Std.FileSystem.write_text`: replaces the text of a file.
+    /// All the bytes, with no UTF-8 check.
+    FsReadBytes,
+    /// Takes the read buffer out of the outcome.
+    FsTakeBytes,
+    /// Writes text or bytes. Both have a length followed by the payload.
     FsWriteText,
-    /// `Std.FileSystem.append_text`: appends to a file.
+    /// Appends text or bytes to a file.
     FsAppendText,
     /// `Std.FileSystem.exists`.
     FsExists,
@@ -124,6 +128,8 @@ impl StdHost {
             StdHost::ClockSleep => "sleep_start",
             StdHost::ClockWhenStalled => "clock_when_stalled",
             StdHost::FsReadText => "fs_read_text",
+            StdHost::FsReadBytes => "fs_read_bytes",
+            StdHost::FsTakeBytes => "fs_take_bytes",
             StdHost::FsWriteText => "fs_write_text",
             StdHost::FsAppendText => "fs_append_text",
             StdHost::FsExists => "fs_exists",
@@ -215,6 +221,8 @@ impl StdHost {
         matches!(
             self,
             StdHost::FsReadText
+                | StdHost::FsReadBytes
+                | StdHost::FsTakeBytes
                 | StdHost::FsWriteText
                 | StdHost::FsAppendText
                 | StdHost::FsExists
@@ -250,6 +258,10 @@ const STD_HOSTS: &[(&str, StdHost)] = &[
     ("Std.Clock.sleep_milliseconds", StdHost::ClockSleep),
     ("Std.Clock.when_stalled", StdHost::ClockWhenStalled),
     ("Std.FileSystem.host_read_text", StdHost::FsReadText),
+    ("Std.FileSystem.host_read_bytes", StdHost::FsReadBytes),
+    ("Std.FileSystem.take_bytes", StdHost::FsTakeBytes),
+    ("Std.FileSystem.host_write_bytes", StdHost::FsWriteText),
+    ("Std.FileSystem.host_append_bytes", StdHost::FsAppendText),
     ("Std.FileSystem.host_write_text", StdHost::FsWriteText),
     ("Std.FileSystem.host_append_text", StdHost::FsAppendText),
     ("Std.FileSystem.host_exists", StdHost::FsExists),

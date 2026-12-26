@@ -503,9 +503,10 @@ fetched -2
 error: NotFound
 ```
 
-`FileSystem` reads and writes text, and each operation fails only with the
-errors it lists, so `escape` handles exactly those. `Std.Path` builds path
-strings. From [`examples/notes`](examples/notes):
+`FileSystem` reads and writes UTF-8 text or raw bytes. `read_bytes`,
+`write_bytes` and `append_bytes` preserve all bytes, including zeros. Each
+operation fails only with the errors it lists. `Std.Path` builds path strings.
+The following functions are from [`examples/notes`](examples/notes).
 
 ```emela
 ## Appends `text` as a line to `notes/<day>.txt` and returns the number of lines in it.
@@ -702,8 +703,7 @@ Set.from_list(["a", "b"])
 
 - `Std.Tcp` runs on JS only so far: on native and WASM, calling its
   operations is E5001 ([`tcp`](https://github.com/emela-lang/spec/blob/main/proposals/tcp.md) is implemented in steps).
-- `FileSystem` and `Http` handle UTF-8 text only; `Std.Bytes` exists, but they
-  do not read or write it yet.
+- `Http` handles UTF-8 text only.
 - Only `Eq`, `Ord`, `Show`, `Encode`, `Decode`, `ObjectKey` and `Shaped` can be
   derived.
 - The JavaScript target assumes a server host: Node.js 22 or later, or Bun

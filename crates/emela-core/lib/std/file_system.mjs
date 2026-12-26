@@ -1,7 +1,7 @@
 // Host functions for SystemFileSystem (file_system.emel) on JS. Uses `node:fs/promises`.
 //
 // The operations return an outcome object instead of throwing, since an external function cannot
-// fail (`[ext.exception]`): `{ error, message, text, names }`. `error` is "" on success, or the name of the
+// fail (`[ext.exception]`): `{ error, message, text, bytes, names }`. `error` is "" on success, or the name of the
 // Emela error to fail with. Each operation maps the host's error codes to the errors its `fails`
 // lists, and anything else to "FileSystemFailure" with the host's message.
 //
@@ -58,23 +58,59 @@ export async function readText(path) {
   }
 }
 
-export async function writeText(path, text) {
+// A size from stat is only a hint. Leave one byte for an EOF probe and keep reading after
+// short reads. Check the limit on the opened file and on the bytes actually received.
+const MAX_BYTES = 0x7fffffff;
+const tooLarge = () => failed("FileSystemFailure", "the file exceeds 2147483647 bytes");
+
+export async function readBytes(path) {
   try {
-    await fs.writeFile(path, text, "utf8");
+    const file = await fs.open(path, "r");
+    try {
+      const stat = await file.stat();
+      if (stat.isDirectory()) return failed("IsADirectory", "");
+      if (stat.size > MAX_BYTES) return tooLarge();
+      let data = new Uint8Array(stat.size > 0 ? stat.size + 1 : 4096);
+      let used = 0;
+      for (;;) {
+        const { bytesRead } = await file.read(data, used, data.length - used, null);
+        if (bytesRead === 0) return ok({ bytes: data.subarray(0, used) });
+        used += bytesRead;
+        if (used > MAX_BYTES) return tooLarge();
+        if (used === data.length) {
+          const bigger = new Uint8Array(Math.min(MAX_BYTES + 1, Math.max(4096, used * 2)));
+          bigger.set(data);
+          data = bigger;
+        }
+      }
+    } finally {
+      await file.close();
+    }
+  } catch (e) {
+    return classify(e, { EISDIR: "IsADirectory" });
+  }
+}
+
+// The host writes a String as UTF-8 and a Uint8Array unchanged.
+export async function writeText(path, data) {
+  try {
+    await fs.writeFile(path, data);
     return ok({});
   } catch (e) {
     return classify(e, { EISDIR: "IsADirectory" });
   }
 }
 
-export async function appendText(path, text) {
+export async function appendText(path, data) {
   try {
-    await fs.appendFile(path, text, "utf8");
+    await fs.appendFile(path, data);
     return ok({});
   } catch (e) {
     return classify(e, { EISDIR: "IsADirectory" });
   }
 }
+
+export { writeText as writeBytes, appendText as appendBytes };
 
 // False on any error, including a permission error.
 export async function exists(path) {
@@ -143,6 +179,7 @@ export async function remove(path) {
 export const error = (outcome) => outcome.error;
 export const message = (outcome) => outcome.message;
 export const text = (outcome) => outcome.text;
+export const bytes = (outcome) => outcome.bytes ?? new Uint8Array(0);
 export const nameCount = (outcome) => outcome.names.length;
 export const nameAt = (outcome, i) => outcome.names[i];
 // Only C frees outcomes (file_system.c); the garbage collector does it on JS.

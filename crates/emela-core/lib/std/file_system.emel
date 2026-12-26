@@ -1,14 +1,14 @@
 # The FileSystem effect and its handlers (the platform and test layers of `[lib.layers]`).
 #
-# Text (UTF-8) only. Use it as `fs <- FileSystem` and `fs.read_text("notes.txt")` and provide it with
-# `with SystemFileSystem { ... }`, or with `with Process { ... }` from `Std.Process`.
+# The same files hold bytes and UTF-8 text. Use `fs <- FileSystem` and `fs.read_bytes("a.bin")`
+# with `with SystemFileSystem { ... }` or `with Process { ... }` from `Std.Process`.
 # Relative paths are resolved from the current directory of the process. Paths are not
 # normalized (no `..` resolution, no `~` expansion).
 #
 # SystemFileSystem's host functions return an `Outcome` (below). The functions reading it are
-# pure (`uses {}`): they only read an immutable object. On C, Emela does not free host values
+# pure except for `take_bytes`, which transfers the buffer. On C, Emela does not free host values
 # (`[ext.host-type]`), so each operation takes everything out of the outcome, releases it, and only
-# then fails. The operations do not stop on interruption: reading and writing are short.
+# then fails. A native byte write may resume on a later turn of the event loop.
 #
 # On the WASM target the process working directory is the preopened work directory. An
 # absolute path, a `..` step that leaves it, and a symbolic link whose target is outside it
@@ -16,7 +16,10 @@
 # host also waits in place during an operation, so other continuations do not run until it
 # returns, and a `FileSystemFailure` has an empty `message`.
 
+import Std.Bytes.{Bytes}
+import Std.Map.{Map}
 import Std.Path
+import Std.Set.{Set}
 import Std.State.{State}
 
 ## Nothing is at `path`, or its parent directory does not exist.
@@ -36,7 +39,7 @@ pub error InvalidText(path: String) derive Show
 ## empty because the host provides no message.
 pub error FileSystemFailure(path: String, message: String) derive Show
 
-## Reads and writes files as text (UTF-8). Paths stay as String and are not normalized.
+## Reads and writes whole files as UTF-8 text or as bytes. Paths are not normalized.
 pub effect FileSystem {
   ## The text of the file. InvalidText if it is not valid UTF-8; a leading BOM is kept.
   suspend fn read_text(path: String) -> String
@@ -46,6 +49,15 @@ pub effect FileSystem {
     fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure
   ## Creates the file if it does not exist. FileNotFound if the parent directory does not exist.
   suspend fn append_text(path: String, text: String) -> ()
+    fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure
+  ## All the bytes, without decoding. FileSystemFailure if the result cannot fit a Bytes.
+  suspend fn read_bytes(path: String) -> Bytes
+    fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure
+  ## Creates or overwrites the file with exactly the given bytes.
+  suspend fn write_bytes(path: String, data: Bytes) -> ()
+    fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure
+  ## Adds the bytes at the end of the file, creating it if it does not exist.
+  suspend fn append_bytes(path: String, data: Bytes) -> ()
     fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure
   ## False if the path cannot be seen, including for lack of permission.
   suspend fn exists(path: String) -> Bool
@@ -89,6 +101,27 @@ suspend fn host_write_text(path: String, text: String) -> Outcome uses { Process
 @external(c, "./file_system.c", "emela_fs_append_text")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "append-text")
 suspend fn host_append_text(path: String, text: String) -> Outcome uses { ProcessHost }
+
+@external(js, "./file_system.mjs", "readBytes")
+@external(c, "./file_system.c", "emela_fs_read_bytes")
+@external(wasm, "emela:runtime/filesystem@0.1.0", "read-bytes")
+suspend fn host_read_bytes(path: String) -> Outcome uses { ProcessHost }
+
+@external(js, "./file_system.mjs", "writeBytes")
+@external(c, "./file_system.c", "emela_fs_write_bytes")
+@external(wasm, "emela:runtime/filesystem@0.1.0", "write-bytes")
+suspend fn host_write_bytes(path: String, data: Bytes) -> Outcome uses { ProcessHost }
+
+@external(js, "./file_system.mjs", "appendBytes")
+@external(c, "./file_system.c", "emela_fs_append_bytes")
+@external(wasm, "emela:runtime/filesystem@0.1.0", "append-bytes")
+suspend fn host_append_bytes(path: String, data: Bytes) -> Outcome uses { ProcessHost }
+
+# On native, ownership of the buffer moves from the outcome to the runtime exactly once.
+@external(js, "./file_system.mjs", "bytes")
+@external(c, "./file_system.c", "emela_fs_take_bytes")
+@external(wasm, "emela:runtime/filesystem@0.1.0", "take-bytes")
+fn take_bytes(o: Outcome) -> Bytes uses { ProcessHost }
 
 @external(js, "./file_system.mjs", "exists")
 @external(c, "./file_system.c", "emela_fs_exists")
@@ -167,7 +200,15 @@ fn check_read(code: String, message: String, path: String) -> ()
   }
 }
 
-fn check_write(code: String, message: String, path: String) -> ()
+# A C path ends at the first zero byte. Reject the whole path before crossing the boundary.
+fn check_byte_path(path: String) -> () fails FileNotFound | FileSystemFailure {
+  if path == "" { fail FileNotFound(path:) }
+  if path.contains("\u{0}") {
+    fail FileSystemFailure(path:, message: "the path contains U+0000")
+  }
+}
+
+fn check_file(code: String, message: String, path: String) -> ()
   fails FileNotFound | FileAccessDenied | IsADirectory | FileSystemFailure {
   code match {
     ""                 -> ()
@@ -215,6 +256,13 @@ fn names_onto(o: Outcome, i: Int, acc: List[String]) -> List[String] {
   if i < 0 { acc } else { names_onto(o, i - 1, [outcome_name_at(o, i), ..acc]) }
 }
 
+fn finish_write(o: Outcome, path: String) {
+  code = outcome_error(o)
+  message = outcome_message(o)
+  release_outcome(o)
+  check_file(code, message, path)
+}
+
 ## The host's file system (JS `node:fs/promises`). Stateless.
 pub handler SystemFileSystem: FileSystem {
   suspend fn read_text(path, resume) {
@@ -227,19 +275,31 @@ pub handler SystemFileSystem: FileSystem {
     resume(text)
   }
   suspend fn write_text(path, text, resume) {
-    o = host_write_text(path, text)
-    code = outcome_error(o)
-    message = outcome_message(o)
-    release_outcome(o)
-    check_write(code, message, path)
+    finish_write(host_write_text(path, text), path)
     resume(())
   }
   suspend fn append_text(path, text, resume) {
-    o = host_append_text(path, text)
+    finish_write(host_append_text(path, text), path)
+    resume(())
+  }
+  suspend fn read_bytes(path, resume) {
+    check_byte_path(path)
+    o = host_read_bytes(path)
     code = outcome_error(o)
     message = outcome_message(o)
+    data = take_bytes(o)
     release_outcome(o)
-    check_write(code, message, path)
+    check_file(code, message, path)
+    resume(data)
+  }
+  suspend fn write_bytes(path, data, resume) {
+    check_byte_path(path)
+    finish_write(host_write_bytes(path, data), path)
+    resume(())
+  }
+  suspend fn append_bytes(path, data, resume) {
+    check_byte_path(path)
+    finish_write(host_append_bytes(path, data), path)
     resume(())
   }
   suspend fn exists(path, resume) { resume(host_exists(path)) }
@@ -273,49 +333,132 @@ pub handler SystemFileSystem: FileSystem {
 
 # ---- TestFileSystem ----
 
-## The files and directories of TestFileSystem. `files` pairs each path with its text, in path
-## order. A directory exists if it is in `directories`, or is an ancestor of a path in `files` or
-## `directories`. Paths are compared as strings, so `a/b` and `./a/b` are different paths.
-pub type TestFiles(files: List[(String, String)], directories: List[String])
-  derive Eq, Show
+## The files and directories of TestFileSystem. Every ancestor is present once. The root
+## always exists, so it has no entry in directories.
+pub opaque type TestFiles(files: Map[String, Bytes], directories: Set[String]) derive Eq
 
-## The test handler. It keeps the files in `State[TestFiles]` and resumes at once, so use it
-## inside `State.run`:
+## Files with UTF-8 contents. A later occurrence of a path replaces the earlier contents.
+pub fn test_files(texts: List[(String, String)]) -> TestFiles {
+  start = TestFiles(files: Map.empty(), directories: Set.empty())
+  texts.fold(
+    from: start,
+    f: |files, (path, value)| add_bytes(files, path, Bytes.encode_utf8(value)),
+  )
+}
+
+## Adds or replaces a file and creates its parents. A conflicting directory or a file in the
+## middle of the path is a defect, as is an empty name or a name containing U+0000.
+pub fn add_bytes(files: TestFiles, path: String, data: Bytes) -> TestFiles {
+  check_name(path)
+  if is_dir(files, path) || has_file_ancestor(files, path) {
+    panic("FileSystem.add_bytes cannot make a file at #{inspect(path)}")
+  }
+  TestFiles(
+    files: files.files.insert(path, data),
+    directories: ancestors(path).fold(from: files.directories, f: insert_dir),
+  )
+}
+
+## Adds a directory and its parents. A file in the way, an empty path or U+0000 is a defect.
+pub fn add_directory(files: TestFiles, path: String) -> TestFiles {
+  check_name(path)
+  if files.files.contains(path) || has_file_ancestor(files, path) {
+    panic("FileSystem.add_directory cannot make a directory at #{inspect(path)}")
+  }
+  add_dirs(files, path)
+}
+
+fn check_name(path: String) -> () {
+  if path == "" || path.contains("\u{0}") {
+    panic("expected a nonempty path without U+0000, found #{inspect(path)}")
+  }
+}
+
+## The file's bytes. None if there is no file at the path.
+pub fn bytes(files: TestFiles, path: String) -> Option[Bytes] { files.files.get(path) }
+
+## The file's UTF-8 text. None for a missing file or invalid UTF-8.
+pub fn text(files: TestFiles, path: String) -> Option[String] {
+  bytes(files, path).and_then(Bytes.decode_utf8)
+}
+
+## The paths of files only, in path order.
+pub fn paths(files: TestFiles) -> List[String] { files.files.keys() }
+
+# Show only the empty directories. The file paths and the empty directories rebuild all parents.
+impl TestFiles: Show {
+  fn show(self) {
+    (pairs, binary) = self.files.fold(from: ([], []), f: |(ts, bs), path, data| {
+      data.decode_utf8() match {
+        Some(s) where printable(data, 0) -> ([(path, s), ..ts], bs)
+        _                                -> (ts, [(path, data), ..bs])
+      }
+    })
+    parents = Set.from_list(entries(self).filter_map(Path.parent))
+    empty = self.directories.to_list().filter(|d| !parents.contains(d))
+    [
+      ["FileSystem.test_files(#{pairs.reverse()})"],
+      binary.reverse().map(|(path, data)| ".add_bytes(#{inspect(path)}, #{data})"),
+      empty.map(|d| ".add_directory(#{inspect(d)})"),
+    ].flatten().join("")
+  }
+}
+
+# Control bytes other than tabs and line endings are easier to read in hexadecimal.
+fn printable(data: Bytes, i: Int) -> Bool {
+  data.get(i) match {
+    None                                                              -> True
+    Some(b) where b >= 32 && b != 127 || b == 9 || b == 10 || b == 13 -> printable(data, i + 1)
+    _                                                                 -> False
+  }
+}
+
+## The test handler. Text and byte operations see the same files.
 ##
 ## ```emela
-## start = TestFiles(files: [("notes.txt", "hi")], directories: [])
+## start = FileSystem.test_files([("notes.txt", "hi")])
 ## (text, _) = State.run(start, || with TestFileSystem {
 ##   fs <- FileSystem
 ##   fs.read_text("notes.txt")
 ## })
 ## ```
-##
-## The errors follow the rules of SystemFileSystem. It never fails with FileAccessDenied,
-## InvalidText or FileSystemFailure; to test those, write a small handler.
 pub handler TestFileSystem: FileSystem {
   suspend fn read_text(path, resume) {
     st <- State[TestFiles]
-    files = st.get()
-    file_text(files, path) match {
-      Some(text)                     -> resume(text)
-      None where is_dir(files, path) -> fail IsADirectory(path:)
-      None                           -> fail FileNotFound(path:)
+    get_file(st.get(), path).decode_utf8() match {
+      Some(value) -> resume(value)
+      None        -> fail InvalidText(path:)
     }
   }
   suspend fn write_text(path, text, resume) {
     st <- State[TestFiles]
-    st.set(put_file(st.get(), path, |_| text))
+    st.set(put_file(st.get(), path, Bytes.encode_utf8(text), False))
     resume(())
   }
   suspend fn append_text(path, text, resume) {
     st <- State[TestFiles]
-    st.set(put_file(st.get(), path, |old| old.or("").append(text)))
+    st.set(put_file(st.get(), path, Bytes.encode_utf8(text), True))
+    resume(())
+  }
+  suspend fn read_bytes(path, resume) {
+    check_byte_path(path)
+    st <- State[TestFiles]
+    resume(get_file(st.get(), path))
+  }
+  suspend fn write_bytes(path, data, resume) {
+    st <- State[TestFiles]
+    st.set(put_file(st.get(), path, data, False))
+    resume(())
+  }
+  suspend fn append_bytes(path, data, resume) {
+    st <- State[TestFiles]
+    st.set(put_file(st.get(), path, data, True))
     resume(())
   }
   suspend fn exists(path, resume) {
     st <- State[TestFiles]
     files = st.get()
-    resume(file_text(files, path).is_some() || is_dir(files, path))
+    resume(files.files.contains(path) || is_dir(files, path))
   }
   suspend fn is_directory(path, resume) {
     st <- State[TestFiles]
@@ -326,35 +469,33 @@ pub handler TestFileSystem: FileSystem {
     files = st.get()
     if is_dir(files, path) {
       resume(children(files, path))
-    } else if file_text(files, path).is_some() || has_file_ancestor(files, path) {
+    } else if files.files.contains(path) || has_file_ancestor(files, path) {
       fail NotADirectory(path:)
     } else {
       fail FileNotFound(path:)
     }
   }
   suspend fn create_directory(path, resume) {
+    # Every state must be rebuildable by add_directory.
+    if path == "" || path.contains("\u{0}") {
+      fail FileSystemFailure(path:, message: "expected a nonempty path without U+0000")
+    }
     st <- State[TestFiles]
     files = st.get()
-    if file_text(files, path).is_some() || has_file_ancestor(files, path) {
+    if files.files.contains(path) || has_file_ancestor(files, path) {
       fail NotADirectory(path:)
     }
-    TestFiles(files: fs, directories: dirs) = files
-    # Only the missing ones, so that creating an existing directory changes nothing.
-    missing = lineage(path).filter(|d| !is_dir(files, d))
-    st.set(TestFiles(files: fs, directories: missing.fold(from: dirs, f: insert)))
+    st.set(add_dirs(files, path))
     resume(())
   }
   suspend fn remove(path, resume) {
     st <- State[TestFiles]
     files = st.get()
-    TestFiles(files: fs, directories: dirs) = files
-    # The ancestors stay, as they would on a real file system.
-    kept = ancestors(path).fold(from: dirs, f: insert)
-    if file_text(files, path).is_some() {
-      st.set(TestFiles(files: fs.filter(|e| path_of(e) != path), directories: kept))
+    if files.files.contains(path) {
+      st.set(TestFiles(files: files.files.remove(path), ..files))
     } else if is_dir(files, path) {
       if !children(files, path).is_empty() { fail DirectoryNotEmpty(path:) }
-      st.set(TestFiles(files: fs, directories: kept.filter(|d| d != path)))
+      st.set(TestFiles(directories: files.directories.remove(path), ..files))
     } else {
       fail FileNotFound(path:)
     }
@@ -362,66 +503,62 @@ pub handler TestFileSystem: FileSystem {
   }
 }
 
-## Writes the file at `path` with `f(old text)`, keeping `files` in path order. Fails like
-## SystemFileSystem: IsADirectory on a directory, FileNotFound if the parent is not a directory.
-fn put_file(files: TestFiles, path: String, f: fn(Option[String]) -> String) -> TestFiles
-  fails FileNotFound | IsADirectory {
+fn get_file(files: TestFiles, path: String) -> Bytes fails FileNotFound | IsADirectory {
+  bytes(files, path) match {
+    Some(data)                     -> data
+    None where is_dir(files, path) -> fail IsADirectory(path:)
+    None                           -> fail FileNotFound(path:)
+  }
+}
+
+# Unlike fixture construction, writing through the handler requires an existing parent.
+fn put_file(files: TestFiles, path: String, data: Bytes, append: Bool) -> TestFiles
+  fails FileNotFound | IsADirectory | FileSystemFailure {
+  check_byte_path(path)
   if is_dir(files, path) { fail IsADirectory(path:) }
   Path.parent(path) match {
     Some(dir) where !is_dir(files, dir) -> fail FileNotFound(path:)
     _                                   -> ()
   }
-  TestFiles(files: fs, directories:) = files
-  text = f(file_text(files, path))
-  others = fs.filter(|e| path_of(e) != path)
-  (before, after) = others.partition(|e| path_of(e) < path)
-  TestFiles(files: [before, [(path, text)], after].flatten(), directories:)
+  value = if append {
+    old = bytes(files, path).or(Bytes.empty())
+    if data.size() > 2147483647 - old.size() {
+      fail FileSystemFailure(path:, message: "the file exceeds 2147483647 bytes")
+    }
+    old.append(data)
+  } else {
+    data
+  }
+  TestFiles(files: files.files.insert(path, value), ..files)
 }
 
-fn file_text(files: TestFiles, path: String) -> Option[String] {
-  TestFiles(files: fs, ..) = files
-  fs.find(|e| path_of(e) == path).map(|(_, text)| text)
+fn add_dirs(files: TestFiles, path: String) -> TestFiles {
+  dirs = [path, ..ancestors(path)].fold(from: files.directories, f: insert_dir)
+  TestFiles(directories: dirs, ..files)
 }
 
-fn path_of(entry: (String, String)) -> String {
-  (path, _) = entry
-  path
-}
-
-## Every path in `files` and `directories`, with all its ancestors.
-fn all_paths(files: TestFiles) -> List[String] {
-  TestFiles(files: fs, directories:) = files
-  fs.map(path_of).append(directories).map(lineage).flatten()
+fn insert_dir(dirs: Set[String], path: String) -> Set[String] {
+  if path == "/" { dirs } else { dirs.insert(path) }
 }
 
 fn is_dir(files: TestFiles, path: String) -> Bool {
-  TestFiles(files: fs, directories:) = files
-  (
-    path == "/"
-      || directories.any(|d| d == path)
-      || all_paths(files).any(|p| Path.parent(p) == Some(path))
-  )
+  path == "/" || files.directories.contains(path)
 }
 
-## Whether a file is at one of the ancestors of `path`.
 fn has_file_ancestor(files: TestFiles, path: String) -> Bool {
-  ancestors(path).any(|a| file_text(files, a).is_some())
+  ancestors(path).any(|a| files.files.contains(a))
 }
 
-## The names of the entries directly in `dir`, in name order without duplicates.
+fn entries(files: TestFiles) -> List[String] {
+  paths(files).append(files.directories.to_list())
+}
+
 fn children(files: TestFiles, dir: String) -> List[String] {
-  paths = all_paths(files).filter(|p| Path.parent(p) == Some(dir))
-  paths.fold(from: [], f: |names, p| {
-    Path.file_name(p) match {
-      Some(name) -> insert(names, name)
-      None       -> names
-    }
-  })
-}
-
-## `path` and its ancestors.
-fn lineage(path: String) -> List[String] {
-  [path, ..ancestors(path)]
+  Set.from_list(
+    entries(files).filter_map(|path| {
+      if Path.parent(path) == Some(dir) { Path.file_name(path) } else { None }
+    }),
+  ).to_list()
 }
 
 ## The ancestors of `path`, nearest first.
@@ -433,15 +570,5 @@ fn ancestors_onto(path: String, acc: List[String]) -> List[String] {
   Path.parent(path) match {
     Some(p) -> ancestors_onto(p, [p, ..acc])
     None    -> acc
-  }
-}
-
-## Inserts `x` into the sorted `xs`, unless it is already there.
-fn insert(xs: List[String], x: String) -> List[String] {
-  if xs.any(|y| y == x) {
-    xs
-  } else {
-    (before, after) = xs.partition(|y| y < x)
-    [before, [x], after].flatten()
   }
 }

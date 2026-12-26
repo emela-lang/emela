@@ -12,10 +12,9 @@ import Std.State.{State}
 fn main() {}
 
 fn start() -> TestFiles {
-  TestFiles(
-    files: [("docs/a.txt", "a"), ("docs/sub/b.txt", "b"), ("top.txt", "top")],
-    directories: ["empty"],
-  )
+  FileSystem.test_files(
+    [("docs/a.txt", "a"), ("docs/sub/b.txt", "b"), ("top.txt", "top")],
+  ).add_directory("empty")
 }
 
 ## Runs `body` with TestFileSystem over `start()`.
@@ -57,20 +56,23 @@ fn read_errors() {
 
 @test
 fn writes_and_overwrites_in_path_order() {
-  (_, TestFiles(files:, ..)) = on_files(|| {
+  (_, files) = on_files(|| {
     fs = use FileSystem
     fs.write_text("docs/new.txt", "n")
     fs.write_text("top.txt", "replaced")
     fs.write_text("empty/e.txt", "e")
   })
+  assert files.paths() == ["docs/a.txt", "docs/new.txt", "docs/sub/b.txt", "empty/e.txt", "top.txt"]
   assert files
-    == [
-      ("docs/a.txt", "a"),
-      ("docs/new.txt", "n"),
-      ("docs/sub/b.txt", "b"),
-      ("empty/e.txt", "e"),
-      ("top.txt", "replaced"),
-    ]
+    == FileSystem.test_files(
+      [
+        ("docs/a.txt", "a"),
+        ("docs/new.txt", "n"),
+        ("docs/sub/b.txt", "b"),
+        ("empty/e.txt", "e"),
+        ("top.txt", "replaced"),
+      ],
+    )
 }
 
 @test
@@ -145,7 +147,7 @@ fn list_errors() {
 
 @test
 fn creates_directories_with_parents() {
-  ((r, listed), TestFiles(directories:, ..)) = on_files(|| {
+  ((r, listed), files) = on_files(|| {
     fs = use FileSystem
     fs.create_directory("x/y/z")
     fs.create_directory("x/y")
@@ -154,7 +156,7 @@ fn creates_directories_with_parents() {
   })
   assert r
   assert listed == ["y"]
-  assert directories == ["empty", "x", "x/y", "x/y/z"]
+  assert files == start().add_directory("x/y/z")
 }
 
 @test
@@ -168,7 +170,7 @@ fn create_errors() {
 
 @test
 fn removes_files_and_empty_directories() {
-  ((before, after), TestFiles(files:, directories:)) = on_files(|| {
+  ((before, after), files) = on_files(|| {
     fs = use FileSystem
     fs.remove("docs/sub/b.txt")
     before = fs.is_directory("docs/sub")
@@ -178,8 +180,7 @@ fn removes_files_and_empty_directories() {
   })
   assert before
   assert after == ["a.txt"]
-  assert files == [("docs/a.txt", "a"), ("top.txt", "top")]
-  assert directories == ["docs"]
+  assert files == FileSystem.test_files([("docs/a.txt", "a"), ("top.txt", "top")])
 }
 
 @test
@@ -193,7 +194,7 @@ fn remove_errors() {
 
 @test
 fn absolute_paths_have_the_root() {
-  (r, _) = State.run(TestFiles(files: [("/tmp/a.txt", "a")], directories: []), || {
+  (r, _) = State.run(FileSystem.test_files([("/tmp/a.txt", "a")]), || {
     with TestFileSystem {
       fs = use FileSystem
       (fs.is_directory("/"), fs.list_directory("/"), fs.list_directory("/tmp"))

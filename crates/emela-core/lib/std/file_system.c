@@ -2,7 +2,7 @@
  * file_system.emel), the counterpart of file_system.mjs.
  *
  * The operations are `suspend fn`s (`[ext.c-host]`). They do their work synchronously inside the
- * host function with POSIX calls and complete the task at once, so a slow disk stops every
+ * host function with POSIX calls, so a slow disk stops every
  * fiber for the time of the call (moving the work to a thread is left for later).
  *
  * Like file_system.mjs, an operation gives an outcome instead of failing: its error is "" on
@@ -33,6 +33,7 @@ typedef struct emela_fs_outcome {
   const char *error;
   char *message;
   char *text;
+  size_t len; /* The payload may contain zero bytes. */
   size_t count;
   char **names;
 } emela_fs_outcome;
@@ -88,6 +89,18 @@ static const char *emela_fs_code(int e) {
       return "ENAMETOOLONG";
     case EIO:
       return "EIO";
+    case EFBIG:
+      return "EFBIG";
+    case EOVERFLOW:
+      return "EOVERFLOW";
+    case ESPIPE:
+      return "ESPIPE";
+#ifdef EDQUOT
+    case EDQUOT:
+      return "EDQUOT";
+#endif
+    case EBADF:
+      return "EBADF";
     case ENOSPC:
       return "ENOSPC";
     case EROFS:
@@ -162,7 +175,11 @@ static bool emela_fs_utf8(const unsigned char *s, size_t n) {
 
 static void emela_fs_complete(em_task *task, emela_fs_outcome *o) { em_complete_handle(task, o); }
 
-void emela_fs_read_text(const char *path, em_task *task) {
+static emela_fs_outcome *emela_fs_too_large(void) {
+  return emela_fs_failed("FileSystemFailure", emela_fs_strdup("the file exceeds 2147483647 bytes"));
+}
+
+static void emela_fs_read(const char *path, bool binary, em_task *task) {
   static const emela_fs_code_map codes[] = {{EISDIR, "IsADirectory"}};
   int fd = open(path, O_RDONLY);
   if (fd < 0) {
@@ -170,10 +187,26 @@ void emela_fs_read_text(const char *path, em_task *task) {
     return;
   }
   size_t cap = 4096, len = 0;
+  /* Reserve one byte past the reported length for the EOF probe. A file can grow or
+   * shrink during the read, and some files with data report a size of zero. */
+  struct stat st;
+  if (binary && fstat(fd, &st) == 0) {
+    if (S_ISDIR(st.st_mode)) {
+      close(fd);
+      emela_fs_complete(task, emela_fs_classify(EISDIR, "read", path, codes, 1));
+      return;
+    }
+    if (st.st_size > INT32_MAX) {
+      close(fd);
+      emela_fs_complete(task, emela_fs_too_large());
+      return;
+    }
+    if (st.st_size > 0) cap = (size_t)st.st_size + 1;
+  }
   char *buf = emela_fs_alloc(cap + 1);
   for (;;) {
     if (len == cap) {
-      cap *= 2;
+      cap = binary && cap > INT32_MAX / 2 ? (size_t)INT32_MAX + 1 : cap * 2;
       char *bigger = realloc(buf, cap + 1);
       if (bigger == NULL) {
         fputs("emela: out of memory\n", stderr);
@@ -181,7 +214,8 @@ void emela_fs_read_text(const char *path, em_task *task) {
       }
       buf = bigger;
     }
-    ssize_t got = read(fd, buf + len, cap - len);
+    size_t remaining = cap - len;
+    ssize_t got = read(fd, buf + len, remaining > INT32_MAX ? INT32_MAX : remaining);
     if (got < 0) {
       if (errno == EINTR) continue;
       int e = errno;
@@ -192,15 +226,21 @@ void emela_fs_read_text(const char *path, em_task *task) {
     }
     if (got == 0) break;
     len += (size_t)got;
+    if (binary && len > INT32_MAX) {
+      close(fd);
+      free(buf);
+      emela_fs_complete(task, emela_fs_too_large());
+      return;
+    }
   }
   close(fd);
   buf[len] = '\0';
-  if (!emela_fs_utf8((const unsigned char *)buf, len)) {
+  if (!binary && !emela_fs_utf8((const unsigned char *)buf, len)) {
     free(buf);
     emela_fs_complete(task, emela_fs_failed("InvalidText", emela_fs_strdup("")));
     return;
   }
-  if (memchr(buf, '\0', len) != NULL) {
+  if (!binary && memchr(buf, '\0', len) != NULL) {
     /* A C string cannot carry U+0000 across the host boundary (`[ext.boundary]`). */
     free(buf);
     size_t n = strlen(path) + 64;
@@ -211,41 +251,74 @@ void emela_fs_read_text(const char *path, em_task *task) {
   }
   emela_fs_outcome *o = emela_fs_ok();
   o->text = buf;
+  o->len = len;
   emela_fs_complete(task, o);
 }
 
-static void emela_fs_write(const char *path, const char *text, int flags, em_task *task) {
+void emela_fs_read_text(const char *path, em_task *task) { emela_fs_read(path, false, task); }
+
+void emela_fs_read_bytes(const char *path, em_task *task) { emela_fs_read(path, true, task); }
+
+static emela_fs_outcome *emela_fs_write(const char *path, const uint8_t *data, size_t len, int flags) {
   static const emela_fs_code_map codes[] = {{EISDIR, "IsADirectory"}};
   int fd = open(path, O_WRONLY | O_CREAT | flags, 0666);
-  if (fd < 0) {
-    emela_fs_complete(task, emela_fs_classify(errno, "open", path, codes, 1));
-    return;
-  }
-  size_t len = strlen(text), done = 0;
+  if (fd < 0) return emela_fs_classify(errno, "open", path, codes, 1);
+  size_t done = 0;
   while (done < len) {
-    ssize_t n = write(fd, text + done, len - done);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      int e = errno;
+    ssize_t n = write(fd, data + done, len - done);
+    if (n <= 0) {
+      if (n < 0 && errno == EINTR) continue;
+      int e = n == 0 ? EIO : errno;
       close(fd);
-      emela_fs_complete(task, emela_fs_classify(e, "write", path, codes, 1));
-      return;
+      return emela_fs_classify(e, "write", path, codes, 1);
     }
     done += (size_t)n;
   }
-  if (close(fd) != 0) {
-    emela_fs_complete(task, emela_fs_classify(errno, "close", path, codes, 1));
-    return;
-  }
-  emela_fs_complete(task, emela_fs_ok());
+  if (close(fd) != 0) return emela_fs_classify(errno, "close", path, codes, 1);
+  return emela_fs_ok();
 }
 
 void emela_fs_write_text(const char *path, const char *text, em_task *task) {
-  emela_fs_write(path, text, O_TRUNC, task);
+  emela_fs_complete(task, emela_fs_write(path, (const uint8_t *)text, strlen(text), O_TRUNC));
 }
 
 void emela_fs_append_text(const char *path, const char *text, em_task *task) {
-  emela_fs_write(path, text, O_APPEND, task);
+  emela_fs_complete(task, emela_fs_write(path, (const uint8_t *)text, strlen(text), O_APPEND));
+}
+
+void emela_fs_outcome_release(void *o);
+
+static void emela_fs_written(em_task *task, void *outcome) {
+  em_complete_handle(task, outcome);
+}
+
+static void emela_fs_abandoned(em_task *task, void *outcome) {
+  emela_fs_outcome_release(outcome);
+  em_complete_handle(task, NULL);
+}
+
+/* The runtime keeps a completed task's arguments until its event loop runs. Let it release
+ * the bytes roughly once per MiB, including when the write failed. All I/O is already done. */
+static void emela_fs_write_data(const char *path, const uint8_t *data, size_t len, int flags,
+                                em_task *task) {
+  static size_t pending;
+  emela_fs_outcome *o = emela_fs_write(path, data, len, flags);
+  pending += len;
+  if (pending < 1024 * 1024) {
+    emela_fs_complete(task, o);
+    return;
+  }
+  pending = 0;
+  em_after(0, task, emela_fs_written, o);
+  em_on_cancel(task, emela_fs_abandoned, o);
+}
+
+void emela_fs_write_bytes(const char *path, const uint8_t *data, size_t len, em_task *task) {
+  emela_fs_write_data(path, data, len, O_TRUNC, task);
+}
+
+void emela_fs_append_bytes(const char *path, const uint8_t *data, size_t len, em_task *task) {
+  emela_fs_write_data(path, data, len, O_APPEND, task);
 }
 
 /* False on any error, including a permission error. */
@@ -370,6 +443,15 @@ char *emela_fs_outcome_message(void *o) {
 char *emela_fs_outcome_text(void *o) {
   const char *t = ((emela_fs_outcome *)o)->text;
   return emela_fs_strdup(t != NULL ? t : "");
+}
+
+/* The runtime copies and frees the returned buffer. The outcome no longer owns it. */
+em_bytes emela_fs_take_bytes(void *o) {
+  emela_fs_outcome *out = o;
+  em_bytes bytes = {(uint8_t *)out->text, out->len};
+  out->text = NULL;
+  out->len = 0;
+  return bytes;
 }
 
 int32_t emela_fs_outcome_name_count(void *o) { return (int32_t)((emela_fs_outcome *)o)->count; }
