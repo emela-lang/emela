@@ -33,14 +33,14 @@ capabilities: tasks
 ## start
 
 ```emela
-fn(fn() -> Int fails {} uses { Tasks[{}, {}] }) -> Task[Int] uses { tasks }
+fn(fn() -> Int fails {} uses {}) -> Task[Int] uses { tasks }
 capabilities: tasks
 ```
 
 ---
 
 Starts `f` as a task. The task starts running the next time the starting task suspends. `f`
-may use the capability itself, to start and to join siblings.
+cannot use the capability itself: the body starts and joins the tasks.
 
 ## join
 

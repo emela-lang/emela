@@ -935,6 +935,7 @@ console.log("ended");
 const FOLLOW_UP: &str = r##"import Std.Http
 import Std.Http.Request.{Request}
 import Std.Http.Response.{Response}
+import Std.Task
 import Std.Task.{Spawn}
 import Std.Console.{Console, SystemConsole}
 
@@ -950,14 +951,16 @@ pub fn app(request: Request) -> Response uses { Spawn[{}, { Async, Io }] } {
   spawn <- Spawn
   spawn.start(|| {
     say("audit runs after the response")
-    spawn.start(|| say("follow-up started by audit"))
+    with bg = Task.Background(on_failure: |_| ()) {
+      bg.start(|| say("follow-up started by audit"))
+    }
   })
   Response.new(200, "ok")
 }
 "##;
 
-/// A task started with Spawn starts a further task after the fn has returned, and the release of
-/// the background of the launch waits for it too: a background does not close
+/// A task started with Spawn cannot start a further task with it, but it opens a background of its
+/// own after the fn has returned, and the launch waits for the task started there too
 /// (`[lib.http-service]`, `[task.background]`).
 #[test]
 fn a_spawned_task_starts_a_follow_up_after_the_response() {

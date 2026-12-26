@@ -731,19 +731,21 @@ fn main() {
   start = Instant.from_unix_milliseconds(Int64.from_int(0))
   State.run(start, || {
     with TestClock {
-      v = with tasks = Tasks {
-        t = tasks.start(|| {
+      v = with outer = Tasks {
+        t = outer.start(|| {
           (use Clock).sleep(10)
           5
         })
-        h = tasks.start(|| {
-          n = t.join()
-          dbg("child got #{n}")
-          n
-        })
-        t.join()
-        dbg("body returns")
-        1
+        with tasks = Tasks {
+          h = tasks.start(|| {
+            n = t.join()
+            dbg("child got #{n}")
+            n
+          })
+          t.join()
+          dbg("body returns")
+          1
+        }
       }
       dbg("scope #{v}")
     }
