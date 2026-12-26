@@ -5,7 +5,7 @@ A test is a function with `@test`, and checks are written with `assert`. Replaci
 ```emel
 @test
 fn greet_returns_user() {
-  with AppTest {
+  with AppTest() {
     user = greet(1)
     assert user.name == "alice"
   }
@@ -13,7 +13,7 @@ fn greet_returns_user() {
 
 @test
 fn greet_fails_for_unknown_id() {
-  with AppTest {
+  with AppTest() {
     result = Some(greet(999)) escape { NotFound(_) -> None }
     assert result == None
   }
