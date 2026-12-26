@@ -8,7 +8,7 @@
 use emela_resolve::ModuleId;
 use emela_resolve::hir::{DefId, DefKind, ExprKind, Item, LocalId, PatKind, RefTarget, Res, Span};
 use emela_syntax::ast::{self, AstNode};
-use emela_syntax::{SyntaxKind, SyntaxNode, SyntaxToken};
+use emela_syntax::{SyntaxFeatures, SyntaxKind, SyntaxNode, SyntaxToken};
 use emela_types::Ty;
 use line_index::{TextRange, TextSize};
 
@@ -269,7 +269,7 @@ fn is_self_keyword(analysis: &Analysis, span: Span) -> bool {
                 .text()
                 .get(std::ops::Range::<usize>::from(span.range))
         })
-        .and_then(lex_one)
+        .and_then(|text| lex_one(text, SyntaxFeatures::default()))
         == Some(SyntaxKind::SELF_TYPE_KW)
 }
 
@@ -315,7 +315,13 @@ pub(crate) fn rename(
     if at_self {
         return Err(RenameError::NotRenamable);
     }
-    if lex_one(new_name) != Some(kind) {
+    // The new name has to be a name in every module that would write it: a feature of a module
+    // may reserve the word there.
+    let is_name = occurrences(program, symbol, true).into_iter().all(|span| {
+        let features = analysis.modules.syntax_features(span.module);
+        lex_one(new_name, features) == Some(kind)
+    });
+    if !is_name {
         let class = match kind {
             SyntaxKind::TYPE_NAME => "type name",
             SyntaxKind::UPPER_NAME => "uppercase name",
@@ -365,7 +371,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
         return None;
     }
     let text = analysis.sources[file].text();
-    let kind = lex_one(text.get(std::ops::Range::<usize>::from(span.range))?)?;
+    let name = text.get(std::ops::Range::<usize>::from(span.range))?;
+    let kind = lex_one(name, analysis.modules.syntax_features(span.module))?;
     matches!(
         kind,
         SyntaxKind::LOWER_NAME | SyntaxKind::TYPE_NAME | SyntaxKind::UPPER_NAME
@@ -374,8 +381,8 @@ fn renamable(program: &TypedProgram, analysis: &Analysis, symbol: Symbol) -> Opt
 }
 
 /// The kind of the token, if the text is exactly one token.
-fn lex_one(text: &str) -> Option<SyntaxKind> {
-    let lexed = emela_syntax::lex(text);
+fn lex_one(text: &str, features: SyntaxFeatures) -> Option<SyntaxKind> {
+    let lexed = emela_syntax::lex_with(text, features);
     if !lexed.diagnostics.is_empty() {
         return None;
     }

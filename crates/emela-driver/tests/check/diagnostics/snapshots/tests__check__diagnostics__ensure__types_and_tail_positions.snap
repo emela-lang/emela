@@ -1,0 +1,39 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/ensure.rs
+expression: "rendered(ENABLED,\nr#\"fn types(n: Int) -> String {\n  ensure n instead { \"a\" }\n  ensure m = n where m instead { \"b\" }\n  ensure m > 0 instead { m }\n  \"c\"\n}\n\nfn main() {\n  loop go(i: 0) -> Option[Int] {\n    ensure i < 9 instead { Some(i) }\n    ensure Some(j) = go(i + 1) instead { go(i + 2) }\n    go(j)\n  }\n  ()\n}\n\"#)"
+---
+error[E3111]: call to `go` is not in tail position
+    ╭─[ src/main.emel:11:22 ]
+    │
+ 11 │     ensure Some(j) = go(i + 1) instead { go(i + 2) }
+    │     ─────────────────────┬──┬───────────────────────  
+    │                          ╰──────────────────────────── 
+    │                             │                         
+    │                             ╰───────────────────────── its result is used here
+────╯
+
+error[E3001]: type mismatch: expected `Bool`, found `Int`
+   ╭─[ src/main.emel:2:10 ]
+   │
+ 2 │   ensure n instead { "a" }
+   │          ┬  
+   │          ╰── 
+───╯
+
+error[E3001]: type mismatch: expected `Bool`, found `Int`
+   ╭─[ src/main.emel:3:22 ]
+   │
+ 3 │   ensure m = n where m instead { "b" }
+   │                      ┬  
+   │                      ╰── 
+───╯
+
+error[E3001]: type mismatch: expected `String`, found `Int`
+   ╭─[ src/main.emel:4:26 ]
+   │
+ 4 │   ensure m > 0 instead { m }
+   │                          ┬  
+   │                          ╰── 
+───╯
+
+4 errors

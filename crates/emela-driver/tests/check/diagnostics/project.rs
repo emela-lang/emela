@@ -8,6 +8,7 @@ use emela_driver::{
     MemoryFiles, ParseOnly, Parsed, Resolve, SourceDb, SourceFile, Span, Typecheck, check, render,
 };
 use emela_resolve::{Import, ModuleId, ModuleName};
+use emela_syntax::SyntaxFeatures;
 use emela_types::{InferCtx, Prim, Ty, TyCons};
 use line_index::{TextRange, TextSize};
 
@@ -62,9 +63,15 @@ struct ImportLines {
 impl Frontend for ImportLines {
     type Program = Vec<ModuleId>;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
         // Lexer diagnostics are the frontend's job.
-        let mut parsed = LexOnly.parse(module, file, source);
+        let mut parsed = LexOnly.parse(module, file, source, features);
         let mut offset = 0;
         for line in source.text().split_inclusive('\n') {
             if let Some(path) = line.trim_end().strip_prefix("import ") {

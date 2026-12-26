@@ -1,0 +1,56 @@
+---
+source: crates/emela-types/tests/ensure.rs
+expression: "render_bodies(r##\"\n# experimental: ensure\ntype User(id: Int, name: String)\n\nenum Both {\n  Both(Int, Int)\n}\n\nfn always(u: User, p: (Int, Int)) -> Int {\n  ensure n = 1 instead { 0 }\n  ensure (a, _) = p instead {\n    0\n  }\n  ensure User(id:, ..) = u instead { 0 }\n  ensure _ = p instead { 0 }\n  n + a + id\n}\n\nfn sometimes(p: (Int, Option[Int])) -> Int {\n  ensure n = 1 where n > 0 instead { 0 }\n  ensure (a, Some(b)) = p instead { 0 }\n  ensure (_, _) = p where True instead { 0 }\n  p match {\n    (c, _) -> n + a + b + c\n    _ -> 0\n  }\n}\n\nfn with_an_error(o: Option[Int], p: (Int, Int), u: User) -> Int {\n  ensure Sme(a) = o instead { 0 }\n  ensure Some(b, c) = o instead { 0 }\n  ensure (d, \"x\", e) = p instead { 0 }\n  ensure User(name: 1, id:) = u instead { 0 }\n  a + b + c + d + e + id\n}\n\nfn fields(u: User, b: Both) -> Int {\n  ensure User(id: a) = u instead { 0 }\n  ensure (User(id: c), d) = (u, 1) instead { 0 }\n  ensure User(id: e, id: f, ..) = u instead { 0 }\n  ensure User = u instead { 0 }\n  ensure Both(g) = b instead { 0 }\n  ensure Both(h, i, j) = b instead { 0 }\n  ensure Both(k, ..) = b instead { 0 }\n  a + c + d + e + f + g + h + i + j + k\n}\n\"##)"
+---
+always: fn(User, (Int, Int)) -> Int
+  u: User
+  p: (Int, Int)
+  n: Int
+  a: Int
+  id: Int
+sometimes: fn((Int, Option[Int])) -> Int
+  p: (Int, Option[Int])
+  n: Int
+  a: Int
+  b: Int
+  c: Int
+with_an_error: fn(Option[Int], (Int, Int), User) -> Int
+  o: Option[Int]
+  p: (Int, Int)
+  u: User
+  b: Int
+  c: {unknown}
+  d: {unknown}
+  e: {unknown}
+  id: Int
+fields: fn(User, Both) -> Int
+  u: User
+  b: Both
+  a: Int
+  c: Int
+  d: Int
+  e: Int
+  f: {unknown}
+  g: Int
+  h: Int
+  i: Int
+  j: {unknown}
+  k: Int
+resolve: undefined constructor `Sme` (did you mean `Some`?)
+`instead { 0 }` warning: unreachable instead block
+`instead {
+    0
+  }` warning: unreachable instead block
+`instead { 0 }` warning: unreachable instead block
+`instead { 0 }` warning: unreachable instead block
+`_` warning: unreachable match arm
+`Some(b, c)` pattern `Some` has 1 fields, found 2
+`(d, "x", e)` mismatch: expected `(Int, Int)`, found `(?1, ?2, ?3)`
+`1` mismatch: expected `String`, found `Int`
+`User(id: a)` pattern `User` does not mention name
+`User(id: c)` pattern `User` does not mention name
+`id` DuplicateArg { label: "id" }
+`User` pattern `User` does not mention id, name
+`Both(g)` pattern `Both` has 2 fields, found 1
+`Both(h, i, j)` pattern `Both` has 2 fields, found 3
+`instead { 0 }` warning: unreachable instead block

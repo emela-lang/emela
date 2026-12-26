@@ -1,0 +1,17 @@
+---
+source: crates/emela-fmt/tests/format.rs
+expression: "check(&name, &src, 100)"
+input_file: crates/emela-fmt/test_data/ensure_names.emel
+---
+# Until 0.30, `ensure` and `instead` are names in a module that does not enable the feature
+# `ensure` ([kw.future]). The formatter is not told which features are enabled: a file that has no
+# syntax error with these words as names is formatted as such.
+fn ensure(instead: Bool) -> Bool { instead }
+
+fn close(instead: Bool) -> Int {
+  ensure(instead)
+  ensure = instead
+  ensure == if instead { True } else { False }
+  ensure
+  instead
+}

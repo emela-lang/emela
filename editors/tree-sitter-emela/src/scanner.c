@@ -61,8 +61,8 @@ static void skip_trivia(TSLexer *lexer) {
   }
 }
 
-// Reads a name of at most `size - 1` characters into `buffer`. A longer name is cut off, which
-// is enough to compare it with the keywords below.
+// Reads a name of at most `size - 1` characters into `buffer`. A longer name is cut off, so the
+// buffer has to hold one character more than the longest keyword that it is compared with.
 static void read_name(TSLexer *lexer, char *buffer, size_t size) {
   size_t length = 0;
   while (is_name_char(lexer->lookahead)) {
@@ -120,13 +120,19 @@ static bool continues_line(TSLexer *lexer, const bool *valid_symbols) {
   }
   if (!(c >= 'a' && c <= 'z')) return false;
 
-  char name[8];
+  char name[sizeof "instead" + 1];
   read_name(lexer, name, sizeof name);
   // Rule 1 and rule 3.
   if (equals(name, "else") || equals(name, "escape")) return true;
   // Rule 1: a postfix `match` is always followed by `{`.
   if (equals(name, "match")) {
     skip_trivia(lexer);
+    return lexer->lookahead == '{';
+  }
+  // Rule 3: the `instead` of an ensure statement is followed on the same line by its block. Any
+  // other `instead` is a name of a module without the feature `ensure`.
+  if (equals(name, "instead")) {
+    while (is_blank(lexer->lookahead)) advance(lexer);
     return lexer->lookahead == '{';
   }
   // Rule 4: `fails` or `uses` followed on the same line by a type name, an uppercase name or

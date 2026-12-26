@@ -62,7 +62,7 @@ pub fn resolve_files<'s>(
     let mut trees = ArenaMap::default();
     let mut import_lists = ArenaMap::default();
     for (id, text) in texts.iter() {
-        let parse = emela_syntax::parse(text);
+        let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
         assert!(parse.diagnostics().is_empty(), "{:?}", parse.diagnostics());
         import_lists.insert(id, imports(&parse.tree()));
         trees.insert(id, parse.tree());

@@ -28,6 +28,7 @@ pub(super) fn mark_continuations(src: &str, tokens: &mut [Token]) {
                 let next = next_significant(tokens, i).copied();
                 let continues = next.is_some_and(|t| starts_continuation(t.kind))
                     || postfix_match_follows(tokens, i)
+                    || instead_block_follows(src, tokens, i)
                     || starts_clause(src, tokens, i)
                     || (error_set == ErrorSet::AfterItem && next.is_some_and(|t| t.kind == PIPE));
                 if continues {
@@ -90,6 +91,22 @@ fn postfix_match_follows(tokens: &[Token], i: usize) -> bool {
         && rest.next().is_some_and(|t| t.kind == SyntaxKind::L_BRACE)
 }
 
+/// Rule 3 of `[lex.continuation]` for `instead` without the feature `ensure`, where it is a name:
+/// a line starting with `instead {` continues the previous one, so that an ensure statement
+/// written there is read as one (E1109, `[diag.list]`). A statement never starts with a name
+/// followed by `{` on its line, so this changes no program without a syntax error.
+fn instead_block_follows(src: &str, tokens: &[Token], i: usize) -> bool {
+    use SyntaxKind::*;
+    let mut rest = tokens[i + 1..]
+        .iter()
+        .skip_while(|t| t.kind.is_trivia() || t.kind == NEWLINE);
+    rest.next()
+        .is_some_and(|t| t.kind == LOWER_NAME && &src[t.range] == "instead")
+        && rest
+            .find(|t| !t.kind.is_trivia())
+            .is_some_and(|t| t.kind == L_BRACE)
+}
+
 /// Rule 4 of spec 2.5: a line starting with `fails` or `uses` followed, on that line, by a type
 /// name, an uppercase name or `{` continues the previous one. Both are contextual words, lexed as
 /// lower names. As identifiers they are never followed by a name or `{`, so this holds anywhere.
@@ -134,6 +151,7 @@ fn starts_continuation(kind: SyntaxKind) -> bool {
             | DOT
             | ESCAPE_KW
             | ELSE_KW
+            | INSTEAD_KW
             | THIN_ARROW
     )
 }
@@ -141,11 +159,15 @@ fn starts_continuation(kind: SyntaxKind) -> bool {
 #[cfg(test)]
 mod tests {
     use crate::SyntaxKind::{self, *};
-    use crate::lex;
+    use crate::{SyntaxFeatures, lex_with};
 
     /// Only the kinds of the newlines, in order.
     fn newlines(src: &str) -> Vec<SyntaxKind> {
-        lex(src)
+        newlines_with(src, SyntaxFeatures::default())
+    }
+
+    fn newlines_with(src: &str, features: SyntaxFeatures) -> Vec<SyntaxKind> {
+        lex_with(src, features)
             .tokens
             .iter()
             .map(|t| t.kind)
@@ -225,6 +247,34 @@ mod tests {
             newlines("if ok {\na\n}\nelse {\nb\n}"),
             [NEWLINE, NEWLINE, NEWLINE_CONT, NEWLINE, NEWLINE]
         );
+    }
+
+    /// Rule 3 of `[lex.continuation]`. With the feature `ensure`, `instead` is a reserved word that
+    /// never starts a statement.
+    #[test]
+    fn 行頭の_instead_は続き() {
+        let newlines = |src: &str| newlines_with(src, SyntaxFeatures { ensure: true });
+        assert_eq!(newlines("ensure a\ninstead { b }"), [NEWLINE_CONT]);
+        assert_eq!(
+            newlines("ensure a # c\n  # d\n  instead\n{ b }"),
+            [NEWLINE_CONT, NEWLINE_CONT, NEWLINE]
+        );
+        // `ensure` starts a statement, and `where` does not continue the previous line.
+        assert_eq!(
+            newlines("a\nensure P = v\nwhere g instead { b }"),
+            [NEWLINE; 2]
+        );
+    }
+
+    /// Without the feature, `instead` is a name. A name is never followed by `{` on its line at
+    /// the start of a statement, so only that continues the previous line.
+    #[test]
+    fn 名前としての_instead_で始まる行は新しい文() {
+        assert_eq!(newlines("ensure a\ninstead { b }"), [NEWLINE_CONT]);
+        assert_eq!(newlines("a\ninstead"), [NEWLINE]);
+        assert_eq!(newlines("a\ninstead = 1"), [NEWLINE]);
+        assert_eq!(newlines("a\ninstead\n{ b }"), [NEWLINE; 2]);
+        assert_eq!(newlines("a\ninstead(b)"), [NEWLINE]);
     }
 
     #[test]

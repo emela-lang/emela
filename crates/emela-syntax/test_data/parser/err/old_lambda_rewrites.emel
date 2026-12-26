@@ -9,6 +9,13 @@ fn params() {
   }
 }
 
+# A statement that is not an expression is kept in the block.
+fn statements() {
+  i = fn(x) { l <- Logger }
+  j = fn(x) { fn k() -> Int { 1 } }
+  m = fn(x) { ensure x instead { 0 } }
+}
+
 fn operands() {
   e = fn(x) { x } + 1
   g = -fn(x) { x }

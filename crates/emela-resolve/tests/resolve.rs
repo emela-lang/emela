@@ -82,7 +82,7 @@ fn run_impl(files: &[(&str, &str)], core: &[(&str, &str)], deprecated: bool) -> 
     for (id, data) in modules.iter() {
         let path = data.file.to_str().unwrap();
         let text = text_of(&data.file);
-        let parse = emela_syntax::parse(text);
+        let parse = emela_syntax::parse_with(text, modules.syntax_features(id));
         assert!(
             parse.diagnostics().is_empty(),
             "{path}: {:?}",
@@ -2394,6 +2394,102 @@ fn f[E](o: Option[Int], g: fn() -> Int fails Boom) {
         ),
         ("off.emel", "fn h(o: Option[Int]) {\n  { o! }?\n}\n"),
     ]));
+}
+
+/// Experimental `ensure` (`[fn.ensure]`): an ensure statement and its rest are an if (the Bool
+/// form) or a match with a `_` arm (the pattern form), as the last statement of the block, and
+/// several of them nest. The names of the pattern are visible in the guard and in the rest, and
+/// hide the same names there; the value and the instead block see the names from before. The rest
+/// is in tail position when the block is (`[fn.loop]`).
+#[test]
+fn ensure_statements() {
+    insta::assert_snapshot!(run(&[(
+        "main.emel",
+        r#"# experimental: ensure
+const MAX = 9
+
+fn bool_form(n: Int) -> Int {
+  before = n
+  ensure n > 0 instead { before }
+  after = before
+  after
+}
+
+fn pattern_form(x: Option[Int]) -> Int {
+  ensure Some(x) = x where x > 0 instead {
+    y = x
+    0
+  }
+  ensure (a, _) = (x, x) instead { x }
+  a + x
+}
+
+fn nested(x: Int, y: Int) -> Int {
+  ensure x > 0 instead {
+    ensure y > 0 instead { 0 }
+    y
+  }
+  ensure MAX = x instead { 1 }
+  y
+}
+
+fn count(xs: List[Int], n: Int) -> Int {
+  loop go(i: 0) {
+    ensure i < n instead { i }
+    ensure [x, ..] = xs instead { go(i + 1) }
+    go(i + x)
+  }
+}
+
+fn declarations(n: Int) -> Int {
+  fn twice(k: Int) -> Int { k * 2 }
+  ensure n > 0 instead { twice(n) }
+  fn thrice(k: Int) -> Int { twice(k) + k }
+  thrice(n)
+}
+"#,
+    )]));
+}
+
+/// Names that an ensure statement does not bring into scope (`[fn.ensure]`): those of the pattern
+/// in the value and in the instead block, those of the rest in the instead block, and any name of
+/// an inner block after that block. A name bound twice in the pattern is E2109, as in every pattern.
+#[test]
+fn ensure_scope_errors() {
+    insta::assert_snapshot!(diagnostics(&[(
+        "main.emel",
+        r#"# experimental: ensure
+fn f(o: Option[(Int, Int)], c: Bool) -> Int {
+  ensure Some((a, b)) = pair(a) instead { b }
+  ensure c instead { later }
+  later = a
+  ensure Some((d, d)) = o instead { 0 }
+  if c {
+    first = 1
+    ensure Some((inner, _)) = o instead { () }
+    second = 2
+  }
+  if c {
+    third = 3
+    ensure c instead { () }
+    fourth = 4
+  }
+  (first, inner, second, third, fourth)
+}
+
+fn pair(n: Int) -> Option[(Int, Int)] { Some((n, n)) }
+"#,
+    )]), @r"
+    error src/main.emel@98..99 `a`: undefined value `a` (did you mean `o`?)
+    error src/main.emel@111..112 `b`: undefined value `b` (did you mean `o`?)
+    error src/main.emel@136..141 `later`: undefined value `later`
+    error src/main.emel@174..175 `d`: `d` is bound twice
+    error src/main.emel@358..363 `first`: undefined value `first`
+    error src/main.emel@365..370 `inner`: undefined value `inner`
+    error src/main.emel@372..378 `second`: undefined value `second`
+    error src/main.emel@380..385 `third`: undefined value `third`
+    error src/main.emel@387..393 `fourth`: undefined value `fourth`
+    ");
 }
 
 /// A variant qualified by its enum (`[data.enum]`, `[module.resolution]`): `E.V` in an expression

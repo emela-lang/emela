@@ -1,9 +1,9 @@
 ---
 source: crates/emela-syntax/tests/parser.rs
-expression: parse(&src).debug_dump()
+expression: parse_input(&src).debug_dump()
 input_file: crates/emela-syntax/test_data/parser/err/old_lambda_rewrites.emel
 ---
-ROOT@0..470
+ROOT@0..656
   COMMENT@0..83 "# fn(...) の書き換え（E1405）: 引数の型，本体の形，括弧の要否"
   NEWLINE@83..84 "\n"
   FN_DECL@84..306
@@ -241,185 +241,308 @@ ROOT@0..470
       R_BRACE@305..306 "}"
   NEWLINE@306..307 "\n"
   NEWLINE@307..308 "\n"
-  FN_DECL@308..398
-    FN_KW@308..310 "fn"
-    WHITESPACE@310..311 " "
-    LOWER_NAME@311..319 "operands"
-    PARAM_LIST@319..321
-      L_PAREN@319..320 "("
-      R_PAREN@320..321 ")"
-    WHITESPACE@321..322 " "
-    BLOCK_EXPR@322..398
-      L_BRACE@322..323 "{"
-      NEWLINE@323..324 "\n"
-      WHITESPACE@324..326 "  "
-      BINDING@326..345
-        NAME_REF@326..327
-          LOWER_NAME@326..327 "e"
-        WHITESPACE@327..328 " "
-        EQ@328..329 "="
-        WHITESPACE@329..330 " "
-        BIN_EXPR@330..345
-          LAMBDA_EXPR@330..341
-            FN_KW@330..332 "fn"
-            PARAM_LIST@332..335
-              L_PAREN@332..333 "("
-              PARAM@333..334
-                LOWER_NAME@333..334 "x"
-              R_PAREN@334..335 ")"
-            WHITESPACE@335..336 " "
-            BLOCK_EXPR@336..341
-              L_BRACE@336..337 "{"
-              WHITESPACE@337..338 " "
-              NAME_REF@338..339
-                LOWER_NAME@338..339 "x"
-              WHITESPACE@339..340 " "
-              R_BRACE@340..341 "}"
-          WHITESPACE@341..342 " "
-          PLUS@342..343 "+"
-          WHITESPACE@343..344 " "
-          LITERAL@344..345
-            INT@344..345 "1"
-      NEWLINE@345..346 "\n"
-      WHITESPACE@346..348 "  "
-      BINDING@348..364
-        NAME_REF@348..349
-          LOWER_NAME@348..349 "g"
-        WHITESPACE@349..350 " "
-        EQ@350..351 "="
-        WHITESPACE@351..352 " "
-        PREFIX_EXPR@352..364
-          MINUS@352..353 "-"
-          LAMBDA_EXPR@353..364
-            FN_KW@353..355 "fn"
-            PARAM_LIST@355..358
-              L_PAREN@355..356 "("
-              PARAM@356..357
-                LOWER_NAME@356..357 "x"
-              R_PAREN@357..358 ")"
-            WHITESPACE@358..359 " "
-            BLOCK_EXPR@359..364
-              L_BRACE@359..360 "{"
-              WHITESPACE@360..361 " "
-              NAME_REF@361..362
-                LOWER_NAME@361..362 "x"
-              WHITESPACE@362..363 " "
-              R_BRACE@363..364 "}"
-      NEWLINE@364..365 "\n"
-      WHITESPACE@365..367 "  "
-      BINDING@367..396
-        NAME_REF@367..368
-          LOWER_NAME@367..368 "h"
-        WHITESPACE@368..369 " "
-        EQ@369..370 "="
-        WHITESPACE@370..371 " "
-        CALL_EXPR@371..396
-          FIELD_EXPR@371..379
-            PATH_EXPR@371..375
-              PATH@371..375
-                TYPE_NAME@371..375 "List"
-            DOT@375..376 "."
-            LOWER_NAME@376..379 "map"
-          ARG_LIST@379..396
-            L_PAREN@379..380 "("
-            NAME_REF@380..382
-              LOWER_NAME@380..382 "xs"
-            COMMA@382..383 ","
-            WHITESPACE@383..384 " "
-            LAMBDA_EXPR@384..395
-              FN_KW@384..386 "fn"
-              PARAM_LIST@386..389
-                L_PAREN@386..387 "("
-                PARAM@387..388
-                  LOWER_NAME@387..388 "x"
-                R_PAREN@388..389 ")"
-              WHITESPACE@389..390 " "
-              BLOCK_EXPR@390..395
-                L_BRACE@390..391 "{"
-                WHITESPACE@391..392 " "
-                NAME_REF@392..393
-                  LOWER_NAME@392..393 "x"
-                WHITESPACE@393..394 " "
-                R_BRACE@394..395 "}"
-            R_PAREN@395..396 ")"
-      NEWLINE@396..397 "\n"
-      R_BRACE@397..398 "}"
-  NEWLINE@398..399 "\n"
-  NEWLINE@399..400 "\n"
-  IMPL_DECL@400..431
-    IMPL_KW@400..404 "impl"
-    TYPE_PARAM_LIST@404..411
-      L_BRACK@404..405 "["
-      TYPE_PARAM@405..410
-        UPPER_NAME@405..406 "A"
-        COLON@406..407 ":"
-        WHITESPACE@407..408 " "
-        PATH@408..410
-          TYPE_NAME@408..410 "Eq"
-      R_BRACK@410..411 "]"
-    WHITESPACE@411..412 " "
-    IMPL_TYPE@412..424
-      PATH@412..415
-        TYPE_NAME@412..415 "Box"
-      TYPE_PARAM_LIST@415..424
-        L_BRACK@415..416 "["
-        TYPE_PARAM@416..423
-          UPPER_NAME@416..417 "A"
-          COLON@417..418 ":"
-          WHITESPACE@418..419 " "
-          PATH@419..423
-            TYPE_NAME@419..423 "Show"
-        R_BRACK@423..424 "]"
-    COLON@424..425 ":"
-    WHITESPACE@425..426 " "
-    PATH@426..428
-      TYPE_NAME@426..428 "Eq"
-    WHITESPACE@428..429 " "
-    ITEM_LIST@429..431
-      L_BRACE@429..430 "{"
-      R_BRACE@430..431 "}"
-  NEWLINE@431..432 "\n"
-  IMPL_DECL@432..469
-    IMPL_KW@432..436 "impl"
-    TYPE_PARAM_LIST@436..451
-      L_BRACK@436..437 "["
-      TYPE_PARAM@437..442
-        UPPER_NAME@437..438 "A"
-        COLON@438..439 ":"
-        WHITESPACE@439..440 " "
-        PATH@440..442
-          TYPE_NAME@440..442 "Eq"
-      COMMA@442..443 ","
-      WHITESPACE@443..444 " "
-      TYPE_PARAM@444..450
-        UPPER_NAME@444..445 "B"
-        COLON@445..446 ":"
-        WHITESPACE@446..447 " "
-        PATH@447..450
-          TYPE_NAME@447..450 "Ord"
-      R_BRACK@450..451 "]"
-    WHITESPACE@451..452 " "
-    IMPL_TYPE@452..462
-      PATH@452..456
-        TYPE_NAME@452..456 "Pair"
-      TYPE_PARAM_LIST@456..462
-        L_BRACK@456..457 "["
-        TYPE_PARAM@457..458
-          UPPER_NAME@457..458 "A"
-        COMMA@458..459 ","
-        WHITESPACE@459..460 " "
-        TYPE_PARAM@460..461
-          UPPER_NAME@460..461 "B"
-        R_BRACK@461..462 "]"
-    COLON@462..463 ":"
-    WHITESPACE@463..464 " "
-    PATH@464..466
-      TYPE_NAME@464..466 "Eq"
-    WHITESPACE@466..467 " "
-    ITEM_LIST@467..469
-      L_BRACE@467..468 "{"
-      R_BRACE@468..469 "}"
-  NEWLINE@469..470 "\n"
+  COMMENT@308..369 "# A statement that is not an expression is kept in the block."
+  NEWLINE@369..370 "\n"
+  FN_DECL@370..492
+    FN_KW@370..372 "fn"
+    WHITESPACE@372..373 " "
+    LOWER_NAME@373..383 "statements"
+    PARAM_LIST@383..385
+      L_PAREN@383..384 "("
+      R_PAREN@384..385 ")"
+    WHITESPACE@385..386 " "
+    BLOCK_EXPR@386..492
+      L_BRACE@386..387 "{"
+      NEWLINE@387..388 "\n"
+      WHITESPACE@388..390 "  "
+      BINDING@390..415
+        NAME_REF@390..391
+          LOWER_NAME@390..391 "i"
+        WHITESPACE@391..392 " "
+        EQ@392..393 "="
+        WHITESPACE@393..394 " "
+        LAMBDA_EXPR@394..415
+          FN_KW@394..396 "fn"
+          PARAM_LIST@396..399
+            L_PAREN@396..397 "("
+            PARAM@397..398
+              LOWER_NAME@397..398 "x"
+            R_PAREN@398..399 ")"
+          WHITESPACE@399..400 " "
+          BLOCK_EXPR@400..415
+            L_BRACE@400..401 "{"
+            WHITESPACE@401..402 " "
+            EFFECT_ALIAS@402..413
+              LOWER_NAME@402..403 "l"
+              WHITESPACE@403..404 " "
+              LEFT_ARROW@404..406 "<-"
+              WHITESPACE@406..407 " "
+              PATH@407..413
+                TYPE_NAME@407..413 "Logger"
+            WHITESPACE@413..414 " "
+            R_BRACE@414..415 "}"
+      NEWLINE@415..416 "\n"
+      WHITESPACE@416..418 "  "
+      BINDING@418..451
+        NAME_REF@418..419
+          LOWER_NAME@418..419 "j"
+        WHITESPACE@419..420 " "
+        EQ@420..421 "="
+        WHITESPACE@421..422 " "
+        LAMBDA_EXPR@422..451
+          FN_KW@422..424 "fn"
+          PARAM_LIST@424..427
+            L_PAREN@424..425 "("
+            PARAM@425..426
+              LOWER_NAME@425..426 "x"
+            R_PAREN@426..427 ")"
+          WHITESPACE@427..428 " "
+          BLOCK_EXPR@428..451
+            L_BRACE@428..429 "{"
+            WHITESPACE@429..430 " "
+            LOCAL_FN@430..449
+              FN_KW@430..432 "fn"
+              WHITESPACE@432..433 " "
+              LOWER_NAME@433..434 "k"
+              PARAM_LIST@434..436
+                L_PAREN@434..435 "("
+                R_PAREN@435..436 ")"
+              WHITESPACE@436..437 " "
+              RET_TYPE@437..443
+                THIN_ARROW@437..439 "->"
+                WHITESPACE@439..440 " "
+                PATH_TYPE@440..443
+                  PATH@440..443
+                    TYPE_NAME@440..443 "Int"
+              WHITESPACE@443..444 " "
+              BLOCK_EXPR@444..449
+                L_BRACE@444..445 "{"
+                WHITESPACE@445..446 " "
+                LITERAL@446..447
+                  INT@446..447 "1"
+                WHITESPACE@447..448 " "
+                R_BRACE@448..449 "}"
+            WHITESPACE@449..450 " "
+            R_BRACE@450..451 "}"
+      NEWLINE@451..452 "\n"
+      WHITESPACE@452..454 "  "
+      BINDING@454..490
+        NAME_REF@454..455
+          LOWER_NAME@454..455 "m"
+        WHITESPACE@455..456 " "
+        EQ@456..457 "="
+        WHITESPACE@457..458 " "
+        LAMBDA_EXPR@458..490
+          FN_KW@458..460 "fn"
+          PARAM_LIST@460..463
+            L_PAREN@460..461 "("
+            PARAM@461..462
+              LOWER_NAME@461..462 "x"
+            R_PAREN@462..463 ")"
+          WHITESPACE@463..464 " "
+          BLOCK_EXPR@464..490
+            L_BRACE@464..465 "{"
+            WHITESPACE@465..466 " "
+            ENSURE_STMT@466..488
+              LOWER_NAME@466..472 "ensure"
+              WHITESPACE@472..473 " "
+              NAME_REF@473..474
+                LOWER_NAME@473..474 "x"
+              WHITESPACE@474..475 " "
+              LOWER_NAME@475..482 "instead"
+              WHITESPACE@482..483 " "
+              BLOCK_EXPR@483..488
+                L_BRACE@483..484 "{"
+                WHITESPACE@484..485 " "
+                LITERAL@485..486
+                  INT@485..486 "0"
+                WHITESPACE@486..487 " "
+                R_BRACE@487..488 "}"
+            WHITESPACE@488..489 " "
+            R_BRACE@489..490 "}"
+      NEWLINE@490..491 "\n"
+      R_BRACE@491..492 "}"
+  NEWLINE@492..493 "\n"
+  NEWLINE@493..494 "\n"
+  FN_DECL@494..584
+    FN_KW@494..496 "fn"
+    WHITESPACE@496..497 " "
+    LOWER_NAME@497..505 "operands"
+    PARAM_LIST@505..507
+      L_PAREN@505..506 "("
+      R_PAREN@506..507 ")"
+    WHITESPACE@507..508 " "
+    BLOCK_EXPR@508..584
+      L_BRACE@508..509 "{"
+      NEWLINE@509..510 "\n"
+      WHITESPACE@510..512 "  "
+      BINDING@512..531
+        NAME_REF@512..513
+          LOWER_NAME@512..513 "e"
+        WHITESPACE@513..514 " "
+        EQ@514..515 "="
+        WHITESPACE@515..516 " "
+        BIN_EXPR@516..531
+          LAMBDA_EXPR@516..527
+            FN_KW@516..518 "fn"
+            PARAM_LIST@518..521
+              L_PAREN@518..519 "("
+              PARAM@519..520
+                LOWER_NAME@519..520 "x"
+              R_PAREN@520..521 ")"
+            WHITESPACE@521..522 " "
+            BLOCK_EXPR@522..527
+              L_BRACE@522..523 "{"
+              WHITESPACE@523..524 " "
+              NAME_REF@524..525
+                LOWER_NAME@524..525 "x"
+              WHITESPACE@525..526 " "
+              R_BRACE@526..527 "}"
+          WHITESPACE@527..528 " "
+          PLUS@528..529 "+"
+          WHITESPACE@529..530 " "
+          LITERAL@530..531
+            INT@530..531 "1"
+      NEWLINE@531..532 "\n"
+      WHITESPACE@532..534 "  "
+      BINDING@534..550
+        NAME_REF@534..535
+          LOWER_NAME@534..535 "g"
+        WHITESPACE@535..536 " "
+        EQ@536..537 "="
+        WHITESPACE@537..538 " "
+        PREFIX_EXPR@538..550
+          MINUS@538..539 "-"
+          LAMBDA_EXPR@539..550
+            FN_KW@539..541 "fn"
+            PARAM_LIST@541..544
+              L_PAREN@541..542 "("
+              PARAM@542..543
+                LOWER_NAME@542..543 "x"
+              R_PAREN@543..544 ")"
+            WHITESPACE@544..545 " "
+            BLOCK_EXPR@545..550
+              L_BRACE@545..546 "{"
+              WHITESPACE@546..547 " "
+              NAME_REF@547..548
+                LOWER_NAME@547..548 "x"
+              WHITESPACE@548..549 " "
+              R_BRACE@549..550 "}"
+      NEWLINE@550..551 "\n"
+      WHITESPACE@551..553 "  "
+      BINDING@553..582
+        NAME_REF@553..554
+          LOWER_NAME@553..554 "h"
+        WHITESPACE@554..555 " "
+        EQ@555..556 "="
+        WHITESPACE@556..557 " "
+        CALL_EXPR@557..582
+          FIELD_EXPR@557..565
+            PATH_EXPR@557..561
+              PATH@557..561
+                TYPE_NAME@557..561 "List"
+            DOT@561..562 "."
+            LOWER_NAME@562..565 "map"
+          ARG_LIST@565..582
+            L_PAREN@565..566 "("
+            NAME_REF@566..568
+              LOWER_NAME@566..568 "xs"
+            COMMA@568..569 ","
+            WHITESPACE@569..570 " "
+            LAMBDA_EXPR@570..581
+              FN_KW@570..572 "fn"
+              PARAM_LIST@572..575
+                L_PAREN@572..573 "("
+                PARAM@573..574
+                  LOWER_NAME@573..574 "x"
+                R_PAREN@574..575 ")"
+              WHITESPACE@575..576 " "
+              BLOCK_EXPR@576..581
+                L_BRACE@576..577 "{"
+                WHITESPACE@577..578 " "
+                NAME_REF@578..579
+                  LOWER_NAME@578..579 "x"
+                WHITESPACE@579..580 " "
+                R_BRACE@580..581 "}"
+            R_PAREN@581..582 ")"
+      NEWLINE@582..583 "\n"
+      R_BRACE@583..584 "}"
+  NEWLINE@584..585 "\n"
+  NEWLINE@585..586 "\n"
+  IMPL_DECL@586..617
+    IMPL_KW@586..590 "impl"
+    TYPE_PARAM_LIST@590..597
+      L_BRACK@590..591 "["
+      TYPE_PARAM@591..596
+        UPPER_NAME@591..592 "A"
+        COLON@592..593 ":"
+        WHITESPACE@593..594 " "
+        PATH@594..596
+          TYPE_NAME@594..596 "Eq"
+      R_BRACK@596..597 "]"
+    WHITESPACE@597..598 " "
+    IMPL_TYPE@598..610
+      PATH@598..601
+        TYPE_NAME@598..601 "Box"
+      TYPE_PARAM_LIST@601..610
+        L_BRACK@601..602 "["
+        TYPE_PARAM@602..609
+          UPPER_NAME@602..603 "A"
+          COLON@603..604 ":"
+          WHITESPACE@604..605 " "
+          PATH@605..609
+            TYPE_NAME@605..609 "Show"
+        R_BRACK@609..610 "]"
+    COLON@610..611 ":"
+    WHITESPACE@611..612 " "
+    PATH@612..614
+      TYPE_NAME@612..614 "Eq"
+    WHITESPACE@614..615 " "
+    ITEM_LIST@615..617
+      L_BRACE@615..616 "{"
+      R_BRACE@616..617 "}"
+  NEWLINE@617..618 "\n"
+  IMPL_DECL@618..655
+    IMPL_KW@618..622 "impl"
+    TYPE_PARAM_LIST@622..637
+      L_BRACK@622..623 "["
+      TYPE_PARAM@623..628
+        UPPER_NAME@623..624 "A"
+        COLON@624..625 ":"
+        WHITESPACE@625..626 " "
+        PATH@626..628
+          TYPE_NAME@626..628 "Eq"
+      COMMA@628..629 ","
+      WHITESPACE@629..630 " "
+      TYPE_PARAM@630..636
+        UPPER_NAME@630..631 "B"
+        COLON@631..632 ":"
+        WHITESPACE@632..633 " "
+        PATH@633..636
+          TYPE_NAME@633..636 "Ord"
+      R_BRACK@636..637 "]"
+    WHITESPACE@637..638 " "
+    IMPL_TYPE@638..648
+      PATH@638..642
+        TYPE_NAME@638..642 "Pair"
+      TYPE_PARAM_LIST@642..648
+        L_BRACK@642..643 "["
+        TYPE_PARAM@643..644
+          UPPER_NAME@643..644 "A"
+        COMMA@644..645 ","
+        WHITESPACE@645..646 " "
+        TYPE_PARAM@646..647
+          UPPER_NAME@646..647 "B"
+        R_BRACK@647..648 "]"
+    COLON@648..649 ":"
+    WHITESPACE@649..650 " "
+    PATH@650..652
+      TYPE_NAME@650..652 "Eq"
+    WHITESPACE@652..653 " "
+    ITEM_LIST@653..655
+      L_BRACE@653..654 "{"
+      R_BRACE@654..655 "}"
+  NEWLINE@655..656 "\n"
 error[E1405]@104..146: anonymous functions are written `|x| body`
   = help: write `|f: (fn() -> Int fails Timeout | Refused)| f()`
 error[E1405]@161..199: anonymous functions are written `|x| body`
@@ -430,11 +553,20 @@ error[E1405]@266..270: anonymous functions are written `|x| body`
   = help: write `|| { x = 1 }`
 error[E1405]@287..292: anonymous functions are written `|x| body`
   = help: write `|x| ...`
-error[E1405]@330..335: anonymous functions are written `|x| body`
+error[E1405]@394..399: anonymous functions are written `|x| body`
+  = help: write `|x| { l <- Logger }`
+error[E1405]@422..427: anonymous functions are written `|x| body`
+  = help: write `|x| { fn k() -> Int { 1 } }`
+error[E1214]@433..434: local function `k` is never called
+  = help: call it after the declaration
+error[E1405]@458..463: anonymous functions are written `|x| body`
+  = help: write `|x| { ensure x instead { 0 } }`
+error[E1109]@466..472: `ensure` is an experimental statement
+error[E1405]@516..521: anonymous functions are written `|x| body`
   = help: write `(|x| x)`
-error[E1405]@353..358: anonymous functions are written `|x| body`
+error[E1405]@539..544: anonymous functions are written `|x| body`
   = help: write `(|x| x)`
-error[E1405]@384..389: anonymous functions are written `|x| body`
+error[E1405]@570..575: anonymous functions are written `|x| body`
   = help: write `|x| x`
-error[E1402]@400..428: write `impl Box[A: Show]: Eq` instead of `impl[A: Eq] Box[A: Show]: Eq`
-error[E1402]@432..466: write `impl Pair[A: Eq, B: Ord]: Eq` instead of `impl[A: Eq, B: Ord] Pair[A, B]: Eq`
+error[E1402]@586..614: write `impl Box[A: Show]: Eq` instead of `impl[A: Eq] Box[A: Show]: Eq`
+error[E1402]@618..652: write `impl Pair[A: Eq, B: Ord]: Eq` instead of `impl[A: Eq, B: Ord] Pair[A, B]: Eq`

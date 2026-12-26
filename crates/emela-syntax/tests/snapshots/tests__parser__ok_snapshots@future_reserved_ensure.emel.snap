@@ -1,0 +1,295 @@
+---
+source: crates/emela-syntax/tests/parser.rs
+expression: parse.debug_dump()
+input_file: crates/emela-syntax/test_data/parser/ok/future_reserved_ensure.emel
+---
+ROOT@0..560
+  COMMENT@0..95 "# Without the feature `ensure`, `ensure` and `instead` are names until 0.30, and each use as an"
+  NEWLINE@95..96 "\n"
+  COMMENT@96..189 "# identifier is reported with W1001 at the word ([kw.future]), also in what comes close to an"
+  NEWLINE@189..190 "\n"
+  COMMENT@190..209 "# ensure statement."
+  NEWLINE@209..210 "\n"
+  IMPORT@210..230
+    IMPORT_KW@210..216 "import"
+    WHITESPACE@216..217 " "
+    PATH@217..220
+      TYPE_NAME@217..220 "Lib"
+    IMPORT_LIST@220..230
+      DOT@220..221 "."
+      L_BRACE@221..222 "{"
+      LOWER_NAME@222..229 "instead"
+      R_BRACE@229..230 "}"
+  NEWLINE@230..231 "\n"
+  NEWLINE@231..232 "\n"
+  TYPE_DECL@232..254
+    TYPE_KW@232..236 "type"
+    WHITESPACE@236..237 " "
+    TYPE_NAME@237..240 "Box"
+    FIELD_LIST@240..254
+      L_PAREN@240..241 "("
+      FIELD@241..253
+        LOWER_NAME@241..247 "ensure"
+        COLON@247..248 ":"
+        WHITESPACE@248..249 " "
+        PATH_TYPE@249..253
+          PATH@249..253
+            TYPE_NAME@249..253 "Bool"
+      R_PAREN@253..254 ")"
+  NEWLINE@254..255 "\n"
+  NEWLINE@255..256 "\n"
+  FN_DECL@256..302
+    FN_KW@256..258 "fn"
+    WHITESPACE@258..259 " "
+    LOWER_NAME@259..265 "ensure"
+    PARAM_LIST@265..280
+      L_PAREN@265..266 "("
+      PARAM@266..279
+        LOWER_NAME@266..273 "instead"
+        COLON@273..274 ":"
+        WHITESPACE@274..275 " "
+        PATH_TYPE@275..279
+          PATH@275..279
+            TYPE_NAME@275..279 "Bool"
+      R_PAREN@279..280 ")"
+    WHITESPACE@280..281 " "
+    RET_TYPE@281..288
+      THIN_ARROW@281..283 "->"
+      WHITESPACE@283..284 " "
+      PATH_TYPE@284..288
+        PATH@284..288
+          TYPE_NAME@284..288 "Bool"
+    WHITESPACE@288..289 " "
+    BLOCK_EXPR@289..302
+      L_BRACE@289..290 "{"
+      NEWLINE@290..291 "\n"
+      WHITESPACE@291..293 "  "
+      NAME_REF@293..300
+        LOWER_NAME@293..300 "instead"
+      NEWLINE@300..301 "\n"
+      R_BRACE@301..302 "}"
+  NEWLINE@302..303 "\n"
+  NEWLINE@303..304 "\n"
+  FN_DECL@304..559
+    FN_KW@304..306 "fn"
+    WHITESPACE@306..307 " "
+    LOWER_NAME@307..312 "close"
+    PARAM_LIST@312..337
+      L_PAREN@312..313 "("
+      PARAM@313..326
+        LOWER_NAME@313..320 "instead"
+        COLON@320..321 ":"
+        WHITESPACE@321..322 " "
+        PATH_TYPE@322..326
+          PATH@322..326
+            TYPE_NAME@322..326 "Bool"
+      COMMA@326..327 ","
+      WHITESPACE@327..328 " "
+      PARAM@328..336
+        LOWER_NAME@328..331 "box"
+        COLON@331..332 ":"
+        WHITESPACE@332..333 " "
+        PATH_TYPE@333..336
+          PATH@333..336
+            TYPE_NAME@333..336 "Box"
+      R_PAREN@336..337 ")"
+    WHITESPACE@337..338 " "
+    RET_TYPE@338..344
+      THIN_ARROW@338..340 "->"
+      WHITESPACE@340..341 " "
+      PATH_TYPE@341..344
+        PATH@341..344
+          TYPE_NAME@341..344 "Int"
+    WHITESPACE@344..345 " "
+    BLOCK_EXPR@345..559
+      L_BRACE@345..346 "{"
+      NEWLINE@346..347 "\n"
+      WHITESPACE@347..349 "  "
+      CALL_EXPR@349..364
+        NAME_REF@349..355
+          LOWER_NAME@349..355 "ensure"
+        ARG_LIST@355..364
+          L_PAREN@355..356 "("
+          NAME_REF@356..363
+            LOWER_NAME@356..363 "instead"
+          R_PAREN@363..364 ")"
+      NEWLINE@364..365 "\n"
+      WHITESPACE@365..367 "  "
+      CALL_EXPR@367..398
+        FIELD_EXPR@367..387
+          CALL_EXPR@367..382
+            NAME_REF@367..373
+              LOWER_NAME@367..373 "ensure"
+            ARG_LIST@373..382
+              L_PAREN@373..374 "("
+              NAME_REF@374..381
+                LOWER_NAME@374..381 "instead"
+              R_PAREN@381..382 ")"
+          DOT@382..383 "."
+          LOWER_NAME@383..387 "then"
+        ARG_LIST@387..398
+          L_PAREN@387..388 "("
+          LAMBDA_EXPR@388..397
+            PARAM_LIST@388..391
+              PIPE@388..389 "|"
+              PARAM@389..390
+                LOWER_NAME@389..390 "x"
+              PIPE@390..391 "|"
+            WHITESPACE@391..392 " "
+            BLOCK_EXPR@392..397
+              L_BRACE@392..393 "{"
+              WHITESPACE@393..394 " "
+              NAME_REF@394..395
+                LOWER_NAME@394..395 "x"
+              WHITESPACE@395..396 " "
+              R_BRACE@396..397 "}"
+          R_PAREN@397..398 ")"
+      NEWLINE@398..399 "\n"
+      WHITESPACE@399..401 "  "
+      BINDING@401..420
+        NAME_REF@401..407
+          LOWER_NAME@401..407 "ensure"
+        WHITESPACE@407..408 " "
+        EQ@408..409 "="
+        WHITESPACE@409..410 " "
+        FIELD_EXPR@410..420
+          NAME_REF@410..413
+            LOWER_NAME@410..413 "box"
+          DOT@413..414 "."
+          LOWER_NAME@414..420 "ensure"
+      NEWLINE@420..421 "\n"
+      WHITESPACE@421..423 "  "
+      BIN_EXPR@423..467
+        NAME_REF@423..429
+          LOWER_NAME@423..429 "ensure"
+        WHITESPACE@429..430 " "
+        EQ2@430..432 "=="
+        WHITESPACE@432..433 " "
+        IF_EXPR@433..467
+          IF_KW@433..435 "if"
+          WHITESPACE@435..436 " "
+          NAME_REF@436..443
+            LOWER_NAME@436..443 "instead"
+          WHITESPACE@443..444 " "
+          BLOCK_EXPR@444..452
+            L_BRACE@444..445 "{"
+            WHITESPACE@445..446 " "
+            PATH_EXPR@446..450
+              PATH@446..450
+                TYPE_NAME@446..450 "True"
+            WHITESPACE@450..451 " "
+            R_BRACE@451..452 "}"
+          WHITESPACE@452..453 " "
+          ELSE_KW@453..457 "else"
+          WHITESPACE@457..458 " "
+          BLOCK_EXPR@458..467
+            L_BRACE@458..459 "{"
+            WHITESPACE@459..460 " "
+            PATH_EXPR@460..465
+              PATH@460..465
+                TYPE_NAME@460..465 "False"
+            WHITESPACE@465..466 " "
+            R_BRACE@466..467 "}"
+      NEWLINE@467..468 "\n"
+      WHITESPACE@468..470 "  "
+      BIN_EXPR@470..518
+        NAME_REF@470..476
+          LOWER_NAME@470..476 "ensure"
+        WHITESPACE@476..477 " "
+        NEQ@477..479 "!="
+        WHITESPACE@479..480 " "
+        IF_EXPR@480..518
+          IF_KW@480..482 "if"
+          WHITESPACE@482..483 " "
+          FIELD_EXPR@483..494
+            NAME_REF@483..486
+              LOWER_NAME@483..486 "box"
+            DOT@486..487 "."
+            LOWER_NAME@487..494 "instead"
+          WHITESPACE@494..495 " "
+          BLOCK_EXPR@495..503
+            L_BRACE@495..496 "{"
+            WHITESPACE@496..497 " "
+            PATH_EXPR@497..501
+              PATH@497..501
+                TYPE_NAME@497..501 "True"
+            WHITESPACE@501..502 " "
+            R_BRACE@502..503 "}"
+          WHITESPACE@503..504 " "
+          ELSE_KW@504..508 "else"
+          WHITESPACE@508..509 " "
+          BLOCK_EXPR@509..518
+            L_BRACE@509..510 "{"
+            WHITESPACE@510..511 " "
+            PATH_EXPR@511..516
+              PATH@511..516
+                TYPE_NAME@511..516 "False"
+            WHITESPACE@516..517 " "
+            R_BRACE@517..518 "}"
+      NEWLINE@518..519 "\n"
+      WHITESPACE@519..521 "  "
+      BIN_EXPR@521..530
+        NAME_REF@521..527
+          LOWER_NAME@521..527 "ensure"
+        WHITESPACE@527..528 " "
+        MINUS@528..529 "-"
+        LITERAL@529..530
+          INT@529..530 "1"
+      NEWLINE@530..531 "\n"
+      WHITESPACE@531..533 "  "
+      NAME_REF@533..539
+        LOWER_NAME@533..539 "ensure"
+      NEWLINE@539..540 "\n"
+      WHITESPACE@540..542 "  "
+      NAME_REF@542..549
+        LOWER_NAME@542..549 "instead"
+      NEWLINE@549..550 "\n"
+      WHITESPACE@550..552 "  "
+      BLOCK_EXPR@552..557
+        L_BRACE@552..553 "{"
+        WHITESPACE@553..554 " "
+        LITERAL@554..555
+          INT@554..555 "0"
+        WHITESPACE@555..556 " "
+        R_BRACE@556..557 "}"
+      NEWLINE@557..558 "\n"
+      R_BRACE@558..559 "}"
+  NEWLINE@559..560 "\n"
+warning[W1001]@222..229: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@241..247: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@259..265: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@266..273: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@293..300: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@313..320: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@349..355: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@356..363: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@367..373: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@374..381: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@401..407: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@414..420: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@423..429: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@436..443: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@470..476: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@487..494: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30
+warning[W1001]@521..527: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@533..539: `ensure` will be a reserved word
+  = help: rename it; `ensure` is reserved from 0.30
+warning[W1001]@542..549: `instead` will be a reserved word
+  = help: rename it; `instead` is reserved from 0.30

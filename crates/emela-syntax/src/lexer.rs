@@ -4,8 +4,8 @@
 use logos::Logos;
 use rowan::{TextRange, TextSize};
 
-use crate::SyntaxKind;
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
+use crate::{SyntaxFeatures, SyntaxKind};
 
 mod continuation;
 mod name;
@@ -23,9 +23,15 @@ pub struct Lexed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
+/// Lexes without any experimental feature.
 pub fn lex(src: &str) -> Lexed {
+    lex_with(src, SyntaxFeatures::default())
+}
+
+pub fn lex_with(src: &str, features: SyntaxFeatures) -> Lexed {
     let mut lexer = Lexer {
         src,
+        features,
         lexed: Lexed::default(),
         modes: vec![Mode::Code],
         multi_lines: Vec::new(),
@@ -86,6 +92,7 @@ enum Mode {
 
 struct Lexer<'a> {
     src: &'a str,
+    features: SyntaxFeatures,
     lexed: Lexed,
     modes: Vec<Mode>,
     /// For each open multiline string, the start of each body line, used to check indentation on
@@ -102,7 +109,7 @@ impl Lexer<'_> {
             return self.src.len();
         };
         let end = pos + raw_lexer.span().end;
-        let (mut kind, error) = classify(raw, &self.src[pos..end]);
+        let (mut kind, error) = classify(raw, &self.src[pos..end], self.features);
         match (raw, self.modes.last_mut()) {
             (Ok(RawToken::Quote), _) => self.modes.push(Mode::Str { open: pos }),
             (Ok(RawToken::TripleQuote), _) => {
@@ -257,10 +264,11 @@ fn range(start: usize, end: usize) -> TextRange {
 fn classify(
     raw: Result<RawToken, ()>,
     text: &str,
+    features: SyntaxFeatures,
 ) -> (SyntaxKind, Option<(DiagnosticCode, String)>) {
     let shown = text.escape_debug();
     match raw {
-        Ok(RawToken::Word) => match name::classify_name(text) {
+        Ok(RawToken::Word) => match name::classify_name(text, features) {
             Some(kind) => (kind, None),
             None => (
                 SyntaxKind::ERROR_TOKEN,

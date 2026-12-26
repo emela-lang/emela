@@ -11,4 +11,5 @@ fn greet(id: Int) {
   f = log.info
   a < -1
   a < -1
+  g = |x| { l <- Logger }
 }

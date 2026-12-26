@@ -1,0 +1,43 @@
+exit: 0
+--- stdout
+  condition
+  rest
+bool 1: positive: 1
+  condition
+  instead
+bool 0: not positive: 0
+  value
+  guard
+  rest
+pattern Some: got x
+  value
+  guard
+  instead
+pattern empty: nothing
+  value
+  instead
+pattern None: nothing
+several: no limit
+several: empty
+several: a: over by 3
+several: only a (8)
+several: then b (8, 2 more)
+loop: 7
+long loop: 666667
+inner None: -1
+  small
+inner 4: 42
+  large
+inner 7: 73
+  large
+inner 11: 105
+impl: 3 0
+  released 3
+load: <abc>
+  released 1
+load: rejected: abc is over 1
+  released 3
+load: no key
+  released 9
+load: rejected: deferred
+--- stderr

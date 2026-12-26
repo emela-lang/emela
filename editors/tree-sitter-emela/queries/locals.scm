@@ -58,6 +58,13 @@
   pattern: (_
     (identifier) @local.definition.var))
 
+(ensure_statement
+  pattern: (identifier) @local.definition.var)
+
+(ensure_statement
+  pattern: (_
+    (identifier) @local.definition.var))
+
 (match_arm
   pattern: (identifier) @local.definition.var)
 

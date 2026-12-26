@@ -5,7 +5,7 @@
 //! variant, and the tags of the variants of one enum, are distinct once the attributes are applied
 //! (E3309). Name resolution reads their values into the HIR (`emela_resolve::string_attr_value`)
 //! for the derivations; these checks only need the syntax, so they run beside the checks of
-//! `@test` and `@internal`.
+//! `@test`.
 
 use emela_resolve::ModuleId;
 use emela_syntax::ast::{self, AstNode};

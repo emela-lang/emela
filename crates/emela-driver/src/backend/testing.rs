@@ -19,6 +19,7 @@ use emela_codegen_js::{
 };
 use emela_core::{FnId, Roots};
 use emela_resolve::{BuiltinModules, ModuleId, NoBuiltins};
+use emela_syntax::SyntaxFeatures;
 use serde::Deserialize;
 
 pub use report::{
@@ -106,8 +107,14 @@ impl<B> LowerTests<B> {
 impl<B: BuiltinModules> Frontend for LowerTests<B> {
     type Program = TestModule;
 
-    fn parse(&mut self, module: ModuleId, file: FileId, source: &SourceFile) -> Parsed {
-        self.typecheck.parse(module, file, source)
+    fn parse(
+        &mut self,
+        module: ModuleId,
+        file: FileId,
+        source: &SourceFile,
+        features: SyntaxFeatures,
+    ) -> Parsed {
+        self.typecheck.parse(module, file, source, features)
     }
 
     fn core_sources(&self) -> Vec<CoreSource> {

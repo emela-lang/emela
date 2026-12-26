@@ -204,7 +204,7 @@
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(if|else|match|where)\\b",
+          "match": "\\b(if|else|match|where|ensure|instead)\\b",
           "name": "keyword.control.conditional.emela"
         },
         {

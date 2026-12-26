@@ -111,6 +111,40 @@ fn 構文エラーがあれば整形しない() {
     ));
 }
 
+/// The formatter is not told whether the feature `ensure` is enabled (`[fmt.io]`,
+/// `[intro.experimental]`). A file with a syntax error in both readings is refused with the errors
+/// of the reading that is meant: those of an ensure statement for a file that has one, however
+/// many they are, and otherwise those of the reading that has fewer, which are those of the names
+/// for a file that uses `ensure` and `instead` as names.
+#[test]
+fn ensure_文の構文エラーは近いほうの読み方で出す() {
+    let errors = |body: &str| match format(&format!("fn f(a: Bool) {{\n{body}\n}}\n")) {
+        Err(FormatError::Syntax(diagnostics)) => diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.message.clone()))
+            .collect::<Vec<_>>(),
+        other => panic!("{body}: {other:?}"),
+    };
+    let one = |code, message: &str| vec![(code, message.to_owned())];
+    assert_eq!(
+        errors("  ensure a instead\n  1"),
+        one("E1101", "expected `{`")
+    );
+    assert_eq!(
+        errors("  ensure a instead { 0 }"),
+        one("E1116", "this `ensure` has nothing after it")
+    );
+    // Two errors with the feature, and one, that it is experimental, without it.
+    let codes: Vec<_> = (errors("  ensure a + 1 = 1 instead { 0 }").iter())
+        .map(|(code, _)| *code)
+        .collect();
+    assert_eq!(codes, ["E1116", "E1111"]);
+    assert_eq!(
+        errors("  ensure = a\n  g(ensure\n"),
+        one("E1101", "expected `)`")
+    );
+}
+
 #[test]
 fn 空のファイルとコメントだけのファイル() {
     assert_eq!(format("").unwrap(), "");

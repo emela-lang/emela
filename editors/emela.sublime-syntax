@@ -181,7 +181,7 @@ contexts:
         2: variable.other.constant.emela
 
   keywords:
-    - match: '\b(if|else|match|where)\b'
+    - match: '\b(if|else|match|where|ensure|instead)\b'
       scope: keyword.control.conditional.emela
     - match: '\b(fail|escape)\b'
       scope: keyword.control.exception.emela

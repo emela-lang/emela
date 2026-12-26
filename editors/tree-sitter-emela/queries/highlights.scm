@@ -233,6 +233,8 @@
   "else"
   "match"
   "where"
+  "ensure"
+  "instead"
 ] @keyword.conditional
 
 [

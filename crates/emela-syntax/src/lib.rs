@@ -15,9 +15,35 @@ use std::fmt::Write;
 use rowan::{GreenNode, NodeOrToken};
 
 pub use diagnostic::{Diagnostic, DiagnosticCode};
-pub use lexer::{Lexed, Token, lex};
+pub use lexer::{Lexed, Token, lex, lex_with};
 pub use syntax_kind::SyntaxKind;
 pub use validation::loop_init_type_help;
+
+/// The experimental feature of the ensure statement (`[intro.experimental]`, `[fn.ensure]`).
+pub const ENSURE: &str = "ensure";
+
+/// The experimental features that change how a source is read (`[intro.experimental]`). The
+/// default enables none of them.
+///
+/// A source that has no syntax error with a feature has the same nodes without it. Only the
+/// diagnostics, the kinds of the reserved words, and the nodes of a source with a syntax error
+/// depend on the features. So what reads a file without its project and reports no syntax error
+/// (the outline of a document, for example) uses [`parse`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SyntaxFeatures {
+    /// [`ENSURE`]: `ensure` and `instead` are reserved words (`[kw.reserved]`). Without it, they
+    /// are names until 0.30 (W1001, `[kw.future]`), and an ensure statement is E1109.
+    pub ensure: bool,
+}
+
+impl SyntaxFeatures {
+    /// The features for whose name `is_enabled` holds.
+    pub fn new(is_enabled: impl Fn(&str) -> bool) -> SyntaxFeatures {
+        SyntaxFeatures {
+            ensure: is_enabled(ENSURE),
+        }
+    }
+}
 
 /// A tree can be built for any input, and its text always equals the input.
 #[derive(Debug, Clone)]
@@ -68,8 +94,13 @@ impl Parse {
     }
 }
 
+/// Parses without any experimental feature.
 pub fn parse(src: &str) -> Parse {
-    let lexed = lex(src);
+    parse_with(src, SyntaxFeatures::default())
+}
+
+pub fn parse_with(src: &str, features: SyntaxFeatures) -> Parse {
+    let lexed = lex_with(src, features);
     let mut p = parser::Parser::new(src, &lexed.tokens);
     parser::root(&mut p);
     let (green, mut parse_diagnostics) = parser::build(src, &lexed.tokens, p.finish());
