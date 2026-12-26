@@ -39,7 +39,7 @@ pub fn parse(s: String) -> Dynamic fails SyntaxError {
 ## never gives Binary: that string is read back as Text, and `Bytes.from_base64` turns it into the
 ## bytes.
 pub fn to_string(value: Dynamic) -> String {
-  write(value)
+  write(value, []).reverse().join("")
 }
 
 ## `parse`, then `Decode.from_dynamic`.
@@ -277,41 +277,58 @@ fn skip_number(b: Bytes, pos: Int) -> Int {
   }
 }
 
-# Writes `value` without whitespace. Keys come in the order of the Map. A string escapes `"`,
-# `\` and the control characters, and keeps every other character as it is. JSON has no bytes, so
-# Binary is written as a string of standard base64 with padding (RFC 4648 section 4).
-fn write(value: Dynamic) -> String {
+# Writes `value` in front of `reversed`, the parts written so far, the last one first.
+fn write(value: Dynamic, reversed: List[String]) -> List[String] {
   value match {
-    Null      -> "null"
-    Bool(b)   -> if b { "true" } else { "false" }
-    Number(n) -> n.to_string()
-    Text(s)   -> quote(s)
-    Items(xs) -> "[#{xs.map(write).join(",")}]"
-    Binary(b) -> quote(Bytes.to_base64(b))
-    Fields(m) -> {
-      members = m.to_list().map(|(key, x)| "#{quote(key)}:#{write(x)}")
-      "{#{members.join(",")}}"
-    }
+    Null      -> ["null", ..reversed]
+    Bool(b)   -> [if b { "true" } else { "false" }, ..reversed]
+    Number(n) -> [n.to_string(), ..reversed]
+    Text(s)   -> quote(s, reversed)
+    Items(xs) -> xs.fold(["[", ..reversed], |acc, x| [",", ..write(x, acc)]) |> close("]")
+    # Base64 has no character to escape.
+    Binary(b) -> ["\"", Bytes.to_base64(b), "\"", ..reversed]
+    Fields(m) -> m.fold(["{", ..reversed], |acc, key, x| {
+      [",", ..write(x, [":", ..quote(key, acc)])]
+    }) |> close("}")
   }
 }
 
-fn quote(s: String) -> String {
-  "\"#{s.code_points().filter_map(String.from_code_point).map(escape_char).join("")}\""
+# Writes `bracket` in place of the `,` after the last element, if there is one.
+fn close(reversed: List[String], bracket: String) -> List[String] {
+  reversed match {
+    [",", ..rest] -> [bracket, ..rest]
+    _             -> [bracket, ..reversed]
+  }
 }
 
-fn escape_char(c: String) -> String {
+fn quote(s: String, reversed: List[String]) -> List[String] {
+  b = Bytes.encode_utf8(s)
+  if skip_plain(b, 0) == Bytes.size(b) {
+    ["\"", s, "\"", ..reversed]
+  } else {
+    ["\"", ..escape_onto(b, 0, ["\"", ..reversed])]
+  }
+}
+
+fn escape_onto(b: Bytes, pos: Int, reversed: List[String]) -> List[String] {
+  end = skip_plain(b, pos)
+  written = [text(b, pos, end), ..reversed]
+  Bytes.get(b, end) match {
+    Some(c) -> escape_onto(b, end + 1, [escape_byte(c), ..written])
+    None    -> written
+  }
+}
+
+fn escape_byte(c: Int) -> String {
   c match {
-    "\""    -> "\\\""
-    "\\"    -> "\\\\"
-    "\n"    -> "\\n"
-    "\r"    -> "\\r"
-    "\t"    -> "\\t"
-    "\u{8}" -> "\\b"
-    "\u{c}" -> "\\f"
-    _ -> {
-      p = c.code_points().fold(0, |_, p| p)
-      if p < 32 { "\\u00#{hex_digit(p / 16)}#{hex_digit(p % 16)}" } else { c }
-    }
+    0x22 -> "\\\""
+    0x5C -> "\\\\"
+    0x0A -> "\\n"
+    0x0D -> "\\r"
+    0x09 -> "\\t"
+    0x08 -> "\\b"
+    0x0C -> "\\f"
+    _    -> "\\u00#{hex_digit(c / 16)}#{hex_digit(c % 16)}"
   }
 }
 
