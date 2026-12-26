@@ -703,13 +703,13 @@ handler Spare: Users {
 }
 
 layer AppLive {
-  Pool
+  Pool()
   Env
 }
 
 fn main() {
-  dbg(with AppLive { (use Users).find(1) } escape { Down -> \"down\" })
-  with AppLive, Spare { dbg((use Users).find(2)) }
+  dbg(with AppLive() { (use Users).find(1) } escape { Down -> \"down\" })
+  with AppLive(), Spare() { dbg((use Users).find(2)) }
 }
 ",
     )]);
@@ -753,8 +753,8 @@ handler Tx(conn: Int): Execute + Query {
 fn read_only(q: use Query) -> Int { q.query(\"a\") }
 
 fn main() {
-  dbg(with Tx { (use Query).query(\"b\") })
-  dbg(with tx = Tx { read_only(tx) + tx.query(\"c\") })
+  dbg(with Tx() { (use Query).query(\"b\") })
+  dbg(with tx = Tx() { read_only(tx) + tx.query(\"c\") })
 }
 ",
     )]);
@@ -810,7 +810,7 @@ layer AppLive {
 
 fn main() {
   with Pool(n: port()), Env(url: \"a\") { dbg((use Users).find(1)) }
-  with AppLive, Pool(n: 2) { dbg((use Users).find(2)) }
+  with AppLive(), Pool(n: 2) { dbg((use Users).find(2)) }
   with Pool(n: port()), Spare { dbg((use Users).find(3)) }
 }
 ",
@@ -919,8 +919,8 @@ import Std.Deferred.{Deferred}
 effect Log { fn info(msg: String) -> () }
 
 fn main() -> Int uses { Log, Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Deferred() {
+    with s = Task.Group() {
       a = s.start(|| (use Log).info(\"a\"))
       b = s.start(|| 2)
       d.complete(1)

@@ -5,7 +5,7 @@ import Std.Console.{Console}
 import Std.Process.{Process, Stderr, Stdout}
 
 fn main() {
-  with Process {
+  with Process() {
     out = use Stdout
     err = use Stderr
     out.print("a")

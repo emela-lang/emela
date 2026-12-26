@@ -53,11 +53,17 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-build.yml
 
-  # The compiler's Rust code: lint and the test suite.
+  # The compiler's Rust code: lint and the test suite on Linux.
   rust:
     needs: [changes, build]
     if: needs.changes.outputs.code == 'true'
     uses: ./.github/workflows/ci-rust.yml
+
+  # The test suite on macOS. It builds its own tests, so it does not wait for `build`.
+  macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    uses: ./.github/workflows/ci-macos.yml
 
   # Emela programs run by the compiler: the examples, the laws, the playground, Windows.
   emela:
@@ -91,7 +97,7 @@ jobs:
   # counts as passed; a failed or cancelled one does not.
   ci-ok:
     if: always()
-    needs: [changes, build, rust, emela, spec, nix]
+    needs: [changes, build, rust, macos, emela, spec, nix]
     runs-on: ubuntu-latest
     steps:
       - name: Sum up the jobs

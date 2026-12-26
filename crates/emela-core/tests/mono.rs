@@ -896,8 +896,8 @@ import Std.Exit.{Exit}
 import Std.Deferred.{Deferred}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Deferred() {
+    with s = Task.Group() {
       a = s.start(|| [1])
       b = s.start(|| 2)
       d.complete(\"x\")
@@ -954,7 +954,7 @@ fn generic_roots_are_instantiated() {
             "main.emel",
             "import Std.Task.{Task}\n\
              fn child_defect() {\n\
-               with tasks = Task.Group {\n\
+               with tasks = Task.Group() {\n\
                  h = tasks.start(|| panic(\"child\"))\n\
                  h.join()\n\
                }\n\

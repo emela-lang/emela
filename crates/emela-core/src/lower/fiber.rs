@@ -10,7 +10,7 @@
 //! The rest of the with (the items after the group and the body) runs inside the run-time scope:
 //!
 //! ```text
-//! with a = A, tasks = Task.Group, b = B { body }
+//! with a = A, tasks = Task.Group(), b = B { body }
 //! ⇒ with a = A {
 //!     fiber#scope(fn(s) {
 //!       with tasks = TaskGroup { start: fn(g) { fiber#fork(s, fn() { g(ev) }) } }, b = B { body }

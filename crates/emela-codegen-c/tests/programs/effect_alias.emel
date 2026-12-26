@@ -117,5 +117,5 @@ fn main() {
     }
   }
   # the effect aliases inside an init are requirements of the handler
-  with Fixed, Named { _ = dbg((use Greeter).greet("h")) }
+  with Fixed, Named() { _ = dbg((use Greeter).greet("h")) }
 }

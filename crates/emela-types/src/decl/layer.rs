@@ -332,6 +332,37 @@ pub fn layer_member_as_written(program: &Program, layer: DefId, member_idx: usiz
     program.defs[def].name.clone()
 }
 
+/// Whether an item that names the handler `def` has parentheses (`[effect.with]`): something is
+/// made or run for a handler with an init, fields or a release, and for a built-in handler.
+/// Decided by the declaration alone, and not by whether the declaration has parentheses.
+pub(crate) fn handler_has_parens(program: &Program, def: DefId) -> bool {
+    matches!(program.item(def), Some(Item::Handler(h))
+        if h.is_intrinsic || h.init.is_some() || !h.fields.is_empty() || h.release.is_some())
+}
+
+/// How an item that opens the handler, layer or handler member `def` is written
+/// (`[effect.with]`), as the helps of diagnostics show it: `Quiet`, `Loud()`, or `Remote(...)`
+/// when it takes arguments. `name` is how `def` is named (`Files.Open` for a handler member).
+pub(crate) fn item_as_opened(program: &Program, def: DefId, name: &str) -> SmolStr {
+    let takes_args = match program.item(def) {
+        // The fields of a built-in handler without a written init are the parameters of its init.
+        Some(Item::Handler(h)) if h.is_intrinsic && h.init_params.is_empty() => {
+            !h.fields.is_empty()
+        }
+        Some(Item::Handler(h)) => !h.init_params.is_empty(),
+        Some(Item::Layer(l)) => !l.params.is_empty(),
+        Some(Item::Member(m)) => !m.sig.params.is_empty(),
+        _ => false,
+    };
+    if takes_args {
+        SmolStr::new(format!("{name}(...)"))
+    } else if program.defs[def].kind == DefKind::Handler && !handler_has_parens(program, def) {
+        SmolStr::new(name)
+    } else {
+        SmolStr::new(format!("{name}()"))
+    }
+}
+
 /// What a flattened layer item provides ([`flatten_items`]).
 #[derive(Clone, Debug)]
 pub(crate) enum FlatKind {
@@ -1301,6 +1332,14 @@ pub(crate) fn check_layers(
                                         effect: effect_name(cons, &effect),
                                         first: first.name(program),
                                         second: program.defs[handler].name.clone(),
+                                        items: Box::new((
+                                            item_as_opened(program, layer, &data.name),
+                                            item_as_opened(
+                                                program,
+                                                handler,
+                                                &program.defs[handler].name,
+                                            ),
+                                        )),
                                         is_member: false,
                                     },
                                 });
@@ -1352,6 +1391,10 @@ pub(crate) fn check_layers(
                                         effect: effect_name(cons, &effect),
                                         first: first.name(program),
                                         second: second_name.clone(),
+                                        items: Box::new((
+                                            item_as_opened(program, layer, &data.name),
+                                            item_as_opened(program, opened.member, &second_name),
+                                        )),
                                         is_member: true,
                                     },
                                 });

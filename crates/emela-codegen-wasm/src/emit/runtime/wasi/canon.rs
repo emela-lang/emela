@@ -127,6 +127,21 @@ fn cabi_realloc(b: &mut Builder, ins: &mut InstructionSink) {
         ins.end();
         ins.end();
     }
+    // While the file system runtime lists a directory (`runtime/wasi/fs/ops.rs`), each string is a
+    // block of its own, which that runtime drops once it has copied the name. A result of another
+    // host call that arrives during the wait gets one too, and nothing drops it.
+    if let Some(fs) = b.fs_plan {
+        ins.i32_const(fs.listing as i32);
+        ins.i32_load(mem(0, 4));
+        ins.if_(BlockType::Empty);
+        ins.local_get(3);
+        ins.call(rt(b, "fs_alloc_raw"));
+        ins.local_set(P);
+        copy_old(ins, P, COPY);
+        ins.local_get(P);
+        ins.return_();
+        ins.end();
+    }
     // P = align_up(G_HEAP, align); `align` is a power of two.
     ins.global_get(G_HEAP);
     ins.local_get(2);

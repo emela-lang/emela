@@ -1,7 +1,7 @@
 # The FileSystem effect and its handlers (the platform and test layers of `[lib.layers]`).
 #
 # Text (UTF-8) only. Use it as `fs <- FileSystem` and `fs.read_text("notes.txt")` and provide it with
-# `with SystemFileSystem { ... }`, or with `with Process { ... }` from `Std.Process`.
+# `with SystemFileSystem { ... }`, or with `with Process() { ... }` from `Std.Process`.
 # Relative paths are resolved from the current directory of the process. Paths are not
 # normalized (no `..` resolution, no `~` expansion).
 #
@@ -145,8 +145,8 @@ fn outcome_name_count(o: Outcome) -> Int uses {}
 @external(wasm, "emela:runtime/filesystem@0.1.0", "outcome-name-at")
 fn outcome_name_at(o: Outcome, i: Int) -> String uses {}
 
-# Frees the outcome on C, where Emela does not free host values (`[ext.host-type]`). Does nothing on
-# JS or WASM, where the outcome and its strings are left to the end of the command.
+# Frees the outcome on C and WASM, where Emela does not free host values (`[ext.host-type]`). Does
+# nothing on JS, whose garbage collector frees it.
 @external(js, "./file_system.mjs", "release")
 @external(c, "./file_system.c", "emela_fs_outcome_release")
 @external(wasm, "emela:runtime/filesystem@0.1.0", "release-outcome")

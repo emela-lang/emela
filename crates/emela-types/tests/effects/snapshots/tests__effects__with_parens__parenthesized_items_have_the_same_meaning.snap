@@ -27,8 +27,8 @@ with Counter(start: count("c")), Tagged(tag: name("t")): init [Tagged, Counter]
 with RemoteKv(url: config_url()), FakeKv: init [FakeKv]
 with log = Tagged(tag: "n"), Quiet: init [Tagged, Quiet]
 with Audit by Tagged(tag: "a"): init [Audit by Tagged]
-with AppLive, Quiet: init [Quiet, Counter]
-with app = AppLive: init [Tagged, Counter]
+with AppLive(), Quiet: init [Quiet, Counter]
+with app = AppLive(): init [Tagged, Counter]
 `AppLive` BoundLayer { layer: "AppLive" }
 --- R
 {     log <- Log     log.log("counter")     Self(start:)   }: Log

@@ -35,12 +35,12 @@ handler MemoryStore(prefix: String): Store {
 }
 
 layer AppLive {
-  MemoryStore
+  MemoryStore()
   EnvConfig
 }
 
 fn main() {
-  with SystemConsole, AppLive {
+  with SystemConsole, AppLive() {
     store <- Store
     console <- Console
     console.print_line(store.get("alice"))
@@ -55,7 +55,7 @@ handler TestConfig: Config {
 
 @test
 fn reads_through_the_store() {
-  with SystemConsole, AppLive, TestConfig {
+  with SystemConsole, AppLive(), TestConfig {
     store <- Store
     assert store.get("alice") == "test/alice"
   }

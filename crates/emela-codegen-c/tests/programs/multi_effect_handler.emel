@@ -74,7 +74,7 @@ fn main() {
   _ = dbg(with tx = Tx(conn: 2) { read_write(tx) })
   _ = dbg(with e = Everything { audited(e) })
   _ = dbg(with Tx(conn: 3), FixedQuery { both() })
-  _ = dbg(with App { both() })
+  _ = dbg(with App() { both() })
   _ = dbg(with Replica by Tx(conn: 4) { (use Replica).query("replica") })
   with Everything {
     _ = dbg(with Logged { (use Query).query("x") })

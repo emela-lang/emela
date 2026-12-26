@@ -26,5 +26,5 @@ fn lines(i: Int, n: Int) -> () uses { Console, Stdout, Stderr } {
 }
 
 fn main() {
-  with Process { lines(0, 5000) }
+  with Process() { lines(0, 5000) }
 }

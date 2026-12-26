@@ -48,7 +48,7 @@ fn steps() -> Steps uses { Tick } {
 
 ## Tasks whose functions do not suspend.
 fn plain() -> () fails Boom uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     tasks.start(pair)
     tasks.start(|| flags(True))
     tasks.start(|| {
@@ -73,7 +73,7 @@ fn plain() -> () fails Boom uses { Async } {
 
 ## Tasks that may suspend.
 fn suspending() -> () uses { Async } {
-  with Ticks, tasks = Task.Group {
+  with Ticks, tasks = Task.Group() {
     tasks.start(steps)
     dbg(tasks.start(|| 7).join())
     ()

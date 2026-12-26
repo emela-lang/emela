@@ -254,7 +254,7 @@ effect Logger {
 
 fn nothing() { with Pass { () } }
 
-fn unknown() { with Blank { () } }
+fn unknown() { with Blank() { () } }
 
 fn declared() -> () uses { State[Int] } { with Pass { () } }
 
@@ -295,7 +295,7 @@ layer Missing {
 
 fn count() -> Int uses { State[Int] } { (use State[Int]).get() }
 
-fn main() { State.run([], || with AppTest { count() }) }
+fn main() { State.run([], || with AppTest() { count() }) }
 "#
     ));
 }

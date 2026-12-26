@@ -227,7 +227,7 @@ fn work() -> Int uses { Pool } {
 }
 
 fn main() {
-  with Counted {
+  with Counted() {
     dbg(work())
   }
 }
@@ -299,8 +299,8 @@ import Std.Exit.{Exit}
 import Std.Deferred.{Deferred}
 
 fn main() -> Int uses { Async } {
-  with d = Deferred {
-    with s = Task.Group {
+  with d = Deferred() {
+    with s = Task.Group() {
       a = s.start(|| [1])
       d.complete(())
       e = Exit.attempt(|| 3)
@@ -332,8 +332,8 @@ handler Later: Wait {
 }
 
 fn main() -> Int uses { Async, Wait } {
-  with Later { () }
-  with s = Task.Group {
+  with Later() { () }
+  with s = Task.Group() {
     a = s.start(|| 1)
     a.join()
   }

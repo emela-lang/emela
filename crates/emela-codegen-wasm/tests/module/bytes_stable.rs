@@ -107,7 +107,7 @@ import Std.Console.{Console}
 import Std.Platform.{Platform}
 
 fn main() {
-  with Platform {
+  with Platform() {
     (use Console).print_line("platform")
   }
 }

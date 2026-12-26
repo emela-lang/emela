@@ -580,6 +580,61 @@ fn deprecated_uses_are_rewritten_to_effect_aliases() {
     assert!(fixes(&text, "use Logger", &[]).is_empty());
 }
 
+/// W4101 (`[lsp.code-action]`): `()` is added after the name of the item, and after its type
+/// arguments. The rewritten program has no W4101 left.
+#[test]
+fn items_without_parentheses_get_them() {
+    let prelude = "import Std.Task\n\neffect Cell[A] {\n  fn get() -> Option[A]\n}\n\neffect IntCell of Cell[Int]\n\neffect Files {\n  handler Scratch(): Cell[Int]\n}\n\nhandler Blank[A]: Cell[A] {\n  init { Self }\n\n  fn get() { None }\n}\n\nhandler Disk: Files {\n  handler Scratch(): Cell[Int] {\n    fn get() { None }\n  }\n}\n\nlayer App {\n  Blank[Int]()\n}\n\nfn int_cell() {\n  cell <- IntCell\n  cell.get()\n}\n\n";
+    for (item, written, fixed) in [
+        ("App", "fn f() {\n  with App { () }\n}\n", "with App() {"),
+        (
+            "Blank[Int]",
+            "fn f() {\n  with Blank[Int] { () }\n}\n",
+            "with Blank[Int]() {",
+        ),
+        (
+            "Task.Group",
+            "fn f() {\n  with tasks = Task.Group { () }\n}\n",
+            "with tasks = Task.Group() {",
+        ),
+        (
+            "Files.Scratch",
+            "fn f() {\n  with Disk, Files.Scratch { () }\n}\n",
+            "with Disk, Files.Scratch() {",
+        ),
+        (
+            "Blank",
+            "fn f() {\n  with IntCell by Blank { int_cell() }\n}\n",
+            "with IntCell by Blank() {",
+        ),
+        (
+            "App",
+            "layer Outer {\n  App\n}\n",
+            "layer Outer {\n  App()\n}",
+        ),
+    ] {
+        let text = format!("{prelude}{written}");
+        let at = prelude.len() + written.find(item).unwrap();
+        let (analysis, program, file) = checked(&text, &[]);
+        let at = TextRange::empty(TextSize::try_from(at).unwrap());
+        let actions: Vec<_> = Typecheck::code_actions(&program, &analysis, file, at)
+            .into_iter()
+            .filter(|a| a.kind == CodeActionKind::QuickFix)
+            .collect();
+        assert_eq!(actions.len(), 1, "{written}");
+        assert_eq!(actions[0].title, format!("Write `{item}()`"));
+        assert_eq!(
+            actions[0].diagnostics[0].code,
+            Some(code::DEPRECATED_ITEM_WITHOUT_PARENS)
+        );
+        let edited = apply(&text, &actions[0]);
+        assert!(edited.contains(fixed), "{edited}");
+        assert_clean(&edited, &[]);
+        let (analysis, _, _) = checked(&edited, &[]);
+        assert!(analysis.diagnostics.is_empty(), "{edited}");
+    }
+}
+
 /// W4001 and E4014 (`[lsp.code-action]`): the name of a handler written for its value inside its
 /// init becomes `Self`, and the `..x` of a record update becomes the fields not written, each read
 /// from x. No fix for a record update whose expression after `..` is not a name, nor for W4002.

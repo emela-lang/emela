@@ -6,7 +6,7 @@
 //! value whose operations are lambdas over that object:
 //!
 //! ```text
-//! with d = Deferred { … }
+//! with d = Deferred() { … }
 //! ⇒ let c = fiber#deferred()
 //!   let d = Deferred {
 //!     complete: fn(v) { fiber#complete(c, v) },

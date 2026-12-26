@@ -42,7 +42,7 @@ error[E4102]: effect `Execute` is provided by both `Plain` and `Only` in layer `
     │   ──┬─  
     │     ╰─── 
 ────╯
-   = help: keep one of them, or override it with `with Both, Only { ... }`
+   = help: keep one of them, or override it with `with Both(), Only { ... }`
 
 error[E4403]: expected `use Query + Execute`, found `use Query`, which does not have `Execute`
     ╭─[ main.emel:44:14 ]

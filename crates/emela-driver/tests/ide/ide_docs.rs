@@ -83,7 +83,7 @@ handler Silent(prefix: Int): Log {
 }
 
 ## A private layer.
-layer Logging { Silent }
+layer Logging { Silent() }
 
 ## A private trait.
 trait Measure {
@@ -102,7 +102,7 @@ const LIMIT = 4
 
 fn main() -> Int {
   p = Point(x: LIMIT)
-  with Logging {
+  with Logging() {
     log = use Log
     log.write(p.x)
     twice(Measure.measure(p))

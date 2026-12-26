@@ -268,7 +268,7 @@ handler Session: Log {
 }
 
 fn main() {
-  with Session {
+  with Session() {
     n = 2
     dbg(n)
   }

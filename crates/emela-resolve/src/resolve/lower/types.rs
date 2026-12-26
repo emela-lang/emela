@@ -279,7 +279,8 @@ impl Lower<'_, '_> {
             }
         };
         // A built-in handler with the name of its effect is named where a handler is expected
-        // (`[module.resolution]`).
+        // (`[module.resolution]`). From 0.30 only where parentheses follow; until then the name
+        // means the handler without them too, and the type checker reports W4101.
         let def = match expected {
             Expected::WithItem | Expected::HandlerOrLayer | Expected::HandlerOrEffect => {
                 self.r.twin_handler(def).unwrap_or(def)
@@ -478,7 +479,7 @@ impl Lower<'_, '_> {
                     .filter(|&v| !self.r.program.hides_experimental(self.module, v));
                 if found.is_none() {
                     let owner = self.r.def(*e).name.clone();
-                    let suggestion = best_match(name, &self.r.variant_names(*e));
+                    let suggestion = best_match(name, &self.r.variant_names(*e, self.module));
                     self.error(
                         range,
                         DiagnosticKind::UndefinedMember {

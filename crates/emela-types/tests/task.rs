@@ -178,7 +178,7 @@ fn respond(request: Request) -> String {
 }
 
 fn profile() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     user = tasks.start(|| fetch_user(1))
     orders = tasks.start(|| fetch_orders(1))
     Profile(user: user.join(), orders: orders.join())
@@ -202,7 +202,7 @@ fn pairs() {
 }
 
 fn signal() -> Int uses { Async } {
-  with ready = Deferred, tasks = Task.Group {
+  with ready = Deferred(), tasks = Task.Group() {
     tasks.start(|| ready.complete(1))
     n = ready.await()
     peek = ready.poll()
@@ -261,7 +261,7 @@ fn counted(s: use Semaphore) {
 }
 
 fn run(jobs: List[Job]) {
-  with q = Queue(capacity: 100), tasks = Task.Group {
+  with q = Queue(capacity: 100), tasks = Task.Group() {
     tasks.start(|| {
       jobs.each(|job| q.offer(job))
       q.close()
@@ -300,7 +300,7 @@ fn spec_semaphore(sql: String) {
 }
 
 fn spec_queue(job: Job) {
-  with jobs = Queue(capacity: 100), tasks = Task.Group {
+  with jobs = Queue(capacity: 100), tasks = Task.Group() {
     tasks.start(|| jobs.offer(job))
     next = jobs.take()
     next
@@ -347,7 +347,7 @@ fn declared() -> Task[Int] uses { TaskGroup[Bust, {}] } {
 }
 
 fn both_helpers() -> Int uses { Log, Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     a = spawn_boom(tasks)
     crawl(tasks, "a")
     a.join()
@@ -437,7 +437,7 @@ handler PostgresUsers: Users {
 }
 
 fn main() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -447,7 +447,7 @@ fn main() {
 
 fn fixed() -> () uses { Async } {
   with PostgresUsers {
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       tasks.start(|| (use Users).find(1))
       ()
     }
@@ -455,14 +455,14 @@ fn fixed() -> () uses { Async } {
 }
 
 fn same_with() -> () uses { Async } {
-  with PostgresUsers, tasks = Task.Group {
+  with PostgresUsers, tasks = Task.Group() {
     tasks.start(|| (use Users).find(1))
     ()
   }
 }
 
 fn declared() -> () uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     with PostgresUsers {
       tasks.start(|| (use Users).find(1))
     }
@@ -471,14 +471,14 @@ fn declared() -> () uses { Async } {
 }
 
 fn body_itself() -> () uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     (use Users).find(1)
     ()
   }
 }
 
 fn test_started() {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     tasks.start(|| (use Users).find(1))
     ()
   }
@@ -501,22 +501,22 @@ import Std.Queue.{Queue}
 import Std.Semaphore.{Semaphore}
 
 fn before() -> () uses { Async } {
-  with d = Deferred[Int], tasks = Task.Group {
+  with d = Deferred[Int](), tasks = Task.Group() {
     tasks.start(|| d.complete(1))
     ()
   }
 }
 
 fn after() -> () uses { Async } {
-  with tasks = Task.Group, d = Deferred[Int] {
+  with tasks = Task.Group(), d = Deferred[Int]() {
     tasks.start(|| d.complete(1))
     ()
   }
 }
 
 fn inside() -> () uses { Async } {
-  with tasks = Task.Group {
-    with d = Deferred[Int] {
+  with tasks = Task.Group() {
+    with d = Deferred[Int]() {
       tasks.start(|| d.complete(1))
       ()
     }
@@ -524,27 +524,27 @@ fn inside() -> () uses { Async } {
 }
 
 fn handle() -> () uses { Async } {
-  t = with tasks = Task.Group {
+  t = with tasks = Task.Group() {
     tasks.start(|| 1)
   }
   ()
 }
 
 fn optional() -> () uses { Async } {
-  t = with tasks = Task.Group {
+  t = with tasks = Task.Group() {
     Some(tasks.start(|| 1))
   }
   ()
 }
 
 fn joined() -> Int uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     tasks.start(|| 1).join()
   }
 }
 
 fn deferred() {
-  with d = Deferred[Int] { (d, 1) }
+  with d = Deferred[Int]() { (d, 1) }
 }
 
 fn semaphore() {
@@ -620,7 +620,7 @@ error Boom
 fn boom() -> Int fails Boom { fail Boom }
 
 fn main() {
-  with SystemConsole, tasks = Task.Group {
+  with SystemConsole, tasks = Task.Group() {
     tasks.start(|| {
       tasks.start(|| (use Console).print_line("x"))
       ()
@@ -630,7 +630,7 @@ fn main() {
 }
 
 fn through_capability() -> () fails Boom uses { Async } {
-  with tasks = Task.Group {
+  with tasks = Task.Group() {
     tasks.start(|| {
       tasks.start(|| boom())
       ()
@@ -653,11 +653,11 @@ fn spawn_tree(depth: Int) -> () uses { TaskGroup[Boom, {}] } {
 }
 
 fn recursive() {
-  with Task.Group { spawn_tree(3) }
+  with Task.Group() { spawn_tree(3) }
 }
 
 fn bound_group_by_name() {
-  with tasks = Task.Group { spawn_tree(3) }
+  with tasks = Task.Group() { spawn_tree(3) }
 }
 "#
     ));
@@ -679,9 +679,9 @@ fn boom() -> Int fails Boom { fail Boom }
 fn bust() -> Int fails Bust { fail Bust }
 
 fn nested() {
-  with outer = Task.Group {
+  with outer = Task.Group() {
     outer.start(|| boom())
-    inner = with tasks = Task.Group {
+    inner = with tasks = Task.Group() {
       tasks.start(|| {
         tasks.start(|| bust())
         ()

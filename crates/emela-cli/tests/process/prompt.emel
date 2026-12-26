@@ -4,7 +4,7 @@
 import Std.Process.{InvalidInput, Process, Stdin, StdinFailure, Stdout}
 
 fn main() -> () fails InvalidInput | StdinFailure uses { Async } {
-  with Process {
+  with Process() {
     stdout <- Stdout
     stdout.print("name? ")
     stdin <- Stdin

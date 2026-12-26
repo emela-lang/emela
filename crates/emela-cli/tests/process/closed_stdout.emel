@@ -35,18 +35,18 @@ fn forever(how: String, i: Int) -> () uses { Console, Stdout } {
 }
 
 fn main() -> () uses { Async } {
-  with Process {
+  with Process() {
     args <- Args
     how = args.get(0) match {
       Some(how) -> how
       None      -> "stdout"
     }
-    with tasks = Task.Group {
+    with tasks = Task.Group() {
       clock <- Clock
-      tasks.start(|| with Released { clock.sleep(600000) })
+      tasks.start(|| with Released() { clock.sleep(600000) })
       # Lets the task start and enter its `with` before the writes, which never suspend.
       clock.sleep(10)
-      with Released { forever(how, 0) }
+      with Released() { forever(how, 0) }
     }
     stderr <- Stderr
     stderr.print_line("not reached")

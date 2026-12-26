@@ -181,12 +181,12 @@ fn spin(n: Int) -> () uses { Tick } {
 fn once() -> Exit[(), Boom] uses { Async } {
   with Ticks {
     Exit.attempt(|| {
-      with tasks = Task.Group {
+      with tasks = Task.Group() {
         tasks.start(|| {
           spin(1000)
           fail Boom(text: "boom")
         })
-        tasks.start(|| with Res { spin(100000) })
+        tasks.start(|| with Res() { spin(100000) })
         spin(100000)
         ()
       }

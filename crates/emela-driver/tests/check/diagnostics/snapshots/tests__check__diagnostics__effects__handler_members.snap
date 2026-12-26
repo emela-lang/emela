@@ -49,7 +49,7 @@ error[E4106]: handler member `Open` can only be opened in `with` or called in an
 error[E4105]: layer `App` cannot be bound to a name: it provides more than one effect
     ╭─[ src/main.emel:47:12 ]
     │
- 47 │   with y = App { () }
+ 47 │   with y = App() { () }
     │            ─┬─  
     │             ╰─── 
 ────╯

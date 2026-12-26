@@ -64,7 +64,7 @@ handler Numbered(n: Int): Logger {
 }
 
 fn main() {
-  with a = Cached {
+  with a = Cached() {
     _ = dbg(a.get())
   }
   with e = Echo, n = Numbered(n: 3) {
