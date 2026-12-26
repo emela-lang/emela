@@ -23,7 +23,7 @@ Adding a way to discard continuations or receive defects to the language would l
 ```emel
 import Std.Task.{Task}
 
-profile = with tasks = Task.Group {
+profile = with tasks = Task.Group() {
   user = tasks.start(|| fetch_user(1))
   orders = tasks.start(|| fetch_orders(1))
   Profile(user: user.join(), orders: orders.join())
@@ -50,7 +50,7 @@ pub fn join[A](task: Task[A]) -> A uses { Async }
 ```
 
 - TaskGroup is a built-in effect, and only `Task.Group` implements it. Users cannot write a handler for it (E4003). Its set type parameters E and R, and the type parameter of `start`, are allowed only for built-in effects (8.1). `Group` and `Background` (11.3) are the only handlers with set type parameters.
-- `with tasks = Task.Group { body }` makes a group. Its E and R are inferred from the tasks started in it (`[effect.with]`).
+- `with tasks = Task.Group() { body }` makes a group. Its E and R are inferred from the tasks started in it (`[effect.with]`).
 - `tasks.start(f)` starts f as a task of the group and returns a `Task[A]`. start is not a suspension point (it is a fn operation). The task goes into the queue and starts running the next time the starting task suspends. A task interrupted before it starts running ends without calling f.
 - The E and R of f MUST be included in the E and R of the group. The exception is the capability of the group itself (and TaskGroup, which a group without a name provides by name): the R of f MAY contain it, so that a task can start siblings. A task of a named group starts siblings through the capability of the group, since a named item provides nothing by name (`[effect.with]`).
 - A `use` expression and an effect alias of TaskGroup MAY omit its type arguments (`use TaskGroup`, `tasks <- TaskGroup`); they are inferred. A uses clause, the type of a parameter and the other type positions MUST write them (E4008, the same rule as for State in 8.1).
@@ -74,8 +74,8 @@ fn crawl[E, R](tasks: use TaskGroup[E, { Http, Async, R }], url: String) -> () {
 - For E4301 about a missing effect, if the effect comes from the R of a task of a group, a note points at the call of start, and the help suggests providing the effect outside the with of the group.
 
 ```emel
-with tasks = Task.Group {
-  with PostgresUsers {
+with tasks = Task.Group() {
+  with PostgresUsers() {
     tasks.start(|| { # error[E4301]: effect `Users` is not provided
       users <- Users
       users.find(1)
@@ -83,7 +83,7 @@ with tasks = Task.Group {
   }
   ()
 }
-# Fix: with PostgresUsers, tasks = Task.Group { ... }
+# Fix: with PostgresUsers(), tasks = Task.Group() { ... }
 ```
 
 ## 11.3 Task.Background `[task.background]`
@@ -133,7 +133,7 @@ The combinators are written in plain Emela on top of `Task.Group` and `Deferred`
 
 ```emel
 pub fn race[A, E, R](fs: List[fn() -> A fails E uses { R }]) -> A fails E uses { Async, R } {
-  with first = Deferred, tasks = Group {
+  with first = Deferred(), tasks = Group() {
     List.map(fs, |f| tasks.start(|| first.complete(f())))
     first.await()
   }
@@ -226,13 +226,13 @@ pub handler Deferred[A]: Deferred[A]
 ```
 
 ```emel
-with ready = Deferred, tasks = Task.Group {
+with ready = Deferred(), tasks = Task.Group() {
   tasks.start(|| serve(ready))
   port = ready.await()
 }
 ```
 
-- `with d = Deferred` makes an empty Deferred, and d is its capability. Its type argument is inferred (`[effect.with]`), or written (`Deferred[Port]`).
+- `with d = Deferred()` makes an empty Deferred, and d is its capability. Its type argument is inferred (`[effect.with]`), or written (`Deferred[Port]`).
 - `d.complete(value)` stores the value only the first time and returns True. From the second time on, it does nothing and returns False. `d.await()` waits until a value is stored. `d.poll()` is `Some(value)` if a value is stored and `None` otherwise. complete and poll do not suspend.
 - Any number of tasks MAY wait on one Deferred, and when a value is stored, all of them resume. A task waiting on a Deferred that no one fills is interrupted when its group ends.
 - There are three uses: waiting for any one of several things to finish (race), receiving an intermediate value from a task that keeps running (a signal that it is ready to accept), and distributing a stop signal (checked with `poll` at each step, or awaited in `race`).
@@ -321,7 +321,7 @@ pub error QueueClosed
 ```
 
 ```emel
-with jobs = Queue(capacity: 100), tasks = Task.Group {
+with jobs = Queue(capacity: 100), tasks = Task.Group() {
   tasks.start(|| jobs.offer(job))
   next = jobs.take()
 }
