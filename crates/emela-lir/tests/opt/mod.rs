@@ -8,6 +8,7 @@ mod devirt;
 mod drop_spec;
 mod frame_prune;
 mod rc_borrow;
+mod rc_join;
 mod reuse;
 mod sra;
 mod sra_records;

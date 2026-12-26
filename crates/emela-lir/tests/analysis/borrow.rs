@@ -5,7 +5,9 @@
 use emela_core::{Builtin, External, FnType, Type, TypeId};
 use emela_lir::opt::analysis::Fact;
 use emela_lir::opt::analysis::borrow::{self, BorrowFacts};
-use emela_lir::{Callee, Const, FnBuilder, FnId, Module, Operand, Stmt, Suspend, Term, Value};
+use emela_lir::{
+    Callee, Const, FnBuilder, FnId, Module, Operand, Stmt, Suspend, Term, Value, VarId,
+};
 
 fn int(n: i32) -> Operand {
     Operand::Const(Const::Int(n))
@@ -293,6 +295,87 @@ fn the_array_of_array_get_and_array_size_is_borrowable() {
         b.term(Term::Return(Some(r.into())));
     });
     assert_eq!(fx.params(id), vec![true]);
+}
+
+/// The load behind a bounds test, which a `match` on `Array.get` is fused into, reads the array and
+/// the index: the element it reads out of the array is owned once more.
+#[test]
+fn the_array_of_an_unchecked_load_is_borrowable() {
+    let mut fx = Fixture::new();
+    let (pair, array) = (fx.pair, fx.array_pair);
+    let (id, _) = fx.build("load", |b| {
+        b.set_ret(pair);
+        let a = b.param("a", array);
+        let i = b.param("i", TypeId::INT);
+        let x = b.assign(
+            "x",
+            pair,
+            Value::Builtin {
+                op: Builtin::ArrayLoadUnchecked,
+                args: vec![a.into(), i.into()],
+            },
+        );
+        b.term(Term::Return(Some(x.into())));
+    });
+    assert_eq!(fx.params(id), vec![true, true]);
+}
+
+/// A load behind a bounds test does not make up for another use that keeps the array: a write in
+/// place, a list it is stored in, or the result of the function.
+#[test]
+fn an_array_read_by_an_unchecked_load_and_also_kept_is_not_borrowable() {
+    let mut fx = Fixture::new();
+    let (pair, array) = (fx.pair, fx.array_pair);
+    let arrays = fx.m.core.list(array);
+    let load = |b: &mut FnBuilder<'_>, a: VarId| {
+        b.assign(
+            "x",
+            pair,
+            Value::Builtin {
+                op: Builtin::ArrayLoadUnchecked,
+                args: vec![a.into(), int(0)],
+            },
+        )
+    };
+    let (set, _) = fx.build("load_then_set", |b| {
+        b.set_ret(array);
+        let a = b.param("a", array);
+        let x = load(b, a);
+        let s = b.assign(
+            "s",
+            array,
+            Value::Builtin {
+                op: Builtin::ArraySet,
+                args: vec![a.into(), int(1), x.into()],
+            },
+        );
+        b.term(Term::Return(Some(s.into())));
+    });
+    assert_eq!(fx.params(set), vec![false]);
+
+    let (store, _) = fx.build("load_then_store", |b| {
+        b.set_ret(arrays);
+        let a = b.param("a", array);
+        load(b, a);
+        let xs = b.assign(
+            "xs",
+            arrays,
+            Value::List {
+                elems: vec![a.into()],
+                tail: None,
+            },
+        );
+        b.term(Term::Return(Some(xs.into())));
+    });
+    assert_eq!(fx.params(store), vec![false]);
+
+    let (give, _) = fx.build("load_then_return", |b| {
+        b.set_ret(array);
+        let a = b.param("a", array);
+        load(b, a);
+        b.term(Term::Return(Some(a.into())));
+    });
+    assert_eq!(fx.params(give), vec![false]);
 }
 
 /// A read through `Array.get` does not make up for another use that keeps the array.

@@ -11,14 +11,15 @@
 //!           [`Value::TupleGet`], [`Value::ListHead`], [`Value::ListTail`], [`Value::EnvGet`],
 //!           [`Value::EvLookup`], [`Value::AsError`], [`Value::Coerce`], [`Value::Tag`],
 //!           [`Value::ListIsEmpty`], [`Value::IsError`], a [`Stmt::Switch`] scrutinee, a
-//!           [`Value::Prim`], the index of `Array.set`, the array and the index of `Array.get`
-//!           and `Array.get_or`, the array of `Array.size`, the string of `String.length`,
-//!           `String.byte_size`, `String.code_points` and `String.chars`, both strings of
-//!           `String.contains`, `String.starts_with` and `String.ends_with`, and the runtime
-//!           operations that only read (`concat`, `show_string`, `debug_print`, `retire`). A
-//!           position of a direct call is a read when the callee's parameter may be borrowed; the
-//!           transfer crosses direct calls that way. Every other use may keep a reference, so a
-//!           parameter with it is not borrowable: every other builtin argument (a builtin may
+//!           [`Value::Prim`], the index of `Array.set`, the array and the index of `Array.get`,
+//!           of `Array.get_or` and of the load that a `match` on `Array.get` is fused into
+//!           ([`Builtin::ArrayLoadUnchecked`]), the array of `Array.size`, the string of
+//!           `String.length`, `String.byte_size`, `String.code_points` and `String.chars`, both
+//!           strings of `String.contains`, `String.starts_with` and `String.ends_with`, and the
+//!           runtime operations that only read (`concat`, `show_string`, `debug_print`, `retire`).
+//!           A position of a direct call is a read when the callee's parameter may be borrowed;
+//!           the transfer crosses direct calls that way. Every other use may keep a reference, so
+//!           a parameter with it is not borrowable: every other builtin argument (a builtin may
 //!           store what it is given), the array and the value of `Array.set` (the array may be
 //!           written in place; the value is stored in it), the default of `Array.get_or` (it may
 //!           be the result), concurrency arguments, a defect message, `dup` and `drop`.
@@ -431,7 +432,7 @@ fn reads_argument(op: Builtin, index: usize) -> bool {
     match op {
         Builtin::ArraySet | Builtin::ArrayStoreUnchecked => index == 1,
         // The array and the index; the default of `get_or` is argument 2.
-        Builtin::ArrayGet | Builtin::ArrayGetOr => index <= 1,
+        Builtin::ArrayGet | Builtin::ArrayGetOr | Builtin::ArrayLoadUnchecked => index <= 1,
         Builtin::ArraySize
         | Builtin::StringLength
         | Builtin::StringByteSize
