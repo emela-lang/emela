@@ -1155,3 +1155,50 @@ handler Store: Kv {
             (identifier)
             (arguments
               (integer))))))))
+
+==================
+A pure fn, and `pure` as a name
+==================
+
+@external(js, "Math.sin")
+pub pure fn sin(x: Float) -> Float
+
+fn pure(pure: Int) -> Int {
+  y = pure
+  pure
+}
+
+---
+
+(source_file
+  (function_declaration
+    (annotation
+      (identifier)
+      (annotation_argument
+        (identifier))
+      (annotation_argument
+        (string
+          (string_content))))
+    (visibility)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier)))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (type_reference
+          (type_identifier))))
+    (type_reference
+      (type_identifier))
+    (block
+      (binding
+        (identifier)
+        (identifier))
+      (identifier))))

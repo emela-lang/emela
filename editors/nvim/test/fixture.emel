@@ -20,6 +20,9 @@ const MAX_SIZE = 1_000
 @external(js, "Math.abs")
 fn abs(x: Int) -> Int
 
+@external(js, "Math.sin")
+pure fn sin(x: Float) -> Float
+
 @intrinsic
 fn bit_and(a: Int, b: Int) -> Int
 

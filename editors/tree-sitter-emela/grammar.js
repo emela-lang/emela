@@ -140,8 +140,11 @@ module.exports = grammar({
 
     visibility: _ => seq('pub', optional('opaque')),
 
+    // `pure` is a keyword only here ([kw.contextual]). Only an external function can have it, and
+    // not with `suspend` (E5005 in the compiler).
     function_declaration: $ => seq(
       optional($._modifiers),
+      optional('pure'),
       $._function_head,
       optional(field('body', $.block)),
     ),

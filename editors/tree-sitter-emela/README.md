@@ -52,7 +52,7 @@ is the more permissive one, since an editor has to highlight code that is still 
   The compiler reports this; the grammar does not.
 - The left side of a binding is read as an expression and not checked as a pattern, as the
   compiler's parser does.
-- Contextual keywords (`fails`, `derive`, `init`, `release`, `of`, `default`, `by`) are keywords
+- Contextual keywords (`pure`, `fails`, `derive`, `init`, `release`, `of`, `default`, `by`) are keywords
   only where the grammar expects them (tree-sitter's keyword extraction with `word`). The reserved
   words that have syntax cannot be identifiers anywhere (`reserved`). `as` and the words reserved
   for the future (`[kw.future]`) have no syntax, so they read as ordinary names.

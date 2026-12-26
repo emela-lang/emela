@@ -4,6 +4,7 @@
 
 (function_declaration
   (visibility)? @context
+  "pure"? @context
   "suspend"? @context
   "fn" @context
   name: (_) @name) @item
