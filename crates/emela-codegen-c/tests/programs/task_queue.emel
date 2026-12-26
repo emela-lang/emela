@@ -1,15 +1,19 @@
-import Std.Task.{Task}
+import Std.Task.{Task, Tasks}
 import Std.Exit.{Exit, Success, Failure}
 import Std.Cause.{Cause}
-import Std.Deferred.{Deferred}
 import Std.Queue.{Queue, QueueClosed}
 
 effect Tick {
   suspend fn tick() -> ()
 }
 
+## Lets the other tasks that can run go first: it waits for a task of a group outside
+## that ends at once.
 handler Ticks: Tick {
-  suspend fn tick(resume) { resume(()) }
+  fn tick() {
+    turns <- Tasks[{}, {}]
+    turns.start(|| ()).join()
+  }
 }
 
 fn spin(n: Int) -> () uses { Tick } {
@@ -39,11 +43,11 @@ fn drain[A](q: use Queue[A], acc: List[A]) -> List[A] uses { Async } {
 }
 
 fn main() -> () fails QueueClosed uses { Async } {
-  with Ticks {
+  with Tasks(), Ticks {
     # A queue of capacity 1 with several producers: the values come out in the order the offers
     # started.
     got = with q = Queue(capacity: 1) {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
           [1, 2, 3].each(|x| q.offer(x))
           dbg("producer a done")
@@ -62,12 +66,12 @@ fn main() -> () fails QueueClosed uses { Async } {
     dbg(got)
 
     # Consumers waiting to take are served in order.
-    with q = Queue[String](capacity: 4), ready = Deferred[()]() {
-      with tasks = Task.Group() {
+    with q = Queue[String](capacity: 4), ready = Queue[()](capacity: 1) {
+      with tasks = Tasks() {
         tasks.start(|| dbg("first took #{q.take()}"))
         tasks.start(|| dbg("second took #{q.take()}"))
-        tasks.start(|| ready.complete(()))
-        ready.await()
+        tasks.start(|| ready.try_offer(()))
+        ready.take() escape { QueueClosed -> panic("closed") }
         dbg("size while they wait: #{q.size()}")
         q.offer("x")
         dbg("try_offer: #{q.try_offer("y")}")
@@ -77,16 +81,16 @@ fn main() -> () fails QueueClosed uses { Async } {
 
     # try_offer, poll and size.
     with q = Queue(capacity: 2) {
-      dbg(q.poll())
+      dbg(q.try_take())
       dbg([q.try_offer(1), q.try_offer(2), q.try_offer(3)])
       dbg(q.size())
-      dbg([q.poll(), q.poll(), q.poll()])
+      dbg([q.try_take(), q.try_take(), q.try_take()])
       dbg(q.size())
     }
 
     # Close with values left: they can still be taken, then take fails with QueueClosed.
     with q = Queue(capacity: 10) {
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| {
           [1, 2, 3].each(|x| q.offer(x))
           q.close()
@@ -101,15 +105,15 @@ fn main() -> () fails QueueClosed uses { Async } {
         dbg("offer escaped: #{r}")
         dbg("try_offer after close: #{q.try_offer(4)}, size #{q.size()}")
         q.close()
-        dbg(q.poll())
+        dbg(q.try_take())
       }
     }
 
     # Close with waiting tasks: takers and offerers fail with QueueClosed, and the offers waiting
     # add nothing.
-    with empty = Queue[String](capacity: 1), full = Queue[String](capacity: 1), ready = Deferred[()]() {
+    with empty = Queue[String](capacity: 1), full = Queue[String](capacity: 1), ready = Queue[()](capacity: 1) {
       full.offer("kept")
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         tasks.start(|| dbg("taker: #{empty.take() escape { QueueClosed -> "closed" }}"))
         tasks.start(|| {
           r = {
@@ -118,8 +122,8 @@ fn main() -> () fails QueueClosed uses { Async } {
           } escape { QueueClosed -> "closed" }
           dbg("offerer: #{r}")
         })
-        tasks.start(|| ready.complete(()))
-        ready.await()
+        tasks.start(|| ready.try_offer(()))
+        ready.take() escape { QueueClosed -> panic("closed") }
         empty.close()
         full.close()
         dbg("left in full: #{drain(full, [])}")
@@ -127,22 +131,22 @@ fn main() -> () fails QueueClosed uses { Async } {
     }
 
     # An interrupted offer adds nothing, and a taker interrupted while it waits leaves the line.
-    with q = Queue[Int](capacity: 1), ready = Deferred[()](), again = Deferred[()]() {
+    with q = Queue[Int](capacity: 1), ready = Queue[()](capacity: 1), again = Queue[()](capacity: 1) {
       q.offer(1)
-      with tasks = Task.Group() {
+      with tasks = Tasks() {
         # Ending the with of a group interrupts its tasks.
-        with stop = Task.Group() {
+        with stop = Tasks() {
           stop.start(|| q.offer(2))
-          stop.start(|| ready.complete(()))
-          ready.await()
+          stop.start(|| ready.try_offer(()))
+          ready.take() escape { QueueClosed -> panic("closed") }
         }
         dbg("offerer interrupted")
-        dbg([q.poll(), q.poll()])
-        with stop = Task.Group() {
+        dbg([q.try_take(), q.try_take()])
+        with stop = Tasks() {
           stop.start(|| q.take())
           tasks.start(|| dbg("second taker got #{q.take()}"))
-          stop.start(|| again.complete(()))
-          again.await()
+          stop.start(|| again.try_offer(()))
+          again.take() escape { QueueClosed -> panic("closed") }
         }
         dbg("taker interrupted")
         q.offer(3)

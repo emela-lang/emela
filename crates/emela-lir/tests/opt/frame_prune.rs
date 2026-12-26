@@ -16,7 +16,7 @@ use emela_core::{Module as CoreModule, Roots, TypeId, monomorphize_from, verify_
 use emela_lir::opt::frame_prune::{self, Report};
 use emela_lir::opt::{self, Options, Stats};
 use emela_lir::{
-    Const, FnBuilder, Module, RuntimeOp, Stage, Stmt, Suspend, Term, Value, VarId, from_core,
+    Const, FnBuilder, Module, Stage, Stmt, Suspend, Term, Value, VarId, from_core,
     to_heap_with_options, verify,
 };
 use support::try_lower_with_opt;
@@ -170,24 +170,22 @@ fn stale_frame_slots_on_the_examples() {
     assert_eq!(total.report.stale, 0, "{:?}", total.report);
 }
 
-/// A `yield` with a defect landing that owns nothing, saving `saved`.
-fn suspend(b: &mut FnBuilder<'_>, saved: Vec<VarId>) -> Stmt {
-    let landing = b.seq(|b| b.term(Term::Unwind));
+/// A stop that saves `saved`.
+fn suspend(saved: Vec<VarId>) -> Stmt {
     Stmt::Let {
         dst: None,
-        value: Value::Runtime {
-            op: RuntimeOp::Yield,
+        value: Value::Fiber {
+            op: emela_core::FiberOp::Kernel(emela_core::KernelOp::Stop),
             args: Vec::new(),
+            on_fail: None,
         },
-        on_defect: Some(landing),
+        on_defect: None,
         on_suspend: Some(Suspend { state: 0, saved }),
     }
 }
 
 /// A hand-built module with one suspending function, at `stage`.
-fn module(core: CoreModule, mut function: emela_lir::Function, stage: Stage) -> Module {
-    // A yield may raise a defect, so its landing ends in `unwind`.
-    function.defects = true;
+fn module(core: CoreModule, function: emela_lir::Function, stage: Stage) -> Module {
     let mut m = Module::new(core);
     m.add(function);
     m.stage = stage;
@@ -203,7 +201,7 @@ fn the_scan_finds_the_only_shape_that_makes_a_slot_stale() {
     b.set_ret(TypeId::INT);
     b.set_suspends();
     let v = b.assign("v", TypeId::INT, Value::Const(Const::Int(1)));
-    let stmt = suspend(&mut b, vec![v]);
+    let stmt = suspend(vec![v]);
     b.stmt(stmt);
     b.term(Term::Return(Some(Const::Int(0).into())));
     let function = b.finish();
@@ -234,7 +232,7 @@ fn the_scan_separates_a_stale_reference_from_a_scalar() {
         TypeId::STRING,
         Value::Const(Const::String("dead".into())),
     );
-    let stmt = suspend(&mut b, vec![s]);
+    let stmt = suspend(vec![s]);
     b.stmt(stmt);
     b.term(Term::Return(Some(Const::Int(0).into())));
     // The state machines, so the hand-built edge is the only reference fact that matters; the
@@ -262,7 +260,7 @@ fn the_scan_keeps_a_stale_reference_with_a_finalizer() {
     b.set_ret(TypeId::INT);
     b.set_suspends();
     let a = b.param("a", TypeId::ANY);
-    let stmt = suspend(&mut b, vec![a]);
+    let stmt = suspend(vec![a]);
     b.stmt(stmt);
     b.term(Term::Return(Some(Const::Int(0).into())));
     let function = b.finish();
@@ -291,7 +289,7 @@ fn the_scan_keeps_a_stale_base_of_a_kept_view() {
     let t = b.param("t", pair);
     // `s` is a view of `t` and is read after the suspension, so it stays live and stays saved.
     let s = b.assign("s", TypeId::STRING, Value::TupleGet { base: t, index: 1 });
-    let stmt = suspend(&mut b, vec![t, s]);
+    let stmt = suspend(vec![t, s]);
     b.stmt(stmt);
     let n = b.assign(
         "n",
@@ -324,7 +322,7 @@ fn dce_makes_a_saved_scalar_stale() {
     b.set_ret(TypeId::INT);
     b.set_suspends();
     let v = b.assign("v", TypeId::INT, Value::Const(Const::Int(1)));
-    let stmt = suspend(&mut b, vec![v]);
+    let stmt = suspend(vec![v]);
     b.stmt(stmt);
     // `w = v + 1` is dead, pure and scalar: `dce` removes it.
     let w = b.var("w", TypeId::INT);

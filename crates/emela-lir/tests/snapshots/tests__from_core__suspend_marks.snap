@@ -3,26 +3,38 @@ source: crates/emela-lir/tests/from_core.rs
 expression: "parts(&m, &[\"main\", \"nap\", \"InstantClock\"])"
 ---
 export fn main() -> i32 (Int) {
-  h%0: ref (handler Clock) = call InstantClock()
-  ev%1: ref (evidence) = ev_extend([Clock: h%0])
-  t%2: i32 (Int) = call nap(1, ev%1)!
-  s%3: ref (String) = builtin Int.to_string(t%2)
-  runtime debug_print(s%3)
-  return t%2
+  f%5: ref (fn() -> Int suspends ev) = suspend closure(ev%0: ref (evidence)) [] {
+    h%1: ref (handler Clock) = call InstantClock()
+    ev%2: ref (evidence) = ev_extend([Clock: h%1])
+    t%3: i32 (Int) = call nap(1, ev%2)!
+    s%4: ref (String) = builtin Int.to_string(t%3)
+    runtime debug_print(s%4)
+    return t%3
+  }
+  t%6: ref (Std.Exit.Exit[Int, {}]) = call Rootstock.Scheduler.in_place[Int, {}](f%5)
+  t%9: i32 (Int) = block 'match%0 {
+    switch tag(t%6) {
+      case Std.Exit.Exit.Success {
+        x%7: i32 (Int) = field t%6 Std.Exit.Exit.Success#0
+        break 'match%0(x%7)
+      }
+      case Std.Exit.Exit.Failure {
+        x%8: ref (Std.Cause.Cause[{}]) = field t%6 Std.Exit.Exit.Failure#0
+        fiber cause_raise(x%8)
+        unreachable
+      }
+    }
+    unreachable
+  }
+  return t%9
 }
 
 fn InstantClock() -> ref (handler Clock) {
-  f%6: ref (fn(Int, fn(Int) -> ()) -> ()) = closure(ms%0: i32 (Int), resume%1: ref (fn(Int) -> ())) [] {
-    f%4: ref (fn(Int) -> () ev) = closure(x%2: i32 (Int), ev%3: ref (evidence)) [resume%1] {
-      call_indirect resume%1(x%2)
-      return
-    }
-    t%5: ref (evidence) = ev_extend([])
-    call_indirect f%4(ms%0, t%5)
-    return
+  f%1: ref (fn(Int) -> Int) = closure(ms%0: i32 (Int)) [] {
+    return ms%0
   }
-  t%7: ref (handler Clock) = handler InstantClock: Clock { sleep: f%6 }
-  return t%7
+  t%2: ref (handler Clock) = handler InstantClock: Clock { sleep: f%1 }
+  return t%2
 }
 
 suspend fn nap(ms%0: i32 (Int), ev%1: ref (evidence)) -> i32 (Int) {

@@ -94,7 +94,7 @@ fn capability_の型() {
     insta::assert_snapshot!(dump_all(
         &[
             "use Db",
-            "use Std.Task.TaskGroup",
+            "use Std.Task.Tasks",
             "use State[Int]",
             "use R",
             "List[use Db]",

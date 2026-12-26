@@ -22,9 +22,7 @@ s.available(): s
 with p = s.TryPermits(n: 1) { p.count() }: s
 { p.count() }: p
 p.count(): p
-{   with s = Semaphore(permits: 1) {     (Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1))   } }: Async
-with s = Semaphore(permits: 1) {     (Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1))   }: Async
-{     (Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1))   }: { Async, s }
-(Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1)): { Async, s }
-Semaphore.with_permit(s, || boom()): { Async, s }
+{     (Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1))   }: s
+(Semaphore.with_permit(s, || boom()), Semaphore.try_with_permits(s, 1, || 1)): s
+Semaphore.with_permit(s, || boom()): s
 Semaphore.try_with_permits(s, 1, || 1): s

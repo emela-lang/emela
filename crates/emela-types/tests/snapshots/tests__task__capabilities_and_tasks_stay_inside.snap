@@ -1,41 +1,41 @@
 ---
 source: crates/emela-types/tests/task.rs
-expression: "render(r#\"\nimport Std.Task.{Task}\nimport Std.Deferred.{Deferred}\nimport Std.Queue.{Queue}\nimport Std.Semaphore.{Semaphore}\n\nfn before() -> () uses { Async } {\n  with d = Deferred[Int](), tasks = Task.Group() {\n    tasks.start(|| d.complete(1))\n    ()\n  }\n}\n\nfn after() -> () uses { Async } {\n  with tasks = Task.Group(), d = Deferred[Int]() {\n    tasks.start(|| d.complete(1))\n    ()\n  }\n}\n\nfn inside() -> () uses { Async } {\n  with tasks = Task.Group() {\n    with d = Deferred[Int]() {\n      tasks.start(|| d.complete(1))\n      ()\n    }\n  }\n}\n\nfn handle() -> () uses { Async } {\n  t = with tasks = Task.Group() {\n    tasks.start(|| 1)\n  }\n  ()\n}\n\nfn optional() -> () uses { Async } {\n  t = with tasks = Task.Group() {\n    Some(tasks.start(|| 1))\n  }\n  ()\n}\n\nfn joined() -> Int uses { Async } {\n  with tasks = Task.Group() {\n    tasks.start(|| 1).join()\n  }\n}\n\nfn deferred() {\n  with d = Deferred[Int]() { (d, 1) }\n}\n\nfn semaphore() {\n  with s = Semaphore(permits: 2) { s }\n}\n\nfn queue() {\n  with q = Queue[Int](capacity: 1) { [q] }\n}\n\"#)"
+expression: "render(r#\"\nimport Std.Task.{Task, Tasks}\nimport Std.Queue.{Queue}\nimport Std.Semaphore.{Semaphore}\n\nfn before() -> () uses { Async } {\n  with d = Queue[Int](capacity: 1), tasks = Tasks() {\n    tasks.start(|| d.try_offer(1))\n    ()\n  }\n}\n\nfn after() -> () uses { Async } {\n  with tasks = Tasks(), d = Queue[Int](capacity: 1) {\n    tasks.start(|| d.try_offer(1))\n    ()\n  }\n}\n\nfn inside() -> () uses { Async } {\n  with tasks = Tasks() {\n    with d = Queue[Int](capacity: 1) {\n      tasks.start(|| d.try_offer(1))\n      ()\n    }\n  }\n}\n\nfn handle() -> () uses { Async } {\n  t = with tasks = Tasks() {\n    tasks.start(|| 1)\n  }\n  ()\n}\n\nfn optional() -> () uses { Async } {\n  t = with tasks = Tasks() {\n    Some(tasks.start(|| 1))\n  }\n  ()\n}\n\nfn joined() -> Int uses { Async } {\n  with tasks = Tasks() {\n    tasks.start(|| 1).join()\n  }\n}\n\nfn queue_shape() {\n  with d = Queue[Int](capacity: 1) { (d, 1) }\n}\n\nfn semaphore() {\n  with s = Semaphore(permits: 2) { s }\n}\n\nfn queue() {\n  with q = Queue[Int](capacity: 1) { [q] }\n}\n\"#)"
 ---
 before: fn() -> () uses { Async }
-  d: use Deferred[Int]
-  tasks: use TaskGroup[{}, d]
+  d: use Queue[Int]
+  tasks: use Tasks[{}, d]
 after: fn() -> () uses { Async }
-  tasks: use TaskGroup[{}, d]
-  d: use Deferred[Int]
+  tasks: use Tasks[{}, d]
+  d: use Queue[Int]
 inside: fn() -> () uses { Async }
-  tasks: use TaskGroup[{}, d]
-  d: use Deferred[Int]
+  tasks: use Tasks[{}, d]
+  d: use Queue[Int]
 handle: fn() -> () uses { Async }
-  tasks: use TaskGroup[{}, {}]
+  tasks: use Tasks[{}, {}]
   t: Task[Int]
 optional: fn() -> () uses { Async }
-  tasks: use TaskGroup[{}, {}]
+  tasks: use Tasks[{}, {}]
   t: Option[Task[Int]]
 joined: fn() -> Int uses { Async }
-  tasks: use TaskGroup[{}, {}]
-deferred: fn() -> (use Deferred[Int], Int)
-  d: use Deferred[Int]
+  tasks: use Tasks[{}, {}]
+queue_shape: fn() -> (use Queue[Int], Int)
+  d: use Queue[Int]
 semaphore: fn() -> use Semaphore
   s: use Semaphore
 queue: fn() -> List[use Queue[Int]]
   q: use Queue[Int]
-`Task.Group` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 315..323 }) }
+`Tasks` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 290..295 }) }
 `{
-  with tasks = Task.Group() {
-    with d = Deferred[Int]() {
-      tasks.start(|| d.complete(1))
+  with tasks = Tasks() {
+    with d = Queue[Int](capacity: 1) {
+      tasks.start(|| d.try_offer(1))
       ()
     }
   }
-}` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 459..467 }) }
-`tasks.start(|| 1)` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 589..599 }) }
-`Some(tasks.start(|| 1))` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 694..704 }) }
-`(d, 1)` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 878..886 }) }
-`s` CapabilityLeak { cap: "s", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 936..945 }) }
-`[q]` CapabilityLeak { cap: "q", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 991..996 }) }
+}` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 438..443 }) }
+`tasks.start(|| 1)` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 577..582 }) }
+`Some(tasks.start(|| 1))` CapabilityLeak { cap: "tasks", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 677..682 }) }
+`(d, 1)` CapabilityLeak { cap: "d", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 854..859 }) }
+`s` CapabilityLeak { cap: "s", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 920..929 }) }
+`[q]` CapabilityLeak { cap: "q", from: With, made_at: Some(Span { module: Idx::<ModuleData>(0), range: 975..980 }) }

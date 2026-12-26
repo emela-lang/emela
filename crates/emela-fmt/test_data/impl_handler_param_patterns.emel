@@ -8,5 +8,5 @@ impl Pair: Merge {
 
 handler Store: Kv {
   fn insert((key,value), m) { m }
-  suspend fn get(_ , resume:fn(Int) -> ()) { resume(1) }
+  fn get(_ , n:Int) { 1 }
 }

@@ -15,7 +15,7 @@ effect Nap {
 }
 
 handler Naps: Nap {
-  suspend fn nap(ms, resume) { resume(sleep(ms)) }
+  fn nap(ms) { sleep(ms) }
 }
 
 fn main() {

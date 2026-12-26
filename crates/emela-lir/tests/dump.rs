@@ -4,7 +4,9 @@
 use crate::common;
 
 use common::{Fixture, int, string};
-use emela_core::{Builtin, External, ExternalBinding, FiberOp, HostModule, HostRef, Type, TypeId};
+use emela_core::{
+    Builtin, External, ExternalBinding, FiberOp, HostModule, HostRef, KernelOp, Type, TypeId,
+};
 use emela_lir::{
     CaseKey, Const, FnBuilder, Module, OnFail, Operand, PrimOp, PrimTy, Repr, SwitchOn, Term,
     Value, dump, repr_of, verify,
@@ -607,30 +609,25 @@ fn closures_effects_fibers() {
     b.term(Term::Return(Some(r.into())));
     m.add(b.finish());
 
-    // suspend fn spawn(scope: fiber_scope, f: fn() -> Int) -> Int: fiber operations, a suspending
+    // suspend fn spawn(scope: any, f: fn() -> Int) -> Int: fiber operations, a suspending
     // closure and a suspending direct call.
     let spawn = m.declare("spawn");
     let mut b = FnBuilder::new(&m.core, "spawn");
     b.set_ret(TypeId::INT).set_suspends();
-    let scope = b.param("scope", TypeId::FIBER_SCOPE);
+    let scope = b.param("scope", TypeId::ANY);
     let f = b.param("f", fork_body);
-    let fiber = b.assign(
-        "fiber",
-        handle_ty,
-        Value::Fiber {
-            op: FiberOp::Fork,
-            args: vec![scope.into(), f.into()],
-            on_fail: None,
-        },
-    );
-    let v = b.var("v", TypeId::INT);
-    b.let_(
-        Some(v),
-        Value::Fiber {
-            op: FiberOp::Join,
-            args: vec![fiber.into()],
-            on_fail: None,
-        },
+    let kernel = |op, args| Value::Fiber {
+        op: FiberOp::Kernel(op),
+        args,
+        on_fail: None,
+    };
+    let code = b.assign("code", TypeId::ANY, kernel(KernelOp::Code, vec![f.into()]));
+    b.let_(None, kernel(KernelOp::RunCode, vec![code.into()]));
+    b.let_(None, kernel(KernelOp::Stop, vec![]));
+    let v = b.assign(
+        "v",
+        TypeId::INT,
+        prim(PrimOp::Add, PrimTy::I32, vec![int(1), int(2)]),
     );
     let again = b.var("again", suspending_thunk);
     b.closure(again, vec![], vec![scope, f], true, |b| {
@@ -710,7 +707,6 @@ fn representations() {
         (fx.console_ty, Repr::Ref),
         (TypeId::EVIDENCE, Repr::Ref),
         (cell, Repr::Ref),
-        (TypeId::FIBER_SCOPE, Repr::Ref),
         (any, Repr::Ref),
         (fx.color_ty, Repr::I32),
         (fx.shape_ty, Repr::Ref),

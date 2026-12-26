@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{PRELUDE, to_c};
+use common::{PRELUDE, to_c, to_c_built};
 
 fn c_of(src: &str) -> String {
     to_c(&format!("{PRELUDE}{src}"))
@@ -100,7 +100,7 @@ effect Clock {
 }
 
 handler Instant: Clock {
-  suspend fn sleep(ms, resume) { resume(ms + 1) }
+  fn sleep(ms) { ms + 1 }
 }
 
 fn nap(ms: Int) -> Int uses { Clock } {
@@ -110,7 +110,7 @@ fn nap(ms: Int) -> Int uses { Clock } {
 
 fn main() -> () uses { Async } {
   with Instant {
-    total = with tasks = Task.Group() {
+    total = with tasks = Tasks() {
       a = tasks.start(|| nap(1))
       nap(2) + a.join()
     }
@@ -118,8 +118,18 @@ fn main() -> () uses { Async } {
   }
 }
 "##;
-    let c = to_c(&format!("import Std.Task.{{Task}}\n{PRELUDE}{src}"))
+    let c = to_c_built(&format!("import Std.Task.{{Task, Tasks}}\n{PRELUDE}{src}"))
         .unwrap_or_else(|e| panic!("{e:#?}"))
         .main;
-    insta::assert_snapshot!(c);
+    // Only the functions of the program: what it reaches of the bundled sources is long.
+    let own = ["main", "nap", "Instant"];
+    let of_program: Vec<&str> = c
+        .split("\n/* ")
+        .skip(1)
+        .filter(|f| {
+            let name = f.split(" */").next().unwrap_or("");
+            own.contains(&name.split(['.', '$', '[']).next().unwrap_or(""))
+        })
+        .collect();
+    insta::assert_snapshot!(of_program.join("\n/* "));
 }
