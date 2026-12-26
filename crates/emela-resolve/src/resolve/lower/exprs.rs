@@ -1016,6 +1016,7 @@ impl Lower<'_, '_> {
                     by_init_args,
                     by_label,
                     by_cap,
+                    of_for: false,
                 },
                 None,
             ));
@@ -1036,6 +1037,7 @@ impl Lower<'_, '_> {
                 by_init_args: None,
                 by_label: None,
                 by_cap: None,
+                of_for: false,
             },
             None,
         ))

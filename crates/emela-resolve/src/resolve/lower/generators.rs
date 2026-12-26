@@ -319,6 +319,7 @@ impl Lower<'_, '_> {
             by_init_args: None,
             by_label: None,
             by_cap: None,
+            of_for: true,
         };
         let with = self.alloc_expr(
             ExprKind::With {

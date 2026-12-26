@@ -52,6 +52,16 @@ fn for_and_seq() {
     insta::assert_snapshot!(run_js("for", include_str!("generators/for_and_seq.emel")));
 }
 
+/// The right side of a `for` may end by a failure or a defect alone: the type of its result, which the
+/// `for` drops, need not be determined. Each `next` after a defect or an error ends as the first.
+#[test]
+fn failing_source() {
+    insta::assert_snapshot!(run_js(
+        "failing",
+        include_str!("generators/failing_source.emel")
+    ));
+}
+
 /// The first input is the argument of the body, and each later one the value of its `yield`.
 #[test]
 fn next() {

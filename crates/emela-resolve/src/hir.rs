@@ -479,6 +479,9 @@ pub struct WithItem {
     pub by_label: Option<DefId>,
     /// As `cap`, for a handler member of a capability right of `by` (`Source by fs.Open(p)`).
     pub by_cap: Option<(ExprId, Label)>,
+    /// The generator that a `for` makes (`[fn.for]`), not an item that is written. The `for` drops
+    /// its result, so the type of the result need not be determined.
+    pub of_for: bool,
 }
 
 impl WithItem {

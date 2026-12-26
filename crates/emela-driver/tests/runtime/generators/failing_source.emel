@@ -1,0 +1,99 @@
+# The right side of a `for` that ends by a failure or a defect: the `for` drops the result of its
+# generator, so nothing has to determine the type of that result (`[fn.for]`).
+import Std.Generator.{Generator, Yield}
+import Std.Seq
+import Std.Exit.{Exit, Success, Failure}
+import Std.Cause.{Cause}
+
+error Bad(n: Int)
+
+fn show(exit: Exit[(), Bad]) -> String {
+  exit match {
+    Success(_)     -> "success"
+    Failure(cause) -> Cause.to_string(cause)
+  }
+}
+
+fn fails() -> () fails Bad {
+  for x <- |out| {
+    out.yield(1)
+    out.yield(2)
+    fail Bad(n: 3)
+  } { dbg(x) }
+}
+
+fn panics() -> () {
+  for x <- |out| {
+    out.yield(4)
+    panic("the source panics")
+  } { dbg(x) }
+}
+
+fn nested() -> () fails Bad {
+  for x <- |out| {
+    for y <- |inner| {
+      inner.yield(10)
+      fail Bad(n: 5)
+    } { out.yield(y + 1) }
+    panic("not reached")
+  } { dbg(x) }
+}
+
+fn left() -> () {
+  for x <- |out| {
+    out.yield(6)
+    panic("not reached")
+  } {
+    dbg(x)
+    break
+  }
+}
+
+# The type of what is given is known, so nothing has to be given.
+fn gives_nothing() -> () fails Bad {
+  for x <- |out: use Yield[Int, ()]| fail Bad(n: 7) { dbg(x) }
+}
+
+# The result has a type of its own, only a part of which is not determined.
+fn empty_list() -> () {
+  for x <- |out| {
+    out.yield(8)
+    []
+  } { dbg(x) }
+}
+
+fn broken(out: use Yield[Int, ()], n: Int) -> Int fails Bad {
+  out.yield(n)
+  if n > 0 { panic("broken") } else { fail Bad(n:) }
+}
+
+# After the body ended by a defect or an error, each `next` ends as it did.
+fn again(n: Int) -> () {
+  with g = Generator(|out, _: ()| broken(out, n)) {
+    step = || {
+      _ = g.next(())
+      ()
+    }
+    dbg(show(Exit.attempt(step)))
+    dbg(show(Exit.attempt(step)))
+    dbg(show(Exit.attempt(step)))
+    dbg(show(Exit.attempt(step)))
+    ()
+  }
+}
+
+fn main() {
+  fails() escape {
+    Bad(n:) -> {
+      dbg("caught #{n}")
+      ()
+    }
+  }
+  dbg(show(Exit.attempt(panics)))
+  dbg(show(Exit.attempt(nested)))
+  left()
+  dbg(show(Exit.attempt(gives_nothing)))
+  empty_list()
+  again(1)
+  again(0)
+}

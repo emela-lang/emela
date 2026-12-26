@@ -248,3 +248,59 @@ fn main() {
 "#
     ));
 }
+
+/// A `for` drops the result of its generator, so only the type of that result may be left
+/// undetermined. What it gives has to have a type, and so has the result of any other generator and
+/// the type arguments of the handlers in the right side (E4107, `[effect.with]`).
+#[test]
+fn undetermined_types() {
+    insta::assert_snapshot!(rendered(
+        r#"import Std.Generator.{Generator}
+
+error Bad
+
+effect Store[A] { fn get() -> Option[A] }
+
+handler Empty[A]: Store[A] {
+  fn get() { None }
+}
+
+fn result() -> () fails Bad {
+  for x <- |out| {
+    out.yield(1)
+    fail Bad
+  } { dbg(x) }
+}
+
+fn given() -> () fails Bad {
+  for _ <- |_| { fail Bad } { () }
+}
+
+fn shared() {
+  for _ <- |out| {
+    out.yield([])
+    []
+  } { () }
+}
+
+fn inner() {
+  for x <- |out| {
+    out.yield(1)
+    with s = Empty { s.get() }
+  } { dbg(x) }
+}
+
+fn written() -> () fails Bad {
+  with g = Generator(|out, _: ()| {
+    out.yield(1)
+    fail Bad
+  }) {
+    _ = g.next(())
+    ()
+  }
+}
+
+fn main() { () }
+"#
+    ));
+}

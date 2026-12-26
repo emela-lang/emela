@@ -1,0 +1,43 @@
+---
+source: crates/emela-driver/tests/check/diagnostics/generators.rs
+expression: "rendered(r#\"import Std.Generator.{Generator}\n\nerror Bad\n\neffect Store[A] { fn get() -> Option[A] }\n\nhandler Empty[A]: Store[A] {\n  fn get() { None }\n}\n\nfn result() -> () fails Bad {\n  for x <- |out| {\n    out.yield(1)\n    fail Bad\n  } { dbg(x) }\n}\n\nfn given() -> () fails Bad {\n  for _ <- |_| { fail Bad } { () }\n}\n\nfn shared() {\n  for _ <- |out| {\n    out.yield([])\n    []\n  } { () }\n}\n\nfn inner() {\n  for x <- |out| {\n    out.yield(1)\n    with s = Empty { s.get() }\n  } { dbg(x) }\n}\n\nfn written() -> () fails Bad {\n  with g = Generator(|out, _: ()| {\n    out.yield(1)\n    fail Bad\n  }) {\n    _ = g.next(())\n    ()\n  }\n}\n\nfn main() { () }\n\"#)"
+---
+error[E4107]: cannot infer the type arguments of handler `Generator[Y, I, A, E, R]`
+    ╭─[ src/main.emel:19:12 ]
+    │
+ 19 │   for _ <- |_| { fail Bad } { () }
+    │            ────────┬───────  
+    │                    ╰───────── 
+────╯
+   = help: write them, like `Generator[...]`
+
+error[E4107]: cannot infer the type arguments of handler `Generator[Y, I, A, E, R]`
+    ╭─[ src/main.emel:23:12 ]
+    │
+ 23 │ ╭─▶   for _ <- |out| {
+    ┆ ┆   
+ 26 │ ├─▶   } { () }
+    │ │                
+    │ ╰──────────────── 
+────╯
+   = help: write them, like `Generator[...]`
+
+error[E4107]: cannot infer the type arguments of handler `Empty[A]`
+    ╭─[ src/main.emel:32:14 ]
+    │
+ 32 │     with s = Empty { s.get() }
+    │              ──┬──  
+    │                ╰──── 
+────╯
+   = help: write them, like `Empty[...]`
+
+error[E4107]: cannot infer the type arguments of handler `Generator[Y, I, A, E, R]`
+    ╭─[ src/main.emel:37:12 ]
+    │
+ 37 │   with g = Generator(|out, _: ()| {
+    │            ────┬────  
+    │                ╰────── 
+────╯
+   = help: write them, like `Generator[...]`
+
+4 errors

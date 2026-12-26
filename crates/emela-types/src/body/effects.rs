@@ -797,7 +797,7 @@ impl BodyInfer<'_> {
     /// `supplier` with the type arguments of the effect whose handler member it opens resolved:
     /// those of a provider with type parameters (`Store[T]`) are known only once sets are solved,
     /// after the item is inferred (`[effect.handler]`).
-    fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
+    pub(super) fn resolve_supplier(&mut self, supplier: &Supplier) -> Supplier {
         match supplier {
             Supplier::Member {
                 member,

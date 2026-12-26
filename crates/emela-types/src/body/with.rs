@@ -50,6 +50,7 @@ impl BodyInfer<'_> {
                     self.unify_with_label(item.res, &inst);
                 }
                 self.freeze(&mut inst);
+                inst.of_for = item.of_for;
                 inst
             })
             .collect();
