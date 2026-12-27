@@ -28,6 +28,9 @@ Core IR (target-neutral, before monomorphisation)
                     reserved
   4 analyses        effects and defects, uses, call graph, ranges
 Monomorphic Core IR (after monomorphisation)
+  5 handlers        a function that gets a handler known at compile time is
+                    copied for it, and the lookup of the handler and the call
+                    of its closure become a direct call
   5 δ stage         one pass over the monomorphic copies: the fusion of a
                     match on Array.get, whose element type is concrete only
                     here, with ζ for the bindings it leaves, and then δ, the
@@ -116,6 +119,27 @@ what lets most steps of a pipeline be fused. The contracts are in the rustdoc of
 Measured on the native target (minimum of three runs, this machine): a range pipeline of
 `map`, `filter` and `fold` over a million elements, twenty times, went from 4.46 s to 0.007 s, the
 same whether the stages are nested or named.
+
+### Handlers known at compile time
+
+`opt::handlers` runs once on the monomorphic Core IR, before the δ stage. Lowering passes the
+handlers in scope as a table; a `with` in the program says what is in it. The pass follows the table
+from the `with` through the calls and copies each function for the handlers it gets. In the copy the
+call of an operation is a direct call of the operation's body, the function takes what the handler
+captured (its state) instead of the table, and δ then copies a small operation into its caller.
+
+One copy serves every state of a handler, and a function that does not look an effect up is not
+copied for its handler. The number of copies of a function, the depth of handlers inside one another
+and the growth of the module have limits; a call over them stays a lookup. So does a call whose
+handler is not known: one that a branch picks, a handler held in a value, and the table a function
+value gets when it is called, so the body given to `State.run` is not resolved while the body of
+`with State(…)` is.
+
+Measured on the native target (Apple M3, gcc 16.2.0, the median of three runs, cycles for one turn
+of a loop that calls operations): a handler with a state went from 12.4 to 3.3, and `get` and `set`
+of `with State(…)` from 12.7 to 3.2. On WASM the same loops, start included, went from 0.22 s to
+0.17 s and from 0.31 s to 0.18 s for 20 million turns; on JS the time did not change. The WASM output
+of the examples is the same or up to 8% smaller, and the C source the same or up to 14% smaller.
 
 ### Compile-time evaluation (ceval)
 
@@ -347,6 +371,7 @@ above grows by 1.7% to 6.3%.
 | rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
 | split | A loop variable that is an enum of numbers is replaced by its tag and its fields. |
 | turn | One run of the body of a loop, from one `recur` to the next. |
+| evidence | The table of the handlers in scope, which a function that uses an effect takes as its last parameter. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
 | RC | Reference counting: `dup` and `drop` make ownership explicit; rc cleanup removes a pair that only borrows. |
@@ -382,6 +407,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/mod.rs`](../crates/emela-core/src/opt/mod.rs) | The Core IR pipeline: the order of the passes, the fixed point, `Stats`, the pass contract, and the stage after monomorphisation. |
 | [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`; and the passes of the group `elementwise`: `flatten`, `project`, `copy`, `dead` and `in_range`. |
 | [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
+| [`crates/emela-core/src/opt/handlers.rs`](../crates/emela-core/src/opt/handlers.rs) | The static resolution of handlers, after monomorphisation. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
 | [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |

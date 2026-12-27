@@ -1,0 +1,121 @@
+# A mutation pair for the static resolution of handlers: each function below gets a table of
+# handlers, and `static_handlers_expanded.emel` calls the operations as functions that take the
+# state of the handler. The shapes are the ones where the table that a copy is made for could be
+# taken for another: two handlers of an effect, one inside the other; a handler that uses its own
+# effect from outside; a function that opens a handler and calls itself inside it; an operation
+# that fails; a function value, which gets the table when it is called; a handler that a branch
+# picks; a state; and a label.
+import Std.State.{State}
+
+effect Num {
+  fn add(x: Int) -> Int
+}
+
+effect Check {
+  fn small(x: Int) -> Int fails TooBig
+}
+
+error TooBig(x: Int)
+
+effect Hits of State[Int]
+
+handler Plus(n: Int): Num {
+  init(n: Int) { Self(n:) }
+  release {
+    dbg("release #{self.n}")
+    ()
+  }
+  fn add(x) { x + self.n }
+}
+
+handler Twice: Num {
+  fn add(x) {
+    n <- Num
+    n.add(n.add(x))
+  }
+}
+
+handler Below(limit: Int): Check {
+  init(limit: Int) { Self(limit:) }
+  fn small(x) {
+    n <- Num
+    if n.add(x) < self.limit { x } else { fail TooBig(x: n.add(x)) }
+  }
+}
+
+fn one(x: Int) -> Int uses { Num } {
+  n <- Num
+  n.add(x)
+}
+
+fn sum(n: Int, acc: Int) -> Int uses { Num } {
+  if n == 0 { acc } else { sum(n - 1, one(acc)) }
+}
+
+fn checked(x: Int) -> Int uses { Check } {
+  c <- Check
+  c.small(x) escape { TooBig(x: y) -> -y }
+}
+
+fn nested(depth: Int) -> Int uses { Num } {
+  if depth == 0 {
+    one(0)
+  } else {
+    with Twice { nested(depth - 1) }
+  }
+}
+
+fn mapped(xs: List[Int]) -> List[Int] uses { Num } {
+  List.map(xs, |x| one(x))
+}
+
+fn given(n: use Num, x: Int) -> Int { n.add(x) }
+
+fn picked(first: Bool, a: use Num, b: use Num) -> Int {
+  n = if first { a } else { b }
+  given(n, 100)
+}
+
+fn count(n: Int) -> () uses { State[Int], Hits } {
+  if n == 0 {
+    ()
+  } else {
+    s <- State[Int]
+    h <- Hits
+    s.update(|v| v + n)
+    h.set(h.get() + 1)
+    count(n - 1)
+  }
+}
+
+fn main() {
+  with Plus(1) {
+    dbg(sum(3, 0))
+    with Plus(10) {
+      dbg(sum(3, 0))
+      with Twice { dbg(sum(3, 0)) }
+    }
+    dbg(sum(3, 0))
+    dbg(mapped([1, 2, 3]))
+    dbg(nested(0))
+    dbg(nested(6))
+    with Below(5) {
+      dbg(checked(3))
+      dbg(checked(4))
+      with Plus(-100) { dbg(checked(4)) }
+    }
+  }
+  with a = Plus(2), b = Plus(20) {
+    dbg(given(a, 5) + given(b, 5))
+    dbg(picked(True, a, b))
+    dbg(picked(False, a, b))
+  }
+  with State(0), Hits by State(100) {
+    count(4)
+    s <- State[Int]
+    h <- Hits
+    dbg(s.get())
+    dbg(h.get())
+  }
+  ()
+}

@@ -189,12 +189,21 @@ pub fn rename(e: &mut Expr, map: &FxHashMap<Local, Local>) {
 /// too.
 pub fn freshen(m: &mut Module, e: &mut Expr) -> u32 {
     let mut map = FxHashMap::default();
-    collect_binders(m, e, &mut map);
-    if map.is_empty() {
-        return 0;
-    }
-    freshen_tree(e, &map);
+    freshen_with(m, e, &mut map);
     map.len() as u32
+}
+
+/// [`freshen`], which also renames the locals in `map` and adds the fresh ones to it: what the
+/// binders of a function's parameters became in a copy of its body.
+pub(in crate::opt) fn freshen_with(
+    m: &mut Module,
+    e: &mut Expr,
+    map: &mut FxHashMap<Local, Local>,
+) {
+    collect_binders(m, e, map);
+    if !map.is_empty() {
+        freshen_tree(e, map);
+    }
 }
 
 fn collect_binders(m: &mut Module, e: &Expr, map: &mut FxHashMap<Local, Local>) {
