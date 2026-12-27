@@ -1,0 +1,94 @@
+import Std.Array.{Array}
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+enum Step {
+  Next(perm: Array[Int], count: Array[Int], r: Int)
+  Done
+}
+
+fn at(a: Array[Int], i: Int) -> Int {
+  Array.get(a, i) match {
+    Some(x) -> x
+    None    -> panic("out of range")
+  }
+}
+
+fn refill(count: Array[Int], r: Int) -> Array[Int] {
+  if r == 1 { count } else { refill(Array.set(count, r - 1, r), r - 1) }
+}
+
+# Reverses the elements from `lo` to `hi`, both inclusive.
+fn flip(perm: Array[Int], lo: Int, hi: Int) -> Array[Int] {
+  if lo >= hi {
+    perm
+  } else {
+    x = at(perm, lo)
+    y = at(perm, hi)
+    flip(Array.set(Array.set(perm, lo, y), hi, x), lo + 1, hi - 1)
+  }
+}
+
+fn count_flips(perm: Array[Int], flips: Int) -> Int {
+  k = at(perm, 0)
+  if k == 0 { flips } else { count_flips(flip(perm, 0, k), flips + 1) }
+}
+
+# Moves the elements from 1 to `r` one position to the front, from `i`.
+fn shift(perm: Array[Int], i: Int, r: Int) -> Array[Int] {
+  if i >= r {
+    perm
+  } else {
+    x = at(perm, i + 1)
+    shift(Array.set(perm, i, x), i + 1, r)
+  }
+}
+
+fn next(perm: Array[Int], count: Array[Int], r: Int, n: Int) -> Step {
+  if r == n {
+    Done
+  } else {
+    first = at(perm, 0)
+    rotated = Array.set(shift(perm, 0, r), r, first)
+    c = at(count, r) - 1
+    counted = Array.set(count, r, c)
+    if c > 0 { Next(perm: rotated, count: counted, r:) } else { next(rotated, counted, r + 1, n) }
+  }
+}
+
+fn run(
+  perm: Array[Int],
+  count: Array[Int],
+  r: Int,
+  n: Int,
+  index: Int,
+  sum: Int,
+  most: Int,
+) -> (Int, Int) {
+  filled = refill(count, r)
+  flips = count_flips(perm, 0)
+  new_sum = if index % 2 == 0 { sum + flips } else { sum - flips }
+  new_most = if flips > most { flips } else { most }
+  next(perm, filled, 1, n) match {
+    Next(perm:, count:, r:) -> run(perm, count, r, n, index + 1, new_sum, new_most)
+    Done                    -> (new_sum, new_most)
+  }
+}
+
+fn size_arg() -> Int uses { Args } {
+  args <- Args
+  args.get(0) match {
+    Some(s) -> Int.parse(s) escape { _ -> panic("the size is not a number") }
+    None    -> 7
+  }
+}
+
+fn main() {
+  with Process() {
+    console <- Console
+    n = size_arg()
+    (sum, most) = run(Array.from_list(List.range(0, n)), Array.repeat(0, n), n, n, 0, 0, 0)
+    console.print_line(Int.to_string(sum))
+    console.print_line(Int.to_string(most))
+  }
+}
