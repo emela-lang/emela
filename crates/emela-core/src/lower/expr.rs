@@ -14,6 +14,14 @@ use crate::ir::{
 
 use super::{Bind, Lowerer, comparison, is_atomic, prim_op_ty};
 
+/// A capability passed as fewer effects (`[effect.use]`).
+struct Narrowed {
+    /// The effects of the capability.
+    have: Vec<Tag>,
+    /// The handlers it is passed as, each with the position of its effect in `have`.
+    picks: Vec<(usize, TypeId)>,
+}
+
 impl<'a> Lowerer<'a> {
     /// `use X` (spec 8.2, 8.3). The handler of the innermost `with` providing X in the same
     /// function, or else from the evidence table passed by the caller. For effects with type
@@ -204,23 +212,49 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    /// A capability passed as fewer effects (`[effect.use]`): the handlers of `wanted`, taken
-    /// from the tuple `value` holds. The other handlers are dropped, so the operations of the
-    /// other effects cannot be reached through the result.
-    pub(super) fn narrow(&mut self, id: ExprId, value: Expr, wanted: &[Tag]) -> Expr {
-        let Some(Ty::Cap(have, _)) = self.types.exprs.get(id).cloned() else {
-            return value;
+    /// What the capability `id` gives when it is passed as the effects `wanted`. `None` when `id` is
+    /// no capability or lacks one of them (the type checker allows neither).
+    fn narrowed(&mut self, id: ExprId, wanted: &[Tag]) -> Option<Narrowed> {
+        let Ty::Cap(have, _) = self.types.exprs.get(id)?.clone() else {
+            return None;
         };
-        let n = have.len();
-        let mut picks: Vec<(usize, TypeId)> = Vec::with_capacity(wanted.len());
+        let mut picks = Vec::with_capacity(wanted.len());
         for w in wanted {
-            let Some(k) = have.iter().position(|h| h.def == w.def) else {
-                return self.unsupported("narrowing a capability", self.hir.exprs[id].span);
-            };
+            let k = have.iter().position(|h| h.def == w.def)?;
             let effect = self.effect_id(&self.key_here(&have[k]));
             let effect = self.module.handler_effect(effect);
             picks.push((k, self.module.handler(effect)));
         }
+        Some(Narrowed { have, picks })
+    }
+
+    /// The type of the value [`Lowerer::expr`] makes for the expression. It is the type of the
+    /// expression, except for a capability passed as fewer effects: that is the value
+    /// [`Lowerer::narrow`] makes of it. What binds an argument to a local takes the local's type
+    /// from here.
+    pub(super) fn value_ty(&mut self, id: ExprId) -> TypeId {
+        if let Some(wanted) = self.types.narrowings.get(id).cloned()
+            && let Some(Narrowed { picks, .. }) = self.narrowed(id, &wanted)
+        {
+            return match picks.as_slice() {
+                [(_, ty)] => *ty,
+                _ => {
+                    let tys = picks.into_iter().map(|(_, ty)| ty).collect();
+                    self.module.tuple(tys)
+                }
+            };
+        }
+        self.ty(self.expr_ty(id))
+    }
+
+    /// A capability passed as fewer effects (`[effect.use]`): the handlers of `wanted`, taken
+    /// from the tuple `value` holds. The other handlers are dropped, so the operations of the
+    /// other effects cannot be reached through the result.
+    pub(super) fn narrow(&mut self, id: ExprId, value: Expr, wanted: &[Tag]) -> Expr {
+        let Some(Narrowed { have, picks }) = self.narrowed(id, wanted) else {
+            return self.unsupported("narrowing a capability", self.hir.exprs[id].span);
+        };
+        let n = have.len();
         if let [(k, ty)] = picks.as_slice() {
             return super::member::tuple_project(value, *k, n, *ty, &mut self.module);
         }

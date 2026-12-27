@@ -1,0 +1,80 @@
+# A capability of several effects passed as fewer of them (`[effect.use]`), where the argument is
+# bound to a local before the call: the arguments of the items of a `with` and of layers, and
+# arguments written in another order than the parameters.
+
+effect Read {
+  fn get() -> Int
+}
+
+effect Name {
+  fn name() -> String
+}
+
+effect Third {
+  fn third() -> Int
+}
+
+handler Three(n: Int): Read + Name + Third {
+  init(n: Int) { Self(n:) }
+  fn get() { self.n }
+  fn name() { "three" }
+  fn third() { 3 }
+}
+
+handler OneOf(inner: use Read): Third {
+  init(inner: use Read) { Self(inner:) }
+  fn third() { self.inner.get() + 10 }
+}
+
+handler TwoOf(inner: use Read + Name): Third {
+  init(inner: use Read + Name) { Self(inner:) }
+  fn third() { String.length(self.inner.name()) + self.inner.get() * 100 }
+}
+
+layer Two(both: use Read + Name) {
+  OneOf(both)
+}
+
+layer Nested(three: use Read + Name + Third) {
+  Two(three)
+}
+
+type One(n: Int, read: use Read)
+
+type Both(n: Int, both: use Read + Third)
+
+fn one(n: Int, read: use Read) -> Int {
+  n + read.get()
+}
+
+fn both(n: Int, both: use Third + Name) -> String {
+  "#{both.name()} #{n + both.third()}"
+}
+
+fn third() -> Int uses { Third } {
+  t <- Third
+  t.third()
+}
+
+fn main() {
+  with three = Three(1) {
+    with outer = OneOf(three) {
+      _ = dbg(outer.third())
+    }
+    with outer = TwoOf(three) {
+      _ = dbg(outer.third())
+    }
+    with Two(three) {
+      _ = dbg(third())
+    }
+    with Nested(three) {
+      _ = dbg(third())
+    }
+    _ = dbg(one(read: three, n: 5))
+    _ = dbg(both(both: three, n: 5))
+    p = One(read: three, n: dbg(2))
+    _ = dbg(p.n + p.read.get())
+    q = Both(both: three, n: dbg(4))
+    _ = dbg(q.n + q.both.get() + q.both.third())
+  }
+}
