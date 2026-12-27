@@ -11,6 +11,7 @@ reviews:
     ignore_usernames:
       - "renovate[bot]"
       - "dependabot[bot]"
+      - "emela-bot[bot]"
   path_filters:
     - "!Cargo.lock"
     - "!CHANGELOG.md"
