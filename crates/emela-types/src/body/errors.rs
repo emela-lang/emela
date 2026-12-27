@@ -467,7 +467,7 @@ impl BodyInfer<'_> {
             match e {
                 RowElem::Tag(t) if tags.contains(&t.def) => {}
                 RowElem::Var(v) if !tags.is_empty() => {
-                    let d = self.ctx.new_row_var();
+                    let d = self.ctx.new_row_var_in_scope_of(*v);
                     let minus = tags.iter().map(|&t| RowElem::Tag(Tag::new(t))).collect();
                     self.row_diffs.push(RowDiff {
                         dst: d,
