@@ -1,0 +1,10 @@
+exit: 0
+--- stdout
+--- stderr
+2
+"nothing"
+1
+5
+7
+("b", 4)
+"before 7 80"
