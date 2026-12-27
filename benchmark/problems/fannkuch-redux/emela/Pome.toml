@@ -1,0 +1,4 @@
+[pome]
+name = "fannkuch-redux"
+version = "0.1.0"
+emela = "0.30"

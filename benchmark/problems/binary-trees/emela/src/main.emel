@@ -1,0 +1,52 @@
+import Std.Console.{Console}
+import Std.Process.{Args, Process}
+
+enum Tree {
+  Node(Tree, Tree)
+  Empty
+}
+
+fn build(depth: Int) -> Tree {
+  if depth > 0 { Node(build(depth - 1), build(depth - 1)) } else { Node(Empty, Empty) }
+}
+
+fn check(tree: Tree) -> Int {
+  tree match {
+    Node(left, right) -> 1 + check(left) + check(right)
+    Empty             -> 0
+  }
+}
+
+fn sum_checks(count: Int, depth: Int, sum: Int) -> Int {
+  if count <= 0 { sum } else { sum_checks(count - 1, depth, sum + check(build(depth))) }
+}
+
+fn depths(depth: Int, max: Int) -> () uses { Console } {
+  if depth <= max {
+    console <- Console
+    count = Int.shift_left(1, max - depth + 4)
+    console.print_line("#{count} #{depth} #{sum_checks(count, depth, 0)}")
+    depths(depth + 2, max)
+  } else {
+    ()
+  }
+}
+
+fn size_arg() -> Int uses { Args } {
+  args <- Args
+  args.get(0) match {
+    Some(s) -> Int.parse(s) escape { _ -> panic("the size is not a number") }
+    None    -> 10
+  }
+}
+
+fn main() {
+  with Process() {
+    console <- Console
+    max = size_arg()
+    console.print_line(Int.to_string(check(build(max + 1))))
+    kept = build(max)
+    depths(4, max)
+    console.print_line(Int.to_string(check(kept)))
+  }
+}

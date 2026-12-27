@@ -9,3 +9,6 @@
 # insta writes these when a snapshot does not match; `cargo insta review` takes them in.
 *.pending-snap
 *.snap.new
+/benchmark/build
+/benchmark/results
+/benchmark/problems/*/emela/target
