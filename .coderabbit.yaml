@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: ja-JP
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: false # 追加 push では自動で見ない
+    drafts: false
+    ignore_title_keywords:
+      - "WIP"
+      - "chore: release" # release-plz の PR
+    ignore_usernames:
+      - "renovate[bot]"
+      - "dependabot[bot]"
+  path_filters:
+    - "!Cargo.lock"
+    - "!CHANGELOG.md"
