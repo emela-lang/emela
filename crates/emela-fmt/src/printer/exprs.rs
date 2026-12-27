@@ -580,30 +580,38 @@ impl Printer {
                 rowan::NodeOrToken::Node(n) => {
                     head = head.append(self.space());
                     let stripped = strip_one_line_blocks(n.clone());
-                    body = Some(if stripped.kind() == BLOCK_EXPR {
+                    // The braces removed: a comment before `{` is printed before the body, and
+                    // one after `}` after it.
+                    let removed: Vec<SyntaxNode> = stripped
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|a| a != node)
+                        .collect();
+                    let mut before = RcDoc::nil();
+                    for block in removed.iter().rev() {
+                        if let Some(open) = child_token(block, L_BRACE) {
+                            before = before.append(self.tok_as(&open, RcDoc::nil()));
+                        }
+                    }
+                    let mut printed = if stripped.kind() == BLOCK_EXPR {
                         LambdaBody::Block(self.block(&stripped))
                     } else {
-                        // The braces removed: a comment before `{` is printed before the
-                        // expression, and one after `}` after it.
-                        let removed: Vec<SyntaxNode> = stripped
-                            .ancestors()
-                            .skip(1)
-                            .take_while(|a| a != node)
-                            .collect();
-                        let mut doc = RcDoc::nil();
-                        for block in removed.iter().rev() {
-                            if let Some(open) = child_token(block, L_BRACE) {
-                                doc = doc.append(self.tok_as(&open, RcDoc::nil()));
-                            }
+                        LambdaBody::Expr(self.node(&stripped))
+                    };
+                    let mut after = RcDoc::nil();
+                    for block in &removed {
+                        if let Some(close) = child_token(block, R_BRACE) {
+                            after = after.append(self.tok_as(&close, RcDoc::nil()));
                         }
-                        doc = doc.append(self.node(&stripped));
-                        for block in &removed {
-                            if let Some(close) = child_token(block, R_BRACE) {
-                                doc = doc.append(self.tok_as(&close, RcDoc::nil()));
-                            }
+                    }
+                    match &mut printed {
+                        LambdaBody::Block(block) => {
+                            block.open = before.append(block.open.clone());
+                            block.close = block.close.clone().append(after);
                         }
-                        LambdaBody::Expr(doc)
-                    });
+                        LambdaBody::Expr(expr) => *expr = before.append(expr.clone()).append(after),
+                    }
+                    body = Some(printed);
                 }
             }
         }

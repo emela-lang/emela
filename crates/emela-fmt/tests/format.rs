@@ -451,6 +451,32 @@ fn with_の括弧の中のコメントは括弧を残して折る() {
     assert!(out.contains("with (\n"), "{out}");
 }
 
+/// `[fmt.closure]` removes the braces of a body that is one expression on one line. A comment after
+/// the braces removed stays, also when that expression is a block that keeps its own.
+#[test]
+fn 外した波括弧のコメントを残す() {
+    for (body, expected) in [
+        ("{ x } # c", "x # c"),
+        ("{ { x } } # c", "x # c"),
+        ("{ { y = x } } # c", "{ y = x } # c"),
+        ("{ { { y = x } } } # c", "{ y = x } # c"),
+        ("{ { } } # c", "{} # c"),
+        ("{ {\n    y = x\n  } } # c", "{\n    y = x\n  } # c"),
+    ] {
+        let src = in_fn(&format!("  h = |x| {body}\n  h(1)\n"));
+        let expected = in_fn(&format!("  h = |x| {expected}\n  h(1)\n"));
+        let out = format(&src).unwrap();
+        assert_eq!(out, expected);
+        assert_eq!(format(&out).unwrap(), expected);
+    }
+    let expected = in_fn("  f(\n    1,\n    |x| { y = x } # c\n  )\n");
+    for body in ["{ y = x }", "{ { y = x } }"] {
+        let out = format(&in_fn(&format!("  f(1, |x| {body} # c\n  )\n"))).unwrap();
+        assert_eq!(out, expected);
+        assert_eq!(format(&out).unwrap(), expected);
+    }
+}
+
 #[test]
 fn 補間の中は幅で折らない() {
     let src = "fn a() {\n  s = \"#{ f(|x| {\n    x\n  }) }\"\n}\n";
