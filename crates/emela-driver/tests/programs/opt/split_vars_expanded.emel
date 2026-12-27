@@ -88,6 +88,52 @@ fn until_full(xs: Array[Int]) -> Option[Int] fails Full {
   })
   one(held, None)
 }
+fn drift(xs: Array[Float]) -> Pt {
+  held = Array.fold(xs, [Pt(x: 1.0, y: number("-0.0"))], |held, x| {
+    p = one(held, Pt(x: 0.0, y: 0.0))
+    [if p.x < x { Pt(x: p.y - x, y: p.x) } else { Pt(y: p.y * x, ..p) }]
+  })
+  one(held, Pt(x: 0.0, y: 0.0))
+}
+fn zeros(xs: Array[Float]) -> (Float, Int) {
+  held = Array.fold(xs, [(0.0, 0)], |held, x| {
+    acc = one(held, (0.0, 0))
+    [
+      acc match {
+        (0.0, n) where n > 2 -> (x, dbg(n))
+        (0.0, n)             -> (x, n + 1)
+        (last, n)            -> if last < x { acc } else { (x * 0.0, n + 10) }
+      },
+    ]
+  })
+  one(held, (0.0, 0))
+}
+fn walk(xs: List[Int]) -> (Array[Int], String) {
+  loop go(held: [(xs, (Array.repeat(0, 3), ""))], prev: 0) {
+    one(held, ([], (Array.repeat(0, 0), ""))) match {
+      ([], (seen, text)) -> (seen, text)
+      ([x, ..], (seen, text)) where x > 3 -> (Array.set(seen, 0, prev), "#{text}!")
+      ([x, ..rest], (seen, text)) -> go(
+        [(rest, (Array.set(seen, dbg(x) % 3, x), "#{text}#{prev}"))],
+        x,
+      )
+    }
+  }
+}
+fn lowest_and_count(xs: Array[Int]) -> (Option[Int], Int) fails Full {
+  held = Array.fold(xs, [(None, 0)], |held, x| {
+    acc = one(held, (None, 0))
+    (low, n) = acc
+    if n > 5 { fail Full(at: n) }
+    next = low match {
+      Some(l) where l <= x -> (low, n + 1)
+      _                    -> (Some(x), n + 2)
+    }
+    dbg(x)
+    [next]
+  })
+  one(held, (None, 0))
+}
 fn main() {
   xs = Array.from_list([number("2.5"), number("NaN"), number("-0.0"), number("0.0"), number("7.0")])
   dbg(lowest(xs))
@@ -108,5 +154,13 @@ fn main() {
   dbg(reading(Array.append(ns, ns)))
   dbg(until_full(Array.from_list([dbg(1), 2])) escape { Full(at: n) -> Some(-n) })
   dbg(until_full(ns) escape { Full(at: n) -> Some(-n) })
+  dbg(drift(xs))
+  dbg(drift(Array.from_list([])))
+  dbg(zeros(xs))
+  dbg(zeros(Array.append(xs, xs)))
+  dbg(walk([1, 2, 3]))
+  dbg(walk([dbg(1), 2, 4, 1]))
+  dbg(lowest_and_count(Array.from_list([3, 1, 2])) escape { Full(at: n) -> (None, -n) })
+  dbg(lowest_and_count(ns) escape { Full(at: n) -> (None, -n) })
   ()
 }

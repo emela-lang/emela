@@ -23,7 +23,7 @@ Core IR (target-neutral, before monomorphisation)
   2 fusion          range / map / fold / filter over List and Array, Option
                     and Array.get or Bytes.get, strings
   3 loops           unswitching, removal of loop-invariant loop variables,
-                    split of a loop variable of numbers;
+                    split of a loop variable into its fields;
                     loop-invariant motion and induction variables are
                     reserved
   4 analyses        effects and defects, uses, call graph, ranges
@@ -169,6 +169,12 @@ value once, when it ends (`split_vars`). What follows the choice of the next acc
 into the branches that choose, within a budget. The accumulator has to start as a constructor: a
 loop that gets it as an argument keeps the value, because it would otherwise make a new one at each
 exit.
+
+An accumulator that is a tuple or a record is held as its fields by the same pass, whatever plain
+data they are, and a field that is a product or such an enum again is taken apart in its turn. A
+`match` on the accumulator becomes a `match` on the one field that decides which arm is taken; where
+two fields decide, the loop keeps the value. An array in a field is then a loop variable of its own,
+which the loop writes in place.
 
 Measured on folds of 200,000 elements (arm64, 200 runs, ms before and after): a running sum and
 count in an `Option` 400 to 22 on native, 410 to 24 on WASM and 270 to 39 on JS; the smallest of an
@@ -345,7 +351,7 @@ above grows by 1.7% to 6.3%.
 | ι reduction | A `match` on a known constructor takes the matching arm and binds its fields. |
 | δ reduction | A direct call is replaced by the body of its definition, under a cost model and a budget. It is called *definition expansion*, never "δ-expansion". |
 | rebuild | A constructor applied to the fields that a `match` bound is the matched value. |
-| split | A loop variable that is an enum of numbers is replaced by its tag and its fields. |
+| split | A loop variable that is an enum of numbers, a tuple or a record is replaced by its tag and its fields. |
 | turn | One run of the body of a loop, from one `recur` to the next. |
 | fusion | A library law replaces a producer and a consumer by one loop, so no intermediate collection is built. |
 | SRA | Scalar replacement of aggregates: a non-escaping tuple, record or closure is replaced by its fields. |
@@ -383,7 +389,7 @@ changing behaviour is not.
 | [`crates/emela-core/src/opt/reduce/`](../crates/emela-core/src/opt/reduce/) | The reduction kernel: `subst`, `zeta`, `beta`, `eta`, `iota`, `rebuild`, `delta`, `fold`, `algebra`, `bounds` and `cse`; and the passes of the group `elementwise`: `flatten`, `project`, `copy`, `dead` and `in_range`. |
 | [`crates/emela-core/src/opt/elementwise.rs`](../crates/emela-core/src/opt/elementwise.rs) | The group that makes one loop of a chain of array operations, after monomorphisation. |
 | [`crates/emela-core/src/opt/fusion/`](../crates/emela-core/src/opt/fusion/) | The fusion laws: the registry, their order and their budget. |
-| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers; LICM and induction variables are reserved. |
+| [`crates/emela-core/src/opt/loop/`](../crates/emela-core/src/opt/loop/) | Loop transformations: the unswitch, the removal of loop-invariant loop variables and the split of loop variables that are enums of numbers, tuples or records; LICM and induction variables are reserved. |
 | [`crates/emela-core/src/opt/analysis/`](../crates/emela-core/src/opt/analysis/) | The shared Core IR analyses: effects and defects, uses, call graph, ranges, equal sizes of arrays. |
 | [`crates/emela-lir/src/opt/mod.rs`](../crates/emela-lir/src/opt/mod.rs) | The LIR stages (`run_flow`, `run_mid`, `run_heap`), `Stats`, the shared analyses. |
 | [`crates/emela-lir/src/opt/analysis/`](../crates/emela-lir/src/opt/analysis/) | The shared LIR analyses: escape, liveness, borrow, ownership. |
