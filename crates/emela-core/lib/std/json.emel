@@ -1,5 +1,6 @@
 # JSON (`[api.std.json]`, RFC 8259): parsing into and writing from `Dynamic`.
 
+import Rootstock.Repr
 import Std.Bytes.{Bytes}
 import Std.Map.{Map}
 import Std.Dynamic.{
@@ -180,8 +181,10 @@ fn skip_plain(b: Bytes, pos: Int) -> Int {
   if c < 0x20 || c == 0x22 || c == 0x5C { pos } else { skip_plain(b, pos + 1) }
 }
 
+# `b` is the UTF-8 of a String, and `from` and `to` are each at an ASCII character, just after one or
+# at an end of `b`. So the slice does not split a character, and needs no check.
 fn text(b: Bytes, from: Int, to: Int) -> String {
-  if from == to { "" } else { Bytes.decode_utf8(Bytes.slice(b, from, to)).or("") }
+  if from == to { "" } else { Repr.decode_valid_utf8(Bytes.slice(b, from, to)) }
 }
 
 # After `\`.

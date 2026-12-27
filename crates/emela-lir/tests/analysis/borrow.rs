@@ -496,6 +496,56 @@ fn strings_only_read_by_string_builtins_are_borrowable() {
     assert_eq!(fx.params(id), vec![true, true, false]);
 }
 
+/// `Bytes.size`, `Bytes.get` and `Bytes.get_or` only read the bytes, and what they give is a number
+/// or a new `Option`. `Bytes.slice` may give back the same object, so it keeps its argument.
+#[test]
+fn bytes_only_read_by_bytes_builtins_are_borrowable() {
+    let mut fx = Fixture::new();
+    let option = fx.m.core.option_enum();
+    let option = fx.m.core.intern(Type::Enum(option, vec![TypeId::INT]));
+    let (id, _) = fx.build("read", |b| {
+        b.set_ret(TypeId::INT);
+        let sized = b.param("sized", TypeId::BYTES);
+        let got = b.param("got", TypeId::BYTES);
+        let got_or = b.param("got_or", TypeId::BYTES);
+        let sliced = b.param("sliced", TypeId::BYTES);
+        b.assign(
+            "n",
+            TypeId::INT,
+            Value::Builtin {
+                op: Builtin::BytesSize,
+                args: vec![sized.into()],
+            },
+        );
+        b.assign(
+            "o",
+            option,
+            Value::Builtin {
+                op: Builtin::BytesGet,
+                args: vec![got.into(), int(0)],
+            },
+        );
+        b.assign(
+            "part",
+            TypeId::BYTES,
+            Value::Builtin {
+                op: Builtin::BytesSlice,
+                args: vec![sliced.into(), int(0), int(1)],
+            },
+        );
+        let r = b.assign(
+            "r",
+            TypeId::INT,
+            Value::Builtin {
+                op: Builtin::BytesGetOr,
+                args: vec![got_or.into(), int(0), int(-1)],
+            },
+        );
+        b.term(Term::Return(Some(r.into())));
+    });
+    assert_eq!(fx.params(id), vec![true, true, true, false]);
+}
+
 #[test]
 fn an_indirect_call_makes_its_arguments_non_borrowable_but_not_its_callee() {
     let mut fx = Fixture::new();
