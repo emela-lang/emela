@@ -41,6 +41,8 @@ pub type Launch(
   current: Cell[Fiber],
   ## Its queue, and before it those of the calls in place that have not returned, the innermost first.
   roots: Cell[List[Root]],
+  ## The defect given to `crash`.
+  outside_defect: Cell[Option[Cause[{}]]],
 )
 
 ## A queue of fibers: that of the launch, or that of a call in place (`in_place`).
@@ -229,6 +231,7 @@ fn new_launch() -> Launch {
     exhaustions: cell(0),
     current: cell(new_fiber(0, root, Main(|| ()), None)),
     roots: cell([]),
+    outside_defect: cell(None),
   )
 }
 
@@ -352,11 +355,6 @@ fn abandon_fiber(fiber: Fiber) -> () {
       code_ended(owner)
     }
   }
-}
-
-## Ends every queue of the launch: nothing in it goes on.
-pub fn abandon(l: Launch) -> () {
-  within(l, || read(l.roots).each(end_root))
 }
 
 fn clear[A](line: Line[A]) -> () {
@@ -918,6 +916,40 @@ pub fn interrupt_launch(l: Launch) -> () {
   })
 }
 
+## `cause`, a defect that no fiber raised, ends `l`: a callback that the host called later raised it, or
+## a call of the host was completed twice. The main code unwinds as interrupted, so that its releases
+## run, and `cause` is what `l` ends with (`crashed`). A later one changes nothing.
+pub fn crash(l: Launch, cause: Cause[{}]) -> () {
+  if read(l.outside_defect).is_some() {
+    ()
+  } else {
+    write(l.outside_defect, Some(cause))
+    within(l, || {
+      read(l.roots).last().and_then(|root| read(root.main)) match {
+        Some(main) -> interrupt(main, whole())
+        None       -> ()
+      }
+    })
+  }
+}
+
+## What `l` ends with instead of what its main code ended with: the defect given to `crash`, if any.
+## `thrown` is the defect or the interruption that the main code ended with, or None for a value or an
+## error. A release that failed on the way is a note on the defect (`[dyn.defect]`).
+pub fn crashed(l: Launch, thrown: Option[Cause[{}]]) -> Option[Cause[{}]] {
+  first = read(l.outside_defect)
+  (first, thrown) match {
+    (Some(defect), Some(later)) where !Kernel.is_interruption(later) -> {
+      read(marks(later).release) match {
+        Some(from) -> note_release(defect, from.name, later)
+        None       -> ()
+      }
+    }
+    _ -> ()
+  }
+  first
+}
+
 # ---- Exhaustion ----
 
 ## A with, or a call in place, that ends with a defect because the code inside it cannot go on.
@@ -958,8 +990,8 @@ type Marks(
   carries: Cell[List[Int]],
   ## The number of the last exhaustion found before the defect.
   after: Cell[Int],
-  ## The handler whose release raised it.
-  release: Cell[Option[String]],
+  ## The release that raised it.
+  release: Cell[Option[FailedRelease]],
   ## The host will complete nothing more, so releases do not wait.
   global: Cell[Bool],
   ## The exhaustion it is the defect of.
@@ -967,6 +999,11 @@ type Marks(
   ## What the interruption unwinds.
   target: Cell[Target],
 )
+
+## The release of handler `name` that raised a defect. It has a type of its own because `crashed` looks for
+## one in every launch: only a program with a release makes one, so the others keep no code to note it
+## (`opt::unmade`).
+type FailedRelease(name: String)
 
 fn new_marks() -> Marks {
   Marks(
@@ -1383,7 +1420,7 @@ pub fn release_failed(thrown: Option[Cause[{}]], failure: Cause[{}], name: Strin
         _ -> {
           # For an exhaustion that came before it (`end_exhausted`).
           notes = marks(failure)
-          write(notes.release, Some(read(notes.release).or(name)))
+          write(notes.release, Some(read(notes.release).or(FailedRelease(name:))))
           open().last() match {
             Some(x) -> write(notes.after, read(x.at))
             None    -> ()
@@ -1412,7 +1449,7 @@ fn end_exhausted(x: Exhaustion, defect: Cause[{}], thrown: Option[Cause[{}]]) ->
         if read(notes.carries).any(|n| n == at) {
           thrown
         } else {
-          note_release(defect, read(notes.release).or("Tasks"), thrown)
+          note_release(defect, read(notes.release).or(FailedRelease(name: "Tasks")).name, thrown)
           defect
         }
       }
