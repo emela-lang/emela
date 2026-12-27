@@ -550,6 +550,73 @@ fn every_core_function_monomorphizes() {
     assert_eq!(distinct.len(), new_roots.iter().flatten().count());
 }
 
+/// Monomorphizing trait calls on a type with error and effect set type parameters binds the
+/// impl's set parameters from `Self` and verifies cleanly (issue #1132).
+#[test]
+fn impl_with_set_type_params() {
+    let m = try_lower_off(
+        &[(
+            "main.emel",
+            r##"
+error Timeout
+
+effect Clock {
+  suspend fn tick() -> ()
+}
+
+trait Describe {
+  fn describe(self) -> String
+}
+
+trait Runner {
+  fn with_fn[E2](self, f: fn() -> () fails E2) -> () fails E2
+}
+
+type Job[E](name: String, run: fn() -> () fails E)
+
+impl Job[E]: Describe {
+  fn describe(self) { self.name }
+}
+
+impl Job[E]: Runner {
+  fn with_fn(self, f) { f() }
+}
+
+type Server[A, E, R](meta: A, run: fn() -> () fails E uses { R })
+
+impl Server[A: Show, E, R]: Show {
+  fn show(self) { "#{self.meta}" }
+}
+
+fn call_generic[T: Describe](x: T) -> String { x.describe() }
+
+fn main() -> String {
+  job = Job(name: "a", run: || fail Timeout)
+  a = job.describe()
+  b = call_generic(job)
+  _ = job.with_fn(|| fail Timeout) escape { Timeout -> () }
+  srv = Server(meta: 42, run: || {
+    (use Clock).tick()
+    fail Timeout
+  })
+  _ = dbg(srv)
+  "#{a}-#{b}-#{srv}"
+}
+"##,
+        )],
+        Roots::Exported,
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let main = m
+        .functions
+        .iter()
+        .find(|(_, f)| f.exported)
+        .map(|(id, _)| id)
+        .unwrap();
+    let (out, _) = monomorphize_from(&m, &[main]);
+    assert_monomorphic(&out);
+}
+
 /// Prints function counts and times for lowering and monomorphizing the program at
 /// `EMELA_MONO_BENCH` (a path to an `.emel` file). Not a timing test: run it by hand with
 /// `cargo test --release -p emela-core --test tests mono::measure -- --ignored --nocapture`.

@@ -6,8 +6,8 @@
 //! [`TypeRef`]: emela_resolve::hir::TypeRef
 
 use emela_resolve::hir::{
-    DefId, DefKind, EffectItem, EffectRef, EffectSet, EnumItem, ErrorSet, Fields, Item, Program,
-    Res, Span, TypeId, TypeItem, TypeKind, TypeParam, TypeRef,
+    DefId, DefKind, EffectItem, EffectRef, EffectSet, EnumItem, ErrorSet, Fields, ImplItem, Item,
+    Program, Res, Span, TypeId, TypeItem, TypeKind, TypeParam, TypeRef,
 };
 use la_arena::ArenaMap;
 use rustc_hash::FxHashMap;
@@ -641,6 +641,18 @@ impl TyTable {
             .collect()
     }
 
+    /// The kinds of the type parameters of an impl. Its head passes each of them to one type
+    /// parameter of the type, in order (`[trait.impl]`), so they are those of the type (`[type.fn]`).
+    pub(crate) fn impl_param_kinds(&self, program: &Program, item: &ImplItem) -> Vec<ParamKind> {
+        let n = item.type_params.len();
+        match item.self_ty.map(|ty| &program.types[ty].kind) {
+            Some(TypeKind::Path {
+                res: Res::Def(def), ..
+            }) => self.param_kinds(*def, n),
+            _ => vec![ParamKind::Type; n],
+        }
+    }
+
     /// `None` for Bool and for definitions other than type, enum, error and handler.
     pub fn con(&self, def: DefId) -> Option<TyConId> {
         self.by_def.get(def).copied()
@@ -688,11 +700,36 @@ impl TyTable {
         diags: &mut Vec<Diagnostic>,
     ) -> Ty {
         let kinds = vec![ParamKind::Type; params.len()];
+        self.lower_params(program, (params, &kinds), false, ty, diags)
+    }
+
+    /// Reads the type in the head of an impl, `Job[E]` (`[trait.impl]`), as [`Self::lower`] does,
+    /// but with set type parameters. `kinds` are those of the impl's type parameters
+    /// ([`Self::impl_param_kinds`]).
+    pub(crate) fn lower_head(
+        &self,
+        program: &Program,
+        params: &[DefId],
+        kinds: &[ParamKind],
+        ty: TypeId,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Ty {
+        self.lower_params(program, (params, kinds), true, ty, diags)
+    }
+
+    fn lower_params(
+        &self,
+        program: &Program,
+        (params, kinds): (&[DefId], &[ParamKind]),
+        sets: bool,
+        ty: TypeId,
+        diags: &mut Vec<Diagnostic>,
+    ) -> Ty {
         let mut scope = Scope {
             params,
-            kinds: &kinds,
+            kinds,
             omitted: Omitted::Empty,
-            sets: false,
+            sets,
             self_ty: None,
             result_caps: None,
             quant: None,

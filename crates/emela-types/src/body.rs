@@ -580,13 +580,14 @@ impl<'a> BodyInfer<'a> {
             // cannot.
             _ => match self.program.impl_fn(def) {
                 Some((impl_def, _)) => {
-                    let defs: Vec<DefId> = match self.program.item(impl_def) {
-                        Some(Item::Impl(i)) => i.type_params.iter().map(|tp| tp.def).collect(),
-                        _ => Vec::new(),
-                    };
                     self.self_ty = self.traits.head(impl_def).map(|h| h.self_ty.clone());
-                    let kinds = vec![ParamKind::Type; defs.len()];
-                    (defs, kinds)
+                    match self.program.item(impl_def) {
+                        Some(Item::Impl(i)) => (
+                            i.type_params.iter().map(|tp| tp.def).collect(),
+                            self.ty_table.impl_param_kinds(self.program, i),
+                        ),
+                        _ => (Vec::new(), Vec::new()),
+                    }
                 }
                 None => (Vec::new(), Vec::new()),
             },
