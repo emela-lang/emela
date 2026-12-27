@@ -213,16 +213,25 @@ impl BodyInfer<'_> {
             for e in row.elems() {
                 match e {
                     RowElem::Tag(effect) if callback_defs.contains(&effect.def) => {}
-                    // A capability counts as its effect (`[effect.use]`).
-                    RowElem::Tag(effect) | RowElem::Cap(CapElem { tag: effect, .. })
+                    // A capability counts as the effect of the operation called (`[effect.use]`).
+                    RowElem::Tag(effect)
+                    | RowElem::Cap(CapElem {
+                        tag: Some(effect), ..
+                    })
+                    | RowElem::BoundCap(_, Some(effect))
                         if !is_immediate_effect(program, effect.def) =>
                     {
                         if !effects.contains(&program.defs[effect.def].name) {
                             effects.push(program.defs[effect.def].name.clone());
                         }
                     }
-                    // So does a capability of a field or a parameter.
-                    e if let Some((_, tags)) = self.bound_cap(ob.owner, ob.in_init, &params, e) => {
+                    // Merely captured without calling an operation: does not suspend.
+                    RowElem::Cap(CapElem { tag: None, .. }) | RowElem::BoundCap(_, None) => {}
+                    // A capability of a field or a parameter without a specific operation effect.
+                    RowElem::Bound(_)
+                        if let Some((_, tags)) =
+                            self.bound_cap(ob.owner, ob.in_init, &params, e) =>
+                    {
                         for effect in tags {
                             let name = &program.defs[effect.def].name;
                             if !is_immediate_effect(program, effect.def) && !effects.contains(name)
@@ -309,7 +318,7 @@ impl<'a> BodyInfer<'a> {
     where
         'a: 'p,
     {
-        let RowElem::Bound(i) = elem else {
+        let (RowElem::Bound(i) | RowElem::BoundCap(i, _)) = elem else {
             return None;
         };
         let i = *i as usize;

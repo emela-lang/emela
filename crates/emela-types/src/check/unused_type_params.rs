@@ -74,7 +74,7 @@ fn visit(ty: &Ty, used: &mut [bool], broken: &mut bool) {
 
 fn visit_row(row: &Row, used: &mut [bool]) {
     for elem in row.elems() {
-        if let RowElem::Bound(i) = elem {
+        if let RowElem::Bound(i) | RowElem::BoundCap(i, _) = elem {
             mark(*i, used);
         }
     }

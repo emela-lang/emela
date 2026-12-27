@@ -243,7 +243,7 @@ impl BodyInfer<'_> {
                             .iter()
                             .enumerate()
                             .map(|(i, p)| match &p.caps {
-                                Some(tags) if p.name != "C(self)" => {
+                                Some(_) if p.name != "C(self)" => {
                                     let cap = CapElem {
                                         id: CapId::Rigid {
                                             binder: body,
@@ -254,7 +254,7 @@ impl BodyInfer<'_> {
                                             .trim_start_matches("C(")
                                             .trim_end_matches(')')
                                             .into(),
-                                        tag: tags.first().cloned().unwrap_or_else(|| Tag::new(def)),
+                                        tag: None,
                                     };
                                     rigid.push(cap.clone());
                                     Row::from_elems([RowElem::Cap(cap)])
@@ -275,11 +275,7 @@ impl BodyInfer<'_> {
                         rows.push(Row::from_elems([RowElem::Cap(CapElem {
                             id: CapId::SelfOf(def),
                             name: SmolStr::new("self"),
-                            tag: p
-                                .caps
-                                .as_ref()
-                                .and_then(|t| t.first().cloned())
-                                .unwrap_or_else(|| Tag::new(def)),
+                            tag: None,
                         })]));
                         substitute(&ty, &[], &rows)
                     }

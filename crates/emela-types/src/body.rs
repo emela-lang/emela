@@ -398,13 +398,30 @@ pub(crate) struct BodyInfer<'a> {
 }
 
 /// A set variable `dst` that receives the solution of `src` minus `minus`, of the elements that
-/// `keep` keeps.
-#[derive(Clone)]
+/// `keep` keeps, optionally retagged with `retag`.
+#[derive(Clone, PartialEq, Eq)]
 struct RowDiff {
     dst: RowVar,
     src: RowVar,
     minus: Vec<RowElem>,
     keep: Keep,
+    retag: Retag,
+    /// Inside a handler operation or release, `Bound(i)` with `i >= keep_bound_from` is a field
+    /// capability set whose effect comes from its declared type (`[effect.use]`) and is not
+    /// retagged.
+    keep_bound_from: Option<u32>,
+}
+
+/// How [`RowDiff`] transforms the effect tags of capabilities and capability parameters flowing
+/// into an effect set.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Retag {
+    /// Leave elements as they are.
+    Keep,
+    /// Mark capabilities and capability parameters as used through `Tag`.
+    Effect(Tag),
+    /// Clear effect tags (closure capture without calling an operation).
+    Clear,
 }
 
 /// The elements of a solution that a [`RowDiff`] keeps.
@@ -1416,6 +1433,220 @@ impl<'a> BodyInfer<'a> {
     /// (both in the declaration's type parameter order; sets are empty at positions that are not
     /// set parameters). References without written type parameters (including monomorphic ones)
     /// and a definition's references to itself are not instantiated (both empty).
+    /// Inside a handler operation body or release, the first index of its field capability sets
+    /// (`[effect.use]`), which keep their declared effects rather than being retagged.
+    pub(super) fn field_bound_start(&self) -> Option<u32> {
+        if !self.in_handler() || self.in_init.is_some() {
+            return None;
+        }
+        let handler = self.current?;
+        self.ty_table.decl_caps(handler).map(|c| c.visible as u32)
+    }
+
+    /// Collects the effects of every capability type and capability-bound type in `ty` that
+    /// carries a quantified capability set (`CapId::Quant(i)`), outside nested quantified
+    /// function types.
+    pub(super) fn collect_quant_tags(
+        &self,
+        ty: &Ty,
+        out: &mut FxHashMap<u32, Vec<Tag>>,
+    ) {
+        fn record(caps: &Row, tags: &[Tag], out: &mut FxHashMap<u32, Vec<Tag>>) {
+            for c in caps.caps() {
+                if let crate::ty::CapId::Quant(i) = c.id {
+                    let entry = out.entry(i).or_default();
+                    for t in tags {
+                        if !entry.iter().any(|e| e.def == t.def) {
+                            entry.push(t.clone());
+                        }
+                    }
+                }
+            }
+        }
+        match ty {
+            Ty::Fn(f) if f.quantifies() => {}
+            Ty::Cap(tags, caps) => {
+                record(caps, tags, out);
+                for t in tags {
+                    for a in &t.args {
+                        self.collect_quant_tags(a, out);
+                    }
+                }
+            }
+            Ty::Named(con, args) => {
+                let def = self.ty_table.def(*con);
+                let decl_caps = self.ty_table.decl_caps(def);
+                let bound_effect = self.ty_table.bound_effect(def);
+                for (i, arg) in args.iter().enumerate() {
+                    if let Ty::Set(SetKind::Caps, caps) = arg {
+                        if decl_caps.is_some_and(|c| i == c.visible) {
+                            if let Some(effect) = bound_effect {
+                                record(caps, &[Tag::new(effect)], out);
+                            }
+                        } else if let Some(tags) = decl_caps.and_then(|c| c.hidden_effects(i as u32))
+                        {
+                            record(caps, tags, out);
+                        }
+                    } else {
+                        self.collect_quant_tags(arg, out);
+                    }
+                }
+            }
+            ty => ty.for_each_child(|child| self.collect_quant_tags(child, out)),
+        }
+    }
+
+    /// Retags `row` with `retag` for use in an effect set: concrete capabilities and capability
+    /// parameters are retagged directly, and set variables are routed through a fresh set
+    /// variable with a [`RowDiff`].
+    pub(super) fn retag_row(&mut self, row: &Row, retag: Retag) -> Row {
+        if retag == Retag::Keep {
+            return row.clone();
+        }
+        let keep_bound_from = self.field_bound_start();
+        let mut out = Row::empty();
+        for e in self.ctx.resolve_row(row).elems() {
+            match (e, &retag) {
+                (RowElem::Var(v), _) => {
+                    if let Some(existing) = self.row_diffs.iter().find(|d| {
+                        d.src == *v
+                            && d.minus.is_empty()
+                            && d.keep == Keep::All
+                            && d.retag == retag
+                            && d.keep_bound_from == keep_bound_from
+                    }) {
+                        out.insert(RowElem::Var(existing.dst));
+                    } else {
+                        let d = self.ctx.new_effect_row_var_like(*v);
+                        self.row_diffs.push(RowDiff {
+                            dst: d,
+                            src: *v,
+                            minus: Vec::new(),
+                            keep: Keep::All,
+                            retag: retag.clone(),
+                            keep_bound_from,
+                        });
+                        out.insert(RowElem::Var(d));
+                    }
+                }
+                (RowElem::Cap(c), Retag::Effect(t)) if matches!(c.id, crate::ty::CapId::Named { .. }) => {
+                    out.insert(RowElem::Tag(t.clone()));
+                }
+                (RowElem::Cap(c), Retag::Effect(t)) => {
+                    out.insert(RowElem::Cap(CapElem {
+                        tag: Some(t.clone()),
+                        ..c.clone()
+                    }));
+                }
+                (RowElem::Cap(c), Retag::Clear) => {
+                    out.insert(RowElem::Cap(CapElem {
+                        tag: None,
+                        ..c.clone()
+                    }));
+                }
+                (RowElem::Tag(_), Retag::Effect(t)) => {
+                    out.insert(RowElem::Tag(t.clone()));
+                }
+                (RowElem::Bound(i), _) if keep_bound_from.is_some_and(|start| *i >= start) => {
+                    out.insert(RowElem::Bound(*i));
+                }
+                (RowElem::Bound(i), Retag::Effect(t))
+                | (RowElem::BoundCap(i, _), Retag::Effect(t)) => {
+                    out.insert(RowElem::BoundCap(*i, Some(t.clone())));
+                }
+                (RowElem::Bound(i), Retag::Clear)
+                | (RowElem::BoundCap(i, _), Retag::Clear) => {
+                    out.insert(RowElem::BoundCap(*i, None));
+                }
+                (e, _) => out.insert(e.clone()),
+            }
+        }
+        out
+    }
+
+    /// Like [`substitute`], also routing `RowElem::BoundCap` through [`Self::retag_row`] when
+    /// instantiated with a set variable.
+    pub(super) fn substitute_ty(&mut self, ty: &Ty, tys: &[Ty], rows: &[Row]) -> Ty {
+        match ty {
+            Ty::Bound(i) => tys.get(*i as usize).cloned().unwrap_or_else(|| ty.clone()),
+            Ty::Fn(f) => {
+                let params = f
+                    .params
+                    .iter()
+                    .map(|p| self.substitute_ty(p, tys, rows))
+                    .collect::<Vec<_>>();
+                let ret = self.substitute_ty(&f.ret, tys, rows);
+                let fails = self.substitute_row(&f.fails, tys, rows);
+                let uses = self.substitute_row(&f.uses, tys, rows);
+                Ty::func_sets(params, ret, fails, uses)
+            }
+            Ty::Set(kind, row) => Ty::Set(*kind, self.substitute_row(row, tys, rows)),
+            Ty::Cap(tags, caps) => {
+                let tags = tags
+                    .iter()
+                    .map(|t| t.map_args(|a| self.substitute_ty(a, tys, rows)))
+                    .collect();
+                let caps = self.substitute_row(caps, tys, rows);
+                Ty::Cap(tags, caps)
+            }
+            Ty::List(a) => Ty::List(Box::new(self.substitute_ty(a, tys, rows))),
+            Ty::Tuple(xs) => Ty::Tuple(
+                xs.iter()
+                    .map(|x| self.substitute_ty(x, tys, rows))
+                    .collect(),
+            ),
+            Ty::Named(c, xs) => Ty::Named(
+                *c,
+                xs.iter()
+                    .map(|x| self.substitute_ty(x, tys, rows))
+                    .collect(),
+            ),
+            _ => ty.clone(),
+        }
+    }
+
+    /// Like [`crate::ty::substitute_row`], routing `RowElem::BoundCap` through [`Self::retag_row`].
+    pub(super) fn substitute_row(&mut self, row: &Row, tys: &[Ty], rows: &[Row]) -> Row {
+        let mut out = Row::empty();
+        for e in row.elems() {
+            match e {
+                RowElem::Bound(i) => match rows.get(*i as usize) {
+                    Some(r) => out.extend(r),
+                    None => out.insert(e.clone()),
+                },
+                RowElem::BoundCap(i, tag) => {
+                    let tag = tag
+                        .as_ref()
+                        .map(|t| t.map_args(|a| self.substitute_ty(a, tys, rows)));
+                    match rows.get(*i as usize) {
+                        Some(r) => {
+                            let retag = match tag {
+                                Some(t) => Retag::Effect(t),
+                                None => Retag::Clear,
+                            };
+                            let retagged = self.retag_row(r, retag);
+                            out.extend(&retagged);
+                        }
+                        None => out.insert(RowElem::BoundCap(*i, tag)),
+                    }
+                }
+                RowElem::Of(t) => out.insert(RowElem::Of(self.substitute_ty(t, tys, rows))),
+                RowElem::Tag(t) => {
+                    out.insert(RowElem::Tag(t.map_args(|a| self.substitute_ty(a, tys, rows))))
+                }
+                RowElem::Cap(c) => out.insert(RowElem::Cap(CapElem {
+                    tag: c
+                        .tag
+                        .as_ref()
+                        .map(|t| t.map_args(|a| self.substitute_ty(a, tys, rows))),
+                    ..c.clone()
+                })),
+                e => out.insert(e.clone()),
+            }
+        }
+        out
+    }
+
     fn instantiate_def(&mut self, def: DefId, span: Span) -> (Ty, Vec<Ty>, Vec<Row>) {
         let sigs = self.sigs;
         if let Some(sig) = sigs.get(def) {
@@ -1423,7 +1654,7 @@ impl<'a> BodyInfer<'a> {
             self.require_immediate(def, &sig.scheme.params, &rows, span);
             self.require_traits(&sig.scheme.params, &tys, span);
             self.require_known_self(def, &sig.scheme, &tys, span);
-            let ty = substitute(&sig.scheme.ty, &tys, &rows);
+            let ty = self.substitute_ty(&sig.scheme.ty, &tys, &rows);
             return (self.anchor_names(&ty), tys, rows);
         }
         if let Some((ty, params)) = self.pending_ty(def) {
@@ -1440,7 +1671,8 @@ impl<'a> BodyInfer<'a> {
             self.require_immediate(def, &params, &rows, span);
             self.require_traits(&params, &args, span);
             let mut fresh = FxHashMap::default();
-            let instance = self.freshen(&substitute(&ty, &args, &rows), &mut fresh);
+            let substituted = self.substitute_ty(&ty, &args, &rows);
+            let instance = self.freshen(&substituted, &mut fresh);
             let instance = self.instance_sets(&ty, instance, &args, &rows);
             self.deferred.push(DeferredRef {
                 def,

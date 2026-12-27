@@ -81,7 +81,44 @@ impl BodyInfer<'_> {
             // parameter does (`[type.rules]`): each call puts a fresh set variable in their place.
             // The callee's type is recorded opened, so that its R names them.
             Ty::Fn(f) if f.quantifies() => {
-                let opened = Ty::Fn(f).open_quant(&mut |_, _| Row::var(self.ctx.new_row_var()));
+                let mut vars: Vec<(u32, crate::ty::RowVar)> = Vec::new();
+                let opened = Ty::Fn(f.clone()).open_quant(&mut |i, _| {
+                    let v = self.ctx.new_row_var();
+                    vars.push((i, v));
+                    Row::var(v)
+                });
+                let opened = match opened {
+                    Ty::Fn(mut f_open) => {
+                        let mut quant_tags: rustc_hash::FxHashMap<u32, Vec<crate::ty::Tag>> =
+                            rustc_hash::FxHashMap::default();
+                        for p in &f.params {
+                            self.collect_quant_tags(p, &mut quant_tags);
+                        }
+                        for (i, v) in vars {
+                            if let Some(tags) = quant_tags.get(&i)
+                                && !tags.is_empty()
+                                && f_open.uses.contains(&crate::ty::RowElem::Var(v))
+                            {
+                                let mut next = Row::empty();
+                                for e in f_open.uses.elems() {
+                                    if *e == crate::ty::RowElem::Var(v) {
+                                        for t in tags {
+                                            next.extend(&self.retag_row(
+                                                &Row::var(v),
+                                                super::Retag::Effect(t.clone()),
+                                            ));
+                                        }
+                                    } else {
+                                        next.insert(e.clone());
+                                    }
+                                }
+                                f_open.uses = next;
+                            }
+                        }
+                        Ty::Fn(f_open)
+                    }
+                    other => other,
+                };
                 self.exprs.insert(callee, opened.clone());
                 match opened {
                     Ty::Fn(f) => *f,

@@ -40,7 +40,7 @@ impl BodyInfer<'_> {
                         effect: tag.def,
                     },
                     name: self.program.defs[tag.def].name.clone(),
-                    tag: tag.clone(),
+                    tag: Some(tag.clone()),
                 });
             }
         }
@@ -48,8 +48,15 @@ impl BodyInfer<'_> {
     }
 
     /// The capability that the `item`-th item of the `with` expression `with` makes, named by
-    /// `name` (`[effect.with]`). `tag` is its first effect.
-    pub(super) fn item_cap(&self, with: ExprId, item: usize, name: SmolStr, tag: Tag) -> RowElem {
+    /// `name` (`[effect.with]`). `tag` is `Some` for a single-effect item (keeping any set type
+    /// arguments such as `Tasks[E, R]`), and `None` for a multi-effect item.
+    pub(super) fn item_cap(
+        &self,
+        with: ExprId,
+        item: usize,
+        name: SmolStr,
+        tag: Option<Tag>,
+    ) -> RowElem {
         RowElem::Cap(CapElem {
             id: CapId::Item {
                 with,

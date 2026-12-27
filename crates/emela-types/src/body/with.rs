@@ -135,11 +135,12 @@ impl BodyInfer<'_> {
                         };
                         let ty = match self.ctx.resolve(&ret) {
                             Ty::Cap(tags, _) if !tags.is_empty() => {
+                                let single = (tags.len() == 1).then(|| tags[0].clone());
                                 let cap = self.item_cap(
                                     expr,
                                     i,
                                     program.locals[local].name.clone(),
-                                    tags[0].clone(),
+                                    single,
                                 );
                                 Ty::Cap(tags, Row::from_elems([cap]))
                             }
@@ -174,11 +175,12 @@ impl BodyInfer<'_> {
                     let ty = if tags.is_empty() {
                         Ty::Error
                     } else {
+                        let single = (tags.len() == 1).then(|| tags[0].clone());
                         let cap = self.item_cap(
                             expr,
                             i,
                             program.locals[local].name.clone(),
-                            tags[0].clone(),
+                            single,
                         );
                         Ty::cap(tags, Row::from_elems([cap]))
                     };
@@ -669,7 +671,7 @@ impl BodyInfer<'_> {
             Some((h, tag)) => Some(CapElem {
                 id: CapId::SelfOf(h),
                 name: SmolStr::new("self"),
-                tag,
+                tag: Some(tag),
             }),
             None => {
                 self.diags.push(Diagnostic {

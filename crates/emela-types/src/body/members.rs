@@ -251,7 +251,7 @@ impl BodyInfer<'_> {
             return ty;
         };
         if let Ty::Cap(tags, _) = &f.ret
-            && let Some(tag) = tags.first().cloned()
+            && !tags.is_empty()
         {
             let name = self.program.defs[member].name.clone();
             f.ret = Ty::Cap(
@@ -262,7 +262,7 @@ impl BodyInfer<'_> {
                         item: crate::ty::OPENED_IN_INIT,
                     },
                     name,
-                    tag,
+                    tag: None,
                 })]),
             );
         }
@@ -332,16 +332,7 @@ impl BodyInfer<'_> {
     /// name of an effect is the effect itself in R.
     pub(super) fn receiver_uses(&mut self, base: ExprId, tag: &Tag) -> Row {
         match self.exprs.get(base).map(|t| self.ctx.shallow_resolve(t)) {
-            Some(Ty::Cap(_, caps)) => Row::from_elems(caps.elems().iter().map(|e| match e {
-                RowElem::Cap(c) if matches!(c.id, CapId::Named { .. }) => {
-                    RowElem::Tag(c.tag.clone())
-                }
-                RowElem::Cap(c) => RowElem::Cap(CapElem {
-                    tag: tag.clone(),
-                    ..c.clone()
-                }),
-                e => e.clone(),
-            })),
+            Some(Ty::Cap(_, caps)) => self.retag_row(&caps, super::Retag::Effect(tag.clone())),
             _ => Row::of_tag(tag.clone()),
         }
     }

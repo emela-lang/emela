@@ -73,7 +73,7 @@ impl Drop for Project {
 
 /// The bundled Console that the programs print with (spec 15.2).
 const IMPORTS: &str =
-    "import Std.Console.{Console, SystemConsole}\nimport Std.Queue.{Queue, QueueClosed}\n";
+    "import Std.Console.{Console, SystemConsole}\nimport Std.Queue.{Queue, QueueClosed}\nimport Std.Task.{Tasks}\n";
 
 const CLOCK_MJS: &str =
     "export function after(ms) { return new Promise((f) => setTimeout(() => f(ms), ms)); }\n";
@@ -289,4 +289,79 @@ fn main() {
     let js = std::fs::read_to_string(project.dir.join("target/emela/js/main.mjs")).unwrap();
     assert!(!js.contains("now: (function*"), "{js}");
     assert!(js.contains("now: (() => (((ev$"), "{js}");
+}
+
+/// Issue #1337: calling a `suspend fn` operation on a capability of a multi-effect handler
+/// (`Now + Later` or `Later + Now`) suspends properly in a task without deadlocking, both
+/// directly and through a narrowed parameter.
+#[test]
+fn multi_effect_capability_suspends_in_task() {
+    let project = Project::new(
+        "multi-effect-suspend",
+        r##"effect Now {
+  fn now() -> Int
+}
+
+effect Later {
+  suspend fn later() -> Int
+}
+
+handler BothNowFirst(q: use Queue[Int]): Now + Later {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn now() { 0 }
+  fn later() {
+    self.q.take() escape { QueueClosed -> -1 }
+  }
+}
+
+handler BothLaterFirst(q: use Queue[Int]): Later + Now {
+  init(q: use Queue[Int]) { Self(q:) }
+  fn now() { 0 }
+  fn later() {
+    self.q.take() escape { QueueClosed -> -1 }
+  }
+}
+
+fn wait_later(b: use Later) -> Int { b.later() }
+
+fn run_now_first() -> Int {
+  with q = Queue(capacity: 1) {
+    with both = BothNowFirst(q), tasks = Tasks() {
+      t = tasks.start(|| both.later())
+      tasks.start(|| q.try_offer(7)).join()
+      t.join()
+    }
+  }
+}
+
+fn run_later_first() -> Int {
+  with q = Queue(capacity: 1) {
+    with both = BothLaterFirst(q), tasks = Tasks() {
+      t = tasks.start(|| both.later())
+      tasks.start(|| q.try_offer(8)).join()
+      t.join()
+    }
+  }
+}
+
+fn run_narrowed() -> Int {
+  with q = Queue(capacity: 1) {
+    with both = BothNowFirst(q), tasks = Tasks() {
+      t = tasks.start(|| wait_later(both))
+      tasks.start(|| q.try_offer(9)).join()
+      t.join()
+    }
+  }
+}
+
+fn main() {
+  with SystemConsole {
+    console <- Console
+    console.print_line("#{run_now_first()} #{run_later_first()} #{run_narrowed()}")
+  }
+}
+"##,
+    );
+    let (code, stdout, stderr) = project.emela(&["run"]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "7 8 9\n", ""));
 }
