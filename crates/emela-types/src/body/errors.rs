@@ -873,11 +873,6 @@ impl BodyInfer<'_> {
                         }
                         let a = match (&lower.retag, a) {
                             (super::Retag::Keep, a) => a.clone(),
-                            (super::Retag::Effect(t), RowElem::Cap(c))
-                                if matches!(c.id, CapId::Named { .. }) =>
-                            {
-                                RowElem::Tag(t.clone())
-                            }
                             (super::Retag::Effect(t), RowElem::Cap(c)) => RowElem::Cap(CapElem {
                                 tag: Some(t.clone()),
                                 ..c.clone()

@@ -1529,9 +1529,6 @@ impl<'a> BodyInfer<'a> {
                         out.insert(RowElem::Var(d));
                     }
                 }
-                (RowElem::Cap(c), Retag::Effect(t)) if matches!(c.id, crate::ty::CapId::Named { .. }) => {
-                    out.insert(RowElem::Tag(t.clone()));
-                }
                 (RowElem::Cap(c), Retag::Effect(t)) => {
                     out.insert(RowElem::Cap(CapElem {
                         tag: Some(t.clone()),
