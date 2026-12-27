@@ -88,17 +88,28 @@ impl BodyInfer<'_> {
                     found: written.len(),
                 },
             });
-            for &t in written {
-                self.lower_type(t);
+            for (i, &t) in written.iter().enumerate() {
+                if self.ty_table.set_kind(def, i).is_none()
+                    && !matches!(
+                        program.types[t].kind,
+                        emela_resolve::hir::TypeKind::ErrorSet(_)
+                            | emela_resolve::hir::TypeKind::EffectSet(_)
+                    )
+                {
+                    self.lower_type(t);
+                }
             }
             if params.is_empty() {
                 return ItemInst::default();
             }
         }
-        // A set type parameter of a built-in handler (`Group[E, R]`, `[task.group]`) is a set
-        // variable, solved from what the body starts.
+        // A set type parameter of a built-in handler (`Tasks[E, R]`, `[task.group]`) is fixed to
+        // the written set when type arguments are given, and otherwise a set variable solved from
+        // what the body starts.
+        let determined = written.len() == params.len();
         let args: Vec<Ty> = (0..params.len())
             .map(|i| match self.ty_table.set_kind(def, i) {
+                Some(kind) if determined => self.lower_item_set(def, i, kind, written[i]),
                 Some(kind) => {
                     // A capability that a task cannot use is reported at the item.
                     let v = self.ctx.new_row_var_at(span);
@@ -107,9 +118,11 @@ impl BodyInfer<'_> {
                 None => self.ctx.new_var(),
             })
             .collect();
-        let determined = written.len() == params.len();
         if determined {
-            for (arg, &t) in args.iter().zip(written) {
+            for (i, (arg, &t)) in args.iter().zip(written).enumerate() {
+                if self.ty_table.set_kind(def, i).is_some() {
+                    continue;
+                }
                 let ty = self.lower_type(t);
                 let at = program.types[t].span.unwrap_or(span);
                 self.coerce_at(at, arg, &ty);

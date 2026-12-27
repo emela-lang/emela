@@ -1044,3 +1044,128 @@ fn polls(q: use Queue[Int]) { q.poll() }
 "#
     ));
 }
+
+/// Explicit set type arguments on built-in handlers (`Tasks[E, R]`, `Task.Background[E, R]`,
+/// `Generator[Y, I, A, E, R]`, and in a `layer`) are lowered as error/effect sets (`[task.group]`,
+/// `[task.background]`, `[effect.layer]`) and fix the handler's E and R to the written sets.
+#[test]
+fn explicit_set_type_args_on_builtin_handlers() {
+    insta::assert_snapshot!(render(
+        r#"import Std.Generator.{Generator}
+import Std.Task.{Background, Tasks}
+
+error Boom
+error Other
+
+effect Http {
+  fn get() -> Int
+}
+
+effect Log {
+  fn info(msg: String) -> ()
+}
+
+layer GroupLayer {
+  Tasks[Boom, { Http }]()
+}
+
+fn ok_group() -> Int fails Boom uses { Http } {
+  with t = Tasks[Boom, { Http }]() {
+    t.start(|| {
+      h <- Http
+      if h.get() == 0 { fail Boom } else { 1 }
+    }).join()
+  }
+}
+
+fn ok_group_unused() {
+  with t = Tasks[Boom, { Http }]() {
+    t.start(|| 1).join()
+  }
+}
+
+fn ok_layer() -> Int fails Boom uses { Http } {
+  with GroupLayer() {
+    t <- Tasks
+    t.start(|| {
+      h <- Http
+      if h.get() == 0 { fail Boom } else { 1 }
+    }).join()
+  }
+}
+
+fn ok_background() -> () uses { Http } {
+  with b = Background[Boom, { Http }](on_failure: |_| ()) {
+    b.start(|| {
+      h <- Http
+      if h.get() == 0 { fail Boom } else { () }
+    })
+  }
+}
+
+fn ok_generator() -> () fails Boom uses { Http } {
+  with g = Generator[Int, (), (), Boom, { Http }](|out, _| {
+    h <- Http
+    if h.get() == 0 { fail Boom } else { out.yield(1) }
+  }) {
+    _ = g.next(())
+    ()
+  }
+}
+
+fn ok_generic[E, R](f: fn() -> Int fails E uses { R }) -> Int fails E uses { R } {
+  with t = Tasks[E, R]() {
+    t.start(f).join()
+  }
+}
+
+fn reject_error() -> Int {
+  with t = Tasks[{}, {}]() {
+    t.start(|| fail Boom).join()
+  }
+}
+
+fn reject_effect() -> Int {
+  with t = Tasks[{}, {}]() {
+    t.start(|| {
+      h <- Http
+      h.get()
+    }).join()
+  }
+}
+
+fn reject_background_error() -> () {
+  with b = Background[{}, {}](on_failure: |_| ()) {
+    b.start(|| fail Other)
+  }
+}
+
+fn reject_layer_effect() -> Int fails Boom uses { Http } {
+  with GroupLayer() {
+    t <- Tasks
+    t.start(|| {
+      l <- Log
+      l.info("hi")
+      1
+    }).join()
+  }
+}
+
+fn reject_generator_error() -> () {
+  with g = Generator[Int, (), (), {}, {}](|out, _| {
+    fail Boom
+    out.yield(1)
+  }) {
+    _ = g.next(())
+    ()
+  }
+}
+
+fn wrong_set_kinds() -> () {
+  with _t = Tasks[{ Http }, Boom]() { () }
+  with _t2 = Tasks[Int, String]() { () }
+  with _t3 = Tasks[{ Http }]() { () }
+}
+"#
+    ));
+}
