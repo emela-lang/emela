@@ -294,7 +294,9 @@ fn try_lower_rooted_lowered_lang(
         types = check_program_with(&program, &CheckOptions::default());
     }
     // A program that tests how a type parameter that no call determines is instantiated gets
-    // W3002 (`[fn.decl]`). A `main` that returns the value a test looks at gets W3001.
+    // W3002 (`[fn.decl]`). A `main` that returns the value a test looks at gets W3001. A program
+    // that tests what becomes of code that nothing reaches gets W3101 for an arm that the arms
+    // above it leave nothing to, and W3201 for the arm of an error that is never raised.
     let diags: Vec<_> = types
         .diags
         .iter()
@@ -303,6 +305,8 @@ fn try_lower_rooted_lowered_lang(
                 d.kind,
                 emela_types::DiagnosticKind::UnusedTypeParam { .. }
                     | emela_types::DiagnosticKind::MainValueDiscarded { .. }
+                    | emela_types::DiagnosticKind::UnreachableArm
+                    | emela_types::DiagnosticKind::UnraisedError { .. }
             )
         })
         .collect();

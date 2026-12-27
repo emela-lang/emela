@@ -1747,6 +1747,11 @@ fn main() {
         "suspend_record_argument",
         include_str!("../../emela-codegen-c/tests/programs/suspend_record_argument.emel"),
     ),
+    // Suspension points in arms that nothing reaches (#1182).
+    (
+        "suspend_unreachable",
+        include_str!("../../emela-codegen-c/tests/programs/suspend_unreachable.emel"),
+    ),
     // The capabilities in the fields of handlers are in R (`[type.rules]`).
     (
         "handler_field_capability",
