@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use la_arena::{Arena, Idx};
+use la_arena::{Arena, ArenaMap, Idx};
 use rustc_hash::FxHashMap;
 
 use crate::intrinsics::Builtin;
@@ -27,6 +27,18 @@ pub type FnId = Idx<Function>;
 pub type EnumId = Idx<EnumDef>;
 pub type Local = Idx<LocalData>;
 pub type EffectId = Idx<EffectDef>;
+pub type EffectDeclId = Idx<EffectDecl>;
+
+/// An effect declaration (spec 8.1), shared by all instantiations ([`EffectDef`]) of the same
+/// declaration. Capabilities carry `Type::Handler(EffectDeclId, Vec<TypeId>)`, so substituting
+/// type arguments into a capability type works like [`Type::Enum`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectDecl {
+    /// The IR name of the effect declaration (`State.State` for `State.State[Int]`).
+    pub name: String,
+    /// How the debug display (`dbg`) shows a capability of this effect (`<queue>`, `<semaphore>`).
+    pub display: Option<&'static str>,
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Module {
@@ -35,6 +47,10 @@ pub struct Module {
     pub locals: Arena<LocalData>,
     /// Effects (spec 8.1), used for evidence table keys and handler operation names.
     pub effects: Arena<EffectDef>,
+    /// Effect declarations, one per `EffectDef::decl`. Preserved 1:1 by monomorphization.
+    pub effect_decls: Arena<EffectDecl>,
+    /// Per `EffectId`, its declaration in [`Module::effect_decls`].
+    pub(crate) effect_decl_of: ArenaMap<EffectId, EffectDeclId>,
     /// The ID of Prelude's `Option`, if added (`option_enum`).
     pub option: Option<EnumId>,
     /// Host files bundled with the compiler that the output needs (`.mjs` for JS). Present only
@@ -188,7 +204,37 @@ impl Module {
     }
 
     pub fn handler(&mut self, effect: EffectId) -> TypeId {
-        self.types.handler(effect)
+        let ty = self.handler_type(effect);
+        self.types.intern(ty)
+    }
+
+    /// The capability type of `effect` (`Type::Handler(decl, args)`), using the base for a label.
+    pub fn handler_type(&self, effect: EffectId) -> Type {
+        let h = self.handler_effect(effect);
+        Type::Handler(self.effect_decl(h), self.effects[h].args.clone())
+    }
+
+    /// The declaration of `effect` in [`Module::effect_decls`].
+    pub fn effect_decl(&self, effect: EffectId) -> EffectDeclId {
+        self.effect_decl_of[effect]
+    }
+
+    /// Whether `ty` is the capability type of `effect` (or its base, for a label).
+    pub fn is_handler_of(&self, ty: TypeId, effect: EffectId) -> bool {
+        let h = self.handler_effect(effect);
+        matches!(
+            self.ty(ty),
+            Type::Handler(decl, args)
+                if *decl == self.effect_decl(h) && args == &self.effects[h].args
+        )
+    }
+
+    /// The first `EffectId` whose declaration is `decl` (for non-generic effects).
+    pub fn effect_by_decl(&self, decl: EffectDeclId) -> Option<EffectId> {
+        self.effects
+            .iter()
+            .find(|(id, _)| self.effect_decl(*id) == decl)
+            .map(|(id, _)| id)
     }
 
     /// A function type that neither fails, suspends nor takes the evidence table.
@@ -258,7 +304,23 @@ impl Module {
             "duplicate effect name `{}`",
             def.name
         );
-        self.effects.alloc(def)
+        let decl_id = self.ensure_effect_decl(&def.decl, def.display);
+        let id = self.effects.alloc(def);
+        self.effect_decl_of.insert(id, decl_id);
+        id
+    }
+
+    fn ensure_effect_decl(&mut self, name: &str, display: Option<&'static str>) -> EffectDeclId {
+        if let Some((id, decl)) = self.effect_decls.iter_mut().find(|(_, d)| d.name == name) {
+            if decl.display.is_none() && display.is_some() {
+                decl.display = display;
+            }
+            return id;
+        }
+        self.effect_decls.alloc(EffectDecl {
+            name: name.to_owned(),
+            display,
+        })
     }
 
     pub fn define(&mut self, f: FnId, params: Vec<Local>, ret: impl IntoTypeId, body: Expr) {
@@ -467,8 +529,8 @@ pub struct EffectDef {
     pub ops: Vec<OpDef>,
     /// For a label (`effect AuditLog of Console`, issue #255), the effect it stands for. The label
     /// is its own key in evidence tables, but its handler values are the base's: `Use` of a label
-    /// has type `Type::Handler(base)`, and a table binding of the label holds a handler of the
-    /// base. `ops` are the base's.
+    /// has the `Type::Handler` of the base, and a table binding of the label holds a handler of
+    /// the base. `ops` are the base's.
     pub label_of: Option<EffectId>,
     /// How the debug display (`dbg`) shows a capability of the effect: `<queue>`
     /// and `<semaphore>` for those of the built-in handlers (`[task.queue]`,
@@ -729,11 +791,14 @@ pub enum Type {
     /// A capability value (spec 8.2): the handler value of the effect, returned by `use X`
     /// (`Expr::Use`). Cannot be shown or compared.
     ///
+    /// Carries the effect declaration and its type arguments (like [`Type::Enum`]), so
+    /// substituting type arguments into a capability type in a generic enum field works directly.
+    ///
     /// The capability value is the handler value itself, not a reference into a table. A
     /// capability taken out earlier sits in a variable, so it keeps pointing at that handler even
     /// when an inner `with` provides the effect again (`[effect.with]`), and a closure that
     /// captures it (`[effect.use]`) only captures the variable.
-    Handler(EffectId),
+    Handler(EffectDeclId, Vec<TypeId>),
     /// An evidence table (`Expr::Provide`, spec 16.5).
     Evidence,
     /// A mutable cell holding a value of the type (the state of a State, `Builtin::CellNew`).
@@ -893,7 +958,9 @@ impl TypeTable {
         let id = TypeId(u32::try_from(self.types.len()).expect("too many types"));
         let has_param = match &ty {
             Type::Param(_) => true,
-            Type::Tuple(ts) | Type::Enum(_, ts) => ts.iter().any(|&t| self.has_param(t)),
+            Type::Tuple(ts) | Type::Enum(_, ts) | Type::Handler(_, ts) => {
+                ts.iter().any(|&t| self.has_param(t))
+            }
             Type::List(t) | Type::Array(t) | Type::Cell(t) => self.has_param(*t),
             Type::Fn(f) => {
                 f.params.iter().any(|&t| self.has_param(t))
@@ -952,8 +1019,8 @@ impl TypeTable {
         self.intern(Type::Param(i))
     }
 
-    pub fn handler(&mut self, effect: EffectId) -> TypeId {
-        self.intern(Type::Handler(effect))
+    pub fn handler(&mut self, decl: EffectDeclId, args: Vec<TypeId>) -> TypeId {
+        self.intern(Type::Handler(decl, args))
     }
 
     /// Whether the type contains a `Type::Param`.
@@ -976,6 +1043,9 @@ impl TypeTable {
             Type::List(t) => Type::List(self.erase_sets(t)),
             Type::Array(t) => Type::Array(self.erase_sets(t)),
             Type::Enum(id, ts) => Type::Enum(id, ts.iter().map(|&t| self.erase_sets(t)).collect()),
+            Type::Handler(decl, ts) => {
+                Type::Handler(decl, ts.iter().map(|&t| self.erase_sets(t)).collect())
+            }
             Type::Cell(t) => Type::Cell(self.erase_sets(t)),
             Type::Fn(f) => Type::Fn(FnType {
                 params: f.params.iter().map(|&t| self.erase_sets(t)).collect(),
@@ -990,8 +1060,8 @@ impl TypeTable {
     }
 }
 
-/// A type table that types can be added to, for [`subst_type`]: [`TypeTable`] itself, the
-/// verifier's [`crate::Typer`], and monomorphization, which also maps capability types.
+/// A type table that types can be added to, for [`subst_type`]: [`TypeTable`] itself and the
+/// verifier's [`crate::Typer`].
 pub trait TypeStore {
     fn table(&self) -> &TypeTable;
     fn intern_type(&mut self, ty: Type) -> TypeId;
@@ -999,15 +1069,6 @@ pub trait TypeStore {
     /// `Type::Param`.
     fn may_change(&mut self, ty: TypeId) -> bool {
         self.table().has_param(ty)
-    }
-    /// The effect that a capability type `Type::Handler(effect)` becomes. By default, the same.
-    fn map_effect(&mut self, effect: EffectId) -> EffectId {
-        effect
-    }
-    /// The type arguments that the enum `id` gets for its substituted type arguments `args`. By
-    /// default, the same.
-    fn enum_args(&mut self, _id: EnumId, args: Vec<TypeId>) -> Vec<TypeId> {
-        args
     }
 }
 
@@ -1038,12 +1099,9 @@ pub fn subst_type<S: TypeStore + ?Sized>(s: &mut S, ty: TypeId, args: &[TypeId])
         Type::Tuple(ts) => Type::Tuple(subst_all(s, &ts, args)),
         Type::List(t) => Type::List(subst_type(s, t, args)),
         Type::Array(t) => Type::Array(subst_type(s, t, args)),
-        Type::Enum(id, ts) => {
-            let ts = subst_all(s, &ts, args);
-            Type::Enum(id, s.enum_args(id, ts))
-        }
+        Type::Enum(id, ts) => Type::Enum(id, subst_all(s, &ts, args)),
         Type::Cell(t) => Type::Cell(subst_type(s, t, args)),
-        Type::Handler(e) => Type::Handler(s.map_effect(e)),
+        Type::Handler(decl, ts) => Type::Handler(decl, subst_all(s, &ts, args)),
         Type::Set(set) => Type::Set(subst_set(s.table(), &set, args)),
         Type::Fn(f) => {
             let params = subst_all(s, &f.params, args);
