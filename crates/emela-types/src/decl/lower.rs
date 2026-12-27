@@ -1935,7 +1935,7 @@ fn type_refs(program: &Program, ty: TypeId, out: &mut Vec<DefId>) {
 
 /// The fields of the constructors of a type, enum or error, with their constructor (the error
 /// itself for an error) and their names (the index for an unnamed one).
-fn decl_fields(program: &Program, def: DefId) -> Vec<(DefId, SmolStr, TypeId)> {
+pub(super) fn decl_fields(program: &Program, def: DefId) -> Vec<(DefId, SmolStr, TypeId)> {
     let fields = |ctor: DefId, f: &Fields| -> Vec<(DefId, SmolStr, TypeId)> {
         match f {
             Fields::None => Vec::new(),

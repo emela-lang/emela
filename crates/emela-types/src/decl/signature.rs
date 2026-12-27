@@ -20,8 +20,8 @@ use crate::decl::lower::{
 };
 use crate::diagnostic::{Diagnostic, DiagnosticKind, ImmediateSource, LabelBaseReason, PureSource};
 use crate::ty::{
-    CAPABILITY, IMMEDIATE, PURE, ParamKind, Row, RowElem, Scheme, SetKind, Tag, Ty, TyParam,
-    caps_in, is_quantified, substitute,
+    CAPABILITY, IMMEDIATE, PURE, ParamKind, Row, RowElem, Scheme, SetKind, TRANSFERABLE, Tag, Ty,
+    TyParam, caps_in, is_quantified, substitute,
 };
 
 pub struct Signature {
@@ -649,7 +649,7 @@ fn prelude_trait_fn_signature(
 ///
 /// - Immediate and Pure can only be put on effect sets (type parameters written in a `uses` clause)
 ///   (E4304).
-/// - Capability can only be put on ordinary type parameters, not on error sets or effect sets
+/// - Capability and Transferable can only be put on ordinary type parameters
 ///   (E4408).
 /// - Bounds other than Immediate and Pure (traits) on an effect set are "not supported yet". Trait bounds
 ///   on ordinary type parameters are checked where the fn is referenced (spec 10.3).
@@ -671,7 +671,8 @@ fn check_bounds(
         .chain(sig.ret)
         .collect();
     let set_constraints = [IMMEDIATE, PURE].map(|name| program.prelude_def(name));
-    let capability = program.prelude_def(CAPABILITY);
+    let value_constraints = [CAPABILITY, TRANSFERABLE];
+    let value_defs = value_constraints.map(|name| program.prelude_def(name));
     let mut constrained = Vec::new();
     // Where Pure is required, Immediate alone is not enough.
     let required = if item.pure_form().is_some() {
@@ -688,20 +689,23 @@ fn check_bounds(
                 .iter()
                 .flat_map(|u| &u.items)
                 .any(|item| item.res == Res::Def(tp.def));
-        // Capability constrains only ordinary type parameters (E4408, `[trait.builtin]`).
+        // Value constraints apply only to ordinary type parameters (E4408, `[trait.builtin]`).
         if let Some(set) = if in_uses {
             Some(SetKind::Effects)
         } else {
             sets[i]
         } {
-            for span in prelude_bounds(program, tp, CAPABILITY) {
-                diags.push(Diagnostic {
-                    span: Some(span),
-                    kind: DiagnosticKind::CapabilityOnSet {
-                        param: program.defs[tp.def].name.clone(),
-                        set,
-                    },
-                });
+            for constraint in value_constraints {
+                for span in prelude_bounds(program, tp, constraint) {
+                    diags.push(Diagnostic {
+                        span: Some(span),
+                        kind: DiagnosticKind::ValueConstraintOnSet {
+                            constraint,
+                            param: program.defs[tp.def].name.clone(),
+                            set,
+                        },
+                    });
+                }
             }
         }
         if !in_uses {
@@ -725,7 +729,7 @@ fn check_bounds(
             constrained.push(tp.def);
         }
         for &(res, span) in &tp.bounds {
-            if matches!(res, Res::Def(d) if !set_constraints.contains(&Some(d)) && Some(d) != capability)
+            if matches!(res, Res::Def(d) if !set_constraints.contains(&Some(d)) && !value_defs.contains(&Some(d)))
             {
                 diags.push(Diagnostic {
                     span: Some(span),

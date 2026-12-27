@@ -97,8 +97,8 @@ impl BuiltinModules for BuiltinTable {
 const PRELUDE_TYPES: &[&str] = &[
     "Int", "Int64", "UInt8", "UInt", "UInt64", "Float", "String", "Never", "List",
 ];
-/// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate`, `Pure`
-/// and `Capability` (spec 9.5, `[trait.builtin]`), with their function names. The
+/// The traits of spec 15.1 and the built-in traits determined automatically, `Immediate`, `Pure`,
+/// `Capability` and `Transferable` (spec 9.5, `[trait.builtin]`), with their function names. The
 /// function signatures belong to type inference.
 const PRELUDE_TRAITS: &[(&str, &[&str])] = &[
     ("Eq", &["eq"]),
@@ -107,6 +107,7 @@ const PRELUDE_TRAITS: &[(&str, &[&str])] = &[
     ("Immediate", &[]),
     ("Pure", &[]),
     ("Capability", &[]),
+    ("Transferable", &[]),
 ];
 /// The functions of spec 15.1.
 const PRELUDE_FNS: &[&str] = &["panic", "todo", "dbg", "inspect"];
