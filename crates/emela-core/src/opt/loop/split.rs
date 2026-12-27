@@ -38,8 +38,8 @@
 //!            runs after them as before, and only one copy runs. The arguments of the `Recur` that
 //!            were evaluated before the choice are bound before it. The fields are plain data: they
 //!            own no finalizer, and values have no identity, so an equal value built later cannot
-//!            be told apart. A branch that binds a value with a finalizer gives up, because the
-//!            copied code would run inside the scope of that value.
+//!            be told apart. A branch that binds a value that may hold a finalizer, itself or in its
+//!            fields, gives up, because the copied code would run inside the scope of that value.
 //! Allocation: never more than one value per run of the loop above what the source makes in the
 //!             loop and its init. An x whose init is not a constructor is left alone for this
 //!             reason: a short loop that passes its argument through would allocate at each exit.
@@ -60,7 +60,7 @@ use std::cell::Cell;
 use rustc_hash::FxHashMap;
 
 use crate::ir::{Arm, CtorRef, EnumId, Expr, Lit, Local, Module, Pat, Type, TypeId};
-use crate::opt::reduce::has_finalizer;
+use crate::opt::reduce::may_hold_finalizer;
 use crate::opt::reduce::subst::{fresh_like, freshen, rename, size, use_count};
 use crate::opt::{PassStats, each_body};
 
@@ -558,7 +558,7 @@ impl Splitter<'_> {
     /// scope is observable.
     fn check_binder(&self, var: Local, mode: Mode<'_>) -> Option<()> {
         let widened = matches!(mode, Mode::Next(_));
-        (!widened || !has_finalizer(self.m, self.m.locals[var].ty)).then_some(())
+        (!widened || !may_hold_finalizer(self.m, self.m.locals[var].ty)).then_some(())
     }
 
     fn check_pattern(&self, pat: &Pat, mode: Mode<'_>) -> Option<()> {

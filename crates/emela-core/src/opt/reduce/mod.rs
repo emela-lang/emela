@@ -64,4 +64,4 @@ pub(super) use rebuild::rebuild;
 pub(super) use zeta::zeta;
 // The guards of ζ's copy, which the loop-invariant variable rewrite of [`crate::opt::r#loop`] applies
 // to the same kind of copy.
-pub(in crate::opt) use zeta::{Owners, has_finalizer};
+pub(in crate::opt) use zeta::{Owners, has_finalizer, may_hold_finalizer};
